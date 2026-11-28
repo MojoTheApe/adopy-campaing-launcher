@@ -321,6 +321,11 @@
     var builder = document.getElementById('manage-builder-' + country);
     if (!builder) return false;
     builder.open = true;
+    // ACL-2672: билдер страны ещё не строился — достраиваем и повторяем.
+    if (builder.hasAttribute('data-lazy-builder') && window.aclBuilderLazy) {
+      window.aclBuilderLazy.ensure(country).then(function () { window.cbUseLandingFromStats(country, variant); });
+      return true;
+    }
     var rows = builder.querySelectorAll('.cb-acc-row');
     var row = null;
     for (var i = 0; i < rows.length && !row; i++) {
@@ -343,4 +348,8 @@
   };
 
   document.querySelectorAll('.cb-landings').forEach(init);
+  // ACL-2672: блоки Landings страны, билдер которой построен после загрузки.
+  document.addEventListener('acl:builder-hydrated', function () {
+    document.querySelectorAll('.cb-landings').forEach(function (root) { if (!root._landingsOpen) init(root); });
+  });
 }());

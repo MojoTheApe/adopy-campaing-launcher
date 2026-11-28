@@ -2242,6 +2242,45 @@ def _after_connections_change() -> None:
             pass
 
 
+def _eager_builder_ids() -> list[str]:
+    """Страны (как `cid` страницы), у которых в сохранённых черновиках есть кампании (ACL-2672).
+
+    Их билдер рисуется на странице сразу: дерево в ящике, «Publish all» и счётчики
+    читают формы со страницы, и страна с черновиками не должна оказаться «пустой»
+    только потому, что её не открывали. Остальным достаточно строк аккаунтов.
+    Ключ формы в `keep` — `<cid>|<аккаунт>`."""
+    from src.web import builder_drafts as _bd
+
+    try:
+        data = ((_bd.load().get("keep") or {}).get("data")) or {}
+    except Exception:  # noqa: BLE001 - нечитаемые черновики не должны ронять страницу
+        return []
+    forms = data.get("forms") if isinstance(data, dict) else None
+    out: set[str] = set()
+    for key, entry in (forms.items() if isinstance(forms, dict) else []):
+        if isinstance(entry, dict) and entry.get("campaigns"):
+            out.add(str(key).split("|", 1)[0])
+    return sorted(out)
+
+
+def _render_builder_panel(country: dict, *, report: dict, compare, account_preflight: dict,
+                          draft_status: dict, upload_errors: dict | None = None) -> str:
+    """Тело билдера одной страны — тот же блок `builder_panel`, что стоит на странице (ACL-2672)."""
+    tpl = templates.env.get_template("report.html")
+    ctx = tpl.new_context({
+        "c": country,
+        "cid": _anchor_slug(country.get("country", "")),
+        "report": report,
+        "is_fallback_mode": bool(report.get("is_fallback_mode")),
+        "compare": compare,
+        "account_preflight": account_preflight,
+        "draft_status": draft_status,
+        "upload_errors": upload_errors or {},
+        "lazy_builders": False,
+    })
+    return "".join(tpl.blocks["builder_panel"](ctx))
+
+
 def _render_report(
     request: Request,
     *,
@@ -2359,6 +2398,10 @@ def _render_report(
             "account_alias_map_json": account_alias_map,
             # ACL-2780: байер, чьи черновики билдера показывает страница.
             "builder_buyer": _builder_buyer_scope(),
+            # ACL-2672: билдер страны строится при первом открытии; сразу целиком — только
+            # у стран, где на сервере уже лежат черновики.
+            "lazy_builders": True,
+            "eager_builder_ids": _eager_builder_ids(),
             "draft_status": draft_status,
             "mlx_labels": mlx_instance_labels(),
             "installed_release": _installed_release(),
@@ -6043,6 +6086,51 @@ def account_map_fragment(
             "compare_fragment_note": compare_note,
         },
     )
+
+
+@app.get("/builder-panel")
+@_off_loop
+def builder_panel_fragment(
+    request: Request, country: str = "", date_from: str = "", date_to: str = "", span: str = "",
+    compare: str = "", cmp_from: str = "", cmp_to: str = "",
+) -> Response:
+    """Builder body of one country (`country` = the page's `cid`), for the first open (ACL-2672).
+
+    The same block the page renders inline for countries that have drafts; the
+    period parameters are those of the page so the account list matches it.
+    """
+    try:
+        report, df, _warnings = get_cached_report()
+    except Exception as exc:
+        return HTMLResponse(f'<p class="empty-hint">Could not read the workbook: {exc}</p>', status_code=503)
+
+    from copy import deepcopy
+
+    base_report = report
+    date_from, date_to = resolve_period(df, date_from.strip(), date_to.strip(), span.strip())
+    try:
+        report = report_for_period(base_report, df, date_from, date_to)
+    except PeriodReportError:
+        return HTMLResponse('<p class="empty-hint">Could not calculate the selected period.</p>', status_code=503)
+    # Как на странице: ссылки аккаунтов и чужие строки относятся к этому ответу, не к общему кэшу.
+    report = deepcopy(report)
+    _add_linked_accounts_to_builder(report)
+    _drop_other_buyers_builder_rows(report)
+    _enrich_country_overview(report)
+    want = country.strip()
+    found = next((c for c in report.get("countries", []) if _anchor_slug(c.get("country", "")) == want), None)
+    if found is None:
+        return HTMLResponse('<p class="empty-hint">This country is not in the report.</p>', status_code=404)
+    period_cmp = None
+    if compare.strip():
+        period_cmp, _note = _build_compare(
+            base_report, df, date_from, date_to, span.strip(),
+            compare.strip(), cmp_from.strip(), cmp_to.strip())
+    labels = list((found.get("open_recs") or {}).keys())
+    html = _render_builder_panel(
+        found, report=report, compare=period_cmp,
+        account_preflight=_build_account_preflight(labels), draft_status=_load_draft_status())
+    return HTMLResponse(html)
 
 
 @app.get("/account-map/available")

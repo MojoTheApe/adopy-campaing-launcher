@@ -877,6 +877,8 @@
     .cb-acc-body.cb-acc-open { display: block; }
     .open-account-name { display: none; }  /* replaced by cb-acc-header */
     .open-account-form { margin-bottom: 0; }
+    /* ACL-2672: строка аккаунта страны, чей билдер ещё не строился, — только метка для дерева и списков. */
+    .cb-acc-lazy { display: none; }
     .open-submit {
       margin-top: 0.65rem;
       padding: 0.45rem 1rem;
@@ -5507,7 +5509,13 @@ function dashRefreshUpdateCheck() {
 {% for table in earlier_tables %}{% include "_period_compare_gone_table.html" %}{% endfor %}
 </details>{% endif %}
 {% endif %}
-<details class="manage-builder" id="manage-builder-{{ cid }}">
+{#- ACL-2672: билдер страны строится при первом открытии. Страна, у которой на
+    сервере лежат черновики, рисуется сразу целиком — иначе дерево в ящике,
+    «Publish all» и счётчики не увидели бы её кампаний. Остальным на странице
+    остаются только строки аккаунтов (без форм); тело приходит с /builder-panel
+    и ставится на место, а черновики в cbKeep при этом никуда не уходят. -#}
+{%- set lazy_here = (lazy_builders | default(false)) and (cid not in (eager_builder_ids | default([]))) and not ((upload_errors | default({})).get(c.country)) -%}
+<details class="manage-builder" id="manage-builder-{{ cid }}"{% if lazy_here and has_open %} data-lazy-builder="{{ cid }}"{% endif %}>
   {#- Билдер — не панель, а страница: свои слоты, аккордеон аккаунтов,
       предпросмотр и публикация. Свёрнут, иначе у Manage не видно дна;
       раскрытое состояние запоминается, как у стран на карте. -#}
@@ -5517,6 +5525,16 @@ function dashRefreshUpdateCheck() {
     <span class="hint">build a campaign for {{ c.country }}</span>
   </summary>
 
+{% block builder_panel scoped %}
+{%- set has_open = (c.open_recs | length > 0) if c.open_recs else false -%}
+{% if lazy_here and has_open %}
+<div class="open-tree open-tree-lazy" data-lazy-stub>
+{%- for acc_label in c.open_recs.keys() | sort %}
+  <div class="cb-acc-row cb-acc-lazy" data-acc-label="{{ acc_label }}"><span class="cb-acc-title">{{ acc_label }}</span></div>
+{%- endfor %}
+  <p class="empty-hint">Loading the builder…</p>
+</div>
+{% else %}
 <h2 class="view-title">{{ c.country }}: Campaign Builder</h2>
 
 {#- Панель входа в Multilogin отсюда убрана (ACL-1130).
@@ -5825,6 +5843,8 @@ function dashRefreshUpdateCheck() {
     рекомендаций это звучало правдоподобно и отправляло искать не там. -#}
 <p class="empty-hint">No accounts connected to {{ c.country }} yet. Connect one in the account map above — the builder appears with it.</p>
 {% endif %}
+{% endif %}{# /lazy_here #}
+{% endblock %}
 
 </details>
 </div>
@@ -7339,34 +7359,68 @@ window.cbKeep = (function () {
     return merged;
   }
 
+  /* Раскладывает сохранённые карточки по заданным формам (ACL-2672: и по формам страны,
+     построенной уже после загрузки). `state` не заменяется: ожидающая запись и
+     надгробия остаются как были. */
+  function layOut(list) {
+    var wasRestoring = restoring;
+    restoring = true;
+    var made = 0;
+    try {
+      list.forEach(function (form) {
+        var key = stamp(form);
+        var entry = key && state.forms[key];
+        if (!entry || !entry.campaigns || !entry.campaigns.length) return;
+        /* Сервер отдал форму пустой; если в ней почему-то уже есть карточки,
+           не задваиваем — раскладываем только недостающие. */
+        var link = form.querySelector('[name="tracking_link"]');
+        if (link && typeof entry.tracking === 'string') link.value = entry.tracking;
+        var already = form.querySelectorAll('.cb-slot').length;
+        entry.campaigns.forEach(function (data, i) {
+          if (i < already) return;
+          window.cbAddSlot(form);
+          var slots = form.querySelectorAll('.cb-slot');
+          /* Старая запись без id: id по номеру карточки, одинаковый во всех вкладках.
+             Случайные id в двух вкладках дали бы одной кампании две личности, и
+             слияние на сервере оставило бы обе копии. */
+          var bare = typeof data.id === 'string' ? /^legacy-(\d+)$/.exec(data.id) : null;
+          writeSlot(slots[slots.length - 1], data.id && !bare ? data : Object.assign({}, data, { id: 'legacy-' + key + '-' + (bare ? bare[1] : i) }));
+          made += 1;
+        });
+      });
+    } finally { restoring = wasRestoring; }
+    return made;
+  }
+
+  /* ACL-2672: страна, чей билдер построен после загрузки, получает свои карточки из
+     сохранённого. Само сохранение формы без карточек ничего не стирает (save() несёт
+     записи отсутствующих форм как есть), так что недостроенная страна остаётся целой. */
+  function restoreForms(list) {
+    var made = layOut(list);
+    if (made && window.cbTree) window.cbTree.paint();
+    return made;
+  }
+
+  /* Идентификаторы стран, у которых в сохранённом есть кампании (ключ формы: `<страна>|<аккаунт>`). */
+  function draftCountries() {
+    var out = {};
+    Object.keys(state.forms || {}).forEach(function (k) {
+      var e = state.forms[k];
+      if (e && Array.isArray(e.campaigns) && e.campaigns.length) out[k.split('|')[0]] = true;
+    });
+    return Object.keys(out);
+  }
+  /* Страны с кампаниями в сохранённом, но без построенного билдера (локальная копия новее
+     серверной, правка другой вкладки): достраиваем, чтобы дерево, «Publish all» и счётчики видели их. */
+  function buildDraftCountries() {
+    if (window.aclBuilderLazy) draftCountries().forEach(function (cid) { window.aclBuilderLazy.ensure(cid); });
+  }
+
   function restore(given) {
     var stored = given || read();
     if (!stored) { state = { v: VERSION, forms: {}, removed: {} }; return 0; }
     state = stored;
-    restoring = true;
-    var made = 0;
-    forms().forEach(function (form) {
-      var key = stamp(form);
-      var entry = key && state.forms[key];
-      if (!entry || !entry.campaigns || !entry.campaigns.length) return;
-      /* Сервер отдал форму пустой; если в ней почему-то уже есть карточки,
-         не задваиваем — раскладываем только недостающие. */
-      var link = form.querySelector('[name="tracking_link"]');
-      if (link && typeof entry.tracking === 'string') link.value = entry.tracking;
-      var already = form.querySelectorAll('.cb-slot').length;
-      entry.campaigns.forEach(function (data, i) {
-        if (i < already) return;
-        window.cbAddSlot(form);
-        var slots = form.querySelectorAll('.cb-slot');
-        /* Старая запись без id: id по номеру карточки, одинаковый во всех вкладках.
-           Случайные id в двух вкладках дали бы одной кампании две личности, и
-           слияние на сервере оставило бы обе копии. */
-        var bare = typeof data.id === 'string' ? /^legacy-(\d+)$/.exec(data.id) : null;
-        writeSlot(slots[slots.length - 1], data.id && !bare ? data : Object.assign({}, data, { id: 'legacy-' + key + '-' + (bare ? bare[1] : i) }));
-        made += 1;
-      });
-    });
-    restoring = false;
+    var made = layOut(forms());
     /* R16: id, которые restore выдал карточкам (`legacy-<форма>-<номер>`), сразу
        пишем и в state, и в localStorage — без `touched` и без отправки. Иначе
        state остаётся без id до первого сохранения, и первая же отправка (например,
@@ -7426,6 +7480,7 @@ window.cbKeep = (function () {
     watchStructure();
     if (made && window.cbTree) window.cbTree.paint();
     serverCopy();
+    buildDraftCountries();
     return made;
   }
 
@@ -7512,6 +7567,7 @@ window.cbKeep = (function () {
         state = merged;
         try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* не помним */ }
         if (changed && window.cbTree) window.cbTree.paint();
+        buildDraftCountries();
       }
     });
   }
@@ -7526,6 +7582,8 @@ window.cbKeep = (function () {
     migrate: migrate,
     saveSoon: saveSoon,
     restore: restore,
+    restoreForms: restoreForms,
+    draftCountries: draftCountries,
     watch: watchStructure,
     readSlot: readSlot,
     writeSlot: writeSlot,
@@ -7534,6 +7592,111 @@ window.cbKeep = (function () {
     merge: merge,
     forget: function () { state = { v: VERSION, forms: {}, removed: {} }; write(); }
   };
+})();
+</script>
+
+<script>
+/* ACL-2672: билдер страны строится при первом открытии.
+ *
+ * На странице у страны без черновиков стоят только строки аккаунтов (`.cb-acc-lazy`) и
+ * атрибут `data-lazy-builder`. Тело билдера приходит с /builder-panel тем же периодом, что у
+ * страницы, и ставится на место; после этого карточки раскладывает cbKeep из сохранённого.
+ * Пока страна не построена, её записи в cbKeep никуда не деваются: save() несёт записи форм,
+ * которых нет на странице, как есть (ACL-2669), так что «не открывали» не читается как «пусто».
+ * Открытие дважды — один запрос; ошибка — строка в самой панели, страница не перезагружается. */
+window.aclBuilderLazy = (function () {
+  var inflight = Object.create(null);
+
+  function box(cid) { return document.getElementById('manage-builder-' + cid); }
+  function lazyBoxes() { return Array.prototype.slice.call(document.querySelectorAll('details.manage-builder[data-lazy-builder]')); }
+  function isLazy(cid) { var d = box(cid); return !!(d && d.hasAttribute('data-lazy-builder')); }
+  function anyLazy() { return !!document.querySelector('details.manage-builder[data-lazy-builder]'); }
+  function url(cid) {
+    var q = (window.location.search || '').replace(/^\?/, '');
+    return '/builder-panel?country=' + encodeURIComponent(cid) + (q ? '&' + q : '');
+  }
+
+  function place(d, html) {
+    var tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    var head = d.querySelector(':scope > summary');
+    while (head && head.nextSibling) d.removeChild(head.nextSibling);
+    d.appendChild(tpl.content);
+    d.removeAttribute('data-lazy-builder');
+    /* Карточки — сразу, в том же ходе: между вставкой и раскладкой save() не должен видеть
+       пустую форму (он такую пропускает, но и ждать нечего). */
+    var forms = Array.prototype.slice.call(d.querySelectorAll('form.open-account-form'));
+    if (window.cbKeep) window.cbKeep.restoreForms(forms);
+    if (window.cbKeep) window.cbKeep.watch();
+    document.dispatchEvent(new CustomEvent('acl:builder-hydrated', { detail: { country: d.id.replace(/^manage-builder-/, '') } }));
+    if (window.cbTree && window.cbTree.paint) window.cbTree.paint();
+  }
+
+  /* Страны, чей билдер не загрузился. Черновики таких стран в cbKeep не тронуты; повтор — при
+     следующем открытии или действии, цикла по таймеру нет. */
+  var failedIds = Object.create(null);
+  var LOAD_LIMIT_MS = 20000;   // ответ /builder-panel дольше этого — сбой, страница не ждёт вечно
+
+  function failed(d, cid) {
+    failedIds[cid] = true;
+    var note = d.querySelector('[data-lazy-stub] .empty-hint');
+    if (note) note.textContent = "Could not load this country's builder. Open it again to retry.";
+  }
+
+  /* Какие страны из failedIds нужны действию (в их сохранённом есть кампании). */
+  function failedWithDrafts() {
+    var have = window.cbKeep ? window.cbKeep.draftCountries() : [];
+    return Object.keys(failedIds).filter(function (cid) { return have.indexOf(cid) !== -1 && isLazy(cid); });
+  }
+  function countryTitle(cid) {
+    var d = box(cid), h = d && d.querySelector('.manage-builder-head .hint');
+    var m = h && /build a campaign for (.*)$/.exec(h.textContent || '');
+    return m ? m[1] : cid;
+  }
+  /* Одна красная строка у кнопки действия: что не вошло. Без кнопок и плашек. */
+  function say(cids, anchor) {
+    if (!cids.length || typeof window.aclInlineError !== 'function') return;
+    var a = anchor || document.getElementById('cbd-foot');   // подвал ящика не перерисовывается целиком, кнопки внутри — да
+    if (a) window.aclInlineError(a, 'Not included: ' + cids.map(countryTitle).join(', ') + ' - the builder could not be loaded.');
+  }
+
+  function ensure(cid) {
+    var d = box(cid);
+    if (!d || !d.hasAttribute('data-lazy-builder')) return Promise.resolve(false);
+    if (inflight[cid]) return inflight[cid];
+    var note = d.querySelector('[data-lazy-stub] .empty-hint');
+    if (note) note.textContent = 'Loading the builder…';
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var cut = ctl ? setTimeout(function () { ctl.abort(); }, window.ACL_BUILDER_LOAD_LIMIT_MS || LOAD_LIMIT_MS) : 0;
+    inflight[cid] = fetch(url(cid), { credentials: 'same-origin', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw new Error('builder-panel ' + r.status); return r.text(); })
+      .then(function (html) {
+        /* За время запроса панель могли построить другим путём — не ставим второй раз. */
+        if (d.hasAttribute('data-lazy-builder')) place(d, html);
+        delete failedIds[cid];
+        return true;
+      })
+      .catch(function () { failed(d, cid); return false; })
+      .then(function (ok) { if (cut) clearTimeout(cut); delete inflight[cid]; return ok; });
+    return inflight[cid];
+  }
+
+  function ensureAll() {
+    return Promise.all(lazyBoxes().map(function (d) { return ensure(d.id.replace(/^manage-builder-/, '')); }));
+  }
+
+  /* Строятся ли сейчас страны: Publish all и план проверки ждут их, чтобы ничего не пропустить. */
+  function settled() { return Promise.all(Object.keys(inflight).map(function (k) { return inflight[k]; })); }
+  function building() { return Object.keys(inflight).length > 0; }
+
+  /* Открытие деталей строит билдер. `toggle` не всплывает — слушаем в фазе захвата. */
+  document.addEventListener('toggle', function (e) {
+    var d = e.target;
+    if (d && d.matches && d.matches('details.manage-builder[data-lazy-builder]') && d.open) ensure(d.id.replace(/^manage-builder-/, ''));
+  }, true);
+
+  return { ensure: ensure, ensureAll: ensureAll, isLazy: isLazy, anyLazy: anyLazy, settled: settled, building: building,
+           failedWithDrafts: failedWithDrafts, say: say };
 })();
 </script>
 
@@ -10857,6 +11020,15 @@ window.cbTree = (function () {
     paint();
   }
 
+  /* ACL-2672: билдер страны, которую не открывали, строится по первому действию в ней. */
+  function whenBuilt(country, go) {
+    if (window.aclBuilderLazy && window.aclBuilderLazy.isLazy(country)) {
+      window.aclBuilderLazy.ensure(country).then(function (ok) {
+        if (ok) go(); else window.aclBuilderLazy.say([country], null);
+      });
+    } else go();
+  }
+
   function addCampaign(country, account) {
     var row = window.aclFindAccountRow ? window.aclFindAccountRow(country, account) : null;
     if (!row) return null;
@@ -10938,8 +11110,11 @@ window.cbTree = (function () {
           paint();
         });
     } else if (act === 'add-here') {
-      var madeHere = addCampaign(hit.dataset.country, hit.dataset.account);
-      if (madeHere && window.aclWarmAutoUser) window.aclWarmAutoUser(addCampaign.form, 'add', e.isTrusted);
+      var trustedHere = e.isTrusted;
+      whenBuilt(hit.dataset.country, function () {
+        var madeHere = addCampaign(hit.dataset.country, hit.dataset.account);
+        if (madeHere && window.aclWarmAutoUser) window.aclWarmAutoUser(addCampaign.form, 'add', trustedHere);
+      });
     } else if (act === 'connect' || act === 'connect-picked') {
       var picked = foot.querySelector('.cbd-pick-country');
       var country = act === 'connect-picked' ? (picked && picked.value) : hit.dataset.country;
@@ -10984,8 +11159,11 @@ window.cbTree = (function () {
       /* Вкладку не переключаем: ящик затем и сделан, чтобы не уходить с
          того, что читаешь. Блок аккаунта найдётся и в скрытой вкладке — на
          странице отрисованы все. */
-      var madePicked = addCampaign(countrySel.value, accountSel.value);
-      if (madePicked && window.aclWarmAutoUser) window.aclWarmAutoUser(addCampaign.form, 'add', e.isTrusted);
+      var trustedPicked = e.isTrusted, pickedCountry = countrySel.value, pickedAccount = accountSel.value;
+      whenBuilt(pickedCountry, function () {
+        var madePicked = addCampaign(pickedCountry, pickedAccount);
+        if (madePicked && window.aclWarmAutoUser) window.aclWarmAutoUser(addCampaign.form, 'add', trustedPicked);
+      });
     }
   });
 
@@ -11152,6 +11330,8 @@ window.cbTree = (function () {
   watch();
   /* Формы приезжают и после загрузки — страну могли подключить только что. */
   document.addEventListener('acl:viewchange', watch);
+  /* ACL-2672: билдер страны строится при первом открытии — его формы тоже под наблюдение. */
+  document.addEventListener('acl:builder-hydrated', function () { watch(); paint(); });
 
   paint();
   if (openId) openCampaign(openId);
@@ -11673,6 +11853,19 @@ window.cbMove = (function () {
             else { m.form = f; m.step = 1; m.filter = ''; renderMenu(); }
           } });
       });
+      /* ACL-2672: объявление можно перенести и в аккаунт страны, билдер которой ещё не строился.
+         Строится только выбранная страна, а не все сразу. */
+      if (m.kind === 'ad') $all(document, '.cb-acc-lazy').forEach(function (row) {
+        var panel = row.closest('.view-panel[data-country]'), cid = panel ? panel.dataset.country : '', label = row.dataset.accLabel;
+        if (!cid || !label) return;
+        item(label, { reason: '', sub: 'not opened yet', go: function () {
+          window.aclBuilderLazy.ensure(cid).then(function (ok) {
+            if (!ok) { window.aclBuilderLazy.say([cid], null); return; }
+            var f = forms().filter(function (x) { return x.dataset.cbdKey === cid + '|' + label; })[0];
+            if (f && menu === m) { m.form = f; m.step = 1; m.filter = ''; renderMenu(); }
+          });
+        } });
+      });
     } else if (m.step === 1) {
       $all(m.form, '.cb-slot').forEach(function (s) {
         var reason = formBusy(m.form) ? busyMsg(m.form) : (activeBuild(s) ? MSG_BUILDING : '');
@@ -11760,6 +11953,7 @@ window.cbMove = (function () {
     menu = { el: el, opener: btn, kind: n.kind, node: n.node, step: 0, filter: '' };
     document.addEventListener('mousedown', outside, true);
     renderMenu();
+
   }
   document.addEventListener('click', function (e) {
     var b = e.target.closest ? e.target.closest('.cbm-moveto, .cbm-grip') : null;
@@ -11815,6 +12009,11 @@ window.cbMove = (function () {
     var L = window.cbLayout;
     if (window.ACL_FB_BACKEND !== 'api') { toast(L.COPY_API_ONLY, { warn: true }); return; }
     if (!slot || activeBuild(slot)) { toast(MSG_BUILDING, { warn: true }); return; }
+    /* ACL-2672: целевой аккаунт может быть в стране, билдер которой ещё не строился. */
+    if (window.aclBuilderLazy) {
+      await window.aclBuilderLazy.ensureAll();      // сбой страны не держит окно: берём построенные
+      window.aclBuilderLazy.say(window.aclBuilderLazy.failedWithDrafts(), null);
+    }
     var srcForm = slot.closest('form'), srcAcct = cbFormAccount(srcForm);
     var cands = forms().filter(function (f) {
       var a = cbFormAccount(f);
@@ -20690,12 +20889,18 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     cbUpdateAdLabels(slot);
     cbUpdateName(slot);
   });
-  document.querySelectorAll('form[data-open-form]').forEach(function(form) {
-    form.addEventListener('submit', function() {
-      form.querySelectorAll('.cb-slot').forEach(function(slot) { cbUpdateAdCount(slot); });
-      cbUpdateCount(form);
+  function wireSubmit() {
+    document.querySelectorAll('form[data-open-form]').forEach(function(form) {
+      if (form._cbSubmitWired) return;       // ACL-2672: и формы страны, построенной позже
+      form._cbSubmitWired = true;
+      form.addEventListener('submit', function() {
+        form.querySelectorAll('.cb-slot').forEach(function(slot) { cbUpdateAdCount(slot); });
+        cbUpdateCount(form);
+      });
     });
-  });
+  }
+  wireSubmit();
+  document.addEventListener('acl:builder-hydrated', wireSubmit);
 })();
 
 // ── Preview & Publish ─────────────────────────────────────────────────
@@ -21061,6 +21266,8 @@ function cbDrawerScheduleCheck(form) {
 });
 function cbDrawerWatchChecks() {
   document.querySelectorAll('form.open-account-form').forEach(function(form) {
+    if (form._cbdDrawerWatched) return;     // ACL-2672: форму страны, построенной позже, добавляем без повторов
+    form._cbdDrawerWatched = true;
     cbDrawerScheduleCheck(form);
     new MutationObserver(function(records) {
       if (records.some(function(r) { return Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some(function(n) { return n.classList && (n.classList.contains('cb-slot') || n.classList.contains('cb-ad-row')); }); })) cbDrawerScheduleCheck(form);
@@ -21069,6 +21276,7 @@ function cbDrawerWatchChecks() {
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',cbDrawerWatchChecks);
 else cbDrawerWatchChecks();
+document.addEventListener('acl:builder-hydrated', cbDrawerWatchChecks);
 
 /* ── ACL-2118: окно подтверждения «Publish all» ─────────────────────────
  * Чистые помощники без обращения к странице: сгруппировать повторяющиеся
@@ -27457,6 +27665,24 @@ window.cwWorkbench = (function () {
 })();
 </script>
 {#- ACL-1812: состояние тёплых профилей в строках аккаунтов; всё остальное рисует сам файл. -#}
+<script>
+/* ACL-2672: Publish all и проверка плана не стартуют, пока достраиваются страны с черновиками —
+ * иначе их кампании не попали бы в отправку. Когда ничего не строится, вызов идёт как раньше, сразу. */
+['cbPublishAll', 'cbCheckPlan'].forEach(function (name) {
+  var orig = window[name];
+  if (typeof orig !== 'function' || !window.aclBuilderLazy) return;
+  window[name] = function () {
+    var self = this, args = arguments, L = window.aclBuilderLazy;
+    var retry = L.failedWithDrafts();          // прежний сбой — один повтор на это действие, без таймера
+    if (!L.building() && !retry.length) return orig.apply(self, args);
+    retry.forEach(function (cid) { L.ensure(cid); });
+    L.settled().then(function () {
+      orig.apply(self, args);
+      L.say(L.failedWithDrafts(), null);   // что не вошло
+    });
+  };
+});
+</script>
 <script src="/static/account_pages.js"></script>
 <script src="/static/account_pixels.js"></script>
 <script src="/static/account_landings.js"></script>
