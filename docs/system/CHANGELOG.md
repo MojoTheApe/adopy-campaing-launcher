@@ -1,5 +1,9 @@
 # System history
 
+## ACL-2672 — Light dashboard: a country's builder is built when it is opened — 2026-11-28
+
+The page no longer renders every country's builder at load: a country without saved drafts shows only its account rows, and its builder (`/builder-panel`) is built on first open, on the first action in it, or as soon as saved drafts exist for it. Drafts are never read from an unopened country as empty, so saving can only keep or add campaigns. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1672).
+
 ## ACL-2650 — Rejected ads on campaign, ad set and account rows — 2026-11-28
 
 Campaign and ad set rows show a neutral "N rejected" badge (tooltip names the ads and Meta's reason), the account row shows the total, "ads not read" appears when the ad level was not read, and clicking the Alerts header lists rows with rejected ads first. Information only: no account colour change, no publish block, no extra Graph calls.
