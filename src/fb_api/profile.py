@@ -149,6 +149,15 @@ def find_profile_dir(profile_id: str) -> Path | None:
     root = _mlx_home() / "profiles"
     if not root.is_dir() or not profile_id:
         return None
+    # ACL-2971: сначала обычные места (profiles/<ws>/<folder>/<id>, глубже не нужно) — полный
+    # rglob по тысячам папок профилей занимал секунды; он остаётся запасным путём.
+    for pattern in (f"*/*/{profile_id}", f"*/{profile_id}", profile_id):
+        try:
+            for path in root.glob(pattern):
+                if path.is_dir():
+                    return path
+        except OSError:
+            continue
     for path in root.rglob(profile_id):
         if path.is_dir():
             return path
@@ -203,8 +212,43 @@ def _arg_value(args: list, flag: str) -> str:
     return val
 
 
+def is_mimic_exe(exe: Any) -> bool:
+    """Тот же отбор, что в `local_debug_port`: Mimic/MLX по пути к exe (Windows) или macOS-правило."""
+    low = str(exe or "").lower().replace("\\", "/")
+    if sys.platform != "darwin":
+        return "mimic" in low or "/mlx/" in low
+    return bool(is_mimic_executable(exe))
+
+
+def with_mimic_details(proc: Any) -> dict | None:
+    """ACL-2971: `cmdline` и `create_time` читаются только у Mimic-процесса (у остальных не нужны).
+
+    Возвращает `info` процесса, дополненный этими полями; None — командная строка
+    не читается (AccessDenied / процесс пропал): такой процесс пропускается, как раньше.
+    Поля, уже лежащие в `info` (фикстуры, прежний обход), не перечитываются.
+    """
+    info = getattr(proc, "info", None)
+    if info is None:
+        info = {}
+    if "cmdline" not in info:
+        try:
+            info["cmdline"] = proc.cmdline()
+        except Exception:  # noqa: BLE001 — AccessDenied / NoSuchProcess / ZombieProcess
+            return None
+    if "create_time" not in info:
+        try:
+            info["create_time"] = proc.create_time()
+        except Exception:  # noqa: BLE001 — время не прочиталось: как при None раньше
+            info["create_time"] = None
+    try:
+        proc.info = info
+    except Exception:  # noqa: BLE001
+        pass
+    return info
+
+
 def local_debug_port(profile_id: str, *, process_iter: Callable[[], Iterable[Any]] | None = None,
-                     profile_dir: Path | str | None = None,
+                     profile_dir: Path | str | Callable[[], Path | str | None] | None = None,
                      accepting: Callable[[int], bool] = _accepting,
                      listens: Callable[[Any, int], bool] | None = None,
                      stopped_at: float | None = None) -> tuple[str, int | None]:
@@ -227,7 +271,9 @@ def local_debug_port(profile_id: str, *, process_iter: Callable[[], Iterable[Any
     pid = (profile_id or "").strip().lower()
     if not pid:
         return "none", None
-    want_dir = _norm(str(profile_dir)) if profile_dir else ""
+    # ACL-2971: папку профиля ищем только когда она нужна — у Mimic-браузера, чей
+    # --user-data-dir не оканчивается на profile_id (иначе сравнение по папке ничего не меняет).
+    want_dir: str | None = None
     if process_iter is None:
         try:
             import psutil  # type: ignore
@@ -235,7 +281,7 @@ def local_debug_port(profile_id: str, *, process_iter: Callable[[], Iterable[Any
             return "none", None  # нечем посмотреть — идём через MLX
 
         def process_iter():
-            return psutil.process_iter(["name", "exe", "cmdline", "create_time"])
+            return psutil.process_iter(["name", "exe"])
 
         def listens(proc, port):
             try:
@@ -250,12 +296,11 @@ def local_debug_port(profile_id: str, *, process_iter: Callable[[], Iterable[Any
     for proc in process_iter():
         try:
             info = getattr(proc, "info", None) or {}
-            exe = str(info.get("exe") or "").lower().replace("\\", "/")
             # Windows: прежнее условие; на macOS — по месту файла внутри MLX home.
-            if sys.platform != "darwin":
-                if "mimic" not in exe and "/mlx/" not in exe:
-                    continue
-            elif not is_mimic_executable(info.get("exe")):
+            if not is_mimic_exe(info.get("exe")):
+                continue
+            info = with_mimic_details(proc)
+            if info is None:
                 continue
             args = list(info.get("cmdline") or [])
             udd = _arg_value(args, "--user-data-dir")
@@ -264,8 +309,12 @@ def local_debug_port(profile_id: str, *, process_iter: Callable[[], Iterable[Any
             if any(isinstance(a, str) and a.startswith("--type=") for a in args):
                 continue  # renderer/gpu/utility/crashpad: не браузерный процесс
             nudd = _norm(udd)
-            if not ((want_dir and nudd == want_dir) or nudd.rsplit("/", 1)[-1] == pid):
-                continue
+            if nudd.rsplit("/", 1)[-1] != pid:
+                if want_dir is None:
+                    pd = profile_dir() if callable(profile_dir) else profile_dir
+                    want_dir = _norm(str(pd)) if pd else ""
+                if not (want_dir and nudd == want_dir):
+                    continue
             found_process = True
             created = info.get("create_time")
             survivor = (stopped_at is not None and isinstance(created, (int, float))
@@ -303,7 +352,7 @@ def probe_local(profile_id: str) -> tuple[str, int | None]:
         stopped_at = _stop_log.default().recent_stop_at(profile_id)
     except Exception:  # noqa: BLE001 — журнал не прочитался: как до правила
         stopped_at = None
-    return local_debug_port(profile_id, profile_dir=find_profile_dir(profile_id), stopped_at=stopped_at)
+    return local_debug_port(profile_id, profile_dir=lambda: find_profile_dir(profile_id), stopped_at=stopped_at)
 
 
 def _default_on_wait(text: str) -> None:
