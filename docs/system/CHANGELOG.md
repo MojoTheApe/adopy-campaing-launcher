@@ -1,5 +1,10 @@
 # System history
 
+## ACL-2638 — Header version badge compares with the latest release — 2026-11-28
+
+The header badge of a source build now shows the latest release name when equal, "+N tasks not in release" (tooltip lists ACL ids and titles) when ahead, "release <name> + ACL ids" for test builds with extra task branches, and "release unknown" when the release cannot be read; the `stage` comparison is gone.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1638).
+
 ## ACL-2650 — Rejected ads on campaign, ad set and account rows — 2026-11-28
 
 Campaign and ad set rows show a neutral "N rejected" badge (tooltip names the ads and Meta's reason), the account row shows the total, "ads not read" appears when the ad level was not read, and clicking the Alerts header lists rows with rejected ads first. Information only: no account colour change, no publish block, no extra Graph calls.
