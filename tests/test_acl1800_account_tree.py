@@ -221,7 +221,7 @@ def test_the_unread_account_says_so_inside_its_section_and_has_no_header():
       H.Fresh.row.listeners.click[0]({target: T({})}); await tick(10); out.fresh = H.Fresh.table.innerHTML;
       H.Acc.row.listeners.click[0]({target: T({})}); await tick(10); out.acc = H.Acc.table.innerHTML;
     """)
-    assert "No saved list yet. Expand this account" in out["fresh"] and "hc-heads" not in out["fresh"]
+    assert "No campaigns read yet for this account" in out["fresh"] and "hc-heads" not in out["fresh"]   # ACL-2640: one line, no table
     assert "hc-heads" in out["acc"] and 'class="hc-groups"' not in out["acc"]         # только строка заголовков колонок, без верхней полосы групп
 
 

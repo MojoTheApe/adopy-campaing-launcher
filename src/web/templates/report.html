@@ -2114,6 +2114,11 @@
     .aov-table td.acc .aov-accrow { display: inline-flex; align-items: flex-start; gap: 8px; vertical-align: middle; }
     .aov-table td.acc .aov-acc { display: flex; flex-direction: column; flex: 0 0 11rem; min-width: 0; }
     .aov-table td.acc .aov-act { color: var(--adopy-text-muted); font-size: var(--adopy-text-xs); font-variant-numeric: tabular-nums; }
+    /* ACL-2640: Open profile и строка его статуса остаются внутри ячейки аккаунта: переносятся под имя, длинный текст переносится, на колонки чисел не залезает. */
+    .aov-table td.acc .aov-accrow { display: flex; flex-wrap: wrap; max-width: 100%; min-width: 0; }
+    .aov-table td.acc .aov-acc { flex: 1 1 6rem; }
+    .aov-table td.acc .aov-acts { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+    .aov-table td.acc .aov-open-msg { display: block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     /* Хост таблицы кампаний нужен только как точка монтирования: без рамки и отступов он рисовался пустой скруглённой полосой над шапкой. */
     .aov .hc.hc-scoped.amap-campaigns { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; border-radius: 0; }
     .aov-table td.amap-list { color: var(--adopy-text-muted); } .aov-table td.amap-list .nodata, .aov-table td.amap-list .hc-snap { font-size: var(--adopy-text-sm); }
