@@ -449,10 +449,11 @@
           var queued = r.status_read === 'queued';
           var note = r.status_note ? ' ' + r.status_note : '';   // ACL-2649: running / paused / skipped, named
           // ACL-2640: a profile that was already open is not "Opened": the person is told where it is.
-          var opened = r.code === 'already_open' ? 'Already open in Multilogin - switch to its window.' : 'Opened.';
+          var lead = r.code === 'already_open' ? 'Already open in Multilogin - switch to its window.' : '';
+          var opened = lead || 'Opened.';
           homeFinish(btn, queued ? opened + ' Checking the account status…' + note
             : opened + ' The status was not read:' + (r.status_note ? note : ' ' + String(r.status_reason || 'it could not be queued').replace(/\.+$/, '') + '.'), !queued);
-          if (queued) homeAwaitStatus(btn, account, 0, before);
+          if (queued) homeAwaitStatus(btn, account, 0, before, lead);
           else homeRepaint(account);
           return;
         }
@@ -472,24 +473,26 @@
   }
 
   // Исход статус-чтения ждём только по локальной очереди (GET своего сервера), не по Meta.
-  function homeAwaitStatus(btn, account, tries, before) {
+  function homeAwaitStatus(btn, account, tries, before, lead) {
+    // ACL-2640: the final outcome keeps the "Already open ..." lead in front, so a later status line never hides where the window is.
+    function say(text, bad) { homeSay(btn, (lead ? lead + ' ' : '') + text, bad); }
     fetch('/account-refresh/state', { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (v) {
         var waiting = (v.queued || []).some(function (q) { return q.account === account; });
         if ((waiting || v.running) && tries < 45) {
-          setTimeout(function () { homeAwaitStatus(btn, account, tries + 1, before); }, 2000);
+          setTimeout(function () { homeAwaitStatus(btn, account, tries + 1, before, lead); }, 2000);
           return;
         }
         var gaveUp = (waiting || v.running);
         homeRepaint(account).then(function (ok) {
-          if (!ok) { homeSay(btn, 'Opened. Reload the page to see the new status.', true); return; }
-          if (gaveUp) { homeSay(btn, 'Still waiting for the read \u2014 it will update when the read runs.', false); return; }
+          if (!ok) { say(lead ? 'Reload the page to see the new status.' : 'Opened. Reload the page to see the new status.', true); return; }
+          if (gaveUp) { say('Still waiting for the read \u2014 it will update when the read runs.', false); return; }
           var note = homeStatusNote(before, homeReadMark(account), v, account);
-          homeSay(btn, note.text, note.bad);
+          say(note.text, note.bad);
         });
       })
-      .catch(function () { homeSay(btn, 'Opened. Reload the page to see the new status.', true); });
+      .catch(function () { say(lead ? 'Reload the page to see the new status.' : 'Opened. Reload the page to see the new status.', true); });
   }
 
   // Перерисовать состояние аккаунта на Home из свежего фрагмента /account-map: ячейку состояния

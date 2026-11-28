@@ -280,9 +280,9 @@ def test_already_open_profile_says_so_instead_of_opened(rig):
     _finish_open(srv, "already_open")
     pg = make()
     pg.locator(f'[data-aov-open="{ACC}"]').click()
-    pg.wait_for_function("(a) => document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg').textContent.includes('Already open')", arg=ACC, timeout=15000)
+    pg.wait_for_function("(a) => document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg').textContent.includes('Status updated')", arg=ACC, timeout=20000)   # the final outcome; the lead stays in front of it
     text = _open_text(pg)
-    assert text.startswith("Already open in Multilogin - switch to its window.") and "Opened" not in text
+    assert text.startswith("Already open in Multilogin - switch to its window. ") and "Opened" not in text
     tip = pg.evaluate("(a) => { const m = document.querySelector('[data-aov-open=' + JSON.stringify(a) + ']').parentNode.querySelector('.aov-open-msg'); return [m.title, m.textContent]; }", ACC)
     assert tip[0] == tip[1] and tip[0]          # the whole line is also the tooltip
     assert not pg.errors
