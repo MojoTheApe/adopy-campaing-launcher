@@ -28,7 +28,7 @@ def _run(cwd, *args):
 
 
 def _commit(repo, name, msg):
-    (repo / name).write_text(msg + "\n")
+    (repo / name).write_text(msg + "\n", encoding="utf-8")
     _run(repo, "add", name)
     _run(repo, "commit", "-q", "-m", msg)
 
@@ -291,3 +291,13 @@ def test_the_badge_template_has_no_stage_reference():
     block = src[a: src.index("</dl>", a)]
     assert "stage" not in block.lower()
     assert "STAGE ·" not in src and "not on stage" not in src
+
+
+def test_git_output_is_decoded_as_utf8_em_dash_and_cyrillic(repo):
+    _commit(repo, "b.txt", "ACL-2640 — Тест кириллицы")
+    _commit(repo, "c.txt", "[ACL-2641] Исправить — ошибку")
+    _main_moves_on(repo)
+    got = u._compare(TAG)
+    assert got["tasks"] == ["ACL-2640", "ACL-2641"]
+    assert "ACL-2640 — Тест кириллицы" in got["tooltip"]
+    assert "ACL-2641 — Исправить — ошибку" in got["tooltip"] or "ACL-2641 — Исправить" in got["tooltip"]

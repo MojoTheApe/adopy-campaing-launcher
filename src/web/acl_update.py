@@ -58,6 +58,8 @@ def _git(*args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
         cwd=str(_ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
     )
 
