@@ -383,6 +383,7 @@
     var m = homeMsg(btn);
     if (!m) return null;
     m.textContent = text || '';
+    m.title = text || '';          // ACL-2640: длинную строку статуса видно целиком по подсказке
     m.classList.toggle('warm-bad', !!bad);
     var old = m.parentNode.querySelector('.aov-open-reopen');
     if (old) old.remove();
@@ -447,8 +448,10 @@
         if (r.state === 'ok' || r.ok) {
           var queued = r.status_read === 'queued';
           var note = r.status_note ? ' ' + r.status_note : '';   // ACL-2649: running / paused / skipped, named
-          homeFinish(btn, queued ? 'Opened. Checking the account status…' + note
-            : 'Opened. The status was not read:' + (r.status_note ? note : ' ' + (r.status_reason || 'it could not be queued') + '.'), !queued);
+          // ACL-2640: a profile that was already open is not "Opened": the person is told where it is.
+          var opened = r.code === 'already_open' ? 'Already open in Multilogin - switch to its window.' : 'Opened.';
+          homeFinish(btn, queued ? opened + ' Checking the account status…' + note
+            : opened + ' The status was not read:' + (r.status_note ? note : ' ' + String(r.status_reason || 'it could not be queued').replace(/\.+$/, '') + '.'), !queued);
           if (queued) homeAwaitStatus(btn, account, 0, before);
           else homeRepaint(account);
           return;
