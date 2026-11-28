@@ -222,3 +222,30 @@ def test_page_size_and_node_count_at_load_drop_by_at_least_half(capsys):
             b_bytes, a_bytes, 100.0 * a_bytes / b_bytes, b_nodes, a_nodes, 100.0 * a_nodes / b_nodes))
     assert a_bytes * 2 <= b_bytes, "страница при загрузке не стала вдвое легче"
     assert a_nodes * 2 <= b_nodes, "узлов при загрузке не стало вдвое меньше"
+
+
+def test_a_country_with_upload_errors_is_rendered_in_full_with_the_errors():
+    """Ошибки /build-upload видны в самой форме: страна с ними не заглушка (F1)."""
+    from unittest.mock import MagicMock as _M
+    from test_web_drill import _enrich_country_overview
+
+    rep = _report(["Mexico", "Chile"], 1)
+    rep = {**rep, "countries": [dict(c) for c in rep["countries"]]}
+    _enrich_country_overview(rep)
+    g = web.templates.env.globals
+    g["lazy_builders"] = True
+    g["eager_builder_ids"] = []
+    try:
+        html = web.templates.env.get_template("report.html").render(
+            mlx_labels={}, request=_M(), report=rep, warnings=[], built_at="x",
+            upload_errors={"Chile": {"KLD_Chi_0": ["Add at least one campaign slot."]}},
+            account_preflight={}, account_preflight_json={}, ref_options={}, ref_options_json={},
+            account_alias_map_json={}, draft_status={}, fb_backend="rpa")
+    finally:
+        g.pop("lazy_builders", None)
+        g.pop("eager_builder_ids", None)
+    assert "Add at least one campaign slot." in html and "Cannot build upload" in html
+    chile = html[html.index('id="manage-builder-chile"'):]
+    assert "data-lazy-builder" not in chile[: chile.index(">")]
+    mexico = html[html.index('id="manage-builder-mexico"'):]
+    assert "data-lazy-builder" in mexico[: mexico.index(">")], "страна без ошибок должна остаться заглушкой"

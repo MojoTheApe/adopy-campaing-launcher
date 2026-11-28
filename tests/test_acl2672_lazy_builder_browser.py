@@ -60,6 +60,7 @@ class Profile:
         self.html = _render(rep, lazy=True, eager=eager)
         self.panel = panel                  # 'ok' | 'fail' | {cid: 'fail'}
         self.panel_hits: list[str] = []
+        self.hung: list = []
         self.keep_posts: list[dict] = []
         self.jobs_posts: list[dict] = []
         self.errors: list[str] = []
@@ -83,6 +84,9 @@ class Profile:
             cid = dict(p.split("=", 1) for p in url.query.split("&") if "=" in p).get("country", "")
             self.panel_hits.append(cid)
             country = next((c for c in self.rep["countries"] if web._anchor_slug(c["country"]) == cid), None)
+            if self._panel_mode(cid) == "hang":
+                self.hung.append(r)          # не отвечаем никогда
+                return
             if self._panel_mode(cid) == "fail" or country is None:
                 r.fulfill(status=503, body="down")
             else:
@@ -353,3 +357,67 @@ def test_a_country_without_drafts_stays_unbuilt_after_load(make):
     p.wait_for_timeout(500)
     assert prof.panel_hits == [], "страну без черновиков построили без повода"
     assert p.evaluate("document.querySelectorAll('form.open-account-form').length") == 0
+
+
+# ── fix round 1: сбой или зависание загрузки не замораживает страницу ────
+
+def test_a_hung_load_gives_up_and_says_so_on_that_country_only(make):
+    prof = make(eager=[], panel={"chile": "hang"})
+    prof.ctx.add_init_script("window.ACL_BUILDER_LOAD_LIMIT_MS = 600;")
+    p = prof.open()
+    p.evaluate("document.getElementById('manage-builder-chile').open = true")
+    p.wait_for_function(
+        "document.querySelector('#manage-builder-chile .empty-hint').textContent.indexOf(\"Could not load this country's builder. Open it again to retry.\") === 0",
+        timeout=5000)
+    assert p.evaluate("aclBuilderLazy.building()") is False, "зависший запрос остался в работе"
+    # другая страна по-прежнему строится
+    p.evaluate("aclBuilderLazy.ensure('mexico')")
+    p.wait_for_function("document.querySelectorAll('#manage-builder-mexico form.open-account-form').length === 1")
+    assert "Could not load" not in p.evaluate("document.getElementById('manage-builder-mexico').textContent")
+    # повтор — при следующем открытии: теперь страна отвечает
+    prof.panel = "ok"
+    p.evaluate("aclBuilderLazy.ensure('chile')")
+    p.wait_for_function("document.querySelectorAll('#manage-builder-chile form.open-account-form').length === 1")
+
+
+def test_publish_all_goes_on_without_a_country_that_failed_and_names_it(make):
+    before = _two_profiles_drafts(make)
+    prof = make(eager=[], panel={"chile": "fail"})
+    p = prof.open()
+    p.wait_for_function("document.querySelectorAll('.cb-slot').length === 1", timeout=8000)
+    p.evaluate("cbDrawer.open()")
+    p.wait_for_function("document.querySelectorAll('.cbd-camp').length === 1")
+    p.wait_for_function("Array.from(document.querySelectorAll('.cb-slot')).every(s => s._drawerResult && s._drawerResult.state === 'ok')",
+                        timeout=15000)
+    p.locator(".cbd-publish-all").click()
+    p.locator("#sfc-ok").click()
+    _until(lambda: len(prof.jobs_posts) >= 1, p, timeout_s=15)
+    p.wait_for_timeout(500)
+    assert [f["account_label"] for f in prof.jobs_posts] == ["Demo"]
+    assert "Not included: Chile" in p.evaluate("document.body.innerText")
+    # черновики упавшей страны не тронуты
+    assert _campaigns_on_server().get("chile|Other") == before["chile|Other"]
+
+
+def test_move_to_menu_builds_only_the_chosen_country(make):
+    seed = make(eager=["mexico"])
+    sp = seed.open()
+    _build(sp, "mexico", "Demo", "Gold")          # черновик только у Mexico
+    _until(lambda: _total(_campaigns_on_server()) == 1, sp)
+    seed.close()
+    prof = make(eager=["mexico"])
+    p = prof.open()
+    p.wait_for_function("document.querySelectorAll('.cb-slot').length >= 1", timeout=8000)
+    p.wait_for_timeout(800)
+    prof.panel_hits.clear()
+    assert p.evaluate("aclBuilderLazy.isLazy('chile')") is True
+    p.evaluate("cbDrawer.open()")
+    p.wait_for_function("document.querySelectorAll('.cbd-camp').length >= 1")
+    p.evaluate("cbTree.open(document.querySelector('.cb-slot').dataset.cbdId)")
+    p.wait_for_function("document.querySelector('.cb-in-drawer .cbm-moveto[data-cbm=\"ad\"]')")
+    p.locator('.cb-in-drawer .cbm-moveto[data-cbm="ad"]').first.evaluate("b => b.click()")
+    expect(p.locator(".cbm-menu")).to_contain_text("not opened yet")
+    assert prof.panel_hits == [], "меню построило страны, которых никто не выбирал"
+    p.locator(".cbm-menu").get_by_text("Other").click()
+    p.wait_for_function("document.querySelectorAll('#manage-builder-chile form.open-account-form').length === 1")
+    assert prof.panel_hits == ["chile"]
