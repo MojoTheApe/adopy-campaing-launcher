@@ -130,3 +130,9 @@ def test_warm_open_keeps_the_code_not_start_failed():
     # путь `except ProfileError` отдаёт её код как есть (а не `start_failed`)
     assert "code = getattr(exc, \"code\", \"\") or \"profile_error\"" in src
     assert "_result(False, msg, code)" in src
+
+
+def test_auto_warm_chip_maps_mlx_not_running():
+    from src.web import warm_api
+    assert warm_api._WARM_CODES["mlx_not_running"] == "mlx_not_running"
+    assert "not running" in warm_api.REFUSAL_TEXT["mlx_not_running"]
