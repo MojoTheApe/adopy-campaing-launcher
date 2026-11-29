@@ -941,31 +941,30 @@ class WarmRegistry:
 
     # -- открыть профили на сегодня
     def open_one(self, label: str, entry: Any, *, job_id: str = "", cancelled: Callable[[], bool] = lambda: False,
-                 after: Callable[[dict], None] | None = None) -> dict:
+                 timer_out: list | None = None) -> dict:
         """Поднять один профиль с автоматизацией. Ответ — `{ok, state, message, code, started}`.
 
         ACL-2822: на каждое открытие одно событие `profile.open` (исход и секунды по шагам).
-        ACL-2972: `after(result)` — действия экрана после открытия (взгляд на вкладку, очередь статуса) идут
-        внутри того же замера, чтобы их секунды попали в то же событие. Его сбой открытие не роняет.
+        ACL-2972: с `timer_out` событие не пишется здесь: замер и исход кладутся в список, а событие пишет
+        вызывающий (`open_many`) после действий экрана (взгляд на вкладку, очередь статуса).
         """
         from src.fb_api import open_timing
 
         slot = (getattr(entry, "multilogin_instance", "") or "A").strip().upper() or "A"
         timer = open_timing.OpenTimer(label, slot, "warm")
         outcome = "error"
+        deferred = False
         try:
             with open_timing.activate(timer):
                 result = self._open_one(label, entry, job_id=job_id, cancelled=cancelled)
             outcome = str(result.get("code") or "") if isinstance(result, dict) else "error"
-            if after is not None:
-                with open_timing.activate(timer):
-                    try:
-                        after(result)
-                    except Exception:  # noqa: BLE001
-                        pass
+            if timer_out is not None:
+                timer_out.append((timer, outcome))
+                deferred = True
             return result
         finally:
-            timer.emit(outcome)
+            if not deferred:
+                timer.emit(outcome)
 
     def _open_one(self, label: str, entry: Any, *, job_id: str = "", cancelled: Callable[[], bool] = lambda: False) -> dict:
         pid = (getattr(entry, "profile_id", "") or "").strip()
@@ -1087,7 +1086,7 @@ class WarmRegistry:
                 if refusal:
                     return refusal
                 try:
-                    _open_note("attempt", attempt)   # ACL-2972
+                    _open_note("start_attempt", attempt)   # ACL-2972
                     with _open_step("start_profile"):   # ACL-2822: the retry adds to the same step, one event per open
                         opened = self._start_profile(pid, folder, instance)
                     turn_kept = bool(getattr(opened, "started_now", False))
@@ -1384,6 +1383,7 @@ class WarmRegistry:
         как только позволяет потолок мест. Не больше одного профиля за раз."""
         results: dict[str, dict] = {}
         from src.fb_api import mlx_session as _mlx
+        from src.fb_api import open_timing
 
         # ACL-1826: пачка = это задание. После потери общей сессии слота B остальные B-старты
         # пропускаются с той же причиной (слот A идёт дальше).
@@ -1394,24 +1394,27 @@ class WarmRegistry:
                 break
             slot = (getattr(entry, "multilogin_instance", "") or "A").strip().upper() or "A"
             skip = _mlx.refusal(batch, slot, label)
+            held: list = []   # ACL-2972: замер этого открытия (пусто у пропущенного)
             if skip:
                 res = _result(False, skip["message"], skip["code"], skipped=True)
             else:
                 with _mlx.scope(account=label, batch=batch):
-                    handled: list[bool] = []
-
-                    def after(r: dict, _label: str = label) -> None:
-                        handled.append(True)
-                        if on_result is not None:
-                            on_result(_label, r)
-
-                    res = self.open_one(label, entry, job_id=job_id, cancelled=cancelled, after=after)
+                    res = self.open_one(label, entry, job_id=job_id, cancelled=cancelled, timer_out=held)
             results[label] = res
-            if on_result is not None and not handled:
-                try:
-                    on_result(label, res)
-                except Exception:
-                    pass
+            try:
+                if on_result is not None:
+                    try:
+                        if held:
+                            # ACL-2972: только взгляд на вкладку и очередь статуса идут в замер этого открытия.
+                            with open_timing.activate(held[0][0]):
+                                on_result(label, res)
+                        else:
+                            on_result(label, res)
+                    except Exception:
+                        pass
+            finally:
+                for timer, outcome in held:
+                    timer.emit(outcome)
         return results
 
     # -- закрыть профили (только поднятые дешбордом)

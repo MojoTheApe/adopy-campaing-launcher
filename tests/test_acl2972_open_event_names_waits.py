@@ -15,9 +15,9 @@ from src.fb_api import launch, mlx_session, open_timing, stop_log, warm
 from src.fb_api import profile as prof
 from src.meta_campaign_agent.multilogin_launcher import MultiloginLauncherError, StartedProfile
 
-PID = "550e8400-e29b-41d4-a716-446655440000"
+PID = "profile-fake-id"
 REAL_TIMER = open_timing.OpenTimer
-FOLDER = "f0f0f0f0-1111-4222-8333-444455556666"
+FOLDER = "folder-fake-id"
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def test_warm_open_names_every_wait_and_they_add_up(events, clock, quiet, monkey
     assert {"memory_wait", "start_turn", "slot_wait", "lease", "register"} <= set(steps)
     assert steps["memory_wait"] == 3.0 and steps["start_turn"] == 4.0 and steps["slot_wait"] == 2.0
     assert steps["lease"] == 1.0 and steps["register"] == 0.5 and steps["start_profile"] == 7.0
-    assert payload["first_look"] == "none" and payload["attempt"] == 1
+    assert payload["first_look"] == "none" and payload["start_attempt"] == 1
     assert abs(sum(steps.values()) - payload["total_s"]) <= 0.05 * payload["total_s"]
 
 
@@ -156,7 +156,7 @@ def test_failed_start_records_mlx_status_and_error_code(events, clock, quiet):
             _open_profile(_FolderLauncher(clock, fail=err))
     timer.emit("start_failed")
     payload = events[-1][1]
-    assert payload["mlx_status"] == 500 and payload["mlx_error"] == "SERVER_BUSY" and payload["attempt"] == 1
+    assert payload["mlx_status"] == 500 and payload["mlx_error"] == "SERVER_BUSY" and payload["mlx_attempt"] == 1
 
 
 def test_first_look_stays_the_first_and_payload_has_no_ids(events, clock, quiet):
@@ -213,3 +213,22 @@ def test_nested_steps_are_not_counted_twice():
             t[0] += 2
         t[0] += 1
     assert timer.steps == {"outer": 2.0, "inner": 2.0}
+
+
+def test_every_account_gets_one_on_result_in_order_skipped_or_not(events, monkeypatch):
+    reg = warm.WarmRegistry.__new__(warm.WarmRegistry)
+    reg._scan = lambda ids: {ids[0]: ("port", 7001)}
+    reg._adopt = lambda label, pid, port: warm._result(True, "ok", "already_open")
+    reg._wall = lambda: 1.0
+    monkeypatch.setattr(warm, "_proxy_refusal", lambda *a: "")
+    skipped = {"S1", "S3", "S5"}
+    monkeypatch.setattr(mlx_session, "begin_batch", lambda b: None)
+    monkeypatch.setattr(mlx_session, "refusal",
+                        lambda batch, slot, label: {"message": "lost", "code": "mlx_session"} if label in skipped else None)
+    labels = ["S1", "A2", "S3", "A4", "S5"]   # skipped first, middle and last
+    seen = []
+    items = [(l, SimpleNamespace(profile_id=PID, folder_id="F", multilogin_instance="B")) for l in labels]
+    results = reg.open_many(items, on_result=lambda l, r: seen.append((l, bool(r.get("skipped")))))
+    assert [l for l, _ in seen] == labels and list(results) == labels
+    assert [s for _, s in seen] == [True, False, True, False, True]
+    assert len([e for e in events if e[0] == "profile.open"]) == 2

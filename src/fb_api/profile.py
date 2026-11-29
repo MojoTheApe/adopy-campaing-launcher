@@ -625,7 +625,7 @@ def _start_with_one_retry(launcher: Any, profile_id: str, folder_id: str, instan
             with _launch.pacer().slot() as pace:
                 started = launcher.start_profile(folder_id or None, profile_id, headless=False)
         except Exception as exc:  # noqa: BLE001 — MLX/сеть: узнаём 403 потери сессии и вход в прокси
-            _note("attempt", attempt)   # ACL-2972
+            _note("mlx_attempt", attempt)   # ACL-2972
             _note("mlx_status", getattr(exc, "status", None))
             _note("mlx_error", str(getattr(exc, "error_code", "") or ""))
             text, code = _mlx.humanize(exc, instance, _mlx.current_account())
@@ -643,7 +643,7 @@ def _start_with_one_retry(launcher: Any, profile_id: str, folder_id: str, instan
                 _mlx.note_started(instance)   # ACL-2668: сессия MLX слота жива
                 return None, port, True
             continue
-        _note("attempt", attempt)   # ACL-2972
+        _note("mlx_attempt", attempt)   # ACL-2972
         _launch.record_start(ok=True, took_s=time.monotonic() - began, attempt=attempt, pace=pace)
         _mlx.note_started(instance)   # ACL-2668: сессия MLX слота жива — защёлку пачек снять
         return started, None, attempt == 2
