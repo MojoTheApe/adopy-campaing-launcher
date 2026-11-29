@@ -683,11 +683,12 @@ def _start_with_one_retry(launcher: Any, profile_id: str, folder_id: str, instan
                 started = launcher.start_profile(folder_id or None, profile_id, headless=False)
         except Exception as exc:  # noqa: BLE001 — MLX/сеть: узнаём 403 потери сессии и вход в прокси
             _note("mlx_attempt", attempt)   # ACL-2972
-            _note("mlx_status", getattr(exc, "status", None))
-            _note("mlx_error", str(getattr(exc, "error_code", "") or ""))
+            fields = _launch.mlx_failure_fields(exc)   # ACL-2973: только коды MLX, без текста
+            _note("mlx_status", fields.get("mlx_status"))
+            _note("mlx_error", fields.get("mlx_error", ""))
             text, code = _mlx.humanize(exc, instance, _mlx.current_account())
             _launch.record_start(ok=False, took_s=time.monotonic() - began, attempt=attempt,
-                                 pace=pace, error=exc, code=code)
+                                 pace=pace, error=exc, code=code, slot=instance)
             if code:
                 raise ProfileError(text, code=code) from exc
             if attempt == 2 or not _launch.is_launcher_connection_error(exc):
@@ -696,12 +697,12 @@ def _start_with_one_retry(launcher: Any, profile_id: str, folder_id: str, instan
             port = _adopt_after_abort(profile_id, local_probe, sleep)
             if port:
                 _launch.record_start(ok=True, took_s=time.monotonic() - began, attempt=attempt,
-                                     pace=pace, adopted=True)
+                                     pace=pace, adopted=True, slot=instance)
                 _mlx.note_started(instance)   # ACL-2668: сессия MLX слота жива
                 return None, port, True
             continue
         _note("mlx_attempt", attempt)   # ACL-2972
-        _launch.record_start(ok=True, took_s=time.monotonic() - began, attempt=attempt, pace=pace)
+        _launch.record_start(ok=True, took_s=time.monotonic() - began, attempt=attempt, pace=pace, slot=instance)
         _mlx.note_started(instance)   # ACL-2668: сессия MLX слота жива — защёлку пачек снять
         return started, None, attempt == 2
     raise AssertionError("unreachable")
