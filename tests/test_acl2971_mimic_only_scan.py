@@ -141,7 +141,7 @@ def test_scan_local_walks_with_name_and_exe_only(monkeypatch):
         status="LISTEN", laddr=types.SimpleNamespace(port=63405))]
     attrs = []
     _fake_psutil(monkeypatch, plain + [mine], attrs)
-    monkeypatch.setattr(prof, "find_profile_dir", lambda pid: None)
+    monkeypatch.setattr(prof, "find_profile_dir_fast", lambda pid: None)
     out = warm.scan_local([PID, OTHER])
     assert attrs == [["name", "exe"]]
     assert all(p.cmdline_calls == 0 for p in plain)
@@ -158,7 +158,7 @@ def test_scan_local_skips_unreadable_and_keeps_going(monkeypatch):
     mine = LazyProc(MIMIC, _args(PID))
     attrs = []
     _fake_psutil(monkeypatch, [blind, denied, mine], attrs)
-    monkeypatch.setattr(prof, "find_profile_dir", lambda pid: None)
+    monkeypatch.setattr(prof, "find_profile_dir_fast", lambda pid: None)
     assert warm.scan_local([PID])[PID] == ("no_port", None)
 
 

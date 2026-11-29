@@ -2373,7 +2373,7 @@ def scan_local(profile_ids: list[str]) -> dict[str, tuple[str, int | None]]:
         try:
             # Браузер, переживший нашу недавнюю остановку, — "closing", а не порт.
             out[pid] = _fb_profile.local_debug_port(
-                pid, process_iter=lambda: procs, profile_dir=lambda pid=pid: _fb_profile.find_profile_dir(pid),
+                pid, process_iter=lambda: procs, profile_dir=lambda pid=pid: _fb_profile.find_profile_dir_fast(pid),
                 listens=listens, stopped_at=_stop_log.default().recent_stop_at(pid))
         except Exception:
             out[pid] = ("unknown", None)

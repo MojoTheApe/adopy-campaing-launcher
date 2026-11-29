@@ -144,8 +144,12 @@ def _mlx_home() -> Path:
     return Path(os.environ.get("MLX_HOME", str(Path.home() / "mlx")))
 
 
-def find_profile_dir(profile_id: str) -> Path | None:
-    """Папка профиля в `~/mlx/profiles/…/<profile_id>` (как `browser._find_mlx_profile_dir`)."""
+def find_profile_dir(profile_id: str, *, walk: bool = True) -> Path | None:
+    """Папка профиля в `~/mlx/profiles/…/<profile_id>` (как `browser._find_mlx_profile_dir`).
+
+    ACL-2980: `walk=False` — только известная раскладка, без запасного `rglob` по всем папкам
+    (у чужого открытого Mimic и без своей папки он шёл ~11 с).
+    """
     root = _mlx_home() / "profiles"
     if not root.is_dir() or not profile_id:
         return None
@@ -158,10 +162,17 @@ def find_profile_dir(profile_id: str) -> Path | None:
                     return path
         except OSError:
             continue
+    if not walk:
+        return None
     for path in root.rglob(profile_id):
         if path.is_dir():
             return path
     return None
+
+
+def find_profile_dir_fast(profile_id: str) -> Path | None:
+    """ACL-2980: только известная раскладка, без `rglob` (для сверки с `--user-data-dir` чужих Mimic)."""
+    return find_profile_dir(profile_id, walk=False)
 
 
 def _long_path(value: str) -> str:
@@ -352,7 +363,8 @@ def probe_local(profile_id: str) -> tuple[str, int | None]:
         stopped_at = _stop_log.default().recent_stop_at(profile_id)
     except Exception:  # noqa: BLE001 — журнал не прочитался: как до правила
         stopped_at = None
-    return local_debug_port(profile_id, profile_dir=lambda: find_profile_dir(profile_id), stopped_at=stopped_at)
+    return local_debug_port(profile_id, profile_dir=lambda: find_profile_dir_fast(profile_id),
+                            stopped_at=stopped_at)
 
 
 def _default_on_wait(text: str) -> None:
