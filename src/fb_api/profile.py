@@ -439,7 +439,7 @@ def open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
             opened = _open_profile(profile_id, folder_id, instance, on_wait=on_wait,
                                    launcher_factory=launcher_factory, local_probe=local_probe,
                                    sleep=sleep, closing_wait_s=closing_wait_s)
-        outcome = "started" if getattr(opened, "started_now", False) else "already_open"
+        outcome = "started" if getattr(opened, "started_now", False) else "adopted"
         return opened
     except ProfileError as exc:
         outcome = exc.code or "profile_error"

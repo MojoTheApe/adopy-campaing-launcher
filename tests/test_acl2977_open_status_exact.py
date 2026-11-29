@@ -38,3 +38,15 @@ def test_other_refusals_are_not_touched(monkeypatch):
 
 def test_adopted_counts_as_a_successful_open_for_auto_warm():
     assert "adopted" in warm_api._OK_CODES and "already_open" in warm_api._OK_CODES and "started" in warm_api._OK_CODES
+
+
+def test_profile_open_event_outcome_is_adopted_for_an_attached_profile(monkeypatch):
+    # The event outcome matches the row: a running profile that was only attached is "adopted".
+    from types import SimpleNamespace
+    from src.fb_api import profile as prof
+
+    events = []
+    monkeypatch.setattr(open_timing.OpenTimer, "emit", lambda self, outcome: events.append(outcome))
+    monkeypatch.setattr(prof, "_open_profile", lambda *a, **k: SimpleNamespace(started_now=False))
+    prof.open_profile("p", "f", "A")
+    assert events == ["adopted"]
