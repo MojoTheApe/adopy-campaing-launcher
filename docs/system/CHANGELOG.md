@@ -1,5 +1,10 @@
 # System history
 
+## ACL-2984 — Stable ACL-2640 zero-campaigns row test — 2026-11-29
+
+The test now waits for the row's final status text before checking the one-line layout, instead of reading it before it settled.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1984).
+
 ## ACL-2972 — Open profile event names every wait — 2026-11-29
 
 The per-open `profile.open` event now names memory wait, start turn, slot wait, lease, folder lookup, MLX start, register and the tab-lock/status-queue looks, plus the first local look, the start attempt and, on a failed start, the MLX status and error code. Clocks only; no new calls or waits.
