@@ -90,7 +90,7 @@ class _Direct:
     def __init__(self, world):
         self.world = world
 
-    def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False):
+    def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False, multilogin_instance=""):
         if self.world.automation.get(profile_id):
             self.world.ev.append(("attach", profile_id))
             return SimpleNamespace(page=_Page(self.world, profile_id, **self.world.page_kw),
@@ -369,7 +369,7 @@ def test_read_all_with_closed_profiles_respects_the_slots(monkeypatch, tmp_path,
                             queued=threading.Event())
 
     class Direct:
-        def attach_existing_only(self, profile_id, udd, *, new_page=False):
+        def attach_existing_only(self, profile_id, udd, *, new_page=False, multilogin_instance=""):
             return None
 
         def profile_is_running(self, udd, profile_id=""):
