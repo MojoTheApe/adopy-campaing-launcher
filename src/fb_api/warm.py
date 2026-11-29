@@ -157,6 +157,8 @@ MEMORY_GRACE_POLL_S = 1.5
 #: ACL-2262: сколько ждём, пока профиль, который только что закрывали, отпустят (и как часто смотрим).
 CLOSE_WAIT_S = 120.0
 CLOSE_POLL_S = 3.0
+#: ACL-2975: локальный просмотр процесса закрывающегося профиля — раз в секунду (дёшево: без MLX и Meta); бюджет CLOSE_WAIT_S прежний.
+CLOSING_LOOK_S = 1.0
 SETTLE_ENV = "ACL_WARM_SETTLE_S"
 DEFAULT_SETTLE_S = 90.0
 #: ACL-2283. "Busy" machine = CPU at or above this share, or other profiles still warming up. Used for patient
@@ -995,7 +997,8 @@ class WarmRegistry:
             # ACL-2262: the previous job has just closed this profile; starting before Multilogin has
             # released it ends in "can't lock profile". Wait (bounded, one local look every few seconds,
             # no network) until it is gone, then start.
-            kind = self._wait_until_closed(pid, cancelled)
+            with _open_step("closing_wait"):   # ACL-2975
+                kind = self._wait_until_closed(pid, cancelled)
             waited_close = kind == "none"
             if kind != "none":
                 return _result(False, f"The {label} profile is still closing in Multilogin; nothing was "
@@ -1171,11 +1174,11 @@ class WarmRegistry:
         return "ok"
 
     def _wait_until_closed(self, pid: str, cancelled: Callable[[], bool]) -> str:
-        """Local process look every `CLOSE_POLL_S` until the profile is gone (`none`) or the wait ends."""
+        """Local process look every `CLOSING_LOOK_S` until the profile is gone (`none`) or the wait ends."""
         deadline = self._mono() + CLOSE_WAIT_S
         kind = "closing"
         while kind == "closing" and not cancelled() and self._mono() < deadline:
-            self._sleep(CLOSE_POLL_S)
+            self._sleep(CLOSING_LOOK_S)
             kind = self._scan([pid]).get(pid, ("unknown", None))[0]
         return kind
 

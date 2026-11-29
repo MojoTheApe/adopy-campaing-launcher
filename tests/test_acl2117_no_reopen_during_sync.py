@@ -125,7 +125,7 @@ def test_mlx_remembering_the_old_port_is_asked_again_after_the_wait(world, monke
 # --- item 3: "closing" waits, it does not fail ------------------------------------------
 
 def test_an_action_on_a_closing_profile_waits_then_runs(world):
-    states = iter([("closing", 63405)] * 7 + [("none", None)])    # 14 s, more than the old 6 s
+    states = iter([("closing", 63405)] * 14 + [("none", None)])    # 14 s, more than the old 6 s (1 s looks since ACL-2975)
     launcher = _Launcher()
     opened = _open(launcher, probe=lambda pid: next(states), clock=world.clock)
     assert launcher.calls == 1 and opened.port == "7001"

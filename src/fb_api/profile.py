@@ -41,7 +41,7 @@ from src.fb_api import launch as _launch
 #: ACL-2117: столько же, сколько ждёт остановка (ACL-2095 п. 8c), — не 6 с: процесс
 #: остановленного профиля живёт дольше, и действие в это окно раньше падало.
 CLOSING_WAIT_S = _launch.STOP_GONE_WAIT_S
-CLOSING_POLL_S = 2.0
+CLOSING_POLL_S = 1.0   # ACL-2975: просмотр процесса локальный и дешёвый — смотрим раз в секунду, бюджет CLOSING_WAIT_S прежний
 CLOSING_WAIT_MESSAGE = "Waiting for the profile to finish closing"
 
 
@@ -482,11 +482,12 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
     # Профиль закрывается: несколько секунд ждём, что порт пропадёт вместе с
     # процессом (тогда идём в MLX) или оживёт; потом отказ, ничего не трогаем.
     waited = 0.0
-    while kind == "closing" and waited < closing_wait_s:
-        (on_wait or _default_on_wait)(CLOSING_WAIT_MESSAGE)
-        sleep(CLOSING_POLL_S)
-        waited += CLOSING_POLL_S
-        kind, local_port = local_probe(profile_id)
+    with _step("closing_wait"):   # ACL-2975: ожидание закрытия — отдельный шаг события profile.open
+        while kind == "closing" and waited < closing_wait_s:
+            (on_wait or _default_on_wait)(CLOSING_WAIT_MESSAGE)
+            sleep(CLOSING_POLL_S)
+            waited += CLOSING_POLL_S
+            kind, local_port = local_probe(profile_id)
     if waited:
         (on_wait or _default_on_wait)("")
     if kind == "closing":
@@ -659,10 +660,11 @@ def _adopt_after_abort(profile_id: str, local_probe: Callable[[str], tuple[str, 
     """
     kind, port = local_probe(profile_id)
     waited = 0.0
-    while kind in ("closing", "no_port") and waited < CLOSING_WAIT_S:
-        sleep(CLOSING_POLL_S)
-        waited += CLOSING_POLL_S
-        kind, port = local_probe(profile_id)
+    with _step("closing_wait"):   # ACL-2975
+        while kind in ("closing", "no_port") and waited < CLOSING_WAIT_S:
+            sleep(CLOSING_POLL_S)
+            waited += CLOSING_POLL_S
+            kind, port = local_probe(profile_id)
     if kind == "port" and port:
         return int(port)
     if kind in ("closing", "no_port"):
