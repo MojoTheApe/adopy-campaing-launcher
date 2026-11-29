@@ -1,5 +1,10 @@
 # System history
 
+## ACL-2972 — Open profile event names every wait — 2026-11-29
+
+The per-open `profile.open` event now names memory wait, start turn, slot wait, lease, folder lookup, MLX start, register and the tab-lock/status-queue looks, plus the first local look, the start attempt and, on a failed start, the MLX status and error code. Clocks only; no new calls or waits.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1972).
+
 ## ACL-2978 — Read open checks the proxy only in the account's own Multilogin slot — 2026-11-28
 
 Reads now ask the proxy gate about the account's own slot (A or B) instead of both, saving one request on a gate cache miss for slot B profiles; an account with no known slot still asks both.
