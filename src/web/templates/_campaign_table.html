@@ -74,6 +74,10 @@
     box-shadow: var(--adopy-shadow-sm); min-width: 0; overflow: hidden; }
   .hc-top { overflow-x: auto; overflow-y: hidden; height: 14px; border-bottom: 1px solid var(--adopy-border); }
   .hc-top > div { height: 1px; }
+  /* ACL-2640: аккаунт без прочитанных кампаний — одна строка вместо пустой таблицы: ни колонок, ни полос прокрутки. */
+  .hc-frame[data-empty="1"] .hc-top { display: none !important; }
+  .hc-frame[data-empty="1"] .hc-scroll { overflow: hidden; }
+  .hc-table.hc-none { table-layout: auto; }
   .hc-scroll { position: relative; overflow: auto; max-height: min(70vh, 720px); min-width: 0; }
   /* Тени «там есть ещё колонки» — только на двух краях: у правого края закреплённого блока (тень самих закреплённых ячеек,
      она не может оказаться в другом месте) и у правого края видимой области (`::after` рамки). Никаких наложений
@@ -122,7 +126,7 @@
   .hc-band-in .hc-spacer { flex: 1 1 0; }
   .hc-band-in button { min-height: 26px; padding: 0 0.5rem; font-size: 0.75rem; }
   .hc-msg td { height: 40px; color: var(--adopy-text-muted); background: var(--adopy-surface-subtle); padding: 0; }
-  .hc-msg .hc-band-in { white-space: normal; }
+  .hc-msg .hc-band-in { white-space: normal; overflow-wrap: anywhere; }
   .hc-msg.hc-bad .hc-band-in { color: var(--adopy-danger); }
   .hc-msg.hc-warn .hc-band-in { color: var(--adopy-warning); }
   .hc-id { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 8px 4px calc(var(--d, 0) * var(--hc-indent) + 6px); }
@@ -785,6 +789,22 @@
     if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') { ev.preventDefault(); toggleAccount(account); }
   }
 
+  /* ACL-2640: одна строка для аккаунта, у которого кампании ещё не прочитаны; причина — когда она известна. */
+  var NONE_READ = 'No campaigns read yet for this account';
+  function idleLine(account, att, closedNote, span) {
+    var w = S.warm.available && S.warm.accounts[account], hold = S.holds && S.holds[account];
+    var id = 'acct:' + account + ':read';
+    if (att && att.state === 'failed' && !closedNote) {
+      var ex = noteFrom(att.error || 'unknown reason', 'bad', att.code);
+      return rowMsg(id, {text: NONE_READ + '. The last read failed (' + (att.at || '') + ') — ' + ex.text, raw: ex.raw || (ex.text !== att.error ? att.error : null), tone: 'bad'}, span);
+    }
+    var why = closedNote || (w && w.state === 'closed') ? 'the profile is closed'
+      : w && w.state === 'by_hand' ? 'the profile is open in a window started by hand'
+      : w && w.state === 'closing' ? 'the profile is closing'
+      : hold && hold.reason ? String(hold.reason).replace(/[.\s]+$/, '') : '';
+    if (!why) return msg('', NONE_READ, span);
+    return rowMsg(id, {text: NONE_READ + ' — ' + why, raw: closedNote ? att.error : null, tone: 'warn'}, span);
+  }
   function accountMessage(a, cols) {
     var sum = S.summaries[a.account] || {state: 'idle'}, span = 1 + cols.length, att = sum.attempt;
     var out = '';
@@ -793,15 +813,17 @@
       var line = head + (ex.text ? ' — ' + ex.text : '') + (tail || '');
       return rowMsg(id, {text: line, raw: ex.raw || (cause && ex.text !== cause ? cause : null), tone: tone}, span);
     }
-    if (S.running[a.account]) return '';                                        // ход чтения виден по «updating» в строке аккаунта
+    var noRows = !(S.rows[a.account] || []).length;
+    // ACL-2640: ход чтения виден по «updating» в строке аккаунта; под ней без строк — одна строка вместо пустой таблицы.
+    if (S.running[a.account]) return noRows && sum.state === 'idle' ? msg('', NONE_READ + ' — reading it now', span) : '';
     if (S.treeErr[a.account]) return one('acct:' + a.account + ':tree', 'bad', 'Could not load the saved inventory', S.treeErr[a.account], '');
     var closedA0 = window.acmCommands, closedNote = att && att.state === 'failed' && closedA0 && closedA0.FRIENDLY
       && noteFrom(att.error || '', 'bad', att.code).text === closedA0.FRIENDLY.profileClosed;
+    if (sum.state === 'idle' && noRows) return idleLine(a.account, att, closedNote, span) + (S.warmMsg[a.account] ? rowMsg('acct:' + a.account + ':open', S.warmMsg[a.account], span) : '');
     if (closedNote) out += rowMsg('acct:' + a.account + ':read', {text: closedA0.FRIENDLY.profileClosed, raw: att.error, tone: 'warn'}, span);
     else if (att && att.state === 'failed') out += one('acct:' + a.account + ':read', 'bad', 'The last read failed (' + (att.at || '') + ')', att.error || 'unknown reason', att.code,
       sum.state !== 'idle' ? ' — showing the earlier snapshot below' : '');
     if (S.warmMsg[a.account]) out += rowMsg('acct:' + a.account + ':open', S.warmMsg[a.account], span);
-    if (sum.state === 'idle') return out || msg('', 'No saved list yet. Expand this account to request its structure; dates only change workbook numbers.', span);
     if (sum.state === 'empty') return out + msg('', 'The account was read and has no campaigns in the shown states.', span);
     if (sum.state === 'partial') {
       var why = (sum.problems || []).join('; ') || 'some levels were not read';
@@ -824,7 +846,10 @@
       h.row.setAttribute('aria-expanded', open ? 'true' : 'false');
       h.row.classList.toggle('amap-open', open);
       if (!open) return;
-      var html = colgroup(cols) + (rows.length ? headHtml(cols) : '') + '<tbody>' + accountMessage(a, cols) + bulkBar(a.account, cols) + vis.map(function (r) { return rowHtml(r, cols); }).join('') + '</tbody>';
+      var none = !rows.length;       // ACL-2640: без строк — одна строка-сообщение, без колонок и полос прокрутки
+      h.frame.dataset.empty = none ? '1' : '0';
+      h.table.classList.toggle('hc-none', none);
+      var html = (none ? '' : colgroup(cols) + headHtml(cols)) + '<tbody>' + accountMessage(a, cols) + bulkBar(a.account, cols) + vis.map(function (r) { return rowHtml(r, cols); }).join('') + '</tbody>';
       var topv = h.scroll.scrollTop;
       /* table-layout: fixed работает только при заданной ширине: иначе закреплённые колонки расходятся с настоящими ширинами. */
       h.table.style.width = rows.length ? (pin + cols.reduce(function (n, c) { return n + c.w; }, 0)) + 'px' : '100%';
@@ -845,7 +870,7 @@
       if (h.embed) h.embed.style.setProperty('--hc-view-w', Math.max(300, sc.clientWidth) + 'px');
       h.frame.dataset.moreRight = sc.scrollLeft + sc.clientWidth < sc.scrollWidth - 2 ? '1' : '0';
       h.frame.dataset.moreLeft = sc.scrollLeft > 2 ? '1' : '0';
-      h.top.style.display = sc.scrollWidth > sc.clientWidth + 2 ? '' : 'none';
+      h.top.style.display = h.frame.dataset.empty !== '1' && sc.scrollWidth > sc.clientWidth + 2 ? '' : 'none';   // ACL-2640: верхняя полоса — только когда таблица шире рамки
     });
   }
   function bindScroll(h) {
