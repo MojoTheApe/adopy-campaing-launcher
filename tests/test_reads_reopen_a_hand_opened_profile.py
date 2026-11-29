@@ -52,7 +52,7 @@ class _Direct:
     def __init__(self, world):
         self.world = world
 
-    def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False):
+    def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False, multilogin_instance=""):
         return None
 
     def profile_is_running(self, user_data_dir, profile_id=""):

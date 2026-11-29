@@ -56,7 +56,7 @@ def browser(monkeypatch):
     class _Direct:
         # Публичная пара, как у настоящего провайдера: она делегирует
         # приватным, а strict_profile зафиксирован внутри неё.
-        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False):
+        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False, multilogin_instance=""):
             return self._try_attach_existing(
                 profile_id, user_data_dir, strict_profile=True, new_page=new_page
             )
@@ -120,7 +120,7 @@ def test_a_profile_opened_by_hand_is_still_refused(browser, monkeypatch, tmp_pat
     class _Running:
         # Публичная пара, как у настоящего провайдера: она делегирует
         # приватным, а strict_profile зафиксирован внутри неё.
-        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False):
+        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False, multilogin_instance=""):
             return self._try_attach_existing(
                 profile_id, user_data_dir, strict_profile=True, new_page=new_page
             )
@@ -148,7 +148,7 @@ def test_an_already_automated_profile_is_not_restarted(browser, monkeypatch, tmp
     class _Attached:
         # Публичная пара, как у настоящего провайдера: она делегирует
         # приватным, а strict_profile зафиксирован внутри неё.
-        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False):
+        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False, multilogin_instance=""):
             return self._try_attach_existing(
                 profile_id, user_data_dir, strict_profile=True, new_page=new_page
             )
