@@ -1,5 +1,10 @@
 # System history
 
+## ACL-2978 — Read open checks the proxy only in the account's own Multilogin slot — 2026-11-28
+
+Reads now ask the proxy gate about the account's own slot (A or B) instead of both, saving one request on a gate cache miss for slot B profiles; an account with no known slot still asks both.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1978).
+
 ## ACL-2971 — Open profile: scan only Mimic processes — 2026-11-28
 
 Finding a profile's browser reads the command line only for Mimic/MLX processes, and looks up the profile folder only when needed, so the local scan takes milliseconds instead of seconds.
