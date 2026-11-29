@@ -123,9 +123,9 @@ def _is_refused_or_reset(exc: BaseException | None) -> bool:
         if isinstance(item, BaseException):
             if isinstance(item, TimeoutError) or "timeout" in type(item).__name__.lower():
                 return False
-            if isinstance(item, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError)):
+            if isinstance(item, (ConnectionRefusedError, ConnectionResetError)):
                 return True
-            if getattr(item, "winerror", None) in (10061, 10054, 10053):
+            if getattr(item, "winerror", None) in (10061, 10054):
                 return True
             stack.extend([item.__cause__, item.__context__,
                           *[a for a in getattr(item, "args", ()) if isinstance(a, BaseException)]])
@@ -133,7 +133,7 @@ def _is_refused_or_reset(exc: BaseException | None) -> bool:
         if "timed out" in low or "timeout" in low:
             return False
         if ("actively refused" in low or "connection refused" in low or "10061" in low
-                or "10054" in low or "connection reset" in low or "connection aborted" in low):
+                or "10054" in low or "connection reset" in low):
             return True
     return False
 
@@ -141,8 +141,10 @@ def _is_refused_or_reset(exc: BaseException | None) -> bool:
 def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
     """('running', порт) / ('not_running', None) / ('unknown', None) / ('unreachable', None).
 
-    `unreachable` (ACL-2974): ВСЕ адреса отказали или сбросили соединение —
-    приложение Multilogin не запущено. Таймаут и HTTP-статус сюда не относятся.
+    `unreachable` (ACL-2974): лаунчер отказал в соединении или сбросил его —
+    приложение Multilogin не запущено. Все адреса списка на одном хосте и порту,
+    поэтому первого отказа достаточно (на Windows каждый отказ ~2 с). Таймаут,
+    обрыв (10053) и HTTP-статус сюда не относятся.
 
     Те же адреса «запущенных профилей», что у `MultiloginLauncher`; разница —
     «не ответил» отличается от «профиля нет в списке».
@@ -153,9 +155,7 @@ def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
     import requests
 
     base = launcher.config.launcher_base_v2
-    refused = 0
-    endpoints = _running_endpoints(launcher)
-    for endpoint in endpoints:
+    for endpoint in _running_endpoints(launcher):
         try:
             r = requests.get(endpoint, headers=launcher._headers(), timeout=10)
             if r.status_code != 200:
@@ -167,7 +167,7 @@ def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
                 continue
         except Exception as exc:
             if _is_refused_or_reset(exc):
-                refused += 1
+                return "unreachable", None
             continue
         _RUNNING_ENDPOINT[base] = endpoint
         for item in items:
@@ -177,8 +177,6 @@ def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
                 port = item.get("port") or item.get("debug_port")
                 return "running", (str(port) if port else None)
         return "not_running", None
-    if endpoints and refused == len(endpoints):
-        return "unreachable", None
     return "unknown", None
 
 
