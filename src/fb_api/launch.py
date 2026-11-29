@@ -32,11 +32,12 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 import urllib.parse
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 #: Аварийный потолок стартов MLX разом; не задан (или 0) — потолка нет.
 PARALLEL_STARTS_ENV = "ACL_MLX_PARALLEL_STARTS"
@@ -174,18 +175,80 @@ def is_launcher_connection_error(exc: BaseException | None) -> bool:
     return False
 
 
+_MLX_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
+_HEX_ONLY_RE = re.compile(r"[0-9A-F]{16,}")
+
+
+def mlx_failure_fields(error: BaseException | None) -> dict:
+    """ACL-2973: HTTP-статус и код отказа MLX — только собственные коды MLX.
+
+    Код попадает в запись, только если он выглядит как код (`FORBIDDEN_REQUEST`);
+    свободный текст (в нём могут быть id профиля или папки) заменяется на `OTHER`.
+    """
+    status = getattr(error, "status", None)
+    raw = str(getattr(error, "error_code", "") or "").strip()
+    out: dict = {}
+    if isinstance(status, int) and not isinstance(status, bool):
+        out["mlx_status"] = status
+    if raw:
+        ok = _MLX_CODE_RE.fullmatch(raw) and not _HEX_ONLY_RE.fullmatch(raw)
+        out["mlx_error"] = raw if ok else "OTHER"
+    return out
+
+
+def start_failures_by_slot(rows: Iterable[dict]) -> dict[str, dict[str, int]]:
+    """ACL-2973: отказы старта MLX по слотам: `{"A": {"403/FORBIDDEN_REQUEST": 3}, "B": {...}}`.
+
+    Причина — `статус/код MLX`; без ответа MLX (обрыв, таймаут) — имя типа ошибки.
+    Строки без слота (до ACL-2973) идут в слот `?`.
+    """
+    out: dict[str, dict[str, int]] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("event") != "fb_api_mlx_start" or row.get("ok"):
+            continue
+        slot = str(row.get("slot") or "?")
+        parts = [str(row[k]) for k in ("mlx_status", "mlx_error") if row.get(k) not in (None, "")]
+        reason = "/".join(parts) or str(row.get("error") or "unknown")
+        bucket = out.setdefault(slot, {})
+        bucket[reason] = bucket.get(reason, 0) + 1
+    return out
+
+
+def read_start_failures(path: Any = None) -> dict[str, dict[str, int]]:
+    """То же по локальному журналу пилота `fb_api_pilot.jsonl` (только чтение файла)."""
+    import json
+
+    from src.fb_api import telemetry as _tm
+
+    rows: list[dict] = []
+    try:
+        with open(path or _tm.journal_path(), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        return {}
+    return start_failures_by_slot(rows)
+
+
 def record_start(*, ok: bool, took_s: float, attempt: int, pace: dict | None = None,
-                 error: BaseException | None = None, adopted: bool = False, code: str = "") -> None:
+                 error: BaseException | None = None, adopted: bool = False, code: str = "",
+                 slot: str = "") -> None:
     """Строка `fb_api_mlx_start`: сколько шёл старт и сколько стартов было разом."""
     event: dict = {"event": "fb_api_mlx_start", "ok": bool(ok), "took_s": round(float(took_s), 1),
                    "attempt": int(attempt), "in_flight": int((pace or {}).get("in_flight") or 0),
                    "waited_s": float((pace or {}).get("waited_s") or 0.0),
                    "parallel_starts": parallel_starts()}
+    if (slot or "").strip().upper() in ("A", "B"):
+        event["slot"] = slot.strip().upper()
     if adopted:
         event["adopted_after_abort"] = True
     if error is not None:
         event["error"] = ("launcher_connection" if is_launcher_connection_error(error)
                           else type(error).__name__)
+        event.update(mlx_failure_fields(error))
     if code:
         event["code"] = code
     _record(event)
