@@ -1,5 +1,10 @@
 # System history
 
+## ACL-2971 — Open profile: scan only Mimic processes — 2026-11-28
+
+Finding a profile's browser reads the command line only for Mimic/MLX processes, and looks up the profile folder only when needed, so the local scan takes milliseconds instead of seconds.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1971).
+
 ## ACL-2640 — Home account row: no-campaigns line and Open profile status — 2026-11-28
 
 An expanded account with no campaigns read now shows one line ("No campaigns read yet for this account" and the reason when known) instead of an empty table with scrollbars; Open profile and its status line stay inside the account cell, and an already open profile says "Already open in Multilogin - switch to its window".
