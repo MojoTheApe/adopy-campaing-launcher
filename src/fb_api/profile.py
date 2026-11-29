@@ -388,6 +388,32 @@ def _step(name: str):
     return open_timing.step(name)
 
 
+def _note(key: str, value: Any, *, first: bool = False) -> None:
+    """ACL-2972: короткая отметка в событии `profile.open` (без токенов и идентификаторов)."""
+    from src.fb_api import open_timing
+
+    open_timing.note(key, value, first=first)
+
+
+def _time_folder_lookup(launcher: Any) -> None:
+    """ACL-2972: поиск папки профиля внутри `start_profile` лаунчера — отдельный шаг `folder_lookup`.
+
+    Только часы: тот же вызов, обёрнутый в шаг. У лаунчера без такого метода (подставной) — ничего."""
+    original = getattr(launcher, "_resolve_folder_id", None)
+    if not callable(original) or getattr(original, "_acl_timed", False):
+        return
+
+    def timed(*args: Any, **kwargs: Any) -> Any:
+        with _step("folder_lookup"):
+            return original(*args, **kwargs)
+
+    timed._acl_timed = True   # type: ignore[attr-defined]
+    try:
+        launcher._resolve_folder_id = timed
+    except Exception:  # noqa: BLE001 — не вышло подменить: шаг просто не выделяется
+        pass
+
+
 def open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
                  on_wait: Callable[[str], None] | None = None,
                  launcher_factory: Callable[[str], Any] | None = None,
@@ -452,6 +478,7 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
         local_probe = probe_local
     with _step("local_probe"):
         kind, local_port = local_probe(profile_id)
+    _note("first_look", kind, first=True)   # ACL-2972
     # Профиль закрывается: несколько секунд ждём, что порт пропадёт вместе с
     # процессом (тогда идём в MLX) или оживёт; потом отказ, ничего не трогаем.
     waited = 0.0
@@ -480,6 +507,7 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
     launcher = (launcher_factory or _default_launcher)(instance)
     with _step("running_list"):
         state, port = running_state(launcher, profile_id)
+    _note("running_state", state)   # ACL-2972
     if state == "running":
         from src.fb_api import stop_log as _stop_log
 
@@ -518,7 +546,8 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
     skip = _mlx.refusal(_mlx.current_batch(), instance, _mlx.current_account())
     if skip:
         raise ProfileError(skip["message"], code=skip["code"])
-    with _step("start"):
+    _time_folder_lookup(launcher)
+    with _step("mlx_start"):
         started, adopted_port, retried = _start_with_one_retry(
             launcher, profile_id, folder_id, instance, local_probe=local_probe, sleep=sleep)
     if adopted_port:
@@ -596,6 +625,9 @@ def _start_with_one_retry(launcher: Any, profile_id: str, folder_id: str, instan
             with _launch.pacer().slot() as pace:
                 started = launcher.start_profile(folder_id or None, profile_id, headless=False)
         except Exception as exc:  # noqa: BLE001 — MLX/сеть: узнаём 403 потери сессии и вход в прокси
+            _note("attempt", attempt)   # ACL-2972
+            _note("mlx_status", getattr(exc, "status", None))
+            _note("mlx_error", str(getattr(exc, "error_code", "") or ""))
             text, code = _mlx.humanize(exc, instance, _mlx.current_account())
             _launch.record_start(ok=False, took_s=time.monotonic() - began, attempt=attempt,
                                  pace=pace, error=exc, code=code)
@@ -611,6 +643,7 @@ def _start_with_one_retry(launcher: Any, profile_id: str, folder_id: str, instan
                 _mlx.note_started(instance)   # ACL-2668: сессия MLX слота жива
                 return None, port, True
             continue
+        _note("attempt", attempt)   # ACL-2972
         _launch.record_start(ok=True, took_s=time.monotonic() - began, attempt=attempt, pace=pace)
         _mlx.note_started(instance)   # ACL-2668: сессия MLX слота жива — защёлку пачек снять
         return started, None, attempt == 2

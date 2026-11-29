@@ -26,20 +26,38 @@ class OpenTimer:
         self._clock = clock
         self._began = clock()
         self.steps: dict[str, float] = {}
+        self.notes: dict[str, object] = {}
+        self._kids: list[float] = []
         self._emitted = False
 
     @contextlib.contextmanager
     def step(self, name: str) -> Iterator[None]:
         began = self._clock()
+        self._kids.append(0.0)
         try:
             yield
         finally:
+            spent = self._clock() - began
+            inner = self._kids.pop()
+            # ACL-2972: вложенный шаг не считается дважды — у внешнего остаётся только его собственное время,
+            # так шаги в сумме дают `total_s`.
+            if self._kids:
+                self._kids[-1] += spent
+            own = max(0.0, spent - inner)
             # Повторный шаг (например, второй опрос) складывается в одну строку.
-            self.steps[name] = round(self.steps.get(name, 0.0) + (self._clock() - began), 3)
+            self.steps[name] = round(self.steps.get(name, 0.0) + own, 3)
+
+    def note(self, key: str, value: object, *, first: bool = False) -> None:
+        """Короткая отметка (порт/нет/закрывается, попытка, код MLX); `first` — первая запись остаётся."""
+        if first and key in self.notes:
+            return
+        self.notes[key] = value
 
     def payload(self, outcome: str) -> dict:
-        return {"slot": self.slot, "path": self.path, "outcome": outcome or "unknown",
-                "total_s": round(self._clock() - self._began, 3), "steps": dict(self.steps)}
+        out = {"slot": self.slot, "path": self.path, "outcome": outcome or "unknown",
+               "total_s": round(self._clock() - self._began, 3), "steps": dict(self.steps)}
+        out.update(self.notes)
+        return out
 
     def emit(self, outcome: str) -> None:
         if self._emitted:
@@ -75,3 +93,13 @@ def step(name: str) -> Iterator[None]:
         return
     with timer.step(name):
         yield
+
+
+def note(key: str, value: object, *, first: bool = False) -> None:
+    """Отметка во внешний замер, если он есть; иначе ничего не делает. Никогда не бросает."""
+    try:
+        timer = _current.get()
+        if timer is not None:
+            timer.note(key, value, first=first)
+    except Exception:  # noqa: BLE001
+        pass

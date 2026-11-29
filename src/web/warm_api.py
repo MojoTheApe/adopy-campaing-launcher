@@ -622,8 +622,12 @@ def _on_open_result(job_id: str, label: str, result: dict) -> None:
     if result.get("ok"):
         # ACL-2653: a person pressed Open: the account's status is read now, whatever the queue, a halt or a hold.
         # A tab on a Facebook lock is recorded from its address first; the read then shows Meta's refusal and its time.
-        result["locked"] = bool(note_tab_lock(label))
-        result["status_read"] = request_status_read(label)
+        # ACL-2972: the two looks are named steps of the open's event (clocks only).
+        from src.fb_api import open_timing
+        with open_timing.step("tab_lock"):
+            result["locked"] = bool(note_tab_lock(label))
+        with open_timing.step("status_queue"):
+            result["status_read"] = request_status_read(label)
         with _SKIP_LOCK:
             result["status_reason"] = _SKIP_REASON.pop(label, "")
             result["status_note"] = _OPEN_NOTE.pop(label, "")

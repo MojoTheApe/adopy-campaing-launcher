@@ -940,10 +940,13 @@ class WarmRegistry:
         return _chip(UNKNOWN, "Unknown", "The running profiles could not be listed on this machine")
 
     # -- открыть профили на сегодня
-    def open_one(self, label: str, entry: Any, *, job_id: str = "", cancelled: Callable[[], bool] = lambda: False) -> dict:
+    def open_one(self, label: str, entry: Any, *, job_id: str = "", cancelled: Callable[[], bool] = lambda: False,
+                 after: Callable[[dict], None] | None = None) -> dict:
         """Поднять один профиль с автоматизацией. Ответ — `{ok, state, message, code, started}`.
 
         ACL-2822: на каждое открытие одно событие `profile.open` (исход и секунды по шагам).
+        ACL-2972: `after(result)` — действия экрана после открытия (взгляд на вкладку, очередь статуса) идут
+        внутри того же замера, чтобы их секунды попали в то же событие. Его сбой открытие не роняет.
         """
         from src.fb_api import open_timing
 
@@ -954,6 +957,12 @@ class WarmRegistry:
             with open_timing.activate(timer):
                 result = self._open_one(label, entry, job_id=job_id, cancelled=cancelled)
             outcome = str(result.get("code") or "") if isinstance(result, dict) else "error"
+            if after is not None:
+                with open_timing.activate(timer):
+                    try:
+                        after(result)
+                    except Exception:  # noqa: BLE001
+                        pass
             return result
         finally:
             timer.emit(outcome)
@@ -972,6 +981,7 @@ class WarmRegistry:
             return _result(False, refusal, "profile_no_proxy")
         with _open_step("local_scan"):
             kind, port = self._scan([pid]).get(pid, ("unknown", None))
+        _open_note("first_look", kind, first=True)   # ACL-2972: первый локальный взгляд на профиль
         if kind == "port" and port:
             return self._adopt(label, pid, int(port))
         if kind == "no_port":
@@ -1022,12 +1032,15 @@ class WarmRegistry:
             lock_pending = False
             took_turn = False
             while True:
-                short = self._wait_for_memory(cancelled)
+                with _open_step("memory_wait"):   # ACL-2972
+                    short = self._wait_for_memory(cancelled)
                 if short:
                     return _result(False, short, "memory_low")
                 if job is None:
                     break
-                if not self._wait_start_turn(pid, cancelled, job):
+                with _open_step("start_turn"):   # ACL-2972
+                    got_turn = self._wait_start_turn(pid, cancelled, job)
+                if not got_turn:
                     return _result(False, "Stopped while waiting for its turn to start the profile.", "cancelled")
                 took_turn = True
                 if self._memory_fits_now():
@@ -1060,18 +1073,21 @@ class WarmRegistry:
             try:
                 if queue is not None and not own_slot:
                     # ACL-2278: a job waits for the place as long as it takes; others keep the time limit.
-                    if quiet_active():
-                        grant = queue.acquire(slot_id, pid, cancelled=cancelled, once=True)
-                    else:
-                        grant = queue.acquire(slot_id, pid, cancelled=lambda: cancelled()
-                                              or (job is None and time.monotonic() - began > START_SLOT_WAIT_S))
+                    with _open_step("slot_wait"):   # ACL-2972
+                        if quiet_active():
+                            grant = queue.acquire(slot_id, pid, cancelled=cancelled, once=True)
+                        else:
+                            grant = queue.acquire(slot_id, pid, cancelled=lambda: cancelled()
+                                                  or (job is None and time.monotonic() - began > START_SLOT_WAIT_S))
                     if grant is None:
                         return _result(False, self._slot_refusal_text(), "memory_low")
-                refusal = lease_stack.enter_context(try_lease(
-                    pid, busy_message=_OPEN_BUSY.format(label=label), busy_code="profile_lease"))
+                with _open_step("lease"):   # ACL-2972
+                    refusal = lease_stack.enter_context(try_lease(
+                        pid, busy_message=_OPEN_BUSY.format(label=label), busy_code="profile_lease"))
                 if refusal:
                     return refusal
                 try:
+                    _open_note("attempt", attempt)   # ACL-2972
                     with _open_step("start_profile"):   # ACL-2822: the retry adds to the same step, one event per open
                         opened = self._start_profile(pid, folder, instance)
                     turn_kept = bool(getattr(opened, "started_now", False))
@@ -1115,7 +1131,8 @@ class WarmRegistry:
                                "nothing was started. Try again in a minute.", "profile_locked")
         try:
             started = bool(getattr(opened, "started_now", False))
-            self.register(pid, account=label, port=int(opened.port), dashboard_started=started)
+            with _open_step("register"):   # ACL-2972
+                self.register(pid, account=label, port=int(opened.port), dashboard_started=started)
             if started:
                 with self._lock:
                     self._settling[pid] = self._mono()
@@ -1381,9 +1398,16 @@ class WarmRegistry:
                 res = _result(False, skip["message"], skip["code"], skipped=True)
             else:
                 with _mlx.scope(account=label, batch=batch):
-                    res = self.open_one(label, entry, job_id=job_id, cancelled=cancelled)
+                    handled: list[bool] = []
+
+                    def after(r: dict, _label: str = label) -> None:
+                        handled.append(True)
+                        if on_result is not None:
+                            on_result(_label, r)
+
+                    res = self.open_one(label, entry, job_id=job_id, cancelled=cancelled, after=after)
             results[label] = res
-            if on_result is not None:
+            if on_result is not None and not handled:
                 try:
                     on_result(label, res)
                 except Exception:
@@ -2221,6 +2245,13 @@ def _open_step(name: str):
     from src.fb_api import open_timing
 
     return open_timing.step(name)
+
+
+def _open_note(key: str, value: Any, *, first: bool = False) -> None:
+    """ACL-2972: короткая отметка в событии `profile.open` (без идентификаторов); без замера — ничего."""
+    from src.fb_api import open_timing
+
+    open_timing.note(key, value, first=first)
 
 
 def _slot_of(account: str) -> str:
