@@ -1,5 +1,10 @@
 # System history
 
+## ACL-2973 — Record why Multilogin refused a start — 2026-11-29
+
+`fb_api_mlx_start` now carries the slot and MLX's own HTTP status and error code on a failed start (never free text), and failures can be summed by slot from the local journal.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1973).
+
 ## ACL-2984 — Stable ACL-2640 zero-campaigns row test — 2026-11-29
 
 The test now waits for the row's final status text before checking the one-line layout, instead of reading it before it settled.
