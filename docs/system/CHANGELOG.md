@@ -1,5 +1,15 @@
 # System history
 
+## ACL-2994 — ACL-2640 browser tests wait for the settled status line — 2026-11-29
+
+Every row status read in the ACL-2640 Home row tests now waits for its final text with `wait_line()` first, removing a CI race. Test-only.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1994).
+
+## ACL-2974 — Open profile says "Multilogin is not running" — 2026-11-29
+
+When the Multilogin app refuses connections on every running-list address, Open profile stops at once with code `mlx_not_running` and an English sentence on that account only; nothing is started or retried.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1974).
+
 ## ACL-2973 — Record why Multilogin refused a start — 2026-11-29
 
 `fb_api_mlx_start` now carries the slot and MLX's own HTTP status and error code on a failed start (never free text), and failures can be summed by slot from the local journal.
