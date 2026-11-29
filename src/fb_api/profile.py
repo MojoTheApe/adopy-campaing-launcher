@@ -105,8 +105,49 @@ def _running_endpoints(launcher: Any) -> list[str]:
     return found
 
 
+#: ACL-2974: приложение Multilogin не запущено — все адреса списка отказали в соединении.
+MLX_NOT_RUNNING_CODE = "mlx_not_running"
+MLX_NOT_RUNNING_MESSAGE = ("Multilogin is not running on this computer. Start the Multilogin app, "
+                           "then press Open profile again. Nothing was started.")
+
+
+def _connect_failure(exc: BaseException | None) -> str:
+    """"refused" / "reset" / "" — как соединение с лаунчером не удалось (таймаут и обрыв 10053 — пусто)."""
+    seen: set[int] = set()
+    stack: list[Any] = [exc]
+    while stack:
+        item = stack.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, BaseException):
+            if isinstance(item, TimeoutError) or "timeout" in type(item).__name__.lower():
+                return ""
+            if isinstance(item, ConnectionRefusedError) or getattr(item, "winerror", None) == 10061:
+                return "refused"
+            if isinstance(item, ConnectionResetError) or getattr(item, "winerror", None) == 10054:
+                return "reset"
+            stack.extend([item.__cause__, item.__context__,
+                          *[a for a in getattr(item, "args", ()) if isinstance(a, BaseException)]])
+        low = str(item).lower()
+        if "timed out" in low or "timeout" in low:
+            return ""
+        if "actively refused" in low or "connection refused" in low or "10061" in low:
+            return "refused"
+        if "10054" in low or "connection reset" in low:
+            return "reset"
+    return ""
+
+
 def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
-    """('running', порт) / ('not_running', None) / ('unknown', None).
+    """('running', порт) / ('not_running', None) / ('unknown', None) / ('unreachable', None).
+
+    `unreachable` (ACL-2974): приложение Multilogin не запущено. Все адреса списка
+    на одном хосте и порту, поэтому первого ОТКАЗА (10061) достаточно (на Windows
+    каждый отказ ~2 с). Сброс (10054) может прийти от живого лаунчера, занятого
+    другим стартом: после него идём к следующему адресу, и «unreachable» только
+    если каждый адрес кончился отказом/сбросом. Таймаут, обрыв (10053) и
+    HTTP-статус сюда не относятся.
 
     Те же адреса «запущенных профилей», что у `MultiloginLauncher`; разница —
     «не ответил» отличается от «профиля нет в списке».
@@ -117,7 +158,9 @@ def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
     import requests
 
     base = launcher.config.launcher_base_v2
-    for endpoint in _running_endpoints(launcher):
+    endpoints = _running_endpoints(launcher)
+    down = 0
+    for endpoint in endpoints:
         try:
             r = requests.get(endpoint, headers=launcher._headers(), timeout=10)
             if r.status_code != 200:
@@ -127,7 +170,12 @@ def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
                 items = items.get("data") or []
             if not isinstance(items, list):
                 continue
-        except Exception:
+        except Exception as exc:
+            kind = _connect_failure(exc)
+            if kind == "refused":
+                return "unreachable", None
+            if kind == "reset":
+                down += 1
             continue
         _RUNNING_ENDPOINT[base] = endpoint
         for item in items:
@@ -137,7 +185,14 @@ def running_state(launcher: Any, profile_id: str) -> tuple[str, str | None]:
                 port = item.get("port") or item.get("debug_port")
                 return "running", (str(port) if port else None)
         return "not_running", None
+    if endpoints and down == len(endpoints):
+        return "unreachable", None
     return "unknown", None
+
+
+def _raise_if_unreachable(state: str) -> None:
+    if state == "unreachable":
+        raise ProfileError(MLX_NOT_RUNNING_MESSAGE, code=MLX_NOT_RUNNING_CODE)
 
 
 def _mlx_home() -> Path:
@@ -509,6 +564,7 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
     with _step("running_list"):
         state, port = running_state(launcher, profile_id)
     _note("running_state", state)   # ACL-2972
+    _raise_if_unreachable(state)   # ACL-2974: ничего не стартуем, не повторяем
     if state == "running":
         from src.fb_api import stop_log as _stop_log
 
@@ -523,6 +579,7 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
             # Ждали: старый ответ MLX про порт устарел — спрашиваем заново.
             with _step("running_list"):
                 state, port = running_state(launcher, profile_id)
+            _raise_if_unreachable(state)
     if state == "running":
         if not port:
             raise ProfileError(
