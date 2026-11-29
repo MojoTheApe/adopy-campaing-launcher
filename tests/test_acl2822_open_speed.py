@@ -236,7 +236,7 @@ def test_read_publish_open_writes_one_summary(events, open_world):
     assert etype == "profile.open" and kw["account"] == "Doc1"
     assert payload["slot"] == "B" and payload["outcome"] == "started"
     assert payload["total_s"] >= 0
-    assert {"proxy_gate", "local_probe", "running_list", "sync_wait", "start"} <= set(payload["steps"])
+    assert {"proxy_gate", "local_probe", "running_list", "sync_wait", "mlx_start"} <= set(payload["steps"])
 
 
 def test_a_refused_open_still_writes_its_outcome(events, open_world, monkeypatch):
@@ -269,7 +269,7 @@ def test_warm_open_that_starts_the_profile_still_gives_one_event(events, open_wo
     with open_timing.activate(timer):
         prof.open_profile(PID, "F1", "A", launcher_factory=lambda i: _Launcher(),
                           local_probe=lambda pid: ("none", None), sleep=lambda s: None)
-    assert events == [] and "start" in timer.steps
+    assert events == [] and "mlx_start" in timer.steps
     timer.emit("started")
     timer.emit("started")
     assert len(events) == 1
