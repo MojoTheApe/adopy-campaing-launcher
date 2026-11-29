@@ -163,12 +163,15 @@ def settle(pg, account):
     pg.evaluate("""(a) => { const hc = document.querySelector('.amap-campaigns')._hc; delete hc.state.running[a]; hc.render(); }""", account)
 
 
-def wait_line(pg, account, text):
-    """The row's status line is drawn after the snapshot and warm state arrive: wait for its final text, not a sleep."""
+def wait_line(pg, account, text, prefix=False):
+    """The row's status line is drawn after the snapshot and warm state arrive: wait for its final text, not a sleep.
+
+    prefix=True is for a line whose tail is not fixed (a timestamp or a long reason): wait for its fixed beginning."""
     pg.wait_for_function("""(args) => { const row = [...document.querySelectorAll('tr')].find(r => r.querySelector('td[data-account="' + args[0] + '"]'));
       const child = row && row.nextElementSibling; if (!child) return false;
-      return [...child.querySelectorAll('.hc-rm-text, .hc-band-in')].some(e => e.textContent.replace(/\s+/g, ' ').trim() === args[1]); }""",
-                         arg=[account, text], timeout=10000)
+      return [...child.querySelectorAll('.hc-rm-text, .hc-band-in')].some(e => { const t = e.textContent.replace(/\s+/g, ' ').trim();
+        return args[2] ? t.startsWith(args[1]) : t === args[1]; }); }""",
+                         arg=[account, text, prefix], timeout=10000)
 
 
 def child_info(pg, account):
@@ -194,6 +197,7 @@ def test_never_read_account_with_a_closed_profile_shows_one_line_with_the_reason
     pg.wait_for_function("document.querySelector('.amap-campaigns')._hc.state.warm.available === true")
     expand(pg, "Fresh")
     settle(pg, "Fresh")
+    wait_line(pg, "Fresh", f"{NONE_READ} — the profile is closed")
     info = child_info(pg, "Fresh")
     assert info["text"] == f"{NONE_READ} — the profile is closed"
     assert info["lines"] == 1 and info["cols"] == 0 and info["heads"] == 0       # one line, not an empty table
@@ -206,6 +210,7 @@ def test_never_read_account_without_a_known_reason_says_only_that_nothing_was_re
     pg = make_page()
     expand(pg, "Fresh")
     settle(pg, "Fresh")
+    wait_line(pg, "Fresh", NONE_READ)
     info = child_info(pg, "Fresh")
     assert info["text"] == NONE_READ and info["lines"] == 1 and not info["topShown"] and not info["hScroll"]
 
@@ -214,6 +219,7 @@ def test_while_the_read_runs_the_row_is_not_an_empty_table_either(site, make_pag
     pg = make_page()
     expand(pg, "Fresh")
     pg.wait_for_function("document.querySelector('.amap-campaigns')._hc.state.running.Fresh === true")
+    wait_line(pg, "Fresh", f"{NONE_READ} — reading it now")
     info = child_info(pg, "Fresh")
     assert info["text"] == f"{NONE_READ} — reading it now" and info["lines"] == 1 and not info["topShown"]
 
@@ -223,6 +229,7 @@ def test_a_failed_first_read_names_the_failure_in_the_same_single_line(site, mak
     pg = make_page()
     expand(pg, "Fresh")
     settle(pg, "Fresh")
+    wait_line(pg, "Fresh", NONE_READ + ". The last read failed (", prefix=True)
     info = child_info(pg, "Fresh")
     assert info["text"].startswith(NONE_READ + ". The last read failed (") and info["lines"] == 1
     assert not info["topShown"] and not info["hScroll"]
@@ -244,6 +251,7 @@ def test_very_long_reason_text_and_account_name_stay_inside_the_frame(site, make
     expand(pg, LONG_NAME)
     pg.evaluate("""(why) => { const hc = document.querySelector('.amap-campaigns')._hc, a = %s;
       delete hc.state.running[a]; hc.state.holds = {}; hc.state.holds[a] = {reason: why}; hc.render(); }""" % json.dumps(LONG_NAME), long_reason)
+    wait_line(pg, LONG_NAME, NONE_READ, prefix=True)
     info = child_info(pg, LONG_NAME)
     assert info["text"].startswith(NONE_READ) and info["lines"] == 1
     assert not info["topShown"] and not info["hScroll"] and info["textRight"] <= info["frameRight"] + 1
