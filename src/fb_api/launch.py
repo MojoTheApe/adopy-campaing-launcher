@@ -176,6 +176,7 @@ def is_launcher_connection_error(exc: BaseException | None) -> bool:
 
 
 _MLX_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
+_HEX_ONLY_RE = re.compile(r"[0-9A-F]{16,}")
 
 
 def mlx_failure_fields(error: BaseException | None) -> dict:
@@ -190,7 +191,8 @@ def mlx_failure_fields(error: BaseException | None) -> dict:
     if isinstance(status, int) and not isinstance(status, bool):
         out["mlx_status"] = status
     if raw:
-        out["mlx_error"] = raw if _MLX_CODE_RE.fullmatch(raw) else "OTHER"
+        ok = _MLX_CODE_RE.fullmatch(raw) and not _HEX_ONLY_RE.fullmatch(raw)
+        out["mlx_error"] = raw if ok else "OTHER"
     return out
 
 

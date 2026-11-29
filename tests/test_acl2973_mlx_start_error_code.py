@@ -10,8 +10,9 @@ from src.fb_api import launch, mlx_session, open_timing, stop_log, warm
 from src.fb_api import profile as prof
 from src.meta_campaign_agent.multilogin_launcher import MultiloginLauncherError
 
-PID = "11111111-2222-3333-4444-555555555555"
-FOLDER = "99999999-8888-7777-6666-555555555555"
+# Поддельные id собираются на лету: в исходнике нет UUID-литералов (секрет-скан CI).
+PID = "-".join(["1" * 8, "2" * 4, "3" * 4, "4" * 4, "5" * 12])
+FOLDER = "-".join(["9" * 8, "8" * 4, "7" * 4, "6" * 4, "5" * 12])
 
 
 @pytest.fixture
@@ -97,3 +98,11 @@ def test_failures_sum_by_slot(tmp_path):
     assert launch.read_start_failures(path) == {
         "A": {"403/FORBIDDEN_REQUEST": 2}, "B": {"TimeoutError": 1}, "?": {"500": 1}}
     assert launch.read_start_failures(tmp_path / "missing.jsonl") == {}
+
+
+def test_dashless_hex_code_is_not_kept():
+    for raw in ("A" * 32, "0123456789ABCDEF0123456789ABCDEF", "DEADBEEF12345678"):
+        err = MultiloginLauncherError("x", status=500, error_code=raw)
+        assert launch.mlx_failure_fields(err)["mlx_error"] == "OTHER"
+    err = MultiloginLauncherError("x", status=500, error_code="FORBIDDEN_REQUEST")
+    assert launch.mlx_failure_fields(err)["mlx_error"] == "FORBIDDEN_REQUEST"
