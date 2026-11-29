@@ -62,6 +62,15 @@ def test_reset_everywhere_is_unreachable(get):
     import requests
     get.default = requests.exceptions.ConnectionError(ConnectionResetError(10054, "reset"))
     assert prof.running_state(_launcher(), PID)[0] == "unreachable"
+    assert len(get.calls) == 3
+
+
+def test_reset_on_the_first_then_an_answer_is_not_unreachable(get):
+    import requests
+    get.answers["http://l/api/v2/profile/running"] = requests.exceptions.ConnectionError(
+        ConnectionResetError(10054, "reset"))
+    get.answers["http://l/api/v1/profile/running"] = _Resp(200, {"data": []})
+    assert prof.running_state(_launcher(), PID) == ("not_running", None)
 
 
 def test_timeout_is_not_unreachable(get):
