@@ -2320,9 +2320,12 @@ def scan_local(profile_ids: list[str]) -> dict[str, tuple[str, int | None]]:
     except Exception:
         return {pid: ("unknown", None) for pid in profile_ids}
     try:
-        procs = list(psutil.process_iter(["name", "exe", "cmdline", "create_time"]))
+        procs = list(psutil.process_iter(["name", "exe"]))
     except Exception:
         return {pid: ("unknown", None) for pid in profile_ids}
+    # ACL-2971: командную строку читаем один раз и только у Mimic/MLX-процессов.
+    procs = [p for p in procs if _fb_profile.is_mimic_exe((getattr(p, "info", None) or {}).get("exe"))
+             and _fb_profile.with_mimic_details(p) is not None]
 
     def listens(proc: Any, port: int) -> bool:
         try:
@@ -2336,7 +2339,7 @@ def scan_local(profile_ids: list[str]) -> dict[str, tuple[str, int | None]]:
         try:
             # Браузер, переживший нашу недавнюю остановку, — "closing", а не порт.
             out[pid] = _fb_profile.local_debug_port(
-                pid, process_iter=lambda: procs, profile_dir=_fb_profile.find_profile_dir(pid),
+                pid, process_iter=lambda: procs, profile_dir=lambda pid=pid: _fb_profile.find_profile_dir(pid),
                 listens=listens, stopped_at=_stop_log.default().recent_stop_at(pid))
         except Exception:
             out[pid] = ("unknown", None)
