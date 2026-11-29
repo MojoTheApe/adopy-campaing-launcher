@@ -134,6 +134,7 @@ REFUSAL_TEXT = {
     "memory": "the computer is short of memory",
     "machine_busy": "the computer is busy",
     "jobs_waiting": "other runs are waiting",
+    "mlx_not_running": "Multilogin is not running on this computer",
     "start_failed": "Multilogin did not start it",
     "not_in_map": "the account is not in the account map",
 }
@@ -377,7 +378,8 @@ def _auto_one(label: str) -> None:
 
 
 _WARM_CODES = {"memory_low": "memory", "profile_closing": "closing", "busy": "busy", "profile_lease": "busy",
-               "restart_cooldown": "cooldown", "open_by_hand": "open_by_hand"}
+               "restart_cooldown": "cooldown", "open_by_hand": "open_by_hand",
+               "mlx_not_running": "mlx_not_running"}
 
 
 def _under_lease(label: str, entry: Any, pid: str, reg: Any) -> tuple[str, bool, dict]:
