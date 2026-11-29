@@ -41,6 +41,7 @@ MOUNT_JS = REPORT[REPORT.index("function amapCampaignTree("): REPORT.index("func
 AMAP_CSS = REPORT[REPORT.index("    .amap table { width: 100%"): REPORT.index("    .amap-caret-off {")]
 
 NONE_READ = "No campaigns read yet for this account"
+ZERO_LINE = "The account was read and has no campaigns in the shown states."
 LONG_NAME = "Facebook_" + "VeryLongAccountNameWithoutAnySpaces" * 4
 ACCOUNTS = ["Fresh", "Zero", "Wide", LONG_NAME]
 
@@ -162,6 +163,14 @@ def settle(pg, account):
     pg.evaluate("""(a) => { const hc = document.querySelector('.amap-campaigns')._hc; delete hc.state.running[a]; hc.render(); }""", account)
 
 
+def wait_line(pg, account, text):
+    """The row's status line is drawn after the snapshot and warm state arrive: wait for its final text, not a sleep."""
+    pg.wait_for_function("""(args) => { const row = [...document.querySelectorAll('tr')].find(r => r.querySelector('td[data-account="' + args[0] + '"]'));
+      const child = row && row.nextElementSibling; if (!child) return false;
+      return [...child.querySelectorAll('.hc-rm-text, .hc-band-in')].some(e => e.textContent.replace(/\s+/g, ' ').trim() === args[1]); }""",
+                         arg=[account, text], timeout=10000)
+
+
 def child_info(pg, account):
     return pg.evaluate("""(a) => {
       const row = [...document.querySelectorAll('tr')].find(r => r.querySelector('td[data-account="' + a + '"]'));
@@ -223,8 +232,9 @@ def test_account_that_was_read_and_has_zero_campaigns_is_also_one_line_without_s
     pg = make_page()
     expand(pg, "Zero")
     settle(pg, "Zero")
+    wait_line(pg, "Zero", ZERO_LINE)
     info = child_info(pg, "Zero")
-    assert info["text"] == "The account was read and has no campaigns in the shown states."
+    assert info["text"] == ZERO_LINE
     assert info["lines"] == 1 and info["cols"] == 0 and not info["topShown"] and not info["hScroll"]
 
 
