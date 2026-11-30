@@ -3988,7 +3988,7 @@
     .cb-name-auto b { color: var(--text); font-weight: 600; }
     .cb-name-auto b[data-rename] { cursor: text; }
     .cb-name-auto .cb-name-edit { width: 100%; font-weight: 400; }
-    .cbd-sets { position: relative; }
+    .cbd-camp { position: relative; }   /* ACL-3007: поле имени набора кладётся в карточку, не в .cbd-sets (его innerHTML заменяется) */
 
     /* Что ещё не работает: показано, но выключено, и подпись называет задачу.
        Ни у одного такого поля нет `name`, так что в форму оно не попадает и
@@ -9695,7 +9695,7 @@ window.cbTree = (function () {
     var selection = keepFocus ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     /* ACL-3007: открытое поле имени переживает перерисовку: узел снимается и ставится на
        место в новом дереве с тем, что уже набрано (blur на время снятия не сохраняет). */
-    var editing = document.querySelector('#cbd-panel .cb-name-edit');
+    var editing = body.querySelector('.cb-name-edit');
     if (editing && editing._cbWhere) { editing._cbHold = true; editing.parentNode.removeChild(editing); }
     else editing = null;
     var tree = realTree();
@@ -9766,7 +9766,7 @@ window.cbTree = (function () {
       if (wc && editing._cbWhere.set < 0) { wh = wc.querySelector('.cbd-camp-head'); wo = wc.querySelector('.cbd-camp-row'); }
       else if (wc) {
         wo = wc.querySelector('.cbd-set[data-set="' + editing._cbWhere.set + '"]');
-        wh = wo ? wo.parentNode : null;
+        wh = wo ? wc : null;
       }
       if (wh && wo) {
         var hr = wh.getBoundingClientRect(), rr = wo.getBoundingClientRect();
@@ -10942,7 +10942,7 @@ window.cbTree = (function () {
     inp = inp ? inp.querySelector('.cb-adset-name') : null;
     if (!btn || !inp) return;
     var shown = L.adsetName(c.name, k, inp.value) || '';
-    var ise = window.cbInlineName(btn.parentNode, btn, shown, function (v) {
+    var ise = window.cbInlineName(card, btn, shown, function (v) {
       v = String(v || '').trim();
       if (v === shown) return;
       inp.value = (!v || v === L.adsetName(c.name, k, '')) ? '' : v;
