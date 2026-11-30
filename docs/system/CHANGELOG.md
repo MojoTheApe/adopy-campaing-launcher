@@ -1,5 +1,20 @@
 # System history
 
+## ACL-3004 — Test order-dependence: RAM ceiling test after the BI revision test — 2026-11-30
+
+The RAM ceiling test no longer inherits `ACL_MAX_PARALLEL_PROFILES` from the machine `.env` that importing `src.web.app` loads into `os.environ`; test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2004).
+
+## ACL-3001 — Update: record why the helper could not start or the dashboard did not stop — 2026-11-30
+
+`last_update.json` and the log now keep the real Windows error (class, WinError/errno, whether ACL.exe exists) when the update helper cannot start, and the wait time plus the holding process (pid, exe name) when the dashboard does not stop; the page line shows the short error, and the diagnostic bundle includes `updates/last_update.json`.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2001).
+
+## ACL-2977 — Open profile tells already open, attached, opened and opened by hand apart — 2026-11-29
+
+Open profile now says "Already open; attached." for a running profile the dashboard just took, keeps "Already open in Multilogin" for one it already held, shows "Opened in N s" with the time of the open, and adds "Nothing was changed." to the opened-by-hand refusal.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1977).
+
 ## ACL-2980 — Open profile: no full folder walk when another profile is open — 2026-11-29
 
 When another profile's browser is open and this profile has no local folder, the local lookup no longer walks all profile folders (about 11 s); it uses the known folder layout only.
