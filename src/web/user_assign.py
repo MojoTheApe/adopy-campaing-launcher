@@ -363,6 +363,20 @@ def _resolve_new_account(res: dict, add: dict, account_map, by_act, seen, normal
         seen[_ACT_SEEN + act] = name
 
 
+def local_view(results: list[dict]) -> list[dict]:
+    """ACL-3012: результаты Check для байера без ключа владельца — карта этой машины, хаба нет.
+
+    «Found» здесь значит «уже в карте»; совпадение по части имени не считается (иначе «Alpha» выглядел бы
+    как «уже есть»), а строка без страны получает подсказку формата."""
+    for r in results:
+        if r.get("state") == "found" and r.get("match") == "partial":
+            r.update(state="not_found", account_name="", row=None, error="No account with this exact name. " + ADD_FORMAT_HINT)
+            r.pop("match", None)
+        elif r.get("state") == "not_found" and not r.get("error"):
+            r["error"] = "Not in the map. " + ADD_FORMAT_HINT
+    return results
+
+
 def found_rows(results: Iterable[dict]) -> list[dict]:
     """Строки для хаба: найденные в карте и (ACL-2945) добавляемые в неё."""
     return [r["row"] for r in results if r.get("state") in ("found", "add") and r.get("row")]
