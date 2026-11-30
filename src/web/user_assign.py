@@ -297,16 +297,12 @@ def resolve_lines(
         elif len(candidates) == 1:
             name = candidates[0]
             entry = account_map.get(name)
-            act = str(getattr(entry, "ad_account_id", "") or "").strip() if entry is not None else ""
-            other = [n for n in by_act.get(act, []) if n != name] if act else []
             res["account_name"] = name
             if name_key(name) in seen:
                 res.update(state="duplicate", duplicate_of=seen[name_key(name)])
-            elif other:
-                # Тот же кабинет записан за другим аккаунтом: как и /account-map-patch, не гадаем.
-                res.update(state="clash", candidates=other,
-                           error=f"Ad account {act} is also linked to \"{other[0]}\".")
             else:
+                # ACL-3015: один кабинет в нескольких строках разрешён (/account-map-patch его больше не проверяет);
+                # аккаунт найден по имени, так что назначается именно он.
                 res.update(state="found", row=_entry_row(name, entry))
                 if partial:
                     # Ревью ACL-2900: найдено по части имени — владелец должен это видеть до отправки

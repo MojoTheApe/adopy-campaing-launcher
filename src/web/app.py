@@ -5013,21 +5013,8 @@ async def account_map_patch(request: Request) -> JSONResponse:
                               "Ads Manager, or the ad account number."},
                     status_code=400,
                 )
-            # A second account pointing at the same ad account is almost always
-            # a paste into the wrong row, and it would send campaigns somewhere
-            # nobody intended.
-            clash = next(
-                (r.get("account_name") for i, r in enumerate(rows)
-                 if i != existing_idx and (r.get("ad_account_id") or "").strip() == act),
-                None,
-            )
-            if clash:
-                return JSONResponse(
-                    {"ok": False,
-                     "error": f"This ad account is already linked to \"{clash}\". "
-                              f"Check that you pasted it in the right row."},
-                    status_code=400,
-                )
+            # ACL-3015: the same ad account number may sit in several rows (an account whose
+            # Multilogin profile was replaced keeps its cabinet), so there is no duplicate check.
             new_row["ad_account_id"] = act
 
         if existing_idx is not None:
