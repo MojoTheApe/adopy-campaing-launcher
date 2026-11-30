@@ -107,10 +107,9 @@ def test_duplicate_when_two_lines_hit_one_account():
     assert res[1]["account_name"] == "Alpha 1"
 
 
-def test_clash_when_ad_account_shared_by_another_account():
-    res = _resolve("Clash X")
-    assert res[0]["state"] == "clash" and res[0]["candidates"] == ["Clash Y"]
-    assert res[0]["row"] is None
+def test_an_ad_account_shared_by_two_rows_does_not_block_assigning_by_name():
+    res = _resolve("Clash X")                                           # ACL-3015: один кабинет в двух строках разрешён
+    assert res[0]["state"] == "found" and res[0]["account_name"] == "Clash X" and res[0]["row"] is not None
     # а по номеру кабинета это неоднозначность между двумя именами
     (res,) = _resolve("act_" + D5)
     assert res["state"] == "ambiguous"
