@@ -449,7 +449,10 @@
           var queued = r.status_read === 'queued';
           var note = r.status_note ? ' ' + r.status_note : '';   // ACL-2649: running / paused / skipped, named
           // ACL-2640: a profile that was already open is not "Opened": the person is told where it is.
-          var lead = r.code === 'already_open' ? 'Already open in Multilogin - switch to its window.' : '';
+          var lead = r.code === 'already_open' ? 'Already open in Multilogin - switch to its window.'
+            : r.code === 'adopted' ? 'Already open; attached.' : '';   // ACL-2977
+          var secs = Number(r.elapsed_s);
+          if (!lead && r.code === 'started' && isFinite(secs) && secs > 0) lead = 'Opened in ' + secs.toFixed(1) + ' s.';
           var opened = lead || 'Opened.';
           homeFinish(btn, queued ? opened + ' Checking the account status…' + note
             : opened + ' The status was not read:' + (r.status_note ? note : ' ' + String(r.status_reason || 'it could not be queued').replace(/\.+$/, '') + '.'), !queued);
