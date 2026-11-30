@@ -41,7 +41,7 @@ from src.fb_api import launch as _launch
 #: ACL-2117: столько же, сколько ждёт остановка (ACL-2095 п. 8c), — не 6 с: процесс
 #: остановленного профиля живёт дольше, и действие в это окно раньше падало.
 CLOSING_WAIT_S = _launch.STOP_GONE_WAIT_S
-CLOSING_POLL_S = 2.0
+CLOSING_POLL_S = 1.0   # ACL-2975: просмотр процесса локальный и дешёвый — смотрим раз в секунду, бюджет CLOSING_WAIT_S прежний
 CLOSING_WAIT_MESSAGE = "Waiting for the profile to finish closing"
 
 
@@ -199,8 +199,12 @@ def _mlx_home() -> Path:
     return Path(os.environ.get("MLX_HOME", str(Path.home() / "mlx")))
 
 
-def find_profile_dir(profile_id: str) -> Path | None:
-    """Папка профиля в `~/mlx/profiles/…/<profile_id>` (как `browser._find_mlx_profile_dir`)."""
+def find_profile_dir(profile_id: str, *, walk: bool = True) -> Path | None:
+    """Папка профиля в `~/mlx/profiles/…/<profile_id>` (как `browser._find_mlx_profile_dir`).
+
+    ACL-2980: `walk=False` — только известная раскладка, без запасного `rglob` по всем папкам
+    (у чужого открытого Mimic и без своей папки он шёл ~11 с).
+    """
     root = _mlx_home() / "profiles"
     if not root.is_dir() or not profile_id:
         return None
@@ -213,10 +217,17 @@ def find_profile_dir(profile_id: str) -> Path | None:
                     return path
         except OSError:
             continue
+    if not walk:
+        return None
     for path in root.rglob(profile_id):
         if path.is_dir():
             return path
     return None
+
+
+def find_profile_dir_fast(profile_id: str) -> Path | None:
+    """ACL-2980: только известная раскладка, без `rglob` (для сверки с `--user-data-dir` чужих Mimic)."""
+    return find_profile_dir(profile_id, walk=False)
 
 
 def _long_path(value: str) -> str:
@@ -407,7 +418,8 @@ def probe_local(profile_id: str) -> tuple[str, int | None]:
         stopped_at = _stop_log.default().recent_stop_at(profile_id)
     except Exception:  # noqa: BLE001 — журнал не прочитался: как до правила
         stopped_at = None
-    return local_debug_port(profile_id, profile_dir=lambda: find_profile_dir(profile_id), stopped_at=stopped_at)
+    return local_debug_port(profile_id, profile_dir=lambda: find_profile_dir_fast(profile_id),
+                            stopped_at=stopped_at)
 
 
 def _default_on_wait(text: str) -> None:
@@ -537,11 +549,12 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
     # Профиль закрывается: несколько секунд ждём, что порт пропадёт вместе с
     # процессом (тогда идём в MLX) или оживёт; потом отказ, ничего не трогаем.
     waited = 0.0
-    while kind == "closing" and waited < closing_wait_s:
-        (on_wait or _default_on_wait)(CLOSING_WAIT_MESSAGE)
-        sleep(CLOSING_POLL_S)
-        waited += CLOSING_POLL_S
-        kind, local_port = local_probe(profile_id)
+    with _step("closing_wait"):   # ACL-2975: ожидание закрытия — отдельный шаг события profile.open
+        while kind == "closing" and waited < closing_wait_s:
+            (on_wait or _default_on_wait)(CLOSING_WAIT_MESSAGE)
+            sleep(CLOSING_POLL_S)
+            waited += CLOSING_POLL_S
+            kind, local_port = local_probe(profile_id)
     if waited:
         (on_wait or _default_on_wait)("")
     if kind == "closing":
@@ -717,10 +730,11 @@ def _adopt_after_abort(profile_id: str, local_probe: Callable[[str], tuple[str, 
     """
     kind, port = local_probe(profile_id)
     waited = 0.0
-    while kind in ("closing", "no_port") and waited < CLOSING_WAIT_S:
-        sleep(CLOSING_POLL_S)
-        waited += CLOSING_POLL_S
-        kind, port = local_probe(profile_id)
+    with _step("closing_wait"):   # ACL-2975
+        while kind in ("closing", "no_port") and waited < CLOSING_WAIT_S:
+            sleep(CLOSING_POLL_S)
+            waited += CLOSING_POLL_S
+            kind, port = local_probe(profile_id)
     if kind == "port" and port:
         return int(port)
     if kind in ("closing", "no_port"):
