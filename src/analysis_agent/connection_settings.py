@@ -138,6 +138,90 @@ def has_google_token() -> bool:
         return False
 
 
+# -- ACL-3011: какой Google-аккаунт вошёл, и выход ----------------------------
+
+USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+
+
+def _email_cache_path() -> Path:
+    """Рядом с токеном: email не секрет, но живёт и умирает вместе со входом."""
+    t = _token_path()
+    return t.with_name(t.stem + "_email.json")
+
+
+def _signed_out_marker() -> Path:
+    t = _token_path()
+    return t.with_name(t.stem + "_signed_out.flag")
+
+
+def _signed_out() -> bool:
+    # Метка работает только пока токена нет: другой вход (тот же файл токена) снимает «вышел».
+    try:
+        return _signed_out_marker().is_file() and not has_google_token()
+    except OSError:
+        return False
+
+
+def _fetch_email() -> str:
+    """Один запрос userinfo с access-токеном сохранённого входа. Токен наружу не идёт."""
+    try:
+        import urllib.request
+
+        from src.web import user_accounts
+
+        access = user_accounts._google_access_token()
+        if not access:
+            return ""
+        req = urllib.request.Request(USERINFO_URL, headers={"Authorization": "Bearer " + access})
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 - фиксированный https-адрес Google
+            data = json.loads(resp.read().decode("utf-8"))
+        email = str((data or {}).get("email") or "").strip()
+        return email if "@" in email else ""
+    except Exception:
+        return ""
+
+
+def account_email(fetch: Callable[[], str] | None = None) -> str:
+    """Email вошедшего аккаунта; пусто, если не вошли. Кэш рядом с токеном, запрос в Google
+    только когда email ещё не сохранён."""
+    if not has_google_token():
+        return ""
+    cache = _email_cache_path()
+    try:
+        saved = str(json.loads(cache.read_text(encoding="utf-8")).get("email") or "").strip()
+        if saved:
+            return saved
+    except Exception:
+        pass
+    email = (fetch or _fetch_email)()
+    if email:
+        try:
+            cache.write_text(json.dumps({"email": email}), encoding="utf-8")
+        except OSError:
+            pass
+    return email
+
+
+def account_state(fetch: Callable[[], str] | None = None) -> dict:
+    signed = has_google_token()
+    return {"signed_in": signed, "email": account_email(fetch) if signed else ""}
+
+
+def sign_out() -> dict:
+    """Удаляет только токен Google этого дашборда и кэш email. Черновики, карта аккаунтов,
+    кэш библиотеки, ключ хаба и .env не трогаются; на других компьютерах ничего не отзывается."""
+    for path in (_token_path(), _email_cache_path()):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    try:
+        _signed_out_marker().write_text("1", encoding="utf-8")
+    except OSError:
+        pass
+    return {"signed_in": False, "email": ""}
+
+
 def _service(interactive: bool):
     """Sheets service as the employee's own Google account; None when not signed in."""
     token = _token_path()
@@ -246,6 +330,10 @@ def apply(values: dict, writer: Callable[[dict], Any] | None = None) -> dict:
 def sign_in(writer: Callable[[dict], Any] | None = None, service=None) -> dict:
     """Interactive: Google sign-in, read the sheet, save the values. Checks are separate."""
     values = read_remote(service, interactive=True)
+    try:
+        _signed_out_marker().unlink()
+    except OSError:
+        pass
     return apply(values, writer)
 
 
@@ -266,7 +354,7 @@ def refresh_on_start() -> dict | None:
 
 def check_library() -> dict:
     token = (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip()
-    if not token:
+    if not token or _signed_out():
         return {"name": "Team library", "ok": False, "configured": False,
                 "line": "Team library: not connected"}
     from src.analysis_agent import team_library as tl
@@ -291,7 +379,7 @@ def check_library() -> dict:
 def check_bi() -> dict:
     from src.analysis_agent import bi_stats
 
-    if not bi_stats.bi_enabled():
+    if not bi_stats.bi_enabled() or _signed_out():
         return {"name": "BI", "ok": False, "configured": False, "line": "BI: not connected"}
     try:
         cfg = bi_stats._settings()

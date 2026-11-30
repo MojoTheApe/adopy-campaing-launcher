@@ -23,6 +23,12 @@
     return out;
   }
 
+  // ACL-3011: the one line at the top of the dialog. Pure: no DOM; the email comes from the server.
+  function whoLine(account) {
+    return account && account.signed_in && account.email ? 'Signed in as ' + account.email
+      : (account && account.signed_in ? 'Signed in' : 'Not signed in');
+  }
+
   function ask(question, okLabel) {
     if (typeof window.aclConfirm === 'function') {
       return window.aclConfirm(question, { title: 'Publish connection settings', okLabel: okLabel });
@@ -37,6 +43,7 @@
     box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:9999';
     box.innerHTML = '<div style="background:var(--bg-elev,#fff);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:1.1rem 1.2rem;width:min(32rem,92vw)">'
       + '<h3 style="margin:0 0 .5rem">Connections</h3>'
+      + '<p id="cx-who" style="margin:0 0 .5rem;font-weight:600">Not signed in</p>'
       + '<p style="margin:0 0 .7rem;color:var(--muted);font-size:var(--adopy-text-sm)">Sign in with your Adopy Google account. ACL reads the team connection file shared with you and saves the settings on this computer only. Nothing is shown or pasted.</p>'
       + '<ul id="cx-lines" style="list-style:none;padding:0;margin:0 0 .6rem"></ul>'
       + '<p id="cx-msg" role="status" style="min-height:1.4em;margin:.4rem 0"></p>'
@@ -44,6 +51,7 @@
       + '<button type="button" id="cx-publish" class="amap-btn" title="Team lead only: write the connection settings loaded in this dashboard to the team connection file.">Publish my connection settings</button>'
       + '<button type="button" id="cx-close" class="amap-btn">Close</button>'
       + '<button type="button" id="cx-check" class="amap-btn">Check</button>'
+      + '<button type="button" id="cx-out" class="amap-btn" style="display:none">Sign out</button>'
       + '<button type="button" id="cx-go" class="amap-btn primary">Sign in with Google</button></div></div>';
     document.body.appendChild(box);
     var lines = box.querySelector('#cx-lines'), msg = box.querySelector('#cx-msg');
@@ -56,11 +64,17 @@
         lines.appendChild(li);
       });
     }
+    function paintAccount(account) {
+      if (!account) return;
+      box.querySelector('#cx-who').textContent = whoLine(account);
+      box.querySelector('#cx-out').style.display = account.signed_in ? '' : 'none';
+      box.querySelector('#cx-go').textContent = account.signed_in ? 'Switch account' : 'Sign in with Google';
+    }
     function say(t, bad) { msg.style.color = bad ? 'var(--danger)' : 'var(--muted)'; msg.textContent = t || ''; }
     function run(url, busyText) {
       say(busyText);
       post(url).then(function (j) {
-        if (j && j.ok) { say(''); paint(j.checks); } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
+        if (j && j.ok) { say(''); paint(j.checks); paintAccount(j.account); } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
       }).catch(function () { say('Could not reach the dashboard.', true); });
     }
     function publish() {
@@ -79,10 +93,11 @@
     }
     box.querySelector('#cx-close').onclick = function () { box.remove(); };
     box.querySelector('#cx-go').onclick = function () { run('/api/connections/sign-in', 'Waiting for Google sign-in in your browser…'); };
+    box.querySelector('#cx-out').onclick = function () { run('/api/connections/sign-out', 'Signing out…'); };
     box.querySelector('#cx-check').onclick = function () { run('/api/connections/check', 'Checking…'); };
     box.querySelector('#cx-publish').onclick = publish;
     run('/api/connections/check', 'Checking…');
   }
 
-  window.aclConnections = { open: open, publishLines: publishLines };
+  window.aclConnections = { open: open, publishLines: publishLines, whoLine: whoLine };
 })();
