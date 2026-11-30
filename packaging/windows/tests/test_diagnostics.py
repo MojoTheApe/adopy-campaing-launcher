@@ -53,6 +53,20 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertNotIn(secret, combined)
             self.assertIn("multilogin_token_a_present", combined)
 
+    def test_export_contains_last_update_record_without_secrets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config"
+            (config / "updates").mkdir(parents=True)
+            secret = "tok" + "en=" + "y" * 16
+            (config / "updates" / "last_update.json").write_text(
+                json.dumps({"result": "not_started", "winerror": 5, "note": secret}), encoding="utf-8")
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_text(json.dumps({"version": "test", "product": "ACL"}), encoding="utf-8")
+            with zipfile.ZipFile(export_diagnostics(config, manifest)) as archive:
+                text = archive.read("updates/last_update.json").decode("utf-8")
+            self.assertIn('"winerror": 5', text)
+            self.assertNotIn("y" * 16, text)
+
 
 if __name__ == "__main__":
     unittest.main()
