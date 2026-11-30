@@ -45,7 +45,7 @@ def env(tmp_path, monkeypatch):
 
 
 def submit():
-    return service.submit(["https://Source.example/a#frag"], "Domain.com", "Mexico", "FacebookMKTO1")
+    return service.submit(["https://Source.example/a#frag"], "Domain.com", "Mexico", "FacebookMKTO1", "1106")
 
 
 RUNNING = {"status": "running", "jira_issue_key": "MAR-1", "dispatch_state": "dispatched"}
@@ -55,14 +55,18 @@ RUNNING = {"status": "running", "jira_issue_key": "MAR-1", "dispatch_state": "di
 
 def test_body_is_canonical():
     body = client.build_body("4C116B11-CC18-4FC3-8973-0EC286A79EC8", ["https://Source.example/a?x=1#f"],
-                             "Domain.com", " Mexico ", "FacebookMKTO1234")
+                             "Domain.com", " Mexico ", "FacebookMKTO1234", " 1005 ")
     assert body == {
         "request_id": "4c116b11-cc18-4fc3-8973-0ec286a79ec8",
         "idempotency_key": "acm-dev:4c116b11-cc18-4fc3-8973-0ec286a79ec8",
         "source_urls": ["https://source.example/a?x=1"],
         "target_domain": "domain.com", "country": "Mexico", "facebook_account": "MKTO1234",
+        "requester_id": "1005",
     }
-    assert client.build_body(client.new_request_id(), ["http://a.example"], "d.com", "Mexico", "")["facebook_account"] is None
+    assert client.build_body(client.new_request_id(), ["http://a.example"], "d.com", "Mexico", "", "1106")["facebook_account"] is None
+    for bad in (None, "", "9999", "Dan Dicker"):
+        with pytest.raises(client.ValidationError):
+            client.build_body(client.new_request_id(), ["http://a.example"], "d.com", "Mexico", None, bad)
 
 
 @pytest.mark.parametrize("urls", [
@@ -107,13 +111,13 @@ def test_record_saved_before_post_and_headers_sent(env):
     _, url, kw = calls[0]
     assert url == URL
     assert kw["headers"]["X-ACM-DEV-Token"] == TOKEN and kw["headers"]["X-ACM-DEV-Environment"] == "dev"
-    assert kw["json"]["facebook_account"] == "MKTO1"
+    assert kw["json"]["facebook_account"] == "MKTO1" and kw["json"]["requester_id"] == "1106"
     assert rec["status"] == "running" and rec["jira_issue_key"] == "MAR-1"
 
 
 def test_nothing_persisted_when_input_invalid_or_unconfigured(env, monkeypatch):
     with pytest.raises(client.ValidationError):
-        service.submit(["nope"], "d.com", "Mexico")
+        service.submit(["nope"], "d.com", "Mexico", None, "1106")
     assert service.list_requests() == []
     monkeypatch.delenv(client.TOKEN_ENV)
     with pytest.raises(client.NotConfigured):
@@ -223,8 +227,14 @@ def test_routes_hide_internals_and_validate(env, monkeypatch):
     assert bad.status_code == 400 and "URL" in bad.json()["error"]
     script["post"].append(FakeResp(202, RUNNING))
     ok = c.post("/api/limited-qa/requests", headers=H, json={"source_urls": ["https://a.example/x"], "target_domain": "d.com",
-                                                   "country": "Mexico"})
+                                                   "country": "Mexico", "requester_id": "1106"})
     assert ok.status_code == 202
+    assert ok.json()["requester_id"] == "1106"
+    no_cm = c.post("/api/limited-qa/requests", headers=H, json={"source_urls": ["https://a.example/x"], "target_domain": "d.com",
+                                                     "country": "Mexico"})
+    assert no_cm.status_code == 400 and "Campaign Manager" in no_cm.json()["error"]
+    managers = c.get("/api/limited-qa/managers").json()["managers"]
+    assert {"id": "1005", "name": "Dan Dicker"} in managers and len(managers) == 8
     listing = c.get("/api/limited-qa/requests").json()
     assert listing["requests"][0]["status"] == "running"
     assert TOKEN not in json.dumps(listing) and "idempotency_key" not in listing["requests"][0]

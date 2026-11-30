@@ -81,12 +81,13 @@ def _merge_remote(request_id: str, body: dict[str, Any]) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ submit --
 
-def submit(source_urls: Any, target_domain: Any, country: Any, facebook_account: Any = None) -> dict[str, Any]:
+def submit(source_urls: Any, target_domain: Any, country: Any, facebook_account: Any = None,
+           requester_id: Any = None) -> dict[str, Any]:
     """Validate, persist, then POST. Raises ValidationError / NotConfigured before any record exists."""
     if not client.is_configured():
         raise client.NotConfigured("Limited_QA is not configured on this machine.")
     rid = client.new_request_id()
-    body = client.build_body(rid, source_urls, target_domain, country, facebook_account)
+    body = client.build_body(rid, source_urls, target_domain, country, facebook_account, requester_id)
     with _lock, machine_file_lock(_path().with_suffix(".lock")):
         data = _load()
         data[rid] = {

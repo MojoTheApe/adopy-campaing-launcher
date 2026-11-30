@@ -22,13 +22,18 @@ def _public(rec: dict) -> dict:
     out = {k: rec.get(k) for k in _PUBLIC}
     body = rec.get("body") or {}
     out.update(source_urls=body.get("source_urls", []), target_domain=body.get("target_domain"),
-               country=body.get("country"), facebook_account=body.get("facebook_account"))
+               country=body.get("country"), facebook_account=body.get("facebook_account"), requester_id=body.get("requester_id"))
     return out
 
 
 @router.get("/limited-qa", response_class=HTMLResponse)
 def limited_qa_page(request: Request):
     return _templates.TemplateResponse(request, "limited_qa.html", {"configured": client.is_configured()})
+
+
+@router.get("/api/limited-qa/managers")
+def list_managers():
+    return {"managers": [{"id": k, "name": v} for k, v in sorted(client.CAMPAIGN_MANAGERS.items(), key=lambda kv: kv[1])]}
 
 
 @router.get("/api/limited-qa/requests")
@@ -47,7 +52,7 @@ async def create_request(request: Request):
         return JSONResponse({"error": "Send a JSON body."}, status_code=400)
     try:
         rec = service.submit(data.get("source_urls"), data.get("target_domain"), data.get("country"),
-                             data.get("facebook_account"))
+                             data.get("facebook_account"), data.get("requester_id"))
     except client.ValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except client.NotConfigured as exc:

@@ -57,6 +57,8 @@ def page(browser, monkeypatch, tmp_path):
             searches.append(f)
             body = {"ok": True, "state": "ready", "searched_as": "path", "page": 1, "items": pages["1"],
                     "total": 4, "matching_landings": 9, "has_more": False, "snapshot_id": "s", "complete": True, "unclassified_count": 0}
+        elif url.endswith("/api/limited-qa/managers"):
+            body = {"managers": [{"id": "1005", "name": "Dan Dicker"}, {"id": "1106", "name": "Evgeni Sedin"}]}
         elif url.endswith("/api/limited-qa/requests") and r.request.method == "POST":
             sent.append(json.loads(r.request.post_data))
             body = {"request_id": "r1", "status": "running", "target_domain": "root.example", "country": "Chile",
@@ -306,8 +308,11 @@ def test_generate_prefills_domain_and_chosen_landings_and_sends_the_request(page
     assert page.locator("[data-lqa-domain]").input_value() == "root.example"
     page.wait_for_function("document.querySelector('[data-lqa-urls]').value.includes('lp.example.com/aaa')")
     page.fill("[data-lqa-urls]", "https://lp.example.com/aaa\nhttps://free.example/text")
+    page.wait_for_function("document.querySelectorAll('[data-lqa-manager] option').length === 3")
+    page.select_option("[data-lqa-manager]", "1106")
     page.click("[data-lqa-go]")
     page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
     assert page.sent == [{"source_urls": ["https://lp.example.com/aaa", "https://free.example/text"],
-                          "target_domain": "root.example", "country": "Chile", "facebook_account": "Demo"}]
+                          "target_domain": "root.example", "country": "Chile", "facebook_account": "Demo",
+                          "requester_id": "1106"}]
     assert "In progress" in page.locator("[data-lqa-result]").inner_text()

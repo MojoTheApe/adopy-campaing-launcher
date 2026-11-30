@@ -25,10 +25,22 @@
     var urls = panel.querySelector('[data-lqa-urls]');
     var domain = panel.querySelector('[data-lqa-domain]');
     var domainNote = panel.querySelector('[data-lqa-domain-note]');
+    var manager = panel.querySelector('[data-lqa-manager]');
     var go = panel.querySelector('[data-lqa-go]');
     var msg = panel.querySelector('[data-lqa-msg]');
     var out = panel.querySelector('[data-lqa-result]');
     var timer = null;
+
+    var managersLoaded = null;
+    function loadManagers() {
+      if (managersLoaded) return managersLoaded;
+      managersLoaded = fetch('/api/limited-qa/managers').then(function (r) { return r.json(); }).then(function (d) {
+        (d.managers || []).forEach(function (m) { var o = el('option', null, m.name); o.value = m.id; manager.appendChild(o); });
+        try { manager.value = localStorage.getItem('lqa_manager') || ''; } catch (e) {}
+      }).catch(function () { managersLoaded = null; });
+      return managersLoaded;
+    }
+    manager.addEventListener('change', function () { try { localStorage.setItem('lqa_manager', manager.value); } catch (e) {} });
 
     function say(text, bad) { msg.textContent = text || ''; msg.classList.toggle('cb-lqa-bad', !!bad); }
 
@@ -62,6 +74,7 @@
 
     function open() {
       panel.hidden = false;
+      loadManagers();
       domain.value = domain.value || root.getAttribute('data-landings-domain') || '';
       domainNote.textContent = domain.value ? '' : 'No domain on this account. Enter the root domain.';
       // Источники — лендинги, уже выбранные на аккаунте; руками можно дописать любые.
@@ -79,7 +92,7 @@
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
       go.disabled = true; say('Sending…');
       fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
-        source_urls: list, target_domain: domain.value, country: country, facebook_account: account})})
+        source_urls: list, target_domain: domain.value, country: country, facebook_account: account, requester_id: manager.value})})
         .then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
         .then(function (x) {
           if (x[0]) {

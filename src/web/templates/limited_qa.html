@@ -56,6 +56,8 @@
     <input id="domain" placeholder="domain.com" required>
     <label for="country">Country</label>
     <input id="country" placeholder="Mexico" required>
+    <label for="manager">Campaign Manager</label>
+    <select id="manager" required><option value="">Choose…</option></select>
     <label for="fb">Facebook account (optional)</label>
     <input id="fb">
     <button id="go" type="submit" {% if not configured %}disabled{% endif %}>Create landing pages</button>
@@ -98,12 +100,19 @@
     var urls = document.getElementById('urls').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
     fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
       source_urls: urls, target_domain: document.getElementById('domain').value, country: document.getElementById('country').value,
-      facebook_account: document.getElementById('fb').value || null})})
+      facebook_account: document.getElementById('fb').value || null,
+      requester_id: document.getElementById('manager').value})})
       .then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
       .then(function (x) { if (x[0]) { msg.textContent = 'Request sent.'; document.getElementById('f').reset(); load(); } else { msg.className = 'msg err'; msg.textContent = x[1].error || 'Could not send the request.'; } })
       .catch(function () { msg.className = 'msg err'; msg.textContent = 'Could not send the request.'; })
       .then(function () { go.disabled = false; });
   });
+  var mgr = document.getElementById('manager');
+  fetch('/api/limited-qa/managers').then(function (r) { return r.json(); }).then(function (d) {
+    (d.managers || []).forEach(function (m) { var o = document.createElement('option'); o.value = m.id; o.textContent = m.name; mgr.appendChild(o); });
+    try { mgr.value = localStorage.getItem('lqa_manager') || ''; } catch (e) {}
+  }).catch(function () {});
+  mgr.addEventListener('change', function () { try { localStorage.setItem('lqa_manager', mgr.value); } catch (e) {} });
   load(); setInterval(load, 20000);
 </script>
 </body>

@@ -125,8 +125,22 @@ def normalize_facebook_account(value: Any) -> str | None:
     return text
 
 
+# Campaign Manager -> requester_id (the Limited_QA backend maps it to the Jira Reporter).
+CAMPAIGN_MANAGERS: dict[str, str] = {
+    "1005": "Dan Dicker", "1106": "Evgeni Sedin", "1003": "Gil Zangi", "1108": "Udi Levin",
+    "4006": "Yinon Avraham", "1101": "Dudi Rali", "1109": "Daniel Tukavkin", "1107": "Yotam Baltereski",
+}
+
+
+def normalize_requester_id(value: Any) -> str:
+    text = str(value if value is not None else "").strip()
+    if text not in CAMPAIGN_MANAGERS:
+        raise ValidationError("Choose the Campaign Manager.")
+    return text
+
+
 def build_body(request_id: str, source_urls: Any, target_domain: Any, country: Any,
-               facebook_account: Any = None) -> dict[str, Any]:
+               facebook_account: Any = None, requester_id: Any = None) -> dict[str, Any]:
     """The exact POST body. Persisted before the first network call."""
     rid = normalize_request_id(request_id)
     return {
@@ -136,6 +150,7 @@ def build_body(request_id: str, source_urls: Any, target_domain: Any, country: A
         "target_domain": normalize_target_domain(target_domain),
         "country": normalize_country(country),
         "facebook_account": normalize_facebook_account(facebook_account),
+        "requester_id": normalize_requester_id(requester_id),
     }
 
 
