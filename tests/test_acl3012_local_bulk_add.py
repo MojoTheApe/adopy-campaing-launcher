@@ -113,3 +113,17 @@ def test_no_hub_request_and_hub_routes_stay_closed_without_the_key(buyer):
     assert buyer.calls == []
     status, data = _post(app_mod.api_user_assign_send, {"buyer": "B", "user_email": "a@b.co", "text": "Gamma 9, PE"})
     assert status == 403 and buyer.calls == []
+
+
+def test_add_refreshes_the_home_map_in_place_without_reload():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    root = Path(__file__).parent
+    js = root.parent / "src" / "web" / "static" / "user_assign_local.js"
+    out = subprocess.run([node, str(root / "acl3012_local_add_refresh_harness.cjs"), str(js)],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and "ok" in out.stdout, out.stdout + out.stderr

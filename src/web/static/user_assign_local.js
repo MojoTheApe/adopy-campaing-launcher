@@ -37,6 +37,29 @@
         + '<b>' + esc(label) + '</b> <span class="amap-note">' + extra + '</span></div>';
     }).join('');
   }
+  /* Home показывает новые аккаунты на месте, без перезагрузки: карта перечитывается с сервера и подменяет #amap-slot
+     (тот же фрагмент /account-map, что отдаёт страница). Текст, результаты и «открыто» этого блока переносятся в новую
+     разметку. */
+  async function refreshMap() {
+    var slot = $('amap-slot'); if (!slot) return;
+    try {
+      var r = await fetch('/account-map', { credentials: 'same-origin' });
+      if (!r.ok) return;
+      var html = await r.text();
+      var root = $('ual-root');
+      var keep = root ? { open: root.open, text: ($('ual-text') || {}).value || '', res: ($('ual-results') || {}).innerHTML || '',
+                          msg: ($('ual-msg') || {}).textContent || '' } : null;
+      slot.innerHTML = html;
+      if (keep && $('ual-root')) {
+        $('ual-root').open = keep.open; $('ual-text').value = keep.text;
+        $('ual-results').innerHTML = keep.res; $('ual-msg').textContent = keep.msg;
+      }
+      if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
+      if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
+    } catch (e) { /* карта обновится при следующем открытии страницы */ }
+  }
+  window.aclRefreshHomeMap = refreshMap;
+
   document.addEventListener('click', async function (e) {
     var t = e.target;
     var btn = t && t.closest && t.closest('#ual-check, #ual-add');
@@ -55,6 +78,7 @@
         if (!s.ok) { if (s.results) render(s.results); msg(s.error || 'Could not add.', true); return; }
         render(s.results);
         msg('Added ' + (s.added || []).length + ' to the map.');
+        if ((s.added || []).length) await refreshMap();
       }
     } finally { btn.disabled = false; }
   });
