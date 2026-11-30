@@ -1,5 +1,15 @@
 # System history
 
+## ACL-3003 — ACL-2640 browser tests: end the fixture read on the server, not only in the page — 2026-11-30
+
+The flaky ACL-2640 row tests cleared the read only in the page; on a slow CI runner the expand's queued answer arrived later and drew "reading it now" again. The test now drops the account from the fixture queue and reads the state again; a regression test makes that answer late on purpose, and a timeout prints the row's text and DOM.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2003).
+
+## ACL-2979 — Publish open: start the next profile as soon as the previous tab answers — 2026-11-30
+
+The start-turn and memory waits of queued publish jobs now wake on an event (tab answered, profile forgotten, queue slot released) instead of a fixed 2 s tick; the 2 s stays only as a safety net.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1979).
+
 ## ACL-3004 — Test order-dependence: RAM ceiling test after the BI revision test — 2026-11-30
 
 The RAM ceiling test no longer inherits `ACL_MAX_PARALLEL_PROFILES` from the machine `.env` that importing `src.web.app` loads into `os.environ`; test-only change.
