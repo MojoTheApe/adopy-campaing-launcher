@@ -400,3 +400,27 @@ def test_no_new_timers_or_polling_were_added_for_open_status():
 def test_no_global_checkpoint_halt_message_exists():
     js = (ROOT / "src/web/static/warm_sessions.js").read_text(encoding="utf-8")
     assert "solve the checkpoint, then Retry" not in js                    # there is no such halt to explain (ACL-2653)
+
+
+def test_adopted_profile_says_attached_not_opened(rig):
+    # ACL-2977: a running profile the dashboard took for the first time is "attached", not "already open in its window".
+    srv, make = rig
+    _finish_open(srv, "adopted")
+    pg = make()
+    pg.locator(f'[data-aov-open="{ACC}"]').click()
+    pg.wait_for_function("(a) => document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg').textContent.includes('Status updated')", arg=ACC, timeout=20000)
+    text = _open_text(pg)
+    assert text.startswith("Already open; attached. ") and "Opened" not in text and "switch to its window" not in text
+    assert not pg.errors
+
+
+def test_started_profile_says_how_long_it_took(rig):
+    # ACL-2977: "Opened in N s" with the time of the profile.open event; no time -> plain "Opened."
+    srv, make = rig
+    _finish_open(srv, "started", started=True)
+    srv.jobs[0]["results"][ACC]["elapsed_s"] = 7.4
+    pg = make()
+    pg.locator(f'[data-aov-open="{ACC}"]').click()
+    pg.wait_for_function("(a) => document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg').textContent.includes('Status updated')", arg=ACC, timeout=20000)
+    assert _open_text(pg).startswith("Opened in 7.4 s. ")
+    assert not pg.errors

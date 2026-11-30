@@ -573,8 +573,12 @@ def test_open_without_memory_is_refused_politely(rig):
 def test_already_open_profile_is_kept_warm_but_not_marked_as_ours(rig):
     rig.scan_result[PID] = ("port", 9444)
     res = rig.reg.open_one("Acc", entry())
-    assert res["ok"] and res["code"] == "already_open" and rig.started == []
+    assert res["ok"] and res["code"] == "adopted" and rig.started == []   # ACL-2977
+    assert res["message"] == "Already open; the dashboard attached to it."
     assert rig.reg.session(PID).dashboard_started is False
+    # ACL-2977: the second Open on the profile the dashboard already holds says "already_open"
+    again = rig.reg.open_one("Acc", entry())
+    assert again["ok"] and again["code"] == "already_open" and again["started"] is False
 
 
 def test_starts_follow_each_other_without_a_pause(rig):
@@ -583,7 +587,7 @@ def test_starts_follow_each_other_without_a_pause(rig):
     rig.scan_result[pids[1]] = ("port", 9555)
     items = [(f"A{i}", entry(pid)) for i, pid in enumerate(pids)]
     results = rig.reg.open_many(items)
-    assert [r["code"] for r in results.values()] == ["started", "already_open", "started", "started"]
+    assert [r["code"] for r in results.values()] == ["started", "adopted", "started", "started"]
     assert rig.sleeps == [], rig.sleeps
 
 
@@ -1441,7 +1445,7 @@ def test_adopting_during_the_read_grace_works_with_the_real_queue(rig):
     rig.scan_result[PID] = ("port", 9444)
     rig.pending[PID] = SimpleNamespace(slot_id="read-api:Acc:1")
     res = rig.reg.open_one("Acc", entry())
-    assert res["ok"] and res["code"] == "already_open" and rig.pending == {}
+    assert res["ok"] and res["code"] == "adopted" and rig.pending == {}
     assert queue.snapshot()["running"] == [], "the read's own slot is released on adopt"
     assert rig.reg.session(PID).dashboard_started is True
 
