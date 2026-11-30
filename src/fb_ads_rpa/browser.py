@@ -1963,7 +1963,8 @@ class MultiloginDirectCDPProvider:
     # говорит — а приватные методы остаются приватными.
 
     def attach_existing_only(
-        self, profile_id: str, user_data_dir: str, *, new_page: bool = False
+        self, profile_id: str, user_data_dir: str, *, new_page: bool = False,
+        multilogin_instance: str = "",
     ) -> "BrowserConnection | None":
         """Прицепиться к уже открытому профилю. Никогда его не поднимать.
 
@@ -1976,12 +1977,16 @@ class MultiloginDirectCDPProvider:
         прицепиться к чужому окну и прочитать чужой кабинет.
 
         ACL-1138: профиль без прокси в Multilogin — `ProfileStop(profile_no_proxy)`.
+
+        ACL-2978: `multilogin_instance` — слот аккаунта из карты ("A"/"B"); гейт
+        спрашивает только его. Пусто или не A/B — слот неизвестен, гейт, как
+        раньше, спросит оба (A, затем B).
         """
         from types import SimpleNamespace
 
         profile_proxy_gate.ensure_profile_has_proxy(
-            # Пространство здесь неизвестно — гейт спросит оба (A, затем B).
-            SimpleNamespace(profile_id=profile_id, multilogin_instance=""), profile_id)
+            SimpleNamespace(profile_id=profile_id, multilogin_instance=multilogin_instance or ""),
+            profile_id)
         return self._try_attach_existing(
             profile_id, user_data_dir, strict_profile=True, new_page=new_page
         )
