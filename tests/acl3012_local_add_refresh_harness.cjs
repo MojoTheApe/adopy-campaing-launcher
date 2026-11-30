@@ -10,19 +10,21 @@ mk('ual-text', { value: 'Gamma 9, PE' });
 mk('ual-results'); mk('ual-msg'); mk('ual-root', { open: true });
 const listeners = {};
 const calls = [];
+const urls = [];
 let reloaded = false;
 const ctx = {
-  JSON, window: {}, location: { reload() { reloaded = true; } },
+  JSON, window: {}, _amapCmp: { mode: 'custom', from: '2026-10-01', to: '2026-10-07' },
+  amapPeriod: () => ({ from: '2026-11-01', to: '2026-11-07', span: 'week' }), location: { reload() { reloaded = true; } },
   document: {
     getElementById: id => els[id] || null,
     addEventListener: (t, f) => { listeners[t] = f; },
   },
   fetch: async (url, opt) => {
-    calls.push(url);
+    calls.push(url.split('?')[0]); urls.push(url);
     if (url === '/api/user-assign/local-add') {
       return { ok: true, json: async () => ({ ok: true, added: ['Gamma 9'], results: [{ input: 'Gamma 9, PE', state: 'add', country: 'Peru', account_name: 'Gamma 9', added: true }] }) };
     }
-    if (url === '/account-map') {
+    if (url.startsWith('/account-map')) {
       // the fresh fragment replaces the slot, including a fresh (empty) local block
       return { ok: true, text: async () => '<map with Peru: Gamma 9>' };
     }
@@ -38,6 +40,9 @@ vm.runInContext(code, ctx);
   await listeners.click({ target: { closest: () => btn } });
   assert.deepEqual(calls, ['/api/user-assign/local-add', '/account-map'], 'Add then one in-place map read');
   assert.equal(els['amap-slot'].innerHTML, '<map with Peru: Gamma 9>', 'map swapped in place');
+  const u = urls[1];
+  assert(u.includes('date_from=2026-11-01') && u.includes('date_to=2026-11-07') && u.includes('span=week'), 'period kept: ' + u);
+  assert(u.includes('compare=custom') && u.includes('cmp_from=2026-10-01') && u.includes('cmp_to=2026-10-07'), 'compare kept: ' + u);
   assert.equal(reloaded, false, 'no page reload');
   assert.equal(els['ual-text'].value, 'Gamma 9, PE');
   assert(els['ual-results'].innerHTML.includes('Added to Peru'), 'results kept');
@@ -45,7 +50,7 @@ vm.runInContext(code, ctx);
 
   // Nothing added -> no map read
   calls.length = 0;
-  ctx.fetch = async (url) => { calls.push(url); return { ok: true, json: async () => ({ ok: true, added: [], results: [] }) }; };
+  ctx.fetch = async (url) => { calls.push(url.split('?')[0]); return { ok: true, json: async () => ({ ok: true, added: [], results: [] }) }; };
   await listeners.click({ target: { closest: () => btn } });
   assert.deepEqual(calls, ['/api/user-assign/local-add']);
   console.log('ok');

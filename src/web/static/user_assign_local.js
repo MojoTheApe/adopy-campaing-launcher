@@ -40,10 +40,27 @@
   /* Home показывает новые аккаунты на месте, без перезагрузки: карта перечитывается с сервера и подменяет #amap-slot
      (тот же фрагмент /account-map, что отдаёт страница). Текст, результаты и «открыто» этого блока переносятся в новую
      разметку. */
+  /* Тот же адрес, что у страницы сейчас: выбранный период и сравнение не сбрасываются (как в amapRefreshCountryLines). */
+  function mapUrl() {
+    var per = typeof window.amapPeriod === 'function' ? window.amapPeriod() : {};
+    var cmp = window._amapCmp || {};
+    var q = [];
+    if (per.from) q.push('date_from=' + encodeURIComponent(per.from));
+    if (per.to) q.push('date_to=' + encodeURIComponent(per.to));
+    if (per.span) q.push('span=' + encodeURIComponent(per.span));
+    if (cmp.mode && per.span !== 'all') {
+      q.push('compare=' + encodeURIComponent(cmp.mode));
+      if (cmp.mode === 'custom') {
+        q.push('cmp_from=' + encodeURIComponent(cmp.from || ''));
+        q.push('cmp_to=' + encodeURIComponent(cmp.to || cmp.from || ''));
+      }
+    }
+    return '/account-map' + (q.length ? '?' + q.join('&') : '');
+  }
   async function refreshMap() {
     var slot = $('amap-slot'); if (!slot) return;
     try {
-      var r = await fetch('/account-map', { credentials: 'same-origin' });
+      var r = await fetch(mapUrl(), { credentials: 'same-origin' });
       if (!r.ok) return;
       var html = await r.text();
       var root = $('ual-root');

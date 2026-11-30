@@ -127,3 +127,17 @@ def test_add_refreshes_the_home_map_in_place_without_reload():
     out = subprocess.run([node, str(root / "acl3012_local_add_refresh_harness.cjs"), str(js)],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and "ok" in out.stdout, out.stdout + out.stderr
+
+
+def test_the_local_block_sits_before_the_campaign_managers_section():
+    from src.web import app as app_mod
+
+    src = (Path(app_mod.__file__).parent / "templates" / "_account_map.html").read_text(encoding="utf-8")
+    assert src.index("_user_assign_local.html") < src.index('id="amap-cm"')
+
+
+def test_the_owner_block_also_stays_before_the_campaign_managers_section():
+    from src.web import app as app_mod
+
+    src = (Path(app_mod.__file__).parent / "templates" / "_account_map.html").read_text(encoding="utf-8")
+    assert src.index("_user_assign.html") < src.index('id="amap-cm"')

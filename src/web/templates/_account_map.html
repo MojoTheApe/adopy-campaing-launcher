@@ -147,6 +147,9 @@
         те же, что у CM Comparison в Manage. Раскрытие помнит localStorage
         (`acl.amap.open`, тот же ключ, что у стран на карте). -#}
     {% set cm_groups = compare.home_cm_groups(amap.cm_section or []) if compare else amap.cm_section %}
+    {% if user_assign_enabled is defined and user_assign_enabled() %}{% include "_user_assign.html" %}{% endif %}
+    {% if user_assign_enabled is defined and not user_assign_enabled() %}{% include "_user_assign_local.html" %}{% endif %}
+    {# Campaign managers — всегда последний раздел Home (test_metric_columns): блок вставки стоит перед ним. #}
     {% if cm_groups %}
     <details class="amap-cm" data-country="__cm__" id="amap-cm">
       <summary class="amap-cm-title"><h3>Campaign managers</h3>
@@ -177,6 +180,4 @@
       {% endfor %}
     </details>
     {% endif %}
-    {% if user_assign_enabled is defined and user_assign_enabled() %}{% include "_user_assign.html" %}{% endif %}
-    {% if user_assign_enabled is defined and not user_assign_enabled() %}{% include "_user_assign_local.html" %}{% endif %}
   </div>
