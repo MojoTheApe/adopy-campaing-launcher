@@ -32,7 +32,7 @@ def _rename(p, text, how="Enter"):
     if how == "Enter":
         p.keyboard.press("Enter")
     elif how == "blur":
-        p.locator(SLOT + " [name$='_asset']").focus()
+        p.locator(SLOT + " [name$='_asset']").click()   # щелчок мимо поля
     else:
         p.keyboard.press("Escape")
 
@@ -130,3 +130,67 @@ def test_a_draft_with_name_override_shows_it(page):
     assert page.input_value(HIDDEN) == "From an old draft"
     assert page.locator(SLOT + " [data-auto-name]").text_content() == "From an old draft"
     assert page.locator(SLOT + " [data-auto-label]").is_hidden()
+
+
+def test_a_repaint_mid_edit_keeps_what_was_typed(page):
+    """ACL-3007: дерево перерисовывается (опрос сборки, добавление карточки) — набранное сохраняется."""
+    _open(page)
+    page.locator(".cbd-camp-name").first.dblclick()
+    page.fill(EDIT, "Typed before repaint")
+    page.evaluate("() => cbTree.paint()")
+    # поле пережило перерисовку со всем набранным; Enter сохраняет как обычно
+    assert page.locator(EDIT).count() == 1
+    assert page.input_value(EDIT) == "Typed before repaint"
+    page.evaluate("() => cbTree.paint()")                  # и вторая перерисовка подряд
+    assert page.input_value(EDIT) == "Typed before repaint"
+    page.keyboard.press("Enter")
+    assert page.locator(EDIT).count() == 0
+    assert _val(page, ".cb-name-override") == "Typed before repaint"
+    page.wait_for_function("document.querySelector('.cbd-camp-name').textContent === 'Typed before repaint'")
+
+
+def test_an_own_name_saved_in_the_draft_is_shown_after_a_reload(page):
+    _open(page)
+    _rename(page, "Reloaded own name")
+    page.evaluate("() => cbKeep.save()")
+    saved = page.evaluate("() => localStorage.getItem('acl.builder.v2')")
+    assert "Reloaded own name" in saved
+    page.reload()
+    page.evaluate("cbDrawer.open()")
+    page.wait_for_function("document.querySelectorAll('.cbd-camp').length > 0")
+    assert page.locator(".cbd-camp-name").first.text_content() == "Reloaded own name"
+    page.locator(".cbd-camp-row").first.click()
+    assert page.locator(EDITOR_NAME).text_content() == "Reloaded own name"
+    assert page.locator(SLOT + " [data-auto-label]").is_hidden()
+    assert _val(page, ".cb-name-hidden") == "Reloaded own name"
+
+
+def test_the_publish_plan_uses_the_own_name_like_the_old_override(page, tmp_path):
+    """Критерий 4: форма -> серверный разбор -> план создателя; имя кампании — своё."""
+    from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
+    from src.fb_api import creator as cr
+    from src.web import app as web
+
+    _open(page)
+    _rename(page, "Own plan name")
+    entries = page.evaluate("() => Array.from(new FormData(document.querySelector('.cbd-host form.open-account-form')).entries())")
+    fields = {k: v for k, v in entries if isinstance(v, str)}
+    fields.setdefault("camp_0_budget", "20")
+    fields["camp_0_budget"] = fields["camp_0_budget"] or "20"
+    assert not [k for k in fields if "override" in k]
+    country, label, slots = web._parse_build_upload_form(fields)
+    assert slots and slots[0]["name"] == "Own plan name"
+    [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
+    # то, что в плане подставляет аккаунт и файлы, а не имя
+    draft.ad_account_id = "act_" + "1" * 9
+    draft.link = "https://example.invalid/l"
+    draft.page_id = "1" * 5
+    for st in draft.ad_sets:
+        st.daily_budget = 20.0
+        for ad in st.ads:
+            f = tmp_path / "1000_img.png"
+            f.write_bytes(b"x")
+            ad.creative_path, ad.creative_filename = str(f), f.name
+    plan = cr.plan_from_draft(draft)
+    assert plan.name == "Own plan name"
+    assert plan.ad_sets[0].name == "Own plan name"

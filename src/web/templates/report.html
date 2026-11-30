@@ -9693,6 +9693,11 @@ window.cbTree = (function () {
     var focused = document.activeElement;
     var keepFocus = focused && (host.contains(focused) || connectHost.contains(focused));
     var selection = keepFocus ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    /* ACL-3007: открытое поле имени переживает перерисовку: узел снимается и ставится на
+       место в новом дереве с тем, что уже набрано (blur на время снятия не сохраняет). */
+    var editing = document.querySelector('#cbd-panel .cb-name-edit');
+    if (editing && editing._cbWhere) { editing._cbHold = true; editing.parentNode.removeChild(editing); }
+    else editing = null;
     var tree = realTree();
     /* ACL-1769: форма гостит в правой колонке, а не в карточке дерева, —
        перерисовка дерева её больше не задевает (и фокус в её полях цел). */
@@ -9755,9 +9760,29 @@ window.cbTree = (function () {
     if (slotEl) slotEl.appendChild(connectHost);
     else if (openConnect) { openConnect = ''; releaseConnect(); }
 
+    if (editing) {
+      var wc = body.querySelector('.cbd-camp[data-camp="' + CSS.escape(editing._cbWhere.camp) + '"]');
+      var wh = null, wo = null;
+      if (wc && editing._cbWhere.set < 0) { wh = wc.querySelector('.cbd-camp-head'); wo = wc.querySelector('.cbd-camp-row'); }
+      else if (wc) {
+        wo = wc.querySelector('.cbd-set[data-set="' + editing._cbWhere.set + '"]');
+        wh = wo ? wo.parentNode : null;
+      }
+      if (wh && wo) {
+        var hr = wh.getBoundingClientRect(), rr = wo.getBoundingClientRect();
+        editing.style.left = (rr.left - hr.left) + 'px'; editing.style.top = (rr.top - hr.top) + 'px';
+        editing.style.width = rr.width + 'px'; editing.style.height = rr.height + 'px';
+        wh.appendChild(editing);
+        editing._cbHold = false;
+        editing.focus({ preventScroll: true });
+      } else {
+        editing._cbHold = false;   /* кампании в дереве больше нет: сохраняем набранное сейчас */
+        editing._cbFinish(true);
+      }
+    }
     if (window.cbDrawer) window.cbDrawer.setCount(countTotal(tree));
     paintFoot();
-    if (keepFocus && focused.isConnected) {
+    if (keepFocus && focused.isConnected && !editing) {
       focused.focus({preventScroll:true});
       if (selection[0] !== null && focused.setSelectionRange) {
         try { focused.setSelectionRange(selection[0], selection[1], selection[2]); } catch (e) { /* non-text input */ }
@@ -10883,30 +10908,48 @@ window.cbTree = (function () {
 
   /* ACL-3007: двойной щелчок по имени в дереве — поле на месте имени. Второй щелчок
      пары строку не переключает (первый уже сработал). */
-  document.getElementById('cbd-panel').addEventListener('dblclick', function (e) {
-    var cn = e.target.closest('.cbd-camp-name'), sn = e.target.closest('.cbd-set-name');
-    if (!cn && !sn) return;
+  /* Узел под курсором могла заменить перерисовка между нажатием и отпусканием, тогда у
+     dblclick цель - общий предок. Поэтому, кто под вторым нажатием, запоминаем в mousedown. */
+  var nameDown = null;
+  function nameTarget(t) {
+    var cn = t && t.closest ? t.closest('.cbd-camp-name') : null, sn = t && t.closest ? t.closest('.cbd-set-name') : null;
+    if (!cn && !sn) return null;
     var card = (cn || sn).closest('.cbd-camp');
-    var found = card ? findCampaign(card.dataset.camp) : null;
+    if (!card) return null;
+    var btn = sn ? sn.closest('.cbd-set') : null;
+    return { camp: card.dataset.camp, set: btn ? (parseInt(btn.dataset.set, 10) || 0) : -1 };
+  }
+  document.getElementById('cbd-panel').addEventListener('mousedown', function (e) {
+    nameDown = e.detail === 2 ? nameTarget(e.target) : null;
+  }, true);
+  document.getElementById('cbd-panel').addEventListener('dblclick', function (e) {
+    var want = nameTarget(e.target) || nameDown;
+    nameDown = null;
+    if (!want) return;
+    var card = body.querySelector('.cbd-camp[data-camp="' + CSS.escape(want.camp) + '"]');
+    var found = card ? findCampaign(want.camp) : null;
     if (!found) return;
     var c = found.camp;
-    if (cn) {
+    if (want.set < 0) {
       var head = card.querySelector('.cbd-camp-head'), row = card.querySelector('.cbd-camp-row');
-      window.cbInlineName(head, row, c.name || '', function (v) { window.cbCommitCampaignName(c.slot, v); });
+      var ie = window.cbInlineName(head, row, c.name || '', function (v) { window.cbCommitCampaignName(c.slot, v); });
+      if (ie) ie._cbWhere = { camp: want.camp, set: -1 };
       return;
     }
-    var btn = sn.closest('.cbd-set'), k = parseInt(btn.dataset.set, 10) || 0;
+    var k = want.set;
+    var btn = card.querySelector('.cbd-set[data-set="' + k + '"]');
     var inp = c.slot.querySelectorAll('.cb-adset-sec')[k];
     inp = inp ? inp.querySelector('.cb-adset-name') : null;
-    if (!inp) return;
+    if (!btn || !inp) return;
     var shown = L.adsetName(c.name, k, inp.value) || '';
-    window.cbInlineName(btn.parentNode, btn, shown, function (v) {
+    var ise = window.cbInlineName(btn.parentNode, btn, shown, function (v) {
       v = String(v || '').trim();
       if (v === shown) return;
       inp.value = (!v || v === L.adsetName(c.name, k, '')) ? '' : v;
       inp.dispatchEvent(new Event('input', { bubbles: true }));
       refreshOpenRow();
     });
+    if (ise) ise._cbWhere = { camp: want.camp, set: k };
   });
 
   document.getElementById('cbd-panel').addEventListener('click', function (e) {
@@ -18603,6 +18646,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     function finish(save) {
       if (done) return;
       done = true;
+      document.removeEventListener('pointerdown', onDown, true);
       var v = inp.value;
       if (inp.parentNode) inp.parentNode.removeChild(inp);
       if (prev !== null) host.textContent = prev;
@@ -18616,7 +18660,19 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     inp.addEventListener('keyup', function (e) { e.stopPropagation(); });
     inp.addEventListener('click', function (e) { e.stopPropagation(); });
     inp.addEventListener('dblclick', function (e) { e.stopPropagation(); });
-    inp.addEventListener('blur', function () { finish(true); });
+    /* Фокус уходит сам (программный focus() редактора при открытии кампании или уровня) —
+       поле остаётся и берёт фокус назад; сохраняет только уход самого человека: щелчок
+       мимо поля или Tab. */
+    var left = false;
+    function onDown(e) { if (e.target !== inp) left = true; }
+    document.addEventListener('pointerdown', onDown, true);
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Tab') left = true; });
+    inp.addEventListener('blur', function () {
+      if (inp._cbHold) return;
+      if (!left && inp.isConnected) { setTimeout(function () { if (!done && inp.isConnected) inp.focus(); }, 0); return; }
+      finish(true);
+    });
+    inp._cbFinish = finish;   /* перерисовка дерева сохраняет набранное, а не теряет */
     inp.focus();
     inp.select();
     return inp;
