@@ -1,5 +1,15 @@
 # System history
 
+## ACL-2980 — Open profile: no full folder walk when another profile is open — 2026-11-29
+
+When another profile's browser is open and this profile has no local folder, the local lookup no longer walks all profile folders (about 11 s); it uses the known folder layout only.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1980).
+
+## ACL-2975 — Open profile: notice a closed profile within one second — 2026-11-29
+
+The closing-profile waits look at the local process every second instead of every 2 to 3 seconds (same total limits), and the wait is its own `closing_wait` step in the `profile.open` event.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1975).
+
 ## ACL-2994 — ACL-2640 browser tests wait for the settled status line — 2026-11-29
 
 Every row status read in the ACL-2640 Home row tests now waits for its final text with `wait_line()` first, removing a CI race. Test-only.
