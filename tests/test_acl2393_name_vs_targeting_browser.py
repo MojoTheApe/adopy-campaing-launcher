@@ -25,6 +25,13 @@ LIB = [
 ]
 SLOT = ".cbd-host .cb-slot:not([hidden])"
 OVERRIDE = SLOT + " .cb-name-override"
+
+
+def _own_name(page, text):
+    """ACL-3007: поля «своё имя» больше нет; имя вводят двойным щелчком по нему (cbInlineName)."""
+    page.locator(SLOT + " [data-rename=campaign]").dblclick()
+    page.fill(SLOT + " .cb-name-edit", text)
+    page.keyboard.press("Enter")
 CHECK = SLOT + " [data-name-check]"
 
 
@@ -73,7 +80,7 @@ def _shown(p):
 def test_the_line_follows_paste_pick_and_clear(page):
     _pick(page, "Mix2")
     assert not _shown(page), "авто-имя не может расходиться с таргетингом"
-    page.fill(OVERRIDE, "KW_TRL_All_Image_Green_35_04.11")   # вставка = input
+    _own_name(page, "KW_TRL_All_Image_Green_35_04.11")   # вставка = input
     assert _shown(page)
     assert page.locator(CHECK + " .cb-name-check-text").text_content() == \
         "⚠ Name says Green, targeting is Mix2 – fix one of them"
@@ -90,7 +97,7 @@ def test_the_line_follows_paste_pick_and_clear(page):
 
 def test_use_button_picks_the_preset_and_keeps_the_name(page):
     _pick(page, "Mix2")
-    page.fill(OVERRIDE, "KW_Green_35")
+    _own_name(page, "KW_Green_35")
     btn = page.locator(CHECK + " .cb-name-fix")
     assert btn.is_visible() and btn.inner_text() == "Use Green"
     btn.click()
@@ -102,7 +109,7 @@ def test_use_button_picks_the_preset_and_keeps_the_name(page):
 
 def test_a_duplicate_carries_the_line_and_is_independent(page):
     _pick(page, "Mix2")
-    page.fill(OVERRIDE, "KW_Green_35")
+    _own_name(page, "KW_Green_35")
     page.locator(SLOT + " .cb-lvl-campaign .cb-dup-slot-btn").click()
     page.wait_for_function("document.querySelectorAll('.cbd-host .cb-slot').length >= 2")
     flags = page.evaluate("() => Array.from(document.querySelectorAll('.cbd-host .cb-slot')).map(s => !!(s._cbNameCheck && s._cbNameCheck.text))")
@@ -114,7 +121,7 @@ def test_a_duplicate_carries_the_line_and_is_independent(page):
 
 def test_publish_confirm_warns_but_does_not_block(page):
     _pick(page, "Mix2")
-    page.fill(OVERRIDE, "KW_Green_35")
+    _own_name(page, "KW_Green_35")
     page.evaluate("""() => {
       window.__asked = null;
       window._safeConfirm = function (title, body, ok, opts) { window.__asked = { body: body, label: opts && opts.confirmLabel }; };

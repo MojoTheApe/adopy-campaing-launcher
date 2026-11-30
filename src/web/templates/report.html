@@ -3986,6 +3986,9 @@
     .cbd-host .cb-lvl-campaign .cb-input { width: 100%; box-sizing: border-box; }
     .cb-name-auto { font-size: var(--adopy-text-sm); color: var(--muted); overflow-wrap: anywhere; margin-bottom: 0.25rem; }
     .cb-name-auto b { color: var(--text); font-weight: 600; }
+    .cb-name-auto b[data-rename] { cursor: text; }
+    .cb-name-auto .cb-name-edit { width: 100%; font-weight: 400; }
+    .cbd-camp { position: relative; }   /* ACL-3007: поле имени набора кладётся в карточку, не в .cbd-sets (его innerHTML заменяется) */
 
     /* Что ещё не работает: показано, но выключено, и подпись называет задачу.
        Ни у одного такого поля нет `name`, так что в форму оно не попадает и
@@ -9690,6 +9693,11 @@ window.cbTree = (function () {
     var focused = document.activeElement;
     var keepFocus = focused && (host.contains(focused) || connectHost.contains(focused));
     var selection = keepFocus ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    /* ACL-3007: открытое поле имени переживает перерисовку: узел снимается и ставится на
+       место в новом дереве с тем, что уже набрано (blur на время снятия не сохраняет). */
+    var editing = body.querySelector('.cb-name-edit');
+    if (editing && editing._cbWhere) { editing._cbHold = true; editing.parentNode.removeChild(editing); }
+    else editing = null;
     var tree = realTree();
     /* ACL-1769: форма гостит в правой колонке, а не в карточке дерева, —
        перерисовка дерева её больше не задевает (и фокус в её полях цел). */
@@ -9752,9 +9760,29 @@ window.cbTree = (function () {
     if (slotEl) slotEl.appendChild(connectHost);
     else if (openConnect) { openConnect = ''; releaseConnect(); }
 
+    if (editing) {
+      var wc = body.querySelector('.cbd-camp[data-camp="' + CSS.escape(editing._cbWhere.camp) + '"]');
+      var wh = null, wo = null;
+      if (wc && editing._cbWhere.set < 0) { wh = wc.querySelector('.cbd-camp-head'); wo = wc.querySelector('.cbd-camp-row'); }
+      else if (wc) {
+        wo = wc.querySelector('.cbd-set[data-set="' + editing._cbWhere.set + '"]');
+        wh = wo ? wc : null;
+      }
+      if (wh && wo) {
+        var hr = wh.getBoundingClientRect(), rr = wo.getBoundingClientRect();
+        editing.style.left = (rr.left - hr.left) + 'px'; editing.style.top = (rr.top - hr.top) + 'px';
+        editing.style.width = rr.width + 'px'; editing.style.height = rr.height + 'px';
+        wh.appendChild(editing);
+        editing._cbHold = false;
+        editing.focus({ preventScroll: true });
+      } else {
+        editing._cbHold = false;   /* кампании в дереве больше нет: сохраняем набранное сейчас */
+        editing._cbFinish(true);
+      }
+    }
     if (window.cbDrawer) window.cbDrawer.setCount(countTotal(tree));
     paintFoot();
-    if (keepFocus && focused.isConnected) {
+    if (keepFocus && focused.isConnected && !editing) {
       focused.focus({preventScroll:true});
       if (selection[0] !== null && focused.setSelectionRange) {
         try { focused.setSelectionRange(selection[0], selection[1], selection[2]); } catch (e) { /* non-text input */ }
@@ -10878,7 +10906,54 @@ window.cbTree = (function () {
     return made;
   }
 
+  /* ACL-3007: двойной щелчок по имени в дереве — поле на месте имени. Второй щелчок
+     пары строку не переключает (первый уже сработал). */
+  /* Узел под курсором могла заменить перерисовка между нажатием и отпусканием, тогда у
+     dblclick цель - общий предок. Поэтому, кто под вторым нажатием, запоминаем в mousedown. */
+  var nameDown = null;
+  function nameTarget(t) {
+    var cn = t && t.closest ? t.closest('.cbd-camp-name') : null, sn = t && t.closest ? t.closest('.cbd-set-name') : null;
+    if (!cn && !sn) return null;
+    var card = (cn || sn).closest('.cbd-camp');
+    if (!card) return null;
+    var btn = sn ? sn.closest('.cbd-set') : null;
+    return { camp: card.dataset.camp, set: btn ? (parseInt(btn.dataset.set, 10) || 0) : -1 };
+  }
+  document.getElementById('cbd-panel').addEventListener('mousedown', function (e) {
+    nameDown = e.detail === 2 ? nameTarget(e.target) : null;
+  }, true);
+  document.getElementById('cbd-panel').addEventListener('dblclick', function (e) {
+    var want = nameTarget(e.target) || nameDown;
+    nameDown = null;
+    if (!want) return;
+    var card = body.querySelector('.cbd-camp[data-camp="' + CSS.escape(want.camp) + '"]');
+    var found = card ? findCampaign(want.camp) : null;
+    if (!found) return;
+    var c = found.camp;
+    if (want.set < 0) {
+      var head = card.querySelector('.cbd-camp-head'), row = card.querySelector('.cbd-camp-row');
+      var ie = window.cbInlineName(head, row, c.name || '', function (v) { window.cbCommitCampaignName(c.slot, v); });
+      if (ie) ie._cbWhere = { camp: want.camp, set: -1 };
+      return;
+    }
+    var k = want.set;
+    var btn = card.querySelector('.cbd-set[data-set="' + k + '"]');
+    var inp = c.slot.querySelectorAll('.cb-adset-sec')[k];
+    inp = inp ? inp.querySelector('.cb-adset-name') : null;
+    if (!btn || !inp) return;
+    var shown = L.adsetName(c.name, k, inp.value) || '';
+    var ise = window.cbInlineName(card, btn, shown, function (v) {
+      v = String(v || '').trim();
+      if (v === shown) return;
+      inp.value = (!v || v === L.adsetName(c.name, k, '')) ? '' : v;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      refreshOpenRow();
+    });
+    if (ise) ise._cbWhere = { camp: want.camp, set: k };
+  });
+
   document.getElementById('cbd-panel').addEventListener('click', function (e) {
+    if (e.detail > 1 && e.target.closest && e.target.closest('.cbd-camp-name, .cbd-set-name')) return;
     var hit = e.target.closest('[data-act]');
     if (!hit) return;
     var act = hit.dataset.act;
@@ -18498,6 +18573,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var country = form ? ((form.querySelector('[name="country"]')||{}).value||'') : '';
     var parts  = [countryCode(country), abbrevAsset(asset), os||'All', ctype, tgt, age, todayDDMM()].filter(Boolean);
     var auto   = parts.join('_');
+    slot._cbAutoName = auto;
     /* ACL-1769: своё имя — только если заполнено; иначе собранное, как раньше.
        Сервер получает одно поле `camp_N_name`, контракт не менялся. */
     var override = (slot.querySelector('.cb-name-override') || {}).value || '';
@@ -18509,7 +18585,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var nameDisplay = slot.querySelector('[data-name-display]');
     if (nameDisplay) nameDisplay.textContent = name;
     var autoEl = slot.querySelector('[data-auto-name]');
-    if (autoEl) autoEl.textContent = auto;
+    /* ACL-3007: показано имя, которое уйдёт на сервер; метка «Auto name» пропадает,
+       когда имя своё (отличается от собранного). */
+    if (autoEl && !autoEl.querySelector('input')) autoEl.textContent = name;
+    var autoLabel = slot.querySelector('[data-auto-label]');
+    if (autoLabel) autoLabel.hidden = !!(override.trim() && name !== auto);
     /* ACL-1768: имя набора по умолчанию зависит от имени кампании. */
     slot.querySelectorAll('.cb-adset-name').forEach(function (inp) {
       var sec = inp.closest('.cb-adset-sec');
@@ -18539,6 +18619,86 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       }
     }
   };
+
+  /* ACL-3007: имя меняется двойным щелчком по нему. Поле появляется на месте имени:
+     Enter или уход из поля сохраняет, Escape отменяет, пустое значение возвращает
+     собранное имя. Сохранение идёт тем же путём, что и раньше у поля «своё имя»:
+     значение в скрытом name_override + событие input (черновик, предпросмотр, дерево). */
+  window.cbInlineName = function (host, over, current, commit) {
+    if (!host || host.querySelector('.cb-name-edit')) return null;
+    var inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'cb-input cb-name-edit';
+    inp.value = current || '';
+    inp.autocomplete = 'off';
+    inp.setAttribute('aria-label', 'Name');
+    var done = false, prev = null;
+    if (over) {
+      /* Поверх строки дерева: строка — кнопка, поле внутри кнопки не годится. */
+      var hr = host.getBoundingClientRect(), rr = over.getBoundingClientRect();
+      inp.style.cssText = 'position:absolute;z-index:3;box-sizing:border-box;margin:0;left:' + (rr.left - hr.left) + 'px;top:' + (rr.top - hr.top) + 'px;width:' + rr.width + 'px;height:' + rr.height + 'px';
+      host.appendChild(inp);
+    } else {
+      prev = host.textContent;
+      host.textContent = '';
+      host.appendChild(inp);
+    }
+    function finish(save) {
+      if (done) return;
+      done = true;
+      document.removeEventListener('pointerdown', onDown, true);
+      var v = inp.value;
+      if (inp.parentNode) inp.parentNode.removeChild(inp);
+      if (prev !== null) host.textContent = prev;
+      if (save) commit(v);
+    }
+    inp.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    inp.addEventListener('keyup', function (e) { e.stopPropagation(); });
+    inp.addEventListener('click', function (e) { e.stopPropagation(); });
+    inp.addEventListener('dblclick', function (e) { e.stopPropagation(); });
+    /* Фокус уходит сам (программный focus() редактора при открытии кампании или уровня) —
+       поле остаётся и берёт фокус назад; сохраняет только уход самого человека: щелчок
+       мимо поля или Tab. */
+    var left = false;
+    function onDown(e) { if (e.target !== inp) left = true; }
+    document.addEventListener('pointerdown', onDown, true);
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Tab') left = true; });
+    inp.addEventListener('blur', function () {
+      if (inp._cbHold) return;
+      if (!left && inp.isConnected) { setTimeout(function () { if (!done && inp.isConnected) inp.focus(); }, 0); return; }
+      finish(true);
+    });
+    inp._cbFinish = finish;   /* перерисовка дерева сохраняет набранное, а не теряет */
+    inp.focus();
+    inp.select();
+    return inp;
+  };
+
+  /* Своё имя кампании: пусто или равно собранному — значит, имя собранное. */
+  window.cbCommitCampaignName = function (slot, value) {
+    if (!slot) return;
+    var ov = slot.querySelector('.cb-name-override');
+    if (!ov) return;
+    var v = String(value || '').trim();
+    var shown = ((slot.querySelector('.cb-name-hidden') || {}).value || '').trim();
+    if (v === shown) return;
+    ov.value = (!v || v === slot._cbAutoName) ? '' : v;
+    ov.dispatchEvent(new Event('input', { bubbles: true }));
+    cbUpdateName(slot);
+  };
+
+  document.addEventListener('dblclick', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-rename="campaign"]') : null;
+    if (!b) return;
+    var slot = b.closest('.cb-slot');
+    if (!slot) return;
+    var current = ((slot.querySelector('.cb-name-hidden') || {}).value || '').trim();
+    window.cbInlineName(b, null, current, function (v) { window.cbCommitCampaignName(slot, v); });
+  });
 
   /* ACL-2393: «Use Green» — то же, что выбрать строку в списке таргетинга
      у первого набора. */
@@ -20296,8 +20456,10 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
          только если заполнено (cbUpdateName). */
       '<span class="cb-label">Campaign name</span>' +
       '<div class="cb-name-box">' +
-      '<div class="cb-name-auto">Auto name: <b data-auto-name></b></div>' +
-      '<input type="text" data-keep="name_override" class="cb-input cb-name-override" value="" placeholder="Optional: your own name" autocomplete="off" oninput="cbUpdateName(this.closest(\'.cb-slot\'))" title="Used instead of the auto name only if you fill it in">' +
+      /* ACL-3007: отдельного поля «своё имя» больше нет: имя меняется двойным щелчком,
+         а значение живёт в том же скрытом поле name_override (черновик и публикация те же). */
+      '<div class="cb-name-auto"><span data-auto-label>Auto name: </span><b data-auto-name data-rename="campaign" title="Double-click to rename"></b></div>' +
+      '<input type="hidden" data-keep="name_override" class="cb-name-override" value="">' +
       /* ACL-2393: имя и таргетинг называют разные пресеты (только предупреждение). */
       '<div class="cb-name-check" data-name-check role="status" hidden><span class="cb-name-check-text"></span> <button type="button" class="cb-name-fix" hidden>Use</button></div>' +
       '</div>' +
