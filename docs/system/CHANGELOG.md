@@ -1,5 +1,33 @@
 # System history
 
+## ACL-3012 — Home: add accounts to my map in bulk on every machine — 2026-11-30
+
+Without the hub owner key, Home now shows "Add accounts to my map": paste `name, PE` lines (optional `act_…`), Check, Add. New accounts go into this machine's `ad_account_map.csv` and under their country on Home; nothing is sent to the hub. With the key, "Assign accounts to <buyer>" is unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2012).
+
+## ACL-3011 — Connections shows the signed-in Google account and Sign out — 2026-11-30
+
+The Connections dialog now says "Signed in as <email>" (or "Not signed in"), offers "Sign out" that forgets only this computer's saved Google sign-in, and shows "Switch account" while signed in.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2011).
+
+## ACL-2672 — Light dashboard: a country's builder is built when it is opened — 2026-11-28
+
+The page no longer renders every country's builder at load: a country without saved drafts shows only its account rows, and its builder (`/builder-panel`) is built on first open, on the first action in it, or as soon as saved drafts exist for it. Drafts are never read from an unopened country as empty, so saving can only keep or add campaigns. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1672).
+
+## ACL-2527 — Instant Form ads: "See details" button is form-only everywhere — 2026-11-28
+
+The "See details" button (`SEE_DETAILS`) is offered only for Instant Form ads; the builder's general button list no longer includes it, so website ads cannot pick it. Supersedes the ACL-2056 fragment (PR #1410).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1527).
+
+## ACL-2056 — Instant Form ads: "See details" button — 2026-11-04
+
+Instant Form ads can use the "See details" button (`SEE_DETAILS`). It is the last option, so "Learn more"
+stays the default, and it is not offered for website ads. The value is not in Meta's docs (seen on buyer ads),
+so it has its own registry rules `acl2056.*`; the documented rules are untouched. Added tests that a form ad
+carries the Page's Instagram account (link, video, form created at publish) and that a Page without one is
+refused before any write. Several primary texts on a form ad are a separate task.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1056).
+
 ## ACL-3003 — ACL-2640 browser tests: end the fixture read on the server, not only in the page — 2026-11-30
 
 The flaky ACL-2640 row tests cleared the read only in the page; on a slow CI runner the expand's queued answer arrived later and drew "reading it now" again. The test now drops the account from the fixture queue and reads the state again; a regression test makes that answer late on purpose, and a timeout prints the row's text and DOM.
