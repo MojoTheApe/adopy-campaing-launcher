@@ -374,6 +374,11 @@ def export_diagnostics(config_directory: str | Path, manifest_path: str | Path) 
                 indent=2, sort_keys=True) + "\n"
             assert_sanitized(comparison_text)
             archive.writestr("source_vs_account.json", comparison_text)
+            last_update = config_dir / "updates" / "last_update.json"
+            if last_update.is_file():
+                update_text = sanitize_text(_read_bounded(last_update, local_values=local_values), local_values)
+                assert_sanitized(update_text)
+                archive.writestr("updates/last_update.json", update_text)
             log_dir = config_dir / "logs"
             logs = sorted(
                 (path for path in log_dir.glob("*.log") if path.is_file()),

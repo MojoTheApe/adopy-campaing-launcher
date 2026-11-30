@@ -53,6 +53,10 @@ class OpenTimer:
             return
         self.notes[key] = value
 
+    def elapsed_s(self) -> float:
+        """ACL-2977: время открытия на сейчас, как `total_s` события (для строки «Opened in N s»)."""
+        return round(self._clock() - self._began, 1)
+
     def payload(self, outcome: str) -> dict:
         out = {"slot": self.slot, "path": self.path, "outcome": outcome or "unknown",
                "total_s": round(self._clock() - self._began, 3), "steps": dict(self.steps)}

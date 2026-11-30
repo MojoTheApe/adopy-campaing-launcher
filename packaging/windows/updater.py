@@ -78,7 +78,29 @@ class Environment:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
     shortcuts: Callable[[Path], None] = lambda exe: repoint_shortcuts(exe)
+    # Кто ещё держит дешборд, когда он не остановился: {"pid": int, "exe": str} или None.
+    holder: Callable[[], dict | None] = lambda: None
     log: list[str] = field(default_factory=list)
+
+
+def own_holder(local_acl_dir: Path) -> Callable[[], dict | None]:
+    """pid и имя exe процесса, который слушает порт моего дешборда. Никогда не бросает."""
+    import local_dashboard
+
+    def probe() -> dict | None:
+        try:
+            import psutil
+            found = local_dashboard.find_own(local_acl_dir)
+            if not found:
+                return None
+            for conn in psutil.net_connections(kind="inet"):
+                if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == found[0] and conn.pid:
+                    return {"pid": conn.pid, "exe": psutil.Process(conn.pid).name()}
+        except Exception:
+            pass
+        return None
+
+    return probe
 
 
 def _wait(env: Environment, condition: Callable[[], bool], timeout: float) -> bool:
@@ -136,8 +158,17 @@ def apply_update(env: Environment, setup: Path, expect_version: str, previous_ex
                              "reason": reason, "previous_running": back})
 
     env.log.append("waiting for the dashboard to stop")
+    waiting_since = env.clock()
     if not _wait(env, lambda: env.health() is None, STOP_TIMEOUT_S):
-        return _record(env, {**base, "result": "not_started",
+        waited = round(env.clock() - waiting_since)
+        try:
+            held = env.holder()
+        except Exception:
+            held = None
+        holder = ({"pid": held.get("pid"), "exe": held.get("exe")} if isinstance(held, dict) else None)
+        env.log.append(f"dashboard still running after {waited} s"
+                       + (f"; held by pid {holder['pid']} ({holder['exe']})" if holder else ""))
+        return _record(env, {**base, "result": "not_started", "waited_seconds": waited, "holder": holder,
                              "reason": "The dashboard did not stop, so nothing was installed."})
 
     command = [str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL",
@@ -240,7 +271,7 @@ def main(args: list[str], local_acl_dir: Path) -> int:
         return 2
     programs = previous.parent.parent.parent  # …\Programs\ACL\versions\<v>\ACL.exe
     env = Environment(programs_dir=programs, updates_dir=local_acl_dir / "updates",
-                      health=own_health(local_acl_dir))
+                      health=own_health(local_acl_dir), holder=own_holder(local_acl_dir))
     # Браузер не открываем: открытая страница сама ждёт /health и перезагружается.
     result = apply_update(env, setup, expect, previous)
     return 0 if result["result"] == "updated" else 1

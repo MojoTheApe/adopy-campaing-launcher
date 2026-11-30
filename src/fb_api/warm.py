@@ -992,6 +992,8 @@ class WarmRegistry:
             with open_timing.activate(timer):
                 result = self._open_one(label, entry, job_id=job_id, cancelled=cancelled)
             outcome = str(result.get("code") or "") if isinstance(result, dict) else "error"
+            if isinstance(result, dict) and result.get("ok") and result.get("code") == "started":
+                result["elapsed_s"] = timer.elapsed_s()   # ACL-2977: то же время, что в событии profile.open
             if timer_out is not None:
                 timer_out.append((timer, outcome))
                 deferred = True
@@ -1304,9 +1306,14 @@ class WarmRegistry:
                     self._wake_up()
                 except Exception:
                     log.exception("Could not release the slot held for %s", label)
+        # ACL-2977: профиль уже в реестре (держим тёплым) — `already_open`; найденный запущенным с портом
+        # и взятый впервые — `adopted`. Различие только в тексте строки, на реестр и замки не влияет.
+        was_warm = self.is_warm(pid)
         # Профиль, поднятый чтением дешборда, — «поднят дешбордом»: человек сам попросил его оставить.
         self.register(pid, account=label, port=port, dashboard_started=prev is not None)
-        return _result(True, "Already open with automation; kept warm.", "already_open", started=False)
+        if was_warm:
+            return _result(True, "Already open with automation; kept warm.", "already_open", started=False)
+        return _result(True, "Already open; the dashboard attached to it.", "adopted", started=False)
 
     def _memory_state(self) -> tuple[Any, Any, Any]:
         from src.web import profile_slots as _ps
