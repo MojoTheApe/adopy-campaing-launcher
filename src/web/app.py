@@ -4408,7 +4408,19 @@ async def api_connections_sign_in() -> JSONResponse:
         await asyncio.to_thread(user_accounts.sync)
     except Exception:  # noqa: BLE001
         pass
-    return JSONResponse({"ok": True, "updated": applied["updated"], "checks": checks})
+    account = await asyncio.to_thread(cs.account_state)
+    return JSONResponse({"ok": True, "updated": applied["updated"], "checks": checks, "account": account})
+
+
+@app.post("/api/connections/sign-out")
+async def api_connections_sign_out() -> JSONResponse:
+    """ACL-3011: forget this computer's Google sign-in for the dashboard (token + cached email only)."""
+    from src.analysis_agent import connection_settings as cs
+
+    account = await asyncio.to_thread(cs.sign_out)
+    checks = await asyncio.to_thread(cs.check_all)
+    await asyncio.to_thread(_after_connections_change)
+    return JSONResponse({"ok": True, "checks": checks, "account": account})
 
 
 @app.post("/api/user-accounts/sync")
@@ -4427,7 +4439,8 @@ async def api_connections_check() -> JSONResponse:
 
     checks = await asyncio.to_thread(cs.check_all)
     await asyncio.to_thread(_after_connections_change)
-    return JSONResponse({"ok": True, "checks": checks})
+    account = await asyncio.to_thread(cs.account_state)
+    return JSONResponse({"ok": True, "checks": checks, "account": account})
 
 
 @app.get("/api/connections/shareable")
