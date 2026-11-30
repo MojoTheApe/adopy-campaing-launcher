@@ -281,7 +281,7 @@ def _requeue_later(label: str) -> None:
     _timer(AUTO_REQUEUE_S, again)
 
 
-_OK_CODES = ("started", "already_open")
+_OK_CODES = ("started", "already_open", "adopted")
 
 
 def _finish(label: str, code: str, *, started: bool, **diag: Any) -> None:
@@ -635,6 +635,9 @@ def _on_open_result(job_id: str, label: str, result: dict) -> None:
             result["status_note"] = _OPEN_NOTE.pop(label, "")
     else:
         result["status_read"] = "n/a"
+        msg = str(result.get("message") or "")
+        if result.get("code") == "open_by_hand" and msg and "nothing was changed" not in msg.lower():
+            result["message"] = msg.rstrip(".") + ". Nothing was changed."   # ACL-2977
     _set_result(job_id, label, result)
 
 

@@ -12,6 +12,16 @@ from src.web import run_limits as rl
 GB = 1024
 
 
+@pytest.fixture(autouse=True)
+def _no_ceiling_overrides_from_environment(monkeypatch):
+    # Импорт src.web.app (его делают другие тесты в том же процессе) подмешивает в os.environ
+    # машинный .env — в т.ч. ACL_MAX_PARALLEL_PROFILES, который важнее потолка по памяти.
+    # Тест потолка по памяти сам убирает все три ключа потолка.
+    for key in ("ACL_MAX_PROFILES", "ACL_MAX_PARALLEL_PROFILES", "ACL_MAX_PARALLEL_CEILING"):
+        monkeypatch.delenv(key, raising=False)
+    yield
+
+
 def _machine(monkeypatch, total_gb):
     monkeypatch.setattr(ps, "machine_total_mb", lambda: None if total_gb is None else int(total_gb * GB))
 
