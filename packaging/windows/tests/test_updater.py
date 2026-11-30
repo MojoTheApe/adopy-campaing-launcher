@@ -93,6 +93,27 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse((self.updates / "pending.json").exists())
         self.assertEqual(m.shortcuts, [])
 
+    def test_a_dashboard_that_never_stops_records_wait_and_holder(self):
+        m = Machine(self.root, old_stops=False)
+        env = m.env(self.updates)
+        env.holder = lambda: {"pid": 4321, "exe": "ACL.exe", "token": "must-not-be-copied"}
+        result = updater.apply_update(env, self.setup, "2026-09-20", m.old_exe)
+        self.assertEqual(result["result"], "not_started")
+        last = self.last()
+        self.assertEqual(last["result"], "not_started")
+        self.assertEqual(last["waited_seconds"], updater.STOP_TIMEOUT_S)
+        self.assertEqual(last["holder"], {"pid": 4321, "exe": "ACL.exe"})
+        self.assertNotIn("must-not-be-copied", json.dumps(last))
+        self.assertEqual(m.commands, [])
+
+    def test_unknown_holder_is_recorded_as_none(self):
+        m = Machine(self.root, old_stops=False)
+        env = m.env(self.updates)
+        env.holder = lambda: (_ for _ in ()).throw(RuntimeError("psutil failed"))
+        updater.apply_update(env, self.setup, "2026-09-20", m.old_exe)
+        self.assertIsNone(self.last()["holder"])
+        self.assertIn("waited_seconds", self.last())
+
     def test_a_failed_installer_brings_the_previous_version_back(self):
         m = Machine(self.root, setup_code=5)
         result = self.apply(m)

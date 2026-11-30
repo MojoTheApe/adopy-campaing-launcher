@@ -414,3 +414,60 @@ def test_release_update_path_has_no_busy_refusals():
     for refusal in ("Wait for browser reading to finish", "Wait for campaign jobs to finish",
                     "Campaign jobs started during the download"):
         assert refusal not in source
+
+
+# ── ACL-3001: настоящая причина, почему помощник не запустился ───────────
+
+def _helper_fails(monkeypatch, tmp_path, error):
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(ru.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ru.sys, "executable", str(tmp_path / "ACL.exe"))
+
+    def popen(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(ru.subprocess, "Popen", popen)
+    with pytest.raises(ru.UpdateError) as caught:
+        ru.start_helper(tmp_path / "Setup.exe", {"version": "2026-09-20"})
+    return str(caught.value), json.loads((tmp_path / "updates" / "last_update.json").read_text(encoding="utf-8"))
+
+
+def test_denied_helper_start_is_recorded_with_winerror(tmp_path, monkeypatch, caplog):
+    error = PermissionError(13, "Access is denied")
+    error.winerror = 5
+    with caplog.at_level("ERROR"):
+        message, record = _helper_fails(monkeypatch, tmp_path, error)
+    assert message == "The update helper could not start (WinError 5: access is denied). ACM is still running."
+    assert record["result"] == "not_started"
+    assert record["error_class"] == "PermissionError" and record["winerror"] == 5 and record["errno"] == 13
+    assert record["strerror"] == "Access is denied" and record["executable_exists"] is False
+    assert "winerror=5" in caplog.text and "PermissionError" in caplog.text
+    assert not (tmp_path / "updates" / "pending.json").exists()
+
+
+def test_missing_helper_file_is_recorded_with_errno(tmp_path, monkeypatch):
+    (tmp_path / "ACL.exe").write_bytes(b"MZ")
+    message, record = _helper_fails(monkeypatch, tmp_path, FileNotFoundError(2, "No such file or directory"))
+    assert message == "The update helper could not start (errno 2: no such file or directory). ACM is still running."
+    assert record["error_class"] == "FileNotFoundError" and record["errno"] == 2 and record["winerror"] is None
+    assert record["executable_exists"] is True
+
+
+def test_helper_failure_record_holds_no_paths_or_tokens(tmp_path, monkeypatch):
+    secret = "tok" + "en-" + "x" * 12
+    monkeypatch.setenv("ACL_UPDATE_TOKEN", secret)
+    error = PermissionError(13, "Access is denied", str(tmp_path / "Users" / "someone" / "ACL.exe"))
+    _, record = _helper_fails(monkeypatch, tmp_path, error)
+    text = json.dumps(record)
+    assert secret not in text and "someone" not in text and str(tmp_path) not in text
+    assert set(record) == {"from", "to", "result", "reason", "error_class", "winerror", "errno",
+                           "strerror", "executable_exists", "shown_inline", "finished_at"}
+
+
+def test_helper_start_failure_is_not_alerted_a_second_time(tmp_path, monkeypatch):
+    """The page already shows the error inline; the last-attempt alert must skip that record."""
+    from pathlib import Path
+    _, record = _helper_fails(monkeypatch, tmp_path, FileNotFoundError(2, "No such file or directory"))
+    assert record["shown_inline"] is True
+    html = (Path(ru.__file__).parent / "templates" / "report.html").read_text(encoding="utf-8")
+    body = html[html.index("function aclLastAttempt"):]
+    assert "a.shown_inline) return;" in body[:300]
