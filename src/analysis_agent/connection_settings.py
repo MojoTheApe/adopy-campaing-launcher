@@ -155,8 +155,9 @@ def _signed_out_marker() -> Path:
 
 
 def _signed_out() -> bool:
+    # Метка работает только пока токена нет: другой вход (тот же файл токена) снимает «вышел».
     try:
-        return _signed_out_marker().is_file()
+        return _signed_out_marker().is_file() and not has_google_token()
     except OSError:
         return False
 

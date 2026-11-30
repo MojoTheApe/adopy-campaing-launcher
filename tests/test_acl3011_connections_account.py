@@ -120,3 +120,12 @@ def test_dialog_lines_and_no_secret_in_script():
     assert json.loads(out.strip().splitlines()[-1]) == ["Signed in as a@b.c", "Not signed in", "Not signed in"]
     src = JS.read_text(encoding="utf-8")
     assert "Switch account" in src and "Sign out" in src and "refresh_token" not in src
+
+
+def test_recreated_token_clears_signed_out_state(env):
+    _sign_in_token(env)
+    cs.sign_out()
+    assert cs._signed_out()
+    _sign_in_token(env)  # another flow wrote the same token file again
+    assert not cs._signed_out()
+    assert cs.check_library()["configured"] is True
