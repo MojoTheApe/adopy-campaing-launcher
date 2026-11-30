@@ -1,5 +1,15 @@
 # System history
 
+## ACL-3015 — One ad account number may sit in several map rows — 2026-11-30
+
+Saving an ad account number no longer fails with "This ad account is already linked to …". An account whose Multilogin profile was replaced keeps its cabinet, so the same number can now be in more than one row (each row keeps its own profile). The check is also gone from "Assign accounts to…": an account found by name is assigned even if another row has the same number. An unreadable number is still refused.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2015).
+
+## ACL-3007 — Rename any builder name by double-click — 2026-11-30
+
+The "Optional: your own name" field is gone: double-click a campaign or ad set name (in the editor or the tree) to edit it in place; Enter or leaving the field saves, Escape cancels, empty restores the auto name. The own name is still stored in `name_override`, so drafts and publishing are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2007).
+
 ## ACL-3012 — Home: add accounts to my map in bulk on every machine — 2026-11-30
 
 Without the hub owner key, Home now shows "Add accounts to my map": paste `name, PE` lines (optional `act_…`), Check, Add. New accounts go into this machine's `ad_account_map.csv` and under their country on Home; nothing is sent to the hub. With the key, "Assign accounts to <buyer>" is unchanged.
