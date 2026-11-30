@@ -669,6 +669,12 @@ class WarmRegistry:
         self._sleep = sleep
         self._mono = mono
         self._lock = threading.RLock()
+        #: ACL-2979: событие для ожиданий очереди старта и памяти. Отдельный замок (не `_lock`): `_wake_up`
+        #: зовут и под `_lock`, а ожидающий держит только этот замок, так что взаимной блокировки нет.
+        #: `_wake_gen` растёт при каждом событии: ожидающий снимает его ДО проверки условия, и событие
+        #: между проверкой и сном не теряется.
+        self._wake = threading.Condition(threading.Lock())
+        self._wake_gen = 0
         self._sessions: dict[str, WarmSession] = {}
         #: Записи, которые держит ДРУГОЙ живой процесс дешборда: не трогаем ни их, ни их вкладки.
         self._foreign: dict[str, dict] = {}
@@ -775,6 +781,29 @@ class WarmRegistry:
         self._save()
         return sess
 
+    def _wake_up(self) -> None:
+        """ACL-2979: something that the start-turn / memory waits look at has changed: wake them now."""
+        with self._wake:
+            self._wake_gen += 1
+            self._wake.notify_all()
+
+    def _wake_mark(self) -> int:
+        with self._wake:
+            return self._wake_gen
+
+    def _idle(self, mark: int, timeout: float = 2.0) -> None:
+        """Ждём событие, но не дольше `timeout` (прежние 2 с остаются страховкой, нового таймера нет).
+
+        `mark` снят до проверки условия: если событие уже было, не спим. С подменой `sleep` (тесты с
+        фальшивыми часами) работает прежний сон.
+        """
+        if self._sleep is not time.sleep:
+            self._sleep(timeout)
+            return
+        with self._wake:
+            if self._wake_gen == mark:
+                self._wake.wait(timeout=timeout)
+
     def _forget(self, profile_id: str, *, stopped: bool) -> None:
         with self._lock:
             sess = self._sessions.pop(profile_id, None)
@@ -782,6 +811,7 @@ class WarmRegistry:
             self._settling.pop(profile_id, None)
             self._starting.pop(profile_id, None)
             self._ready.discard(profile_id)
+        self._wake_up()
         if stopped:
             self._stops.record(profile_id)
         # Вкладку не закрываем: профиль уже ушёл (или это уже не наш экземпляр), и
@@ -854,6 +884,7 @@ class WarmRegistry:
         with self._lock:
             self._starting.pop(profile_id, None)
             self._ready.add(profile_id)
+        self._wake_up()
 
     def _wait_start_turn(self, pid: str, cancelled: Callable[[], bool], job: "JobWait") -> bool:
         """A (ACL-2283): profiles of jobs start one at a time.
@@ -866,6 +897,7 @@ class WarmRegistry:
         """
         try:
             while True:
+                mark = self._wake_mark()
                 if cancelled():
                     return False
                 with self._lock:
@@ -876,7 +908,7 @@ class WarmRegistry:
                         self._starting[pid] = now
                         return True
                 _show(job, {"hold": "machine_busy", "running": len(others), "warming": len(others)})
-                self._sleep(2.0)
+                self._idle(mark)
         finally:
             _show(job, None)
 
@@ -1119,8 +1151,10 @@ class WarmRegistry:
                 if took_turn and not turn_kept:
                     with self._lock:
                         self._starting.pop(pid, None)
+                    self._wake_up()          # ACL-2979: очередь старта свободна
                 if queue is not None and grant is not None and not own_slot:
                     queue.release(slot_id)   # место очереди заданий не держим; рост резервирует `_settling`
+                    self._wake_up()
                 if opened is None:
                     lease_stack.close()      # запуска не было: замок отпускаем здесь
             if not lock_pending:
@@ -1269,6 +1303,7 @@ class WarmRegistry:
             if slot and queue is not None:
                 try:
                     queue.release(slot)
+                    self._wake_up()
                 except Exception:
                     log.exception("Could not release the slot held for %s", label)
         # ACL-2977: профиль уже в реестре (держим тёплым) — `already_open`; найденный запущенным с портом
@@ -1325,6 +1360,7 @@ class WarmRegistry:
         grace_end = self._mono() + MEMORY_GRACE_S
         try:
             while True:
+                mark = self._wake_mark()
                 memory, settings, _ps = self._memory_state()
                 if memory is None:
                     return ""
@@ -1351,7 +1387,7 @@ class WarmRegistry:
                                 "profile_mb": int(settings.profile_mb), "growth_mb": int(growth),
                                 "max_used_pct": settings.max_used_pct, "used_pct": used,
                                 "total_mb": int(memory.total_mb)})
-                self._sleep(2.0)
+                self._idle(mark)
         finally:
             _show(job, None)
 
