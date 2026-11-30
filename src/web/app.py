@@ -4108,14 +4108,18 @@ def _user_assign_guard() -> "JSONResponse | None":
     return None
 
 
-def _user_assign_resolve(text: str) -> list[dict]:
-    """Строки столбца → состояния. Источники: карта владельца и общий список."""
+def _user_assign_resolve(text: str, local: bool = False) -> list[dict]:
+    """Строки столбца → состояния. Источники: карта владельца и общий список.
+
+    ACL-3012: `local` — блок «Add accounts to my map» у байера: только карта этой машины, общий список не читаем."""
     from src.web import user_assign as _ua
 
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
     labels: list[str] = []
     try:
+        if local:
+            raise LookupError("local mode reads this machine's map only")
         from src.analysis_agent.gsheet_accounts import fetch_account_rows
 
         for row in fetch_account_rows():
@@ -4130,8 +4134,9 @@ def _user_assign_resolve(text: str) -> list[dict]:
         link_countries = _links.all_values("country")
     except Exception:  # noqa: BLE001 — без связей берём написание из карты
         link_countries = []
-    return _ua.resolve_lines(_ua.parse_lines(text), account_map, labels, normalise=normalise_ad_account_id,
-                             link_countries=link_countries)
+    results = _ua.resolve_lines(_ua.parse_lines(text), account_map, labels, normalise=normalise_ad_account_id,
+                                link_countries=link_countries)
+    return _ua.local_view(results) if local else results
 
 
 def _user_assign_enabled() -> bool:
@@ -4243,6 +4248,60 @@ async def api_user_assign_buyer_email(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "buyer": buyer, "user_email": email})
 
 
+async def _user_assign_add_to_map(results: list[dict]) -> list[str]:
+    """ACL-2945 / ACL-3012: аккаунты «название, страна», которых нет в карте, попадают в карту этой машины
+    (тот же /account-map-patch, что и при ручном добавлении) и в страну на Home. Общий код для хаба и локального режима."""
+    added: list[str] = []
+    for r in results:
+        if r.get("state") != "add":
+            continue
+        patch = {"account_name": r["account_name"], "country": r.get("country", "")}
+        if r["row"].get("ad_account_id"):
+            patch["ad_account_id"] = r["row"]["ad_account_id"]
+        resp = await account_map_patch(_JsonBody(patch))
+        body = json.loads(resp.body)
+        if resp.status_code == 200 and body.get("ok"):
+            added.append(r["account_name"])
+            # Страница Home строит страны из связей (account_links), а колонка country в карте — одно значение
+            # для робота: без связи аккаунт остаётся в Available accounts. Ставим обе.
+            try:
+                from src.web import account_links as _links
+                from src.web.buyer import get_selected_cm
+
+                _links.link(r["account_name"], "country", r.get("country", ""), buyer=get_selected_cm())
+            except Exception:  # noqa: BLE001 — связь не должна ронять назначение; аккаунт уже в карте, строка получит пометку
+                r["note"] = f"added to the map, not placed under {r.get('country', '')}"
+        else:
+            r.update(state="not_found", row=None, error=body.get("error") or "Could not add the account to the map.")
+    for r in results:
+        r["added"] = r.get("state") == "add" and r.get("account_name") in added
+    return added
+
+
+@app.post("/api/user-assign/local-preview")
+async def api_user_assign_local_preview(request: Request) -> JSONResponse:
+    """ACL-3012: Check в блоке «Add accounts to my map» — только эта машина, хаб не трогаем."""
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    results = await _in_report_pool(_user_assign_resolve, str(data.get("text") or ""), True)
+    return JSONResponse({"ok": True, "results": results})
+
+
+@app.post("/api/user-assign/local-add")
+async def api_user_assign_local_add(request: Request) -> JSONResponse:
+    """ACL-3012: Add в блоке «Add accounts to my map»: строки разбираются заново на сервере, новые аккаунты
+    пишутся в карту этой машины и в страну на Home. В хаб ничего не уходит."""
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    results = await _in_report_pool(_user_assign_resolve, str(data.get("text") or ""), True)
+    added = await _user_assign_add_to_map(results)
+    return JSONResponse({"ok": True, "added": added, "results": results})
+
+
 @app.post("/api/user-assign/send")
 async def api_user_assign_send(request: Request) -> JSONResponse:
     """Заново разбирает строки на сервере и шлёт в хаб только `found` — браузеру строки не доверяем.
@@ -4268,32 +4327,7 @@ async def api_user_assign_send(request: Request) -> JSONResponse:
     if problem is not None:
         return JSONResponse(problem)
     results = await _in_report_pool(_user_assign_resolve, str(data.get("text") or ""))
-    # ACL-2945: аккаунты «название, страна», которых нет в карте, сначала попадают в карту этой машины
-    # (тот же /account-map-patch, что и при ручном добавлении), и только потом уходят в хаб.
-    added: list[str] = []
-    for r in results:
-        if r.get("state") != "add":
-            continue
-        patch = {"account_name": r["account_name"], "country": r.get("country", "")}
-        if r["row"].get("ad_account_id"):
-            patch["ad_account_id"] = r["row"]["ad_account_id"]
-        resp = await account_map_patch(_JsonBody(patch))
-        body = json.loads(resp.body)
-        if resp.status_code == 200 and body.get("ok"):
-            added.append(r["account_name"])
-            # Страница Home строит страны из связей (account_links), а колонка country в карте — одно значение
-            # для робота: без связи аккаунт остаётся в Available accounts. Ставим обе.
-            try:
-                from src.web import account_links as _links
-                from src.web.buyer import get_selected_cm
-
-                _links.link(r["account_name"], "country", r.get("country", ""), buyer=get_selected_cm())
-            except Exception:  # noqa: BLE001 — связь не должна ронять назначение; аккаунт уже в карте, строка получит пометку
-                r["note"] = f"added to the map, not placed under {r.get('country', '')}"
-        else:
-            r.update(state="not_found", row=None, error=body.get("error") or "Could not add the account to the map.")
-    for r in results:
-        r["added"] = r.get("state") == "add" and r.get("account_name") in added
+    added = await _user_assign_add_to_map(results)
     rows = _ua.found_rows(results)
     if not rows:
         return JSONResponse({"ok": False, "error": "Nothing to assign: no line matched an account.",

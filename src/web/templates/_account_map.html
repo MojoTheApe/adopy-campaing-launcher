@@ -178,4 +178,5 @@
     </details>
     {% endif %}
     {% if user_assign_enabled is defined and user_assign_enabled() %}{% include "_user_assign.html" %}{% endif %}
+    {% if user_assign_enabled is defined and not user_assign_enabled() %}{% include "_user_assign_local.html" %}{% endif %}
   </div>

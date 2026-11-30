@@ -1,0 +1,15 @@
+{# ACL-3012: «Add accounts to my map» — тот же блок вставки, что и «Assign accounts to…», для машин без ключа владельца хаба.
+   Работает только с картой этой машины (/api/user-assign/local-*), хаб не трогает; логика — /static/user_assign_local.js. #}
+<details class="amap-assign" id="ual-root">
+  <summary><h3 style="display:inline">Add accounts to my map</h3></summary>
+  <div class="amap-add" style="flex-wrap:wrap;align-items:flex-start">
+    <textarea id="ual-text" rows="6" cols="60" spellcheck="false"
+      placeholder="One per line: account name, PE (a 2-letter country code). An act_123… number is optional."></textarea>
+    <span style="display:flex;flex-direction:column;gap:0.4rem">
+      <button type="button" class="amap-btn" id="ual-check">Check</button>
+      <button type="button" class="amap-btn" id="ual-add">Add</button>
+    </span>
+    <span class="amap-msg" id="ual-msg" role="status"></span>
+  </div>
+  <div id="ual-results" class="ua-results"></div>
+</details>
