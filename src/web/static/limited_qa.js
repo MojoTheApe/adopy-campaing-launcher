@@ -6,6 +6,22 @@
   var submit = document.getElementById('submit-request');
   var enabled = document.body.dataset.enabled === 'true';
   var pollTimer = null;
+  var cmSelect = document.getElementById('campaign-manager');
+
+  // ACL-3019: the same CM list the dashboard shows; the logged-in buyer first.
+  function loadManagers() {
+    return requestJson('/api/buyers').then(function (body) {
+      var names = Array.isArray(body.buyers) ? body.buyers : [];
+      if (!names.length) throw new Error(body.error || 'No Campaign Managers found in the stats.');
+      var preferred = [body['default'], body.selected].filter(function (name) { return name && names.includes(name); })[0] || '';
+      cmSelect.innerHTML = (preferred ? '' : '<option value="">Choose a Campaign Manager</option>') + names.map(function (name) {
+        return '<option value="' + esc(name) + '"' + (name === preferred ? ' selected' : '') + '>' + esc(name) + '</option>';
+      }).join('');
+    }).catch(function (exc) {
+      cmSelect.innerHTML = '<option value="">Campaign Managers are unavailable</option>';
+      error.textContent = exc.message;
+    });
+  }
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -41,7 +57,7 @@
       var err = row.error ? '<p class="error">' + esc(row.error) + '</p>' : '';
       return '<article class="request" data-id="' + esc(row.request_id) + '">' +
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
-        '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + '</small>' +
+        '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_id ? ' · ' + esc(row.requester_id) : '') + '</small>' +
         output + err + retry + '</article>';
     }).join('');
   }
@@ -81,11 +97,17 @@
       source_urls: sourceUrls,
       target_domain: document.getElementById('target-domain').value.trim(),
       country: document.getElementById('country').value.trim(),
-      facebook_account: document.getElementById('facebook-account').value.trim() || null
+      facebook_account: document.getElementById('facebook-account').value.trim() || null,
+      requester_id: cmSelect.value
     };
     submit.disabled = true;
     requestJson('/api/limited-qa/requests', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)})
-      .then(function () { form.reset(); return loadRows(); })
+      .then(function () {
+        var manager = cmSelect.value;
+        form.reset();
+        cmSelect.value = manager;  // keep the chosen CM for the next request
+        return loadRows();
+      })
       .then(schedule)
       .catch(function (exc) { error.textContent = exc.message; })
       .finally(function () { submit.disabled = false; });
@@ -101,5 +123,6 @@
       .finally(function () { button.disabled = false; });
   });
 
+  if (enabled) loadManagers();
   loadRows().then(function (rows) { return refreshOpen(rows); }).then(schedule);
 }());

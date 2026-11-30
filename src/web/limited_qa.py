@@ -86,10 +86,24 @@ def _valid_dev_webhook_url(value: str) -> bool:
     )
 
 
+def _env(*names: str) -> tuple[str, str]:
+    """First non-empty value among ``names`` and the name it came from."""
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value, name
+    return "", ""
+
+
 def load_config() -> LimitedQaConfig:
+    # ACL-3019: DEV machines were provisioned with ACM_LIMITED_QA_URL and
+    # ACM_DEV_TOKEN.  The token's own name declares DEV, so with it an absent
+    # ACL_LIMITED_QA_ENV means dev; any other explicit value still disables.
     environment = os.environ.get("ACL_LIMITED_QA_ENV", "").strip().lower()
-    intake_url = os.environ.get("ACL_LIMITED_QA_INTAKE_URL", "").strip()
-    token = os.environ.get("ACL_LIMITED_QA_TOKEN", "").strip()
+    intake_url, _ = _env("ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL")
+    token, token_name = _env("ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN")
+    if not environment and token_name == "ACM_DEV_TOKEN":
+        environment = "dev"
     if environment != "dev":
         raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev.")
     if not _valid_dev_webhook_url(intake_url):
@@ -186,7 +200,30 @@ def _normalize_account(value: Any) -> str | None:
     return account
 
 
-def normalize_submission(data: Any, *, request_id: str | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
+def _normalize_requester(value: Any, known: Any) -> str:
+    """ACL-3019: the Campaign Manager the backend maps to the Jira Reporter.
+
+    ``known`` is the CM list ACM already shows (stats ``CM`` column).  ``None``
+    skips the membership check — used on retry, which must resend the original
+    request unchanged even if the stats moved on.
+    """
+    requester = re.sub(r"\s+", " ", str(value or "").strip())
+    if not requester:
+        raise LimitedQaValidationError("Choose a Campaign Manager.")
+    if len(requester) > 100:
+        raise LimitedQaValidationError("Campaign Manager is invalid.")
+    if known is not None and requester not in set(known):
+        raise LimitedQaValidationError("Choose a Campaign Manager from the list.")
+    return requester
+
+
+def normalize_submission(
+    data: Any,
+    *,
+    request_id: str | None = None,
+    idempotency_key: str | None = None,
+    known_requesters: Any = None,
+) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise LimitedQaValidationError("A JSON request is required.")
     source_values = data.get("source_urls")
@@ -208,6 +245,7 @@ def normalize_submission(data: Any, *, request_id: str | None = None, idempotenc
         "target_domain": canonical_root_domain(data.get("target_domain")),
         "country": _normalize_country(data.get("country")),
         "facebook_account": _normalize_account(data.get("facebook_account")),
+        "requester_id": _normalize_requester(data.get("requester_id"), known_requesters),
     }
 
 

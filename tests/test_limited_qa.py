@@ -13,7 +13,21 @@ DEV_URL = "https://n8n.maragents.cloud/webhook/acm-dev-0123456789abcdef"
 DEV_TOKEN = "t" * 48
 
 
+CM = "Dan Dicker"
+KNOWN_CMS = [CM, "Other Manager"]
+_ALL_ENV = (
+    "ACL_LIMITED_QA_ENV", "ACL_LIMITED_QA_INTAKE_URL", "ACL_LIMITED_QA_TOKEN",
+    "ACM_LIMITED_QA_URL", "ACM_DEV_TOKEN",
+)
+
+
+def clear(monkeypatch):
+    for name in _ALL_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
 def enable(monkeypatch):
+    clear(monkeypatch)
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "dev")
     monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", DEV_URL)
     monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", DEV_TOKEN)
@@ -25,15 +39,14 @@ def submission(**overrides):
         "target_domain": "domain.com",
         "country": "Mexico",
         "facebook_account": None,
+        "requester_id": CM,
     }
     value.update(overrides)
     return value
 
 
 def test_configuration_fails_closed_outside_dev(monkeypatch):
-    monkeypatch.delenv("ACL_LIMITED_QA_ENV", raising=False)
-    monkeypatch.delenv("ACL_LIMITED_QA_INTAKE_URL", raising=False)
-    monkeypatch.delenv("ACL_LIMITED_QA_TOKEN", raising=False)
+    clear(monkeypatch)
     assert limited_qa.availability()["enabled"] is False
 
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
@@ -109,6 +122,7 @@ def test_client_sends_token_only_in_dev_headers(monkeypatch):
     assert (method, url) == ("POST", DEV_URL)
     assert kwargs["headers"]["X-ACM-DEV-Environment"] == "dev"
     assert kwargs["headers"]["X-ACM-DEV-Token"] == DEV_TOKEN
+    assert kwargs["json"]["requester_id"] == CM
     assert DEV_TOKEN not in str(kwargs["json"])
 
 
@@ -149,12 +163,15 @@ def test_acm_endpoints_submit_poll_and_hide_internal_replay_data(monkeypatch):
     enable(monkeypatch)
     stub = StubClient()
     monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: KNOWN_CMS)
     client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
 
     created = client.post("/api/limited-qa/requests", json=submission())
     assert created.status_code == 202
     assert created.json()["status"] == "running"
     assert stub.submissions[0]["facebook_account"] is None
+    assert stub.submissions[0]["requester_id"] == CM
+    assert created.json()["requester_id"] == CM
     request_id = created.json()["request_id"]
 
     status = client.get(f"/api/limited-qa/requests/{request_id}")
@@ -176,3 +193,88 @@ def test_page_explains_optional_account_and_root_domain(monkeypatch):
     assert "Facebook account" in page.text and "optional" in page.text
     assert "domain.com/page" in page.text
     assert "/static/limited_qa.js" in page.text
+
+
+# ── ACL-3019: Campaign Manager selector → requester_id ─────────────────────
+
+
+def test_machine_env_names_enable_dev_and_explicit_other_env_disables(monkeypatch):
+    clear(monkeypatch)
+    monkeypatch.setenv("ACM_LIMITED_QA_URL", DEV_URL)
+    monkeypatch.setenv("ACM_DEV_TOKEN", DEV_TOKEN)
+    config = limited_qa.load_config()
+    assert (config.intake_url, config.token, config.environment) == (DEV_URL, DEV_TOKEN, "dev")
+
+    monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
+    with pytest.raises(limited_qa.LimitedQaConfigError, match="must be dev"):
+        limited_qa.load_config()
+
+
+def test_generic_token_name_still_needs_explicit_dev(monkeypatch):
+    clear(monkeypatch)
+    monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", DEV_URL)
+    monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", DEV_TOKEN)
+    assert limited_qa.availability()["enabled"] is False
+
+
+def test_requester_is_required_and_must_be_a_known_cm():
+    with pytest.raises(limited_qa.LimitedQaValidationError, match="Choose a Campaign Manager"):
+        limited_qa.normalize_submission(submission(requester_id="  "), known_requesters=KNOWN_CMS)
+    with pytest.raises(limited_qa.LimitedQaValidationError, match="from the list"):
+        limited_qa.normalize_submission(submission(requester_id="Someone Else"), known_requesters=KNOWN_CMS)
+    value = limited_qa.normalize_submission(submission(requester_id=" Dan  Dicker "), known_requesters=KNOWN_CMS)
+    assert value["requester_id"] == CM
+
+
+def test_unknown_cm_is_rejected_before_any_upstream_call(monkeypatch):
+    enable(monkeypatch)
+    stub = StubClient()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: KNOWN_CMS)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    response = client.post("/api/limited-qa/requests", json=submission(requester_id="Someone Else"))
+    assert response.status_code == 400
+    assert "Campaign Manager" in response.json()["error"]
+    assert stub.submissions == []
+    assert limited_qa.list_requests() == []
+
+
+def test_unavailable_cm_list_is_a_clear_503(monkeypatch):
+    enable(monkeypatch)
+    stub = StubClient()
+
+    def boom():
+        raise RuntimeError("stats not loaded")
+
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", boom)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    response = client.post("/api/limited-qa/requests", json=submission())
+    assert response.status_code == 503
+    assert "Campaign Managers" in response.json()["error"]
+    assert stub.submissions == []
+
+
+def test_retry_resends_the_original_requester(monkeypatch):
+    enable(monkeypatch)
+    stub = StubClient()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    row = limited_qa.normalize_submission(submission(), known_requesters=KNOWN_CMS)
+    limited_qa.save_request({**row, "payload": dict(row), "status": "unknown", "created_at": "2026-11-30T10:00:00+00:00"})
+    # The CM may have left the stats since; retry must not change the request.
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: [])
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    response = client.post(f"/api/limited-qa/requests/{row['request_id']}/retry", json={})
+    assert response.status_code == 202
+    assert stub.submissions[0]["requester_id"] == CM
+    assert stub.submissions[0]["request_id"] == row["request_id"]
+
+
+def test_page_has_campaign_manager_selector_defaulting_to_logged_in_buyer(monkeypatch):
+    enable(monkeypatch)
+    client = TestClient(web_app.app, base_url="http://localhost")
+    page = client.get("/limited-qa").text
+    assert '<select id="campaign-manager" name="requester_id" required' in page
+    script = client.get("/static/limited_qa.js").text
+    assert "/api/buyers" in script and "body['default']" in script
+    assert "requester_id: cmSelect.value" in script

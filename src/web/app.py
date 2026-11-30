@@ -1647,6 +1647,14 @@ def _limited_qa_client() -> _limited_qa.LimitedQaClient:
     return _limited_qa.LimitedQaClient(_limited_qa.load_config())
 
 
+def _limited_qa_known_cms() -> list[str]:
+    """ACL-3019: the CMs ACM already shows — the stats CM column (/api/buyers)."""
+    from src.web.buyer import known_cms
+
+    _report, df, _warnings = get_cached_report()
+    return known_cms(df)
+
+
 @app.get("/limited-qa", response_class=HTMLResponse)
 async def limited_qa_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -1668,7 +1676,12 @@ async def limited_qa_requests() -> JSONResponse:
 async def limited_qa_submit(request: Request) -> JSONResponse:
     try:
         raw = await request.json()
-        payload = _limited_qa.normalize_submission(raw)
+        _limited_qa.load_config()  # fail closed before reading the stats
+        try:
+            known = await asyncio.to_thread(_limited_qa_known_cms)
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "Campaign Managers are not loaded yet. Try again in a moment."}, status_code=503)
+        payload = _limited_qa.normalize_submission(raw, known_requesters=known)
         now = datetime.now(timezone.utc).isoformat()
         record = {
             **payload,

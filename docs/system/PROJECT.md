@@ -40,6 +40,11 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   `acm-dev-` webhook on the allowlisted n8n host, and a non-placeholder token are
   all configured. Missing Facebook account serializes as `null`; targets are
   canonicalized to root domains and arbitrary subdomains are rejected.
+  ACL-3019 adds a required Campaign Manager selector (the stats `CM` list, defaulting
+  to the logged-in buyer); the server checks the choice against that list and sends
+  it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
+  may configure `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN` instead; that token name declares
+  DEV, and any other explicit `ACL_LIMITED_QA_ENV` keeps the feature disabled.
   ACL-141 uses queued, labelled page dialogs in place of browser alert/confirm/prompt;
   Escape/Cancel refuse, destructive actions initially focus Cancel, and focus returns
   to the initiating control. Recoverable control errors stay inline. Forms deletion
