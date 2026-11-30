@@ -88,7 +88,7 @@ def test_after_sign_out_check_is_not_connected_and_sign_in_works_again(env):
 
     cs.sign_in(service=Svc())  # the fake Google sign-in
     assert not cs._signed_out()
-    assert (env / ".env").read_text(encoding="utf-8").count("ACL_LIBRARY_TOKEN") == 1
+    assert cs.check_library()["configured"] is True  # the library line is live again
 
 
 def test_endpoints_report_account_and_sign_out_without_leaking_the_token(env, caplog):
