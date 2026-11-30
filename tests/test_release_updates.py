@@ -460,4 +460,14 @@ def test_helper_failure_record_holds_no_paths_or_tokens(tmp_path, monkeypatch):
     text = json.dumps(record)
     assert secret not in text and "someone" not in text and str(tmp_path) not in text
     assert set(record) == {"from", "to", "result", "reason", "error_class", "winerror", "errno",
-                           "strerror", "executable_exists", "finished_at"}
+                           "strerror", "executable_exists", "shown_inline", "finished_at"}
+
+
+def test_helper_start_failure_is_not_alerted_a_second_time(tmp_path, monkeypatch):
+    """The page already shows the error inline; the last-attempt alert must skip that record."""
+    from pathlib import Path
+    _, record = _helper_fails(monkeypatch, tmp_path, FileNotFoundError(2, "No such file or directory"))
+    assert record["shown_inline"] is True
+    html = (Path(ru.__file__).parent / "templates" / "report.html").read_text(encoding="utf-8")
+    body = html[html.index("function aclLastAttempt"):]
+    assert "a.shown_inline) return;" in body[:300]

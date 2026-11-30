@@ -400,6 +400,7 @@ def _record_helper_failure(exc: OSError, manifest: dict, current: str, exe: Path
               "reason": f"The update helper could not start ({short}).",
               "error_class": type(exc).__name__, "winerror": winerror, "errno": exc.errno,
               "strerror": detail, "executable_exists": exists,
+              "shown_inline": True,  # страница уже показала эту ошибку строкой: второй алерт не нужен
               "finished_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat()}
     logging.getLogger(__name__).error(
         "update helper did not start: %s winerror=%s errno=%s strerror=%s executable_exists=%s",
