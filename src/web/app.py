@@ -1587,6 +1587,8 @@ templates.env.globals["compare_state"] = period_compare.state_for
 # status are hidden for now. True brings them back (template: _account_map_country.html).
 SHOW_COPY_FOR_GROUP = False
 templates.env.globals["SHOW_COPY_FOR_GROUP"] = SHOW_COPY_FOR_GROUP
+# ACL-3019: the sidebar shows LP duplication only while its DEV config is complete.
+templates.env.globals["limited_qa_enabled"] = lambda: _limited_qa.availability()["enabled"]
 templates.env.globals["METRIC_HEADERS"] = metric_columns.METRIC_HEADERS
 templates.env.globals["HOME_ACCOUNT_HEADERS"] = metric_columns.HOME_ACCOUNT_HEADERS
 templates.env.filters["urlencode"] = lambda s: _url_quote(str(s), safe="")

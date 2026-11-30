@@ -97,13 +97,11 @@ def _env(*names: str) -> tuple[str, str]:
 
 def load_config() -> LimitedQaConfig:
     # ACL-3019: DEV machines were provisioned with ACM_LIMITED_QA_URL and
-    # ACM_DEV_TOKEN.  The token's own name declares DEV, so with it an absent
-    # ACL_LIMITED_QA_ENV means dev; any other explicit value still disables.
+    # ACM_DEV_TOKEN; those names are accepted for the URL and token, but DEV
+    # is never implied — ACL_LIMITED_QA_ENV=dev stays required (fail closed).
     environment = os.environ.get("ACL_LIMITED_QA_ENV", "").strip().lower()
     intake_url, _ = _env("ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL")
-    token, token_name = _env("ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN")
-    if not environment and token_name == "ACM_DEV_TOKEN":
-        environment = "dev"
+    token, _ = _env("ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN")
     if environment != "dev":
         raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev.")
     if not _valid_dev_webhook_url(intake_url):

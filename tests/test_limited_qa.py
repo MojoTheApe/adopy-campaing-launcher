@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -198,23 +201,36 @@ def test_page_explains_optional_account_and_root_domain(monkeypatch):
 # ── ACL-3019: Campaign Manager selector → requester_id ─────────────────────
 
 
-def test_machine_env_names_enable_dev_and_explicit_other_env_disables(monkeypatch):
+def test_machine_env_names_need_explicit_dev(monkeypatch):
     clear(monkeypatch)
     monkeypatch.setenv("ACM_LIMITED_QA_URL", DEV_URL)
     monkeypatch.setenv("ACM_DEV_TOKEN", DEV_TOKEN)
+    with pytest.raises(limited_qa.LimitedQaConfigError, match="must be dev"):
+        limited_qa.load_config()
+
+    monkeypatch.setenv("ACL_LIMITED_QA_ENV", "dev")
     config = limited_qa.load_config()
     assert (config.intake_url, config.token, config.environment) == (DEV_URL, DEV_TOKEN, "dev")
 
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
-    with pytest.raises(limited_qa.LimitedQaConfigError, match="must be dev"):
-        limited_qa.load_config()
-
-
-def test_generic_token_name_still_needs_explicit_dev(monkeypatch):
-    clear(monkeypatch)
-    monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", DEV_URL)
-    monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", DEV_TOKEN)
     assert limited_qa.availability()["enabled"] is False
+
+
+def _sidebar_link_block() -> str:
+    html = (Path(web_app.__file__).parent / "templates" / "report.html").read_text(encoding="utf-8")
+    start = html.index("{% if limited_qa_enabled() %}")
+    end = html.index("{% endif %}", start) + len("{% endif %}")
+    assert 'href="/limited-qa"' in html[start:end]
+    assert html.count('href="/limited-qa"') == 1
+    return html[start:end]
+
+
+def test_sidebar_link_only_when_integration_enabled(monkeypatch):
+    block = web_app.templates.env.from_string(_sidebar_link_block())
+    clear(monkeypatch)
+    assert 'href="/limited-qa"' not in block.render()
+    enable(monkeypatch)
+    assert 'href="/limited-qa"' in block.render()
 
 
 def test_requester_is_required_and_must_be_a_known_cm():
@@ -270,11 +286,76 @@ def test_retry_resends_the_original_requester(monkeypatch):
     assert stub.submissions[0]["request_id"] == row["request_id"]
 
 
-def test_page_has_campaign_manager_selector_defaulting_to_logged_in_buyer(monkeypatch):
+_JS_HARNESS = r"""
+const BUYERS = __BUYERS__;
+const els = {};
+function el(id, extra) { return els[id] = Object.assign({ id, value: '', textContent: '', disabled: false,
+  listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } }, extra || {}); }
+const select = el('campaign-manager');
+let selectHtml = '';
+Object.defineProperty(select, 'innerHTML', {
+  get() { return selectHtml; },
+  set(v) {  // like a browser: value = the [selected] option, else the first one
+    selectHtml = v;
+    const opts = [...v.matchAll(/<option value="([^"]*)"( selected)?/g)];
+    const sel = opts.find((m) => m[2]) || opts[0];
+    select.value = sel ? sel[1] : '';
+    select.defaultValue = select.value;
+  },
+});
+const form = el('limited-qa-form', { reset() { select.value = select.defaultValue;
+  for (const k of ['lp-urls', 'target-domain', 'country', 'facebook-account']) els[k].value = ''; } });
+for (const k of ['lp-urls', 'target-domain', 'country', 'facebook-account']) el(k);
+el('form-error'); el('submit-request'); el('request-list', { innerHTML: '' });
+const document = { getElementById: (id) => els[id], body: { dataset: { enabled: 'true' } } };
+const posts = [];
+async function fetch(url, opts) {
+  opts = opts || {};
+  if (url === '/api/buyers') return { ok: true, json: async () => BUYERS };
+  if (opts.method === 'POST') { posts.push(JSON.parse(opts.body)); return { ok: true, json: async () => ({}) }; }
+  return { ok: true, json: async () => ({ requests: [] }) };
+}
+new Function('document', 'fetch', 'setTimeout', 'clearTimeout', __SCRIPT__)(document, fetch, () => 0, () => {});
+(async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  const initial = select.value;
+  els['lp-urls'].value = 'https://source.example/landing';
+  els['target-domain'].value = 'domain.com';
+  els['country'].value = 'Mexico';
+  form.listeners.submit({ preventDefault() {} });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  console.log(JSON.stringify({ initial, after: select.value, posts }));
+})();
+"""
+
+
+def _run_page_script(buyers: dict) -> dict:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    script = (Path(web_app.__file__).parent / "static" / "limited_qa.js").read_text(encoding="utf-8")
+    code = _JS_HARNESS.replace("__BUYERS__", json.dumps(buyers)).replace("__SCRIPT__", json.dumps(script))
+    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30, check=True)
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_page_defaults_to_logged_in_buyer_and_posts_it_as_requester_id():
+    result = _run_page_script({"buyers": KNOWN_CMS, "default": CM, "selected": "Other Manager"})
+    assert result["initial"] == CM
+    assert [post["requester_id"] for post in result["posts"]] == [CM]
+    assert result["posts"][0]["source_urls"] == ["https://source.example/landing"]
+    assert result["after"] == CM  # the choice survives the form reset
+
+
+def test_page_falls_back_to_selected_cm_then_requires_a_choice():
+    selected = _run_page_script({"buyers": KNOWN_CMS, "default": "Not In Stats", "selected": "Other Manager"})
+    assert selected["posts"][0]["requester_id"] == "Other Manager"
+    none = _run_page_script({"buyers": KNOWN_CMS, "default": "", "selected": ""})
+    assert none["initial"] == ""
+    assert none["posts"][0]["requester_id"] == ""  # the server rejects it (see test above)
+
+
+def test_page_has_a_required_campaign_manager_selector(monkeypatch):
     enable(monkeypatch)
-    client = TestClient(web_app.app, base_url="http://localhost")
-    page = client.get("/limited-qa").text
+    page = TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").text
     assert '<select id="campaign-manager" name="requester_id" required' in page
-    script = client.get("/static/limited_qa.js").text
-    assert "/api/buyers" in script and "body['default']" in script
-    assert "requester_id: cmSelect.value" in script

@@ -43,8 +43,8 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   ACL-3019 adds a required Campaign Manager selector (the stats `CM` list, defaulting
   to the logged-in buyer); the server checks the choice against that list and sends
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
-  may configure `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN` instead; that token name declares
-  DEV, and any other explicit `ACL_LIMITED_QA_ENV` keeps the feature disabled.
+  may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
+  is still required. The sidebar link appears only while the integration is enabled.
   ACL-141 uses queued, labelled page dialogs in place of browser alert/confirm/prompt;
   Escape/Cancel refuse, destructive actions initially focus Cancel, and focus returns
   to the initiating control. Recoverable control errors stay inline. Forms deletion
