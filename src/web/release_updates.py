@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -377,4 +378,34 @@ def start_helper(setup: Path, manifest: dict) -> None:
                          env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
     except OSError as exc:
         pending.unlink(missing_ok=True)
-        raise UpdateError("The update helper could not start. ACM is still running.") from exc
+        short = _record_helper_failure(exc, manifest, installed_version(), Path(sys.executable))
+        raise UpdateError(f"The update helper could not start ({short}). ACM is still running.") from exc
+
+
+def _record_helper_failure(exc: OSError, manifest: dict, current: str, exe: Path) -> str:
+    """Запомнить настоящую причину отказа Popen: класс, winerror/errno, strerror.
+
+    Ни путей, ни токенов, ни данных пользователя: только то, что нужно, чтобы
+    отличить антивирус (WinError 5) от пропавшего файла (WinError 2).
+    """
+    winerror = getattr(exc, "winerror", None)
+    code = f"WinError {winerror}" if winerror else (f"errno {exc.errno}" if exc.errno else type(exc).__name__)
+    detail = str(exc.strerror or "").strip().rstrip(".")
+    short = f"{code}: {detail[:1].lower()}{detail[1:]}" if detail else code
+    try:
+        exists = exe.is_file()
+    except OSError:
+        exists = False
+    record = {"from": current, "to": manifest.get("version"), "result": "not_started",
+              "reason": f"The update helper could not start ({short}).",
+              "error_class": type(exc).__name__, "winerror": winerror, "errno": exc.errno,
+              "strerror": detail, "executable_exists": exists,
+              "finished_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat()}
+    logging.getLogger(__name__).error(
+        "update helper did not start: %s winerror=%s errno=%s strerror=%s executable_exists=%s",
+        type(exc).__name__, winerror, exc.errno, detail, exists)
+    try:
+        _write_json(updates_dir() / "last_update.json", record)
+    except OSError:
+        logging.getLogger(__name__).exception("last_update.json could not be written")
+    return short
