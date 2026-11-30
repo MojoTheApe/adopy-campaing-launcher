@@ -1,5 +1,9 @@
 # System history
 
+## ACL-2672 — Light dashboard: a country's builder is built when it is opened — 2026-11-28
+
+The page no longer renders every country's builder at load: a country without saved drafts shows only its account rows, and its builder (`/builder-panel`) is built on first open, on the first action in it, or as soon as saved drafts exist for it. Drafts are never read from an unopened country as empty, so saving can only keep or add campaigns. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1672).
+
 ## ACL-3015 — One ad account number may sit in several map rows — 2026-11-30
 
 Saving an ad account number no longer fails with "This ad account is already linked to …". An account whose Multilogin profile was replaced keeps its cabinet, so the same number can now be in more than one row (each row keeps its own profile). The check is also gone from "Assign accounts to…": an account found by name is assigned even if another row has the same number. An unreadable number is still refused.
