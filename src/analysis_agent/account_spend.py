@@ -1441,10 +1441,17 @@ def _short_path(path: str) -> str:
     return profile_dir.short_path(path)
 
 
-def _attach_existing(direct, profile_id: str, spelling: str, **kw):
-    """`attach_existing_only`, где отказ профиля (ACL-1138: нет прокси) — `ProfileNotAttachable`."""
+def _attach_existing(direct, profile_id: str, spelling: str, *, instance: str = "", **kw):
+    """`attach_existing_only`, где отказ профиля (ACL-1138: нет прокси) — `ProfileNotAttachable`.
+
+    ACL-2978: `instance` — слот аккаунта из карты; гейт прокси спрашивает только его.
+    Слот неизвестен (пусто или не A/B) — аргумент не передаётся, гейт спросит оба.
+    """
     from src.fb_ads_rpa import profile_trouble
 
+    slot = (instance or "").strip().upper()
+    if slot in ("A", "B"):
+        kw["multilogin_instance"] = slot
     try:
         return direct.attach_existing_only(profile_id, spelling, **kw)
     except profile_trouble.ProfileStop as stop:
@@ -1459,7 +1466,8 @@ def _attach_open(direct_cls, entry, profile_id: str):
         return None
     direct = direct_cls()
     for spelling in _dir_spellings(udd):
-        conn = _attach_existing(direct, profile_id, spelling, new_page=True)
+        conn = _attach_existing(direct, profile_id, spelling, new_page=True,
+                                instance=getattr(entry, "multilogin_instance", ""))
         if conn is not None:
             return conn
     return None
@@ -1510,7 +1518,8 @@ def _attach_only(entry, account_label: str):
     direct = direct_cls()
     if udd is not None:
         for spelling in _dir_spellings(udd):
-            conn = _attach_existing(direct, profile_id, spelling, new_page=True)
+            conn = _attach_existing(direct, profile_id, spelling, new_page=True,
+                                    instance=getattr(entry, "multilogin_instance", ""))
             if conn is not None:
                 # Профиль, который прошлое чтение запустило и ещё не закрыло
                 # (`CLOSE_GRACE_S`), закроет теперь это чтение.
@@ -1733,7 +1742,7 @@ def open_profile_for_automation(profile_id: str, folder_id: str = "",
     if udd is not None:
         for spelling in _dir_spellings(udd):
             try:
-                attached = _attach_existing(direct, profile_id, spelling)
+                attached = _attach_existing(direct, profile_id, spelling, instance=instance)
             except ProfileNotAttachable as exc:
                 return False, CodedMessage(str(exc), exc.code)
             if attached is not None:

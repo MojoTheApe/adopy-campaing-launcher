@@ -208,7 +208,7 @@ def _fake_browser(monkeypatch, *, attach, running, has_dir=True):
     class Direct:
         # Публичная пара, как у настоящего провайдера: она делегирует
         # приватным, а strict_profile зафиксирован внутри неё.
-        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False):
+        def attach_existing_only(self, profile_id, user_data_dir, *, new_page=False, multilogin_instance=""):
             return self._try_attach_existing(
                 profile_id, user_data_dir, strict_profile=True, new_page=new_page
             )

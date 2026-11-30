@@ -157,6 +157,8 @@ MEMORY_GRACE_POLL_S = 1.5
 #: ACL-2262: сколько ждём, пока профиль, который только что закрывали, отпустят (и как часто смотрим).
 CLOSE_WAIT_S = 120.0
 CLOSE_POLL_S = 3.0
+#: ACL-2975: локальный просмотр процесса закрывающегося профиля — раз в секунду (дёшево: без MLX и Meta); бюджет CLOSE_WAIT_S прежний.
+CLOSING_LOOK_S = 1.0
 SETTLE_ENV = "ACL_WARM_SETTLE_S"
 DEFAULT_SETTLE_S = 90.0
 #: ACL-2283. "Busy" machine = CPU at or above this share, or other profiles still warming up. Used for patient
@@ -667,6 +669,12 @@ class WarmRegistry:
         self._sleep = sleep
         self._mono = mono
         self._lock = threading.RLock()
+        #: ACL-2979: событие для ожиданий очереди старта и памяти. Отдельный замок (не `_lock`): `_wake_up`
+        #: зовут и под `_lock`, а ожидающий держит только этот замок, так что взаимной блокировки нет.
+        #: `_wake_gen` растёт при каждом событии: ожидающий снимает его ДО проверки условия, и событие
+        #: между проверкой и сном не теряется.
+        self._wake = threading.Condition(threading.Lock())
+        self._wake_gen = 0
         self._sessions: dict[str, WarmSession] = {}
         #: Записи, которые держит ДРУГОЙ живой процесс дешборда: не трогаем ни их, ни их вкладки.
         self._foreign: dict[str, dict] = {}
@@ -773,6 +781,29 @@ class WarmRegistry:
         self._save()
         return sess
 
+    def _wake_up(self) -> None:
+        """ACL-2979: something that the start-turn / memory waits look at has changed: wake them now."""
+        with self._wake:
+            self._wake_gen += 1
+            self._wake.notify_all()
+
+    def _wake_mark(self) -> int:
+        with self._wake:
+            return self._wake_gen
+
+    def _idle(self, mark: int, timeout: float = 2.0) -> None:
+        """Ждём событие, но не дольше `timeout` (прежние 2 с остаются страховкой, нового таймера нет).
+
+        `mark` снят до проверки условия: если событие уже было, не спим. С подменой `sleep` (тесты с
+        фальшивыми часами) работает прежний сон.
+        """
+        if self._sleep is not time.sleep:
+            self._sleep(timeout)
+            return
+        with self._wake:
+            if self._wake_gen == mark:
+                self._wake.wait(timeout=timeout)
+
     def _forget(self, profile_id: str, *, stopped: bool) -> None:
         with self._lock:
             sess = self._sessions.pop(profile_id, None)
@@ -780,6 +811,7 @@ class WarmRegistry:
             self._settling.pop(profile_id, None)
             self._starting.pop(profile_id, None)
             self._ready.discard(profile_id)
+        self._wake_up()
         if stopped:
             self._stops.record(profile_id)
         # Вкладку не закрываем: профиль уже ушёл (или это уже не наш экземпляр), и
@@ -852,6 +884,7 @@ class WarmRegistry:
         with self._lock:
             self._starting.pop(profile_id, None)
             self._ready.add(profile_id)
+        self._wake_up()
 
     def _wait_start_turn(self, pid: str, cancelled: Callable[[], bool], job: "JobWait") -> bool:
         """A (ACL-2283): profiles of jobs start one at a time.
@@ -864,6 +897,7 @@ class WarmRegistry:
         """
         try:
             while True:
+                mark = self._wake_mark()
                 if cancelled():
                     return False
                 with self._lock:
@@ -874,7 +908,7 @@ class WarmRegistry:
                         self._starting[pid] = now
                         return True
                 _show(job, {"hold": "machine_busy", "running": len(others), "warming": len(others)})
-                self._sleep(2.0)
+                self._idle(mark)
         finally:
             _show(job, None)
 
@@ -940,23 +974,33 @@ class WarmRegistry:
         return _chip(UNKNOWN, "Unknown", "The running profiles could not be listed on this machine")
 
     # -- открыть профили на сегодня
-    def open_one(self, label: str, entry: Any, *, job_id: str = "", cancelled: Callable[[], bool] = lambda: False) -> dict:
+    def open_one(self, label: str, entry: Any, *, job_id: str = "", cancelled: Callable[[], bool] = lambda: False,
+                 timer_out: list | None = None) -> dict:
         """Поднять один профиль с автоматизацией. Ответ — `{ok, state, message, code, started}`.
 
         ACL-2822: на каждое открытие одно событие `profile.open` (исход и секунды по шагам).
+        ACL-2972: с `timer_out` событие не пишется здесь: замер и исход кладутся в список, а событие пишет
+        вызывающий (`open_many`) после действий экрана (взгляд на вкладку, очередь статуса).
         """
         from src.fb_api import open_timing
 
         slot = (getattr(entry, "multilogin_instance", "") or "A").strip().upper() or "A"
         timer = open_timing.OpenTimer(label, slot, "warm")
         outcome = "error"
+        deferred = False
         try:
             with open_timing.activate(timer):
                 result = self._open_one(label, entry, job_id=job_id, cancelled=cancelled)
             outcome = str(result.get("code") or "") if isinstance(result, dict) else "error"
+            if isinstance(result, dict) and result.get("ok") and result.get("code") == "started":
+                result["elapsed_s"] = timer.elapsed_s()   # ACL-2977: то же время, что в событии profile.open
+            if timer_out is not None:
+                timer_out.append((timer, outcome))
+                deferred = True
             return result
         finally:
-            timer.emit(outcome)
+            if not deferred:
+                timer.emit(outcome)
 
     def _open_one(self, label: str, entry: Any, *, job_id: str = "", cancelled: Callable[[], bool] = lambda: False) -> dict:
         pid = (getattr(entry, "profile_id", "") or "").strip()
@@ -972,6 +1016,7 @@ class WarmRegistry:
             return _result(False, refusal, "profile_no_proxy")
         with _open_step("local_scan"):
             kind, port = self._scan([pid]).get(pid, ("unknown", None))
+        _open_note("first_look", kind, first=True)   # ACL-2972: первый локальный взгляд на профиль
         if kind == "port" and port:
             return self._adopt(label, pid, int(port))
         if kind == "no_port":
@@ -986,7 +1031,8 @@ class WarmRegistry:
             # ACL-2262: the previous job has just closed this profile; starting before Multilogin has
             # released it ends in "can't lock profile". Wait (bounded, one local look every few seconds,
             # no network) until it is gone, then start.
-            kind = self._wait_until_closed(pid, cancelled)
+            with _open_step("closing_wait"):   # ACL-2975
+                kind = self._wait_until_closed(pid, cancelled)
             waited_close = kind == "none"
             if kind != "none":
                 return _result(False, f"The {label} profile is still closing in Multilogin; nothing was "
@@ -1022,12 +1068,15 @@ class WarmRegistry:
             lock_pending = False
             took_turn = False
             while True:
-                short = self._wait_for_memory(cancelled)
+                with _open_step("memory_wait"):   # ACL-2972
+                    short = self._wait_for_memory(cancelled)
                 if short:
                     return _result(False, short, "memory_low")
                 if job is None:
                     break
-                if not self._wait_start_turn(pid, cancelled, job):
+                with _open_step("start_turn"):   # ACL-2972
+                    got_turn = self._wait_start_turn(pid, cancelled, job)
+                if not got_turn:
                     return _result(False, "Stopped while waiting for its turn to start the profile.", "cancelled")
                 took_turn = True
                 if self._memory_fits_now():
@@ -1060,18 +1109,21 @@ class WarmRegistry:
             try:
                 if queue is not None and not own_slot:
                     # ACL-2278: a job waits for the place as long as it takes; others keep the time limit.
-                    if quiet_active():
-                        grant = queue.acquire(slot_id, pid, cancelled=cancelled, once=True)
-                    else:
-                        grant = queue.acquire(slot_id, pid, cancelled=lambda: cancelled()
-                                              or (job is None and time.monotonic() - began > START_SLOT_WAIT_S))
+                    with _open_step("slot_wait"):   # ACL-2972
+                        if quiet_active():
+                            grant = queue.acquire(slot_id, pid, cancelled=cancelled, once=True)
+                        else:
+                            grant = queue.acquire(slot_id, pid, cancelled=lambda: cancelled()
+                                                  or (job is None and time.monotonic() - began > START_SLOT_WAIT_S))
                     if grant is None:
                         return _result(False, self._slot_refusal_text(), "memory_low")
-                refusal = lease_stack.enter_context(try_lease(
-                    pid, busy_message=_OPEN_BUSY.format(label=label), busy_code="profile_lease"))
+                with _open_step("lease"):   # ACL-2972
+                    refusal = lease_stack.enter_context(try_lease(
+                        pid, busy_message=_OPEN_BUSY.format(label=label), busy_code="profile_lease"))
                 if refusal:
                     return refusal
                 try:
+                    _open_note("start_attempt", attempt)   # ACL-2972
                     with _open_step("start_profile"):   # ACL-2822: the retry adds to the same step, one event per open
                         opened = self._start_profile(pid, folder, instance)
                     turn_kept = bool(getattr(opened, "started_now", False))
@@ -1099,8 +1151,10 @@ class WarmRegistry:
                 if took_turn and not turn_kept:
                     with self._lock:
                         self._starting.pop(pid, None)
+                    self._wake_up()          # ACL-2979: очередь старта свободна
                 if queue is not None and grant is not None and not own_slot:
                     queue.release(slot_id)   # место очереди заданий не держим; рост резервирует `_settling`
+                    self._wake_up()
                 if opened is None:
                     lease_stack.close()      # запуска не было: замок отпускаем здесь
             if not lock_pending:
@@ -1115,7 +1169,8 @@ class WarmRegistry:
                                "nothing was started. Try again in a minute.", "profile_locked")
         try:
             started = bool(getattr(opened, "started_now", False))
-            self.register(pid, account=label, port=int(opened.port), dashboard_started=started)
+            with _open_step("register"):   # ACL-2972
+                self.register(pid, account=label, port=int(opened.port), dashboard_started=started)
             if started:
                 with self._lock:
                     self._settling[pid] = self._mono()
@@ -1155,11 +1210,11 @@ class WarmRegistry:
         return "ok"
 
     def _wait_until_closed(self, pid: str, cancelled: Callable[[], bool]) -> str:
-        """Local process look every `CLOSE_POLL_S` until the profile is gone (`none`) or the wait ends."""
+        """Local process look every `CLOSING_LOOK_S` until the profile is gone (`none`) or the wait ends."""
         deadline = self._mono() + CLOSE_WAIT_S
         kind = "closing"
         while kind == "closing" and not cancelled() and self._mono() < deadline:
-            self._sleep(CLOSE_POLL_S)
+            self._sleep(CLOSING_LOOK_S)
             kind = self._scan([pid]).get(pid, ("unknown", None))[0]
         return kind
 
@@ -1248,11 +1303,17 @@ class WarmRegistry:
             if slot and queue is not None:
                 try:
                     queue.release(slot)
+                    self._wake_up()
                 except Exception:
                     log.exception("Could not release the slot held for %s", label)
+        # ACL-2977: профиль уже в реестре (держим тёплым) — `already_open`; найденный запущенным с портом
+        # и взятый впервые — `adopted`. Различие только в тексте строки, на реестр и замки не влияет.
+        was_warm = self.is_warm(pid)
         # Профиль, поднятый чтением дешборда, — «поднят дешбордом»: человек сам попросил его оставить.
         self.register(pid, account=label, port=port, dashboard_started=prev is not None)
-        return _result(True, "Already open with automation; kept warm.", "already_open", started=False)
+        if was_warm:
+            return _result(True, "Already open with automation; kept warm.", "already_open", started=False)
+        return _result(True, "Already open; the dashboard attached to it.", "adopted", started=False)
 
     def _memory_state(self) -> tuple[Any, Any, Any]:
         from src.web import profile_slots as _ps
@@ -1299,6 +1360,7 @@ class WarmRegistry:
         grace_end = self._mono() + MEMORY_GRACE_S
         try:
             while True:
+                mark = self._wake_mark()
                 memory, settings, _ps = self._memory_state()
                 if memory is None:
                     return ""
@@ -1325,7 +1387,7 @@ class WarmRegistry:
                                 "profile_mb": int(settings.profile_mb), "growth_mb": int(growth),
                                 "max_used_pct": settings.max_used_pct, "used_pct": used,
                                 "total_mb": int(memory.total_mb)})
-                self._sleep(2.0)
+                self._idle(mark)
         finally:
             _show(job, None)
 
@@ -1367,6 +1429,7 @@ class WarmRegistry:
         как только позволяет потолок мест. Не больше одного профиля за раз."""
         results: dict[str, dict] = {}
         from src.fb_api import mlx_session as _mlx
+        from src.fb_api import open_timing
 
         # ACL-1826: пачка = это задание. После потери общей сессии слота B остальные B-старты
         # пропускаются с той же причиной (слот A идёт дальше).
@@ -1377,17 +1440,27 @@ class WarmRegistry:
                 break
             slot = (getattr(entry, "multilogin_instance", "") or "A").strip().upper() or "A"
             skip = _mlx.refusal(batch, slot, label)
+            held: list = []   # ACL-2972: замер этого открытия (пусто у пропущенного)
             if skip:
                 res = _result(False, skip["message"], skip["code"], skipped=True)
             else:
                 with _mlx.scope(account=label, batch=batch):
-                    res = self.open_one(label, entry, job_id=job_id, cancelled=cancelled)
+                    res = self.open_one(label, entry, job_id=job_id, cancelled=cancelled, timer_out=held)
             results[label] = res
-            if on_result is not None:
-                try:
-                    on_result(label, res)
-                except Exception:
-                    pass
+            try:
+                if on_result is not None:
+                    try:
+                        if held:
+                            # ACL-2972: только взгляд на вкладку и очередь статуса идут в замер этого открытия.
+                            with open_timing.activate(held[0][0]):
+                                on_result(label, res)
+                        else:
+                            on_result(label, res)
+                    except Exception:
+                        pass
+            finally:
+                for timer, outcome in held:
+                    timer.emit(outcome)
         return results
 
     # -- закрыть профили (только поднятые дешбордом)
@@ -2223,6 +2296,13 @@ def _open_step(name: str):
     return open_timing.step(name)
 
 
+def _open_note(key: str, value: Any, *, first: bool = False) -> None:
+    """ACL-2972: короткая отметка в событии `profile.open` (без идентификаторов); без замера — ничего."""
+    from src.fb_api import open_timing
+
+    open_timing.note(key, value, first=first)
+
+
 def _slot_of(account: str) -> str:
     """ACL-2822: слот Multilogin аккаунта из карты ("A"/"B"); пусто — карта не знает аккаунта."""
     try:
@@ -2320,9 +2400,12 @@ def scan_local(profile_ids: list[str]) -> dict[str, tuple[str, int | None]]:
     except Exception:
         return {pid: ("unknown", None) for pid in profile_ids}
     try:
-        procs = list(psutil.process_iter(["name", "exe", "cmdline", "create_time"]))
+        procs = list(psutil.process_iter(["name", "exe"]))
     except Exception:
         return {pid: ("unknown", None) for pid in profile_ids}
+    # ACL-2971: командную строку читаем один раз и только у Mimic/MLX-процессов.
+    procs = [p for p in procs if _fb_profile.is_mimic_exe((getattr(p, "info", None) or {}).get("exe"))
+             and _fb_profile.with_mimic_details(p) is not None]
 
     def listens(proc: Any, port: int) -> bool:
         try:
@@ -2336,7 +2419,7 @@ def scan_local(profile_ids: list[str]) -> dict[str, tuple[str, int | None]]:
         try:
             # Браузер, переживший нашу недавнюю остановку, — "closing", а не порт.
             out[pid] = _fb_profile.local_debug_port(
-                pid, process_iter=lambda: procs, profile_dir=_fb_profile.find_profile_dir(pid),
+                pid, process_iter=lambda: procs, profile_dir=lambda pid=pid: _fb_profile.find_profile_dir_fast(pid),
                 listens=listens, stopped_at=_stop_log.default().recent_stop_at(pid))
         except Exception:
             out[pid] = ("unknown", None)

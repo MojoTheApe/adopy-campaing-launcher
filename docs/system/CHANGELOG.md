@@ -1,5 +1,85 @@
 # System history
 
+## ACL-3003 — ACL-2640 browser tests: end the fixture read on the server, not only in the page — 2026-11-30
+
+The flaky ACL-2640 row tests cleared the read only in the page; on a slow CI runner the expand's queued answer arrived later and drew "reading it now" again. The test now drops the account from the fixture queue and reads the state again; a regression test makes that answer late on purpose, and a timeout prints the row's text and DOM.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2003).
+
+## ACL-2979 — Publish open: start the next profile as soon as the previous tab answers — 2026-11-30
+
+The start-turn and memory waits of queued publish jobs now wake on an event (tab answered, profile forgotten, queue slot released) instead of a fixed 2 s tick; the 2 s stays only as a safety net.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1979).
+
+## ACL-3004 — Test order-dependence: RAM ceiling test after the BI revision test — 2026-11-30
+
+The RAM ceiling test no longer inherits `ACL_MAX_PARALLEL_PROFILES` from the machine `.env` that importing `src.web.app` loads into `os.environ`; test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2004).
+
+## ACL-3001 — Update: record why the helper could not start or the dashboard did not stop — 2026-11-30
+
+`last_update.json` and the log now keep the real Windows error (class, WinError/errno, whether ACL.exe exists) when the update helper cannot start, and the wait time plus the holding process (pid, exe name) when the dashboard does not stop; the page line shows the short error, and the diagnostic bundle includes `updates/last_update.json`.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2001).
+
+## ACL-2977 — Open profile tells already open, attached, opened and opened by hand apart — 2026-11-29
+
+Open profile now says "Already open; attached." for a running profile the dashboard just took, keeps "Already open in Multilogin" for one it already held, shows "Opened in N s" with the time of the open, and adds "Nothing was changed." to the opened-by-hand refusal.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1977).
+
+## ACL-2980 — Open profile: no full folder walk when another profile is open — 2026-11-29
+
+When another profile's browser is open and this profile has no local folder, the local lookup no longer walks all profile folders (about 11 s); it uses the known folder layout only.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1980).
+
+## ACL-2975 — Open profile: notice a closed profile within one second — 2026-11-29
+
+The closing-profile waits look at the local process every second instead of every 2 to 3 seconds (same total limits), and the wait is its own `closing_wait` step in the `profile.open` event.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1975).
+
+## ACL-2994 — ACL-2640 browser tests wait for the settled status line — 2026-11-29
+
+Every row status read in the ACL-2640 Home row tests now waits for its final text with `wait_line()` first, removing a CI race. Test-only.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1994).
+
+## ACL-2974 — Open profile says "Multilogin is not running" — 2026-11-29
+
+When the Multilogin app refuses connections on every running-list address, Open profile stops at once with code `mlx_not_running` and an English sentence on that account only; nothing is started or retried.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1974).
+
+## ACL-2973 — Record why Multilogin refused a start — 2026-11-29
+
+`fb_api_mlx_start` now carries the slot and MLX's own HTTP status and error code on a failed start (never free text), and failures can be summed by slot from the local journal.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1973).
+
+## ACL-2984 — Stable ACL-2640 zero-campaigns row test — 2026-11-29
+
+The test now waits for the row's final status text before checking the one-line layout, instead of reading it before it settled.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1984).
+
+## ACL-2972 — Open profile event names every wait — 2026-11-29
+
+The per-open `profile.open` event now names memory wait, start turn, slot wait, lease, folder lookup, MLX start, register and the tab-lock/status-queue looks, plus the first local look, the start attempt and, on a failed start, the MLX status and error code. Clocks only; no new calls or waits.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1972).
+
+## ACL-2978 — Read open checks the proxy only in the account's own Multilogin slot — 2026-11-28
+
+Reads now ask the proxy gate about the account's own slot (A or B) instead of both, saving one request on a gate cache miss for slot B profiles; an account with no known slot still asks both.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1978).
+
+## ACL-2971 — Open profile: scan only Mimic processes — 2026-11-28
+
+Finding a profile's browser reads the command line only for Mimic/MLX processes, and looks up the profile folder only when needed, so the local scan takes milliseconds instead of seconds.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1971).
+
+## ACL-2640 — Home account row: no-campaigns line and Open profile status — 2026-11-28
+
+An expanded account with no campaigns read now shows one line ("No campaigns read yet for this account" and the reason when known) instead of an empty table with scrollbars; Open profile and its status line stay inside the account cell, and an already open profile says "Already open in Multilogin - switch to its window".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1640).
+
+## ACL-2638 — Header version badge compares with the latest release — 2026-11-28
+
+The header badge of a source build now shows the latest release name when equal, "+N tasks not in release" (tooltip lists ACL ids and titles) when ahead, "release <name> + ACL ids" for test builds with extra task branches, and "release unknown" when the release cannot be read; the `stage` comparison is gone.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1638).
+
 ## ACL-2650 — Rejected ads on campaign, ad set and account rows — 2026-11-28
 
 Campaign and ad set rows show a neutral "N rejected" badge (tooltip names the ads and Meta's reason), the account row shows the total, "ads not read" appears when the ad level was not read, and clicking the Alerts header lists rows with rejected ads first. Information only: no account colour change, no publish block, no extra Graph calls.

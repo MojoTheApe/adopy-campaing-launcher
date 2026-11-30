@@ -134,6 +134,7 @@ REFUSAL_TEXT = {
     "memory": "the computer is short of memory",
     "machine_busy": "the computer is busy",
     "jobs_waiting": "other runs are waiting",
+    "mlx_not_running": "Multilogin is not running on this computer",
     "start_failed": "Multilogin did not start it",
     "not_in_map": "the account is not in the account map",
 }
@@ -280,7 +281,7 @@ def _requeue_later(label: str) -> None:
     _timer(AUTO_REQUEUE_S, again)
 
 
-_OK_CODES = ("started", "already_open")
+_OK_CODES = ("started", "already_open", "adopted")
 
 
 def _finish(label: str, code: str, *, started: bool, **diag: Any) -> None:
@@ -377,7 +378,8 @@ def _auto_one(label: str) -> None:
 
 
 _WARM_CODES = {"memory_low": "memory", "profile_closing": "closing", "busy": "busy", "profile_lease": "busy",
-               "restart_cooldown": "cooldown", "open_by_hand": "open_by_hand"}
+               "restart_cooldown": "cooldown", "open_by_hand": "open_by_hand",
+               "mlx_not_running": "mlx_not_running"}
 
 
 def _under_lease(label: str, entry: Any, pid: str, reg: Any) -> tuple[str, bool, dict]:
@@ -622,13 +624,20 @@ def _on_open_result(job_id: str, label: str, result: dict) -> None:
     if result.get("ok"):
         # ACL-2653: a person pressed Open: the account's status is read now, whatever the queue, a halt or a hold.
         # A tab on a Facebook lock is recorded from its address first; the read then shows Meta's refusal and its time.
-        result["locked"] = bool(note_tab_lock(label))
-        result["status_read"] = request_status_read(label)
+        # ACL-2972: the two looks are named steps of the open's event (clocks only).
+        from src.fb_api import open_timing
+        with open_timing.step("tab_lock"):
+            result["locked"] = bool(note_tab_lock(label))
+        with open_timing.step("status_queue"):
+            result["status_read"] = request_status_read(label)
         with _SKIP_LOCK:
             result["status_reason"] = _SKIP_REASON.pop(label, "")
             result["status_note"] = _OPEN_NOTE.pop(label, "")
     else:
         result["status_read"] = "n/a"
+        msg = str(result.get("message") or "")
+        if result.get("code") == "open_by_hand" and msg and "nothing was changed" not in msg.lower():
+            result["message"] = msg.rstrip(".") + ". Nothing was changed."   # ACL-2977
     _set_result(job_id, label, result)
 
 
