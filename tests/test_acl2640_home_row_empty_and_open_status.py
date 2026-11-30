@@ -24,7 +24,7 @@ psutil = pytest.importorskip("psutil")
 if psutil.virtual_memory().available < 2 * 2**30:
     pytest.skip("browser tests need more than 2 GB of free RAM", allow_module_level=True)
 
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright  # noqa: E402
 
 from src.analysis_agent import account_refresh as refresh  # noqa: E402
 from src.analysis_agent import account_spend_api as api  # noqa: E402
@@ -44,6 +44,11 @@ NONE_READ = "No campaigns read yet for this account"
 ZERO_LINE = "The account was read and has no campaigns in the shown states."
 LONG_NAME = "Facebook_" + "VeryLongAccountNameWithoutAnySpaces" * 4
 ACCOUNTS = ["Fresh", "Zero", "Wide", LONG_NAME]
+
+
+SLOW_REQUEST_JS = """(() => { const real = window.fetch;
+  window.fetch = function (url, opts) { const p = real.apply(this, arguments);
+    return String(url).indexOf('/account-refresh/request') < 0 ? p : p.then(r => new Promise(ok => setTimeout(() => { window.__aclLateAnswered = true; ok(r); }, %d))); }; })();"""
 
 
 def account_row(account):
@@ -136,8 +141,11 @@ def make_page(site):
         browser = launch_chromium(pw)
         pages = []
 
-        def make(width=1280):
+        def make(width=1280, slow_request_ms=0):
             pg = browser.new_page(viewport={"width": width, "height": 900})
+            if slow_request_ms:
+                # ACL-3003: so ведёт себя медленный раннер CI — ответ на заявку чтения приходит позже, чем тест «завершает» чтение.
+                pg.add_init_script(SLOW_REQUEST_JS % int(slow_request_ms))
             pg.route("http://acl.test/**", site.handle)
             pg.errors = []
             pg.on("pageerror", lambda e: pg.errors.append(str(e)))
@@ -158,20 +166,38 @@ def expand(pg, account):
     pg.wait_for_selector(f'{row_of(account)} + tr.hc-acct-child:not([hidden])')
 
 
-def settle(pg, account):
-    """The fixture queue has no worker: end the "reading" state by hand, then draw the row again."""
-    pg.evaluate("""(a) => { const hc = document.querySelector('.amap-campaigns')._hc; delete hc.state.running[a]; hc.render(); }""", account)
+def settle(pg, account, site):
+    """The fixture queue has no worker, so the expand's read stays queued: end it where the page learns it from.
+
+    ACL-3003: clearing only the page's `running` raced with the expand's request — its queued view could arrive
+    later (slow CI runner) and draw "reading it now" again. Now: wait for that request, drop the account from the
+    server queue, and read the state again, so every later view the page gets says the read is over."""
+    pg.evaluate("(a) => { window.__aclSettled = false; window.aclAccountRefresh.request(a, 'attention').then(() => { window.__aclSettled = true; }); }", account)
+    pg.wait_for_function("window.__aclSettled === true")
+    site.q.forget([account])
+    # Two loads: the first may join a state read that started before forget(); the second starts after it.
+    pg.evaluate("async () => { await window.aclAccountRefresh.load(); await window.aclAccountRefresh.load(); }")
+
+
+ROW_DUMP_JS = """(a) => { const row = [...document.querySelectorAll('tr')].find(r => r.querySelector('td[data-account="' + a + '"]'));
+  const child = row && row.nextElementSibling, hc = document.querySelector('.amap-campaigns')._hc;
+  return {text: child ? child.textContent.replace(/\s+/g, ' ').trim() : null, html: child ? child.outerHTML.slice(0, 2000) : null,
+          running: hc && Object.keys(hc.state.running), summary: hc && hc.state.summaries[a], holds: hc && hc.state.holds}; }"""
 
 
 def wait_line(pg, account, text, prefix=False):
     """The row's status line is drawn after the snapshot and warm state arrive: wait for its final text, not a sleep.
 
-    prefix=True is for a line whose tail is not fixed (a timestamp or a long reason): wait for its fixed beginning."""
-    pg.wait_for_function("""(args) => { const row = [...document.querySelectorAll('tr')].find(r => r.querySelector('td[data-account="' + args[0] + '"]'));
-      const child = row && row.nextElementSibling; if (!child) return false;
-      return [...child.querySelectorAll('.hc-rm-text, .hc-band-in')].some(e => { const t = e.textContent.replace(/\s+/g, ' ').trim();
-        return args[2] ? t.startsWith(args[1]) : t === args[1]; }); }""",
-                         arg=[account, text, prefix], timeout=10000)
+    prefix=True is for a line whose tail is not fixed (a timestamp or a long reason): wait for its fixed beginning.
+    On a timeout the row's text, DOM and the page's read state go into the failure (ACL-3003)."""
+    try:
+        pg.wait_for_function("""(args) => { const row = [...document.querySelectorAll('tr')].find(r => r.querySelector('td[data-account="' + args[0] + '"]'));
+          const child = row && row.nextElementSibling; if (!child) return false;
+          return [...child.querySelectorAll('.hc-rm-text, .hc-band-in')].some(e => { const t = e.textContent.replace(/\s+/g, ' ').trim();
+            return args[2] ? t.startsWith(args[1]) : t === args[1]; }); }""",
+                             arg=[account, text, prefix], timeout=10000)
+    except PlaywrightTimeout:
+        raise AssertionError(f"row of {account!r} never showed {text!r}: {json.dumps(pg.evaluate(ROW_DUMP_JS, account))}") from None
 
 
 def child_info(pg, account):
@@ -196,7 +222,7 @@ def test_never_read_account_with_a_closed_profile_shows_one_line_with_the_reason
     pg = make_page()
     pg.wait_for_function("document.querySelector('.amap-campaigns')._hc.state.warm.available === true")
     expand(pg, "Fresh")
-    settle(pg, "Fresh")
+    settle(pg, "Fresh", site)
     wait_line(pg, "Fresh", f"{NONE_READ} — the profile is closed")
     info = child_info(pg, "Fresh")
     assert info["text"] == f"{NONE_READ} — the profile is closed"
@@ -209,7 +235,7 @@ def test_never_read_account_with_a_closed_profile_shows_one_line_with_the_reason
 def test_never_read_account_without_a_known_reason_says_only_that_nothing_was_read(site, make_page):
     pg = make_page()
     expand(pg, "Fresh")
-    settle(pg, "Fresh")
+    settle(pg, "Fresh", site)
     wait_line(pg, "Fresh", NONE_READ)
     info = child_info(pg, "Fresh")
     assert info["text"] == NONE_READ and info["lines"] == 1 and not info["topShown"] and not info["hScroll"]
@@ -228,7 +254,7 @@ def test_a_failed_first_read_names_the_failure_in_the_same_single_line(site, mak
     ci.put_result(ci.Snapshot(account="Fresh", state="failed", finished_at="2026-10-12 08:54:22", error="HTTP 500 from somewhere"))
     pg = make_page()
     expand(pg, "Fresh")
-    settle(pg, "Fresh")
+    settle(pg, "Fresh", site)
     wait_line(pg, "Fresh", NONE_READ + ". The last read failed (", prefix=True)
     info = child_info(pg, "Fresh")
     assert info["text"].startswith(NONE_READ + ". The last read failed (") and info["lines"] == 1
@@ -238,19 +264,20 @@ def test_a_failed_first_read_names_the_failure_in_the_same_single_line(site, mak
 def test_account_that_was_read_and_has_zero_campaigns_is_also_one_line_without_scrollbars(site, make_page):
     pg = make_page()
     expand(pg, "Zero")
-    settle(pg, "Zero")
+    settle(pg, "Zero", site)
     wait_line(pg, "Zero", ZERO_LINE)
     info = child_info(pg, "Zero")
     assert info["text"] == ZERO_LINE
     assert info["lines"] == 1 and info["cols"] == 0 and not info["topShown"] and not info["hScroll"]
 
 
-def test_very_long_reason_text_and_account_name_stay_inside_the_frame(site, make_page):
+def test_very_long_reason_text_and_account_name_stay_inside_the_frame(site, make_page, monkeypatch):
     long_reason = "the profile is closed " + "because-of-a-very-long-unbroken-reason-" * 12
+    # ACL-3003: the hold comes from the server's state, so a later state read cannot take it away mid-test.
+    monkeypatch.setattr(site.web, "_account_holds", lambda accounts: {LONG_NAME: {"reason": long_reason, "next": ""}})
     pg = make_page(width=900)
     expand(pg, LONG_NAME)
-    pg.evaluate("""(why) => { const hc = document.querySelector('.amap-campaigns')._hc, a = %s;
-      delete hc.state.running[a]; hc.state.holds = {}; hc.state.holds[a] = {reason: why}; hc.render(); }""" % json.dumps(LONG_NAME), long_reason)
+    settle(pg, LONG_NAME, site)
     wait_line(pg, LONG_NAME, NONE_READ, prefix=True)
     info = child_info(pg, LONG_NAME)
     assert info["text"].startswith(NONE_READ) and info["lines"] == 1
@@ -264,6 +291,19 @@ def test_the_empty_line_gives_way_to_the_table_when_campaigns_arrive(site, make_
     pg.wait_for_selector(f'{row_of("Wide")} + tr.hc-acct-child .hc-table tbody tr.hc-r-campaign', timeout=10000)
     info = child_info(pg, "Wide")
     assert info["cols"] > 0 and info["heads"] == 1 and NONE_READ not in info["text"]
+
+
+def test_the_final_line_holds_when_the_read_request_answers_late(site, make_page):
+    """ACL-3003: CI run 46290848159 showed "— reading it now" after settle(): the queued view of the expand's
+    request arrived after the test had ended the read in the page only, and the server still had the account queued."""
+    pg = make_page(slow_request_ms=1500)
+    expand(pg, "Fresh")
+    settle(pg, "Fresh", site)
+    pg.wait_for_function("window.__aclLateAnswered === true")       # the late answer has arrived ...
+    pg.evaluate("() => window.aclAccountRefresh.load()")            # ... and the state read it starts has been drawn
+    wait_line(pg, "Fresh", NONE_READ)
+    info = child_info(pg, "Fresh")
+    assert info["text"] == NONE_READ and info["lines"] == 1, info
 
 
 # ───────── 2. the top scrollbar exists only when the table is wider than its frame ─────────
