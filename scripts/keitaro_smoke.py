@@ -1,0 +1,46 @@
+"""Один живой прогон Keitaro: оффер + кампания + поток на аккаунте Doc533 (бренд TEST в имени).
+
+  python scripts\\keitaro_smoke.py                       создать (посадочная по умолчанию)
+  python scripts\\keitaro_smoke.py URL                   создать с другой посадочной
+  python scripts\\keitaro_smoke.py --delete OFFER CAMP   удалить созданное
+
+Ключи KEITARO_API_URL / KEITARO_API_KEY берутся из машинного .env.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("PYTHONUTF8", "1")
+
+from config import paths  # noqa: E402
+
+for line in Path(paths.get_machine_env_path()).read_text(encoding="utf-8").splitlines():
+    if line.startswith(("KEITARO_API_URL=", "KEITARO_API_KEY=")):
+        k, v = line.split("=", 1)
+        os.environ[k] = v.strip()
+
+from src.keitaro import client as kt  # noqa: E402
+
+REQUESTER = "1106"  # Evgeni, Wolves, JS_Latam
+DEFAULT_LANDING = "https://gridmarblereport.com/bcp_2_es_lp_rga"  # результат Limited_QA b92c3431
+
+if len(sys.argv) >= 4 and sys.argv[1] == "--delete":
+    kt._call("DELETE", f"/campaigns/{int(sys.argv[3])}")
+    kt._call("DELETE", f"/offers/{int(sys.argv[2])}")
+    print("deleted offer", sys.argv[2], "and campaign", sys.argv[3])
+    sys.exit(0)
+
+landing = sys.argv[1] if len(sys.argv) >= 2 else DEFAULT_LANDING
+domains = kt.list_tracking_domains(REQUESTER)
+if not domains:
+    sys.exit("No active tracking domains in this manager's group.")
+name = kt.offer_name(REQUESTER, "LATAM", "Doc533", "ES", "TEST", "EC")
+print("landing:", landing)
+print("domain: ", domains[0])
+print("name:   ", name)
+out = kt.create_tracking_link(REQUESTER, "LATAM", name, landing, "Doc533", domains[0]["id"])
+print(json.dumps(out, indent=2))
+print(f"\nУдалить: python scripts\\keitaro_smoke.py --delete {out['offer_id']} {out['campaign_id']}")
