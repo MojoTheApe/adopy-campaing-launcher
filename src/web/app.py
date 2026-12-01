@@ -2859,6 +2859,8 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                 schedule = parsed
             except (TypeError, ValueError):
                 form_errors.append("The ad schedule could not be read; clear it or set it again")
+        # ACL-3023: байер правил сетку руками - план не приводит её к норме 15:00-02:00 каждый день.
+        schedule_by_hand = (form.get(f"camp_{idx}_schedule_hand") or "").strip() == "1"
 
         # Build auto-name from campaign-level fields if not set
         if not name:
@@ -2982,6 +2984,8 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                 if schedule:
                     # Расписание есть и при daily - план откажет вслух ("needs a lifetime budget").
                     slot["schedule"] = schedule
+                    if schedule_by_hand:
+                        slot["schedule_by_hand"] = True
                 slots.append(slot)
         camp_spans.append((name, first_slot, len(slots), form_errors))
     # ACL-1768: две карточки с одним именем склеили бы наборы друг друга - отказ вслух.

@@ -260,7 +260,7 @@ def test_account_facts_endpoint_reads_only_the_cache(monkeypatch):
 # ───────────────────────── план ─────────────────────────
 
 def test_the_plan_of_a_lifetime_draft_carries_budget_end_and_schedule(tmp_path):
-    plan = _plan(_life(tmp_path, schedule=[WINDOW]))
+    plan = _plan(_life(tmp_path, schedule=[WINDOW], schedule_by_hand=True))
     assert plan.lifetime and plan.lifetime_budget == 50.0 and plan.daily_budget == 0.0
     s = plan.ad_sets[0]
     assert s.start_time == "2026-10-20T09:00" and s.end_time == "2026-10-25T09:00"
@@ -317,14 +317,14 @@ def test_lifetime_campaign_params_use_lifetime_budget_and_day_parting_only_with_
     plain = creator.campaign_params(_plan(_life(tmp_path)))
     assert plain["lifetime_budget"] == 5000 and "daily_budget" not in plain and "pacing_type" not in plain
     assert plain["bid_strategy"] == "LOWEST_COST_WITHOUT_CAP"
-    timed = creator.campaign_params(_plan(_life(tmp_path, schedule=[WINDOW])))
+    timed = creator.campaign_params(_plan(_life(tmp_path, schedule=[WINDOW], schedule_by_hand=True)))
     assert timed["pacing_type"] == ["day_parting"] and "stop_time" not in timed
 
 
 def test_lifetime_ad_set_params_carry_offsets_of_their_own_dates(tmp_path):
     """Начало до перевода часов в Нью-Йорке (EDT -0400), конец после (EST -0500)."""
     creator = _creator(ZoneMeta())
-    plan = _plan(_life(tmp_path, start="2026-10-30T09:00", end="2026-11-05T09:00", schedule=[WINDOW]))
+    plan = _plan(_life(tmp_path, start="2026-10-30T09:00", end="2026-11-05T09:00", schedule=[WINDOW], schedule_by_hand=True))
     params = creator.adset_params(plan, plan.ad_sets[0], "1", {"geo_locations": {}})
     assert params["start_time"] == "2026-10-30T09:00:00-0400" and params["end_time"] == "2026-11-05T09:00:00-0500"
     assert params["adset_schedule"] == [{**WINDOW, "timezone_type": "ADVERTISER"}]
@@ -368,7 +368,7 @@ def test_the_minimum_of_a_zero_decimal_currency_is_read_in_whole_units(tmp_path)
 
 def test_a_lifetime_campaign_is_written_and_read_back(tmp_path):
     meta = ZoneMeta()
-    out = _run(meta, _life(tmp_path, schedule=[WINDOW]))
+    out = _run(meta, _life(tmp_path, schedule=[WINDOW], schedule_by_hand=True))
     assert out.error == "" and out.readback["ok"], out.mismatches
     camp = next(p for path, p in meta.posts if path.endswith("/campaigns"))
     assert camp["lifetime_budget"] == 5000 and camp["pacing_type"] == ["day_parting"] and "daily_budget" not in camp
@@ -396,7 +396,7 @@ def test_the_daily_readback_has_no_lifetime_checks(tmp_path):
 def test_the_readback_catches_a_changed_budget_end_or_schedule(tmp_path, kind, key, value, field):
     meta = ZoneMeta()
     meta.mutate_on_read[(kind, key)] = value
-    out = _run(meta, _life(tmp_path, schedule=[WINDOW]))
+    out = _run(meta, _life(tmp_path, schedule=[WINDOW], schedule_by_hand=True))
     assert field in [m["field"] for m in out.mismatches]
 
 
@@ -405,7 +405,7 @@ def test_the_schedule_is_compared_as_a_set_of_windows_without_order(tmp_path):
     split = [{"days": [d], "start_minute": 540, "end_minute": 1080, "timezone_type": "ADVERTISER"}
              for d in (5, 4, 3, 2, 1)]          # те же часы, другой порядок и разбивка по дням
     meta.mutate_on_read[("adset", "adset_schedule")] = split
-    out = _run(meta, _life(tmp_path, schedule=[WINDOW]))
+    out = _run(meta, _life(tmp_path, schedule=[WINDOW], schedule_by_hand=True))
     assert out.error == "" and out.readback["ok"], out.mismatches
 
 
@@ -434,8 +434,8 @@ def test_a_repeat_with_the_other_budget_type_is_refused_with_a_rename_hint(tmp_p
 
 def test_a_repeat_of_the_same_lifetime_campaign_reuses_it(tmp_path):
     meta = ZoneMeta()
-    assert _run(meta, _life(tmp_path, schedule=[WINDOW])).error == ""
-    again = _run(meta, _life(tmp_path, schedule=[WINDOW]))
+    assert _run(meta, _life(tmp_path, schedule=[WINDOW], schedule_by_hand=True)).error == ""
+    again = _run(meta, _life(tmp_path, schedule=[WINDOW], schedule_by_hand=True))
     assert again.error == "" and again.readback["ok"], again.mismatches
 
 
@@ -452,7 +452,7 @@ def test_a_repeat_with_a_changed_end_is_a_difference_and_gets_a_new_name(tmp_pat
 # ───────────────────────── Check plan ─────────────────────────
 
 def test_the_plan_summary_names_the_lifetime_budget_and_the_schedule(tmp_path):
-    out = _creator(ZoneMeta()).plan_only(_plan(_life(tmp_path, schedule=[WINDOW])))
+    out = _creator(ZoneMeta()).plan_only(_plan(_life(tmp_path, schedule=[WINDOW], schedule_by_hand=True)))
     assert out.error == ""
     summary = out.plan["summary"]
     assert summary["budget_type"] == "lifetime" and summary["lifetime_budget"] == 50.0
@@ -508,7 +508,7 @@ def test_the_plan_cache_key_follows_the_lifetime_fields(tmp_path):
     from src.web import plan_cache as pc
 
     a, b = _life(tmp_path), _life(tmp_path, end="2026-10-26T09:00")
-    c = _life(tmp_path, schedule=[WINDOW])
+    c = _life(tmp_path, schedule=[WINDOW], schedule_by_hand=True)
     daily = _draft(tmp_path, ads=1)
     digests = {pc.draft_digest(x) for x in (a, b, c, daily)}
     assert len(digests) == 4
@@ -555,7 +555,7 @@ def test_the_event_spec_has_lifetime_keys_only_for_lifetime(tmp_path):
     assert not {"end_time", "schedule"} & set(daily["adsets"][0])
     body = {k: v for k, v in daily.items() if k != "spec_hash"}
     assert daily["spec_hash"] == canonical_hash(body)           # хэш daily считается как прежде
-    life = spec_payload(_plan(_life(tmp_path, schedule=[WINDOW])), facts)
+    life = spec_payload(_plan(_life(tmp_path, schedule=[WINDOW], schedule_by_hand=True)), facts)
     assert life["budget_type"] == "lifetime" and life["lifetime_budget"] == 50.0
     assert life["adsets"][0]["end_time"] == "2026-10-25T09:00" and life["adsets"][0]["schedule"] == [WINDOW]
     assert life["spec_hash"] != daily["spec_hash"]
