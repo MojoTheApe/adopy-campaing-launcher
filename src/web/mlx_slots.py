@@ -131,6 +131,26 @@ def disconnect(slot: str) -> None:
         os.environ.pop(k, None)
 
 
+def repair_plan(labels: Mapping[str, str], env: Mapping[str, str] | None = None) -> list[str]:
+    """Slots `repair` would disconnect (nothing is changed); [] when there is no conflict.
+
+    The slot whose trusted workspace name matches its own label is kept; when that
+    does not settle exactly one slot, both are cleared.
+    """
+    env = _env(env)
+    if not duplicate(env, claims_only=True):
+        return []
+    named = []
+    for s in SLOTS:
+        label = (labels.get(s) or "").strip().lower()
+        name = trusted_name(s, env).lower()
+        if label and name and label in name:
+            named.append(s)
+    if len(named) == 1:
+        return [s for s in SLOTS if s != named[0]]
+    return list(SLOTS)
+
+
 def repair(labels: Mapping[str, str], env: Mapping[str, str] | None = None) -> dict:
     """Undo "both slots are the same workspace", once, without asking.
 
@@ -148,19 +168,9 @@ def repair(labels: Mapping[str, str], env: Mapping[str, str] | None = None) -> d
     if not dup:
         return {"repaired": False, "cleared": [], "kept": "", "message": ""}
 
-    named = []
-    for s in SLOTS:
-        label = (labels.get(s) or "").strip().lower()
-        name = trusted_name(s, env).lower()
-        if label and name and label in name:
-            named.append(s)
+    cleared = repair_plan(labels, env)
+    kept = next((s for s in SLOTS if s not in cleared), "")
     shown_name = next((trusted_name(s, env) for s in SLOTS if trusted_name(s, env)), "")
-    if len(named) == 1:
-        kept = named[0]
-        cleared = [s for s in SLOTS if s != kept]
-    else:
-        kept = ""
-        cleared = list(SLOTS)
 
     for s in cleared:
         disconnect(s)

@@ -8408,22 +8408,40 @@ async def multilogin_save_token(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "instance": instance, "env_key": env_key})
 
 
-def _slot_work_busy() -> int:
-    """Work that needs the Multilogin connections: campaign jobs, held profile
-    slots, and profile warm-ups (manual or automatic). Returns a rough count."""
-    from src.web.publish_jobs import active_job_count, profile_slots_held
+def _slot_work(instance: str) -> tuple[list[str], list[str]]:
+    """Работа только этого слота: (что идёт — с именами, аккаунты с оставленным окном).
 
-    n = active_job_count()
+    Задания и прогрев другого слота выход не держат. Оставленное окно — не причина
+    отказа: выход сам его закрывает (`_close_slot_windows`).
+    """
+    from src.fb_api import mlx_session
+    from src.web.publish_jobs import slot_work
+
+    busy, kept = slot_work(instance)
     try:
         from src.web import warm_api
 
-        n += warm_api.running_job_count()
+        busy += [f"{label} (profile warm-up)" for label in warm_api.running_labels()
+                 if mlx_session.instance_of(label) == instance]
     except Exception:
         pass
-    # ACL-2668: оставленное открытым окно — открытый профиль на этом подключении, считаем его.
-    if not n and profile_slots_held():
-        n = 1
-    return n
+    return busy, kept
+
+
+def _slot_busy_text(busy: list[str]) -> str:
+    shown = ", ".join(busy[:5]) + (f" and {len(busy) - 5} more" if len(busy) > 5 else "")
+    return f"Still running on this connection: {shown}. Log out when it finishes."
+
+
+def _close_slot_windows(labels: list[str]) -> str:
+    """Закрыть оставленные окна слота тем же путём, что «Close window». Пусто — всё закрыто."""
+    from src.web.publish_jobs import close_kept_window
+
+    for label in labels:
+        res = close_kept_window(label)
+        if not res.get("ok") and res.get("code") != "not_found":
+            return f"Could not close the open profile of {label}: {res.get('error') or 'unknown error'}"
+    return ""
 
 
 def _slot_claim(token: str) -> str:
@@ -8474,11 +8492,15 @@ async def multilogin_slots_repair() -> JSONResponse:
     from src.web import mlx_slots
 
     try:
-        if mlx_slots.duplicate(claims_only=True) and _slot_work_busy():
+        labels = mlx_instance_labels()
+        cleared = mlx_slots.repair_plan(labels) if mlx_slots.duplicate(claims_only=True) else []
+        work = {s: _slot_work(s) for s in cleared}
+        if any(busy for busy, _kept in work.values()) or any(
+                _close_slot_windows(kept) for _busy, kept in work.values()):
             return JSONResponse({"ok": True, "repaired": False, "deferred": True,
                                  "message": mlx_slots.deferred_message()},
                                 headers={"Cache-Control": "no-store"})
-        result = mlx_slots.repair(mlx_instance_labels())
+        result = mlx_slots.repair(labels)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Could not repair Multilogin connections: {exc}"})
     return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
@@ -8488,7 +8510,6 @@ async def multilogin_slots_repair() -> JSONResponse:
 async def multilogin_logout(request: Request) -> JSONResponse:
     """Disconnect one Multilogin slot on this machine. Body: {instance: 'A'|'B'}."""
     from src.web import mlx_slots
-    from src.web.publish_jobs import active_job_count
 
     try:
         data = await request.json()
@@ -8498,14 +8519,13 @@ async def multilogin_logout(request: Request) -> JSONResponse:
     if instance not in ("A", "B"):
         return JSONResponse({"ok": False, "error": "Say which Multilogin account to log out of."},
                             status_code=400)
-    busy = active_job_count()
-    if busy or _slot_work_busy():
-        what = f"{busy} campaign job(s)" if busy else "Campaign or profile work"
-        return JSONResponse(
-            {"ok": False, "error": f"{what} still running — they need this connection. "
-                                   "Log out when they finish."},
-            status_code=409,
-        )
+    # Только работа этого слота; окна, оставленные открытыми, выход закрывает сам.
+    busy, kept = _slot_work(instance)
+    if busy:
+        return JSONResponse({"ok": False, "error": _slot_busy_text(busy)}, status_code=409)
+    failed = await asyncio.to_thread(_close_slot_windows, kept)
+    if failed:
+        return JSONResponse({"ok": False, "error": failed}, status_code=409)
     try:
         mlx_slots.disconnect(instance)
     except Exception as exc:
