@@ -195,7 +195,7 @@ def test_page_shows_the_saved_report_and_waits_while_memory_is_short(cold_page, 
     monkeypatch.setattr(app, "_stored_page", lambda inputs: stored)
     response = _get("/")
     assert response.status_code == 200
-    assert "Saved" in response.text and "waiting for free memory" in response.text  # ACL-2782: compact line
+    assert "Saved" in response.text and "· rebuild is waiting for the computer" in response.text  # ACL-2782: compact line
     assert cold_page == []
 
 
@@ -204,7 +204,7 @@ def test_page_starts_the_rebuild_during_a_publish(cold_page, busy, roomy, monkey
     monkeypatch.setattr(app.report_store, "exists", lambda inputs: True)
     monkeypatch.setattr(app, "_stored_page", lambda inputs: stored)
     response = _get("/")
-    assert "waiting for free memory" not in response.text
+    assert "· rebuild is waiting for the computer" not in response.text
     assert len(cold_page) == 1
 
 
@@ -230,7 +230,7 @@ def test_notice_states_saved_age_and_reason():
     # ACL-2782: одна короткая строка; без публикаций причина - память.
     text = report_store.status_text(
         report_store.StoredPage("<body></body>", time.time() - 7200), deferred=True, slots={})
-    assert text.startswith("Saved 2 h ago") and "waiting for free memory" in text
+    assert text.startswith("Saved 2 h ago") and "rebuild is waiting for the computer" in text
     assert "updates by itself" in text
 
 
@@ -238,7 +238,7 @@ def test_notice_is_hidden_when_not_deferred(cold_page, busy, roomy, monkeypatch)
     stored = report_store.StoredPage("<html><body><h1>Saved</h1></body></html>", time.time() - 60, [])
     monkeypatch.setattr(app.report_store, "exists", lambda inputs: True)
     monkeypatch.setattr(app, "_stored_page", lambda inputs: stored)
-    assert "waiting for free memory" not in _get("/").text
+    assert "· rebuild is waiting for the computer" not in _get("/").text
 
 
 def test_refresh_warms_the_period_of_the_page(monkeypatch):

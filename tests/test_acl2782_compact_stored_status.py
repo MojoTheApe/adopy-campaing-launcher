@@ -30,12 +30,13 @@ def test_deferred_line_has_age_counts_and_names():
     out = decorate(stored(720, ["source"]), deferred=True, slots=SLOTS)
     text = note(out)
     assert "Saved 12 min ago" in text
-    assert "2 publishes (ACC_ONE, ACC_TWO)" in text and "1 open profile window" in text
+    assert "waiting for 2 publishes (ACC_ONE, ACC_TWO)" in text and "profile window" not in text
     assert "updates by itself" in text
 
 
-def test_deferred_without_queue_says_memory():
-    assert "waiting for free memory" in note(decorate(stored(60), deferred=True, slots={}))
+def test_deferred_without_publishes_is_neutral():
+    text = note(decorate(stored(60), deferred=True, slots={"accounts": [], "running": [{"kept": True}]}))
+    assert "rebuild is waiting for the computer" in text and "memory" not in text and "profile window" not in text
 
 
 def test_singular_forms():

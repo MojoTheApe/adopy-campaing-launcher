@@ -264,22 +264,19 @@ _SCRIPT = """
   }
   // Что держит пересборку: публикации (с именами) и открытые окна профилей; тот же текст собирает Python.
   function waits(slots) {
-    var jobs = (slots && slots.accounts) || [], names = [], kept = 0, r = (slots && slots.running) || [];
+    // Открытые окна профилей пересборку не откладывают (ACL-2668) - не называем их.
+    var jobs = (slots && slots.accounts) || [], names = [];
     jobs.forEach(function (j) { if (j.account) { names.push(j.account); } });
-    r.forEach(function (x) { if (x.kept) { kept += 1; } });
-    var parts = [];
-    if (jobs.length) {
-      var shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ' +' + (names.length - 3) : '');
-      parts.push(plural(jobs.length, 'publish', 'publishes') + (shown ? ' (' + shown + ')' : ''));
-    }
-    if (kept) { parts.push(plural(kept, 'open profile window', 'open profile windows')); }
-    return parts.length ? parts.join(' and ') : 'free memory';
+    if (!jobs.length) { return null; }
+    var shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ' +' + (names.length - 3) : '');
+    return plural(jobs.length, 'publish', 'publishes') + (shown ? ' (' + shown + ')' : '');
   }
   function compose(slots) {
     var why = bar.getAttribute('data-why');
     var parts = ['Saved ' + age()];
     if (why) { parts.push(why); }
-    parts.push('waiting for ' + waits(slots), 'updates by itself');
+    var w = waits(slots);
+    parts.push(w ? 'waiting for ' + w : 'rebuild is waiting for the computer', 'updates by itself');
     return parts.join(' · ');
   }
   var original = note.textContent;
@@ -344,22 +341,17 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-def waiting_text(slots: Optional[Dict[str, Any]]) -> str:
-    """What holds the rebuild back: publishes (with names) and open profile windows.
+def waiting_text(slots: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Publishes (with names) that hold the rebuild back; None when there are none.
 
-    Falls back to "free memory" - the only thing that defers it by itself (ACL-2668).
+    Open profile windows are not named: they do not defer the rebuild (ACL-2668).
     """
-    slots = slots or {}
-    jobs = slots.get("accounts") or []
+    jobs = (slots or {}).get("accounts") or []
+    if not jobs:
+        return None
     names = [str(j.get("account")) for j in jobs if j.get("account")]
-    kept = sum(1 for r in (slots.get("running") or []) if r.get("kept"))
-    parts = []
-    if jobs:
-        shown = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
-        parts.append(_plural(len(jobs), "publish", "publishes") + (f" ({shown})" if shown else ""))
-    if kept:
-        parts.append(_plural(kept, "open profile window", "open profile windows"))
-    return " and ".join(parts) if parts else "free memory"
+    shown = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+    return _plural(len(jobs), "publish", "publishes") + (f" ({shown})" if shown else "")
 
 
 def _load_slots() -> Optional[Dict[str, Any]]:
@@ -385,7 +377,8 @@ def status_text(stored: StoredPage, *, error: Optional[str] = None, deferred: bo
     if stored.outdated:
         parts.append(_why(stored))
     if deferred:
-        parts.append(f"waiting for {waiting_text(slots)}")
+        waits = waiting_text(slots)
+        parts.append(f"waiting for {waits}" if waits else "rebuild is waiting for the computer")
     elif stored.outdated:
         parts.append("rebuilding")
     else:
