@@ -232,7 +232,7 @@ def test_filled_page_shows_the_decision_flow_and_never_scrolls_sideways(env, ope
     text = page.inner_text("#rl-editor")
     assert page.input_value("#rl-name") == "Protect LATAM tests"
     for needle in ("Evidence basis", "Why would this rule act?", "01 · Scope", "02 · Evidence",
-                   "03 · Conditions", "04 · Action", "6 ad sets", "Condition match is not execution permission"):
+                   "03 · Conditions", "04 · Action", "6 ad sets"):
         assert needle in text, needle
     counts = page.locator(".rl-count b").all_inner_texts()
     assert counts == ["6", "3", "3"]
@@ -249,7 +249,7 @@ def test_modes_automatic_is_disabled_with_the_reason_and_cohort_lifetime_are_off
     page = open_page(Stand(env), rule=rid)
     auto = page.locator('input[name="rl-mode"][value="automatic"]')
     assert auto.is_disabled()
-    assert "needs owner settings" in page.inner_text(".rl-mode.off")
+    assert "Comes with ACL rules executor (T5)" in page.inner_text(".rl-mode.off")
     assert page.locator('.rl-seg:has-text("Cohort")').is_disabled() and page.locator('.rl-seg:has-text("Lifetime")').is_disabled()
     assert page.locator('input[name="rl-mode"][value="suggest"]').is_checked()
 

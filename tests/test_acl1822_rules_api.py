@@ -335,3 +335,35 @@ def test_scope_object_ids_must_be_numeric(st):
            "objects": [{"account": "Acc", "level": "adset", "id": "12x45", "name_at_assign": "n"}]}
     data, code = rules_api.save_rule({"owner": OWNER, "rule_id": rid, "changes": {"scope": bad}}, store=st)
     assert code == 422 and data["code"] == "bad_object_id"
+
+
+# ── время действия: журнал пишет момент Apply/Undo/Dismiss, а не время предложения ──
+
+def _clock(times):
+    it = iter(times)
+    return lambda: next(it)
+
+
+def test_apply_and_dismiss_record_the_moment_of_action_not_the_proposal_time(tmp_path):
+    from src.analysis_agent.rules.gather import executed_actions
+    st = RulesStore(tmp_path, now=_clock(["2026-10-12T10:00:00+00:00"] * 3 + ["2026-10-12T15:00:00+00:00"] * 3))
+    rid = make_rule(st)
+    act = propose(st, rid)
+    assert act["at"] == "2026-10-12T10:00:00+00:00"
+    data, code = rules_api.record_action_result({"owner": OWNER, "action_id": act["action_id"], "op_id": "op_1"},
+                                                store=st, status=lambda o: (good_op("Succeeded"), 200))
+    assert code == 200
+    last = st.latest_actions()[act["action_id"]]
+    assert last["state"] == "verified" and last["at"] == "2026-10-12T15:00:00+00:00"
+    assert executed_actions(st.actions())[ADSET] == "2026-10-12T15:00:00+00:00", "cooldown counts from Apply"
+
+
+def test_dismiss_records_its_own_time(tmp_path):
+    st = RulesStore(tmp_path)
+    rid = make_rule(st)
+    act = st.append_action({"state": "proposed", "rule_id": rid, "version": 1, "account": "Acc", "level": "adset",
+                            "id": ADSET, "kind": "pause", "before": {"status": "ACTIVE"}, "requested": {"status": "PAUSED"},
+                            "at": "2020-01-01T00:00:00+00:00"})
+    data, code = rules_api.dismiss_proposal({"owner": OWNER, "action_id": act["action_id"]}, store=st)
+    assert code == 200
+    assert st.latest_actions()[act["action_id"]]["at"] != "2020-01-01T00:00:00+00:00"

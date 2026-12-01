@@ -17,7 +17,7 @@
 (function (root) {
   'use strict';
 
-  var AUTOMATIC_REASON = 'Automatic comes with the rules executor (ACL rules T5) — needs owner settings';
+  var AUTOMATIC_REASON = 'Comes with ACL rules executor (T5)';
   var MODES = [
     { v: 'disabled', label: 'Disabled', hint: 'Nothing is evaluated' },
     { v: 'observe', label: 'Observe', hint: 'Record only' },

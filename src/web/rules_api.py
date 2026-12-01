@@ -66,7 +66,7 @@ from decimal import Decimal, InvalidOperation
 from src.analysis_agent.rules import model as _model
 from src.analysis_agent.rules import store as _store_mod
 
-AUTOMATIC_REASON = "Automatic comes with the rules executor (ACL rules T5) — needs owner settings"
+AUTOMATIC_REASON = "Comes with ACL rules executor (T5)"
 SETTABLE_MODES = ("disabled", "observe", "suggest")
 #: Какие части версии редактор вправе менять. Остальное (strategy, priority) - только через шаблон.
 EDITABLE_PARTS = ("name", "scope", "target", "evidence", "conditions", "action", "caps")
@@ -323,6 +323,11 @@ def _proposal(store: Any, action_id: str, owner: str) -> tuple[dict | None, tupl
     return rec, None
 
 
+def _without_at(rec: dict) -> dict:
+    """Запись предложения несёт своё `at`; в журнал переход пишется временем самого действия (часы хранилища)."""
+    return {k: v for k, v in rec.items() if k != "at"}
+
+
 def dismiss_proposal(body: dict, *, store: Any = None) -> tuple[dict, int]:
     """«Dismiss»: только пометка в журнале правил. Ни команд, ни Meta."""
     refused = _guard()
@@ -334,7 +339,7 @@ def dismiss_proposal(body: dict, *, store: Any = None) -> tuple[dict, int]:
     rec, refusal = _proposal(store, str(body.get("action_id") or ""), owner)
     if refusal:
         return refusal
-    store.append_action({**rec, "state": "dismissed", "actor": "human:" + owner, "reason": "dismissed by " + owner})
+    store.append_action({**_without_at(rec), "state": "dismissed", "actor": "human:" + owner, "reason": "dismissed by " + owner})
     return {"ok": True, "action_id": rec["action_id"], "state": "dismissed"}, 200
 
 
@@ -408,7 +413,7 @@ def record_action_result(body: dict, *, store: Any = None, status: Any = None) -
         return _bad("This command is not the one that was suggested: " + mismatch, "op_mismatch", 409)
     if _op_used(store, op_id):
         return _bad("This command was already used for a suggestion.", "op_reused", 409)
-    store.append_action({**rec, "state": state, "op_id": op_id, "actor": "human:" + owner,
+    store.append_action({**_without_at(rec), "state": state, "op_id": op_id, "actor": "human:" + owner,
                          "reason": "applied by " + owner + " through the confirm flow"})
     return {"ok": True, "action_id": rec["action_id"], "state": state}, 200
 
@@ -486,7 +491,7 @@ def record_undo_result(body: dict, *, store: Any = None) -> tuple[dict, int]:
     mismatch = _command_mismatch(rec, op, state, request["command"], request["value"])
     if mismatch:
         return _bad("This command is not the requested undo: " + mismatch, "op_mismatch", 409)
-    store.append_action({**rec, "state": "undone" if state == "verified" else "verified",
+    store.append_action({**_without_at(rec), "state": "undone" if state == "verified" else "verified",
                          "undo_state": state, "undo_op_id": op_id, "actor": "human:" + str(body["owner"]).strip(),
                          "reason": "undo through the human confirm flow"})
     return {"ok": True, "action_id": rec["action_id"], "undo_state": state}, 200

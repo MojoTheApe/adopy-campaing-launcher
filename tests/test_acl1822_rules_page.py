@@ -42,7 +42,7 @@ def test_rpa_shows_one_notice_and_no_page_machinery():
 def test_live_page_has_the_decision_flow_pieces_and_no_design_switcher():
     html = render(True, [{"country": "Mexico", "accounts": ["A <b>1</b>"]}])
     for needle in ("Your rules", "Create rule", "Templates", "Choose campaigns", "Evidence basis",
-                   "Why would this rule act?", "Evaluate now", "Save rule", "Condition match is not execution permission",
+                   "Why would this rule act?", "Evaluate now", "Save rule",
                    "Rule settings", "Report period", "Cohort", "Lifetime"):
         assert needle in html, needle
     for banned in ("Coverage matrix", "Timeline", "Threshold map", "Portfolio", "EDITOR DESIGNS", "synthetic", "Try a scenario",
@@ -63,7 +63,7 @@ def test_page_has_no_direct_command_writes_and_no_dynamic_sinks():
 
 
 def test_automatic_is_shown_disabled_with_the_reason():
-    assert "Automatic comes with the rules executor (ACL rules T5) — needs owner settings" in HELPER
+    assert "Comes with ACL rules executor (T5)" in HELPER
     assert "disabled aria-disabled=\"true\"" in PAGE and "m.disabled" in PAGE
 
 

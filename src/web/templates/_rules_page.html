@@ -483,7 +483,6 @@
       (noTarget ? '<div class="rl-banner bad" role="alert"><b>No target</b>No CPA goal is set for this country in My Goals. Set one, or override the target for this rule.</div>' : '') +
       (last && last.error ? '<div class="rl-banner bad" role="alert"><b>Evaluation failed</b>' + esc(last.error) + '</div>' : '') +
       ((last && (last.reasons || []).indexOf('Ambiguous mapping') >= 0) ? '<div class="rl-banner"><b>Ambiguous mapping</b>Some objects match several workbook rows (duplicate or renamed). They are held, not guessed.</div>' : '') +
-      '<div class="rl-banner"><b>Condition match is not execution permission</b>Campaign ids, outcome maturity and current delivery are verified before anything is suggested. Observe records only; Apply always asks you first.</div>' +
       '<h3>Review</h3><div class="rl-tablewrap"><table class="rl-table"><thead><tr><th>Object</th><th class="num">Spend (BI)</th><th class="num">FTDs</th><th class="num">Target</th><th>Match</th><th>Rule result</th></tr></thead><tbody>' +
       (rows.length ? rows.slice(0, 100).map(function (x) {
         var ob = (x.o && x.o.observed) || {};

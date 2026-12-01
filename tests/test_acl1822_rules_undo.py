@@ -125,3 +125,15 @@ def test_applied_actions_remain_visible_in_rule_and_object_views(undo_env):
     assert data["rules"][0]["recent_actions"][0]["action_id"] == action["action_id"]
     data, _ = rules_api.cells("Acc", OWNER, store=store)
     assert data["cells"]["adset:" + ADSET]["rules"][0]["applied"]["action_id"] == action["action_id"]
+
+
+def test_undo_records_the_moment_of_undo_so_cooldown_counts_from_it(undo_env):
+    from src.analysis_agent.rules.gather import executed_actions
+    store, action, _ = undo_env
+    store._now = lambda: "2026-10-13T09:30:00+00:00"
+    data, code = rules_api.record_undo_result({"action_id": action["action_id"], "op_id": "op_undo",
+                                               "owner": OWNER}, store=store)
+    assert code == 200 and data["undo_state"] == "verified"
+    last = store.latest_actions()[action["action_id"]]
+    assert last["state"] == "undone" and last["at"] == "2026-10-13T09:30:00+00:00"
+    assert executed_actions(store.actions())[ADSET] == "2026-10-13T09:30:00+00:00"
