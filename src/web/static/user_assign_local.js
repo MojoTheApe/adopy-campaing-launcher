@@ -33,9 +33,62 @@
       else if (r.error) extra = esc(r.error);
       var label = r.state === 'add' ? (r.added ? 'Added to ' : 'Will be added to ') + (r.country || '')
         : r.state === 'not_found' ? 'Not found:' : (STATES[r.state] || r.state);
-      return '<div class="ua-line ua-' + esc(r.state) + '"><span class="ua-in">' + esc(r.input) + '</span> '
-        + '<b>' + esc(label) + '</b> <span class="amap-note">' + extra + '</span></div>';
+      var ready = (r.state === 'add' && r.added) || r.state === 'found';
+      return '<div class="ua-line ua-' + esc(r.state) + '"' + (ready ? ' data-ual-name="' + esc(r.account_name) + '"' : '')
+        + '><span class="ua-in">' + esc(r.input) + '</span> '
+        + '<b>' + esc(label) + '</b> <span class="amap-note">' + extra + '</span>'
+        + (ready ? ' <span class="ual-ready"></span>' : '') + '</div>';
     }).join('');
+  }
+
+  /* ACL-3031: после Add каждый аккаунт сам готовится к запуску — профиль Multilogin по названию, кабинет изнутри
+     профиля. Аккаунты идут по одному, друг за другом, один раз; беда одного видна только на его строке. */
+  function lineFor(name) {
+    var lines = document.querySelectorAll('#ual-results [data-ual-name]');
+    for (var i = 0; i < lines.length; i++) if (lines[i].getAttribute('data-ual-name') === name) return lines[i];
+    return null;
+  }
+  function mark(ok, text) {
+    return '<span class="' + (ok ? 'amap-ml-ok' : 'amap-ml-off') + '">' + esc(text) + '</span>';
+  }
+  function paintReady(name, d) {
+    var line = lineFor(name); if (!line) return;
+    var slot = line.querySelector('.ual-ready'); if (!slot) return;
+    if (!d || !d.ok) { slot.innerHTML = mark(false, (d && d.error) || 'Could not check this account.'); return; }
+    var rd = d.readiness || {}, p = d.profile || {}, a = d.ad_account || {}, parts = [];
+    if (rd.profile) parts.push(mark(true, 'Profile ✓'));
+    else if (p.state === 'several') {
+      parts.push(mark(false, 'Profile: ' + (p.error || 'several match')) + ' <select class="ual-pick" data-kind="profile_id">'
+        + (p.candidates || []).map(function (c) {
+          return '<option value="' + esc(c.profile_id) + '">' + esc(c.name + ' · ' + c.instance + ' · '
+            + String(c.profile_id).slice(0, 8)) + '</option>';
+        }).join('') + '</select> <button type="button" class="amap-btn ual-use">Use</button>');
+    } else parts.push(mark(false, 'Profile: ' + (p.error || 'not linked')));
+    if (rd.ad_account) parts.push(mark(true, 'Ad account ✓ ' + (rd.act || '')));
+    else if (a.state === 'choose') {
+      parts.push(mark(false, 'Ad account: ' + (a.error || 'pick one')) + ' <select class="ual-pick" data-kind="act">'
+        + (a.choices || []).map(function (c) {
+          return '<option value="' + esc(c.act) + '">' + esc((c.name ? c.name + ' · ' : '') + c.act) + '</option>';
+        }).join('') + '</select> <button type="button" class="amap-btn ual-use">Use</button>');
+    } else if (rd.profile || a.state) parts.push(mark(false, 'Ad account: ' + (a.error || 'not set')));
+    else parts.push(mark(false, 'Ad account: waits for the profile'));
+    parts.push(rd.page ? mark(true, 'Page ✓') : '<span class="amap-note">Page: ' + esc(d.page_note || 'not set') + '</span>');
+    slot.innerHTML = parts.join(' · ') + (rd.ready ? ' ' + mark(true, '— ready to launch') : '');
+  }
+  async function prepareOne(name, choice) {
+    var line = lineFor(name), slot = line && line.querySelector('.ual-ready');
+    if (slot) slot.innerHTML = '<span class="amap-note">Checking the profile and the ad account…</span>';
+    var d;
+    try { d = await post('/api/user-assign/local-ready', { account_name: name, choice: choice || null }); }
+    catch (e) { d = { ok: false, error: String(e && e.message || e) }; }
+    paintReady(name, d);
+    return d;
+  }
+  async function prepareAll() {
+    var names = Array.prototype.map.call(document.querySelectorAll('#ual-results [data-ual-name]'),
+      function (el) { return el.getAttribute('data-ual-name'); });
+    for (var i = 0; i < names.length; i++) await prepareOne(names[i]);
+    if (names.length) await refreshMap();
   }
   /* Home показывает новые аккаунты на месте, без перезагрузки: карта перечитывается с сервера и подменяет #amap-slot
      (тот же фрагмент /account-map, что отдаёт страница). Текст, результаты и «открыто» этого блока переносятся в новую
@@ -77,10 +130,23 @@
   }
   window.aclRefreshHomeMap = refreshMap;
 
+  async function usePick(btn) {
+    var line = btn.closest('[data-ual-name]'), pick = line && btn.previousElementSibling;
+    if (!line || !pick || !pick.value) return;
+    var choice = {}; choice[pick.getAttribute('data-kind')] = pick.value;
+    btn.disabled = true;
+    var d = await prepareOne(line.getAttribute('data-ual-name'), choice);
+    if (d && d.ok) await refreshMap();
+  }
+
   document.addEventListener('click', async function (e) {
     var t = e.target;
     var btn = t && t.closest && t.closest('#ual-check, #ual-add');
-    if (!btn) return;
+    if (!btn) {
+      var use = t && t.closest && t.closest('#ual-results .ual-use');
+      if (use) await usePick(use);
+      return;
+    }
     var text = ($('ual-text') || {}).value || '';
     btn.disabled = true;
     try {
@@ -96,7 +162,9 @@
         render(s.results);
         msg('Added ' + (s.added || []).length + ' to the map.');
         if ((s.added || []).length) await refreshMap();
+        await prepareAll();
       }
     } finally { btn.disabled = false; }
   });
+
 })();
