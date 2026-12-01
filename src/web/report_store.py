@@ -229,32 +229,66 @@ def _prune(directory: Path) -> None:
 
 # ── The marker injected into a stored page ─────────────────────────────
 
-# ACL-2260: the bar is out of the page flow (fixed, bottom-left) and sits under
-# the Builder drawer (z-index 880). It used to be a sticky strip at the top that
-# pushed the header down; the Builder is independent of the report, so it must
-# look the same with and without the bar.
-_BAR_STYLE = (
-    "position:fixed;left:1rem;bottom:1rem;z-index:870;display:flex;flex-wrap:wrap;gap:4px 12px;"
-    "align-items:center;box-sizing:border-box;max-width:min(40rem,calc(100vw - 2rem));"
-    "padding:8px 14px;font:600 13px/1.4 system-ui,sans-serif;border-radius:8px;"
-    "border:2px solid {border};background:{bg};color:{fg};box-shadow:0 4px 16px rgba(0,0,0,.25);"
+# ACL-2782: вместо большой красной плашки внизу слева и красной рамки страницы —
+# одна короткая строка в верхней строке статуса (рядом с Last updated / Version).
+# Если сохранённая страница отрисована старой сборкой и такой строки в шапке нет,
+# маленький фиксированный чип сверху. Id элементов прежние: на них опираются скрипт и тесты.
+_CHIP_STYLE = (
+    "display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 10px;box-sizing:border-box;"
+    "padding:1px 8px;border-radius:5px;font:500 11px/1.5 system-ui,sans-serif;"
+    "border:1px solid {border};background:{bg};color:{fg};"
 )
+_FLOATING_STYLE = "position:fixed;top:6px;right:8px;z-index:870;max-width:calc(100vw - 16px);"
 _STYLES = {
     "cached": dict(bg="#fff4d6", fg="#5c4300", border="#d9a400"),
-    "outdated": dict(bg="#b91c1c", fg="#ffffff", border="#7f1212"),
+    "outdated": dict(bg="#ffe9c7", fg="#7a3d00", border="#d98200"),
+    "error": dict(bg="#fde2e2", fg="#8f1111", border="#b91c1c"),
 }
 
 _SCRIPT = """
 <script>
 (function () {
-  var DEFERRED_TEXT = __DEFERRED__;
-  // ACL-2671: полный reload — только если страница отрисована другим кодом, чем работает сервер;
-  // во всех остальных случаях цифры карты аккаунтов обновляются на месте.
   var RELOAD_ON_READY = __RELOAD_ON_READY__;
+  var bar = document.getElementById('acl-stored-bar');
   var note = document.getElementById('acl-stored-note');
-  var original = note.textContent;
+  if (!bar || !note) { return; }
   var timer = null;
   function stop() { if (timer) { clearInterval(timer); timer = null; } }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function age() {
+    var sec = Math.max(0, Math.round(Date.now() / 1000 - Number(bar.getAttribute('data-saved-at'))));
+    if (sec < 90) { return 'just now'; }
+    if (sec < 5400) { return Math.round(sec / 60) + ' min ago'; }
+    if (sec < 172800) { return Math.round(sec / 3600) + ' h ago'; }
+    return Math.round(sec / 86400) + ' days ago';
+  }
+  // Что держит пересборку: публикации (с именами) и открытые окна профилей; тот же текст собирает Python.
+  function waits(slots) {
+    var jobs = (slots && slots.accounts) || [], names = [], kept = 0, r = (slots && slots.running) || [];
+    jobs.forEach(function (j) { if (j.account) { names.push(j.account); } });
+    r.forEach(function (x) { if (x.kept) { kept += 1; } });
+    var parts = [];
+    if (jobs.length) {
+      var shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ' +' + (names.length - 3) : '');
+      parts.push(plural(jobs.length, 'publish', 'publishes') + (shown ? ' (' + shown + ')' : ''));
+    }
+    if (kept) { parts.push(plural(kept, 'open profile window', 'open profile windows')); }
+    return parts.length ? parts.join(' and ') : 'free memory';
+  }
+  function compose(slots) {
+    var why = bar.getAttribute('data-why');
+    var parts = ['Saved ' + age()];
+    if (why) { parts.push(why); }
+    parts.push('waiting for ' + waits(slots), 'updates by itself');
+    return parts.join(' · ');
+  }
+  var original = note.textContent;
+  function deferredNote() {
+    fetch('/publish-jobs/slots', {cache: 'no-store'})
+      .then(function (r) { return r.json(); })
+      .then(function (slots) { note.textContent = compose(slots); })
+      .catch(function () { note.textContent = compose(null); });
+  }
   // Свежий фрагмент /account-map вместо перезагрузки: черновики билдера и идущие задания не трогаем.
   // Любая ошибка — опрос уже остановлен, страница остаётся как была.
   function swapInPlace(s) {
@@ -265,10 +299,8 @@ _SCRIPT = """
         window.aclSwapAccountMap(html);
         var at = document.getElementById('acl-built-at');
         if (at && s.built_at) { at.textContent = s.built_at; }
-        var bar = document.getElementById('acl-stored-bar');
-        if (bar) { bar.remove(); }
-        var frame = document.getElementById('acl-stored-frame');
-        if (frame) { frame.remove(); }
+        var b = document.getElementById('acl-stored-bar');
+        if (b) { b.remove(); }
       })
       .catch(function () {});
   }
@@ -277,31 +309,24 @@ _SCRIPT = """
       .then(function (r) { return r.json(); })
       .then(function (s) {
         if (s.ready) { stop(); if (RELOAD_ON_READY) { window.location.reload(); } else { swapInPlace(s); } }
-        else if (s.deferred) { note.textContent = DEFERRED_TEXT; }
-        else if (note.textContent === DEFERRED_TEXT) { note.textContent = original; }
+        else if (s.deferred) { deferredNote(); }
         else if (s.error) {
           stop();
-          note.textContent = 'Refresh failed: ' + s.error + ' This is the last saved report.';
+          bar.setAttribute('data-state', 'error');
+          bar.style.cssText = bar.getAttribute('data-error-style');
+          note.textContent = 'Saved ' + age() + ' · refresh failed: ' + s.error;
         }
+        else { note.textContent = original; }
       })
       .catch(function () {});
   }
-  if (document.getElementById('acl-stored-bar').getAttribute('data-polling') === '1') {
+  if (bar.getAttribute('data-polling') === '1') {
     timer = setInterval(poll, 3000);
     poll();
   }
 })();
 </script>
 """
-
-
-#: Shown while the computer is short of memory (ACL-2668; was: publish / kept window, ACL-2260).
-DEFERRED_TEXT = (
-    "Showing the saved version because the computer is short of memory "
-    "(a rebuild now would take memory the profiles need). "
-    "The page updates by itself once memory is free; "
-    "or press Refresh to build and show the fresh report now."
-)
 
 
 def _age_text(saved_at: float) -> str:
@@ -315,53 +340,109 @@ def _age_text(saved_at: float) -> str:
     return f"{round(seconds / 86400)} days ago"
 
 
-def decorate(stored: StoredPage, *, error: Optional[str] = None, deferred: bool = False) -> str:
-    """The stored page with a visible state bar; the stored text is untouched.
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
-    ``error`` is a failed rebuild: shown in the bar, polling stops.
+
+def waiting_text(slots: Optional[Dict[str, Any]]) -> str:
+    """What holds the rebuild back: publishes (with names) and open profile windows.
+
+    Falls back to "free memory" - the only thing that defers it by itself (ACL-2668).
+    """
+    slots = slots or {}
+    jobs = slots.get("accounts") or []
+    names = [str(j.get("account")) for j in jobs if j.get("account")]
+    kept = sum(1 for r in (slots.get("running") or []) if r.get("kept"))
+    parts = []
+    if jobs:
+        shown = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+        parts.append(_plural(len(jobs), "publish", "publishes") + (f" ({shown})" if shown else ""))
+    if kept:
+        parts.append(_plural(kept, "open profile window", "open profile windows"))
+    return " and ".join(parts) if parts else "free memory"
+
+
+def _load_slots() -> Optional[Dict[str, Any]]:
+    try:
+        from src.web.publish_jobs import slots_snapshot
+
+        return slots_snapshot()
+    except Exception:  # noqa: BLE001 - the line must render without the queue data
+        return None
+
+
+def _why(stored: StoredPage) -> str:
+    return "; ".join(REASON_TEXT[r] for r in stored.reasons if r in REASON_TEXT)
+
+
+def status_text(stored: StoredPage, *, error: Optional[str] = None, deferred: bool = False,
+                slots: Optional[Dict[str, Any]] = None) -> str:
+    """One short line: how old the saved numbers are and why they are not rebuilt yet."""
+    parts = [f"Saved {_age_text(stored.saved_at)}"]
+    if error:
+        parts.append(f"refresh failed: {error}")
+        return " · ".join(parts)
+    if stored.outdated:
+        parts.append(_why(stored))
+    if deferred:
+        parts.append(f"waiting for {waiting_text(slots)}")
+    elif stored.outdated:
+        parts.append("rebuilding")
+    else:
+        parts.append("refreshing")
+    parts.append("updates by itself")
+    return " · ".join(parts)
+
+
+def decorate(stored: StoredPage, *, error: Optional[str] = None, deferred: bool = False,
+             slots: Optional[Dict[str, Any]] = None) -> str:
+    """The stored page with a compact state line; the stored text is untouched.
+
+    The line goes into the header status line (next to Last updated / Version);
+    a page from an older build has no such place, so a small fixed chip is used.
+    ``error`` is a failed rebuild: shown in red, polling stops.
     ``deferred``: the rebuild waits for free memory (ACL-2668); polling
     goes on and the numbers update in place once the new report is ready; a full
     reload happens only when the stored page was rendered by different code (ACL-2671).
     """
-    state = "outdated" if stored.outdated else "cached"
-    if state == "outdated":
-        why = "; ".join(REASON_TEXT[r] for r in stored.reasons if r in REASON_TEXT)
-        head = "OUTDATED"
-        text = (
-            f"Saved report from {_age_text(stored.saved_at)} - {why}. "
-            "Do not rely on these numbers; the report is being rebuilt."
-        )
-    else:
-        head = "From cache, refreshing…"
-        text = f"Saved report from {_age_text(stored.saved_at)}. The numbers update here when the new report is ready."
-    if deferred and not error:
-        text = DEFERRED_TEXT
-    if error:
-        text = f"Refresh failed: {error} This is the last saved report ({_age_text(stored.saved_at)})."
-    style = _BAR_STYLE.format(**_STYLES[state])
-    bar = (
+    if deferred and not error and slots is None:
+        slots = _load_slots()
+    state = "error" if error else "outdated" if stored.outdated else "cached"
+    text = status_text(stored, error=error, deferred=deferred, slots=slots)
+    page = stored.html
+    lower = page.lower()
+    meta = lower.find('class="brand-meta"')
+    dl_end = lower.find("</dl>", meta) if meta != -1 else -1
+    style = _CHIP_STYLE.format(**_STYLES[state])
+    error_style = _CHIP_STYLE.format(**_STYLES["error"])
+    if dl_end == -1:
+        style, error_style = _FLOATING_STYLE + style, _FLOATING_STYLE + error_style
+    why = html_lib.escape(_why(stored)) if stored.outdated else ""
+    chip = (
         f'<div id="acl-stored-bar" data-state="{state}" data-polling="{0 if error else 1}" '
+        f'data-saved-at="{stored.saved_at:.0f}" data-why="{why}" '
+        f'data-error-style="{html_lib.escape(error_style, quote=True)}" '
         f'role="status" style="{style}">'
-        f'<span style="letter-spacing:.04em">{html_lib.escape(head)}</span>'
-        f'<span id="acl-stored-note" style="font-weight:400">{html_lib.escape(text)}</span>'
+        f'<span id="acl-stored-note">{html_lib.escape(text)}</span>'
         # ACL-2311: the saved page is from the previous build and may not have the
         # Connections button; the dialog code comes from /static (always current).
-        '<button type="button" id="acl-stored-connections" '
-        'style="font:600 12px system-ui,sans-serif;padding:2px 10px;cursor:pointer" '
-        'onclick="if(window.aclConnections){window.aclConnections.open()}">Connections</button>'
+        '<a href="#" id="acl-stored-connections" style="color:inherit;text-decoration:underline" '
+        'onclick="if(window.aclConnections){window.aclConnections.open()}return false;">Connections</a>'
         "</div>"
+    )
+    reload_on_ready = "true" if "code" in stored.reasons else "false"
+    tail = (
         '<script src="/static/connections.js"></script>'
         # ACL-2899: синхронизация аккаунтов юзера нужна и на сохранённой странице (скрипт сам не дублируется)
         '<script src="/static/user_accounts_sync.js"></script>'
+        + _SCRIPT.replace("__RELOAD_ON_READY__", reload_on_ready)
     )
-    frame = (
-        '<style id="acl-stored-frame">html{box-shadow:inset 0 0 0 4px #b91c1c}</style>' if state == "outdated" else ""
-    )
-    page = stored.html
-    reload_on_ready = "true" if "code" in stored.reasons else "false"
-    marker = bar + frame + _SCRIPT.replace(
-        "__DEFERRED__", json.dumps(DEFERRED_TEXT)).replace("__RELOAD_ON_READY__", reload_on_ready)
-    lower = page.lower()
-    body = lower.find("<body")
-    end = lower.find(">", body) + 1 if body != -1 else 0
-    return page[:end] + marker + page[end:]
+    if dl_end != -1:
+        page = page[:dl_end] + chip + page[dl_end:]
+    else:  # шапки нет: чип сразу после <body>
+        body = lower.find("<body")
+        end = lower.find(">", body) + 1 if body != -1 else 0
+        page = page[:end] + chip + page[end:]
+    # Скрипты — в конец: чип в шапке разбирается позже начала <body>.
+    close = page.lower().rfind("</body>")
+    return page[:close] + tail + page[close:] if close != -1 else page + tail

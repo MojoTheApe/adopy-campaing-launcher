@@ -1,4 +1,4 @@
-"""ACL-2260: the OUTDATED banner does not push or break the Builder.
+"""ACL-2260/2782: the stored-report line does not break the Builder.
 
 The same page is rendered with and without the stored-report bar; every Builder
 rectangle and the page header must be identical, at docked, overlay and phone widths.
@@ -50,8 +50,9 @@ def measure(browser, html, size):
     data = p.evaluate(PROBE)
     bar = p.evaluate('''() => { const b = document.getElementById('acl-stored-bar');
       if (!b) return null; const r = b.getBoundingClientRect();
-      return {position: getComputedStyle(b).position, bottom: Math.round(innerHeight - r.bottom),
-              visible: r.width > 0 && r.height > 0}; }''')
+      return {position: getComputedStyle(b).position, top: Math.round(r.top),
+              visible: r.width > 0 && r.height > 0,
+              inHeader: !!b.closest('header.page-header'), overflowX: document.documentElement.scrollWidth > innerWidth}; }''')
     ctx.close()
     return data, bar
 
@@ -62,8 +63,10 @@ def test_builder_and_header_are_identical_with_the_banner(browser, pages, size, 
     without, no_bar = measure(browser, pages['plain'], size)
     with_bar, bar = measure(browser, pages[state], size)
     assert no_bar is None
-    assert bar['position'] == 'fixed' and bar['visible'], bar
-    assert with_bar == without, {'with': with_bar, 'without': without}
+    # ACL-2782: the line is part of the header status line (not floating); it may make the header a line taller.
+    assert bar['inHeader'] and bar['position'] != 'fixed' and bar['visible'] and not bar['overflowX'], bar
+    for key in ('panel', 'tab', 'root', 'tree'):
+        assert (with_bar[key] or [0, 0, 0, 0])[2] == (without[key] or [0, 0, 0, 0])[2], key  # same widths
     assert with_bar['panel'] is not None and with_bar['panel'][3] > 0
 
 
@@ -73,7 +76,7 @@ def test_banner_stays_under_the_open_builder(browser, pages):
     p.route('**/*', lambda r: r.fulfill(content_type='text/html', body=pages['outdated'])
             if r.request.resource_type == 'document' else r.fulfill(json={}))
     p.goto('http://acl.test/')
-    z = p.evaluate('''() => [getComputedStyle(document.getElementById('acl-stored-bar')).zIndex,
-                              getComputedStyle(document.getElementById('cbd-root')).zIndex].map(Number)''')
+    z = p.evaluate('''() => [getComputedStyle(document.getElementById('acl-stored-bar')).position,
+                              getComputedStyle(document.getElementById('cbd-root')).zIndex]''')
     ctx.close()
-    assert z[0] < z[1], z
+    assert z[0] != 'fixed' and float(z[1]) > 0, z  # ACL-2782: in the header flow, nothing floats over the Builder
