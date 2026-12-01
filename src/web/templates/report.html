@@ -6932,7 +6932,7 @@ window.cbKeep = (function () {
   }
 
   /* ACL-1443: поля Lifetime в черновике (версию черновика не поднимаем: старые читают как Daily). */
-  var LT_KEYS = ['budget_type', 'start_time', 'end_time', 'schedule', 'schedule_on'];
+  var LT_KEYS = ['budget_type', 'start_time', 'end_time', 'schedule', 'schedule_on', 'schedule_hand'];
   function readSlot(slot) {
     var fields = {};
     slot.querySelectorAll('[name]').forEach(function (el) {
@@ -7023,7 +7023,8 @@ window.cbKeep = (function () {
     });
     var schedOn = slot.querySelector('.cb-sched-on');
     if (schedOn) schedOn.checked = data.fields.budget_type === 'lifetime' && data.fields.schedule_on === '1';
-    if (window.cbLifetime) window.cbLifetime.sync(slot);
+    /* ACL-3023: сетка из черновика/Reuse, не правленная руками, сразу показывается нормой 15:00–02:00. */
+    if (window.cbLifetime) { window.cbLifetime.normalize(slot); window.cbLifetime.sync(slot); }
     /* Тип файла объявления восстанавливается и в окнах поиска: иначе после перезагрузки
        видео-объявление ищет файл среди картинок и не находит ничего (найдено на ACL-2084). */
     slot.querySelectorAll('.cb-ad-row').forEach(function (row) {
@@ -8918,6 +8919,30 @@ window.cbLifetime = (function () {
     }
     return grid;
   }
+  /* ACL-3023: норма команды - 15:00–02:00 каждый день. Сетку, которую байер не правил руками, приводим к норме:
+     пустую, с разными по дням часами и старую «15–01 каждый день». Одинаковые на все 7 дней часы остаются.
+     То же делает план на сервере перед публикацией (needs_team_norm). */
+  var NORM_FROM = 15, NORM_TO = 2;
+  function needsNorm(grid) {
+    var rows = grid.map(function (row) { return row.map(function (on) { return on ? '1' : '0'; }).join(''); });
+    if (rows[0].indexOf('1') === -1 && rows.every(function (r) { return r === rows[0]; })) return true;   // пусто
+    if (!rows.every(function (r) { return r === rows[0]; })) return true;
+    var old = rangeGrid(15, 1)[0].map(function (on) { return on ? '1' : '0'; }).join('');
+    return rows[0] === old;
+  }
+  /* Вызывается при загрузке карточки (черновик, Reuse, копия) и при выборе Lifetime - не при каждой синхронизации,
+     поэтому ручная правка после загрузки остаётся. Другие поля карточки не трогаются. */
+  function normalize(slot) {
+    if (!slot || !isLifetime(slot)) return false;
+    var hand = fld(slot, 'schedule_hand'), hid = fld(slot, 'schedule');
+    if (!hid || (hand && hand.value === '1')) return false;
+    var grid = scheduleOn(slot) ? windowsToGrid(parseWindows(slot)) : emptyGrid();
+    if (!needsNorm(grid)) return false;
+    var box = q(slot, '.cb-sched-on');
+    if (box) box.checked = true;
+    hid.value = JSON.stringify(gridToWindows(rangeGrid(NORM_FROM, NORM_TO)));
+    return true;
+  }
   function hoursText(hours) {
     var runs = [], i = 0;
     while (i < hours.length) {
@@ -9006,6 +9031,7 @@ window.cbLifetime = (function () {
       + gridHtml()
       + '<div class="cb-lt-note cb-sg-uneven" data-lt-uneven role="status" hidden></div>'
       + '<input type="hidden" name="camp_' + idx + '_schedule" value="" disabled>'
+      + '<input type="hidden" name="camp_' + idx + '_schedule_hand" value="" disabled>'
       + '</div>'
       + '<span class="cb-label cb-lt-only" hidden></span>'
       + '<div class="cb-lt-only" hidden><div class="cb-lt-err" data-lt-errors role="alert"></div><div class="cb-lt-note" data-lt-preview></div></div>';
@@ -9087,6 +9113,8 @@ window.cbLifetime = (function () {
     var s = fld(slot, 'start_time'), e = fld(slot, 'end_time'), sch = fld(slot, 'schedule');
     setDisabled(s, !life); setDisabled(e, !life);
     setDisabled(sch, !(on && sch && sch.value));
+    var hand = fld(slot, 'schedule_hand');
+    setDisabled(hand, !(life && hand && hand.value === '1'));
     setHidden(q(slot, '.cb-sg'), !life);
     paintGrid(slot);
     paintDates(slot);
@@ -9127,8 +9155,10 @@ window.cbLifetime = (function () {
         if (e && !e.value && s && s.value) e.value = addDays(s.value, 7) + 'T00:00';
       }
     }
+    var normed = normalize(slot);
     sync(slot);
     fire(hid);
+    if (normed && fld(slot, 'schedule')) fire(fld(slot, 'schedule'));
   }
 
   /* ── обработчики разметки ──────────────────────────────────────────── */
@@ -9165,6 +9195,9 @@ window.cbLifetime = (function () {
   /* ACL-2448: все 168 часов включены = расписания нет (Meta крутит круглые сутки); иначе флажок включается сам. */
   function writeSchedule(slot) {
     var grid = readGrid(slot);
+    /* ACL-3023: сетку правят руками - ни форма, ни план её к норме больше не приводят. */
+    var hand = fld(slot, 'schedule_hand');
+    if (hand) hand.value = '1';
     var full = grid.every(function (row) { return row.every(Boolean); });
     var box = q(slot, '.cb-sched-on');
     if (box) box.checked = !full;
@@ -9268,7 +9301,8 @@ window.cbLifetime = (function () {
            preview: previewText, ingestPlan: ingestPlan, annotate: annotate, gridToWindows: gridToWindows,
            windowsToGrid: windowsToGrid, scheduleText: scheduleText, nowInAccount: nowInAccount,
            nowInTeam: nowInTeam, teamZone: teamZone, convertWindows: convertWindows, accountPreview: accountPreview,
-           isoToMs: isoToMs, rangeGrid: rangeGrid, unevenText: unevenText };
+           isoToMs: isoToMs, rangeGrid: rangeGrid, unevenText: unevenText,
+           needsNorm: needsNorm, normalize: normalize };
 })();
 window.builderAccountFacts = window.cbLifetime.facts;
 </script>
