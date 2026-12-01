@@ -216,6 +216,14 @@ def traffic_source_id(requester_id: Any, region: str) -> int:
     return int(source)
 
 
+def remove(kind: str, object_id: int) -> None:
+    """Убрать оффер/кампанию. DELETE у этого Keitaro закрыт (HTML 404), поэтому: переименовать и state=deleted —
+    так имя освобождается для повторного создания."""
+    if kind not in ("offers", "campaigns"):
+        raise ValidationError("Only offers and campaigns can be removed.")
+    _call("PUT", f"/{kind}/{int(object_id)}", body={"name": f"zz-removed-{int(object_id)}", "state": "deleted"})
+
+
 def create_tracking_link(requester_id: Any, region: str, name: str, landing_url: Any, account: Any,
                          domain_id: int) -> dict[str, Any]:
     """Оффер -> кампания -> поток. Возвращает ссылку кампании на выбранном трекинговом домене."""
@@ -231,9 +239,9 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_url:
         _call("POST", "/streams", body=stream_body(campaign["id"], offer["id"]))
     except Exception:
         # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку
-        for path in ([f"/campaigns/{campaign['id']}"] if campaign else []) + [f"/offers/{offer['id']}"]:
+        for kind, oid in ([("campaigns", campaign["id"])] if campaign else []) + [("offers", offer["id"])]:
             try:
-                _call("DELETE", path)
+                remove(kind, oid)
             except Exception:  # noqa: BLE001 — откат best effort
                 pass
         raise

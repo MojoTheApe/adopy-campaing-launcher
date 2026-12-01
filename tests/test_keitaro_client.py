@@ -98,7 +98,7 @@ def test_failed_campaign_rolls_back_the_offer(monkeypatch):
     monkeypatch.setattr(k, "_call", fake)
     with pytest.raises(k.KeitaroError):
         k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
-    assert ("DELETE", "/offers/111") in calls
+    assert ("PUT", "/offers/111") in calls and not [c for c in calls if c[0] == "DELETE"]
 
 
 def test_error_text_carries_keitaro_details(monkeypatch):
