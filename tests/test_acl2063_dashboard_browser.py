@@ -130,6 +130,8 @@ class Dashboard:
                                  body=path.read_text() if path.exists() else '')
         if u.path.startswith('/warm/'):
             return route.fulfill(content_type='application/json', body=json.dumps({'available': self.warm_available, 'actions': True, 'accounts': {a: {'state':'closed','text':'Closed'} for a in self.accounts}}))
+        if u.path == '/rules/cells':     # ACL-1822: таблица читает локальные ячейки Rules; в этом тесте правил нет
+            return route.fulfill(content_type='application/json', body=json.dumps({'ok': True, 'cells': {}}))
         assert u.path.startswith(('/account-refresh/', '/campaign-inventory/', '/campaign-commands/')), u.path
         # TestClient executes the actual ASGI form/CSRF/off-loop/route handling.
         headers = {'Content-Type': req.headers.get('content-type', '')}
