@@ -190,8 +190,11 @@ def _call(method: str, path: str, *, params: dict | None = None, body: dict | No
     except ValueError:
         data = None
     if resp.status_code >= 400:
-        message = data.get("error") if isinstance(data, dict) else None
-        raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}): {message or 'no details'}")
+        message = data.get("error") or data.get("message") or data.get("errors") if isinstance(data, dict) else data
+        if message is None or message == "" or message == []:
+            message = (resp.text or "").strip()
+        detail = " ".join(str(message).split())[:400] if message else ""
+        raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}): {detail or 'no details'}")
     return data
 
 
@@ -222,7 +225,17 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_url:
         raise ValidationError("Choose a tracking domain from this manager's group.")
     source = traffic_source_id(m["id"], region)
     offer = _call("POST", "/offers", body=offer_body(m["id"], region, name, landing_url, account))
-    campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source))
-    _call("POST", "/streams", body=stream_body(campaign["id"], offer["id"]))
+    campaign = None
+    try:
+        campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source))
+        _call("POST", "/streams", body=stream_body(campaign["id"], offer["id"]))
+    except Exception:
+        # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку
+        for path in ([f"/campaigns/{campaign['id']}"] if campaign else []) + [f"/offers/{offer['id']}"]:
+            try:
+                _call("DELETE", path)
+            except Exception:  # noqa: BLE001 — откат best effort
+                pass
+        raise
     return {"offer_id": offer["id"], "campaign_id": campaign["id"], "alias": campaign.get("alias"),
             "tracking_url": f"https://{domains[int(domain_id)]}/{campaign.get('alias')}"}

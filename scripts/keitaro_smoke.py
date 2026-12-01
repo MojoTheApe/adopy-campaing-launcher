@@ -28,7 +28,8 @@ REQUESTER = "1106"  # Evgeni, Wolves, JS_Latam
 DEFAULT_LANDING = "https://gridmarblereport.com/bcp_2_es_lp_rga"  # результат Limited_QA b92c3431
 
 if len(sys.argv) >= 4 and sys.argv[1] == "--delete":
-    kt._call("DELETE", f"/campaigns/{int(sys.argv[3])}")
+    if int(sys.argv[3]):  # 0 = кампании нет, удалить только оффер
+        kt._call("DELETE", f"/campaigns/{int(sys.argv[3])}")
     kt._call("DELETE", f"/offers/{int(sys.argv[2])}")
     print("deleted offer", sys.argv[2], "and campaign", sys.argv[3])
     sys.exit(0)

@@ -80,6 +80,43 @@ def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
     assert not [c for c in calls if c[0] == "POST"]
 
 
+def test_failed_campaign_rolls_back_the_offer(monkeypatch):
+    calls = []
+
+    def fake(method, path, *, params=None, body=None):
+        calls.append((method, path))
+        if path == "/domains":
+            return [{"id": 230, "name": "t.example", "group_id": 9, "state": "active", "network_status": "active"}]
+        if path in ("/affiliate_networks", "/traffic_sources"):
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/offers" and method == "POST":
+            return {"id": 111}
+        if path == "/campaigns":
+            raise k.KeitaroError("Keitaro refused the request (HTTP 422): bad")
+        return {}
+
+    monkeypatch.setattr(k, "_call", fake)
+    with pytest.raises(k.KeitaroError):
+        k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
+    assert ("DELETE", "/offers/111") in calls
+
+
+def test_error_text_carries_keitaro_details(monkeypatch):
+    class Resp:
+        status_code = 422
+        text = ""
+
+        def json(self):
+            return {"error": ["domain_id: invalid"]}
+
+    monkeypatch.setenv(k.URL_ENV, "https://k.example/admin_api/v1")
+    monkeypatch.setenv(k.KEY_ENV, "secret-key")
+    monkeypatch.setattr(k.requests, "request", lambda *a, **kw: Resp())
+    with pytest.raises(k.KeitaroError) as exc:
+        k._call("POST", "/campaigns", body={})
+    assert "domain_id: invalid" in str(exc.value) and "secret-key" not in str(exc.value)
+
+
 def test_not_configured_without_key(monkeypatch):
     monkeypatch.delenv(k.KEY_ENV, raising=False)
     assert not k.is_configured()
