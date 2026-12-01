@@ -74,6 +74,7 @@ def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
     posts = [c for c in calls if c[0] == "POST"]
     assert [p[1] for p in posts] == ["/offers", "/campaigns", "/streams"]
     assert posts[1][2]["traffic_source_id"] == 5 and posts[2][2]["offers"][0]["offer_id"] == 111
+    assert len(posts[1][2]["alias"]) == 8 and posts[1][2]["alias"].isalnum()  # Keitaro требует alias при создании
     with pytest.raises(k.ValidationError):  # домен чужой группы не принимается, ничего не создаётся
         calls.clear()
         k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 1)

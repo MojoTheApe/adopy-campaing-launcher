@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
+import string
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -142,10 +144,16 @@ def offer_body(requester_id: Any, region: str, name: str, landing_url: Any, acco
     }
 
 
-def campaign_body(requester_id: Any, name: str, domain_id: int, traffic_source_id: int) -> dict[str, Any]:
+def new_alias() -> str:
+    """Код ссылки кампании: Keitaro требует alias при создании и сам его не выдаёт."""
+    return "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
+
+
+def campaign_body(requester_id: Any, name: str, domain_id: int, traffic_source_id: int,
+                  alias: str | None = None) -> dict[str, Any]:
     m = manager(requester_id)
     return {
-        "name": name, "type": m.get("campaign_type", "position"), "group_id": m["campaign_group"], "domain_id": int(domain_id),
+        "name": name, "alias": alias or new_alias(), "type": m.get("campaign_type", "position"), "group_id": m["campaign_group"], "domain_id": int(domain_id),
         "traffic_source_id": int(traffic_source_id), "state": "active", "cost_type": "CPC", "cost_value": 0,
         "cost_currency": "USD", "cost_auto": True, "uniqueness_method": "ip_ua", "uniqueness_use_cookies": True,
         "cookies_ttl": 24, "parameters": CAMPAIGN_PARAMETERS,
@@ -234,8 +242,16 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_url:
     source = traffic_source_id(m["id"], region)
     offer = _call("POST", "/offers", body=offer_body(m["id"], region, name, landing_url, account))
     campaign = None
+    alias = new_alias()
     try:
-        campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source))
+        for attempt in range(3):  # алиас случайный: при совпадении с чужим берём другой
+            try:
+                campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source, alias))
+                break
+            except KeitaroError as exc:
+                if attempt == 2 or "alias" not in str(exc).lower():
+                    raise
+                alias = new_alias()
         _call("POST", "/streams", body=stream_body(campaign["id"], offer["id"]))
     except Exception:
         # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку
@@ -245,5 +261,6 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_url:
             except Exception:  # noqa: BLE001 — откат best effort
                 pass
         raise
-    return {"offer_id": offer["id"], "campaign_id": campaign["id"], "alias": campaign.get("alias"),
-            "tracking_url": f"https://{domains[int(domain_id)]}/{campaign.get('alias')}"}
+    final_alias = campaign.get("alias") or alias
+    return {"offer_id": offer["id"], "campaign_id": campaign["id"], "alias": final_alias,
+            "tracking_url": f"https://{domains[int(domain_id)]}/{final_alias}"}
