@@ -156,21 +156,24 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     # ACL-2403: лента ассетов по-прежнему требует и основной текст, и заголовок - отказ заранее, а не при Publish.
     "feed_texts_ok_plain": (_with(), "feed_texts", "ok", []),
     "feed_texts_ok_multi": (_with(ads=_ad(0, bodies=["a", "b"], headlines=["h"])), "feed_texts", "ok", []),
+    # ACL-3030: one text with a Stories / Reels file and no headline goes out with one empty headline - not blocked.
     "feed_texts_vertical_no_headline": (_with(ads=_ad(0, vertical_file="v.png", headline="", headlines=[])),
-                                        "feed_texts", "error", [1]),
+                                        "feed_texts", "ok", []),
+    "feed_texts_multi_vertical_no_headline": (_with(ads=_ad(0, vertical_file="v.png", bodies=["a", "b"], headline="",
+                                                            headlines=[])), "feed_texts", "error", [1]),
     # ACL-2474: без основного текста, но с заголовком Meta принимает ленту (живой прогон 08.11) - не ошибка.
     "feed_texts_vertical_no_body_ok": (_with(ads=_ad(1, vertical_file="v.png", body="", bodies=[])),
                                        "feed_texts", "ok", []),
     "feed_texts_vertical_no_text_at_all": (_with(ads=_ad(0, vertical_file="v.png", body="", bodies=[], headline="", headlines=[])),
-                                           "feed_texts", "error", [1]),
+                                           "feed_texts", "ok", []),
     "feed_texts_multi_no_headline": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])),
-                                     "feed_texts", "error", [1]),
+                                     "feed_texts", "ok", []),
     # ACL-2584: an Instant Form ad without a headline goes out with an empty one (Ads Manager HAR): a warning, not a block.
-    "feed_texts_form_multi_no_headline": (_with(destination="instant_form", ads=_ad(0, form_id="7", bodies=["a", "b"],
-                                                                                headline="", headlines=[])),
+    "feed_texts_form_multi_no_headline": (_with(destination="instant_form", ads=_ad(
+        0, form_id="7", vertical_file="v.png", bodies=["a", "b"], headline="", headlines=[])),
                                           "feed_texts", "warning", [1]),
     "feed_texts_form_vertical_no_headline": (_with(destination="instant_form", ads=_ad(
-        0, form_id="7", vertical_file="v.png", headline="", headlines=[])), "feed_texts", "warning", [1]),
+        0, form_id="7", vertical_file="v.png", headline="", headlines=[])), "feed_texts", "ok", []),
     "feed_texts_one_text_no_headline_ok": (_with(ads=_ad(0, headline="")), "feed_texts", "ok", []),
     # ACL-2528 (owner 2026-11-12): empty or title-only text 1 with texts 2..3 filled does not block; warning only.
     "feed_texts_empty_text1_ok": (_with(ads=_ad(0, body="", bodies=["", "b", "c"], headline="Head",

@@ -641,7 +641,8 @@ def test_two_different_images_are_still_a_file_count_mismatch(tmp_path):
 
 def _form_inp(dest):
     return {"destination": dest, "objective": "leads", "link": "https://example.invalid/l", "country": "US",
-            "ads": [{"file": "a.png", "form_id": FORM, "bodies": ["a", "b"], "headlines": []}]}
+            "ads": [{"file": "a.png", "vertical_file": "v.png", "form_id": FORM, "bodies": ["a", "b"],
+                     "headlines": []}]}
 
 
 def test_no_headline_is_a_warning_for_instant_form_and_a_block_for_website():
