@@ -166,6 +166,7 @@ def slots_to_campaign_drafts(
                 budget_type=budget_type,
                 end_time=(first.get("end_time") or "").strip(),
                 schedule=[dict(w) for w in schedule],
+                schedule_by_hand=bool(first_campaign.get("schedule_by_hand")),
                 placements=first.get("placements"),
                 adset_index=idx,
                 # Язык набора 0 - язык кампании; у остальных свой, пусто = как у кампании.
