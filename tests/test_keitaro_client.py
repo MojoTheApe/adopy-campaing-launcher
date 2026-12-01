@@ -1,0 +1,74 @@
+"""Keitaro: имена, ссылка оффера и порядок создания оффер -> кампания -> поток (без сети)."""
+import pytest
+
+from src.keitaro import client as k
+
+
+def test_offer_name_follows_the_tigers_standard():
+    assert k.offer_name("4006", "LATAM", "Doc533", "es", "Ecopetrol", "co") == (
+        "Facebook_YA_LATAM - Global - FacebookDoc533 - All Brands - ES - Ecopetrol - CO - All")
+    assert k.offer_name("1106", "gcc", "FacebookMKTOBFLJ95", "AR", "Talabat", "AE").startswith(
+        "Facebook_JS_GCC - Global - FacebookMKTOBFLJ95 - All Brands - AR - Talabat - AE")
+
+
+def test_offer_url_keeps_path_drops_old_query_and_carries_manager_code():
+    url = k.offer_url("https://lp.example/p/page?old=1#f", "Doc533", "1005")
+    assert url.startswith("https://lp.example/p/page?alias=FacebookDoc533&subc={subid}&adid={sub_id_4}")
+    assert "old=1" not in url and url.endswith("&placement={sub_id_1}&M=1005")
+
+
+def test_manager_groups_and_networks_match_keitaro():
+    assert k.offer_body("1003", "LATAM", "n", "https://a.example/x", "Doc1")["affiliate_network_id"] == 3
+    assert k.offer_body("1003", "GCC", "n", "https://a.example/x", "Doc1")["affiliate_network_id"] == 2
+    b = k.offer_body("1101", "LATAM", "n", "https://a.example/x", "Doc1")
+    assert b["group_id"] == 18 and b["affiliate_network_id"] == 93
+    assert k.campaign_body("1109", "n", 5, 7)["group_id"] == 1
+    assert k.region_for("United Arab Emirates") == "GCC" and k.region_for("Chile") == "LATAM"
+
+
+@pytest.mark.parametrize("call", [
+    lambda: k.manager("9999"),
+    lambda: k.alias_for(""),
+    lambda: k.offer_url("ftp://x", "Doc1", "1005"),
+    lambda: k.offer_name("1005", "LATAM", "Doc1", "", "B", "CO"),
+])
+def test_bad_input_is_rejected(call):
+    with pytest.raises(k.ValidationError):
+        call()
+
+
+def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
+    calls = []
+
+    def fake(method, path, *, params=None, body=None):
+        calls.append((method, path, body))
+        if path == "/domains":
+            return [{"id": 230, "name": "tkr.t.example", "group_id": 3, "state": "active", "network_status": "active"},
+                    {"id": 1, "name": "tkr.other.example", "group_id": 1, "state": "active", "network_status": "active"}]
+        if path == "/affiliate_networks":
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/traffic_sources":
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/offers":
+            return {"id": 111}
+        if path == "/campaigns":
+            return {"id": 222, "alias": "AbCd1234"}
+        return {}
+
+    monkeypatch.setattr(k, "_call", fake)
+    out = k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
+    assert out == {"offer_id": 111, "campaign_id": 222, "alias": "AbCd1234", "tracking_url": "https://tkr.t.example/AbCd1234"}
+    posts = [c for c in calls if c[0] == "POST"]
+    assert [p[1] for p in posts] == ["/offers", "/campaigns", "/streams"]
+    assert posts[1][2]["traffic_source_id"] == 5 and posts[2][2]["offers"][0]["offer_id"] == 111
+    with pytest.raises(k.ValidationError):  # домен чужой группы не принимается, ничего не создаётся
+        calls.clear()
+        k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 1)
+    assert not [c for c in calls if c[0] == "POST"]
+
+
+def test_not_configured_without_key(monkeypatch):
+    monkeypatch.delenv(k.KEY_ENV, raising=False)
+    assert not k.is_configured()
+    with pytest.raises(k.NotConfigured):
+        k.list_tracking_domains("1005")
