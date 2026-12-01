@@ -1,5 +1,10 @@
 # System history
 
+## ACL-2517 — Builder lazy video not needed — 2026-12-01
+
+Builder video previews already load no video until Play is clicked (ACL-2662), so the old lazy-video snapshot is dropped; a test locks this in.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1517).
+
 ## ACL-3023 — Lifetime hours default to 15:00–02:00 every day — 2026-12-01
 
 The builder's Lifetime hour grid now ends up as the team norm, 15:00–02:00 Israel time on all 7 days,
