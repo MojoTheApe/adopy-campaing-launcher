@@ -36,11 +36,12 @@ if len(sys.argv) >= 4 and sys.argv[1] == "--delete":
 
 if len(sys.argv) >= 3 and sys.argv[1] == "--probe":
     oid = int(sys.argv[2])
-    tries = [("GET", f"/offers/{oid}"), ("DELETE", f"/offers/{oid}"), ("DELETE", f"/offers/{oid}/"),
-             ("PUT", f"/offers/{oid}/archive"), ("POST", f"/offers/{oid}/archive"), ("GET", f"/offers/{oid}")]
-    for method, path in tries:
+    tries = [("GET", f"/offers/{oid}", None),
+             ("PUT", f"/offers/{oid}", {"name": f"zz-test-removed-{oid}", "state": "deleted"}),
+             ("POST", f"/offers/{oid}/delete", None), ("GET", f"/offers/{oid}", None)]
+    for method, path, body in tries:
         try:
-            data = kt._call(method, path)
+            data = kt._call(method, path, body=body)
             keys = ("id", "name", "state") if isinstance(data, dict) else ()
             print("OK  ", method, path, {k: data.get(k) for k in keys} if keys else "")
             if method != "GET":
