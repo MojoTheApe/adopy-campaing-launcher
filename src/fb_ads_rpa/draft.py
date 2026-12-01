@@ -172,6 +172,8 @@ class AdSetDraft:
     budget_type: str = ""       # "" (daily) | "lifetime"
     end_time: str = ""          # "YYYY-MM-DDTHH:MM", время часового пояса кабинета
     schedule: list = field(default_factory=list)   # [{"days": [0..6], "start_minute", "end_minute"}]
+    # ACL-3023: сетку правил байер руками - план не приводит её к норме 15:00-02:00.
+    schedule_by_hand: bool = False
     # ACL-1768: номер набора в кампании (явный, не по порядку слотов) и поля уровня набора.
     adset_index: int = 0
     language: str = ""          # язык набора; пусто = язык кампании (CampaignDraft.language)
