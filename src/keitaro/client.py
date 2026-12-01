@@ -32,22 +32,30 @@ class ValidationError(ValueError):
 # requester_id (он же параметр M в ссылке оффера) -> группы Keitaro и сети.
 # Сети названы в Keitaro неоднородно, поэтому id хранятся явно.
 MANAGERS: dict[str, dict[str, Any]] = {
-    "1005": {"name": "Dan Dicker", "initials": "DD", "offer_group": 4, "campaign_group": 1,
+    "1005": {"name": "Dan Dicker", "initials": "DD", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
              "networks": {"LATAM": 8, "GCC": 9}},
-    "1106": {"name": "Evgeni Sedin", "initials": "JS", "offer_group": 4, "campaign_group": 1,
+    "1106": {"name": "Evgeni Sedin", "initials": "JS", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
              "networks": {"LATAM": 10, "GCC": 11}},
-    "1107": {"name": "Yotam Baltereski", "initials": "YB", "offer_group": 4, "campaign_group": 1,
+    "1107": {"name": "Yotam Baltereski", "initials": "YB", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
              "networks": {"LATAM": 6, "GCC": 7}},
-    "1108": {"name": "Udi Levin", "initials": "UL", "offer_group": 4, "campaign_group": 1,
+    "1108": {"name": "Udi Levin", "initials": "UL", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
              "networks": {"LATAM": 52, "GCC": 53}},
-    "1109": {"name": "Daniel Tukavkin", "initials": "DT", "offer_group": 4, "campaign_group": 1,
+    "1109": {"name": "Daniel Tukavkin", "initials": "DT", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
              "networks": {"LATAM": 102, "GCC": 104}},
-    "1003": {"name": "Gil Zangi", "initials": "GZ", "offer_group": 6, "campaign_group": 3,
+    "1003": {"name": "Gil Zangi", "initials": "GZ", "offer_group": 6, "campaign_group": 3, "domain_group": 9,
              "networks": {"LATAM": 3, "GCC": 2}},
-    "4006": {"name": "Yinon Avraham", "initials": "YA", "offer_group": 6, "campaign_group": 3,
+    "4006": {"name": "Yinon Avraham", "initials": "YA", "offer_group": 6, "campaign_group": 3, "domain_group": 9,
              "networks": {"LATAM": 5, "GCC": 4}},
-    "1101": {"name": "Dudi Rali", "initials": "DR", "offer_group": 18, "campaign_group": 16,
+    "1101": {"name": "Dudi Rali", "initials": "DR", "offer_group": 18, "campaign_group": 16, "domain_group": 19,
              "networks": {"LATAM": 93, "GCC": 93}},  # у Lions одна сеть Facebook_DR_AR
+    # Pumas: на Facebook работают только по GCC (Latam у них нативная Taboola — сюда не входит);
+    # у кампаний Pumas тип weight, а не position.
+    "2101": {"name": "Julia", "initials": "JO", "offer_group": 5, "campaign_group": 2, "domain_group": 8,
+             "campaign_type": "weight", "networks": {"GCC": 113}},
+    "2102": {"name": "Karin", "initials": "KS", "offer_group": 5, "campaign_group": 2, "domain_group": 8,
+             "campaign_type": "weight", "networks": {"GCC": 111}},
+    "1104": {"name": "Sara", "initials": "SS", "offer_group": 5, "campaign_group": 2, "domain_group": 8,
+             "campaign_type": "weight", "networks": {"GCC": 112}},
 }
 
 GCC_COUNTRIES = {"united arab emirates", "uae", "saudi arabia", "ksa", "kuwait", "qatar", "bahrain", "oman"}
@@ -106,8 +114,11 @@ def offer_url(landing_url: Any, account: Any, requester_id: Any) -> str:
     return f"{base}?alias={alias_for(account)}&{OFFER_QUERY}&M={manager(requester_id)['id']}"
 
 
-def _region(region: Any) -> str:
-    return "GCC" if str(region).upper() == "GCC" else "LATAM"
+def _region(region: Any, requester_id: Any = None) -> str:
+    reg = "GCC" if str(region).upper() == "GCC" else "LATAM"
+    if requester_id is not None and reg not in manager(requester_id)["networks"]:
+        raise ValidationError("This Campaign Manager has no Facebook network for this region.")
+    return reg
 
 
 def offer_name(requester_id: Any, region: str, account: Any, language: Any, brand: Any, geo: Any) -> str:
@@ -117,7 +128,7 @@ def offer_name(requester_id: Any, region: str, account: Any, language: Any, bran
     brand_text = " ".join(str(brand or "").split())
     if not _CODE_RE.match(lang) or not _CODE_RE.match(code) or not brand_text:
         raise ValidationError("Language, brand and country code are required for the Keitaro name.")
-    return (f"Facebook_{m['initials']}_{_region(region)} - Global - {alias_for(account)} - All Brands - "
+    return (f"Facebook_{m['initials']}_{_region(region, m['id'])} - Global - {alias_for(account)} - All Brands - "
             f"{lang} - {brand_text} - {code} - All")
 
 
@@ -125,7 +136,7 @@ def offer_body(requester_id: Any, region: str, name: str, landing_url: Any, acco
     m = manager(requester_id)
     return {
         "name": name, "group_id": m["offer_group"], "action_payload": offer_url(landing_url, account, m["id"]),
-        "affiliate_network_id": m["networks"][_region(region)], "offer_type": "external", "action_type": "http",
+        "affiliate_network_id": m["networks"][_region(region, m["id"])], "offer_type": "external", "action_type": "http",
         "payout_type": "CPA", "payout_value": 0, "payout_currency": "USD", "payout_auto": True,
         "payout_upsell": True, "conversion_timezone": "Asia/Jerusalem", "state": "active",
     }
@@ -134,7 +145,7 @@ def offer_body(requester_id: Any, region: str, name: str, landing_url: Any, acco
 def campaign_body(requester_id: Any, name: str, domain_id: int, traffic_source_id: int) -> dict[str, Any]:
     m = manager(requester_id)
     return {
-        "name": name, "type": "position", "group_id": m["campaign_group"], "domain_id": int(domain_id),
+        "name": name, "type": m.get("campaign_type", "position"), "group_id": m["campaign_group"], "domain_id": int(domain_id),
         "traffic_source_id": int(traffic_source_id), "state": "active", "cost_type": "CPC", "cost_value": 0,
         "cost_currency": "USD", "cost_auto": True, "uniqueness_method": "ip_ua", "uniqueness_use_cookies": True,
         "cookies_ttl": 24, "parameters": CAMPAIGN_PARAMETERS,
@@ -186,7 +197,7 @@ def _call(method: str, path: str, *, params: dict | None = None, body: dict | No
 
 def list_tracking_domains(requester_id: Any) -> list[dict[str, Any]]:
     """Активные трекинговые домены группы кампаний менеджера."""
-    group = manager(requester_id)["campaign_group"]
+    group = manager(requester_id)["domain_group"]
     data = _call("GET", "/domains", params={"limit": 500}) or []
     return [{"id": d["id"], "name": d["name"]} for d in data
             if d.get("group_id") == group and d.get("state") == "active" and d.get("network_status") == "active"]
@@ -194,7 +205,7 @@ def list_tracking_domains(requester_id: Any) -> list[dict[str, Any]]:
 
 def traffic_source_id(requester_id: Any, region: str) -> int:
     """Источник трафика называется так же, как сеть менеджера, но у него свой id."""
-    network_id = manager(requester_id)["networks"][_region(region)]
+    network_id = manager(requester_id)["networks"][_region(region, requester_id)]
     name = next((n["name"] for n in _call("GET", "/affiliate_networks") or [] if n["id"] == network_id), None)
     source = next((s["id"] for s in _call("GET", "/traffic_sources") or [] if s["name"] == name), None)
     if source is None:

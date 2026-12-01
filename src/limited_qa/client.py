@@ -129,6 +129,7 @@ def normalize_facebook_account(value: Any) -> str | None:
 CAMPAIGN_MANAGERS: dict[str, str] = {
     "1005": "Dan Dicker", "1106": "Evgeni Sedin", "1003": "Gil Zangi", "1108": "Udi Levin",
     "4006": "Yinon Avraham", "1101": "Dudi Rali", "1109": "Daniel Tukavkin", "1107": "Yotam Baltereski",
+    "2101": "Julia", "2102": "Karin", "1104": "Sara",
 }
 
 

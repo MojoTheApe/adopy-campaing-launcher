@@ -234,7 +234,7 @@ def test_routes_hide_internals_and_validate(env, monkeypatch):
                                                      "country": "Mexico"})
     assert no_cm.status_code == 400 and "Campaign Manager" in no_cm.json()["error"]
     managers = c.get("/api/limited-qa/managers").json()["managers"]
-    assert {"id": "1005", "name": "Dan Dicker"} in managers and len(managers) == 8
+    assert {"id": "1005", "name": "Dan Dicker"} in managers and len(managers) == 11
     listing = c.get("/api/limited-qa/requests").json()
     assert listing["requests"][0]["status"] == "running"
     assert TOKEN not in json.dumps(listing) and "idempotency_key" not in listing["requests"][0]

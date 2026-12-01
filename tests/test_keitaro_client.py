@@ -37,14 +37,27 @@ def test_bad_input_is_rejected(call):
         call()
 
 
+def test_pumas_managers_use_gcc_network_weight_campaigns_and_their_own_codes():
+    assert k.offer_name("2101", "GCC", "Doc609", "AR", "Talabat", "UAE") == (
+        "Facebook_JO_GCC - Global - FacebookDoc609 - All Brands - AR - Talabat - UAE - All")
+    b = k.offer_body("2102", "GCC", "n", "https://a.example/x", "Doc1")
+    assert b["group_id"] == 5 and b["affiliate_network_id"] == 111 and b["action_payload"].endswith("&M=2102")
+    assert k.offer_body("1104", "GCC", "n", "https://a.example/x", "Doc1")["affiliate_network_id"] == 112
+    c = k.campaign_body("2101", "n", 5, 7)
+    assert c["type"] == "weight" and c["group_id"] == 2
+    assert k.campaign_body("4006", "n", 5, 7)["type"] == "position"
+    with pytest.raises(k.ValidationError):  # у Pumas на Facebook нет Latam
+        k.offer_name("2101", "LATAM", "Doc609", "ES", "X", "CO")
+
+
 def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
     calls = []
 
     def fake(method, path, *, params=None, body=None):
         calls.append((method, path, body))
         if path == "/domains":
-            return [{"id": 230, "name": "tkr.t.example", "group_id": 3, "state": "active", "network_status": "active"},
-                    {"id": 1, "name": "tkr.other.example", "group_id": 1, "state": "active", "network_status": "active"}]
+            return [{"id": 230, "name": "tkr.t.example", "group_id": 9, "state": "active", "network_status": "active"},
+                    {"id": 1, "name": "tkr.other.example", "group_id": 7, "state": "active", "network_status": "active"}]
         if path == "/affiliate_networks":
             return [{"id": 5, "name": "Facebook_YA_Latam"}]
         if path == "/traffic_sources":
