@@ -1100,6 +1100,10 @@ def _plan_period(plan_set: AdSetPlan, src: Any, lifetime: bool, problems: list[s
         if why:
             problems.append(f"Ad set {name!r}: {why}")
             return
+    # ACL-3023: страховка перед публикацией - сетка из черновика/повтора, которую байер не правил руками,
+    # уходит нормой 15:00-02:00 каждый день (форма делает то же при загрузке).
+    if not getattr(src, "schedule_by_hand", False) and _tt.needs_team_norm(raw):
+        raw = _tt.team_norm_windows()
     plan_set.schedule = [{"days": sorted(w["days"]), "start_minute": w["start_minute"],
                           "end_minute": w["end_minute"]} for w in raw]
 

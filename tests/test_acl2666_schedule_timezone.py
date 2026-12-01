@@ -30,9 +30,10 @@ def _w(days, a, b):
     return {"days": days, "start_minute": a * 60, "end_minute": b * 60, "timezone_type": "ADVERTISER"}
 
 
-def _payload(tmp_path, zone, start, end, grid=BUYER_GRID):
+def _payload(tmp_path, zone, start, end, grid=BUYER_GRID, by_hand=True):
+    """by_hand=True - сетку байер нарисовал руками после загрузки (ACL-3023: план её не нормализует)."""
     creator = _creator(ZoneMeta(tz=zone))
-    plan = _plan(_life(tmp_path, start=start, end=end, schedule=grid))
+    plan = _plan(_life(tmp_path, start=start, end=end, schedule=grid, schedule_by_hand=by_hand))
     return creator, plan, creator.adset_params(plan, plan.ad_sets[0], "1", {"geo_locations": {}})
 
 
@@ -126,3 +127,79 @@ def test_prepare_puts_the_zone_note_into_the_check_plan_warnings(tmp_path):
     except Exception:
         pass  # later checks (page, files) may refuse on the stub; the zone note is added before them
     assert any("America/New_York" in w and "-7 h" in w for w in out.warnings)
+
+
+# ───────────────────────── ACL-3023: норма 15:00-02:00 каждый день ─────────────────────────
+
+#: Сетка с релиза 2022: Израиль 15-24 каждый день и 00-01 только Пн-Пт.
+RELEASE_2022_GRID = [{"days": MON_FRI, "start_minute": 0, "end_minute": 60},
+                     {"days": EVERY_DAY, "start_minute": 900, "end_minute": 1440}]
+
+
+def test_acl3023_release_grid_from_a_draft_is_published_as_8am_7pm_every_day_in_new_york(tmp_path):
+    creator, plan, params = _payload(tmp_path, "America/New_York", "2026-12-01T00:00", "2026-12-08T00:00",
+                                     grid=RELEASE_2022_GRID, by_hand=False)
+    assert plan.ad_sets[0].schedule == [{"days": EVERY_DAY, "start_minute": 0, "end_minute": 120},
+                                        {"days": EVERY_DAY, "start_minute": 900, "end_minute": 1440}]
+    got = params["adset_schedule"]
+    assert got == [_w(EVERY_DAY, 8, 19)]
+    assert _by_day(got) == {d: [(8, 19)] for d in range(7)}
+    assert _by_day(got) == _reference(tt.team_norm_windows(), "America/New_York", datetime(2026, 12, 1))
+
+
+@pytest.mark.parametrize("grid", [
+    BUYER_GRID,                                                                    # ночь только Пн-Пт до 02
+    RELEASE_2022_GRID,
+    [{"days": EVERY_DAY, "start_minute": 0, "end_minute": 60},                     # старая «15-01 каждый день»
+     {"days": EVERY_DAY, "start_minute": 900, "end_minute": 1440}],
+    [{"days": MON_FRI, "start_minute": 540, "end_minute": 1080}],                  # только будни
+])
+def test_acl3023_uneven_or_old_15_01_grid_from_a_draft_becomes_the_norm(tmp_path, grid):
+    _, plan, _ = _payload(tmp_path, "America/New_York", "2026-12-01T00:00", "2026-12-08T00:00", grid=grid, by_hand=False)
+    assert plan.ad_sets[0].schedule == tt.team_norm_windows()
+
+
+@pytest.mark.parametrize("grid", [
+    [{"days": EVERY_DAY, "start_minute": 540, "end_minute": 1080}],               # одинаковые часы на все дни
+    [{"days": EVERY_DAY, "start_minute": 0, "end_minute": 180},
+     {"days": EVERY_DAY, "start_minute": 900, "end_minute": 1440}],
+])
+def test_acl3023_the_same_hours_on_all_seven_days_stay_as_set(tmp_path, grid):
+    _, plan, _ = _payload(tmp_path, "America/New_York", "2026-12-01T00:00", "2026-12-08T00:00", grid=grid, by_hand=False)
+    assert plan.ad_sets[0].schedule == grid
+
+
+def test_acl3023_a_grid_edited_by_hand_is_kept(tmp_path):
+    _, plan, params = _payload(tmp_path, "America/New_York", "2026-12-01T00:00", "2026-12-08T00:00",
+                               grid=RELEASE_2022_GRID, by_hand=True)
+    assert plan.ad_sets[0].schedule == RELEASE_2022_GRID
+    assert _by_day(params["adset_schedule"])[5] == [(8, 17)]
+
+
+def test_acl3023_needs_team_norm_rules():
+    assert tt.needs_team_norm([]) is False                                          # пусто = без расписания у плана
+    assert tt.needs_team_norm(RELEASE_2022_GRID) is True
+    assert tt.needs_team_norm(tt.team_norm_windows()) is False
+    assert tt.needs_team_norm([{"days": EVERY_DAY, "start_minute": 0, "end_minute": 1440}]) is False
+
+
+def test_acl3023_the_hand_mark_goes_from_the_form_to_the_plan(tmp_path):
+    import json
+    from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
+    from src.web import app as web
+
+    base = {"country": "Mexico", "account_label": "Acc", "tracking_link": "https://t.invalid/x", "camp_count": "1",
+            "camp_0_name": "MX_test", "camp_0_ad_count": "1", "camp_0_budget": "120.50",
+            "camp_0_ad_0_creative_file": "a.png", "camp_0_ad_0_copy": "T1", "camp_0_budget_type": "lifetime",
+            "camp_0_start_time": "2026-12-01T00:00", "camp_0_end_time": "2026-12-08T00:00",
+            "camp_0_schedule": json.dumps(RELEASE_2022_GRID)}
+    for hand, want in (("", tt.team_norm_windows()), ("1", RELEASE_2022_GRID)):
+        country, label, slots = web._parse_build_upload_form({**base, "camp_0_schedule_hand": hand})
+        assert ("schedule_by_hand" in slots[0]) is bool(hand)
+        [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
+        got = draft.ad_sets[0]
+        assert got.schedule_by_hand is bool(hand) and got.schedule == RELEASE_2022_GRID
+        # Тот же набор в плане (креативы и кабинет - из тестового черновика, они здесь не проверяются).
+        plan = _plan(_life(tmp_path, start=got.start_time, end=got.end_time, schedule=got.schedule,
+                           schedule_by_hand=got.schedule_by_hand))
+        assert plan.ad_sets[0].schedule == want

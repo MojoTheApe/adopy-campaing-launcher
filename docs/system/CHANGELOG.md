@@ -1,5 +1,13 @@
 # System history
 
+## ACL-3023 — Lifetime hours default to 15:00–02:00 every day — 2026-12-01
+
+The builder's Lifetime hour grid now ends up as the team norm, 15:00–02:00 Israel time on all 7 days,
+without a click. A new Lifetime card starts with it; a grid loaded from a draft, Reuse or a copy is shown
+as the norm when it is empty, differs between days or is the old 15–01 pattern. The plan applies the same
+rule right before publish. The same hours on all 7 days, and any grid the buyer edits by hand, stay as set.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2023).
+
 ## ACL-2672 — Light dashboard: a country's builder is built when it is opened — 2026-11-28
 
 The page no longer renders every country's builder at load: a country without saved drafts shows only its account rows, and its builder (`/builder-panel`) is built on first open, on the first action in it, or as soon as saved drafts exist for it. Drafts are never read from an unopened country as empty, so saving can only keep or add campaigns. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1672).

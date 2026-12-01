@@ -95,6 +95,39 @@ def team_grid_to_account_windows(windows: list[dict], team_zone: str, account_zo
             for (a, b), days in sorted(by_span.items(), key=lambda kv: (kv[0], kv[1]))]
 
 
+#: ACL-3023: норма команды - 15:00-02:00 по Израилю каждый день (ночь после дня - строка следующего дня).
+TEAM_NORM_FROM_HOUR, TEAM_NORM_TO_HOUR = 15, 2
+#: Старая сетка «15-01 каждый день» (до ACL-2933 тянули до 01:00) - тоже приводится к норме.
+_OLD_15_01 = frozenset(range(15, 24)) | {0}
+
+
+def team_norm_windows() -> list[dict]:
+    """Норма 15:00-02:00 каждый день окнами сетки команды (как их пишет форма: 00-02 и 15-24)."""
+    every = list(range(7))
+    return [{"days": every, "start_minute": 0, "end_minute": TEAM_NORM_TO_HOUR * 60},
+            {"days": every, "start_minute": TEAM_NORM_FROM_HOUR * 60, "end_minute": 1440}]
+
+
+def _day_hours(windows: list[dict]) -> list[frozenset]:
+    hours: list[set[int]] = [set() for _ in range(7)]
+    for w in windows:
+        for day in w["days"]:
+            hours[int(day)].update(range(int(w["start_minute"]) // 60, -(-int(w["end_minute"]) // 60)))
+    return [frozenset(h) for h in hours]
+
+
+def needs_team_norm(windows: list[dict]) -> bool:
+    """ACL-3023: сетку надо привести к норме - дни различаются или это старая «15-01 каждый день».
+
+    Пустая сетка здесь не нормализуется (у плана это «без расписания»; умолчание ставит форма).
+    Одинаковые на все 7 дней часы остаются как есть.
+    """
+    if not windows:
+        return False
+    days = _day_hours(windows)
+    return len(set(days)) > 1 or days[0] == _OLD_15_01
+
+
 def shift_changes(team_zone: str, account_zone: str, start: datetime, end: datetime) -> list[tuple]:
     """Все смены разницы поясов внутри срока: [(дата смены в поясе команды, прежняя, новая)] в секундах.
 
