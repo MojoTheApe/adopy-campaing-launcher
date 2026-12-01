@@ -28,6 +28,27 @@ ROOT = Path(__file__).resolve().parents[1]
 OWNER = "Synthetic buyer"
 
 
+
+def _json_body(request):
+    """Тело POST как JSON; не-JSON запросы страницы (обновление аккаунтов) тесту не нужны."""
+    try:
+        return json.loads(request.post_data or "{}") if request.method == "POST" else {}
+    except ValueError:
+        return {}
+
+
+def _wait_cells_after_result(page, requests):
+    """Таблица меняется подтверждённым чтением раньше, чем журнал правил запишет итог и перечитает ячейки."""
+    def done():
+        paths = [p for _, p in requests]
+        return "/rules/action-result" in paths and "/rules/cells" in paths[paths.index("/rules/action-result"):]
+    for _ in range(100):
+        if done():
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(200)
+
+
 @pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as pw:
@@ -126,7 +147,7 @@ def dashboard(browser, monkeypatch, tmp_path):
             if request.resource_type == "script":
                 return route.fulfill(content_type="application/javascript", body="")
             q = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-            body = json.loads(request.post_data or "{}") if request.method == "POST" else {}
+            body = _json_body(request)
             rules = {"/rules/overview": lambda: rules_api.overview(q.get("owner", ""), store=store),
                      "/rules/cells": lambda: rules_api.cells(q.get("account", ""), q.get("owner", ""), store=store),
                      "/rules/action-result": lambda: rules_api.record_action_result(body, store=store),
@@ -194,6 +215,7 @@ def test_full_dashboard_apply_then_undo_each_require_confirm(dashboard, surface,
     page.wait_for_function("!document.querySelector('dialog.acm-confirm[open]')")
     if surface == "cell":
         page.wait_for_function("document.querySelector('.hc-switch[data-object-id=\"2000002\"][aria-checked=\"false\"]')")
+        _wait_cells_after_result(page, requests)
         page.locator('#view-country-kuwait-manage tr[data-key="adset:2000002"] [data-rules-open]').click()
     undo = page.locator("[data-undo]" if surface == "rules" else "[data-rundo]").first
     undo.wait_for()
@@ -217,7 +239,11 @@ def test_full_dashboard_apply_then_undo_each_require_confirm(dashboard, surface,
         page.wait_for_function("document.querySelector('.hc-switch[data-object-id=\"2000002\"][aria-checked=\"true\"]')")
     assert world.meta.posts == [("/" + SET_AUTO, {"status": "PAUSED"}), ("/" + SET_AUTO, {"status": "ACTIVE"})]
     assert world.meta.objs[CAMP_A]["status"] == "PAUSED", "Undo must never enable the parent"
-    page.wait_for_timeout(100)
+    for _ in range(100):      # итог Undo пишется в журнал после подтверждённого чтения Meta и обновления таблицы
+        if ("POST", "/rules/undo-result") in requests:
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(300)
     last = next(iter(store.latest_actions().values()))
     assert last["state"] == "undone" and last["op_id"] != last["undo_op_id"]
     assert ("POST", "/rules/undo-result") in requests
@@ -226,13 +252,14 @@ def test_full_dashboard_apply_then_undo_each_require_confirm(dashboard, surface,
 
 @pytest.mark.parametrize("surface", ["rules", "cell"])
 def test_scale_undo_restores_confirmed_budget_with_another_human_confirm(dashboard, surface):
-    page, world, store, _ = dashboard("light", 1280, surface, kind="budget_up")
+    page, world, store, requests = dashboard("light", 1280, surface, kind="budget_up")
     page.locator("[data-apply]" if surface == "rules" else "[data-rapply]").first.click()
     page.locator("dialog.acm-confirm[open]").wait_for()
     assert world.meta.posts == []
     page.locator('dialog.acm-confirm [data-acm="confirm"]').click()
     if surface == "cell":
         page.wait_for_selector('#view-country-kuwait-manage tr[data-key="campaign:1000002"]:has-text("$55.00 / day")', timeout=15000)
+        _wait_cells_after_result(page, requests)
         page.locator('#view-country-kuwait-manage tr[data-key="campaign:1000002"] [data-rules-open]').click()
     undo = page.locator("[data-undo]" if surface == "rules" else "[data-rundo]").first
     undo.wait_for()
