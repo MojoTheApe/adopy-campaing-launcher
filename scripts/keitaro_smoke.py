@@ -34,6 +34,20 @@ if len(sys.argv) >= 4 and sys.argv[1] == "--delete":
     print("deleted offer", sys.argv[2], "and campaign", sys.argv[3])
     sys.exit(0)
 
+if len(sys.argv) >= 4 and sys.argv[1] == "--show":
+    offer = kt._call("GET", f"/offers/{int(sys.argv[2])}")
+    camp = kt._call("GET", f"/campaigns/{int(sys.argv[3])}")
+    streams = kt._call("GET", f"/campaigns/{int(sys.argv[3])}/streams") or []
+    print("OFFER   ", {k: offer.get(k) for k in ("id", "name", "group_id", "affiliate_network_id", "state")})
+    print("  url   ", offer.get("action_payload"))
+    print("CAMPAIGN", {k: camp.get(k) for k in ("id", "name", "alias", "type", "group_id", "domain_id",
+                                               "traffic_source_id", "state")})
+    print("  params", camp.get("parameters"))
+    for s in streams:
+        print("STREAM  ", {k: s.get(k) for k in ("id", "name", "type", "schema", "state", "weight")},
+              "offers:", [(o.get("offer_id"), o.get("share"), o.get("state")) for o in s.get("offers") or []])
+    sys.exit(0)
+
 if len(sys.argv) >= 3 and sys.argv[1] == "--probe":
     oid = int(sys.argv[2])
     tries = [("GET", f"/offers/{oid}", None),
