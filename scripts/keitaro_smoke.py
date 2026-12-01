@@ -34,6 +34,14 @@ if len(sys.argv) >= 4 and sys.argv[1] == "--delete":
     print("deleted offer", sys.argv[2], "and campaign", sys.argv[3])
     sys.exit(0)
 
+if len(sys.argv) >= 2 and sys.argv[1] == "--find":
+    want = kt.offer_name(REQUESTER, "LATAM", "Doc533", "ES", "TEST", "EC")
+    found = [o for o in kt._call("GET", "/offers", params={"limit": 1000}) or [] if o.get("name") == want]
+    for o in found:
+        print("offer", o["id"], "-", o["name"])
+    print(f"Удалить: python scripts\\keitaro_smoke.py --delete {found[0]['id']} 0" if found else "Не найден.")
+    sys.exit(0)
+
 landing = sys.argv[1] if len(sys.argv) >= 2 else DEFAULT_LANDING
 domains = kt.list_tracking_domains(REQUESTER)
 if not domains:
