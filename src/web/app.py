@@ -4349,6 +4349,93 @@ async def api_user_assign_local_add(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "added": added, "results": results})
 
 
+def _bulk_ready_row(name: str) -> "dict | None":
+    """ACL-3031: строка карты этой машины по названию (без учёта регистра) — или None."""
+    import csv as _csv
+
+    path = Path(get_ad_account_map_path())
+    if not path.is_file():
+        return None
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for row in _csv.DictReader(f):
+            if (row.get("account_name") or "").strip().lower() == name.strip().lower():
+                return row
+    return None
+
+
+def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
+    """ACL-3031: профили каталога Multilogin с этим названием во всех подключённых слотах. Ничего не открывает."""
+    import requests as _req
+
+    found: list[dict] = []
+    errors: list[str] = []
+    asked = 0
+    for inst in ("A", "B"):
+        token = (os.environ.get(f"MULTILOGIN_AUTOMATION_TOKEN_{inst}") or "").strip()
+        if not token:
+            continue
+        asked += 1
+        headers = {"Accept": "application/json", "Content-Type": "application/json",
+                   "Authorization": f"Bearer {token}"}
+        profiles, error = _mlx_search_all(_req, headers, name)
+        if error:
+            label = mlx_instance_labels().get(inst, inst)
+            errors.append(f"{label}: " + ("the token has expired, sign in again" if error.startswith("HTTP 401")
+                                          else _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", error)).strip()[:160]))
+        found += [{**p, "instance": inst} for p in profiles]
+    if not asked:
+        return [], "Multilogin is not connected on this computer"
+    return found, "; ".join(errors)
+
+
+async def _bulk_ready_patch(name: str, fields: dict) -> "tuple[bool, str]":
+    resp = await account_map_patch(_JsonBody({"account_name": name, **fields}))
+    body = json.loads(resp.body)
+    return (resp.status_code == 200 and bool(body.get("ok"))), str(body.get("error") or "")
+
+
+def _bulk_ready_open(profile_id: str, folder_id: str, instance: str, label: str) -> "tuple[bool, str]":
+    from src.analysis_agent import account_spend
+
+    pending = _OPEN_INFLIGHT.get(profile_id)
+    if pending is not None and not pending.done():
+        return False, OPEN_ALREADY_MESSAGE
+    with user_started_action():      # the person pressed Add
+        return account_spend.open_profile_for_automation(profile_id, folder_id, instance, label)
+
+
+def _bulk_ready_list(name: str, act_hint: str) -> list[dict]:
+    from src.analysis_agent import account_spend_api
+
+    return account_spend_api.ad_accounts_in_profile(name, act_hint)
+
+
+def _bulk_ready_steps():
+    from src.analysis_agent import account_spend
+    from src.web import bulk_ready
+
+    return bulk_ready.Steps(search=_bulk_ready_search, patch=_bulk_ready_patch, open_profile=_bulk_ready_open,
+                            read_default=account_spend.read_ad_account, list_accounts=_bulk_ready_list)
+
+
+@app.post("/api/user-assign/local-ready")
+async def api_user_assign_local_ready(request: Request) -> JSONResponse:
+    """ACL-3031: одно добавленное аккаунт-название готовится к запуску — профиль по названию, кабинет изнутри
+    профиля, готовность для его строки. Страница зовёт аккаунты по одному, друг за другом, один раз после Add."""
+    from src.web import bulk_ready
+
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    name = " ".join(str(data.get("account_name") or "").split())
+    if not name:
+        return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
+    choice = data.get("choice") if isinstance(data.get("choice"), dict) else None
+    result = await bulk_ready.prepare(name, _bulk_ready_row, _bulk_ready_steps(), choice)
+    return JSONResponse({"ok": True, **result})
+
+
 @app.post("/api/user-assign/send")
 async def api_user_assign_send(request: Request) -> JSONResponse:
     """Заново разбирает строки на сервере и шлёт в хаб только `found` — браузеру строки не доверяем.

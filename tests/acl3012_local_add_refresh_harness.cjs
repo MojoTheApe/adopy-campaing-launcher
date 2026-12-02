@@ -18,6 +18,7 @@ const ctx = {
   document: {
     getElementById: id => els[id] || null,
     addEventListener: (t, f) => { listeners[t] = f; },
+    querySelectorAll: () => [],   // ACL-3031: no result line here is an element, so no readiness requests
   },
   fetch: async (url, opt) => {
     calls.push(url.split('?')[0]); urls.push(url);
