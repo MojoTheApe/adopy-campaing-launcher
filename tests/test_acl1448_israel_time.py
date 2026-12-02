@@ -402,22 +402,93 @@ def test_period_assertions_keep_selected_days_across_israel_midnight(lt, monkeyp
     test_dates_are_a_period_first_day_from_midnight_last_day_inclusive(lt)
 
 
-def test_the_hours_grid_is_open_with_every_hour_on_and_no_schedule_is_sent(lt):
+#: ACL-3023: норма команды 15:00-02:00 каждый день, как её пишет форма.
+NORM = [{"days": EVERY_DAY, "start_minute": 0, "end_minute": 120},
+        {"days": EVERY_DAY, "start_minute": 900, "end_minute": 1440}]
+
+
+def _cells_on(lt):
+    return lt.evaluate("[...document.querySelectorAll('.cb-sg-cell')].filter(c => c.classList.contains('is-on'))"
+                       ".map(c => [+c.dataset.d, +c.dataset.h])")
+
+
+def test_a_new_lifetime_card_starts_with_15_to_02_every_day(lt):
     assert lt.evaluate("document.querySelector('.cb-sg').hidden") is False
-    assert lt.evaluate("[...document.querySelectorAll('.cb-sg-cell')].every(c => c.classList.contains('is-on'))")
-    assert lt.evaluate("document.querySelector('.cb-sched-on').checked") is False
-    assert lt.evaluate("document.querySelector('[name$=\"_schedule\"]').disabled") is True
-    assert "all hours" in lt.inner_text("[data-lt-preview]")
+    assert lt.evaluate("document.querySelector('.cb-sched-on').checked") is True
+    assert json.loads(lt.input_value("[name$='_schedule']")) == NORM
+    assert lt.evaluate("document.querySelector('[name$=\"_schedule\"]').disabled") is False
+    assert sorted(_cells_on(lt)) == sorted([d, h] for d in range(7) for h in list(range(0, 2)) + list(range(15, 24)))
+    assert lt.evaluate("document.querySelector('[data-lt-uneven]').hidden") is True
+    # Ручной правки не было: отметка в форму не уходит.
+    assert lt.evaluate("document.querySelector('[name$=\"_schedule_hand\"]').disabled") is True
 
 
 def test_switching_an_hour_off_turns_the_schedule_on_and_back(lt):
-    lt.click(".cb-sg-day")          # Mon: весь день выкл
+    lt.click(".cb-sg-row:not(.cb-sg-head) .cb-sg-day")   # Mon: не весь день включён -> весь день вкл
+    lt.click(".cb-sg-row:not(.cb-sg-head) .cb-sg-day")   # Mon: весь день выкл
     assert lt.evaluate("document.querySelector('.cb-sched-on').checked") is True
     wins = json.loads(lt.input_value("[name$='_schedule']"))
-    assert wins == [{"days": [0, 2, 3, 4, 5, 6], "start_minute": 0, "end_minute": 1440}]
-    lt.click(".cb-sg-day")          # снова вкл: все часы -> расписания нет
+    assert wins == [{"days": [0, 2, 3, 4, 5, 6], "start_minute": 0, "end_minute": 120},
+                    {"days": [0, 2, 3, 4, 5, 6], "start_minute": 900, "end_minute": 1440}]
+    lt.evaluate("""() => document.querySelectorAll('.cb-sg-row:not(.cb-sg-head)').forEach(r => {
+        if (![...r.querySelectorAll('.cb-sg-cell')].every(c => c.classList.contains('is-on'))) r.querySelector('.cb-sg-day').click(); })""")
+    # Все часы включены -> расписания нет (ручная правка остаётся ручной).
     assert lt.evaluate("document.querySelector('.cb-sched-on').checked") is False
     assert lt.evaluate("document.querySelector('[name$=\"_schedule\"]').disabled") is True
+    assert lt.input_value("[name$='_schedule_hand']") == "1"
+
+
+#: Сетка с релиза 2022 (черновик/Reuse): 15-24 каждый день и 00-01 только Пн-Пт.
+RELEASE_2022_GRID = [{"days": [1, 2, 3, 4, 5], "start_minute": 0, "end_minute": 60},
+                     {"days": EVERY_DAY, "start_minute": 900, "end_minute": 1440}]
+
+
+def _load(lt, wins, on=True, hand=""):
+    """Как writeSlot черновика/Reuse: значения полей, флажок, затем normalize + sync."""
+    lt.evaluate("""([wins, on, hand]) => { const s = document.getElementById('slot');
+        s.querySelector('[name$="_schedule"]').value = wins ? JSON.stringify(wins) : '';
+        s.querySelector('[name$="_schedule_hand"]').value = hand;
+        s.querySelector('.cb-sched-on').checked = on;
+        cbLifetime.normalize(s); cbLifetime.sync(s); }""", [wins, on, hand])
+    return json.loads(lt.input_value("[name$='_schedule']") or "[]")
+
+
+@pytest.mark.parametrize("wins,on", [
+    (RELEASE_2022_GRID, True),
+    ([{"days": EVERY_DAY, "start_minute": 0, "end_minute": 60},
+      {"days": EVERY_DAY, "start_minute": 900, "end_minute": 1440}], True),          # старая 15-01 каждый день
+    ([{"days": [1, 2, 3, 4, 5], "start_minute": 540, "end_minute": 1080}], True),    # только будни
+    (None, False),                                                                   # пустая сетка
+])
+def test_acl3023_a_loaded_grid_is_shown_as_the_norm(lt, wins, on):
+    assert _load(lt, wins, on) == NORM
+    assert lt.evaluate("document.querySelector('.cb-sched-on').checked") is True
+    assert lt.evaluate("document.querySelector('[data-lt-uneven]').hidden") is True
+
+
+def test_acl3023_the_same_hours_on_every_day_stay_after_load(lt):
+    same = [{"days": EVERY_DAY, "start_minute": 540, "end_minute": 1080}]
+    assert _load(lt, same) == same
+
+
+def test_acl3023_a_hand_edit_after_load_is_kept_and_marked(lt):
+    _load(lt, RELEASE_2022_GRID)
+    lt.click(".cb-sg-row:not(.cb-sg-head) .cb-sg-day")          # Mon целиком включить
+    wins = json.loads(lt.input_value("[name$='_schedule']"))
+    assert wins != NORM
+    assert lt.input_value("[name$='_schedule_hand']") == "1"
+    assert lt.evaluate("document.querySelector('[name$=\"_schedule_hand\"]').disabled") is False
+    # Повторная загрузка той же карточки с отметкой ручной правки её не трогает.
+    assert _load(lt, wins, hand="1") == wins
+
+
+def test_acl3023_load_does_not_touch_other_fields(lt):
+    before = lt.evaluate("""() => [...document.querySelectorAll('#slot [name]')]
+        .filter(e => !/_schedule(_hand)?$/.test(e.name)).map(e => [e.name, e.value])""")
+    _load(lt, RELEASE_2022_GRID)
+    after = lt.evaluate("""() => [...document.querySelectorAll('#slot [name]')]
+        .filter(e => !/_schedule(_hand)?$/.test(e.name)).map(e => [e.name, e.value])""")
+    assert after == before
 
 
 def test_a_saved_draft_fills_the_date_fields_back(lt):

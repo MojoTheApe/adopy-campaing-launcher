@@ -1,5 +1,32 @@
 # System history
 
+## ACL-2517 — Builder lazy video not needed — 2026-12-01
+
+Builder video previews already load no video until Play is clicked (ACL-2662), so the old lazy-video snapshot is dropped; a test locks this in.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1517).
+
+## ACL-3023 — Lifetime hours default to 15:00–02:00 every day — 2026-12-01
+
+The builder's Lifetime hour grid now ends up as the team norm, 15:00–02:00 Israel time on all 7 days,
+without a click. A new Lifetime card starts with it; a grid loaded from a draft, Reuse or a copy is shown
+as the norm when it is empty, differs between days or is the old 15–01 pattern. The plan applies the same
+rule right before publish. The same hours on all 7 days, and any grid the buyer edits by hand, stay as set.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2023).
+
+## ACL-2672 — Light dashboard: a country's builder is built when it is opened — 2026-11-28
+
+The page no longer renders every country's builder at load: a country without saved drafts shows only its account rows, and its builder (`/builder-panel`) is built on first open, on the first action in it, or as soon as saved drafts exist for it. Drafts are never read from an unopened country as empty, so saving can only keep or add campaigns. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1672).
+
+## ACL-3015 — One ad account number may sit in several map rows — 2026-11-30
+
+Saving an ad account number no longer fails with "This ad account is already linked to …". An account whose Multilogin profile was replaced keeps its cabinet, so the same number can now be in more than one row (each row keeps its own profile). The check is also gone from "Assign accounts to…": an account found by name is assigned even if another row has the same number. An unreadable number is still refused.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2015).
+
+## ACL-3007 — Rename any builder name by double-click — 2026-11-30
+
+The "Optional: your own name" field is gone: double-click a campaign or ad set name (in the editor or the tree) to edit it in place; Enter or leaving the field saves, Escape cancels, empty restores the auto name. The own name is still stored in `name_override`, so drafts and publishing are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2007).
+
 ## ACL-3012 — Home: add accounts to my map in bulk on every machine — 2026-11-30
 
 Without the hub owner key, Home now shows "Add accounts to my map": paste `name, PE` lines (optional `act_…`), Check, Add. New accounts go into this machine's `ad_account_map.csv` and under their country on Home; nothing is sent to the hub. With the key, "Assign accounts to <buyer>" is unchanged.
