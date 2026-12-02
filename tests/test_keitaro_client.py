@@ -1,0 +1,153 @@
+"""Keitaro: имена, ссылка оффера и порядок создания оффер -> кампания -> поток (без сети)."""
+import pytest
+
+from src.keitaro import client as k
+
+
+def test_offer_name_follows_the_tigers_standard():
+    assert k.offer_name("4006", "LATAM", "Doc533", "es", "Ecopetrol", "co") == (
+        "Facebook_YA_LATAM - Global - FacebookDoc533 - All Brands - ES - Ecopetrol - CO - All")
+    assert k.offer_name("1106", "gcc", "FacebookMKTOBFLJ95", "AR", "Talabat", "AE").startswith(
+        "Facebook_JS_GCC - Global - FacebookMKTOBFLJ95 - All Brands - AR - Talabat - AE")
+
+
+def test_offer_url_keeps_path_drops_old_query_and_carries_manager_code():
+    url = k.offer_url("https://lp.example/p/page?old=1#f", "Doc533", "1005")
+    assert url.startswith("https://lp.example/p/page?alias=FacebookDoc533&subc={subid}&adid={sub_id_4}")
+    assert "old=1" not in url and url.endswith("&placement={sub_id_1}&M=1005")
+
+
+def test_manager_groups_and_networks_match_keitaro():
+    assert k.offer_body("1003", "LATAM", "n", "https://a.example/x", "Doc1")["affiliate_network_id"] == 3
+    assert k.offer_body("1003", "GCC", "n", "https://a.example/x", "Doc1")["affiliate_network_id"] == 2
+    b = k.offer_body("1101", "LATAM", "n", "https://a.example/x", "Doc1")
+    assert b["group_id"] == 18 and b["affiliate_network_id"] == 93
+    assert k.campaign_body("1109", "n", 5, 7)["group_id"] == 1
+    assert k.region_for("United Arab Emirates") == "GCC" and k.region_for("Chile") == "LATAM"
+
+
+@pytest.mark.parametrize("call", [
+    lambda: k.manager("9999"),
+    lambda: k.alias_for(""),
+    lambda: k.offer_url("ftp://x", "Doc1", "1005"),
+    lambda: k.offer_name("1005", "LATAM", "Doc1", "", "B", "CO"),
+])
+def test_bad_input_is_rejected(call):
+    with pytest.raises(k.ValidationError):
+        call()
+
+
+def test_pumas_managers_use_gcc_network_weight_campaigns_and_their_own_codes():
+    assert k.offer_name("2101", "GCC", "Doc609", "AR", "Talabat", "UAE") == (
+        "Facebook_JO_GCC - Global - FacebookDoc609 - All Brands - AR - Talabat - UAE - All")
+    b = k.offer_body("2102", "GCC", "n", "https://a.example/x", "Doc1")
+    assert b["group_id"] == 5 and b["affiliate_network_id"] == 111 and b["action_payload"].endswith("&M=2102")
+    assert k.offer_body("1104", "GCC", "n", "https://a.example/x", "Doc1")["affiliate_network_id"] == 112
+    c = k.campaign_body("2101", "n", 5, 7)
+    assert c["type"] == "weight" and c["group_id"] == 2
+    assert k.campaign_body("4006", "n", 5, 7)["type"] == "position"
+    with pytest.raises(k.ValidationError):  # у Pumas на Facebook нет Latam
+        k.offer_name("2101", "LATAM", "Doc609", "ES", "X", "CO")
+
+
+def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
+    calls = []
+
+    def fake(method, path, *, params=None, body=None):
+        calls.append((method, path, body))
+        if path == "/domains":
+            return [{"id": 230, "name": "tkr.t.example", "group_id": 9, "state": "active", "network_status": "active"},
+                    {"id": 1, "name": "tkr.other.example", "group_id": 7, "state": "active", "network_status": "active"}]
+        if path == "/affiliate_networks":
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/traffic_sources":
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/offers":
+            return {"id": 111}
+        if path == "/campaigns":
+            return {"id": 222, "alias": "AbCd1234"}
+        return {}
+
+    monkeypatch.setattr(k, "_call", fake)
+    out = k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
+    assert out == {"offer_id": 111, "offer_ids": [111], "campaign_id": 222, "alias": "AbCd1234",
+                   "tracking_url": "https://tkr.t.example/AbCd1234"}
+    posts = [c for c in calls if c[0] == "POST"]
+    assert [p[1] for p in posts] == ["/offers", "/campaigns", "/streams"]
+    assert posts[1][2]["traffic_source_id"] == 5 and posts[2][2]["offers"][0]["offer_id"] == 111
+    assert len(posts[1][2]["alias"]) == 8 and posts[1][2]["alias"].isalnum()  # Keitaro требует alias при создании
+    with pytest.raises(k.ValidationError):  # домен чужой группы не принимается, ничего не создаётся
+        calls.clear()
+        k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 1)
+    assert not [c for c in calls if c[0] == "POST"]
+
+
+def test_failed_campaign_rolls_back_the_offer(monkeypatch):
+    calls = []
+
+    def fake(method, path, *, params=None, body=None):
+        calls.append((method, path))
+        if path == "/domains":
+            return [{"id": 230, "name": "t.example", "group_id": 9, "state": "active", "network_status": "active"}]
+        if path in ("/affiliate_networks", "/traffic_sources"):
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/offers" and method == "POST":
+            return {"id": 111}
+        if path == "/campaigns":
+            raise k.KeitaroError("Keitaro refused the request (HTTP 422): bad")
+        return {}
+
+    monkeypatch.setattr(k, "_call", fake)
+    with pytest.raises(k.KeitaroError):
+        k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
+    assert ("PUT", "/offers/111") in calls and not [c for c in calls if c[0] == "DELETE"]
+
+
+def test_several_landings_become_offers_with_equal_shares_in_one_stream(monkeypatch):
+    posts = []
+
+    def fake(method, path, *, params=None, body=None):
+        if path == "/domains":
+            return [{"id": 230, "name": "t.example", "group_id": 9, "state": "active", "network_status": "active"}]
+        if path in ("/affiliate_networks", "/traffic_sources"):
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        posts.append((path, body))
+        return {"id": 100 + len(posts)}
+
+    monkeypatch.setattr(k, "_call", fake)
+    urls = [f"https://lp.example/{i}" for i in range(3)]
+    out = k.create_tracking_link("4006", "LATAM", "Name", urls, "Doc533", 230)
+    assert [p[0] for p in posts] == ["/offers", "/offers", "/offers", "/campaigns", "/streams"]
+    assert [p[1]["name"] for p in posts[:4]] == ["Name", "Name v2", "Name v3", "Name"]
+    assert [(o["offer_id"], o["share"]) for o in posts[4][1]["offers"]] == [(101, 34), (102, 33), (103, 33)]
+    assert out["offer_ids"] == [101, 102, 103]
+
+
+def test_builder_country_gives_geo_region_and_default_language():
+    assert k.geo_for("Ecuador") == ("EC", "LATAM", "ES")
+    assert k.geo_for("UAE") == ("AE", "GCC", "AR") and k.geo_for("sa") == ("SA", "GCC", "AR")
+    with pytest.raises(k.ValidationError):
+        k.geo_for("Atlantis")
+
+
+def test_error_text_carries_keitaro_details(monkeypatch):
+    class Resp:
+        status_code = 422
+        text = ""
+
+        def json(self):
+            return {"error": ["domain_id: invalid"]}
+
+    monkeypatch.setenv(k.URL_ENV, "https://k.example/admin_api/v1")
+    monkeypatch.setenv(k.KEY_ENV, "secret-key")
+    monkeypatch.setattr(k.requests, "request", lambda *a, **kw: Resp())
+    with pytest.raises(k.KeitaroError) as exc:
+        k._call("POST", "/campaigns", body={})
+    assert "domain_id: invalid" in str(exc.value) and "secret-key" not in str(exc.value)
+
+
+def test_not_configured_without_key(monkeypatch):
+    monkeypatch.delenv(k.KEY_ENV, raising=False)
+    assert not k.is_configured()
+    with pytest.raises(k.NotConfigured):
+        k.list_tracking_domains("1005")
