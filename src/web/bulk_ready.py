@@ -16,6 +16,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 
+from src.analysis_agent.account_names import rule_prefixes, rule_split, rule_variants
 from src.web.user_assign import name_key
 
 PAGE_NOTE = "not set — needed only for active campaigns"
@@ -35,13 +36,27 @@ class Steps:
     list_accounts: Callable[[str, str], "list[dict]"]
 
 
+def _same_account(name: str, profile_name: str) -> bool:
+    """Название профиля — это аккаунт: то же имя (регистр и пробелы не в счёт) или, ACL-3052, то же имя под другим
+    префиксом явного правила (`FacebookMKTOBFLJ33` = `KLD_BFL_J33`, config/account_name_rules.json)."""
+    if name_key(profile_name) == name_key(name):
+        return True
+    hit = rule_split(name)
+    return bool(hit) and rule_split(profile_name) == hit
+
+
+def search_names(name: str) -> list[str]:
+    """Что искать в каталоге Multilogin: само название и (ACL-3052) его варианты под префиксами правила."""
+    return [name] + [v for v in rule_variants(name) if name_key(v) != name_key(name)]
+
+
 def exact_profiles(name: str, found: list[dict]) -> list[dict]:
-    """Профили каталога, чьё название совпадает с аккаунтом (регистр и пробелы не в счёт), без повторов."""
-    key = name_key(name)
+    """Профили каталога, чьё название совпадает с аккаунтом (регистр, пробелы и префикс правила имён не в счёт),
+    без повторов."""
     out: list[dict] = []
     for p in found or []:
         pid = str(p.get("profile_id") or "").strip()
-        if not pid or name_key(p.get("name") or "") != key:
+        if not pid or not _same_account(name, str(p.get("name") or "")):
             continue
         if any(o["profile_id"] == pid for o in out):
             continue
@@ -99,7 +114,7 @@ async def _prepare(name: str, row_for, steps: Steps, choice: Mapping[str, Any], 
 
 
 async def _link_profile(name: str, steps: Steps, picked: str, out: dict) -> bool:
-    found, error = await asyncio.to_thread(steps.search, name)
+    found, error = await _search_all_names(name, steps)
     matches = exact_profiles(name, found)
     if picked:
         matches = [m for m in matches if m["profile_id"] == picked]
@@ -108,8 +123,15 @@ async def _link_profile(name: str, steps: Steps, picked: str, out: dict) -> bool
             return False
     if not matches:
         out["profile"] = ({"state": "error", "error": f"Multilogin profile search failed: {error}"} if error else
-                          {"state": "none", "error": f'No Multilogin profile is named exactly "{name}". '
+                          {"state": "none", "error": f'No Multilogin profile is named exactly "{_names_said(name)}". '
                                                      "Rename the profile or connect the account from its country."})
+        return False
+    if error and not picked:
+        # ACL-3052 (ревью): каталог прочитан не весь — «единственный» профиль может оказаться одним из двух;
+        # сами не привязываем, человек выбирает из найденного или повторяет позже
+        out["profile"] = {"state": "several", "candidates": matches,
+                          "error": f"Multilogin search did not finish ({error}). Pick the profile only if you are "
+                                   "sure it is the right one, or try again later."}
         return False
     if len(matches) > 1:
         out["profile"] = {"state": "several", "candidates": matches,
@@ -123,6 +145,22 @@ async def _link_profile(name: str, steps: Steps, picked: str, out: dict) -> bool
         return False
     out["profile"] = {"state": "ok", "profile_id": m["profile_id"], "name": m["name"], "instance": m["instance"]}
     return True
+
+
+async def _search_all_names(name: str, steps: Steps) -> "tuple[list[dict], str]":
+    """Каталог по названию и по его вариантам правила имён; ошибки всех поисков вместе."""
+    found: list[dict] = []
+    errors: list[str] = []
+    for text in search_names(name):
+        hits, error = await asyncio.to_thread(steps.search, text)
+        found += hits or []
+        if error:
+            errors.append(error)
+    return found, "; ".join(dict.fromkeys(errors))
+
+
+def _names_said(name: str) -> str:
+    return '" or "'.join(search_names(name))
 
 
 async def _read_ad_account(name: str, row: Mapping[str, Any], steps: Steps, out: dict) -> None:
@@ -166,3 +204,42 @@ async def _read_ad_account(name: str, row: Mapping[str, Any], steps: Steps, out:
 def _default_first(listed: list[dict], hint: str) -> list[dict]:
     first = [a for a in listed if a["act"] == hint]
     return first + [a for a in listed if a["act"] != hint]
+
+
+async def heal_rule_profiles(rows: list[Mapping[str, Any]], steps: Steps) -> dict[str, str]:
+    """ACL-3052: строки карты без профиля, чьё название подпадает под правило имён (добавленные списком под книжным
+    именем `FacebookMKTOBFL…`, а профиль в Multilogin — `KLD_BFL_…`), один раз получают свой профиль из каталога.
+
+    Только поиск по каталогу Multilogin: профиль не открывается, Meta не читается. Не трогаем строки с профилем,
+    строки вне правил, названия с несколькими подходящими профилями и профили, уже привязанные к другой строке.
+    Возвращает {название: profile_id} того, что привязано."""
+    pending = [str(r.get("account_name") or "").strip() for r in rows
+               if not str(r.get("profile_id") or "").strip() and rule_split(str(r.get("account_name") or ""))]
+    pending = [n for n in pending if n]
+    if not pending:
+        return {}
+    taken = {str(r.get("profile_id") or "").strip() for r in rows} - {""}
+    found: list[dict] = []
+    failed: set[str] = set()
+    # один поиск на префикс правила, а не на аккаунт: каталог отвечает всем списком сразу
+    for prefix in dict.fromkeys(p for n in pending for p in rule_prefixes(n)):
+        hits, error = await asyncio.to_thread(steps.search, prefix)
+        found += hits or []
+        if error:
+            # каталог прочитан не весь (страница или второй слот не ответили): второй профиль с этим именем может
+            # лежать в непрочитанном — по этому префиксу ничего не привязываем, следующий старт попробует снова
+            failed.add(prefix.casefold())
+    linked: dict[str, str] = {}
+    for name in pending:
+        if any(p.casefold() in failed for p in rule_prefixes(name)):
+            continue
+        matches = exact_profiles(name, found)
+        if len(matches) != 1 or matches[0]["profile_id"] in taken:
+            continue
+        m = matches[0]
+        ok, _perr = await steps.patch(name, {"profile_id": m["profile_id"], "folder_id": m["folder_id"],
+                                             "multilogin_instance": m["instance"]})
+        if ok:
+            taken.add(m["profile_id"])
+            linked[name] = m["profile_id"]
+    return linked

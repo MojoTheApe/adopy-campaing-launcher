@@ -2117,6 +2117,34 @@ async def _warm_on_startup() -> None:
 
     if campaign_inventory.backend_ready():
         account_refresh.queue().start()
+    # ACL-3052: аккаунты, добавленные списком под книжным именем, получают свой профиль KLD_BFL_… (один раз)
+    # ссылку держим: asyncio хранит задачи слабо, без неё сборщик мусора может прервать лечение посреди работы
+    _HEAL_TASKS.add(task := asyncio.get_running_loop().create_task(_heal_rule_profiles_once()))
+    task.add_done_callback(_HEAL_TASKS.discard)
+
+
+_HEAL_TASKS: "set[asyncio.Task]" = set()
+
+
+async def _heal_rule_profiles_once() -> None:
+    """ACL-3052: один раз при старте — профиль из каталога Multilogin для строк карты без профиля, чьё название
+    подпадает под правило имён. Профили не открываются, Meta не читается; сбой не мешает дешборду."""
+    import csv as _csv
+
+    from src.web import bulk_ready
+
+    log = logging.getLogger(__name__)
+    try:
+        path = Path(get_ad_account_map_path())
+        if not path.is_file():
+            return
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            rows = list(_csv.DictReader(f))
+        linked = await bulk_ready.heal_rule_profiles(rows, _bulk_ready_steps())
+        if linked:
+            log.info("ACL-3052: linked Multilogin profiles by the name rule: %s", ", ".join(sorted(linked)))
+    except Exception:  # noqa: BLE001 — лечение необязательно, старт дешборда важнее
+        log.warning("ACL-3052: profile heal by the name rule did not run", exc_info=True)
 
 
 @app.on_event("shutdown")
