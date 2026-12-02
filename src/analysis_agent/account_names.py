@@ -140,3 +140,22 @@ def id_suffix(name) -> str:
     """id аккаунта под правилом (в верхнем регистре) или ""."""
     hit = rule_split(name)
     return hit[1].upper() if hit else ""
+
+
+def rule_variants(name) -> list[str]:
+    """ACL-3052: то же имя под другими префиксами его правила (`FacebookMKTOBFLJ33` → [`KLD_BFL_J33`]) — что
+    искать в каталоге Multilogin. Имя вне правил → []."""
+    word = _first_word(name)
+    hit = rule_split(word)
+    if not hit:
+        return []
+    idx, suffix = hit
+    tail = word[len(word) - len(suffix):]   # хвост в исходном регистре
+    own = word[:len(word) - len(suffix)].casefold()
+    return [p + tail for p in _snapshot()[idx] if p.casefold() != own]
+
+
+def rule_prefixes(name) -> list[str]:
+    """ACL-3052: все префиксы правила, под которое подпадает имя ([] — вне правил)."""
+    hit = rule_split(name)
+    return list(_snapshot()[hit[0]]) if hit else []
