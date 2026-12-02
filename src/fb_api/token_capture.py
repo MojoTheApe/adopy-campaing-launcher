@@ -506,7 +506,11 @@ _HELPER_JS = r"""
     if (AF.instant.optimization_key in spec) return false;  // ACL-2845: only the labelled Website feed sends it
     const cap = media.length > 1 ? AF.max_texts_with_rules : AF.max_texts;
     // ACL-2474: основной текст можно не давать (зеркало write_policy); заголовок обязателен.
-    if (('bodies' in spec && !textListOk(spec.bodies, 'bodies', true, cap)) || !textListOk(spec.titles, 'titles', true, cap)) return false;
+    // ACL-3030: без заголовка - ровно один пустой `[{text: ''}]`, как у Ads Manager.
+    const noHeadline = Array.isArray(spec.titles) && spec.titles.length === 1 && isObj(spec.titles[0])
+      && Object.keys(spec.titles[0]).length === 1 && spec.titles[0].text === '';
+    if (('bodies' in spec && !textListOk(spec.bodies, 'bodies', true, cap))
+      || (!noHeadline && !textListOk(spec.titles, 'titles', true, cap))) return false;
     if ('descriptions' in spec && !textListOk(spec.descriptions, 'descriptions', true, cap)) return false;
     let names = [];
     for (const item of media) {

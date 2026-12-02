@@ -8311,12 +8311,14 @@ window.cbPreflight = (function () {
       else if (id === 'headline') out.push(perAd(id, inp, function (a) { return !a.shared_headline && !s(a.headline); }, 'warning'));
       else if (id === 'headline_len') out.push(perAd(id, inp, function (a) { return !a.shared_headline && s(a.headline).length > C.max_headline; }, 'warning'));
       else if (id === 'feed_texts') {
-        /* ACL-2584: без заголовка Instant Form - предупреждение (уходит один пустой заголовок), Website - блок. */
+        /* ACL-2584: без заголовка Instant Form - предупреждение (уходит один пустой заголовок), Website - блок.
+           ACL-3030: только несколько текстов И вертикальный файл (это и отказывает сервер); один текст с
+           вертикальным файлом уходит с одним пустым заголовком. */
         var ftBad = [], ftWeb = false;
         numbered(inp).forEach(function (x) {
           var a = x.ad;
           var multi = ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; });
-          if (!multi && !s(a.vertical_file)) return;
+          if (!multi || !s(a.vertical_file)) return;
           if (s(a.headline) || distinct(a.headlines).length) return; // ACL-2474: основной текст не обязателен
           ftBad.push(x.n);
           if (destOf(x.st) !== 'instant_form') ftWeb = true;
