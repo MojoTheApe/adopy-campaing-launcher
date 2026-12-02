@@ -4,7 +4,7 @@
 // POST /v1/backfill — владелец переносит историю (OWNER_KEY).
 // GET  /api/*       — владелец читает события и выводы (OWNER_KEY).
 //
-// POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), GET /v1/library-access (ACL-2914) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898).
+// POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), GET/POST /v1/my-settings (ACL-3040), GET /v1/library-access (ACL-2914) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898).
 // POST /tg/webhook — команды Telegram-бота (секрет webhook).
 // POST /api/refresh — владелец: забрать новые пачки из старого журнала acl-event-log.
 //
@@ -18,7 +18,7 @@ import { clearCookie, makeSession, setCookie } from "./session.js";
 import { LOGIN_HTML, PAGE_HTML } from "./ui.js";
 import { handleWebhook } from "./bot.js";
 import { runScheduled } from "./alerts.js";
-import { handleLibraryAccess, handleMyAccounts, handleSeed, handleSession, handleUserApi } from "./users.js";
+import { handleLibraryAccess, handleMyAccounts, handleMySettings, handleMySettingsWrite, handleSeed, handleSession, handleUserApi } from "./users.js";
 import { handleRefresh } from "./legacy.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
@@ -53,6 +53,8 @@ export default {
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);
+    if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
+    if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
     if (url.pathname.startsWith("/api/")) {
       const res = await handleUserApi(request, env, url);

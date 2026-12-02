@@ -1,5 +1,47 @@
 # System history
 
+## ACL-3050 — Open profile clears a stale Facebook lock — 2026-12-02
+
+A "Facebook locked" row now clears itself once none of the profile's tabs is on a Facebook checkpoint
+page any more. Open profile, Check and Publish all do this, so Retry is no longer needed after the check
+was solved or the campaign was published by hand. A tab still on the checkpoint keeps the lock. Holds
+that come from a Meta API code (for example "confirm this account") still need Retry.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2050).
+
+## ACL-2782 — Compact status line instead of the OUTDATED box — 2026-12-01
+
+The saved-report state is one short line in the header status line (age, why it is not rebuilt yet, names and counts of publishes, errors in red); the big red box and the red page frame are gone.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/1782).
+
+## ACL-1822 — Rules Decision flow, review and human Apply/Undo — 2026-10-23
+
+The Rules workspace presents the rule list and Split editor, Scope → Evidence →
+Conditions → Action cards, assigned-object verdicts and reasons, an explicit Review
+step and S1 stop-loss / S3 scale templates. Disabled, Observe and Suggest remain
+the available modes; Automatic stays disabled until the rules executor task.
+Country campaign tables expose the Rules cell and object inspector.
+
+Apply and Undo use the existing human command preview, confirmation and read-back
+flow. Undo restores the previous value from the saved, verified original command,
+including currency units for budgets. It never trusts an older evaluator's value.
+The local Rules API only prepares the inverse request and records a matching new
+command result. Unknown undo results remain uncertain; they are not retried or
+labelled Undone. Original and undo operation IDs stay in the journal. Backend,
+loopback, owner, exact object/value and operation-reuse guards are retained.
+
+Refresh preserves the current SVG navigation and Forms view alongside Rules.
+The portable seed-escaping regression has a narrow JSON-data annotation rather
+than moving the Rules tests into a Windows-only selection.
+
+Offline full-dashboard regressions exercise both UI entry points in both themes
+and at four widths, separate Apply/Undo confirmations, Cancel, verified status and
+budget restoration, and no implicit parent activation. All command writes in these
+tests use synthetic FakeMeta; no real advertising calls are made. The original
+ACL-1816 evaluation-engine dependency remains separate and must complete its own
+review, integration and delivery.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/822).
+
 ## ACL-3036 — Accounts row profile search looks in every Multilogin workspace — 2026-12-01
 
 The profile search on an account row in Accounts used to look only in the Multilogin workspace selected in the Add block (slot A by default), so a profile that lives in the other workspace (for example KLD in slot B) was reported as "not in Multilogin". It now searches both connected slots, shows the hits from both, and saves the slot the profile was found in as the account's Multilogin instance.

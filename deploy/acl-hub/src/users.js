@@ -87,6 +87,89 @@ export async function handleMyAccounts(request, env) {
   return new Response(body, { headers: { "content-type": "application/json", etag } });
 }
 
+// ── ACL-3040: скрытия и привязки юзера (GET/POST /v1/my-settings) ──────────
+export const SETTINGS_MAX_ROWS = 2000;
+export const LINK_KINDS = ["country", "asset"];
+const HIDDEN_FIELDS = ["account_name", "hidden"];
+const LINK_FIELDS = ["account_name", "kind", "value", "removed"];
+const NAME_MAX = 200;
+const VALUE_MAX = 64;
+
+// Проверка пачки настроек: { hidden, links } или { error }. Лишние поля (в т.ч. proxy_*, tracking_link) — ошибка.
+function validSettings(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "bad body" };
+  for (const k of Object.keys(body)) if (k !== "hidden" && k !== "links") return { error: `unknown field: ${k}` };
+  const hiddenIn = body.hidden === undefined ? [] : body.hidden;
+  const linksIn = body.links === undefined ? [] : body.links;
+  if (!Array.isArray(hiddenIn) || !Array.isArray(linksIn)) return { error: "hidden and links must be lists" };
+  if (!hiddenIn.length && !linksIn.length) return { error: "nothing to write" };
+  if (hiddenIn.length + linksIn.length > SETTINGS_MAX_ROWS) return { error: "too many rows" };
+  const plain = (r) => r && typeof r === "object" && !Array.isArray(r);
+  const hidden = [];
+  for (const r of hiddenIn) {
+    if (!plain(r)) return { error: "bad row" };
+    for (const k of Object.keys(r)) if (!HIDDEN_FIELDS.includes(k)) return { error: `unknown field: ${k}` };
+    const name = str(r.account_name);
+    if (!name || name.length > NAME_MAX) return { error: "account_name required" };
+    if (typeof r.hidden !== "boolean") return { error: "hidden must be true or false" };
+    hidden.push({ name, hidden: r.hidden ? 1 : 0 });
+  }
+  const links = [];
+  for (const r of linksIn) {
+    if (!plain(r)) return { error: "bad row" };
+    for (const k of Object.keys(r)) if (!LINK_FIELDS.includes(k)) return { error: `unknown field: ${k}` };
+    const name = str(r.account_name);
+    const value = str(r.value);
+    if (!name || name.length > NAME_MAX) return { error: "account_name required" };
+    if (!LINK_KINDS.includes(r.kind)) return { error: "kind must be country or asset" };
+    if (!value || value.length > VALUE_MAX) return { error: "value required (up to 64 characters)" };
+    if (r.removed !== undefined && typeof r.removed !== "boolean") return { error: "removed must be true or false" };
+    links.push({ name, kind: r.kind, value, removed: r.removed === true });
+  }
+  return { hidden, links };
+}
+
+// GET /v1/my-settings: скрытия и привязки юзера, включая возвращённые и снятые; ETag по содержимому.
+export async function handleMySettings(request, env) {
+  const user = await userFromRequest(request, env);
+  if (!user) return json({ error: "unauthorized" }, 401);
+  const hidden = (await env.DB.prepare(
+    "SELECT account_name, hidden, updated_at FROM user_hidden WHERE user_email = ? ORDER BY account_name")
+    .bind(user.email).all()).results;
+  const links = (await env.DB.prepare(
+    "SELECT account_name, kind, value, removed_at, updated_at FROM user_links WHERE user_email = ? "
+    + "ORDER BY account_name, kind, value").bind(user.email).all()).results;
+  const body = JSON.stringify({ hidden, links });
+  const etag = `"${(await sha256hex(body)).slice(0, 32)}"`;
+  if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers: { etag } });
+  return new Response(body, { headers: { "content-type": "application/json", etag } });
+}
+
+// POST /v1/my-settings {hidden:[{account_name,hidden}], links:[{account_name,kind,value,removed}]}.
+// Повтор той же пачки безопасен; время записи ставит хаб, последняя запись выигрывает.
+export async function handleMySettingsWrite(request, env) {
+  const user = await userFromRequest(request, env);
+  if (!user) return json({ error: "unauthorized" }, 401);
+  let body = null;
+  try { body = await request.json(); } catch (_) { return json({ error: "bad json" }, 400); }
+  const v = validSettings(body);
+  if (v.error) return json({ error: v.error }, 400);
+  const nowIso = new Date().toISOString();
+  const stmts = [
+    ...v.hidden.map((r) => env.DB.prepare(
+      "INSERT INTO user_hidden (user_email, account_name, hidden, updated_at) VALUES (?, ?, ?, ?) "
+      + "ON CONFLICT (user_email, account_name) DO UPDATE SET hidden = excluded.hidden, updated_at = excluded.updated_at",
+    ).bind(user.email, r.name, r.hidden, nowIso)),
+    ...v.links.map((r) => env.DB.prepare(
+      "INSERT INTO user_links (user_email, account_name, kind, value, updated_at, removed_at) VALUES (?, ?, ?, ?, ?, ?) "
+      + "ON CONFLICT (user_email, account_name, kind, value) DO UPDATE SET "
+      + "removed_at = excluded.removed_at, updated_at = excluded.updated_at",
+    ).bind(user.email, r.name, r.kind, r.value, nowIso, r.removed ? nowIso : null)),
+  ];
+  await env.DB.batch(stmts);
+  return json({ ok: true, hidden: v.hidden.length, links: v.links.length });
+}
+
 export const SEED_MAX_ROWS = 2000;
 
 // POST /v1/my-accounts/seed {rows} (ACL-2901): первый вход юзера переносит его текущую карту с машины.
