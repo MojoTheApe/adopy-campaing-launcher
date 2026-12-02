@@ -46,6 +46,11 @@ TOKEN_EXPIRED = "mlx_token_expired"
 TOKEN_WORKSPACE = "mlx_token_workspace"
 #: ACL-2821: приложение Multilogin вошло в пространство другого слота — лаунчер отвечает 403.
 WORKSPACE_MISMATCH = "mlx_workspace_mismatch"
+#: ACL-3034: прочий 403 на старте профиля («Wrong permissions» и т. п.) — только на строке аккаунта.
+NO_PERMISSION = "mlx_no_permission"
+NO_PERMISSION_TEMPLATE = ("Multilogin refused to start this profile (no permission). Sign in again in the "
+                          "Multilogin app on this computer; if it repeats, reconnect {ws} with a user that "
+                          "has access to it.")
 
 # ACL-2821: отказ 403 лаунчера не говорит, какая из двух причин настоящая, поэтому
 # текст называет обе (слот B = KLD, слот A = Inhouse; имена слотов подставляются).
@@ -90,6 +95,9 @@ TOKEN_MARGIN_S = 60.0
 def message_for(code: str, instance: str = "") -> str:
     if code == WORKSPACE_MISMATCH and instance:
         return mismatch_message(instance)
+    if code == NO_PERMISSION:
+        slot = (instance or "").strip().upper()
+        return NO_PERMISSION_TEMPLATE.format(ws=_slot_name(slot) if slot in ("A", "B") else "this Multilogin connection")
     return MESSAGES.get(code or "", "")
 
 
@@ -130,7 +138,7 @@ def classify(err: Any, instance: str = "") -> str:
         return TOKEN_EXPIRED
     slot = (instance or "").strip().upper()
     if slot not in ("A", "B"):
-        return ""
+        return NO_PERMISSION if "start profile failed http 403" in low else ""
     status = getattr(err, "status", None) or getattr(err, "status_code", None)
     error_code = str(getattr(err, "error_code", "") or "").upper()
     forbidden = (status == 403 or "http 403" in low or error_code == "FORBIDDEN_REQUEST"
@@ -142,6 +150,10 @@ def classify(err: Any, instance: str = "") -> str:
         # его текст теперь называет обе причины. Состояния «что стартовало раньше»
         # не используем: из 403 причину не узнать.
         return WORKSPACE_MISMATCH if slot == "A" else SESSION_LOST
+    if "start profile failed http 403" in low or (forbidden and "start profile" in low):
+        # ACL-3034: другой 403 старта (например «Wrong permissions») — понятный текст на строке
+        # этого аккаунта; не в BATCH_STOPS: другие аккаунты и слот идут дальше.
+        return NO_PERMISSION
     return ""
 
 

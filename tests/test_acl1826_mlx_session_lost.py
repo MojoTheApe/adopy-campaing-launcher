@@ -83,7 +83,7 @@ def _jwt(claims: dict) -> str:
     ("Start profile failed HTTP 403: Request is not allowed FORBIDDEN_REQUEST", "B", mlx.SESSION_LOST),
     (E403, "A", mlx.WORKSPACE_MISMATCH),                # ACL-2821: слот A тоже узнаётся
     ("Start profile failed HTTP 500: internal error", "B", ""),
-    ("Start profile failed HTTP 403: some other reason", "B", ""),
+    ("Start profile failed HTTP 403: some other reason", "B", mlx.NO_PERMISSION),   # ACL-3034
     ("cant lock profile", "B", ""),
     (PROXY_ERR, "A", mlx.PROXY_AUTH),
     (PROXY_ERR, "B", mlx.PROXY_AUTH),

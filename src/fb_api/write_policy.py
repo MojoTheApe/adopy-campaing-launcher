@@ -748,12 +748,14 @@ def _check_asset_feed(spec: Any, creative: dict, on_ad: bool = False) -> None:
             if isinstance(x, dict) and isinstance(x.get("text"), str) and len(x["text"]) > limit:
                 refuse(f"{kind_name} text is {len(x['text'])} characters long, the limit is {limit}")
     # ACL-2474: Meta принял ленту без основного текста, но с заголовком (живой прогон 08.11, job 893dd606), поэтому
-    # `bodies` можно не давать вовсе. Случаи «основной текст есть, заголовка нет» и «текстов нет совсем» живьём не
-    # проверены - отказ по ним сохранён: `titles` обязателен.
+    # `bodies` можно не давать вовсе. `titles` обязателен.
+    # ACL-3030: без заголовка - ровно один пустой (`[{"text": ""}]`), как Ads Manager шлёт и Meta принял у Instant
+    # Form (ACL-2584); любые другие пустые тексты - отказ.
     if "bodies" in spec and not _is_text_list(spec["bodies"], "bodies", required=True, limit_count=cap):
         refuse(f"bodies must hold 1-{cap} non-empty texts, or be left out")
-    if not _is_text_list(spec.get("titles"), "titles", required=True, limit_count=cap):
-        refuse(f"titles must hold 1-{cap} non-empty texts (a Website ad with several texts and no headline is not verified yet)")
+    if spec.get("titles") != [{"text": ""}] and not _is_text_list(spec.get("titles"), "titles", required=True,
+                                                                  limit_count=cap):
+        refuse(f"titles must hold 1-{cap} non-empty texts, or exactly one empty text when the ad has no headline")
     if "descriptions" in spec and not _is_text_list(spec["descriptions"], "descriptions", required=True,
                                                     limit_count=cap):
         refuse(f"descriptions must hold 1-{cap} non-empty texts")
