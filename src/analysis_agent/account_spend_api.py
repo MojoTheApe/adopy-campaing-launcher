@@ -731,7 +731,8 @@ def _touch_kept_window(account: str) -> None:
 
 
 @contextmanager
-def _session(account: str, *, commands: bool = False, photo: bool = False, preview: bool = False):
+def _session(account: str, *, commands: bool = False, photo: bool = False, preview: bool = False,
+             act_hint: str = ""):
     """Сессия чтения; по её окончании срок простоя оставленного окна идёт с нуля (ACL-2113)."""
     from src.analysis_agent.account_refresh_state import target_activity
 
@@ -743,6 +744,8 @@ def _session(account: str, *, commands: bool = False, photo: bool = False, previ
             extra = {"photo": True} if photo else {}    # ACL-2533: only when set
             if preview:
                 extra["preview"] = True                  # ACL-2791: only when set
+            if act_hint:
+                extra["act_hint"] = act_hint             # ACL-3031: only when set
             with _open_session(account, commands=commands, **extra) as sess:
                 yield sess
     finally:
@@ -750,13 +753,16 @@ def _session(account: str, *, commands: bool = False, photo: bool = False, previ
 
 
 @contextmanager
-def _open_session(account: str, *, commands: bool = False, photo: bool = False, preview: bool = False):
+def _open_session(account: str, *, commands: bool = False, photo: bool = False, preview: bool = False,
+                  act_hint: str = ""):
     """Профиль → вкладка → клиент. `commands=True` (ACL-1800) — клиент с правом
     ТОЛЬКО на правку существующих объектов (статус/бюджет/ставка)."""
     entry = _as._entry_for(account)
     if entry is None:
         raise ApiReadError(f"{account} is not in the account map")
-    raw_act = (getattr(entry, "ad_account_id", "") or "").strip()
+    # ACL-3031: an account added in bulk has no number yet; the tab opens on the cabinet Ads Manager itself named
+    # in this profile (`act_hint`), only to list the cabinets the profile sees. A number in the map always wins.
+    raw_act = (getattr(entry, "ad_account_id", "") or "").strip() or (act_hint or "").strip()
     if not raw_act:
         raise ApiReadError(f"{account} has no ad_account_id in the account map")
     try:
@@ -1157,6 +1163,23 @@ def _split_in_session(sess: _Session, out: "_as.SpendReading", acc: dict) -> Non
         country_split.save_split(split)
     except Exception:  # noqa: BLE001
         log.exception("Could not save the country split of %s", sess.account)
+
+
+def ad_accounts_in_profile(account: str, act_hint: str = "") -> list[dict]:
+    """ACL-3031: the ad accounts this account's own profile sees (/me/adaccounts inside the profile, its proxy).
+
+    Reads only; `act_hint` is the cabinet Ads Manager opened in this profile, used when the map has no number yet.
+    Returns [{"act": "act_<digits>", "name": ...}] in Meta's order. Errors are raised (ApiReadError / GraphStop)."""
+    from src.fb_api.connection import user_started_action
+
+    out: list[dict] = []
+    with user_started_action(), _session(account, act_hint=act_hint) as sess:
+        rows = sess.client.ad_accounts()
+    for row in rows:
+        digits = "".join(ch for ch in str(row.get("account_id") or row.get("id") or "") if ch.isdigit())
+        if digits and all(o["act"] != "act_" + digits for o in out):
+            out.append({"act": "act_" + digits, "name": str(row.get("name") or "")})
+    return out
 
 
 def read_via_api(account: str, date_from: str, date_to: str = "") -> "_as.SpendReading":

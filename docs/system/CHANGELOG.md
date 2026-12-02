@@ -1,5 +1,24 @@
 # System history
 
+## ACL-3036 — Accounts row profile search looks in every Multilogin workspace — 2026-12-01
+
+The profile search on an account row in Accounts used to look only in the Multilogin workspace selected in the Add block (slot A by default), so a profile that lives in the other workspace (for example KLD in slot B) was reported as "not in Multilogin". It now searches both connected slots, shows the hits from both, and saves the slot the profile was found in as the account's Multilogin instance.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2036).
+
+## ACL-3031 — Bulk-added accounts link their profile and ad account — 2026-12-01
+
+After "Add accounts to my map", every added account gets ready to launch by itself, one after another: the Multilogin profile with the same name is found in the catalog and linked; the profile is opened once and its ad accounts are read from inside the profile (its own session and proxy). One ad account is written automatically; several (or an unreadable list) are offered as a choice on that account's line. Each line shows Profile, Ad account and Page; a problem on one account stays on its line. Before this, bulk-added accounts failed to publish with "ad_account_id not mapped in ad_account_map.csv".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2031).
+
+## ACL-3030 — Check plan: no false headline error for one text with a Stories / Reels file — 2026-12-01
+
+The Check plan no longer blocks an ad with one primary text, a Stories / Reels file and no headline: such an
+ad now goes out with one empty headline, as Ads Manager sends it, instead of an empty headline list that the
+write policy refused. The rule "Headline needed: several texts with a Stories / Reels file" now blocks only
+what the publisher refuses itself: a Website ad with several texts, a Stories / Reels file and no headline
+(an Instant Form ad only gets a warning). The in-profile write helper accepts the same single empty headline.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2030).
+
 ## ACL-2517 — Builder lazy video not needed — 2026-12-01
 
 Builder video previews already load no video until Play is clicked (ACL-2662), so the old lazy-video snapshot is dropped; a test locks this in.

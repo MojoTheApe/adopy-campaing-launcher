@@ -226,10 +226,10 @@ RULES: list[dict[str, Any]] = [
        sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("headline_len", "Headline up to 40 characters", WARNING, "client",
        "a longer headline may be cut off", sel=".cb-adtitle-search", level="ad", unit="ad"),
-    _r("feed_texts", "Several texts or a Stories / Reels file: headline", ERROR, "client",
-       "Website ad: a headline-less ad with several texts or a Stories / Reels file is not verified yet, so it is "
-       "blocked: add a headline, or use one text and one file. Instant Form ad: this is only a warning, the ad "
-       "goes out with no headline (Meta shows none)",
+    _r("feed_texts", "Headline needed: several texts with a Stories / Reels file", ERROR, "client",
+       "Website ad: several texts with a Stories / Reels file and no headline are not verified yet, so the ad is "
+       "blocked: add a headline, or use one text. One text with a Stories / Reels file needs no headline. "
+       "Instant Form ad: this is only a warning, the ad goes out with no headline (Meta shows none)",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("primary_len", "Text visible in full (up to 125)", WARNING, "client",
        "after 125 characters the text is folded behind 'See more'",
@@ -315,13 +315,15 @@ def _multi_text(a: dict) -> bool:
 
 
 def _feed_missing_text(a: dict) -> bool:
-    """Объявление пойдёт через asset feed (несколько текстов или вертикальный файл), а заголовка нет.
+    """Несколько текстов с вертикальным файлом, а заголовка нет (размеченная лента ACL-2611 без заголовка).
 
-    write_policy._check_asset_feed всё равно откажет такому фиду до первой записи; правило переносит отказ в Check plan (ACL-2403).
+    Сервер откажет такому Website-объявлению ещё в плане; правило переносит отказ в Check plan (ACL-2403).
     ACL-2474: без основного текста, но с заголовком Meta принимает (живой прогон 08.11) - это предупреждение `primary_text`.
-    Случаи «текст есть, заголовка нет» и «текстов нет совсем» живьём не проверены, отказ по ним сохранён.
     """
-    if not (_multi_text(a) or _s(a.get("vertical_file"))):
+    # ACL-3030: только то, что отказывает сервер (`creator` - проверка текстов объявления): несколько текстов И
+    # вертикальный файл. Один текст с вертикальным файлом или несколько текстов без него уходят с одним пустым
+    # заголовком, как у Ads Manager (`feed_spec`).
+    if not (_multi_text(a) and _s(a.get("vertical_file"))):
         return False
     has_title = bool(_s(a.get("headline"))) or bool(_distinct(a.get("headlines")))
     return not has_title
