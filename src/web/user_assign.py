@@ -289,7 +289,11 @@ def resolve_lines(
                 # «название, страна» — явное «новый аккаунт»: существующим он считается только при точном совпадении
                 # имени с картой этой машины (без учёта регистра). Общий список и часть имени не в счёт (ревью ACL-2945).
                 exact = [n for n in account_map if name_key(n) == name_key(add["name"])]
-                candidates, partial = exact[:1], False
+                if not exact:
+                    # ACL-3052: книжное имя `FacebookMKTOBFLJ33` — это тот же аккаунт, что `KLD_BFL_J33` в карте
+                    # (явное правило имён); одно такое совпадение — «уже в карте», а не второй аккаунт
+                    exact = _rule_names(add["name"], account_map)
+                candidates, partial = (exact[:1] if len(exact) == 1 else exact), False
             elif add and not add.get("error"):
                 candidates, partial, _ = match(add["name"])
         if len(candidates) > 1:
@@ -314,6 +318,14 @@ def resolve_lines(
             _resolve_new_account(res, add, account_map, by_act, seen, normalise, line, link_countries)
         out.append(res)
     return out
+
+
+def _rule_names(name: str, account_map: Mapping[str, Any]) -> list[str]:
+    """ACL-3052: названия карты, равные `name` по явному правилу имён (config/account_name_rules.json)."""
+    from src.analysis_agent.account_names import rule_split
+
+    hit = rule_split(name)
+    return sorted(n for n in account_map if hit and rule_split(n) == hit) if hit else []
 
 
 def _resolve_new_account(res: dict, add: dict, account_map, by_act, seen, normalise, line: str,
