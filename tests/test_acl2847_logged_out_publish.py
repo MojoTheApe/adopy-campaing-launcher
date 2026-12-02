@@ -207,3 +207,18 @@ def test_the_page_script_says_why_when_publish_cannot_go_on():
     assert "cbReviewFailed" in html                                 # a review that cannot open says so
     block = html[html.index("var run = cbPublishRun(model.opts.onProgress"):]
     assert re.search(r"if \(!run\) \{\s*//[^\n]*\n\s*aclAlert\(", block[:400])   # no silent return in Confirm
+
+
+def test_acl3050_a_checkpoint_tab_hold_ends_like_the_login_one_when_open_sees_a_healthy_page(rig):
+    checkpoint = "https://www.facebook.com/checkpoint/1501092823525282/"
+    _open(rig, "A", [(checkpoint, "Facebook")])
+    warm_api.note_tab_lock("A")
+    assert blocks.is_held("key-A")
+    rig["A"] = [(ADS_URL, "Ads Manager")]           # solved in the profile; Open profile again
+    warm_api.note_tab_lock("A")
+    assert not blocks.is_held("key-A")
+    rig["A"] = [(checkpoint, "Facebook")]
+    warm_api.note_tab_lock("A")
+    rig["A"] = []                                    # no answer is not "healthy"
+    warm_api.note_tab_lock("A")
+    assert blocks.is_held("key-A")

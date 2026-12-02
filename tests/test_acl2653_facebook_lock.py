@@ -531,3 +531,53 @@ def test_open_profile_passes_the_tab_title_and_local_targets_read_it(monkeypatch
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda self, req, timeout=None: Resp())
     assert warm.local_page_targets(9222) == [(LOGIN_URL, "Log in to Facebook")]
     assert warm.local_page_urls(9222) == [LOGIN_URL]
+
+
+# ───────── ACL-3050: the lock ends once the checkpoint tab is gone ─────────
+
+ADS_URL = "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=1"
+
+
+def _tab_look(monkeypatch, urls):
+    from src.web import warm_api
+
+    monkeypatch.setattr(warm_api, "_profile_id", lambda label: "pid")
+    monkeypatch.setattr(account_spend, "_profile_key", lambda label, *a, **k: KEY)
+    return warm_api.note_tab_lock(LABEL, urls=urls)
+
+
+def test_acl3050_open_on_healthy_tabs_ends_a_tab_seen_lock(monkeypatch):
+    assert _tab_look(monkeypatch, [(CHECKPOINT_URL, "Facebook")]) is True
+    assert blocks.is_person_lock(blocks.hold_of(KEY))
+    # The person solved it (or published by hand); the robot's old checkpoint tab is gone.
+    assert _tab_look(monkeypatch, [("about:blank", ""), (ADS_URL, "Ads Manager")]) is False
+    assert not blocks.is_held(KEY)
+
+
+def test_acl3050_a_tab_still_on_the_checkpoint_keeps_the_lock_and_its_first_date(monkeypatch):
+    _tab_look(monkeypatch, [(CHECKPOINT_URL, "Facebook")])
+    first = blocks.hold_of(KEY)["at"]
+    assert _tab_look(monkeypatch, [(ADS_URL, ""), (CHECKPOINT_URL, "Facebook")]) is True
+    assert blocks.hold_of(KEY)["at"] == first
+
+
+def test_acl3050_an_unreadable_profile_keeps_the_lock(monkeypatch):
+    _tab_look(monkeypatch, [(CHECKPOINT_URL, "Facebook")])
+    assert _tab_look(monkeypatch, []) is False
+    assert blocks.is_held(KEY)
+
+
+@pytest.mark.parametrize("stop_cls,code,sub", [("AuthRequired", 31, 3858385), ("Checkpoint", 190, 459)])
+def test_acl3050_a_hold_with_a_graph_code_is_not_lifted_by_the_tab_look(monkeypatch, stop_cls, code, sub):
+    from src.fb_api import graph
+
+    stop = getattr(graph, stop_cls)("synthetic", code=code, subcode=sub)
+    assert blocks.note_stop(KEY, LABEL, stop, "Publish")
+    _tab_look(monkeypatch, [(ADS_URL, "Ads Manager")])
+    assert blocks.hold_of(KEY)["code"] == code
+
+
+def test_acl3050_automatic_work_still_never_lifts_the_lock(monkeypatch):
+    _tab_look(monkeypatch, [(CHECKPOINT_URL, "Facebook")])
+    assert ar._held_blocks(LABEL, "schedule:2026-11-16/08:00") and ar._held_blocks(LABEL, "attention")
+    assert blocks.is_held(KEY)
