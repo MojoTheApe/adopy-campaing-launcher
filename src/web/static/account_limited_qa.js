@@ -44,7 +44,69 @@
 
     function say(text, bad) { msg.textContent = text || ''; msg.classList.toggle('cb-lqa-bad', !!bad); }
 
+    // Keitaro: появляется, когда лендинги готовы. Ссылки сервер берёт из своей записи, отсюда уходят бренд и домен.
+    var kt = panel.querySelector('[data-keitaro]');
+    var ktBrand = panel.querySelector('[data-keitaro-brand]');
+    var ktDomain = panel.querySelector('[data-keitaro-domain]');
+    var ktGo = panel.querySelector('[data-keitaro-go]');
+    var ktMsg = panel.querySelector('[data-keitaro-msg]');
+    var ktOut = panel.querySelector('[data-keitaro-result]');
+    var ktRecord = null;
+    var domainsFor = null;
+    var assetDefault = '';
+
+    function ktSay(text, bad) { ktMsg.textContent = text || ''; ktMsg.classList.toggle('cb-lqa-bad', !!bad); }
+    function readJson(r) { return r.json().then(function (d) { return [r.ok, d]; }); }
+
+    function loadDomains(requesterId) {
+      if (!requesterId || domainsFor === requesterId) return;
+      domainsFor = requesterId;
+      while (ktDomain.options.length > 1) ktDomain.remove(1);
+      fetch('/api/keitaro/domains?requester_id=' + encodeURIComponent(requesterId)).then(readJson).then(function (x) {
+        if (domainsFor !== requesterId) return;
+        if (!x[0]) { domainsFor = null; ktSay(x[1].error || 'Could not load the tracking domains.', true); return; }
+        (x[1].domains || []).forEach(function (d) { var o = el('option', null, d.name); o.value = d.id; ktDomain.appendChild(o); });
+        ktSay(x[1].domains.length ? '' : 'No active tracking domains for this manager.', !x[1].domains.length);
+      }).catch(function () { domainsFor = null; ktSay('Could not load the tracking domains.', true); });
+    }
+
+    function paintKeitaro(rec) {
+      var ready = !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
+      if (!ktRecord || !rec || ktRecord.request_id !== rec.request_id) ktSay('');
+      ktRecord = ready ? rec : null;
+      kt.hidden = !ready;
+      ktOut.replaceChildren();
+      if (!ready) return;
+      var done = rec.keitaro;
+      ktBrand.disabled = ktDomain.disabled = ktGo.disabled = !!done;
+      if (done) {
+        var a = el('a', null, done.tracking_url);
+        a.href = /^https:\/\//i.test(done.tracking_url) ? done.tracking_url : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        ktOut.appendChild(a);
+        ktOut.appendChild(el('div', null, done.name));
+        return;
+      }
+      if (!ktBrand.value) ktBrand.value = assetDefault;
+      loadDomains(rec.requester_id);
+    }
+
+    ktGo.addEventListener('click', function () {
+      if (!ktRecord) return;
+      if (!ktBrand.value.trim() || !ktDomain.value) { ktSay('Enter the asset and choose a tracking domain.', true); return; }
+      ktGo.disabled = true; ktSay('Creating…');
+      fetch('/api/limited-qa/requests/' + encodeURIComponent(ktRecord.request_id) + '/tracking-link', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({brand: ktBrand.value, domain_id: ktDomain.value})})
+        .then(readJson)
+        .then(function (x) {
+          if (x[0]) { ktSay('Tracking link created.'); paintKeitaro(x[1]); }
+          else { ktSay(x[1].error || 'Could not create the tracking link.', true); ktGo.disabled = false; }
+        })
+        .catch(function () { ktSay('Could not create the tracking link.', true); ktGo.disabled = false; });
+    });
+
     function paint(rec) {
+      paintKeitaro(rec);
       out.replaceChildren();
       if (!rec) return;
       out.appendChild(el('div', null, (LABEL[rec.status] || rec.status) + ' · ' + rec.target_domain + ' · ' + rec.country));
@@ -80,6 +142,8 @@
       // Источники — лендинги, уже выбранные на аккаунте; руками можно дописать любые.
       var body = new FormData(); body.append('account_label', account); body.append('op', 'get');
       fetch('/api/account-landings', {method: 'POST', body: body}).then(function (r) { return r.json(); }).then(function (d) {
+        assetDefault = (((d && d.landings) || []).map(function (l) { return l.asset; }).filter(Boolean))[0] || '';
+        if (!ktBrand.value && !ktBrand.disabled) ktBrand.value = assetDefault;
         if (urls.value.trim()) return;
         urls.value = ((d && d.landings) || []).map(function (l) { return l.url; }).filter(Boolean).join('\n');
       }).catch(function () {});

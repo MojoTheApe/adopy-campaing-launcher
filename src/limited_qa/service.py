@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from config.paths import get_local_config_dir, machine_file_lock
+from src.keitaro import client as keitaro
 from src.limited_qa import client
 
 STORE_NAME = "limited_qa_requests.json"
@@ -118,6 +119,43 @@ def _after_post(request_id: str, reply: client.Reply) -> dict[str, Any]:
                        completed_at=_now())
     # 503 and anything unexpected: same identity, reconcile later.
     return _update(request_id, error="The service is temporarily unavailable; will retry safely.")
+
+
+# ----------------------------------------------------------------- keitaro --
+
+_keitaro_busy: set[str] = set()
+
+
+def create_tracking_link(request_id: str, brand: Any, domain_id: Any) -> dict[str, Any]:
+    """Офферы + кампания в Keitaro по готовым лендингам запроса. Всё, кроме бренда и домена, берётся из записи:
+    ссылки из браузера не принимаются. Один запрос — одна кампания."""
+    rec = get(request_id)
+    if not rec:
+        raise keitaro.ValidationError("Request not found.")
+    if rec.get("keitaro"):
+        return rec
+    if rec.get("status") not in ("succeeded", "mixed") or not rec.get("result_urls"):
+        raise keitaro.ValidationError("The landing pages are not ready yet.")
+    try:
+        domain = int(domain_id)
+    except (TypeError, ValueError):
+        raise keitaro.ValidationError("Choose a tracking domain.") from None
+    body = rec.get("body") or {}
+    code, region, language = keitaro.geo_for(body.get("country"))
+    name = keitaro.offer_name(body.get("requester_id"), region, body.get("facebook_account"), language, brand, code)
+    with _lock:
+        if request_id in _keitaro_busy:
+            raise keitaro.ValidationError("The tracking link is already being created.")
+        _keitaro_busy.add(request_id)
+    try:
+        done = (get(request_id) or {}).get("keitaro")
+        if done:
+            return get(request_id)
+        out = keitaro.create_tracking_link(body.get("requester_id"), region, name, rec["result_urls"],
+                                           body.get("facebook_account"), domain)
+        return _update(request_id, keitaro={**out, "name": name})
+    finally:
+        _keitaro_busy.discard(request_id)
 
 
 # ----------------------------------------------------------------- refresh --

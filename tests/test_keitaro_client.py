@@ -70,7 +70,8 @@ def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
 
     monkeypatch.setattr(k, "_call", fake)
     out = k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
-    assert out == {"offer_id": 111, "campaign_id": 222, "alias": "AbCd1234", "tracking_url": "https://tkr.t.example/AbCd1234"}
+    assert out == {"offer_id": 111, "offer_ids": [111], "campaign_id": 222, "alias": "AbCd1234",
+                   "tracking_url": "https://tkr.t.example/AbCd1234"}
     posts = [c for c in calls if c[0] == "POST"]
     assert [p[1] for p in posts] == ["/offers", "/campaigns", "/streams"]
     assert posts[1][2]["traffic_source_id"] == 5 and posts[2][2]["offers"][0]["offer_id"] == 111
@@ -100,6 +101,33 @@ def test_failed_campaign_rolls_back_the_offer(monkeypatch):
     with pytest.raises(k.KeitaroError):
         k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
     assert ("PUT", "/offers/111") in calls and not [c for c in calls if c[0] == "DELETE"]
+
+
+def test_several_landings_become_offers_with_equal_shares_in_one_stream(monkeypatch):
+    posts = []
+
+    def fake(method, path, *, params=None, body=None):
+        if path == "/domains":
+            return [{"id": 230, "name": "t.example", "group_id": 9, "state": "active", "network_status": "active"}]
+        if path in ("/affiliate_networks", "/traffic_sources"):
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        posts.append((path, body))
+        return {"id": 100 + len(posts)}
+
+    monkeypatch.setattr(k, "_call", fake)
+    urls = [f"https://lp.example/{i}" for i in range(3)]
+    out = k.create_tracking_link("4006", "LATAM", "Name", urls, "Doc533", 230)
+    assert [p[0] for p in posts] == ["/offers", "/offers", "/offers", "/campaigns", "/streams"]
+    assert [p[1]["name"] for p in posts[:4]] == ["Name", "Name v2", "Name v3", "Name"]
+    assert [(o["offer_id"], o["share"]) for o in posts[4][1]["offers"]] == [(101, 34), (102, 33), (103, 33)]
+    assert out["offer_ids"] == [101, 102, 103]
+
+
+def test_builder_country_gives_geo_region_and_default_language():
+    assert k.geo_for("Ecuador") == ("EC", "LATAM", "ES")
+    assert k.geo_for("UAE") == ("AE", "GCC", "AR") and k.geo_for("sa") == ("SA", "GCC", "AR")
+    with pytest.raises(k.ValidationError):
+        k.geo_for("Atlantis")
 
 
 def test_error_text_carries_keitaro_details(monkeypatch):

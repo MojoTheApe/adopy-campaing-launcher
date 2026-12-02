@@ -13,8 +13,9 @@ from typing import Any
 
 MAX_LANDINGS = 3
 _LOCK = threading.Lock()
-#: Что из карточки JCloud запоминаем. Остальное (шаблон, язык) — для показа в списке.
-KEEP = ("id", "title", "url", "domain", "path", "template", "language")
+#: Что из карточки JCloud запоминаем. Остальное (шаблон, язык) — для показа в списке;
+#: asset — название ассета из фильтра поиска, идёт «брендом» в имя Keitaro.
+KEEP = ("id", "title", "url", "domain", "path", "template", "language", "asset")
 
 
 def even_split(n: int) -> list[int]:

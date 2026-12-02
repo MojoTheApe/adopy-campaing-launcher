@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from src.analysis_agent.country_names import COUNTRY_CODES
+
 URL_ENV = "KEITARO_API_URL"
 KEY_ENV = "KEITARO_API_KEY"
 TIMEOUT_S = 30
@@ -160,12 +162,39 @@ def campaign_body(requester_id: Any, name: str, domain_id: int, traffic_source_i
     }
 
 
-def stream_body(campaign_id: int, offer_id: int) -> dict[str, Any]:
+def equal_shares(count: int) -> list[int]:
+    """Доли поровну, в сумме ровно 100 (остаток уходит первым офферам)."""
+    base, extra = divmod(100, count)
+    return [base + (1 if i < extra else 0) for i in range(count)]
+
+
+def stream_body(campaign_id: int, offer_ids: Any) -> dict[str, Any]:
+    ids = [int(i) for i in (offer_ids if isinstance(offer_ids, (list, tuple)) else [offer_ids])]
+    shares = equal_shares(len(ids))
     return {
         "campaign_id": int(campaign_id), "type": "regular", "name": "Flow 1", "schema": "landings",
         "action_type": "http", "weight": 100, "collect_clicks": True, "state": "active",
-        "offer_selection": "before_click", "offers": [{"offer_id": int(offer_id), "share": 100, "state": "active"}],
+        "offer_selection": "before_click",
+        "offers": [{"offer_id": i, "share": s, "state": "active"} for i, s in zip(ids, shares)],
     }
+
+
+LANGUAGE_BY_REGION = {"GCC": "AR", "LATAM": "ES"}  # язык по умолчанию в билдере: арабский для GCC, испанский для Latam
+
+
+GCC_CODES = {"AE", "SA", "KW", "QA", "BH", "OM"}
+
+
+def geo_for(country: Any) -> tuple[str, str, str]:
+    """Страна билдера (название или ISO-2) -> (код гео, регион, язык по умолчанию)."""
+    text = " ".join(str(country or "").split())
+    code = COUNTRY_CODES.get(text.lower()) or {"uae": "AE", "ksa": "SA"}.get(text.lower())
+    if not code and len(text) == 2 and text.upper() in set(COUNTRY_CODES.values()):
+        code = text.upper()
+    if not code:
+        raise ValidationError(f"Unknown country for the Keitaro name: {text or 'empty'}.")
+    region = "GCC" if code in GCC_CODES else "LATAM"
+    return code, region, LANGUAGE_BY_REGION[region]
 
 
 # --------------------------------------------------------------------- HTTP --
@@ -232,18 +261,26 @@ def remove(kind: str, object_id: int) -> None:
     _call("PUT", f"/{kind}/{int(object_id)}", body={"name": f"zz-removed-{int(object_id)}", "state": "deleted"})
 
 
-def create_tracking_link(requester_id: Any, region: str, name: str, landing_url: Any, account: Any,
+def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls: Any, account: Any,
                          domain_id: int) -> dict[str, Any]:
-    """Оффер -> кампания -> поток. Возвращает ссылку кампании на выбранном трекинговом домене."""
+    """Офферы (по одному на лендинг) -> кампания -> один поток с равными долями.
+    Возвращает ссылку кампании на выбранном трекинговом домене."""
     m = manager(requester_id)
+    urls = [landing_urls] if isinstance(landing_urls, str) else list(landing_urls or [])
+    if not urls or len(urls) > 10:
+        raise ValidationError("Send between 1 and 10 landing links.")
+    bodies = [offer_body(m["id"], region, name if i == 0 else f"{name} v{i + 1}", u, account)
+              for i, u in enumerate(urls)]  # у офферов имена уникальны, у кампании — имя первого
     domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"])}
     if int(domain_id) not in domains:
         raise ValidationError("Choose a tracking domain from this manager's group.")
     source = traffic_source_id(m["id"], region)
-    offer = _call("POST", "/offers", body=offer_body(m["id"], region, name, landing_url, account))
+    offers: list[dict[str, Any]] = []
     campaign = None
     alias = new_alias()
     try:
+        for body in bodies:
+            offers.append(_call("POST", "/offers", body=body))
         for attempt in range(3):  # алиас случайный: при совпадении с чужим берём другой
             try:
                 campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source, alias))
@@ -252,15 +289,15 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_url:
                 if attempt == 2 or "alias" not in str(exc).lower():
                     raise
                 alias = new_alias()
-        _call("POST", "/streams", body=stream_body(campaign["id"], offer["id"]))
+        _call("POST", "/streams", body=stream_body(campaign["id"], [o["id"] for o in offers]))
     except Exception:
         # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку
-        for kind, oid in ([("campaigns", campaign["id"])] if campaign else []) + [("offers", offer["id"])]:
+        for kind, oid in ([("campaigns", campaign["id"])] if campaign else []) + [("offers", o["id"]) for o in offers]:
             try:
                 remove(kind, oid)
             except Exception:  # noqa: BLE001 — откат best effort
                 pass
         raise
     final_alias = campaign.get("alias") or alias
-    return {"offer_id": offer["id"], "campaign_id": campaign["id"], "alias": final_alias,
-            "tracking_url": f"https://{domains[int(domain_id)]}/{final_alias}"}
+    return {"offer_id": offers[0]["id"], "offer_ids": [o["id"] for o in offers], "campaign_id": campaign["id"],
+            "alias": final_alias, "tracking_url": f"https://{domains[int(domain_id)]}/{final_alias}"}

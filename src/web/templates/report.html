@@ -5717,6 +5717,22 @@ function dashRefreshUpdateCheck() {
               <span class="cb-field-status" data-lqa-msg></span>
             </div>
             <div class="cb-lqa-result" data-lqa-result></div>
+            {# Keitaro: офферы по готовым лендингам + одна кампания = трекинговая ссылка #}
+            <div data-keitaro hidden>
+              <div class="cb-lqa-field">
+                <label>Asset (as named in JCloud)</label>
+                <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
+              </div>
+              <div class="cb-lqa-field">
+                <label>Tracking domain</label>
+                <select class="cb-input" data-keitaro-domain><option value="">Choose…</option></select>
+              </div>
+              <div class="cb-landings-actions">
+                <button type="button" class="cb-field-save-btn" data-keitaro-go>Create tracking link</button>
+                <span class="cb-field-status" data-keitaro-msg></span>
+              </div>
+              <div class="cb-lqa-result" data-keitaro-result></div>
+            </div>
           </div>
           <div data-landings-search hidden>
             <div class="cb-landing-search-row">

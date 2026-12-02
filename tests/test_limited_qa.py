@@ -194,6 +194,30 @@ def test_paused_and_unknown_stay_pollable(env):
     assert service.refresh(rec["request_id"])["status"] == "paused"
 
 
+# ── Keitaro по готовым лендингам ──────────────────────────────────────────────
+
+def test_tracking_link_uses_only_the_stored_record_and_is_created_once(env, monkeypatch):
+    calls, script = env
+    script["post"].append(FakeResp(202, RUNNING))
+    rid = submit()["request_id"]
+    with pytest.raises(service.keitaro.ValidationError):  # лендинги ещё не готовы
+        service.create_tracking_link(rid, "Brand", 230)
+    script["get"].append(FakeResp(200, {"status": "succeeded", "result_urls": ["https://domain.com/a"]}))
+    service.refresh(rid)
+    made = []
+
+    def fake(requester_id, region, name, urls, account, domain_id):
+        made.append((requester_id, region, name, urls, account, domain_id))
+        return {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "x", "tracking_url": "https://t.example/x"}
+
+    monkeypatch.setattr(service.keitaro, "create_tracking_link", fake)
+    rec = service.create_tracking_link(rid, "Amazon", "230")
+    name = "Facebook_JS_LATAM - Global - FacebookMKTO1 - All Brands - ES - Amazon - MX - All"
+    assert made == [("1106", "LATAM", name, ["https://domain.com/a"], "MKTO1", 230)]
+    assert rec["keitaro"]["tracking_url"] == "https://t.example/x" and rec["keitaro"]["name"] == name
+    assert service.create_tracking_link(rid, "Other", 230)["keitaro"]["name"] == name and len(made) == 1
+
+
 # ── secrets ───────────────────────────────────────────────────────────────────
 
 def test_token_never_lands_in_store_or_errors(env, tmp_path):

@@ -4,10 +4,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
+from src.keitaro import client as keitaro
 from src.limited_qa import client, service
 
 router = APIRouter()
@@ -15,7 +16,7 @@ _templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 _log = logging.getLogger(__name__)
 
 _PUBLIC = ("request_id", "status", "jira_status", "dispatch_state", "result_urls", "result_items",
-           "error", "created_local", "completed_at")
+           "error", "created_local", "completed_at", "keitaro")
 
 
 def _public(rec: dict) -> dict:
@@ -34,6 +35,31 @@ def limited_qa_page(request: Request):
 @router.get("/api/limited-qa/managers")
 def list_managers():
     return {"managers": [{"id": k, "name": v} for k, v in sorted(client.CAMPAIGN_MANAGERS.items(), key=lambda kv: kv[1])]}
+
+
+def _keitaro_error(exc: Exception) -> JSONResponse:
+    status = 400 if isinstance(exc, keitaro.ValidationError) else 503 if isinstance(exc, keitaro.NotConfigured) else 502
+    return JSONResponse({"error": str(exc)}, status_code=status)
+
+
+@router.get("/api/keitaro/domains")
+def tracking_domains(requester_id: str = ""):
+    try:
+        return {"domains": keitaro.list_tracking_domains(requester_id)}
+    except (keitaro.ValidationError, keitaro.KeitaroError) as exc:
+        return _keitaro_error(exc)
+
+
+@router.post("/api/limited-qa/requests/{request_id}/tracking-link")
+def create_tracking_link(request_id: str, data: dict = Body(...)):
+    try:
+        rid = client.normalize_request_id(request_id)
+    except client.ValidationError:
+        return JSONResponse({"error": "Invalid request id."}, status_code=400)
+    try:
+        return _public(service.create_tracking_link(rid, data.get("brand"), data.get("domain_id")))
+    except (keitaro.ValidationError, keitaro.KeitaroError) as exc:
+        return _keitaro_error(exc)
 
 
 @router.get("/api/limited-qa/requests")
