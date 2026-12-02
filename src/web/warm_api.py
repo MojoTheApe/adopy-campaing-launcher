@@ -535,7 +535,9 @@ def note_tab_lock(label: str, *, urls=None, action: str = "Open profile") -> boo
     Reads only the tab addresses and titles from the profile's local debugging port; no Graph call, no navigation.
     Writes a hold (person-level, no Graph code) and returns True. This also covers a profile the owner opened by hand
     or that fell to the login page while it stayed open. When the tabs are readable and none is a lock any more, a
-    login-page hold ends (the person logged in): the next Publish goes on without a separate Retry."""
+    login-page hold ends (the person logged in): the next Publish goes on without a separate Retry.
+    ACL-3050: the same for a checkpoint hold seen on a page (no Graph code): the person solved it, the row clears.
+    A hold with a Graph code (31 "confirm this account", 190/459/464) is not the tab's to lift."""
     try:
         from src.analysis_agent import account_spend
         from src.fb_api import account_blocks
@@ -550,8 +552,9 @@ def note_tab_lock(label: str, *, urls=None, action: str = "Open profile") -> boo
         found = any([account_blocks.note_tab_url(key, label, u, action, t) for u, t in pairs])
         if not found and pairs:
             held = account_blocks.hold_of(key)
-            if held and held.get("kind") == "checkpoint" and held.get("page") == "login":
-                account_blocks.clear(key, "relogin", kind="checkpoint")
+            if held and held.get("kind") == "checkpoint" and held.get("code") is None:
+                by = "relogin" if held.get("page") == "login" else "tab_clear"
+                account_blocks.clear(key, by, kind="checkpoint")
         return found
     except Exception:  # noqa: BLE001 - the open already worked; a failed look is only "not detected"
         log.debug("The profile tab was not checked for a Facebook lock", exc_info=True)

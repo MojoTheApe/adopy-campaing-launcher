@@ -397,8 +397,30 @@ def place_countries(names: list[str], sync_hidden: list[str] | None = None, done
     return out
 
 
-def _place_and_remember(out: dict, names: list[str], sync_hidden: list[str], state: dict, etag: str) -> None:
-    """Расстановка стран после синхронизации: результат в ответ, обработанные ключи в файл состояния."""
+def _settings_step(http: Http, key: str, sync_hidden: list[str]) -> dict:
+    """ACL-3040: сверка скрытий и привязок юзера с хабом. Не бросает; нет ответа — ничего не меняется."""
+    try:
+        from src.web import user_settings
+
+        return user_settings.sync(http, key, _email_of(key), sync_hidden)
+    except Exception:  # noqa: BLE001
+        log.info("User settings step failed.")
+        return {"changed": False, "touched": [], "status": "error"}
+
+
+def _place_and_remember(out: dict, names: list[str], sync_hidden: list[str], state: dict, etag: str,
+                        settings: "dict | None" = None) -> None:
+    """Расстановка стран после синхронизации: результат в ответ, обработанные ключи в файл состояния.
+
+    ACL-3040: аккаунты, про которые хаб уже хранит привязки (в том числе снятые), по назначению
+    не ставятся: иначе страна, убранная юзером на другой машине, вернулась бы здесь."""
+    if settings:
+        if settings.get("changed"):
+            out["changed"] = True
+        from src.web.user_assign import name_key
+
+        known = [name_key(n) for n in settings.get("touched") or []]
+        state = {**state, "placed": [*state["placed"], *known]}
     placement = place_countries(names, sync_hidden, state["placed"])
     if placement["placed"]:
         out["placed"] = len(placement["placed"])
@@ -465,7 +487,8 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
     if status == 304:
         # ACL-2950: страны ставим и когда список не менялся: так подтягиваются аккаунты, синхронизированные раньше
         out = {"ok": True, "status": "not_modified", "changed": False}
-        _place_and_remember(out, state["names"], state["sync_hidden"], state, state["etag"])
+        settings = _settings_step(http, key, state["sync_hidden"])
+        _place_and_remember(out, state["names"], state["sync_hidden"], state, state["etag"], settings)
         return out
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
         log.info("User accounts: hub answered %s.", status)
@@ -495,7 +518,8 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
     _save_state(result["names"], str(hdrs.get("etag") or ""), sync_hidden=result["sync_hidden"])
     out = {"ok": True, "status": "updated", "changed": result["changed"],
            "hidden": len(result["hidden"]), "shown": len(result["shown"])}
-    _place_and_remember(out, result["names"], result["sync_hidden"], state, str(hdrs.get("etag") or ""))
+    settings = _settings_step(http, key, result["sync_hidden"])
+    _place_and_remember(out, result["names"], result["sync_hidden"], state, str(hdrs.get("etag") or ""), settings)
     if seeded:
         out["seeded"] = seeded
     return out
