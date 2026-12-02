@@ -133,7 +133,8 @@ def test_long_own_headline_of_ad_two_is_ignored_by_the_audit():
 
 
 def test_several_texts_of_ad_two_need_no_headline_of_its_own():
-    inp = _two_ads(bodies=["a", "b"], headline="", headlines=[])
+    # ACL-3030: the rule is about several texts WITH a Stories / Reels file.
+    inp = _two_ads(bodies=["a", "b"], vertical_file="v.png", headline="", headlines=[])
     inp["ads"][0].update(headline="Head", headlines=["Head"])
     assert _verdict(inp, "feed_texts")["status"] == "ok"
     inp["ads"][0].update(headline="", headlines=[])
