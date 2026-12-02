@@ -4478,6 +4478,93 @@ async def api_user_assign_local_add(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "added": added, "results": results})
 
 
+def _bulk_ready_row(name: str) -> "dict | None":
+    """ACL-3031: строка карты этой машины по названию (без учёта регистра) — или None."""
+    import csv as _csv
+
+    path = Path(get_ad_account_map_path())
+    if not path.is_file():
+        return None
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for row in _csv.DictReader(f):
+            if (row.get("account_name") or "").strip().lower() == name.strip().lower():
+                return row
+    return None
+
+
+def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
+    """ACL-3031: профили каталога Multilogin с этим названием во всех подключённых слотах. Ничего не открывает."""
+    import requests as _req
+
+    found: list[dict] = []
+    errors: list[str] = []
+    asked = 0
+    for inst in ("A", "B"):
+        token = (os.environ.get(f"MULTILOGIN_AUTOMATION_TOKEN_{inst}") or "").strip()
+        if not token:
+            continue
+        asked += 1
+        headers = {"Accept": "application/json", "Content-Type": "application/json",
+                   "Authorization": f"Bearer {token}"}
+        profiles, error = _mlx_search_all(_req, headers, name)
+        if error:
+            label = mlx_instance_labels().get(inst, inst)
+            errors.append(f"{label}: " + ("the token has expired, sign in again" if error.startswith("HTTP 401")
+                                          else _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", error)).strip()[:160]))
+        found += [{**p, "instance": inst} for p in profiles]
+    if not asked:
+        return [], "Multilogin is not connected on this computer"
+    return found, "; ".join(errors)
+
+
+async def _bulk_ready_patch(name: str, fields: dict) -> "tuple[bool, str]":
+    resp = await account_map_patch(_JsonBody({"account_name": name, **fields}))
+    body = json.loads(resp.body)
+    return (resp.status_code == 200 and bool(body.get("ok"))), str(body.get("error") or "")
+
+
+def _bulk_ready_open(profile_id: str, folder_id: str, instance: str, label: str) -> "tuple[bool, str]":
+    from src.analysis_agent import account_spend
+
+    pending = _OPEN_INFLIGHT.get(profile_id)
+    if pending is not None and not pending.done():
+        return False, OPEN_ALREADY_MESSAGE
+    with user_started_action():      # the person pressed Add
+        return account_spend.open_profile_for_automation(profile_id, folder_id, instance, label)
+
+
+def _bulk_ready_list(name: str, act_hint: str) -> list[dict]:
+    from src.analysis_agent import account_spend_api
+
+    return account_spend_api.ad_accounts_in_profile(name, act_hint)
+
+
+def _bulk_ready_steps():
+    from src.analysis_agent import account_spend
+    from src.web import bulk_ready
+
+    return bulk_ready.Steps(search=_bulk_ready_search, patch=_bulk_ready_patch, open_profile=_bulk_ready_open,
+                            read_default=account_spend.read_ad_account, list_accounts=_bulk_ready_list)
+
+
+@app.post("/api/user-assign/local-ready")
+async def api_user_assign_local_ready(request: Request) -> JSONResponse:
+    """ACL-3031: одно добавленное аккаунт-название готовится к запуску — профиль по названию, кабинет изнутри
+    профиля, готовность для его строки. Страница зовёт аккаунты по одному, друг за другом, один раз после Add."""
+    from src.web import bulk_ready
+
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    name = " ".join(str(data.get("account_name") or "").split())
+    if not name:
+        return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
+    choice = data.get("choice") if isinstance(data.get("choice"), dict) else None
+    result = await bulk_ready.prepare(name, _bulk_ready_row, _bulk_ready_steps(), choice)
+    return JSONResponse({"ok": True, **result})
+
+
 @app.post("/api/user-assign/send")
 async def api_user_assign_send(request: Request) -> JSONResponse:
     """Заново разбирает строки на сервере и шлёт в хаб только `found` — браузеру строки не доверяем.
@@ -8537,22 +8624,40 @@ async def multilogin_save_token(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "instance": instance, "env_key": env_key})
 
 
-def _slot_work_busy() -> int:
-    """Work that needs the Multilogin connections: campaign jobs, held profile
-    slots, and profile warm-ups (manual or automatic). Returns a rough count."""
-    from src.web.publish_jobs import active_job_count, profile_slots_held
+def _slot_work(instance: str) -> tuple[list[str], list[str]]:
+    """Работа только этого слота: (что идёт — с именами, аккаунты с оставленным окном).
 
-    n = active_job_count()
+    Задания и прогрев другого слота выход не держат. Оставленное окно — не причина
+    отказа: выход сам его закрывает (`_close_slot_windows`).
+    """
+    from src.fb_api import mlx_session
+    from src.web.publish_jobs import slot_work
+
+    busy, kept = slot_work(instance)
     try:
         from src.web import warm_api
 
-        n += warm_api.running_job_count()
+        busy += [f"{label} (profile warm-up)" for label in warm_api.running_labels()
+                 if mlx_session.instance_of(label) == instance]
     except Exception:
         pass
-    # ACL-2668: оставленное открытым окно — открытый профиль на этом подключении, считаем его.
-    if not n and profile_slots_held():
-        n = 1
-    return n
+    return busy, kept
+
+
+def _slot_busy_text(busy: list[str]) -> str:
+    shown = ", ".join(busy[:5]) + (f" and {len(busy) - 5} more" if len(busy) > 5 else "")
+    return f"Still running on this connection: {shown}. Log out when it finishes."
+
+
+def _close_slot_windows(labels: list[str]) -> str:
+    """Закрыть оставленные окна слота тем же путём, что «Close window». Пусто — всё закрыто."""
+    from src.web.publish_jobs import close_kept_window
+
+    for label in labels:
+        res = close_kept_window(label)
+        if not res.get("ok") and res.get("code") != "not_found":
+            return f"Could not close the open profile of {label}: {res.get('error') or 'unknown error'}"
+    return ""
 
 
 def _slot_claim(token: str) -> str:
@@ -8603,11 +8708,15 @@ async def multilogin_slots_repair() -> JSONResponse:
     from src.web import mlx_slots
 
     try:
-        if mlx_slots.duplicate(claims_only=True) and _slot_work_busy():
+        labels = mlx_instance_labels()
+        cleared = mlx_slots.repair_plan(labels) if mlx_slots.duplicate(claims_only=True) else []
+        work = {s: _slot_work(s) for s in cleared}
+        if any(busy for busy, _kept in work.values()) or any(
+                _close_slot_windows(kept) for _busy, kept in work.values()):
             return JSONResponse({"ok": True, "repaired": False, "deferred": True,
                                  "message": mlx_slots.deferred_message()},
                                 headers={"Cache-Control": "no-store"})
-        result = mlx_slots.repair(mlx_instance_labels())
+        result = mlx_slots.repair(labels)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Could not repair Multilogin connections: {exc}"})
     return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
@@ -8617,7 +8726,6 @@ async def multilogin_slots_repair() -> JSONResponse:
 async def multilogin_logout(request: Request) -> JSONResponse:
     """Disconnect one Multilogin slot on this machine. Body: {instance: 'A'|'B'}."""
     from src.web import mlx_slots
-    from src.web.publish_jobs import active_job_count
 
     try:
         data = await request.json()
@@ -8627,14 +8735,13 @@ async def multilogin_logout(request: Request) -> JSONResponse:
     if instance not in ("A", "B"):
         return JSONResponse({"ok": False, "error": "Say which Multilogin account to log out of."},
                             status_code=400)
-    busy = active_job_count()
-    if busy or _slot_work_busy():
-        what = f"{busy} campaign job(s)" if busy else "Campaign or profile work"
-        return JSONResponse(
-            {"ok": False, "error": f"{what} still running — they need this connection. "
-                                   "Log out when they finish."},
-            status_code=409,
-        )
+    # Только работа этого слота; окна, оставленные открытыми, выход закрывает сам.
+    busy, kept = _slot_work(instance)
+    if busy:
+        return JSONResponse({"ok": False, "error": _slot_busy_text(busy)}, status_code=409)
+    failed = await asyncio.to_thread(_close_slot_windows, kept)
+    if failed:
+        return JSONResponse({"ok": False, "error": failed}, status_code=409)
     try:
         mlx_slots.disconnect(instance)
     except Exception as exc:

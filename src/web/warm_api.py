@@ -249,6 +249,18 @@ def running_job_count() -> int:
     return n
 
 
+def running_labels() -> list[str]:
+    """Accounts whose warm-up (manual or automatic) is not finished, for messages per slot."""
+    with _JOBS_LOCK:
+        labels = [label for j in _JOBS.values() if j.get("state") in ("running", "waiting")
+                  for label, r in (j.get("results") or {}).items()
+                  if (r or {}).get("state") in (None, "waiting", "running", "opening")]
+    with _AUTO_LOCK:
+        labels += list(_AUTO_QUEUE)
+        labels += [label for label, v in _AUTO.items() if v.get("status") == "opening"]
+    return sorted(set(labels))
+
+
 def _manual_job_running() -> bool:
     with _JOBS_LOCK:
         return any(j.get("state") == "running" and j.get("kind") == "open" for j in _JOBS.values())

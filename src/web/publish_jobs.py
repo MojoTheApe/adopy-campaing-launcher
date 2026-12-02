@@ -549,6 +549,33 @@ def profile_slots_held() -> bool:
     return active_job_count() > 0 or _slots.occupied()
 
 
+def _slot_of(account_label: str) -> str:
+    """Multilogin slot ("A"/"B") of an account from the account map; "" when unknown."""
+    try:
+        from src.fb_api import mlx_session
+
+        return mlx_session.instance_of(account_label) if account_label else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def slot_work(instance: str) -> tuple[list[str], list[str]]:
+    """Work on one Multilogin slot: (running work, accounts with a kept window).
+
+    Running work is a publish or Check plan job that is not finished, as
+    "<account> (publish)". A window kept open after work holds no one: Log out
+    closes it itself (`close_kept_window`). The other slot's work is not counted.
+    """
+    want = str(instance or "").strip().upper()
+    with _jobs_lock:
+        jobs = [(str(j.get("account_label") or ""), bool(j.get("dry_run")))
+                for j in _jobs.values() if j.get("status") in _ACTIVE_STATUSES]
+    busy = [f"{label} ({'Check plan' if dry else 'publish'})"
+            for label, dry in jobs if _slot_of(label) == want]
+    kept = [label for label in _slots.kept_labels() if _slot_of(label) == want]
+    return busy, kept
+
+
 def profile_in_use(profile: str, since: str = "") -> bool:
     """Строит ли робот кампании в этом профиле Multilogin (ACL-1379).
 
