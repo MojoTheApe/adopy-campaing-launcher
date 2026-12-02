@@ -192,29 +192,69 @@ def test_logout_endpoint_disconnects_one_slot(machine, monkeypatch):
     assert not mlx_slots.has_token("A") and mlx_slots.has_token("B")
 
 
+def _work(monkeypatch, busy=None, kept=None, closed=None, close_result=None):
+    """Fake per-slot work: busy/kept are {slot: [...]}; closed records closed windows."""
+    busy, kept = busy or {}, kept or {}
+    monkeypatch.setattr("src.web.publish_jobs.slot_work",
+                        lambda slot: (list(busy.get(slot, [])), list(kept.get(slot, []))))
+    monkeypatch.setattr("src.web.warm_api.running_labels", lambda: [])
+
+    def close(label):
+        if closed is not None:
+            closed.append(label)
+        return close_result or {"ok": True}
+
+    monkeypatch.setattr("src.web.publish_jobs.close_kept_window", close)
+
+
 def test_repair_waits_while_work_is_running(machine, monkeypatch):
     _both(monkeypatch, "ws-kld", "ws-kld", name="KLD")
-    monkeypatch.setattr("src.web.publish_jobs.profile_slots_held", lambda: True)
+    _work(monkeypatch, busy={"A": ["UL1 (publish)"]})
     code, body = _call("POST", "/multilogin-slots-repair")
     assert code == 200 and body["ok"] and body["repaired"] is False and body["deferred"] is True
     assert "fixed when the running jobs finish" in body["message"]
     assert mlx_slots.has_token("A") and mlx_slots.has_token("B") and machine == []
 
 
+def test_repair_ignores_work_on_the_slot_it_keeps(machine, monkeypatch):
+    _both(monkeypatch, "ws-kld", "ws-kld", name="KLD")
+    _work(monkeypatch, busy={"B": ["KLD1 (publish)"]})
+    _, body = _call("POST", "/multilogin-slots-repair")
+    assert body["repaired"] and body["cleared"] == ["A"]
+
+
 def test_repair_with_busy_work_but_no_conflict_is_a_plain_no_op(machine, monkeypatch):
     _both(monkeypatch, "ws-inhouse", "ws-kld")
-    monkeypatch.setattr("src.web.publish_jobs.profile_slots_held", lambda: True)
+    _work(monkeypatch, busy={"A": ["UL1 (publish)"], "B": ["KLD1 (publish)"]})
     _, body = _call("POST", "/multilogin-slots-repair")
     assert body["repaired"] is False and not body.get("deferred")
 
 
-def test_logout_is_refused_while_a_profile_slot_is_busy(machine, monkeypatch):
+def test_logout_closes_kept_windows_of_that_slot_then_disconnects(machine, monkeypatch):
     _both(monkeypatch, "ws-inhouse", "ws-kld")
-    monkeypatch.setattr("src.web.publish_jobs.active_job_count", lambda: 0)
-    monkeypatch.setattr("src.web.publish_jobs.profile_slots_held", lambda: True)
-    code, body = _call("POST", "/multilogin-logout", {"instance": "A"})
-    assert code == 409 and not body["ok"]
-    assert mlx_slots.has_token("A")
+    closed: list[str] = []
+    _work(monkeypatch, kept={"B": ["KLD1", "KLD2"], "A": ["UL1"]}, closed=closed)
+    code, body = _call("POST", "/multilogin-logout", {"instance": "B"})
+    assert code == 200 and body == {"ok": True, "instance": "B"}
+    assert closed == ["KLD1", "KLD2"]
+    assert not mlx_slots.has_token("B") and mlx_slots.has_token("A")
+
+
+def test_logout_says_which_window_could_not_be_closed(machine, monkeypatch):
+    _both(monkeypatch, "ws-inhouse", "ws-kld")
+    _work(monkeypatch, kept={"B": ["KLD1"]},
+          close_result={"ok": False, "code": "failed", "error": "Multilogin did not answer"})
+    code, body = _call("POST", "/multilogin-logout", {"instance": "B"})
+    assert code == 409 and "KLD1" in body["error"] and "Multilogin did not answer" in body["error"]
+    assert mlx_slots.has_token("B")
+
+
+def test_logout_ignores_work_on_the_other_slot(machine, monkeypatch):
+    _both(monkeypatch, "ws-inhouse", "ws-kld")
+    _work(monkeypatch, busy={"A": ["UL1 (publish)"]}, kept={"A": ["UL2"]})
+    code, body = _call("POST", "/multilogin-logout", {"instance": "B"})
+    assert code == 200 and body["ok"]
+    assert not mlx_slots.has_token("B") and mlx_slots.has_token("A")
 
 
 def test_logout_needs_a_slot(machine):
@@ -222,11 +262,11 @@ def test_logout_needs_a_slot(machine):
     assert code == 400 and not body["ok"]
 
 
-def test_logout_waits_for_running_jobs(machine, monkeypatch):
+def test_logout_waits_for_running_work_on_that_slot_and_names_it(machine, monkeypatch):
     _both(monkeypatch, "ws-inhouse", "ws-kld")
-    monkeypatch.setattr("src.web.publish_jobs.active_job_count", lambda: 2)
+    _work(monkeypatch, busy={"B": ["KLD1 (publish)", "KLD2 (Check plan)"]})
     code, body = _call("POST", "/multilogin-logout", {"instance": "B"})
-    assert code == 409 and "2 campaign job" in body["error"]
+    assert code == 409 and "KLD1 (publish)" in body["error"] and "KLD2 (Check plan)" in body["error"]
     assert mlx_slots.has_token("B")
 
 
@@ -298,7 +338,7 @@ def test_no_token_value_appears_in_any_response(machine, monkeypatch):
     seen.append(json.dumps(_call("POST", "/multilogin-logout", {"instance": "B"})[1]))
     monkeypatch.setenv("MULTILOGIN_AUTOMATION_TOKEN_A", ta)
     monkeypatch.setenv("MULTILOGIN_AUTOMATION_TOKEN_B", tb)
-    monkeypatch.setattr("src.web.publish_jobs.profile_slots_held", lambda: True)
+    _work(monkeypatch, busy={"A": ["UL1 (publish)"]})
     seen.append(json.dumps(_call("POST", "/multilogin-slots-repair", {})[1]))
     seen.append(json.dumps(_call("POST", "/multilogin-logout", {"instance": "A"})[1]))
     for token in (ta, tb, pasted):
@@ -306,15 +346,43 @@ def test_no_token_value_appears_in_any_response(machine, monkeypatch):
             assert token not in text and token.split(".")[2] not in text
 
 
-def test_repair_and_logout_wait_for_warm_ups_too(machine, monkeypatch):
+def test_repair_and_logout_wait_for_warm_ups_on_that_slot(machine, monkeypatch):
     _both(monkeypatch, "ws-kld", "ws-kld", name="KLD")
-    monkeypatch.setattr("src.web.publish_jobs.active_job_count", lambda: 0)
-    monkeypatch.setattr("src.web.publish_jobs.profile_slots_held", lambda: False)
-    monkeypatch.setattr("src.web.warm_api.running_job_count", lambda: 1)
+    _work(monkeypatch)
+    monkeypatch.setattr("src.web.warm_api.running_labels", lambda: ["UL1", "KLD1"])
+    monkeypatch.setattr("src.fb_api.mlx_session.instance_of",
+                        lambda label: {"UL1": "A", "KLD1": "B"}.get(label, ""))
     _, body = _call("POST", "/multilogin-slots-repair")
     assert body["deferred"] is True and machine == []
     code, out = _call("POST", "/multilogin-logout", {"instance": "A"})
-    assert code == 409 and machine == []
+    assert code == 409 and "UL1 (profile warm-up)" in out["error"] and "KLD1" not in out["error"]
+    assert machine == []
+
+
+def test_slot_work_counts_only_that_slots_jobs_and_windows(monkeypatch):
+    from src.web import publish_jobs
+
+    jobs = {
+        "j1": {"account_label": "UL1", "status": "running", "dry_run": False},
+        "j2": {"account_label": "KLD1", "status": "queued", "dry_run": True},
+        "j3": {"account_label": "KLD2", "status": "done", "dry_run": False},
+    }
+    monkeypatch.setattr(publish_jobs, "_jobs", jobs)
+    monkeypatch.setattr(publish_jobs._slots, "kept_labels", lambda: ["UL9", "KLD3"])
+    slots = {"UL1": "A", "UL9": "A", "KLD1": "B", "KLD2": "B", "KLD3": "B"}
+    monkeypatch.setattr("src.fb_api.mlx_session.instance_of", lambda label: slots.get(label, ""))
+    assert publish_jobs.slot_work("B") == (["KLD1 (Check plan)"], ["KLD3"])
+    assert publish_jobs.slot_work("A") == (["UL1 (publish)"], ["UL9"])
+
+
+def test_running_labels_lists_unfinished_warm_ups(monkeypatch):
+    from src.web import warm_api
+
+    monkeypatch.setattr(warm_api, "_JOBS", {"x": {"state": "running", "results": {
+        "UL1": {"state": "waiting"}, "UL2": {"state": "ok"}}}})
+    monkeypatch.setattr(warm_api, "_AUTO_QUEUE", ["KLD1"])
+    monkeypatch.setattr(warm_api, "_AUTO", {"KLD2": {"status": "opening"}, "KLD3": {"status": "done"}})
+    assert warm_api.running_labels() == ["KLD1", "KLD2", "UL1"]
 
 
 def test_automatic_warm_ups_count_as_running_work(monkeypatch):

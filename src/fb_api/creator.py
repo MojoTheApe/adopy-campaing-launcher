@@ -4762,7 +4762,9 @@ class CampaignCreator:
             return row
 
         spec: dict[str, Any] = {
-            "titles": [{"text": t} for t in ad.titles],
+            # ACL-3030: без заголовка уходит ровно один пустой, как у Ads Manager и Instant Form (ACL-2584), а не
+            # пустой список (его отказывала write_policy, а Check plan блокировал объявление с одним текстом).
+            "titles": [{"text": t} for t in ad.titles] or [{"text": ""}],
             key: [item(media, LABEL_MAIN if ad.vertical_path else None)],
             "link_urls": [{"website_url": plan.link}],
             "call_to_action_types": [ad.cta],
