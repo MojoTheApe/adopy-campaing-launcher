@@ -1989,7 +1989,12 @@ async def _warm_on_startup() -> None:
     if campaign_inventory.backend_ready():
         account_refresh.queue().start()
     # ACL-3052: аккаунты, добавленные списком под книжным именем, получают свой профиль KLD_BFL_… (один раз)
-    asyncio.get_running_loop().create_task(_heal_rule_profiles_once())
+    # ссылку держим: asyncio хранит задачи слабо, без неё сборщик мусора может прервать лечение посреди работы
+    _HEAL_TASKS.add(task := asyncio.get_running_loop().create_task(_heal_rule_profiles_once()))
+    task.add_done_callback(_HEAL_TASKS.discard)
+
+
+_HEAL_TASKS: "set[asyncio.Task]" = set()
 
 
 async def _heal_rule_profiles_once() -> None:

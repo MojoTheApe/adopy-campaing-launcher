@@ -126,6 +126,13 @@ async def _link_profile(name: str, steps: Steps, picked: str, out: dict) -> bool
                           {"state": "none", "error": f'No Multilogin profile is named exactly "{_names_said(name)}". '
                                                      "Rename the profile or connect the account from its country."})
         return False
+    if error and not picked:
+        # ACL-3052 (ревью): каталог прочитан не весь — «единственный» профиль может оказаться одним из двух;
+        # сами не привязываем, человек выбирает из найденного или повторяет позже
+        out["profile"] = {"state": "several", "candidates": matches,
+                          "error": f"Multilogin search did not finish ({error}). Pick the profile only if you are "
+                                   "sure it is the right one, or try again later."}
+        return False
     if len(matches) > 1:
         out["profile"] = {"state": "several", "candidates": matches,
                           "error": "Several Multilogin profiles have this name. Pick one."}
@@ -213,12 +220,19 @@ async def heal_rule_profiles(rows: list[Mapping[str, Any]], steps: Steps) -> dic
         return {}
     taken = {str(r.get("profile_id") or "").strip() for r in rows} - {""}
     found: list[dict] = []
+    failed: set[str] = set()
     # один поиск на префикс правила, а не на аккаунт: каталог отвечает всем списком сразу
     for prefix in dict.fromkeys(p for n in pending for p in rule_prefixes(n)):
-        hits, _error = await asyncio.to_thread(steps.search, prefix)
+        hits, error = await asyncio.to_thread(steps.search, prefix)
         found += hits or []
+        if error:
+            # каталог прочитан не весь (страница или второй слот не ответили): второй профиль с этим именем может
+            # лежать в непрочитанном — по этому префиксу ничего не привязываем, следующий старт попробует снова
+            failed.add(prefix.casefold())
     linked: dict[str, str] = {}
     for name in pending:
+        if any(p.casefold() in failed for p in rule_prefixes(name)):
+            continue
         matches = exact_profiles(name, found)
         if len(matches) != 1 or matches[0]["profile_id"] in taken:
             continue
