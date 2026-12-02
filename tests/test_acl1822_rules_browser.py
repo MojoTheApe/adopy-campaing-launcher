@@ -446,9 +446,15 @@ def test_rules_cell_in_the_campaign_table_opens_the_inspector_and_apply_goes_thr
     page.click('dialog.acm-confirm [data-acm="confirm"]')
     page.wait_for_function(f"document.querySelector('.hc-switch[data-object-id=\"2000002\"][aria-checked=\"false\"]')", timeout=15000)
     assert [p for p, _ in world.meta.posts] == ["/2000002"]
-    page.wait_for_timeout(500)
-    last = [a for a in st.latest_actions().values() if a.get("id") == "2000002"][0]
-    assert last["state"] == "verified" and last["op_id"]
+    # ACL-3057: the page posts /rules/action-result only after the switch flips; wait for the journal to settle
+    # (bounded) instead of one read after a fixed pause. wait_for_timeout keeps the page routes served.
+    last: dict = {}
+    for _ in range(150):
+        last = next((a for a in st.latest_actions().values() if a.get("id") == "2000002"), {})
+        if last.get("state") == "verified":
+            break
+        page.wait_for_timeout(100)
+    assert last.get("state") == "verified" and last.get("op_id"), last
     assert page.errors == []
 
 

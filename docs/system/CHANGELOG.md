@@ -1,5 +1,13 @@
 # System history
 
+## ACL-3019 — Campaign Manager selector for DEV Limited_QA requests — 2026-11-30
+
+Brings the DEV-only LP duplication page from ACL-2894 onto main and adds a
+Campaign Manager selector. The chosen CM is sent as `requester_id`, and the
+DEV backend maps it to the Jira Reporter. The list is the stats CM column and
+defaults to the logged-in buyer. Unknown CMs are rejected before any upstream call.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2019).
+
 ## ACL-3052 — Bulk-added accounts find their Multilogin profile under the other name prefix — 2026-12-02
 
 Accounts added in bulk under the workbook name (for example `FacebookMKTOBFLJ33`) did not get a Multilogin profile, because the profile is named `KLD_BFL_J33` and the search looked only for the exact typed name. Home then showed their stats but no **Open profile**. Bulk add now also looks for the name under the other prefixes of the explicit name rule (`config/account_name_rules.json`). When the dashboard starts, map rows that have no profile and fall under a name rule get their single matching profile linked once from the Multilogin catalog; no profile is opened and nothing is read from Meta. Rows that already have a profile, names outside the rules, and names with several matching profiles are left as they are.
