@@ -35,6 +35,19 @@ def test_a_name_outside_the_rules_still_needs_the_exact_profile_name(fakes):  # 
     assert d["profile"]["state"] == "none" and fakes.searched == ["Gamma 9"]
 
 
+def test_workbook_name_of_an_account_already_in_the_map_is_found_not_added_twice(buyer):  # noqa: F811
+    from src.web import app as app_mod
+
+    with open(app_mod.get_ad_account_map_path(), "a", encoding="utf-8", newline="") as f:
+        f.write("KLD_BFL_J33,,,B,f-33,p-j33\n")
+    d = _add("FacebookMKTOBFLJ33, SA")
+    r = d["results"][0]
+    assert r["state"] == "found" and r["account_name"] == "KLD_BFL_J33" and d["added"] == []
+    with open(app_mod.get_ad_account_map_path(), encoding="utf-8-sig", newline="") as f:
+        names = [row["account_name"] for row in csv.DictReader(f)]
+    assert "FacebookMKTOBFLJ33" not in names
+
+
 class _Heal:
     def __init__(self, catalog):
         self.catalog, self.searched, self.patched = catalog, [], {}
