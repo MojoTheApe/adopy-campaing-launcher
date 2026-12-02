@@ -299,3 +299,31 @@ def test_country_removed_elsewhere_is_not_put_back_by_assignment(env, monkeypatc
     r = ua.sync(http=Both(shared, [acc("Alpha", country="Peru")]), token_provider=lambda: GOOGLE)
     assert r["status"] == "updated"
     assert country_links() == []
+
+
+def test_manual_hide_survives_sync_hide_on_other_machine(env, monkeypatch, tmp_path):
+    """Ревью ACL-3040: ручное скрытие с машины 1 не отменяется скрытием синхронизации на машине 2."""
+    hub = SettingsHub()
+    use_machine(monkeypatch, tmp_path, "m1")
+    hidden_accounts.set_hidden("A1", True)
+    settings(hub)
+    assert hub.hidden_now() == ["a1"]
+    use_machine(monkeypatch, tmp_path, "m2")
+    hidden_accounts.set_hidden("A1", True)  # аккаунт снят админом, скрыт синхронизацией
+    settings(hub, sync_hidden=["A1"])
+    settings(hub, sync_hidden=["A1"])
+    assert hub.hidden_now() == ["a1"]
+    settings(hub)  # назначение вернули: скрытие уже не «наше», ручное остаётся
+    assert hub.hidden_now() == ["a1"]
+
+
+def test_failed_link_apply_does_not_save_etag(env, monkeypatch, tmp_path):
+    """Ревью ACL-3040: не применившаяся привязка не должна закрываться ETag-ом, иначе хаб ответит 304 и повтора не будет."""
+    hub = SettingsHub()
+    use_machine(monkeypatch, tmp_path, "m1")
+    hub.links[("a1", "bogus", "x")] = ("A1", "bogus", "x", False)
+    hub.version = 1
+    settings(hub)
+    snap = us.load_snapshot(EMAIL)
+    assert snap["etag"] == ""
+    assert ("a1", "bogus", "x") not in snap["links"]

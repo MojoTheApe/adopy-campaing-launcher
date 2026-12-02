@@ -207,7 +207,10 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
     ours = {hidden_accounts._key(n) for n in sync_hidden}
     new_hidden = set(hidden)
     changed = False
+    failed = False
     for k in ph["pull_add"]:
+        if k in ours:
+            continue  # уже скрыт самой синхронизацией; в снимок не кладём, иначе следующая сверка вернёт его на хабе
         hidden_accounts.set_hidden(r_hidden[k], True)
         new_hidden.add(k)
         changed = True
@@ -224,6 +227,7 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
         try:
             account_links.link(name, kind, value, buyer=buyer)
         except ValueError:
+            failed = True  # не применилось: ETag не сохраняем, повтор при следующей сверке
             continue
         new_links.add(k)
         changed = True
@@ -235,7 +239,7 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
 
     pushed = bool(push_hidden or push_links)
     # После своей отправки ETag устарел: следующая сверка возьмёт полный ответ.
-    _save_snapshot(email, new_hidden, new_links, "" if pushed else str(hdrs.get("etag") or ""))
+    _save_snapshot(email, new_hidden, new_links, "" if (pushed or failed) else str(hdrs.get("etag") or ""))
     out["changed"] = changed
     out["status"] = "updated" if (changed or pushed) else "not_modified"
     return out
