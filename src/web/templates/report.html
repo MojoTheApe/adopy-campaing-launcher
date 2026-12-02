@@ -25208,6 +25208,30 @@ function aclPickerSearch(inst, text) {
                     + ') — showing open profiles only.' };
   });
 }
+
+/* ACL-3036: поиск строки аккаунта — во всех пространствах Multilogin (слоты A и B), а не только в выбранном
+   в блоке Add. Каждая находка несёт свой слот (`inst`): он уходит в карту как multilogin_instance. Слот без
+   токена или без ответа не прячет находки другого; «not in Multilogin» — только если ответил хоть один. */
+function aclPickerSearchAll(text, insts) {
+  var q = String(text || '').trim();
+  var slots = insts || ['A', 'B'];
+  return Promise.all(slots.map(function (inst) {
+    return aclPickerSearch(inst, q).then(function (r) { r.inst = inst; return r; });
+  })).then(function (rs) {
+    var profiles = [], seen = {};
+    rs.forEach(function (r) {
+      (r.profiles || []).forEach(function (p) {
+        if (seen[p.profile_id]) return;
+        seen[p.profile_id] = true;
+        profiles.push(Object.assign({}, p, { inst: r.inst }));
+      });
+    });
+    if (profiles.length) return { state: 'found', profiles: profiles, message: '' };
+    var answered = rs.filter(function (r) { return r.state !== 'failed'; });
+    if (answered.length) return { state: 'empty', profiles: [], message: q + ' is not in Multilogin' };
+    return { state: 'failed', profiles: [], message: rs[0].message };
+  });
+}
 /* ACL-1202:end */
 
 // ── Аккаунты: подключение к этой машине ──────────────────────────────────
@@ -25319,11 +25343,6 @@ function aclPickerSearch(inst, text) {
      кэша. Сбой не ломает выбор — открытые профили остаются в списке. */
   var FIND_PAUSE_MS = 350, FIND_MIN_CHARS = 2;
 
-  function pickerInstance() {
-    var i = document.querySelector('.amap-add .amap-inst');
-    return (i && i.value) || 'A';
-  }
-
   function repaintRow(row, label) {
     var a = accByLabel[label] || {};
     var sel = row.querySelector('.ac-prof'); if (!sel) return;
@@ -25349,12 +25368,11 @@ function aclPickerSearch(inst, text) {
     }
     if (note) { note.style.color = 'var(--muted)'; note.textContent = 'searching…'; }
     input._timer = setTimeout(function () {
-      var inst = pickerInstance();
-      aclPickerSearch(inst, text).then(function (res) {
+      aclPickerSearchAll(text).then(function (res) {   // ACL-3036: оба пространства, слот — у каждой находки
         if (input._gen !== gen) return;      // пока искали, ввод изменился
         rowExtras[label] = (res.profiles || []).map(function (p) {
           return { profile_id: p.profile_id, name: p.name || '', folder_id: p.folder_id || '',
-                   key: p.key || '', inst: inst };
+                   key: p.key || '', inst: p.inst || 'A' };
         });
         if (note) {
           note.style.color = res.state === 'found' ? 'var(--muted)' : 'var(--warn)';
