@@ -2138,6 +2138,13 @@ async def _heal_rule_profiles_once() -> None:
         path = Path(get_ad_account_map_path())
         if not path.is_file():
             return
+        # ACL-3062: сначала близнецы по правилу имён — одна строка на аккаунт, потом профили оставшимся
+        from src.web import rule_twins
+
+        joined = await asyncio.to_thread(rule_twins.collapse, path)
+        if joined:
+            log.info("ACL-3062: joined rule-equal map rows: %s",
+                     ", ".join(f"{drop} -> {keep}" for keep, drop in joined))
         with open(path, encoding="utf-8-sig", newline="") as f:
             rows = list(_csv.DictReader(f))
         linked = await bulk_ready.heal_rule_profiles(rows, _bulk_ready_steps())
@@ -4572,7 +4579,18 @@ def _bulk_ready_steps():
     from src.web import bulk_ready
 
     return bulk_ready.Steps(search=_bulk_ready_search, patch=_bulk_ready_patch, open_profile=_bulk_ready_open,
-                            read_default=account_spend.read_ad_account, list_accounts=_bulk_ready_list)
+                            read_default=account_spend.read_ad_account, list_accounts=_bulk_ready_list,
+                            twin=_bulk_ready_twin)
+
+
+def _bulk_ready_twin(name: str) -> str:
+    """ACL-3062: строка `name` и её близнец по правилу имён сводятся в одну; имя оставшейся или ""."""
+    from src.web import rule_twins
+
+    for keep, drop in rule_twins.collapse(get_ad_account_map_path(), only=name):
+        if name.casefold() in (keep.casefold(), drop.casefold()):
+            return keep
+    return ""
 
 
 @app.post("/api/user-assign/local-ready")

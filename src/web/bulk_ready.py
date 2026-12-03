@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 
 from src.analysis_agent.account_names import rule_prefixes, rule_split, rule_variants
+from src.web.rule_twins import twins
 from src.web.user_assign import name_key
 
 PAGE_NOTE = "not set — needed only for active campaigns"
@@ -34,6 +35,8 @@ class Steps:
     read_default: Callable[[str, str, str], dict]
     #: (account_name, act_hint) → [{"act", "name"}] — кабинеты, которые видит профиль (изнутри профиля)
     list_accounts: Callable[[str, str], "list[dict]"]
+    #: ACL-3062: свести строку с её близнецом по правилу имён; отдаёт имя оставшейся строки ("" — близнеца нет)
+    twin: "Callable[[str], str] | None" = None
 
 
 def _same_account(name: str, profile_name: str) -> bool:
@@ -82,6 +85,7 @@ async def prepare(name: str, row_for: Callable[[str], "dict | None"], steps: Ste
     (из нескольких кабинетов). Ничего не бросает: любая беда — на этой строке, остальные идут дальше."""
     out: dict = {"account_name": name, "profile": {}, "ad_account": {}}
     try:
+        name = await _join_twin(name, steps, out)
         await _prepare(name, row_for, steps, choice or {}, out)
     except Exception as exc:  # noqa: BLE001 — сбой одного аккаунта остаётся на его строке
         step = "ad_account" if out["profile"].get("state") == "ok" else "profile"
@@ -89,6 +93,18 @@ async def prepare(name: str, row_for: Callable[[str], "dict | None"], steps: Ste
     out["readiness"] = readiness(row_for(name))
     out["page_note"] = "" if out["readiness"]["page"] else PAGE_NOTE
     return out
+
+
+async def _join_twin(name: str, steps: Steps, out: dict) -> str:
+    """ACL-3062: `FacebookMKTOBFL021` рядом с `KLD_BFL_021` в карте — одна строка, а не вторая с тем же кабинетом.
+    Дальше готовится оставшаяся строка; её имя — в `same_as`, если это не `name`."""
+    if steps.twin is None:
+        return name
+    keeper = (await asyncio.to_thread(steps.twin, name) or "").strip()
+    if keeper and keeper.casefold() != name.casefold():
+        out["same_as"] = keeper
+        return keeper
+    return name
 
 
 async def _prepare(name: str, row_for, steps: Steps, choice: Mapping[str, Any], out: dict) -> None:
@@ -215,7 +231,9 @@ async def heal_rule_profiles(rows: list[Mapping[str, Any]], steps: Steps) -> dic
     Возвращает {название: profile_id} того, что привязано."""
     pending = [str(r.get("account_name") or "").strip() for r in rows
                if not str(r.get("profile_id") or "").strip() and rule_split(str(r.get("account_name") or ""))]
-    pending = [n for n in pending if n]
+    # ACL-3062: у строки есть близнец по правилу — профиль ей не нужен, её сводят с близнецом (rule_twins)
+    twinned = {n.casefold() for g in twins(rows) for n in g}
+    pending = [n for n in pending if n and n.casefold() not in twinned]
     if not pending:
         return {}
     taken = {str(r.get("profile_id") or "").strip() for r in rows} - {""}
