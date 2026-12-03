@@ -37,6 +37,7 @@ from fastapi.templating import Jinja2Templates
 from src.web import account_notes as _account_notes
 from src.web import builder_drafts as _builder_drafts
 from src.web import limited_qa as _limited_qa
+from src.keitaro import client as _keitaro
 
 # Make project root importable when invoked via `uvicorn src.web.app:app`
 _PROJ_ROOT = Path(__file__).resolve().parents[2]
@@ -1247,6 +1248,13 @@ def _history_act_note(entry) -> str:
             "with wrong_ad_account - check the ad account id on the Accounts page.")
 
 
+def _account_domain(label: str, info: dict) -> str:
+    """Домен, который человек сохранил на аккаунте, главнее карты и таблицы."""
+    from src.web import account_landings
+
+    return account_landings.get_domain(label) or (info.get("domain") or "").strip()
+
+
 def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
     """Return preflight info per account:
     {acc_label: {link, link_status, missing_map_fields: [str], has_map_entry}}
@@ -1294,6 +1302,8 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             "prefill": prefill,
             "page_name": page_name,
             "ad_account_note": _history_act_note(entry),
+            # Корневой домен аккаунта (карта машины, затем таблица Accounts): подставляется в Generate.
+            "domain": _account_domain(label, info),
         }
     return result
 
@@ -1734,6 +1744,48 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=503)
     except _limited_qa.LimitedQaUpstreamError as exc:
         return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+
+
+_KEITARO_ERRORS = (_keitaro.ValidationError, _keitaro.KeitaroError,
+                   _limited_qa.LimitedQaValidationError, _limited_qa.LimitedQaConfigError)
+
+
+def _keitaro_error(exc: Exception) -> JSONResponse:
+    if isinstance(exc, (_keitaro.ValidationError, _limited_qa.LimitedQaValidationError)):
+        status = 400
+    elif isinstance(exc, (_keitaro.NotConfigured, _limited_qa.LimitedQaConfigError)):
+        status = 503
+    else:
+        status = 502
+    return JSONResponse({"error": str(exc)}, status_code=status)
+
+
+@app.get("/api/keitaro/domains")
+async def keitaro_domains(requester_id: str = "") -> JSONResponse:
+    """ACL-3045: active tracking domains of the manager's Keitaro group."""
+    try:
+        _limited_qa.load_config()
+        return JSONResponse({"domains": await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id)})
+    except _KEITARO_ERRORS as exc:
+        return _keitaro_error(exc)
+
+
+@app.post("/api/limited-qa/requests/{request_id}/tracking-link")
+async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONResponse:
+    """ACL-3045: Keitaro offers and campaign for the created landing pages."""
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "A JSON request is required."}, status_code=400)
+    try:
+        _limited_qa.load_config()
+        record = await asyncio.to_thread(
+            _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"))
+    except _KEITARO_ERRORS as exc:
+        return _keitaro_error(exc)
+    return JSONResponse(_limited_qa_public(record))
 
 
 @app.post("/api/limited-qa/requests/{request_id}/retry")
@@ -7434,6 +7486,18 @@ async def api_jcloud_stocks_search(request: Request) -> JSONResponse:
 
     form = await request.form()
     return JSONResponse(await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or "")))
+
+
+@app.post("/api/account-domain")
+async def api_account_domain(request: Request) -> JSONResponse:
+    """Сохранить корневой домен аккаунта (Generate подставляет его в следующий раз)."""
+    from src.web import account_landings as store
+
+    form = await request.form()
+    account = str(form.get("account_label") or "").strip()
+    if not account:
+        return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
+    return JSONResponse(await asyncio.to_thread(store.set_domain, account, form.get("domain")))
 
 
 @app.post("/api/account-landings")

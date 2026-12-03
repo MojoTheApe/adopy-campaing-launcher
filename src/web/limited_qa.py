@@ -11,6 +11,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ from urllib.parse import urlsplit
 import requests
 
 from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from src.keitaro import client as keitaro
 
 
 _HISTORY_NAME = "limited_qa_requests_dev.json"
@@ -34,6 +36,10 @@ _SECOND_LEVEL_CCTLD = frozenset({
     "id", "ind", "mil", "ne", "net", "nom", "or", "org",
 })
 _STORE_LOCK = threading.RLock()
+_KEITARO_BUSY: set[str] = set()
+# Кампания создана, а запись не сохранилась: повторный клик досохраняет её, а не создаёт вторую.
+_KEITARO_UNSAVED: dict[str, dict[str, Any]] = {}
+_SAVE_ATTEMPTS = 3
 
 
 class LimitedQaError(RuntimeError):
@@ -343,6 +349,10 @@ def save_request(record: dict[str, Any]) -> dict[str, Any]:
     safe.pop("token", None)
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
+        # ACL-3045: опрос статуса мог прочитать запись до того, как к ней приписали ссылку Keitaro.
+        linked = next((row.get("keitaro") for row in rows if row.get("request_id") == rid), None)
+        if linked and not safe.get("keitaro"):
+            safe["keitaro"] = linked
         rows = [row for row in rows if row.get("request_id") != rid]
         rows.append(safe)
         rows = sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
@@ -364,3 +374,59 @@ def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, A
     merged["status"] = status
     merged["terminal"] = status in _TERMINAL
     return merged
+
+
+def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[str, Any]:
+    """ACL-3045: Keitaro offers + one campaign for the landing pages this request created.
+
+    Manager, country, account and links come from the stored record; the browser
+    only chooses the asset name and the tracking domain.  One request makes at
+    most one campaign.
+    """
+    record = get_request(request_id)
+    if record is None:
+        raise keitaro.ValidationError("Request not found.")
+    if record.get("keitaro"):
+        return record
+    if record.get("status") not in ("succeeded", "mixed") or not record.get("result_urls"):
+        raise keitaro.ValidationError("The landing pages are not ready yet.")
+    try:
+        domain = int(domain_id)
+    except (TypeError, ValueError):
+        raise keitaro.ValidationError("Choose a tracking domain.") from None
+    code, region, language = keitaro.geo_for(record.get("country"))
+    name = keitaro.offer_name(record.get("requester_id"), region, record.get("facebook_account"), language, asset, code)
+    rid = record["request_id"]
+    with _STORE_LOCK:
+        if rid in _KEITARO_BUSY:
+            raise keitaro.ValidationError("The tracking link is already being created.")
+        _KEITARO_BUSY.add(rid)
+    try:
+        record = get_request(rid) or record
+        if record.get("keitaro"):
+            return record
+        link = _KEITARO_UNSAVED.get(rid)
+        if link is None:
+            created = keitaro.create_tracking_link(
+                record.get("requester_id"), region, name, record["result_urls"], record.get("facebook_account"), domain)
+            link = {**created, "name": name}
+        return _save_link(rid, record, link)
+    finally:
+        _KEITARO_BUSY.discard(rid)
+
+
+def _save_link(rid: str, record: dict[str, Any], link: dict[str, Any]) -> dict[str, Any]:
+    for attempt in range(_SAVE_ATTEMPTS):
+        try:
+            saved = save_request({**(get_request(rid) or record), "keitaro": link})
+        except Exception as exc:  # noqa: BLE001 — диск или замок; кампания в Keitaro уже есть
+            if attempt + 1 < _SAVE_ATTEMPTS:
+                time.sleep(0.5)
+                continue
+            _KEITARO_UNSAVED[rid] = link
+            raise keitaro.KeitaroError(
+                f"Campaign {link.get('campaign_id')} was created ({link.get('tracking_url')}) "
+                "but could not be saved here. Press the button again to save it.") from exc
+        _KEITARO_UNSAVED.pop(rid, None)
+        return saved
+    raise AssertionError("unreachable")

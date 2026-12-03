@@ -139,7 +139,8 @@
         var pick = el('button', 'cb-field-save-btn', 'Select');
         pick.type = 'button'; pick.setAttribute('data-landing-select', '');
         pick.addEventListener('click', function () {
-          apply({op: 'add', landing: JSON.stringify(item)}).then(function (data) {
+          var chosenItem = asset ? Object.assign({}, item, {asset: asset.name}) : item;
+          apply({op: 'add', landing: JSON.stringify(chosenItem)}).then(function (data) {
             if (data && data.ok) closeSearch();
           });
         });

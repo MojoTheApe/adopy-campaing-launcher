@@ -1,0 +1,192 @@
+/* Generate в блоке Landings аккаунта: копии лендингов на корневом домене аккаунта (Limited_QA).
+   Источники — лендинги, выбранные на аккаунте, плюс свободный текст; страна и аккаунт берутся из билдера,
+   домен подставляется из карты/таблицы аккаунтов и правится руками. Токен остаётся на сервере. */
+(function () {
+  'use strict';
+  var TERMINAL = ['succeeded', 'mixed', 'failed'];
+  var LABEL = {accepted: 'Starting', running: 'In progress', paused: 'Needs operator action',
+               succeeded: 'Done', mixed: 'Partly done', failed: 'Failed', unknown: 'Needs attention (see LP duplication)'};
+  var POLL_MS = 20000;
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function accountKey(label) {
+    return String(label || '').trim().replace(/\s+/g, ' ').replace(/^facebook[\s:_-]*/i, '').trim().toLowerCase();
+  }
+  function readJson(r) { return r.json().then(function (d) { return [r.ok, d]; }); }
+
+  function init(root) {
+    var panel = root.querySelector('[data-lqa]');
+    var openBtn = root.querySelector('[data-lqa-open]');
+    if (!panel || !openBtn || root.getAttribute('data-lqa-enabled') !== '1') return;
+    openBtn.disabled = false;
+    openBtn.title = "Create landing pages on this account's domain from the source landings";
+    var account = root.getAttribute('data-landings-account') || '';
+    var country = root.getAttribute('data-landings-country') || '';
+    var urls = panel.querySelector('[data-lqa-urls]');
+    var domain = panel.querySelector('[data-lqa-domain]');
+    var domainNote = panel.querySelector('[data-lqa-domain-note]');
+    var manager = panel.querySelector('[data-lqa-manager]');
+    var go = panel.querySelector('[data-lqa-go]');
+    var msg = panel.querySelector('[data-lqa-msg]');
+    var out = panel.querySelector('[data-lqa-result]');
+    var timer = null;
+
+    var managersLoaded = null;
+    function loadManagers() {
+      if (managersLoaded) return managersLoaded;
+      // The same CM list the LP duplication page shows; the logged-in buyer is preselected.
+      managersLoaded = fetch('/api/buyers').then(readJson).then(function (x) {
+        var names = x[1].buyers || [];
+        if (!x[0] || !names.length) throw new Error(x[1].error || 'No Campaign Managers found in the stats.');
+        names.forEach(function (n) { var o = el('option', null, n); o.value = n; manager.appendChild(o); });
+        manager.value = [x[1]['default'], x[1].selected].filter(function (n) { return n && names.indexOf(n) >= 0; })[0] || '';
+      }).catch(function (e) { managersLoaded = null; say(e.message || 'Campaign Managers are unavailable.', true); });
+      return managersLoaded;
+    }
+
+    function say(text, bad) { msg.textContent = text || ''; msg.classList.toggle('cb-lqa-bad', !!bad); }
+
+    // Keitaro: появляется, когда лендинги готовы. Ссылки сервер берёт из своей записи, отсюда уходят бренд и домен.
+    var kt = panel.querySelector('[data-keitaro]');
+    var ktBrand = panel.querySelector('[data-keitaro-brand]');
+    var ktDomain = panel.querySelector('[data-keitaro-domain]');
+    var ktGo = panel.querySelector('[data-keitaro-go]');
+    var ktMsg = panel.querySelector('[data-keitaro-msg]');
+    var ktOut = panel.querySelector('[data-keitaro-result]');
+    var ktRecord = null;
+    var domainsFor = null;
+    var assetDefault = '';
+
+    function ktSay(text, bad) { ktMsg.textContent = text || ''; ktMsg.classList.toggle('cb-lqa-bad', !!bad); }
+
+    function loadDomains(requesterId) {
+      if (!requesterId || domainsFor === requesterId) return;
+      domainsFor = requesterId;
+      while (ktDomain.options.length > 1) ktDomain.remove(1);
+      fetch('/api/keitaro/domains?requester_id=' + encodeURIComponent(requesterId)).then(readJson).then(function (x) {
+        if (domainsFor !== requesterId) return;
+        if (!x[0]) { domainsFor = null; ktSay(x[1].error || 'Could not load the tracking domains.', true); return; }
+        (x[1].domains || []).forEach(function (d) { var o = el('option', null, d.name); o.value = d.id; ktDomain.appendChild(o); });
+        ktSay(x[1].domains.length ? '' : 'No active tracking domains for this manager.', !x[1].domains.length);
+      }).catch(function () { domainsFor = null; ktSay('Could not load the tracking domains.', true); });
+    }
+
+    function paintKeitaro(rec) {
+      var ready = !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
+      if (!ktRecord || !rec || ktRecord.request_id !== rec.request_id) ktSay('');
+      ktRecord = ready ? rec : null;
+      kt.hidden = !ready;
+      ktOut.replaceChildren();
+      if (!ready) return;
+      var done = rec.keitaro;
+      ktBrand.disabled = ktDomain.disabled = ktGo.disabled = !!done;
+      if (done) {
+        var a = el('a', null, done.tracking_url);
+        a.href = /^https:\/\//i.test(done.tracking_url) ? done.tracking_url : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        ktOut.appendChild(a);
+        ktOut.appendChild(el('div', null, done.name));
+        return;
+      }
+      if (!ktBrand.value) ktBrand.value = assetDefault;
+      loadDomains(rec.requester_id);
+    }
+
+    ktGo.addEventListener('click', function () {
+      if (!ktRecord) return;
+      if (!ktBrand.value.trim() || !ktDomain.value) { ktSay('Enter the asset and choose a tracking domain.', true); return; }
+      ktGo.disabled = true; ktSay('Creating…');
+      fetch('/api/limited-qa/requests/' + encodeURIComponent(ktRecord.request_id) + '/tracking-link', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({brand: ktBrand.value, domain_id: ktDomain.value})})
+        .then(readJson)
+        .then(function (x) {
+          if (x[0]) { ktSay('Tracking link created.'); paintKeitaro(x[1]); }
+          else { ktSay(x[1].error || 'Could not create the tracking link.', true); ktGo.disabled = false; }
+        })
+        .catch(function () { ktSay('Could not create the tracking link.', true); ktGo.disabled = false; });
+    });
+
+    function paint(rec) {
+      paintKeitaro(rec);
+      out.replaceChildren();
+      if (!rec) return;
+      out.appendChild(el('div', null, (LABEL[rec.status] || rec.status) + ' · ' + rec.target_domain + ' · ' + rec.country));
+      (rec.result_urls || []).forEach(function (u) {
+        var a = el('a', null, u);
+        a.href = /^https?:\/\//i.test(u) ? u : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        out.appendChild(a);
+      });
+      var bad = (rec.result_items || []).filter(function (i) { return i.state === 'failed'; });
+      if (bad.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + bad.map(function (i) { return '#' + (i.index + 1); }).join(', ')));
+      if (rec.status === 'failed') {
+        out.appendChild(el('div', 'cb-lqa-bad', rec.error || 'The landing pages could not be created. Contact support with request ' + rec.request_id + '.'));
+      }
+    }
+
+    // Последний запрос этого аккаунта: опрос идёт, пока он не завершён и панель открыта.
+    function schedule(rec) {
+      clearTimeout(timer);
+      if (rec && TERMINAL.indexOf(rec.status) < 0 && !panel.hidden) timer = setTimeout(refresh, POLL_MS);
+    }
+    function refresh() {
+      clearTimeout(timer);
+      return fetch('/api/limited-qa/requests').then(readJson).then(function (x) {
+        if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); return; }
+        // Сервер отдаёт новые сверху.
+        var rec = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); })[0] || null;
+        if (!rec || TERMINAL.indexOf(rec.status) >= 0) { paint(rec); return; }
+        // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
+        return fetch('/api/limited-qa/requests/' + encodeURIComponent(rec.request_id)).then(readJson)
+          .then(function (y) { return y[0] ? y[1] : rec; }, function () { return rec; })
+          .then(function (fresh) { paint(fresh); schedule(fresh); });
+      }).catch(function () {});
+    }
+
+    function open() {
+      panel.hidden = false;
+      loadManagers();
+      domain.value = domain.value || root.getAttribute('data-landings-domain') || '';
+      domainNote.textContent = domain.value ? '' : 'No domain on this account. Enter the root domain.';
+      // Источники — лендинги, уже выбранные на аккаунте; руками можно дописать любые.
+      var body = new FormData(); body.append('account_label', account); body.append('op', 'get');
+      fetch('/api/account-landings', {method: 'POST', body: body}).then(function (r) { return r.json(); }).then(function (d) {
+        assetDefault = (((d && d.landings) || []).map(function (l) { return l.asset; }).filter(Boolean))[0] || '';
+        if (!ktBrand.value && !ktBrand.disabled) ktBrand.value = assetDefault;
+        if (urls.value.trim()) return;
+        urls.value = ((d && d.landings) || []).map(function (l) { return l.url; }).filter(Boolean).join('\n');
+      }).catch(function () {});
+      refresh();
+    }
+
+    function close() { clearTimeout(timer); panel.hidden = true; }
+
+    go.addEventListener('click', function () {
+      var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+      go.disabled = true; say('Sending…');
+      fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+        source_urls: list, target_domain: domain.value, country: country, facebook_account: account, requester_id: manager.value})})
+        .then(readJson)
+        .then(function (x) {
+          if (x[0]) {
+            if (domain.value.trim().toLowerCase() !== (root.getAttribute('data-landings-domain') || '').toLowerCase()) {
+              var save = new FormData(); save.append('account_label', account); save.append('domain', domain.value);
+              fetch('/api/account-domain', {method: 'POST', body: save}).catch(function () {});
+              root.setAttribute('data-landings-domain', domain.value.trim().toLowerCase());
+            }
+            say('Request sent.'); paint(x[1]); schedule(x[1]); }
+          else say(x[1].error || 'Could not send the request.', true);
+        })
+        .catch(function () { say('Could not send the request.', true); })
+        .then(function () { go.disabled = false; });
+    });
+    openBtn.addEventListener('click', function () { if (panel.hidden) open(); else close(); });
+    panel.querySelector('[data-lqa-close]').addEventListener('click', close);
+  }
+
+  document.querySelectorAll('.cb-landings').forEach(init);
+}());
