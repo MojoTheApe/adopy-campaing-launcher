@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -17,6 +18,8 @@ from urllib.parse import urlsplit
 import requests
 
 from src.analysis_agent.country_names import COUNTRY_CODES
+
+_log = logging.getLogger(__name__)
 
 URL_ENV = "KEITARO_API_URL"
 KEY_ENV = "KEITARO_API_KEY"
@@ -67,8 +70,6 @@ MANAGERS: dict[str, dict[str, Any]] = {
 # Админские домены: менеджерам не показываются, в какой бы группе ни оказались.
 ADMIN_DOMAINS = frozenset({"tkr.keventstracker.com", "tkr.ktraqerevents.com", "dashboard.kaccessmain.com"})
 
-GCC_COUNTRIES = {"united arab emirates", "uae", "saudi arabia", "ksa", "kuwait", "qatar", "bahrain", "oman"}
-
 # Параметры на конце ссылки оффера: единый шаблон, одинаковый у всех групп.
 OFFER_QUERY = ("subc={subid}&adid={sub_id_4}&adset_id={sub_id_3}&campaign_id={sub_id_2}&ad_name={sub_id_7}"
                "&adset_name={sub_id_5}&campaign_name={utm_campaign}&source={utm_source}&placement={sub_id_1}")
@@ -114,10 +115,6 @@ def manager(requester_id: Any) -> dict[str, Any]:
     if key not in MANAGERS:
         raise ValidationError("This Campaign Manager has no Keitaro setup.")
     return {"id": key, **MANAGERS[key]}
-
-
-def region_for(country: Any) -> str:
-    return "GCC" if " ".join(str(country or "").lower().split()) in GCC_COUNTRIES else "LATAM"
 
 
 def alias_for(account: Any) -> str:
@@ -311,13 +308,18 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
                     raise
                 alias = new_alias()
         _call("POST", "/streams", body=stream_body(campaign["id"], [o["id"] for o in offers]))
-    except Exception:
+    except Exception as exc:
         # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку
+        left = []
         for kind, oid in ([("campaigns", campaign["id"])] if campaign else []) + [("offers", o["id"]) for o in offers]:
             try:
                 remove(kind, oid)
-            except Exception:  # noqa: BLE001 — откат best effort
-                pass
+            except Exception as failed:  # noqa: BLE001 — откат best effort, но не молчаливый
+                _log.warning("Keitaro rollback failed for %s %s (%s)", kind, oid, type(failed).__name__)
+                left.append(f"{kind[:-1]} {oid}")
+        if left:
+            reason = str(exc) if isinstance(exc, KeitaroError) else f"Keitaro setup failed ({type(exc).__name__})."
+            raise KeitaroError(f"{reason} Could not remove: {', '.join(left)}. Remove them in Keitaro.") from exc
         raise
     final_alias = campaign.get("alias") or alias
     return {"offer_id": offers[0]["id"], "offer_ids": [o["id"] for o in offers], "campaign_id": campaign["id"],

@@ -23,7 +23,7 @@ def test_manager_groups_and_networks_match_keitaro():
     b = k.offer_body("1101", "LATAM", "n", "https://a.example/x", "Doc1")
     assert b["group_id"] == 18 and b["affiliate_network_id"] == 93
     assert k.campaign_body("1109", "n", 5, 7)["group_id"] == 1
-    assert k.region_for("United Arab Emirates") == "GCC" and k.region_for("Chile") == "LATAM"
+    assert k.geo_for("United Arab Emirates")[1] == "GCC" and k.geo_for("Chile")[1] == "LATAM"
 
 
 @pytest.mark.parametrize("call", [
@@ -166,3 +166,20 @@ def test_domains_are_the_managers_team_without_admin_domains(monkeypatch, who, t
     rows += [row(10 + i, name, group) for i, name in enumerate(sorted(k.ADMIN_DOMAINS)) for group in ("Root", team)]
     monkeypatch.setattr(k, "_call", lambda *a, **kw: rows)
     assert [d["name"] for d in k.list_tracking_domains(who)] == [f"tkr.{team.lower()}.example"]
+
+
+def test_failed_rollback_names_the_objects_left_behind(monkeypatch):
+    def fake(method, path, *, params=None, body=None):
+        if path == "/domains":
+            return [{"id": 230, "name": "t.example", "group": "Tigers", "state": "active", "network_status": "active"}]
+        if path in ("/affiliate_networks", "/traffic_sources"):
+            return [{"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/offers":
+            return {"id": 111}
+        if path == "/campaigns":
+            return {"id": 222, "alias": "AbCd1234"}
+        raise k.KeitaroError("Keitaro refused the request (HTTP 500): boom")  # поток и весь откат
+
+    monkeypatch.setattr(k, "_call", fake)
+    with pytest.raises(k.KeitaroError, match="boom.*Could not remove: campaign 222, offer 111"):
+        k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)

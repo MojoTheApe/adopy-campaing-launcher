@@ -11,6 +11,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,9 @@ _SECOND_LEVEL_CCTLD = frozenset({
 })
 _STORE_LOCK = threading.RLock()
 _KEITARO_BUSY: set[str] = set()
+# Кампания создана, а запись не сохранилась: повторный клик досохраняет её, а не создаёт вторую.
+_KEITARO_UNSAVED: dict[str, dict[str, Any]] = {}
+_SAVE_ATTEMPTS = 3
 
 
 class LimitedQaError(RuntimeError):
@@ -401,8 +405,28 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[st
         record = get_request(rid) or record
         if record.get("keitaro"):
             return record
-        created = keitaro.create_tracking_link(
-            record.get("requester_id"), region, name, record["result_urls"], record.get("facebook_account"), domain)
-        return save_request({**(get_request(rid) or record), "keitaro": {**created, "name": name}})
+        link = _KEITARO_UNSAVED.get(rid)
+        if link is None:
+            created = keitaro.create_tracking_link(
+                record.get("requester_id"), region, name, record["result_urls"], record.get("facebook_account"), domain)
+            link = {**created, "name": name}
+        return _save_link(rid, record, link)
     finally:
         _KEITARO_BUSY.discard(rid)
+
+
+def _save_link(rid: str, record: dict[str, Any], link: dict[str, Any]) -> dict[str, Any]:
+    for attempt in range(_SAVE_ATTEMPTS):
+        try:
+            saved = save_request({**(get_request(rid) or record), "keitaro": link})
+        except Exception as exc:  # noqa: BLE001 — диск или замок; кампания в Keitaro уже есть
+            if attempt + 1 < _SAVE_ATTEMPTS:
+                time.sleep(0.5)
+                continue
+            _KEITARO_UNSAVED[rid] = link
+            raise keitaro.KeitaroError(
+                f"Campaign {link.get('campaign_id')} was created ({link.get('tracking_url')}) "
+                "but could not be saved here. Press the button again to save it.") from exc
+        _KEITARO_UNSAVED.pop(rid, None)
+        return saved
+    raise AssertionError("unreachable")

@@ -1,6 +1,7 @@
 """ACL-3045: трекинговая ссылка Keitaro из записи Limited_QA и панель Generate в билдере (без сети)."""
 import json
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from src.web import account_landings  # noqa: E402
 from src.web import app as web_app  # noqa: E402
 from src.web import limited_qa  # noqa: E402
 
-RID = "00000000-0000-4000-8000-" + "0" * 12
+RID = str(uuid.uuid4())
 LINK = {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "AbCd1234",
         "tracking_url": "https://t.example/AbCd1234"}
 
@@ -69,6 +70,24 @@ def test_link_is_refused_before_anything_is_created(config, monkeypatch, changes
     _record(**changes)
     with pytest.raises(keitaro.ValidationError, match=message):
         limited_qa.create_tracking_link(RID, "Ecopetrol", 230)
+
+
+def test_unsaved_campaign_is_saved_later_not_created_twice(config, monkeypatch):
+    calls = []
+    monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: calls.append(a) or dict(LINK))
+    monkeypatch.setattr(limited_qa.time, "sleep", lambda s: None)
+    _record()
+    real_save = limited_qa.save_request
+
+    def broken(record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(limited_qa, "save_request", broken)
+    with pytest.raises(keitaro.KeitaroError, match="Campaign 2 was created .*AbCd1234"):
+        limited_qa.create_tracking_link(RID, "Ecopetrol", 230)
+    monkeypatch.setattr(limited_qa, "save_request", real_save)
+    assert limited_qa.create_tracking_link(RID, "Ecopetrol", 230)["keitaro"]["campaign_id"] == 2
+    assert len(calls) == 1 and limited_qa.get_request(RID)["keitaro"]["campaign_id"] == 2
 
 
 def test_endpoints_report_errors_and_stay_closed_outside_dev(config, monkeypatch):
