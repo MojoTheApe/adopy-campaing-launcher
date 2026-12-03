@@ -287,3 +287,13 @@ def test_cards_show_instance_count_and_the_grouped_totals(page):
     page.locator("[data-landing-id]").first.wait_for()
     assert page.locator("[data-landings-summary]").inner_text() == "4 unique configurations · 9 landings"
     assert "2 pages" in page.locator("[data-landing-id]").first.inner_text()
+
+
+def test_landing_picked_under_an_asset_filter_keeps_the_asset(page):
+    # ACL-3045: название ассета потом идёт в имя Keitaro.
+    page.click("[data-landings-open]")
+    page.fill("[data-landings-asset]", "a.")
+    page.locator("[data-asset-id='418']").click()
+    page.locator("[data-landing-id]", has_text="aaa").locator("[data-landing-select]").click()
+    page.wait_for_function("document.querySelector('[data-landings-search]').hidden")
+    assert store.get_landings("Demo")[0]["asset"] == "A.I."
