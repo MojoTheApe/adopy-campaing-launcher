@@ -34,6 +34,23 @@ _SECOND_LEVEL_CCTLD = frozenset({
     "id", "ind", "mil", "ne", "net", "nom", "or", "org",
 })
 _STORE_LOCK = threading.RLock()
+# ACL-3056: the exact ``requester_id`` values the DEV backend accepts (its table,
+# 2026-12-03).  ACM shows the manager's name and sends the value; no Jira IDs.
+REQUESTER_IDS = {
+    "Anna Shkvarets": "anna.shkvarets",
+    "Dan Dicker": "dan.dicker",
+    "Daniel Tyukavkin": "daniel.tyukavkin",
+    "Dudi Rali": "dudi.rali",
+    "Evgeni Sedin": "evgeni.sedin",
+    "Gil Zangi": "gil.zangi",
+    "Julia Orlitsa": "julia.orlitsa",
+    "Karin Shwartz": "karin.shwartz",
+    "Sara Salmo": "sara.salmo",
+    "Udi Levin": "udi.levin",
+    "Yinon Avraham": "yinon.avraham",
+    "Yotam Balteriski": "yotam.balteriski",
+    "Yulia Bondar": "yulia.bondar",
+}
 
 
 class LimitedQaError(RuntimeError):
@@ -212,7 +229,18 @@ def _normalize_requester(value: Any, known: Any) -> str:
         raise LimitedQaValidationError("Campaign Manager is invalid.")
     if known is not None and requester not in set(known):
         raise LimitedQaValidationError("Choose a Campaign Manager from the list.")
-    return requester
+    return _backend_requester_id(requester)
+
+
+def _backend_requester_id(requester: str) -> str:
+    """Manager name from the stats -> backend value; a stored value passes unchanged."""
+    if requester in REQUESTER_IDS.values():
+        return requester
+    wanted = requester.casefold()
+    value = next((rid for name, rid in REQUESTER_IDS.items() if name.casefold() == wanted), "")
+    if not value:
+        raise LimitedQaValidationError("This Campaign Manager is not set up for LP duplication yet.")
+    return value
 
 
 def normalize_submission(
