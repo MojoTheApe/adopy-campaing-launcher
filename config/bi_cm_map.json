@@ -1,13 +1,16 @@
 {
-  "_comment": "BI CM_ID -> campaign manager name as in the Stats workbook (ACL-103). Matched on account+date overlap 2026-10-13..18; confirm with BI. 1101 and 1109 come from the Keitaro manager table (same codes as BI CM_ID, ACL-3065).",
+  "_comment": "BI CM_ID -> campaign manager name as in the Stats workbook (ACL-103). Matched on account+date overlap 2026-10-13..18; confirm with BI. 1101, 1104, 1109, 2101 and 2102 come from the Keitaro manager table (same codes as BI CM_ID, ACL-3065).",
   "codes": {
     "1003": "Gil Zangi",
     "1005": "Dan Dicker",
     "1101": "Dudi Rali",
+    "1104": "Sara Salmo",
     "1106": "Evgeni Sedin",
     "1107": "Yotam Balteriski",
     "1108": "Udi Levin",
     "1109": "Daniel Tyukavkin",
+    "2101": "Julia Orlitsa",
+    "2102": "Karin Shwartz",
     "4006": "Yinon Avraham"
   }
 }

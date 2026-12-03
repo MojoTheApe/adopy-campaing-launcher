@@ -92,11 +92,12 @@ def test_cm_map_file_is_codes_to_names(tmp_path: Path):
     assert "Evgeni Sedin" in bi_stats.load_cm_map().values()
 
 
-def test_shipped_cm_map_keeps_dudi_and_daniel_rows():
-    rows = [[code, *ROW_KNOWN[1:]] for code in ("1101", "1109", "1106", "2101")]
+def test_shipped_cm_map_keeps_added_manager_rows():
+    rows = [[code, *ROW_KNOWN[1:]] for code in ("1101", "1104", "1109", "2101", "2102", "1106", "9999")]
     df = bi_stats.to_workbook_frame(_raw(rows), bi_stats.load_cm_map())
-    assert list(df["CM"]) == ["Dudi Rali", "Daniel Tyukavkin", "Evgeni Sedin"]
-    assert known_cms(df) == ["Daniel Tyukavkin", "Dudi Rali", "Evgeni Sedin"]
+    added = ["Dudi Rali", "Sara Salmo", "Daniel Tyukavkin", "Julia Orlitsa", "Karin Shwartz"]
+    assert list(df["CM"]) == [*added, "Evgeni Sedin"]
+    assert known_cms(df) == sorted([*added, "Evgeni Sedin"])
     mapping = bi_stats.load_cm_map()
     assert {code: mapping[code] for code in ("1003", "1005", "1106", "1107", "1108", "4006")} == {
         "1003": "Gil Zangi",
