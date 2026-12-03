@@ -196,7 +196,9 @@ _HELPER_JS = r"""
     const h = location.hostname || '';
     const p = location.pathname || '';
     let kind = 'other';
-    if (/\/checkpoint(\/|$)/i.test(p) || /\/(two_step_verification|two_factor|hacked-protection)(\/|$)/i.test(p)) kind = 'checkpoint';
+    // ACL-3068: /hacked-protection/details is a security notice, not a lock (graph.classify_stop_url)
+    if (/\/hacked-protection\/details(\/|$)/i.test(p)) kind = 'other';
+    else if (/\/checkpoint(\/|$)/i.test(p) || /\/(two_step_verification|two_factor|hacked-protection)(\/|$)/i.test(p)) kind = 'checkpoint';
     else if (/\/login(\.php)?(\/|$)/i.test(p) || /^\/recover(\/|$)/i.test(p)
              || !!document.querySelector('input[name="pass"]')) kind = 'login';
     else if (/(^|\.)adsmanager\.facebook\.com$/i.test(h) || p.indexOf('/adsmanager') === 0) kind = 'ads_manager';
