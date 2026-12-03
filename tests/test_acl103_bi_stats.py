@@ -14,6 +14,7 @@ from openpyxl import Workbook
 from src.analysis_agent import bi_stats, morning_service
 from src.analysis_agent.stats_workbook import STATS_REQUIRED_COLUMNS
 from src.web import cache
+from src.web.buyer import known_cms
 
 RAW_COLS = ["CM_ID", *bi_stats.COLUMN_MAP]
 
@@ -89,6 +90,22 @@ def test_cm_map_file_is_codes_to_names(tmp_path: Path):
     assert bi_stats.load_cm_map(tmp_path / "missing.json") == {}
     # Карта в репо покрывает менеджеров команды.
     assert "Evgeni Sedin" in bi_stats.load_cm_map().values()
+
+
+def test_shipped_cm_map_keeps_dudi_and_daniel_rows():
+    rows = [[code, *ROW_KNOWN[1:]] for code in ("1101", "1109", "1106", "2101")]
+    df = bi_stats.to_workbook_frame(_raw(rows), bi_stats.load_cm_map())
+    assert list(df["CM"]) == ["Dudi Rali", "Daniel Tyukavkin", "Evgeni Sedin"]
+    assert known_cms(df) == ["Daniel Tyukavkin", "Dudi Rali", "Evgeni Sedin"]
+    mapping = bi_stats.load_cm_map()
+    assert {code: mapping[code] for code in ("1003", "1005", "1106", "1107", "1108", "4006")} == {
+        "1003": "Gil Zangi",
+        "1005": "Dan Dicker",
+        "1106": "Evgeni Sedin",
+        "1107": "Yotam Balteriski",
+        "1108": "Udi Levin",
+        "4006": "Yinon Avraham",
+    }
 
 
 def test_bi_enabled_needs_host_user_password_and_respects_excel_override(monkeypatch):
