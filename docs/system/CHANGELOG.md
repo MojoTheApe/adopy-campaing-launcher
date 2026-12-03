@@ -1,5 +1,14 @@
 # System history
 
+## ACL-3045 — Keitaro tracking link from the Builder's Generate panel — 2026-12-02
+
+The account's Generate button (active only when LP duplication is configured for DEV)
+creates landing page copies through the existing Limited_QA integration, then one
+Keitaro offer per created landing and one campaign with equal shares on a chosen
+tracking domain. The asset picked in the JCloudFront filter is kept with the landing.
+Needs `KEITARO_API_URL` and `KEITARO_API_KEY` in the machine environment.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2045).
+
 ## ACL-3019 — Campaign Manager selector for DEV Limited_QA requests — 2026-11-30
 
 Brings the DEV-only LP duplication page from ACL-2894 onto main and adds a
