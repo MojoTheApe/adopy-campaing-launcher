@@ -1,0 +1,186 @@
+"""ACL-3045: трекинговая ссылка Keitaro из записи Limited_QA и панель Generate в билдере (без сети)."""
+import json
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from src.keitaro import client as keitaro  # noqa: E402
+from src.web import account_landings  # noqa: E402
+from src.web import app as web_app  # noqa: E402
+from src.web import limited_qa  # noqa: E402
+
+RID = str(uuid.uuid4())
+LINK = {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "AbCd1234",
+        "tracking_url": "https://t.example/AbCd1234"}
+
+
+@pytest.fixture
+def config(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("ACL_LIMITED_QA_ENV", "dev")
+    monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", "https://n8n.maragents.cloud/webhook/acm-dev-0123456789abcdef")
+    monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", "t" * 48)
+
+
+def _record(**changes):
+    row = {"request_id": RID, "status": "succeeded", "result_urls": ["https://domain.com/a", "https://domain.com/b"],
+           "target_domain": "domain.com", "country": "Chile", "facebook_account": "Doc533",
+           "requester_id": "Dan Dicker", "created_at": "2026-12-02T10:00:00+00:00"}
+    row.update(changes)
+    return limited_qa.save_request(row)
+
+
+def test_stats_cm_names_resolve_to_the_keitaro_manager_code():
+    assert keitaro.manager("Dan Dicker")["id"] == "1005"
+    assert keitaro.manager("yotam balteriski")["id"] == "1107"  # написание из книги статистики
+    assert keitaro.manager("1106")["id"] == "1106"
+    with pytest.raises(keitaro.ValidationError, match="no Keitaro setup"):
+        keitaro.manager("Somebody Else")
+
+
+def test_link_is_built_from_the_stored_record_once(config, monkeypatch):
+    calls = []
+    monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: calls.append(a) or dict(LINK))
+    stale = _record()
+    done = limited_qa.create_tracking_link(RID, "Ecopetrol", "230")
+    assert done["keitaro"]["name"] == (
+        "Facebook_DD_LATAM - Global - FacebookDoc533 - All Brands - ES - Ecopetrol - CL - All")
+    assert calls == [("Dan Dicker", "LATAM", done["keitaro"]["name"],
+                      ["https://domain.com/a", "https://domain.com/b"], "Doc533", 230)]
+    # опрос статуса, начатый раньше, не стирает ссылку, и повтор не создаёт вторую кампанию
+    limited_qa.save_request(limited_qa.merge_status(stale, {"status": "succeeded"}))
+    assert limited_qa.create_tracking_link(RID, "Other", "230")["keitaro"]["campaign_id"] == 2
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"status": "running"}, "not ready"),
+    ({"result_urls": []}, "not ready"),
+    ({"facebook_account": None}, "Facebook account is required"),
+    ({"requester_id": "Somebody Else"}, "no Keitaro setup"),
+])
+def test_link_is_refused_before_anything_is_created(config, monkeypatch, changes, message):
+    monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: pytest.fail("must not create"))
+    _record(**changes)
+    with pytest.raises(keitaro.ValidationError, match=message):
+        limited_qa.create_tracking_link(RID, "Ecopetrol", 230)
+
+
+def test_unsaved_campaign_is_saved_later_not_created_twice(config, monkeypatch):
+    calls = []
+    monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: calls.append(a) or dict(LINK))
+    monkeypatch.setattr(limited_qa.time, "sleep", lambda s: None)
+    _record()
+    real_save = limited_qa.save_request
+
+    def broken(record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(limited_qa, "save_request", broken)
+    with pytest.raises(keitaro.KeitaroError, match="Campaign 2 was created .*AbCd1234"):
+        limited_qa.create_tracking_link(RID, "Ecopetrol", 230)
+    monkeypatch.setattr(limited_qa, "save_request", real_save)
+    assert limited_qa.create_tracking_link(RID, "Ecopetrol", 230)["keitaro"]["campaign_id"] == 2
+    assert len(calls) == 1 and limited_qa.get_request(RID)["keitaro"]["campaign_id"] == 2
+
+
+def test_endpoints_report_errors_and_stay_closed_outside_dev(config, monkeypatch):
+    monkeypatch.delenv(keitaro.URL_ENV, raising=False)
+    monkeypatch.delenv(keitaro.KEY_ENV, raising=False)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1")
+    assert client.get("/api/keitaro/domains", params={"requester_id": "Dan Dicker"}).status_code == 503
+    monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: dict(LINK))
+    _record()
+    url = f"/api/limited-qa/requests/{RID}/tracking-link"
+    reply = client.post(url, json={"brand": "Ecopetrol", "domain_id": 230})
+    assert reply.status_code == 200 and reply.json()["keitaro"]["tracking_url"] == LINK["tracking_url"]
+    assert client.post(url, json=[1]).status_code == 400
+    monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
+    assert client.post(url, json={"brand": "x", "domain_id": 230}).status_code == 503
+
+
+def test_account_domain_is_remembered_as_a_root_domain(config):
+    assert account_landings.set_domain("Demo", "https://lpa.Domain.com/") == {"ok": True, "domain": "domain.com"}
+    assert account_landings.get_domain("Demo") == "domain.com"
+    assert account_landings.set_domain("Demo", "a/b")["ok"] is False
+
+
+TEMPLATE = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
+ROW = TEMPLATE[TEMPLATE.index("<div class=\"cb-preflight-row cb-landings\""):TEMPLATE.index("{# Account config row #}")]
+ROW = (ROW.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile")
+       .replace("{{ (pf.domain or '') | e }}", "root.example")
+       .replace("{{ '1' if limited_qa_enabled() else '' }}", "1"))
+CSS = "\n".join(line for line in TEMPLATE.splitlines() if line.lstrip().startswith(".cb-lqa"))
+
+
+def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    sent, linked = [], []
+    record = {"request_id": RID, "status": "running", "target_domain": "root.example", "country": "Chile",
+              "facebook_account": "Demo", "requester_id": "Dan Dicker", "result_urls": []}
+    state = {"rows": []}
+
+    def route(r):
+        url, method = r.request.url, r.request.method
+        body = {}
+        if url.endswith("/api/buyers"):
+            body = {"buyers": ["Dan Dicker", "Udi Levin"], "default": "Dan Dicker"}
+        elif url.endswith("/tracking-link"):
+            linked.append(json.loads(r.request.post_data))
+            body = {**state["rows"][0], "keitaro": {**LINK, "name": "Campaign name"}}
+        elif url.endswith("/api/limited-qa/requests") and method == "POST":
+            sent.append(json.loads(r.request.post_data))
+            state["rows"] = [record]
+            body = record
+        elif url.endswith("/api/limited-qa/requests"):
+            body = {"requests": state["rows"]}
+        elif url.endswith("/api/limited-qa/requests/" + RID):
+            state["rows"] = [{**record, "status": "succeeded", "result_urls": ["https://root.example/a"]}]
+            body = state["rows"][0]
+        elif "/api/keitaro/domains" in url:
+            body = {"domains": [{"id": 230, "name": "t.example"}]}
+        elif url.endswith("/api/account-landings"):
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "Ecopetrol"}]}
+        elif url == "http://acl.test/":
+            return r.fulfill(content_type="text/html", body="<html></html>")
+        r.fulfill(content_type="application/json", body=json.dumps(body))
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except sync_api.Error as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", route)
+        page.goto("http://acl.test/")
+        page.set_content(f"<style>{CSS}</style><div>{ROW}</div>")
+        page.add_script_tag(content=(ROOT / "src/web/static/account_limited_qa.js").read_text(encoding="utf-8"))
+        assert not page.locator("[data-keitaro]").is_visible()
+        page.get_by_role("button", name="Generate").click()
+        page.wait_for_function("document.querySelector('[data-lqa-urls]').value === 'https://lp.example/a'")
+        page.wait_for_function("document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'")
+        assert page.locator("[data-lqa-domain]").input_value() == "root.example"
+        page.click("[data-lqa-go]")
+        page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
+        assert sent == [{"source_urls": ["https://lp.example/a"], "target_domain": "root.example",
+                         "country": "Chile", "facebook_account": "Demo", "requester_id": "Dan Dicker"}]
+        # повторное открытие читает статус по id: лендинги готовы, появляется блок Keitaro
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        page.locator("[data-keitaro]").wait_for()
+        page.wait_for_function("document.querySelectorAll('[data-keitaro-domain] option').length === 2")
+        assert page.locator("[data-keitaro-brand]").input_value() == "Ecopetrol"
+        page.select_option("[data-keitaro-domain]", "230")
+        page.click("[data-keitaro-go]")
+        page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
+        assert linked == [{"brand": "Ecopetrol", "domain_id": "230"}]
+        assert not errors, errors
+        browser.close()
