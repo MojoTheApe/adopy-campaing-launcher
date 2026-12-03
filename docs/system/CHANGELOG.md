@@ -1,5 +1,14 @@
 # System history
 
+## ACL-3068 — Facebook security-notice tab no longer stops Check plan — 2026-12-03
+
+A profile tab on Facebook's security-notice page `facebook.com/hacked-protection/details/`
+(opened from a notification; the account works there) was taken for a checkpoint, so
+Check plan and publishing stopped healthy accounts with "Facebook security check". That
+page is no longer a stop; other `/hacked-protection`, `/checkpoint`, two-factor and
+login pages still are. A hold already written for it ends on the next Open, Check or Publish.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2068).
+
 ## ACL-3065 — Lions and Pumas managers and Daniel Tyukavkin in "Logged as" — 2026-12-03
 
 BI rows with `CM_ID` 1101, 1104, 1109, 2101 and 2102 were dropped because
