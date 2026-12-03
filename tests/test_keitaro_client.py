@@ -56,8 +56,8 @@ def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
     def fake(method, path, *, params=None, body=None):
         calls.append((method, path, body))
         if path == "/domains":
-            return [{"id": 230, "name": "tkr.t.example", "group_id": 9, "state": "active", "network_status": "active"},
-                    {"id": 1, "name": "tkr.other.example", "group_id": 7, "state": "active", "network_status": "active"}]
+            return [{"id": 230, "name": "tkr.t.example", "group_id": 9, "group": "Tigers", "state": "active", "network_status": "active"},
+                    {"id": 1, "name": "tkr.other.example", "group_id": 7, "group": "Wolves", "state": "active", "network_status": "active"}]
         if path == "/affiliate_networks":
             return [{"id": 5, "name": "Facebook_YA_Latam"}]
         if path == "/traffic_sources":
@@ -88,7 +88,7 @@ def test_failed_campaign_rolls_back_the_offer(monkeypatch):
     def fake(method, path, *, params=None, body=None):
         calls.append((method, path))
         if path == "/domains":
-            return [{"id": 230, "name": "t.example", "group_id": 9, "state": "active", "network_status": "active"}]
+            return [{"id": 230, "name": "t.example", "group_id": 9, "group": "Tigers", "state": "active", "network_status": "active"}]
         if path in ("/affiliate_networks", "/traffic_sources"):
             return [{"id": 5, "name": "Facebook_YA_Latam"}]
         if path == "/offers" and method == "POST":
@@ -108,7 +108,7 @@ def test_several_landings_become_offers_with_equal_shares_in_one_stream(monkeypa
 
     def fake(method, path, *, params=None, body=None):
         if path == "/domains":
-            return [{"id": 230, "name": "t.example", "group_id": 9, "state": "active", "network_status": "active"}]
+            return [{"id": 230, "name": "t.example", "group_id": 9, "group": "Tigers", "state": "active", "network_status": "active"}]
         if path in ("/affiliate_networks", "/traffic_sources"):
             return [{"id": 5, "name": "Facebook_YA_Latam"}]
         posts.append((path, body))
@@ -151,3 +151,18 @@ def test_not_configured_without_key(monkeypatch):
     assert not k.is_configured()
     with pytest.raises(k.NotConfigured):
         k.list_tracking_domains("1005")
+
+
+@pytest.mark.parametrize("who, team", [
+    ("evgeni.sedin", "Wolves"), ("Gil Zangi", "Tigers"), ("dudi.rali", "Lions"),
+    ("julia.orlitsa", "Pumas"), ("daniel.tyukavkin", "Wolves"), ("Yotam Balteriski", "Wolves"),
+])
+def test_domains_are_the_managers_team_without_admin_domains(monkeypatch, who, team):
+    def row(i, name, group):
+        return {"id": i, "name": name, "group": group, "state": "active", "network_status": "active"}
+
+    teams = ["Wolves", "Tigers", "Lions", "Pumas"]
+    rows = [row(i, f"tkr.{t.lower()}.example", t) for i, t in enumerate(teams)]
+    rows += [row(10 + i, name, group) for i, name in enumerate(sorted(k.ADMIN_DOMAINS)) for group in ("Root", team)]
+    monkeypatch.setattr(k, "_call", lambda *a, **kw: rows)
+    assert [d["name"] for d in k.list_tracking_domains(who)] == [f"tkr.{team.lower()}.example"]

@@ -38,31 +38,34 @@ class ValidationError(ValueError):
 # Код менеджера (параметр M в ссылке оффера) -> группы Keitaro и сети.
 # Сети названы в Keitaro неоднородно, поэтому id хранятся явно.
 MANAGERS: dict[str, dict[str, Any]] = {
-    "1005": {"name": "Dan Dicker", "initials": "DD", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
+    "1005": {"name": "Dan Dicker", "initials": "DD", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 8, "GCC": 9}},
-    "1106": {"name": "Evgeni Sedin", "initials": "JS", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
+    "1106": {"name": "Evgeni Sedin", "initials": "JS", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 10, "GCC": 11}},
-    "1107": {"name": "Yotam Baltereski", "initials": "YB", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
+    "1107": {"name": "Yotam Balteriski", "initials": "YB", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 6, "GCC": 7}},
-    "1108": {"name": "Udi Levin", "initials": "UL", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
+    "1108": {"name": "Udi Levin", "initials": "UL", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 52, "GCC": 53}},
-    "1109": {"name": "Daniel Tukavkin", "initials": "DT", "offer_group": 4, "campaign_group": 1, "domain_group": 7,
+    "1109": {"name": "Daniel Tyukavkin", "initials": "DT", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 102, "GCC": 104}},
-    "1003": {"name": "Gil Zangi", "initials": "GZ", "offer_group": 6, "campaign_group": 3, "domain_group": 9,
+    "1003": {"name": "Gil Zangi", "initials": "GZ", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
              "networks": {"LATAM": 3, "GCC": 2}},
-    "4006": {"name": "Yinon Avraham", "initials": "YA", "offer_group": 6, "campaign_group": 3, "domain_group": 9,
+    "4006": {"name": "Yinon Avraham", "initials": "YA", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
              "networks": {"LATAM": 5, "GCC": 4}},
-    "1101": {"name": "Dudi Rali", "initials": "DR", "offer_group": 18, "campaign_group": 16, "domain_group": 19,
+    "1101": {"name": "Dudi Rali", "initials": "DR", "offer_group": 18, "campaign_group": 16, "team": "Lions",
              "networks": {"LATAM": 93, "GCC": 93}},  # у Lions одна сеть Facebook_DR_AR
     # Pumas: на Facebook работают только по GCC (Latam у них нативная Taboola — сюда не входит);
     # у кампаний Pumas тип weight, а не position.
-    "2101": {"name": "Julia", "initials": "JO", "offer_group": 5, "campaign_group": 2, "domain_group": 8,
+    "2101": {"name": "Julia Orlitsa", "initials": "JO", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 113}},
-    "2102": {"name": "Karin", "initials": "KS", "offer_group": 5, "campaign_group": 2, "domain_group": 8,
+    "2102": {"name": "Karin Shwartz", "initials": "KS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 111}},
-    "1104": {"name": "Sara", "initials": "SS", "offer_group": 5, "campaign_group": 2, "domain_group": 8,
+    "1104": {"name": "Sara Salmo", "initials": "SS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 112}},
 }
+
+# Админские домены: менеджерам не показываются, в какой бы группе ни оказались.
+ADMIN_DOMAINS = frozenset({"tkr.keventstracker.com", "tkr.ktraqerevents.com", "dashboard.kaccessmain.com"})
 
 GCC_COUNTRIES = {"united arab emirates", "uae", "saudi arabia", "ksa", "kuwait", "qatar", "bahrain", "oman"}
 
@@ -93,8 +96,9 @@ _BI_CM_MAP = Path(__file__).resolve().parents[2] / "config" / "bi_cm_map.json"
 
 
 def _code_for_name(name: str) -> str:
-    """Имя менеджера из статистики (колонка CM) -> код M: сперва карта BI, затем таблица выше."""
-    wanted = " ".join(name.split()).casefold()
+    """Имя из статистики (колонка CM) или requester_id backend (`evgeni.sedin`) -> код M:
+    сперва карта BI, затем таблица выше."""
+    wanted = " ".join(name.replace(".", " ").split()).casefold()
     try:
         codes = json.loads(_BI_CM_MAP.read_text(encoding="utf-8")).get("codes") or {}
     except (OSError, ValueError, AttributeError):
@@ -252,11 +256,12 @@ def _call(method: str, path: str, *, params: dict | None = None, body: dict | No
 
 
 def list_tracking_domains(requester_id: Any) -> list[dict[str, Any]]:
-    """Активные трекинговые домены группы кампаний менеджера."""
-    group = manager(requester_id)["domain_group"]
+    """Активные трекинговые домены команды менеджера (поле `group` в Keitaro), без админских."""
+    team = manager(requester_id)["team"]
     data = _call("GET", "/domains", params={"limit": 500}) or []
     return [{"id": d["id"], "name": d["name"]} for d in data
-            if d.get("group_id") == group and d.get("state") == "active" and d.get("network_status") == "active"]
+            if d.get("group") == team and str(d.get("name") or "").strip().lower() not in ADMIN_DOMAINS
+            and d.get("state") == "active" and d.get("network_status") == "active"]
 
 
 def traffic_source_id(requester_id: Any, region: str) -> int:
@@ -289,7 +294,7 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
               for i, u in enumerate(urls)]  # у офферов имена уникальны, у кампании — имя первого
     domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"])}
     if int(domain_id) not in domains:
-        raise ValidationError("Choose a tracking domain from this manager's group.")
+        raise ValidationError("Choose a tracking domain of this manager's team.")
     source = traffic_source_id(m["id"], region)
     offers: list[dict[str, Any]] = []
     campaign = None
