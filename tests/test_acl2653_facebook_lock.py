@@ -581,3 +581,20 @@ def test_acl3050_automatic_work_still_never_lifts_the_lock(monkeypatch):
     _tab_look(monkeypatch, [(CHECKPOINT_URL, "Facebook")])
     assert ar._held_blocks(LABEL, "schedule:2026-11-16/08:00") and ar._held_blocks(LABEL, "attention")
     assert blocks.is_held(KEY)
+
+
+# ───────── ACL-3068: the security-notice details page is not a lock ─────────
+
+NOTICE_URL = "https://www.facebook.com/hacked-protection/details/?ids=1940215060693366%2C2192835487980158&iss=1"
+
+
+def test_acl3068_a_security_notice_tab_beside_ads_manager_is_not_a_lock(monkeypatch):
+    assert _tab_look(monkeypatch, [(ADS_URL, "(2) Ads Manager"), (NOTICE_URL, "(8) Facebook")]) is False
+    assert not blocks.is_held(KEY)
+
+
+def test_acl3068_a_hold_set_by_the_notice_tab_ends_on_the_next_look(monkeypatch):
+    # The hold an older version wrote for the notice tab (no Graph code) ends on a person's next look.
+    blocks.note_person_lock(KEY, LABEL, "Check plan", title="(8) Facebook")
+    assert _tab_look(monkeypatch, [(ADS_URL, ""), (NOTICE_URL, "(8) Facebook")]) is False
+    assert not blocks.is_held(KEY)

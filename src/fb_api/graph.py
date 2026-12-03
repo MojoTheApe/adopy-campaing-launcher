@@ -138,11 +138,15 @@ def classify_stop_url(path: str) -> str:
     """ACL-2091: one reading of a Facebook page path: `login`, `checkpoint` or "" (nothing special).
 
     `checkpoint` covers the security pages: /checkpoint, two-step/two-factor and /hacked-protection.
+    ACL-3068: /hacked-protection/details is Facebook's security-notice page opened from a notification; the
+    account works there, so it is not a stop.
     Used by the warm path, the timeout probe and mirrored by the page script in `token_capture`.
     """
     low = str(path or "").lower()
     if low.startswith(("/login", "/recover")):
         return "login"
+    if re.search(r"/hacked-protection/details(/|$)", low):
+        return ""
     if low == "/checkpoint" or low.startswith("/checkpoint/") or "two_step" in low or "two_factor" in low or "/hacked-protection" in low:
         return "checkpoint"
     return ""

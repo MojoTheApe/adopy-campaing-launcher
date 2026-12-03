@@ -233,6 +233,9 @@ def test_an_old_style_in_memory_cooldown_still_refuses_without_a_hold(world):  #
     ("/checkpoint/1234", "checkpoint"), ("/two_step_verification/x", "checkpoint"),
     ("/two_factor/remember_browser", "checkpoint"), ("/hacked-protection/", "checkpoint"),
     ("/hacked-protection/start", "checkpoint"), ("/adsmanager/manage/campaigns", ""), ("", ""),
+    # ACL-3068: the security-notice details page opened from a notification is not a stop
+    ("/hacked-protection/details/", ""), ("/hacked-protection/details", ""), ("/Hacked-Protection/Details/x", ""),
+    ("/hacked-protection/detailsx", "checkpoint"),
 ])
 def test_classify_stop_url(path, want):
     assert classify_stop_url(path) == want
@@ -249,6 +252,16 @@ def test_all_three_detectors_know_hacked_protection_and_two_factor():
     # the page script mirrors the Python rule
     src = open(token_capture.__file__, encoding="utf-8").read()
     assert "two_step_verification|two_factor|hacked-protection" in src
+    assert r"/\/hacked-protection\/details(\/|$)/i.test(p)) kind = 'other'" in src
+
+
+def test_acl3068_the_notice_details_page_stops_no_detector():
+    from src.fb_api import token_capture, warm
+
+    url = "https://www.facebook.com/hacked-protection/details/?ids=1&iss=1"
+    assert warm._url_stop(url) is None
+    tab = SimpleNamespace(browser_url=lambda: url)
+    assert not isinstance(token_capture.InPageGraph(tab)._timeout_stop(TimeoutError()), Checkpoint)
 
 
 def test_page_evidence_marks_logged_out_stops():
