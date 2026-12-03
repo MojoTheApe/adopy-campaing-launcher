@@ -17,6 +17,7 @@ DEV_TOKEN = "t" * 48
 
 
 CM = "Dan Dicker"
+CM_ID = "dan.dicker"  # what the DEV backend accepts (ACL-3056)
 KNOWN_CMS = [CM, "Other Manager"]
 _ALL_ENV = (
     "ACL_LIMITED_QA_ENV", "ACL_LIMITED_QA_INTAKE_URL", "ACL_LIMITED_QA_TOKEN",
@@ -125,7 +126,7 @@ def test_client_sends_token_only_in_dev_headers(monkeypatch):
     assert (method, url) == ("POST", DEV_URL)
     assert kwargs["headers"]["X-ACM-DEV-Environment"] == "dev"
     assert kwargs["headers"]["X-ACM-DEV-Token"] == DEV_TOKEN
-    assert kwargs["json"]["requester_id"] == CM
+    assert kwargs["json"]["requester_id"] == CM_ID
     assert DEV_TOKEN not in str(kwargs["json"])
 
 
@@ -173,8 +174,8 @@ def test_acm_endpoints_submit_poll_and_hide_internal_replay_data(monkeypatch):
     assert created.status_code == 202
     assert created.json()["status"] == "running"
     assert stub.submissions[0]["facebook_account"] is None
-    assert stub.submissions[0]["requester_id"] == CM
-    assert created.json()["requester_id"] == CM
+    assert stub.submissions[0]["requester_id"] == CM_ID
+    assert created.json()["requester_id"] == CM_ID
     request_id = created.json()["request_id"]
 
     status = client.get(f"/api/limited-qa/requests/{request_id}")
@@ -239,7 +240,15 @@ def test_requester_is_required_and_must_be_a_known_cm():
     with pytest.raises(limited_qa.LimitedQaValidationError, match="from the list"):
         limited_qa.normalize_submission(submission(requester_id="Someone Else"), known_requesters=KNOWN_CMS)
     value = limited_qa.normalize_submission(submission(requester_id=" Dan  Dicker "), known_requesters=KNOWN_CMS)
-    assert value["requester_id"] == CM
+    assert value["requester_id"] == CM_ID
+    with pytest.raises(limited_qa.LimitedQaValidationError, match="not set up"):
+        limited_qa.normalize_submission(submission(requester_id="Other Manager"), known_requesters=KNOWN_CMS)
+
+
+@pytest.mark.parametrize("name, value", sorted(limited_qa.REQUESTER_IDS.items()))
+def test_every_manager_is_sent_as_the_backend_value(name, value):
+    assert limited_qa.normalize_submission(submission(requester_id=name))["requester_id"] == value
+    assert limited_qa.normalize_submission(submission(requester_id=value))["requester_id"] == value
 
 
 def test_unknown_cm_is_rejected_before_any_upstream_call(monkeypatch):
@@ -282,7 +291,7 @@ def test_retry_resends_the_original_requester(monkeypatch):
     client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
     response = client.post(f"/api/limited-qa/requests/{row['request_id']}/retry", json={})
     assert response.status_code == 202
-    assert stub.submissions[0]["requester_id"] == CM
+    assert stub.submissions[0]["requester_id"] == CM_ID
     assert stub.submissions[0]["request_id"] == row["request_id"]
 
 
@@ -359,3 +368,14 @@ def test_page_has_a_required_campaign_manager_selector(monkeypatch):
     enable(monkeypatch)
     page = TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").text
     assert '<select id="campaign-manager" name="requester_id" required' in page
+
+
+@pytest.mark.parametrize("name", ["ACM_DEV_TOKEN", "ACL_LIMITED_QA_TOKEN"])
+def test_protected_dev_token_is_decrypted_before_use(monkeypatch, name):
+    """ACL-3056: a DPAPI-stored token must never go upstream as the encrypted blob."""
+    from config import token_vault
+
+    monkeypatch.setattr(token_vault, "unprotect_bytes", lambda data: DEV_TOKEN.encode())
+    env = {name: token_vault.ENV_PREFIX + "YWJj"}
+    assert token_vault.decrypt_environment(env) == []
+    assert env[name] == DEV_TOKEN

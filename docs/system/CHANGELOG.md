@@ -1,5 +1,22 @@
 # System history
 
+## ACL-3065 — Lions and Pumas managers and Daniel Tyukavkin in "Logged as" — 2026-12-03
+
+BI rows with `CM_ID` 1101, 1104, 1109, 2101 and 2102 were dropped because
+`config/bi_cm_map.json` had no entry for them, so these buyers were missing from the
+selector. Added Dudi Rali, Sara Salmo, Daniel Tyukavkin, Julia Orlitsa and Karin Shwartz
+from the Keitaro manager table (same codes as BI `CM_ID`); other names are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2065).
+
+## ACL-3056 — Limited_QA sends the backend's requester_id values — 2026-12-03
+
+The DEV backend identifies the Campaign Manager by values such as `dan.dicker`, not
+by the name shown in the stats. ACM keeps the same selector and now sends the
+backend value; a manager without one is refused before any upstream call.
+A DEV token stored DPAPI-protected in the machine settings is now decrypted;
+before, the encrypted text was sent and the intake rejected the request.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2056).
+
 ## ACL-3045 — Keitaro tracking link from the Builder's Generate panel — 2026-12-02
 
 The account's Generate button (active only when LP duplication is configured for DEV)
