@@ -40,13 +40,13 @@ def test_the_rule_joins_both_names_in_both_directions():
 
 def test_a_label_without_its_own_row_uses_the_other_name(tmp_path):
     amap = load_ad_account_map(_map(tmp_path, [
-        {"account_name": "KLD_BFM_034", "ad_account_id": "act_1594185138909507", "profile_id": "p34",
+        {"account_name": "KLD_BFM_034", "ad_account_id": "act_134", "profile_id": "p34",
          "tracking_link": "https://t.example/a"},
         {"account_name": "FacebookDoc659", "ad_account_id": "act_1"},
     ]))
     for label in ("FacebookMKTOBFM034", "facebookmktobfm034", "KLD_BFM_034"):
         entry = amap.get(label)
-        assert entry is not None and entry.ad_account_id == "act_1594185138909507"
+        assert entry is not None and entry.ad_account_id == "act_134"
         assert label in amap and amap[label].profile_id == "p34"
         assert resolve_account_entry(amap, label).tracking_link == "https://t.example/a"
     assert map_name_for(amap, "FacebookMKTOBFM034") == "KLD_BFM_034"
@@ -57,8 +57,8 @@ def test_a_label_without_its_own_row_uses_the_other_name(tmp_path):
 
 
 def test_own_row_wins_and_a_disagreement_is_reported(tmp_path):
-    rows = [{"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_1071274272221871"},
-            {"account_name": "KLD_BFM_021", "ad_account_id": "act_1071274272221871"}]
+    rows = [{"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_121"},
+            {"account_name": "KLD_BFM_021", "ad_account_id": "act_121"}]
     amap = load_ad_account_map(_map(tmp_path, rows))
     assert map_name_for(amap, "KLD_BFM_021") == "KLD_BFM_021"
     assert alias_conflict(amap, "FacebookMKTOBFM021") == ""
@@ -66,7 +66,7 @@ def test_own_row_wins_and_a_disagreement_is_reported(tmp_path):
     amap = load_ad_account_map(_map(tmp_path, rows))
     assert amap["KLD_BFM_021"].ad_account_id == "act_999"  # own row, not silently the other one
     msg = alias_conflict(amap, "FacebookMKTOBFM021")
-    assert "act_999" in msg and "act_1071274272221871" in msg
+    assert "act_999" in msg and "act_121" in msg
     assert alias_conflict(amap, "FacebookDoc659") == ""
 
 
@@ -125,7 +125,7 @@ def test_card_reads_the_other_name_and_reports_a_disagreement(tmp_path, monkeypa
     from src.web import app as web_app
 
     path = _map(tmp_path, [
-        {"account_name": "KLD_BFM_034", "ad_account_id": "act_1594185138909507", "profile_id": "p34"},
+        {"account_name": "KLD_BFM_034", "ad_account_id": "act_134", "profile_id": "p34"},
         {"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_1", "profile_id": "p21"},
         {"account_name": "KLD_BFM_021", "ad_account_id": "act_2", "profile_id": "p21"},
     ])
@@ -143,13 +143,13 @@ def test_saving_the_account_under_the_other_name_updates_its_row(tmp_path, monke
     from fastapi.testclient import TestClient
     from src.web import app as web_app
 
-    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_1594185138909507",
+    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_1234567890123456",
                             "profile_id": "p34", "folder_id": "f1"}])
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
     client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
     r = client.post("/account-map-patch", json={"account_name": "FacebookMKTOBFM034", "profile_id": "p34b",
-                                                 "ad_account_id": "1594185138909507", "folder_id": "f1"})
+                                                 "ad_account_id": "1234567890123456", "folder_id": "f1"})
     assert r.status_code == 200 and r.json()["ok"], r.text
     with path.open(encoding="utf-8-sig", newline="") as fh:
         rows = list(csv.DictReader(fh))
