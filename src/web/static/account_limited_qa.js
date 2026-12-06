@@ -137,6 +137,9 @@
     // keeps the Keitaro step even when a later request failed.
     var current = null;
     var sending = false;
+    // ACL-3073: after "Already sent" the panel stays on the returned original, even when the
+    // account has a newer request; cleared by a new request or when the panel closes.
+    var focusId = null;
     function paint(rec, done) {
       current = rec;
       done = isReady(rec) ? rec : (done || null);
@@ -168,8 +171,9 @@
         if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); return; }
         // Сервер отдаёт новые сверху.
         var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
-        var rec = mine[0] || null;
-        var done = mine.filter(isReady)[0] || null;
+        var focused = focusId ? mine.filter(function (r) { return r.request_id === focusId; })[0] : null;
+        var rec = focused || mine[0] || null;
+        var done = (isReady(focused) ? focused : mine.filter(isReady)[0]) || null;
         if (!rec || TERMINAL.indexOf(rec.status) >= 0) { paint(rec, done); return; }
         // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
         return fetch('/api/limited-qa/requests/' + encodeURIComponent(rec.request_id)).then(readJson)
@@ -194,7 +198,7 @@
       refresh();
     }
 
-    function close() { clearTimeout(timer); panel.hidden = true; }
+    function close() { clearTimeout(timer); focusId = null; panel.hidden = true; }
 
     go.addEventListener('click', function () {
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -214,7 +218,8 @@
               // ACL-3073: the same request was sent before — continue with it, nothing new was sent.
               var ref = x[1].jira_issue_key || String(x[1].request_id || '').slice(0, 8);
               say('Already sent — continuing with request ' + ref + '.');
-            } else say('Request sent.');
+              focusId = x[1].request_id || null;
+            } else { focusId = null; say('Request sent.'); }
             sending = false; paint(x[1]); schedule(x[1]);
             if (!isReady(x[1])) refresh();
           }

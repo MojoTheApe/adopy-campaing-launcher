@@ -416,8 +416,8 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
     A repeated press (same account, domain and sources) returns the original
     request — running, unknown or done — with ``True`` and nothing is sent again;
-    only a failed original may be sent anew. Another request for an account that
-    still has one running is refused. Check and save share one lock, so two
+    only a failed original may be sent anew. Another request while the account's
+    newest request is still running is refused. Check and save share one lock, so two
     quick presses cannot both get through.
     """
     safe = _safe_record(record)
@@ -431,9 +431,12 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
                          if row.get("status") != "failed" and _same_copy(row, safe)), None)
         if original is not None:
             return original, True
-        # An ``unknown`` request (no answer from the automation) does not hold the account:
-        # it may stay so for days and has its own Retry.
-        if account and any(str(row.get("status") or "") in _ACTIVE for row in same_account):
+        # Only the newest request of the account can hold it: that is the one the panel
+        # polls and shows, so an older record left "running" in local history (never
+        # polled again after a newer press) cannot block the account for good. An
+        # ``unknown`` request (no answer from the automation) does not hold the account
+        # either: it may stay so for days and has its own Retry.
+        if account and same_account and str(same_account[0].get("status") or "") in _ACTIVE:
             raise LimitedQaBusyError("A request for this account is in progress. Wait until it finishes.")
         _store_unlocked(rows, safe)
     return safe, False

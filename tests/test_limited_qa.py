@@ -303,11 +303,11 @@ def _stubbed_client(monkeypatch):
     return stub, TestClient(web_app.app, base_url="http://127.0.0.1:9090")
 
 
-def _stored(status, **overrides):
+def _stored(status, created_at="2026-12-06T07:57:00+00:00", **overrides):
     row = limited_qa.normalize_submission(submission(**overrides), known_requesters=KNOWN_CMS)
     return limited_qa.save_request({**row, "payload": dict(row), "status": status,
                                     "jira_issue_key": "MAR-1", "result_urls": [],
-                                    "created_at": "2026-12-06T07:57:00+00:00"})
+                                    "created_at": created_at})
 
 
 @pytest.mark.parametrize("status", ["running", "succeeded"])
@@ -338,6 +338,21 @@ def test_another_request_waits_while_the_account_has_one_running(monkeypatch):
     assert stub.submissions == []
     # другой аккаунт не ждёт
     assert client.post("/api/limited-qa/requests", json=submission(facebook_account="Doc656")).status_code == 202
+
+
+@pytest.mark.parametrize("newest", ["succeeded", "failed", "unknown"])
+def test_only_the_newest_request_holds_the_account(monkeypatch, newest):
+    """ACL-3073 review: an older record left "running" in local history (the panel polls only
+    the newest request) must not block the account for good."""
+    stub, client = _stubbed_client(monkeypatch)
+    _stored("running", created_at="2026-12-06T07:00:00+00:00", facebook_account="Doc659",
+            source_urls=["https://source.example/old"])
+    _stored(newest, created_at="2026-12-06T08:00:00+00:00", facebook_account="Doc659",
+            source_urls=["https://source.example/newer"])
+    sent = client.post("/api/limited-qa/requests", json=submission(
+        facebook_account="Doc659", source_urls=["https://source.example/third"]))
+    assert sent.status_code == 202 and "duplicate_of_existing" not in sent.json()
+    assert len(stub.submissions) == 1
 
 
 @pytest.mark.parametrize("status", ["failed", "succeeded"])

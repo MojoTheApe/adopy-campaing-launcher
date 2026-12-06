@@ -307,3 +307,58 @@ def test_generate_button_waits_while_the_account_request_runs_acl3073():
         page.wait_for_function("!document.querySelector('[data-lqa-go]').disabled")
         assert page.locator("[data-lqa-msg]").inner_text() == ""
         browser.close()
+
+
+def test_already_sent_keeps_the_panel_on_the_original_acl3073():
+    """ACL-3073 review: when the returned original is not the account's newest request, the panel
+    shows and polls the original, not the newest one."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    orig, newer = str(uuid.uuid4()), str(uuid.uuid4())
+    base = {"target_domain": "root.example", "country": "Chile", "facebook_account": "Demo",
+            "requester_id": "Dan Dicker", "result_items": [], "result_urls": []}
+    original = {**base, "request_id": orig, "status": "running", "jira_issue_key": "MAR-1",
+                "created_at": "2026-12-06T07:57:00+00:00"}
+    failed = {**base, "request_id": newer, "status": "failed", "jira_issue_key": "MAR-2",
+              "created_at": "2026-12-06T07:59:00+00:00", "error": "Newer request failed."}
+    state = {"polled": []}
+
+    def route(r):
+        url, method = r.request.url, r.request.method
+        body = {}
+        if url.endswith("/api/buyers"):
+            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+        elif url.endswith("/api/limited-qa/requests") and method == "POST":
+            body = {**original, "duplicate_of_existing": True}
+        elif url.endswith("/api/limited-qa/requests"):
+            body = {"requests": [failed, original]}
+        elif "/api/limited-qa/requests/" in url:
+            state["polled"].append(url.rsplit("/", 1)[1])
+            body = original
+        elif "/api/keitaro/domains" in url:
+            body = {"domains": []}
+        elif url.endswith("/api/account-landings"):
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": ""}]}
+        elif url == "http://acl.test/":
+            return r.fulfill(content_type="text/html", body="<html></html>")
+        r.fulfill(content_type="application/json", body=json.dumps(body))
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except sync_api.Error as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        page.route("**/*", route)
+        page.goto("http://acl.test/")
+        page.set_content(f"<style>{CSS}</style><div>{ROW}</div>")
+        page.add_script_tag(content=(ROOT / "src/web/static/account_limited_qa.js").read_text(encoding="utf-8"))
+        page.get_by_role("button", name="Generate").click()
+        page.wait_for_function("document.querySelector('[data-lqa-result]').innerText.includes('Failed')")
+        page.click("[data-lqa-go]")
+        page.wait_for_function("document.querySelector('[data-lqa-result]').innerText.startsWith('In progress')")
+        result = page.locator("[data-lqa-result]").inner_text()
+        assert "Newer request failed." not in result
+        assert page.locator("[data-lqa-msg]").inner_text() == "Already sent — continuing with request MAR-1."
+        assert page.locator("[data-lqa-go]").is_disabled()
+        assert state["polled"] and set(state["polled"]) == {orig}
+        browser.close()
