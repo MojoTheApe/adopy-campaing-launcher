@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
+from src.fb_api import account_status as _account_status
+
 log = logging.getLogger(__name__)
 
 #: Сколько часов сигнал прошлого прогона показывается заметкой. На запуск он
@@ -300,11 +302,14 @@ def classify(account: str, *, entry: Any = None, token: str | None = None,
 
     kind = (status.get("status") or "").lower()
     text = status.get("status_text") or ""
-    if kind in ("disabled", "restricted"):
-        code = DISABLED if kind == "disabled" else RESTRICTED
+    # ACL-3043: что блокирует, решает общий `account_status.verdict` (тот же, что у Check plan).
+    # Неизвестный/пустой статус здесь молчит (решение владельца 2026-12-06, Q2).
+    verdict = _account_status.verdict(kind)
+    if verdict in (_account_status.BLOCK, _account_status.NOTE):
+        code = DISABLED if verdict == _account_status.BLOCK else RESTRICTED if kind == "restricted" else REVIEW
         read_at = parse_ts(status_at)
         old = bool(status.get("stale")) or (read_at is not None and now - read_at > STATUS_FRESH)
-        if old:
+        if old and code in (DISABLED, RESTRICTED):
             # Старое чтение: кабинет мог быть возвращён в работу — заметка.
             r = _reason(code, "status", status_at)
             day = status.get("at_short") or (read_at.astimezone().strftime("%d.%m") if read_at else "")
@@ -312,8 +317,8 @@ def classify(account: str, *, entry: Any = None, token: str | None = None,
             r.hint = "will try; check it in Meta if it fails"
             r.seen_label = ""
             v.notes.append(r)
-        elif kind == "restricted":
-            # Ограничение (неоплата, льготный период, аутентификация) — заметка:
+        elif verdict == _account_status.NOTE:
+            # Ограничение (неоплата, льготный период, аутентификация) и проверка — заметка:
             # публикуем, Meta сама откажет, если не может (ACL-2668 №19).
             v.notes.append(_reason(code, "status", status_at))
         else:
@@ -322,8 +327,6 @@ def classify(account: str, *, entry: Any = None, token: str | None = None,
             if text and not _CHECKPOINT_RE.search(text):
                 r.message += f": {text}"
             v.blocking.append(r)
-    elif kind == "review":
-        v.notes.append(_reason(REVIEW, "status", status_at))
     if kind not in ("clear", "") and _CHECKPOINT_RE.search(text) and not any(r.code == CHECKPOINT for r in v.notes):
         v.notes.append(_reason(CHECKPOINT, "status", status_at))
 
