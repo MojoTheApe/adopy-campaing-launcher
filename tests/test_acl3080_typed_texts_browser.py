@@ -445,4 +445,3 @@ def test_ad_2_name_and_form_ignore_its_hidden_own_headlines(page):
     two.evaluate("r => cbSyncTypedRows(r, true)")
     assert two.get_attribute("data-typed-shared") == "1"
     assert not two.locator(".cb-typed-list[data-kind='head']").is_visible()
-
