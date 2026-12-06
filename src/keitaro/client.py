@@ -56,7 +56,9 @@ MANAGERS: dict[str, dict[str, Any]] = {
     "4006": {"name": "Yinon Avraham", "initials": "YA", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
              "networks": {"LATAM": 5, "GCC": 4}},
     "1101": {"name": "Dudi Rali", "initials": "DR", "offer_group": 18, "campaign_group": 16, "team": "Lions",
-             "networks": {"LATAM": 93, "GCC": 93}},  # у Lions одна сеть Facebook_DR_AR
+             "networks": {"LATAM": 93, "GCC": 93},  # у Lions одна сеть Facebook_DR_AR
+             # ACL-3073: источник трафика назван иначе, чем сеть (Facebook-Dudi), поэтому id задан явно.
+             "traffic_sources": {"LATAM": 87, "GCC": 87}},
     # Pumas: на Facebook работают только по GCC (Latam у них нативная Taboola — сюда не входит);
     # у кампаний Pumas тип weight, а не position.
     "2101": {"name": "Julia Orlitsa", "initials": "JO", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
@@ -262,8 +264,14 @@ def list_tracking_domains(requester_id: Any) -> list[dict[str, Any]]:
 
 
 def traffic_source_id(requester_id: Any, region: str) -> int:
-    """Источник трафика называется так же, как сеть менеджера, но у него свой id."""
-    network_id = manager(requester_id)["networks"][_region(region, requester_id)]
+    """Источник трафика называется так же, как сеть менеджера, но у него свой id.
+
+    Где названия расходятся, id источника задан у менеджера явно (ACL-3073)."""
+    m = manager(requester_id)
+    reg = _region(region, requester_id)
+    if reg in (m.get("traffic_sources") or {}):
+        return int(m["traffic_sources"][reg])
+    network_id = m["networks"][reg]
     name = next((n["name"] for n in _call("GET", "/affiliate_networks") or [] if n["id"] == network_id), None)
     source = next((s["id"] for s in _call("GET", "/traffic_sources") or [] if s["name"] == name), None)
     if source is None:

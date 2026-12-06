@@ -82,6 +82,21 @@ def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
     assert not [c for c in calls if c[0] == "POST"]
 
 
+def test_lions_traffic_source_is_explicit_because_its_name_differs(monkeypatch):
+    """ACL-3073: Keitaro calls Dudi's network Facebook_DR_AR and its traffic source Facebook-Dudi (id 87)."""
+    def fake(method, path, *, params=None, body=None):
+        if path == "/affiliate_networks":
+            return [{"id": 93, "name": "Facebook_DR_AR"}, {"id": 5, "name": "Facebook_YA_Latam"}]
+        if path == "/traffic_sources":
+            return [{"id": 87, "name": "Facebook-Dudi"}, {"id": 5, "name": "Facebook_YA_Latam"}]
+        raise AssertionError(path)
+
+    monkeypatch.setattr(k, "_call", fake)
+    assert k.traffic_source_id("1101", "LATAM") == 87
+    assert k.traffic_source_id("dudi.rali", "GCC") == 87
+    assert k.traffic_source_id("4006", "LATAM") == 5  # остальные по-прежнему по имени сети
+
+
 def test_failed_campaign_rolls_back_the_offer(monkeypatch):
     calls = []
 

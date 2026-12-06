@@ -295,6 +295,101 @@ def test_retry_resends_the_original_requester(monkeypatch):
     assert stub.submissions[0]["request_id"] == row["request_id"]
 
 
+def _stubbed_client(monkeypatch):
+    enable(monkeypatch)
+    stub = StubClient()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: KNOWN_CMS)
+    return stub, TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+
+
+def _stored(status, created_at="2026-12-06T07:57:00+00:00", **overrides):
+    row = limited_qa.normalize_submission(submission(**overrides), known_requesters=KNOWN_CMS)
+    return limited_qa.save_request({**row, "payload": dict(row), "status": status,
+                                    "jira_issue_key": "MAR-1", "result_urls": [],
+                                    "created_at": created_at})
+
+
+@pytest.mark.parametrize("status", ["running", "succeeded"])
+def test_repeated_press_continues_the_original_request(monkeypatch, status):
+    """ACL-3073: same account, domain and sources (any order) — no new request, no upstream call."""
+    stub, client = _stubbed_client(monkeypatch)
+    sources = ["https://source.example/a", "https://source.example/b"]
+    original = _stored(status, facebook_account="Doc659 - Lois Elliott", source_urls=sources)
+    again = client.post("/api/limited-qa/requests", json=submission(
+        facebook_account="FacebookDoc659 - Lois Elliott", source_urls=list(reversed(sources)),
+        target_domain="https://lpa.Domain.com/"))
+    assert again.status_code == 200
+    body = again.json()
+    assert body["duplicate_of_existing"] is True
+    assert body["request_id"] == original["request_id"] and body["status"] == status
+    assert stub.submissions == []
+    assert len(client.get("/api/limited-qa/requests").json()["requests"]) == 1
+
+
+def test_another_request_waits_while_the_account_has_one_running(monkeypatch):
+    stub, client = _stubbed_client(monkeypatch)
+    _stored("running", facebook_account="Doc659")
+    other = client.post("/api/limited-qa/requests", json=submission(
+        facebook_account="Doc659", source_urls=["https://source.example/other"]))
+    assert other.status_code == 409
+    assert other.json() == {"error": "A request for this account is in progress. Wait until it finishes.",
+                            "busy": True}
+    assert stub.submissions == []
+    # другой аккаунт не ждёт
+    assert client.post("/api/limited-qa/requests", json=submission(facebook_account="Doc656")).status_code == 202
+
+
+@pytest.mark.parametrize("newest", ["succeeded", "failed", "unknown"])
+def test_only_the_newest_request_holds_the_account(monkeypatch, newest):
+    """ACL-3073 review: an older record left "running" in local history (the panel polls only
+    the newest request) must not block the account for good."""
+    stub, client = _stubbed_client(monkeypatch)
+    _stored("running", created_at="2026-12-06T07:00:00+00:00", facebook_account="Doc659",
+            source_urls=["https://source.example/old"])
+    _stored(newest, created_at="2026-12-06T08:00:00+00:00", facebook_account="Doc659",
+            source_urls=["https://source.example/newer"])
+    sent = client.post("/api/limited-qa/requests", json=submission(
+        facebook_account="Doc659", source_urls=["https://source.example/third"]))
+    assert sent.status_code == 202 and "duplicate_of_existing" not in sent.json()
+    assert len(stub.submissions) == 1
+
+
+@pytest.mark.parametrize("status", ["failed", "succeeded"])
+def test_a_finished_request_does_not_hold_the_account(monkeypatch, status):
+    stub, client = _stubbed_client(monkeypatch)
+    _stored(status, facebook_account="Doc659")
+    # тот же набор после отказа отправляется заново; другой набор — всегда, когда прошлый завершён
+    sources = ["https://source.example/landing"] if status == "failed" else ["https://source.example/other"]
+    sent = client.post("/api/limited-qa/requests", json=submission(facebook_account="Doc659", source_urls=sources))
+    assert sent.status_code == 202 and "duplicate_of_existing" not in sent.json()
+    assert len(stub.submissions) == 1
+
+
+def test_unknown_request_is_retried_with_its_own_id_and_holds_nothing(monkeypatch):
+    stub, client = _stubbed_client(monkeypatch)
+    original = _stored("unknown", facebook_account="Doc659")
+    again = client.post("/api/limited-qa/requests", json=submission(facebook_account="Doc659"))
+    assert again.status_code == 200 and again.json()["duplicate_of_existing"] is True
+    assert [s["request_id"] for s in stub.submissions] == [original["request_id"]]
+    assert again.json()["status"] == "running"
+    # «unknown» другого запроса не держит аккаунт
+    _stored("unknown", facebook_account="Doc656")
+    other = client.post("/api/limited-qa/requests", json=submission(
+        facebook_account="Doc656", source_urls=["https://source.example/other"]))
+    assert other.status_code == 202
+
+
+def test_two_quick_presses_reserve_one_request(monkeypatch):
+    row = limited_qa.normalize_submission(submission(facebook_account="Doc659"), known_requesters=KNOWN_CMS)
+    first, dup_first = limited_qa.reserve_submission({**row, "status": "accepted", "created_at": "2026-12-06T08:00:00+00:00"})
+    second_row = limited_qa.normalize_submission(submission(facebook_account="Doc659"), known_requesters=KNOWN_CMS)
+    second, dup_second = limited_qa.reserve_submission({**second_row, "status": "accepted",
+                                                        "created_at": "2026-12-06T08:00:01+00:00"})
+    assert (dup_first, dup_second) == (False, True)
+    assert second["request_id"] == first["request_id"]
+
+
 _JS_HARNESS = r"""
 const BUYERS = __BUYERS__;
 const els = {};
