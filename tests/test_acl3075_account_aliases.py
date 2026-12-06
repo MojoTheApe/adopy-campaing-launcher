@@ -95,17 +95,17 @@ def test_landings_and_domain_follow_the_other_name(tmp_path, monkeypatch):
     from src.web import account_landings
 
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
-    assert account_landings.set_domain("KLD_BFM_034", "keycipherdispatch.com")["ok"]
-    assert account_landings.get_domain("FacebookMKTOBFM034") == "keycipherdispatch.com"
+    assert account_landings.set_domain("KLD_BFM_034", "domain-one.com")["ok"]
+    assert account_landings.get_domain("FacebookMKTOBFM034") == "domain-one.com"
     account_landings.add_landing("KLD_BFM_034", {"id": 7, "url": "https://lp.example/a"})
     assert [r["id"] for r in account_landings.get_landings("FacebookMKTOBFM034")] == [7]
     # a change under the other name lands in the same entry, not a second one
     account_landings.add_landing("FacebookMKTOBFM034", {"id": 8, "url": "https://lp.example/b"})
-    assert account_landings.set_domain("FacebookMKTOBFM034", "peaklavenderguide.com")["ok"]
+    assert account_landings.set_domain("FacebookMKTOBFM034", "domain-two.com")["ok"]
     import json
     assert list(json.loads((tmp_path / "account_landings.json").read_text(encoding="utf-8"))) == ["KLD_BFM_034"]
     assert json.loads((tmp_path / "account_domains.json").read_text(encoding="utf-8")) == {
-        "KLD_BFM_034": "peaklavenderguide.com"}
+        "KLD_BFM_034": "domain-two.com"}
     # an unrelated account keeps its own entry
     assert account_landings.get_domain("FacebookDoc659") == ""
 
@@ -155,3 +155,56 @@ def test_saving_the_account_under_the_other_name_updates_its_row(tmp_path, monke
         rows = list(csv.DictReader(fh))
     assert [row["account_name"] for row in rows] == ["KLD_BFM_034"]
     assert rows[0]["profile_id"] == "p34b"
+
+
+def test_a_disagreement_is_reported_for_a_label_with_a_tail(tmp_path):
+    """Review P1: the card of `FacebookMKTOBFM021 EC` (country/asset tail) shows the conflict too."""
+    amap = load_ad_account_map(_map(tmp_path, [
+        {"account_name": "KLD_BFM_021", "ad_account_id": "act_121"},
+        {"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_999"},
+    ]))
+    for label in ("KLD_BFM_021", "FacebookMKTOBFM021", "KLD_BFM_021 Saudi", "FacebookMKTOBFM021 SA",
+                  "FacebookMKTOBFM021 EC Ait"):
+        msg = alias_conflict(amap, label)
+        assert "act_121" in msg and "act_999" in msg, label
+    assert "one account" in alias_conflict(amap, "FacebookMKTOBFM021 EC")
+    assert alias_conflict(amap, "FacebookMKTOBFM022 EC") == ""
+
+
+def test_builder_lists_the_account_once_when_linked_under_the_other_name(tmp_path, monkeypatch):
+    """Review P3/4: end to end through the country links, both directions."""
+    from src.web import account_links
+    from src.web.app import _add_linked_accounts_to_builder
+
+    monkeypatch.setattr(account_links, "get_local_config_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(account_links, "seed_from_account_map", lambda: 0)
+    account_links.link("KLD_BFM_034", "country", "Ecuador")
+    account_links.link("FacebookMKTOBFM035", "country", "Ecuador")
+    report = {"countries": [{"country": "Ecuador",
+                             "open_recs": {"FacebookMKTOBFM034": [], "KLD_BFM_035": []}}]}
+    assert _add_linked_accounts_to_builder(report) == 0
+    assert sorted(report["countries"][0]["open_recs"]) == ["FacebookMKTOBFM034", "KLD_BFM_035"]
+    account_links.link("KLD_BFM_036", "country", "Ecuador")
+    assert _add_linked_accounts_to_builder(report) == 1
+
+
+def test_a_hold_on_the_profile_is_seen_under_both_names(tmp_path, monkeypatch):
+    """Review P3/5: holds are keyed by the physical profile of the resolved row."""
+    from src.analysis_agent import account_spend
+
+    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_134",
+                            "profile_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8"}])
+    monkeypatch.setattr(account_spend.paths, "get_ad_account_map_path", lambda: str(path))
+    assert account_spend._profile_key("FacebookMKTOBFM034") == account_spend._profile_key("KLD_BFM_034")
+
+
+def test_two_rule_equal_rows_without_an_own_row_are_never_written(tmp_path, monkeypatch):
+    """Review P3/6: ambiguous — the tracking link is refused and the map stays as it was."""
+    from src.web import app as web_app
+
+    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_134"},
+                           {"account_name": "kld_bfm_034 old", "ad_account_id": "act_135"}])
+    before = path.read_bytes()
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    assert web_app._save_link_to_machine_map("FacebookMKTOBFM034", "https://t.example/new") is False
+    assert path.read_bytes() == before

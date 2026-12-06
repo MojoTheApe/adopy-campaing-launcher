@@ -71,20 +71,19 @@ def map_name_for(names, label: str) -> str:
 
 
 def alias_conflict(map_data: dict[str, "AccountMapEntry"], label: str) -> str:
-    """ACL-3075: a message when ``label``'s row and a rule-equal row name different ad accounts.
-
-    The two-row workaround (both names in the map) only works while the rows agree;
-    a disagreement is reported, never settled by picking one.
+    """ACL-3075: a message when map rows of one account (equal by an explicit name rule) name
+    different ad accounts. Checked for every label of that account — with or without a
+    country/asset tail — so a disagreement is reported, never settled by picking one.
     """
-    own = map_name_for(map_data, label)
-    hit = _rule_split(own or label)
-    if not own or not hit:
+    hit = _rule_split(label)
+    if not hit:
         return ""
     acts = {n: (map_data[n].ad_account_id or "") for n in map_data if _rule_split(n) == hit}
     if len({a for a in acts.values() if a}) < 2:
         return ""
     listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(acts.items()))
-    return f"Same account under two names with different ad_account_id: {listed}. Fix the map row."
+    return (f"Map rows of one account have different ad_account_id: {listed}. "
+            "Keep one ad account in these rows.")
 
 
 class AccountMap(dict):
