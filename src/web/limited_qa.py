@@ -30,6 +30,7 @@ _ALLOWED_HOSTS = frozenset({"maragents.cloud", "n8n.maragents.cloud"})
 _ROOT_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 _TERMINAL = frozenset({"succeeded", "failed", "mixed"})
+_ACTIVE = frozenset({"accepted", "running", "paused"})
 _STATUSES = frozenset({"accepted", "running", "paused", "succeeded", "failed", "mixed", "unknown"})
 _SECOND_LEVEL_CCTLD = frozenset({
     "ac", "asn", "co", "com", "edu", "firm", "gen", "go", "gob", "gov",
@@ -69,6 +70,10 @@ class LimitedQaConfigError(LimitedQaError):
 
 class LimitedQaValidationError(LimitedQaError):
     pass
+
+
+class LimitedQaBusyError(LimitedQaError):
+    """ACL-3073: the account already has a request in progress."""
 
 
 class LimitedQaUpstreamError(LimitedQaError):
@@ -368,24 +373,70 @@ def get_request(request_id: str) -> dict[str, Any] | None:
     return next((row for row in list_requests() if row.get("request_id") == rid), None)
 
 
-def save_request(record: dict[str, Any]) -> dict[str, Any]:
+def _safe_record(record: dict[str, Any]) -> dict[str, Any]:
     rid = str(record.get("request_id") or "").lower()
     if not _UUID_RE.fullmatch(rid):
         raise LimitedQaValidationError("Request ID is invalid.")
     safe = dict(record)
     safe["request_id"] = rid
     safe.pop("token", None)
+    return safe
+
+
+def _store_unlocked(rows: list[dict[str, Any]], safe: dict[str, Any]) -> None:
+    rid = safe["request_id"]
+    # ACL-3045: опрос статуса мог прочитать запись до того, как к ней приписали ссылку Keitaro.
+    linked = next((row.get("keitaro") for row in rows if row.get("request_id") == rid), None)
+    if linked and not safe.get("keitaro"):
+        safe["keitaro"] = linked
+    rows = [row for row in rows if row.get("request_id") != rid]
+    rows.append(safe)
+    rows = sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
+    _atomic_write(_history_path(), json.dumps({"version": 1, "requests": rows}, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def save_request(record: dict[str, Any]) -> dict[str, Any]:
+    safe = _safe_record(record)
+    with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
+        _store_unlocked(_load_unlocked(), safe)
+    return safe
+
+
+def _account_key(value: Any) -> str:
+    return " ".join(str(value or "").split()).lower()
+
+
+def _same_copy(row: dict[str, Any], record: dict[str, Any]) -> bool:
+    return (str(row.get("target_domain") or "") == str(record.get("target_domain") or "")
+            and sorted(row.get("source_urls") or []) == sorted(record.get("source_urls") or []))
+
+
+def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """ACL-3073: save a new request unless the account already has this one.
+
+    A repeated press (same account, domain and sources) returns the original
+    request — running, unknown or done — with ``True`` and nothing is sent again;
+    only a failed original may be sent anew. Another request for an account that
+    still has one running is refused. Check and save share one lock, so two
+    quick presses cannot both get through.
+    """
+    safe = _safe_record(record)
+    account = _account_key(safe.get("facebook_account"))
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
-        # ACL-3045: опрос статуса мог прочитать запись до того, как к ней приписали ссылку Keitaro.
-        linked = next((row.get("keitaro") for row in rows if row.get("request_id") == rid), None)
-        if linked and not safe.get("keitaro"):
-            safe["keitaro"] = linked
-        rows = [row for row in rows if row.get("request_id") != rid]
-        rows.append(safe)
-        rows = sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
-        _atomic_write(_history_path(), json.dumps({"version": 1, "requests": rows}, ensure_ascii=False, indent=2).encode("utf-8"))
-    return safe
+        same_account = sorted(
+            (row for row in rows if _account_key(row.get("facebook_account")) == account),
+            key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        original = next((row for row in same_account
+                         if row.get("status") != "failed" and _same_copy(row, safe)), None)
+        if original is not None:
+            return original, True
+        # An ``unknown`` request (no answer from the automation) does not hold the account:
+        # it may stay so for days and has its own Retry.
+        if account and any(str(row.get("status") or "") in _ACTIVE for row in same_account):
+            raise LimitedQaBusyError("A request for this account is in progress. Wait until it finishes.")
+        _store_unlocked(rows, safe)
+    return safe, False
 
 
 def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, Any]:

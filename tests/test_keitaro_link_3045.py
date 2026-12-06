@@ -184,3 +184,126 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         assert linked == [{"brand": "Ecopetrol", "domain_id": "230"}]
         assert not errors, errors
         browser.close()
+
+
+def test_generate_panel_smooth_path_acl3073():
+    """ACL-3073: lazy builder, repeated press continues the original, a failed newer request hides nothing."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    old, new = str(uuid.uuid4()), str(uuid.uuid4())
+    base = {"target_domain": "root.example", "country": "Chile", "facebook_account": "Demo",
+            "requester_id": "Dan Dicker", "result_items": []}
+    done = {**base, "request_id": old, "status": "succeeded", "jira_issue_key": "MAR-1",
+            "result_urls": ["https://root.example/a"], "created_at": "2026-12-06T07:57:00+00:00"}
+    failed = {**base, "request_id": new, "status": "failed", "jira_issue_key": "MAR-2",
+              "result_urls": [], "created_at": "2026-12-06T07:59:00+00:00"}
+    state = {"rows": [failed, done], "posts": [], "linked": []}
+
+    def route(r):
+        url, method = r.request.url, r.request.method
+        body = {}
+        if url.endswith("/api/buyers"):
+            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+        elif url.endswith("/tracking-link"):
+            state["linked"].append(url)
+            body = {**done, "keitaro": {**LINK, "name": "Campaign name"}}
+        elif url.endswith("/api/limited-qa/requests") and method == "POST":
+            state["posts"].append(json.loads(r.request.post_data))
+            body = {**done, "duplicate_of_existing": True}
+        elif url.endswith("/api/limited-qa/requests"):
+            body = {"requests": state["rows"]}
+        elif "/api/keitaro/domains" in url:
+            body = {"domains": [{"id": 230, "name": "t.example"}]}
+        elif url.endswith("/api/account-landings"):
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "Ecopetrol"}]}
+        elif url == "http://acl.test/":
+            return r.fulfill(content_type="text/html", body="<html></html>")
+        r.fulfill(content_type="application/json", body=json.dumps(body))
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except sync_api.Error as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", route)
+        page.goto("http://acl.test/")
+        page.set_content(f"<style>{CSS}</style><div id='builder'></div>")
+        page.add_script_tag(content=(ROOT / "src/web/static/account_limited_qa.js").read_text(encoding="utf-8"))
+        # (1) блок появился после загрузки (ленивый билдер): Generate включается по acl:builder-hydrated, один раз
+        page.evaluate("(row) => { document.getElementById('builder').innerHTML = row;"
+                      " document.dispatchEvent(new Event('acl:builder-hydrated'));"
+                      " document.dispatchEvent(new Event('acl:builder-hydrated')); }", ROW)
+        generate = page.get_by_role("button", name="Generate")
+        assert generate.is_enabled()
+        generate.click()
+        assert page.locator("[data-lqa]").is_visible()  # один обработчик: панель открылась, а не открылась и закрылась
+        # (3) новый запрос упал, старый готов: видны отказ и готовая копия, Keitaro — для старого запроса
+        page.locator("[data-keitaro]").wait_for()
+        result = page.locator("[data-lqa-result]").inner_text()
+        assert "Failed" in result and "https://root.example/a" in result
+        page.wait_for_function("document.querySelectorAll('[data-keitaro-domain] option').length === 2")
+        page.select_option("[data-keitaro-domain]", "230")
+        page.click("[data-keitaro-go]")
+        page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
+        assert state["linked"] == [f"http://acl.test/api/limited-qa/requests/{old}/tracking-link"]
+        # (2) повторное нажатие: без ошибки, продолжаем с оригиналом
+        page.click("[data-lqa-go]")
+        page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent"
+                               " === 'Already sent — continuing with request MAR-1.'")
+        assert not page.locator("[data-lqa-msg]").evaluate("e => e.classList.contains('cb-lqa-bad')")
+        assert len(state["posts"]) == 1
+        assert not errors, errors
+        browser.close()
+
+
+def test_generate_button_waits_while_the_account_request_runs_acl3073():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    running = {"request_id": RID, "status": "running", "target_domain": "root.example", "country": "Chile",
+               "facebook_account": "Demo", "requester_id": "Dan Dicker", "result_urls": [],
+               "created_at": "2026-12-06T08:00:00+00:00"}
+    state = {"status": "running", "posts": 0}
+
+    def route(r):
+        url, method = r.request.url, r.request.method
+        body = {}
+        if url.endswith("/api/buyers"):
+            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+        elif url.endswith("/api/limited-qa/requests") and method == "POST":
+            state["posts"] += 1
+            body = running
+        elif url.endswith("/api/limited-qa/requests"):
+            body = {"requests": [{**running, "status": state["status"]}]}
+        elif url.endswith("/api/limited-qa/requests/" + RID):
+            body = {**running, "status": state["status"],
+                    "result_urls": ["https://root.example/a"] if state["status"] == "succeeded" else []}
+        elif "/api/keitaro/domains" in url:
+            body = {"domains": []}
+        elif url.endswith("/api/account-landings"):
+            body = {"ok": True, "landings": []}
+        elif url == "http://acl.test/":
+            return r.fulfill(content_type="text/html", body="<html></html>")
+        r.fulfill(content_type="application/json", body=json.dumps(body))
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except sync_api.Error as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        page.route("**/*", route)
+        page.goto("http://acl.test/")
+        page.set_content(f"<style>{CSS}</style><div>{ROW}</div>")
+        page.add_script_tag(content=(ROOT / "src/web/static/account_limited_qa.js").read_text(encoding="utf-8"))
+        page.get_by_role("button", name="Generate").click()
+        page.wait_for_function("document.querySelector('[data-lqa-go]').disabled")
+        assert page.locator("[data-lqa-msg]").inner_text() == "A request for this account is in progress."
+        assert state["posts"] == 0
+        # запрос закончился: повторное открытие снова разрешает отправку
+        state["status"] = "succeeded"
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        page.wait_for_function("!document.querySelector('[data-lqa-go]').disabled")
+        assert page.locator("[data-lqa-msg]").inner_text() == ""
+        browser.close()

@@ -4,6 +4,9 @@
 (function () {
   'use strict';
   var TERMINAL = ['succeeded', 'mixed', 'failed'];
+  // ACL-3073: these hold the account; an unknown request has its own Retry and does not.
+  var ACTIVE = ['accepted', 'running', 'paused'];
+  var BUSY_TEXT = 'A request for this account is in progress.';
   var LABEL = {accepted: 'Starting', running: 'In progress', paused: 'Needs operator action',
                succeeded: 'Done', mixed: 'Partly done', failed: 'Failed', unknown: 'Needs attention (see LP duplication)'};
   var POLL_MS = 20000;
@@ -22,7 +25,8 @@
   function init(root) {
     var panel = root.querySelector('[data-lqa]');
     var openBtn = root.querySelector('[data-lqa-open]');
-    if (!panel || !openBtn || root.getAttribute('data-lqa-enabled') !== '1') return;
+    if (!panel || !openBtn || root.getAttribute('data-lqa-enabled') !== '1' || root._lqaReady) return;
+    root._lqaReady = true;
     openBtn.disabled = false;
     openBtn.title = "Create landing pages on this account's domain from the source landings";
     var account = root.getAttribute('data-landings-account') || '';
@@ -111,10 +115,11 @@
         .catch(function () { ktSay('Could not create the tracking link.', true); ktGo.disabled = false; });
     });
 
-    function paint(rec) {
-      paintKeitaro(rec);
-      out.replaceChildren();
-      if (!rec) return;
+    function isReady(rec) {
+      return !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
+    }
+
+    function showRequest(rec) {
       out.appendChild(el('div', null, (LABEL[rec.status] || rec.status) + ' · ' + rec.target_domain + ' · ' + rec.country));
       (rec.result_urls || []).forEach(function (u) {
         var a = el('a', null, u);
@@ -128,6 +133,30 @@
       }
     }
 
+    // ACL-3073: the account's newest request gives the status line; its newest finished copy
+    // keeps the Keitaro step even when a later request failed.
+    var current = null;
+    var sending = false;
+    function paint(rec, done) {
+      current = rec;
+      done = isReady(rec) ? rec : (done || null);
+      paintKeitaro(done);
+      out.replaceChildren();
+      if (rec) showRequest(rec);
+      if (done && (!rec || done.request_id !== rec.request_id)) {
+        out.appendChild(el('div', null, 'Earlier request for this account:'));
+        showRequest(done);
+      }
+      setBusy();
+    }
+    function setBusy() {
+      var busy = !!current && ACTIVE.indexOf(current.status) >= 0;
+      go.disabled = busy || sending;
+      go.title = busy ? BUSY_TEXT : '';
+      if (busy && !msg.textContent) say(BUSY_TEXT);
+      if (!busy && msg.textContent === BUSY_TEXT) say('');
+    }
+
     // Последний запрос этого аккаунта: опрос идёт, пока он не завершён и панель открыта.
     function schedule(rec) {
       clearTimeout(timer);
@@ -138,12 +167,14 @@
       return fetch('/api/limited-qa/requests').then(readJson).then(function (x) {
         if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); return; }
         // Сервер отдаёт новые сверху.
-        var rec = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); })[0] || null;
-        if (!rec || TERMINAL.indexOf(rec.status) >= 0) { paint(rec); return; }
+        var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
+        var rec = mine[0] || null;
+        var done = mine.filter(isReady)[0] || null;
+        if (!rec || TERMINAL.indexOf(rec.status) >= 0) { paint(rec, done); return; }
         // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
         return fetch('/api/limited-qa/requests/' + encodeURIComponent(rec.request_id)).then(readJson)
           .then(function (y) { return y[0] ? y[1] : rec; }, function () { return rec; })
-          .then(function (fresh) { paint(fresh); schedule(fresh); });
+          .then(function (fresh) { paint(fresh, done); schedule(fresh); });
       }).catch(function () {});
     }
 
@@ -167,7 +198,8 @@
 
     go.addEventListener('click', function () {
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
-      go.disabled = true; say('Sending…');
+      if (sending || (current && ACTIVE.indexOf(current.status) >= 0)) { say(BUSY_TEXT); return; }
+      sending = true; go.disabled = true; say('Sending…');
       fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
         source_urls: list, target_domain: domain.value, country: country, facebook_account: account, requester_id: manager.value})})
         .then(readJson)
@@ -178,15 +210,27 @@
               fetch('/api/account-domain', {method: 'POST', body: save}).catch(function () {});
               root.setAttribute('data-landings-domain', domain.value.trim().toLowerCase());
             }
-            say('Request sent.'); paint(x[1]); schedule(x[1]); }
+            if (x[1].duplicate_of_existing) {
+              // ACL-3073: the same request was sent before — continue with it, nothing new was sent.
+              var ref = x[1].jira_issue_key || String(x[1].request_id || '').slice(0, 8);
+              say('Already sent — continuing with request ' + ref + '.');
+            } else say('Request sent.');
+            sending = false; paint(x[1]); schedule(x[1]);
+            if (!isReady(x[1])) refresh();
+          }
+          else if (x[1].busy) { say(x[1].error || BUSY_TEXT); refresh(); }
           else say(x[1].error || 'Could not send the request.', true);
         })
         .catch(function () { say('Could not send the request.', true); })
-        .then(function () { go.disabled = false; });
+        .then(function () { sending = false; setBusy(); });
     });
     openBtn.addEventListener('click', function () { if (panel.hidden) open(); else close(); });
     panel.querySelector('[data-lqa-close]').addEventListener('click', close);
   }
 
   document.querySelectorAll('.cb-landings').forEach(init);
+  // ACL-3073: Landings blocks of a country builder built after load (ACL-2672), as account_landings.js does.
+  document.addEventListener('acl:builder-hydrated', function () {
+    document.querySelectorAll('.cb-landings').forEach(init);
+  });
 }());
