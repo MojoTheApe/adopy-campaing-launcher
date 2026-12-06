@@ -303,7 +303,7 @@ def load_json() -> dict[str, Any]:
 #    "budget": number|None, "age_min": int, "age_max": int,
 #    "ads": [{"name": str, "file": str, "form_id": str, "template": {"privacy_url": str, "contact_fields": [str]}|None, "body": str, "headline": str, "cta": str,
 #             ACL-1774 (необязательные): "bodies": [str], "headlines": [str], "descriptions": [str],
-#             "vertical_file": str}],
+#             "vertical_file": str, ACL-3080: "typed": bool (тексты набраны в карточке, режим Type)}],
 #    ACL-1767 (необязательные): "os": "All"|"iOS"|"Android", "device": ""|"mobile"|"desktop",
 #    "os_min": str, "start_time": "YYYY-MM-DDTHH:MM", "now": "YYYY-MM-DDTHH:MM" (часы страницы)}
 #    ACL-1443 (необязательные, уровень кампании): "budget_type": "daily"|"lifetime" (нет = daily),
@@ -419,6 +419,12 @@ def shared_headline_ad(ad: dict[str, Any], first: dict[str, Any]) -> dict[str, A
     """
     out = dict(ad)
     out["shared_headline"] = True
+    if first.get("typed"):
+        # ACL-3080: Ad 1 в режиме Type отдаёт ВСЕ свои заголовки и описания (как `share_first_headline`).
+        out["headlines"] = [_s(x) for x in (first.get("headlines") or []) if _s(x)]
+        out["descriptions"] = [_s(x) for x in (first.get("descriptions") or []) if _s(x)]
+        out["headline"] = out["headlines"][0] if out["headlines"] else ""
+        return out
     head = _s(first.get("headline"))
     out["headline"] = head
     out["headlines"] = [head] if head else []

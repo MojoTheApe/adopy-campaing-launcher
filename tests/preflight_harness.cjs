@@ -39,7 +39,10 @@ if (mode === '--evaluate') {
   });
 } else if (mode === '--names') {
   out.names = data.map((x) => P.adName(x[0], x[1]));
+} else if (mode === '--typed-names') {
+  // ACL-3080: Text name режима Type ([name, bodies, headlines]).
+  out.names = data.map((x) => P.typedName(x[0], x[1], x[2]));
 } else {
-  throw new Error('режим: --evaluate | --lines | --topics | --names');
+  throw new Error('режим: --evaluate | --lines | --topics | --names | --typed-names');
 }
 process.stdout.write(JSON.stringify(out));

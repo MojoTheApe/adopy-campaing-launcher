@@ -319,3 +319,24 @@ def test_typed_ad_2_under_library_ad_1_takes_ad_1_headline(tmp_path):
     assert two.titles == ["Head 0"] and two.descriptions == ["Desc"] and two.bodies == ["Typed body"]
     assert (two.title, two.body, two.description) == ("Head 0", "Typed body", "Desc")
     assert not two.multi_text
+
+
+def test_typed_text_name_parity_with_the_page():
+    """`cbPreflight.typedName` on the page gives the same Text name as `draft.typed_text_name`."""
+    from tests.test_acl1819_preflight import _harness
+
+    cases = [
+        ["", ["Buscas una segunda oportunidad hoy mismo"], ["H"]],
+        ["", ["  Buscas   una\nsegunda  "], []],
+        ["", ["Supercalifragilisticexpialidocious-and-more"], []],
+        ["", [], ["Only a headline here"]],
+        ["", ["", "  "], ["Headline wins when bodies are blank"]],
+        ["  My own name  ", ["Body"], ["H"]],
+        ["", [], []],
+        ["", ["Exactly thirty characters long"], []],
+        ["", ["¿Buscas una segunda opinión? 🔥🔥 Habla hoy con un especialista"], []],
+        ["", ["🔥" * 40], []],
+        ["", ["Tab\tand nbsp spaces between the many words"], []],
+    ]
+    got = _harness("--typed-names", cases)["names"]
+    assert got == [typed_text_name(*c) for c in cases]
