@@ -99,10 +99,16 @@ def test_code_suffix_formats(code, subcode, want):
     assert detail == "Ad 1: boom" + suffix
 
 
-def test_page_ignores_non_integer_codes():
-    line = _plan_line({"planError": "Ad 1: boom",
-                       "planRefusal": {"origin": "meta", "code": "10", "subcode": 1.5}})["line"]
-    assert line["label"] == META and line["detail"] == "Ad 1: boom"
+@pytest.mark.parametrize("refusal, suffix", [
+    ({"origin": "meta", "code": "10", "subcode": 1.5}, ""),
+    ({"origin": "meta", "code": True, "subcode": None}, ""),        # a bool is not a Meta code
+    ({"origin": "meta", "code": None, "subcode": 1885878}, ""),     # no subcode without its code
+    ({"origin": "meta", "code": 0, "subcode": None}, " (code 0)"),  # 0 is a real value
+    ({"origin": "meta", "code": 0, "subcode": 0}, " (code 0, subcode 0)"),
+])
+def test_page_code_suffix_takes_only_integers(refusal, suffix):
+    line = _plan_line({"planError": "Ad 1: boom", "planRefusal": refusal})["line"]
+    assert line["label"] == META and line["detail"] == "Ad 1: boom" + suffix
 
 
 def test_draft_errors_row_is_acl():
@@ -176,6 +182,7 @@ def test_meta_refusal_with_other_errors_stays_plan_not_finished():
     line = _plan_line({"server": server, "planError": "Ad 1: boom",
                        "planRefusal": {"origin": "meta", "code": 10, "subcode": None}})["line"]
     assert line["label"] == "Plan not finished" and line["status"] == "unknown"
+    assert line["detail"] == "fix the errors above, then check again" and "code" not in line["detail"]
 
 
 def test_clean_row_without_refusal_is_accepted(tmp_path):
