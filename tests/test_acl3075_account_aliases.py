@@ -213,34 +213,68 @@ def test_two_rule_equal_rows_without_an_own_row_are_never_written(tmp_path, monk
     assert path.read_bytes() == before
 
 
-# ── P2 (owner: «Да, оба»): Check plan stops a conflicting account; map-patch refuses a different act ──
+# ── P2 (owner: «Только предупреждение»): a conflict warns and names the row used; only an
+#    ambiguous account (no own row, two rule-equal rows with different ad accounts) stops ──
 
 _CONFLICT = [{"account_name": "KLD_BFM_021", "ad_account_id": "act_1234567890", "profile_id": "p21"},
              {"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_1234567890123456", "profile_id": "p21"}]
+_AMBIGUOUS = [{"account_name": "KLD_BFM_021", "ad_account_id": "act_1234567890", "profile_id": "p21"},
+              {"account_name": "kld_bfm_021 old", "ad_account_id": "act_1234567890123456", "profile_id": "p21"}]
 
 
-@pytest.mark.parametrize("label", ["FacebookMKTOBFM021", "KLD_BFM_021", "FacebookMKTOBFM021 EC"])
-def test_check_plan_marks_only_the_conflicting_account_not_ready(tmp_path, monkeypatch, label):
+def _use_map(monkeypatch, path):
+    import config.paths as cp
+
+    monkeypatch.setattr(cp, "get_ad_account_map_path", lambda: str(path))
+
+
+@pytest.mark.parametrize("label, used", [("FacebookMKTOBFM021", "FacebookMKTOBFM021 act_1234567890123456"),
+                                         ("KLD_BFM_021", "KLD_BFM_021 act_1234567890"),
+                                         ("FacebookMKTOBFM021 EC", "FacebookMKTOBFM021 act_1234567890123456")])
+def test_check_plan_warns_and_names_the_row_it_publishes_with(tmp_path, monkeypatch, label, used):
+    from src.web import publish_api
+
+    _use_map(monkeypatch, _map(tmp_path, _CONFLICT))
+    status, detail = publish_api._account_map_conflict(label)
+    assert status == "warning"
+    assert re.search(r"act_1234567890[^0-9]", detail) and "act_1234567890123456" in detail
+    assert f"Publishing uses {used}" in detail
+    # the check goes on (drafts are built), it is not stopped
+    monkeypatch.setattr(publish_api, "build_drafts",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("went on")))
+    out = publish_api.check_plan([{"name": "c1"}], account_label=label, country="Ecuador")
+    assert "went on" in out["error"] and out.get("account_audit") is None
+    # every campaign row carries the same warning on the account_identity row (fresh and cached rows alike)
+    rows = [{"campaign_name": "c1", "audit": [{"rule": "account_identity", "status": "ok", "detail": "", "ads": []},
+                                              {"rule": "page_ok", "status": "ok", "detail": "", "ads": []}]},
+            {"campaign_name": "c2", "error": "draft error"}]
+    marked = publish_api._with_identity(rows, (status, detail))
+    got = {v["rule"]: v for v in marked[0]["audit"]}
+    assert got["account_identity"] == {"rule": "account_identity", "status": "warning", "detail": detail, "ads": []}
+    assert got["page_ok"]["status"] == "ok" and rows[0]["audit"][0]["status"] == "ok"  # copies, not in place
+    from src.fb_api import preflight_rules as pf
+    assert not pf.blocks(marked[0]["audit"])  # a warning never stops Publish
+
+
+@pytest.mark.parametrize("label", ["FacebookMKTOBFM021", "FacebookMKTOBFM021 EC"])
+def test_check_plan_stops_only_an_ambiguous_account(tmp_path, monkeypatch, label):
     from src.analysis_agent import account_spend
     from src.web import publish_api
 
-    path = _map(tmp_path, _CONFLICT)
-    monkeypatch.setattr(publish_api, "get_ad_account_map_path", lambda: str(path), raising=False)
-    monkeypatch.setenv("ACL_AD_ACCOUNT_MAP", str(path))
-    import config.paths as cp
-    monkeypatch.setattr(cp, "get_ad_account_map_path", lambda: str(path))
-    monkeypatch.setattr(publish_api, "build_drafts", lambda *a, **k: pytest.fail("no drafts for a conflict"))
+    _use_map(monkeypatch, _map(tmp_path, _AMBIGUOUS))
+    monkeypatch.setattr(publish_api, "build_drafts", lambda *a, **k: pytest.fail("no drafts when ambiguous"))
     monkeypatch.setattr(account_spend, "serialized_browser",
                         lambda **k: pytest.fail("the profile must not be opened"))
     out = publish_api.check_plan([{"name": "c1"}], account_label=label, country="Ecuador")
     assert out["error_kind"] == "account" and out["results"] == []
     audit = out["account_audit"]
     assert audit["rule"] == "account_identity" and audit["status"] == "error"
-    assert re.search(r"act_1234567890[^0-9]", audit["detail"]) and "act_1234567890123456" in audit["detail"]
-    assert out["error"] == audit["detail"]
-    # the page after a reload shows the same verdict
+    assert "act_1234567890123456" in audit["detail"] and "cannot tell" in audit["detail"]
     cached = publish_api.cached_plan([{"name": "c1"}], account_label=label, country="Ecuador")
     assert cached["account_audit"] == audit and cached["error_kind"] == "account"
+    # no conflict, no verdict
+    _use_map(monkeypatch, _map(tmp_path, _CONFLICT[:1]))
+    assert publish_api._account_map_conflict(label) == ("", "")
 
 
 def test_check_plan_rule_is_in_the_shared_table():
@@ -254,26 +288,55 @@ def test_check_plan_rule_is_in_the_shared_table():
     assert "server[opts.accountAudit.rule || 'account_active'] = opts.accountAudit" in page
 
 
-@pytest.mark.parametrize("label", ["FacebookMKTOBFM034", "FacebookMKTOBFM034 EC"])
-def test_map_patch_refuses_another_ad_account_under_the_other_name(tmp_path, monkeypatch, label):
+def _patch_client(tmp_path, monkeypatch, rows):
     from fastapi.testclient import TestClient
     from src.web import app as web_app
 
-    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_1234567890",
-                            "profile_id": "p34", "folder_id": "f1"}])
-    before = path.read_bytes()
+    path = _map(tmp_path, rows)
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
-    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    return path, TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+
+
+def _rows(path):
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        return {r["account_name"]: r for r in csv.DictReader(fh)}
+
+
+@pytest.mark.parametrize("label", ["FacebookMKTOBFM021", "FacebookMKTOBFM021 EC"])
+def test_map_patch_writes_the_row_of_the_label_and_leaves_the_other(tmp_path, monkeypatch, label):
+    path, client = _patch_client(tmp_path, monkeypatch, _CONFLICT)
+    r = client.post("/account-map-patch", json={"account_name": label, "ad_account_id": "1234567890",
+                                                 "profile_id": "p21b", "folder_id": "f1"})
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    rows = _rows(path)
+    assert sorted(rows) == ["FacebookMKTOBFM021", "KLD_BFM_021"]
+    assert rows["FacebookMKTOBFM021"]["profile_id"] == "p21b"
+    assert rows["FacebookMKTOBFM021"]["ad_account_id"] == "act_1234567890"
+    assert rows["KLD_BFM_021"]["profile_id"] == "p21"
+
+
+@pytest.mark.parametrize("label", ["FacebookMKTOBFM034", "FacebookMKTOBFM034 EC"])
+def test_map_patch_through_the_other_name_saves_with_a_warning(tmp_path, monkeypatch, label):
+    path, client = _patch_client(tmp_path, monkeypatch, [
+        {"account_name": "KLD_BFM_034", "ad_account_id": "act_1234567890", "profile_id": "p34", "folder_id": "f1"}])
     r = client.post("/account-map-patch", json={"account_name": label, "ad_account_id": "1234567890123456",
                                                  "profile_id": "p34", "folder_id": "f1"})
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    warning = r.json()["warning"]
+    assert "KLD_BFM_034" in warning and "act_1234567890123456" in warning
+    assert re.search(r"act_1234567890[^0-9]", warning)
+    rows = _rows(path)
+    assert list(rows) == ["KLD_BFM_034"] and rows["KLD_BFM_034"]["ad_account_id"] == "act_1234567890123456"
+
+
+@pytest.mark.parametrize("label", ["FacebookMKTOBFM021", "FacebookMKTOBFM021 EC"])
+def test_map_patch_refuses_only_when_it_cannot_choose_the_row(tmp_path, monkeypatch, label):
+    path, client = _patch_client(tmp_path, monkeypatch, _AMBIGUOUS)
+    before = path.read_bytes()
+    r = client.post("/account-map-patch", json={"account_name": label, "ad_account_id": "1234567890",
+                                                 "profile_id": "p21", "folder_id": "f1"})
     assert r.status_code == 409, r.text
     err = r.json()["error"]
-    for part in ("KLD_BFM_034", label.split()[0], "act_1234567890123456"):
-        assert part in err, part
-    assert re.search(r"act_1234567890[^0-9]", err)
+    assert "KLD_BFM_021" in err and "kld_bfm_021 old" in err and "act_1234567890123456" in err
     assert path.read_bytes() == before
-    # the same ad account under the other name still saves onto the row
-    ok = client.post("/account-map-patch", json={"account_name": label, "ad_account_id": "1234567890",
-                                                  "profile_id": "p34b", "folder_id": "f1"})
-    assert ok.status_code == 200 and ok.json()["ok"]

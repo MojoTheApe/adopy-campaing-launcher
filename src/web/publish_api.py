@@ -103,22 +103,36 @@ def _resolve_entry(account_label: str):
     return resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), account_label)
 
 
-def _account_map_conflict(account_label: str) -> str:
-    """ACL-3075: the account's map rows (two names, one account) name different ad accounts — or ""."""
+def _account_map_conflict(account_label: str) -> tuple[str, str]:
+    """ACL-3075: ("", "") | ("warning", text) | ("error", text) for the account's map rows (two names)."""
     from config.paths import get_ad_account_map_path
-    from src.meta_campaign_agent.ad_account_map import alias_conflict, load_ad_account_map
+    from src.meta_campaign_agent.ad_account_map import identity_verdict, load_ad_account_map
 
     try:
-        return alias_conflict(load_ad_account_map(get_ad_account_map_path()), account_label)
+        return identity_verdict(load_ad_account_map(get_ad_account_map_path()), account_label)
     except Exception:  # noqa: BLE001 - an unreadable map is reported by the read itself
-        return ""
+        return "", ""
 
 
 def _conflict_answer(account_label: str, conflict: str) -> dict[str, Any]:
-    """Not ready for this account only; the profile is not opened and no cached row is shown."""
+    """Ambiguous account (no own row, two rows): not ready for this account only; nothing is read."""
     return {"account": account_label, "results": [], "dry_run": True, "error": conflict, "error_kind": "account",
             "account_audit": {"rule": "account_identity", "status": "error", "detail": conflict, "ads": []},
             "connection_code": ""}
+
+
+def _with_identity(rows: list[dict[str, Any]], identity: tuple[str, str]) -> list[dict[str, Any]]:
+    """A warning on the `account_identity` row of every checked campaign (fresh and cached rows); copies."""
+    status, detail = identity
+    if status != "warning":
+        return rows
+    out = []
+    for row in rows:
+        if isinstance(row.get("audit"), list):
+            row = {**row, "audit": [v for v in row["audit"] if v.get("rule") != "account_identity"]
+                   + [{"rule": "account_identity", "status": "warning", "detail": detail, "ads": []}]}
+        out.append(row)
+    return out
 
 
 def _open_profile(profile_id: str, folder_id: str, instance: str):
@@ -1396,9 +1410,9 @@ def _stamp_review_fp(rows: list[dict[str, Any]], drafts: list[Any]) -> list[dict
 def _check_plan_once(slots: list[dict[str, Any]], *, account_label: str, country: str,
                      force: bool = False) -> dict[str, Any]:
     """Одна проверка: профиль → чтение → ответ."""
-    conflict = _account_map_conflict(account_label)   # ACL-3075: before any profile or Meta read
-    if conflict:
-        return _conflict_answer(account_label, conflict)
+    identity = _account_map_conflict(account_label)   # ACL-3075: before any profile or Meta read
+    if identity[0] == "error":
+        return _conflict_answer(account_label, identity[1])
     from src.analysis_agent import account_spend as _as
     from src.analysis_agent import account_spend_api as _api
 
@@ -1418,7 +1432,7 @@ def _check_plan_once(slots: list[dict[str, Any]], *, account_label: str, country
     part = _pc.Partition(drafts, account_label, country, force=force)
     todo = part.todo
     if not todo:
-        merged = _stamp_review_fp(part.merge([]), drafts)
+        merged = _with_identity(_stamp_review_fp(part.merge([]), drafts), identity)
         _record("api_plan_check", True,
                 diag={"campaigns": len(drafts), "results": len(merged), "cached": len(part.hits), "read": 0,
                       "forced": bool(force), "graph_calls": 0, "build_s": build_s, "read_s": 0.0},
@@ -1479,7 +1493,7 @@ def _check_plan_once(slots: list[dict[str, Any]], *, account_label: str, country
     # или остановка Graph не кэшируют ничего.
     fresh_n = len(results)
     part.store(results, skip=contract_violation or bool(session_info.get("stopped")))
-    results = _stamp_review_fp(part.merge(results), drafts)
+    results = _with_identity(_stamp_review_fp(part.merge(results), drafts), identity)
     _record("api_plan_check", not error,
             diag={"campaigns": len(drafts), "results": len(results), "cached": len(part.hits), "read": fresh_n,
                   "forced": bool(force), "graph_calls": session_info.get("graph_calls"), "build_s": build_s,
@@ -1503,9 +1517,9 @@ def cached_plan(slots: list[dict[str, Any]], *, account_label: str, country: str
 
     empty = {"account": account_label, "results": [], "dry_run": True, "error": "", "error_kind": "",
              "account_audit": None}
-    conflict = _account_map_conflict(account_label)
-    if conflict:
-        return _conflict_answer(account_label, conflict)
+    identity = _account_map_conflict(account_label)
+    if identity[0] == "error":
+        return _conflict_answer(account_label, identity[1])
     if not _pc.enabled():
         return empty
     try:
@@ -1520,4 +1534,4 @@ def cached_plan(slots: list[dict[str, Any]], *, account_label: str, country: str
         row = _pc.peek(account_label, country, act, digest)
         if row is not None:
             rows.append(row)
-    return {**empty, "results": rows}
+    return {**empty, "results": _with_identity(rows, identity)}

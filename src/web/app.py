@@ -5385,6 +5385,7 @@ async def account_map_patch(request: Request) -> JSONResponse:
                 existing_idx = i
                 break
         via_alias = False
+        alias_warning = ""
         if existing_idx is None:
             # ACL-3075: the same account under its other name (explicit name rule) — update that row.
             from src.meta_campaign_agent.ad_account_map import map_name_for
@@ -5392,6 +5393,21 @@ async def account_map_patch(request: Request) -> JSONResponse:
             existing_idx = next((i for i, r in enumerate(rows)
                                  if alias and (r.get("account_name") or "").strip() == alias), None)
             via_alias = existing_idx is not None
+            if not alias:
+                # Two rows of this account (explicit name rule) with different ad accounts and none
+                # under the label's own name: the row to save cannot be chosen.
+                from src.analysis_agent.account_names import rule_split as _rs
+                hit = _rs(account_name)
+                same = {(r.get("account_name") or "").strip(): (r.get("ad_account_id") or "").strip()
+                        for r in rows if hit and _rs((r.get("account_name") or "").strip()) == hit}
+                if len({a for a in same.values() if a}) >= 2:
+                    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(same.items()))
+                    return JSONResponse(
+                        {"ok": False, "conflict": True,
+                         "error": (f"{account_name.split()[0]} is one account with the map rows {listed}, which "
+                                   "have different ad accounts, so ACL cannot tell which row to save. Keep one ad "
+                                   "account in these rows first.")},
+                        status_code=409)
 
         new_row: dict = {f: "" for f in fieldnames}
         if existing_idx is not None:
@@ -5431,15 +5447,13 @@ async def account_map_patch(request: Request) -> JSONResponse:
             # Multilogin profile was replaced keeps its cabinet), so there is no duplicate check.
             # ACL-3075 (owner): another ad account under the account's OTHER name is the "two names
             # disagree" case — refused, never written over the row silently.
+            # ACL-3075 (owner: only a warning): another ad account saved through the account's OTHER
+            # name is written to that row, and the answer says so with both ad accounts.
             row_act = (rows[existing_idx].get("ad_account_id") or "").strip() if via_alias else ""
             row_act = normalise_ad_account_id(row_act) or row_act
             if row_act and row_act != act:
-                return JSONResponse(
-                    {"ok": False, "conflict": True,
-                     "error": (f"{account_name.split()[0]} and {new_row.get('account_name')} are one account in the "
-                               f"account map, which already has {row_act}; {act} was not saved. Use the ad account "
-                               f"of {new_row.get('account_name')}, or change it on that row.")},
-                    status_code=409)
+                alias_warning = (f"{account_name.split()[0]} is saved in the row {new_row.get('account_name')} "
+                                 f"(one account): its ad_account_id changed from {row_act} to {act}.")
             new_row["ad_account_id"] = act
 
         if existing_idx is not None:
@@ -5472,7 +5486,10 @@ async def account_map_patch(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Failed to save: {exc}"}, status_code=500)
 
-    return JSONResponse({"ok": True, "saved": new_row["account_name"]})
+    answer = {"ok": True, "saved": new_row["account_name"]}
+    if alias_warning:
+        answer["warning"] = alias_warning
+    return JSONResponse(answer)
 
 
 

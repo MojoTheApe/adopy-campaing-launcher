@@ -63,6 +63,11 @@ def map_name_for(names, label: str) -> str:
     own = [n for n in names if str(n).strip().casefold() == folded]
     if own:
         return own[0]
+    # A label with a country/asset tail ("FacebookMKTOBFM021 EC"): the account's own name is its first word.
+    first = name.split()[0].casefold()
+    own = [n for n in names if str(n).strip().casefold() == first]
+    if own and first != folded:
+        return own[0]
     hit = _rule_split(name)
     if not hit:
         return ""
@@ -84,6 +89,29 @@ def alias_conflict(map_data: dict[str, "AccountMapEntry"], label: str) -> str:
     listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(acts.items()))
     return (f"Map rows of one account have different ad_account_id: {listed}. "
             "Keep one ad account in these rows.")
+
+
+def identity_verdict(map_data: dict[str, "AccountMapEntry"], label: str) -> tuple[str, str]:
+    """ACL-3075 (owner: only a warning): ("", "") | ("warning", text) | ("error", text).
+
+    Rule-equal rows that name different ad accounts are a warning naming the row publishing
+    uses — the row with the label's own name. Without an own row and with two such rows ACL
+    cannot tell which one to use: that stays an error.
+    """
+    hit = _rule_split(label)
+    if not hit:
+        return "", ""
+    acts = {n: (map_data[n].ad_account_id or "") for n in map_data if _rule_split(n) == hit}
+    if len({a for a in acts.values() if a}) < 2:
+        return "", ""
+    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(acts.items()))
+    own = map_name_for(map_data, label)
+    if not own:
+        return "error", (f"Map rows of one account have different ad_account_id: {listed}, and none is named "
+                         f"{(label or '').split()[0]}, so ACL cannot tell which one to publish with. "
+                         "Keep one ad account in these rows.")
+    return "warning", (f"Map rows of one account have different ad_account_id: {listed}. "
+                       f"Publishing uses {own} {acts.get(own) or '(none)'}.")
 
 
 class AccountMap(dict):
