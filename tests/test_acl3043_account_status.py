@@ -190,6 +190,19 @@ def test_blocked_account_whose_account_read_fails_still_blocks_with_the_row_text
     assert "Ad account is disabled" in str(info.value)
 
 
+def test_a_graph_stop_on_the_account_read_of_a_blocked_row_keeps_its_halt():
+    """Plan R5: only GraphError falls back to the row text; a Graph stop (policy block, rate limit) stays a stop."""
+    class Stopping(StatusMeta):
+        def _get(self, path, params):
+            if path.strip("/").split("/") == [ACT]:
+                return {"error": {"code": 368, "error_subcode": 1404163, "type": "OAuthException",
+                                  "message": "(#368) The action attempted has been deemed abusive"}}
+            return super()._get(path, params)
+
+    with pytest.raises(g.GraphStop):
+        cr.preflight_account(_client(Stopping(row_status=2)), ACT)
+
+
 def test_a_failed_account_read_on_an_active_row_is_still_a_graph_error():
     with pytest.raises(g.GraphError):
         cr.preflight_account(_client(StatusMeta(row_status=1, act_error=True)), ACT)

@@ -1373,11 +1373,12 @@ def preflight_account(client: GraphClient, act: str) -> AccountFacts:
         read_failed = False
     except GraphStop:
         raise
-    except GraphError:
+    except GraphError as exc:
         if not row_blocks:
             raise
         # Кабинет и так закрыт по строке /me/adaccounts: блок с её текстом, без причины Meta.
-        log.info("ad account read failed for a blocked account; using the /me/adaccounts status", exc_info=True)
+        log.warning("ad account read failed for blocked %s (code %s); using the /me/adaccounts status",
+                    act, getattr(exc, "code", None), exc_info=True)
         acc, read_failed = {}, True
     if not read_failed:
         got = str(acc.get("account_id") or "").strip()
