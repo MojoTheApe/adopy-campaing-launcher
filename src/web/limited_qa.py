@@ -8,6 +8,7 @@ explicit and the webhook URL has the expected random ``acm-dev-`` path.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import os
 import re
 import threading
@@ -30,6 +31,7 @@ _ALLOWED_HOSTS = frozenset({"maragents.cloud", "n8n.maragents.cloud"})
 _ROOT_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 _TERMINAL = frozenset({"succeeded", "failed", "mixed"})
+_ACTIVE = frozenset({"accepted", "running", "paused"})
 _STATUSES = frozenset({"accepted", "running", "paused", "succeeded", "failed", "mixed", "unknown"})
 _SECOND_LEVEL_CCTLD = frozenset({
     "ac", "asn", "co", "com", "edu", "firm", "gen", "go", "gob", "gov",
@@ -69,6 +71,10 @@ class LimitedQaConfigError(LimitedQaError):
 
 class LimitedQaValidationError(LimitedQaError):
     pass
+
+
+class LimitedQaBusyError(LimitedQaError):
+    """ACL-3073: the account already has a request in progress."""
 
 
 class LimitedQaUpstreamError(LimitedQaError):
@@ -355,9 +361,33 @@ def _load_unlocked() -> list[dict[str, Any]]:
     return [row for row in (rows or []) if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 
 
+#: ACL-3073 review D1: a submit takes at most ~40 s. A record still ``accepted`` with no answer
+#: from the automation (no ``sent_at``, no Jira issue) after this long never reached it — the app
+#: stopped mid-submit, the handler was cancelled, an unexpected error. It is shown as ``unknown``:
+#: it does not hold the account, a repeated press or Retry sends it under its own ID.
+UNSENT_AFTER_S = 120
+
+
+def _expire_unsent(row: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    if (row.get("status") != "accepted" or row.get("sent_at") or row.get("jira_issue_key")):
+        return row
+    try:
+        stamp = datetime.fromisoformat(str(row.get("updated_at") or row.get("created_at") or ""))
+    except ValueError:
+        stamp = None
+    now = now or datetime.now(timezone.utc)
+    if stamp is not None and stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    if stamp is not None and (now - stamp).total_seconds() < UNSENT_AFTER_S:
+        return row
+    return {**row, "status": "unknown", "terminal": False,
+            "error": row.get("error") or "The automation did not confirm this request. Press Retry to send it again."}
+
+
 def list_requests() -> list[dict[str, Any]]:
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
+    rows = [_expire_unsent(row) for row in rows]
     return sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
 
 
@@ -368,24 +398,76 @@ def get_request(request_id: str) -> dict[str, Any] | None:
     return next((row for row in list_requests() if row.get("request_id") == rid), None)
 
 
-def save_request(record: dict[str, Any]) -> dict[str, Any]:
+def _safe_record(record: dict[str, Any]) -> dict[str, Any]:
     rid = str(record.get("request_id") or "").lower()
     if not _UUID_RE.fullmatch(rid):
         raise LimitedQaValidationError("Request ID is invalid.")
     safe = dict(record)
     safe["request_id"] = rid
     safe.pop("token", None)
+    return safe
+
+
+def _store_unlocked(rows: list[dict[str, Any]], safe: dict[str, Any]) -> None:
+    rid = safe["request_id"]
+    # ACL-3045: опрос статуса мог прочитать запись до того, как к ней приписали ссылку Keitaro.
+    linked = next((row.get("keitaro") for row in rows if row.get("request_id") == rid), None)
+    if linked and not safe.get("keitaro"):
+        safe["keitaro"] = linked
+    rows = [row for row in rows if row.get("request_id") != rid]
+    rows.append(safe)
+    rows = sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
+    _atomic_write(_history_path(), json.dumps({"version": 1, "requests": rows}, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def save_request(record: dict[str, Any]) -> dict[str, Any]:
+    safe = _safe_record(record)
+    with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
+        _store_unlocked(_load_unlocked(), safe)
+    return safe
+
+
+def _account_key(value: Any) -> str:
+    return " ".join(str(value or "").split()).lower()
+
+
+def _same_copy(row: dict[str, Any], record: dict[str, Any]) -> bool:
+    return (str(row.get("target_domain") or "") == str(record.get("target_domain") or "")
+            and sorted(row.get("source_urls") or []) == sorted(record.get("source_urls") or []))
+
+
+def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """ACL-3073: save a new request unless the account already has this one.
+
+    A repeated press (same account, domain and sources) returns the original
+    request — running, unknown or done — with ``True`` and nothing is sent again;
+    only a failed original may be sent anew. Another request while the account's
+    newest request is still running is refused. Check and save share one lock, so two
+    quick presses cannot both get through.
+    """
+    safe = _safe_record(record)
+    account = _account_key(safe.get("facebook_account"))
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
-        # ACL-3045: опрос статуса мог прочитать запись до того, как к ней приписали ссылку Keitaro.
-        linked = next((row.get("keitaro") for row in rows if row.get("request_id") == rid), None)
-        if linked and not safe.get("keitaro"):
-            safe["keitaro"] = linked
-        rows = [row for row in rows if row.get("request_id") != rid]
-        rows.append(safe)
-        rows = sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
-        _atomic_write(_history_path(), json.dumps({"version": 1, "requests": rows}, ensure_ascii=False, indent=2).encode("utf-8"))
-    return safe
+        # Only a request for a named account can be a repeated press: without an account
+        # (the standalone LP duplication page) every submission is sent (review D2).
+        same_account = sorted(
+            (_expire_unsent(row) for row in rows
+             if account and _account_key(row.get("facebook_account")) == account),
+            key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        original = next((row for row in same_account
+                         if row.get("status") != "failed" and _same_copy(row, safe)), None)
+        if original is not None:
+            return original, True
+        # Only the newest request of the account can hold it: that is the one the panel
+        # polls and shows, so an older record left "running" in local history (never
+        # polled again after a newer press) cannot block the account for good. An
+        # ``unknown`` request (no answer from the automation) does not hold the account
+        # either: it may stay so for days and has its own Retry.
+        if same_account and str(same_account[0].get("status") or "") in _ACTIVE:
+            raise LimitedQaBusyError("A request for this account is in progress. Wait until it finishes.")
+        _store_unlocked(rows, safe)
+    return safe, False
 
 
 def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, Any]:
