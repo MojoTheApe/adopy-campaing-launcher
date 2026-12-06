@@ -710,6 +710,9 @@ class AdPlan:
     vertical_kind: str = ""
     #: ACL-1772: точный выбор набора для правил двух файлов и их сверки.
     placements: dict | None = None
+    #: ACL-3080 (Q3): Website, один файл, несколько текстов в наборе из 2+ объявлений - размеченная лента
+    #: (как ACL-2611, файл несёт обе метки) вместо Dynamic Creative (одно объявление на набор).
+    one_file_labelled: bool = False
 
     @property
     def multi_text(self) -> bool:
@@ -771,7 +774,9 @@ class AdSetPlan:
         """
         # ACL-2611: несколько текстов + вертикальный файл - лента с метками и правилами (форма Ads Manager),
         # не Dynamic Creative: набор обычный.
-        return not self.instant and any(a.multi_text and not a.vertical_path for a in self.ads)
+        # ACL-3080: в наборе из 2+ объявлений такие тексты идут размеченной лентой (`one_file_labelled`).
+        return not self.instant and any(a.multi_text and not a.vertical_path and not a.one_file_labelled
+                                        for a in self.ads)
 
 
 @dataclass
@@ -972,6 +977,46 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
         elif plan_ad.vertical_kind != plan_ad.kind:
             problems.append(f"Ad {i}: the main file is {plan_ad.kind} and the Stories / Reels file is "
                             f"{plan_ad.vertical_kind}; use two images or two videos")
+
+
+def _plan_one_file_labelled(plan_set: AdSetPlan, problems: list[str], warnings: list[str]) -> None:
+    """ACL-3080 (Q3, решение владельца 2026-12-06): Website-набор из 2+ объявлений с несколькими текстами.
+
+    Dynamic Creative берёт одно объявление на набор, поэтому такие объявления идут размеченной лентой с правилами
+    площадок (форма ACL-2611 с одним файлом, обе метки на нём); набор обычный. Набор из одного объявления остаётся
+    Dynamic Creative. Без заголовка - ошибка, как у ленты с вертикальным файлом. Ручные площадки только одной группы
+    (BC-2): правило Stories/Reels было бы пустым `{}` и Meta отказала бы уже после записи набора - объявление идёт
+    с первым текстом каждого вида и заметкой.
+    """
+    if plan_set.instant or len(plan_set.ads) < 2:
+        return
+    for a in plan_set.ads:
+        if not a.multi_text or a.vertical_path:
+            continue
+        manual = plan_set.placements is not None and plan_set.placements.get("mode") == "manual"
+        if manual:
+            feed_pos, vert_pos = CampaignCreator.rule_positions(plan_set.placements)
+            if not feed_pos or not vert_pos:
+                _first_texts_only(a)
+                warnings.append(MSG_ONE_GROUP_FIRST_TEXTS.format(i=a.index))
+                continue
+        a.one_file_labelled = True
+        if not a.titles:
+            problems.append(f"Ad {a.index}: several texts in an ad set with several ads need a headline on a Website "
+                            "ad; add a headline, use one text, or move the ad to its own ad set")
+
+
+#: ACL-3080 (Q4): заметка, когда ручные площадки только одной группы не дают правил ленты.
+MSG_ONE_GROUP_FIRST_TEXTS = ("Ad {i}: only Feed or only Stories / Reels placements are selected, so the ad goes with "
+                             "primary text 1, headline 1 and description 1; select both groups to use every text")
+
+
+def _first_texts_only(a: AdPlan) -> None:
+    """ACL-3080: объявление без ленты - первый текст, заголовок и описание (обычный `object_story_spec`)."""
+    a.bodies, a.titles, a.descriptions = a.bodies[:1], a.titles[:1], a.descriptions[:1]
+    a.body = a.bodies[0] if a.bodies else ""
+    a.title = a.titles[0] if a.titles else ""
+    a.description = a.descriptions[0] if a.descriptions else ""
 
 
 def placement_targeting(placements: dict | None) -> dict:
@@ -1223,7 +1268,11 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
                     and plan_set.placements.get("mode") == "manual"):
                 # The main rule is an empty catch-all now: test the real placement groups.
                 feed_pos, vert_pos = CampaignCreator.rule_positions(plan_set.placements)
-                if not feed_pos or not vert_pos:
+                if (not feed_pos or not vert_pos) and not planned_ad.vertical_path:
+                    # ACL-3080 Q4: one placement group shows one text anyway; publish the first texts with a note.
+                    _first_texts_only(planned_ad)
+                    warnings.append(MSG_ONE_GROUP_FIRST_TEXTS.format(i=i))
+                elif not feed_pos or not vert_pos:
                     problems.append(f"Ad {i}: several texts on an Instant Form use two placement rules (Feed and "
                                     "Stories / Reels); select both Feed and Stories / Reels placements, or use one text")
             template_id = (str(getattr(ad, "lead_form_template", "") or "").strip() if plan_set.instant else "")
@@ -1256,8 +1305,7 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
             elif plan_set.instant and not plan_set.ads[-1].form_id:
                 problems.append(f"Ad {i}: no Instant Form selected (pick one of the Page's forms "
                                 "or a template)")
-        if plan_set.dynamic and len(plan_set.ads) > 1:
-            problems.append(f"Ad set {plan_set.name!r}: " + _wpol.MSG_TEXTS_DYNAMIC_SET)
+        _plan_one_file_labelled(plan_set, problems, warnings)
         ad_sets.append(plan_set)
     # Ревью M2: одинаковые имена схлопнули бы объявления (поиск, сверка, повтор).
     # ACL-1768: сравнение без учёта регистра и пробелов по краям - Meta ищет наборы по имени.
@@ -4766,8 +4814,9 @@ class CampaignCreator:
         """
         if instant:
             return CampaignCreator.instant_feed_spec(ad, media)
-        if ad.vertical_path and ad.multi_text:
-            return CampaignCreator.website_labelled_feed_spec(plan, ad, media)  # ACL-2611
+        if ad.multi_text and (ad.vertical_path or ad.one_file_labelled):
+            # ACL-2611; ACL-3080: один файл в наборе из 2+ объявлений - та же размеченная лента, файл с обеими метками.
+            return CampaignCreator.website_labelled_feed_spec(plan, ad, media)
         key = "videos" if ad.kind == "video" else "images"
 
         def item(m: dict, label: str | None) -> dict:
@@ -5526,7 +5575,11 @@ class CampaignCreator:
                         # хэшем под двумя метками («All ad asset values must be unique», живой прогон
                         # 2026-11-04), поэтому файл идёт один раз - как тот же путь (ACL-2211).
                         # md5 только при равной длине: обычная пара хэширование не оплачивает.
-                        if ad.multi_text and not s.instant:
+                        if ad.multi_text and not s.instant and len(s.ads) > 1:
+                            # ACL-3080 (BC-7): в наборе из 2+ объявлений один файл с несколькими текстами - размеченная
+                            # лента (обе метки на файле); набор и так обычный.
+                            ad.one_file_labelled = True
+                        elif ad.multi_text and not s.instant:
                             # ACL-2611: с одним файлом несколько текстов Website - Dynamic Creative, а набор уже
                             # построен как обычный (вертикальный файл был): не угадываем, отказ до записи.
                             raise PlanError(f"ad {ad.index}: the Stories / Reels file is the same picture or video as "
@@ -6177,7 +6230,8 @@ class CampaignCreator:
             self._audience_summary(sets[-1], plan, ad_set, t)
             if ad_set.dynamic:
                 sets[-1]["creative_mode"] = "Dynamic Creative (Meta mixes the texts; one ad in this ad set)"
-            elif any((ad_set.instant and a.uses_feed) or (a.multi_text and a.vertical_path) for a in ad_set.ads):
+            elif any((ad_set.instant and a.uses_feed) or (a.multi_text and (a.vertical_path or a.one_file_labelled))
+                     for a in ad_set.ads):
                 # ACL-2611: Website with a Stories / Reels file takes the same labelled shape as an Instant Form.
                 sets[-1]["creative_mode"] = ("Several texts with placement rules (Stories / Reels show the first "
                                              "text; any number of ads in this ad set)")
@@ -6505,7 +6559,7 @@ class CampaignCreator:
             return [v for v in values if str(v).strip()]
 
         # ACL-2611: a Website ad with several texts and a vertical file uses the same labelled shape as an Instant Form.
-        labelled = instant or (bool(ad.vertical_path) and ad.multi_text)
+        labelled = instant or ((bool(ad.vertical_path) or getattr(ad, "one_file_labelled", False)) and ad.multi_text)
 
         def listed(values: list[str]) -> list[str]:
             # ACL-2584: on a labelled feed the texts are compared as a set (Meta may reorder them).
@@ -6529,7 +6583,8 @@ class CampaignCreator:
         check(aobj, "format", ad.kind, "video" if fs.get("videos") else ("image" if fs.get("images") else ""))
         id_key = "video_id" if ad.kind == "video" else "hash"
         rows = [x for x in (fs.get(key) or []) if isinstance(x, dict)]
-        if instant:
+        if instant or (labelled and not ad.vertical_path):
+            # ACL-3080 (BC-3): the one-file Website labelled feed reads back the same way.
             # ACL-2584: Ads Manager's own readback shows one file stored as two rows (same id, the second with a
             # crop). Rows with the same id are one file carrying the labels of all of them.
             merged: dict[str, dict] = {}
@@ -6602,7 +6657,8 @@ class CampaignCreator:
         if ad.vertical_path:
             # ACL-2611: each file carries exactly its own label (main file -> main rule, vertical file -> Stories/Reels rule).
             check(aobj, "media_labels", [main_label, vert_label], [label_of(r) for r in rows])
-        elif instant:
+        elif labelled:
+            # ACL-3080 (BC-3): один файл размеченной ленты (Instant Form или Website) несёт обе метки.
             check(aobj, "media_labels", sorted(_wpol.instant_labels(key)), sorted(n for r in rows for n in names_of(r)))
         else:
             check(aobj, "placement_rules", [], fs.get("asset_customization_rules") or [])

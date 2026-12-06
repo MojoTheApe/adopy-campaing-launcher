@@ -211,11 +211,10 @@ def test_several_texts_without_a_vertical_file_stay_dynamic_creative(tmp_path):
     assert "asset_customization_rules" not in fs and "adlabels" not in fs["bodies"][0]
 
 
-def test_a_dynamic_ad_must_still_be_alone_but_a_vertical_pair_need_not_be(tmp_path):
+def test_several_texts_next_to_other_ads_and_a_vertical_pair_both_go_labelled(tmp_path):
     d = _site_draft(tmp_path, ads=2)
     d.ad_sets[0].ads[0].text_variants = [{"body": "Body two", "headline": "Head two", "description": ""}]
-    with pytest.raises(cr.PlanError, match="only one ad in such an ad set"):
-        cr.plan_from_draft(d)
+    assert cr.plan_from_draft(d).ad_sets[0].ads[0].one_file_labelled  # ACL-3080 (Q3)
     pair = _site_draft(tmp_path, ads=2)
     ad = pair.ad_sets[0].ads[0]
     Path(ad.creative_path).write_bytes(png(1080, 1080, salt="m"))

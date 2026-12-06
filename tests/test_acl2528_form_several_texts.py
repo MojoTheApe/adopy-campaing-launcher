@@ -125,13 +125,14 @@ def test_advantage_plus_placements_use_a_catch_all_main_rule(tmp_path):
     assert main["customization_spec"] == {} and "story" in vertical["customization_spec"]["instagram_positions"]
 
 
-def test_manual_placements_without_stories_reels_refuse_several_texts_before_any_write(tmp_path):
+def test_manual_placements_without_stories_reels_publish_the_first_texts(tmp_path):
+    """ACL-3080 (Q4): was a refusal; now the first texts go as a plain creative with a note."""
     d = _draft(tmp_path, texts=1)
     d.ad_sets[0].placements = {"mode": "manual", "facebook_positions": ["feed"], "instagram_positions": []}
-    meta = FormMeta()
-    with pytest.raises(cr.PlanError, match="Feed and Stories / Reels"):
-        cr.plan_from_draft(d)
-    assert meta.posts == []
+    plan = cr.plan_from_draft(d)
+    ad = plan.ad_sets[0].ads[0]
+    assert not ad.uses_feed and ad.bodies[:1] == ad.bodies
+    assert any("primary text 1, headline 1 and description 1" in w for w in plan.warnings)
 
 
 def test_a_video_form_ad_with_several_texts_goes_as_a_feed_too(tmp_path):
@@ -168,13 +169,14 @@ def test_a_website_feed_is_unchanged(tmp_path):
     assert next(o for o in meta.objects.values() if o["_kind"] == "adset")["is_dynamic_creative"] is True
 
 
-def test_a_website_dynamic_ad_must_still_be_alone_in_its_ad_set(tmp_path):
+def test_two_website_ads_with_several_texts_go_as_a_labelled_feed(tmp_path):
+    """ACL-3080 (Q3): no longer «one ad per ad set»; both ads use the one-file labelled feed."""
     from tests.test_acl1774_texts_vertical import _ad_with
     d = _ad_with(tmp_path, vertical=None, texts=1)
     extra = copy.deepcopy(d.ad_sets[0].ads[0])
     d.ad_sets[0].ads.append(extra)
-    with pytest.raises(cr.PlanError, match="only one ad in such an ad set"):
-        cr.plan_from_draft(d)
+    plan_set = cr.plan_from_draft(d).ad_sets[0]
+    assert len(plan_set.ads) == 2 and all(a.one_file_labelled for a in plan_set.ads) and not plan_set.dynamic
 
 
 def test_the_check_plan_summary_describes_the_mode(tmp_path):
@@ -660,7 +662,8 @@ def test_check_plan_rules_let_several_texts_pass_for_a_form_ad_set():
     inp = {"destination": "instant_form", "objective": "leads", "link": "https://example.invalid/l", "country": "US",
            "ads": [{"file": "a.png", "form_id": FORM, "bodies": ["a", "b"], "headlines": ["h1", "h2"]}]}
     rules = {v["rule"]: v for v in pf.evaluate_client(inp)}
-    for rule in ("texts_dynamic", "texts_limit", "feed_texts"):
+    assert "texts_dynamic" not in rules  # ACL-3080: removed
+    for rule in ("texts_limit", "feed_texts"):
         assert rules[rule]["status"] == "ok", rules[rule]
 
 

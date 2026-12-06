@@ -395,3 +395,18 @@ def test_the_typed_field_names_never_end_like_the_library_ones():
     for name in ("tbody1", "thead5", "tdesc3", "tname", "text_mode"):
         assert not re.search(r"_(copy[2-5]?|creative_file|cta|form_id)$", "camp_0_ad_0_" + name)
 
+
+PLACEMENT_CASES = [
+    ("", False, True),
+    ({"mode": "advantage_plus"}, False, True),
+    ({"mode": "manual", "facebook_positions": ["feed"], "instagram_positions": ["stream"]}, True, False),
+    ({"mode": "manual", "facebook_positions": ["story"], "instagram_positions": ["story", "reels"]}, True, True),
+    ({"mode": "manual", "facebook_positions": ["feed", "story"], "instagram_positions": []}, False, True),
+]
+
+
+def test_page_placement_helpers_match_the_creator_groups(page):
+    """ACL-3080: `placement_one_group` / `placement_stories` of the Check plan input (Q3 BC-2, Q4)."""
+    raws = [c if isinstance(c, str) else json.dumps(c) for c, _o, _s in PLACEMENT_CASES]
+    got = page.evaluate("rs => rs.map(r => [cbPlacementOneGroup(r), cbPlacementStories(r)])", raws)
+    assert got == [[o, st] for _c, o, st in PLACEMENT_CASES]

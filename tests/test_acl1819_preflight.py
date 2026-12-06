@@ -144,15 +144,17 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
                               "vertical_needs_main", "error", [2]),
     # Живой 2026-10-14: несколько текстов вместе с вертикальным файлом - отказ Meta; без него - отдельный набор.
     # ACL-2611: several texts with a Stories / Reels file are allowed (labelled feed); the Dynamic Creative rule skips them.
-    "texts_vertical_combo_not_dynamic": (_with(ads=_ad(0, vertical_file="1000_story.png", bodies=["a", "b"])),
-                                         "texts_dynamic", "ok", []),
-    "texts_dynamic_ok": (_with(ads=_ad(0, bodies=["a", "a "])), "texts_dynamic", "ok", []),
-    "texts_dynamic_two": (_with(ads=_ad(0, bodies=["a", "b"])), "texts_dynamic", "error", [1]),
-    "texts_dynamic_descriptions": (_with(ads=_ad(0, descriptions=["a", "b"])), "texts_dynamic", "error", [1]),
-    # Решение владельца 2026-10-20: несколько текстов - Dynamic Creative, объявление одно в наборе.
-    "texts_dynamic_alone_ok": (_with(ads=_ad(0, bodies=["a", "b", "c", "d", "e"])[:1]), "texts_dynamic", "ok", []),
-    "texts_dynamic_not_with_vertical": (_with(ads=_ad(0, vertical_file="v.png", bodies=["a", "b"])),
-                                        "texts_dynamic", "ok", []),
+    "texts_vertical_combo_with_headline_ok": (_with(ads=_ad(0, vertical_file="1000_story.png", bodies=["a", "b"])),
+                                              "feed_texts", "ok", []),
+    # ACL-3080 (Q3, owner 2026-12-06): several texts next to other ads go as a labelled feed, not a
+    # one-ad Dynamic Creative set; only a missing headline blocks (like the labelled feed with a vertical file).
+    "several_texts_same_text_ok": (_with(ads=_ad(0, headline="", bodies=["a", "a "])), "feed_texts", "ok", []),
+    "several_texts_two_ads_with_headline_ok": (_with(ads=_ad(0, bodies=["a", "b"])), "feed_texts", "ok", []),
+    "several_texts_two_ads_no_headline": (_with(ads=_ad(0, headline="", bodies=["a", "b"])), "feed_texts", "error", [1]),
+    "several_descriptions_two_ads_no_headline": (_with(ads=_ad(0, headline="", descriptions=["a", "b"])),
+                                                 "feed_texts", "error", [1]),
+    "several_texts_alone_no_headline_ok": (_with(ads=_ad(0, headline="", bodies=["a", "b", "c", "d", "e"])[:1]),
+                                           "feed_texts", "ok", []),
     # ACL-2403: лента ассетов по-прежнему требует и основной текст, и заголовок - отказ заранее, а не при Publish.
     "feed_texts_ok_plain": (_with(), "feed_texts", "ok", []),
     "feed_texts_ok_multi": (_with(ads=_ad(0, bodies=["a", "b"], headlines=["h"])), "feed_texts", "ok", []),
@@ -166,8 +168,15 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
                                        "feed_texts", "ok", []),
     "feed_texts_vertical_no_text_at_all": (_with(ads=_ad(0, vertical_file="v.png", body="", bodies=[], headline="", headlines=[])),
                                            "feed_texts", "ok", []),
+    # ACL-3080 (Q3): next to another ad this is the labelled feed now, which needs a headline; alone it is fine.
     "feed_texts_multi_no_headline": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])),
-                                     "feed_texts", "ok", []),
+                                     "feed_texts", "error", [1]),
+    "feed_texts_multi_no_headline_alone_ok": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])[:1]),
+                                              "feed_texts", "ok", []),
+    # ACL-3080 (Q4): a labelled feed in Stories / Reels shows only text 1 and headline 1 - a grey note.
+    "texts_stories_first_ok": (_with(), "texts_stories_first", "ok", []),
+    "texts_stories_first_vertical": (_with(ads=_ad(0, vertical_file="v.png", bodies=["a", "b"])),
+                                     "texts_stories_first", "warning", [1]),
     # ACL-2584: an Instant Form ad without a headline goes out with an empty one (Ads Manager HAR): a warning, not a block.
     "feed_texts_form_multi_no_headline": (_with(destination="instant_form", ads=_ad(
         0, form_id="7", vertical_file="v.png", bodies=["a", "b"], headline="", headlines=[])),
@@ -178,7 +187,8 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     # ACL-2528 (owner 2026-11-12): empty or title-only text 1 with texts 2..3 filled does not block; warning only.
     "feed_texts_empty_text1_ok": (_with(ads=_ad(0, body="", bodies=["", "b", "c"], headline="Head",
                                                 headlines=["Head", "h2", "h3"])), "feed_texts", "ok", []),
-    "texts_dynamic_empty_text1_ok": (_with(ads=_ad(0, body="", bodies=["", "b", "c"])[:1]), "texts_dynamic", "ok", []),
+    "several_texts_empty_text1_alone_ok": (_with(ads=_ad(0, body="", headline="", bodies=["", "b", "c"])[:1]),
+                                           "feed_texts", "ok", []),
     "primary_empty_text1_warns": (_with(ads=_ad(0, body="", bodies=["", "b", "c"], headline="Head")),
                                   "primary_text", "warning", [1]),
     "primary_ok": (_with(), "primary_text", "ok", []),
@@ -305,11 +315,15 @@ CLIENT_CASES.update({
                                ads=[{**a, "form_id": "7", "cta": "ORDER_NOW"} for a in _ok_input()["ads"]])),
         "cta_allowed", "error", [3, 4]),
     # ACL-1768: «несколько текстов» считает объявления СВОЕГО набора, а не кампании.
-    "texts_dynamic_alone_in_its_set": (
-        _multi(_set("A", ads=_ad(0, bodies=["a", "b"])[:1]), _set("B")), "texts_dynamic", "ok", []),
-    "texts_dynamic_shared_set": (
-        _multi(_set("A", ads=_ad(0, bodies=["a", "b"])[:1]), _set("B", ads=_ad(0, bodies=["a", "b"]))),
-        "texts_dynamic", "error", [2]),
+    "several_texts_alone_in_its_set": (
+        _multi(_set("A", ads=_ad(0, headline="", bodies=["a", "b"])[:1]), _set("B")), "feed_texts", "ok", []),
+    "several_texts_shared_set_no_headline": (
+        _multi(_set("A", ads=_ad(0, bodies=["a", "b"])[:1]), _set("B", ads=_ad(0, headline="", bodies=["a", "b"]))),
+        "feed_texts", "error", [2]),
+    # ACL-3080 (BC-2): manual placements of one group - the ad goes with its first texts, no feed, no block.
+    "several_texts_one_placement_group_ok": (
+        _multi(_set("A", placement_one_group=True, ads=_ad(0, headline="", bodies=["a", "b"]))),
+        "feed_texts", "ok", []),
     "mixed_destinations_forms_only_for_forms": (
         _multi(_set("A"), _set("B", destination="instant_form", ads=_ad(0, form_id="7"))),
         "form_chosen", "error", [4]),

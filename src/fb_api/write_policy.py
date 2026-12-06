@@ -288,8 +288,6 @@ ASSET_FEED_TEXTS_WITH_RULES = 1
 #: Ключ набора, включающий Dynamic Creative: только значение True.
 DYNAMIC_KEY = "is_dynamic_creative"
 #: Тексты отказов (один источник для плана, предпроверки и страницы).
-MSG_TEXTS_DYNAMIC_SET = ("An ad with several texts runs as Dynamic Creative, and Meta allows only one ad in such an "
-                         "ad set: move the other ads of this ad set to a separate ad set")
 #: ACL-2584: лента Instant Form с несколькими текстами - форма Ads Manager (HAR владельца 2026-11-11, вариант A2):
 #: `optimization_type: PLACEMENT`, ДВА правила площадок, ВСЕ тексты несут метку основного правила, первый ещё и метку
 #: вертикального (Stories/Reels/Status берут первый текст). Набор НЕ Dynamic Creative, поэтому объявлений в наборе
@@ -563,7 +561,9 @@ def _check_labelled_file_item(media: Any, media_kind: str, refuse: Any) -> None:
 def _check_website_labelled_feed(spec: dict, media_kind: str, refuse: Any) -> None:
     """ACL-2611: Website, несколько текстов + вертикальный файл - размеченная лента (форма Ads Manager, ACL-2584).
 
-    Ровно два файла (основной и вертикальный) с метками, тексты 1-5 непустых: все с основной меткой, первый ещё с
+    ACL-3080 (Q3): или один файл с обеими метками (набор из 2+ объявлений вместо Dynamic Creative; так у Instant Form
+    ACL-2584 принято вживую, у Website - ждёт PAUSED-приёмки владельца).
+    Два файла (основной и вертикальный) с метками, тексты 1-5 непустых: все с основной меткой, первый ещё с
     вертикальной; ссылка https с обеими метками; два правила, каждое называет метки всех видов ассета. Без заголовка
     такая лента не проверена (как у Website с одним текстом).
     """
@@ -581,8 +581,8 @@ def _check_website_labelled_feed(spec: dict, media_kind: str, refuse: Any) -> No
             if len(text) > limit:
                 refuse(f"{kind} text is {len(text)} characters long, the limit is {limit}")
     files = _instant_labelled_list(spec, media_kind, refuse, texts=False, files=True)
-    if len(files) != 2:
-        refuse(f"{media_kind} must hold the main and the Stories/Reels file")
+    if len(files) not in (1, 2):
+        refuse(f"{media_kind} must hold one file with both labels, or the main and the Stories/Reels file")
     for item in files:
         _check_labelled_file_item(item, media_kind, refuse)
     link = _instant_labelled_list(spec, "link_urls", refuse, texts=False)[0]
@@ -600,7 +600,7 @@ def _check_website_labelled_feed(spec: dict, media_kind: str, refuse: Any) -> No
         refuse(f"a labelled Website feed needs {INSTANT_OPTIMIZATION_KEY} {INSTANT_OPTIMIZATION}")
     rules = spec.get("asset_customization_rules")
     if not (isinstance(rules, list) and len(rules) == 2):
-        refuse("two files need exactly two rules")
+        refuse("a labelled feed needs exactly two rules")
     for n, rule in enumerate(rules):
         label_keys = {INSTANT_ASSET_KINDS[k][1]: instant_labels(k)[n] for k in present}
         if not (isinstance(rule, dict) and set(rule) == {"customization_spec"} | set(label_keys)):
@@ -735,8 +735,9 @@ def _check_asset_feed(spec: Any, creative: dict, on_ad: bool = False) -> None:
     media = spec[kind]
     if not (isinstance(media, list) and 1 <= len(media) <= ASSET_FEED_MAX_MEDIA):
         refuse(f"{kind} must hold 1-{ASSET_FEED_MAX_MEDIA} files")
-    if len(media) > 1 and any(_has_labelled_text(spec, k) for k in ("bodies", "titles", "descriptions")):
-        _check_website_labelled_feed(spec, kind, refuse)  # ACL-2611: тексты с метками правил + два файла
+    if any(_has_labelled_text(spec, k) for k in ("bodies", "titles", "descriptions")):
+        # ACL-2611: тексты с метками правил + два файла; ACL-3080 (BC-1): или один файл с обеими метками.
+        _check_website_labelled_feed(spec, kind, refuse)
         return
     if INSTANT_OPTIMIZATION_KEY in spec:
         refuse(f"key {INSTANT_OPTIMIZATION_KEY!r} is not allowed")  # ACL-2845: only the labelled Website feed sends it

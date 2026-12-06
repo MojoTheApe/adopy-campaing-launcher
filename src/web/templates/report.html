@@ -8419,11 +8419,6 @@ window.cbPreflight = (function () {
       else if (id === 'texts_limit') out.push(perAd(id, inp, function (a) {
         return ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > (C.max_texts || 5); });
       }));
-      else if (id === 'texts_dynamic') out.push(perAd(id, inp, function (a, st) {
-        /* ACL-2611: несколько текстов с вертикальным файлом идут лентой с метками, не Dynamic Creative. */
-        var multi = ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; });
-        return multi && !s(a.vertical_file) && (st.ads || []).length > 1 && destOf(st) !== 'instant_form'; /* ACL-2584 */
-      }));
       else if (id === 'primary_text') out.push(perAd(id, inp, function (a) { return !s(a.body); }, 'warning'));
       else if (id === 'headline') out.push(perAd(id, inp, function (a) { return !a.shared_headline && !s(a.headline); }, 'warning'));
       else if (id === 'headline_len') out.push(perAd(id, inp, function (a) { return !a.shared_headline && s(a.headline).length > C.max_headline; }, 'warning'));
@@ -8435,13 +8430,22 @@ window.cbPreflight = (function () {
         numbered(inp).forEach(function (x) {
           var a = x.ad;
           var multi = ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; });
-          if (!multi || !s(a.vertical_file)) return;
+          /* ACL-3080 (Q3): или Website-набор из 2+ объявлений (размеченная лента с одним файлом). */
+          var many = destOf(x.st) !== 'instant_form' && (x.st.ads || []).length > 1 && !x.st.placement_one_group;
+          if (!multi || !(s(a.vertical_file) || many)) return;
           if (s(a.headline) || distinct(a.headlines).length) return; // ACL-2474: основной текст не обязателен
           ftBad.push(x.n);
           if (destOf(x.st) !== 'instant_form') ftWeb = true;
         });
         out.push(v(id, !ftBad.length ? 'ok' : (ftWeb ? 'error' : 'warning'), ftBad.length ? 'Ad ' + ftBad.join(', ') : '', ftBad));
       }
+      else if (id === 'texts_stories_first') out.push(perAd(id, inp, function (a, st) {
+        /* ACL-3080 (Q4): зеркало preflight_rules._stories_first. */
+        if (!['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; })) return false;
+        var vertical = !!s(a.vertical_file);
+        var labelled = vertical || (!st.placement_one_group && (destOf(st) === 'instant_form' || (st.ads || []).length > 1));
+        return labelled && (vertical || st.placement_stories !== false);
+      }, 'warning'));
       else if (id === 'primary_len') out.push(perAd(id, inp, function (a) { return s(a.body).length > C.max_primary_visible; }, 'warning'));
       else if (id === 'cta_allowed') {
         var objective = s(inp.objective).toLowerCase() || C.default_objective;
@@ -10474,6 +10478,35 @@ window.cbTree = (function () {
     return { privacy_url: hit ? String(hit.privacy_url || '') : '', contact_fields: hit ? (hit.contact_fields || []) : [] };
   }
 
+  /* ACL-3080: ручные площадки только Feed или только Stories / Reels (как creator.rule_positions: одно из двух
+     правил пустое). Advantage+ и прежний выбор по умолчанию - обе группы. */
+  var PF_POSITIONS = { facebook: ['feed', 'story', 'facebook_reels', 'instream_video'], instagram: ['stream', 'story', 'reels'] };
+  var PF_VERTICAL = { facebook: ['story', 'facebook_reels'], instagram: ['story', 'reels'] };
+  function placementOneGroup(raw) {
+    var p;
+    try { p = raw ? JSON.parse(raw) : null; } catch (e) { return false; }
+    if (!p || p.mode !== 'manual') return false;
+    var main = 0, vert = 0;
+    Object.keys(PF_POSITIONS).forEach(function (pl) {
+      (p[pl + '_positions'] || []).forEach(function (x) {
+        if (PF_POSITIONS[pl].indexOf(x) === -1) return;
+        if (PF_VERTICAL[pl].indexOf(x) !== -1) vert += 1; else main += 1;
+      });
+    });
+    return !main || !vert;
+  }
+  window.cbPlacementOneGroup = placementOneGroup;
+  /* ACL-3080 (Q4): Stories / Reels в показе - Advantage+, выбор по умолчанию или ручные площадки с ними. */
+  function placementStories(raw) {
+    var p;
+    try { p = raw ? JSON.parse(raw) : null; } catch (e) { return true; }
+    if (!p || p.mode !== 'manual') return true;
+    return Object.keys(PF_VERTICAL).some(function (pl) {
+      return (p[pl + '_positions'] || []).some(function (x) { return PF_VERTICAL[pl].indexOf(x) !== -1; });
+    });
+  }
+  window.cbPlacementStories = placementStories;
+
   /* Вход аудита с карточки (то, что понимает evaluate_client / cbPreflight.evaluate).
      ACL-1768: поля уровня набора и объявления - по каждому набору (`ad_sets`). */
   function auditInput(slot) {
@@ -10536,7 +10569,10 @@ window.cbTree = (function () {
         age_min: age, age_max: age, ads: ads,
         /* ACL-1767: устройства, версия ОС и старт набора. */
         os: val(sec, 'input[name$="_os"]').trim() || 'All', device: val(sec, '[name$="_device"]').trim(),
-        os_min: val(sec, '[name$="_os_min"]').trim(), start_time: val(sec, '[name$="_start_time"]').trim()
+        os_min: val(sec, '[name$="_os_min"]').trim(), start_time: val(sec, '[name$="_start_time"]').trim(),
+        /* ACL-3080: ручные площадки одной группы - у размеченной ленты не будет второго правила. */
+        placement_one_group: placementOneGroup(val(sec, 'input[name$="_placements"]')),
+        placement_stories: placementStories(val(sec, 'input[name$="_placements"]'))
       };
     });
     var out = {
@@ -21880,7 +21916,7 @@ document.addEventListener('acl:builder-hydrated', cbDrawerWatchChecks);
  * замечания и собрать компактное тело окна. Блок ограничен маркерами —
  * тест вырезает его и гоняет в node. */
 /* ACL-2118 begin */
-var CB_INFO_RULES = { primary_len: 1, headline_len: 1, media_vertical: 1 };
+var CB_INFO_RULES = { primary_len: 1, headline_len: 1, media_vertical: 1, texts_stories_first: 1 };
 
 /* Серьёзность замечания: ошибка блокирует (красное), справочные правила
  * о длине текста — серая мелочь, остальное — настоящее предупреждение (жёлтое). */

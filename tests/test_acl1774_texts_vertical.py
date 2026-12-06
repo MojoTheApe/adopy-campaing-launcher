@@ -86,18 +86,13 @@ def test_a_single_text_ad_set_is_not_dynamic(tmp_path):
     assert "is_dynamic_creative" not in ad_set
 
 
-def test_a_dynamic_ad_must_be_alone_in_its_ad_set(tmp_path):
+def test_a_several_text_ad_next_to_another_ad_is_not_dynamic_creative(tmp_path):
+    """ACL-3080 (Q3): the ad set keeps both ads; the several-text ad goes as a labelled feed."""
     d = _draft(tmp_path, ads=2)
     d.ad_sets[0].ads[0].text_variants = [{"name": "T2", "body": "Body two", "headline": "Head two",
                                           "description": "Desc two"}]
-    with pytest.raises(cr.PlanError, match="only one ad in such an ad set"):
-        cr.plan_from_draft(d)
-    meta = FakeMeta()
-    try:
-        _run(meta, d)
-    except cr.PlanError:
-        pass
-    assert meta.posts == []
+    plan_set = cr.plan_from_draft(d).ad_sets[0]
+    assert [a.one_file_labelled for a in plan_set.ads] == [True, False] and not plan_set.dynamic
 
 
 def test_dynamic_flag_is_true_only_and_only_on_ad_sets():
