@@ -299,6 +299,8 @@ def dry_run_result(outcome: Outcome) -> dict[str, Any]:
         "adset_id": None, "creative_id": None, "ad_id": None, "ad_ids": [],
         "error": ((failure.text() if failure else "") or outcome.error) or None,
         "failure": _failure_dict(failure, outcome.error),
+        # ACL-3042: who refused the plan (Meta's Graph answer or ACL's own stop); None when it passed.
+        "refusal": _plain.refusal(outcome.stop_kind, outcome.failure) if outcome.error else None,
         "steps_completed": list(outcome.steps), "screenshots": [],
         "readback": {}, "plan": outcome.plan, "created": {}, "reused": {}, "ts": _now_iso(),
         # ACL-1819: вердикты серверных правил pre-flight audit (пусто, если аудит не шёл).
