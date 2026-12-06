@@ -343,3 +343,54 @@ def test_check_plan_graph_failure_on_adaccounts_is_not_checked(tmp_path, monkeyp
     out = _check_plan(tmp_path, monkeypatch, StatusMeta(rows_error=True))
     assert out["error_kind"] == "not_checked"
     assert out["account_audit"] is None
+
+
+# ───────────────────────── publish job (ApiPublisher) and stale review ─────────────────────────
+
+def _open_job(meta, monkeypatch):
+    from src.fb_api import facts_cache
+    from src.web import publish_api
+
+    facts_cache.default().clear()
+    monkeypatch.setenv(publish_api.MIN_INTERVAL_ENV, "0.5")
+    monkeypatch.setattr(g.time, "sleep", lambda s: None, raising=False)
+    pub = publish_api.ApiPublisher()
+    pub.act = ACT
+    pub._finish_open("Test", meta)
+    return pub
+
+
+def test_publish_job_stops_on_a_closed_account_with_metas_reason(monkeypatch):
+    from src.web import publish_api
+
+    meta = StatusMeta(row_status=101, disable_reason=7)
+    with pytest.raises(publish_api.ApiPublishError) as info:
+        _open_job(meta, monkeypatch)
+    assert "The ad account is not active" in str(info.value) and "PERMANENT_CLOSE" in str(info.value)
+    assert meta.posts == []
+
+
+def test_publish_job_on_a_restricted_account_opens_and_its_result_carries_the_warning(tmp_path, monkeypatch):
+    from src.web import publish_api
+
+    pub = _open_job(StatusMeta(row_status=3), monkeypatch)
+    assert "UNSETTLED" in pub._facts.status_note
+    out, _c = _run(RestrictedRunMeta(), _draft(tmp_path, ads=1))
+    res = publish_api.result_dict(out)
+    assert res["success"] is True
+    assert [w for w in res["warnings"] if w.startswith("Ad account: ")] and \
+        sum(w.startswith("Ad account: ") for w in res["warnings"]) == 1
+
+
+@pytest.mark.parametrize("stale", [{"stale": "yes", "at": "NOW"}, {"at": "OLD"}])
+def test_a_stale_review_status_is_still_the_plain_review_note(stale):
+    from datetime import timedelta
+
+    from src.web import publish_preflight as pp
+
+    now = datetime.now(timezone.utc)
+    at = (now - timedelta(hours=30)) if stale["at"] == "OLD" else now
+    status = dict(stale, status="review", status_text="Ad account is under review", at=at.isoformat())
+    v = pp.classify("Test", entry=SimpleNamespace(profile_id="p1"), token=None, signals=[], status=status, now=now)
+    assert v.ready and [r.code for r in v.notes] == [pp.REVIEW]
+    assert not v.notes[0].message.startswith("was review")
