@@ -5632,6 +5632,9 @@ function dashRefreshUpdateCheck() {
         {% else %}
           <span style="font-size:var(--adopy-text-sm);color:var(--good)">✓ config ok</span>
         {% endif %}
+        {% if pf.alias_conflict %}
+          <span class="cb-pf-err" style="font-size:var(--adopy-text-sm)" title="{{ pf.alias_conflict }}" data-alias-conflict>⚠ two map rows for this account disagree</span>
+        {% endif %}
         {% if pf.ad_account_note %}
           <span class="cb-pf-err" style="font-size:var(--adopy-text-sm)" title="{{ pf.ad_account_note }}">⚠ ad account differs from this profile's history</span>
         {% endif %}

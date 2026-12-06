@@ -1,0 +1,157 @@
+"""ACL-3075: `FacebookMKTOBFMnnn` and `KLD_BFM_nnn` are one Facebook account.
+
+The machine map held a full row for `KLD_BFM_034`, while the Ecuador builder listed the
+account as `FacebookMKTOBFM034` and showed "Account not in ad_account_map.csv".
+"""
+from __future__ import annotations
+
+import csv
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.analysis_agent.account_names import account_key, rule_split  # noqa: E402
+from src.meta_campaign_agent.ad_account_map import (  # noqa: E402
+    alias_conflict, load_ad_account_map, map_name_for, resolve_account_entry)
+
+FIELDS = ["account_name", "ad_account_id", "profile_id", "folder_id", "tracking_link"]
+
+
+def _map(tmp_path, rows):
+    path = tmp_path / "ad_account_map.csv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=FIELDS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r.get(k, "") for k in FIELDS})
+    return path
+
+
+def test_the_rule_joins_both_names_in_both_directions():
+    assert account_key("FacebookMKTOBFM034") == account_key("KLD_BFM_034")
+    assert account_key("kld_bfm_034") == account_key("FACEBOOKMKTOBFM034 EC")
+    # the number is the identity: leading zeros kept, another number is another account
+    assert account_key("KLD_BFM_034") != account_key("FacebookMKTOBFM34")
+    assert account_key("KLD_BFM_034") != account_key("FacebookMKTOBFM035")
+    # the BFL rule is a different series
+    assert account_key("KLD_BFM_034") != account_key("KLD_BFL_034")
+    assert rule_split("FacebookDoc659") is None
+
+
+def test_a_label_without_its_own_row_uses_the_other_name(tmp_path):
+    amap = load_ad_account_map(_map(tmp_path, [
+        {"account_name": "KLD_BFM_034", "ad_account_id": "act_1594185138909507", "profile_id": "p34",
+         "tracking_link": "https://t.example/a"},
+        {"account_name": "FacebookDoc659", "ad_account_id": "act_1"},
+    ]))
+    for label in ("FacebookMKTOBFM034", "facebookmktobfm034", "KLD_BFM_034"):
+        entry = amap.get(label)
+        assert entry is not None and entry.ad_account_id == "act_1594185138909507"
+        assert label in amap and amap[label].profile_id == "p34"
+        assert resolve_account_entry(amap, label).tracking_link == "https://t.example/a"
+    assert map_name_for(amap, "FacebookMKTOBFM034") == "KLD_BFM_034"
+    # listed once: iteration stays the map's own rows
+    assert sorted(amap) == ["FacebookDoc659", "KLD_BFM_034"] and len(amap) == 2
+    assert "FacebookMKTOBFM035" not in amap and amap.get("FacebookMKTOBFM035") is None
+    assert resolve_account_entry(amap, "FacebookMKTOBFM035") is None
+
+
+def test_own_row_wins_and_a_disagreement_is_reported(tmp_path):
+    rows = [{"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_1071274272221871"},
+            {"account_name": "KLD_BFM_021", "ad_account_id": "act_1071274272221871"}]
+    amap = load_ad_account_map(_map(tmp_path, rows))
+    assert map_name_for(amap, "KLD_BFM_021") == "KLD_BFM_021"
+    assert alias_conflict(amap, "FacebookMKTOBFM021") == ""
+    rows[1]["ad_account_id"] = "act_999"
+    amap = load_ad_account_map(_map(tmp_path, rows))
+    assert amap["KLD_BFM_021"].ad_account_id == "act_999"  # own row, not silently the other one
+    msg = alias_conflict(amap, "FacebookMKTOBFM021")
+    assert "act_999" in msg and "act_1071274272221871" in msg
+    assert alias_conflict(amap, "FacebookDoc659") == ""
+
+
+def test_two_rule_equal_rows_without_an_own_row_are_not_guessed(tmp_path):
+    amap = load_ad_account_map(_map(tmp_path, [
+        {"account_name": "KLD_BFM_034", "ad_account_id": "act_1"},
+        {"account_name": "kld_bfm_034 old", "ad_account_id": "act_2"},
+    ]))
+    assert map_name_for(amap, "FacebookMKTOBFM034") == ""
+    assert amap.get("FacebookMKTOBFM034") is None
+
+
+def test_a_tracking_link_saved_on_one_name_is_read_on_the_other(tmp_path, monkeypatch):
+    from src.web import app as web_app
+
+    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_1"}])
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    assert web_app._save_link_to_machine_map("FacebookMKTOBFM034", "https://t.example/new") is True
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert [r["account_name"] for r in rows] == ["KLD_BFM_034"]  # no second row
+    assert load_ad_account_map(path).get("FacebookMKTOBFM034").tracking_link == "https://t.example/new"
+
+
+def test_landings_and_domain_follow_the_other_name(tmp_path, monkeypatch):
+    from src.web import account_landings
+
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    assert account_landings.set_domain("KLD_BFM_034", "keycipherdispatch.com")["ok"]
+    assert account_landings.get_domain("FacebookMKTOBFM034") == "keycipherdispatch.com"
+    account_landings.add_landing("KLD_BFM_034", {"id": 7, "url": "https://lp.example/a"})
+    assert [r["id"] for r in account_landings.get_landings("FacebookMKTOBFM034")] == [7]
+    # a change under the other name lands in the same entry, not a second one
+    account_landings.add_landing("FacebookMKTOBFM034", {"id": 8, "url": "https://lp.example/b"})
+    assert account_landings.set_domain("FacebookMKTOBFM034", "peaklavenderguide.com")["ok"]
+    import json
+    assert list(json.loads((tmp_path / "account_landings.json").read_text(encoding="utf-8"))) == ["KLD_BFM_034"]
+    assert json.loads((tmp_path / "account_domains.json").read_text(encoding="utf-8")) == {
+        "KLD_BFM_034": "peaklavenderguide.com"}
+    # an unrelated account keeps its own entry
+    assert account_landings.get_domain("FacebookDoc659") == ""
+
+
+def test_one_builder_card_per_account_per_country():
+    from src.web import app as web_app
+
+    key = web_app._builder_dedupe_key
+    assert key("FacebookMKTOBFM034") == key("KLD_BFM_034") == key("kld_bfm_034")
+    assert key("FacebookMKTOBFM034") != key("FacebookMKTOBFM035")
+    # names outside the rules dedupe by case only, as before
+    assert key("FacebookDQ365 EC") != key("FacebookDQ365")
+    assert key("FacebookDoc659") == key("facebookdoc659")
+
+
+def test_card_reads_the_other_name_and_reports_a_disagreement(tmp_path, monkeypatch):
+    from src.web import app as web_app
+
+    path = _map(tmp_path, [
+        {"account_name": "KLD_BFM_034", "ad_account_id": "act_1594185138909507", "profile_id": "p34"},
+        {"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_1", "profile_id": "p21"},
+        {"account_name": "KLD_BFM_021", "ad_account_id": "act_2", "profile_id": "p21"},
+    ])
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    monkeypatch.setattr(web_app, "_get_upload_ref_cached", lambda: {})
+    pf = web_app._build_account_preflight(["FacebookMKTOBFM034", "FacebookMKTOBFM021"])
+    assert pf["FacebookMKTOBFM034"]["missing_map_fields"] == []
+    assert pf["FacebookMKTOBFM034"]["has_map_entry"] is True
+    assert pf["FacebookMKTOBFM034"]["alias_conflict"] == ""
+    assert "act_1" in pf["FacebookMKTOBFM021"]["alias_conflict"]
+
+
+def test_saving_the_account_under_the_other_name_updates_its_row(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from src.web import app as web_app
+
+    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_1594185138909507",
+                            "profile_id": "p34", "folder_id": "f1"}])
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    r = client.post("/account-map-patch", json={"account_name": "FacebookMKTOBFM034", "profile_id": "p34b",
+                                                 "ad_account_id": "1594185138909507", "folder_id": "f1"})
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert [row["account_name"] for row in rows] == ["KLD_BFM_034"]
+    assert rows[0]["profile_id"] == "p34b"
