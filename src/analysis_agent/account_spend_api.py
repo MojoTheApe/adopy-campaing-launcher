@@ -45,6 +45,7 @@ from typing import Any
 from src.analysis_agent import account_spend as _as
 from src.fb_ads_rpa.operations import browser_operation
 from src.fb_api import account_blocks as _blocks
+from src.fb_api import account_status as _account_status
 from src.fb_api import profile as _fb_profile
 from src.fb_api import telemetry as _tm
 from src.fb_api.graph import (
@@ -98,70 +99,13 @@ def _env_number(name: str, default: float, lo: float, hi: float) -> float:
 
 # ───────────────────────── состояние кабинета ─────────────────────────
 
-#: `account_status` кабинета → (слово колонки состояния, фраза человеку).
-#: Слова — те же, что у RPA (`clear|disabled|restricted|review|unknown`).
-_STATUS_MAP: dict[int, tuple[str, str, str]] = {
-    1: ("clear", "ACTIVE", "Ad account is active"),
-    2: ("disabled", "DISABLED", "Ad account is disabled"),
-    3: ("restricted", "UNSETTLED", "Ad account is restricted: payment is unsettled"),
-    7: ("review", "PENDING_RISK_REVIEW", "Ad account is under review"),
-    8: ("review", "PENDING_SETTLEMENT", "Ad account is under review: settlement is pending"),
-    9: ("restricted", "IN_GRACE_PERIOD", "Ad account is restricted: in a payment grace period"),
-    100: ("disabled", "PENDING_CLOSURE", "Ad account is disabled: closure is pending"),
-    101: ("disabled", "CLOSED", "Ad account is disabled: closed"),
-    202: ("disabled", "ANY_CLOSED", "Ad account is disabled: closed"),
-}
-
-_DISABLE_REASONS = {
-    1: "ADS_INTEGRITY_POLICY", 2: "ADS_IP_REVIEW", 3: "RISK_PAYMENT", 4: "GRAY_ACCOUNT_SHUT_DOWN",
-    5: "ADS_AFC_REVIEW", 6: "BUSINESS_INTEGRITY_RAR", 7: "PERMANENT_CLOSE",
-    8: "UNUSED_RESELLER_ACCOUNT", 9: "UNUSED_ACCOUNT", 10: "UMBRELLA_AD_ACCOUNT",
-    11: "BUSINESS_MANAGER_INTEGRITY_POLICY", 12: "MISREPRESENTED_AD_ACCOUNT",
-    13: "AOAB_DESHARE_LEGAL_ENTITY", 14: "CTX_THREAD_REVIEW", 15: "COMPROMISED_AD_ACCOUNT",
-}
-
-
-def _as_int(value: Any) -> int | None:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def map_status(account_status: Any, disable_reason: Any = None) -> tuple[str, str]:
-    """`/act_X` `account_status` + `disable_reason` → `(status, status_text)`.
-
-    Неизвестный код — `unknown` со словами Meta, а не `clear`: незнание не
-    выдаём за проверку (правило `_read_status`).
-    """
-    code = _as_int(account_status)
-    if code is None:
-        return "unknown", ""
-    row = _STATUS_MAP.get(code)
-    if row is None:
-        return "unknown", f"Meta API returned an unrecognised account_status {code}"
-    status, word, text = row
-    reason = _as_int(disable_reason)
-    tail = f" (Meta API: {word}"
-    if status != "clear" and reason:
-        tail += f", reason {_DISABLE_REASONS.get(reason, reason)}"
-    return status, text + tail + ")"
-
-
-
-def status_from_account(acc: dict) -> tuple[str, str, int | None, str]:
-    """Ответ `/act_X` → `(status, text, account_status, disable_reason_name)` (ACL-2419).
-
-    Тонкая обёртка над `map_status`: чтение списка кампаний кладёт то же слово,
-    что и чтение спенда. Нет `account_status` в ответе — статус пуст, а не `clear`.
-    """
-    acc = acc or {}
-    code = _as_int(acc.get("account_status"))
-    if code is None:
-        return "", "", None, ""
-    status, text = map_status(code, acc.get("disable_reason"))
-    reason = _as_int(acc.get("disable_reason")) if status != "clear" else None
-    return status, text, code, (_DISABLE_REASONS.get(reason, "") if reason else "")
+#: ACL-3043: таблица `account_status` и её разбор живут в `src/fb_api/account_status.py`
+#: (одна для Publish all, Check plan и публикации). Старые имена остаются здесь.
+_STATUS_MAP = _account_status.STATUS_MAP
+_DISABLE_REASONS = _account_status.DISABLE_REASONS
+_as_int = _account_status.as_int
+map_status = _account_status.map_status
+status_from_account = _account_status.status_from_account
 
 
 # ───────────────────── ACL-2610: ограничение при account_status = 1 ─────────────────────

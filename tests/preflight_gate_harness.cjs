@@ -55,11 +55,8 @@ function world(backend, fetchReply) {
     auditLines(slot) {
       const a = slot._form._pfAudit, name = slot._name, hit = a && a.byName[name];
       const opts = { backend, server: null, stale: false };
-      if (backend === 'api' && hit) {
-        opts.server = hit.audit || []; opts.planError = hit.error || ''; opts.planErrorKind = hit.errorKind || '';
-        opts.accountAudit = hit.accountAudit || null;
-        opts.stale = hit.rev !== slot._rev;
-      }
+      // ACL-3042: тот же перенос hit -> opts, что у карточки (одна функция страницы, без копии здесь).
+      if (backend === 'api' && hit) Object.assign(opts, w.cbPfHitOpts(hit, slot._rev));
       return w.cbPreflight.lines(slot._input, opts);
     },
   };
@@ -220,6 +217,72 @@ function itemsFor(slots, form) { return [{ form: form, slots: slots }]; }
     x = await run({ error: 'not active', error_kind: 'account', results: [],
       account_audit: { rule: 'account_active', status: 'error', detail: 'not active', ads: [] } });
     assert.equal(x.log.proceeded, 0, 'an account refusal after a stored not_checked verdict let Publish through');
+  }
+  // 6e. ACL-3042: метка «Meta plan check» всегда по последнему ответу. Отказ Meta (Graph-ошибка) —
+  //     «Meta refused the plan» с кодом; после правки и новой проверки отказ ACL — «Plan check stopped»;
+  //     правка без проверки — «Edited since the check». И в обратном порядке. Оба отказа блокируют Publish.
+  {
+    const META = { campaign_name: 'C1', error: 'Ad 1: boom', audit: [], refusal: { origin: 'meta', code: 100, subcode: 1885878 } };
+    const ACL = { campaign_name: 'C1', error: 'Tracking link is empty', audit: [], refusal: { origin: 'acl', code: null, subcode: null } };
+    const press = async (order) => {
+      const replies = order.map((r) => ({ results: [r] }));
+      const { w, log } = world('api', () => replies.shift());
+      const form = {}, s = slotOf(form, 'C1', okInput(), 'cbs1');
+      const plan = () => w.cbTree.auditLines(s).find((x) => x.rule === 'plan_check');
+      const seen = [];
+      for (const rev of ['r1', 'r2']) {
+        s._rev = rev;
+        w.cbPreflightGate(itemsFor([s], form), () => { log.proceeded += 1; });
+        await new Promise((r) => setTimeout(r, 60));
+        seen.push(plan());
+      }
+      s._rev = 'r3';
+      seen.push(plan());
+      assert.equal(log.fetched.length, 2, 'каждая правка должна спросить сервер заново');
+      assert.equal(log.proceeded, 0, 'отказ плана пропустил Publish');
+      return seen;
+    };
+    let [a, b, c] = await press([META, ACL]);
+    assert.equal(a.label, 'Meta refused the plan');
+    assert.equal(a.detail, 'Ad 1: boom (code 100, subcode 1885878)');
+    assert.equal(a.status, 'error');
+    assert.equal(b.label, 'Plan check stopped', 'метка прошлого ответа осталась после нового');
+    assert.equal(b.detail, 'Tracking link is empty');
+    assert.equal(b.status, 'error');
+    assert.equal(c.label, 'Edited since the check');
+    [a, b, c] = await press([ACL, META]);
+    assert.equal(a.label, 'Plan check stopped');
+    assert.equal(b.label, 'Meta refused the plan', 'метка прошлого ответа осталась после нового');
+    assert.equal(c.label, 'Edited since the check');
+    // Ответ без поля refusal (старый сервер) после отказа Meta: прошлое происхождение не «залипает».
+    const OLD = { campaign_name: 'C1', error: 'Tracking link is empty', audit: [] };
+    [a, b] = await press([META, OLD]);
+    assert.equal(b.label, 'Plan check stopped', 'refusal прошлого ответа перенёсся на ответ без поля');
+    assert.equal(b.detail, 'Tracking link is empty');
+    // Чистый ответ после отказа Meta: план принят, Publish снова идёт.
+    {
+      const replies = [{ results: [META] }, { results: [{ campaign_name: 'C1', error: null, audit: [] }] }];
+      const { w, log } = world('api', () => replies.shift());
+      const form = {}, s = slotOf(form, 'C1', okInput(), 'cbs1');
+      w.cbPreflightGate(itemsFor([s], form), () => { log.proceeded += 1; });
+      await new Promise((r) => setTimeout(r, 60));
+      s._rev = 'r2';
+      w.cbPreflightGate(itemsFor([s], form), () => { log.proceeded += 1; });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(w.cbTree.auditLines(s).find((x) => x.rule === 'plan_check').label, 'Meta accepted the plan');
+      assert.equal(log.proceeded, 1, 'после отказа Meta чистый ответ не открыл Publish');
+    }
+    // Таблица правил не загрузилась: «Meta refused» без доказательства не пишем, кода тоже нет.
+    {
+      const { w } = world('api', {});
+      w.CB_PREFLIGHT_RULES = { rules: [], consts: {} };
+      assert.deepEqual(JSON.parse(JSON.stringify(w.cbPreflight.planRefusal({ origin: 'meta', code: 10, subcode: null }))),
+        { label: 'Plan check stopped', suffix: '' });
+      const pl = w.cbPreflight.lines(okInput(), { backend: 'api', server: [], planError: 'Ad 1: boom',
+        planRefusal: { origin: 'meta', code: 10, subcode: null } }).find((x) => x.rule === 'plan_check');
+      assert.equal(pl.label, 'Plan check stopped');
+      assert.equal(pl.status, 'error');
+    }
   }
   // 7. Одна из двух кампаний с ошибкой — не пускает обе (Publish all).
   {
