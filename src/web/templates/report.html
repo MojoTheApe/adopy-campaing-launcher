@@ -8331,6 +8331,47 @@ window.cbPreflight = (function () {
     return v(rule, 'error', 'Ad set ' + idx.join(', '), [], idx);
   }
 
+  /* ACL-3044: правило набора с ошибкой ИЛИ предупреждением (зеркало _per_set_graded):
+     check(набор) -> '' | [статус, текст]. Ошибка главнее; несколько наборов - «Ad set N: текст; …» и sets. */
+  function perSetGraded(rule, inp, check) {
+    var sets = auditSets(inp), errs = [], warns = [];
+    sets.forEach(function (st, i) {
+      var g = check(st);
+      if (g && g[0] === 'error') errs.push({ i: i + 1, t: g[1] });
+      else if (g && g[0] === 'warning') warns.push({ i: i + 1, t: g[1] });
+    });
+    function idx(list) { return list.map(function (b) { return b.i; }); }
+    if (errs.length) {
+      if (sets.length === 1) return v(rule, 'error', errs[0].t);
+      return v(rule, 'error', 'Ad set ' + idx(errs).join(', '), [], idx(errs));
+    }
+    if (warns.length) {
+      if (sets.length === 1) return v(rule, 'warning', warns[0].t);
+      return v(rule, 'warning', warns.map(function (b) { return 'Ad set ' + b.i + ': ' + b.t; }).join('; '), [], idx(warns));
+    }
+    return v(rule, 'ok');
+  }
+
+  /* ACL-3044: ориентир сдвинутого старта (зеркало moved_start_wall): настенное now + 5 минут, вверх до
+     кратного 15; наивная арифметика без поясов - «about», точное время считает сервер при Publish. */
+  function movedStartWall(now, C) {
+    C = C || consts();
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(s(now));
+    if (!m) return '';
+    var margin = C.start_move_margin_min, step = C.start_move_step_min;
+    var t = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5] + margin));
+    t = new Date(t.getTime() + ((step - t.getUTCMinutes() % step) % step) * 60000);
+    function z(n) { return (n < 10 ? '0' : '') + n; }
+    return t.getUTCFullYear() + '-' + z(t.getUTCMonth() + 1) + '-' + z(t.getUTCDate())
+      + 'T' + z(t.getUTCHours()) + ':' + z(t.getUTCMinutes());
+  }
+  /* Текст warning start_time_valid (побайтно как _passed_start_text). */
+  function passedStartText(start, now, C) {
+    var mv = movedStartWall(now, C);
+    return 'Start ' + start.slice(0, 10) + ' ' + start.slice(11) + ' has passed; Publish moves it to the next quarter hour'
+      + ' at least ' + C.start_move_margin_min + ' minutes ahead (about ' + mv.slice(0, 10) + ' ' + mv.slice(11) + ')';
+  }
+
   /* Клиентские вердикты в порядке таблицы (зеркало evaluate_client). */
   function evaluate(inp, rules) {
     rules = rules || table();
@@ -8414,12 +8455,13 @@ window.cbPreflight = (function () {
         }));
       } else if (id === 'start_time_valid') {
         var nw = s(inp.now), stRe = new RegExp(C.start_re || '^$');
-        out.push(perSet(id, inp, function (st) {
+        out.push(perSetGraded(id, inp, function (st) {
           /* ACL-1443: при lifetime старт общий на кампанию и обязателен (зеркало start_bad). */
           var t = lifetime ? (startValue || s(st.start_time)) : s(st.start_time);
-          if (!t) return lifetime ? 'required' : '';
-          if (!stRe.test(t)) return 'format';
-          if (stRe.test(nw) && t.slice(0, 10) < nw.slice(0, 10)) return 'past';
+          if (!t) return lifetime ? ['error', 'required'] : '';
+          if (!stRe.test(t)) return ['error', 'format'];
+          /* ACL-3044: прошедший (до минуты) старт не ошибка: Publish сдвинет его вперёд. */
+          if (stRe.test(nw) && t <= nw) return ['warning', passedStartText(t, nw, C)];
           return '';
         }));
       } else if (id === 'end_time_valid') {
@@ -8429,6 +8471,9 @@ window.cbPreflight = (function () {
           else if (!reE.test(endV)) codeE = 'format';
           else if (startValue && reE.test(startValue) && endV <= startValue) codeE = 'before_start';
           else if (reE.test(nowE) && endV.slice(0, 10) < nowE.slice(0, 10)) codeE = 'past';
+          /* ACL-3044: прошедший старт уйдёт сдвинутым; конец не позже сдвинутого - ошибка. */
+          else if (startValue && reE.test(startValue) && reE.test(nowE) && startValue <= nowE
+                   && endV <= movedStartWall(nowE, C)) codeE = 'before_moved_start';
         }
         out.push(v(id, codeE ? 'error' : 'ok', codeE));
       } else if (id === 'schedule_valid') {
@@ -8616,7 +8661,7 @@ window.cbPreflight = (function () {
     return x.status === 'ok' ? x.label : x.label + (detail ? ' (' + detail + ')' : '');
   }
 
-  return { adName: adName, evaluate: evaluate, lines: lines, count: count, blocks: blocks, capSeverity: capSeverity,
+  return { adName: adName, evaluate: evaluate, movedStartWall: movedStartWall, lines: lines, count: count, blocks: blocks, capSeverity: capSeverity,
            lineText: lineText, table: table, topics: topics };
 })();
 </script>
@@ -8774,6 +8819,17 @@ window.cbLifetime = (function () {
     var row = slot && slot.closest ? slot.closest('.cb-acc-row') : null;
     return row ? (row.dataset.accLabel || '') : '';
   }
+  /* ACL-3044: «сейчас» кабинета карточки для аудита Daily; null - пояс кабинета неизвестен (тогда часы браузера).
+     Ящик билдера держит кабинет не в .cb-acc-row, а в поле формы account_label. */
+  function nowForSlot(slot) {
+    var acc = accountOf(slot);
+    if (!acc) {
+      var form = slot && slot.closest ? slot.closest('form') : null;
+      var field = form ? form.querySelector('[name="account_label"]') : null;
+      acc = field ? String(field.value || '').trim() : '';
+    }
+    return acc ? nowInAccount(builderAccountFacts(acc)) : null;
+  }
   function q(slot, sel) { return slot.querySelector(sel); }
   function fld(slot, suffix) { return q(slot, '[name$="_' + suffix + '"]'); }
   function isLifetime(slot) { var h = fld(slot, 'budget_type'); return !!h && h.value === 'lifetime'; }
@@ -8929,11 +8985,8 @@ window.cbLifetime = (function () {
     if (!e) out.push({ id: 'lt_end', text: 'Lifetime budget needs a last day' });
     else if (!ISO_RE.test(e)) out.push({ id: 'lt_end', text: 'Last day is not a valid date' });
     if (ISO_RE.test(s) && ISO_RE.test(e) && e <= s) out.push({ id: 'lt_order', text: 'Last day must not be before the first day' });
-    if (ISO_RE.test(s)) {
-      /* Сравнение по абсолютному времени: Start введён по Израилю, "сейчас" - настоящий момент. */
-      var sMs = isoToMs(s, teamZone());
-      if (sMs != null && sMs < Date.now()) out.push({ id: 'lt_past', text: 'First day is in the past (Israel time)' });
-    }
+    /* ACL-3044: прошедший первый день - не проблема карточки: Publish сдвигает старт вперёд
+       (warning правила start_time_valid называет время). */
     if (scheduleOn(slot) && !parseWindows(slot).length) out.push({ id: 'lt_schedule', text: 'Pick at least one hour' });
     return out;
   }
@@ -9358,7 +9411,7 @@ window.cbLifetime = (function () {
     });
   }
 
-  return { facts: builderAccountFacts, scheduleEmpty: scheduleEmpty, auditFields: auditFields, segHtml: segHtml, rowsHtml: rowsHtml, sync: sync, lines: lines, problems: problems,
+  return { facts: builderAccountFacts, nowForSlot: nowForSlot, scheduleEmpty: scheduleEmpty, auditFields: auditFields, segHtml: segHtml, rowsHtml: rowsHtml, sync: sync, lines: lines, problems: problems,
            preview: previewText, ingestPlan: ingestPlan, annotate: annotate, gridToWindows: gridToWindows,
            windowsToGrid: windowsToGrid, scheduleText: scheduleText, nowInAccount: nowInAccount,
            nowInTeam: nowInTeam, teamZone: teamZone, convertWindows: convertWindows, accountPreview: accountPreview,
@@ -10446,15 +10499,18 @@ window.cbTree = (function () {
         age_min: age, age_max: age, ads: ads,
         /* ACL-1767: устройства, версия ОС и старт набора. */
         os: val(sec, 'input[name$="_os"]').trim() || 'All', device: val(sec, '[name$="_device"]').trim(),
-        os_min: val(sec, '[name$="_os_min"]').trim(), start_time: val(sec, '[name$="_start_time"]').trim()
+        os_min: val(sec, '[name$="_os_min"]').trim(),
+        /* ACL-3044: отключённое (disabled) скрытое поле старта Lifetime у Daily не в счёт. */
+        start_time: val(sec, '[name$="_start_time"]:not([disabled])').trim()
       };
     });
     var out = {
       objective: 'leads',
       link: val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
       budget: budget === '' ? null : budget, ad_sets: sets,
-      /* «Сейчас» - часы страницы (сверка по дате). */
-      now: cbNowLocal()
+      /* ACL-3044: «сейчас» Daily - часы кабинета, если пояс известен, иначе часы браузера
+         (прошедший старт - только warning, ошибкой не бывает). Lifetime перекрывает ниже (Израиль). */
+      now: (window.cbLifetime && window.cbLifetime.nowForSlot(slot)) || cbNowLocal()
     };
     /* ACL-1443: Lifetime - поля только при lifetime (у Daily вход прежний); «сейчас» - по часам кабинета. */
     if (window.cbLifetime) {
@@ -10465,6 +10521,8 @@ window.cbTree = (function () {
   }
 
   /* Строки карточки кампании: клиентские + серверные, что лежит на форме. */
+  window.cbAuditInput = auditInput;
+
   function auditLines(slot) {
     var form = slot.closest ? slot.closest('form') : null;
     var store = form && form._pfAudit, name = slotName(slot);

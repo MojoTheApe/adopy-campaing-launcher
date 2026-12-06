@@ -88,6 +88,8 @@
         "18.0"
       ]
     },
+    "start_move_margin_min": 5,
+    "start_move_step_min": 15,
     "start_re": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$",
     "track_re": "\\?[^#\\s]*[^=&#\\s]="
   },
@@ -574,7 +576,7 @@
         "level": "adset",
         "sel": "[name$=\"_start_time\"]"
       },
-      "hint": "enter the start as date and time, not earlier than today (ad account time zone)",
+      "hint": "enter the start as date and time; a start that has passed is moved to the next quarter hour at least 5 minutes ahead",
       "id": "start_time_valid",
       "label": "Start time",
       "severity": "error",

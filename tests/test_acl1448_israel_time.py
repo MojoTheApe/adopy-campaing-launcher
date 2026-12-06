@@ -615,8 +615,9 @@ def test_the_preview_follows_the_budget_as_it_is_typed():
 
 
 def test_start_in_the_past_is_compared_by_the_absolute_time_of_israel(lt):
+    # ACL-3044: прошедший первый день не проблема карточки (Publish сдвигает старт; warning даёт start_time_valid).
     lt.evaluate("document.querySelector('[name$=\"_start_time\"]').value = '2020-01-01T10:00'")
-    assert any("Israel time" in p["text"] for p in lt.evaluate("cbLifetime.problems(document.getElementById('slot'))"))
+    assert not any(p["id"] == "lt_past" for p in lt.evaluate("cbLifetime.problems(document.getElementById('slot'))"))
     lt.evaluate("document.querySelector('[name$=\"_start_time\"]').value = '2999-01-01T10:00'")
     assert not any(p["id"] == "lt_past" for p in lt.evaluate("cbLifetime.problems(document.getElementById('slot'))"))
 
