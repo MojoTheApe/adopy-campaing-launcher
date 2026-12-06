@@ -557,7 +557,7 @@ def test_standalone_page_shows_progress_and_polls_every_15s_acl3081(monkeypatch)
     html = TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").text
     static = Path(web_app.__file__).parent / "static"
     t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
-    rid, other = "0b6a1f6e-1a7c-4c55-9a43-6f3d29f1a001", "0b6a1f6e-1a7c-4c55-9a43-6f3d29f1a002"
+    rid, other = "550e8400-e29b-41d4-a716-446655440000", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
     running = {"request_id": rid, "status": "running", "target_domain": "domain.com", "country": "Mexico",
                "source_urls": ["https://s.example/a"], "requester_id": CM_ID, "result_urls": [],
                "created_at": (t0 - timedelta(seconds=47)).isoformat(), "jira_issue_key": "MAR-9",
@@ -707,7 +707,7 @@ def _wait(page, js):
 
 def _page_rows(t0, **changes):
     from datetime import timedelta
-    row = {"request_id": "0b6a1f6e-1a7c-4c55-9a43-6f3d29f1a001", "status": "running", "target_domain": "domain.com",
+    row = {"request_id": "550e8400-e29b-41d4-a716-446655440000", "status": "running", "target_domain": "domain.com",
            "country": "Mexico", "source_urls": ["https://s.example/a"], "requester_id": CM_ID, "result_urls": [],
            "created_at": (t0 - timedelta(seconds=47)).isoformat(), "jira_issue_key": "MAR-9",
            "dispatch_state": "dispatched", "estimate": {"samples": 3, "low_s": 90, "high_s": 150, "median_s": 119}}
