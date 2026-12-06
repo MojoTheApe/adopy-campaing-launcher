@@ -427,7 +427,8 @@ def refusal(stop_kind: str, failure: "Failure | None") -> dict:
     """
     if stop_kind != "graph_error":
         return {"origin": "acl", "code": None, "subcode": None}
-    details = (failure.details if failure is not None else None) or {}
+    details = getattr(failure, "details", None)
+    details = details if isinstance(details, dict) else {}
     return {"origin": "meta", "code": _int_or_none(details.get("code")),
             "subcode": _int_or_none(details.get("subcode"))}
 

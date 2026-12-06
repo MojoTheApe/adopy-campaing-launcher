@@ -8530,8 +8530,9 @@ window.cbPreflight = (function () {
      это остановка ACL: «Meta refused» без доказательства не пишем, и без таблицы тоже. */
   function planRefusal(refusal) {
     var r = refusal && typeof refusal === 'object' ? refusal : {};
-    var meta = r.origin === 'meta';
-    var label = (consts().plan_check_text || {})[meta ? 'meta' : 'acl'] || 'Plan check stopped';
+    var text = (consts().plan_check_text || {})[r.origin === 'meta' ? 'meta' : 'acl'];
+    var meta = r.origin === 'meta' && !!text;   // без текста из таблицы — не отказ Meta, и кода тоже нет
+    var label = text || 'Plan check stopped';
     var suffix = '';
     if (meta && Number.isInteger(r.code)) {
       suffix = ' (code ' + r.code + (Number.isInteger(r.subcode) ? ', subcode ' + r.subcode : '') + ')';

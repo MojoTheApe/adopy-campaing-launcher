@@ -187,6 +187,16 @@ def test_clean_row_without_refusal_is_accepted(tmp_path):
     assert line["label"] == ACCEPTED and proceeded == 1
 
 
+def test_the_card_uses_the_shared_hit_mapping():
+    # The gate harness replaces cbTree.auditLines with a stub; this pins the real card to the same mapping,
+    # so a hand-copied field list without planRefusal cannot come back unnoticed.
+    html = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
+    start = html.index("  function auditLines(slot) {")
+    body = html[start:html.index("\n  }\n", start)]
+    assert "if (pfApi() && hit) Object.assign(opts, window.cbPfHitOpts(hit, pfRev(slot)));" in body
+    assert "planError" not in body, "the card copies hit fields by hand again"
+
+
 def test_stale_and_not_checked_keep_their_priority():
     stale = _plan_line({"stale": True, "planError": "Ad 1: boom",
                         "planRefusal": {"origin": "meta", "code": 10, "subcode": None}})["line"]

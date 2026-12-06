@@ -254,6 +254,35 @@ function itemsFor(slots, form) { return [{ form: form, slots: slots }]; }
     assert.equal(a.label, 'Plan check stopped');
     assert.equal(b.label, 'Meta refused the plan', 'метка прошлого ответа осталась после нового');
     assert.equal(c.label, 'Edited since the check');
+    // Ответ без поля refusal (старый сервер) после отказа Meta: прошлое происхождение не «залипает».
+    const OLD = { campaign_name: 'C1', error: 'Tracking link is empty', audit: [] };
+    [a, b] = await press([META, OLD]);
+    assert.equal(b.label, 'Plan check stopped', 'refusal прошлого ответа перенёсся на ответ без поля');
+    assert.equal(b.detail, 'Tracking link is empty');
+    // Чистый ответ после отказа Meta: план принят, Publish снова идёт.
+    {
+      const replies = [{ results: [META] }, { results: [{ campaign_name: 'C1', error: null, audit: [] }] }];
+      const { w, log } = world('api', () => replies.shift());
+      const form = {}, s = slotOf(form, 'C1', okInput(), 'cbs1');
+      w.cbPreflightGate(itemsFor([s], form), () => { log.proceeded += 1; });
+      await new Promise((r) => setTimeout(r, 60));
+      s._rev = 'r2';
+      w.cbPreflightGate(itemsFor([s], form), () => { log.proceeded += 1; });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(w.cbTree.auditLines(s).find((x) => x.rule === 'plan_check').label, 'Meta accepted the plan');
+      assert.equal(log.proceeded, 1, 'после отказа Meta чистый ответ не открыл Publish');
+    }
+    // Таблица правил не загрузилась: «Meta refused» без доказательства не пишем, кода тоже нет.
+    {
+      const { w } = world('api', {});
+      w.CB_PREFLIGHT_RULES = { rules: [], consts: {} };
+      assert.deepEqual(JSON.parse(JSON.stringify(w.cbPreflight.planRefusal({ origin: 'meta', code: 10, subcode: null }))),
+        { label: 'Plan check stopped', suffix: '' });
+      const pl = w.cbPreflight.lines(okInput(), { backend: 'api', server: [], planError: 'Ad 1: boom',
+        planRefusal: { origin: 'meta', code: 10, subcode: null } }).find((x) => x.rule === 'plan_check');
+      assert.equal(pl.label, 'Plan check stopped');
+      assert.equal(pl.status, 'error');
+    }
   }
   // 7. Одна из двух кампаний с ошибкой — не пускает обе (Publish all).
   {
