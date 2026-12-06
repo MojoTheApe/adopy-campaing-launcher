@@ -95,6 +95,12 @@ TOPICS: list[dict[str, str]] = [
 ]
 TOPIC_IDS = [t["id"] for t in TOPICS]
 
+#: ACL-3042: метки строки `plan_check`. «meta» — только настоящий ответ Graph API с ошибкой;
+#: «acl» — план остановили наши правила или сама проверка (Meta его не оценивала).
+#: Страница берёт тексты отсюда (consts.plan_check_text); новые виды отказа меток не добавляют.
+PLAN_CHECK_TEXT: dict[str, str] = {"accepted": "Meta accepted the plan", "meta": "Meta refused the plan",
+                                   "acl": "Plan check stopped"}
+
 _TOPIC_OF = {
     "account_active": "account",
     "page_ok": "account",
@@ -284,7 +290,9 @@ def export_rules() -> dict[str, Any]:
                    "os_min_re": _OS_MIN_RE, "os_versions": {k: list(v) for k, v in _wp.OS_VERSIONS.items()},
                    "start_re": _START_RE, "max_texts": MAX_TEXTS,
                    # ACL-1443: подписи правил бюджета при lifetime (страница подставляет их вместо daily).
-                   "lifetime_text": LIFETIME_TEXT},
+                   "lifetime_text": LIFETIME_TEXT,
+                   # ACL-3042: метки строки «Meta plan check».
+                   "plan_check_text": PLAN_CHECK_TEXT},
     }
 
 
