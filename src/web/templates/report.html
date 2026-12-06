@@ -4041,7 +4041,8 @@
     .cb-text-mode button[aria-pressed="true"] { background: var(--adopy-selected-bg); color: var(--adopy-selected-text); font-weight: 600; }
     .cb-text-mode button:disabled { opacity: 0.55; cursor: not-allowed; }
     .cb-ad-row:not([data-text-mode="typed"]) .cb-typed { display: none; }
-    .cb-ad-row[data-text-mode="typed"] .cb-lib-text { display: none !important; }
+    .cb-ad-row[data-text-mode="typed"] .cb-lib-text,
+    .cb-ad-row[data-text-mode="typed"] .cb-label:has(+ .cb-lib-text) { display: none !important; }
     .cb-ad-row:not([data-typed-shared]) .cb-typed-inherit-label,
     .cb-ad-row:not([data-typed-shared]) .cb-typed-inherit,
     .cb-ad-row[data-typed-shared] .cb-typed-own { display: none; }
@@ -8018,10 +8019,6 @@ window.cbLayout = (function () {
     [/primary text 2/i, '.cb-text2-search', 'ad'],
     [/primary text [3-5]/i, '.cb-textx-search', 'ad'],
     [/ad titles?|ad texts?|text|copy|headline/i, '.cb-adtitle-search', 'ad', 'primary text [2-5]'],
-    /* ACL-3080: сообщения о текстах объявлений в режиме Type - на их списки. */
-    [/primary texts?|typed texts/i, '[data-text-mode="typed"] .cb-typed-list[data-kind="body"] .cb-typed-input', 'ad'],
-    [/headlines?/i, '[data-text-mode="typed"] .cb-typed-list[data-kind="head"] .cb-typed-input', 'ad'],
-    [/descriptions?/i, '[data-text-mode="typed"] .cb-typed-list[data-kind="desc"] .cb-typed-input', 'ad'],
     [/stories ?\/ ?reels/i, '.cb-vertical-search', 'ad'],
     [/creative|file|image|video/i, '.cb-creative-search', 'ad', 'stories ?\/ ?reels|dynamic creative'],
     [/would all be named|names must differ/i, '.cb-creative-search, .cb-adtitle-search', 'ad'],
@@ -10412,7 +10409,7 @@ window.cbTree = (function () {
       /* ACL-3080: строки Type; у объявления 2+ - заголовки Ad 1 этого набора. */
       if (window.cbSyncTypedRows) window.cbSyncTypedRows(rows[i], api, shared ? seenSets[setKey] : null);
       if (line) {
-        var entry = !shared && window.cbTextMode(rows[i]) !== 'typed' && pick && pick.value && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(pick.value) : null;
+        var entry = !shared && pick && pick.value && window.cbTextMode(rows[i]) !== 'typed' && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(pick.value) : null;
         line.hidden = !entry;
         /* Только при изменении: запись в textContent — мутация формы, её слушает
            наблюдатель дерева, и безусловная запись зациклила бы страницу. */
@@ -20097,7 +20094,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
          Подписан по главному, что он даёт: «Primary text 1». Имя поля `copy`
          не менялось. Заголовок записи показан строкой ниже, чтобы он не прятался. */
       typedBlockHtml(pfx) +
-      '<span class="cb-label cb-lib-text">Primary text 1</span>' +
+      '<span class="cb-label">Primary text 1</span>' +
       '<div class="cb-sel-wrap cb-adtitle-sel-wrap cb-lib-text">' +
       '<input type="text" class="cb-sel-text cb-adtitle-search" placeholder="— type to search ad text —" autocomplete="off" value="" oninput="cbAdTitleSearch(this)" title="The chosen ad text gives the primary text, the headline and the description">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
@@ -20107,7 +20104,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       // ACL-1344: на месте прежнего «CTA (preview only)» — необязательный
       // второй вариант основного текста. Выбирается так же, как Ad Title, из
       // той же библиотеки текстов; роботу уходит body выбранной записи.
-      '<span class="cb-label cb-lib-text">Primary text 2 <span style="opacity:0.6">(optional)</span></span>' +
+      '<span class="cb-label">Primary text 2 <span style="opacity:0.6">(optional)</span></span>' +
       '<div class="cb-sel-wrap cb-text2-sel-wrap cb-lib-text">' +
       '<input type="text" class="cb-sel-text cb-text2-search" placeholder="— optional: search ad text —" autocomplete="off" value="" oninput="cbAdTitleSearch(this)" title="Optional second primary text: the body of the chosen ad text is added as a second text option">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
@@ -20117,7 +20114,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
          ряды скрыты, пока их не откроют кнопкой; максимум 5 текстов у объявления.
          Подписи — «Primary text N», как просил владелец. Только API-бэкенд (cb-api-field). */
       textxRowHtml(pfx, 3) + textxRowHtml(pfx, 4) + textxRowHtml(pfx, 5) +
-      '<span class="cb-label cb-textx-add-label cb-lib-text">More primary texts</span>' +
+      '<span class="cb-label cb-textx-add-label">More primary texts</span>' +
       '<div class="cb-textx-add-wrap cb-lib-text"><button type="button" class="cb-textx-add" onclick="cbAddTextRow(this)">+ Primary text 3</button>' +
       '<span class="cb-textx-note"><span class="cb-note-own">Up to 5 primary texts per ad. Each brings its own headline and description; all belong to the same ad.</span><span class="cb-note-shared">Up to 5 primary texts per ad. The headline and description come from Ad 1.</span></span></div>' +
       /* ACL-1775: форма Страницы - только при Instant Form (cbSyncDestination). Скрытое
@@ -20596,7 +20593,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   // ── Ad type toggle (per-ad-row) ───────────────────────────────────────
   /* ACL-1774: ряд текста N (3-5): запись библиотеки, скрыт до открытия. */
   function textxRowHtml(pfx, n) {
-    return '<span class="cb-label cb-textx-label cb-lib-text" data-textx="' + n + '" hidden>Primary text ' + n + '</span>' +
+    return '<span class="cb-label cb-textx-label" data-textx="' + n + '" hidden>Primary text ' + n + '</span>' +
       '<div class="cb-sel-wrap cb-text2-sel-wrap cb-textx-sel-wrap cb-lib-text" data-textx="' + n + '" hidden>' +
       '<input type="text" class="cb-sel-text cb-text2-search cb-textx-search cb-api-field" data-default="" data-tip="Primary text ' + n + ' with its headline and description" placeholder="— optional: search ad text —" autocomplete="off" value="" oninput="cbAdTitleSearch(this)" title="Optional primary text ' + n + ': the library entry gives the text, its headline and its description">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
@@ -21781,7 +21778,9 @@ function cbMarkFields(slot, errors) {
     window.cbLayout.routes(e).forEach(function (r) {
       var scope = r.level === 'form' ? form : slot;
       if (!scope) return;
-      scope.querySelectorAll(r.sel).forEach(function (el) {
+      /* ACL-3080: у объявления в режиме Type поля библиотеки спрятаны - ошибка текстов ложится на его списки. */
+      var sel = /cb-(adtitle|text2|textx)-search/.test(r.sel) ? r.sel + ', [data-text-mode="typed"] .cb-typed-input' : r.sel;
+      scope.querySelectorAll(sel).forEach(function (el) {
         el.classList.add('cb-field-error');
         el.setAttribute('aria-invalid', 'true');
       });

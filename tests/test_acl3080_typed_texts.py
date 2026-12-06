@@ -340,3 +340,40 @@ def test_typed_text_name_parity_with_the_page():
     ]
     got = _harness("--typed-names", cases)["names"]
     assert got == [typed_text_name(*c) for c in cases]
+
+
+def _audit(first: dict, second: dict, dest: str = "website") -> dict:
+    base = {"file": "a.png", "cta": "LEARN_MORE", "form_id": "1" if dest == "instant_form" else ""}
+    return {"destination": dest, "objective": "leads", "link": "https://example.invalid/l?utm_source=x",
+            "country": "US", "budget": 20, "age_min": 25, "age_max": 55,
+            "ads": [dict(base, name="A1", **first), dict(base, name="A2", file="b.png", **second)]}
+
+
+TYPED_AD_1 = {"typed": True, "bodies": ["Body A"], "headlines": ["H1", "H2", "H3"], "descriptions": ["D1", "D2"],
+              "body": "Body A", "headline": "H1"}
+LIBRARY_AD_1 = {"bodies": ["Body A"], "headlines": ["Lib head"], "descriptions": ["Lib desc"], "body": "Body A",
+                "headline": "Lib head"}
+AD_2 = {"typed": True, "bodies": ["Body B"], "headlines": ["Own"], "descriptions": [], "body": "Body B",
+        "headline": "Own"}
+
+
+def test_shared_headline_takes_every_headline_of_a_typed_ad_1_and_one_of_a_library_ad_1():
+    from src.fb_api import preflight_rules as pf
+
+    typed = pf.shared_headline_ad(AD_2, TYPED_AD_1)
+    assert (typed["headline"], typed["headlines"], typed["descriptions"]) == ("H1", ["H1", "H2", "H3"], ["D1", "D2"])
+    lib = pf.shared_headline_ad(AD_2, LIBRARY_AD_1)
+    assert (lib["headline"], lib["headlines"], lib["descriptions"]) == ("Lib head", ["Lib head"], ["Lib desc"])
+    assert typed["bodies"] == ["Body B"] and lib["bodies"] == ["Body B"]
+
+
+@pytest.mark.parametrize("dest", ["website", "instant_form"])
+def test_shared_headline_parity_typed_and_library(dest):
+    from src.fb_api import preflight_rules as pf
+    from tests.test_acl1819_preflight import _harness
+
+    cases = {"typed": _audit(TYPED_AD_1, AD_2, dest), "library": _audit(LIBRARY_AD_1, AD_2, dest),
+             "typed_no_heads": _audit(dict(TYPED_AD_1, headlines=[], headline="", descriptions=[]), AD_2, dest)}
+    page = _harness("--evaluate", cases)
+    for name, inp in cases.items():
+        assert page[name] == pf.evaluate_client(inp), name

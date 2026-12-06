@@ -114,6 +114,8 @@ def test_type_mode_sends_typed_fields_and_hides_the_library_rows(page):
     assert row.get_attribute("data-text-mode") == "typed"
     assert not row.locator(".cb-adtitle-search").is_visible()
     assert not row.locator(".cb-textx-add").is_visible()
+    for label in ("Primary text 1", "Primary text 2", "More primary texts"):
+        assert not row.locator(".cb-label", has_text=label).is_visible(), label
     # Primary text and Headline show one line each, Description only its «+».
     assert row.locator(".cb-typed-list[data-kind='body'] .cb-typed-item:visible").count() == 1
     assert row.locator(".cb-typed-list[data-kind='head'] .cb-typed-item:visible").count() == 1
@@ -259,6 +261,17 @@ def test_preview_shows_the_first_typed_text_and_headline(page):
     bodies = page.evaluate("() => Array.from(document.querySelectorAll('.cbp-body')).map(e => e.textContent)")
     heads = page.evaluate("() => Array.from(document.querySelectorAll('.cbp-headline')).map(e => e.textContent)")
     assert "Preview body" in bodies and "Preview head" in heads, (bodies, heads)
+
+
+def test_a_server_text_error_lands_on_the_typed_lists(page):
+    _open_first(page, "ad")
+    _backend(page, "api")
+    row = _row(page)
+    _type_mode(row)
+    _fill(row, "head", 1, "H")
+    page.evaluate("""() => cbMarkFields(document.querySelector('.cbd-host .cb-slot:not([hidden])'),
+                                       ['Ad 1: headline 1 is 300 characters long, the limit is 255'])""")
+    assert row.locator(".cb-typed-list[data-kind='head'] .cb-typed-input").first.get_attribute("aria-invalid") == "true"
 
 
 # ───────────────────────── drafts: reload and the lazy builder ─────────────────────────
