@@ -273,6 +273,8 @@ def dry_run_result(outcome: Outcome) -> dict[str, Any]:
         "audit": list(outcome.audit),
         # ACL-1771: термины таргетинга (найдены / ждут подтверждения) и кэш подтверждённых.
         "targeting": list(outcome.targeting),
+        # ACL-3044: прошедший старт сдвинут (заметка в warnings); такую строку кэш вердиктов не хранит.
+        "start_moved": bool(outcome.start_moved),
     }
 
 
@@ -1493,6 +1495,8 @@ def cached_plan(slots: list[dict[str, Any]], *, account_label: str, country: str
     act = _pc.act_of(account_label)
     rows = []
     for draft, digest in zip(drafts, _pc.digest_all(drafts)):
+        if _pc.start_due(draft):
+            continue      # ACL-3044: «ok» до старта после него неверен - значок посчитает Check plan
         row = _pc.peek(account_label, country, act, digest)
         if row is not None:
             rows.append(row)

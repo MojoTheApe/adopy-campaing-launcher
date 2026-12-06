@@ -457,3 +457,113 @@ def test_daily_audit_ignores_a_disabled_lifetime_start_field(browser):
         assert not state["errors"], state["errors"]
     finally:
         state["ctx"].close()
+
+
+# ───────────────────────── Task 3: Check plan cache and Publish ─────────────────────────
+
+from src.web import plan_cache as pc  # noqa: E402
+from tests.test_acl2266_plan_cache import _row  # noqa: E402
+
+T0 = datetime(2026, 10, 20, 12, 0, tzinfo=timezone.utc)       # 08:00 New York
+
+
+def _named(draft, name):
+    draft.name = draft.ad_sets[0].name = name
+    return draft
+
+
+def test_a_moved_start_row_is_not_cached():
+    assert pc.put("Acc", "MX", "", "d1", "MX Leads 1", _row(start_moved=True)) == "start_moved"
+    assert pc.peek("Acc", "MX", "", "d1") is None
+    assert pc.put("Acc", "MX", "", "d1", "MX Leads 1", _row(start_moved=False)) == ""
+
+
+def test_dry_run_result_carries_start_moved(tmp_path):
+    from src.web import publish_api
+
+    moved = _creator(ZoneMeta(), now=_at(9, 30)).plan_only(_plan(_daily(tmp_path, "2026-10-20T09:00")))
+    still = _creator(ZoneMeta(), now=_at(8, 0)).plan_only(_plan(_daily(tmp_path, "2026-10-20T09:00")))
+    assert moved.start_moved and not still.start_moved
+    assert publish_api.dry_run_result(moved)["start_moved"] is True
+    assert publish_api.dry_run_result(still)["start_moved"] is False
+
+
+@pytest.mark.parametrize("kind,start,due", [
+    ("lifetime", "2026-10-20T08:10", False),     # 12:10 UTC - after T0
+    ("lifetime", "2026-10-20T07:59", True),
+    ("daily", "2026-10-21T01:59", True),          # the account zone is unknown offline: as UTC+14 -> 11:59 UTC
+    ("daily", "2026-10-21T02:10", False),
+    ("daily", "", False),
+    ("daily", "not a time", True),
+])
+def test_start_may_pass(tmp_path, kind, start, due):
+    d = _daily(tmp_path, start) if kind == "daily" else _life(tmp_path, start=start or "2026-10-20T08:10")
+    assert pc.start_may_pass(d, T0) is due
+
+
+def test_a_cached_ok_row_is_not_served_once_the_start_may_have_passed(tmp_path, monkeypatch):
+    from src.web import publish_api
+
+    draft = _life(tmp_path, start="2026-10-20T08:10", end="2026-10-25T00:00")     # 10 minutes after T0
+    clock = [T0]
+    monkeypatch.setattr(pc, "_now", lambda: clock[0])
+    part = pc.Partition([draft], "Acc", "MX")
+    assert [d.name for d in part.todo] == ["MX Leads 1"]
+    part.store([_row()])
+    assert part.rejected == {} and pc.counters()["puts"] == 1
+    monkeypatch.setattr(publish_api, "build_drafts", lambda slots, **kw: [draft])
+    assert len(publish_api.cached_plan([{}], account_label="Acc", country="MX")["results"]) == 1
+    assert pc.Partition([draft], "Acc", "MX").hits                                    # still before the start
+    clock[0] = T0 + timedelta(minutes=20)
+    later = pc.Partition([draft], "Acc", "MX")
+    assert later.hits == {} and [d.name for d in later.todo] == ["MX Leads 1"]
+    assert later.rejected == {"start_due": 1}
+    assert publish_api.cached_plan([{}], account_label="Acc", country="MX")["results"] == []
+    # A fresh row of a start that is already due is not stored either (its "about" time would go stale).
+    later.store([_row()])
+    assert later.rejected == {"start_due": 2} and pc.counters()["puts"] == 1
+
+
+def test_a_draft_without_a_start_still_uses_the_cache(tmp_path, monkeypatch):
+    from src.web import publish_api
+
+    monkeypatch.setattr(pc, "_now", lambda: T0 + timedelta(days=30))
+    draft = _draft(tmp_path, ads=1)
+    part = pc.Partition([draft], "Acc", "MX")
+    part.store([_row()])
+    assert part.rejected == {}
+    assert pc.Partition([draft], "Acc", "MX").hits
+    monkeypatch.setattr(publish_api, "build_drafts", lambda slots, **kw: [draft])
+    assert len(publish_api.cached_plan([{}], account_label="Acc", country="MX")["results"]) == 1
+
+
+@pytest.mark.parametrize("kind", ["daily", "lifetime"])
+def test_a_stale_check_plan_result_is_recomputed_at_publish(tmp_path, kind):
+    def plan():
+        d = (_daily(tmp_path, "2026-10-20T09:00") if kind == "daily"
+             else _life(tmp_path, start="2026-10-20T09:00", end="2026-10-25T00:00"))
+        return _plan(d)
+    check = _creator(ZoneMeta(), now=_at(8, 0)).plan_only(plan())
+    assert check.error == "" and not _notes(check) and not check.start_moved
+    meta = ZoneMeta()
+    run = _creator(meta, now=_at(9, 30)).run(plan())
+    assert run.error == "", run.error
+    assert any("moved to 09:45" in w for w in run.warnings) and run.start_moved
+    [row] = meta._of("adset")
+    assert row["start_time"] == "2026-10-20T09:45:00-0400"
+
+
+def test_a_job_that_waited_past_the_start_publishes_with_the_moved_start(tmp_path, monkeypatch):
+    import functools
+
+    from src.web import publish_api
+    from tests.test_acl1761_api_create import _publisher
+
+    monkeypatch.setattr(publish_api, "CampaignCreator",
+                        functools.partial(cr.CampaignCreator, now=lambda: _at(9, 30)))
+    meta = ZoneMeta()
+    out = _publisher(meta).publish_draft(_life(tmp_path, start="2026-10-20T09:00", end="2026-10-25T00:00"))
+    assert out["campaign_id"] and not out.get("error"), out.get("error")
+    assert any("had passed; moved to 09:45" in w for w in out["warnings"]), out["warnings"]
+    [row] = meta._of("adset")
+    assert row["start_time"] == "2026-10-20T09:45:00-0400"
