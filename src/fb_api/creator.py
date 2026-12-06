@@ -920,6 +920,22 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
     plan_ad.bodies = _unique([plan_ad.body] + [str(v.get("body") or "") for v in variants])
     plan_ad.titles = _unique([plan_ad.title] + [str(v.get("headline") or "") for v in variants])
     plan_ad.descriptions = _unique([plan_ad.description] + [str(v.get("description") or "") for v in variants])
+    # ACL-3080: режим Type - независимые списки как набраны; объявление 2+ берёт заголовки и описания
+    # Ad 1 набора (`set_titles`/`set_descriptions`, ACL-2406), в Type и в Library одинаково.
+    typed = getattr(src, "typed_texts", None)
+    set_titles = getattr(src, "set_titles", None)
+    if isinstance(typed, dict):
+        plan_ad.bodies = _unique([str(x) for x in (typed.get("bodies") or [])])
+        plan_ad.titles = _unique([str(x) for x in (typed.get("headlines") or [])])
+        plan_ad.descriptions = _unique([str(x) for x in (typed.get("descriptions") or [])])
+    if isinstance(set_titles, list):
+        plan_ad.titles = _unique([str(x) for x in set_titles])
+        plan_ad.descriptions = _unique([str(x) for x in (getattr(src, "set_descriptions", None) or [])])
+    if isinstance(typed, dict):
+        plan_ad.body = plan_ad.bodies[0] if plan_ad.bodies else ""
+    if isinstance(typed, dict) or isinstance(set_titles, list):
+        plan_ad.title = plan_ad.titles[0] if plan_ad.titles else ""
+        plan_ad.description = plan_ad.descriptions[0] if plan_ad.descriptions else ""
     for label, items in (("primary texts", plan_ad.bodies), ("headlines", plan_ad.titles),
                          ("descriptions", plan_ad.descriptions)):
         if len(items) > MAX_TEXTS:

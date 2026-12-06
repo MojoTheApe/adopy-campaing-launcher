@@ -59,6 +59,32 @@ def _file_stem_label(filename: str) -> str:
     return stem[:_FILE_STEM_MAX].strip(" _")
 
 
+#: ACL-3080: длина автоматического Text name (первые слова Primary text 1).
+TYPED_NAME_MAX = 30
+
+
+def typed_text_name(name: str, bodies: list[str], headlines: list[str]) -> str:
+    """ACL-3080: текстовая половина имени объявления режима Type.
+
+    Заданное имя - как есть (без пробелов по краям). Иначе первые слова первого непустого
+    основного текста, а без текстов - первого заголовка: пробелы схлопнуты, не длиннее
+    TYPED_NAME_MAX по границе слова, а без границы - ровно TYPED_NAME_MAX знаков.
+    Двойник на странице - `cbPreflight.typedName` (тот же результат, тест паритета).
+    """
+    own = str(name or "").strip()
+    if own:
+        return own
+    source = ""
+    for text in list(bodies or []) + list(headlines or []):
+        source = " ".join(str(text or "").split())
+        if source:
+            break
+    if len(source) <= TYPED_NAME_MAX:
+        return source
+    cut = source[:TYPED_NAME_MAX + 1].rfind(" ")
+    return source[:cut] if cut > 0 else source[:TYPED_NAME_MAX]
+
+
 @dataclass
 class AdDraft:
     creative_type: str = "Image"
@@ -86,6 +112,13 @@ class AdDraft:
     vertical_path: str | None = None
     # ACL-1776: id шаблона формы из библиотеки (форму создаёт робот; только API-бэкенд).
     lead_form_template: str = ""
+    # ACL-3080: режим Type - тексты набраны в карточке, библиотека не читается:
+    # {"name", "bodies", "headlines", "descriptions"}; None - объявление из библиотеки (как всегда).
+    typed_texts: dict[str, Any] | None = None
+    # ACL-3080 (ACL-2406): заголовки и описания, которые объявление 2+ наследует от Ad 1 набора.
+    # None - не наследует (Ad 1 или черновик до share_first_headline); [] - у Ad 1 их нет.
+    set_titles: list[str] | None = None
+    set_descriptions: list[str] | None = None
 
     def ad_name(self) -> str:
         """Name for the ad in Ads Manager: "<creative> [<variant>] - <text>".
@@ -113,7 +146,13 @@ class AdDraft:
             variant = _file_variant(self.creative_filename)
             if variant:
                 creative = f"{creative} {variant}"
-        text = (self.copy_name or "").strip()
+        if isinstance(self.typed_texts, dict):
+            # ACL-3080: имя текста режима Type - Text name или первые слова текста.
+            text = typed_text_name(str(self.typed_texts.get("name") or ""),
+                                   list(self.typed_texts.get("bodies") or []),
+                                   list(self.typed_texts.get("headlines") or []))
+        else:
+            text = (self.copy_name or "").strip()
         if creative and text:
             return f"{creative} - {text}"
         return text or creative
@@ -219,6 +258,15 @@ def share_first_headline(draft: Any) -> None:
             for variant in ad.text_variants:
                 variant["headline"] = first.ad_title
                 variant["description"] = first.ad_link_description
+            # ACL-3080: Ad 1 в режиме Type отдаёт ВСЕ свои заголовки и описания; библиотечный - первые.
+            # Свои заголовки объявления 2+ в Type не используются (карточка их и не показывает).
+            typed = getattr(first, "typed_texts", None)
+            if isinstance(typed, dict):
+                ad.set_titles = [str(x) for x in (typed.get("headlines") or []) if str(x).strip()]
+                ad.set_descriptions = [str(x) for x in (typed.get("descriptions") or []) if str(x).strip()]
+            else:
+                ad.set_titles = [x for x in [str(first.ad_title or "").strip()] if x]
+                ad.set_descriptions = [x for x in [str(first.ad_link_description or "").strip()] if x]
 
 
 @dataclass

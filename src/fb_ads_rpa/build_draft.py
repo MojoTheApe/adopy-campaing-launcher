@@ -56,6 +56,19 @@ def bad_adset_message(ad_no: int, raw: Any) -> str:
     return f"Ad {ad_no} points to ad set {shown}, which does not exist. Nothing was created."
 
 
+def _typed_texts_of(slot: dict[str, Any]) -> dict | None:
+    """ACL-3080: копия `typed_texts` слота (списки строк) или None у библиотечного объявления."""
+    raw = slot.get("typed_texts")
+    if not isinstance(raw, dict):
+        return None
+
+    def strings(key: str) -> list[str]:
+        return [str(x).strip() for x in (raw.get(key) or []) if str(x).strip()]
+
+    return {"name": str(raw.get("name") or "").strip(), "bodies": strings("bodies"),
+            "headlines": strings("headlines"), "descriptions": strings("descriptions")}
+
+
 def slots_to_campaign_drafts(
     slots: list[dict[str, Any]],
     *,
@@ -142,6 +155,8 @@ def slots_to_campaign_drafts(
                     vertical_filename=(s.get("creative_file_vertical") or "").strip(),
                     lead_form_template=((s.get("lead_form_template") or "").strip()
                                         if destination == "instant_form" else ""),
+                    # ACL-3080: тексты режима Type (ключ есть только у таких объявлений).
+                    typed_texts=_typed_texts_of(s),
                 )
                 for s in sgroup if not s.get("no_ad")
             ]
