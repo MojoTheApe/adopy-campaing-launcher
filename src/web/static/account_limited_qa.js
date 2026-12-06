@@ -9,7 +9,22 @@
   var BUSY_TEXT = 'A request for this account is in progress.';
   var LABEL = {accepted: 'Starting', running: 'In progress', paused: 'Needs operator action',
                succeeded: 'Done', mixed: 'Partly done', failed: 'Failed', unknown: 'Needs attention (see LP duplication)'};
-  var POLL_MS = 20000;
+  // ACL-3081: steps and timer come from lqa_progress.js (loaded before this file); without it, or
+  // when it throws, the panel works as before and polls every 15 s.
+  var POLL_MS = 15000;
+  var IDLE_POLL_MS = 60000;  // an unknown request: no progress to show, read rarely (review N1)
+  function progress() { return window.aclLqaProgress || null; }
+  function pollDelay(rec) {
+    if (rec && ACTIVE.indexOf(rec.status) < 0) return IDLE_POLL_MS;
+    var P = progress();
+    if (!P) return POLL_MS;
+    try {
+      var ms = P.nextPollDelay(Date.now());
+      if (typeof ms === 'number' && ms >= 0 && ms <= IDLE_POLL_MS) return ms;
+      console.warn('ACL-3081: lqa_progress.nextPollDelay returned', ms);
+    } catch (e) { console.warn('ACL-3081: lqa_progress.nextPollDelay failed', e); }
+    return POLL_MS;
+  }
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -39,6 +54,10 @@
     var msg = panel.querySelector('[data-lqa-msg]');
     var out = panel.querySelector('[data-lqa-result]');
     var timer = null;
+    var tick = null;
+    var stepsBox = null;
+    // ACL-3081 R3: every refresh and every send answer gets a number; an older answer never repaints.
+    var seq = 0;
 
     var managersLoaded = null;
     function loadManagers() {
@@ -119,7 +138,24 @@
       return !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
     }
 
-    function showRequest(rec) {
+    // The steps of the shown request (only that one), above its status line.
+    function paintSteps(box, rec) {
+      var P = progress();
+      try {
+        return !!P && P.render(box, rec, Date.now());
+      } catch (e) {
+        console.warn('ACL-3081: lqa_progress.render failed', e);
+        box.replaceChildren(); box.hidden = true;
+        return false;
+      }
+    }
+    function showRequest(rec, withSteps) {
+      if (withSteps && isActive(rec) && progress()) {
+        var box = el('div', 'cb-lqa-steps');
+        box.setAttribute('data-lqa-steps', '');
+        out.appendChild(box);
+        if (paintSteps(box, rec)) stepsBox = box;
+      }
       out.appendChild(el('div', null, (LABEL[rec.status] || rec.status) + ' · ' + rec.target_domain + ' · ' + rec.country));
       (rec.result_urls || []).forEach(function (u) {
         var a = el('a', null, u);
@@ -152,7 +188,8 @@
       done = isReady(rec) ? rec : (done || null);
       paintKeitaro(done);
       out.replaceChildren();
-      if (rec) showRequest(rec);
+      stepsBox = null;
+      if (rec) showRequest(rec, true);
       if (isActive(newest)) {
         out.appendChild(el('div', null, 'Newer request for this account:'));
         showRequest(newest);
@@ -162,6 +199,17 @@
         showRequest(done);
       }
       setBusy();
+      syncTick();
+    }
+    // One 1 s tick redraws only the steps while the shown request runs and the panel is open.
+    function stopTick() { clearInterval(tick); tick = null; }
+    function syncTick() {
+      if (!(stepsBox && !panel.hidden && root.isConnected && isActive(current))) { stopTick(); return; }
+      if (tick) return;
+      tick = setInterval(function () {
+        if (!stepsBox || panel.hidden || !root.isConnected || !isActive(current)) { stopTick(); return; }
+        if (!paintSteps(stepsBox, current)) { stepsBox = null; stopTick(); }
+      }, 1000);
     }
     function setBusy() {
       var busy = isActive(current) || isActive(newest);
@@ -174,13 +222,22 @@
     // Последний запрос этого аккаунта: опрос идёт, пока он не завершён и панель открыта.
     function schedule(rec) {
       clearTimeout(timer);
-      if (rec && TERMINAL.indexOf(rec.status) < 0 && !panel.hidden) timer = setTimeout(refresh, POLL_MS);
+      // ACL-3081 R4: a block the lazy builder replaced (detached) stops polling.
+      if (rec && TERMINAL.indexOf(rec.status) < 0 && !panel.hidden && root.isConnected) {
+        timer = setTimeout(refresh, pollDelay(rec));
+      }
     }
+    // After a failed read: keep the rhythm of whichever shown request still runs (an unknown
+    // original next to a running newer request polls at the running pace).
+    function scheduleShown() { schedule(isActive(newest) ? newest : current); }
     function refresh() {
       clearTimeout(timer);
+      if (!root.isConnected) { stopTick(); return Promise.resolve(); }
+      var mySeq = ++seq;
       return fetch('/api/limited-qa/requests').then(readJson).then(function (x) {
+        if (mySeq !== seq) return;
         // A failed read keeps polling the shown request instead of leaving the button disabled (N3).
-        if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); schedule(current); return; }
+        if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); scheduleShown(); return; }
         // Сервер отдаёт новые сверху.
         var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
         var focused = focusId ? mine.filter(function (r) { return r.request_id === focusId; })[0] : null;
@@ -199,11 +256,16 @@
         }
         return Promise.all([pollRec ? status(rec) : rec, pollNewest ? status(latest) : latest])
           .then(function (fresh) {
+            if (mySeq !== seq) return;
             paint(fresh[0], done, fresh[1]);
             schedule(pollRec ? fresh[0] : fresh[1]);
             if (pollRec && isActive(fresh[1])) schedule(fresh[1]);
           });
-      }).catch(function () { schedule(current); });
+      }).catch(function (e) {
+        if (mySeq !== seq) return;
+        console.warn('ACL-3081: Limited_QA refresh failed', e);
+        scheduleShown();
+      });
     }
 
     function open() {
@@ -222,7 +284,8 @@
       refresh();
     }
 
-    function close() { clearTimeout(timer); focusId = null; panel.hidden = true; }
+    // Closing stops the poll and the tick; answers still on their way are ignored.
+    function close() { clearTimeout(timer); stopTick(); seq++; focusId = null; panel.hidden = true; }
 
     go.addEventListener('click', function () {
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -245,6 +308,7 @@
               else say('Already sent — continuing with request ' + ref + '.');
               focusId = x[1].request_id || null;
             } else { focusId = null; say('Request sent.'); }
+            seq++;  // an older refresh still on its way must not repaint over this answer
             sending = false; paint(x[1]); schedule(x[1]);
             if (!isReady(x[1])) refresh();
           }

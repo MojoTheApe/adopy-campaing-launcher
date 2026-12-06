@@ -545,3 +545,90 @@ def test_requests_without_an_account_are_never_deduplicated(monkeypatch):
     peru = client.post("/api/limited-qa/requests", json=submission(country="Peru"))
     assert peru.status_code == 202 and "duplicate_of_existing" not in peru.json()
     assert len(stub.submissions) == 2
+
+
+# ── ACL-3081: the LP duplication page shows the same steps and polls every 15 s ──
+
+def test_standalone_page_shows_progress_and_polls_every_15s_acl3081(monkeypatch):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    from datetime import timedelta
+
+    enable(monkeypatch)
+    html = TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").text
+    static = Path(web_app.__file__).parent / "static"
+    t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    rid, other = "0b6a1f6e-1a7c-4c55-9a43-6f3d29f1a001", "0b6a1f6e-1a7c-4c55-9a43-6f3d29f1a002"
+    running = {"request_id": rid, "status": "running", "target_domain": "domain.com", "country": "Mexico",
+               "source_urls": ["https://s.example/a"], "requester_id": CM_ID, "result_urls": [],
+               "created_at": (t0 - timedelta(seconds=47)).isoformat(), "jira_issue_key": "MAR-9",
+               "jira_issue_url": "https://mar.example/browse/MAR-9", "dispatch_state": "dispatched",
+               "stage": "publishing", "estimate": {"samples": 3, "low_s": 90, "high_s": 150, "median_s": 119}}
+    done = {**running, "request_id": other, "status": "succeeded", "result_urls": ["https://domain.com/x"]}
+    state = {"rows": [running, done], "calls": []}
+
+    def route(r):
+        url = r.request.url
+        if url == "http://acl.test/limited-qa":
+            return r.fulfill(content_type="text/html", body=html)
+        if "/static/" in url:
+            name = url.rsplit("/", 1)[1]
+            if name.endswith(".js"):
+                return r.fulfill(content_type="text/javascript", body=(static / name).read_text(encoding="utf-8"))
+            return r.fulfill(body="")
+        if url.endswith("/api/buyers"):
+            body = {"buyers": KNOWN_CMS, "default": CM}
+        elif url.endswith("/api/limited-qa/requests"):
+            body = {"requests": state["rows"]}
+        elif "/api/limited-qa/requests/" in url:
+            state["calls"].append(url.rsplit("/", 1)[1])
+            body = state["rows"][0]
+        else:
+            body = {}
+        r.fulfill(content_type="application/json", body=json.dumps(body))
+
+    def settle(page, js):
+        for _ in range(100):
+            if page.evaluate(js):
+                return
+            page.wait_for_timeout(20)
+        raise AssertionError(f"not reached: {js}")
+
+    progress = "document.querySelector('[data-progress]')"
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except sync_api.Error as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        page.clock.install(time=t0 - timedelta(seconds=1))
+        page.clock.pause_at(t0)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", route)
+        page.goto("http://acl.test/limited-qa")
+        settle(page, f"{progress} && !{progress}.hidden && {progress}.innerText.includes('elapsed')")
+        text = page.locator("[data-progress]").inner_text()
+        assert "Jira MAR-9" in text and "Publishing" in text and "0:47 elapsed · usually 1.5–2.5 min" in text
+        assert page.locator("[data-progress]").count() == 1      # only the running request
+        assert page.get_by_role("link", name="Jira MAR-9").get_attribute("href") == "https://mar.example/browse/MAR-9"
+        page.clock.run_for(1000)
+        assert "0:48 elapsed" in page.locator("[data-progress]").inner_text()
+        assert state["calls"] == [rid]                             # on load (:00)
+        page.clock.run_for(5800)
+        page.wait_for_timeout(100)
+        assert state["calls"] == [rid]
+        page.clock.run_for(300)                                    # :07
+        page.wait_for_timeout(150)
+        assert len(state["calls"]) == 2
+        page.clock.run_for(14800)
+        page.wait_for_timeout(100)
+        assert len(state["calls"]) == 2
+        state["rows"] = [{**running, "status": "succeeded", "result_urls": ["https://domain.com/y"]}, done]
+        page.clock.run_for(300)                                    # :22
+        settle(page, "document.querySelectorAll('[data-progress]').length === 0")
+        assert len(state["calls"]) == 3
+        page.clock.run_for(120000)
+        page.wait_for_timeout(100)
+        assert len(state["calls"]) == 3                            # finished: polling stopped
+        assert not errors, errors
+        browser.close()

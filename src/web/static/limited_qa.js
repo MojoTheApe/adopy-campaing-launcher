@@ -7,6 +7,54 @@
   var enabled = document.body.dataset.enabled === 'true';
   var pollTimer = null;
   var cmSelect = document.getElementById('campaign-manager');
+  // ACL-3081: steps and timer of running requests come from lqa_progress.js (loaded before this
+  // file). Without it, or when it throws, the page works as before; polling is every 15 s.
+  var TERMINAL = ['succeeded', 'failed', 'mixed'];
+  var ACTIVE = ['accepted', 'running', 'paused'];
+  var POLL_MS = 15000;
+  var IDLE_POLL_MS = 60000;  // only unknown requests left: no progress, read once a minute
+  var shown = [];
+  var tick = null;
+  var loadSeq = 0;
+  function progress() { return (typeof window !== 'undefined' && window.aclLqaProgress) || null; }
+  function isOpen(row) { return TERMINAL.indexOf(row.status) < 0; }
+  function isActive(row) { return ACTIVE.indexOf(row.status) >= 0; }
+  function pollDelay(rows) {
+    if (!rows.some(isActive)) return IDLE_POLL_MS;
+    var P = progress();
+    if (!P) return POLL_MS;
+    try {
+      var ms = P.nextPollDelay(Date.now());
+      if (typeof ms === 'number' && ms >= 0 && ms <= IDLE_POLL_MS) return ms;
+      console.warn('ACL-3081: lqa_progress.nextPollDelay returned', ms);
+    } catch (e) { console.warn('ACL-3081: lqa_progress.nextPollDelay failed', e); }
+    return POLL_MS;
+  }
+  // Redraws only the [data-progress] boxes; returns whether any running request is shown.
+  function paintProgress() {
+    var P = progress();
+    if (!P) return false;
+    var any = false;
+    list.querySelectorAll('[data-progress]').forEach(function (node) {
+      var id = node.getAttribute('data-progress');
+      var row = shown.filter(function (r) { return r.request_id === id; })[0] || null;
+      try {
+        if (P.render(node, row, Date.now())) any = true;
+      } catch (e) {
+        console.warn('ACL-3081: lqa_progress.render failed', e);
+        node.replaceChildren(); node.hidden = true;
+      }
+    });
+    return any;
+  }
+  function stopTick() { clearInterval(tick); tick = null; }
+  function syncTick() {
+    if (!progress() || document.visibilityState === 'hidden' || !shown.some(isActive)) { stopTick(); return; }
+    if (tick) return;
+    tick = setInterval(function () {
+      if (document.visibilityState === 'hidden' || !paintProgress()) stopTick();
+    }, 1000);
+  }
 
   // ACL-3019: the same CM list the dashboard shows; the logged-in buyer first.
   function loadManagers() {
@@ -43,7 +91,10 @@
   }
 
   function paint(rows) {
+    shown = rows;
+    var withProgress = !!progress();
     if (!rows.length) {
+      stopTick();
       list.innerHTML = '<p class="empty">No LP duplication requests yet.</p>';
       return;
     }
@@ -57,25 +108,31 @@
       var err = row.error ? '<p class="error">' + esc(row.error) + '</p>' : '';
       return '<article class="request" data-id="' + esc(row.request_id) + '">' +
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
+        (withProgress && isActive(row) ? '<div class="request-progress" data-progress="' + esc(row.request_id) + '" hidden></div>' : '') +
         '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_id ? ' · ' + esc(row.requester_id) : '') + '</small>' +
         output + err + retry + '</article>';
     }).join('');
+    if (withProgress) { paintProgress(); syncTick(); }
   }
 
   function loadRows() {
     if (!enabled) return Promise.resolve([]);
+    // ACL-3081: an older read that answers after a newer one neither paints nor drives polling.
+    var mine = ++loadSeq;
     return requestJson('/api/limited-qa/requests').then(function (body) {
-      var rows = body.requests || [];
+      if (mine !== loadSeq) return shown;
+      var rows = Array.isArray(body.requests) ? body.requests : [];
       paint(rows);
       return rows;
     }).catch(function (exc) {
+      if (mine !== loadSeq) return shown;
       list.innerHTML = '<p class="error">' + esc(exc.message) + '</p>';
       return [];
     });
   }
 
   function refreshOpen(rows) {
-    var open = rows.filter(function (row) { return !['succeeded','failed','mixed'].includes(row.status); }).slice(0, 10);
+    var open = rows.filter(isOpen).slice(0, 10);
     return Promise.all(open.map(function (row) {
       return requestJson('/api/limited-qa/requests/' + encodeURIComponent(row.request_id)).catch(function () { return null; });
     })).then(loadRows);
@@ -84,8 +141,8 @@
   function schedule(rows) {
     clearTimeout(pollTimer);
     if (!enabled) return;
-    var hasOpen = rows.some(function (row) { return !['succeeded','failed','mixed'].includes(row.status); });
-    if (hasOpen) pollTimer = setTimeout(function () { refreshOpen(rows).then(schedule); }, 10000);
+    var open = rows.filter(isOpen);
+    if (open.length) pollTimer = setTimeout(function () { refreshOpen(rows).then(schedule); }, pollDelay(open));
   }
 
   if (form) form.addEventListener('submit', function (event) {
@@ -123,6 +180,7 @@
       .finally(function () { button.disabled = false; });
   });
 
+  if (progress() && document.addEventListener) document.addEventListener('visibilitychange', syncTick);
   if (enabled) loadManagers();
   loadRows().then(function (rows) { return refreshOpen(rows); }).then(schedule);
 }());

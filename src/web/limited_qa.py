@@ -8,7 +8,9 @@ explicit and the webhook URL has the expected random ``acm-dev-`` path.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+import math
+import statistics
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import threading
@@ -358,7 +360,10 @@ def _load_unlocked() -> list[dict[str, Any]]:
     except (OSError, ValueError):
         return []
     rows = payload.get("requests") if isinstance(payload, dict) else None
-    return [row for row in (rows or []) if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
+    # ACL-3081: ``{"requests": 5}`` (any non-list) is a broken history, not a crash of every reader.
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 
 
 #: ACL-3073 review D1: a submit takes at most ~40 s. A record still ``accepted`` with no answer
@@ -470,6 +475,94 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     return safe, False
 
 
+_STAGE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+def _clean_stage(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if _STAGE_RE.fullmatch(value) else None
+
+
+# ACL-3081: "usually 1.5–2.5 min" from the runs this machine already recorded.
+ESTIMATE_MIN_SAMPLES = 3
+ESTIMATE_MAX_SAMPLES = 10
+ESTIMATE_MAX_AGE = timedelta(days=30)
+ESTIMATE_BOUNDS_S = (20, 15 * 60)
+_ESTIMATE_STEP_S = 30
+
+
+def _utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+
+
+def duration_estimate(rows: Any, *, source_count: int | None = None,
+                      now: datetime | None = None) -> dict[str, int] | None:
+    """``{"samples", "low_s", "high_s", "median_s"}`` of recent finished runs, or ``None``.
+
+    Only ``succeeded``/``mixed`` rows with readable ``created_at`` and ``completed_at`` count,
+    lasting 20 s – 15 min and finished within 30 days; the newest ten. When at least three of
+    them had the same number of sources as this request, only those count. Fewer than three →
+    ``None`` (the page then shows the timer alone). The range is min…max rounded out to half
+    a minute (never below half a minute); a broken row is skipped, never an error.
+    """
+    now = now or datetime.now(timezone.utc)
+    low_bound, high_bound = ESTIMATE_BOUNDS_S
+    samples: list[tuple[datetime, float, int | None]] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("status") not in ("succeeded", "mixed"):
+            continue
+        start, end = _utc(row.get("created_at")), _utc(row.get("completed_at"))
+        if start is None or end is None or now - end > ESTIMATE_MAX_AGE:
+            continue
+        seconds = (end - start).total_seconds()
+        if not low_bound <= seconds <= high_bound:
+            continue
+        urls = row.get("source_urls")
+        samples.append((end, seconds, len(urls) if isinstance(urls, list) else None))
+    samples.sort(key=lambda item: item[0], reverse=True)
+    if source_count is not None:
+        same = [item for item in samples if item[2] == source_count]
+        if len(same) >= ESTIMATE_MIN_SAMPLES:
+            samples = same
+    samples = samples[:ESTIMATE_MAX_SAMPLES]
+    if len(samples) < ESTIMATE_MIN_SAMPLES:
+        return None
+    durations = [item[1] for item in samples]
+    step = _ESTIMATE_STEP_S
+    return {
+        "samples": len(samples),
+        "low_s": max(step, int(math.floor(min(durations) / step) * step)),
+        "high_s": max(step, int(math.ceil(max(durations) / step) * step)),
+        "median_s": int(round(statistics.median(durations))),
+    }
+
+
+def with_estimate(record: dict[str, Any], rows: Any) -> dict[str, Any]:
+    """A running request gets ``estimate`` (dict or ``None``); any other record is returned as is."""
+    if record.get("status") not in _ACTIVE:
+        return record
+    urls = record.get("source_urls")
+    count = len(urls) if isinstance(urls, list) else None
+    return {**record, "estimate": duration_estimate(rows, source_count=count)}
+
+
+def request_and_history(request_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """ACL-3081: one history read gives the request and the rows its estimate needs."""
+    rid = str(request_id or "").lower()
+    if not _UUID_RE.fullmatch(rid):
+        raise LimitedQaValidationError("Request ID is invalid.")
+    rows = list_requests()
+    return next((row for row in rows if row.get("request_id") == rid), None), rows
+
+
 def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, Any]:
     status = str(upstream.get("status") or local.get("status") or "unknown").lower()
     if status not in _STATUSES:
@@ -477,10 +570,14 @@ def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, A
     merged = dict(local)
     for key in (
         "jira_issue_key", "jira_issue_url", "jira_status", "dispatch_state", "result_urls",
-        "result_items", "error", "created_at", "updated_at", "completed_at",
+        "result_items", "error", "created_at", "updated_at", "completed_at", "stage", "stage_updated_at",
     ):
         if key in upstream:
             merged[key] = upstream[key]
+    # ACL-3081: an optional n8n field (requested from its owner); only a short code passes.
+    merged["stage"] = _clean_stage(merged.get("stage"))
+    stamp = merged.get("stage_updated_at")
+    merged["stage_updated_at"] = stamp if isinstance(stamp, str) and 0 < len(stamp) <= 40 else None
     merged["status"] = status
     merged["terminal"] = status in _TERMINAL
     return merged

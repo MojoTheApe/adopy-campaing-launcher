@@ -1667,6 +1667,90 @@ def _limited_qa_known_cms() -> list[str]:
     return known_cms(df)
 
 
+# ── Limited_QA reads off the event loop, n8n status read at most once per 10 s (ACL-3081) ──
+#
+# The history file and its machine lock are read in their own pool, never in the event loop
+# and never in the shared ``asyncio.to_thread`` pool that Keitaro, JCloud and Check plan use.
+# n8n is read in a separate two-thread pool, so a hung n8n holds at most two threads.
+# However many panels and tabs poll one request, n8n is asked at most once per
+# ``_LQA_STATUS_TTL_S``: concurrent polls share one call, and a recent answer or
+# ``LimitedQaUpstreamError`` is reused. The n8n contract asks for 15–30 s between polls.
+_LQA_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="acl-lqa")
+_LQA_UPSTREAM_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-lqa-n8n")
+_LQA_STATUS_TTL_S = 10.0
+_LQA_STATUS_KEEP_S = 60.0
+_lqa_status_cache: dict[str, tuple[float, Any]] = {}
+_lqa_status_inflight: dict[tuple[int, str], asyncio.Future] = {}
+
+
+def _lqa_clock() -> float:
+    import time as _time
+    return _time.monotonic()
+
+
+async def _in_lqa_pool(fn, /, *args):
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(_LQA_POOL, functools.partial(ctx.run, fn, *args))
+
+
+def _lqa_forget_status(request_id: str) -> None:
+    """A fresh submit/resend must not be overwritten by an n8n answer or error read before it."""
+    _lqa_status_cache.pop(str(request_id or "").lower(), None)
+
+
+def _lqa_remember_status(rid: str, value: Any) -> None:
+    now = _lqa_clock()
+    for key in [k for k, (at, _v) in _lqa_status_cache.items() if now - at > _LQA_STATUS_KEEP_S]:
+        _lqa_status_cache.pop(key, None)
+    _lqa_status_cache[rid] = (now, value)
+
+
+def _lqa_cached_status(value: Any) -> dict:
+    if isinstance(value, _limited_qa.LimitedQaUpstreamError):
+        raise _limited_qa.LimitedQaUpstreamError(
+            str(value), ambiguous=value.ambiguous, status_code=value.status_code)
+    return dict(value)
+
+
+async def _lqa_read_status(rid: str, key: tuple[int, str]) -> dict:
+    loop = asyncio.get_running_loop()
+    try:
+        try:
+            value = await loop.run_in_executor(
+                _LQA_UPSTREAM_POOL, lambda: _limited_qa_client().status(rid))
+        except _limited_qa.LimitedQaUpstreamError as exc:
+            _lqa_remember_status(rid, exc)
+            raise
+        if not isinstance(value, dict):
+            raise _limited_qa.LimitedQaUpstreamError("The DEV automation returned an unreadable status.")
+        _lqa_remember_status(rid, value)
+        return value
+    finally:
+        _lqa_status_inflight.pop(key, None)
+
+
+async def _lqa_status_upstream(request_id: str) -> dict:
+    """The n8n status of one request: at most one n8n call per 10 s, shared by concurrent polls.
+
+    Only ``LimitedQaUpstreamError`` is reused as an answer; any other error (configuration,
+    a bug) is raised to its caller and not remembered. Cancelling one poll does not cancel
+    the shared call for the others.
+    """
+    rid = str(request_id or "").lower()
+    hit = _lqa_status_cache.get(rid)
+    if hit is not None and _lqa_clock() - hit[0] < _LQA_STATUS_TTL_S:
+        return _lqa_cached_status(hit[1])
+    key = (id(asyncio.get_running_loop()), rid)
+    shared = _lqa_status_inflight.get(key)
+    if shared is None:
+        shared = asyncio.ensure_future(_lqa_read_status(rid, key))
+        # Every waiter may have been cancelled: the outcome is still consumed, never "never retrieved".
+        shared.add_done_callback(lambda f: f.cancelled() or f.exception())
+        _lqa_status_inflight[key] = shared
+    return dict(await asyncio.shield(shared))
+
+
 @app.get("/limited-qa", response_class=HTMLResponse)
 async def limited_qa_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -1681,7 +1765,13 @@ async def limited_qa_requests() -> JSONResponse:
     state = _limited_qa.availability()
     if not state["enabled"]:
         return JSONResponse({"error": state["reason"]}, status_code=503)
-    return JSONResponse({"requests": [_limited_qa_public(row) for row in _limited_qa.list_requests()]})
+    rows = await _in_lqa_pool(_limited_qa.list_requests)
+    return JSONResponse({"requests": [_limited_qa_public(_limited_qa.with_estimate(row, rows)) for row in rows]})
+
+
+async def _limited_qa_answer(record: dict) -> dict:
+    """ACL-3081: the browser view of a just sent request, with "usually …" from this machine's history."""
+    return _limited_qa_public(_limited_qa.with_estimate(record, await _in_lqa_pool(_limited_qa.list_requests)))
 
 
 @app.post("/api/limited-qa/requests")
@@ -1716,7 +1806,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
                     original = await _limited_qa_resend(original)
                 except _limited_qa.LimitedQaUpstreamError as exc:
                     resend_error = str(exc)  # still unknown: shown to the buyer, Retry stays
-            body = {**_limited_qa_public(original), "duplicate_of_existing": True}
+            body = {**await _limited_qa_answer(original), "duplicate_of_existing": True}
             if resend_error:
                 body["resend_error"] = resend_error
             return JSONResponse(body)
@@ -1738,7 +1828,8 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         record = _limited_qa.merge_status(record, upstream)
         record["sent_at"] = record["updated_at"] = datetime.now(timezone.utc).isoformat()
         _limited_qa.save_request(record)
-        return JSONResponse(_limited_qa_public(record), status_code=202)
+        _lqa_forget_status(record["request_id"])
+        return JSONResponse(await _limited_qa_answer(record), status_code=202)
     except _limited_qa.LimitedQaBusyError as exc:
         return JSONResponse({"error": str(exc), "busy": True}, status_code=409)
     except _limited_qa.LimitedQaValidationError as exc:
@@ -1759,14 +1850,14 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
 @app.get("/api/limited-qa/requests/{request_id}")
 async def limited_qa_status(request_id: str) -> JSONResponse:
     try:
-        local = _limited_qa.get_request(request_id)
+        local, rows = await _in_lqa_pool(_limited_qa.request_and_history, request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
-        upstream = await asyncio.to_thread(_limited_qa_client().status, request_id)
+        upstream = await _lqa_status_upstream(local["request_id"])
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
-        _limited_qa.save_request(record)
-        return JSONResponse(_limited_qa_public(record))
+        await _in_lqa_pool(_limited_qa.save_request, record)
+        return JSONResponse(_limited_qa_public(_limited_qa.with_estimate(record, rows)))
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
@@ -1830,6 +1921,7 @@ async def _limited_qa_resend(local: dict) -> dict:
     record["idempotency_key"] = payload["idempotency_key"]
     record["sent_at"] = record["updated_at"] = datetime.now(timezone.utc).isoformat()
     _limited_qa.save_request(record)
+    _lqa_forget_status(record["request_id"])
     return record
 
 
@@ -1842,7 +1934,7 @@ async def limited_qa_retry(request_id: str) -> JSONResponse:
         if local.get("status") != "unknown":
             return JSONResponse({"error": "Only an unknown request can be retried."}, status_code=409)
         record = await _limited_qa_resend(local)
-        return JSONResponse(_limited_qa_public(record), status_code=202)
+        return JSONResponse(await _limited_qa_answer(record), status_code=202)
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
