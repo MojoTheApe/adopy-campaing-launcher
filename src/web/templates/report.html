@@ -8551,7 +8551,8 @@ window.cbPreflight = (function () {
   /* Строки карточки: клиентские вердикты + серверные, в порядке таблицы.
      opts: backend ('api'|'rpa'), server (вердикты или null), stale (правка после
      проверки), planError (ошибка плана без вердиктов), planErrorKind ('not_checked' —
-     проверка не дошла до кампании: профиль занят, сеть, таймаут; ACL-1990), accountAudit.
+     проверка не дошла до кампании: профиль занят, сеть, таймаут; ACL-1990), planRefusal
+     (ACL-3042: кто остановил план, {origin, code, subcode} из ответа сервера), accountAudit.
      Под API последней идёт строка `plan_check` раздела «Meta plan check»: прошла ли
      сама проверка с Meta. «Не удалось проверить» — unknown, Publish не выключает. */
   function lines(inp, opts, rules) {
@@ -8584,14 +8585,32 @@ window.cbPreflight = (function () {
     return capSeverity(out);
   }
 
+  /* ACL-3042: кто остановил план. refusal {origin, code, subcode} | null -> {label, suffix}.
+     Тексты — из таблицы правил (consts.plan_check_text). Нет поля, пусто или непонятно —
+     это остановка ACL: «Meta refused» без доказательства не пишем, и без таблицы тоже. */
+  function planRefusal(refusal) {
+    var r = refusal && typeof refusal === 'object' ? refusal : {};
+    var text = (consts().plan_check_text || {})[r.origin === 'meta' ? 'meta' : 'acl'];
+    var meta = r.origin === 'meta' && !!text;   // без текста из таблицы — не отказ Meta, и кода тоже нет
+    var label = text || 'Plan check stopped';
+    var suffix = '';
+    if (meta && Number.isInteger(r.code)) {
+      suffix = ' (code ' + r.code + (Number.isInteger(r.subcode) ? ', subcode ' + r.subcode : '') + ')';
+    }
+    return { label: label, suffix: suffix };
+  }
+
   /* Строка «Meta plan check» (ACL-1990): итог самой проверки с Meta. */
   function planLine(opts, fresh, notChecked, out) {
     var otherError = out.some(function (x) { return x.status === 'error' && x.side === 'server'; });
-    var st = 'ok', detail = '', label = 'Meta accepted the plan';
+    var st = 'ok', detail = '', label = (consts().plan_check_text || {}).accepted || 'Meta accepted the plan';
     if (!opts.server) { st = 'unknown'; label = 'Not checked yet'; }
     else if (opts.stale) { st = 'unknown'; label = 'Edited since the check'; }
     else if (notChecked) { st = 'unknown'; label = 'Could not check'; detail = opts.planError; }
-    else if (opts.planError && !otherError) { st = 'error'; label = 'Meta refused the plan'; detail = opts.planError; }
+    else if (opts.planError && !otherError) {
+      var who = planRefusal(opts.planRefusal);
+      st = 'error'; label = who.label; detail = opts.planError + who.suffix;
+    }
     else if (opts.planError) { st = 'unknown'; label = 'Plan not finished'; detail = 'fix the errors above, then check again'; }
     return { rule: 'plan_check', label: label, hint: '', status: st, detail: detail, ads: [], retry: notChecked,
              field: { sel: '', level: 'campaign' }, side: 'server', severity: 'error', topic: 'meta' };
@@ -8693,7 +8712,7 @@ window.cbPreflight = (function () {
   }
 
   return { adName: adName, typedName: typedName, evaluate: evaluate, lines: lines, count: count, blocks: blocks, capSeverity: capSeverity,
-           lineText: lineText, table: table, topics: topics };
+           lineText: lineText, table: table, topics: topics, planRefusal: planRefusal };
 })();
 </script>
 
@@ -10583,13 +10602,7 @@ window.cbTree = (function () {
     var store = form && form._pfAudit, name = slotName(slot);
     var opts = { backend: pfApi() ? 'api' : 'rpa', server: null, stale: false };
     var hit = store && store.byName[name];
-    if (pfApi() && hit) {
-      opts.server = hit.audit || [];
-      opts.planError = hit.error || '';
-      opts.planErrorKind = hit.errorKind || '';
-      opts.accountAudit = hit.accountAudit || null;
-      opts.stale = hit.rev !== pfRev(slot);
-    }
+    if (pfApi() && hit) Object.assign(opts, window.cbPfHitOpts(hit, pfRev(slot)));
     var base = window.cbPreflight.lines(auditInput(slot), opts);
     /* ACL-1443: сроки и расписание Lifetime (клиентская предпроверка). */
     var haveRules = window.cbPreflight.table().some(function (r) { return r.id === 'end_time_valid'; });
@@ -22249,6 +22262,8 @@ function cbPfStore(form, data, revs) {
       audit: r ? (r.audit || []) : [],   // нет ключа — плана не было (ошибка черновика)
       error: r ? (r.error || '') : ((data && data.error) || 'This campaign was not checked'),
       errorKind: kind,
+      /* ACL-3042: кто остановил план (строка кампании); ответ без строки — null, то есть ACL. */
+      refusal: r ? (r.refusal || null) : null,
       accountAudit: (data && data.account_audit) || null,
       result: r || null,                 // строка ответа целиком — для показа вердикта
       /* ACL-2266: время проверки — серверное (`checked_at`), строка могла прийти из кэша сервера. */
@@ -22256,6 +22271,13 @@ function cbPfStore(form, data, revs) {
     };
   });
 }
+
+/* ACL-3042: запись проверки (cbPfStore) + текущая ревизия -> поля opts для cbPreflight.lines.
+   Одно место для карточки (auditLines) и тестового харнесса. */
+window.cbPfHitOpts = function (hit, rev) {
+  return { server: hit.audit || [], planError: hit.error || '', planErrorKind: hit.errorKind || '',
+           planRefusal: hit.refusal || null, accountAudit: hit.accountAudit || null, stale: hit.rev !== rev };
+};
 
 /* Shared preparation runs before starting an original account action, never as a replay. */
 window.aclPrepareConnection = function (account) {

@@ -88,6 +88,11 @@
         "18.0"
       ]
     },
+    "plan_check_text": {
+      "accepted": "Meta accepted the plan",
+      "acl": "Plan check stopped",
+      "meta": "Meta refused the plan"
+    },
     "start_re": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$",
     "track_re": "\\?[^#\\s]*[^=&#\\s]="
   },
