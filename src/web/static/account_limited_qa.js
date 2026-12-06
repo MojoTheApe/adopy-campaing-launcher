@@ -128,6 +128,9 @@
       });
       var bad = (rec.result_items || []).filter(function (i) { return i.state === 'failed'; });
       if (bad.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + bad.map(function (i) { return '#' + (i.index + 1); }).join(', ')));
+      if (rec.status === 'unknown') {
+        out.appendChild(el('div', 'cb-lqa-bad', 'Not confirmed by the automation. Press "Create landing pages" again to resend it.'));
+      }
       if (rec.status === 'failed') {
         out.appendChild(el('div', 'cb-lqa-bad', rec.error || 'The landing pages could not be created. Contact support with request ' + rec.request_id + '.'));
       }
@@ -140,12 +143,20 @@
     // ACL-3073: after "Already sent" the panel stays on the returned original, even when the
     // account has a newer request; cleared by a new request or when the panel closes.
     var focusId = null;
-    function paint(rec, done) {
+    // The account's newest request when the panel is focused on an older original (review N4).
+    var newest = null;
+    function isActive(rec) { return !!rec && ACTIVE.indexOf(rec.status) >= 0; }
+    function paint(rec, done, latest) {
       current = rec;
+      newest = latest && rec && latest.request_id !== rec.request_id ? latest : null;
       done = isReady(rec) ? rec : (done || null);
       paintKeitaro(done);
       out.replaceChildren();
       if (rec) showRequest(rec);
+      if (isActive(newest)) {
+        out.appendChild(el('div', null, 'Newer request for this account:'));
+        showRequest(newest);
+      }
       if (done && (!rec || done.request_id !== rec.request_id)) {
         out.appendChild(el('div', null, 'Earlier request for this account:'));
         showRequest(done);
@@ -153,7 +164,7 @@
       setBusy();
     }
     function setBusy() {
-      var busy = !!current && ACTIVE.indexOf(current.status) >= 0;
+      var busy = isActive(current) || isActive(newest);
       go.disabled = busy || sending;
       go.title = busy ? BUSY_TEXT : '';
       if (busy && !msg.textContent) say(BUSY_TEXT);
@@ -168,18 +179,31 @@
     function refresh() {
       clearTimeout(timer);
       return fetch('/api/limited-qa/requests').then(readJson).then(function (x) {
-        if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); return; }
+        // A failed read keeps polling the shown request instead of leaving the button disabled (N3).
+        if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); schedule(current); return; }
         // Сервер отдаёт новые сверху.
         var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
         var focused = focusId ? mine.filter(function (r) { return r.request_id === focusId; })[0] : null;
         var rec = focused || mine[0] || null;
         var done = (isReady(focused) ? focused : mine.filter(isReady)[0]) || null;
-        if (!rec || TERMINAL.indexOf(rec.status) >= 0) { paint(rec, done); return; }
-        // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
-        return fetch('/api/limited-qa/requests/' + encodeURIComponent(rec.request_id)).then(readJson)
-          .then(function (y) { return y[0] ? y[1] : rec; }, function () { return rec; })
-          .then(function (fresh) { paint(fresh, done); schedule(fresh); });
-      }).catch(function () {});
+        // Опрашиваются показанный незавершённый запрос и более новый, который ещё идёт (N4):
+        // иначе кнопка ждала бы новый запрос, чей статус никто не обновляет.
+        var latest = mine[0] || null;
+        var pollRec = rec && TERMINAL.indexOf(rec.status) < 0;
+        var pollNewest = isActive(latest) && (!rec || latest.request_id !== rec.request_id);
+        if (!pollRec && !pollNewest) { paint(rec, done, latest); return; }
+        function status(r) {
+          // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
+          return fetch('/api/limited-qa/requests/' + encodeURIComponent(r.request_id)).then(readJson)
+            .then(function (y) { return y[0] ? y[1] : r; }, function () { return r; });
+        }
+        return Promise.all([pollRec ? status(rec) : rec, pollNewest ? status(latest) : latest])
+          .then(function (fresh) {
+            paint(fresh[0], done, fresh[1]);
+            schedule(pollRec ? fresh[0] : fresh[1]);
+            if (pollRec && isActive(fresh[1])) schedule(fresh[1]);
+          });
+      }).catch(function () { schedule(current); });
     }
 
     function open() {
@@ -202,7 +226,7 @@
 
     go.addEventListener('click', function () {
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
-      if (sending || (current && ACTIVE.indexOf(current.status) >= 0)) { say(BUSY_TEXT); return; }
+      if (sending || isActive(current) || isActive(newest)) { say(BUSY_TEXT); return; }
       sending = true; go.disabled = true; say('Sending…');
       fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
         source_urls: list, target_domain: domain.value, country: country, facebook_account: account, requester_id: manager.value})})
@@ -217,13 +241,14 @@
             if (x[1].duplicate_of_existing) {
               // ACL-3073: the same request was sent before — continue with it, nothing new was sent.
               var ref = x[1].jira_issue_key || String(x[1].request_id || '').slice(0, 8);
-              say('Already sent — continuing with request ' + ref + '.');
+              if (x[1].resend_error) say('Already sent as request ' + ref + ', but it could not be resent: ' + x[1].resend_error, true);
+              else say('Already sent — continuing with request ' + ref + '.');
               focusId = x[1].request_id || null;
             } else { focusId = null; say('Request sent.'); }
             sending = false; paint(x[1]); schedule(x[1]);
             if (!isReady(x[1])) refresh();
           }
-          else if (x[1].busy) { say(x[1].error || BUSY_TEXT); refresh(); }
+          else if (x[1].busy) { say(BUSY_TEXT); refresh(); }  // the same text setBusy clears (N2)
           else say(x[1].error || 'Could not send the request.', true);
         })
         .catch(function () { say('Could not send the request.', true); })

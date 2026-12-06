@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -474,3 +475,73 @@ def test_protected_dev_token_is_decrypted_before_use(monkeypatch, name):
     env = {name: token_vault.ENV_PREFIX + "YWJj"}
     assert token_vault.decrypt_environment(env) == []
     assert env[name] == DEV_TOKEN
+
+
+def test_a_submit_that_never_reached_the_automation_does_not_hold_the_account(monkeypatch):
+    """ACL-3073 integration review D1: an unexpected error mid-submit leaves an ``unknown``
+    record (Retry), not an ``accepted`` one that blocks Generate for good."""
+
+    class Crashing(StubClient):
+        def submit(self, payload):
+            raise RuntimeError("stopped mid-submit")
+
+    stub, client = _stubbed_client(monkeypatch)
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: Crashing())
+    first = client.post("/api/limited-qa/requests", json=submission(facebook_account="Doc659"))
+    assert first.status_code == 202 and first.json()["status"] == "unknown"
+    rid = first.json()["request_id"]
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    # the same press resends the original under its own ID; another set is not refused
+    same = client.post("/api/limited-qa/requests", json=submission(facebook_account="Doc659"))
+    assert same.status_code == 200 and same.json()["request_id"] == rid
+    assert [s["request_id"] for s in stub.submissions] == [rid]
+
+
+def test_an_old_accepted_record_without_an_answer_expires(monkeypatch):
+    """D1: the app stopped before the automation answered (record left ``accepted``)."""
+    stub, client = _stubbed_client(monkeypatch)
+    row = limited_qa.normalize_submission(submission(facebook_account="Doc659"), known_requesters=KNOWN_CMS)
+    old = "2026-12-06T07:00:00+00:00"
+    limited_qa.save_request({**row, "payload": dict(row), "status": "accepted", "result_urls": [],
+                             "created_at": old, "updated_at": old})
+    listed = client.get("/api/limited-qa/requests").json()["requests"][0]
+    assert listed["status"] == "unknown" and "Retry" in listed["error"]
+    other = client.post("/api/limited-qa/requests", json=submission(
+        facebook_account="Doc659", source_urls=["https://source.example/other"]))
+    assert other.status_code == 202
+    retry = client.post(f"/api/limited-qa/requests/{row['request_id']}/retry", json={})
+    assert retry.status_code == 202
+    # a fresh accepted record (submit in flight) still holds the account
+    fresh = limited_qa.normalize_submission(submission(facebook_account="Doc656"), known_requesters=KNOWN_CMS)
+    now = datetime.now(timezone.utc).isoformat()
+    limited_qa.save_request({**fresh, "payload": dict(fresh), "status": "accepted", "result_urls": [],
+                             "created_at": now, "updated_at": now})
+    busy = client.post("/api/limited-qa/requests", json=submission(
+        facebook_account="Doc656", source_urls=["https://source.example/other"]))
+    assert busy.status_code == 409
+
+
+def test_a_failed_resend_of_a_repeated_press_is_reported(monkeypatch):
+    """N1: the buyer sees why the original is still not sent."""
+
+    class Down(StubClient):
+        def submit(self, payload):
+            raise limited_qa.LimitedQaUpstreamError("The automation is not reachable.", status_code=502,
+                                                    ambiguous=True)
+
+    _stub, client = _stubbed_client(monkeypatch)
+    original = _stored("unknown", facebook_account="Doc659")
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: Down())
+    again = client.post("/api/limited-qa/requests", json=submission(facebook_account="Doc659"))
+    assert again.status_code == 200 and again.json()["request_id"] == original["request_id"]
+    assert again.json()["resend_error"] == "The automation is not reachable."
+
+
+def test_requests_without_an_account_are_never_deduplicated(monkeypatch):
+    """D2: the standalone LP duplication page sends every submission (another country too)."""
+    stub, client = _stubbed_client(monkeypatch)
+    chile = client.post("/api/limited-qa/requests", json=submission(country="Chile"))
+    assert chile.status_code == 202
+    peru = client.post("/api/limited-qa/requests", json=submission(country="Peru"))
+    assert peru.status_code == 202 and "duplicate_of_existing" not in peru.json()
+    assert len(stub.submissions) == 2

@@ -8,6 +8,7 @@ explicit and the webhook URL has the expected random ``acm-dev-`` path.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import os
 import re
 import threading
@@ -360,9 +361,33 @@ def _load_unlocked() -> list[dict[str, Any]]:
     return [row for row in (rows or []) if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 
 
+#: ACL-3073 review D1: a submit takes at most ~40 s. A record still ``accepted`` with no answer
+#: from the automation (no ``sent_at``, no Jira issue) after this long never reached it — the app
+#: stopped mid-submit, the handler was cancelled, an unexpected error. It is shown as ``unknown``:
+#: it does not hold the account, a repeated press or Retry sends it under its own ID.
+UNSENT_AFTER_S = 120
+
+
+def _expire_unsent(row: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    if (row.get("status") != "accepted" or row.get("sent_at") or row.get("jira_issue_key")):
+        return row
+    try:
+        stamp = datetime.fromisoformat(str(row.get("updated_at") or row.get("created_at") or ""))
+    except ValueError:
+        stamp = None
+    now = now or datetime.now(timezone.utc)
+    if stamp is not None and stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    if stamp is not None and (now - stamp).total_seconds() < UNSENT_AFTER_S:
+        return row
+    return {**row, "status": "unknown", "terminal": False,
+            "error": row.get("error") or "The automation did not confirm this request. Press Retry to send it again."}
+
+
 def list_requests() -> list[dict[str, Any]]:
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
+    rows = [_expire_unsent(row) for row in rows]
     return sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
 
 
@@ -424,8 +449,11 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     account = _account_key(safe.get("facebook_account"))
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
+        # Only a request for a named account can be a repeated press: without an account
+        # (the standalone LP duplication page) every submission is sent (review D2).
         same_account = sorted(
-            (row for row in rows if _account_key(row.get("facebook_account")) == account),
+            (_expire_unsent(row) for row in rows
+             if account and _account_key(row.get("facebook_account")) == account),
             key=lambda row: str(row.get("created_at") or ""), reverse=True)
         original = next((row for row in same_account
                          if row.get("status") != "failed" and _same_copy(row, safe)), None)
@@ -436,7 +464,7 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         # polled again after a newer press) cannot block the account for good. An
         # ``unknown`` request (no answer from the automation) does not hold the account
         # either: it may stay so for days and has its own Retry.
-        if account and same_account and str(same_account[0].get("status") or "") in _ACTIVE:
+        if same_account and str(same_account[0].get("status") or "") in _ACTIVE:
             raise LimitedQaBusyError("A request for this account is in progress. Wait until it finishes.")
         _store_unlocked(rows, safe)
     return safe, False

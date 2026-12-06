@@ -362,3 +362,97 @@ def test_already_sent_keeps_the_panel_on_the_original_acl3073():
         assert page.locator("[data-lqa-go]").is_disabled()
         assert state["polled"] and set(state["polled"]) == {orig}
         browser.close()
+
+
+def _panel_page(sync_api, pw, route, scripts=("account_limited_qa.js",)):
+    try:
+        browser = pw.chromium.launch()
+    except sync_api.Error as exc:
+        pytest.skip(f"no browser: {exc}")
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", route)
+    page.goto("http://acl.test/")
+    page.set_content(f"<style>{CSS}</style><div>{ROW}</div>")
+    for name in scripts:
+        page.add_script_tag(content=(ROOT / "src/web/static" / name).read_text(encoding="utf-8"))
+    return browser, page, errors
+
+
+def test_newer_running_request_keeps_the_button_waiting_and_failures_are_shown_acl3073():
+    """Review N1/N3/N4 + N6: the row's scripts together; focused older original while a newer
+    request runs; a failed resend is shown; a failed read keeps polling."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    orig, newer = str(uuid.uuid4()), str(uuid.uuid4())
+    base = {"target_domain": "root.example", "country": "Chile", "facebook_account": "Demo",
+            "requester_id": "Dan Dicker", "result_items": [], "result_urls": []}
+    original = {**base, "request_id": orig, "status": "unknown", "jira_issue_key": "MAR-1",
+                "created_at": "2026-12-06T07:57:00+00:00"}
+    running = {**base, "request_id": newer, "status": "running", "jira_issue_key": "MAR-2",
+               "created_at": "2026-12-06T07:59:00+00:00"}
+    # another tab/machine started a newer request after this panel was painted
+    state = {"list_fail": False, "lists": 0, "polled": [], "posted": False}
+
+    def route(r):
+        url, method = r.request.url, r.request.method
+        body, status = {}, 200
+        if url.endswith("/api/buyers"):
+            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+        elif url.endswith("/api/limited-qa/requests") and method == "POST":
+            state["posted"] = True
+            body = {**original, "duplicate_of_existing": True, "resend_error": "The automation is not reachable."}
+        elif url.endswith("/api/limited-qa/requests"):
+            state["lists"] += 1
+            if state["list_fail"]:
+                body, status = {"error": "Temporarily unavailable."}, 503
+            else:
+                body = {"requests": [running, original] if state["posted"] else [original]}
+        elif "/api/limited-qa/requests/" in url:
+            state["polled"].append(url.rsplit("/", 1)[1])
+            body = running if url.endswith(newer) else original
+        elif "/api/keitaro/domains" in url:
+            body = {"domains": []}
+        elif "/api/account-landings" in url:
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": ""}]}
+        elif url == "http://acl.test/":
+            return r.fulfill(content_type="text/html", body="<html></html>")
+        r.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, route,
+                                            scripts=("account_landings.js", "account_limited_qa.js"))
+        page.clock.install()
+
+        def until(js, *, step_ms=100, tries=100):
+            # the page's clock is fake: advance it while waiting, never sleep on real timers
+            for _ in range(tries):
+                if page.evaluate(js):
+                    return
+                page.clock.run_for(step_ms)
+                page.wait_for_timeout(20)
+            raise AssertionError(f"not reached: {js}")
+
+        page.get_by_role("button", name="Generate").click()
+        until("document.querySelector('[data-lqa-result]').innerText.startsWith('Needs attention')")
+        page.click("[data-lqa-go]")
+        until("document.querySelector('[data-lqa-msg]').textContent.includes('could not be resent')")
+        assert page.locator("[data-lqa-msg]").evaluate("e => e.classList.contains('cb-lqa-bad')")
+        until("document.querySelector('[data-lqa-result]').innerText.includes('Newer request')")
+        result = page.locator("[data-lqa-result]").inner_text()
+        assert result.startswith("Needs attention") and "In progress" in result
+        assert page.locator("[data-lqa-go]").is_disabled()  # the newer request still holds the account
+        assert newer in state["polled"]
+        # a failed list read does not stop polling
+        state["list_fail"] = True
+        before = state["lists"]
+        page.clock.run_for(21000)
+        until(f"true")
+        page.clock.run_for(21000)
+        until("true")
+        state["list_fail"] = False
+        page.clock.run_for(21000)
+        until("document.querySelector('[data-lqa-result]').innerText.includes('Newer request')")
+        assert state["lists"] >= before + 3
+        assert not errors, errors
+        browser.close()
