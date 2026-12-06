@@ -536,10 +536,10 @@ def test_a_repeat_after_the_start_passed_reuses_the_campaign_without_a_new_name(
     plan = _plan(_life(tmp_path))
     again = _creator(meta, now=later).run(plan)
     assert again.error == "" and again.published_as == plan.name, again.error
-    # новый (не найденный) набор со стартом прошлого дня по-прежнему отказ
-    # (старт ТОГО ЖЕ дня, уже прошедший, ACL-2465 сдвигает вперёд - см. test_acl1448)
+    # ACL-3044: новый (не найденный) набор со стартом прошлого дня сдвигается вперёд с заметкой, не отказ
     fresh = _run(ZoneMeta(), _life(tmp_path), now=datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc))
-    assert "not in the future" in fresh.error
+    assert fresh.error == "", fresh.error
+    assert any("2026-10-20 09:00" in w and "had passed; moved to 08:15" in w for w in fresh.warnings), fresh.warnings
     # конец в прошлом отказ и для найденного набора
     after_end = datetime(2026, 10, 26, tzinfo=timezone.utc)
     assert "end time" in _creator(meta, now=after_end).run(_plan(_life(tmp_path))).error
@@ -620,13 +620,14 @@ def test_the_move_is_visible_in_the_check_plan_and_in_the_run_result(tmp_path):
     assert run.error == "" and any("moved to 09:45" in w for w in run.warnings)
 
 
-def test_a_real_daily_plan_with_a_passed_start_is_not_moved(tmp_path):
+def test_a_daily_plan_with_a_passed_start_is_moved(tmp_path):
+    # ACL-3044: Daily (пояс кабинета) тоже сдвигается, а не отказ.
     d = _draft(tmp_path, ads=1)
     d.ad_sets[0].start_time = "2026-10-20T09:00"
     plan = _plan(d)
     out = _creator(ZoneMeta(), now=_at(9, 30)).plan_only(plan)
-    assert plan.ad_sets[0].start_time == "2026-10-20T09:00"
-    assert "not in the future" in out.error and not any("moved to" in w for w in out.warnings)
+    assert plan.ad_sets[0].start_time == "2026-10-20T09:45"
+    assert out.error == "" and any("moved to 09:45" in w for w in out.warnings)
 
 
 def test_a_repeat_of_a_moved_start_reuses_the_campaign_without_copy_1(tmp_path):

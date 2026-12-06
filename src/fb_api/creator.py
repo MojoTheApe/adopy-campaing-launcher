@@ -49,6 +49,7 @@ from src.fb_api import instagram as _ig
 from src.fb_api import page_backed_ui as _pbu
 from src.fb_api import write_policy as _wpol
 from src.fb_api import team_time as _tt
+from src.fb_api import preflight_rules as _pf
 
 from src.fb_api import creative_recovery as _cr
 from src.fb_api import image_convert as _imgconv
@@ -1935,6 +1936,8 @@ class Outcome:
     copy_number: int = 0
     #: ACL-1856: сводка журнала операции (id, состояния этапов, подтверждённые id); пусто без журнала.
     operation: dict = field(default_factory=dict)
+    #: ACL-3044: a passed start was moved forward in this run (the note is in `warnings`); the Check plan cache skips it.
+    start_moved: bool = False
 
     @property
     def mismatches(self) -> list[dict]:
@@ -4535,9 +4538,10 @@ class CampaignCreator:
     def _end_dt(self, ad_set: AdSetPlan) -> datetime:
         return self._local_dt(ad_set, ad_set.end_time, "end")
 
-    #: ACL-2465: запас до старта, сдвинутого «на сейчас» (запись в Meta ещё идёт), и шаг округления.
-    TODAY_START_MARGIN = timedelta(minutes=5)
-    TODAY_START_STEP_MIN = 15
+    #: ACL-2465/ACL-3044: запас до старта, сдвинутого «на сейчас» (запись в Meta ещё идёт), и шаг округления.
+    #: Числа общие с клиентскими правилами и страницей (`preflight_rules.START_MOVE_*`).
+    TODAY_START_MARGIN = timedelta(minutes=_pf.START_MOVE_MARGIN_MIN)
+    TODAY_START_STEP_MIN = _pf.START_MOVE_STEP_MIN
 
     def _moved_start(self, local_now: datetime, now: datetime) -> datetime:
         """Ближайшая четверть часа не раньше now + 5 минут (секунды округляются вверх; расчёт в UTC)."""
@@ -4547,56 +4551,68 @@ class CampaignCreator:
         t += timedelta(minutes=(-t.minute) % self.TODAY_START_STEP_MIN)
         return t.astimezone(local_now.tzinfo)
 
-    def _move_passed_start_of_today(self, ad_set: AdSetPlan) -> None:
-        """Lifetime с первым днём «сегодня»: прошедший час старта сдвигается вперёд, а не стопорит публикацию.
+    def _effective_start_dt(self, ad_set: AdSetPlan) -> datetime:
+        """Старт, с которым набор уйдёт в Meta: введённый, если он ещё впереди, иначе сдвинутый (ACL-3044).
 
-        ACL-2465: форма задаёт старт сегодняшнего дня как «следующий целый час», а задание может ждать
-        очереди (процессор, память) дольше - 17:51 отправлено со стартом 18:00, проверено в 18:06.
-        Старт того же дня (по поясу команды), уже прошедший, становится ближайшей четвертью часа
-        не раньше чем через 5 минут. Старт прошлых дней по-прежнему отказ; Daily не трогается.
+        Чистая функция: план не меняется. Нужна сроку Lifetime (`lifetime_days`, `budget_floor_problem`),
+        чтобы минимум бюджета считался по оставшемуся сроку, а не по раздутому прошедшему.
+        """
+        start, now = self._start_dt(ad_set), self.now()
+        if start > now:
+            return start
+        return self._moved_start(now.astimezone(start.tzinfo), now)
+
+    @staticmethod
+    def _wall(value: str, other: str) -> str:
+        """«HH:MM» при той же дате, что у `other`, иначе «YYYY-MM-DD HH:MM» (тексты сдвига)."""
+        return value[-5:] if value[:10] == other[:10] else value.replace("T", " ")
+
+    def _move_passed_start(self, ad_set: AdSetPlan) -> None:
+        """Прошедший старт набора сдвигается вперёд, а не стопорит публикацию (ACL-2465, ACL-3044).
+
+        Daily (пояс кабинета) и Lifetime (пояс команды), сегодняшний или любой прошлый день: старт,
+        который уже наступил, становится ближайшей четвертью часа не раньше чем через 5 минут.
         Сдвиг виден человеку (`_start_move_notes`), а повторный запуск сверяет такой старт мягко
         (`_moved_start_matches`): в плане остаётся исходный старт, в Meta уже сдвинутый.
+        Неизвестный пояс кабинета у Daily по-прежнему отказ (`_local_dt`).
         """
-        if not ad_set.time_zone or not ad_set.end_time:
-            return
         start, now = self._start_dt(ad_set), self.now()
         if start > now:
             return
-        local_now = now.astimezone(start.tzinfo)
-        if start.date() != local_now.date():
-            return
-        nxt = self._moved_start(local_now, now)
-        new = nxt.strftime("%Y-%m-%dT%H:%M")
-        log.info("ACL-2465: ad set %r start %s (%s) has passed; moved to %s", ad_set.name,
-                 ad_set.start_time, ad_set.time_zone, new)
+        nxt = self._moved_start(now.astimezone(start.tzinfo), now)
+        new, old = nxt.strftime("%Y-%m-%dT%H:%M"), ad_set.start_time
+        log.info("ACL-3044: ad set %r start %s (%s) has passed; moved to %s", ad_set.name,
+                 old, self._zone_note(ad_set), new)
         if not hasattr(self, "_start_move_notes"):
             self._start_move_notes = []
         self._start_move_notes.append(
-            f"Ad set {ad_set.name!r}: the start {ad_set.start_time[-5:]} ({self._zone_note(ad_set)}) had passed "
-            f"while the job waited in the queue; moved to {new[-5:]}"
-            + ("" if new[:10] == ad_set.start_time[:10] else f" on {new[:10]}") + ".")
+            f"Ad set {ad_set.name!r}: the start {self._wall(old, new)} ({self._zone_note(ad_set)}) had passed; "
+            f"moved to {new[-5:]}" + ("" if new[:10] == old[:10] else f" on {new[:10]}") + ".")
         if not hasattr(self, "_moved_from"):
             self._moved_from = {}
-        self._moved_from[id(ad_set)] = ad_set.start_time[-5:]
+        self._moved_from[id(ad_set)] = old
         ad_set.start_time = new
 
     def _drain_start_move_notes(self, out: Outcome) -> None:
-        """Сдвиг старта - в предупреждения результата (запуск и Check plan)."""
-        for note in getattr(self, "_start_move_notes", []):
+        """Сдвиг старта - в предупреждения результата (запуск и Check plan); `start_moved` - для кэша."""
+        notes = getattr(self, "_start_move_notes", [])
+        for note in notes:
             if note not in out.warnings:
                 out.warnings.append(note)
+        if notes:
+            out.start_moved = True
         self._start_move_notes = []
 
     def _moved_start_matches(self, ad_set: AdSetPlan, meta_start: Any) -> bool:
-        """Старт набора в Meta - это сдвинутый (ACL-2465) старт плана при повторе/продолжении?
+        """Старт набора в Meta - это сдвинутый (ACL-2465, ACL-3044) старт плана при повторе/продолжении?
 
-        Первый запуск сдвинул прошедший старт сегодняшнего дня, Meta хранит сдвинутый, а билдер
-        отдаёт прежний. Совпадением считается, только если ВСЁ верно: Lifetime в поясе команды;
-        старт плана уже прошёл; старт Meta не раньше старта плана; он в тот же день пояса команды
-        либо в первые минуты следующего (сдвиг через полночь); и не дальше, чем сдвиг мог уйти от
-        «сейчас». Будущий старт плана и любая другая правка сравниваются строго.
+        Первый запуск сдвинул прошедший старт, Meta хранит сдвинутый, а билдер отдаёт прежний.
+        Совпадением считается, только если ВСЁ верно: старт плана уже прошёл; старт Meta не раньше
+        старта плана; не дальше, чем сдвиг мог уйти от «сейчас» (now + 5 + 15 минут); и ровно на
+        границе четверти часа (так его ставит сдвиг). Daily и Lifetime, любой прошлый день.
+        Будущий старт плана и любая другая правка сравниваются строго.
         """
-        if not ad_set.time_zone or not ad_set.end_time or not ad_set.start_time:
+        if not ad_set.start_time:
             return False
         try:
             plan_start = self._start_dt(ad_set)
@@ -4608,12 +4624,8 @@ class CampaignCreator:
             return False
         if got > now + self.TODAY_START_MARGIN + timedelta(minutes=self.TODAY_START_STEP_MIN):
             return False
-        gl = got.astimezone(plan_start.tzinfo)
-        day = plan_start.date()
-        if gl.date() == day:
-            return True
-        return gl.date() == day + timedelta(days=1) and gl.hour == 0 and gl.minute <= (
-            self.TODAY_START_MARGIN.seconds // 60 + self.TODAY_START_STEP_MIN)
+        utc = got.astimezone(timezone.utc)
+        return utc.minute % self.TODAY_START_STEP_MIN == 0 and utc.second == 0
 
     def start_iso(self, ad_set: AdSetPlan) -> str:
         """«2026-10-20T10:00:00+0200» - с явным смещением кабинета (Graph: ISO 8601)."""
@@ -4679,7 +4691,8 @@ class CampaignCreator:
 
     def lifetime_days(self, plan: CampaignPlan) -> int | None:
         """Число суток срока (вверх) по самому короткому набору; нет сроков - None (ACL-1443)."""
-        spans = [(self._end_dt(s) - self._start_dt(s)).total_seconds()
+        # ACL-3044: срок - от старта, с которым набор уйдёт в Meta (прошедший сдвигается вперёд).
+        spans = [(self._end_dt(s) - self._effective_start_dt(s)).total_seconds()
                  for s in plan.ad_sets if s.start_time and s.end_time]
         return max(1, math.ceil(min(spans) / 86400)) if spans else None
 
@@ -4690,7 +4703,7 @@ class CampaignCreator:
         бюджет меньше `min_daily_budget` x часы / 24, округлённого вверх в мелких единицах.
         """
         minimum = self.facts.min_daily_budget
-        spans = [(self._end_dt(s) - self._start_dt(s)).total_seconds()
+        spans = [(self._end_dt(s) - self._effective_start_dt(s)).total_seconds()
                  for s in plan.ad_sets if s.start_time and s.end_time]
         if not plan.lifetime or not minimum or not spans:
             return ""
@@ -5875,6 +5888,15 @@ class CampaignCreator:
                 raise PlanError(f"{what}: {exc}") from exc
 
         ok("campaigns", self.campaign_params(plan), "campaign")
+        found = list(found_sets or [])
+        if not early:
+            # ACL-3044: прошедший старт нового набора (Daily или Lifetime, любой день) сдвигается вперёд
+            # ДО минимума бюджета: срок Lifetime считается от старта, с которым набор уйдёт в Meta.
+            # Набор из прошлого прогона (`reused`) уже стартовал: его старт не трогается и не проверяется.
+            # `early` - вызов до поиска по имени (found_sets ещё неизвестны): сдвинет поздний вызов.
+            for pos, ad_set in enumerate(plan.ad_sets):
+                if ad_set.start_time and not (pos < len(found) and found[pos]):
+                    self._move_passed_start(ad_set)
         floor = self.budget_floor_problem(plan)
         if floor:
             raise PlanError(floor)
@@ -5889,26 +5911,24 @@ class CampaignCreator:
                                               _ft.form_params(tpl), None, plan.page_id)
                     except _wp.WriteRefused as exc:
                         raise PlanError(f"form {tpl['name']!r}: {exc}") from exc
-        found = list(found_sets or [])
         for pos, (ad_set, targeting) in enumerate(zip(plan.ad_sets, targetings)):
-            # Набор из прошлого прогона уже стартовал: его старт в прошлом - не причина отказа.
-            # `early` - вызов до поиска по имени (found_sets ещё неизвестны): старт проверит поздний вызов.
             reused = pos < len(found) and bool(found[pos])
-            if ad_set.start_time and not early and not reused:
-                self._move_passed_start_of_today(ad_set)
             if ad_set.start_time and not early and not reused and self._start_dt(ad_set) <= self.now():
+                # Страховка: прошедший старт уже сдвинут выше (ACL-3044), сюда не доходит.
                 raise PlanError(f"Ad set {ad_set.name!r}: the start time {ad_set.start_time} "
                                 f"({self._zone_note(ad_set)}) is not in the future")
             if ad_set.end_time:
-                # ACL-1443: конец позже старта по настоящим моментам (смещения на свои даты) и в будущем.
-                if ad_set.start_time and self._end_dt(ad_set) <= self._start_dt(ad_set):
-                    was = getattr(self, "_moved_from", {}).get(id(ad_set), "")
-                    moved = f" (moved from {was} because it had passed)" if was else ""
-                    raise PlanError(f"Ad set {ad_set.name!r}: the end time {ad_set.end_time} must be "
-                                    f"after the start time {ad_set.start_time}{moved} ({self._zone_note(ad_set)})")
+                # ACL-1443: конец в будущем и позже старта по настоящим моментам (смещения на свои даты).
+                # Конец в прошлом всегда называется так (ACL-3044, R7), даже если старт сдвинут за него.
                 if self._end_dt(ad_set) <= self.now():
                     raise PlanError(f"Ad set {ad_set.name!r}: the end time {ad_set.end_time} "
                                     f"({self._zone_note(ad_set)}) is not in the future")
+                if ad_set.start_time and self._end_dt(ad_set) <= self._start_dt(ad_set):
+                    was = getattr(self, "_moved_from", {}).get(id(ad_set), "")
+                    moved = (f" (moved from {self._wall(was, ad_set.start_time)} because it had passed)"
+                             if was else "")
+                    raise PlanError(f"Ad set {ad_set.name!r}: the end time {ad_set.end_time} must be "
+                                    f"after the start time {ad_set.start_time}{moved} ({self._zone_note(ad_set)})")
             ok("adsets", self.adset_params(plan, ad_set, "0", targeting), f"ad set {ad_set.name!r}")
             if needs_manual_page(plan):
                 continue  # No creative/ad write is planned until a Page is available.
@@ -6266,6 +6286,8 @@ class CampaignCreator:
                 choice = NameChoice(plan, None, [None] * len(plan.ad_sets), n, choice.earlier + 1)
                 out.published_as, out.copy_number, existing_id = plan.name, n, ""
                 self._check_planned(plan, targetings, choice.found_sets)
+                # ACL-3044: a move of the copy plan's start keeps its note (and `start_moved`).
+                self._drain_start_move_notes(out)
                 self._save_name_receipt(out, requested, choice)
                 if isinstance(sw, _AliveUnknown):
                     out.warnings.append(MSG_CONTINUED_AS_COPY.format(name=plan.name))
@@ -6319,6 +6341,8 @@ class CampaignCreator:
                     out.published_as, out.copy_number = plan.name, n
                     found_sets = choice.found_sets
                     self._check_planned(plan, targetings, found_sets)
+                    # ACL-3044: a move of the copy plan's start keeps its note (and `start_moved`).
+                    self._drain_start_move_notes(out)
                     self._save_name_receipt(out, requested, choice)
                     try:
                         self._op = self.journal.supersede(self._op, request_id=self.request_key)

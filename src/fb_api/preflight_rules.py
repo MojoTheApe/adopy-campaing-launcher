@@ -52,6 +52,10 @@ DEFAULT_OBJECTIVE = "leads"
 #: Версия iOS/Android: «14» или «14.0»; старт набора: «YYYY-MM-DDTHH:MM» (ACL-1767).
 _OS_MIN_RE = r"^[0-9]{1,2}(\.[0-9]{1,2})?$"
 _START_RE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$"
+#: ACL-3044 (from ACL-2465): a start that has passed moves to the next quarter hour at least 5 minutes ahead.
+#: One pair of numbers for the server (`creator._moved_start`), this module and the page (`consts`).
+START_MOVE_MARGIN_MIN = 5
+START_MOVE_STEP_MIN = 15
 
 #: Минимальный дневной бюджет Meta по валюте кабинета, в единицах валюты (не в центах).
 #: Meta не публикует полной таблицы по валютам (Marketing API: «bid and budget are at the
