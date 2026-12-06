@@ -6,6 +6,9 @@ account as `FacebookMKTOBFM034` and showed "Account not in ad_account_map.csv".
 from __future__ import annotations
 
 import csv
+import re
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -208,3 +211,69 @@ def test_two_rule_equal_rows_without_an_own_row_are_never_written(tmp_path, monk
     monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
     assert web_app._save_link_to_machine_map("FacebookMKTOBFM034", "https://t.example/new") is False
     assert path.read_bytes() == before
+
+
+# ── P2 (owner: «Да, оба»): Check plan stops a conflicting account; map-patch refuses a different act ──
+
+_CONFLICT = [{"account_name": "KLD_BFM_021", "ad_account_id": "act_1234567890", "profile_id": "p21"},
+             {"account_name": "FacebookMKTOBFM021", "ad_account_id": "act_1234567890123456", "profile_id": "p21"}]
+
+
+@pytest.mark.parametrize("label", ["FacebookMKTOBFM021", "KLD_BFM_021", "FacebookMKTOBFM021 EC"])
+def test_check_plan_marks_only_the_conflicting_account_not_ready(tmp_path, monkeypatch, label):
+    from src.analysis_agent import account_spend
+    from src.web import publish_api
+
+    path = _map(tmp_path, _CONFLICT)
+    monkeypatch.setattr(publish_api, "get_ad_account_map_path", lambda: str(path), raising=False)
+    monkeypatch.setenv("ACL_AD_ACCOUNT_MAP", str(path))
+    import config.paths as cp
+    monkeypatch.setattr(cp, "get_ad_account_map_path", lambda: str(path))
+    monkeypatch.setattr(publish_api, "build_drafts", lambda *a, **k: pytest.fail("no drafts for a conflict"))
+    monkeypatch.setattr(account_spend, "serialized_browser",
+                        lambda **k: pytest.fail("the profile must not be opened"))
+    out = publish_api.check_plan([{"name": "c1"}], account_label=label, country="Ecuador")
+    assert out["error_kind"] == "account" and out["results"] == []
+    audit = out["account_audit"]
+    assert audit["rule"] == "account_identity" and audit["status"] == "error"
+    assert re.search(r"act_1234567890[^0-9]", audit["detail"]) and "act_1234567890123456" in audit["detail"]
+    assert out["error"] == audit["detail"]
+    # the page after a reload shows the same verdict
+    cached = publish_api.cached_plan([{"name": "c1"}], account_label=label, country="Ecuador")
+    assert cached["account_audit"] == audit and cached["error_kind"] == "account"
+
+
+def test_check_plan_rule_is_in_the_shared_table():
+    from src.fb_api import preflight_rules as pf
+
+    rule = next(r for r in pf.RULES if r["id"] == "account_identity")
+    assert rule["severity"] == pf.ERROR and rule["side"] == "server" and rule["applies"] == "always"
+    assert pf.JSON_PATH.read_text(encoding="utf-8") == pf.export_json()
+    page = (Path(__file__).resolve().parent.parent / "src/web/templates/report.html").read_text(encoding="utf-8")
+    # the account verdict lands on its own rule row, not always on account_active
+    assert "server[opts.accountAudit.rule || 'account_active'] = opts.accountAudit" in page
+
+
+@pytest.mark.parametrize("label", ["FacebookMKTOBFM034", "FacebookMKTOBFM034 EC"])
+def test_map_patch_refuses_another_ad_account_under_the_other_name(tmp_path, monkeypatch, label):
+    from fastapi.testclient import TestClient
+    from src.web import app as web_app
+
+    path = _map(tmp_path, [{"account_name": "KLD_BFM_034", "ad_account_id": "act_1234567890",
+                            "profile_id": "p34", "folder_id": "f1"}])
+    before = path.read_bytes()
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    r = client.post("/account-map-patch", json={"account_name": label, "ad_account_id": "1234567890123456",
+                                                 "profile_id": "p34", "folder_id": "f1"})
+    assert r.status_code == 409, r.text
+    err = r.json()["error"]
+    for part in ("KLD_BFM_034", label.split()[0], "act_1234567890123456"):
+        assert part in err, part
+    assert re.search(r"act_1234567890[^0-9]", err)
+    assert path.read_bytes() == before
+    # the same ad account under the other name still saves onto the row
+    ok = client.post("/account-map-patch", json={"account_name": label, "ad_account_id": "1234567890",
+                                                  "profile_id": "p34b", "folder_id": "f1"})
+    assert ok.status_code == 200 and ok.json()["ok"]

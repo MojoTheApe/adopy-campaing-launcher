@@ -103,6 +103,24 @@ def _resolve_entry(account_label: str):
     return resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), account_label)
 
 
+def _account_map_conflict(account_label: str) -> str:
+    """ACL-3075: the account's map rows (two names, one account) name different ad accounts — or ""."""
+    from config.paths import get_ad_account_map_path
+    from src.meta_campaign_agent.ad_account_map import alias_conflict, load_ad_account_map
+
+    try:
+        return alias_conflict(load_ad_account_map(get_ad_account_map_path()), account_label)
+    except Exception:  # noqa: BLE001 - an unreadable map is reported by the read itself
+        return ""
+
+
+def _conflict_answer(account_label: str, conflict: str) -> dict[str, Any]:
+    """Not ready for this account only; the profile is not opened and no cached row is shown."""
+    return {"account": account_label, "results": [], "dry_run": True, "error": conflict, "error_kind": "account",
+            "account_audit": {"rule": "account_identity", "status": "error", "detail": conflict, "ads": []},
+            "connection_code": ""}
+
+
 def _open_profile(profile_id: str, folder_id: str, instance: str):
     from src.fb_api import profile as _fb_profile
 
@@ -1378,6 +1396,9 @@ def _stamp_review_fp(rows: list[dict[str, Any]], drafts: list[Any]) -> list[dict
 def _check_plan_once(slots: list[dict[str, Any]], *, account_label: str, country: str,
                      force: bool = False) -> dict[str, Any]:
     """Одна проверка: профиль → чтение → ответ."""
+    conflict = _account_map_conflict(account_label)   # ACL-3075: before any profile or Meta read
+    if conflict:
+        return _conflict_answer(account_label, conflict)
     from src.analysis_agent import account_spend as _as
     from src.analysis_agent import account_spend_api as _api
 
@@ -1482,6 +1503,9 @@ def cached_plan(slots: list[dict[str, Any]], *, account_label: str, country: str
 
     empty = {"account": account_label, "results": [], "dry_run": True, "error": "", "error_kind": "",
              "account_audit": None}
+    conflict = _account_map_conflict(account_label)
+    if conflict:
+        return _conflict_answer(account_label, conflict)
     if not _pc.enabled():
         return empty
     try:

@@ -5429,6 +5429,17 @@ async def account_map_patch(request: Request) -> JSONResponse:
                 )
             # ACL-3015: the same ad account number may sit in several rows (an account whose
             # Multilogin profile was replaced keeps its cabinet), so there is no duplicate check.
+            # ACL-3075 (owner): another ad account under the account's OTHER name is the "two names
+            # disagree" case — refused, never written over the row silently.
+            row_act = (rows[existing_idx].get("ad_account_id") or "").strip() if via_alias else ""
+            row_act = normalise_ad_account_id(row_act) or row_act
+            if row_act and row_act != act:
+                return JSONResponse(
+                    {"ok": False, "conflict": True,
+                     "error": (f"{account_name.split()[0]} and {new_row.get('account_name')} are one account in the "
+                               f"account map, which already has {row_act}; {act} was not saved. Use the ad account "
+                               f"of {new_row.get('account_name')}, or change it on that row.")},
+                    status_code=409)
             new_row["ad_account_id"] = act
 
         if existing_idx is not None:
