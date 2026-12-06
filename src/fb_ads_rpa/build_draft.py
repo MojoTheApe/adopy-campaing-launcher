@@ -63,7 +63,7 @@ def _typed_texts_of(slot: dict[str, Any]) -> dict | None:
         return None
 
     def strings(key: str) -> list[str]:
-        return [str(x).strip() for x in (raw.get(key) or []) if str(x).strip()]
+        return [str(x).strip() for x in (raw.get(key) or []) if x is not None and str(x).strip()]
 
     return {"name": str(raw.get("name") or "").strip(), "bodies": strings("bodies"),
             "headlines": strings("headlines"), "descriptions": strings("descriptions")}

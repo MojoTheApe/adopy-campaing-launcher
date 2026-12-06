@@ -195,12 +195,17 @@ def test_duplicate_ad_copies_typed_texts(page):
     page.wait_for_timeout(150)
     copy = _row(page, 1)
     assert copy.evaluate("r => cbTextMode(r)") == "typed"
-    assert _values(copy, "body") == ["Body one"] and _values(copy, "head") == ["H1", "H2"]
-    assert _values(copy, "desc") == ["D1"]
+    assert _values(copy, "body") == ["Body one"]
+    # The copy is Ad 2: its own headline/description fields are copied but hidden and not sent (Ad 1 sets them).
+    own = copy.evaluate("""r => Array.from(r.querySelectorAll('.cb-typed-own .cb-typed-input')).map(
+      i => [i.value, i.disabled]).filter(([v]) => v)""")
+    assert own == [["H1", True], ["H2", True], ["D1", True]]
+    assert _values(copy, "head") == [] and _values(copy, "desc") == []
     assert copy.locator(".cb-typed-name").input_value() == "Own name"
     assert copy.locator(".cb-typed-name").get_attribute("data-auto") == "0"
     entries = dict(_form_entries(page))
-    assert entries["camp_0_ad_1_text_mode"] == "typed" and entries["camp_0_ad_1_thead2"] == "H2"
+    assert entries["camp_0_ad_1_text_mode"] == "typed" and entries["camp_0_ad_1_tbody1"] == "Body one"
+    assert not [k for k in entries if k.startswith("camp_0_ad_1_t") and ("head" in k or "desc" in k)], entries
 
 
 def test_rpa_backend_disables_type_mode_with_a_reason(page):
@@ -397,16 +402,47 @@ def test_the_typed_field_names_never_end_like_the_library_ones():
 
 
 PLACEMENT_CASES = [
-    ("", False, True),
-    ({"mode": "advantage_plus"}, False, True),
-    ({"mode": "manual", "facebook_positions": ["feed"], "instagram_positions": ["stream"]}, True, False),
-    ({"mode": "manual", "facebook_positions": ["story"], "instagram_positions": ["story", "reels"]}, True, True),
-    ({"mode": "manual", "facebook_positions": ["feed", "story"], "instagram_positions": []}, False, True),
+    ("", False),
+    ({"mode": "advantage_plus"}, False),
+    ({"mode": "manual", "facebook_positions": ["feed"], "instagram_positions": ["stream"]}, True),
+    ({"mode": "manual", "facebook_positions": ["story"], "instagram_positions": ["story", "reels"]}, True),
+    ({"mode": "manual", "facebook_positions": ["feed", "story"], "instagram_positions": []}, False),
 ]
 
 
-def test_page_placement_helpers_match_the_creator_groups(page):
-    """ACL-3080: `placement_one_group` / `placement_stories` of the Check plan input (Q3 BC-2, Q4)."""
-    raws = [c if isinstance(c, str) else json.dumps(c) for c, _o, _s in PLACEMENT_CASES]
-    got = page.evaluate("rs => rs.map(r => [cbPlacementOneGroup(r), cbPlacementStories(r)])", raws)
-    assert got == [[o, st] for _c, o, st in PLACEMENT_CASES]
+def test_page_placement_helper_matches_the_creator_groups(page):
+    """ACL-3080: `placement_one_group` of the Check plan input (Q3 BC-2) - same groups as `rule_positions`."""
+    from src.fb_api import creator as cr
+
+    raws = [c if isinstance(c, str) else json.dumps(c) for c, _o in PLACEMENT_CASES]
+    got = page.evaluate("rs => rs.map(r => cbPlacementOneGroup(r))", raws)
+    assert got == [o for _c, o in PLACEMENT_CASES]
+    for c, one_group in PLACEMENT_CASES:
+        if isinstance(c, dict) and c["mode"] == "manual":
+            feed, vert = cr.CampaignCreator.rule_positions(c)
+            assert (not feed or not vert) is one_group, c
+
+
+def test_ad_2_name_and_form_ignore_its_hidden_own_headlines(page):
+    """Review (silent-failure-hunter, 2026-12-06): a duplicated Ad 2 without a primary text must not take its
+    hidden headline for the ad name, and must not send it."""
+    _open_first(page, "ad")
+    _backend(page, "api")
+    row = _row(page)
+    _type_mode(row)
+    _fill(row, "body", 1, "Body one")
+    _fill(row, "head", 1, "Hidden headline")
+    row.locator(".cb-dup-ad-btn").click()
+    page.wait_for_timeout(150)
+    two = _row(page, 1)
+    two.locator(".cb-typed-list[data-kind='body'] .cb-typed-item[data-n='1'] .cb-typed-input").fill("")
+    page.wait_for_timeout(150)
+    assert two.locator(".cb-typed-name").input_value() == ""
+    assert "Hidden headline" not in two.locator("[data-typed-name-note]").inner_text()
+    entries = dict(_form_entries(page))
+    assert "Hidden headline" not in [v for k, v in entries.items() if k.startswith("camp_0_ad_1_")]
+    # A direct call without the Ad 1 row still knows Ad 1 (no flicker of the hidden lists).
+    two.evaluate("r => cbSyncTypedRows(r, true)")
+    assert two.get_attribute("data-typed-shared") == "1"
+    assert not two.locator(".cb-typed-list[data-kind='head']").is_visible()
+

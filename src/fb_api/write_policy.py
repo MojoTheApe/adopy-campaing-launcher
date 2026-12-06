@@ -287,7 +287,6 @@ ASSET_FEED_MAX_TEXTS = 5
 ASSET_FEED_TEXTS_WITH_RULES = 1
 #: Ключ набора, включающий Dynamic Creative: только значение True.
 DYNAMIC_KEY = "is_dynamic_creative"
-#: Тексты отказов (один источник для плана, предпроверки и страницы).
 #: ACL-2584: лента Instant Form с несколькими текстами - форма Ads Manager (HAR владельца 2026-11-11, вариант A2):
 #: `optimization_type: PLACEMENT`, ДВА правила площадок, ВСЕ тексты несут метку основного правила, первый ещё и метку
 #: вертикального (Stories/Reels/Status берут первый текст). Набор НЕ Dynamic Creative, поэтому объявлений в наборе

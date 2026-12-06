@@ -476,9 +476,9 @@
         "level": "ad",
         "sel": ".cb-adtitle-search"
       },
-      "hint": "Stories / Reels show only primary text 1 and headline 1; the other texts go to Feed placements",
+      "hint": "Stories / Reels show only primary text 1 and headline 1; the other texts go to Feed placements. With only Feed or only Stories / Reels placements selected, the ad goes with primary text 1, headline 1 and description 1",
       "id": "texts_stories_first",
-      "label": "Stories / Reels show the first texts",
+      "label": "Some placements show only the first texts",
       "severity": "warning",
       "side": "client",
       "topic": "creative",

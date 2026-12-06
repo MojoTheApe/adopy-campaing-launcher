@@ -289,3 +289,112 @@ def test_identical_vertical_copy_of_a_single_ad_is_still_refused(tmp_path):
     ad.vertical_filename, ad.vertical_path = copy_file.name, str(copy_file)
     out, _ = _run(FakeMeta(), d)
     assert "run as Dynamic Creative" in out.error
+
+
+# ───────────────────────── review follow-ups ─────────────────────────
+
+def _typed(ad, bodies=(), headlines=(), descriptions=()):
+    from tests.test_acl3080_typed_texts import _make_typed
+    _make_typed(ad, bodies=list(bodies), headlines=list(headlines), descriptions=list(descriptions))
+    ad.text_variants = []
+
+
+def test_typed_ad_1_with_three_headlines_publishes_both_ads_as_labelled_feeds(tmp_path):
+    """Ad 2 has one body but inherits three headlines (ACL-2406): both ads go as labelled feeds, readback ok."""
+    d = _draft(tmp_path, ads=2)
+    one, two = d.ad_sets[0].ads
+    _typed(one, bodies=["Body one", "Body two"], headlines=["H1", "H2", "H3"], descriptions=["D1"])
+    _typed(two, bodies=["Ad two body"])
+    meta = FakeMeta()
+    out, _ = _run(meta, d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    feeds = [c["asset_feed_spec"] for c in _objs(meta, "creative") if "asset_feed_spec" in c]
+    assert len(feeds) == 2
+    assert sorted(t["text"] for t in feeds[1]["titles"]) == ["H1", "H2", "H3"]
+    assert [b["text"] for b in feeds[1]["bodies"]] == ["Ad two body"]
+    assert "is_dynamic_creative" not in _objs(meta, "adset")[0]
+
+
+def test_typed_ad_1_without_headlines_blocks_ad_2_with_several_texts(tmp_path):
+    d = _draft(tmp_path, ads=2)
+    one, two = d.ad_sets[0].ads
+    _typed(one, bodies=["Body one"])
+    _typed(two, bodies=["a", "b"])
+    with pytest.raises(cr.PlanError, match="Ad 2: several texts in an ad set with several ads need a headline"):
+        cr.plan_from_draft(d)
+
+
+def test_both_ads_with_several_texts_publish_as_labelled_feeds(tmp_path):
+    d = _two_ads(tmp_path)
+    d.ad_sets[0].ads[1].text_variants = [{"name": "U", "body": "Second ad body 2", "headline": "Second head 2",
+                                          "description": ""}]
+    meta = FakeMeta()
+    out, _ = _run(meta, d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    assert len([c for c in _objs(meta, "creative") if "asset_feed_spec" in c]) == 2
+
+
+def test_one_file_labelled_video(tmp_path):
+    d = _draft(tmp_path, ads=2, video=True)       # the last ad is the video
+    d.ad_sets[0].ads[1].text_variants = [{"name": "T2", "body": "Body variant 2", "headline": "Head variant 2",
+                                          "description": ""}]
+    meta = FakeMeta()
+    meta.next_id = 100000  # numeric-ID contract of asset-feed videos
+    out, _ = _run(meta, d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    fs = next(c for c in _objs(meta, "creative") if "asset_feed_spec" in c)["asset_feed_spec"]
+    main, vert = wp.instant_labels("videos")
+    assert len(fs["videos"]) == 1 and _labels(fs["videos"][0]) == [main, vert]
+
+
+@pytest.mark.parametrize("placements", [
+    {"mode": "manual", "facebook_positions": ["feed", "story"], "instagram_positions": ["stream", "reels"]},
+    {"mode": "advantage_plus"},
+])
+def test_one_file_labelled_with_both_groups_or_advantage_plus(tmp_path, placements):
+    meta = FakeMeta()
+    out, _ = _run(meta, _two_ads(tmp_path, placements=placements))
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    rules = next(c for c in _objs(meta, "creative") if "asset_feed_spec" in c)["asset_feed_spec"][
+        "asset_customization_rules"]
+    assert rules[0]["customization_spec"] == {} and rules[1]["customization_spec"]
+
+
+def test_readback_flags_a_one_file_feed_that_lost_the_stories_label(tmp_path):
+    meta = FakeMeta()
+    original = meta.request
+
+    def request(*a, **kw):
+        for cre in _objs(meta, "creative"):
+            fs = cre.get("asset_feed_spec")
+            if fs and fs.get("images"):
+                fs["images"] = [{**fs["images"][0], "adlabels": [{"name": MAIN}]}]
+        return original(*a, **kw)
+
+    meta.request = request
+    out, _ = _run(meta, _two_ads(tmp_path))
+    assert not out.readback["ok"]
+    assert any("label" in str(m).lower() for m in out.mismatches), out.mismatches
+
+
+def test_reuse_refuses_split_rows_that_both_carry_only_the_main_label(tmp_path):
+    cre = _labelled_params(tmp_path)
+    row = {"id": "123", "account_id": ACT.removeprefix("act_"), **copy.deepcopy(cre)}
+    img = row["asset_feed_spec"]["images"][0]
+    row["asset_feed_spec"]["images"] = [{**img, "adlabels": [{"name": MAIN}]}, {**img, "adlabels": [{"name": MAIN}]}]
+    assert not rec.matches(ACT, cre, row)
+
+
+def test_write_policy_refuses_an_unlabelled_file_and_three_files(tmp_path):
+    cre = _labelled_params(tmp_path)
+    no_labels = copy.deepcopy(cre)
+    no_labels["asset_feed_spec"]["images"][0].pop("adlabels")
+    three = copy.deepcopy(cre)
+    img = three["asset_feed_spec"]["images"][0]
+    three["asset_feed_spec"]["images"] = [img, {**img, "hash": "a" * 32}, {**img, "hash": "b" * 32}]
+    for params in (no_labels, three):
+        with pytest.raises(wp.WriteRefused):
+            wp.check(ACT, "POST", f"/{ACT}/adcreatives", params)
+    out = _node_matrix([("acl3080_no_labels", no_labels, False, False, ""), ("acl3080_three", three, False, False, "")])
+    assert out["acl3080_no_labels"].get("error") == "write_refused"
+    assert out["acl3080_three"].get("error") == "write_refused"

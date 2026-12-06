@@ -8442,9 +8442,7 @@ window.cbPreflight = (function () {
       else if (id === 'texts_stories_first') out.push(perAd(id, inp, function (a, st) {
         /* ACL-3080 (Q4): зеркало preflight_rules._stories_first. */
         if (!['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; })) return false;
-        var vertical = !!s(a.vertical_file);
-        var labelled = vertical || (!st.placement_one_group && (destOf(st) === 'instant_form' || (st.ads || []).length > 1));
-        return labelled && (vertical || st.placement_stories !== false);
+        return !!s(a.vertical_file) || destOf(st) === 'instant_form' || (st.ads || []).length > 1;
       }, 'warning'));
       else if (id === 'primary_len') out.push(perAd(id, inp, function (a) { return s(a.body).length > C.max_primary_visible; }, 'warning'));
       else if (id === 'cta_allowed') {
@@ -10496,16 +10494,6 @@ window.cbTree = (function () {
     return !main || !vert;
   }
   window.cbPlacementOneGroup = placementOneGroup;
-  /* ACL-3080 (Q4): Stories / Reels в показе - Advantage+, выбор по умолчанию или ручные площадки с ними. */
-  function placementStories(raw) {
-    var p;
-    try { p = raw ? JSON.parse(raw) : null; } catch (e) { return true; }
-    if (!p || p.mode !== 'manual') return true;
-    return Object.keys(PF_VERTICAL).some(function (pl) {
-      return (p[pl + '_positions'] || []).some(function (x) { return PF_VERTICAL[pl].indexOf(x) !== -1; });
-    });
-  }
-  window.cbPlacementStories = placementStories;
 
   /* Вход аудита с карточки (то, что понимает evaluate_client / cbPreflight.evaluate).
      ACL-1768: поля уровня набора и объявления - по каждому набору (`ad_sets`). */
@@ -10571,8 +10559,7 @@ window.cbTree = (function () {
         os: val(sec, 'input[name$="_os"]').trim() || 'All', device: val(sec, '[name$="_device"]').trim(),
         os_min: val(sec, '[name$="_os_min"]').trim(), start_time: val(sec, '[name$="_start_time"]').trim(),
         /* ACL-3080: ручные площадки одной группы - у размеченной ленты не будет второго правила. */
-        placement_one_group: placementOneGroup(val(sec, 'input[name$="_placements"]')),
-        placement_stories: placementStories(val(sec, 'input[name$="_placements"]'))
+        placement_one_group: placementOneGroup(val(sec, 'input[name$="_placements"]'))
       };
     });
     var out = {
@@ -20689,6 +20676,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   function typedValues(row, kind) {
     var k = TYPED_KINDS.filter(function (x) { return x.kind === kind; })[0];
     var out = [];
+    /* ACL-2406: у объявления 2+ свои заголовки и описания спрятаны и не уходят - их нет и в имени. */
+    if (kind !== 'body' && row.dataset.typedShared) return out;
     for (var n = 1; n <= TYPED_MAX; n += 1) {
       var el = row.querySelector('[name$="_' + k.field + n + '"]');
       var v = el ? String(el.value || '').trim() : '';
@@ -20706,8 +20695,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     if (row.dataset.textMode !== want) row.dataset.textMode = want;
     var hid = row.querySelector('.cb-text-mode-val');
     if (hid && hid.disabled === typed) hid.disabled = !typed;
+    var shared = !!row.dataset.typedShared;
     row.querySelectorAll('.cb-typed-input, .cb-typed-name').forEach(function (el) {
-      if (el.disabled === typed) el.disabled = !typed;
+      /* Объявление 2+: спрятанные свои заголовки и описания не отправляются (заголовки задаёт Ad 1). */
+      var off = !typed || (shared && !!el.closest('.cb-typed-own'));
+      if (el.disabled !== off) el.disabled = off;
     });
     row.querySelectorAll('.cb-text-mode [data-mode]').forEach(function (b) {
       var on = String(b.dataset.mode === want);
@@ -20770,8 +20762,25 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
 
   /* Строки Type: видимость, счётчики «n / 5», «+» прячется на 5, Text name и наследование Ad 1.
      `firstRow` - Ad 1 набора, если эта строка - объявление 2+ (ACL-2406). Только изменения в DOM. */
+  /* Ad 1 набора этой строки или null, если строка сама Ad 1 (как syncHost: первая строка набора в карточке). */
+  function typedFirstRow(row) {
+    var slot = row.closest('.cb-slot');
+    if (!slot) return null;
+    var set = window.cbRowSet ? window.cbRowSet(row) : 0;
+    var rows = slot.querySelectorAll('.cb-ad-row');
+    for (var i = 0; i < rows.length; i += 1) {
+      if ((window.cbRowSet ? window.cbRowSet(rows[i]) : 0) === set) return rows[i] === row ? null : rows[i];
+    }
+    return null;
+  }
+
   window.cbSyncTypedRows = function (row, api, firstRow) {
     if (!row) return;
+    if (firstRow === undefined) firstRow = typedFirstRow(row);
+    var sharedNow = firstRow ? '1' : '';
+    if ((row.dataset.typedShared || '') !== sharedNow) {
+      if (sharedNow) row.dataset.typedShared = sharedNow; else delete row.dataset.typedShared;
+    }
     applyTextMode(row);
     var typed = window.cbTextMode(row) === 'typed';
     row.querySelectorAll('.cb-text-mode [data-mode="typed"]').forEach(function (b) {
@@ -20827,10 +20836,6 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
           (descs.length ? '. Descriptions: ' + descs.join(' · ') : '');
       }
       if (inherit.textContent !== line) inherit.textContent = line;
-      var shared = firstRow ? '1' : '';
-      if ((row.dataset.typedShared || '') !== shared) {
-        if (shared) row.dataset.typedShared = shared; else delete row.dataset.typedShared;
-      }
     }
     var nameEl = row.querySelector('.cb-typed-name');
     if (nameEl) {

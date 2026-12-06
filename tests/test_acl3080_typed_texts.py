@@ -377,3 +377,39 @@ def test_shared_headline_parity_typed_and_library(dest):
     page = _harness("--evaluate", cases)
     for name, inp in cases.items():
         assert page[name] == pf.evaluate_client(inp), name
+
+
+# ───────────────────────── review follow-ups ─────────────────────────
+
+def test_every_typed_line_reaches_the_slot_even_past_ten():
+    from src.web import app as web
+
+    extra = {f"camp_0_ad_0_tbody{n}": f"B{n}" for n in range(1, 12)}
+    _, _, (slot,) = web._parse_build_upload_form(_fields(camp_0_ad_0_text_mode="typed", **extra))
+    assert slot["typed_texts"]["bodies"] == [f"B{n}" for n in range(1, 12)]
+
+
+def test_typed_ad_2_under_a_library_ad_1_keeps_its_own_prefix():
+    from src.web import app as web
+
+    _, _, slots = web._parse_build_upload_form(_fields(
+        camp_0_ad_count="2", camp_0_ad_1_creative_file="2614_7_clip.mp4", camp_0_ad_1_text_mode="typed",
+        camp_0_ad_1_tbody1="Own body", camp_0_ad_1_thead1="Own head"))
+    first, second = slots
+    assert "typed_texts" not in first and first["copy"] == "T1"
+    assert second["typed_texts"]["bodies"] == ["Own body"] and second["typed_texts"]["headlines"] == ["Own head"]
+
+
+def test_slot_to_draft_drops_none_lines():
+    from src.fb_ads_rpa.build_draft import _typed_texts_of
+
+    got = _typed_texts_of({"typed_texts": {"name": None, "bodies": [None, " A "], "headlines": None}})
+    assert got == {"name": "", "bodies": ["A"], "headlines": [], "descriptions": []}
+
+
+def test_upload_fb_refuses_typed_texts_by_name(monkeypatch):
+    from tests.test_web_build_upload import _upload
+
+    resp = _upload(monkeypatch, [("camp_0_ad_count", "1"), ("camp_0_ad_0_creative_file", "2613_7_clip.mp4"),
+                                 ("camp_0_ad_0_text_mode", "typed"), ("camp_0_ad_0_tbody1", "Own body")])
+    assert b"Typed texts cannot be exported to Upload FB" in resp.body

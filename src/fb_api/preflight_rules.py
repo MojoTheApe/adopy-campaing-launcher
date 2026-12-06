@@ -229,8 +229,10 @@ RULES: list[dict[str, Any]] = [
        "needs no headline. "
        "Instant Form ad: this is only a warning, the ad goes out with no headline (Meta shows none)",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
-    _r("texts_stories_first", "Stories / Reels show the first texts", WARNING, "client",
-       "Stories / Reels show only primary text 1 and headline 1; the other texts go to Feed placements",
+    _r("texts_stories_first", "Some placements show only the first texts", WARNING, "client",
+       "Stories / Reels show only primary text 1 and headline 1; the other texts go to Feed placements. With only "
+       "Feed or only Stories / Reels placements selected, the ad goes with primary text 1, headline 1 and "
+       "description 1",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("primary_len", "Text visible in full (up to 125)", WARNING, "client",
        "after 125 characters the text is folded behind 'See more'",
@@ -306,8 +308,7 @@ def load_json() -> dict[str, Any]:
 #             ACL-1774 (необязательные): "bodies": [str], "headlines": [str], "descriptions": [str],
 #             "vertical_file": str, ACL-3080: "typed": bool (тексты набраны в карточке, режим Type)}],
 #    ACL-3080 (необязательный, набор): "placement_one_group": bool - ручные площадки только Feed или только
-#    Stories / Reels (у ленты не будет второго правила); "placement_stories": bool - в показе есть Stories / Reels
-#    (Advantage+, выбор по умолчанию или ручные площадки с ними; нет ключа = есть).
+#    Stories / Reels (у ленты не будет второго правила).
 #    ACL-1767 (необязательные): "os": "All"|"iOS"|"Android", "device": ""|"mobile"|"desktop",
 #    "os_min": str, "start_time": "YYYY-MM-DDTHH:MM", "now": "YYYY-MM-DDTHH:MM" (часы страницы)}
 #    ACL-1443 (необязательные, уровень кампании): "budget_type": "daily"|"lifetime" (нет = daily),
@@ -338,19 +339,15 @@ def _feed_missing_text(a: dict, st: dict | None = None) -> bool:
 
 
 def _stories_first(a: dict, st: dict) -> bool:
-    """ACL-3080 (Q4): размеченная лента со Stories / Reels показывает там только первый текст и заголовок.
+    """ACL-3080 (Q4): часть площадок покажет только первые тексты.
 
-    Лента размечена: вертикальный файл, Instant Form или Website-набор из 2+ объявлений (без ручных площадок
-    одной группы: тогда объявление уходит с первыми текстами). Stories / Reels в показе: вертикальный файл, Advantage+
-    или ручные площадки с ними (`placement_stories`; нет ключа - прежний выбор по умолчанию, обе группы).
+    Несколько текстов И размеченная лента (вертикальный файл, Instant Form или Website-набор из 2+ объявлений):
+    Stories / Reels берут текст 1 и заголовок 1, а при ручных площадках одной группы объявление уходит только
+    с первыми текстами (`creator._first_texts_only`). Одно Website-объявление в наборе - Dynamic Creative, без заметки.
     """
     if not _multi_text(a):
         return False
-    vertical = bool(_s(a.get("vertical_file")))
-    one_group = bool(st.get("placement_one_group"))
-    instant = _dest_of(st) == "instant_form"
-    labelled = vertical or (not one_group and (instant or len(st.get("ads") or []) > 1))
-    return labelled and (vertical or bool(st.get("placement_stories", True)))
+    return bool(_s(a.get("vertical_file"))) or _dest_of(st) == "instant_form" or len(st.get("ads") or []) > 1
 
 
 def _feed_texts_verdict(inp: dict) -> dict[str, Any]:

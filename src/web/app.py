@@ -2998,10 +2998,6 @@ def _abbrev_asset(s: str) -> str:
     return "".join(w[0] for w in words[:3])
 
 
-#: ACL-3080: сколько строк каждого вида читается из формы Type (лишние - ошибка плана, не обрезка).
-TYPED_TEXT_FORM_LINES = 10
-
-
 def _typed_texts_from_form(form, pfx: str) -> dict | None:
     """ACL-3080: тексты режима Type объявления или None (режим Library, как раньше).
 
@@ -3012,9 +3008,12 @@ def _typed_texts_from_form(form, pfx: str) -> dict | None:
         return None
 
     def lines(kind: str) -> list[str]:
+        # Every numbered field: lines over the limit reach the plan, which refuses them by name.
+        numbered = re.compile(re.escape(pfx + kind) + r"(\d+)$")
+        found = sorted((int(m.group(1)), key) for key in form.keys() if (m := numbered.match(str(key))))
         out = []
-        for n in range(1, TYPED_TEXT_FORM_LINES + 1):
-            value = (form.get(f"{pfx}{kind}{n}") or "").strip()
+        for _n, key in found:
+            value = (form.get(key) or "").strip()
             if value:
                 out.append(value)
         return out
@@ -8630,6 +8629,14 @@ async def build_upload(request: Request) -> Response:
             _render_report, request,
             upload_errors={(form.get("country") or "").strip() or country:
                            {account_label: ["Upload FB cannot hold a custom ad set name or pixel; "
+                                            "use Publish with the API backend."]}},
+        )
+    if any(s.get("typed_texts") for s in slots):
+        # ACL-3080: тексты Type живут в карточке, а таблица Upload FB берёт тексты из библиотеки по номеру.
+        return await _in_report_pool(
+            _render_report, request,
+            upload_errors={(form.get("country") or "").strip() or country:
+                           {account_label: ["Typed texts cannot be exported to Upload FB; "
                                             "use Publish with the API backend."]}},
         )
     if any(s.get("destination") == "instant_form" for s in slots):

@@ -76,10 +76,10 @@ CASES = {
     "two_website_ads": (_inp([_ad("A1"), _ad("A2", texts=1)]), "warning", [1]),
     "one_text": (_inp([_ad("A1", texts=1, vertical="A1_story.png")]), "ok", []),
     "single_website_ad_dynamic_creative": (_inp([_ad("A1")]), "ok", []),
-    "feed_only_manual": (_inp([_ad("A1"), _ad("A2")], placement_one_group=True, placement_stories=False), "ok", []),
-    "stories_only_manual": (_inp([_ad("A1"), _ad("A2")], placement_one_group=True, placement_stories=True), "ok", []),
-    "instant_form_feed_only": (_inp([_ad("A1")], dest="instant_form", placement_one_group=True,
-                                    placement_stories=False), "ok", []),
+    # Review follow-up: one placement group cuts the ad to the first texts - the same grey note says so.
+    "feed_only_manual": (_inp([_ad("A1"), _ad("A2", texts=1)], placement_one_group=True), "warning", [1]),
+    "stories_only_manual": (_inp([_ad("A1"), _ad("A2", texts=1)], placement_one_group=True), "warning", [1]),
+    "instant_form_feed_only": (_inp([_ad("A1")], dest="instant_form", placement_one_group=True), "warning", [1]),
 }
 
 
@@ -95,14 +95,16 @@ def test_no_stories_note_for_one_text():
     assert _verdict(CASES["one_text"][0])["status"] == "ok"
 
 
-def test_feed_only_manual_placements_have_no_stories_note():
-    assert _verdict(CASES["feed_only_manual"][0])["status"] == "ok"
+def test_feed_only_manual_placements_note_the_first_texts():
+    """Plan named this `..._have_no_stories_note`; review (2026-12-06): the page must say the texts are cut."""
+    assert _verdict(CASES["feed_only_manual"][0])["status"] == "warning"
 
 
 def test_stories_note_is_a_grey_info_line_on_the_page():
     rule = next(r for r in pf.RULES if r["id"] == "texts_stories_first")
     assert rule["severity"] == pf.WARNING and rule["topic"] == "creative" and rule["side"] == "client"
     assert "Stories / Reels show only primary text 1 and headline 1" in rule["hint"]
+    assert "goes with primary text 1, headline 1 and description 1" in rule["hint"]
     assert "texts_stories_first" in {r["id"] for r in json.loads(pf.JSON_PATH.read_text(encoding="utf-8"))["rules"]}
     tpl = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
     assert "texts_stories_first: 1" in tpl
