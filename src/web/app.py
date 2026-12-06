@@ -1707,12 +1707,40 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             "updated_at": now,
             "completed_at": None,
         }
-        _limited_qa.save_request(record)
-        upstream = await asyncio.to_thread(_limited_qa_client().submit, payload)
+        # ACL-3073: a repeated press continues the original request instead of sending a copy.
+        original, duplicate = await asyncio.to_thread(_limited_qa.reserve_submission, record)
+        if duplicate:
+            resend_error = None
+            if original.get("status") == "unknown":
+                try:
+                    original = await _limited_qa_resend(original)
+                except _limited_qa.LimitedQaUpstreamError as exc:
+                    resend_error = str(exc)  # still unknown: shown to the buyer, Retry stays
+            body = {**_limited_qa_public(original), "duplicate_of_existing": True}
+            if resend_error:
+                body["resend_error"] = resend_error
+            return JSONResponse(body)
+        try:
+            upstream = await asyncio.to_thread(_limited_qa_client().submit, payload)
+        except _limited_qa.LimitedQaUpstreamError:
+            raise
+        except BaseException as exc:
+            # ACL-3073 review D1: whatever stopped the submit (cancelled handler, unexpected
+            # error), the saved record must not stay "accepted" and hold the account.
+            record["status"] = "unknown"
+            record["error"] = "The automation did not confirm this request. Press Retry to send it again."
+            record["updated_at"] = datetime.now(timezone.utc).isoformat()
+            _limited_qa.save_request(record)
+            if not isinstance(exc, Exception):
+                raise  # cancellation / shutdown: the record is already safe
+            logging.getLogger(__name__).exception("Limited_QA submit failed unexpectedly")
+            return JSONResponse(_limited_qa_public(record), status_code=202)
         record = _limited_qa.merge_status(record, upstream)
-        record["updated_at"] = datetime.now(timezone.utc).isoformat()
+        record["sent_at"] = record["updated_at"] = datetime.now(timezone.utc).isoformat()
         _limited_qa.save_request(record)
         return JSONResponse(_limited_qa_public(record), status_code=202)
+    except _limited_qa.LimitedQaBusyError as exc:
+        return JSONResponse({"error": str(exc), "busy": True}, status_code=409)
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
@@ -1736,6 +1764,7 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
             return JSONResponse({"error": "Request not found."}, status_code=404)
         upstream = await asyncio.to_thread(_limited_qa_client().status, request_id)
         record = _limited_qa.merge_status(local, upstream)
+        record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
         _limited_qa.save_request(record)
         return JSONResponse(_limited_qa_public(record))
     except _limited_qa.LimitedQaValidationError as exc:
@@ -1788,6 +1817,22 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
     return JSONResponse(_limited_qa_public(record))
 
 
+async def _limited_qa_resend(local: dict) -> dict:
+    """Send an ``unknown`` request again with its own request ID and idempotency key."""
+    payload = _limited_qa.normalize_submission(
+        local.get("payload") or local,
+        request_id=local["request_id"],
+        idempotency_key=local.get("idempotency_key"),
+    )
+    upstream = await asyncio.to_thread(_limited_qa_client().submit, payload)
+    record = _limited_qa.merge_status(local, upstream)
+    record["payload"] = payload
+    record["idempotency_key"] = payload["idempotency_key"]
+    record["sent_at"] = record["updated_at"] = datetime.now(timezone.utc).isoformat()
+    _limited_qa.save_request(record)
+    return record
+
+
 @app.post("/api/limited-qa/requests/{request_id}/retry")
 async def limited_qa_retry(request_id: str) -> JSONResponse:
     try:
@@ -1796,17 +1841,7 @@ async def limited_qa_retry(request_id: str) -> JSONResponse:
             return JSONResponse({"error": "Request not found."}, status_code=404)
         if local.get("status") != "unknown":
             return JSONResponse({"error": "Only an unknown request can be retried."}, status_code=409)
-        payload = _limited_qa.normalize_submission(
-            local.get("payload") or local,
-            request_id=local["request_id"],
-            idempotency_key=local.get("idempotency_key"),
-        )
-        upstream = await asyncio.to_thread(_limited_qa_client().submit, payload)
-        record = _limited_qa.merge_status(local, upstream)
-        record["payload"] = payload
-        record["idempotency_key"] = payload["idempotency_key"]
-        record["updated_at"] = datetime.now(timezone.utc).isoformat()
-        _limited_qa.save_request(record)
+        record = await _limited_qa_resend(local)
         return JSONResponse(_limited_qa_public(record), status_code=202)
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
