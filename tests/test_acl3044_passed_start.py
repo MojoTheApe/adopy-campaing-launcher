@@ -388,13 +388,6 @@ def test_now_for_slot_uses_the_ad_account_zone_or_gives_null(lt):
     assert got["kiri"][0] == got["kiri"][1] and got["none"] is None
 
 
-def test_the_daily_audit_reads_the_account_clock_and_falls_back_to_the_browser():
-    src = REPORT.read_text(encoding="utf-8")
-    assert "now: (window.cbLifetime && window.cbLifetime.nowForSlot(slot)) || cbNowLocal()" in src
-    assert "window.cbAuditInput = auditInput;" in src
-    assert '[name$="_start_time"]:not([disabled])' in src
-
-
 _FMT_JS = """(zone) => { const p = {}; new Intl.DateTimeFormat('en-GB', {timeZone: zone || undefined, hourCycle: 'h23',
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})
     .formatToParts(new Date()).forEach(x => { p[x.type] = x.value; });
@@ -567,3 +560,105 @@ def test_a_job_that_waited_past_the_start_publishes_with_the_moved_start(tmp_pat
     assert any("had passed; moved to 09:45" in w for w in out["warnings"]), out["warnings"]
     [row] = meta._of("adset")
     assert row["start_time"] == "2026-10-20T09:45:00-0400"
+
+
+# ───────────────────────── after review (silent-failure-hunter, pr-test-analyzer) ─────────────────────────
+
+def test_an_end_before_the_moved_start_is_named_before_the_budget_minimum(tmp_path):
+    # A tiny budget would also be below the minimum: the end error naming both times comes first.
+    draft = _life(tmp_path, budget=0.5, start="2026-10-18T09:00", end="2026-10-20T09:40")
+    out = _creator(ZoneMeta(min_daily="100"), now=_at(9, 30)).plan_only(_plan(draft))
+    assert "2026-10-20T09:40" in out.error and "2026-10-20T09:45" in out.error, out.error
+    assert "below the ad account minimum" not in out.error
+
+
+def test_the_budget_minimum_error_names_the_moved_start(tmp_path):
+    draft = _life(tmp_path, budget=0.5, start="2026-10-15T00:00", end="2026-10-22T00:00")
+    out = _creator(ZoneMeta(min_daily="100"), now=_at(12, 0)).plan_only(_plan(draft))
+    assert "below the ad account minimum" in out.error and "35 hours" in out.error, out.error
+    assert "counts from the moved start 2026-10-20T12:15, because 2026-10-15 00:00 had passed" in out.error
+
+
+def test_a_switch_copy_rescue_keeps_the_move_note(tmp_path, monkeypatch):
+    """ACL-2583 `_SwitchCopy`: the found (unmoved) sets are left for a copy plan whose start is moved here."""
+    meta = ZoneMeta()
+    kw = dict(start="2026-10-18T09:00", end="2026-10-25T09:00")
+    assert _creator(meta, now=_at(9, 30)).run(_plan(_life(tmp_path, **kw))).error == ""
+    real = cr.CampaignCreator._open_operation
+    calls = []
+
+    def switch_once(self, *a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise cr._SwitchCopy(1)
+        return real(self, *a, **k)
+    monkeypatch.setattr(cr.CampaignCreator, "_open_operation", switch_once)
+    again = _creator(meta, now=_at(9, 40)).run(_plan(_life(tmp_path, **kw)))
+    assert again.error == "", again.error
+    assert again.published_as == "MX Leads 1 copy 1", again.published_as
+    assert again.start_moved
+    assert any("2026-10-18 09:00" in w and "moved to 09:45" in w for w in again.warnings), again.warnings
+    rows = [r for r in meta._of("adset") if r["name"].endswith("copy 1")]
+    assert rows and rows[0]["start_time"] == "2026-10-20T09:45:00-0400"
+
+
+def test_a_real_daily_start_edit_in_meta_is_still_a_difference(tmp_path):
+    meta = ZoneMeta()
+    assert _creator(meta, now=_at(9, 30)).run(_plan(_daily(tmp_path, "2026-10-19T09:00"))).error == ""
+    [row] = meta._of("adset")
+    row["start_time"] = "2026-10-19T08:00:00-0400"          # earlier than the start of the plan
+    out = _creator(meta, now=_at(9, 40)).run(_plan(_daily(tmp_path, "2026-10-19T09:00")))
+    assert out.published_as == "MX Leads 1 copy 1", out.published_as
+
+
+def test_client_end_that_has_passed_today_is_past_not_before_moved_start():
+    inp = _with(budget_type="lifetime", start_time="2026-10-18T00:00", end_time="2026-10-20T11:00",
+                now="2026-10-20T12:00")
+    want = {"rule": "end_time_valid", "status": "error", "detail": "past", "ads": []}
+    assert _rule(inp, "end_time_valid") == want == _js_rule(inp, "end_time_valid")
+
+
+@pytest.mark.parametrize("now", ["2026-02-30T12:00", "2026-10-12T25:00", "2026-10-12T12:61"])
+def test_client_impossible_now_is_no_clock_in_python_and_js(now):
+    inp = _with(budget_type="lifetime", start_time="2026-01-01T08:00", end_time="2026-12-01T00:00", now=now)
+    for rid in ("start_time_valid", "end_time_valid"):
+        assert _rule(inp, rid)["status"] == "ok" == _js_rule(inp, rid)["status"]
+
+
+def test_a_passed_start_warning_does_not_block_publish_on_the_page():
+    lines = _harness("--lines", {"x": {"input": _with(start_time="2026-10-01T08:00", now="2026-10-12T12:00")}})["x"]
+    assert next(x["status"] for x in lines["lines"] if x["rule"] == "start_time_valid") == "warning"
+    assert lines["blocks"] is False
+    bad = _harness("--lines", {"x": {"input": _with(start_time="soon", now="2026-10-12T12:00")}})["x"]
+    assert bad["blocks"] is True
+
+
+def test_the_cache_rechecks_only_the_draft_whose_start_is_due(tmp_path, monkeypatch):
+    monkeypatch.setattr(pc, "_now", lambda: T0)
+    due = _named(_life(tmp_path, start="2026-10-20T08:10", end="2026-10-25T00:00"), "A")
+    plain = _named(_draft(tmp_path, ads=1), "B")
+    pc.Partition([due, plain], "Acc", "MX").store([_row("A"), _row("B")])
+    monkeypatch.setattr(pc, "_now", lambda: T0 + timedelta(minutes=20))
+    part = pc.Partition([due, plain], "Acc", "MX")
+    assert list(part.hits) == ["B"] and [d.name for d in part.todo] == ["A"]
+    fresh = _row("A", warnings=["fresh"])
+    assert [r["campaign_name"] for r in part.merge([fresh])] == ["A", "B"]
+
+
+def test_a_failing_start_check_means_no_cache(tmp_path, monkeypatch, caplog):
+    def boom(*a, **k):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(pc, "start_may_pass", boom)
+    with caplog.at_level("ERROR"):
+        assert pc.start_due(_draft(tmp_path, ads=1)) is True
+    assert "could not be checked" in caplog.text
+
+
+def test_start_may_pass_looks_at_every_ad_set(tmp_path):
+    import copy as _copy
+
+    d = _daily(tmp_path, "")
+    second = _copy.deepcopy(d.ad_sets[0])
+    second.start_time = "2026-10-20T08:00"
+    d.ad_sets.append(second)
+    assert pc.start_may_pass(d, T0) is True

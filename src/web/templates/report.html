@@ -8365,6 +8365,14 @@ window.cbPreflight = (function () {
     return t.getUTCFullYear() + '-' + z(t.getUTCMonth() + 1) + '-' + z(t.getUTCDate())
       + 'T' + z(t.getUTCHours()) + ':' + z(t.getUTCMinutes());
   }
+  /* «YYYY-MM-DDTHH:MM» и настоящая дата и время (зеркало _wall_ok): 2026-02-30 - нет. */
+  function wallOk(value) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(s(value));
+    if (!m) return false;
+    var t = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+    return t.getUTCFullYear() === +m[1] && t.getUTCMonth() === +m[2] - 1 && t.getUTCDate() === +m[3]
+      && t.getUTCHours() === +m[4] && t.getUTCMinutes() === +m[5];
+  }
   /* Текст warning start_time_valid (побайтно как _passed_start_text). */
   function passedStartText(start, now, C) {
     var mv = movedStartWall(now, C);
@@ -8461,7 +8469,7 @@ window.cbPreflight = (function () {
           if (!t) return lifetime ? ['error', 'required'] : '';
           if (!stRe.test(t)) return ['error', 'format'];
           /* ACL-3044: прошедший (до минуты) старт не ошибка: Publish сдвинет его вперёд. */
-          if (stRe.test(nw) && t <= nw) return ['warning', passedStartText(t, nw, C)];
+          if (wallOk(nw) && t <= nw) return ['warning', passedStartText(t, nw, C)];
           return '';
         }));
       } else if (id === 'end_time_valid') {
@@ -8471,9 +8479,12 @@ window.cbPreflight = (function () {
           else if (!reE.test(endV)) codeE = 'format';
           else if (startValue && reE.test(startValue) && endV <= startValue) codeE = 'before_start';
           else if (reE.test(nowE) && endV.slice(0, 10) < nowE.slice(0, 10)) codeE = 'past';
-          /* ACL-3044: прошедший старт уйдёт сдвинутым; конец не позже сдвинутого - ошибка. */
-          else if (startValue && reE.test(startValue) && reE.test(nowE) && startValue <= nowE
-                   && endV <= movedStartWall(nowE, C)) codeE = 'before_moved_start';
+          /* ACL-3044: прошедший старт уйдёт сдвинутым; конец не позже сдвинутого - ошибка;
+             уже прошедший (до минуты) конец - past, как на сервере. */
+          else if (startValue && reE.test(startValue) && wallOk(nowE) && startValue <= nowE) {
+            if (endV <= nowE) codeE = 'past';
+            else if (endV <= movedStartWall(nowE, C)) codeE = 'before_moved_start';
+          }
         }
         out.push(v(id, codeE ? 'error' : 'ok', codeE));
       } else if (id === 'schedule_valid') {

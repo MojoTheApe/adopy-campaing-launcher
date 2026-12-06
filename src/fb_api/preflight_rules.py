@@ -70,6 +70,17 @@ def moved_start_wall(now: str) -> str:
     return t.strftime("%Y-%m-%dT%H:%M")
 
 
+def _wall_ok(value: str) -> bool:
+    """«YYYY-MM-DDTHH:MM» и настоящая дата и время (2026-02-30 - нет). Зеркало `wallOk` на странице."""
+    if not re.fullmatch(_START_RE, value or ""):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        return False
+    return True
+
+
 def _passed_start_text(start: str, now: str) -> str:
     """Текст warning `start_time_valid` (ACL-3044); побайтно как у страницы."""
     m = moved_start_wall(now)
@@ -585,9 +596,12 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
                 if re.fullmatch(_START_RE, now) and end[:10] < now[:10]:
                     return "past"
                 # ACL-3044: прошедший старт уйдёт сдвинутым; конец не позже сдвинутого - ошибка.
-                if (start_value and re.fullmatch(_START_RE, start_value) and re.fullmatch(_START_RE, now)
-                        and start_value <= now and end <= moved_start_wall(now)):
-                    return "before_moved_start"
+                # Конец, уже прошедший (до минуты), называется `past`, как на сервере (R7).
+                if start_value and re.fullmatch(_START_RE, start_value) and _wall_ok(now) and start_value <= now:
+                    if end <= now:
+                        return "past"
+                    if end <= moved_start_wall(now):
+                        return "before_moved_start"
                 return ""
             code = end_bad()
             out.append(_v(rid, ERROR if code else OK, code))
@@ -634,7 +648,7 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
                 if not re.fullmatch(_START_RE, stt):
                     return (ERROR, "format")
                 # ACL-3044: прошедший (до минуты, как `<=` сервера) старт не ошибка: Publish сдвинет его вперёд.
-                if re.fullmatch(_START_RE, now) and stt <= now:
+                if _wall_ok(now) and stt <= now:
                     return (WARNING, _passed_start_text(stt, now))
                 return ""
             out.append(_per_set_graded(rid, inp, start_bad))

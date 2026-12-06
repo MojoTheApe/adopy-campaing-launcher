@@ -4593,6 +4593,20 @@ class CampaignCreator:
         self._moved_from[id(ad_set)] = old
         ad_set.start_time = new
 
+    def _moved_period_note(self, plan: CampaignPlan) -> str:
+        """ACL-3044: к ошибке минимума Lifetime - от какого (сдвинутого) старта считаются часы срока."""
+        moved_from = getattr(self, "_moved_from", {})
+        for s in plan.ad_sets:
+            if not (s.start_time and s.end_time):
+                continue
+            was = moved_from.get(id(s), "")
+            if not was and self._start_dt(s) > self.now():
+                continue
+            new = self._effective_start_dt(s).strftime("%Y-%m-%dT%H:%M")
+            return (f" (the period counts from the moved start {new}, because "
+                    f"{self._wall(was or s.start_time, new)} had passed)")
+        return ""
+
     def _drain_start_move_notes(self, out: Outcome) -> None:
         """Сдвиг старта - в предупреждения результата (запуск и Check plan); `start_moved` - для кэша."""
         notes = getattr(self, "_start_move_notes", [])
@@ -5897,9 +5911,34 @@ class CampaignCreator:
             for pos, ad_set in enumerate(plan.ad_sets):
                 if ad_set.start_time and not (pos < len(found) and found[pos]):
                     self._move_passed_start(ad_set)
-        floor = self.budget_floor_problem(plan)
+        moved_from = getattr(self, "_moved_from", {})
+        for pos, ad_set in enumerate(plan.ad_sets):
+            reused = pos < len(found) and bool(found[pos])
+            if ad_set.start_time and not early and not reused and self._start_dt(ad_set) <= self.now():
+                # Страховка: прошедший старт уже сдвинут выше (ACL-3044), сюда не доходит.
+                raise PlanError(f"Ad set {ad_set.name!r}: the start time {ad_set.start_time} "
+                                f"({self._zone_note(ad_set)}) is not in the future")
+            if ad_set.end_time:
+                # ACL-1443: конец в будущем и позже старта по настоящим моментам (смещения на свои даты).
+                # Конец в прошлом всегда называется так (ACL-3044, R7), даже если старт сдвинут за него.
+                # ACL-3044: сроки проверяются ДО минимума бюджета - иначе конец раньше сдвинутого старта
+                # показался бы ошибкой минимума за 1 час, а не ошибкой, называющей оба времени.
+                if self._end_dt(ad_set) <= self.now():
+                    raise PlanError(f"Ad set {ad_set.name!r}: the end time {ad_set.end_time} "
+                                    f"({self._zone_note(ad_set)}) is not in the future")
+                if ad_set.start_time and self._end_dt(ad_set) <= self._start_dt(ad_set):
+                    was = moved_from.get(id(ad_set), "")
+                    moved = (f" (moved from {self._wall(was, ad_set.start_time)} because it had passed)"
+                             if was else "")
+                    raise PlanError(f"Ad set {ad_set.name!r}: the end time {ad_set.end_time} must be "
+                                    f"after the start time {ad_set.start_time}{moved} ({self._zone_note(ad_set)})")
+        # ACL-3044: конец не позже сдвинутого старта - поздний вызов назовёт оба времени (или найденный
+        # в Meta набор не сдвигается); минимум за «1 час» в раннем вызове только запутал бы.
+        end_first = early and any(s.start_time and s.end_time and self._end_dt(s) <= self._effective_start_dt(s)
+                                  for s in plan.ad_sets)
+        floor = "" if end_first else self.budget_floor_problem(plan)
         if floor:
-            raise PlanError(floor)
+            raise PlanError(floor + self._moved_period_note(plan))
         done_forms: set[str] = set()
         for ad_set in plan.ad_sets:
             for ad in ad_set.ads:
@@ -5911,24 +5950,7 @@ class CampaignCreator:
                                               _ft.form_params(tpl), None, plan.page_id)
                     except _wp.WriteRefused as exc:
                         raise PlanError(f"form {tpl['name']!r}: {exc}") from exc
-        for pos, (ad_set, targeting) in enumerate(zip(plan.ad_sets, targetings)):
-            reused = pos < len(found) and bool(found[pos])
-            if ad_set.start_time and not early and not reused and self._start_dt(ad_set) <= self.now():
-                # Страховка: прошедший старт уже сдвинут выше (ACL-3044), сюда не доходит.
-                raise PlanError(f"Ad set {ad_set.name!r}: the start time {ad_set.start_time} "
-                                f"({self._zone_note(ad_set)}) is not in the future")
-            if ad_set.end_time:
-                # ACL-1443: конец в будущем и позже старта по настоящим моментам (смещения на свои даты).
-                # Конец в прошлом всегда называется так (ACL-3044, R7), даже если старт сдвинут за него.
-                if self._end_dt(ad_set) <= self.now():
-                    raise PlanError(f"Ad set {ad_set.name!r}: the end time {ad_set.end_time} "
-                                    f"({self._zone_note(ad_set)}) is not in the future")
-                if ad_set.start_time and self._end_dt(ad_set) <= self._start_dt(ad_set):
-                    was = getattr(self, "_moved_from", {}).get(id(ad_set), "")
-                    moved = (f" (moved from {self._wall(was, ad_set.start_time)} because it had passed)"
-                             if was else "")
-                    raise PlanError(f"Ad set {ad_set.name!r}: the end time {ad_set.end_time} must be "
-                                    f"after the start time {ad_set.start_time}{moved} ({self._zone_note(ad_set)})")
+        for ad_set, targeting in zip(plan.ad_sets, targetings):
             ok("adsets", self.adset_params(plan, ad_set, "0", targeting), f"ad set {ad_set.name!r}")
             if needs_manual_page(plan):
                 continue  # No creative/ad write is planned until a Page is available.
