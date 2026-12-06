@@ -542,7 +542,8 @@ def test_a_repeat_after_the_start_passed_reuses_the_campaign_without_a_new_name(
     assert any("2026-10-20 09:00" in w and "had passed; moved to 08:15" in w for w in fresh.warnings), fresh.warnings
     # конец в прошлом отказ и для найденного набора
     after_end = datetime(2026, 10, 26, tzinfo=timezone.utc)
-    assert "end time" in _creator(meta, now=after_end).run(_plan(_life(tmp_path))).error
+    late = _creator(meta, now=after_end).run(_plan(_life(tmp_path))).error
+    assert "end time" in late and "is not in the future" in late and "must be after" not in late, late
 
 
 def test_the_event_spec_has_lifetime_keys_only_for_lifetime(tmp_path):

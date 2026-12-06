@@ -4593,6 +4593,18 @@ class CampaignCreator:
         self._moved_from[id(ad_set)] = old
         ad_set.start_time = new
 
+    def _unmove_starts(self, plan: CampaignPlan, entered: list[str], out: Outcome) -> None:
+        """ACL-3044: вернуть введённые старты наборам плана и снять их заметки о сдвиге (перед сверкой по журналу)."""
+        moved_from = getattr(self, "_moved_from", {})
+        for ad_set, start in zip(plan.ad_sets, entered):
+            if ad_set.start_time == start:
+                continue
+            moved_from.pop(id(ad_set), None)
+            prefix = f"Ad set {ad_set.name!r}: the start "
+            out.warnings[:] = [w for w in out.warnings if not (w.startswith(prefix) and "had passed; moved to" in w)]
+            ad_set.start_time = start
+        out.start_moved = any("had passed; moved to" in w for w in out.warnings)
+
     def _moved_period_note(self, plan: CampaignPlan) -> str:
         """ACL-3044: к ошибке минимума Lifetime - от какого (сдвинутого) старта считаются часы срока."""
         moved_from = getattr(self, "_moved_from", {})
@@ -6281,6 +6293,8 @@ class CampaignCreator:
         #    Найденные свои кампания/группы уже сверены с билдером внутри выбора имени - до записей.
         choice = self._resolve_name(plan, targetings)
         base_plan = plan
+        # ACL-3044: старты как введены - найденные в Meta (по журналу) наборы сверяются с ними, а не со сдвинутыми.
+        entered_starts = [s.start_time for s in plan.ad_sets]
         requested, plan = plan.name, choice.plan
         out.published_as = plan.name
         out.copy_number = choice.copy_number
@@ -6318,11 +6332,16 @@ class CampaignCreator:
                                   kind="unknown")
         if adopt and not existing_id:
             # The name search missed our live campaign: resume into it, never create a second one (ACL-1856).
+            # ACL-3044: the late check moved the passed starts of all sets as if they were new; the sets already in
+            # Meta keep the start as entered (compared softly by `_moved_start_matches`), only missing sets move.
+            self._unmove_starts(plan, entered_starts, out)
             found_sets, _partial, why = self._resume_state(plan, targetings, adopt)
             if why:
                 self._snapshot_operation(out)
                 raise CreationStopped(MSG_MISMATCH.format(name=plan.name), created=out.created,
                                       kind="resume_mismatch")
+            self._check_planned(plan, targetings, found_sets)
+            self._drain_start_move_notes(out)
             choice = NameChoice(plan, {"id": adopt, "name": plan.name}, found_sets, choice.copy_number)
             existing_id = adopt
         self._verify_resume(plan, out, existing_id)

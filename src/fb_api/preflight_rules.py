@@ -60,12 +60,13 @@ START_MOVE_STEP_MIN = 15
 
 
 def moved_start_wall(now: str) -> str:
-    """Ориентир сдвинутого старта для страницы: настенное `now` + 5 минут, вверх до кратного 15 (ACL-3044).
+    """Ориентир сдвинутого старта для страницы: настенное `now` + 1 + 5 минут, вверх до кратного 15 (ACL-3044).
 
-    `now` и результат - «YYYY-MM-DDTHH:MM». Наивная арифметика (без поясов и перевода часов): это «about»,
-    точное время считает сервер при Publish (`creator._moved_start`). JS-двойник - `cbPreflight.movedStartWall`.
+    `now` и результат - «YYYY-MM-DDTHH:MM». У `now` нет секунд, а сервер округляет их вверх: +1 минута - это
+    секунды текущей минуты. Наивная арифметика (без поясов и перевода часов): это «about», точное время считает
+    сервер при Publish (`creator._moved_start`). JS-двойник - `cbPreflight.movedStartWall`.
     """
-    t = datetime.strptime(now, "%Y-%m-%dT%H:%M") + timedelta(minutes=START_MOVE_MARGIN_MIN)
+    t = datetime.strptime(now, "%Y-%m-%dT%H:%M") + timedelta(minutes=START_MOVE_MARGIN_MIN + 1)
     t += timedelta(minutes=(-t.minute) % START_MOVE_STEP_MIN)
     return t.strftime("%Y-%m-%dT%H:%M")
 

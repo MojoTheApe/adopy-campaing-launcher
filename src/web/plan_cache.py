@@ -308,6 +308,8 @@ def start_due(draft: Any) -> bool:
     try:
         return start_may_pass(draft)
     except Exception:  # noqa: BLE001 - кэш не должен ронять Check plan; без кэша вердикт посчитается заново
+        with _lock:
+            _count("rejected", "start_check_failed")      # видно в счётчиках отдельно от настоящего start_due
         log.exception("Plan verdict cache: the start of %r could not be checked; not cached", getattr(draft, "name", ""))
         return True
 

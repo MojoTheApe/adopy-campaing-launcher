@@ -241,7 +241,8 @@ def _warning_text(start, moved):
 
 MOVED_CASES = [
     ("2026-10-12T12:00", "2026-10-12T12:15"),
-    ("2026-10-12T12:10", "2026-10-12T12:15"),
+    ("2026-10-12T12:09", "2026-10-12T12:15"),
+    ("2026-10-12T12:10", "2026-10-12T12:30"),     # the server rounds the seconds of 12:10 up: 12:16 -> 12:30
     ("2026-10-12T12:11", "2026-10-12T12:30"),
     ("2026-10-12T23:50", "2026-10-13T00:00"),
     ("2026-10-12T23:56", "2026-10-13T00:15"),
@@ -652,6 +653,7 @@ def test_a_failing_start_check_means_no_cache(tmp_path, monkeypatch, caplog):
     with caplog.at_level("ERROR"):
         assert pc.start_due(_draft(tmp_path, ads=1)) is True
     assert "could not be checked" in caplog.text
+    assert pc.counters()["rejected"].get("start_check_failed") == 1
 
 
 def test_start_may_pass_looks_at_every_ad_set(tmp_path):
@@ -662,3 +664,107 @@ def test_start_may_pass_looks_at_every_ad_set(tmp_path):
     second.start_time = "2026-10-20T08:00"
     d.ad_sets.append(second)
     assert pc.start_may_pass(d, T0) is True
+
+
+# ───────────────────────── review R1206O: journal resume and rescue branches ─────────────────────────
+
+def _journal_resume(tmp_path, monkeypatch, start, first_at, again_at):
+    """A run writes campaign + ad set and crashes; the name search lags; the rerun resumes by the journal."""
+    from tests.test_acl1856_operation_journal import Clock, Crashy
+    from src.fb_api import name_receipt as nr
+    from src.fb_api import operation_journal as oj
+    from tests.test_acl1761_api_create import ACT
+
+    class ZoneCrashy(Crashy, ZoneMeta):
+        pass
+
+    clock = Clock()
+    journal = oj.OperationJournal(tmp_path / "ops", clock=clock)
+
+    def creator(meta, now):
+        from tests.test_acl1856_operation_journal import _creator as _jcreator
+        c, _client = _jcreator(meta, journal, now=lambda: now)
+        c.sleep = lambda s: setattr(clock, "t", clock.t + s)     # a real pause moves the journal's clock
+        return c
+
+    meta = ZoneCrashy(video_states=("ready",))
+    meta.crash_at, meta.phase = 3, "before"
+    first = creator(meta, first_at).run(_plan(_daily(tmp_path, start)))
+    assert first.stop_kind == "unexpected", (first.stop_kind, first.error)
+    meta.crash_at = None
+    nr.delete(ACT, "MX Leads 1")
+    monkeypatch.setattr(cr.CampaignCreator, "_family_rows", lambda self, plan: [])      # Meta lag
+    return meta, first, creator(meta, again_at).run(_plan(_daily(tmp_path, start)))
+
+
+@pytest.mark.parametrize("first_at", [_at(8, 0), _at(9, 20)], ids=["start-future-first", "start-moved-first"])
+def test_a_journal_resume_after_the_start_passed_keeps_the_found_set(tmp_path, monkeypatch, first_at):
+    meta, first, out = _journal_resume(tmp_path, monkeypatch, "2026-10-20T09:00", first_at, _at(9, 50))
+    assert out.error == "" and not out.stop_kind, (out.stop_kind, out.error)
+    assert out.campaign_id == first.operation["partial_ids"]["campaign"]
+    assert len(meta._of("campaign")) == 1 and len(meta._of("adset")) == 1
+    # the set found in Meta is not moved again and gets no move note
+    assert not any("had passed; moved to" in w for w in out.warnings), out.warnings
+    assert not out.start_moved
+
+
+def test_a_journal_resume_without_a_start_is_the_control(tmp_path, monkeypatch):
+    meta, first, out = _journal_resume(tmp_path, monkeypatch, "", _at(8, 0), _at(9, 50))
+    assert out.error == "" and not out.stop_kind, (out.stop_kind, out.error)
+
+
+def test_an_end_in_the_past_is_named_before_the_end_after_the_moved_start(tmp_path):
+    # R7: the end 09:00 has passed (now 09:30) and is also before the moved start 09:45: "not in the future" wins.
+    out = _creator(ZoneMeta(), now=_at(9, 30)).plan_only(
+        _plan(_life(tmp_path, start="2026-10-18T09:00", end="2026-10-20T09:00")))
+    assert "is not in the future" in out.error and "must be after" not in out.error, out.error
+
+
+def test_start_equal_to_now_is_moved_on_the_server(tmp_path):
+    plan = _plan(_daily(tmp_path, "2026-10-20T09:30"))
+    out = _creator(ZoneMeta(), now=_at(9, 30)).plan_only(plan)
+    assert out.error == "" and plan.ad_sets[0].start_time == "2026-10-20T09:45"
+
+
+def test_a_campaign_rewrite_rescue_keeps_the_move_note_of_the_copy(tmp_path, monkeypatch):
+    """ACL-2583 `_CampaignRewrite` after a renamed choice: the base plan is unmoved, so only the copy is moved."""
+    from tests.test_acl1856_operation_journal import Clock
+    from tests.test_acl1856_operation_journal import _creator as _jcreator
+    from src.fb_api import operation_journal as oj
+
+    journal = oj.OperationJournal(tmp_path / "ops", clock=Clock())
+
+    def _creator(meta, now):                                   # the rescue branch needs the operation journal
+        return _jcreator(meta, journal, now=lambda: now)[0]
+
+    meta = ZoneMeta()
+    kw = dict(start="2026-10-18T09:00", end="2026-10-25T09:00")
+    assert _creator(meta, now=_at(9, 30)).run(_plan(_life(tmp_path, **kw))).error == ""
+    [row] = meta._of("adset")
+    row["start_time"] = "2026-10-20T18:00:00-0400"            # a real edit: the repeat picks "copy 1"
+    real = cr.CampaignCreator._write
+    raised = []
+
+    def write(self, out, label, *a, **k):
+        if label == "campaign" and not raised:
+            raised.append(1)
+            raise cr._CampaignRewrite(1)
+        return real(self, out, label, *a, **k)
+    monkeypatch.setattr(cr.CampaignCreator, "_write", write)
+    again = _creator(meta, now=_at(9, 40)).run(_plan(_life(tmp_path, **kw)))
+    assert raised and again.error == "", again.error
+    assert again.published_as == "MX Leads 1 copy 2", again.published_as
+    assert again.start_moved
+    assert any(w.startswith("Ad set 'MX Leads 1 copy 2': the start 2026-10-18 09:00") and "moved to 09:45" in w
+               for w in again.warnings), again.warnings
+    rows = [r for r in meta._of("adset") if r["name"].endswith("copy 2")]
+    assert rows and rows[0]["start_time"] == "2026-10-20T09:45:00-0400"
+
+
+def test_the_late_check_names_an_end_in_the_past_before_the_end_after_the_moved_start(tmp_path):
+    # The run's early check already names a past end; the late check (after the move) must keep the same order (R7).
+    plan = _plan(_life(tmp_path, start="2026-10-18T09:00", end="2026-10-20T09:00"))
+    creator = _creator(ZoneMeta(), now=_at(9, 30))
+    with pytest.raises(cr.PlanError) as exc:
+        creator._check_planned(plan, [None], [None])
+    assert "is not in the future" in str(exc.value) and "must be after" not in str(exc.value)
