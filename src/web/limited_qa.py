@@ -498,9 +498,9 @@ def _utc(value: Any) -> datetime | None:
         return None
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):  # e.g. "0001-01-01T00:00:00+05:00" cannot move to UTC
         return None
-    return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
 
 
 def duration_estimate(rows: Any, *, source_count: int | None = None,

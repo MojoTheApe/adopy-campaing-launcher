@@ -109,6 +109,11 @@ assert.equal(stageLabel(null), 'Creating landing pages');
 // paused: needs the operator, no timer and no "longer than usual"
 st = P.steps(rec({ status: 'paused', created_at: ago(900) }), NOW);
 assert.deepEqual([by(st, 'work').state, by(st, 'work').label, by(st, 'work').detail], ['attention', 'Needs operator action', undefined]);
+// the last status read failed: attention with the reason, no timer
+st = P.steps(rec({ status_error: 'n8n is down' }), NOW);
+assert.deepEqual([by(st, 'work').state, by(st, 'work').label, by(st, 'work').detail],
+  ['attention', 'Status not available right now', 'n8n is down']);
+assert.equal(by(P.steps(rec({ status_error: { x: 1 } }), NOW), 'work').state, 'active', 'a non-text error is ignored');
 // a broken created_at keeps the steps, without the timer
 st = P.steps(rec({ created_at: 'garbage' }), NOW);
 assert.ok(st && by(st, 'work').detail === undefined);

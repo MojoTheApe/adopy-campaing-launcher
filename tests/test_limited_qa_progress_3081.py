@@ -444,3 +444,173 @@ def test_status_cache_is_pruned(monkeypatch):
 
     asyncio.run(run())
     assert len(web_app._lqa_status_cache) == 1
+
+
+# ── review follow-ups (silent failures, coverage) ───────────────────────────
+
+def test_out_of_range_timestamps_are_skipped_not_raised():
+    odd = _done(100, created_at="0001-01-01T00:00:00+05:00", completed_at="0001-01-01T00:01:00+05:00")
+    rows = [_done(94), _done(119), _done(147), odd]
+    assert limited_qa.duration_estimate(rows, now=NOW)["samples"] == 3
+
+
+def test_a_failing_estimate_never_fails_the_list(monkeypatch):
+    _running()
+
+    def boom(record, rows):
+        raise RuntimeError("estimate bug")
+
+    monkeypatch.setattr(limited_qa, "with_estimate", boom)
+    reply = TestClient(web_app.app, base_url="http://127.0.0.1:9090").get("/api/limited-qa/requests")
+    assert reply.status_code == 200 and reply.json()["requests"][0]["estimate"] is None
+
+
+@pytest.mark.parametrize("payload", ["garbage{", json.dumps({"requests": 5})])
+def test_submit_is_reported_as_sent_with_a_broken_history(monkeypatch, payload):
+    stub = CountingClient()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Dan Dicker"])
+    history = Path(get_local_config_dir(), "limited_qa_requests_dev.json")
+    history.write_text(payload, encoding="utf-8")
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    reply = client.post("/api/limited-qa/requests", json={
+        "source_urls": ["https://s.example/0"], "target_domain": "domain.com", "country": "Mexico",
+        "facebook_account": None, "requester_id": "Dan Dicker"})
+    assert reply.status_code == 202 and reply.json()["estimate"] is None
+    history.write_text(payload, encoding="utf-8")
+    assert client.get(f"/api/limited-qa/requests/{uuid.uuid4()}").status_code == 404
+
+
+def test_submit_is_reported_as_sent_when_the_estimate_read_fails(monkeypatch):
+    stub = CountingClient()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Dan Dicker"])
+    real = limited_qa.list_requests
+
+    def flaky():
+        if any(isinstance(c, tuple) for c in stub.calls):  # after the send
+            raise TimeoutError("history locked")
+        return real()
+
+    monkeypatch.setattr(limited_qa, "list_requests", flaky)
+    reply = TestClient(web_app.app, base_url="http://127.0.0.1:9090").post("/api/limited-qa/requests", json={
+        "source_urls": ["https://s.example/0"], "target_domain": "domain.com", "country": "Mexico",
+        "facebook_account": None, "requester_id": "Dan Dicker"})
+    assert reply.status_code == 202
+    assert reply.json()["status"] == "running" and reply.json()["estimate"] is None
+
+
+def test_concurrent_polls_share_one_n8n_error(monkeypatch):
+    gate = threading.Event()
+    stub = CountingClient(fail=True, gate=gate)
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    rid = _running()["request_id"]
+
+    async def five(client):
+        tasks = [asyncio.ensure_future(client.get(f"/api/limited-qa/requests/{rid}")) for _ in range(5)]
+        await asyncio.sleep(0.3)
+        gate.set()
+        return await asyncio.gather(*tasks)
+
+    replies = _asgi(five)
+    assert [r.status_code for r in replies] == [502] * 5
+    assert {r.json()["error"] for r in replies} == {"Could not read the DEV automation status."}
+    assert len(stub.calls) == 1 and not web_app._lqa_status_inflight
+
+
+def test_a_read_started_before_a_resend_does_not_refill_the_cache(monkeypatch):
+    gate = threading.Event()
+
+    class FirstFails(CountingClient):
+        def status(self, request_id):
+            self.calls.append(request_id)
+            if len(self.calls) == 1:
+                gate.wait(5)
+                raise limited_qa.LimitedQaUpstreamError("old error")
+            return {"request_id": request_id, "status": "running"}
+
+    stub = FirstFails()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    rid = _running()["request_id"]
+
+    async def run():
+        old = asyncio.ensure_future(web_app._lqa_status_upstream(rid))
+        await asyncio.sleep(0.1)
+        web_app._lqa_forget_status(rid)       # what submit / resend do
+        fresh = await web_app._lqa_status_upstream(rid)  # a new n8n call, not the old one
+        gate.set()
+        with pytest.raises(limited_qa.LimitedQaUpstreamError):
+            await old
+        return fresh
+
+    assert asyncio.run(run())["status"] == "running"
+    assert len(stub.calls) == 2
+    assert web_app._lqa_status_cache[rid][1]["status"] == "running"  # the old error was not remembered
+
+
+def test_a_bug_in_a_shared_read_is_logged_even_when_every_poll_left(monkeypatch, caplog):
+    gate = threading.Event()
+
+    class Buggy(CountingClient):
+        def status(self, request_id):
+            gate.wait(5)
+            raise AttributeError("client bug")
+
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: Buggy())
+    rid = _running()["request_id"]
+
+    async def run():
+        poll = asyncio.ensure_future(web_app._lqa_status_upstream(rid))
+        await asyncio.sleep(0.1)
+        poll.cancel()
+        gate.set()
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            if not web_app._lqa_status_inflight:
+                break
+        await asyncio.sleep(0.05)
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(run())
+    assert any("failed unexpectedly" in r.getMessage() for r in caplog.records)
+
+
+def test_non_object_n8n_answer_is_throttled_too(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(web_app, "_lqa_clock", lambda: clock[0])
+
+    class Odd(CountingClient):
+        def status(self, request_id):
+            self.calls.append(request_id)
+            return ["not", "an", "object"]
+
+    stub = Odd()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    rid = _running()["request_id"]
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    assert [client.get(f"/api/limited-qa/requests/{rid}").status_code for _ in range(3)] == [502] * 3
+    assert len(stub.calls) == 1
+
+
+def test_history_reads_do_not_use_the_shared_thread_pool_acl3081(monkeypatch):
+    stub = CountingClient()
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
+    rid = _running()["request_id"]
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        release = threading.Event()
+        blocked = loop.run_in_executor(None, release.wait, 10)   # the shared pool is full
+        try:
+            transport = httpx.ASGITransport(app=web_app.app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:9090") as client:
+                listing = await asyncio.wait_for(client.get("/api/limited-qa/requests"), 3)
+                status = await asyncio.wait_for(client.get(f"/api/limited-qa/requests/{rid}"), 3)
+        finally:
+            release.set()
+            await blocked
+        return listing, status
+
+    listing, status = asyncio.run(run())
+    assert (listing.status_code, status.status_code) == (200, 200)

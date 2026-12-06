@@ -632,3 +632,137 @@ def test_standalone_page_shows_progress_and_polls_every_15s_acl3081(monkeypatch)
         assert len(state["calls"]) == 3                            # finished: polling stopped
         assert not errors, errors
         browser.close()
+
+
+def _standalone(monkeypatch, rows_fn, *, module="real", t0=None):
+    """The real /limited-qa HTML and scripts with fake APIs; the page clock stands still at t0."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    enable(monkeypatch)
+    html = TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").text
+    if module != "real":
+        # tests/conftest.py serves /static/*.js from disk before any route: use another path
+        assert '/static/lqa_progress.js' in html
+        html = html.replace('/static/lqa_progress.js', '/stub/lqa_progress.js')
+    static = Path(web_app.__file__).parent / "static"
+    state = {"calls": [], "fail": set()}
+
+    def route(r):
+        url = r.request.url
+        if url == "http://acl.test/limited-qa":
+            return r.fulfill(content_type="text/html", body=html)
+        if url.endswith("/stub/lqa_progress.js"):
+            if module == "missing":
+                return r.fulfill(status=404, body="")
+            return r.fulfill(content_type="text/javascript", body=(
+                "window.aclLqaProgress = {render: function () { throw new Error('broken render'); },"
+                " nextPollDelay: function () { throw new Error('broken delay'); }};"))
+        if "/static/" in url:
+            name = url.rsplit("/", 1)[1]
+            if name.endswith(".js"):
+                return r.fulfill(content_type="text/javascript", body=(static / name).read_text(encoding="utf-8"))
+            return r.fulfill(body="")
+        status, body = 200, {}
+        if url.endswith("/api/buyers"):
+            body = {"buyers": KNOWN_CMS, "default": CM}
+        elif url.endswith("/api/limited-qa/requests"):
+            body = {"requests": rows_fn()}
+        elif "/api/limited-qa/requests/" in url:
+            rid = url.rsplit("/", 1)[1]
+            state["calls"].append(rid)
+            if rid in state["fail"]:
+                status, body = 502, {"error": "Could not read the DEV automation status."}
+            else:
+                body = next(row for row in rows_fn() if row["request_id"] == rid)
+        r.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+
+    pw = sync_api.sync_playwright().start()
+    try:
+        browser = pw.chromium.launch()
+    except sync_api.Error as exc:
+        pw.stop()
+        pytest.skip(f"no browser: {exc}")
+    page = browser.new_page()
+    from datetime import timedelta
+    page.clock.install(time=t0 - timedelta(seconds=1))
+    page.clock.pause_at(t0)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", route)
+    page.goto("http://acl.test/limited-qa")
+
+    def close():
+        browser.close()
+        pw.stop()
+
+    return page, state, errors, close
+
+
+def _wait(page, js):
+    for _ in range(150):
+        if page.evaluate(js):
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError(f"not reached: {js}")
+
+
+def _page_rows(t0, **changes):
+    from datetime import timedelta
+    row = {"request_id": "0b6a1f6e-1a7c-4c55-9a43-6f3d29f1a001", "status": "running", "target_domain": "domain.com",
+           "country": "Mexico", "source_urls": ["https://s.example/a"], "requester_id": CM_ID, "result_urls": [],
+           "created_at": (t0 - timedelta(seconds=47)).isoformat(), "jira_issue_key": "MAR-9",
+           "dispatch_state": "dispatched", "estimate": {"samples": 3, "low_s": 90, "high_s": 150, "median_s": 119}}
+    row.update(changes)
+    return row
+
+
+@pytest.mark.parametrize("module", ["missing", "broken"])
+def test_standalone_page_works_without_or_with_broken_progress_module_acl3081(monkeypatch, module):
+    t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    rows = [_page_rows(t0)]
+    page, state, errors, close = _standalone(monkeypatch, lambda: rows, module=module, t0=t0)
+    try:
+        _wait(page, "document.querySelector('.badge') && document.querySelector('.badge').textContent === 'Running'")
+        assert page.evaluate("!!window.aclLqaProgress") is (module == "broken")
+        assert page.evaluate("[...document.querySelectorAll('[data-progress]')].every(n => n.hidden)")
+        _wait(page, "true")
+        page.wait_for_timeout(100)
+        assert state["calls"] == [rows[0]["request_id"]]
+        page.clock.run_for(14900)
+        page.wait_for_timeout(100)
+        assert len(state["calls"]) == 1                       # a plain 15 s rhythm
+        rows[0] = {**rows[0], "status": "succeeded", "result_urls": ["https://domain.com/y"]}
+        page.clock.run_for(200)
+        _wait(page, "document.querySelector('.badge').textContent === 'Succeeded'")
+        assert len(state["calls"]) == 2
+        page.clock.run_for(120000)
+        page.wait_for_timeout(100)
+        assert len(state["calls"]) == 2
+        assert not errors, errors
+    finally:
+        close()
+
+
+def test_standalone_page_polls_unknown_once_a_minute_and_shows_failed_reads_acl3081(monkeypatch):
+    t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    rows = [_page_rows(t0, status="unknown", jira_issue_key=None, estimate=None)]
+    page, state, errors, close = _standalone(monkeypatch, lambda: rows, t0=t0)
+    try:
+        _wait(page, "document.querySelector('.badge') && document.querySelector('.badge').textContent === 'Needs attention'")
+        assert page.evaluate("document.querySelectorAll('[data-progress]').length") == 0
+        assert len(state["calls"]) == 1
+        page.clock.run_for(59000)
+        page.wait_for_timeout(100)
+        assert len(state["calls"]) == 1
+        page.clock.run_for(1500)
+        page.wait_for_timeout(150)
+        assert len(state["calls"]) == 2
+        # a running request whose status read fails says so instead of a timer
+        rows[0] = _page_rows(t0)
+        state["fail"].add(rows[0]["request_id"])
+        page.clock.run_for(60000)
+        _wait(page, "document.querySelector('[data-progress]') && document.querySelector('[data-progress]')"
+                    ".innerText.includes('Status not available right now')")
+        assert "elapsed" not in page.locator("[data-progress]").inner_text()
+        assert not errors, errors
+    finally:
+        close()

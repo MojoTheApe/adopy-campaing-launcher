@@ -251,8 +251,14 @@
         if (!pollRec && !pollNewest) { paint(rec, done, latest); return; }
         function status(r) {
           // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
+          // A failed read keeps the last known row, marked so the steps say the status is unavailable.
           return fetch('/api/limited-qa/requests/' + encodeURIComponent(r.request_id)).then(readJson)
-            .then(function (y) { return y[0] ? y[1] : r; }, function () { return r; });
+            .then(function (y) {
+              return y[0] ? y[1] : Object.assign({}, r, {status_error: (y[1] && y[1].error) || 'The automation status could not be read.'});
+            }, function (e) {
+              console.warn('ACL-3081: Limited_QA status read failed', e);
+              return Object.assign({}, r, {status_error: 'The automation status could not be read.'});
+            });
         }
         return Promise.all([pollRec ? status(rec) : rec, pollNewest ? status(latest) : latest])
           .then(function (fresh) {
@@ -309,13 +315,20 @@
               focusId = x[1].request_id || null;
             } else { focusId = null; say('Request sent.'); }
             seq++;  // an older refresh still on its way must not repaint over this answer
-            sending = false; paint(x[1]); schedule(x[1]);
-            if (!isReady(x[1])) refresh();
+            sending = false;
+            try {
+              paint(x[1]); schedule(x[1]);
+              if (!isReady(x[1])) refresh();
+            } catch (e) {
+              // The request was sent: a drawing error must not turn that into "Could not send".
+              console.warn('ACL-3081: painting the sent request failed', e);
+              schedule(x[1]);
+            }
           }
           else if (x[1].busy) { say(BUSY_TEXT); refresh(); }  // the same text setBusy clears (N2)
           else say(x[1].error || 'Could not send the request.', true);
         })
-        .catch(function () { say('Could not send the request.', true); })
+        .catch(function (e) { console.warn('Limited_QA send failed', e); say('Could not send the request.', true); })
         .then(function () { sending = false; setBusy(); });
     });
     openBtn.addEventListener('click', function () { if (panel.hidden) open(); else close(); });

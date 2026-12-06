@@ -1681,6 +1681,9 @@ _LQA_STATUS_TTL_S = 10.0
 _LQA_STATUS_KEEP_S = 60.0
 _lqa_status_cache: dict[str, tuple[float, Any]] = {}
 _lqa_status_inflight: dict[tuple[int, str], asyncio.Future] = {}
+# Bumped by a submit/resend: an n8n read started before it never refills the cache.
+_lqa_status_generation: dict[str, int] = {}
+_lqa_log = logging.getLogger(__name__ + ".limited_qa")
 
 
 def _lqa_clock() -> float:
@@ -1695,8 +1698,16 @@ async def _in_lqa_pool(fn, /, *args):
 
 
 def _lqa_forget_status(request_id: str) -> None:
-    """A fresh submit/resend must not be overwritten by an n8n answer or error read before it."""
-    _lqa_status_cache.pop(str(request_id or "").lower(), None)
+    """A fresh submit/resend must not be overwritten by an n8n answer or error read before it.
+
+    Also detaches a read still in flight: polls after this start a new n8n call, and the old
+    read's answer is not remembered.
+    """
+    rid = str(request_id or "").lower()
+    _lqa_status_generation[rid] = _lqa_status_generation.get(rid, 0) + 1
+    _lqa_status_cache.pop(rid, None)
+    for key in [k for k in _lqa_status_inflight if k[1] == rid]:
+        _lqa_status_inflight.pop(key, None)
 
 
 def _lqa_remember_status(rid: str, value: Any) -> None:
@@ -1715,19 +1726,39 @@ def _lqa_cached_status(value: Any) -> dict:
 
 async def _lqa_read_status(rid: str, key: tuple[int, str]) -> dict:
     loop = asyncio.get_running_loop()
+    generation = _lqa_status_generation.get(rid, 0)
+
+    def remember(value: Any) -> None:
+        if _lqa_status_generation.get(rid, 0) == generation:
+            _lqa_remember_status(rid, value)
+
     try:
         try:
             value = await loop.run_in_executor(
                 _LQA_UPSTREAM_POOL, lambda: _limited_qa_client().status(rid))
         except _limited_qa.LimitedQaUpstreamError as exc:
-            _lqa_remember_status(rid, exc)
+            _lqa_log.warning("Limited_QA status of %s could not be read from the automation: %s", rid, exc)
+            remember(exc)
             raise
         if not isinstance(value, dict):
-            raise _limited_qa.LimitedQaUpstreamError("The DEV automation returned an unreadable status.")
-        _lqa_remember_status(rid, value)
+            exc = _limited_qa.LimitedQaUpstreamError("The DEV automation returned an unreadable status.")
+            _lqa_log.warning("Limited_QA status of %s is not a JSON object: %r", rid, type(value).__name__)
+            remember(exc)
+            raise exc
+        remember(value)
         return value
     finally:
-        _lqa_status_inflight.pop(key, None)
+        if _lqa_status_inflight.get(key) is asyncio.current_task():
+            _lqa_status_inflight.pop(key, None)
+
+
+def _lqa_read_done(rid: str, future: asyncio.Future) -> None:
+    """Consumes the shared read's outcome; a real bug is logged even when every poll was cancelled."""
+    if future.cancelled():
+        return
+    exc = future.exception()
+    if exc is not None and not isinstance(exc, _limited_qa.LimitedQaError):
+        _lqa_log.error("Limited_QA status read of %s failed unexpectedly", rid, exc_info=exc)
 
 
 async def _lqa_status_upstream(request_id: str) -> dict:
@@ -1745,8 +1776,8 @@ async def _lqa_status_upstream(request_id: str) -> dict:
     shared = _lqa_status_inflight.get(key)
     if shared is None:
         shared = asyncio.ensure_future(_lqa_read_status(rid, key))
-        # Every waiter may have been cancelled: the outcome is still consumed, never "never retrieved".
-        shared.add_done_callback(lambda f: f.cancelled() or f.exception())
+        # Every waiter may have been cancelled: the outcome is still consumed (and a bug logged).
+        shared.add_done_callback(functools.partial(_lqa_read_done, rid))
         _lqa_status_inflight[key] = shared
     return dict(await asyncio.shield(shared))
 
@@ -1766,12 +1797,29 @@ async def limited_qa_requests() -> JSONResponse:
     if not state["enabled"]:
         return JSONResponse({"error": state["reason"]}, status_code=503)
     rows = await _in_lqa_pool(_limited_qa.list_requests)
-    return JSONResponse({"requests": [_limited_qa_public(_limited_qa.with_estimate(row, rows)) for row in rows]})
+    return JSONResponse({"requests": [_limited_qa_public(_lqa_with_estimate(row, rows)) for row in rows]})
+
+
+def _lqa_with_estimate(record: dict, rows: Any) -> dict:
+    """The estimate is decoration: if it fails the request is still listed, sent or polled, without it."""
+    try:
+        return _limited_qa.with_estimate(record, rows)
+    except Exception:  # noqa: BLE001 — logged; never blocks Generate, Retry or Keitaro
+        _lqa_log.exception("Limited_QA estimate failed for %s", record.get("request_id"))
+        return {**record, "estimate": None} if record.get("status") in ("accepted", "running", "paused") else record
 
 
 async def _limited_qa_answer(record: dict) -> dict:
-    """ACL-3081: the browser view of a just sent request, with "usually …" from this machine's history."""
-    return _limited_qa_public(_limited_qa.with_estimate(record, await _in_lqa_pool(_limited_qa.list_requests)))
+    """ACL-3081: the browser view of a just sent request, with "usually …" from this machine's history.
+
+    It runs after the request was sent and saved: a failed history read only drops the estimate.
+    """
+    try:
+        rows = await _in_lqa_pool(_limited_qa.list_requests)
+    except Exception:  # noqa: BLE001 — logged; the sent request is still reported as sent
+        _lqa_log.exception("Limited_QA history could not be read for the estimate of %s", record.get("request_id"))
+        rows = []
+    return _limited_qa_public(_lqa_with_estimate(record, rows))
 
 
 @app.post("/api/limited-qa/requests")
@@ -1857,7 +1905,7 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
         await _in_lqa_pool(_limited_qa.save_request, record)
-        return JSONResponse(_limited_qa_public(_limited_qa.with_estimate(record, rows)))
+        return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows)))
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:

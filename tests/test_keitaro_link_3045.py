@@ -497,6 +497,10 @@ class Panel:
         self.lists = 0
         self.hold = None          # predicate(rid, n) -> keep this status answer for later
         self.held = []
+        self.hold_list = None     # predicate(n) -> keep this list answer for later
+        self.held_lists = []
+        self.fail = set()         # request ids whose status read answers 502
+        self.posted = None        # answer to the send (POST)
 
     def route(self, r):
         url, method = r.request.url, r.request.method
@@ -506,9 +510,12 @@ class Panel:
         elif url.endswith("/tracking-link"):
             body = {**self.rows[0], "keitaro": {**LINK, "name": "Campaign name"}}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
-            body = self.rows[0]
+            body = self.posted or self.rows[0]
         elif url.endswith("/api/limited-qa/requests"):
             self.lists += 1
+            if self.hold_list and self.hold_list(self.lists):
+                self.held_lists.append(r)
+                return
             body = {"requests": self.rows}
         elif "/api/limited-qa/requests/" in url:
             rid = url.rsplit("/", 1)[1]
@@ -516,6 +523,9 @@ class Panel:
             if self.hold and self.hold(rid, len(self.calls)):
                 self.held.append(r)
                 return
+            if rid in self.fail:
+                return r.fulfill(status=502, content_type="application/json",
+                                 body=json.dumps({"error": "Could not read the DEV automation status."}))
             body = self.status.get(rid) or next(row for row in self.rows if row["request_id"] == rid)
         elif "/api/keitaro/domains" in url:
             body = {"domains": [{"id": 230, "name": "t.example"}]}
@@ -772,5 +782,80 @@ def test_generate_survives_a_broken_progress_module_acl3081():
         page.select_option("[data-keitaro-domain]", "230")
         page.click("[data-keitaro-go]")
         _settle(page, "document.querySelector('[data-keitaro-result] a') !== null")
+        assert not errors, errors
+        browser.close()
+
+
+
+def test_failed_status_read_says_so_instead_of_a_running_timer_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    fake.fail.add(RID)
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('Status not available right now')")
+        steps = _steps_text(page)
+        assert "Could not read the DEV automation status." in steps and "elapsed" not in steps
+        fake.fail.clear()                            # n8n is back: the timer returns on the next slot
+        page.clock.run_for(7100)
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        assert "Status not available" not in _steps_text(page)
+        assert not errors, errors
+        browser.close()
+
+
+def test_send_answer_is_not_overwritten_by_an_older_refresh_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    old = _run(rid=str(uuid.uuid4()), status="succeeded", result_urls=["https://root.example/a"],
+               jira_issue_key="MAR-0", created_at=_at(-3600))
+    new = _run(jira_issue_key="MAR-5")
+    fake = Panel([old])
+    fake.posted = new
+    fake.hold_list = lambda n: n == 1                # the list read on opening comes late
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'"
+                      " && document.querySelector('[data-lqa-urls]').value !== ''")
+        assert len(fake.held_lists) == 1
+        fake.rows = [new, old]
+        page.click("[data-lqa-go]")
+        _settle(page, f"{RESULT}.includes('MAR-5')")
+        # the old list answer (only the finished request) arrives after the send answer
+        fake.held_lists[0].fulfill(content_type="application/json", body=json.dumps({"requests": [old]}))
+        page.wait_for_timeout(300)
+        assert "MAR-5" in page.evaluate(RESULT) and page.locator("[data-lqa-go]").is_disabled()
+        before = fake.count(old["request_id"])
+        page.clock.run_for(60000)
+        page.wait_for_timeout(100)
+        assert fake.count(old["request_id"]) == before and fake.count(RID) >= 4
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("how", ["close", "detach"])
+def test_tick_stops_on_close_and_detach_acl3081(how):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0,
+                                            body=f"<div id='builder'>{ROW}</div>")
+        page.evaluate("() => { const set = window.setInterval, clear = window.clearInterval; window.__ticks = new Set();"
+                      " window.setInterval = (f, ms) => { const id = set(f, ms); window.__ticks.add(id); return id; };"
+                      " window.clearInterval = (id) => { window.__ticks.delete(id); clear(id); }; }")
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('0:47 elapsed')")
+        assert page.evaluate("window.__ticks.size") == 1
+        page.evaluate(f"window.__box = {STEPS}")
+        if how == "close":
+            page.click("[data-lqa-close]")
+        else:
+            page.evaluate("(row) => { document.getElementById('builder').innerHTML = row;"
+                          " document.dispatchEvent(new Event('acl:builder-hydrated')); }", ROW)
+        page.clock.run_for(3000)
+        page.wait_for_timeout(50)
+        assert page.evaluate("window.__ticks.size") == 0
+        assert "0:47 elapsed" in page.evaluate("window.__box.innerText")
         assert not errors, errors
         browser.close()

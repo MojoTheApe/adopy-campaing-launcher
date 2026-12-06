@@ -74,6 +74,9 @@
     }
     if (rec.status === 'paused') {
       list.push({key: 'work', label: 'Needs operator action', state: 'attention'});
+    } else if (text(rec.status_error)) {
+      // The last status read failed: say so instead of a timer that suggests work is going on.
+      list.push({key: 'work', label: 'Status not available right now', state: 'attention', detail: rec.status_error});
     } else if (!sent) {
       list.push({key: 'work', label: 'Creating landing pages', state: 'todo'});
     } else {

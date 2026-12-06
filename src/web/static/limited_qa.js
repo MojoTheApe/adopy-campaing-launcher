@@ -16,6 +16,7 @@
   var shown = [];
   var tick = null;
   var loadSeq = 0;
+  var statusErrors = {};  // request id -> why its last status read failed (shown in its steps)
   function progress() { return (typeof window !== 'undefined' && window.aclLqaProgress) || null; }
   function isOpen(row) { return TERMINAL.indexOf(row.status) < 0; }
   function isActive(row) { return ACTIVE.indexOf(row.status) >= 0; }
@@ -39,6 +40,7 @@
       var id = node.getAttribute('data-progress');
       var row = shown.filter(function (r) { return r.request_id === id; })[0] || null;
       try {
+        if (row && statusErrors[id]) row = Object.assign({}, row, {status_error: statusErrors[id]});
         if (P.render(node, row, Date.now())) any = true;
       } catch (e) {
         console.warn('ACL-3081: lqa_progress.render failed', e);
@@ -134,7 +136,14 @@
   function refreshOpen(rows) {
     var open = rows.filter(isOpen).slice(0, 10);
     return Promise.all(open.map(function (row) {
-      return requestJson('/api/limited-qa/requests/' + encodeURIComponent(row.request_id)).catch(function () { return null; });
+      return requestJson('/api/limited-qa/requests/' + encodeURIComponent(row.request_id)).then(function (body) {
+        delete statusErrors[row.request_id];
+        return body;
+      }, function (exc) {
+        console.warn('ACL-3081: Limited_QA status read failed', row.request_id, exc);
+        statusErrors[row.request_id] = exc.message || 'The automation status could not be read.';
+        return null;
+      });
     })).then(loadRows);
   }
 
