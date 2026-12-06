@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from src.fb_api import account_status as _account_status
 from src.fb_api import error_catalog as _catalog
 from src.fb_api import plain_errors as _plain
 from src.fb_api import facts_cache as _facts_cache
@@ -1329,6 +1330,9 @@ class AccountFacts:
     page_sources: dict[str, str] = field(default_factory=dict)
     profile_loader: Callable[["AccountFacts"], None] | None = field(default=None, repr=False, compare=False)
     profile_loaded: bool = False
+    #: ACL-3043: предупреждение о состоянии кабинета (ограничен / на проверке / статус неизвестен);
+    #: пусто - кабинет активен. Строка `account_active` Check plan и `warnings` публикации.
+    status_note: str = ""
 
     def ensure_profile(self) -> None:
         """Дочитать Страницы профиля один раз (только чтение). Без загрузчика - ничего."""
@@ -1341,8 +1345,16 @@ class AccountFacts:
         return self.page_sources.get(page_id, _pg.SOURCE_ACCOUNT)
 
 
+#: ACL-3043: хвост предупреждения о неблокирующем состоянии кабинета (Check plan и публикация).
+ACCOUNT_STATUS_GOES_ON = ". Publishing goes on; Meta refuses by itself if it cannot publish"
+
+
 def preflight_account(client: GraphClient, act: str) -> AccountFacts:
-    """Кабинет — профиля и активен; валюта, страницы и пиксели. Только чтения."""
+    """Кабинет — профиля и не закрыт; валюта, страницы и пиксели. Только чтения.
+
+    ACL-3043: закрытый/отключённый кабинет - `PlanError(key="account_blocked")` с причиной Meta;
+    ограниченный, на проверке или с неизвестным статусом - `AccountFacts.status_note`.
+    """
     act = normalize_act(act)
     digits = act.removeprefix("act_")
     mine = client.ad_accounts()
@@ -1352,14 +1364,36 @@ def preflight_account(client: GraphClient, act: str) -> AccountFacts:
         _log_account_state(act, None)
         raise PlanError("This profile has no access to the ad account from the account map "
                         "(not in /me/adaccounts). Nothing was created.")
-    if str(row.get("account_status")) != "1":
-        _log_account_state(act, row)
-        raise PlanError(f"The ad account is not active (account_status {row.get('account_status')}). "
-                        "Nothing was created.", key="account_blocked")
-    acc = client.account(act)
-    got = str(acc.get("account_id") or "").strip()
-    if got != digits:      # ACL-2267: пустой account_id в ответе - тоже несовпадение
-        raise PlanError("Graph API answered for a different ad account. Nothing was created.")
+    # ACL-3043: блок/предупреждение решает общий `account_status.verdict` (тот же, что у Publish all):
+    # блокирует только отключённый/закрытый кабинет; ограничение, проверка и неизвестный статус - предупреждение.
+    row_blocks = (_account_status.verdict(_account_status.map_status(row.get("account_status"))[0])
+                  == _account_status.BLOCK)
+    try:
+        acc = client.account(act)
+        read_failed = False
+    except GraphStop:
+        raise
+    except GraphError:
+        if not row_blocks:
+            raise
+        # Кабинет и так закрыт по строке /me/adaccounts: блок с её текстом, без причины Meta.
+        log.info("ad account read failed for a blocked account; using the /me/adaccounts status", exc_info=True)
+        acc, read_failed = {}, True
+    if not read_failed:
+        got = str(acc.get("account_id") or "").strip()
+        if got != digits:      # ACL-2267: пустой account_id в ответе - тоже несовпадение
+            raise PlanError("Graph API answered for a different ad account. Nothing was created.")
+    # Свежее чтение /act_X (с причиной отключения) важнее строки списка, если в нём есть статус.
+    if _account_status.as_int(acc.get("account_status")) is not None:
+        kind, text = _account_status.map_status(acc.get("account_status"), acc.get("disable_reason"))
+    else:
+        kind, text = _account_status.map_status(row.get("account_status"))
+    verdict = _account_status.verdict(kind)
+    if verdict == _account_status.BLOCK:
+        _log_account_state(act, row, acc or None)
+        raise PlanError(f"The ad account is not active: {text}. Nothing was created.", key="account_blocked")
+    status_note = "" if verdict == _account_status.OK else \
+        (text or "Meta did not return the ad account status") + ACCOUNT_STATUS_GOES_ON
     started = time.monotonic()
     merged = _pg.read_merged(client, act, always_profile=False)
     if merged.account_truncated:
@@ -1376,7 +1410,8 @@ def preflight_account(client: GraphClient, act: str) -> AccountFacts:
                                       if p.get("id") and str(p.get("name") or "").strip()},
                          pages=[], page_names={}, page_sources={},
                          utc_offset_hours=offset, timezone_name=str(acc.get("timezone_name") or "").strip(),
-                         min_daily_budget=_minor_or_none(acc.get("min_daily_budget")))
+                         min_daily_budget=_minor_or_none(acc.get("min_daily_budget")),
+                         status_note=status_note)
     _apply_pages(facts, merged)
     facts.profile_loaded = merged.profile_read
 
@@ -5133,6 +5168,8 @@ class CampaignCreator:
         self._missing_creative_tag = False
         self._profile_page_checks = {}
         out = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
+        if getattr(self.facts, "status_note", ""):       # ACL-3043: ограниченный кабинет - публикуем с предупреждением
+            out.warnings.append(f"Ad account: {self.facts.status_note}")
         self._op = None
         try:
             try:

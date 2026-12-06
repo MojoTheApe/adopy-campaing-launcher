@@ -757,7 +757,9 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
             put(rid, UNKNOWN, f"Meta did not answer: {exc}")
 
     facts = creator.facts
-    put("account_active", OK)
+    # ACL-3043: ограниченный / на проверке / неизвестный статус - предупреждение; закрытый сюда не доходит.
+    status_note = getattr(facts, "status_note", "") or ""
+    put("account_active", WARNING if status_note else OK, status_note)
     guarded("page_ok", lambda: (cr.resolve_page(plan, facts), creator.check_profile_page(plan),
                                 put("page_ok", WARNING if cr.needs_manual_page(plan) else OK,
                                     cr.MANUAL_PAGE_NOTICE if cr.needs_manual_page(plan) else "")))
