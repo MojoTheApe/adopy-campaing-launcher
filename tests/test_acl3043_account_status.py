@@ -340,9 +340,12 @@ def test_publish_run_carries_the_status_note(tmp_path):
 
 
 def test_check_plan_graph_failure_on_adaccounts_is_not_checked(tmp_path, monkeypatch):
-    out = _check_plan(tmp_path, monkeypatch, StatusMeta(rows_error=True))
+    meta = StatusMeta(rows_error=True)
+    out = _check_plan(tmp_path, monkeypatch, meta)
     assert out["error_kind"] == "not_checked"
     assert out["account_audit"] is None
+    assert not any(pf.blocks(r.get("audit") or []) for r in out["results"])
+    assert meta.posts == []
 
 
 # ───────────────────────── publish job (ApiPublisher) and stale review ─────────────────────────
@@ -371,15 +374,33 @@ def test_publish_job_stops_on_a_closed_account_with_metas_reason(monkeypatch):
 
 
 def test_publish_job_on_a_restricted_account_opens_and_its_result_carries_the_warning(tmp_path, monkeypatch):
-    from src.web import publish_api
-
-    pub = _open_job(StatusMeta(row_status=3), monkeypatch)
+    meta = StatusMeta(row_status=3)
+    pub = _open_job(meta, monkeypatch)
     assert "UNSETTLED" in pub._facts.status_note
-    out, _c = _run(RestrictedRunMeta(), _draft(tmp_path, ads=1))
-    res = publish_api.result_dict(out)
-    assert res["success"] is True
-    assert [w for w in res["warnings"] if w.startswith("Ad account: ")] and \
-        sum(w.startswith("Ad account: ") for w in res["warnings"]) == 1
+    res = pub.publish_draft(_draft(tmp_path, ads=1))
+    assert res["success"] is True, res.get("error")
+    notes = [w for w in res["warnings"] if w.startswith("Ad account: ")]
+    assert len(notes) == 1 and "UNSETTLED" in notes[0], res["warnings"]
+    camps = [prm for path, prm in meta.posts if path.endswith("/campaigns")]
+    assert camps and all(prm["status"] == "PAUSED" for prm in camps)
+
+
+@pytest.mark.parametrize("account_id", ["999", ""])
+def test_closed_row_with_a_wrong_or_empty_account_answer_still_blocks_as_account_blocked(account_id):
+    class Other(StatusMeta):
+        def _get(self, path, params):
+            body = super()._get(path, params)
+            if path.strip("/").split("/") == [ACT]:
+                body = dict(body, account_id=account_id)
+            return body
+
+    from src.fb_api import plain_errors
+
+    with pytest.raises(cr.PlanError) as info:
+        cr.preflight_account(_client(Other(row_status=2, act_status=1)), ACT)
+    assert info.value.key == "account_blocked"
+    assert "The ad account is not active" in str(info.value) and "Ad account is disabled" in str(info.value)
+    assert plain_errors.classify(info.value).key == "account_blocked"
 
 
 @pytest.mark.parametrize("stale", [{"stale": "yes", "at": "NOW"}, {"at": "OLD"}])

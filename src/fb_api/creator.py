@@ -1383,13 +1383,22 @@ def preflight_account(client: GraphClient, act: str) -> AccountFacts:
     if not read_failed:
         got = str(acc.get("account_id") or "").strip()
         if got != digits:      # ACL-2267: пустой account_id в ответе - тоже несовпадение
-            raise PlanError("Graph API answered for a different ad account. Nothing was created.")
+            if row_blocks:
+                # Кабинет закрыт по строке списка: ответ /act_X не про него - блок с текстом строки (ключ сохраняется).
+                log.warning("ad account read for blocked %s answered for another account; using the "
+                            "/me/adaccounts status", act)
+                acc = {}
+            else:
+                raise PlanError("Graph API answered for a different ad account. Nothing was created.")
     # Свежее чтение /act_X (с причиной отключения) важнее строки списка, если в нём есть статус.
     if _account_status.as_int(acc.get("account_status")) is not None:
         kind, text = _account_status.map_status(acc.get("account_status"), acc.get("disable_reason"))
     else:
         kind, text = _account_status.map_status(row.get("account_status"))
     verdict = _account_status.verdict(kind)
+    if (verdict == _account_status.BLOCK) != row_blocks:
+        log.info("ad account %s: /me/adaccounts status %s and the account read status %s disagree; "
+                 "using the account read", act, row.get("account_status"), acc.get("account_status"))
     if verdict == _account_status.BLOCK:
         _log_account_state(act, row, acc or None)
         raise PlanError(f"The ad account is not active: {text}. Nothing was created.", key="account_blocked")
