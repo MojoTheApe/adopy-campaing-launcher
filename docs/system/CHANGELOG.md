@@ -1,5 +1,24 @@
 # System history
 
+## ACL-3043 — Check plan: a restricted ad account is a warning, only a disabled or closed one blocks — 2026-12-06
+
+Check plan and the publish job now judge the ad account status the same way as Publish all,
+through one shared table (`src/fb_api/account_status.py`). A restricted or under-review
+account (unsettled payment, grace period, risk review, pending settlement) or an unknown
+status shows a warning on that account's campaigns and publishing goes on; Meta refuses by
+itself if it cannot publish. Only a disabled or closed account (status 2, 100, 101, 202)
+blocks, and the error now carries Meta's reason (for example `CLOSED, reason PERMANENT_CLOSE`).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2043).
+
+## ACL-3042 — Check plan names who stopped the plan — 2026-12-06
+
+The "Meta plan check" line of the Check plan card now says "Plan check stopped" when ACL itself stopped the plan
+(plan rules, draft errors, targeting that could not be checked, Graph stops that do not judge the plan, a failed
+check). "Meta refused the plan" is kept only for a real Graph API error and now ends with Meta's code and subcode.
+Statuses and the Publish gate are unchanged; the server sends `refusal` with each dry-run row and the labels live in
+the rules table (`preflight_rules.json`).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2042).
+
 ## ACL-3073 — Generate: no greyed-out button, duplicate request or hidden landing copy — 2026-12-06
 
 In a country builder that is built when opened, Generate stayed greyed out; it now works
