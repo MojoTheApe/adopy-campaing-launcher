@@ -1,5 +1,20 @@
 # System history
 
+## ACL-3073 — Generate: no greyed-out button, duplicate request or hidden landing copy — 2026-12-06
+
+In a country builder that is built when opened, Generate stayed greyed out; it now works
+there too. Pressing "Create landing pages" again for the same account, domain and source
+landings no longer sends a second request: the panel says "Already sent — continuing with
+request …" and shows the original (a request with no answer from the automation is retried
+under its own ID). While the account has a request in progress the button waits; a request
+the automation never confirmed (the app stopped mid-send) no longer holds the account and is
+resent by pressing again. Requests from the LP duplication page without an account are always
+sent. When a
+later request fails, the finished copy above it keeps its links and the Keitaro step. For
+Dudi Rali (Lions) the tracking link no longer stops at "No Keitaro traffic source matches the
+manager's network": Keitaro names his source Facebook-Dudi, so it is now set explicitly.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2073).
+
 ## ACL-3068 — Facebook security-notice tab no longer stops Check plan — 2026-12-03
 
 A profile tab on Facebook's security-notice page `facebook.com/hacked-protection/details/`
