@@ -674,20 +674,26 @@ def test_campaign_head_controls_do_not_cover_each_other(page, width):
           const head = document.querySelector('#cbd-body .cbd-camp-head');
           const out = { head: head.getBoundingClientRect().width };
           for (const [name, sel] of [['grip', '.cbm-grip'], ['tick', '.cbd-tick-box'], ['drop', '.cbd-camp-drop'],
-                                     ['row', '.cbd-camp-row'], ['name', '.cbd-camp-name']]) {
+                                     ['dup', '.cbd-camp-dup'], ['row', '.cbd-camp-row'], ['name', '.cbd-camp-name']]) {
             const el = head.querySelector(sel), r = el.getBoundingClientRect(), h = head.getBoundingClientRect();
             const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
             out[name] = { x0: Math.round(r.left - h.left), x1: Math.round(r.right - h.left), w: r.width, h: r.height,
+                          y0: Math.round(r.top - h.top), y1: Math.round(r.bottom - h.top),
                           own: !!e && (e === el || el.contains(e)) };
           }
           return out;
         }"""
     )
     print("RANGES", width, res)
-    for name in ("grip", "tick", "drop"):
+    for name in ("grip", "tick", "drop", "dup"):
         assert res[name]["own"], (name, res)
     assert res["grip"]["w"] >= 32 and res["grip"]["h"] >= 32, res
     assert res["row"]["x1"] <= res["drop"]["x0"] + 1 and res["grip"]["x1"] <= res["row"]["x0"] + 1, res
+    # ACL-3085: ⧉ над ×, обе 24x24, не перекрывают ни друг друга, ни строку.
+    for name in ("dup", "drop"):
+        assert res[name]["w"] >= 24 and res[name]["h"] >= 24, (name, res)
+    assert res["row"]["x1"] <= res["dup"]["x0"] + 1 and res["dup"]["y1"] <= res["drop"]["y0"] + 1, res
+    assert res["dup"]["x1"] <= res["head"] + 1, res
     assert res["row"]["x1"] <= res["head"] + 1 and res["drop"]["x1"] <= res["head"] + 1, res
 
 

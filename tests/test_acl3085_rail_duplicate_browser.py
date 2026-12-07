@@ -285,8 +285,16 @@ def test_rail_duplicate_does_not_open_tick_or_drag_the_row(page):
     boxes = page.evaluate("Array.from(document.querySelectorAll('#cbd-body .cbd-tick-box')).map(b => b.checked)")
     assert boxes == picks_after
     assert page.locator(".cbd-tick-count").inner_text() == "1 of %d selected" % (total_before + 1)
-    # (4) перетаскивание не началось
+    # (4) перетаскивание не началось — и настоящая мышь, нажатая на ⧉ и сдвинутая, его не начинает
     assert page.evaluate("window.__drags") == 0
+    box = page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-dup").bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] / 2 - 40, box["y"] + box["height"] / 2 + 30, steps=8)
+    page.mouse.up()
+    _settle(page)
+    assert page.evaluate("window.__drags") == 0
+    assert page.evaluate("!!(window.cbMove && cbMove.dragging())") is False
 
 
 def test_rail_duplicate_keeps_focus_and_announces(page):
@@ -449,6 +457,11 @@ def test_rail_duplicate_is_saved_to_drafts_and_survives_reload(make):
     assert p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-name-hidden')).map(h => h.value)") == [base, base + " copy 1"]
     assert [r[1] for r in p.evaluate("""() => Array.from(document.querySelectorAll('#cbd-body .cbd-camp')).map(c =>
              [c.dataset.camp, c.querySelector('.cbd-camp-name').textContent])""")] == [base, base + " copy 1"]
+    # Номер вернулся сам, а не только текст имени: имя дальше пересобирается с суффиксом.
+    assert p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-copy-n')).map(i => i.value)") == ["", "1"]
+    renamed = p.evaluate("""() => { const s = document.querySelectorAll('.cb-slot')[1];
+      s.querySelector('.cb-targeting-search').value = 'Zebra'; cbUpdateName(s); return s.querySelector('.cb-name-hidden').value; }""")
+    assert "Zebra" in renamed and renamed.endswith(" copy 1"), renamed
 
 
 def test_rail_duplicate_works_after_lazy_hydration(make):
@@ -470,3 +483,72 @@ def test_rail_duplicate_works_after_lazy_hydration(make):
     names = p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-name-hidden')).map(h => h.value)")
     assert len(names) == 2 and names[1] == names[0] + " copy 1", names
     assert p.evaluate("document.querySelectorAll('#cbd-body .cbd-camp').length") == 2
+
+
+def test_duplicating_the_open_campaign_keeps_it_open_and_hides_the_copy(page):
+    _seed(page, count=2)
+    page.locator("#cbd-body .cbd-camp").nth(1).locator(".cbd-camp-row").click()
+    _settle(page)
+    open_id = page.evaluate("cbTree.active().id")
+    _dup_in_rail(page, 1)
+    assert page.evaluate("cbTree.active().id") == open_id
+    visible = page.evaluate("Array.from(document.querySelectorAll('.cbd-host .cb-slot')).filter(s => !s.hidden).map(s => s.dataset.cbdId)")
+    assert visible == [open_id], visible
+    assert len(_names(page)) == 3
+
+
+def test_copy_number_skips_a_name_given_by_hand(page):
+    _seed(page)
+    base = _names(page)[0]
+    _card_dup(page)                                         # base, base copy 1 (номер 1)
+    page.evaluate("cbCommitCampaignName((" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot')[1], 'tmp')")
+    page.evaluate("(n) => cbCommitCampaignName((" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot')[1], n)", base + " copy 1")
+    assert page.evaluate("(" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot')[1].querySelector('.cb-copy-n').value") == ""
+    _dup_in_rail(page, 0)                                   # «… copy 1» занято рукой — копия получает 2
+    assert _names(page) == [base, base + " copy 2", base + " copy 1"]
+
+
+def test_the_copy_does_not_show_the_originals_build_progress(page):
+    _seed(page)
+    base = _names(page)[0]
+    page.evaluate("""(name) => { window.cbBuild.dot = (slot, n) => (n === name ? { state: 'build-run', sign: '▶', why: 'Building' } : null); }""", base)
+    _dup_in_rail(page, 0)
+    states = page.evaluate("Array.from(document.querySelectorAll('#cbd-body .cbd-camp .cbd-ind')).map(e => e.className)")
+    assert "cbd-ind-build-run" in states[0] and "cbd-ind-build-run" not in states[1], states
+
+
+def test_a_copy_without_own_name_still_reads_auto_name(page):
+    _seed(page)
+    _card_dup(page)
+    hidden = page.evaluate("(" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot')[1].querySelector('[data-auto-label]').hidden")
+    assert hidden is False, "«Auto name:» пропала у копии без своего имени"
+
+
+def test_the_copy_suffix_is_not_read_as_a_targeting_preset(browser):
+    """ACL-2393 получает имя без « copy N»: слово copy (и цифра) не называют пресет."""
+    ctx = browser.new_context()
+    p = ctx.new_page()
+    errors: list[str] = []
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    lib = [{"code": "Mix2", "label": "Mix 2", "fb_interest": "Forex"},
+           {"code": "copy", "label": "copy", "fb_interest": "Copywriting"},
+           {"code": "1", "label": "One", "fb_interest": "One"}]
+    html = _render({"Demo": []})
+    assert "REF = {};" in html
+    html = html.replace("REF = {};", "REF = " + json.dumps({"targetings": lib}) + ";", 1)
+    p.route("**/*", lambda r: r.fulfill(content_type="text/html", body=html) if r.request.resource_type == "document"
+            else r.fulfill(json={"files": OFFLINE_FILES, "texts": [], "rows": [], "profiles": [], "waiting": False}))
+    try:
+        p.goto("http://acl.test/")
+        p.evaluate("cbDrawer.open()")
+        _seed(p)
+        p.evaluate("""() => { const s = document.querySelector('.cb-slot');
+          cbTargetingPick(s.querySelector('.cb-targeting-wrap'), 'Mix2', ''); cbCommitCampaignName(s, 'KW_Mix2_35'); }""")
+        _card_dup(p)
+        checks = p.evaluate("Array.from(document.querySelectorAll('.cb-slot')).map(s => [s.querySelector('.cb-name-hidden').value, s._cbNameCheck.state, s._cbNameCheck.said])")
+        assert checks[1][0] == "KW_Mix2_35 copy 1", checks
+        assert checks[1][1:] == checks[0][1:], checks
+        assert "copy" not in checks[1][2] and "1" not in checks[1][2], checks
+        assert not errors, errors
+    finally:
+        ctx.close()
