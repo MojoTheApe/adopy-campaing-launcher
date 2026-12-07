@@ -234,7 +234,7 @@ def identity_verdicts(snap: Snapshot, joined: dict[str, dict], *, bi_available: 
         if renamed(key, name):
             return _verdict(RENAMED, "the name differs from the one saved or assigned")
         if not bi_available:
-            return _verdict(NOT_IN_WORKBOOK, "the stats workbook is not available")
+            return _verdict(NOT_IN_WORKBOOK, "statistics are not available")
         if not name or count > 1:
             return _verdict(DUPLICATE_NAME if name else NOT_IN_WORKBOOK,
                             "several objects of this account share the name" if name else "the object has no name")

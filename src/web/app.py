@@ -2454,18 +2454,16 @@ def _build_compare(
 
 def _no_data_message(exc: BaseException) -> str:
     """ACL-2607: why there is no stats data, in terms safe to show (no host, user or password)."""
-    if not bi_stats.bi_enabled() and (os.environ.get("FB_STATS_SOURCE") or "").strip().lower() != "excel":
-        return ("BI is not connected on this computer, and there is no Stats workbook. "
-                "Sign in below to load the connection settings.\n\n" + bi_stats.redact(str(exc)))
     return bi_stats.redact(str(exc))
 
 
 def _needs_bi_sign_in(exc: BaseException) -> bool:
-    """A computer with no BI connection and no stats workbook (fresh install, or an update from
-    the Excel era): the one step it needs is the Google sign-in, not an error page."""
-    if bi_stats.bi_enabled() or (os.environ.get("FB_STATS_SOURCE") or "").strip().lower() == "excel":
-        return False
-    return str(exc).startswith("Excel file not found")
+    """A computer with no BI connection and no saved statistics (fresh install, or an update from
+    a computer that never collected BI days): the one step it needs is the Google sign-in, not an
+    error page. ACL-3094: the signal is the exception type, never its text."""
+    from src.analysis_agent.morning_service import StatsNotConnected
+
+    return isinstance(exc, StatsNotConnected)
 
 
 def _after_connections_change() -> None:
@@ -3692,14 +3690,19 @@ def api_source_vs_account(date_from: str = "", date_to: str = "") -> JSONRespons
 
 @app.get("/api/machine-paths")
 def api_machine_paths() -> JSONResponse:
-    """Where this computer keeps the Stats workbook and the Creatives folder."""
+    """Where this computer keeps the Creatives folder, and the manager label."""
     from src.web import machine_paths
     return JSONResponse({"ok": True, **machine_paths.current()})
 
 
 @app.post("/api/machine-paths")
 async def api_save_machine_paths(request: Request) -> JSONResponse:
-    """Change the Stats workbook or the Creatives folder without editing .env."""
+    """Change the Creatives folder or the manager label without editing .env.
+
+    ACL-3094: a statistics-file path from an old open tab is ignored - nothing
+    is written and the report is not rebuilt; with no other value the answer is
+    400 "Nothing to change".
+    """
     from src.web import machine_paths
     try:
         data = await request.json()
@@ -3707,16 +3710,17 @@ async def api_save_machine_paths(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
     if not isinstance(data, dict) or any(
             k in data and not isinstance(data[k], str)
-            for k in ("stats_workbook", "creatives_folder", "manager_name")):
+            for k in ("creatives_folder", "manager_name")):
         return JSONResponse({"ok": False, "error": "Expected text values"}, status_code=400)
+    if "creatives_folder" not in data and "manager_name" not in data:
+        return JSONResponse({"ok": False, "error": "Nothing to change"}, status_code=400)
     try:
         from starlette.concurrency import run_in_threadpool
-        result = await run_in_threadpool(machine_paths.save, data.get("stats_workbook"),
-                                         data.get("creatives_folder"), data.get("manager_name"))
+        # Only by name: an old positional order would put the folder into the name.
+        result = await run_in_threadpool(lambda: machine_paths.save(
+            creatives_folder=data.get("creatives_folder"), manager=data.get("manager_name")))
     except machine_paths.MachinePathError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    if result["stats_changed"]:
-        cache_clear()  # отчёт строился по прежней книге
     return JSONResponse({"ok": True, **result})
 
 
@@ -6170,13 +6174,13 @@ def _inventory_bi(account: str, countries: list[str], date_from: str, date_to: s
 
     names = [c.strip() for c in countries if c and c.strip()]
     if not names:
-        return None, "This account is not placed in a country, so no workbook rows can be matched"
+        return None, "This account is not placed in a country, so no statistics rows can be matched"
     try:
         _report, df, _warnings = get_cached_report()
     except Exception as exc:  # noqa: BLE001
-        return None, f"Could not read the workbook: {exc}"
+        return None, f"Could not read statistics: {exc}"
     if df is None:
-        return None, "The stats workbook has no data"
+        return None, "There are no statistics yet"
     date_from, date_to, span = date_from.strip(), date_to.strip(), span.strip()
     if not date_from and not date_to and span != "all":
         date_from, date_to = _month_to_date(_workbook_dates(df))
@@ -6362,7 +6366,7 @@ def account_attribution(
     try:
         _report, df, _warnings = get_cached_report()
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": f"Could not read the workbook: {exc}"}, status_code=503)
+        return JSONResponse({"ok": False, "error": f"Could not read statistics: {exc}"}, status_code=503)
     if df is None:
         return JSONResponse({"ok": True, "has_data": False, "campaigns": {}, "ads": {}})
     date_from, date_to, span = date_from.strip(), date_to.strip(), span.strip()
@@ -6421,7 +6425,7 @@ def account_map_fragment(
     try:
         report, df, _warnings = get_cached_report()
     except Exception as exc:
-        return HTMLResponse(f'<div class="amap-empty">Could not read the workbook: {exc}</div>')
+        return HTMLResponse(f'<div class="amap-empty">Could not read statistics: {exc}</div>')
 
     from copy import deepcopy
 
@@ -6471,7 +6475,7 @@ def builder_panel_fragment(
     try:
         report, df, _warnings = get_cached_report()
     except Exception as exc:
-        return HTMLResponse(f'<p class="empty-hint">Could not read the workbook: {exc}</p>', status_code=503)
+        return HTMLResponse(f'<p class="empty-hint">Could not read statistics: {exc}</p>', status_code=503)
 
     from copy import deepcopy
 

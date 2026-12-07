@@ -397,7 +397,7 @@
 
   function biWhy(b) {
     if (b.match === 'partial') return 'BI matched only ' + b.coverage + ' ad sets of this campaign; not shown as a total';
-    return 'No exact name match in the stats workbook for this account (workbook rows without a match stay evidence only)';
+    return 'No exact name match in statistics for this account (rows without a match stay evidence only)';
   }
   function biCell(d, fn) {
     return function (r) {
@@ -452,7 +452,7 @@
     if (c.goal_cpa == null) return {none: c.goal_note || 'No CPA goal is set for this country in My Goals'};
     if (!b) return {none: biWhy(r.bi || {})};
     /* Неизвестное не превращается в ноль: нет суммы или счёта FTD — совета нет. */
-    if (b.spend == null || b.ftds == null) return {none: 'The workbook row has no spend or FTD count'};
+    if (b.spend == null || b.ftds == null) return {none: 'The statistics row has no spend or FTD count'};
     var spend = b.spend, ftds = b.ftds;
     var sub = ftds + ' FTD' + (ftds === 1 ? '' : 's') + ' · ' + usd(spend) + ' spend';
     if (ftds > 0 && b.cpa != null) return b.cpa <= c.goal_cpa ? {label: 'Within CPA goal', tone: 'ok', sub: sub} : {label: 'CPA above goal', tone: 'warn', sub: sub};

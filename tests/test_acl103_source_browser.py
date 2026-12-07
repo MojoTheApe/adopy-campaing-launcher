@@ -97,7 +97,7 @@ def test_real_period_navigation_keeps_source_and_unknown_metadata_visible(browse
         page.goto("http://acl.test/?date_from=2026-01-05&date_to=2026-10-18")
         info = page.locator("#acl-source-info")
         assert info.is_visible()
-        assert "BI + Stats workbook" in info.inner_text()
+        assert "BI + Saved history" in info.inner_text()
         assert "incomplete metadata" not in info.inner_text()  # ACL-2248: зона/граница дня по умолчанию
         assert "time zone: Asia/Jerusalem (default)" in info.get_attribute("title")
         # ACL-2204: без объявленной валюты — USD; EUR из BI + книга без валюты (USD) — смесь, не сумма.
@@ -115,7 +115,7 @@ def test_real_period_navigation_keeps_source_and_unknown_metadata_visible(browse
         page.wait_for_url("**date_from=2026-10-18&date_to=2026-10-18*")
         assert "numbers from the BI data" in page.locator(".amap-head").inner_text()
         assert page.evaluate("AMAP_SOURCE") == "the BI data"
-        assert page.evaluate("AMAP_BOOK_SOURCE") is False
+        assert page.evaluate("typeof AMAP_BOOK_SOURCE") == "undefined"  # ACL-3094
         assert page.evaluate("AMAP_SHARED_TIP").startswith("The source data")
         expected = "EUR 13" if currency else "$13"
         assert page.evaluate("acl6Metrics(12.5,5,1)[0]") == expected
@@ -132,11 +132,10 @@ def test_real_period_navigation_keeps_source_and_unknown_metadata_visible(browse
         # Настоящий выбор периода перезагружает страницу, не оставляя старую подпись.
         page.evaluate("amapApply('2026-01-05','2026-01-05','')")
         page.wait_for_url("**date_to=2026-01-05*")
-        assert "Stats workbook" in info.inner_text() and "BI +" not in info.inner_text()
-        assert page.evaluate("AMAP_SOURCE") == "the Stats workbook"
-        assert page.evaluate("AMAP_BOOK_SOURCE") is True
-        assert page.evaluate("AMAP_SHARED_TIP").startswith("The workbook")
-        assert "numbers from the Stats workbook" in page.locator(".amap-head").inner_text()
+        assert "Saved history" in info.inner_text() and "BI +" not in info.inner_text()
+        assert page.evaluate("AMAP_SOURCE") == "the saved history"
+        assert page.evaluate("AMAP_SHARED_TIP").startswith("The source data")
+        assert "numbers from the saved history" in page.locator(".amap-head").inner_text()
         assert "2026-01-05" in page.locator(".amap-head").inner_text()
         assert "USD" in info.inner_text() and "incomplete metadata" not in info.inner_text()
         assert "unknown" not in info.inner_text()  # книга без валюты — USD, не unknown

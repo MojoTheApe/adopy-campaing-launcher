@@ -143,10 +143,10 @@ def gather(rule: dict, version: dict, sources: Sources, *, now: Any, actions: li
     wb = sources.workbook()
     df, built_at = (wb[0], wb[1]) if wb else (None, None)
     if df is None:
-        raise GatherError("the stats workbook is not available")
+        raise GatherError("statistics are not available")
     through = ev.workbook_through(df)
     if through is None:
-        raise GatherError("the stats workbook has no dates")
+        raise GatherError("statistics have no dates")
     current = ev._utc(now)  # noqa: SLF001
     today = today or (current.astimezone().date() if current else date.today())
 

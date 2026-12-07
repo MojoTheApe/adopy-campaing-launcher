@@ -69,7 +69,7 @@ AD_TEXTS = {"ok": True, "texts": [
     "deleted": [], "duplicates": {}, "library": {}}
 
 ACCOUNTS = {"ok": True, "accounts": [], "stats": {}, "machine": {}}
-MACHINE_PATHS = {"ok": True, "stats_workbook": "C:/data/stats.xlsx", "creatives_folder": "C:/data/creatives",
+MACHINE_PATHS = {"ok": True, "creatives_folder": "C:/data/creatives",
                  "manager_name": "Evgeni Sedin"}
 
 

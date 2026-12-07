@@ -192,7 +192,7 @@ def test_loading_screen_uses_server_stages_and_preserves_retry(monkeypatch, isol
             page.goto("http://loading.test/")
             page.wait_for_function("document.querySelector('[data-stage=reading]').getAttribute('aria-current') === 'step'")
             assert page.locator(".spin").count() == 1
-            assert page.locator("#report-loading-stage").inner_text() == "Reading the stats workbook…"
+            assert page.locator("#report-loading-stage").inner_text() == "Reading statistics…"
             assert page.locator(".logo").bounding_box()["y"] < page.locator("h1").bounding_box()["y"]
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             status.update(stage="preparing")

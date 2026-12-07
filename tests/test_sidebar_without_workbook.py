@@ -64,7 +64,8 @@ ONE_COUNTRY = [{"country": "Saudi Arabia"}]
 
 
 @pytest.mark.parametrize("sources,caption,advice", [
-    (["workbook"], "The workbook has no rows", "the workbook may need updating"),
+    # ACL-3094: saved history (old workbook rows) is statistics like any other — no "update the file".
+    (["workbook"], "The selected statistics have no rows", "the statistics source may need updating"),
     (["bi"], "The BI data have no rows", "the statistics source may need updating"),
     (["bi", "workbook"], "The selected statistics have no rows", "the statistics source may need updating"),
     ([], "The selected statistics have no rows", "the statistics source may need updating"),
@@ -79,8 +80,7 @@ def test_empty_period_names_its_actual_source_without_losing_dates_or_map(source
     else:
         assert "readable dates" in out and "It runs to" not in out
     assert out.count('id="workbook-period-notice"') == 1 and out.count("MAP") == 1
-    if sources != ["workbook"]:
-        assert "The workbook has no rows" not in out and "the workbook may need updating" not in out
+    assert "The workbook has no rows" not in out and "the workbook may need updating" not in out
 
 
 @pytest.mark.parametrize("sources", [["bi"], ["bi", "workbook"]])
@@ -95,7 +95,7 @@ def test_source_aware_covered_and_open_periods_do_not_show_a_false_empty_notice(
 def test_a_period_outside_the_workbook_names_itself():
     """Тот самый случай: страны на странице есть, чисел за период нет."""
     out = _render(ONE_COUNTRY)
-    assert "The workbook has no rows" in out
+    assert "The selected statistics have no rows" in out
     assert "2026-09-09" in out, "период не назван — человек пойдёт чинить файл"
     assert "It runs to 2026-09-08" in out, "не сказано, докуда книга дошла"
 
@@ -113,7 +113,7 @@ def test_all_dates_says_nothing():
 def test_a_workbook_with_no_dates_at_all_still_speaks():
     """Книга нечитаема — это тоже ответ, и молчать про него нельзя."""
     out = _render(ONE_COUNTRY, dates=())
-    assert "The workbook has no rows" in out
+    assert "The selected statistics have no rows" in out
     assert "It runs to" not in out, "названа граница, которой нет"
 
 
@@ -157,14 +157,14 @@ def test_a_range_with_rows_after_its_first_day_is_not_empty():
 
 def test_a_gap_inside_the_workbook_is_empty():
     out = _render(ONE_COUNTRY, date_from="2026-09-08", dates=("2026-09-07", "2026-09-09"))
-    assert "The workbook has no rows" in out
+    assert "The selected statistics have no rows" in out
 
 
 def test_open_ended_periods_match_the_report_filter():
     assert 'id="workbook-period-notice"' not in _render(ONE_COUNTRY, date_from="2026-09-06", date_to="")
     assert 'id="workbook-period-notice"' not in _render(ONE_COUNTRY, date_from="", date_to="2026-09-08")
     out = _render(ONE_COUNTRY, date_from="", date_to="2026-09-06")
-    assert "The workbook has no rows" in out and "dates through 2026-09-06" in out
+    assert "The selected statistics have no rows" in out and "dates through 2026-09-06" in out
 
 
 def test_a_partial_overlap_is_not_described_as_no_rows():
@@ -198,5 +198,5 @@ def test_full_page_places_notice_before_dashboard_and_keeps_one_map():
 
 def test_full_empty_page_still_has_the_account_map():
     html = _full_page(countries=False)
-    assert 'The workbook has no rows' in html
+    assert 'The selected statistics have no rows' in html
     assert html.count('id="amap-slot"') == 1 and 'Read all' in html

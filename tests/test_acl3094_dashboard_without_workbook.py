@@ -1,0 +1,192 @@
+"""ACL-3094: the dashboard has no Stats workbook field, hint or reader.
+
+Fictional data only; get_cached_report and BI are stubbed; .env lives in a temporary ACL_CONFIG_DIR.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from src.analysis_agent import bi_stats, morning_service
+from src.web import app as web
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    for name in ("BI_MYSQL_HOST", "BI_MYSQL_USER", "BI_MYSQL_PASSWORD", "FB_STATS_SOURCE", "FB_STATS_EXCEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(web, "_page_ready", lambda *a, **k: True)
+    return TestClient(web.app, base_url="http://localhost")
+
+
+def _fail_with(monkeypatch, exc):
+    def boom(*a, **k):
+        raise exc
+    monkeypatch.setattr(web, "get_cached_report", boom)
+
+
+class _Req:
+    def __init__(self, body):
+        self.body = body
+
+    async def json(self):
+        return self.body
+
+
+@pytest.fixture()
+def machine(tmp_path, monkeypatch):
+    config = tmp_path / "ACL"
+    config.mkdir()
+    env = config / ".env"
+    env.write_bytes(b"KEEP_ME=1\nFB_STATS_EXCEL=C:/old/stats.xlsx\nACL_MACHINE_LABEL=Test Person\n")
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(config))
+    monkeypatch.delenv("FB_CREATIVES_ROOT", raising=False)
+    monkeypatch.setenv("ACL_MACHINE_LABEL", "Test Person")
+    return tmp_path, env
+
+
+def test_not_connected_shows_sign_in(client, monkeypatch):
+    _fail_with(monkeypatch, morning_service.StatsNotConnected())
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+    assert "Connect statistics" in html
+    for banned in ("FB_STATS_EXCEL", "workbook", "Workbook", "Excel", "No data file"):
+        assert banned not in html, banned
+
+
+def test_not_connected_with_broken_archive_still_shows_sign_in(client, monkeypatch):
+    _fail_with(monkeypatch, morning_service.StatsNotConnected("the stats archive could not be read: DatabaseError"))
+    html = client.get("/").text
+    assert "Connect statistics" in html and "Excel" not in html
+
+
+def test_bi_unavailable_shows_no_data_without_excel_hint(client, monkeypatch):
+    monkeypatch.setenv("BI_MYSQL_HOST", "bi.invalid")
+    monkeypatch.setenv("BI_MYSQL_USER", "reader")
+    monkeypatch.setenv("BI_MYSQL_PASSWORD", "x")
+    _fail_with(monkeypatch, bi_stats.BIUnavailable(
+        "BI unavailable (TimeoutError) and the stats archive has no saved days yet"))
+    html = client.get("/").text
+    assert "No data file" in html and "BI unavailable (TimeoutError)" in html
+    for banned in ("FB_STATS_EXCEL", "workbook", "Excel"):
+        assert banned not in html, banned
+
+
+def test_other_missing_file_is_no_data_not_sign_in(client, monkeypatch):
+    # The sign-in screen answers the type, not a message text (ACL-3094 R2).
+    _fail_with(monkeypatch, FileNotFoundError("BI is not connected on this computer"))
+    html = client.get("/").text
+    assert "No data file" in html and "Connect statistics" not in html
+
+
+def test_machine_paths_get_has_no_stats_workbook(machine):
+    body = json.loads(web.api_machine_paths().body)
+    assert body["ok"]
+    assert not [key for key in body if key.startswith("stats_workbook")]
+    assert {"creatives_folder", "creatives_folder_found", "manager_name"} <= set(body)
+
+
+def test_machine_paths_post_ignores_stats_workbook(machine, monkeypatch):
+    _, env = machine
+    before = env.read_bytes()
+    cleared = []
+    monkeypatch.setattr(web, "cache_clear", lambda **kw: cleared.append(kw))
+    response = asyncio.run(web.api_save_machine_paths(_Req({"stats_workbook": "C:/x.xlsx"})))
+    assert response.status_code == 400
+    assert json.loads(response.body)["error"] == "Nothing to change"
+    assert env.read_bytes() == before
+    assert cleared == []
+
+
+def test_machine_paths_post_creatives_still_saves(machine, monkeypatch):
+    root, env = machine
+    cleared = []
+    monkeypatch.setattr(web, "cache_clear", lambda **kw: cleared.append(kw))
+    folder = root / "Creatives"
+    response = asyncio.run(web.api_save_machine_paths(
+        _Req({"creatives_folder": str(folder), "stats_workbook": "C:/ignored.xlsx"})))
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["ok"] and body["creatives_created"] and "stats_changed" not in body
+    text = env.read_text(encoding="utf-8")
+    assert "FB_CREATIVES_ROOT=" in text
+    assert "ACL_MACHINE_LABEL=Test Person" in text  # the folder did not land in the name
+    assert "FB_STATS_EXCEL=C:/old/stats.xlsx" in text  # untouched (D5)
+    assert "ignored.xlsx" not in text
+    assert cleared == []
+
+
+def test_creative_brief_never_reads_workbook(monkeypatch, tmp_path):
+    image = tmp_path / "MX_Amazon_x.jpg"
+    image.write_bytes(b"")
+    monkeypatch.setattr(pd, "read_excel", lambda *a, **k: pytest.fail("workbook read"))
+    monkeypatch.setattr(web, "find_creative_file", lambda name: image)
+    monkeypatch.setattr(web, "scan_file", lambda path: {"interest": "x", "text_segment": "OTHER", "country_code": "MX"})
+    monkeypatch.setattr(web, "build_audience_profile", lambda *a: {})
+    monkeypatch.setattr(web, "vision_analyze", lambda path: {})
+    seen = []
+    monkeypatch.setattr(web, "generate_brief", lambda scan, vision, stats, audience: seen.append(stats) or {})
+    _fail_with(monkeypatch, morning_service.StatsNotConnected())
+    monkeypatch.setattr(web, "_page_ready", lambda *a, **k: True)
+    TestClient(web.app, base_url="http://localhost").get("/brief", params={"creative": "MX_Amazon_x"})
+    assert seen and seen[0]["excel_found"] is False and seen[0]["by_interest"] == []
+
+
+def test_report_page_has_no_workbook_field():
+    report = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
+    assert 'id="mp-stats"' not in report
+    assert "Stats workbook" not in report
+    assert "stats_workbook" not in report
+    assert "AMAP_BOOK_SOURCE" not in report and "empty_source_is_workbook" not in report
+    loading = (ROOT / "src/web/templates/loading.html").read_text(encoding="utf-8")
+    assert "stats workbook" not in loading.lower()
+    error = (ROOT / "src/web/templates/error.html").read_text(encoding="utf-8")
+    assert "FB_STATS_EXCEL" not in error
+
+
+def test_source_name_for_saved_workbook_rows():
+    from src.analysis_agent import bi_compare
+
+    assert bi_compare.SOURCE_NAMES["workbook"] == "Saved history"
+    info = bi_compare.provenance("workbook")
+    assert info["source"] == "Saved history" and info["description"] == "the saved history"
+
+
+def test_correlate_without_df_reads_nothing(monkeypatch):
+    from src.creative_agent import stats_correlator
+
+    monkeypatch.setattr(pd, "read_excel", lambda *a, **k: pytest.fail("workbook read"))
+    assert stats_correlator.correlate("x", "OTHER", "MX") == {
+        "by_interest": [], "by_text_segment": [], "cell": {}, "best_creative": "", "excel_found": False,
+    }
+
+
+_BANNED = re.compile(r"FB_STATS_EXCEL|get_excel_path|cursor example|stats_workbook", re.IGNORECASE)
+
+
+def _runtime_files():
+    files = list((ROOT / "src").rglob("*.py"))
+    files += list((ROOT / "src/web/templates").glob("*.html"))
+    files += [ROOT / "config/paths.py", ROOT / "serve.py", ROOT / "scripts/acl_doctor.py", ROOT / ".env.example"]
+    files += list((ROOT / "packaging/windows").glob("*.py"))
+    return files
+
+
+def test_no_runtime_reference_to_workbook():
+    hits = []
+    for path in _runtime_files():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if _BANNED.search(line):
+                hits.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
+    assert hits == []

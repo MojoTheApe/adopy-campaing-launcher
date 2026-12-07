@@ -1020,7 +1020,7 @@ def test_a_meta_only_campaign_says_it_is_not_in_the_workbook(page):
     zero = dict(ADSET, id="997", name="Zero", spend="$0.00", results="0", cost_per_result="")
     _paint(page, [ADSET, warm, draft, zero])
     _fill(page, [ADSET, warm, draft, zero], ATTR)
-    assert _nowb(page) == ["", "· not in workbook", "", ""], (
+    assert _nowb(page) == ["", "· not in source", "", ""], (
         "пометка — только у кампании с числами Meta и без строк книги")
     assert set(_attr(page, 1).values()) == {"—"}, "прочерки в колонках книги остаются"
     assert "not an error" in page.evaluate("() => document.querySelector('.amap-tree-nowb').title")
@@ -1030,7 +1030,7 @@ def test_the_not_in_workbook_hint_goes_when_the_workbook_finds_the_campaign(page
     warm = dict(ADSET, id="999", name="MaxWarmup Engagement")
     _paint(page, [warm])
     _fill(page, [warm], ATTR)
-    assert _nowb(page) == ["· not in workbook"]
+    assert _nowb(page) == ["· not in source"]
     found = {"ok": True, "has_data": True, "ads": {},
              "campaigns": {"MaxWarmup Engagement": {"spend": "$5", "leads": 1, "deposits": 0,
                                                     "cpl": "$5", "cpa": None, "cr": None}}}
@@ -1077,7 +1077,7 @@ def test_a_single_ad_gets_its_own_numbers_without_a_mark(page):
     _fill(page, [ADSET, ad], ATTR)
     assert _attr(page, 1)["leads"] == "3"
     assert _shared(page, 1)["mark"] is None
-    assert _shared(page, 1)["cellTip"] == "From the stats workbook"
+    assert _shared(page, 1)["cellTip"] == "From statistics"
 
 
 def test_the_mark_goes_away_when_the_numbers_do(page):
@@ -1332,7 +1332,7 @@ def test_a_tree_from_other_dates_says_so(page):
     """Период на экране 2026-09-01…12, а дерево из чтения за 09-01…09-21."""
     page.evaluate("""(o) => amapPaintTree(document.getElementById('acc'),
       {objects: [o], date_from: '2026-09-01', date_to: '2026-09-21', finished_at: '2026-09-22 08:52:04'})""", ADSET)
-    assert "Meta numbers for 2026-09-01…2026-09-21, workbook numbers for the dates on screen" in _head(page)
+    assert "Meta numbers for 2026-09-01…2026-09-21, source numbers for the dates on screen" in _head(page)
 
 
 def test_a_tree_for_the_dates_on_screen_says_nothing_extra(page):

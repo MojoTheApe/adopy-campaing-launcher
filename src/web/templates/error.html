@@ -107,11 +107,6 @@
       document.getElementById('nd-check').onclick = function () { run('/api/connections/check', 'Checking…'); };
     })();
   </script>
-{% elif not onboarding %}
-  <p class="hint">
-    Set <code>FB_STATS_EXCEL</code> in your shell or <code>.env</code>, place the file at
-    that path, and reload.
-  </p>
 {% endif %}
 </body>
 </html>

@@ -199,7 +199,7 @@ def test_the_country_attributed_part_shows_only_amounts(splits):
     _split(splits, "FacebookZ", [{"country": "Kuwait", "spend": 7.0, "currency": "KWD"}])
 
     for sources, description in [(None, "the selected statistics"),
-            (["workbook"], "the Stats workbook"), (["bi"], "the BI data"),
+            (["workbook"], "the saved history"), (["bi"], "the BI data"),
             (["bi", "workbook"], "the selected source data")]:
         report = _report_with("Kuwait", "FacebookX", 120.0)
         report["source_info"] = bi_compare.provenance(frame=pd.DataFrame({"_stats_source": sources})) if sources else None
