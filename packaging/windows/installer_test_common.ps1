@@ -3,8 +3,9 @@
 # Every external program the installer test starts goes through Invoke-BoundedProcess:
 # it waits a fixed time, and on a timeout it prints a diagnostic snapshot, kills the
 # whole process tree and throws "TIMEOUT: <Label> did not finish within <N> s". The
-# diagnostics never throw and stay inside a time budget, so they cannot hide the
-# timeout or eat the step limit. Dot-source this file:
+# diagnostics never throw and stay inside a time budget (60 s), the tree kill waits
+# at most 10 s, so they cannot hide the timeout or eat the step limit. Loops and REST
+# calls of the test clamp their waits with Get-BoundedTimeoutSeconds too. Dot-source this file:
 #   . (Join-Path $PSScriptRoot "installer_test_common.ps1")
 #
 # The snapshot lists processes (id, parent, name, start time, command line), disks,
@@ -25,14 +26,15 @@ function ConvertTo-ProcessArgument([string]$Value) {
 }
 
 function Stop-ProcessTree {
-    param([Parameter(Mandatory = $true)][int]$ProcessId)
-    # Never throws: it runs while another error is already on its way.
+    # Never throws: it runs while another error is already on its way. It waits at most
+    # WaitSeconds for taskkill, which the step limits count (tests/test_acl_ci_workflows.py).
+    param([Parameter(Mandatory = $true)][int]$ProcessId, [int]$WaitSeconds = 10)
     try {
         $Kill = Start-Process -FilePath "taskkill.exe" -ArgumentList @("/PID", "$ProcessId", "/T", "/F") `
             -NoNewWindow -PassThru
         $null = $Kill.Handle
-        if (-not $Kill.WaitForExit(30000)) {
-            Write-Host "taskkill for process $ProcessId did not finish within 30 s."
+        if (-not $Kill.WaitForExit($WaitSeconds * 1000)) {
+            Write-Host "taskkill for process $ProcessId did not finish within $WaitSeconds s."
             try { $Kill.Kill() } catch { }
         }
         elseif ($Kill.ExitCode -ne 0) {
@@ -43,6 +45,10 @@ function Stop-ProcessTree {
         Write-Host "Could not stop process tree $($ProcessId): $($_.Exception.Message)"
     }
 }
+
+# A section that hangs costs its timeout plus this much to kill it (5 s Kill wait and
+# Stop-ProcessTree's 10 s), so a section only starts when all of that fits the budget.
+$SectionKillSeconds = 15
 
 function Invoke-DiagnosticSection {
     # Runs one diagnostic section in its own pwsh, so a hung WMI query or disk read
@@ -60,6 +66,7 @@ function Invoke-DiagnosticSection {
         $null = $Section.Handle
         if (-not $Section.WaitForExit($TimeoutSeconds * 1000)) {
             # An abandoned section must not live on: it may hold the step's output open.
+            # At most $SectionKillSeconds: 5 s for Kill, then Stop-ProcessTree's own wait.
             $Killed = $false
             try { $Section.Kill($true); $Killed = $Section.WaitForExit(5000) } catch { }
             if (-not $Killed) { Stop-ProcessTree -ProcessId $Section.Id }
@@ -166,13 +173,14 @@ function Write-InstallerDiagnostics {
         }
 
         foreach ($Section in $Sections) {
-            $Left = $BudgetSeconds - $Clock.Elapsed.TotalSeconds
-            if ($Left -lt 5) {
+            # A hung section must still end, killed, inside the budget.
+            $Left = [int][Math]::Floor($BudgetSeconds - $Clock.Elapsed.TotalSeconds) - $SectionKillSeconds
+            if ($Left -lt 3) {
                 & $Emit "--- skipped: diagnostics budget used ---"
                 break
             }
             & $Emit "--- $($Section[0]) ---" $Section[1]
-            & $Emit (Invoke-DiagnosticSection -Script $Section[2] -TimeoutSeconds ([int][Math]::Min(15, [Math]::Floor($Left)))) $Section[1]
+            & $Emit (Invoke-DiagnosticSection -Script $Section[2] -TimeoutSeconds ([int][Math]::Min(15, $Left))) $Section[1]
         }
         & $Emit "=== END ACL DIAGNOSTICS ($([int]$Clock.Elapsed.TotalSeconds) s) ==="
     }
@@ -191,6 +199,29 @@ function Set-InstallerTestDeadline {
         return
     }
     $env:ACL_INSTALLER_TEST_DEADLINE = (Get-Date).ToUniversalTime().AddSeconds($Seconds).ToString("o")
+}
+
+function Test-LocalPortListening([int]$Port) {
+    # True unless 127.0.0.1:$Port refuses the connection: a connect that hangs or fails
+    # some other way counts as taken, never as free. (Windows needs about 2 s to refuse.)
+    $Client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        $Connect = $Client.ConnectAsync("127.0.0.1", $Port)
+        try {
+            # Connected, or still trying after 5 s: either way not free.
+            $null = $Connect.Wait(5000)
+            return $true
+        }
+        catch {
+            $Socket = $_.Exception.GetBaseException()
+            $Refused = $Socket -is [System.Net.Sockets.SocketException] -and
+                $Socket.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused
+            return (-not $Refused)
+        }
+    }
+    finally {
+        $Client.Dispose()
+    }
 }
 
 function Get-BoundedTimeoutSeconds([int]$TimeoutSeconds) {
@@ -213,6 +244,8 @@ function Invoke-BoundedProcess {
         [string[]]$LogPaths = @(),
         [switch]$NoNewWindow
     )
+    # Before the start: a bad deadline value must fail here, not leave a process unbounded.
+    $Wait = Get-BoundedTimeoutSeconds $TimeoutSeconds
     $Start = @{ FilePath = $FilePath; PassThru = $true }
     $Quoted = @($ArgumentList | ForEach-Object { ConvertTo-ProcessArgument $_ })
     if ($Quoted.Count -gt 0) { $Start.ArgumentList = $Quoted }
@@ -229,7 +262,6 @@ function Invoke-BoundedProcess {
     }
     # Read the handle now: without it ExitCode can be empty after WaitForExit(ms).
     $null = $Process.Handle
-    $Wait = Get-BoundedTimeoutSeconds $TimeoutSeconds
     if (-not $Process.WaitForExit($Wait * 1000)) {
         Write-InstallerDiagnostics -Reason "$Label timeout" -LogPaths $LogPaths
         Stop-ProcessTree -ProcessId $Process.Id

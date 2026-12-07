@@ -20,7 +20,13 @@ try {
             $Target = Join-Path $LogDirectory "acl-machine-logs"
             New-Item -ItemType Directory -Force -Path $Target | Out-Null
             Copy-Item -Path (Join-Path $MachineLogs "*") -Destination $Target -Recurse -Force
-            Write-Host "Copied the application logs of $MachineLogs to $Target."
+            $Copied = @(Get-ChildItem -LiteralPath $Target -File -Recurse -ErrorAction SilentlyContinue).Count
+            if ($Copied -gt 0) {
+                Write-Host "Copied $Copied application log file(s) of $MachineLogs to $Target."
+            }
+            else {
+                Write-Host "No application log files in $MachineLogs; nothing copied."
+            }
         }
         else {
             Write-Host "No application logs at $MachineLogs."

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -31,15 +32,55 @@ def setUpModule():
         raise RuntimeError("pwsh (PowerShell 7) is required on the Windows CI runner")
 
 
+HARNESS_TIMEOUT = 120
+
+
+def run_bounded(command: list[str], *, marker: str | None = None, timeout: int = HARNESS_TIMEOUT,
+                **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run(capture_output=True, text=True) that ends within ``timeout`` even when
+    a stub outlives the call.
+
+    The output goes to files, not pipes: a stub that inherited them cannot keep the call
+    open, and on a timeout the whole tree (and anything carrying ``marker``) is killed and
+    the test fails with its own name and the output so far."""
+    problems: list[str] = []
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(command, stdout=out, stderr=err, **kwargs)
+        try:
+            code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+            # A failing cleanup must not replace the named failure below.
+            cleanup = [lambda: subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                                              capture_output=True, timeout=30),
+                       lambda: kill_marked(marker) if marker else None,
+                       lambda: process.wait(30)]
+            for step in cleanup:
+                try:
+                    step()
+                except Exception as error:  # noqa: BLE001 - reported with the failure
+                    problems.append(f"cleanup: {error!r}")
+        texts = []
+        for stream in (out, err):
+            stream.seek(0)
+            texts.append(stream.read().decode("utf-8", errors="replace"))
+    if code is None:
+        raise AssertionError(f"{command[-1]!r} did not finish within {timeout} s:\n{texts[0]}{texts[1]}"
+                             + "".join(f"\n{problem}" for problem in problems))
+    return subprocess.CompletedProcess(command, code, texts[0], texts[1])
+
+
 def run_harness(mode: str, marker: str, timeout_seconds: int, log_dir: str, *extra: str,
-                env_extra: dict | None = None) -> subprocess.CompletedProcess:
+                env_extra: dict | None = None, timeout: int = HARNESS_TIMEOUT) -> subprocess.CompletedProcess:
     env = dict(os.environ, ACL_INSTALLER_TEST_LOGS=log_dir)
-    env.pop("ACL_EVIDENCE_COPY_MACHINE_LOGS", None)
+    # Settings of the CI step that runs these tests must not leak into the harness.
+    for name in ("ACL_EVIDENCE_COPY_MACHINE_LOGS", "ACL_INSTALLER_TEST_DEADLINE"):
+        env.pop(name, None)
     env.update(env_extra or {})
-    return subprocess.run(
+    return run_bounded(
         [PWSH, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(HARNESS),
          "-Mode", mode, "-Marker", marker, "-TimeoutSeconds", str(timeout_seconds), *extra],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=env,
+        marker=marker if marker.startswith("acl3090-") else None, timeout=timeout, env=env,
     )
 
 
@@ -61,6 +102,11 @@ def processes_with(marker: str) -> list[str]:
     result = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", query],
                             capture_output=True, text=True, timeout=60)
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def kill_marked(marker: str) -> None:
+    for pid in processes_with(marker):
+        subprocess.run(["taskkill.exe", "/PID", pid, "/T", "/F"], capture_output=True, timeout=30)
 
 
 @unittest.skipUnless(os.name == "nt" and PWSH, "needs Windows and PowerShell 7 (pwsh)")
@@ -184,9 +230,8 @@ class BoundedProcessTest(unittest.TestCase):
                 env.pop("ACL_EVIDENCE_COPY_MACHINE_LOGS", None)
                 if allowed:
                     env["ACL_EVIDENCE_COPY_MACHINE_LOGS"] = "1"
-                result = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                         "-File", str(script)], capture_output=True, text=True,
-                                        encoding="utf-8", errors="replace", timeout=120, env=env)
+                result = run_bounded([PWSH, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                      "-File", str(script)], env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("=== ACL DIAGNOSTICS: evidence snapshot ===", result.stdout)
                 self.assertEqual(copied.exists(), allowed)
@@ -209,9 +254,9 @@ class BoundedProcessTest(unittest.TestCase):
                     (root / "packaging/windows").mkdir(parents=True)
                     (root / "packaging/windows/test_installer.ps1").write_bytes(text)
                 github_env = root / "github_env.txt"
-                result = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                         "-Command", run], cwd=root, capture_output=True, text=True, timeout=60,
-                                        env=dict(os.environ, GITHUB_ENV=str(github_env)))
+                result = run_bounded([PWSH, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                      "-Command", run], cwd=root, timeout=60,
+                                     env=dict(os.environ, GITHUB_ENV=str(github_env)))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 raw = github_env.read_bytes()
                 # pwsh 7 writes UTF-8; Windows PowerShell 5.1 would write UTF-16.
@@ -243,20 +288,55 @@ class BoundedProcessTest(unittest.TestCase):
         assert_harness_started(self, result)
         self.assertEqual(result.returncode, 0, out)
         self.assertIn("(no such file)", out)
-        # Every section works on a healthy machine; a progress record is not a failure.
-        # (Searched at line start: the process tree may list a command line holding these words.)
-        self.assertIsNone(re.search(r"^\((section failed with exit code|section could not run:)", out, re.M))
+        # Only what does not depend on the runner's health: the release runs these tests
+        # too, and a slow WMI or Defender query there must not block a release. A section
+        # that fails is reported in its place and the snapshot goes on.
         self.assertIn("=== END ACL DIAGNOSTICS", out)
         self.assertIn("DIAGNOSTICS-RETURNED", result.stdout)
 
+    def test_a_progress_record_is_not_a_failed_section_but_an_error_is(self):
+        result = run_harness("SectionStreams", "unused", 30, self.log_dir)
+        assert_harness_started(self, result)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("PROGRESS=[progress-done]", result.stdout, out)
+        error = re.search(r"ERROR=\[before-error\s*\(section failed with exit code 1: .*acl3090-boom", result.stdout, re.S)
+        self.assertIsNotNone(error, out)
+
+    def test_port_check_sees_a_listener_and_a_free_port(self):
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            port = str(server.getsockname()[1])
+            result = run_harness("Port", port, 30, self.log_dir)
+            assert_harness_started(self, result)
+            self.assertIn("LISTENING=True", result.stdout, result.stdout + result.stderr)
+        result = run_harness("Port", port, 30, self.log_dir)
+        self.assertIn("LISTENING=False", result.stdout, result.stdout + result.stderr)
+
+    def test_the_runner_ends_when_an_orphan_holds_the_output(self):
+        # If the timeout path ever breaks, a stub that inherited the output must not hang
+        # the suite: the call fails by its own bound, names itself and kills the tree.
+        marker = "acl3090-" + uuid.uuid4().hex
+        self.addCleanup(kill_marked, marker)
+        command = ("Start-Process -NoNewWindow -FilePath (Get-Process -Id $PID).Path -ArgumentList "
+                   f"'-NoProfile', '-Command', 'Start-Sleep 90 # {marker}'; 'ORPHAN-STARTED'; Start-Sleep 90")
+        started = time.monotonic()
+        with self.assertRaisesRegex(AssertionError, r"did not finish within 5 s:"):
+            run_bounded([PWSH, "-NoProfile", "-NonInteractive", "-Command", command], marker=marker, timeout=5)
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertEqual(self._wait_gone(marker), [])
+
     def test_diagnostics_never_throw_and_respect_the_budget(self):
         started = time.monotonic()
-        result = run_harness("Diagnostics", "unused", 30, self.log_dir, "-BudgetSeconds", "3")
+        # 20 s: one section fits (its timeout plus 15 s to kill it), the rest are skipped.
+        result = run_harness("Diagnostics", "unused", 30, self.log_dir, "-BudgetSeconds", "20")
         assert_harness_started(self, result)
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, out)
         self.assertLess(time.monotonic() - started, 60, out)
         self.assertIn("=== ACL DIAGNOSTICS: budget check ===", out)
+        self.assertIn("--- process tree ---", out)
         self.assertIn("--- skipped: diagnostics budget used ---", out)
         self.assertIn("DIAGNOSTICS-RETURNED", result.stdout)
 
@@ -269,8 +349,7 @@ class BoundedProcessTest(unittest.TestCase):
         return left
 
     def _kill_leftovers(self, marker):
-        for pid in processes_with(marker):
-            subprocess.run(["taskkill.exe", "/PID", pid, "/T", "/F"], capture_output=True, timeout=30)
+        kill_marked(marker)
 
 
 if __name__ == "__main__":

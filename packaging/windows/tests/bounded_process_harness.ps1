@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("Hang", "Exit", "Output", "Missing", "Diagnostics", "SectionHang", "MachineLogs", "Args",
-        "Sleep", "Grandchild")]
+    [ValidateSet("Hang", "Exit", "Output", "Missing", "Diagnostics", "SectionHang", "SectionStreams",
+        "MachineLogs", "Args", "Port", "Sleep", "Grandchild")]
     [string]$Mode,
     [Parameter(Mandatory = $true)]
     [string]$Marker,
@@ -27,8 +27,10 @@ $Window = @{}
 if (-not $Windowed) { $Window.NoNewWindow = $true }
 
 switch ($Mode) {
+    # The stubs sleep 90 s, not longer: if the timeout path ever breaks, the call returns
+    # by itself well inside the test's own 120 s bound instead of hanging the suite.
     "Grandchild" {
-        Start-Sleep -Seconds 600
+        Start-Sleep -Seconds 90
     }
     "Sleep" {
         # The stub: a parent that sleeps and a grandchild that sleeps. Both carry the
@@ -36,7 +38,7 @@ switch ($Mode) {
         Start-Process -FilePath $Pwsh -WindowStyle Hidden -ArgumentList @(
             ($Self + @((ConvertTo-ProcessArgument $PSCommandPath),
             "-Mode", "Grandchild", "-Marker", $Marker))) | Out-Null
-        Start-Sleep -Seconds 600
+        Start-Sleep -Seconds 90
     }
     "Hang" {
         if ($DeadlineSeconds -gt 0) { Set-InstallerTestDeadline $DeadlineSeconds }
@@ -68,8 +70,20 @@ switch ($Mode) {
     }
     "SectionHang" {
         $Clock = [System.Diagnostics.Stopwatch]::StartNew()
-        $Text = Invoke-DiagnosticSection -Script "Start-Sleep 600 # $Marker" -TimeoutSeconds $TimeoutSeconds
+        $Text = Invoke-DiagnosticSection -Script "Start-Sleep 90 # $Marker" -TimeoutSeconds $TimeoutSeconds
         Write-Host "SECTION=$Text SECONDS=$([int]$Clock.Elapsed.TotalSeconds)"
+    }
+    "SectionStreams" {
+        # A progress record on stderr is not a failure; a real error is.
+        $Progress = Invoke-DiagnosticSection -TimeoutSeconds $TimeoutSeconds -Script (
+            '$ProgressPreference = "Continue"; Write-Progress -Activity acl3090 -Status working -PercentComplete 50; ' +
+            'Start-Sleep -Milliseconds 300; Write-Progress -Activity acl3090 -Completed; "progress-done"')
+        Write-Host "PROGRESS=[$Progress]"
+        $Failed = Invoke-DiagnosticSection -TimeoutSeconds $TimeoutSeconds -Script '"before-error"; Write-Error "acl3090-boom"'
+        Write-Host "ERROR=[$Failed]"
+    }
+    "Port" {
+        Write-Host "LISTENING=$(Test-LocalPortListening ([int]$Marker))"
     }
     "MachineLogs" {
         Write-InstallerDiagnostics -Reason "machine logs check" -BudgetSeconds $BudgetSeconds

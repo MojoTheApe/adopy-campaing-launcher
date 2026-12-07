@@ -395,9 +395,16 @@ PHASE_TIMEOUTS = {
     "Repair": ["RepairTimeoutSeconds"],
     "Uninstall": ["UninstallTimeoutSeconds"],
 }
-# A timed-out call prints diagnostics (at most 60 s) and kills its tree (at most 30 s)
-# before it throws; the step limit must leave room for both.
-TIMEOUT_REPORT_SECONDS = 60 + 30
+# A timed-out call prints diagnostics (at most 60 s) and kills its tree (at most 10 s)
+# before it throws. Then the cleanup runs past the deadline: the dashboard of
+# test_bundle.ps1 gets 1 s to stop, a tree kill (10 s) and 2 s to exit, and the phase
+# watchdog 5 s. The step limit must leave room for all of it.
+DIAGNOSTICS_BUDGET_SECONDS = 60
+TREE_KILL_SECONDS = 10
+CLEANUP_SECONDS = 1 + TREE_KILL_SECONDS + 2 + 5
+TIMEOUT_REPORT_SECONDS = DIAGNOSTICS_BUDGET_SECONDS + TREE_KILL_SECONDS + CLEANUP_SECONDS  # 88
+# Not counted anywhere else: pwsh start, dot-sourcing, the watchdog start, rounding.
+START_MARGIN_SECONDS = 20
 PHASE_RUN = './packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase {}'  # linux-ok: reads workflow/script text, runs nothing
 EVIDENCE_STEP = "Collect installer test evidence"
 EVIDENCE_UPLOAD = "Keep installer test evidence even after failure"
@@ -473,15 +480,94 @@ def test_phase_budgets_stop_every_call_before_the_step_limit():
     steps = installer_job()["steps"]
     for name, phase in INSTALLER_PHASES:
         limit = step_named(steps, name)["timeout-minutes"] * 60
-        assert budgets[phase] + TIMEOUT_REPORT_SECONDS <= limit, name
+        assert budgets[phase] + TIMEOUT_REPORT_SECONDS + START_MARGIN_SECONDS <= limit, name
         assert budgets[phase] >= 2 * STEP_MAX[name], name  # a normal slow run is never cut
     assert "Set-InstallerTestDeadline $PhaseBudgetSeconds[$Name]" in text
     bundle = (WINDOWS / "test_bundle.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
     standalone = int(re.search(r"^\$StandaloneBudgetSeconds = (\d+)", bundle, re.M).group(1))
     for steps_of in (steps, release_steps()):
         limit = step_named(steps_of, "Test the packaged executable")["timeout-minutes"] * 60
-        assert standalone + TIMEOUT_REPORT_SECONDS <= limit
+        assert standalone + TIMEOUT_REPORT_SECONDS + START_MARGIN_SECONDS <= limit
     assert standalone >= 2 * STEP_MAX["Test the packaged executable"]
+
+
+def test_timeout_report_costs_match_the_helper():
+    """The report costs counted above are the helper's real limits."""
+    common = (WINDOWS / "installer_test_common.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    diagnostics = braced_block(common, "function Write-InstallerDiagnostics")
+    assert f"[int]$BudgetSeconds = {DIAGNOSTICS_BUDGET_SECONDS}" in diagnostics
+    assert f"[int]$WaitSeconds = {TREE_KILL_SECONDS}" in braced_block(common, "function Stop-ProcessTree")
+    # A section starts only when its timeout plus its kill (5 s Kill wait and a tree
+    # kill) still fit the budget, so a hung last section cannot overrun it.
+    assert re.search(r"^\$SectionKillSeconds = (\d+)$", common, re.M).group(1) == str(5 + TREE_KILL_SECONDS)
+    assert "$Section.WaitForExit(5000)" in braced_block(common, "function Invoke-DiagnosticSection")
+    assert "$Left = [int][Math]::Floor($BudgetSeconds - $Clock.Elapsed.TotalSeconds) - $SectionKillSeconds" in diagnostics
+    assert "-TimeoutSeconds ([int][Math]::Min(15, $Left))" in diagnostics
+    bounded = braced_block(common, "function Invoke-BoundedProcess")
+    assert "Write-InstallerDiagnostics -Reason" in bounded and "-BudgetSeconds" not in bounded
+    assert "Stop-ProcessTree -ProcessId $Process.Id\n" in bounded  # the default 10 s wait
+    # The deadline is read before the start: a bad value fails before anything runs.
+    assert bounded.index("$Wait = Get-BoundedTimeoutSeconds $TimeoutSeconds") < bounded.index("Start-Process @Start")
+    bundle = (WINDOWS / "test_bundle.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    cleanup = bundle[bundle.index("finally {"):]
+    assert "$StopSeconds = Get-BoundedTimeoutSeconds $StopTimeoutSeconds" in cleanup
+    assert "Stop-ProcessTree -ProcessId $Process.Id\n            [void]$Process.WaitForExit(2000)" in cleanup
+    watchdog = braced_block(common, "function Stop-InstallerWatchdog")
+    assert "WaitForExit(5000)" in watchdog
+
+
+@pytest.mark.parametrize("name", ["test_installer.ps1", "test_bundle.ps1"])  # linux-ok: reads script text, runs nothing
+def test_loops_and_rest_calls_stop_at_the_deadline(name):
+    """Waits outside Invoke-BoundedProcess are clamped to the phase deadline too."""
+    text = (WINDOWS / name).read_text(encoding="utf-8")
+    clamped = set(re.findall(r"^\s*\$(\w+) = Get-BoundedTimeoutSeconds\b", text, re.M))
+    for value in re.findall(r"-TimeoutSec (\S+)", text):
+        # The one exception: a 2 s health probe inside the clamped health loop.
+        assert value == "(Get-BoundedTimeoutSeconds" or (name == "test_bundle.ps1" and value == "2"), value  # linux-ok: reads script text, runs nothing
+    if name == "test_bundle.ps1":  # linux-ok: reads script text, runs nothing
+        assert text.count("-TimeoutSec 2") == 1
+        loop = text[text.index("$Deadline = (Get-Date).AddSeconds($HealthSeconds)"):text.index("if (-not $Healthy)")]
+        assert "-TimeoutSec 2" in loop and "} while ((Get-Date) -lt $Deadline)" in loop
+    seconds = re.findall(r"\.AddSeconds\((.*)\)\s*$", text, re.M)
+    assert seconds, name
+    for value in seconds:
+        assert value.startswith("(Get-BoundedTimeoutSeconds ") or value.lstrip("$") in clamped, value
+    for value in re.findall(r"\.WaitForExit\(([^)]*)\)", text):
+        assert value == "2000" or re.fullmatch(r"\$(\w+) \* 1000", value).group(1) in clamped, value
+    # Counted loops with their own fixed limit were the old way of waiting; they ignore the deadline.
+    assert not re.search(r"for \(\$\w+ = 0; \$\w+ -lt \d+ -and", text)
+
+
+def test_phase_deadlines_are_set_only_where_they_belong():
+    text = (WINDOWS / "test_installer.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    assert re.findall(r"Set-InstallerTestDeadline (\S+)", text) == ["$PhaseBudgetSeconds[$Name]", "0"]
+    phase = braced_block(text, "function Invoke-Phase(")
+    assert phase.index("Set-InstallerTestDeadline $PhaseBudgetSeconds[$Name]") < phase.index("try {")
+    assert "Set-InstallerTestDeadline 0" in braced_block(phase, "finally")
+    bundle = (WINDOWS / "test_bundle.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    # Inside the Bundle phase the phase deadline rules; only a standalone run sets its own.
+    assert re.findall(r"^(.*)Set-InstallerTestDeadline (\S+)", bundle, re.M) == [
+        ("if ($OwnDeadline) { ", "$StandaloneBudgetSeconds"), ("    if ($OwnDeadline) { ", "0")]
+    assert "$OwnDeadline = -not $env:ACL_INSTALLER_TEST_DEADLINE" in bundle
+
+
+def test_a_leftover_dashboard_never_passes():
+    bundle = (WINDOWS / "test_bundle.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    # A dashboard from an earlier run would answer /health for this one.
+    assert bundle.index("if (Test-LocalPortListening $Port) {") < bundle.index("$Process = Start-Process")
+    assert re.search(r"if \(Test-LocalPortListening \$Port\) \{\s*throw ", bundle)
+    # One that survives the stop and the tree kill fails the run, after the cleanup.
+    finally_block = braced_block(bundle, "finally")
+    assert "$StillRunning = -not $Process.HasExited" in finally_block
+    assert "throw" not in finally_block
+    tail = bundle[bundle.index(finally_block) + len(finally_block):]
+    assert re.fullmatch(r"\s*if \(\$StillRunning\) \{\s*throw \"ACL dashboard \(process \$\(\$Process\.Id\)\) or its port "
+                        r"\$Port is still in use after stop and tree kill\.\"\s*\}\s*", tail)
+    # A child that kept the port counts as a survivor too.
+    assert "elseif (Test-LocalPortListening $Port) {\n            $StillRunning = $true" in finally_block.replace("\r\n", "\n")
+    installer = (WINDOWS / "test_installer.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    stop = braced_block(installer, "function Invoke-StopServerPhase")
+    assert "while (Test-LocalPortListening 9090) {" in stop and "throw " in stop
 
 
 def test_every_phase_has_its_function_in_order():

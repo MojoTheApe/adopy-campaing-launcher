@@ -9,10 +9,10 @@ $ErrorActionPreference = "Stop"
 # ACL-3090: every call of the packaged program is bounded (see installer_test_common.ps1).
 $CheckTimeoutSeconds = 60
 $StopTimeoutSeconds = 30
-# Run alone (its own workflow step), the script keeps every bounded call inside the step
-# limit minus 90 s for the timeout report. Inside the installer test's Bundle phase the
-# phase deadline applies instead.
-$StandaloneBudgetSeconds = 90
+# Run alone (its own workflow step), the script keeps every bounded call, loop and REST
+# call inside this budget; the step limit adds room for the timeout report. Inside the
+# installer test's Bundle phase the phase deadline applies instead.
+$StandaloneBudgetSeconds = 70
 $OwnDeadline = -not $env:ACL_INSTALLER_TEST_DEADLINE
 if ($OwnDeadline) { Set-InstallerTestDeadline $StandaloneBudgetSeconds }
 if (-not $BundleDirectory) {
@@ -44,6 +44,7 @@ $SavedConfigDirectory = $env:ACL_CONFIG_DIR
 $SavedReleaseRepository = $env:ACL_RELEASES_REPO
 $SavedUpdateToken = $env:ACL_UPDATE_TOKEN
 $Process = $null
+$StillRunning = $false
 try {
 # Keep smoke checks offline, including release builds with an embedded channel.
 # Whitespace overrides the embedded values and normalizes to an empty channel.
@@ -105,6 +106,10 @@ Invoke-BundleCheck $Executable @("--diagnostics-smoke-check") "Packaged diagnost
 
 Remove-Item $StdoutLog, $StderrLog -Force -ErrorAction SilentlyContinue
 
+    # A dashboard left from an earlier run would answer the checks below in place of this one.
+    if (Test-LocalPortListening $Port) {
+        throw "Port $Port is already in use before the dashboard starts; an earlier ACL dashboard may still be running."
+    }
     Write-Host "Starting packaged dashboard on port $Port..."
     $Process = Start-Process `
         -FilePath $Executable `
@@ -115,7 +120,8 @@ Remove-Item $StdoutLog, $StderrLog -Force -ErrorAction SilentlyContinue
     # Read the handle now: without it ExitCode can be empty once the process exits.
     $null = $Process.Handle
 
-    $Deadline = (Get-Date).AddSeconds(60)
+    $HealthSeconds = Get-BoundedTimeoutSeconds 60
+    $Deadline = (Get-Date).AddSeconds($HealthSeconds)
     $Healthy = $false
     do {
         if ($Process.HasExited) {
@@ -134,15 +140,15 @@ Remove-Item $StdoutLog, $StderrLog -Force -ErrorAction SilentlyContinue
     } while ((Get-Date) -lt $Deadline)
 
     if (-not $Healthy) {
-        throw "ACL health endpoint did not become ready within 60 seconds."
+        throw "ACL health endpoint did not become ready within $HealthSeconds s."
     }
-    $Identity = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/acl/update/check" -TimeoutSec 10
+    $Identity = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/acl/update/check" -TimeoutSec (Get-BoundedTimeoutSeconds 10)
     if ($Response.version -ne $Manifest.version -or $Identity.current.version -ne $Manifest.version -or
         $Identity.ok -ne $true -or $Identity.channel -ne "release" -or
         $Identity.available -ne $false -or $Identity.supervised -ne $true -or $null -ne $Identity.candidate) {
         throw "Packaged dashboard identity/update policy is wrong."
     }
-    $Targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/targeting-profiles" -TimeoutSec 20
+    $Targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/targeting-profiles" -TimeoutSec (Get-BoundedTimeoutSeconds 20)
     $LocalTarget = $Targets.profiles | Where-Object name -eq "Local synthetic"
     if (-not $Targets.ok -or $LocalTarget.narrow -ne "Owners") {
         throw "Packaged targeting library could not read its local profile."
@@ -160,12 +166,25 @@ finally {
     $env:ACL_CONFIG_DIR = $SavedConfigDirectory
     $env:ACL_RELEASES_REPO = $SavedReleaseRepository
     $env:ACL_UPDATE_TOKEN = $SavedUpdateToken
-    if ($OwnDeadline) { Set-InstallerTestDeadline 0 }
     if ($Process -and -not $Process.HasExited) {
         Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
-        if (-not $Process.WaitForExit($StopTimeoutSeconds * 1000)) {
-            Write-Host "ACL dashboard did not stop within $StopTimeoutSeconds s; killing its process tree."
+        $StopSeconds = Get-BoundedTimeoutSeconds $StopTimeoutSeconds
+        if (-not $Process.WaitForExit($StopSeconds * 1000)) {
+            Write-Host "ACL dashboard did not stop within $StopSeconds s; killing its process tree."
             Stop-ProcessTree -ProcessId $Process.Id
+            [void]$Process.WaitForExit(2000)
+        }
+        # Thrown below, after the cleanup, so it never hides an error already on its way.
+        $StillRunning = -not $Process.HasExited
+        if ($StillRunning) { Write-Host "ACL dashboard (process $($Process.Id)) is still running after stop and tree kill." }
+        # A child that kept the port would answer the next run in place of its own server.
+        elseif (Test-LocalPortListening $Port) {
+            $StillRunning = $true
+            Write-Host "ACL dashboard (process $($Process.Id)) exited, but port $Port still accepts connections."
         }
     }
+    if ($OwnDeadline) { Set-InstallerTestDeadline 0 }
+}
+if ($StillRunning) {
+    throw "ACL dashboard (process $($Process.Id)) or its port $Port is still in use after stop and tree kill."
 }

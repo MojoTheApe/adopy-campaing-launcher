@@ -15,8 +15,8 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "installer_test_common.ps1")
 # ACL-3090: every external call is bounded. On a timeout the helper prints diagnostics
-# (up to 60 s) and kills the process tree (up to 30 s); the workflow step limits leave
-# room for that (tests/test_acl_ci_workflows.py checks it).
+# (up to 60 s) and kills the process tree (up to 10 s); the workflow step limits leave
+# room for that and for the cleanup (tests/test_acl_ci_workflows.py checks it).
 $InstallTimeoutSeconds = 180
 $RepairTimeoutSeconds = 180
 $StopServerTimeoutSeconds = 30
@@ -25,15 +25,16 @@ $ConsoleCheckTimeoutSeconds = 60
 $LauncherTimeoutSeconds = 70
 $SecondLaunchTimeoutSeconds = 10
 $WatchdogMaxSeconds = 300
-# Time each phase may use: its workflow step limit minus 90 s for the timeout report.
-# Every bounded call of a phase stops by then, however many calls the phase makes.
+# Time each phase may use: its workflow step limit minus 110 s for the timeout report,
+# the cleanup and the start of pwsh. Every bounded call, loop and REST call of a phase
+# stops by then (Get-BoundedTimeoutSeconds), however many calls the phase makes.
 $PhaseBudgetSeconds = @{
-    Install = 210
-    Bundle = 150
-    Launcher = 150
-    StopServer = 90
-    Repair = 210
-    Uninstall = 150
+    Install = 190
+    Bundle = 130
+    Launcher = 130
+    StopServer = 70
+    Repair = 190
+    Uninstall = 130
 }
 # As in test_bundle.ps1: keep the test offline even for a release build with an
 # embedded update channel. Whitespace overrides the embedded values.
@@ -168,22 +169,30 @@ function Invoke-LauncherPhase {
     $ExitCode = Invoke-BoundedProcess -FilePath $GuiExecutable -ArgumentList @("--launcher-test") `
         -TimeoutSeconds $LauncherTimeoutSeconds -Label "ACL --launcher-test"
     if ($ExitCode -ne 0) { throw "Normal launcher failed with exit code $ExitCode." }
-    $Health = Invoke-RestMethod -Uri "http://127.0.0.1:9090/health" -TimeoutSec 5
+    $Health = Invoke-RestMethod -Uri "http://127.0.0.1:9090/health" -TimeoutSec (Get-BoundedTimeoutSeconds 5)
     if ($Health.ok -ne $true -or $Health.app -ne "ACL") { throw "Normal launcher health response is invalid." }
     # ACL-1358: once the dashboard has answered /health as this version, it moves the
     # Google token file into Windows protected storage (about 15 s later).
     $TokenFile = Join-Path $ConfigDirectory "token_accounts.json"
     $Magic = [System.Text.Encoding]::ASCII.GetBytes("ACLDPAPI1`n")
     $TokenProtected = $false
-    for ($Wait = 0; $Wait -lt 60 -and -not $TokenProtected; $Wait++) {
-        $Head = [System.IO.File]::ReadAllBytes($TokenFile)
+    $TokenSeconds = Get-BoundedTimeoutSeconds 60
+    $TokenDeadline = (Get-Date).AddSeconds($TokenSeconds)
+    $TokenError = ""
+    while (-not $TokenProtected) {
+        # The app rewrites the file while it protects it: a locked or missing file is retried.
+        try { $Head = [System.IO.File]::ReadAllBytes($TokenFile) }
+        catch [System.IO.IOException] { $Head = @(); $TokenError = " Last read error: $($_.Exception.Message)" }
         $TokenProtected = $Head.Length -gt $Magic.Length
         for ($i = 0; $TokenProtected -and $i -lt $Magic.Length; $i++) {
             if ($Head[$i] -ne $Magic[$i]) { $TokenProtected = $false }
         }
-        if (-not $TokenProtected) { Start-Sleep -Seconds 1 }
+        if ($TokenProtected -or (Get-Date) -ge $TokenDeadline) { break }
+        Start-Sleep -Seconds 1
     }
-    if (-not $TokenProtected) { throw "token_accounts.json was not moved to protected storage after the healthy start." }
+    if (-not $TokenProtected) {
+        throw "token_accounts.json was not moved to protected storage within $TokenSeconds s after the healthy start.$TokenError"
+    }
     $ExitCode = Invoke-BoundedProcess -FilePath $GuiExecutable -ArgumentList @("--launcher-test") `
         -TimeoutSeconds $SecondLaunchTimeoutSeconds -Label "second ACL --launcher-test"
     if ($ExitCode -ne 0) { throw "Second launcher invocation failed with exit code $ExitCode." }
@@ -194,6 +203,15 @@ function Invoke-StopServerPhase {
     $ExitCode = Invoke-BoundedProcess -FilePath $GuiExecutable -ArgumentList @("--stop-server") `
         -TimeoutSeconds $StopServerTimeoutSeconds -Label "ACL --stop-server"
     if ($ExitCode -ne 0) { throw "ACL launcher could not safely stop its own server (exit code $ExitCode)." }
+    # Exit code 0 is not enough: the server must be gone from its port too.
+    $PortSeconds = Get-BoundedTimeoutSeconds 10
+    $PortDeadline = (Get-Date).AddSeconds($PortSeconds)
+    while (Test-LocalPortListening 9090) {
+        if ((Get-Date) -ge $PortDeadline) {
+            throw "ACL --stop-server returned 0, but port 9090 still accepts connections after $PortSeconds s."
+        }
+        Start-Sleep -Seconds 1
+    }
 }
 
 function Invoke-RepairPhase {
@@ -223,7 +241,7 @@ function Invoke-UninstallPhase {
     }
     # The old blocking Start-Process used to wait for the uninstaller's whole process tree; the
     # bounded wait sees only unins000.exe. Give a cleanup that is still running up to
-    # 30 s to remove the files before calling them left over.
+    # 30 s (or what is left of the phase budget) to remove the files before calling them left over.
     $Removed = @{
         "Version directory remains after uninstall: $InstallDirectory" = $InstallDirectory
         "current.json remains after uninstall: $CurrentManifest" = $CurrentManifest
@@ -232,7 +250,7 @@ function Invoke-UninstallPhase {
         "Desktop shortcut remains after uninstall." = $DesktopShortcut
         "Setup guide shortcut remains after uninstall." = $GuideShortcut
     }
-    $Deadline = (Get-Date).AddSeconds(30)
+    $Deadline = (Get-Date).AddSeconds((Get-BoundedTimeoutSeconds 30))
     while ((@($Removed.Values | Where-Object { Test-Path $_ }).Count -gt 0) -and (Get-Date) -lt $Deadline) {
         Start-Sleep -Seconds 1
     }
