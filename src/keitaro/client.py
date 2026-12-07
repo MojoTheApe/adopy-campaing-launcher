@@ -139,9 +139,20 @@ def alias_for(account: Any) -> str:
     label = " ".join(str(account or "").split())
     if not label:
         raise ValidationError("Facebook account is required to build the tracking link.")
-    bi = account_names.bi_name(label)  # ACL-3101: KLD_BFM_080 -> FacebookMKTOBFM080, the name BI uses
-    if bi and _ALIAS_RE.fullmatch(bi[8:]):
+    bi = _bi_alias(label)  # ACL-3101: KLD_BFM_080 -> FacebookMKTOBFM080, the name BI uses
+    if bi:
         return bi
+    alias = _plain_alias(label)
+    return _bi_alias(alias) or alias  # "KLD_ BFM_080" glues into a rule name: the same alias on a second call
+
+
+def _bi_alias(text: str) -> str:
+    bi = account_names.bi_name(text)
+    return bi if bi and _ALIAS_RE.fullmatch(bi[8:]) else ""
+
+
+def _plain_alias(label: str) -> str:
+    """The alias of a label outside the rules: tail drop (ACL-3101), then the ACL-3083 rule."""
     rest = re.sub(r"^facebook\s+", "", label, flags=re.IGNORECASE)
     if " " in rest:  # ACL-3101: "Doc533 EC" -> FacebookDoc533; "<code> - <name>" and other tails go on below
         head, tail = rest.split(" ", 1)

@@ -36,6 +36,15 @@ def rules_at(monkeypatch):
     return use
 
 
+@pytest.fixture(autouse=True)
+def _fixed_rules(rules_at, tmp_path):
+    """N4: the tables below do not depend on later edits of config/account_name_rules.json."""
+    path = tmp_path / "fixed_rules.json"
+    path.write_text(json.dumps({"rules": [{"prefixes": ["KLD_BFL_", "FacebookMKTOBFL"]},
+                                          {"prefixes": ["KLD_BFM_", "FacebookMKTOBFM"]}]}), encoding="utf-8")
+    rules_at(path)
+
+
 # --- Task 1: account_names.bi_name ---------------------------------------------------------------------------
 
 BI_NAME = {
@@ -95,7 +104,7 @@ ALIAS.update({"Doc659 - Jane Roe": "FacebookDoc659", "Doc533": "FacebookDoc533",
 ALIAS.update({  # [Q1-A] a rule name drops any tail, before the ACL-3083 "<code> - <name>" split
     "KLD_BFM_080 - Jane Roe": "FacebookMKTOBFM080", "FacebookMKTOBFM080 - Chile": "FacebookMKTOBFM080",
     "KLD_BFM_080 / Jane": "FacebookMKTOBFM080", "Facebook_KLD_BFM_080": "FacebookMKTOBFM080",
-    "Facebook: KLD_BFM_080": "FacebookMKTOBFM080", "KLD_BFM_080	Chile": "FacebookMKTOBFM080",
+    "Facebook: KLD_BFM_080": "FacebookMKTOBFM080", "KLD_BFM_080\tChile": "FacebookMKTOBFM080",
     "a xyz": "Facebookaxyz",  # step 4: a one-letter code keeps today's glued alias
     "KLD BFM 080": "FacebookKLD", "Facebook Ads 1": "FacebookAds",  # [Q2-A] accepted: the first word is the code
 })
@@ -197,15 +206,22 @@ def _expected_3101(label):
     return _alias_before_3101(label)
 
 
+def _canonical(alias):
+    """An alias that is itself a rule name becomes the BI name (KLD_ BFM_080 -> FacebookKLD_BFM_080 -> ...MKTOBFM080)."""
+    bi = names.bi_name(alias)
+    return bi if bi and re.fullmatch(r"[A-Za-z0-9_]{2,60}", bi[8:]) else alias
+
+
 def test_alias_never_raises_for_a_label_accepted_before():
     """R1: only rule names and letters/digits tails change; an accepted label stays accepted; a refused one
     never says "is required"."""
     rng = random.Random(3101)
-    alphabet = "KLDBFMTO_kldbfmto0189 -–#." + "Facebook"
+    alphabet = "KLDBFMTO_kldbfmto0189 -–#.\t" + "Facebook"
     for _ in range(5000):
         label = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
         if rng.random() < 0.4:
-            label = rng.choice(["KLD_BFM_", "KLD_BFL_", "FacebookMKTOBFM", "MKTOBFL", "Facebook ", "kld_bfm_"]) + label
+            label = rng.choice(["KLD_BFM_", "KLD_BFL_", "FacebookMKTOBFM", "MKTOBFL", "Facebook ", "kld_bfm_",
+                                "KLD_BFM_ ", "mktobfm ", "FacebookMKTOBFM ", "KLD_ "]) + label
         try:
             _alias_before_3101(label)
             accepted = True
@@ -214,13 +230,15 @@ def test_alias_never_raises_for_a_label_accepted_before():
         bi = names.bi_name(label)
         if bi and re.fullmatch(r"[A-Za-z0-9_]{2,60}", bi[8:]):
             assert k.alias_for(label) == bi, label  # only rule names change...
+            assert k.alias_for(bi) == bi, label
             continue
         try:
-            expected = _expected_3101(label)  # ...and letters/digits tails
+            expected = _canonical(_expected_3101(label))  # ...and letters/digits tails
         except k.ValidationError:
             expected = None
         if expected is not None:
             assert k.alias_for(label) == expected, label
+        alias = None
         if accepted:
             alias = k.alias_for(label)
             assert re.fullmatch(r"Facebook[A-Za-z0-9_]{2,60}", alias), label
@@ -231,6 +249,8 @@ def test_alias_never_raises_for_a_label_accepted_before():
                 assert "is required" not in str(exc), label
             else:
                 assert re.fullmatch(r"Facebook[A-Za-z0-9_]{2,60}", alias), label
+        if alias is not None:
+            assert k.alias_for(alias) == alias, label  # F1: every branch is stable
 
 
 def test_keitaro_client_imports_without_pandas():
@@ -332,4 +352,54 @@ def test_a_deeply_nested_rules_file_keeps_todays_alias(rules_at, tmp_path):
     path.write_text("[" * 200000, encoding="utf-8")
     rules_at(path)
     assert names.bi_name("KLD_BFM_080") == ""
+    assert k.alias_for("KLD_BFM_080") == "FacebookKLD_BFM_080"
+
+
+# --- review round 1 (Reviewer-R1207D) -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("label, expected", [
+    ("KLD_BFM_ 080", "FacebookMKTOBFM080"),
+    ("mktobfm 0b", "FacebookMKTOBFM0B"),
+    ("KLD_BFM_ 080 - Jane Roe", "FacebookMKTOBFM080"),
+    ("FacebookMKTOBFM 0a - Jane Roe", "FacebookMKTOBFM0A"),
+    ("Facebook KLD_BFL_ b98 Chile", "FacebookMKTOBFLB98"),
+    ("KLD_ BFM_080", "FacebookMKTOBFM080"),  # step 4 glues it into a rule name: canonicalised once
+])
+def test_a_space_after_the_rule_prefix_keeps_the_id(label, expected):
+    """F1: the id after a bare rule prefix is never dropped, and the result is stable."""
+    assert k.alias_for(label) == expected
+    assert k.alias_for(expected) == expected
+
+
+@pytest.mark.parametrize("label, expected", [
+    ("KLD_BFM_", "FacebookKLD_BFM_"), ("KLD_BFM_ - Jane Roe", "FacebookKLD_BFM_"),  # no id at all: today's alias
+    ("KLD_BFM_ Chile EC", "FacebookMKTOBFMCHILE"),  # the next word is taken as the id, never the bare prefix
+])
+def test_a_bare_rule_prefix_keeps_todays_alias_or_takes_the_next_word(label, expected):
+    assert k.alias_for(label) == expected
+    assert k.alias_for(expected) == expected
+
+
+def test_the_tail_rule_applies_without_rules_too(rules_at, tmp_path):
+    """N2: without the rules file a KLD label keeps its old alias but still drops a letters/digits tail [Q2-A]."""
+    rules_at(tmp_path / "absent.json")
+    assert k.alias_for("KLD_BFM_080 Chile") == "FacebookKLD_BFM_080"
+
+
+def test_a_deeply_nested_rules_file_is_no_rules_for_every_reader(rules_at, tmp_path):
+    """N3: the RecursionError catches in _snapshot and rules_status, not only bi_name's guard."""
+    path = tmp_path / "rules.json"
+    path.write_text("[" * 200000, encoding="utf-8")
+    rules_at(path)
+    assert names.account_key("KLD_BFM_080") == "kld_bfm_080"
+    assert names.rule_split("KLD_BFM_080") is None
+    status = names.rules_status()
+    assert status["ok"] is False and status["error"]
+
+
+def test_a_rule_without_a_facebook_prefix_keeps_todays_alias(rules_at, tmp_path):
+    """N5."""
+    path = tmp_path / "rules.json"
+    path.write_text(json.dumps({"rules": [{"prefixes": ["KLD_BFM_", "MKTOBFM"]}]}), encoding="utf-8")
+    rules_at(path)
     assert k.alias_for("KLD_BFM_080") == "FacebookKLD_BFM_080"

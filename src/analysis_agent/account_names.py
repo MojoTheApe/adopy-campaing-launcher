@@ -172,17 +172,24 @@ _FACEBOOK_LEAD = re.compile(r"^facebook[\s:_-]*", re.IGNORECASE)
 def bi_name(name) -> str:
     """ACL-3101: the account's BI name under an explicit rule ("KLD_BFM_080 Chile" → "FacebookMKTOBFM080"), or "".
 
-    The tail after the first word is ignored. No rule, no rules file or no `Facebook…` prefix in the rule → "".
+    The tail after the first word is ignored; a bare rule prefix takes the next word as its id
+    ("KLD_BFM_ 080" → "FacebookMKTOBFM080"). No rule, no rules file or no `Facebook…` prefix in the rule → "".
     Never raises: Keitaro link creation falls back to its own alias.
     """
     text = " ".join(("" if name is None else str(name)).split())
-    word = _first_word(_FACEBOOK_LEAD.sub("", text, count=1))
-    if not word or not word.isascii():  # casefold() would turn "ß"/"ſ"/"K" into ASCII letters
+    words = _FACEBOOK_LEAD.sub("", text, count=1).split()
+    if not words:
         return ""
     try:
         rules = _snapshot()  # one snapshot for the match and the prefix
     except Exception as exc:  # e.g. RecursionError from a deeply nested file; links keep the old alias
         _LOG.warning("account_name_rules.json unreadable for the Keitaro alias: %r", exc)
+        return ""
+    word = words[0]
+    bare = {p.casefold() for prefixes in rules for p in prefixes}
+    if len(words) > 1 and (word.casefold() in bare or "facebook" + word.casefold() in bare):
+        word += words[1]  # "KLD_BFM_ 080": the id follows the bare prefix after a space
+    if not word.isascii():  # casefold() would turn "ß"/"ſ"/"K" into ASCII letters
         return ""
     hit = _split_in(rules, word) or _split_in(rules, "Facebook" + word)
     if not hit:
