@@ -36,6 +36,40 @@
     return String(label || '').trim().replace(/\s+/g, ' ').replace(/^facebook[\s:_-]*/i, '').trim().toLowerCase();
   }
   function readJson(r) { return r.json().then(function (d) { return [r.ok, d]; }); }
+  function text(v) { return typeof v === 'string' && v.trim() ? v.trim() : ''; }
+  // ACL-3100: the server keeps only Jira links to the task itself; here only https *.atlassian.net.
+  function jiraHref(url) {
+    try {
+      var u = new URL(text(url));
+      return u.protocol === 'https:' && /\.atlassian\.net$/i.test(u.hostname) ? u.href : '';
+    } catch (e) { return ''; }
+  }
+  // "Jira: MAR-1 · In Progress" — the key is a link when the server kept one.
+  function jiraLine(rec) {
+    var key = text(rec.jira_issue_key);
+    if (!key) return null;
+    var line = el('div', 'cb-lqa-jira', 'Jira: ');
+    line.setAttribute('data-lqa-jira', '');
+    var href = jiraHref(rec.jira_issue_url);
+    var name = el(href ? 'a' : 'span', null, key);
+    if (href) { name.href = href; name.target = '_blank'; name.rel = 'noopener noreferrer'; }
+    line.appendChild(name);
+    if (text(rec.jira_status)) line.appendChild(document.createTextNode(' · ' + text(rec.jira_status)));
+    return line;
+  }
+  // Source number from n8n's index; its place in the list when the index is not a whole number.
+  function sourceNo(item, rec) {
+    var n = item.index;
+    return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n + 1 : rec.result_items.indexOf(item) + 1;
+  }
+  function noReason(rec) {
+    var key = text(rec.jira_issue_key);
+    var id = String(rec.request_id || '').slice(0, 8);
+    return 'The automation did not give a reason. ' + (key
+      ? 'Check Jira task ' + key + (text(rec.jira_status) ? ' (' + text(rec.jira_status) + ')' : '') +
+        ' or ask the landing team with request ' + id + '.'
+      : 'Ask the landing team with request ' + id + '.');
+  }
 
   function init(root) {
     var panel = root.querySelector('[data-lqa]');
@@ -150,25 +184,37 @@
       }
     }
     function showRequest(rec, withSteps) {
+      var stepped = false;
       if (withSteps && isActive(rec) && progress()) {
         var box = el('div', 'cb-lqa-steps');
         box.setAttribute('data-lqa-steps', '');
         out.appendChild(box);
-        if (paintSteps(box, rec)) stepsBox = box;
+        if (paintSteps(box, rec)) { stepsBox = box; stepped = true; }
       }
       out.appendChild(el('div', null, (LABEL[rec.status] || rec.status) + ' · ' + rec.target_domain + ' · ' + rec.country));
+      // ACL-3100: the steps already show the Jira task; without them this line does.
+      var jira = stepped ? null : jiraLine(rec);
+      if (jira) out.appendChild(jira);
       (rec.result_urls || []).forEach(function (u) {
         var a = el('a', null, u);
         a.href = /^https?:\/\//i.test(u) ? u : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
         out.appendChild(a);
       });
-      var bad = (rec.result_items || []).filter(function (i) { return i.state === 'failed'; });
-      if (bad.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + bad.map(function (i) { return '#' + (i.index + 1); }).join(', ')));
+      var bad = (Array.isArray(rec.result_items) ? rec.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
+      var plain = bad.filter(function (i) { return !text(i.error); });
+      if (plain.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + plain.map(function (i) { return '#' + sourceNo(i, rec); }).join(', ')));
+      bad.forEach(function (i) {
+        if (text(i.error)) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source #' + sourceNo(i, rec) + ': ' + text(i.error)));
+      });
       if (rec.status === 'unknown') {
         out.appendChild(el('div', 'cb-lqa-bad', 'Not confirmed by the automation. Press "Create landing pages" again to resend it.'));
       }
-      if (rec.status === 'failed') {
-        out.appendChild(el('div', 'cb-lqa-bad', rec.error || 'The landing pages could not be created. Contact support with request ' + rec.request_id + '.'));
+      // A failure with no reason at all says where to look; per-source reasons already explain it.
+      var said = text(rec.error) || (bad.some(function (i) { return text(i.error); }) ? '' : noReason(rec));
+      if (rec.status === 'failed' && said) {
+        out.appendChild(el('div', 'cb-lqa-bad', said));
+      } else if (rec.status === 'mixed' && text(rec.error)) {
+        out.appendChild(el('div', 'cb-lqa-bad', text(rec.error)));
       }
     }
 
