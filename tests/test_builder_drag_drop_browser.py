@@ -280,7 +280,7 @@ def test_name_clash_keeps_both_warns_and_writes_no_copy_suffix(page):
     page.evaluate("""async () => { const f = document.querySelectorAll('form.open-account-form');
       await cbMove.run({ kind: 'camp', slot: f[0].querySelector('.cb-slot'), destForm: f[1] }); }""")
     text = _toast(page).inner_text()
-    assert "already has a campaign named" in text and "Publish all will combine" in text
+    assert "already has a campaign named" in text and "Check plan refuses both until one is renamed" in text
     assert page.evaluate("document.querySelectorAll('form.open-account-form')[1].querySelectorAll('.cb-slot').length") == 2
     names = page.evaluate("""() => Array.from(document.querySelectorAll('.cb-slot')).map(s =>
       (s.querySelector('.cb-name-hidden') || {}).value + '|' + Array.from(s.querySelectorAll('[name$="name_override"]')).map(i => i.value).join(','))""")
@@ -532,7 +532,7 @@ def test_static_strings_exist():
     for text in ("Drag to copy", "Copy here", "Copy to" + chr(0x2026), "Copy this ad to another campaign",
                  "Copy this campaign to another account", "Already here " + chr(0x2014) + " use Duplicate to copy in place.",
                  "Can" + chr(0x2019) + "t undo " + chr(0x2013) + " the draft changed.", "Budget unchanged",
-                 "Publish all will combine them into one campaign.", "A campaign can hold up to 100 ads.", "Drop here"):
+                 "Check plan refuses both until one is renamed.", "A campaign can hold up to 100 ads.", "Drop here"):
         assert text in html, text
     for gone in ("Left a blank ad", "Move here", "Move to" + chr(0x2026), "Drag to move", "Moved 1 ad", "Moved campaign"):
         assert gone not in html, gone
