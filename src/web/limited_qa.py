@@ -25,7 +25,6 @@ from urllib.parse import urlsplit
 import requests
 
 from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
-from src.analysis_agent import account_names
 from src.keitaro import client as keitaro
 
 
@@ -232,38 +231,31 @@ def _normalize_account(value: Any) -> str | None:
     return account
 
 
-_RULE_ID_RE = re.compile(r"[A-Z0-9_]{1,40}")
-
-
 def n8n_account_name(account: Any) -> str | None:
     """ACL-3100: the BI account name sent to n8n (it adds "Facebook" itself).
 
-    ``account`` is the label after ``_normalize_account``. A name under an account-name rule
-    (config/account_name_rules.json) becomes the rule's ``Facebook…`` name without "Facebook"
-    and without the country/asset tail: ``KLD_BFM_080 Chile`` -> ``MKTOBFM080``. ``<code> - <name>``
-    becomes ``<code>`` (the ACL-3083 Keitaro alias rule): ``Doc659 - Jane Roe`` -> ``Doc659``.
-    Anything else, and every case without the rules file, is sent as before. Only the sent body
-    uses this; the record keeps the label.
+    ``account`` is the label after ``_normalize_account``. The name is the Keitaro alias
+    (``keitaro.alias_for``, ACL-3083/ACL-3101) without "Facebook", so n8n, Keitaro and BI name
+    one account the same: ``KLD_BFM_080 Chile`` / ``KLD_BFM_ 080`` -> ``MKTOBFM080``,
+    ``Doc533 EC`` -> ``Doc533``, ``Doc 659 - Jane Roe`` -> ``Doc659``. Free text without a code
+    (the alias only glues its words: ``Some Account``, ``Main 1``) and a label with no valid alias
+    (``KLD_BFM_08ß``) are sent as before. Never raises. Only the sent body uses this; the record
+    keeps the label.
     """
     if account is None or not str(account).strip():
         return None
     label = " ".join(str(account).split())
-    word = label.split(" ", 1)[0]
-    for candidate in (word, "Facebook" + word):
-        prefixes = account_names.rule_prefixes(candidate)
-        if not prefixes:
-            continue
-        suffix = account_names.id_suffix(candidate)
-        facebook = [p for p in prefixes if p[:8].lower() == "facebook" and len(p) > 8]
-        if facebook and _RULE_ID_RE.fullmatch(suffix):
-            return facebook[0][8:] + suffix
-        break
-    parts = keitaro._CODE_SPLIT_RE.split(label, maxsplit=1)
-    if len(parts) == 2 and not any(ch.isspace() for ch in parts[0].strip()):
-        code = keitaro._alias_text(parts[0])
-        if keitaro._ALIAS_RE.fullmatch(code):
-            return code
-    return label
+    try:
+        alias = keitaro.alias_for(label)
+    except keitaro.ValidationError:
+        return label
+    except Exception as exc:  # review N1: a helper bug must not turn Generate into a 500
+        _LOG.warning("Limited_QA: no n8n account name for %r, sending the label: %r", label, exc)
+        return label
+    name = alias[8:] if alias[:8] == "Facebook" else ""
+    if not name or (" " in label and name == keitaro._alias_text(label)):
+        return label
+    return name
 
 
 def _normalize_requester(value: Any, known: Any) -> str:

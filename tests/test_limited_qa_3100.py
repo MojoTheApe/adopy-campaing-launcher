@@ -17,6 +17,7 @@ import requests
 from fastapi.testclient import TestClient
 
 from src.analysis_agent import account_names
+from src.keitaro import client as keitaro
 from src.web import app as web_app
 from src.web import limited_qa
 from tests.test_limited_qa import KNOWN_CMS, enable, submission
@@ -96,14 +97,19 @@ def _sent_name(label):
     ("Doc659 - Jane Roe", "Doc659"),
     ("FacebookDoc659 - Jane Roe", "Doc659"),
     ("Doc659 – Jane Roe", "Doc659"),
-    # unchanged: no rule and no "<code> - <name>"
+    # review F1: the ACL-3101 rules (bare/glued prefix, code-with-digit tail, spaced code)
+    ("KLD_BFM_ 080", "MKTOBFM080"),
+    ("KLD_ BFM_080", "MKTOBFM080"),
+    ("Doc533 EC", "Doc533"),
+    ("Doc 659 - Jane Roe", "Doc659"),
     ("MKTOBFM034", "MKTOBFM034"),
     ("Doc533", "Doc533"),
-    ("Doc533 EC", "Doc533 EC"),
+    # free text without a code: sent as today (the Keitaro alias only glues the words)
     ("Some Account", "Some Account"),
-    # the code before " - " is not a code: today's value
+    ("Main 1", "Main 1"),
     ("Facebook - Jane Roe", "Jane Roe"),
-    ("Doc 659 - Jane Roe", "Doc 659 - Jane Roe"),
+    # no valid alias at all: today's value, never another account's id
+    ("KLD_BFM_08ß", "KLD_BFM_08ß"),
     (None, None),
     ("", None),
     ("   ", None),
@@ -128,10 +134,38 @@ def test_without_the_rules_file_the_name_is_sent_as_today(monkeypatch, tmp_path)
     account_names._CACHE.update(stamp=None, rules=[], checked=0.0)
     try:
         assert _sent_name("KLD_BFM_080") == "KLD_BFM_080"
-        assert _sent_name("MKTOBFM021 EC") == "MKTOBFM021 EC"
+        assert _sent_name("MKTOBFM021 EC") == "MKTOBFM021"  # code-with-digit tail drop needs no rules
         assert _sent_name("Doc659 - Jane Roe") == "Doc659"  # does not need the rules
     finally:
         account_names._CACHE.update(stamp=None, rules=[], checked=0.0)
+
+
+@pytest.mark.parametrize("label", [
+    "KLD_BFM_080", "kld_bfm_080", "FacebookMKTOBFM080", "MKTOBFM080", "MKTOBFM021 EC", "KLD_BFM_080 Chile",
+    "KLD_BFL_b98", "Doc659 - Jane Roe", "FacebookDoc659 - Jane Roe", "Doc659 – Jane Roe", "MKTOBFM034",
+    "Doc533", "Doc533 EC", "Doc 659 - Jane Roe", "KLD_BFM_ 080", "KLD_ BFM_080", "KLD_BFM_080 - Jane Roe",
+])
+def test_n8n_and_keitaro_name_the_account_the_same(label):
+    """Review F1 / R8: the n8n name is the Keitaro alias without "Facebook" (ACL-3101 owner rule)."""
+    normalized = limited_qa._normalize_account(label)
+    assert _sent_name(label) == keitaro.alias_for(normalized)[8:]
+
+
+@pytest.mark.parametrize("label", ["KLD_BFM_08ß", "KLD_BFM_08ſ0", "KLD_BFM_08K"])
+def test_non_ascii_never_becomes_another_account(label):
+    sent = _sent_name(label)
+    assert sent == limited_qa._normalize_account(label)
+    assert sent.isascii() is False
+
+
+def test_an_unexpected_alias_error_sends_the_label(monkeypatch, caplog):
+    """Review N1: a helper bug never turns Generate into a 500; the label goes out as today."""
+    def boom(_):
+        raise RuntimeError("helper bug")
+    monkeypatch.setattr(keitaro, "alias_for", boom)
+    with caplog.at_level("WARNING"):
+        assert limited_qa.n8n_account_name("KLD_BFM_080") == "KLD_BFM_080"
+    assert "helper bug" in caplog.text
 
 
 def test_a_rule_hit_with_an_odd_id_is_sent_as_today():
