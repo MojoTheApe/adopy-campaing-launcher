@@ -3880,6 +3880,8 @@ def creative_brief(request: Request, creative: str = "") -> HTMLResponse:
         except Exception:
             cached_df = None
         stats = correlate(scan["interest"], scan["text_segment"], scan["country_code"], df=cached_df)
+        # ACL-3094: the brief tells "statistics not available" from "no matching rows".
+        stats["stats_unavailable"] = cached_df is None
         vision = vision_analyze(found_path)
         result = generate_brief(scan, vision, stats, audience)
         return templates.TemplateResponse(

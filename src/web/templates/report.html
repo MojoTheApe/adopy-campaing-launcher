@@ -13820,7 +13820,7 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
     p.textContent = '';
     p.appendChild(el('span', 'aov-st ' + d.key, d.label));
     p.appendChild(el('h4', '', d.name));
-    p.appendChild(el('div', 'sub', (d.alias ? 'Workbook: ' + d.alias + ' · ' : '') + d.country));
+    p.appendChild(el('div', 'sub', (d.alias ? 'Statistics: ' + d.alias + ' · ' : '') + d.country));
     var dl = el('dl');
     [['Spend', d.spend], ['Leads', d.leads], ['CPL', d.cpl], ['FTDs', d.ftd], ['CPA', d.cpa]].forEach(function (kv) {
       var box = el('div'); box.appendChild(el('dt', '', kv[0])); box.appendChild(el('dd', '', kv[1])); dl.appendChild(box);
@@ -14740,7 +14740,7 @@ function amapFillAttribution(box, objects, data) {
     var oldNowb = line.querySelector('.amap-tree-nowb');
     if (oldNowb) oldNowb.remove();
     if (!data || !data.ok) {
-      why = (data && data.error) || 'Workbook numbers are not available';
+      why = (data && data.error) || 'Statistics are not available';
     } else if (o.level === 'ad') {
       var camp = keys.campName[o.parent_id] || '';
       var n = amapTreeName(o.name);
@@ -27476,7 +27476,7 @@ window.cwWorkbench = (function () {
   }
 
   var TAB_NOTE = {
-    campaigns: 'The workbook has ad-set names only — no campaign or ad-set IDs. These are observed setups: figures are attributable totals, and there are no controls here.',
+    campaigns: 'The statistics have ad-set names only — no campaign or ad-set IDs. These are observed setups: figures are attributable totals, and there are no controls here.',
     setups: 'Only combinations with FTDs. An observed setup becomes an incomplete draft when reused; the figures do not predict a changed combination.',
     landings: 'Landing is the Variant column. Tagging started on 30.07, so older rows fall into “no landing”.',
     targets: 'Targets come from parsed ad-set names. Use looks for a saved target with exactly this code or name; nothing is guessed.',

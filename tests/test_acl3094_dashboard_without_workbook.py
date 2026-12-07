@@ -257,3 +257,72 @@ def test_saved_days_page_shows_note_and_saved_history(client, real_cache):
     assert "BI is not connected on this computer — showing saved days." in html
     assert "Saved history" in html
     assert "Connect statistics" not in html
+
+
+_VISIBLE_FILES = [
+    *sorted((ROOT / "src/web/templates").glob("*.html")),
+    *sorted((ROOT / "src/web/static").glob("*.js")),
+    ROOT / "src/analysis_agent/rules/evidence.py",
+]
+# A quoted string or an HTML text node that says "workbook" as a word.
+# Identifiers (not_in_workbook, workbook_alias, workbook_through) are not words.
+_VISIBLE_WORKBOOK = re.compile(
+    r"'[^'\n]*{w}[^'\n]*'|\"[^\"\n]*{w}[^\"\n]*\"|>[^<>\n]*{w}[^<>\n]*<".replace("{w}", r"(?<![-\w])workbook(?![-\w])"),
+    re.IGNORECASE,
+)
+
+
+def _strip_comments(path: Path, text: str) -> str:
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("//", "#", "/*", "*", "{#")):
+            lines.append("")
+            continue
+        if path.suffix in (".js", ".html"):
+            line = re.sub(r"\s//\s.*$", "", line)
+        if path.suffix == ".py":
+            line = re.sub(r"\s#\s.*$", "", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def test_no_visible_text_says_workbook():
+    # D6 (review F2): the owner reads "statistics" / "saved history", never "workbook".
+    hits = []
+    for path in _VISIBLE_FILES:
+        text = _strip_comments(path, path.read_text(encoding="utf-8"))
+        for n, line in enumerate(text.splitlines(), 1):
+            for m in _VISIBLE_WORKBOOK.finditer(line):
+                hits.append(f"{path.relative_to(ROOT)}:{n}: {m.group(0)[:90]}")
+    assert hits == []
+
+
+def test_creative_brief_without_statistics_never_mentions_excel(monkeypatch, tmp_path):
+    # Review F1: the real brief text, with statistics unavailable and with no matching rows.
+    from src.creative_agent import prompt_generator
+
+    image = tmp_path / "MX_Amazon_x.jpg"
+    image.write_bytes(b"")
+    monkeypatch.setattr(web, "find_creative_file", lambda name: image)
+    monkeypatch.setattr(web, "scan_file", lambda path: {
+        "interest": "x", "text_segment": "OTHER", "country_code": "MX", "media_type": "image"})
+    monkeypatch.setattr(web, "build_audience_profile", lambda *a: {})
+    monkeypatch.setattr(web, "vision_analyze", lambda path: {})
+    seen = []
+    real = prompt_generator.generate_brief
+    monkeypatch.setattr(web, "generate_brief", lambda *a: seen.append(real(*a)) or seen[-1])
+    monkeypatch.setattr(web, "_page_ready", lambda *a, **k: True)
+    client = TestClient(web.app, base_url="http://localhost")
+
+    _fail_with(monkeypatch, morning_service.StatsNotConnected())
+    client.get("/brief", params={"creative": "MX_Amazon_x"})
+    assert seen, "brief not generated"
+    unavailable = seen[-1]["markdown"]
+    assert "Excel" not in unavailable and "Statistics are not available" in unavailable
+
+    empty = pd.DataFrame()  # statistics loaded, no rows for the period
+    monkeypatch.setattr(web, "get_cached_report", lambda *a, **k: ({}, empty, []))
+    client.get("/brief", params={"creative": "MX_Amazon_x"})
+    no_rows = seen[-1]["markdown"]
+    assert "Excel" not in no_rows and "No statistics for this interest" in no_rows

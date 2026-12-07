@@ -464,7 +464,7 @@
     if (r.status === 'on' && d.constraint) out.push({kind: 'alert', text: 'Switched on but not delivering: ' + d.constraint});
     if (r.status === 'on' && b && c.benchmark_cpa != null && b.cpa != null && b.cpa > c.benchmark_cpa) out.push({kind: 'alert', text: 'CPA ' + usd(b.cpa) + ' is above the ' + usd(c.benchmark_cpa) + ' benchmark'});
     if (r.status === 'on' && b && c.goal_cpa != null && b.ftds === 0 && b.spend != null && b.spend >= c.goal_cpa) out.push({kind: 'alert', text: 'Spent ' + usd(b.spend) + ', at least the goal CPA, with no FTDs'});
-    if ((r.bi || {}).match === 'partial') out.push({kind: 'note', text: 'Workbook rows match only part of this campaign'});
+    if ((r.bi || {}).match === 'partial') out.push({kind: 'note', text: 'Statistics rows match only part of this campaign'});
     return out;
   }
   /* ACL-2650: отклонённые объявления — только справка, нейтральный чип; цвет алертов и статус аккаунта они не трогают. */
