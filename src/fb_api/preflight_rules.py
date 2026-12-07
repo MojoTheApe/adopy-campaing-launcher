@@ -25,6 +25,7 @@ import copy
 import json
 import re
 import struct
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,40 @@ DEFAULT_OBJECTIVE = "leads"
 #: Версия iOS/Android: «14» или «14.0»; старт набора: «YYYY-MM-DDTHH:MM» (ACL-1767).
 _OS_MIN_RE = r"^[0-9]{1,2}(\.[0-9]{1,2})?$"
 _START_RE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$"
+#: ACL-3044 (from ACL-2465): a start that has passed moves to the next quarter hour at least 5 minutes ahead.
+#: One pair of numbers for the server (`creator._moved_start`), this module and the page (`consts`).
+START_MOVE_MARGIN_MIN = 5
+START_MOVE_STEP_MIN = 15
+
+
+def moved_start_wall(now: str) -> str:
+    """Ориентир сдвинутого старта для страницы: настенное `now` + 1 + 5 минут, вверх до кратного 15 (ACL-3044).
+
+    `now` и результат - «YYYY-MM-DDTHH:MM». У `now` нет секунд, а сервер округляет их вверх: +1 минута - это
+    секунды текущей минуты. Наивная арифметика (без поясов и перевода часов): это «about», точное время считает
+    сервер при Publish (`creator._moved_start`). JS-двойник - `cbPreflight.movedStartWall`.
+    """
+    t = datetime.strptime(now, "%Y-%m-%dT%H:%M") + timedelta(minutes=START_MOVE_MARGIN_MIN + 1)
+    t += timedelta(minutes=(-t.minute) % START_MOVE_STEP_MIN)
+    return t.strftime("%Y-%m-%dT%H:%M")
+
+
+def _wall_ok(value: str) -> bool:
+    """«YYYY-MM-DDTHH:MM» и настоящая дата и время (2026-02-30 - нет). Зеркало `wallOk` на странице."""
+    if not re.fullmatch(_START_RE, value or ""):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        return False
+    return True
+
+
+def _passed_start_text(start: str, now: str) -> str:
+    """Текст warning `start_time_valid` (ACL-3044); побайтно как у страницы."""
+    m = moved_start_wall(now)
+    return (f"Start {start[:10]} {start[11:]} has passed; Publish moves it to the next quarter hour at least "
+            f"{START_MOVE_MARGIN_MIN} minutes ahead (about {m[:10]} {m[11:]})")
 
 #: Минимальный дневной бюджет Meta по валюте кабинета, в единицах валюты (не в центах).
 #: Meta не публикует полной таблицы по валютам (Marketing API: «bid and budget are at the
@@ -258,7 +293,8 @@ RULES: list[dict[str, Any]] = [
        "iOS and Android are mobile only (not desktop only), and a minimum version needs iOS or Android "
        "and looks like 14 or 14.0", sel='[name$="_os"]', level="adset"),
     _r("start_time_valid", "Start time", ERROR, "client",
-       "enter the start as date and time, not earlier than today (ad account time zone)",
+       "enter the start as date and time; a start that has passed is moved to the next quarter hour "
+       "at least 5 minutes ahead",
        sel='[name$="_start_time"]', level="adset"),
     _r("end_time_valid", "End time (lifetime budget)", ERROR, "client",
        "a lifetime budget needs an end date and time after the start, not in the past (ad account time zone)",
@@ -296,6 +332,8 @@ def export_rules() -> dict[str, Any]:
                    "start_re": _START_RE, "max_texts": MAX_TEXTS,
                    # ACL-1443: подписи правил бюджета при lifetime (страница подставляет их вместо daily).
                    "lifetime_text": LIFETIME_TEXT,
+                   # ACL-3044: прошедший старт - ближайшая четверть часа не раньше now + 5 минут.
+                   "start_move_margin_min": START_MOVE_MARGIN_MIN, "start_move_step_min": START_MOVE_STEP_MIN,
                    # ACL-3042: метки строки «Meta plan check».
                    "plan_check_text": PLAN_CHECK_TEXT},
     }
@@ -459,6 +497,28 @@ def _per_set(rule: str, inp: dict, check) -> dict[str, Any]:
     return _v(rule, ERROR, "Ad set " + ", ".join(str(i) for i, _ in bad), sets=[i for i, _ in bad])
 
 
+def _per_set_graded(rule: str, inp: dict, check) -> dict[str, Any]:
+    """Правило уровня набора с ошибкой ИЛИ предупреждением (ACL-3044): `check(набор)` -> "" | (статус, текст).
+
+    Есть ошибка - ERROR как у `_per_set` (один набор - код; несколько - «Ad set …» и `sets`).
+    Иначе есть предупреждение - WARNING: один набор - текст; несколько - «Ad set N: текст; …» и `sets`.
+    Зеркало `perSetGraded` на странице.
+    """
+    sets = audit_sets(inp)
+    graded = [(si, check(st)) for si, st in enumerate(sets, start=1)]
+    errors = [(si, g[1]) for si, g in graded if g and g[0] == ERROR]
+    warns = [(si, g[1]) for si, g in graded if g and g[0] == WARNING]
+    if errors:
+        if len(sets) == 1:
+            return _v(rule, ERROR, errors[0][1])
+        return _v(rule, ERROR, "Ad set " + ", ".join(str(i) for i, _ in errors), sets=[i for i, _ in errors])
+    if warns:
+        if len(sets) == 1:
+            return _v(rule, WARNING, warns[0][1])
+        return _v(rule, WARNING, "; ".join(f"Ad set {i}: {t}" for i, t in warns), sets=[i for i, _ in warns])
+    return _v(rule, OK)
+
+
 def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
     """Клиентские вердикты в порядке таблицы. Зеркало `cbPreflight.evaluate` в report.html.
 
@@ -549,6 +609,13 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
                     return "before_start"
                 if re.fullmatch(_START_RE, now) and end[:10] < now[:10]:
                     return "past"
+                # ACL-3044: прошедший старт уйдёт сдвинутым; конец не позже сдвинутого - ошибка.
+                # Конец, уже прошедший (до минуты), называется `past`, как на сервере (R7).
+                if start_value and re.fullmatch(_START_RE, start_value) and _wall_ok(now) and start_value <= now:
+                    if end <= now:
+                        return "past"
+                    if end <= moved_start_wall(now):
+                        return "before_moved_start"
                 return ""
             code = end_bad()
             out.append(_v(rid, ERROR if code else OK, code))
@@ -591,13 +658,14 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
                 # ACL-1443: при lifetime старт общий на кампанию и обязателен; он главнее старта набора.
                 stt = (start_value or _s(st.get("start_time"))) if lifetime else _s(st.get("start_time"))
                 if not stt:
-                    return "required" if lifetime else ""
+                    return (ERROR, "required") if lifetime else ""
                 if not re.fullmatch(_START_RE, stt):
-                    return "format"
-                if re.fullmatch(_START_RE, now) and stt[:10] < now[:10]:
-                    return "past"
+                    return (ERROR, "format")
+                # ACL-3044: прошедший (до минуты, как `<=` сервера) старт не ошибка: Publish сдвинет его вперёд.
+                if _wall_ok(now) and stt <= now:
+                    return (WARNING, _passed_start_text(stt, now))
                 return ""
-            out.append(_per_set(rid, inp, start_bad))
+            out.append(_per_set_graded(rid, inp, start_bad))
         elif rid == "ad_names_unique":
             # ACL-2538: the same file + same text twice is not an error: the creator names the
             # later ads "Name 2", "Name 3"... (inside a set), so this is a note, not a block.

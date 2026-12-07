@@ -7,7 +7,7 @@
 // проходит на пустоте.
 const assert = require('assert');
 
-const SEL = /^([a-z]*)((?:\.[-\w]+)*)((?:\[[-\w]+(?:[$^*]?="[^"]*")?\])*)$/;
+const SEL = /^([a-z]*)((?:\.[-\w]+)*)((?:\[[-\w]+(?:[$^*]?="[^"]*")?\])*)((?::not\(\[[-\w]+(?:[$^*]?="[^"]*")?\]\))*)$/;
 const ATTR = /\[([-\w]+)(?:([$^*]?)="([^"]*)")?\]/g;
 
 function parseSel(sel) {
@@ -15,12 +15,15 @@ function parseSel(sel) {
   assert.ok(m, 'стуб не знает такого селектора: ' + sel);
   // ACL-1819: несколько атрибутов и операторы $= ^= *= (как в настоящих селекторах страницы).
   const attrs = [...(m[3] || '').matchAll(ATTR)].map((x) => ({ attr: x[1], op: x[2] || '', value: x[3] }));
+  // ACL-3044: :not([attr]) - узел без атрибута (свойство false/null считается отсутствием, как disabled у поля).
+  const nots = [...(m[4] || '').matchAll(ATTR)].map((x) => ({ attr: x[1], op: x[2] || '', value: x[3] }));
   return {
     tag: m[1] || '',
     classes: (m[2] || '').split('.').filter(Boolean),
     attr: attrs.length ? attrs[0].attr : '',
     value: attrs.length ? attrs[0].value : undefined,
     attrs,
+    nots,
   };
 }
 
@@ -57,6 +60,8 @@ function el(tag, opts = {}) {
       if (s.tag && s.tag !== node.tag) return false;
       if (!s.classes.every((c) => node._classes.has(c))) return false;
       if (!s.attrs.every((a) => attrMatches(node, a))) return false;
+      if (s.nots.some((a) => (a.value === undefined ? ![undefined, null, false].includes(node[a.attr])
+                                                      : attrMatches(node, a)))) return false;
       return true;
     },
     querySelectorAll(sel) {
