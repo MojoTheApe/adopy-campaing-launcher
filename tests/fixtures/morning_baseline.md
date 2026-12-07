@@ -1,7 +1,7 @@
 # Morning Report — 2026-04-18
 
 - **CM:** Evgeni Sedin
-- **Source:** `fixtures/synthetic.xlsx`
+- **Source:** `BI`
 - **Trend window:** 7 days
 - **Qualifying combos:** 4
 - **Google Sheet:** ✅ connected

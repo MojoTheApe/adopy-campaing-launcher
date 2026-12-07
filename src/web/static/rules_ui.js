@@ -33,7 +33,7 @@
   var IDENTITY = {
     exact: 'Exact', exact_by_children: 'By ad sets', copy_suffix: 'Copy suffix', alias_heuristic: 'Alias guess',
     partial: 'Partial', duplicate_name: 'Ambiguous: duplicate name', multi_country: 'Ambiguous: several countries',
-    renamed: 'Renamed', not_in_workbook: 'Not in workbook'
+    renamed: 'Renamed', not_in_workbook: 'Not in statistics'
   };
   var KIND = { pause: 'Pause', budget_up: 'Scale', alert: 'Alert', block_scale: 'Block scale',
     draft_replacement: 'Replacement draft', enable: 'Enable' };

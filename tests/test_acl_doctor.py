@@ -132,31 +132,79 @@ def test_machine_local_oauth_is_accepted(tmp_path, monkeypatch) -> None:
     assert doctor._failed == 0
 
 
-def _stats_source_env(monkeypatch, tmp_path, *, workbook: bool, bi: bool):
-    book = tmp_path / "cursor example.xlsx"
-    if workbook:
-        book.write_bytes(b"x")
-    monkeypatch.setattr(doctor, "get_excel_path", lambda: str(book))
-    from src.analysis_agent import bi_stats
+def _stats_source_env(monkeypatch, tmp_path, *, bi: bool, saved_days: int = 0):
+    """ACL-3094: the doctor looks at BI and the local archive, never at a workbook."""
+    from datetime import date, timedelta
+    from src.analysis_agent import bi_archive, bi_stats
+    from tests.test_acl3094_stats_without_workbook import _raw
+
+    monkeypatch.setenv("BI_ARCHIVE_PATH", str(tmp_path / "archive.sqlite3"))
     monkeypatch.setattr(bi_stats, "bi_enabled", lambda: bi)
+    if saved_days:
+        days = [date(2026, 10, 1) + timedelta(days=n) for n in range(saved_days)]
+        bi_archive.ingest_bi_window(bi_stats.normalize(_raw(days)))
 
 
-def test_stats_source_ok_with_bi_and_no_workbook(tmp_path, monkeypatch, capsys) -> None:
-    _stats_source_env(monkeypatch, tmp_path, workbook=False, bi=True)
-    doctor.check_stats_source()
-    assert doctor._failed == 0
-    assert "BI" in capsys.readouterr().out
-
-
-def test_stats_source_warns_but_is_not_required_without_bi_and_workbook(tmp_path, monkeypatch, capsys) -> None:
-    _stats_source_env(monkeypatch, tmp_path, workbook=False, bi=False)
+def test_stats_source_bi(tmp_path, monkeypatch, capsys) -> None:
+    _stats_source_env(monkeypatch, tmp_path, bi=True)
     doctor.check_stats_source()
     out = capsys.readouterr().out
     assert doctor._failed == 0
-    assert "BI is not connected" in out
+    assert "[ ok ]" in out
+    assert "BI" in out and "workbook" not in out.lower()
 
 
-def test_stats_source_ok_with_workbook(tmp_path, monkeypatch) -> None:
-    _stats_source_env(monkeypatch, tmp_path, workbook=True, bi=False)
+def test_stats_source_ignores_workbook_env(tmp_path, monkeypatch, capsys) -> None:
+    book = tmp_path / "stats.xlsx"
+    book.write_bytes(b"x")
+    monkeypatch.setenv("FB_STATS_EXCEL", str(book))
+    _stats_source_env(monkeypatch, tmp_path, bi=False)
     doctor.check_stats_source()
+    out = capsys.readouterr().out
+    assert doctor._failed == 0  # a warning, not a failure
+    assert "[warn]" in out and "BI is not connected" in out and "no saved statistics" in out
+    assert "workbook" not in out.lower() and str(book) not in out
+
+
+def test_stats_source_archive_without_bi(tmp_path, monkeypatch, capsys) -> None:
+    _stats_source_env(monkeypatch, tmp_path, bi=False, saved_days=2)
+    doctor.check_stats_source()
+    out = capsys.readouterr().out
     assert doctor._failed == 0
+    assert "[warn]" in out and "saved days (2)" in out
+
+
+def test_stats_source_broken_archive_is_named(tmp_path, monkeypatch, capsys) -> None:
+    _stats_source_env(monkeypatch, tmp_path, bi=False)
+    (tmp_path / "archive.sqlite3").write_bytes(b"not a database at all, just junk bytes" * 4)
+    doctor.check_stats_source()
+    out = capsys.readouterr().out
+    assert doctor._failed == 0
+    assert "could not be read" in out and "DatabaseError" in out
+    assert "no saved statistics" not in out
+
+
+def test_stats_source_bi_still_checks_the_archive(tmp_path, monkeypatch, capsys) -> None:
+    # Review F3: with BI on, an unreadable archive is named, with its message.
+    _stats_source_env(monkeypatch, tmp_path, bi=True)
+    (tmp_path / "archive.sqlite3").write_bytes(b"not a database at all, just junk bytes" * 4)
+    doctor.check_stats_source()
+    out = capsys.readouterr().out
+    assert doctor._failed == 0
+    assert "[warn]" in out and "could not be read" in out and "DatabaseError" in out
+
+
+def test_stats_source_uses_the_full_read(tmp_path, monkeypatch, capsys) -> None:
+    # Review F3: the doctor reads the archive the way the dashboard does.
+    from src.analysis_agent import bi_archive
+
+    _stats_source_env(monkeypatch, tmp_path, bi=False, saved_days=2)
+
+    def broken(path=None):
+        raise ValueError("bad row")
+
+    monkeypatch.setattr(bi_archive, "read_archive", broken)
+    doctor.check_stats_source()
+    out = capsys.readouterr().out
+    assert "could not be read" in out and "ValueError: bad row" in out
+    assert "saved days" not in out

@@ -107,9 +107,13 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   failed outcome. Reloads mark unfinished jobs absent from this process interrupted;
   missing/unreadable status is explicitly unverified. Thread and process locks cover
   the complete read/modify/write transaction, with job/revision fencing for late writers.
-- `src/analysis_agent`: statistics workbook reading, reports and reconciliation.
-  The dashboard tells an empty chosen period apart by owner (ACL-106): no workbook rows for
-  anyone (the file may need updating) versus rows for other managers but none for the
+- `src/analysis_agent`: statistics from BI and the local stats archive (`bi_stats`,
+  `bi_archive`, `morning_service`), reports and reconciliation. ACL-3094: there is no
+  Stats workbook; without BI the dashboard shows the archive's saved days, and with an
+  empty archive the "Connect statistics" sign-in (`StatsNotConnected`). Report cache key:
+  `("bi", revision)` with BI, `("archive", file version)` without it.
+  The dashboard tells an empty chosen period apart by owner (ACL-106): no statistics rows
+  for anyone (the source may need updating) versus rows for other managers but none for the
   selected manager (nothing to review); the account map stays available in both.
 - `src/web/period_compare.py`: the dashboard can compare the selected workbook
   period with the previous range of equal length or a custom range (ACL-110).

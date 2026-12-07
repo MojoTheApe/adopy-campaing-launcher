@@ -55,7 +55,7 @@ def _build_report_from_fixture(
 ) -> dict:
     """Build a MorningReport dict directly from an enriched fixture DataFrame.
 
-    Bypasses build_morning_report() (which calls pd.read_excel) so the test
+    Bypasses build_morning_report() and the statistics loader so the test
     is hermetic and deterministic across machines. The renderer doesn't
     care which path produced the dict — same shape, same output.
     """
@@ -70,7 +70,7 @@ def _build_report_from_fixture(
     ]
     return {
         "date": "2026-04-18",  # frozen for snapshot stability
-        "source_excel": "fixtures/synthetic.xlsx",
+        "source_info": {"source": "BI"},
         "my_cm": "Evgeni Sedin",
         "trend_days": 7,
         "countries": country_sections,

@@ -26,7 +26,7 @@ def configuration():
 
 
 def apply(config, root, **kwargs):
-    mc.apply_machine_configuration(config, root, stats_workbook='stats.xlsx', creatives_directory='creatives', **kwargs)
+    mc.apply_machine_configuration(config, root, creatives_directory='creatives', **kwargs)
 
 
 class ConfigurationTests(unittest.TestCase):

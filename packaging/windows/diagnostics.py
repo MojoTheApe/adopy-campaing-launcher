@@ -200,7 +200,6 @@ def build_summary(config_directory: str | Path, manifest_path: str | Path) -> di
             "google_token_present": (config_dir / "token_accounts.json").is_file(),
             "multilogin_token_a_present": bool(env.get("MULTILOGIN_AUTOMATION_TOKEN_A")),
             "multilogin_token_b_present": bool(env.get("MULTILOGIN_AUTOMATION_TOKEN_B")),
-            "stats_path_configured": bool(env.get("FB_STATS_EXCEL")),
             "upload_path_configured": bool(env.get("UPLOAD_FB_EXCEL")),
             "creatives_path_configured": bool(env.get("FB_CREATIVES_ROOT")),
             "safety_backend_ok": env.get("FB_PUBLISH_BACKEND", "rpa") == "rpa",

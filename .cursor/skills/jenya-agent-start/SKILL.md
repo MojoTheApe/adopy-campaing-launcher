@@ -12,6 +12,8 @@ Same as `.cursor/commands/jenya-agent-start.md`. Run from **repo root** `fb_agen
 
 ## One run — all countries
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 ```powershell
 Set-Location "C:\Users\EvgeniSedin\fb_agents"
 python src/analysis_agent/analyze_fb_stats.py --country all --top 2 --output analysis_agent/_full_analytics_run.md

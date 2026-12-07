@@ -63,8 +63,6 @@ def server(tmp_path, monkeypatch):
     from src.web import app as web_app
     from src.web import cache
 
-    book = tmp_path / "stats.xlsx"
-    book.write_bytes(b"stub")
     builds = []
 
     def slow_build(*, enriched_df=None, my_cm=None, **_kw):
@@ -72,7 +70,8 @@ def server(tmp_path, monkeypatch):
         _burn(BUILD_S)
         return {"countries": [], "date": "2026-09-30", "my_cm": my_cm or ""}, None, []
 
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p=None: str(book))
+    # ACL-3094: a stable source key (the local archive's version), no files.
+    monkeypatch.setattr(cache, "_current_key", lambda: ("archive", "1|1"))
     monkeypatch.setattr(cache, "load_morning_report", slow_build)
     monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "Tester")
     cache.cache_clear()
@@ -167,10 +166,10 @@ def test_a_failed_background_build_shows_the_real_error(tmp_path, monkeypatch):
     from src.web import app as web_app
     from src.web import cache
 
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p=None: str(tmp_path / "missing.xlsx"))
+    monkeypatch.setattr(cache, "_current_key", lambda: None)
 
     def missing(**_kw):
-        raise FileNotFoundError("Stats workbook not found: missing.xlsx")
+        raise FileNotFoundError("BI unavailable (OSError) and the stats archive has no saved days yet")
 
     monkeypatch.setattr(cache, "load_morning_report", missing)
     monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "Tester")
@@ -191,7 +190,7 @@ def test_a_failed_background_build_shows_the_real_error(tmp_path, monkeypatch):
         time.sleep(0.05)
     assert get("/report/status").json()["error"]
     second = get("/")
-    assert "No data file" in second.text and "missing.xlsx" in second.text
+    assert "No data file" in second.text and "no saved days yet" in second.text
 
 
 def test_cancel_never_runs_the_rpa_teardown_on_the_event_loop(monkeypatch):
@@ -295,8 +294,6 @@ def test_refresh_during_a_slow_build_does_not_reuse_the_older_build(tmp_path, mo
     Он ждёт её и собирает заново."""
     from src.web import cache
 
-    book = tmp_path / "stats.xlsx"
-    book.write_bytes(b"stub")
     first_started, release_first = threading.Event(), threading.Event()
     builds = []
 
@@ -308,7 +305,8 @@ def test_refresh_during_a_slow_build_does_not_reuse_the_older_build(tmp_path, mo
             assert release_first.wait(10)
         return {"countries": [], "build": n}, None, []
 
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p=None: str(book))
+    # ACL-3094: a stable source key (the local archive's version), no files.
+    monkeypatch.setattr(cache, "_current_key", lambda: ("archive", "1|1"))
     monkeypatch.setattr(cache, "load_morning_report", build)
     monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "Tester")
     cache.cache_clear()
@@ -347,20 +345,19 @@ def test_the_status_poll_builds_another_period_itself(tmp_path, monkeypatch):
     from src.web import app as web_app
     from src.web import cache
 
-    book = tmp_path / "stats.xlsx"
-    book.write_bytes(b"stub")
     frame = pd.DataFrame({"Date": ["2026-09-01", "2026-09-02"]})
     periods = []
 
     def base(*, enriched_df=None, my_cm=None, **_kw):
-        return {"countries": [], "my_cm": my_cm or "", "source_excel": str(book)}, frame, []
+        return {"countries": [], "my_cm": my_cm or "", "stats_source": "archive"}, frame, []
 
     def period(*, enriched_df=None, my_cm=None, **_kw):
         periods.append(list(enriched_df["Date"]))
         time.sleep(0.2)
         return {"countries": []}, enriched_df, []
 
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p=None: str(book))
+    # ACL-3094: a stable source key (the local archive's version), no files.
+    monkeypatch.setattr(cache, "_current_key", lambda: ("archive", "1|1"))
     monkeypatch.setattr(cache, "load_morning_report", base)
     monkeypatch.setattr("src.analysis_agent.morning_service.load_morning_report", period)
     monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "Tester")

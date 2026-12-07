@@ -381,7 +381,7 @@ def test_totals_account_read_says_how_many_accounts_were_read():
     t = _amap_totals(countries, live)
     assert (t["read_count"], t["accounts"], t["mixed"], t["read"]) == (2, 3, True, None)
     for sources, description in [(None, "the selected statistics"),
-            (["workbook"], "the Stats workbook"), (["bi"], "the BI data"),
+            (["workbook"], "the saved history"), (["bi"], "the BI data"),
             (["bi", "workbook"], "the selected source data")]:
         info = bi_compare.provenance(frame=pd.DataFrame({"_stats_source": sources})) if sources else None
         html = _home(countries, live=live, source_info=info)

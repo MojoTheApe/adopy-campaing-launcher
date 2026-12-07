@@ -165,8 +165,11 @@ def generate_brief(
         md_lines.append("")
         md_lines.append(_top_combos_summary(by_interest, f"Top by interest ({interest})"))
         md_lines.append(_top_combos_summary(stats.get("by_text_segment", []), f"Top by text type ({text_segment})"))
+    elif stats.get("stats_unavailable"):
+        # ACL-3094: the statistics could not be loaded (not connected, BI down, archive unreadable).
+        md_lines.append("_Statistics are not available on this computer — no performance data._")
     else:
-        md_lines.append("_Excel not found — no performance data._")
+        md_lines.append("_No statistics for this interest / segment._")
 
     # ── Designer/AI Prompt ────────────────────────────────────────────────────
 
