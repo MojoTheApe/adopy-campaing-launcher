@@ -243,6 +243,9 @@ class BoundedProcessTest(unittest.TestCase):
         assert_harness_started(self, result)
         self.assertEqual(result.returncode, 0, out)
         self.assertIn("(no such file)", out)
+        # Every section works on a healthy machine; a progress record is not a failure.
+        # (Searched at line start: the process tree may list a command line holding these words.)
+        self.assertIsNone(re.search(r"^\((section failed with exit code|section could not run:)", out, re.M))
         self.assertIn("=== END ACL DIAGNOSTICS", out)
         self.assertIn("DIAGNOSTICS-RETURNED", result.stdout)
 

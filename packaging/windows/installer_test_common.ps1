@@ -67,8 +67,11 @@ function Invoke-DiagnosticSection {
         }
         $Text = (Get-Content -Raw -Encoding utf8 $Out) + ""
         $Errors = (Get-Content -Raw -Encoding utf8 $Err) + ""
+        # A cmdlet's progress record (Get-MpComputerStatus writes one) reaches the
+        # redirected stderr as CLIXML; it is not an error.
+        if ($Errors -match '^\s*#< CLIXML' -and $Errors -notmatch 'S="(Error|warning)"') { $Errors = "" }
         if ($Section.ExitCode -ne 0 -or $Errors.Trim()) {
-            $Text += "(section failed with exit code $($Section.ExitCode): $($Errors.Trim()))"
+            $Text = $Text.TrimEnd() + "`n(section failed with exit code $($Section.ExitCode): $($Errors.Trim()))"
         }
         return $Text.TrimEnd()
     }
