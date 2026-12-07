@@ -87,8 +87,15 @@ def check_stats_source() -> None:
         from src.analysis_agent import bi_archive
 
         saved = max(bi_archive.archive_days().values(), default=0)
-    except Exception:
-        saved = 0
+    except Exception as e:  # noqa: BLE001 — сломанный архив называется отдельно, не «нет статистики»
+        report(
+            WARN,
+            "Stats source",
+            f"BI is not connected and the saved statistics could not be read ({type(e).__name__})",
+            "Close ACL and restore bi_stats_archive.sqlite3 from a copy (docs/runtime/DELIVERY.md), "
+            "or sign in with Google in the dashboard (Connections) so statistics come from BI.",
+        )
+        return
     if saved:
         report(
             WARN,

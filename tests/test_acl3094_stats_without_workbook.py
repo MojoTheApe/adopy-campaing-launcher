@@ -123,6 +123,20 @@ def test_no_bi_broken_archive_raises_not_connected(monkeypatch):
         morning_service._read_stats_rows()
 
 
+def test_no_bi_broken_archive_is_logged(monkeypatch, caplog):
+    # The sign-in screen shows no reason; the log keeps it (silent-failure review).
+    _no_bi_network(monkeypatch)
+
+    def broken(path=None):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(bi_archive, "read_archive", broken)
+    with caplog.at_level("WARNING", logger="src.analysis_agent.morning_service"):
+        with pytest.raises(morning_service.StatsNotConnected):
+            morning_service._read_stats_rows()
+    assert "could not be read" in caplog.text and "DatabaseError" in caplog.text
+
+
 def test_workbook_env_is_ignored_with_bi(monkeypatch, tmp_path):
     _existing_workbook(monkeypatch, tmp_path)
     _forbid_workbook_reads(monkeypatch)
@@ -283,3 +297,40 @@ def test_report_without_bi_uses_archive(monkeypatch):
     assert report["stats_source"] == "archive"
     assert df.attrs["stats_source"] == "archive"
     assert "BI is not connected on this computer — showing saved days." in warnings
+
+
+def _junk_archive_file() -> None:
+    with open(bi_archive.archive_path(), "wb") as f:
+        f.write(b"not a sqlite database, just junk bytes" * 8)
+
+
+def test_corrupt_archive_file_gives_sign_in_before_gsheet(monkeypatch):
+    # A real garbage file fails inside _connect, not in a stubbed reader (test review).
+    _no_bi_network(monkeypatch)
+    monkeypatch.setattr(morning_service, "fetch_account_rows",
+                        lambda **kw: pytest.fail("GSheet must not be asked"))
+    _junk_archive_file()
+
+    with pytest.raises(morning_service.StatsNotConnected, match="could not be read"):
+        morning_service.load_morning_report()
+
+
+def test_archive_write_invalidates_reused_rows(monkeypatch):
+    # Without BI the enriched rows are reused until the archive file changes.
+    _no_bi_network(monkeypatch)
+    monkeypatch.setattr(morning_service, "fetch_account_rows", lambda **kw: [])
+    monkeypatch.setattr(cache, "_CACHE", deepcopy(cache._CACHE))
+    cache.cache_clear()
+    reads = []
+    real_read = bi_archive.read_archive
+    monkeypatch.setattr(bi_archive, "read_archive", lambda path=None: reads.append(1) or real_read(path))
+    _seed_saved_workbook_rows([date(2026, 10, 17)])
+
+    cache.get_cached_report(force_rebuild=True, my_cm="Test Manager")
+    cache.get_cached_report(force_rebuild=True, my_cm="Test Manager")
+    assert len(reads) == 1  # same archive: rows reused
+
+    _seed_saved_workbook_rows([date(2026, 10, 18)])
+    _report, df, _warnings = cache.get_cached_report(my_cm="Test Manager")
+    assert len(reads) == 2
+    assert pd.Timestamp("2026-10-18") in set(pd.to_datetime(df["Date"]).dt.normalize())

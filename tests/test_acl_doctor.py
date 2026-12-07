@@ -162,7 +162,7 @@ def test_stats_source_ignores_workbook_env(tmp_path, monkeypatch, capsys) -> Non
     doctor.check_stats_source()
     out = capsys.readouterr().out
     assert doctor._failed == 0  # a warning, not a failure
-    assert "[warn]" in out and "BI is not connected" in out
+    assert "[warn]" in out and "BI is not connected" in out and "no saved statistics" in out
     assert "workbook" not in out.lower() and str(book) not in out
 
 
@@ -172,3 +172,13 @@ def test_stats_source_archive_without_bi(tmp_path, monkeypatch, capsys) -> None:
     out = capsys.readouterr().out
     assert doctor._failed == 0
     assert "[warn]" in out and "saved days (2)" in out
+
+
+def test_stats_source_broken_archive_is_named(tmp_path, monkeypatch, capsys) -> None:
+    _stats_source_env(monkeypatch, tmp_path, bi=False)
+    (tmp_path / "archive.sqlite3").write_bytes(b"not a database at all, just junk bytes" * 4)
+    doctor.check_stats_source()
+    out = capsys.readouterr().out
+    assert doctor._failed == 0
+    assert "could not be read" in out and "DatabaseError" in out
+    assert "no saved statistics" not in out

@@ -218,3 +218,42 @@ def test_creative_diary_script_still_starts():
     shown = subprocess.run([sys.executable, str(ROOT / "scripts/sync_creative_archive.py"), "--help"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     assert shown.returncode == 0, shown.stderr
+
+
+@pytest.fixture()
+def real_cache(monkeypatch, tmp_path):
+    """The real cache and loader; only BI and GSheet are cut off. Fictional archive in tmp_path."""
+    from copy import deepcopy
+
+    from src.web import cache
+
+    monkeypatch.setenv("BI_ARCHIVE_PATH", str(tmp_path / "archive.sqlite3"))
+    monkeypatch.delenv("BI_STATS_ALL_CMS", raising=False)
+    monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: pytest.fail("BI must not be asked"))
+    monkeypatch.setattr(bi_stats, "fetch_revision", lambda cfg=None: pytest.fail("BI must not be asked"))
+    monkeypatch.setattr(morning_service, "fetch_account_rows", lambda **kw: [])
+    monkeypatch.setattr(cache, "_CACHE", deepcopy(cache._CACHE))
+    cache.cache_clear()
+    return tmp_path / "archive.sqlite3"
+
+
+def test_empty_archive_page_shows_sign_in_through_real_cache(client, real_cache):
+    html = client.get("/").text
+    assert "Connect statistics" in html and "No data file" not in html
+
+
+def test_corrupt_archive_page_shows_sign_in_through_real_cache(client, real_cache):
+    real_cache.write_bytes(b"not a sqlite database, just junk bytes" * 8)
+    html = client.get("/").text
+    assert "Connect statistics" in html and "No data file" not in html
+
+
+def test_saved_days_page_shows_note_and_saved_history(client, real_cache):
+    from tests.test_acl3094_stats_without_workbook import _seed_saved_workbook_rows
+
+    today = pd.Timestamp.today().normalize()
+    _seed_saved_workbook_rows([(today - pd.Timedelta(days=n)).date() for n in (1, 2)])
+    html = client.get("/").text
+    assert "BI is not connected on this computer — showing saved days." in html
+    assert "Saved history" in html
+    assert "Connect statistics" not in html

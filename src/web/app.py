@@ -2560,7 +2560,7 @@ def _render_report(
         return templates.TemplateResponse(
             request,
             "error.html",
-            {"request": request, "title": "Excel format problem", "message": str(e)},
+            {"request": request, "title": "Statistics format problem", "message": str(e)},
             status_code=200,
         )
 

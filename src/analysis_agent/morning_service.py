@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import csv
+import logging
 import os
 import re
 import sys
@@ -35,6 +36,8 @@ from src.analysis_agent.gsheet_accounts import fetch_account_rows
 from src.analysis_agent.morning_report import build_morning_report, canonical_gsheet_country_code
 from src.analysis_agent import bi_archive, bi_compare, bi_stats
 from src.analysis_agent.news_context import NewsFetcher, build_news_context
+
+_log = logging.getLogger(__name__)
 
 
 _RE_TWO_UPPER = re.compile(r"^[A-Z]{2}$")
@@ -214,6 +217,7 @@ def _read_stats_rows() -> Tuple[pd.DataFrame, str, Optional[str]]:
         try:
             stored = bi_archive.read_archive()
         except Exception as e:  # noqa: BLE001 — архив сломан: вход остаётся рабочим путём
+            _log.warning("stats archive %s could not be read", bi_archive.archive_path(), exc_info=True)
             raise StatsNotConnected(
                 f"the stats archive could not be read: {type(e).__name__}") from e
         if stored.empty:
@@ -296,6 +300,7 @@ def load_morning_report(
         try:
             saved_days = bi_archive.archive_days()
         except Exception as e:  # noqa: BLE001 — сломанный архив: тот же экран входа
+            _log.warning("stats archive %s could not be read", bi_archive.archive_path(), exc_info=True)
             raise StatsNotConnected(
                 f"the stats archive could not be read: {type(e).__name__}") from e
         if not saved_days:
