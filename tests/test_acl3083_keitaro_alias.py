@@ -57,6 +57,8 @@ def test_random_labels_never_change_an_alias_that_works_today():
     alphabet = "aZ09_ -–—\t#/." + "Facebook"
     for _ in range(5000):
         label = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 70)))
+        if rng.random() < 0.3:
+            label = rng.choice(["Facebook", "facebook ", "FACEBOOK_", "é", "Д"]) + label
         try:
             before = _alias_before_3083(label)
         except k.ValidationError:
@@ -85,6 +87,11 @@ def test_first_separator_wins():
     assert k.alias_for("Doc351 - Jane Roe - Team") == "FacebookDoc351"
 
 
+def test_short_and_long_labels_of_one_code_share_the_alias():
+    """Owner option (a): the code is the account in Keitaro, so "Doc659" and "Doc659 - <name>" are one alias."""
+    assert k.alias_for("Doc659") == k.alias_for("Doc659 - Jane Roe") == k.alias_for("Doc659 - John Doe")
+
+
 @pytest.mark.parametrize("account", [None, "", "   ", "\t\n"])
 def test_empty_account_is_still_required(account):
     with pytest.raises(k.ValidationError, match=REQUIRED):
@@ -110,6 +117,15 @@ def test_bad_label_names_the_account_and_the_problem(label, fragment):
     assert fragment in msg and "is required" not in msg
 
 
+@pytest.mark.parametrize("size, cut", [(100, False), (101, True)])
+def test_label_is_cut_only_past_100_characters(size, cut):
+    label = "#" * size
+    with pytest.raises(k.ValidationError) as exc:
+        k.alias_for(label)
+    assert (f'"{label[:100]}…"' in str(exc.value)) is cut
+    assert (f'"{label}"' in str(exc.value)) is not cut
+
+
 def test_very_long_label_is_shortened_in_the_message():
     with pytest.raises(k.ValidationError) as exc:
         k.alias_for("A" * 150 + " - Jane")
@@ -126,6 +142,15 @@ def _domains_and_networks(method, path):
     if path in ("/affiliate_networks", "/traffic_sources"):
         return [{"id": 5, "name": "Facebook_YA_Latam"}]
     return None
+
+
+def test_client_refuses_a_bad_name_before_anything_is_created(monkeypatch):
+    calls = []
+    monkeypatch.setattr(k, "_call", lambda method, path, *, params=None, body=None:
+                        calls.append((method, path)) or _domains_and_networks(method, path) or {"id": 1})
+    with pytest.raises(k.ValidationError, match='"Doc#659 - Jane Roe"'):
+        k.create_tracking_link("4006", "LATAM", "Name", ["https://a.example/1"], "Doc#659 - Jane Roe", 230)
+    assert not [c for c in calls if c[0] != "GET"]
 
 
 def test_offers_url_and_campaign_carry_the_same_alias(monkeypatch):
@@ -192,7 +217,9 @@ def test_generate_builds_the_link_for_a_code_dash_name_account(config, monkeypat
     assert limited_qa.get_request(RID)["facebook_account"] == "Doc659 - Jane Roe"
 
 
-def test_older_ready_record_builds_the_link_when_the_newest_failed(config, monkeypatch):
+def test_server_builds_from_the_older_ready_record_while_the_newest_failed(config, monkeypatch):
+    """ACL-3073 server side: the link is built from the request the panel names; the panel's choice of the
+    newest ready record is JS (unchanged here) covered by the ACL-3073 Playwright tests in test_keitaro_link_3045."""
     monkeypatch.setattr(k, "create_tracking_link", lambda *a: dict(LINK))
     _record(RID_OK, "2026-12-02T10:00:00+00:00")
     _record(RID_FAIL, "2026-12-02T10:02:00+00:00", status="failed", result_urls=[])
