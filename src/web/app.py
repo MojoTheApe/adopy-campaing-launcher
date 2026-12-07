@@ -98,7 +98,7 @@ from config.paths import (
     write_csv_atomic,
 )
 from src.campaign_bridge.link_validation import classify_link
-from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
+from src.meta_campaign_agent.ad_account_map import alias_conflict, load_ad_account_map, resolve_account_entry
 from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alias
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
@@ -142,6 +142,11 @@ def _save_link_to_machine_map(account_name: str, link: str) -> bool:
 
     name_lower = (account_name or "").strip().casefold()
     exact = [row for row in rows if (row.get("account_name") or row.get("account") or "").strip().casefold() == name_lower]
+    if not exact:
+        # ACL-3075: the same account under its other name (explicit name rule) keeps one row.
+        from src.meta_campaign_agent.ad_account_map import map_name_for
+        alias = map_name_for([(r.get("account_name") or r.get("account") or "").strip() for r in rows], account_name)
+        exact = [row for row in rows if alias and (row.get("account_name") or row.get("account") or "").strip() == alias]
     candidates = exact or [row for row in rows if name_lower and
         (row.get("account_name") or row.get("account") or "").strip() and (
         name_lower in (row.get("account_name") or row.get("account") or "").casefold()
@@ -1304,6 +1309,8 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             "ad_account_note": _history_act_note(entry),
             # Корневой домен аккаунта (карта машины, затем таблица Accounts): подставляется в Generate.
             "domain": _account_domain(label, info),
+            # ACL-3075: the same account under two names whose rows disagree — shown, not settled.
+            "alias_conflict": alias_conflict(account_map, label),
         }
     return result
 
@@ -1458,6 +1465,14 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
                 or _ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)]
 
 
+def _builder_dedupe_key(label) -> str:
+    """ACL-3075: one builder card per account per country — names equal by an explicit
+    rule (`FacebookMKTOBFM034` = `KLD_BFM_034`) are one account; other names by case only."""
+    from src.analysis_agent.account_names import account_key, rule_split
+
+    return account_key(label) if rule_split(label) else str(label).casefold()
+
+
 def _add_linked_accounts_to_builder(report: dict) -> int:
     """Аккаунт, привязанный к стране на дешборде, виден и в её билдере.
 
@@ -1512,15 +1527,15 @@ def _add_linked_accounts_to_builder(report: dict) -> int:
         if not name:
             continue
         recs = country.setdefault("open_recs", {})
-        seen = {str(k).casefold() for k in recs}
+        seen = {_builder_dedupe_key(k) for k in recs}
         # Страна в связях записана так, как её назвали при подключении — то
         # полным именем, то кодом. Смотрим оба написания, иначе привязка к «SA»
         # не найдёт «Saudi Arabia», и аккаунт снова пропадёт.
         for key in {name.casefold(), _country_code(name).casefold()}:
             for label in by_key.get(key, []):
-                if label and label.casefold() not in seen:
+                if label and _builder_dedupe_key(label) not in seen:
                     recs[label] = []
-                    seen.add(label.casefold())
+                    seen.add(_builder_dedupe_key(label))
                     added += 1
     return added
 
@@ -5404,12 +5419,37 @@ async def account_map_patch(request: Request) -> JSONResponse:
             if (row.get("account_name") or "").strip().lower() == name_lower:
                 existing_idx = i
                 break
+        via_alias = False
+        alias_warning = ""
+        if existing_idx is None:
+            # ACL-3075: the same account under its other name (explicit name rule) — update that row.
+            from src.meta_campaign_agent.ad_account_map import map_name_for
+            alias = map_name_for([(r.get("account_name") or "").strip() for r in rows], account_name)
+            existing_idx = next((i for i, r in enumerate(rows)
+                                 if alias and (r.get("account_name") or "").strip() == alias), None)
+            via_alias = existing_idx is not None
+            if not alias:
+                # Two rows of this account (explicit name rule) with different ad accounts and none
+                # under the label's own name: the row to save cannot be chosen.
+                from src.analysis_agent.account_names import rule_split as _rs
+                hit = _rs(account_name)
+                same = {(r.get("account_name") or "").strip(): (r.get("ad_account_id") or "").strip()
+                        for r in rows if hit and _rs((r.get("account_name") or "").strip()) == hit}
+                if len({a for a in same.values() if a}) >= 2:
+                    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(same.items()))
+                    return JSONResponse(
+                        {"ok": False, "conflict": True,
+                         "error": (f"{account_name.split()[0]} is one account with the map rows {listed}, which "
+                                   "have different ad accounts, so ACL cannot tell which row to save. Keep one ad "
+                                   "account in these rows first.")},
+                        status_code=409)
 
         new_row: dict = {f: "" for f in fieldnames}
         if existing_idx is not None:
             new_row.update(rows[existing_idx])
 
-        new_row["account_name"] = account_name
+        if not via_alias:  # the row keeps the name it is listed under
+            new_row["account_name"] = account_name
         for field in ("ad_account_id", "folder_id", "profile_id", "page_id", "multilogin_instance", "country", "page_name"):
             val = (data.get(field) or "").strip()
             if val:
@@ -5440,6 +5480,15 @@ async def account_map_patch(request: Request) -> JSONResponse:
                 )
             # ACL-3015: the same ad account number may sit in several rows (an account whose
             # Multilogin profile was replaced keeps its cabinet), so there is no duplicate check.
+            # ACL-3075 (owner): another ad account under the account's OTHER name is the "two names
+            # disagree" case — refused, never written over the row silently.
+            # ACL-3075 (owner: only a warning): another ad account saved through the account's OTHER
+            # name is written to that row, and the answer says so with both ad accounts.
+            row_act = (rows[existing_idx].get("ad_account_id") or "").strip() if via_alias else ""
+            row_act = normalise_ad_account_id(row_act) or row_act
+            if row_act and row_act != act:
+                alias_warning = (f"{account_name.split()[0]} is saved in the row {new_row.get('account_name')} "
+                                 f"(one account): its ad_account_id changed from {row_act} to {act}.")
             new_row["ad_account_id"] = act
 
         if existing_idx is not None:
@@ -5472,7 +5521,10 @@ async def account_map_patch(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Failed to save: {exc}"}, status_code=500)
 
-    return JSONResponse({"ok": True, "saved": new_row["account_name"]})
+    answer = {"ok": True, "saved": new_row["account_name"]}
+    if alias_warning:
+        answer["warning"] = alias_warning
+    return JSONResponse(answer)
 
 
 

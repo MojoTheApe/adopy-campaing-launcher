@@ -4,6 +4,10 @@
     {
       "name": "KLD BFL",
       "prefixes": ["KLD_BFL_", "FacebookMKTOBFL"]
+    },
+    {
+      "name": "KLD BFM",
+      "prefixes": ["KLD_BFM_", "FacebookMKTOBFM"]
     }
   ]
 }

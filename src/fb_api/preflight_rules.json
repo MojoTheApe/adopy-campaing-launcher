@@ -117,6 +117,20 @@
         "level": "campaign",
         "sel": ""
       },
+      "hint": "this account is in the account map under two names with different ad accounts: keep one ad account in both rows (Accounts page), then run Check plan again",
+      "id": "account_identity",
+      "label": "One ad account in the account map",
+      "severity": "error",
+      "side": "server",
+      "topic": "account",
+      "unit": "campaign"
+    },
+    {
+      "applies": "always",
+      "field": {
+        "level": "campaign",
+        "sel": ""
+      },
       "hint": "choose a Facebook Page in this campaign or use Automatic; Refresh pages to retry loading",
       "id": "page_ok",
       "label": "Facebook Page",

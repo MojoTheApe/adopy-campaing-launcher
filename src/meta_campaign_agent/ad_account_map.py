@@ -39,6 +39,109 @@ class AccountMapEntry:
     tracking_link_set: bool = False
 
 
+def _rule_split(name: str):
+    from src.analysis_agent.account_names import rule_split
+
+    return rule_split(name)
+
+
+def map_name_for(names, label: str) -> str:
+    """ACL-3075: the map row name that holds ``label``'s data, or "".
+
+    Its own row first (exact, then ignoring case). A label without an own row uses
+    the single row equal to it by an explicit name rule (config/account_name_rules.json,
+    e.g. ``FacebookMKTOBFM034`` = ``KLD_BFM_034``): one Facebook account listed under
+    two names. Two different rule-equal rows — no guess, "".
+    """
+    name = (label or "").strip()
+    if not name:
+        return ""
+    names = list(names)
+    if name in names:
+        return name
+    folded = name.casefold()
+    own = [n for n in names if str(n).strip().casefold() == folded]
+    if own:
+        return own[0]
+    # A label with a country/asset tail ("FacebookMKTOBFM021 EC"): the account's own name is its first word.
+    first = name.split()[0].casefold()
+    own = [n for n in names if str(n).strip().casefold() == first]
+    if own and first != folded:
+        return own[0]
+    hit = _rule_split(name)
+    if not hit:
+        return ""
+    same = sorted({n for n in names if _rule_split(n) == hit})
+    return same[0] if len(same) == 1 else ""
+
+
+def alias_conflict(map_data: dict[str, "AccountMapEntry"], label: str) -> str:
+    """ACL-3075: a message when map rows of one account (equal by an explicit name rule) name
+    different ad accounts. Checked for every label of that account — with or without a
+    country/asset tail — so a disagreement is reported, never settled by picking one.
+    """
+    hit = _rule_split(label)
+    if not hit:
+        return ""
+    acts = {n: (map_data[n].ad_account_id or "") for n in map_data if _rule_split(n) == hit}
+    if len({a for a in acts.values() if a}) < 2:
+        return ""
+    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(acts.items()))
+    return (f"Map rows of one account have different ad_account_id: {listed}. "
+            "Keep one ad account in these rows.")
+
+
+def identity_verdict(map_data: dict[str, "AccountMapEntry"], label: str) -> tuple[str, str]:
+    """ACL-3075 (owner: only a warning): ("", "") | ("warning", text) | ("error", text).
+
+    Rule-equal rows that name different ad accounts are a warning naming the row publishing
+    uses — the row with the label's own name. Without an own row and with two such rows ACL
+    cannot tell which one to use: that stays an error.
+    """
+    hit = _rule_split(label)
+    if not hit:
+        return "", ""
+    acts = {n: (map_data[n].ad_account_id or "") for n in map_data if _rule_split(n) == hit}
+    if len({a for a in acts.values() if a}) < 2:
+        return "", ""
+    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(acts.items()))
+    own = map_name_for(map_data, label)
+    if not own:
+        return "error", (f"Map rows of one account have different ad_account_id: {listed}, and none is named "
+                         f"{(label or '').split()[0]}, so ACL cannot tell which one to publish with. "
+                         "Keep one ad account in these rows.")
+    return "warning", (f"Map rows of one account have different ad_account_id: {listed}. "
+                       f"Publishing uses {own} {acts.get(own) or '(none)'}.")
+
+
+class AccountMap(dict):
+    """Map rows by name; a lookup by an equal name under an explicit rule finds the row too.
+
+    Iteration and ``len`` stay the map's own rows, so nothing is listed twice.
+    """
+
+    def _alias(self, key):
+        if not isinstance(key, str) or dict.__contains__(self, key):
+            return None
+        name = map_name_for(self.keys(), key)
+        return name or None
+
+    def __missing__(self, key):
+        name = self._alias(key)
+        if name is None:
+            raise KeyError(key)
+        return dict.__getitem__(self, name)
+
+    def __contains__(self, key) -> bool:
+        return dict.__contains__(self, key) or self._alias(key) is not None
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+
 def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
     """Load named rows, including profiles waiting for an ad-account number.
 
@@ -46,9 +149,9 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
     """
     p = Path(path)
     if not p.is_file():
-        return {}
+        return AccountMap()
 
-    out: dict[str, AccountMapEntry] = {}
+    out: dict[str, AccountMapEntry] = AccountMap()
     with p.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
@@ -87,12 +190,10 @@ def resolve_account_entry(map_data: dict[str, AccountMapEntry], sheet_name: str)
     name = (sheet_name or "").strip()
     if not name:
         return None
-    if name in map_data:
-        return map_data[name]
+    own = map_name_for(map_data, name)  # own row or the rule-equal one (ACL-3075)
+    if own:
+        return map_data[own]
     lower = name.lower()
-    for key, entry in map_data.items():
-        if key.lower() == lower:
-            return entry
     candidates = [entry for key, entry in map_data.items()
                   if lower in key.lower() or key.lower() in lower]
     return candidates[0] if len(candidates) == 1 else None
