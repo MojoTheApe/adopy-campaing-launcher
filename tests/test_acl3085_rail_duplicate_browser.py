@@ -307,6 +307,29 @@ def test_rail_duplicate_keeps_focus_and_announces(page):
     assert "copy 2" in page.locator("#cbd-panel .cbd-live").inner_text()
 
 
+def test_focus_moved_by_the_person_is_not_taken_back(page):
+    _seed(page, count=2)
+    page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-dup").click()
+    # Сразу (до второй перерисовки ~120 мс) человек уходит на ⧉ другой кампании.
+    other = _rail(page)[2][0]
+    page.evaluate("""(id) => document.querySelector('#cbd-body .cbd-camp[data-camp="' + CSS.escape(id) + '"] .cbd-camp-dup').focus()""", other)
+    src = _rail(page)[0][0]
+    page.wait_for_timeout(400)              # перерисовка от наблюдателя формы прошла
+    # Перерисовка рейла снимает фокус с любой его кнопки (так было и до ACL-3085);
+    # важно, что ⧉ не забирает его обратно на оригинал.
+    now = page.evaluate("document.activeElement && document.activeElement.closest('.cbd-camp') && document.activeElement.closest('.cbd-camp').dataset.camp")
+    assert now != src
+
+
+def test_a_malformed_copy_number_in_a_draft_is_dropped(page):
+    _seed(page)
+    out = page.evaluate("""() => { const s = (""" + FORM_JS + """)('Demo').querySelector('.cb-slot');
+      const d = JSON.parse(JSON.stringify(cbKeep.readSlot(s))); d.fields.copy_n = 'x1';
+      s.querySelector('.cb-copy-n').value = '0'; const had = 'copy_n' in cbKeep.readSlot(s).fields;
+      cbKeep.writeSlot(s, d); return [had, s.querySelector('.cb-copy-n').value]; }""")
+    assert out == [False, ""]
+
+
 def test_double_click_on_rail_duplicate_makes_one_copy(page):
     _seed(page)
     page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-dup").dblclick()
@@ -361,6 +384,8 @@ def test_rail_duplicate_in_a_building_account_leaves_the_copy_unticked_and_out_o
 def test_a_stale_or_unknown_row_is_a_quiet_no_op(page):
     _seed(page, count=2)
     assert page.evaluate("cbTree.duplicate('missing-id')") is None
+    page.wait_for_timeout(100)
+    assert "nothing was copied" in page.locator("#cbd-panel .cbd-live").inner_text()
     # Карточку убрали, ящик ещё не перерисован (наблюдатель ждёт ~120 мс): её ⧉ ничего не ломает.
     made = page.evaluate("""() => { const f = (""" + FORM_JS + """)('Demo'); const s = f.querySelector('.cb-slot');
       const btn = document.querySelector('#cbd-body .cbd-camp[data-camp="' + CSS.escape(s.dataset.cbdId) + '"] .cbd-camp-dup');

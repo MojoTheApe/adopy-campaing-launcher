@@ -7037,7 +7037,7 @@ window.cbKeep = (function () {
     /* ACL-3085: номер копии «… copy N» — тоже без `name`, и только непустым: у карточки
        без номера (и у старых черновиков) запись та же байт в байт. */
     var cn = slot.querySelector('.cb-copy-n');
-    if (cn && cn.value) fields.copy_n = cn.value;
+    if (cn && /^[1-9]\d{0,5}$/.test(cn.value)) fields.copy_n = cn.value;
     /* ACL-1443: поля Lifetime живут в черновике только у кампании с Lifetime - черновик Daily
        остаётся таким, каким был; флажок расписания не имеет `name`, поэтому едет отдельно. */
     var stash = fields.start_time;
@@ -7136,7 +7136,7 @@ window.cbKeep = (function () {
     var ov = slot.querySelector('.cb-name-override');
     if (ov && typeof data.fields.name_override === 'string') ov.value = data.fields.name_override;
     var cn = slot.querySelector('.cb-copy-n');
-    if (cn) cn.value = typeof data.fields.copy_n === 'string' ? data.fields.copy_n : '';
+    if (cn) cn.value = typeof data.fields.copy_n === 'string' && /^[1-9]\d{0,5}$/.test(data.fields.copy_n) ? data.fields.copy_n : '';
     var hint = slot.querySelector('.cb-targeting-hint');
     if (hint) hint.textContent = data.hint || '';
     if (Array.isArray(data.hints)) {
@@ -9992,6 +9992,7 @@ window.cbTree = (function () {
     /* ACL-1345: пока тащат карточку, дерево не перерисовывается (опрос сборки
        каждые 3 с убил бы перетаскивание); перерисовка - после dragend. */
     if (window.cbMove && window.cbMove.dragging()) { window.cbMove.deferPaint(); return; }
+    railFocusMoved();
     // Structural changes can repaint after the user has already started typing.
     var focused = document.activeElement;
     var keepFocus = focused && (host.contains(focused) || connectHost.contains(focused));
@@ -10103,11 +10104,21 @@ window.cbTree = (function () {
      оригинала возвращается после каждой перерисовки в течение секунды,
      пока его никто не перевёл сам. */
   var railFocus = null, lastDup = { id: '', at: 0 };
+  /* Фокус перевёл сам человек (Tab к другой кнопке, поле) — больше не трогаем.
+     Проверяется ДО перерисовки: после неё узел, где он стоял, уже снят. */
+  function railFocusMoved() {
+    if (!railFocus) return;
+    var a = document.activeElement;
+    var mine = a && a.classList && a.classList.contains('cbd-camp-dup')
+      && a.closest('.cbd-camp') && a.closest('.cbd-camp').dataset.camp === railFocus.camp;
+    if (a && a !== document.body && a.isConnected && !mine) railFocus = null;
+  }
   function refocusRail() {
     if (!railFocus) return;
     if (Date.now() > railFocus.until) { railFocus = null; return; }
+    railFocusMoved();
+    if (!railFocus) return;
     var a = document.activeElement;
-    if (a && a !== document.body && a.isConnected && !(a.classList && a.classList.contains('cbd-camp-dup'))) { railFocus = null; return; }
     var b = body.querySelector('.cbd-camp[data-camp="' + CSS.escape(railFocus.camp) + '"] .cbd-camp-dup');
     if (b && b !== a) b.focus({ preventScroll: true });
   }
@@ -10131,10 +10142,12 @@ window.cbTree = (function () {
   /* Возвращает карточку-копию или null (строка устарела, кампании уже нет). */
   function duplicateCampaign(id) {
     var found = id ? findCampaign(id) : null;
-    if (!found || !found.camp.slot || !found.camp.slot.isConnected) { paint(); return null; }
+    if (!found || !found.camp.slot || !found.camp.slot.isConnected) {
+      paint(); say('That campaign is no longer in the builder — nothing was copied.'); return null;
+    }
     var src = found.camp.slot, form = src.closest('form');
     var copy = window.cbDuplicateSlot(src);
-    if (!copy) { paint(); return null; }
+    if (!copy) { paint(); say('The campaign could not be copied.'); return null; }
     /* Форма гостит в редакторе: видна только раскрытая кампания, копия ждёт своей очереди. */
     if (BORROWED && BORROWED.form === form) showOnly(form, openId || null);
     railFocus = { camp: id, until: Date.now() + 1000 };
