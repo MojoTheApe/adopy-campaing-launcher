@@ -771,7 +771,7 @@ def test_broken_gather_is_journaled_not_raised(st):
     eng = make_engine(st, df=None)
     out = eng.run_job({"trigger": "manual", "scope": ""})
     rec = st.evaluations()[0]
-    assert rec["verdict"] == "blocked" and "workbook" in rec["error"] and out["suggestions"] == []
+    assert rec["verdict"] == "blocked" and "statistics are not available" in rec["error"] and "workbook" not in rec["error"] and out["suggestions"] == []
 
 
 def test_cache_listener_fires_only_for_a_new_workbook(monkeypatch):
