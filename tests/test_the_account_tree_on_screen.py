@@ -1040,7 +1040,7 @@ def test_the_not_in_workbook_hint_goes_when_the_workbook_finds_the_campaign(page
     assert _nowb(page) == [""], "непрочитанная книга — не «нет в книге»"
 
 
-SHARED_TIP = ("The workbook cannot tell ads with the same name apart; "
+SHARED_TIP = ("The source data cannot tell ads with the same name apart; "
               "these are the totals for all of them")
 
 
