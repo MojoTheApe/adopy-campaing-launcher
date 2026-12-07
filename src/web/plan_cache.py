@@ -9,6 +9,10 @@
 Кладём только вердикт с положительным признаком проверки (`_reject_reason`): упавший или пропущенный
 аудит, ошибка кампании и термины, ждущие клика человека, вердиктом не считаются.
 
+ACL-3044: строка, где прошедший старт сдвинут (`start_moved`), не кладётся - ориентир времени в заметке
+устаревает. Черновик, чей старт мог наступить (`start_may_pass`), не берётся из кэша и не кладётся:
+вердикт «ok», полученный до старта, после него неверен (Publish сдвинет старт с заметкой).
+
 В памяти процесса, под замком, до `MAX_ENTRIES` записей (старые вытесняются первыми); живёт
 `ACL_PLAN_CACHE_TTL_MIN` минут (по умолчанию 60, 0 — кэш выключен). Перезапуск дашборда кэш
 очищает. Ни Meta, ни профиля, ни куль-дауна модуль не трогает: попадание — чтение из памяти.
@@ -23,7 +27,7 @@ import logging
 import os
 import threading
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -142,6 +146,8 @@ def _reject_reason(row: Any, name: str) -> str:
         return "error"
     if row.get("success") is not True or row.get("error"):
         return "error"
+    if row.get("start_moved"):
+        return "start_moved"      # ACL-3044: заметка «moved to HH:MM» устаревает вместе с минутами
     if PASSED_STEP not in (row.get("steps_completed") or []):
         return "not_passed"
     if str(row.get("campaign_name") or "") != str(name or ""):
@@ -257,6 +263,57 @@ def reset_for_tests() -> None:
         _counters.update({"hits": 0, "misses": 0, "puts": 0, "rejected": {}, "invalidated": {}})
 
 
+# ───────────────────────── ACL-3044: старт, который мог наступить ─────────────────────────
+
+#: Самый восточный пояс (UTC+14): пояс кабинета Daily офлайн неизвестен, считаем по самому раннему моменту.
+_EARLIEST_ZONE_HOURS = 14
+
+
+def _now() -> datetime:
+    """Часы кэша (UTC); тесты подменяют."""
+    return datetime.now(timezone.utc)
+
+
+def start_may_pass(draft: Any, now_utc: datetime | None = None) -> bool:
+    """Старт какого-либо набора черновика мог наступить к `now_utc` - вердикт Check plan о нём устарел.
+
+    Lifetime вводится по поясу команды (`team_time.team_timezone`). Daily - по поясу кабинета, который здесь
+    не известен: консервативно как самый восточный пояс (`naive - 14 h <= now`). Неразборчивый старт - True
+    (такой черновик не кэшируется: пусть его вердикт считает Check plan).
+    """
+    from src.fb_api import team_time as _tt
+
+    now = now_utc or _now()
+    for ad_set in getattr(draft, "ad_sets", None) or []:
+        start = str(getattr(ad_set, "start_time", "") or "").strip()
+        if not start:
+            continue
+        try:
+            if str(getattr(ad_set, "budget_type", "") or "").strip().lower() == "lifetime":
+                at = _tt.localize(start, _tt.team_timezone())
+                if at is None:
+                    return True
+            else:
+                at = (datetime.strptime(start, "%Y-%m-%dT%H:%M")
+                      - timedelta(hours=_EARLIEST_ZONE_HOURS)).replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return True
+        if at <= now:
+            return True
+    return False
+
+
+def start_due(draft: Any) -> bool:
+    """`start_may_pass`, а сбой самой проверки - тоже «не кэшировать» (с записью в лог)."""
+    try:
+        return start_may_pass(draft)
+    except Exception:  # noqa: BLE001 - кэш не должен ронять Check plan; без кэша вердикт посчитается заново
+        with _lock:
+            _count("rejected", "start_check_failed")      # видно в счётчиках отдельно от настоящего start_due
+        log.exception("Plan verdict cache: the start of %r could not be checked; not cached", getattr(draft, "name", ""))
+        return True
+
+
 # ───────────────────────── разбор запроса Check plan (вызывается из publish_api) ─────────────────────────
 
 def _utc_stamp() -> str:
@@ -281,10 +338,19 @@ class Partition:
         self.rejected: dict[str, int] = {}
         if self.active and not self.force:
             for draft, digest in zip(self.drafts, self.digests):
+                if start_due(draft):
+                    # ACL-3044: «ok» до старта после него неверен - читать заново (Publish сдвинет старт).
+                    self._reject("start_due")
+                    continue
                 row = get(account, country, self.act, digest)
                 if row is not None:
                     self.hits[str(draft.name)] = row
         self.todo = [d for d in self.drafts if str(d.name) not in self.hits]
+
+    def _reject(self, reason: str) -> None:
+        with _lock:
+            _count("rejected", reason)
+        self.rejected[reason] = self.rejected.get(reason, 0) + 1
 
     def _by_name(self, fresh: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Свежие строки по `campaign_name` (не по позиции: при частичном сбое позиции сдвигаются)."""
@@ -307,15 +373,16 @@ class Partition:
                 row.setdefault("checked_at", stamp)
         if not self.active:
             return
+        draft_of = {str(d.name): d for d in self.drafts}
         for name, row in self._by_name(fresh).items():
             if skip:
-                reason = "stopped"
-                with _lock:
-                    _count("rejected", reason)
+                self._reject("stopped")
+            elif start_due(draft_of[name]):
+                self._reject("start_due")      # ACL-3044: старт уже мог наступить - вердикт не хранится
             else:
                 reason = put(self.account, self.country, self.act, self._digest_of[name], name, row)
-            if reason:
-                self.rejected[reason] = self.rejected.get(reason, 0) + 1
+                if reason:
+                    self.rejected[reason] = self.rejected.get(reason, 0) + 1
 
     def merge(self, fresh: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Свежие строки и попадания в порядке черновиков; строки без своей кампании — в конец, как раньше."""

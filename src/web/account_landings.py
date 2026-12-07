@@ -48,9 +48,20 @@ def _write_all(data: dict) -> None:
     _atomic_write(_path(), json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
+def _store_key(data: dict, account: str) -> str:
+    """ACL-3075: the stored key of ``account`` — its own, else the single key equal to it by an
+    explicit name rule (`FacebookMKTOBFM034` = `KLD_BFM_034`); a new account keeps its name."""
+    from src.meta_campaign_agent.ad_account_map import map_name_for
+
+    if account in data:
+        return account
+    return map_name_for(data.keys(), account) or account
+
+
 def get_landings(account: str) -> list[dict]:
     with _LOCK:
-        rows = _load_all().get(account)
+        data = _load_all()
+        rows = data.get(_store_key(data, account))
     return [r for r in rows if isinstance(r, dict) and r.get("id") is not None] if isinstance(rows, list) else []
 
 
@@ -77,7 +88,7 @@ def _percent(value: Any) -> int | None:
 def _commit(account: str, rows: list[dict]) -> list[dict]:
     with _LOCK:
         data = _load_all()
-        data[account] = rows
+        data[_store_key(data, account)] = rows
         _write_all(data)
     return rows
 
@@ -136,7 +147,8 @@ def _load_domains() -> dict:
 
 def get_domain(account: str) -> str:
     with _LOCK:
-        return str(_load_domains().get(account) or "").strip()
+        data = _load_domains()
+        return str(data.get(_store_key(data, account)) or "").strip()
 
 
 def set_domain(account: str, domain: Any) -> dict:
@@ -151,9 +163,10 @@ def set_domain(account: str, domain: Any) -> dict:
         return {"ok": False, "message": str(exc)}
     with _LOCK:
         data = _load_domains()
+        key = _store_key(data, account)
         if value:
-            data[account] = value
+            data[key] = value
         else:
-            data.pop(account, None)
+            data.pop(key, None)
         _atomic_write(_domain_path(), json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
     return {"ok": True, "domain": value}
