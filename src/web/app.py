@@ -98,7 +98,7 @@ from config.paths import (
     write_csv_atomic,
 )
 from src.campaign_bridge.link_validation import classify_link
-from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
+from src.meta_campaign_agent.ad_account_map import alias_conflict, load_ad_account_map, resolve_account_entry
 from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alias
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
@@ -142,6 +142,11 @@ def _save_link_to_machine_map(account_name: str, link: str) -> bool:
 
     name_lower = (account_name or "").strip().casefold()
     exact = [row for row in rows if (row.get("account_name") or row.get("account") or "").strip().casefold() == name_lower]
+    if not exact:
+        # ACL-3075: the same account under its other name (explicit name rule) keeps one row.
+        from src.meta_campaign_agent.ad_account_map import map_name_for
+        alias = map_name_for([(r.get("account_name") or r.get("account") or "").strip() for r in rows], account_name)
+        exact = [row for row in rows if alias and (row.get("account_name") or row.get("account") or "").strip() == alias]
     candidates = exact or [row for row in rows if name_lower and
         (row.get("account_name") or row.get("account") or "").strip() and (
         name_lower in (row.get("account_name") or row.get("account") or "").casefold()
@@ -1302,6 +1307,8 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             "ad_account_note": _history_act_note(entry),
             # Корневой домен аккаунта (карта машины, затем таблица Accounts): подставляется в Generate.
             "domain": _account_domain(label, info),
+            # ACL-3075: the same account under two names whose rows disagree — shown, not settled.
+            "alias_conflict": alias_conflict(account_map, label),
         }
     return result
 
@@ -1456,6 +1463,14 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
                 or _ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)]
 
 
+def _builder_dedupe_key(label) -> str:
+    """ACL-3075: one builder card per account per country — names equal by an explicit
+    rule (`FacebookMKTOBFM034` = `KLD_BFM_034`) are one account; other names by case only."""
+    from src.analysis_agent.account_names import account_key, rule_split
+
+    return account_key(label) if rule_split(label) else str(label).casefold()
+
+
 def _add_linked_accounts_to_builder(report: dict) -> int:
     """Аккаунт, привязанный к стране на дешборде, виден и в её билдере.
 
@@ -1510,15 +1525,15 @@ def _add_linked_accounts_to_builder(report: dict) -> int:
         if not name:
             continue
         recs = country.setdefault("open_recs", {})
-        seen = {str(k).casefold() for k in recs}
+        seen = {_builder_dedupe_key(k) for k in recs}
         # Страна в связях записана так, как её назвали при подключении — то
         # полным именем, то кодом. Смотрим оба написания, иначе привязка к «SA»
         # не найдёт «Saudi Arabia», и аккаунт снова пропадёт.
         for key in {name.casefold(), _country_code(name).casefold()}:
             for label in by_key.get(key, []):
-                if label and label.casefold() not in seen:
+                if label and _builder_dedupe_key(label) not in seen:
                     recs[label] = []
-                    seen.add(label.casefold())
+                    seen.add(_builder_dedupe_key(label))
                     added += 1
     return added
 
@@ -1665,6 +1680,121 @@ def _limited_qa_known_cms() -> list[str]:
     return known_cms(df)
 
 
+# ── Limited_QA reads off the event loop, n8n status read at most once per 10 s (ACL-3081) ──
+#
+# The history file and its machine lock are read in their own pool, never in the event loop
+# and never in the shared ``asyncio.to_thread`` pool that Keitaro, JCloud and Check plan use.
+# n8n is read in a separate two-thread pool, so a hung n8n holds at most two threads.
+# However many panels and tabs poll one request, n8n is asked at most once per
+# ``_LQA_STATUS_TTL_S``: concurrent polls share one call, and a recent answer or
+# ``LimitedQaUpstreamError`` is reused. The n8n contract asks for 15–30 s between polls.
+_LQA_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="acl-lqa")
+_LQA_UPSTREAM_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-lqa-n8n")
+_LQA_STATUS_TTL_S = 10.0
+_LQA_STATUS_KEEP_S = 60.0
+_lqa_status_cache: dict[str, tuple[float, Any]] = {}
+_lqa_status_inflight: dict[tuple[int, str], asyncio.Future] = {}
+# Bumped by a submit/resend: an n8n read started before it never refills the cache.
+_lqa_status_generation: dict[str, int] = {}
+_lqa_log = logging.getLogger(__name__ + ".limited_qa")
+
+
+def _lqa_clock() -> float:
+    import time as _time
+    return _time.monotonic()
+
+
+async def _in_lqa_pool(fn, /, *args):
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(_LQA_POOL, functools.partial(ctx.run, fn, *args))
+
+
+def _lqa_forget_status(request_id: str) -> None:
+    """A fresh submit/resend must not be overwritten by an n8n answer or error read before it.
+
+    Also detaches a read still in flight: polls after this start a new n8n call, and the old
+    read's answer is not remembered.
+    """
+    rid = str(request_id or "").lower()
+    _lqa_status_generation[rid] = _lqa_status_generation.get(rid, 0) + 1
+    _lqa_status_cache.pop(rid, None)
+    for key in [k for k in _lqa_status_inflight if k[1] == rid]:
+        _lqa_status_inflight.pop(key, None)
+
+
+def _lqa_remember_status(rid: str, value: Any) -> None:
+    now = _lqa_clock()
+    for key in [k for k, (at, _v) in _lqa_status_cache.items() if now - at > _LQA_STATUS_KEEP_S]:
+        _lqa_status_cache.pop(key, None)
+    _lqa_status_cache[rid] = (now, value)
+
+
+def _lqa_cached_status(value: Any) -> dict:
+    if isinstance(value, _limited_qa.LimitedQaUpstreamError):
+        raise _limited_qa.LimitedQaUpstreamError(
+            str(value), ambiguous=value.ambiguous, status_code=value.status_code)
+    return dict(value)
+
+
+async def _lqa_read_status(rid: str, key: tuple[int, str]) -> dict:
+    loop = asyncio.get_running_loop()
+    generation = _lqa_status_generation.get(rid, 0)
+
+    def remember(value: Any) -> None:
+        if _lqa_status_generation.get(rid, 0) == generation:
+            _lqa_remember_status(rid, value)
+
+    try:
+        try:
+            value = await loop.run_in_executor(
+                _LQA_UPSTREAM_POOL, lambda: _limited_qa_client().status(rid))
+        except _limited_qa.LimitedQaUpstreamError as exc:
+            _lqa_log.warning("Limited_QA status of %s could not be read from the automation: %s", rid, exc)
+            remember(exc)
+            raise
+        if not isinstance(value, dict):
+            exc = _limited_qa.LimitedQaUpstreamError("The DEV automation returned an unreadable status.")
+            _lqa_log.warning("Limited_QA status of %s is not a JSON object: %r", rid, type(value).__name__)
+            remember(exc)
+            raise exc
+        remember(value)
+        return value
+    finally:
+        if _lqa_status_inflight.get(key) is asyncio.current_task():
+            _lqa_status_inflight.pop(key, None)
+
+
+def _lqa_read_done(rid: str, future: asyncio.Future) -> None:
+    """Consumes the shared read's outcome; a real bug is logged even when every poll was cancelled."""
+    if future.cancelled():
+        return
+    exc = future.exception()
+    if exc is not None and not isinstance(exc, _limited_qa.LimitedQaError):
+        _lqa_log.error("Limited_QA status read of %s failed unexpectedly", rid, exc_info=exc)
+
+
+async def _lqa_status_upstream(request_id: str) -> dict:
+    """The n8n status of one request: at most one n8n call per 10 s, shared by concurrent polls.
+
+    Only ``LimitedQaUpstreamError`` is reused as an answer; any other error (configuration,
+    a bug) is raised to its caller and not remembered. Cancelling one poll does not cancel
+    the shared call for the others.
+    """
+    rid = str(request_id or "").lower()
+    hit = _lqa_status_cache.get(rid)
+    if hit is not None and _lqa_clock() - hit[0] < _LQA_STATUS_TTL_S:
+        return _lqa_cached_status(hit[1])
+    key = (id(asyncio.get_running_loop()), rid)
+    shared = _lqa_status_inflight.get(key)
+    if shared is None:
+        shared = asyncio.ensure_future(_lqa_read_status(rid, key))
+        # Every waiter may have been cancelled: the outcome is still consumed (and a bug logged).
+        shared.add_done_callback(functools.partial(_lqa_read_done, rid))
+        _lqa_status_inflight[key] = shared
+    return dict(await asyncio.shield(shared))
+
+
 @app.get("/limited-qa", response_class=HTMLResponse)
 async def limited_qa_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -1679,7 +1809,30 @@ async def limited_qa_requests() -> JSONResponse:
     state = _limited_qa.availability()
     if not state["enabled"]:
         return JSONResponse({"error": state["reason"]}, status_code=503)
-    return JSONResponse({"requests": [_limited_qa_public(row) for row in _limited_qa.list_requests()]})
+    rows = await _in_lqa_pool(_limited_qa.list_requests)
+    return JSONResponse({"requests": [_limited_qa_public(_lqa_with_estimate(row, rows)) for row in rows]})
+
+
+def _lqa_with_estimate(record: dict, rows: Any) -> dict:
+    """The estimate is decoration: if it fails the request is still listed, sent or polled, without it."""
+    try:
+        return _limited_qa.with_estimate(record, rows)
+    except Exception:  # noqa: BLE001 — logged; never blocks Generate, Retry or Keitaro
+        _lqa_log.exception("Limited_QA estimate failed for %s", record.get("request_id"))
+        return {**record, "estimate": None} if record.get("status") in ("accepted", "running", "paused") else record
+
+
+async def _limited_qa_answer(record: dict) -> dict:
+    """ACL-3081: the browser view of a just sent request, with "usually …" from this machine's history.
+
+    It runs after the request was sent and saved: a failed history read only drops the estimate.
+    """
+    try:
+        rows = await _in_lqa_pool(_limited_qa.list_requests)
+    except Exception:  # noqa: BLE001 — logged; the sent request is still reported as sent
+        _lqa_log.exception("Limited_QA history could not be read for the estimate of %s", record.get("request_id"))
+        rows = []
+    return _limited_qa_public(_lqa_with_estimate(record, rows))
 
 
 @app.post("/api/limited-qa/requests")
@@ -1714,7 +1867,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
                     original = await _limited_qa_resend(original)
                 except _limited_qa.LimitedQaUpstreamError as exc:
                     resend_error = str(exc)  # still unknown: shown to the buyer, Retry stays
-            body = {**_limited_qa_public(original), "duplicate_of_existing": True}
+            body = {**await _limited_qa_answer(original), "duplicate_of_existing": True}
             if resend_error:
                 body["resend_error"] = resend_error
             return JSONResponse(body)
@@ -1736,7 +1889,8 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         record = _limited_qa.merge_status(record, upstream)
         record["sent_at"] = record["updated_at"] = datetime.now(timezone.utc).isoformat()
         _limited_qa.save_request(record)
-        return JSONResponse(_limited_qa_public(record), status_code=202)
+        _lqa_forget_status(record["request_id"])
+        return JSONResponse(await _limited_qa_answer(record), status_code=202)
     except _limited_qa.LimitedQaBusyError as exc:
         return JSONResponse({"error": str(exc), "busy": True}, status_code=409)
     except _limited_qa.LimitedQaValidationError as exc:
@@ -1757,14 +1911,14 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
 @app.get("/api/limited-qa/requests/{request_id}")
 async def limited_qa_status(request_id: str) -> JSONResponse:
     try:
-        local = _limited_qa.get_request(request_id)
+        local, rows = await _in_lqa_pool(_limited_qa.request_and_history, request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
-        upstream = await asyncio.to_thread(_limited_qa_client().status, request_id)
+        upstream = await _lqa_status_upstream(local["request_id"])
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
-        _limited_qa.save_request(record)
-        return JSONResponse(_limited_qa_public(record))
+        await _in_lqa_pool(_limited_qa.save_request, record)
+        return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows)))
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
@@ -1828,6 +1982,7 @@ async def _limited_qa_resend(local: dict) -> dict:
     record["idempotency_key"] = payload["idempotency_key"]
     record["sent_at"] = record["updated_at"] = datetime.now(timezone.utc).isoformat()
     _limited_qa.save_request(record)
+    _lqa_forget_status(record["request_id"])
     return record
 
 
@@ -1840,7 +1995,7 @@ async def limited_qa_retry(request_id: str) -> JSONResponse:
         if local.get("status") != "unknown":
             return JSONResponse({"error": "Only an unknown request can be retried."}, status_code=409)
         record = await _limited_qa_resend(local)
-        return JSONResponse(_limited_qa_public(record), status_code=202)
+        return JSONResponse(await _limited_qa_answer(record), status_code=202)
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
@@ -5408,12 +5563,37 @@ async def account_map_patch(request: Request) -> JSONResponse:
             if (row.get("account_name") or "").strip().lower() == name_lower:
                 existing_idx = i
                 break
+        via_alias = False
+        alias_warning = ""
+        if existing_idx is None:
+            # ACL-3075: the same account under its other name (explicit name rule) — update that row.
+            from src.meta_campaign_agent.ad_account_map import map_name_for
+            alias = map_name_for([(r.get("account_name") or "").strip() for r in rows], account_name)
+            existing_idx = next((i for i, r in enumerate(rows)
+                                 if alias and (r.get("account_name") or "").strip() == alias), None)
+            via_alias = existing_idx is not None
+            if not alias:
+                # Two rows of this account (explicit name rule) with different ad accounts and none
+                # under the label's own name: the row to save cannot be chosen.
+                from src.analysis_agent.account_names import rule_split as _rs
+                hit = _rs(account_name)
+                same = {(r.get("account_name") or "").strip(): (r.get("ad_account_id") or "").strip()
+                        for r in rows if hit and _rs((r.get("account_name") or "").strip()) == hit}
+                if len({a for a in same.values() if a}) >= 2:
+                    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(same.items()))
+                    return JSONResponse(
+                        {"ok": False, "conflict": True,
+                         "error": (f"{account_name.split()[0]} is one account with the map rows {listed}, which "
+                                   "have different ad accounts, so ACL cannot tell which row to save. Keep one ad "
+                                   "account in these rows first.")},
+                        status_code=409)
 
         new_row: dict = {f: "" for f in fieldnames}
         if existing_idx is not None:
             new_row.update(rows[existing_idx])
 
-        new_row["account_name"] = account_name
+        if not via_alias:  # the row keeps the name it is listed under
+            new_row["account_name"] = account_name
         for field in ("ad_account_id", "folder_id", "profile_id", "page_id", "multilogin_instance", "country", "page_name"):
             val = (data.get(field) or "").strip()
             if val:
@@ -5444,6 +5624,15 @@ async def account_map_patch(request: Request) -> JSONResponse:
                 )
             # ACL-3015: the same ad account number may sit in several rows (an account whose
             # Multilogin profile was replaced keeps its cabinet), so there is no duplicate check.
+            # ACL-3075 (owner): another ad account under the account's OTHER name is the "two names
+            # disagree" case — refused, never written over the row silently.
+            # ACL-3075 (owner: only a warning): another ad account saved through the account's OTHER
+            # name is written to that row, and the answer says so with both ad accounts.
+            row_act = (rows[existing_idx].get("ad_account_id") or "").strip() if via_alias else ""
+            row_act = normalise_ad_account_id(row_act) or row_act
+            if row_act and row_act != act:
+                alias_warning = (f"{account_name.split()[0]} is saved in the row {new_row.get('account_name')} "
+                                 f"(one account): its ad_account_id changed from {row_act} to {act}.")
             new_row["ad_account_id"] = act
 
         if existing_idx is not None:
@@ -5476,7 +5665,10 @@ async def account_map_patch(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Failed to save: {exc}"}, status_code=500)
 
-    return JSONResponse({"ok": True, "saved": new_row["account_name"]})
+    answer = {"ok": True, "saved": new_row["account_name"]}
+    if alias_warning:
+        answer["warning"] = alias_warning
+    return JSONResponse(answer)
 
 
 

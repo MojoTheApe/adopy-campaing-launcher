@@ -2,6 +2,7 @@
 import json
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -364,19 +365,26 @@ def test_already_sent_keeps_the_panel_on_the_original_acl3073():
         browser.close()
 
 
-def _panel_page(sync_api, pw, route, scripts=("account_limited_qa.js",)):
+def _panel_page(sync_api, pw, route, scripts=("account_limited_qa.js",), clock_time=None, body=None):
     try:
         browser = pw.chromium.launch()
     except sync_api.Error as exc:
         pytest.skip(f"no browser: {exc}")
     page = browser.new_page()
+    if clock_time is not None:
+        # ACL-3081 (S1): the page's clock is fake from the start and stands still at clock_time.
+        page.clock.install(time=clock_time - timedelta(seconds=1))
+        page.clock.pause_at(clock_time)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.route("**/*", route)
     page.goto("http://acl.test/")
-    page.set_content(f"<style>{CSS}</style><div>{ROW}</div>")
+    page.set_content(f"<style>{CSS}</style>" + (body if body is not None else f"<div>{ROW}</div>"))
     for name in scripts:
-        page.add_script_tag(content=(ROOT / "src/web/static" / name).read_text(encoding="utf-8"))
+        if name.endswith(".js"):
+            page.add_script_tag(content=(ROOT / "src/web/static" / name).read_text(encoding="utf-8"))
+        else:
+            page.add_script_tag(content=name)  # inline code (a broken progress module)
     return browser, page, errors
 
 
@@ -454,5 +462,505 @@ def test_newer_running_request_keeps_the_button_waiting_and_failures_are_shown_a
         page.clock.run_for(21000)
         until("document.querySelector('[data-lqa-result]').innerText.includes('Newer request')")
         assert state["lists"] >= before + 3
+        assert not errors, errors
+        browser.close()
+
+
+# ── ACL-3081: steps and timer while n8n works, 15 s polling aligned to n8n's minute check ──
+
+T0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+EST = {"samples": 3, "low_s": 90, "high_s": 150, "median_s": 119}
+PROD = ("account_landings.js", "lqa_progress.js", "account_limited_qa.js")
+
+
+def _at(seconds):
+    return (T0 + timedelta(seconds=seconds)).isoformat()
+
+
+def _run(rid=RID, account="Demo", **changes):
+    row = {"request_id": rid, "status": "running", "target_domain": "root.example", "country": "Chile",
+           "facebook_account": account, "requester_id": "Dan Dicker", "result_urls": [], "result_items": [],
+           "created_at": _at(-47), "sent_at": _at(-45), "jira_issue_key": "MAR-1",
+           "jira_issue_url": "https://mar.example/browse/MAR-1", "jira_status": "In Progress",
+           "dispatch_state": "dispatched", "estimate": EST}
+    row.update(changes)
+    return row
+
+
+class Panel:
+    """Fake ACL routes for the Generate panel; counts status reads per request id."""
+
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.status = {}          # request id -> the next status answer
+        self.calls = []           # request ids of status reads, in order
+        self.lists = 0
+        self.hold = None          # predicate(rid, n) -> keep this status answer for later
+        self.held = []
+        self.hold_list = None     # predicate(n) -> keep this list answer for later
+        self.held_lists = []
+        self.fail = set()         # request ids whose status read answers 502
+        self.posted = None        # answer to the send (POST)
+        self.list_fail = None     # "502" or "abort": the list read fails
+
+    def route(self, r):
+        url, method = r.request.url, r.request.method
+        body = {}
+        if url.endswith("/api/buyers"):
+            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+        elif url.endswith("/tracking-link"):
+            body = {**self.rows[0], "keitaro": {**LINK, "name": "Campaign name"}}
+        elif url.endswith("/api/limited-qa/requests") and method == "POST":
+            body = self.posted or self.rows[0]
+        elif url.endswith("/api/limited-qa/requests"):
+            self.lists += 1
+            if self.hold_list and self.hold_list(self.lists):
+                self.held_lists.append(r)
+                return
+            if self.list_fail == "abort":
+                return r.abort()
+            if self.list_fail:
+                return r.fulfill(status=502, content_type="application/json",
+                                 body=json.dumps({"error": "Could not read the requests."}))
+            body = {"requests": self.rows}
+        elif "/api/limited-qa/requests/" in url:
+            rid = url.rsplit("/", 1)[1]
+            self.calls.append(rid)
+            if self.hold and self.hold(rid, len(self.calls)):
+                self.held.append(r)
+                return
+            if rid in self.fail:
+                return r.fulfill(status=502, content_type="application/json",
+                                 body=json.dumps({"error": "Could not read the DEV automation status."}))
+            body = self.status.get(rid) or next(row for row in self.rows if row["request_id"] == rid)
+        elif "/api/keitaro/domains" in url:
+            body = {"domains": [{"id": 230, "name": "t.example"}]}
+        elif "/api/account-landings" in url:
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "Ecopetrol"}]}
+        elif url == "http://acl.test/":
+            return r.fulfill(content_type="text/html", body="<html></html>")
+        r.fulfill(content_type="application/json", body=json.dumps(body))
+
+    def count(self, rid=RID):
+        return self.calls.count(rid)
+
+
+def _settle(page, js, tries=100):
+    """Wait for network answers without moving the page's (paused) clock."""
+    for _ in range(tries):
+        if page.evaluate(js):
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError(f"not reached: {js}")
+
+
+STEPS = "document.querySelector('[data-lqa-steps]')"
+RESULT = "document.querySelector('[data-lqa-result]').innerText"
+
+
+def _steps_text(page):
+    return page.evaluate(f"{STEPS} && !{STEPS}.hidden ? {STEPS}.innerText : ''")
+
+
+def test_generate_panel_shows_steps_then_result_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        steps = _steps_text(page)
+        assert "Sent" in steps and "Jira MAR-1 · In Progress" in steps and "Creating landing pages" in steps
+        assert "0:47 elapsed · usually 1.5–2.5 min" in steps
+        assert page.get_by_role("link", name="Jira MAR-1").get_attribute("href") == "https://mar.example/browse/MAR-1"
+        # the steps sit above the status line, which stays
+        assert page.evaluate(f"{RESULT}.indexOf('Sent') < {RESULT}.indexOf('In progress · root.example · Chile')")
+        page.clock.run_for(1000)
+        assert "0:48 elapsed" in _steps_text(page)
+        # n8n finished: on the next slot (:07) the steps go, Done, links and Keitaro appear
+        fake.status[RID] = _run(status="succeeded", result_urls=["https://root.example/a"], estimate=None)
+        page.clock.run_for(6200)
+        _settle(page, f"{RESULT}.startsWith('Done')")
+        assert _steps_text(page) == ""
+        assert page.locator("[data-keitaro]").is_visible()
+        assert page.get_by_role("link", name="https://root.example/a").is_visible()
+        assert page.locator("[data-lqa-go]").is_enabled()
+        assert not errors, errors
+        browser.close()
+
+
+def test_generate_panel_shows_stage_from_n8n_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run(stage="copying_landing")])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('Copying landing')")
+        assert "Creating landing pages" not in _steps_text(page)
+        fake.status[RID] = _run(stage="checking_links")
+        page.clock.run_for(7100)
+        _settle(page, f"{RESULT}.includes('checking links')")
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("created, expected", [
+    (-180, "3:00 elapsed · taking a bit longer than usual"),
+    (+30, "0:00 elapsed · usually 1.5–2.5 min"),
+])
+def test_longer_than_usual_and_never_negative_acl3081(created, expected):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run(created_at=_at(created))])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        assert expected in _steps_text(page)
+        assert not errors, errors
+        browser.close()
+
+
+def _until(page, ready):
+    """Playwright answers routes only while Python waits: poll the fake's counters with a deadline."""
+    for _ in range(250):
+        if ready():
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError("the fake API did not see the expected requests in time")
+
+
+def test_polling_is_15s_aligned_and_stops_on_close_and_finish_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        assert fake.count() == 1                    # on opening (:00)
+        page.clock.run_for(6900)
+        page.wait_for_timeout(100)
+        assert fake.count() == 1
+        page.clock.run_for(200)                     # :07
+        _settle(page, "true")
+        page.wait_for_timeout(100)
+        _until(page, lambda: fake.count() >= 2)
+        assert fake.count() == 2
+        page.clock.run_for(14800)
+        page.wait_for_timeout(100)
+        assert fake.count() == 2
+        page.clock.run_for(200)                     # :22
+        page.wait_for_timeout(100)
+        _until(page, lambda: fake.count() >= 3)
+        assert fake.count() == 3
+        # closed: no more reads and no tick
+        page.click("[data-lqa-close]")
+        lists = fake.lists
+        page.clock.run_for(120000)
+        page.wait_for_timeout(100)
+        assert (fake.count(), fake.lists) == (3, lists)
+        # finished: polling stops
+        fake.rows = [_run(status="succeeded", result_urls=["https://root.example/a"])]
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.startsWith('Done')")
+        lists = fake.lists
+        page.clock.run_for(120000)
+        page.wait_for_timeout(100)
+        assert (fake.count(), fake.lists) == (3, lists)
+        assert not errors, errors
+        browser.close()
+
+
+def test_late_stale_status_does_not_undo_done_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    fake.hold = lambda rid, n: n == 1          # the first status answer comes late
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, "true")
+        page.wait_for_timeout(200)
+        _until(page, lambda: len(fake.held) >= 1)
+        assert len(fake.held) == 1
+        # second refresh (Close → Generate): n8n says done
+        fake.status[RID] = _run(status="succeeded", result_urls=["https://root.example/a"])
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.startsWith('Done')")
+        # the old "running" answer arrives now: it must not repaint
+        fake.held[0].fulfill(content_type="application/json", body=json.dumps(_run()))
+        page.wait_for_timeout(300)
+        page.clock.run_for(2000)
+        page.wait_for_timeout(100)
+        assert page.evaluate(RESULT).startswith("Done")
+        assert page.locator("[data-lqa-go]").is_enabled()
+        assert page.locator("[data-keitaro]").is_visible()
+        assert _steps_text(page) == ""
+        assert not errors, errors
+        browser.close()
+
+
+def test_two_account_panels_and_rehydrated_block_stop_their_own_polling_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    other = str(uuid.uuid4())
+    fake = Panel([_run(), _run(rid=other, account="Other", jira_issue_key="MAR-2")])
+    second = ROW.replace('data-landings-account="Demo"', 'data-landings-account="Other"')
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(
+            sync_api, pw, fake.route, scripts=PROD, clock_time=T0,
+            body=f"<div id='builder'>{ROW}</div><div>{second}</div>")
+        page.get_by_role("button", name="Generate").nth(0).click()
+        page.get_by_role("button", name="Generate").nth(1).click()
+        _settle(page, "document.querySelectorAll('[data-lqa-steps]:not([hidden])').length === 2")
+        assert "MAR-2" in page.locator("[data-lqa-steps]").nth(1).inner_text()
+        page.clock.run_for(7100)
+        _settle(page, "true")
+        page.wait_for_timeout(100)
+        _until(page, lambda: fake.count(RID) >= 2 and fake.count(other) >= 2)
+        assert (fake.count(RID), fake.count(other)) == (2, 2)
+        # the lazy builder rebuilds the first account: the old block is detached
+        page.evaluate("(row) => { document.getElementById('builder').innerHTML = row;"
+                      " document.dispatchEvent(new Event('acl:builder-hydrated')); }", ROW)
+        page.clock.run_for(60000)
+        page.wait_for_timeout(200)
+        assert fake.count(RID) == 2                 # nothing from the detached block
+        _until(page, lambda: fake.count(other) >= 6)
+        assert fake.count(other) == 6               # :22 :37 :52 :07
+        assert not errors, errors
+        browser.close()
+
+
+def test_unknown_or_expired_request_shows_no_progress_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    unknown = _run(status="unknown", jira_issue_key=None, sent_at=None, estimate=None)
+    fake = Panel([unknown])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('Not confirmed by the automation')")
+        assert _steps_text(page) == ""
+        assert page.evaluate("document.querySelectorAll('[data-lqa-steps]').length") == 0
+        # an unknown request is read again only after a minute
+        assert fake.count() == 1
+        page.clock.run_for(59000)
+        page.wait_for_timeout(100)
+        assert fake.count() == 1
+        page.clock.run_for(1500)
+        page.wait_for_timeout(100)
+        _until(page, lambda: fake.count() >= 2)
+        assert fake.count() == 2
+        # an "accepted" request that never got an answer for 3 minutes shows no progress either
+        fake.rows = [_run(status="accepted", created_at=_at(-180), sent_at=None, jira_issue_key=None,
+                          dispatch_state="pending")]
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.startsWith('Starting')")
+        assert _steps_text(page) == ""
+        assert not errors, errors
+        browser.close()
+
+
+def test_generate_works_without_progress_module_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, clock_time=T0,
+                                            scripts=("account_landings.js", "account_limited_qa.js"))
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.startsWith('In progress · root.example · Chile')")
+        assert page.locator("[data-lqa-go]").is_disabled()
+        assert page.evaluate("document.querySelectorAll('[data-lqa-steps]').length") == 0
+        fake.status[RID] = _run(status="succeeded", result_urls=["https://root.example/a"])
+        page.clock.run_for(14900)
+        page.wait_for_timeout(100)
+        assert fake.count() == 1                    # a plain 15 s rhythm without the module
+        page.clock.run_for(200)
+        _settle(page, f"{RESULT}.startsWith('Done')")
+        assert page.locator("[data-keitaro]").is_visible() and page.locator("[data-lqa-go]").is_enabled()
+        assert not errors, errors
+        browser.close()
+
+
+BROKEN_MODULE = ("window.aclLqaProgress = {render: function () { throw new Error('broken render'); },"
+                 " nextPollDelay: function () { throw new Error('broken delay'); }};")
+
+
+def test_generate_survives_a_broken_progress_module_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, clock_time=T0,
+                                            scripts=("account_landings.js", BROKEN_MODULE, "account_limited_qa.js"))
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.startsWith('In progress · root.example · Chile')")
+        assert _steps_text(page) == ""
+        assert page.locator("[data-lqa-go]").is_disabled()
+        fake.rows = [_run(status="succeeded", result_urls=["https://root.example/a"])]
+        fake.status[RID] = fake.rows[0]
+        page.clock.run_for(15100)                   # falls back to 15 s
+        _settle(page, f"{RESULT}.startsWith('Done')")
+        assert page.locator("[data-keitaro]").is_visible() and page.locator("[data-lqa-go]").is_enabled()
+        page.wait_for_function("document.querySelectorAll('[data-keitaro-domain] option').length === 2")
+        page.select_option("[data-keitaro-domain]", "230")
+        page.click("[data-keitaro-go]")
+        _settle(page, "document.querySelector('[data-keitaro-result] a') !== null")
+        assert not errors, errors
+        browser.close()
+
+
+
+def test_failed_status_read_says_so_instead_of_a_running_timer_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    fake.fail.add(RID)
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('Status not available right now')")
+        steps = _steps_text(page)
+        assert "Could not read the DEV automation status." in steps and "elapsed" not in steps
+        fake.fail.clear()                            # n8n is back: the timer returns on the next slot
+        page.clock.run_for(7100)
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        assert "Status not available" not in _steps_text(page)
+        assert not errors, errors
+        browser.close()
+
+
+def test_send_answer_is_not_overwritten_by_an_older_refresh_acl3081():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    old = _run(rid=str(uuid.uuid4()), status="succeeded", result_urls=["https://root.example/a"],
+               jira_issue_key="MAR-0", created_at=_at(-3600))
+    new = _run(jira_issue_key="MAR-5")
+    fake = Panel([old])
+    fake.posted = new
+    fake.hold_list = lambda n: n == 1                # the list read on opening comes late
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'"
+                      " && document.querySelector('[data-lqa-urls]').value !== ''")
+        assert len(fake.held_lists) == 1
+        fake.rows = [new, old]
+        page.click("[data-lqa-go]")
+        _settle(page, f"{RESULT}.includes('MAR-5')")
+        # the old list answer (only the finished request) arrives after the send answer
+        fake.held_lists[0].fulfill(content_type="application/json", body=json.dumps({"requests": [old]}))
+        page.wait_for_timeout(300)
+        assert "MAR-5" in page.evaluate(RESULT) and page.locator("[data-lqa-go]").is_disabled()
+        before = fake.count(old["request_id"])
+        page.clock.run_for(60000)
+        page.wait_for_timeout(100)
+        _until(page, lambda: fake.count(RID) >= 4)
+        assert fake.count(old["request_id"]) == before and fake.count(RID) >= 4
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("how", ["close", "detach"])
+def test_tick_stops_on_close_and_detach_acl3081(how):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0,
+                                            body=f"<div id='builder'>{ROW}</div>")
+        page.evaluate("() => { const set = window.setInterval, clear = window.clearInterval; window.__ticks = new Set();"
+                      " window.setInterval = (f, ms) => { const id = set(f, ms); window.__ticks.add(id); return id; };"
+                      " window.clearInterval = (id) => { window.__ticks.delete(id); clear(id); }; }")
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('0:47 elapsed')")
+        assert page.evaluate("window.__ticks.size") == 1
+        page.evaluate(f"window.__box = {STEPS}")
+        if how == "close":
+            page.click("[data-lqa-close]")
+        else:
+            page.evaluate("(row) => { document.getElementById('builder').innerHTML = row;"
+                          " document.dispatchEvent(new Event('acl:builder-hydrated')); }", ROW)
+        page.clock.run_for(3000)
+        page.wait_for_timeout(50)
+        assert page.evaluate("window.__ticks.size") == 0
+        assert "0:47 elapsed" in page.evaluate("window.__box.innerText")
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("how", ["502", "abort"])
+def test_failed_list_read_says_so_in_the_steps_acl3081(how):
+    """Review F1: a failed list read must not leave the timer ticking as if n8n answered."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('0:47 elapsed')")
+        fake.list_fail = how
+        page.clock.run_for(7100)                     # :07
+        _settle(page, "%s.includes('Status not available right now')" % RESULT)
+        assert "elapsed" not in _steps_text(page)
+        page.clock.run_for(3000)                     # the tick keeps the mark
+        assert "Status not available right now" in _steps_text(page)
+        fake.list_fail = None
+        page.clock.run_for(12000)                    # :22 — a good read clears it
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        assert "Status not available" not in _steps_text(page)
+        assert not errors, errors
+        browser.close()
+
+
+def test_late_failed_list_read_after_reopening_is_ignored_acl3081():
+    """Review gap: the refresh .catch seq guard. An old read that fails after Close → Generate is ignored."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    fake.hold_list = lambda n: n == 1                # the list read on the first opening hangs
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        warnings = []
+        page.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
+        page.get_by_role("button", name="Generate").click()
+        _until(page, lambda: len(fake.held_lists) == 1)
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('0:47 elapsed')")
+        assert fake.count() == 1
+        fake.held_lists[0].abort()                   # the old read fails only now
+        page.wait_for_timeout(300)
+        assert not [w for w in warnings if "refresh failed" in w], warnings
+        assert "Status not available" not in _steps_text(page)
+        page.clock.run_for(6800)
+        page.wait_for_timeout(100)
+        assert fake.count() == 1                     # no extra read from the old refresh
+        page.clock.run_for(300)                      # :07
+        _until(page, lambda: fake.count() >= 2)
+        page.wait_for_timeout(100)
+        assert fake.count() == 2
+        assert not errors, errors
+        browser.close()
+
+
+def test_finished_duplicate_answer_is_not_undone_by_a_late_list_acl3081():
+    """Review gap: seq++ on the send answer. A finished duplicate starts no refresh of its own."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    running = _run()
+    finished = _run(status="succeeded", result_urls=["https://root.example/a"], duplicate_of_existing=True)
+    fake = Panel([running])
+    fake.posted = finished
+    fake.hold_list = lambda n: n == 1                # the list read on opening comes late
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'"
+                      " && document.querySelector('[data-lqa-urls]').value !== ''")
+        _until(page, lambda: len(fake.held_lists) == 1)
+        page.click("[data-lqa-go]")
+        _settle(page, f"{RESULT}.startsWith('Done')")
+        assert fake.lists == 1                       # the finished answer started no refresh
+        # the old list answer (the request still running) arrives after the send answer
+        fake.held_lists[0].fulfill(content_type="application/json", body=json.dumps({"requests": [running]}))
+        page.wait_for_timeout(300)
+        page.clock.run_for(20000)
+        page.wait_for_timeout(100)
+        assert page.evaluate(RESULT).startswith("Done")
+        assert fake.count() == 0
+        assert page.locator("[data-lqa-go]").is_enabled()
+        assert page.locator("[data-keitaro]").is_visible()
         assert not errors, errors
         browser.close()

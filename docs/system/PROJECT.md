@@ -45,6 +45,14 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
   may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
   is still required. The sidebar link appears only while the integration is enabled.
+  ACL-3081: while a request runs, the Generate panel and `/limited-qa` show its steps and
+  an elapsed timer with the usual range from this machine's finished requests
+  (`static/lqa_progress.js`, shared by both pages; without it they work as before). An
+  optional n8n `stage` field is shown when present (a short `[a-z0-9_]` code). Browsers
+  poll every 15 s at :07/:22/:37/:52; the server reads n8n status at most once per 10 s
+  per request (concurrent polls share one call) in its own two-thread pool, and history
+  reads run in the separate `_LQA_POOL`, never in the event loop or the shared
+  `asyncio.to_thread` pool.
   ACL-141 uses queued, labelled page dialogs in place of browser alert/confirm/prompt;
   Escape/Cancel refuse, destructive actions initially focus Cancel, and focus returns
   to the initiating control. Recoverable control errors stay inline. Forms deletion
