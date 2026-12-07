@@ -260,7 +260,8 @@ def test_start_time_shows_in_the_plan(tmp_path):
 def test_a_start_in_the_past_or_an_unknown_time_zone_is_refused_before_any_write(tmp_path):
     meta = AudienceMeta()
     out = _run(meta, _with_fields(tmp_path, start_time="2026-10-12T13:00"))        # 11:00 UTC < 12:00 UTC
-    assert out.stop_kind == "plan" and "not in the future" in out.error and meta.posts == []
+    # ACL-3044: прошедший старт сдвигается вперёд с заметкой, а не отказ.
+    assert out.error == "" and any("had passed; moved to" in w for w in out.warnings), out.error
     meta = AudienceMeta(tz=None)
     out = _run(meta, _with_fields(tmp_path, start_time="2026-10-20T10:00"))
     assert out.stop_kind == "plan" and "time zone" in out.error and meta.posts == []
@@ -719,7 +720,9 @@ def test_the_page_plan_view_shows_the_new_fields():
 def test_the_audit_input_carries_the_new_fields_to_the_rules():
     page = _page()
     audit = _extract(page, "function auditInput(slot)", "function auditLines(slot)")
-    for key in ("os:", "device:", "os_min:", "start_time:", "now: cbNowLocal()", "select[name$=\"_cta\"]"):
+    for key in ("os:", "device:", "os_min:", "start_time:",
+                # ACL-3044: «сейчас» Daily - часы кабинета, иначе часы браузера.
+                "now: (window.cbLifetime && window.cbLifetime.nowForSlot(slot)) || cbNowLocal()", "select[name$=\"_cta\"]"):
         assert key in audit, key
     ids = {r["id"] for r in pf.RULES}
     assert {"devices_consistent", "start_time_valid", "cta_allowed", "language_resolves"} <= ids

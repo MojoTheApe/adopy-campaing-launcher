@@ -45,6 +45,8 @@ function slot(idx, values = {}) {
     input('camp_' + idx + '_name', values.name || '', { classes: ['cb-name-hidden'] }),
     // без `name`: своё имя живёт только в черновике (ACL-1769)
     el('input', { classes: ['cb-name-override'], value: values.override || '' }),
+    // ACL-3085: номер копии — тоже без `name`, только в черновике
+    el('input', { classes: ['cb-copy-n'], value: values.copyN || '' }),
     input('camp_' + idx + '_ad_0_creative_type', 'Image', { type: 'radio', checked: true }),
     input('camp_' + idx + '_ad_0_creative_type', 'Video', { type: 'radio' }),
     input('camp_' + idx + '_ad_0_copy', values.copy || ''),
@@ -308,3 +310,26 @@ back = boot({ store: memoryStore({ 'acl.builder.v2': JSON.stringify(v4Draft) }),
 const r5 = back.form.querySelectorAll('.cb-slot')[0];
 assert.equal(r5._addedSets, 1, 'второй набор не создан при раскладке');
 assert.deepEqual(JSON.parse(JSON.stringify(r5._lastOpts)), { noAd: true });
+
+// ── ACL-3085: номер копии «copy N» — необязательный ключ, только непустым ──
+// Пустой номер не пишется вовсе: хеш неизменённой карточки и старых черновиков
+// не меняется (merge_keep не сочтёт их новее).
+store = memoryStore();
+t = boot({ store, slots: [{ asset: 'Alpha', name: 'SA_Alp' }, { asset: 'Alpha', name: 'SA_Alp copy 2', copyN: '2' }] });
+t.api.save();
+entry = saved(store).forms['saudi-arabia|DQ438'];
+assert.ok(!('copy_n' in entry.campaigns[0].fields), 'пустой номер копии попал в черновик');
+assert.equal(entry.campaigns[1].fields.copy_n, '2', 'номер копии не запомнен');
+back = boot({ store, slots: [] });
+const r6 = back.form.querySelectorAll('.cb-slot');
+assert.equal(r6[0].querySelector('.cb-copy-n').value, '', 'у оригинала появился номер копии');
+assert.equal(r6[1].querySelector('.cb-copy-n').value, '2', 'номер копии не вернулся');
+assert.ok(r6[1]._named, 'имя копии не пересобрано после восстановления');
+// Черновик без ключа (записан до ACL-3085) раскладывается без номера, и его запись — без ключа.
+store = memoryStore({ 'acl.builder.v2': JSON.stringify(v4Draft) });
+back = boot({ store, slots: [] });
+assert.equal(back.form.querySelectorAll('.cb-slot')[0].querySelector('.cb-copy-n').value, '');
+back.api.save();
+assert.ok(!('copy_n' in saved(store).forms['saudi-arabia|DQ438'].campaigns[0].fields), 'старому черновику дописан copy_n');
+// Номер копии не подхватывается как поле формы (у него нет `name`).
+assert.deepEqual(Object.keys(entry.campaigns[1].fields).filter((k) => /copy_n/.test(k)), ['copy_n'], 'номер копии записан под чужим ключом');

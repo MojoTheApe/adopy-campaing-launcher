@@ -23,6 +23,10 @@
     .request { border:1px solid var(--line); border-radius:9px; padding:13px; margin-top:10px; } .request:first-child{margin-top:0;} .request-head { display:flex; align-items:center; gap:8px; }
     .badge { border-radius:999px; padding:3px 8px; font-size:12px; font-weight:700; background:color-mix(in srgb,var(--blue) 12%,var(--card)); color:var(--blue); } .badge.succeeded{color:var(--green)} .badge.failed,.badge.mixed{color:var(--red)} .badge.paused,.badge.unknown{color:var(--amber)}
     .request small { color:var(--muted); } .request ul { padding-left:20px; margin:8px 0 0; } .request a { color:var(--blue); overflow-wrap:anywhere; } .request button { margin:9px 0 0; padding:8px 10px; }
+    /* ACL-3081: steps and timer of a running request (lqa_progress.js). */
+    .request-progress { display:flex; flex-direction:column; gap:2px; margin-top:8px; font-size:13px; } .request-progress[hidden] { display:none; }
+    .cb-lqa-step-mark { display:inline-block; width:18px; } .cb-lqa-step[data-state=todo] { color:var(--muted); } .cb-lqa-step[data-state=attention] { color:var(--red); }
+    .cb-lqa-step-note, .cb-lqa-step-detail { color:var(--muted); } .cb-lqa-step-detail { padding-left:18px; }
     .dev { display:inline-block; margin-left:8px; color:var(--amber); font-size:12px; letter-spacing:.06em; }
   </style>
 </head>
@@ -60,6 +64,7 @@
       </section>
     </div>
   </main>
+  <script src="/static/lqa_progress.js" defer></script>
   <script src="/static/limited_qa.js" defer></script>
 </body>
 </html>

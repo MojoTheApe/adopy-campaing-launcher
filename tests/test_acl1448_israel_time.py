@@ -178,9 +178,11 @@ def test_a_time_in_the_israeli_dst_gap_is_refused_naming_israel(tmp_path):
 
 def test_start_in_the_past_is_judged_in_absolute_time_of_israel(tmp_path, monkeypatch):
     monkeypatch.delenv("ACL_TEAM_TIMEZONE", raising=False)
-    # NOW = 12.10.2026 12:00 UTC = 15:00 в Израиле: вчерашний день - отказ, 16:00 сегодня - как есть.
-    past = _life(tmp_path, start="2026-10-11T14:00", end="2026-10-20T09:00")
-    assert "Israel time" in _creator(ZoneMeta()).plan_only(_plan(past)).error
+    # NOW = 12.10.2026 12:00 UTC = 15:00 в Израиле: вчерашний день - сдвиг на 15:15 (ACL-3044), 16:00 сегодня - как есть.
+    past = _plan(_life(tmp_path, start="2026-10-11T14:00", end="2026-10-20T09:00"))
+    out = _creator(ZoneMeta()).plan_only(past)
+    assert out.error == "" and past.ad_sets[0].start_time == "2026-10-12T15:15"
+    assert any("2026-10-11 14:00 (Israel time) had passed" in w for w in out.warnings), out.warnings
     ok = _life(tmp_path, start="2026-10-12T16:00", end="2026-10-20T09:00")
     assert _creator(ZoneMeta()).plan_only(_plan(ok)).error == ""
 
@@ -196,15 +198,14 @@ def test_a_passed_start_of_today_is_moved_forward_not_refused(tmp_path, monkeypa
     assert creator.start_iso(plan.ad_sets[0]) == "2026-10-12T15:15:00+0300"
 
 
-def test_daily_start_of_today_in_the_past_is_still_refused(tmp_path):
-    # Daily (пояс кабинета, без time_zone) не сдвигается: прежнее поведение.
-    from datetime import timezone as _tz
+def test_daily_start_of_today_in_the_past_is_moved(tmp_path):
+    # ACL-3044: Daily (пояс кабинета New York, без time_zone) тоже сдвигается: NOW 12:00 UTC = 08:00 New York.
     creator = _creator(ZoneMeta())
-    plan = _plan(_life(tmp_path, start="2026-10-12T14:00", end="2026-10-20T00:00"))
+    plan = _plan(_life(tmp_path, start="2026-10-12T07:00", end="2026-10-20T00:00"))
     plan.ad_sets[0].time_zone = ""
     plan.ad_sets[0].end_time = ""
-    creator._move_passed_start_of_today(plan.ad_sets[0])
-    assert plan.ad_sets[0].start_time == "2026-10-12T14:00"
+    creator._move_passed_start(plan.ad_sets[0])
+    assert plan.ad_sets[0].start_time == "2026-10-12T08:15"
 
 
 def test_the_env_override_sets_the_zone_of_the_plan(tmp_path, monkeypatch):
@@ -614,8 +615,9 @@ def test_the_preview_follows_the_budget_as_it_is_typed():
 
 
 def test_start_in_the_past_is_compared_by_the_absolute_time_of_israel(lt):
+    # ACL-3044: прошедший первый день не проблема карточки (Publish сдвигает старт; warning даёт start_time_valid).
     lt.evaluate("document.querySelector('[name$=\"_start_time\"]').value = '2020-01-01T10:00'")
-    assert any("Israel time" in p["text"] for p in lt.evaluate("cbLifetime.problems(document.getElementById('slot'))"))
+    assert not any(p["id"] == "lt_past" for p in lt.evaluate("cbLifetime.problems(document.getElementById('slot'))"))
     lt.evaluate("document.querySelector('[name$=\"_start_time\"]').value = '2999-01-01T10:00'")
     assert not any(p["id"] == "lt_past" for p in lt.evaluate("cbLifetime.problems(document.getElementById('slot'))"))
 

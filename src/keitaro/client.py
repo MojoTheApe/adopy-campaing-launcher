@@ -119,13 +119,36 @@ def manager(requester_id: Any) -> dict[str, Any]:
     return {"id": key, **MANAGERS[key]}
 
 
+_ALIAS_RE = re.compile(r"[A-Za-z0-9_]{2,60}")
+_CODE_SPLIT_RE = re.compile(r"\s+[-–—]\s+")
+
+
+def _alias_text(value: str) -> str:
+    """The pre-ACL-3083 rule without the check: no spaces, one leading "facebook" removed."""
+    text = "".join(value.split())
+    return text[8:] if text[:8].lower() == "facebook" else text
+
+
 def alias_for(account: Any) -> str:
-    text = "".join(str(account or "").split())
-    if text[:8].lower() == "facebook":
-        text = text[8:]
-    if not re.fullmatch(r"[A-Za-z0-9_]{2,60}", text):
+    """Facebook<account>; ACL-3083: "<code> - <name>" gives Facebook<code>, a bad name gets a named error."""
+    label = " ".join(str(account or "").split())
+    if not label:
         raise ValidationError("Facebook account is required to build the tracking link.")
-    return "Facebook" + text
+    text = _alias_text(label)
+    if _ALIAS_RE.fullmatch(text):
+        return "Facebook" + text  # every alias that worked before ACL-3083, unchanged
+    parts = _CODE_SPLIT_RE.split(label, maxsplit=1)
+    if len(parts) == 2:
+        code = _alias_text(parts[0])
+        if _ALIAS_RE.fullmatch(code):
+            return "Facebook" + code
+        problem = 'the code before " - " must be 2 to 60 letters, digits or _'
+    elif re.search(r"[^A-Za-z0-9_]", text):
+        problem = 'only letters, digits and _ are allowed (or use "<code> - <name>")'
+    else:
+        problem = 'it must be 2 to 60 characters without spaces and the "Facebook" prefix'
+    shown = label if len(label) <= 100 else label[:100] + "…"
+    raise ValidationError(f'Facebook account "{shown}" can\'t be used for the Keitaro alias: {problem}.')
 
 
 def offer_url(landing_url: Any, account: Any, requester_id: Any) -> str:
