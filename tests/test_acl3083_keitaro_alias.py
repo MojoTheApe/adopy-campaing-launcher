@@ -31,12 +31,10 @@ def _alias_before_3083(account):
     return "Facebook" + text
 
 
-TODAY = {  # label -> its alias today
+TODAY = {  # labels whose alias did not change: label -> its alias today
     "Doc533": "FacebookDoc533", "Doc19": "FacebookDoc19", "facebookdoc1": "Facebookdoc1",
     "MKTOBFLJ95": "FacebookMKTOBFLJ95", "FacebookMKTOBFLJ95": "FacebookMKTOBFLJ95",
     "FacebookMKTOBFM034": "FacebookMKTOBFM034", "MKTOBFM034": "FacebookMKTOBFM034",
-    "KLD_BFM_060": "FacebookKLD_BFM_060", "KLD_BFL_B96": "FacebookKLD_BFL_B96",
-    "FacebookMKTOBFLB98 SV Ait": "FacebookMKTOBFLB98SVAit",
     "Facebook_1234_00000000000000": "Facebook_1234_00000000000000",
     "1234_00000000000000": "Facebook1234_00000000000000", "Facebook Doc659": "FacebookDoc659",
     "x" * 60: "Facebook" + "x" * 60, "Facebook" + "y" * 60: "Facebook" + "y" * 60,
@@ -50,8 +48,40 @@ def test_labels_that_work_today_keep_their_alias(label, expected):
     assert k.alias_for(stored) == _alias_before_3083(stored)
 
 
+CHANGED_BY_3101 = {  # ACL-3101: label -> (old alias, new alias = the BI account name)
+    "KLD_BFM_060": ("FacebookKLD_BFM_060", "FacebookMKTOBFM060"),
+    "KLD_BFL_B96": ("FacebookKLD_BFL_B96", "FacebookMKTOBFLB96"),
+    "FacebookMKTOBFLB98 SV Ait": ("FacebookMKTOBFLB98SVAit", "FacebookMKTOBFLB98"),
+}
+
+
+@pytest.mark.parametrize("label, aliases", CHANGED_BY_3101.items())
+def test_labels_changed_by_3101_get_the_bi_name(label, aliases):
+    old, new = aliases
+    assert _alias_before_3083(label) == old
+    assert k.alias_for(label) == new
+    assert k.alias_for(limited_qa._normalize_account(label)) == new
+
+
+_TAIL = re.compile(r"^[A-Za-z0-9]+( [A-Za-z0-9]+)*$")
+
+
+def _expected_3101(label):
+    """ACL-3101 reference for non-rule labels: a letters/digits tail after the code is dropped."""
+    text = " ".join(str(label or "").split())
+    rest = re.sub(r"^facebook\s+", "", text, flags=re.I)
+    if " " in rest:
+        head, tail = rest.split(" ", 1)
+        code = k._alias_text(head)
+        # N1 (owner: «да, добавляй защиту»): only a code with a digit drops its tail
+        if _TAIL.fullmatch(tail) and re.fullmatch(r"[A-Za-z0-9_]{2,60}", code) and re.search(r"[0-9]", code):
+            return "Facebook" + code
+    return _alias_before_3083(label)  # may raise ValidationError, as today
+
+
 def test_random_labels_never_change_an_alias_that_works_today():
-    """Any input the old rule accepts keeps its alias byte for byte; a refused input never gets the old text back."""
+    """Any input the old rule accepts keeps its alias byte for byte (ACL-3101: or drops a letters/digits tail);
+    a refused input never gets the old text back."""
     import random
     rng = random.Random(3083)
     alphabet = "aZ09_ -–—\t#/." + "Facebook"
@@ -60,7 +90,7 @@ def test_random_labels_never_change_an_alias_that_works_today():
         if rng.random() < 0.3:
             label = rng.choice(["Facebook", "facebook ", "FACEBOOK_", "é", "Д"]) + label
         try:
-            before = _alias_before_3083(label)
+            before = _expected_3101(label)  # ACL-3101: the alphabet has no rule names (no l/d/m/t)
         except k.ValidationError:
             before = None
         if before is not None:

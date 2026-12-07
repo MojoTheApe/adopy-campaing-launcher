@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def _snapshot() -> list[list[str]]:
     else:
         try:
             rules = _parse(json.loads(_RULES_PATH.read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
             _LOG.warning("account_name_rules.json ignored: %s", exc)
             rules = []
     _CACHE["stamp"], _CACHE["rules"] = stamp, rules
@@ -81,7 +82,7 @@ def rules_status() -> dict:
         rules = _parse(json.loads(_RULES_PATH.read_text(encoding="utf-8")))
     except FileNotFoundError:
         out["error"] = "config/account_name_rules.json is missing - reinstall or update ACL"
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         out["error"] = f"config/account_name_rules.json cannot be loaded: {exc}"
     else:
         out.update(ok=True, rules=len(rules))
@@ -95,8 +96,12 @@ def _first_word(name) -> str:
 
 def rule_split(name) -> tuple[int, str] | None:
     """(номер правила, id-суффикс в нижнем регистре), если имя подпадает под правило."""
+    return _split_in(_snapshot(), name)
+
+
+def _split_in(rules: list[list[str]], name) -> tuple[int, str] | None:
     word = _first_word(name).casefold()
-    for idx, prefixes in enumerate(_snapshot()):
+    for idx, prefixes in enumerate(rules):
         # самый длинный префикс первым
         for p in sorted((x.casefold() for x in prefixes), key=len, reverse=True):
             if word.startswith(p) and len(word) > len(p):
@@ -159,3 +164,36 @@ def rule_prefixes(name) -> list[str]:
     """ACL-3052: все префиксы правила, под которое подпадает имя ([] — вне правил)."""
     hit = rule_split(name)
     return list(_snapshot()[hit[0]]) if hit else []
+
+
+_FACEBOOK_LEAD = re.compile(r"^facebook[\s:_-]*", re.IGNORECASE)
+
+
+def bi_name(name) -> str:
+    """ACL-3101: the account's BI name under an explicit rule ("KLD_BFM_080 Chile" → "FacebookMKTOBFM080"), or "".
+
+    The tail after the first word is ignored; a bare rule prefix takes the next word as its id
+    ("KLD_BFM_ 080" → "FacebookMKTOBFM080"). No rule, no rules file or no `Facebook…` prefix in the rule → "".
+    Never raises: Keitaro link creation falls back to its own alias.
+    """
+    text = " ".join(("" if name is None else str(name)).split())
+    words = _FACEBOOK_LEAD.sub("", text, count=1).split()
+    if not words:
+        return ""
+    try:
+        rules = _snapshot()  # one snapshot for the match and the prefix
+    except Exception as exc:  # e.g. RecursionError from a deeply nested file; links keep the old alias
+        _LOG.warning("account_name_rules.json unreadable for the Keitaro alias: %r", exc)
+        return ""
+    word = words[0]
+    bare = {p.casefold() for prefixes in rules for p in prefixes}
+    if len(words) > 1 and (word.casefold() in bare or "facebook" + word.casefold() in bare):
+        word += words[1]  # "KLD_BFM_ 080": the id follows the bare prefix after a space
+    if not word.isascii():  # casefold() would turn "ß"/"ſ"/"K" into ASCII letters
+        return ""
+    hit = _split_in(rules, word) or _split_in(rules, "Facebook" + word)
+    if not hit:
+        return ""
+    idx, suffix = hit
+    prefix = next((p for p in rules[idx] if p.casefold().startswith("facebook")), "")
+    return prefix + suffix.upper() if prefix else ""
