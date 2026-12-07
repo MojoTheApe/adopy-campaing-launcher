@@ -103,6 +103,7 @@ PLAN_CHECK_TEXT: dict[str, str] = {"accepted": "Meta accepted the plan", "meta":
 
 _TOPIC_OF = {
     "account_active": "account",
+    "account_identity": "account",
     "page_ok": "account",
     "pixel_ok": "account",
     "form_active": "destination",
@@ -158,6 +159,10 @@ def _r(rid: str, label: str, severity: str, side: str, hint: str, *, sel: str = 
 RULES: list[dict[str, Any]] = [
     _r("account_active", "Ad account is active", ERROR, "server",
        "the profile has no access to the ad account, or the account is not active: check the Accounts page"),
+    # ACL-3075: one account under two names (explicit name rule) whose map rows name different ad accounts.
+    _r("account_identity", "One ad account in the account map", ERROR, "server",
+       "this account is in the account map under two names with different ad accounts: keep one ad account "
+       "in both rows (Accounts page), then run Check plan again"),
     _r("page_ok", "Facebook Page", ERROR, "server",
        "choose a Facebook Page in this campaign or use Automatic; Refresh pages to retry loading"),
     _r("instagram_identity", "Instagram account of the Page", ERROR, "server",
@@ -768,6 +773,8 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
     # ACL-3043: ограниченный / на проверке / неизвестный статус - предупреждение; закрытый сюда не доходит.
     status_note = getattr(facts, "status_note", "") or ""
     put("account_active", WARNING if status_note else OK, status_note)
+    # ACL-3075: the account map's verdict (warning or error) is set by publish_api, not here.
+    put("account_identity", OK)
     guarded("page_ok", lambda: (cr.resolve_page(plan, facts), creator.check_profile_page(plan),
                                 put("page_ok", WARNING if cr.needs_manual_page(plan) else OK,
                                     cr.MANUAL_PAGE_NOTICE if cr.needs_manual_page(plan) else "")))
