@@ -135,7 +135,7 @@ def alias_for(account: Any) -> str:
     """Facebook<account>; ACL-3083: "<code> - <name>" gives Facebook<code>, a bad name gets a named error.
 
     ACL-3101: a name under an account-name rule gets its BI name (KLD_BFM_080 -> FacebookMKTOBFM080), and a
-    letters/digits tail after the code is dropped ("Doc533 EC" -> FacebookDoc533)."""
+    letters/digits tail after a code with a digit is dropped ("Doc533 EC" -> FacebookDoc533, "Main 1" stays)."""
     label = " ".join(str(account or "").split())
     if not label:
         raise ValidationError("Facebook account is required to build the tracking link.")
@@ -157,7 +157,8 @@ def _plain_alias(label: str) -> str:
     if " " in rest:  # ACL-3101: "Doc533 EC" -> FacebookDoc533; "<code> - <name>" and other tails go on below
         head, tail = rest.split(" ", 1)
         code = _alias_text(head)
-        if _TAIL_RE.fullmatch(tail) and _ALIAS_RE.fullmatch(code):
+        # owner (N1): only a code with a digit drops its tail, so "Main 1" and "Main 2" stay two aliases
+        if _TAIL_RE.fullmatch(tail) and _ALIAS_RE.fullmatch(code) and re.search(r"[0-9]", code):
             return "Facebook" + code
     text = _alias_text(label)
     if _ALIAS_RE.fullmatch(text):

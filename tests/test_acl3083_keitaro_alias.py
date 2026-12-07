@@ -73,7 +73,8 @@ def _expected_3101(label):
     if " " in rest:
         head, tail = rest.split(" ", 1)
         code = k._alias_text(head)
-        if _TAIL.fullmatch(tail) and re.fullmatch(r"[A-Za-z0-9_]{2,60}", code):
+        # N1 (owner: «да, добавляй защиту»): only a code with a digit drops its tail
+        if _TAIL.fullmatch(tail) and re.fullmatch(r"[A-Za-z0-9_]{2,60}", code) and re.search(r"[0-9]", code):
             return "Facebook" + code
     return _alias_before_3083(label)  # may raise ValidationError, as today
 

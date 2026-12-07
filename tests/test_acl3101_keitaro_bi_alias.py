@@ -106,7 +106,9 @@ ALIAS.update({  # [Q1-A] a rule name drops any tail, before the ACL-3083 "<code>
     "KLD_BFM_080 / Jane": "FacebookMKTOBFM080", "Facebook_KLD_BFM_080": "FacebookMKTOBFM080",
     "Facebook: KLD_BFM_080": "FacebookMKTOBFM080", "KLD_BFM_080\tChile": "FacebookMKTOBFM080",
     "a xyz": "Facebookaxyz",  # step 4: a one-letter code keeps today's glued alias
-    "KLD BFM 080": "FacebookKLD", "Facebook Ads 1": "FacebookAds",  # [Q2-A] accepted: the first word is the code
+    # N1 (owner): a tail is dropped only after a code with a digit, so different accounts never share one alias
+    "KLD BFM 080": "FacebookKLDBFM080", "Facebook Ads 1": "FacebookAds1", "Main 1": "FacebookMain1",
+    "Main 2": "FacebookMain2", "Main EC": "FacebookMainEC", "Doc533 EC": "FacebookDoc533",
 })
 
 
@@ -201,7 +203,8 @@ def _expected_3101(label):
     if " " in rest:
         head, tail = rest.split(" ", 1)
         code = k._alias_text(head)
-        if _TAIL.fullmatch(tail) and re.fullmatch(r"[A-Za-z0-9_]{2,60}", code):
+        # N1 (owner: «да, добавляй защиту»): only a code with a digit drops its tail
+        if _TAIL.fullmatch(tail) and re.fullmatch(r"[A-Za-z0-9_]{2,60}", code) and re.search(r"[0-9]", code):
             return "Facebook" + code
     return _alias_before_3101(label)
 
@@ -403,3 +406,9 @@ def test_a_rule_without_a_facebook_prefix_keeps_todays_alias(rules_at, tmp_path)
     path.write_text(json.dumps({"rules": [{"prefixes": ["KLD_BFM_", "MKTOBFM"]}]}), encoding="utf-8")
     rules_at(path)
     assert k.alias_for("KLD_BFM_080") == "FacebookKLD_BFM_080"
+
+
+def test_codes_without_a_digit_keep_their_tail_so_accounts_stay_apart():
+    """N1, owner: «да, добавляй защиту» — `Main 1` and `Main 2` are two accounts, not one `FacebookMain`."""
+    assert k.alias_for("Main 1") != k.alias_for("Main 2")
+    assert k.alias_for("FacebookDQ365 EC") == k.alias_for("DQ365") == "FacebookDQ365"
