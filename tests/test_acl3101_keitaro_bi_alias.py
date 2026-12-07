@@ -61,7 +61,8 @@ def test_bi_name(name, expected):
     assert names.bi_name(name) == expected
 
 
-@pytest.mark.parametrize("payload", [None, "not json {", '{"rules": [{"prefixes": ["KLD_BFM_"]}]}'])
+@pytest.mark.parametrize("payload", [None, "not json {", '{"rules": [{"prefixes": ["KLD_BFM_"]}]}'],
+                         ids=["missing", "broken-json", "one-prefix-rule-is-invalid"])
 def test_bi_name_without_rules_is_empty_and_never_raises(rules_at, tmp_path, payload):
     path = tmp_path / "rules.json"
     if payload is not None:
@@ -91,6 +92,13 @@ def test_bi_name_takes_the_first_facebook_prefix_in_file_order(rules_at, tmp_pat
 
 ALIAS = {name: bi for name, bi in BI_NAME.items() if bi}
 ALIAS.update({"Doc659 - Jane Roe": "FacebookDoc659", "Doc533": "FacebookDoc533", "MKTOBFM034": "FacebookMKTOBFM034"})
+ALIAS.update({  # [Q1-A] a rule name drops any tail, before the ACL-3083 "<code> - <name>" split
+    "KLD_BFM_080 - Jane Roe": "FacebookMKTOBFM080", "FacebookMKTOBFM080 - Chile": "FacebookMKTOBFM080",
+    "KLD_BFM_080 / Jane": "FacebookMKTOBFM080", "Facebook_KLD_BFM_080": "FacebookMKTOBFM080",
+    "Facebook: KLD_BFM_080": "FacebookMKTOBFM080", "KLD_BFM_080	Chile": "FacebookMKTOBFM080",
+    "a xyz": "Facebookaxyz",  # step 4: a one-letter code keeps today's glued alias
+    "KLD BFM 080": "FacebookKLD", "Facebook Ads 1": "FacebookAds",  # [Q2-A] accepted: the first word is the code
+})
 
 
 @pytest.mark.parametrize("label, expected", ALIAS.items())
@@ -177,8 +185,21 @@ def _alias_before_3101(label):
     raise k.ValidationError("refused")
 
 
+def _expected_3101(label):
+    """Plan reference for non-rule labels: a letters/digits tail after the code is dropped."""
+    text = " ".join(str(label or "").split())
+    rest = re.sub(r"^facebook\s+", "", text, flags=re.I)
+    if " " in rest:
+        head, tail = rest.split(" ", 1)
+        code = k._alias_text(head)
+        if _TAIL.fullmatch(tail) and re.fullmatch(r"[A-Za-z0-9_]{2,60}", code):
+            return "Facebook" + code
+    return _alias_before_3101(label)
+
+
 def test_alias_never_raises_for_a_label_accepted_before():
-    """R1: a label accepted before ACL-3101 is still accepted; a refused one never says "is required"."""
+    """R1: only rule names and letters/digits tails change; an accepted label stays accepted; a refused one
+    never says "is required"."""
     rng = random.Random(3101)
     alphabet = "KLDBFMTO_kldbfmto0189 -–#." + "Facebook"
     for _ in range(5000):
@@ -190,6 +211,16 @@ def test_alias_never_raises_for_a_label_accepted_before():
             accepted = True
         except k.ValidationError:
             accepted = False
+        bi = names.bi_name(label)
+        if bi and re.fullmatch(r"[A-Za-z0-9_]{2,60}", bi[8:]):
+            assert k.alias_for(label) == bi, label  # only rule names change...
+            continue
+        try:
+            expected = _expected_3101(label)  # ...and letters/digits tails
+        except k.ValidationError:
+            expected = None
+        if expected is not None:
+            assert k.alias_for(label) == expected, label
         if accepted:
             alias = k.alias_for(label)
             assert re.fullmatch(r"Facebook[A-Za-z0-9_]{2,60}", alias), label
