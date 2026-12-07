@@ -53,6 +53,17 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   per request (concurrent polls share one call) in its own two-thread pool, and history
   reads run in the separate `_LQA_POOL`, never in the event loop or the shared
   `asyncio.to_thread` pool.
+  ACL-3100: the body sent to n8n carries `facebook_account` as the BI account name
+  (`limited_qa.n8n_account_name`: a name under `config/account_name_rules.json` becomes its
+  `Facebook…` name without "Facebook" and without the country/asset tail; `<code> - <name>`
+  becomes `<code>`; anything else, and every name when the rules file is missing, is sent as
+  before). The record's top-level `facebook_account` stays the dashboard label (busy guard,
+  the panel's own-request filter, Keitaro alias); `record["payload"]` is exactly what was
+  sent, and Retry resends it unchanged with the same `idempotency_key` (`acm-dev:<request_id>`).
+  n8n's `jira_issue_url` is kept only for `https://<site>.atlassian.net/browse/<jira_issue_key>`
+  (checked on merge and again in every answer); `jira_status` (≤ 60 chars), `error` and
+  per-item `result_items[i].error`/`reason` (≤ 300 chars) are plain text. Finished requests show
+  "Jira: KEY · status", the reasons, or a "no reason given" line naming the Jira task.
   ACL-141 uses queued, labelled page dialogs in place of browser alert/confirm/prompt;
   Escape/Cancel refuse, destructive actions initially focus Cancel, and focus returns
   to the initiating control. Recoverable control errors stay inline. Forms deletion
