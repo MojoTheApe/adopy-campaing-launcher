@@ -108,6 +108,7 @@ def test_running_request_without_steps_shows_the_jira_line(scripts):
 
 
 @pytest.mark.parametrize("url", [None, "javascript:alert(1)", "https://evil.example/browse/MAR-49625",
+                                 "http://example.atlassian.net/browse/MAR-49625",
                                  "http://example.atlassian.net/browse/MAR-49625"])
 def test_jira_key_without_a_safe_link_is_plain_text(url):
     sync_api = pytest.importorskip("playwright.sync_api")
@@ -207,6 +208,7 @@ def test_page_shows_reasons_and_never_html(monkeypatch):
 
 
 @pytest.mark.parametrize("url", [None, "javascript:alert(1)", "https://evil.example/browse/MAR-49625",
+                                 "http://example.atlassian.net/browse/MAR-49625",
                                  'https://example.atlassian.net/browse/MAR-49625" onmouseover="x'])
 def test_page_jira_key_without_a_safe_link_is_plain_text(monkeypatch, url):
     row = _page_failed(jira_issue_url=url)
@@ -278,5 +280,80 @@ def test_page_running_request_has_one_jira_link(monkeypatch):
         assert "Jira: MAR-9 · In Progress" in page.evaluate(LIST)
         assert len(_page_links(page)) == 1
         assert not errors, errors
+    finally:
+        close()
+
+
+# ── review round 2 (F2, N2, N3) ─────────────────────────────────────────────────────────────────
+
+SOURCE_REASONS = [{"index": 0, "url": None, "state": "failed", "error": "Source blocked"},
+                  {"index": 1, "url": None, "state": "failed"}]
+
+
+def test_source_reasons_are_not_followed_by_the_no_reason_line():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [_failed(result_items=SOURCE_REASONS)])
+        _settle(page, f"{RESULT}.startsWith('Failed')")
+        text = page.evaluate(RESULT)
+        assert "Not created for source #1: Source blocked" in text and "Not created for source #2" in text
+        assert "did not give a reason" not in text
+        assert "Jira: MAR-49625 · In Progress" in text
+        assert not errors, errors
+        browser.close()
+
+
+def test_page_source_reasons_are_not_followed_by_the_no_reason_line(monkeypatch):
+    row = _page_failed(result_items=SOURCE_REASONS)
+    page, _state, errors, close = _standalone(monkeypatch, lambda: [row], t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Failed')")
+        text = page.evaluate(LIST)
+        assert "Not created for source #1: Source blocked" in text and "Not created for source #2" in text
+        assert "did not give a reason" not in text
+        assert "Jira: MAR-49625 · In Progress" in text
+        assert not errors, errors
+    finally:
+        close()
+
+
+ODD_INDEXES = [{"index": True, "url": None, "state": "failed", "error": "A"},
+               {"index": None, "url": None, "state": "failed", "error": "B"},
+               {"index": "", "url": None, "state": "failed", "error": "C"},
+               {"index": "7", "url": None, "state": "failed", "error": "D"}]
+
+
+def test_non_number_indexes_use_the_position():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [_failed(result_items=ODD_INDEXES)])
+        _settle(page, f"{RESULT}.startsWith('Failed')")
+        text = page.evaluate(RESULT)
+        for no, reason in ((1, "A"), (2, "B"), (3, "C"), (4, "D")):
+            assert f"Not created for source #{no}: {reason}" in text
+        assert not errors, errors
+        browser.close()
+
+
+def test_page_non_number_indexes_use_the_position(monkeypatch):
+    row = _page_failed(result_items=ODD_INDEXES)
+    page, _state, errors, close = _standalone(monkeypatch, lambda: [row], t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Failed')")
+        text = page.evaluate(LIST)
+        for no, reason in ((1, "A"), (2, "B"), (3, "C"), (4, "D")):
+            assert f"Not created for source #{no}: {reason}" in text
+        assert not errors, errors
+    finally:
+        close()
+
+
+def test_page_running_request_with_broken_steps_links_jira_in_the_header(monkeypatch):
+    url = ATLASSIAN.replace("49625", "9")
+    row = _page_rows(PAGE_T0, jira_issue_key="MAR-9", jira_issue_url=url, jira_status="In Progress")
+    page, _state, errors, close = _standalone(monkeypatch, lambda: [row], module="broken", t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Jira: MAR-9')")
+        assert _page_links(page) == [["MAR-9", url, "_blank", "noopener noreferrer"]]
     finally:
         close()

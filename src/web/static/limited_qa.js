@@ -135,11 +135,13 @@
       // ACL-3100: n8n's reason per source and overall; a failure without one says where to look.
       var failedItems = (Array.isArray(row.result_items) ? row.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
       var items = failedItems.length ? '<ul class="item-errors">' + failedItems.map(function (i) {
-        var n = Number(i.index);
-        var no = Number.isInteger(n) && n >= 0 ? n + 1 : row.result_items.indexOf(i) + 1;
+        var n = i.index;
+        var no = typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n + 1 : row.result_items.indexOf(i) + 1;
         return '<li class="error">Not created for source #' + esc(no) + (text(i.error) ? ': ' + esc(text(i.error)) : '') + '</li>';
       }).join('') + '</ul>' : '';
-      var reason = text(row.error) || (row.status === 'failed' ? noReason(row) : '');
+      // A failure with no reason at all says where to look; per-source reasons already explain it.
+      var itemReason = failedItems.some(function (i) { return text(i.error); });
+      var reason = text(row.error) || (row.status === 'failed' && !itemReason ? noReason(row) : '');
       var err = items + (reason ? '<p class="error">' + esc(reason) + '</p>' : '');
       return '<article class="request" data-id="' + esc(row.request_id) + '">' +
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
@@ -147,7 +149,17 @@
         '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_id ? ' · ' + esc(row.requester_id) : '') + '</small>' +
         output + err + retry + '</article>';
     }).join('');
-    if (withProgress) { paintProgress(); syncTick(); }
+    if (withProgress) { paintProgress(); linkUnpainted(); syncTick(); }
+  }
+  // Review N3: an active row whose steps could not be drawn gets the Jira link back in its header.
+  function linkUnpainted() {
+    list.querySelectorAll('[data-progress]').forEach(function (node) {
+      if (!node.hidden && node.childNodes.length) return;
+      var id = node.getAttribute('data-progress');
+      var row = shown.filter(function (r) { return r.request_id === id; })[0];
+      var head = node.parentNode && node.parentNode.querySelector('[data-jira]');
+      if (row && head) head.innerHTML = jiraHtml(row, true);
+    });
   }
 
   function loadRows() {

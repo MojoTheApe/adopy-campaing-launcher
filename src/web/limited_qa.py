@@ -608,6 +608,8 @@ def _reason(value: Any, where: str, rid: Any) -> str | None:
     shown (it could carry markup or objects) and is logged, so the reason is not lost silently."""
     if isinstance(value, dict) and isinstance(value.get("message"), str):
         value = value["message"]
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)  # review N4: an HTTP-like code such as 404 is still a reason
     text = _short_text(value, REASON_MAX)
     if text is None and value not in (None, ""):
         _LOG.warning("Limited_QA %s: n8n %s is not text (%s %.120r); not shown",

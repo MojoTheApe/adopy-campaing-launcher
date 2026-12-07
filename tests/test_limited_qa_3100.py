@@ -10,6 +10,7 @@ No test here can reach the network: every ``requests`` call raises (R7).
 """
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -237,6 +238,23 @@ def test_the_body_carries_the_idempotency_key_and_retry_resends_it_unchanged(api
     assert _history()[rid]["facebook_account"] == "Doc659 - Jane Roe"
 
 
+def test_retry_twice_keeps_the_stored_body_byte_identical(api):
+    """Review N5: two ambiguous Retries resend the same body and never rewrite the stored one."""
+    stub, client = api
+    stub.ambiguous = 2  # the submit and the first Retry get no answer, the second Retry does
+    first = client.post("/api/limited-qa/requests", json=submission(facebook_account="KLD_BFM_ 080"))
+    rid = first.json()["request_id"]
+    stored = json.dumps(_history()[rid]["payload"], sort_keys=True)
+    assert client.post(f"/api/limited-qa/requests/{rid}/retry", json={}).status_code == 502
+    assert _history()[rid]["status"] == "unknown"
+    assert json.dumps(_history()[rid]["payload"], sort_keys=True) == stored
+    assert client.post(f"/api/limited-qa/requests/{rid}/retry", json={}).status_code == 202
+    assert json.dumps(_history()[rid]["payload"], sort_keys=True) == stored
+    assert len(stub.submissions) == 3 and all(body == stub.submissions[0] for body in stub.submissions)
+    assert stub.submissions[0]["facebook_account"] == "MKTOBFM080"
+    assert stub.submissions[0]["idempotency_key"] == "acm-dev:" + rid
+
+
 def test_retry_never_rewrites_an_old_body(api):
     """An ``unknown`` request from before ACL-3100 may already be at n8n: same key, same body."""
     stub, client = api
@@ -318,7 +336,7 @@ def test_jira_status_and_reasons_are_short_texts():
     assert items[0] == {"index": 0, "state": "failed", "url": None, "reason": "  Source page not reachable  ",
                         "error": "Source page not reachable"}
     assert items[1]["error"] == "e" * 300
-    assert "error" not in items[2]
+    assert items[2]["error"] == "5"  # review N4: a numeric code is still a reason
     assert items[3] == {"index": 3, "state": "ready", "url": "https://domain.com/a"}
     assert items[4] == "not an item"
     good = limited_qa.merge_status(LOCAL, {"jira_status": " In Progress ", "error": " Boom " + "y" * 400})
@@ -392,6 +410,15 @@ def test_a_dict_reason_shows_its_message_and_other_values_are_logged(caplog):
     assert merged["error"] == "Source down"
     assert "error" not in merged["result_items"][0]
     assert "item error is not text (list" in caplog.text and LOCAL["request_id"] in caplog.text
+
+
+def test_a_numeric_reason_is_shown_as_text():
+    merged = limited_qa.merge_status(LOCAL, {"status": "failed", "error": 404,
+                                             "result_items": [{"index": 0, "state": "failed", "error": 500},
+                                                              {"index": 1, "state": "failed", "error": True}]})
+    assert merged["error"] == "404"
+    assert merged["result_items"][0]["error"] == "500"
+    assert "error" not in merged["result_items"][1]
 
 
 def test_jira_status_of_sixty_characters_is_kept():
