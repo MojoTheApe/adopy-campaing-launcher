@@ -3339,6 +3339,19 @@
       color: var(--muted); font-size: var(--adopy-text-body); line-height: 1; cursor: pointer;
     }
     .cbd-camp-drop:hover { color: var(--bad); border-color: var(--bad); }
+    /* ACL-3085: ⧉ Duplicate на каждой строке кампании — всегда видна, того же вида, что ×. */
+    .cbd-camp-dup {
+      flex-shrink: 0; padding: 0 0.2rem;
+      background: none; border: 1px solid transparent; border-radius: 3px;
+      color: var(--muted); font-size: var(--adopy-text-body); line-height: 1; cursor: pointer;
+    }
+    .cbd-camp-dup:hover { color: var(--accent); border-color: var(--accent); }
+    .cbd-camp-drop, .cbd-camp-dup {
+      box-sizing: border-box; min-width: 24px; min-height: 24px;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .cbd-camp-drop:focus-visible, .cbd-camp-dup:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+    .cbd-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .cbd-camp-body {
       padding: var(--space-sm); border-top: 1px solid var(--border);
       font-size: var(--adopy-text-sm);
@@ -3808,6 +3821,9 @@
     .cbd-camp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; }
     .cbd-root .cbd-camp-ads { font-size: var(--adopy-text-sm); }
     .cbd-camp-sub { color: var(--muted); font-size: var(--adopy-text-sm); display: flex; flex-wrap: wrap; gap: 0 var(--space-sm); }
+    /* ACL-3085: колонка ⧉/× (24px) сузила строку; длинная мета (бюджет, даты) переносится внутри себя,
+       а не вылезает за край — на Linux шрифты шире, чем на Windows. */
+    .cbd-camp-sub > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
     /* «Names only», как в дизайне: редакторы свёрнуты — остаётся одно дерево
        из имён и значков на всю ширину. Выбор кампании выходит из режима. */
     #cbd-panel[data-names-only="1"] .cbd-camp-sub { display: none; }
@@ -4191,8 +4207,13 @@
     .cbd-camp-head .cbm-grip { grid-column: 1; grid-row: 1; padding: 0; align-self: end; }
     .cbd-camp-head .cbd-tick { grid-column: 1; grid-row: 2; justify-content: center; padding: 0 0 0.3rem; align-self: start; }
     .cbd-camp-head .cbd-tick + .cbd-camp-row { grid-column: 2; grid-row: 1 / span 2; padding-left: 0.25rem; padding-right: 0.15rem; }
-    .cbd-camp-head .cbd-camp-drop { grid-column: 3; grid-row: 1 / span 2; }
-    .cbd-camp-head .cbm-moveto { position: absolute; right: 1.8rem; top: 50%; transform: translateY(-50%); background: var(--bg-elev); opacity: 0; pointer-events: none; }
+    /* ACL-3085: ⧉ и × столбиком в колонке 3 (дерево узкое — новой колонки нет). */
+    .cbd-camp-head .cbd-camp-dup { grid-column: 3; grid-row: 1; align-self: end; }
+    .cbd-camp-head .cbd-camp-drop { grid-column: 3; grid-row: 2; align-self: start; }
+    /* Колонка 3 стала 24px (область нажатия): отступы строки отдают ей эти пиксели, ширина имени почти та же. */
+    .cbd-camp-head { padding-right: 0; }
+    .cbd-camp-head .cbd-tick + .cbd-camp-row { padding-right: 0.05rem; }
+    .cbd-camp-head .cbm-moveto { position: absolute; right: calc(24px + 0.3rem); top: 50%; transform: translateY(-50%); background: var(--bg-elev); opacity: 0; pointer-events: none; }
     .cbd-camp-head .cbm-moveto:focus-visible { opacity: 1; pointer-events: auto; z-index: 2; }
     .cb-ad-row-header .cbm-moveto { margin-left: auto; }
     .cb-ad-row-header .cbm-moveto + .cb-dup-ad-btn { margin-left: 0; }
@@ -7026,6 +7047,10 @@ window.cbKeep = (function () {
        уходит на сервер ровно с теми полями, что и раньше. */
     var ov = slot.querySelector('.cb-name-override');
     if (ov) fields.name_override = ov.value;
+    /* ACL-3085: номер копии «… copy N» — тоже без `name`, и только непустым: у карточки
+       без номера (и у старых черновиков) запись та же байт в байт. */
+    var cn = slot.querySelector('.cb-copy-n');
+    if (cn && /^[1-9]\d{0,5}$/.test(cn.value)) fields.copy_n = cn.value;
     /* ACL-1443: поля Lifetime живут в черновике только у кампании с Lifetime - черновик Daily
        остаётся таким, каким был; флажок расписания не имеет `name`, поэтому едет отдельно. */
     var stash = fields.start_time;
@@ -7123,6 +7148,8 @@ window.cbKeep = (function () {
     });
     var ov = slot.querySelector('.cb-name-override');
     if (ov && typeof data.fields.name_override === 'string') ov.value = data.fields.name_override;
+    var cn = slot.querySelector('.cb-copy-n');
+    if (cn) cn.value = typeof data.fields.copy_n === 'string' && /^[1-9]\d{0,5}$/.test(data.fields.copy_n) ? data.fields.copy_n : '';
     var hint = slot.querySelector('.cb-targeting-hint');
     if (hint) hint.textContent = data.hint || '';
     if (Array.isArray(data.hints)) {
@@ -9687,11 +9714,10 @@ window.cbTree = (function () {
             budget: slotBudget(slot)
           };
         });
-        /* Сервер собирает кампании по имени: две карточки с одинаковым
-           именем станут одной кампанией с объявлениями обеих. Иногда этого
-           и хотят — скопировал, поменял креатив, получил второе
-           объявление той же кампании. Но узнавать об этом на черновике
-           поздно, поэтому говорим сразу. */
+        /* Две карточки аккаунта с одинаковым именем Check plan не пропустит
+           (ACL-1768: «Two campaigns are named …»), и кэш вердикта ключуется
+           именем. Узнавать об этом на Publish поздно, поэтому говорим сразу.
+           Копия ⧉ получает «… copy N» и двойником не становится (ACL-3085). */
         var seen = {};
         campaigns.forEach(function (c) { if (c.name) seen[c.name] = (seen[c.name] || 0) + 1; });
         campaigns.forEach(function (c) { c.twin = !!(c.name && seen[c.name] > 1); });
@@ -9762,7 +9788,7 @@ window.cbTree = (function () {
     if (built) return built;
     var r = c.slot && c.slot._drawerResult;
     if (!r) return {state: 'wait', sign: '·', why: 'Checking campaign'};
-    if (r.state === 'ok' && c.twin) return {state: 'warn', sign: '△', why: 'Same name: Publish all combines these cards into one campaign.'};
+    if (r.state === 'ok' && c.twin) return {state: 'warn', sign: '△', why: 'Same name as another campaign of this account: Check plan refuses both. Give each a distinct name.'};
     return r;
   }
 
@@ -9986,6 +10012,9 @@ window.cbTree = (function () {
       + '<span class="cbd-pf-tree" hidden></span></span>'
       + '</span>'
       + '</button>'
+      /* ACL-3085: копия кампании со всеми объявлениями — сосед строки (в кнопку строки не вложить). */
+      + '<button type="button" class="cbd-camp-dup" data-act="dup-camp" title="Duplicate this campaign with its ads"'
+      + ' aria-label="' + aclEscHtml('Duplicate ' + (c.name || 'untitled campaign') + ' with its ads') + '">⧉</button>'
       + '<button type="button" class="cbd-camp-drop" data-act="drop"'
       + ' title="Remove this campaign" aria-label="Remove this campaign">×</button>'
       + '</div>'
@@ -10041,6 +10070,7 @@ window.cbTree = (function () {
     /* ACL-1345: пока тащат карточку, дерево не перерисовывается (опрос сборки
        каждые 3 с убил бы перетаскивание); перерисовка - после dragend. */
     if (window.cbMove && window.cbMove.dragging()) { window.cbMove.deferPaint(); return; }
+    railFocusMoved();
     // Structural changes can repaint after the user has already started typing.
     var focused = document.activeElement;
     var keepFocus = focused && (host.contains(focused) || connectHost.contains(focused));
@@ -10141,6 +10171,69 @@ window.cbTree = (function () {
       }
       cbdPlaceDropdowns();
     }
+    refocusRail();
+  }
+
+  /* ── ⧉ в строке рейла (ACL-3085) ─────────────────────────────────────
+     Копия — тот же cbDuplicateSlot, что у кнопки в карточке и «Copy to…».
+     Строка при этом не раскрывается и не отмечается; раскрытая кампания
+     остаётся раскрытой. Копия в форме добавляет второй paint() через
+     наблюдатель (~120 мс), и он снимает фокус — поэтому фокус на ⧉
+     оригинала возвращается после каждой перерисовки в течение секунды,
+     пока его никто не перевёл сам. */
+  var railFocus = null, lastDup = { id: '', at: 0 };
+  /* Фокус перевёл сам человек (Tab к другой кнопке, поле) — больше не трогаем.
+     Проверяется ДО перерисовки: после неё узел, где он стоял, уже снят. */
+  function railFocusMoved() {
+    if (!railFocus) return;
+    var a = document.activeElement;
+    var mine = a && a.classList && a.classList.contains('cbd-camp-dup')
+      && a.closest('.cbd-camp') && a.closest('.cbd-camp').dataset.camp === railFocus.camp;
+    if (a && a !== document.body && a.isConnected && !mine) railFocus = null;
+  }
+  function refocusRail() {
+    if (!railFocus) return;
+    if (Date.now() > railFocus.until) { railFocus = null; return; }
+    railFocusMoved();
+    if (!railFocus) return;
+    var a = document.activeElement;
+    var b = body.querySelector('.cbd-camp[data-camp="' + CSS.escape(railFocus.camp) + '"] .cbd-camp-dup');
+    if (b && b !== a) b.focus({ preventScroll: true });
+  }
+
+  var liveEl = null;
+  function say(text) {
+    var panelEl = document.getElementById('cbd-panel');
+    if (!panelEl) return;
+    if (!liveEl || !liveEl.isConnected) {
+      liveEl = document.createElement('div');
+      liveEl.className = 'cbd-live cbd-sr';
+      liveEl.setAttribute('aria-live', 'polite');
+      liveEl.setAttribute('role', 'status');
+      panelEl.appendChild(liveEl);        /* вне #cbd-body: тот пересоздаётся при каждой перерисовке */
+    }
+    liveEl.textContent = '';              /* тот же текст подряд тоже объявляется */
+    var el = liveEl;
+    setTimeout(function () { el.textContent = text; }, 30);
+  }
+
+  /* Возвращает карточку-копию или null (строка устарела, кампании уже нет). */
+  function duplicateCampaign(id) {
+    var found = id ? findCampaign(id) : null;
+    if (!found || !found.camp.slot || !found.camp.slot.isConnected) {
+      paint(); say('That campaign is no longer in the builder — nothing was copied.'); return null;
+    }
+    var src = found.camp.slot, form = src.closest('form');
+    var copy = window.cbDuplicateSlot(src);
+    if (!copy) { paint(); say('The campaign could not be copied.'); return null; }
+    /* Форма гостит в редакторе: видна только раскрытая кампания, копия ждёт своей очереди. */
+    if (BORROWED && BORROWED.form === form) showOnly(form, openId || null);
+    railFocus = { camp: id, until: Date.now() + 1000 };
+    paint();
+    var row = body.querySelector('.cbd-camp[data-camp="' + CSS.escape(slotId(copy)) + '"]');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+    say('Copied ' + (slotName(src) || 'untitled campaign') + ' as ' + (slotName(copy) || 'untitled campaign'));
+    return copy;
   }
 
   /* ACL-1728: нижняя панель (страна / аккаунт / «new country…») не должна
@@ -11363,6 +11456,13 @@ window.cbTree = (function () {
       namesOnly = !namesOnly;
       store(NAMES_KEY, namesOnly ? '1' : '0');
       paint();
+    } else if (act === 'dup-camp') {
+      /* Двойной щелчок — одна копия: первая перерисовывает рейл, второй щелчок
+         приходит уже в новую кнопку, поэтому охрана ещё и по id (400 мс). */
+      var nowDup = Date.now();
+      if (e.detail > 1 || (lastDup.id === id && nowDup - lastDup.at < 400)) return;
+      lastDup = { id: id, at: nowDup };
+      duplicateCampaign(id);
     } else if (act === 'drop') {
       var found = findCampaign(id);
       if (!found) return;
@@ -11621,6 +11721,7 @@ window.cbTree = (function () {
     untick: function (slots) { setTicks(slots, false); },
     open: openCampaign,
     close: closeCampaign,
+    duplicate: duplicateCampaign,
     borrowed: function () { return BORROWED; },
     /* ACL-1799: выбранный сейчас черновик — для «Use» из Country Workbench.
        Только чтение; ничего не выбирает за человека. */
@@ -11895,7 +11996,7 @@ window.cbMove = (function () {
     var warn = false;
     if (plan.kind === 'camp' && twinClash(res.slot)) {
       res.notes.push(acctLabel(res.slot.closest('form')) + ' already has a campaign named “' + slotName(res.slot)
-        + '”. Publish all will combine them into one campaign.');
+        + '”. Check plan refuses both until one is renamed.');
       warn = true;
     }
     var entry = push({ label: res.label, undo: res.undo });
@@ -11921,7 +12022,7 @@ window.cbMove = (function () {
     $all(document, '#cbd-body .cbd-camp-head').forEach(function (head) {
       if (head.querySelector('.cbm-grip')) return;
       head.insertAdjacentHTML('afterbegin', gripHtml('camp'));
-      var drop = head.querySelector('.cbd-camp-drop');
+      var drop = head.querySelector('.cbd-camp-dup') || head.querySelector('.cbd-camp-drop');   /* ACL-3085: перед ⧉ */
       var b = moveBtn('camp');
       if (drop) head.insertBefore(b, drop); else head.appendChild(b);
     });
@@ -12388,7 +12489,7 @@ window.cbMove = (function () {
         inp.dispatchEvent(new Event('change', { bubbles: true }));
       }
       if (twinClash(res.slot)) {
-        notes.push(r.label + ' already has a campaign named “' + slotName(res.slot) + '”. Publish all will combine them into one campaign.');
+        notes.push(r.label + ' already has a campaign named “' + slotName(res.slot) + '”. Check plan refuses both until one is renamed.');
         warn = true;
       }
       done.push({ r: r, res: res });
@@ -18964,7 +19065,10 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     /* ACL-1769: своё имя — только если заполнено; иначе собранное, как раньше.
        Сервер получает одно поле `camp_N_name`, контракт не менялся. */
     var override = (slot.querySelector('.cb-name-override') || {}).value || '';
-    var name   = window.cbLayout ? window.cbLayout.effectiveName(auto, override) : auto;
+    var own    = window.cbLayout ? window.cbLayout.effectiveName(auto, override) : auto;
+    /* ACL-3085: копия в том же аккаунте — «<имя> copy N». Номер хранится отдельно
+       (скрытое `.cb-copy-n`), поэтому собранная часть дальше следует за полями. */
+    var name   = own + cbCopySuffix(slot);
     // Update hidden name input
     var nameHidden = slot.querySelector('.cb-name-hidden');
     if (nameHidden) nameHidden.value = name;
@@ -18976,7 +19080,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
        когда имя своё (отличается от собранного). */
     if (autoEl && !autoEl.querySelector('input')) autoEl.textContent = name;
     var autoLabel = slot.querySelector('[data-auto-label]');
-    if (autoLabel) autoLabel.hidden = !!(override.trim() && name !== auto);
+    if (autoLabel) autoLabel.hidden = !!(override.trim() && own !== auto);
     /* ACL-1768: имя набора по умолчанию зависит от имени кампании. */
     slot.querySelectorAll('.cb-adset-name').forEach(function (inp) {
       var sec = inp.closest('.cb-adset-sec');
@@ -18988,7 +19092,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var selected = Array.prototype.map.call(slot.querySelectorAll('.cb-targeting-hidden'), function (h) { return h.value; });
     var L = window.cbLayout;
     var check = L && REF && REF.targetings
-      ? L.nameTargetingCheck(name, selected, REF.targetings, [countryCode(country), os || 'All', ctype, abbrevAsset(asset), asset, age, todayDDMM()])
+      ? L.nameTargetingCheck(own, selected, REF.targetings, [countryCode(country), os || 'All', ctype, abbrevAsset(asset), asset, age, todayDDMM()])
       : { state: 'none', said: [], have: [] };
     check.text = L ? L.nameTargetingText(check) : '';
     slot._cbNameCheck = check;
@@ -19074,6 +19178,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var shown = ((slot.querySelector('.cb-name-hidden') || {}).value || '').trim();
     if (v === shown) return;
     ov.value = (!v || v === slot._cbAutoName) ? '' : v;
+    /* ACL-3085: человек ввёл имя целиком — номер копии снимается. */
+    var cn = slot.querySelector('.cb-copy-n');
+    if (cn) cn.value = '';
     ov.dispatchEvent(new Event('input', { bubbles: true }));
     cbUpdateName(slot);
   };
@@ -20395,6 +20502,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var srcOv = srcSlot.querySelector('.cb-name-override');
     var newOv = newSlot.querySelector('.cb-name-override');
     if (srcOv && newOv) newOv.value = srcOv.value;
+    cbCopyNumber(srcSlot, newSlot, form);   // ACL-3085: «… copy N» в том же аккаунте
     // ACL-1443: флажок расписания не имеет `name` - копируется отдельно, затем подписи и сетка.
     var srcSched = srcSlot.querySelector('.cb-sched-on'), newSched = newSlot.querySelector('.cb-sched-on');
     if (srcSched && newSched) newSched.checked = srcSched.checked;
@@ -20546,6 +20654,41 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       });
     });
   }
+
+  /* ACL-3085: номер копии кампании. Копия в том же аккаунте называется «<имя> copy N»,
+     иначе Check plan откажет обеим одноимённым (ACL-1768), а кэш вердикта по имени
+     отдал бы копии вердикт оригинала. N = наибольший номер семейства в форме + 1;
+     семейство — карточки с тем же именем без суффикса (копия копии продолжает счёт).
+     В другой аккаунт копия уходит без номера: там у семейства своё начало. */
+  function cbCopyNumber(srcSlot, newSlot, form) {
+    var out = newSlot.querySelector('.cb-copy-n');
+    if (!out) return;
+    out.value = '';
+    if (!form || srcSlot.closest('form') !== form) return;
+    cbUpdateName(srcSlot);                                       /* свежий _cbAutoName источника */
+    var ov = (srcSlot.querySelector('.cb-name-override') || {}).value || '';
+    var auto = srcSlot._cbAutoName || '';
+    var base = window.cbLayout ? window.cbLayout.effectiveName(auto, ov) : (String(ov).trim() || auto);
+    if (!base) return;                                           /* без имени копии не к чему прибавлять номер */
+    var names = [], top = 0;
+    form.querySelectorAll('.cb-slot').forEach(function (s) {
+      if (s === newSlot) return;
+      var nm = (s.querySelector('.cb-name-hidden') || {}).value || '';
+      var cn = cbCopyN(s);
+      names.push(nm);
+      if (cn && nm === base + ' copy ' + cn && +cn > top) top = +cn;
+    });
+    var n = top + 1;
+    while (names.indexOf(base + ' copy ' + n) !== -1) n += 1;   /* «X copy 2», назначенное руками, не повторяем */
+    out.value = String(n);
+  }
+
+  /* Номер копии карточки ('' — не копия или номер снят переименованием). */
+  function cbCopyN(slot) {
+    var v = String((slot.querySelector('.cb-copy-n') || {}).value || '');
+    return /^[1-9]\d{0,5}$/.test(v) ? v : '';
+  }
+  function cbCopySuffix(slot) { var cn = cbCopyN(slot); return cn ? ' copy ' + cn : ''; }
 
   function cbUpdateAdCount(slot) {
     var c = slot.querySelector('.cb-ad-count');
@@ -20847,6 +20990,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
          а значение живёт в том же скрытом поле name_override (черновик и публикация те же). */
       '<div class="cb-name-auto"><span data-auto-label>Auto name: </span><b data-auto-name data-rename="campaign" title="Double-click to rename"></b></div>' +
       '<input type="hidden" data-keep="name_override" class="cb-name-override" value="">' +
+      /* ACL-3085: номер копии «… copy N» (без `name`: на сервер уходит одно camp_N_name). */
+      '<input type="hidden" data-keep="copy_n" class="cb-copy-n" value="">' +
       /* ACL-2393: имя и таргетинг называют разные пресеты (только предупреждение). */
       '<div class="cb-name-check" data-name-check role="status" hidden><span class="cb-name-check-text"></span> <button type="button" class="cb-name-fix" hidden>Use</button></div>' +
       '</div>' +
@@ -24094,7 +24239,7 @@ function _doCbPublish(form) {
     }
     if (trackingText) out.push({ level: 'warn', rule: 'tracking_link', label: trackingText, hint: '', detail: '', campaign: c.name });
     if (c.twin && c.rep) out.push({ level: 'warn', rule: 'twin', label: 'Same name',
-      hint: 'these cards become one campaign (' + c.name + ').', detail: '', campaign: c.name });
+      hint: 'Check plan refuses campaigns with the same name in one account (' + c.name + ').', detail: '', campaign: c.name });
     if (sum && (sum.manual_required || []).length) {
       out.push({ level: 'warn', rule: 'manual_page', label: 'Manual completion required',
         hint: sum.manual_required.join(' '), detail: '', campaign: c.name });
