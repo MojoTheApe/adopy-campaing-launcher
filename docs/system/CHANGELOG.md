@@ -1,5 +1,46 @@
 # System history
 
+## ACL-3101 — Keitaro alias is the BI account name — 2026-12-07
+
+A new Keitaro offer link for a `KLD_BFM_xxx` / `KLD_BFL_xxx` account now carries the account's BI name
+(`KLD_BFM_080` → `alias=FacebookMKTOBFM080`), and the offer and campaign names use the same alias, so BI
+joins the landing traffic to the account's spend. The name comes from the account-name rules file
+(`account_names.bi_name`); one account under two names gets one alias. A letters/digits tail after a
+code with a digit is dropped (`Doc533 EC` → `FacebookDoc533`; `Main 1` stays `FacebookMain1`, so
+different accounts never share an alias). Doc accounts and canonical names are unchanged. Without
+the rules file the link is still created with the previous alias. Existing Keitaro offers keep their alias
+until they are fixed by hand.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2101).
+
+## ACL-3094 — Stats workbook removed: statistics only from BI and the local archive — 2026-12-07
+
+ACL no longer reads the Excel stats workbook (`cursor example.xlsx` / `FB_STATS_EXCEL`).
+The report comes from BI and the local stats archive; without BI the dashboard shows the
+saved days with "BI is not connected on this computer — showing saved days.", and with an
+empty archive the "Connect statistics" sign-in. Rows an older ACL imported from the
+workbook stay and are shown as "Saved history". `FB_STATS_EXCEL` and
+`FB_STATS_SOURCE=excel` are ignored and left in `.env`; a machine that ran on
+`FB_STATS_SOURCE=excel` has no saved days and gets the sign-in screen. The
+"Stats workbook" field, the installer parameter, the doctor check and the workbook-only
+scripts (`run_morning.py`, `run_upload_interactive.py`, `run_analysis_then_upload.py`,
+`run.py analyze/morning/upload-bridge` and others) are gone. History for a VPS or a new
+computer: copy `bi_stats_archive.sqlite3` once (docs/runtime/DELIVERY.md).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2094).
+
+## ACL-3090 — Installer CI test fails fast on a hang and keeps its evidence — 2026-12-07
+
+The Windows installer test (PR checks and the release build) now runs as six separate
+steps: install, installed bundle start and stop, launcher and token protection, stop
+server, repair and uninstall, each with its own time limit. Every program the test starts
+has a time limit; on a timeout the step prints the process tree, disks, memory, CPU,
+Defender state and log tails, stops the hung programs and fails with a clear `TIMEOUT`
+message. The installer logs and a final snapshot are kept as a build artifact even after a
+failure. Each step reports its own `TIMEOUT` before GitHub's step limit, including the
+health, REST and file-wait loops. The bundle check fails if its port is already taken or if the
+dashboard survives its stop, and the stop-server step checks that port 9090 is free.
+Releases of older versions still run their original test. The app itself is unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2090).
+
 ## ACL-3085 — Builder rail: ⧉ Duplicate on every campaign row; copies are "… copy N" — 2026-12-07
 
 Every campaign row in the builder rail now shows ⧉ next to ×. One click copies the campaign with
