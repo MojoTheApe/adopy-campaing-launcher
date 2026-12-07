@@ -10,6 +10,8 @@ No test here can reach the network: every ``requests`` call raises (R7).
 """
 from __future__ import annotations
 
+import uuid
+
 import pytest
 import requests
 from fastapi.testclient import TestClient
@@ -307,7 +309,7 @@ def test_the_list_cleans_rows_stored_before_this_change(api):
     shown = client.get("/api/limited-qa/requests").json()["requests"][0]
     assert shown["jira_issue_url"] is None
     assert shown["jira_issue_key"] == "MAR-49625" and shown["jira_status"] == "In Progress"
-    good = {**row, "request_id": "650e8400-e29b-41d4-a716-446655440000", "status": "failed",
+    good = {**row, "request_id": str(uuid.uuid4()), "status": "failed",
             "jira_issue_key": "MAR-49625", "jira_issue_url": GOOD, "created_at": "2026-12-07T11:00:00+00:00"}
     limited_qa.save_request(good)
     assert client.get("/api/limited-qa/requests").json()["requests"][0]["jira_issue_url"] == GOOD
