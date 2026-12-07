@@ -334,3 +334,102 @@ def test_archive_write_invalidates_reused_rows(monkeypatch):
     _report, df, _warnings = cache.get_cached_report(my_cm="Test Manager")
     assert len(reads) == 2
     assert pd.Timestamp("2026-10-18") in set(pd.to_datetime(df["Date"]).dt.normalize())
+
+
+# ── Review R1206W: F3, F4, T1, T2 ────────────────────────────────────────────
+
+def _broken_reader(monkeypatch, *, times=None):
+    """read_archive fails (all calls, or the first `times` calls) like a locked or damaged file."""
+    real = bi_archive.read_archive
+    calls = []
+
+    def reader(path=None):
+        calls.append(1)
+        if times is None or len(calls) <= times:
+            raise sqlite3.OperationalError("database is locked")
+        return real(path)
+
+    monkeypatch.setattr(bi_archive, "read_archive", reader)
+    return calls
+
+
+def test_bi_down_broken_archive_names_and_logs_the_archive_reason(monkeypatch, caplog):
+    # F3: the BIUnavailable message keeps the archive's reason, and the log has it.
+    _enable_bi(monkeypatch)
+    monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: (_ for _ in ()).throw(OSError("down")))
+    _broken_reader(monkeypatch)
+    with caplog.at_level("WARNING", logger="src.analysis_agent.morning_service"):
+        with pytest.raises(bi_stats.BIUnavailable) as raised:
+            morning_service._read_stats_rows()
+    assert "OperationalError" in str(raised.value) and "database is locked" in str(raised.value)
+    assert "could not be read" in caplog.text and "OperationalError" in caplog.text
+
+
+def test_bi_up_broken_archive_is_logged(monkeypatch, caplog):
+    _enable_bi(monkeypatch)
+    monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([date(2026, 10, 18)]))
+    _broken_reader(monkeypatch)
+    with caplog.at_level("WARNING", logger="src.analysis_agent.morning_service"):
+        _rows, source, note = morning_service._read_stats_rows()
+    assert source == "bi" and "Stats archive unavailable" in note
+    assert "could not be read" in caplog.text
+
+
+def _bi_cache(monkeypatch):
+    _enable_bi(monkeypatch)
+    monkeypatch.setattr(bi_stats, "fetch_revision", lambda cfg=None: "rev-1")
+    monkeypatch.setattr(morning_service, "fetch_account_rows", lambda **kw: [])
+    monkeypatch.setattr(cache, "_CACHE", deepcopy(cache._CACHE))
+    cache.cache_clear()
+
+
+def test_window_only_report_is_not_reused_after_archive_recovers(monkeypatch):
+    # F4: BI up, archive locked once → the 1-day window is not kept as complete data.
+    _seed_saved_workbook_rows([date(2026, 10, 10), date(2026, 10, 11)])
+    _bi_cache(monkeypatch)
+    monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([date(2026, 10, 18)]))
+    calls = _broken_reader(monkeypatch, times=1)
+
+    _r, df, _w = cache.get_cached_report(force_rebuild=True, my_cm="Test Manager")
+    assert df.attrs.get("archive_failed") is True
+    assert pd.to_datetime(df["Date"]).dt.normalize().nunique() == 1
+
+    _r, df, _w = cache.get_cached_report(force_rebuild=True, my_cm="Test Manager")
+    assert len(calls) == 2  # Refresh read the archive again
+    assert pd.to_datetime(df["Date"]).dt.normalize().nunique() == 3
+    assert not df.attrs.get("archive_failed")
+
+
+def test_archive_shown_while_bi_down_is_not_reused_once_bi_answers(monkeypatch):
+    # T1: data loaded while BI was down is not reused after BI is back.
+    _seed_saved_workbook_rows([date(2026, 10, 10)])
+    _bi_cache(monkeypatch)
+    answers = []
+
+    def fetch(cfg=None):
+        answers.append(1)
+        if len(answers) == 1:
+            raise OSError("down")
+        return _raw([date(2026, 10, 18)])
+
+    monkeypatch.setattr(bi_stats, "fetch_raw", fetch)
+    _r, df, _w = cache.get_cached_report(force_rebuild=True, my_cm="Test Manager")
+    assert df.attrs["stats_source"] == "archive"
+
+    _r, df, _w = cache.get_cached_report(force_rebuild=True, my_cm="Test Manager")
+    assert len(answers) == 2
+    assert df.attrs["stats_source"] == "bi"
+
+
+def test_without_bi_the_workbook_is_never_read_at_runtime(monkeypatch, tmp_path):
+    # T2: an existing FB_STATS_EXCEL file is ignored by the real loader and cache.
+    _existing_workbook(monkeypatch, tmp_path)
+    _forbid_workbook_reads(monkeypatch)
+    _no_bi_network(monkeypatch)
+    monkeypatch.setattr(morning_service, "fetch_account_rows", lambda **kw: [])
+    monkeypatch.setattr(cache, "_CACHE", deepcopy(cache._CACHE))
+    cache.cache_clear()
+    _seed_saved_workbook_rows([date(2026, 10, 17)])
+
+    report, df, _warnings = cache.get_cached_report(force_rebuild=True, my_cm="Test Manager")
+    assert df.attrs["stats_source"] == "archive" and report["stats_source"] == "archive"

@@ -302,6 +302,7 @@ def test_creative_brief_without_statistics_never_mentions_excel(monkeypatch, tmp
     # Review F1: the real brief text, with statistics unavailable and with no matching rows.
     from src.creative_agent import prompt_generator
 
+    monkeypatch.setattr(prompt_generator, "_OUTPUT_DIR", tmp_path / "out")
     image = tmp_path / "MX_Amazon_x.jpg"
     image.write_bytes(b"")
     monkeypatch.setattr(web, "find_creative_file", lambda name: image)

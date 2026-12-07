@@ -220,7 +220,10 @@ def _build_locked(expected_key, cm_key: str, *, progress=None):
     # ACL-103: архив, прочитанный вместо упавшего BI, не переиспользуется —
     # следующий Refresh снова пробует BI, а не держит фолбэк до новой загрузки.
     # Без BI (ACL-3094) архив и есть источник: его DF переиспользуется по ключу.
-    bi_fallback = bi_stats.bi_enabled() and df.attrs.get("stats_source") != "bi"
+    # Окно BI без архива (архив был занят или сломан) тоже не переиспользуется:
+    # в нём нет истории, а следующий Refresh снова читает архив (ACL-3094 F4).
+    bi_fallback = bi_stats.bi_enabled() and (
+        df.attrs.get("stats_source") != "bi" or bool(df.attrs.get("archive_failed")))
     _CACHE["source_df"] = None if bi_fallback else df
     _CACHE["reports"] = reports
     from datetime import datetime

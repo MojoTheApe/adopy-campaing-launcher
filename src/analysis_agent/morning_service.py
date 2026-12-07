@@ -178,6 +178,7 @@ def _load_enriched_df(*, progress: Callable[[str], None] | None = None) -> pd.Da
     if progress is not None:
         progress("reading")
     df_raw, source, note = _read_stats_rows()
+    archive_failed = bool(df_raw.attrs.get("archive_failed"))
     if progress is not None:
         progress("processing")
     df = compute_metrics(df_raw)
@@ -185,6 +186,8 @@ def _load_enriched_df(*, progress: Callable[[str], None] | None = None) -> pd.Da
     df = apply_variant_backfill(enrich_structure(df))
     df.attrs["stats_source"] = source
     df.attrs["stats_note"] = note
+    if archive_failed:
+        df.attrs["archive_failed"] = True
     return df
 
 
@@ -228,6 +231,7 @@ def _read_stats_rows() -> Tuple[pd.DataFrame, str, Optional[str]]:
     notes: List[str] = []
     window = None
     bi_reason = "no answer"
+    archive_reason = ""
     try:
         window = bi_stats.normalize(bi_stats.fetch_raw())
     except Exception as e:  # noqa: BLE001 — покажем архив ниже
@@ -238,16 +242,21 @@ def _read_stats_rows() -> Tuple[pd.DataFrame, str, Optional[str]]:
             bi_archive.ingest_bi_window(window)
         stored = bi_archive.read_archive()
     except Exception as e:  # noqa: BLE001 — архив сломан: только окно BI
-        notes.append(f"Stats archive unavailable ({type(e).__name__}: {bi_stats.redact(str(e))}).")
+        _log.warning("stats archive %s could not be read", bi_archive.archive_path(), exc_info=True)
+        archive_reason = f"{type(e).__name__}: {bi_stats.redact(str(e))}"
+        notes.append(f"Stats archive unavailable ({archive_reason}).")
         stored = None
 
     if stored is None:
         if window is None:
             raise bi_stats.BIUnavailable(
-                f"BI unavailable ({bi_reason}) and the stats archive is unavailable")
+                f"BI unavailable ({bi_reason}) and the stats archive is unavailable ({archive_reason})")
         bi = bi_stats.assign_cm(window, bi_stats.load_cm_map(), keep_unmapped=bi_stats.keep_all_cms())
         if bi.attrs.get("unmapped_cm_rows"):
             notes.append("BI coverage is incomplete: some rows have no mapped campaign manager and remain outside the selected team.")
+        # Review F4: only BI's window, without the saved history. The cache must
+        # not keep it as complete data: the next Refresh reads the archive again.
+        bi.attrs["archive_failed"] = True
         return bi, "bi", " ".join(notes)
 
     if stored.empty:

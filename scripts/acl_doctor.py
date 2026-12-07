@@ -80,21 +80,32 @@ def check_stats_source() -> None:
         bi = bi_stats.bi_enabled()
     except Exception:
         bi = False
-    if bi:
-        report(OK, "Stats source", "BI")
-        return
+    # Архив проверяется в обоих режимах тем же чтением, что и у дешборда
+    # (review F3): COUNT DISTINCT мог пройти там, где полное чтение падает.
     try:
         from src.analysis_agent import bi_archive
 
-        saved = max(bi_archive.archive_days().values(), default=0)
+        stored = bi_archive.read_archive()
+        saved = int(stored["Date"].dropna().nunique()) if not stored.empty else 0
     except Exception as e:  # noqa: BLE001 — сломанный архив называется отдельно, не «нет статистики»
+        try:
+            from src.analysis_agent.bi_stats import redact
+
+            detail = redact(str(e))
+        except Exception:  # noqa: BLE001
+            detail = ""
+        reason = f"{type(e).__name__}: {detail}" if detail else type(e).__name__
+        state = "BI is connected, but" if bi else "BI is not connected and"
         report(
             WARN,
             "Stats source",
-            f"BI is not connected and the saved statistics could not be read ({type(e).__name__})",
-            "Close ACL and restore bi_stats_archive.sqlite3 from a copy (docs/runtime/DELIVERY.md), "
-            "or sign in with Google in the dashboard (Connections) so statistics come from BI.",
+            f"{state} the saved statistics could not be read ({reason})",
+            "Close ACL and restore bi_stats_archive.sqlite3 from a copy (docs/runtime/DELIVERY.md)"
+            + ("." if bi else ", or sign in with Google in the dashboard (Connections) so statistics come from BI."),
         )
+        return
+    if bi:
+        report(OK, "Stats source", "BI")
         return
     if saved:
         report(
