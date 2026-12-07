@@ -3814,6 +3814,9 @@
     .cbd-camp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; }
     .cbd-root .cbd-camp-ads { font-size: var(--adopy-text-sm); }
     .cbd-camp-sub { color: var(--muted); font-size: var(--adopy-text-sm); display: flex; flex-wrap: wrap; gap: 0 var(--space-sm); }
+    /* ACL-3085: колонка ⧉/× (24px) сузила строку; длинная мета (бюджет, даты) переносится внутри себя,
+       а не вылезает за край — на Linux шрифты шире, чем на Windows. */
+    .cbd-camp-sub > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
     /* «Names only», как в дизайне: редакторы свёрнуты — остаётся одно дерево
        из имён и значков на всю ширину. Выбор кампании выходит из режима. */
     #cbd-panel[data-names-only="1"] .cbd-camp-sub { display: none; }
