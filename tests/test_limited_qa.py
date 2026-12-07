@@ -613,12 +613,13 @@ def test_standalone_page_shows_progress_and_polls_every_15s_acl3081(monkeypatch)
         assert page.get_by_role("link", name="Jira MAR-9").get_attribute("href") == "https://mar.example/browse/MAR-9"
         page.clock.run_for(1000)
         assert "0:48 elapsed" in page.locator("[data-progress]").inner_text()
+        _until_calls(page, state, 1)
         assert state["calls"] == [rid]                             # on load (:00)
         page.clock.run_for(5800)
         page.wait_for_timeout(100)
         assert state["calls"] == [rid]
         page.clock.run_for(300)                                    # :07
-        page.wait_for_timeout(150)
+        _until_calls(page, state, 2)
         assert len(state["calls"]) == 2
         page.clock.run_for(14800)
         page.wait_for_timeout(100)
@@ -705,6 +706,15 @@ def _wait(page, js):
     raise AssertionError(f"not reached: {js}")
 
 
+def _until_calls(page, state, n):
+    """Poll until the fake API saw n status reads: Playwright answers routes only while Python waits."""
+    for _ in range(250):
+        if len(state["calls"]) >= n:
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError(f"status reads: {len(state['calls'])}, expected {n}")
+
+
 def _page_rows(t0, **changes):
     from datetime import timedelta
     row = {"request_id": "550e8400-e29b-41d4-a716-446655440000", "status": "running", "target_domain": "domain.com",
@@ -749,12 +759,13 @@ def test_standalone_page_polls_unknown_once_a_minute_and_shows_failed_reads_acl3
     try:
         _wait(page, "document.querySelector('.badge') && document.querySelector('.badge').textContent === 'Needs attention'")
         assert page.evaluate("document.querySelectorAll('[data-progress]').length") == 0
+        _until_calls(page, state, 1)
         assert len(state["calls"]) == 1
         page.clock.run_for(59000)
         page.wait_for_timeout(100)
         assert len(state["calls"]) == 1
         page.clock.run_for(1500)
-        page.wait_for_timeout(150)
+        _until_calls(page, state, 2)
         assert len(state["calls"]) == 2
         # a running request whose status read fails says so instead of a timer
         rows[0] = _page_rows(t0)

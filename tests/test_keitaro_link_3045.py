@@ -614,6 +614,15 @@ def test_longer_than_usual_and_never_negative_acl3081(created, expected):
         browser.close()
 
 
+def _until(page, ready):
+    """Playwright answers routes only while Python waits: poll the fake's counters with a deadline."""
+    for _ in range(250):
+        if ready():
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError("the fake API did not see the expected requests in time")
+
+
 def test_polling_is_15s_aligned_and_stops_on_close_and_finish_acl3081():
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Panel([_run()])
@@ -628,12 +637,14 @@ def test_polling_is_15s_aligned_and_stops_on_close_and_finish_acl3081():
         page.clock.run_for(200)                     # :07
         _settle(page, "true")
         page.wait_for_timeout(100)
+        _until(page, lambda: fake.count() >= 2)
         assert fake.count() == 2
         page.clock.run_for(14800)
         page.wait_for_timeout(100)
         assert fake.count() == 2
         page.clock.run_for(200)                     # :22
         page.wait_for_timeout(100)
+        _until(page, lambda: fake.count() >= 3)
         assert fake.count() == 3
         # closed: no more reads and no tick
         page.click("[data-lqa-close]")
@@ -662,6 +673,7 @@ def test_late_stale_status_does_not_undo_done_acl3081():
         page.get_by_role("button", name="Generate").click()
         _settle(page, "true")
         page.wait_for_timeout(200)
+        _until(page, lambda: len(fake.held) >= 1)
         assert len(fake.held) == 1
         # second refresh (Close → Generate): n8n says done
         fake.status[RID] = _run(status="succeeded", result_urls=["https://root.example/a"])
@@ -697,6 +709,7 @@ def test_two_account_panels_and_rehydrated_block_stop_their_own_polling_acl3081(
         page.clock.run_for(7100)
         _settle(page, "true")
         page.wait_for_timeout(100)
+        _until(page, lambda: fake.count(RID) >= 2 and fake.count(other) >= 2)
         assert (fake.count(RID), fake.count(other)) == (2, 2)
         # the lazy builder rebuilds the first account: the old block is detached
         page.evaluate("(row) => { document.getElementById('builder').innerHTML = row;"
@@ -704,6 +717,7 @@ def test_two_account_panels_and_rehydrated_block_stop_their_own_polling_acl3081(
         page.clock.run_for(60000)
         page.wait_for_timeout(200)
         assert fake.count(RID) == 2                 # nothing from the detached block
+        _until(page, lambda: fake.count(other) >= 6)
         assert fake.count(other) == 6               # :22 :37 :52 :07
         assert not errors, errors
         browser.close()
@@ -726,6 +740,7 @@ def test_unknown_or_expired_request_shows_no_progress_acl3081():
         assert fake.count() == 1
         page.clock.run_for(1500)
         page.wait_for_timeout(100)
+        _until(page, lambda: fake.count() >= 2)
         assert fake.count() == 2
         # an "accepted" request that never got an answer for 3 minutes shows no progress either
         fake.rows = [_run(status="accepted", created_at=_at(-180), sent_at=None, jira_issue_key=None,
@@ -829,6 +844,7 @@ def test_send_answer_is_not_overwritten_by_an_older_refresh_acl3081():
         before = fake.count(old["request_id"])
         page.clock.run_for(60000)
         page.wait_for_timeout(100)
+        _until(page, lambda: fake.count(RID) >= 4)
         assert fake.count(old["request_id"]) == before and fake.count(RID) >= 4
         assert not errors, errors
         browser.close()
