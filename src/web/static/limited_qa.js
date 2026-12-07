@@ -88,6 +88,29 @@
     });
   }
 
+  function text(value) { return typeof value === 'string' && value.trim() ? value.trim() : ''; }
+  // ACL-3100: the server keeps only Jira links to the task itself; here only https *.atlassian.net.
+  function jiraHref(url) {
+    try {
+      var u = new URL(text(url));
+      return u.protocol === 'https:' && /\.atlassian\.net$/i.test(u.hostname) ? u.href : '';
+    } catch (e) { return ''; }
+  }
+  function jiraHtml(row) {
+    var key = esc(text(row.jira_issue_key));
+    var href = jiraHref(row.jira_issue_url);
+    var name = href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + key + '</a>' : key;
+    return 'Jira: ' + name + (text(row.jira_status) ? ' · ' + esc(text(row.jira_status)) : '');
+  }
+  function noReason(row) {
+    var key = text(row.jira_issue_key);
+    var id = String(row.request_id || '').slice(0, 8);
+    return 'The automation did not give a reason. ' + (key
+      ? 'Check Jira task ' + key + (text(row.jira_status) ? ' (' + text(row.jira_status) + ')' : '') +
+        ' or ask the landing team with request ' + id + '.'
+      : 'Ask the landing team with request ' + id + '.');
+  }
+
   function statusLabel(value) {
     return ({accepted:'Accepted',running:'Running',paused:'Paused',succeeded:'Succeeded',failed:'Failed',mixed:'Partly completed',unknown:'Needs attention'})[value] || 'Unknown';
   }
@@ -105,9 +128,15 @@
       var output = urls.length ? '<ul>' + urls.map(function (url) {
         return '<li><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a></li>';
       }).join('') + '</ul>' : '';
-      var jira = row.jira_issue_key ? '<small>Internal task ' + esc(row.jira_issue_key) + '</small>' : '<small>Waiting for internal task</small>';
+      var jira = text(row.jira_issue_key) ? '<small data-jira>' + jiraHtml(row) + '</small>' : '<small>Waiting for internal task</small>';
       var retry = row.status === 'unknown' ? '<button type="button" data-retry="' + esc(row.request_id) + '">Retry safely</button>' : '';
-      var err = row.error ? '<p class="error">' + esc(row.error) + '</p>' : '';
+      // ACL-3100: n8n's reason per source and overall; a failure without one says where to look.
+      var failedItems = (Array.isArray(row.result_items) ? row.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
+      var items = failedItems.length ? '<ul class="item-errors">' + failedItems.map(function (i) {
+        return '<li class="error">Not created for source #' + esc(Number(i.index) + 1) + (text(i.error) ? ': ' + esc(text(i.error)) : '') + '</li>';
+      }).join('') + '</ul>' : '';
+      var reason = text(row.error) || (row.status === 'failed' ? noReason(row) : '');
+      var err = items + (reason ? '<p class="error">' + esc(reason) + '</p>' : '');
       return '<article class="request" data-id="' + esc(row.request_id) + '">' +
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
         (withProgress && isActive(row) ? '<div class="request-progress" data-progress="' + esc(row.request_id) + '" hidden></div>' : '') +

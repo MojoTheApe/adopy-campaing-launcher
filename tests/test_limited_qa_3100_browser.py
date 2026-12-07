@@ -1,0 +1,225 @@
+"""ACL-3100: the Generate panel and the /limited-qa page show the Jira task and why a request failed.
+
+Fake ACL routes only (Playwright ``page.route``); every ``requests`` call raises (R7).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+import requests
+
+from tests.test_keitaro_link_3045 import PROD, RESULT, RID, T0, Panel, _panel_page, _run, _settle
+from tests.test_limited_qa import _page_rows, _standalone
+
+ATLASSIAN = "https://example.atlassian.net/browse/MAR-49625"
+NO_REASON = ("The automation did not give a reason. Check Jira task MAR-49625 (In Progress) "
+             f"or ask the landing team with request {RID[:8]}.")
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(self, *args, **kwargs):
+        raise AssertionError("ACL-3100 tests must not reach the network")
+    for name in ("request", "get", "post", "send"):
+        monkeypatch.setattr(requests.Session, name, refuse)
+
+
+def _failed(**changes):
+    """Like request 7db93cb5 on DEV: failed, no reason, Jira still In Progress."""
+    row = _run(status="failed", estimate=None, jira_issue_key="MAR-49625", jira_issue_url=ATLASSIAN,
+               jira_status="In Progress", error=None,
+               result_items=[{"index": 0, "url": None, "state": "failed"}])
+    row.update(changes)
+    return row
+
+
+def _open_panel(pw, sync_api, rows, scripts=PROD):
+    fake = Panel(rows)
+    browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=scripts, clock_time=T0)
+    page.get_by_role("button", name="Generate").click()
+    return fake, browser, page, errors
+
+
+def _jira_links(page):
+    return page.evaluate(
+        "[...document.querySelectorAll('[data-lqa-result] a')].filter(a => a.textContent.includes('MAR-'))"
+        ".map(a => [a.textContent, a.getAttribute('href'), a.target, a.rel])")
+
+
+def test_failed_request_shows_the_jira_task_and_no_reason_text():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [_failed()])
+        _settle(page, f"{RESULT}.startsWith('Failed')")
+        text = page.evaluate(RESULT)
+        assert "Jira: MAR-49625 · In Progress" in text
+        assert NO_REASON in text
+        assert "Contact support" not in text
+        assert "Not created for source #1" in text
+        assert _jira_links(page) == [["MAR-49625", ATLASSIAN, "_blank", "noopener noreferrer"]]
+        assert not errors, errors
+        browser.close()
+
+
+def test_failed_request_shows_the_reason_per_source_and_overall():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    rows = [_failed(error="Two of the sources failed.", result_items=[
+        {"index": 0, "url": None, "state": "failed", "error": "Source page not reachable"},
+        {"index": 1, "url": None, "state": "failed"},
+        {"index": 2, "url": "https://root.example/c", "state": "ready"}])]
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, rows)
+        _settle(page, f"{RESULT}.startsWith('Failed')")
+        text = page.evaluate(RESULT)
+        assert "Not created for source #1: Source page not reachable" in text
+        assert "Not created for source #2" in text and "#2:" not in text
+        assert "Two of the sources failed." in text
+        assert "did not give a reason" not in text
+        assert not errors, errors
+        browser.close()
+
+
+def test_running_request_shows_one_jira_link_in_the_steps():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [_run(jira_issue_url=ATLASSIAN.replace("49625", "1"))])
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        assert len(_jira_links(page)) == 1
+        assert page.locator("[data-lqa-jira]").count() == 0
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("scripts", [
+    ("account_landings.js", "account_limited_qa.js"),
+    ("account_landings.js", "window.aclLqaProgress = {render: function () { throw new Error('broken'); },"
+                            " nextPollDelay: function () { return 15000; }};", "account_limited_qa.js"),
+], ids=["no-progress-module", "broken-progress-module"])
+def test_running_request_without_steps_shows_the_jira_line(scripts):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    url = ATLASSIAN.replace("49625", "1")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [_run(jira_issue_url=url)], scripts=scripts)
+        _settle(page, f"{RESULT}.includes('Jira: MAR-1 · In Progress')")
+        assert _jira_links(page) == [["MAR-1", url, "_blank", "noopener noreferrer"]]
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("url", [None, "javascript:alert(1)", "https://evil.example/browse/MAR-49625",
+                                 "http://example.atlassian.net/browse/MAR-49625"])
+def test_jira_key_without_a_safe_link_is_plain_text(url):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [_failed(jira_issue_url=url)])
+        _settle(page, f"{RESULT}.startsWith('Failed')")
+        assert "Jira: MAR-49625 · In Progress" in page.evaluate(RESULT)
+        assert _jira_links(page) == []
+        assert not errors, errors
+        browser.close()
+
+
+def test_n8n_texts_are_never_html():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    evil = '<img src=x onerror="window.pwned=1">'
+    rows = [_failed(error=evil, jira_status=evil, jira_issue_key="MAR-49625",
+                    result_items=[{"index": 0, "url": None, "state": "failed", "error": evil}])]
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, rows)
+        _settle(page, f"{RESULT}.startsWith('Failed')")
+        page.wait_for_timeout(100)
+        assert page.evaluate("document.querySelectorAll('[data-lqa-result] img').length") == 0
+        assert page.evaluate("window.pwned === undefined")
+        assert page.evaluate(RESULT).count(evil) == 3
+        assert not errors, errors
+        browser.close()
+
+
+def test_a_failed_newer_request_keeps_the_earlier_keitaro_step():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    import uuid
+    older = _run(rid=str(uuid.uuid4()), status="succeeded", estimate=None, result_urls=["https://root.example/a"],
+                 created_at="2026-12-06T10:00:00+00:00")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [_failed(), older])
+        _settle(page, f"{RESULT}.includes('Earlier request')")
+        assert page.locator("[data-keitaro]").is_visible()
+        assert NO_REASON in page.evaluate(RESULT)
+        assert not errors, errors
+        browser.close()
+
+
+# ── /limited-qa page ─────────────────────────────────────────────────────────────────────────
+
+PAGE_T0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+LIST = "document.getElementById('request-list').innerText"
+
+
+def _page_failed(**changes):
+    values = {"status": "failed", "estimate": None, "jira_issue_key": "MAR-49625", "jira_issue_url": ATLASSIAN,
+              "jira_status": "In Progress", "error": None,
+              "result_items": [{"index": 0, "url": None, "state": "failed"}]}
+    return _page_rows(PAGE_T0, **{**values, **changes})
+
+
+def _page_links(page):
+    return page.evaluate(
+        "[...document.querySelectorAll('#request-list a')].filter(a => a.textContent.includes('MAR-'))"
+        ".map(a => [a.textContent, a.getAttribute('href'), a.target, a.rel])")
+
+
+def test_page_shows_the_jira_task_and_no_reason_text(monkeypatch):
+    row = _page_failed()
+    page, _state, errors, close = _standalone(monkeypatch, lambda: [row], t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Failed')")
+        text = page.evaluate(LIST)
+        assert "Jira: MAR-49625 · In Progress" in text
+        assert "Internal task" not in text
+        assert ("The automation did not give a reason. Check Jira task MAR-49625 (In Progress) "
+                f"or ask the landing team with request {row['request_id'][:8]}.") in text
+        assert "Not created for source #1" in text
+        assert _page_links(page) == [["MAR-49625", ATLASSIAN, "_blank", "noopener noreferrer"]]
+        assert not errors, errors
+    finally:
+        close()
+
+
+def test_page_shows_reasons_and_never_html(monkeypatch):
+    evil = '<img src=x onerror="window.pwned=1">'
+    row = _page_failed(error=evil, jira_status=evil, result_items=[
+        {"index": 0, "url": None, "state": "failed", "error": "Source page not reachable"},
+        {"index": 1, "url": None, "state": "failed", "error": evil}])
+    page, _state, errors, close = _standalone(monkeypatch, lambda: [row], t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Failed')")
+        text = page.evaluate(LIST)
+        assert "Not created for source #1: Source page not reachable" in text
+        assert "Not created for source #2: " + evil in text
+        assert "did not give a reason" not in text
+        assert page.evaluate("document.querySelectorAll('#request-list img').length") == 0
+        assert page.evaluate("window.pwned === undefined")
+        assert text.count(evil) == 3
+        assert not errors, errors
+    finally:
+        close()
+
+
+@pytest.mark.parametrize("url", [None, "javascript:alert(1)", "https://evil.example/browse/MAR-49625",
+                                 'https://example.atlassian.net/browse/MAR-49625" onmouseover="x'])
+def test_page_jira_key_without_a_safe_link_is_plain_text(monkeypatch, url):
+    row = _page_failed(jira_issue_url=url)
+    page, _state, errors, close = _standalone(monkeypatch, lambda: [row], t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Failed')")
+        assert "Jira: MAR-49625 · In Progress" in page.evaluate(LIST)
+        links = _page_links(page)
+        if url and url.startswith("https://example.atlassian.net/"):  # quoted, never an attribute
+            assert len(links) == 1 and '"' not in links[0][1]
+        else:
+            assert links == []
+        assert page.evaluate("[...document.querySelectorAll('#request-list [onmouseover]')].length") == 0
+        assert not errors, errors
+    finally:
+        close()
