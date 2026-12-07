@@ -25,12 +25,23 @@ $ConsoleCheckTimeoutSeconds = 60
 $LauncherTimeoutSeconds = 70
 $SecondLaunchTimeoutSeconds = 10
 $WatchdogMaxSeconds = 300
+# Time each phase may use: its workflow step limit minus 90 s for the timeout report.
+# Every bounded call of a phase stops by then, however many calls the phase makes.
+$PhaseBudgetSeconds = @{
+    Install = 210
+    Bundle = 150
+    Launcher = 150
+    StopServer = 90
+    Repair = 210
+    Uninstall = 150
+}
 # As in test_bundle.ps1: keep the test offline even for a release build with an
 # embedded update channel. Whitespace overrides the embedded values.
 $env:ACL_RELEASES_REPO = " "
 $env:ACL_UPDATE_TOKEN = " "
 $ArtifactRoot = Join-Path $PSScriptRoot ".artifacts"
-$LogDirectory = Join-Path $ArtifactRoot "installer-test-logs"
+# The same directory the diagnostics and the evidence step read (ACL_INSTALLER_TEST_LOGS).
+$LogDirectory = Get-InstallerTestLogDirectory
 if (-not $InstallerPath) {
     $InstallerPath = Join-Path $ArtifactRoot "installer/Adopy-Campaign-Launcher-Setup-$Version.exe"
 }
@@ -210,13 +221,25 @@ function Invoke-UninstallPhase {
     if ($ExitCode -ne 0) {
         throw "Uninstall failed with exit code $ExitCode."
     }
-    if (Test-Path $InstallDirectory) { throw "Version directory remains after uninstall: $InstallDirectory" }
-    if (Test-Path $CurrentManifest) { throw "current.json remains after uninstall: $CurrentManifest" }
+    # The old blocking Start-Process used to wait for the uninstaller's whole process tree; the
+    # bounded wait sees only unins000.exe. Give a cleanup that is still running up to
+    # 30 s to remove the files before calling them left over.
+    $Removed = @{
+        "Version directory remains after uninstall: $InstallDirectory" = $InstallDirectory
+        "current.json remains after uninstall: $CurrentManifest" = $CurrentManifest
+        "Start Menu shortcut remains after uninstall." = $StartMenuShortcut
+        "Setup Wizard shortcut remains after uninstall." = $SetupShortcut
+        "Desktop shortcut remains after uninstall." = $DesktopShortcut
+        "Setup guide shortcut remains after uninstall." = $GuideShortcut
+    }
+    $Deadline = (Get-Date).AddSeconds(30)
+    while ((@($Removed.Values | Where-Object { Test-Path $_ }).Count -gt 0) -and (Get-Date) -lt $Deadline) {
+        Start-Sleep -Seconds 1
+    }
+    foreach ($Message in $Removed.Keys) {
+        if (Test-Path $Removed[$Message]) { throw $Message }
+    }
     Assert-Exists $Sentinel "Preserved machine configuration"
-    if (Test-Path $StartMenuShortcut) { throw "Start Menu shortcut remains after uninstall." }
-    if (Test-Path $SetupShortcut) { throw "Setup Wizard shortcut remains after uninstall." }
-    if (Test-Path $DesktopShortcut) { throw "Desktop shortcut remains after uninstall." }
-    if (Test-Path $GuideShortcut) { throw "Setup guide shortcut remains after uninstall." }
 
     Assert-ConfigurationPreserved
 }
@@ -225,10 +248,12 @@ function Invoke-Phase([string]$Name) {
     Write-Host "ACL installer test phase $Name start"
     New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
     $Watchdog = Start-InstallerWatchdog -Label $Name -MaxSeconds $WatchdogMaxSeconds
+    Set-InstallerTestDeadline $PhaseBudgetSeconds[$Name]
     try {
         & "Invoke-$($Name)Phase"
     }
     finally {
+        Set-InstallerTestDeadline 0
         Stop-InstallerWatchdog -Process $Watchdog
     }
     Write-Host "ACL installer test phase $Name OK"

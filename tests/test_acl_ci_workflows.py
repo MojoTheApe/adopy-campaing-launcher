@@ -398,7 +398,7 @@ PHASE_TIMEOUTS = {
 # A timed-out call prints diagnostics (at most 60 s) and kills its tree (at most 30 s)
 # before it throws; the step limit must leave room for both.
 TIMEOUT_REPORT_SECONDS = 60 + 30
-PHASE_RUN = './packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase {}'
+PHASE_RUN = './packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase {}'  # linux-ok: reads workflow/script text, runs nothing
 EVIDENCE_STEP = "Collect installer test evidence"
 EVIDENCE_UPLOAD = "Keep installer test evidence even after failure"
 
@@ -424,7 +424,7 @@ def test_installer_phases_are_separate_timed_steps_in_order():
     assert names[first + len(INSTALLER_PHASES)] == "Test real package update, restart, and recovery"
     for name, phase in INSTALLER_PHASES:
         step = step_named(steps, name)
-        assert step["shell"] == "pwsh"
+        assert step["shell"] == "pwsh"  # linux-ok: reads workflow/script text, runs nothing
         assert step["run"].strip() == PHASE_RUN.format(phase)
         assert "if" not in step, name  # a failed phase skips the later ones
 
@@ -437,8 +437,8 @@ def test_installer_evidence_is_uploaded_even_after_failure():
     assert names.index(EVIDENCE_UPLOAD) == names.index(EVIDENCE_STEP) + 1
     assert names.index(EVIDENCE_UPLOAD) < names.index("Keep update and recovery evidence even after failure")
     assert collect["if"] == "always()" and upload["if"] == "always()"
-    assert collect["shell"] == "pwsh" and collect["timeout-minutes"] == 2
-    assert collect["run"].strip() == "./packaging/windows/installer_test_evidence.ps1"
+    assert collect["shell"] == "pwsh" and collect["timeout-minutes"] == 2  # linux-ok: reads workflow/script text, runs nothing
+    assert collect["run"].strip() == "./packaging/windows/installer_test_evidence.ps1"  # linux-ok: reads workflow/script text, runs nothing
     assert upload["uses"] == "actions/upload-artifact@v4"
     # A re-run attempt uploads under its own name instead of clashing with the first one.
     assert upload["with"]["name"] == "ACL-installer-test-logs-${{ github.run_number }}-${{ github.run_attempt }}"
@@ -447,14 +447,14 @@ def test_installer_evidence_is_uploaded_even_after_failure():
 
 
 def test_step_limits_cover_script_timeouts():
-    timeouts = script_timeouts("test_installer.ps1")
+    timeouts = script_timeouts("test_installer.ps1")  # linux-ok: reads workflow/script text, runs nothing
     assert set(timeouts) == {key for keys in PHASE_TIMEOUTS.values() for key in keys}
     steps = installer_job()["steps"]
     for name, phase in INSTALLER_PHASES:
         longest = max(timeouts[key] for key in PHASE_TIMEOUTS[phase])
         assert step_named(steps, name)["timeout-minutes"] * 60 >= longest + TIMEOUT_REPORT_SECONDS, name
     # test_bundle.ps1 runs alone in «Test the packaged executable» and inside the Bundle phase.
-    bundle = script_timeouts("test_bundle.ps1")
+    bundle = script_timeouts("test_bundle.ps1")  # linux-ok: reads workflow/script text, runs nothing
     assert set(bundle) == {"CheckTimeoutSeconds", "StopTimeoutSeconds"}
     for steps_of in (steps, release_steps()):
         limit = step_named(steps_of, "Test the packaged executable")["timeout-minutes"] * 60
@@ -463,17 +463,45 @@ def test_step_limits_cover_script_timeouts():
         bundle["CheckTimeoutSeconds"] + TIMEOUT_REPORT_SECONDS)
 
 
-@pytest.mark.parametrize("name", ["test_installer.ps1", "test_bundle.ps1"])
+def test_phase_budgets_stop_every_call_before_the_step_limit():
+    """However many bounded calls a phase makes, they stop at its budget, and the budget
+    leaves the timeout report room inside the step limit."""
+    text = (WINDOWS / "test_installer.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    block = re.search(r"\$PhaseBudgetSeconds = @\{(.*?)\}", text, re.S).group(1)
+    budgets = {key: int(value) for key, value in re.findall(r"(\w+) = (\d+)", block)}
+    assert set(budgets) == {phase for _, phase in INSTALLER_PHASES}
+    steps = installer_job()["steps"]
+    for name, phase in INSTALLER_PHASES:
+        limit = step_named(steps, name)["timeout-minutes"] * 60
+        assert budgets[phase] + TIMEOUT_REPORT_SECONDS <= limit, name
+        assert budgets[phase] >= 2 * STEP_MAX[name], name  # a normal slow run is never cut
+    assert "Set-InstallerTestDeadline $PhaseBudgetSeconds[$Name]" in text
+    bundle = (WINDOWS / "test_bundle.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    standalone = int(re.search(r"^\$StandaloneBudgetSeconds = (\d+)", bundle, re.M).group(1))
+    for steps_of in (steps, release_steps()):
+        limit = step_named(steps_of, "Test the packaged executable")["timeout-minutes"] * 60
+        assert standalone + TIMEOUT_REPORT_SECONDS <= limit
+    assert standalone >= 2 * STEP_MAX["Test the packaged executable"]
+
+
+def test_every_phase_has_its_function_in_order():
+    text = (WINDOWS / "test_installer.ps1").read_text(encoding="utf-8")  # linux-ok: reads script text, runs nothing
+    order = re.search(r"^\$Phases = @\((.*?)\)", text, re.M).group(1)
+    assert re.findall(r'"(\w+)"', order) == [phase for _, phase in INSTALLER_PHASES]
+    for _, phase in INSTALLER_PHASES:
+        assert f"function Invoke-{phase}Phase {{" in text, phase
+
+@pytest.mark.parametrize("name", ["test_installer.ps1", "test_bundle.ps1"])  # linux-ok: reads workflow/script text, runs nothing
 def test_installer_scripts_have_no_unbounded_waits(name):
     text = (WINDOWS / name).read_text(encoding="utf-8")
-    assert not re.search(r"-Wait\b", text)
+    assert not re.search(r"-Wait\b", text)  # linux-ok: reads workflow/script text, runs nothing
     assert not re.search(r"WaitForExit\(\s*\)", text)
     assert not re.search(r"&\s*\$(ConsoleExecutable|GuiExecutable|Executable|Encoders|Uninstaller|InstallerPath)", text)
-    assert ". (Join-Path $PSScriptRoot \"installer_test_common.ps1\")" in text
+    assert ". (Join-Path $PSScriptRoot \"installer_test_common.ps1\")" in text  # linux-ok: reads workflow/script text, runs nothing
 
 
 def test_installer_test_phases_and_offline_update_channel():
-    text = (WINDOWS / "test_installer.ps1").read_text(encoding="utf-8")
+    text = (WINDOWS / "test_installer.ps1").read_text(encoding="utf-8")  # linux-ok: reads workflow/script text, runs nothing
     assert re.search(r"\[ValidateSet\(\s*\"Install\",\s*\"Bundle\",\s*\"Launcher\",\s*\"StopServer\",\s*\"Repair\","
                      r"\s*\"Uninstall\",\s*\"All\"\s*\)\]\s*\[string\]\$Phase\s*=\s*\"All\"", text)
     # As in test_bundle.ps1: whitespace overrides a release build's embedded update channel.
@@ -492,17 +520,17 @@ def braced_block(text, head):
 
 
 def test_evidence_copies_only_logs():
-    text = (WINDOWS / "installer_test_evidence.ps1").read_text(encoding="utf-8")
+    text = (WINDOWS / "installer_test_evidence.ps1").read_text(encoding="utf-8")  # linux-ok: reads workflow/script text, runs nothing
     copies = re.findall(r"Copy-Item\b[^\n]*", text)
     assert len(copies) == 1
-    assert '$MachineLogs = Join-Path $env:LOCALAPPDATA "ACL\\logs"' in text
+    assert '$MachineLogs = Join-Path $env:LOCALAPPDATA "ACL\\logs"' in text  # linux-ok: reads workflow/script text, runs nothing
     assert "-Path (Join-Path $MachineLogs" in copies[0]
     # The copy happens only where the build has no update token (the PR installer workflow).
     assert copies[0] in braced_block(text, 'if ($env:ACL_EVIDENCE_COPY_MACHINE_LOGS -eq "1")')
-    for forbidden in ("_internal", ".build", "Programs\\ACL\\versions", "Programs/ACL/versions", "Get-ChildItem env:",
+    for forbidden in ("_internal", ".build", "Programs\\ACL\\versions", "Programs/ACL/versions", "Get-ChildItem env:",  # linux-ok: reads workflow/script text, runs nothing
                       "Get-ChildItem Env:", "dir env:"):
         assert forbidden not in text, forbidden
-    common = (WINDOWS / "installer_test_common.ps1").read_text(encoding="utf-8")
+    common = (WINDOWS / "installer_test_common.ps1").read_text(encoding="utf-8")  # linux-ok: reads workflow/script text, runs nothing
     assert "Get-ChildItem env:" not in common and "Get-ChildItem Env:" not in common
     assert "Environment" not in re.sub(r"\[Environment\]::(GetFolderPath|ProcessorCount)", "", common)
 
@@ -541,21 +569,24 @@ def test_release_installer_phases_match_the_installer_workflow():
 def test_release_falls_back_for_tags_without_phases():
     release = release_steps()
     detect = step_named(release, DETECT_STEP)
-    assert detect["shell"] == "pwsh" and detect["timeout-minutes"] == 1
-    assert "Get-Command ./packaging/windows/test_installer.ps1 -ErrorAction Stop" in detect["run"]
+    assert detect["shell"] == "pwsh" and detect["timeout-minutes"] == 1  # linux-ok: reads workflow/script text, runs nothing
+    assert "Get-Command ./packaging/windows/test_installer.ps1 -ErrorAction Stop" in detect["run"]  # linux-ok: reads workflow/script text, runs nothing
     assert ".Parameters.ContainsKey('Phase')" in detect["run"]
-    assert "catch { $phased = $false }" in detect["run"]
+    # A failed detection is visible (a warning) and falls back to the whole test.
+    catch = next(line for line in detect["run"].splitlines() if line.strip().startswith("catch {"))
+    assert 'Write-Host "::warning::' in catch and catch.rstrip().endswith("$phased = $false }")
+    assert "Installer test runs as separate phases: $phased" in detect["run"]
     assert '"ACL_INSTALLER_TEST_PHASES=$($phased.ToString().ToLower())" | Out-File -Append $env:GITHUB_ENV' in detect["run"]
     for name, _ in INSTALLER_PHASES:
         assert step_named(release, name)["if"] == "env.ACL_INSTALLER_TEST_PHASES == 'true'", name
     legacy = step_named(release, LEGACY_STEP)
     assert legacy["if"] == "env.ACL_INSTALLER_TEST_PHASES != 'true'"
-    assert legacy["timeout-minutes"] == 10 and legacy["shell"] == "pwsh"
-    assert legacy["run"].strip() == './packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION"'
+    assert legacy["timeout-minutes"] == 10 and legacy["shell"] == "pwsh"  # linux-ok: reads workflow/script text, runs nothing
+    assert legacy["run"].strip() == './packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION"'  # linux-ok: reads workflow/script text, runs nothing
     evidence = step_named(release, EVIDENCE_STEP)
-    assert evidence["if"] == "always()" and evidence["timeout-minutes"] == 2 and evidence["shell"] == "pwsh"
-    assert "if (Test-Path ./packaging/windows/installer_test_evidence.ps1)" in evidence["run"]
-    assert "./packaging/windows/installer_test_evidence.ps1" in evidence["run"]
+    assert evidence["if"] == "always()" and evidence["timeout-minutes"] == 2 and evidence["shell"] == "pwsh"  # linux-ok: reads workflow/script text, runs nothing
+    assert "if (Test-Path ./packaging/windows/installer_test_evidence.ps1)" in evidence["run"]  # linux-ok: reads workflow/script text, runs nothing
+    assert "./packaging/windows/installer_test_evidence.ps1" in evidence["run"]  # linux-ok: reads workflow/script text, runs nothing
 
 
 def test_release_keeps_installer_logs_after_failure():

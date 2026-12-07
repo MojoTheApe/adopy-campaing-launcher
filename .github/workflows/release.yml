@@ -152,7 +152,9 @@ jobs:
         timeout-minutes: 1
         shell: pwsh
         run: |
-          try { $phased = (Get-Command ./packaging/windows/test_installer.ps1 -ErrorAction Stop).Parameters.ContainsKey('Phase') } catch { $phased = $false }
+          try { $phased = (Get-Command ./packaging/windows/test_installer.ps1 -ErrorAction Stop).Parameters.ContainsKey('Phase') }
+          catch { Write-Host "::warning::Installer test layout detection failed: $($_.Exception.Message). Running the whole test in one step."; $phased = $false }
+          Write-Host "Installer test runs as separate phases: $phased"
           "ACL_INSTALLER_TEST_PHASES=$($phased.ToString().ToLower())" | Out-File -Append $env:GITHUB_ENV
 
       - name: "Installer test 1/6: install"

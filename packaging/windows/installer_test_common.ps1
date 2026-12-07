@@ -59,7 +59,10 @@ function Invoke-DiagnosticSection {
             -RedirectStandardOutput $Out -RedirectStandardError $Err
         $null = $Section.Handle
         if (-not $Section.WaitForExit($TimeoutSeconds * 1000)) {
-            try { $Section.Kill($true) } catch { }
+            # An abandoned section must not live on: it may hold the step's output open.
+            $Killed = $false
+            try { $Section.Kill($true); $Killed = $Section.WaitForExit(5000) } catch { }
+            if (-not $Killed) { Stop-ProcessTree -ProcessId $Section.Id }
             return "(section did not finish within $TimeoutSeconds s)"
         }
         $Text = (Get-Content -Raw -Encoding utf8 $Out) + ""
@@ -175,6 +178,26 @@ function Write-InstallerDiagnostics {
     }
 }
 
+function Set-InstallerTestDeadline {
+    # The time left for the current workflow step, minus room for a timeout report.
+    # Invoke-BoundedProcess never waits past it, so its own TIMEOUT error and
+    # diagnostics come before GitHub kills the step. 0 clears it.
+    param([int]$Seconds)
+    if ($Seconds -le 0) {
+        Remove-Item Env:ACL_INSTALLER_TEST_DEADLINE -ErrorAction SilentlyContinue
+        return
+    }
+    $env:ACL_INSTALLER_TEST_DEADLINE = (Get-Date).ToUniversalTime().AddSeconds($Seconds).ToString("o")
+}
+
+function Get-BoundedTimeoutSeconds([int]$TimeoutSeconds) {
+    if (-not $env:ACL_INSTALLER_TEST_DEADLINE) { return $TimeoutSeconds }
+    $Deadline = [DateTime]::Parse($env:ACL_INSTALLER_TEST_DEADLINE, [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind)
+    $Left = [int][Math]::Floor(($Deadline - (Get-Date).ToUniversalTime()).TotalSeconds)
+    return [int][Math]::Max(1, [Math]::Min($TimeoutSeconds, $Left))
+}
+
 function Invoke-BoundedProcess {
     [CmdletBinding()]
     [OutputType([int])]
@@ -203,10 +226,13 @@ function Invoke-BoundedProcess {
     }
     # Read the handle now: without it ExitCode can be empty after WaitForExit(ms).
     $null = $Process.Handle
-    if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
+    $Wait = Get-BoundedTimeoutSeconds $TimeoutSeconds
+    if (-not $Process.WaitForExit($Wait * 1000)) {
         Write-InstallerDiagnostics -Reason "$Label timeout" -LogPaths $LogPaths
         Stop-ProcessTree -ProcessId $Process.Id
-        throw "TIMEOUT: $Label did not finish within $TimeoutSeconds s"
+        $Why = ""
+        if ($Wait -lt $TimeoutSeconds) { $Why = " (the step's time budget ran out; its own limit is $TimeoutSeconds s)" }
+        throw "TIMEOUT: $Label did not finish within $Wait s$Why"
     }
     if ($OutputPath) {
         foreach ($Path in @($OutputPath, "$OutputPath.err")) {

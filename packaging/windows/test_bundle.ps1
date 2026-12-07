@@ -9,6 +9,12 @@ $ErrorActionPreference = "Stop"
 # ACL-3090: every call of the packaged program is bounded (see installer_test_common.ps1).
 $CheckTimeoutSeconds = 60
 $StopTimeoutSeconds = 30
+# Run alone (its own workflow step), the script keeps every bounded call inside the step
+# limit minus 90 s for the timeout report. Inside the installer test's Bundle phase the
+# phase deadline applies instead.
+$StandaloneBudgetSeconds = 90
+$OwnDeadline = -not $env:ACL_INSTALLER_TEST_DEADLINE
+if ($OwnDeadline) { Set-InstallerTestDeadline $StandaloneBudgetSeconds }
 if (-not $BundleDirectory) {
     $BundleDirectory = Join-Path $PSScriptRoot ".artifacts/dist/ACL"
 }
@@ -154,6 +160,7 @@ finally {
     $env:ACL_CONFIG_DIR = $SavedConfigDirectory
     $env:ACL_RELEASES_REPO = $SavedReleaseRepository
     $env:ACL_UPDATE_TOKEN = $SavedUpdateToken
+    if ($OwnDeadline) { Set-InstallerTestDeadline 0 }
     if ($Process -and -not $Process.HasExited) {
         Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
         if (-not $Process.WaitForExit($StopTimeoutSeconds * 1000)) {

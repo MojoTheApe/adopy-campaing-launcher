@@ -1,20 +1,30 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("Hang", "Exit", "Output", "Missing", "Diagnostics", "Sleep", "Grandchild")]
+    [ValidateSet("Hang", "Exit", "Output", "Missing", "Diagnostics", "SectionHang", "MachineLogs", "Args",
+        "Sleep", "Grandchild")]
     [string]$Mode,
     [Parameter(Mandatory = $true)]
     [string]$Marker,
-    [int]$TimeoutSeconds = 30
+    [int]$TimeoutSeconds = 30,
+    [int]$BudgetSeconds = 60,
+    # Hang only: set a step deadline this many seconds ahead (0 = none).
+    [int]$DeadlineSeconds = 0,
+    # Start the stub the way the installer, the uninstaller and ACL.exe are started:
+    # without -NoNewWindow (ShellExecute).
+    [switch]$Windowed
 )
 
 # ACL-3090: drives installer_test_common.ps1 for test_bounded_process.py. It installs
-# nothing. The caller sets ACL_INSTALLER_TEST_LOGS to a temporary directory.
+# nothing. The caller sets ACL_INSTALLER_TEST_LOGS (and for MachineLogs LOCALAPPDATA)
+# to temporary directories.
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "../installer_test_common.ps1")
 $Pwsh = (Get-Process -Id $PID).Path
 $Self = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File")
 if ($Mode -notin @("Sleep", "Grandchild")) { Write-Host "HARNESS-START $Mode" }
+$Window = @{}
+if (-not $Windowed) { $Window.NoNewWindow = $true }
 
 switch ($Mode) {
     "Grandchild" {
@@ -29,12 +39,13 @@ switch ($Mode) {
         Start-Sleep -Seconds 600
     }
     "Hang" {
-        $Code = Invoke-BoundedProcess -FilePath $Pwsh -NoNewWindow -TimeoutSeconds $TimeoutSeconds -Label "hang stub" `
+        if ($DeadlineSeconds -gt 0) { Set-InstallerTestDeadline $DeadlineSeconds }
+        $Code = Invoke-BoundedProcess -FilePath $Pwsh @Window -TimeoutSeconds $TimeoutSeconds -Label "hang stub" `
             -ArgumentList ($Self + @($PSCommandPath, "-Mode", "Sleep", "-Marker", $Marker))
         Write-Host "EXIT=$Code (the stub was expected to time out)"
     }
     "Exit" {
-        $Code = Invoke-BoundedProcess -FilePath "cmd.exe" -ArgumentList @("/c", "exit 3") -NoNewWindow `
+        $Code = Invoke-BoundedProcess -FilePath "cmd.exe" -ArgumentList @("/c", "exit 3") @Window `
             -TimeoutSeconds $TimeoutSeconds -Label "exit stub"
         Write-Host "EXIT=$Code TYPE=$($Code.GetType().FullName)"
     }
@@ -51,7 +62,26 @@ switch ($Mode) {
         Write-Host "EXIT=$Code"
     }
     "Diagnostics" {
-        Write-InstallerDiagnostics -Reason "budget check" -BudgetSeconds 3 -LogPaths @("Z:\no\such\file.log")
+        Write-InstallerDiagnostics -Reason "budget check" -BudgetSeconds $BudgetSeconds `
+            -LogPaths @((Join-Path $env:ACL_INSTALLER_TEST_LOGS "no-such-file.log"))
         Write-Host "DIAGNOSTICS-RETURNED"
+    }
+    "SectionHang" {
+        $Clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $Text = Invoke-DiagnosticSection -Script "Start-Sleep 600 # $Marker" -TimeoutSeconds $TimeoutSeconds
+        Write-Host "SECTION=$Text SECONDS=$([int]$Clock.Elapsed.TotalSeconds)"
+    }
+    "MachineLogs" {
+        Write-InstallerDiagnostics -Reason "machine logs check" -BudgetSeconds $BudgetSeconds
+        Write-Host "DIAGNOSTICS-RETURNED"
+    }
+    "Args" {
+        # Prints each argument the child receives, to check ConvertTo-ProcessArgument.
+        $Printer = Join-Path $env:ACL_INSTALLER_TEST_LOGS "print args.ps1"
+        Set-Content -Path $Printer -Value 'foreach ($a in $args) { "ARG=[$a]" }' -Encoding utf8
+        $OutputPath = Join-Path $env:ACL_INSTALLER_TEST_LOGS "args.txt"
+        $Code = Invoke-BoundedProcess -FilePath $Pwsh -TimeoutSeconds $TimeoutSeconds -Label "args stub" `
+            -OutputPath $OutputPath -ArgumentList ($Self + @($Printer, "a b", 'x"y', 'C:\d e\', "plain"))
+        Write-Host "EXIT=$Code"
     }
 }
