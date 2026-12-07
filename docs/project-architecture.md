@@ -31,6 +31,8 @@ and entry-point scripts.
 
 ### System Overview
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                       DATA SOURCES                              │
@@ -107,6 +109,8 @@ and entry-point scripts.
 
 ### Data Flow: Interactive Mode
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 `run_upload_interactive.py` wraps the pipeline with a step-by-step
 console dialog:
 
@@ -128,6 +132,8 @@ console dialog:
 
 ### Data Flow: Knowledge Base
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 ```
 Google Sheets ──sync_targets_from_gsheet.py──► config/knowledge_base.json
 Excel offers  ──sync_offers_from_excel.py───► config/knowledge_base.json
@@ -145,6 +151,8 @@ knowledge_base.json ◄── knowledge_base.py (Python API)
 ## Components
 
 ### Summary Table
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 | # | Component | Location | Purpose |
 |---|-----------|----------|---------|
@@ -166,6 +174,8 @@ knowledge_base.json ◄── knowledge_base.py (Python API)
 | C16 | LP Scripts | `scripts/apply_lp_fixes.py`, `scripts/parse_landing_pages.py` | Parse and fix landing page data in knowledge base |
 
 ### C1 — Analysis Agent
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 **File:** `src/analysis_agent/analyze_fb_stats.py`
 
@@ -239,6 +249,8 @@ config.paths
 
 ### C5–C9 — Configuration
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 | Component | File | Purpose |
 |-----------|------|---------|
 | C5 | `config/analysis_rules.py` | Loads rules from `analysis_reading_rules.json`; provides `get_text_segment_dictionary()`, `get_device_keywords()`, `get_age_range()`, `get_creative_skip_prefixes()` |
@@ -249,6 +261,8 @@ config.paths
 
 ### C10–C13 — Entry Points
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 | Component | File | Mode | Description |
 |-----------|------|------|-------------|
 | C10 | `run_analysis_then_upload.py` | CLI (non-interactive) | Agent 1 → bridge → Agent 8; flags: `--excel`, `--account`, `--country`, `--asset`, `--top`, `--output`, `--plan-csv` |
@@ -257,6 +271,8 @@ config.paths
 | C13 | `run_jira_from_accounts.py` | CLI | Agent 5: `--api` for Jira REST, default opens browser tabs |
 
 ### C14–C16 — Scripts
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 | File | Purpose |
 |------|---------|
@@ -337,6 +353,8 @@ point (Jira or other task system), follow-up rules.
 ## Configuration
 
 ### Environment Variables
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|

@@ -190,3 +190,31 @@ def test_no_runtime_reference_to_workbook():
             if _BANNED.search(line):
                 hits.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
     assert hits == []
+
+
+REMOVED_SCRIPTS = (
+    "run_morning.py", "run_upload_interactive.py", "run_analysis_then_upload.py",
+    "analysis_agent/build_marketing_director_report.py", "scripts/_ecuador_targets_report.py",
+    "scripts/_mx_amazon_breakdown.py", "scripts/export_report.py", "scripts/sync_creatives_from_excel.py",
+    ".cursor/commands/run-morning.md", ".cursor/commands/marketing-director-report.md",
+    ".cursor/rules/marketing-director-report.mdc",
+)
+
+
+def test_removed_scripts_are_gone():
+    assert [name for name in REMOVED_SCRIPTS if (ROOT / name).exists()] == []
+    bare = subprocess.run([sys.executable, str(ROOT / "run.py")], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60)
+    assert bare.returncode == 2
+    assert "upload-plan" in bare.stdout
+    for gone in ("analyze", "morning", "upload-bridge", "FB_STATS_EXCEL"):
+        assert gone not in bare.stdout, gone
+    legacy = subprocess.run([sys.executable, str(ROOT / "run.py"), "--country", "all"], capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert legacy.returncode == 2  # no silent "analyze" any more
+
+
+def test_creative_diary_script_still_starts():
+    shown = subprocess.run([sys.executable, str(ROOT / "scripts/sync_creative_archive.py"), "--help"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert shown.returncode == 0, shown.stderr

@@ -2,6 +2,8 @@
 
 ## Быстрый старт — утренний отчёт (новое)
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 ```powershell
 # Запуск из корня fb_agents:
 python run_morning.py
@@ -49,6 +51,8 @@ GSHEET_ACCOUNTS_SHEET=auto_last
 
 ## Карта скриптов и «агентов» (оркестр)
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 | Компонент | Файл | Роль |
 |-----------|------|------|
 | **Agent 1 — аналитика** | [`src/analysis_agent/analyze_fb_stats.py`](../src/analysis_agent/analyze_fb_stats.py), `python run.py analyze …` | Excel → метрики → комбо Strong/Interesting → Markdown (консоль или `-o`). **Только отчёт**, без upload. |
@@ -61,6 +65,8 @@ GSHEET_ACCOUNTS_SHEET=auto_last
 
 ### Утренняя рутина в 5 шагов
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 1. Обновить большой отчёт (Excel) и при необходимости Google Sheet с аккаунтами.
 2. **Только аналитика:** `python run.py analyze --country all --top 2 -o analysis_agent\_full_analytics_run.md` (или `--short` для быстрого обзора).
 3. Прочитать файл: сначала блок **How to read**, затем для каждой страны — **Account → CM → Combos → Offers**.
@@ -70,6 +76,8 @@ GSHEET_ACCOUNTS_SHEET=auto_last
 ---
 
 ## Назначение
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 Скрипт читает Excel со статистикой кампаний, считает метрики (CPL, CPA, CR%, ROI и т.д.), парсит `Adset Name` / `Ad Title`, строит связки (комбо) с категориями Strong / Interesting, собирает **единый Markdown-отчёт** (модули `report_model.py` / `report_markdown.py`) и выводит его в консоль или в файл (`-o`).
 
@@ -95,12 +103,16 @@ GSHEET_ACCOUNTS_SHEET=auto_last
 
 ### Путь к файлу
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 - По умолчанию: см. [`config/paths.py`](../config/paths.py) (`EXCEL_PATH_DEFAULT`, функция `get_excel_path()`).
 - Переопределение: переменная окружения **`FB_STATS_EXCEL`** (полный путь к `.xlsx`) или аргумент **`--excel` / `-e`**.
 
 ---
 
 ## Сценарии (команда → результат)
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 | Задача | Команда (из корня `fb_agents`) | Что на выходе |
 |--------|--------------------------------|---------------|
@@ -118,6 +130,8 @@ GSHEET_ACCOUNTS_SHEET=auto_last
 ---
 
 ## Типовые артефакты
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 | Файл | Как получить |
 |------|----------------|
@@ -140,6 +154,8 @@ GSHEET_ACCOUNTS_SHEET=auto_last
 
 ## Ошибки и проверки
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 - **`FileNotFoundError`** — нет файла по пути из `paths` / `FB_STATS_EXCEL` / `--excel`.
 - **`Missing expected columns`** — привести выгрузку к списку колонок выше.
 - **`No qualifying combos for … to recommend`** — для страны нет строк, попавших в агрегат комбо (часто мало данных или фильтр `--asset` сузил выборку).
@@ -148,6 +164,8 @@ GSHEET_ACCOUNTS_SHEET=auto_last
 ---
 
 ## Быстрый старт (PowerShell)
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 ```powershell
 Set-Location "C:\Users\EvgeniSedin\fb_agents"
