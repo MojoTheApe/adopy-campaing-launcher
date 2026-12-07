@@ -274,3 +274,31 @@ def test_limited_qa_kld_record_creates_offers_with_the_bi_alias(config, monkeypa
     assert campaigns[0]["name"] == offers[0]["name"]
     assert not [c for c in calls if "KLD_" in json.dumps(c[2])]
     assert limited_qa.get_request(rid)["facebook_account"] == "KLD_BFM_080"
+
+
+# --- review fixes (silent-failure-hunter) ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("label", ["KLD_BFM_08ſ", "KLD_BFM_0ß", "KLD_BFM_0K1"])
+def test_a_non_ascii_rule_id_keeps_todays_error(label):
+    """casefold() turns some non-ASCII letters into ASCII; such an id is not an account id."""
+    assert names.bi_name(label) == ""
+    with pytest.raises(k.ValidationError) as exc:
+        k.alias_for(label)
+    assert "is required" not in str(exc.value)
+
+
+def test_bi_name_matches_and_names_from_one_rules_snapshot(monkeypatch):
+    """A reload between two reads must not take the prefix from another rule."""
+    first = [["KLD_BFL_", "FacebookMKTOBFL"], ["KLD_BFM_", "FacebookMKTOBFM"]]
+    swapped = [first[1], first[0]]
+    reads = iter([first] + [swapped] * 10)
+    monkeypatch.setattr(names, "_snapshot", lambda: next(reads))
+    assert names.bi_name("KLD_BFM_080") == "FacebookMKTOBFM080"
+
+
+def test_a_deeply_nested_rules_file_keeps_todays_alias(rules_at, tmp_path):
+    path = tmp_path / "rules.json"
+    path.write_text("[" * 200000, encoding="utf-8")
+    rules_at(path)
+    assert names.bi_name("KLD_BFM_080") == ""
+    assert k.alias_for("KLD_BFM_080") == "FacebookKLD_BFM_080"

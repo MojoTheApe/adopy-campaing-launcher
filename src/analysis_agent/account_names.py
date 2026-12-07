@@ -68,7 +68,7 @@ def _snapshot() -> list[list[str]]:
     else:
         try:
             rules = _parse(json.loads(_RULES_PATH.read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
             _LOG.warning("account_name_rules.json ignored: %s", exc)
             rules = []
     _CACHE["stamp"], _CACHE["rules"] = stamp, rules
@@ -82,7 +82,7 @@ def rules_status() -> dict:
         rules = _parse(json.loads(_RULES_PATH.read_text(encoding="utf-8")))
     except FileNotFoundError:
         out["error"] = "config/account_name_rules.json is missing - reinstall or update ACL"
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         out["error"] = f"config/account_name_rules.json cannot be loaded: {exc}"
     else:
         out.update(ok=True, rules=len(rules))
@@ -96,8 +96,12 @@ def _first_word(name) -> str:
 
 def rule_split(name) -> tuple[int, str] | None:
     """(номер правила, id-суффикс в нижнем регистре), если имя подпадает под правило."""
+    return _split_in(_snapshot(), name)
+
+
+def _split_in(rules: list[list[str]], name) -> tuple[int, str] | None:
     word = _first_word(name).casefold()
-    for idx, prefixes in enumerate(_snapshot()):
+    for idx, prefixes in enumerate(rules):
         # самый длинный префикс первым
         for p in sorted((x.casefold() for x in prefixes), key=len, reverse=True):
             if word.startswith(p) and len(word) > len(p):
@@ -173,14 +177,16 @@ def bi_name(name) -> str:
     """
     text = " ".join(("" if name is None else str(name)).split())
     word = _first_word(_FACEBOOK_LEAD.sub("", text, count=1))
-    if not word:
+    if not word or not word.isascii():  # casefold() would turn "ß"/"ſ"/"K" into ASCII letters
         return ""
-    hit = rule_split(word) or rule_split("Facebook" + word)
+    try:
+        rules = _snapshot()  # one snapshot for the match and the prefix
+    except Exception as exc:  # e.g. RecursionError from a deeply nested file; links keep the old alias
+        _LOG.warning("account_name_rules.json unreadable for the Keitaro alias: %r", exc)
+        return ""
+    hit = _split_in(rules, word) or _split_in(rules, "Facebook" + word)
     if not hit:
         return ""
     idx, suffix = hit
-    rules = _snapshot()
-    if idx >= len(rules):  # the file changed between the two reads
-        return ""
     prefix = next((p for p in rules[idx] if p.casefold().startswith("facebook")), "")
     return prefix + suffix.upper() if prefix else ""
