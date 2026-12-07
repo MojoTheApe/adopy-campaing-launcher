@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 import requests
 
 from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from src.analysis_agent import account_names
 from src.keitaro import client as keitaro
 
 
@@ -253,7 +254,9 @@ def n8n_account_name(account: Any) -> str | None:
         _LOG.warning("Limited_QA: no n8n account name for %r, sending the label: %r", label, exc)
         return label
     name = alias[8:] if alias[:8] == "Facebook" else ""
-    if not name or (" " in label and name == keitaro._alias_text(label)):
+    # free text (outside the rules) whose alias only glues its words keeps the label; a rule name
+    # such as "MKTOBFM 080" is the BI name even when gluing gives the same text (review F1b)
+    if not name or (" " in label and not account_names.bi_name(label) and name == keitaro._alias_text(label)):
         return label
     return name
 

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import uuid
+
 import pytest
 import requests
 
@@ -355,5 +357,45 @@ def test_page_running_request_with_broken_steps_links_jira_in_the_header(monkeyp
     try:
         _settle(page, f"{LIST}.includes('Jira: MAR-9')")
         assert _page_links(page) == [["MAR-9", url, "_blank", "noopener noreferrer"]]
+    finally:
+        close()
+
+
+# ── review round 3 (N6) ─────────────────────────────────────────────────────────────────────────
+
+LATE_STEPS = """window.aclLqaProgress = {
+  nextPollDelay: function () { return 15000; },
+  render: function (node, row) {
+    if (row.jira_issue_key === 'MAR-2' && !window.lateSteps) { node.replaceChildren(); node.hidden = true; return false; }
+    node.hidden = false;
+    node.innerHTML = '<a href="https://example.atlassian.net/browse/' + row.jira_issue_key + '">' + row.jira_issue_key + '</a>';
+    return true;
+  }};"""
+
+
+def _key_links(page, key):
+    return page.evaluate(f"[...document.querySelectorAll('#request-list a')].filter(a => a.textContent === '{key}').length")
+
+
+def test_page_steps_drawn_by_a_later_tick_leave_one_jira_link(monkeypatch):
+    """Review N6: a row whose steps appear on a later tick drops the header link, and gets it back if they go."""
+    rows = [_page_rows(PAGE_T0, request_id=str(uuid.uuid4()), jira_issue_key=key,
+                       jira_issue_url=ATLASSIAN.replace("49625", key[4:]), jira_status="In Progress")
+            for key in ("MAR-1", "MAR-2")]
+    page, _state, errors, close = _standalone(monkeypatch, lambda: rows, module="broken", t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Jira: MAR-2')")
+        page.evaluate(LATE_STEPS)
+        page.clock.run_for(15_500)  # the next poll redraws with the new module: MAR-1 steps, MAR-2 header
+        _settle(page, "document.querySelectorAll('[data-progress]:not([hidden])').length === 1")
+        assert _key_links(page, "MAR-1") == 1 and _key_links(page, "MAR-2") == 1
+        page.evaluate("window.lateSteps = true")
+        page.clock.run_for(1_000)  # a tick draws MAR-2's steps
+        _settle(page, "document.querySelectorAll('[data-progress]:not([hidden])').length === 2")
+        assert _key_links(page, "MAR-1") == 1 and _key_links(page, "MAR-2") == 1
+        page.evaluate("window.lateSteps = false")
+        page.clock.run_for(1_000)  # and a tick that cannot draw them puts the header link back
+        _settle(page, "document.querySelectorAll('[data-progress]:not([hidden])').length === 1")
+        assert _key_links(page, "MAR-2") == 1
     finally:
         close()

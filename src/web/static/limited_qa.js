@@ -54,7 +54,10 @@
     if (!progress() || document.visibilityState === 'hidden' || !shown.some(isActive)) { stopTick(); return; }
     if (tick) return;
     tick = setInterval(function () {
-      if (document.visibilityState === 'hidden' || !paintProgress()) stopTick();
+      if (document.visibilityState === 'hidden') { stopTick(); return; }
+      var any = paintProgress();
+      linkUnpainted();
+      if (!any) stopTick();
     }, 1000);
   }
 
@@ -151,14 +154,17 @@
     }).join('');
     if (withProgress) { paintProgress(); linkUnpainted(); syncTick(); }
   }
-  // Review N3: an active row whose steps could not be drawn gets the Jira link back in its header.
+  // Review N3/N6: the header links Jira only while the row's steps are not drawn, so there is
+  // always exactly one link, also when a later tick draws (or drops) the steps.
   function linkUnpainted() {
     list.querySelectorAll('[data-progress]').forEach(function (node) {
-      if (!node.hidden && node.childNodes.length) return;
+      var link = node.hidden || !node.childNodes.length ? '1' : '0';
       var id = node.getAttribute('data-progress');
       var row = shown.filter(function (r) { return r.request_id === id; })[0];
       var head = node.parentNode && node.parentNode.querySelector('[data-jira]');
-      if (row && head) head.innerHTML = jiraHtml(row, true);
+      if (!row || !head || head.getAttribute('data-linked') === link) return;
+      head.innerHTML = jiraHtml(row, link === '1');
+      head.setAttribute('data-linked', link);
     });
   }
 

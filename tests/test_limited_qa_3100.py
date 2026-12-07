@@ -145,6 +145,8 @@ def test_without_the_rules_file_the_name_is_sent_as_today(monkeypatch, tmp_path)
     "KLD_BFM_080", "kld_bfm_080", "FacebookMKTOBFM080", "MKTOBFM080", "MKTOBFM021 EC", "KLD_BFM_080 Chile",
     "KLD_BFL_b98", "Doc659 - Jane Roe", "FacebookDoc659 - Jane Roe", "Doc659 – Jane Roe", "MKTOBFM034",
     "Doc533", "Doc533 EC", "Doc 659 - Jane Roe", "KLD_BFM_ 080", "KLD_ BFM_080", "KLD_BFM_080 - Jane Roe",
+    # review F1b: a bare BI prefix with the id after a space is a rule name, not free text
+    "MKTOBFM 080", "FacebookMKTOBFM 080", "Facebook MKTOBFM 080", "mktobfm 0b",
 ])
 def test_n8n_and_keitaro_name_the_account_the_same(label):
     """Review F1 / R8: the n8n name is the Keitaro alias without "Facebook" (ACL-3101 owner rule)."""
