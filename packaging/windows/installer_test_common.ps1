@@ -1,0 +1,272 @@
+# ACL-3090: shared helpers of the Windows installer test.
+#
+# Every external program the installer test starts goes through Invoke-BoundedProcess:
+# it waits a fixed time, and on a timeout it prints a diagnostic snapshot, kills the
+# whole process tree and throws "TIMEOUT: <Label> did not finish within <N> s". The
+# diagnostics never throw and stay inside a time budget, so they cannot hide the
+# timeout or eat the step limit. Dot-source this file:
+#   . (Join-Path $PSScriptRoot "installer_test_common.ps1")
+#
+# The snapshot lists processes (id, parent, name, start time, command line), disks,
+# memory, CPU, Defender state and log tails. It never prints environment variables.
+
+function Get-InstallerTestLogDirectory {
+    if ($env:ACL_INSTALLER_TEST_LOGS) { return $env:ACL_INSTALLER_TEST_LOGS }
+    return (Join-Path $PSScriptRoot ".artifacts/installer-test-logs")
+}
+
+function ConvertTo-ProcessArgument([string]$Value) {
+    # Start-Process joins an argument array with spaces; quote what would split.
+    if ($Value -eq "") { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $Escaped = $Value -replace '(\\*)"', '$1$1\"'
+    $Escaped = $Escaped -replace '(\\+)$', '$1$1'
+    return '"' + $Escaped + '"'
+}
+
+function Stop-ProcessTree {
+    param([Parameter(Mandatory = $true)][int]$ProcessId)
+    # Never throws: it runs while another error is already on its way.
+    try {
+        $Kill = Start-Process -FilePath "taskkill.exe" -ArgumentList @("/PID", "$ProcessId", "/T", "/F") `
+            -NoNewWindow -PassThru
+        $null = $Kill.Handle
+        if (-not $Kill.WaitForExit(30000)) {
+            Write-Host "taskkill for process $ProcessId did not finish within 30 s."
+            try { $Kill.Kill() } catch { }
+        }
+        elseif ($Kill.ExitCode -ne 0) {
+            Write-Host "taskkill for process $ProcessId returned $($Kill.ExitCode) (it may have exited already)."
+        }
+    }
+    catch {
+        Write-Host "Could not stop process tree $($ProcessId): $($_.Exception.Message)"
+    }
+}
+
+function Invoke-DiagnosticSection {
+    # Runs one diagnostic section in its own pwsh, so a hung WMI query or disk read
+    # can be abandoned. Returns the section text or a one-line reason it is missing.
+    param([string]$Script, [int]$TimeoutSeconds)
+    $Out = [System.IO.Path]::GetTempFileName()
+    $Err = [System.IO.Path]::GetTempFileName()
+    try {
+        $Prelude = '$ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"; ' +
+            '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); '
+        $Encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($Prelude + $Script))
+        $Section = Start-Process -FilePath (Get-Process -Id $PID).Path -NoNewWindow -PassThru `
+            -ArgumentList @("-NoProfile", "-NonInteractive", "-EncodedCommand", $Encoded) `
+            -RedirectStandardOutput $Out -RedirectStandardError $Err
+        $null = $Section.Handle
+        if (-not $Section.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $Section.Kill($true) } catch { }
+            return "(section did not finish within $TimeoutSeconds s)"
+        }
+        $Text = (Get-Content -Raw -Encoding utf8 $Out) + ""
+        $Errors = (Get-Content -Raw -Encoding utf8 $Err) + ""
+        if ($Section.ExitCode -ne 0 -or $Errors.Trim()) {
+            $Text += "(section failed with exit code $($Section.ExitCode): $($Errors.Trim()))"
+        }
+        return $Text.TrimEnd()
+    }
+    catch {
+        return "(section could not run: $($_.Exception.Message))"
+    }
+    finally {
+        Remove-Item $Out, $Err -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function ConvertTo-SingleQuoted([string]$Value) {
+    return "'" + ($Value -replace "'", "''") + "'"
+}
+
+function Write-InstallerDiagnostics {
+    param(
+        [Parameter(Mandatory = $true)][string]$Reason,
+        [string[]]$LogPaths = @(),
+        [int]$BudgetSeconds = 60
+    )
+    # Never throws, and stops starting sections when the budget is used.
+    try {
+        $Clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $LogDirectory = Get-InstallerTestLogDirectory
+        $Report = Join-Path $LogDirectory "diagnostics.txt"
+        try { New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null } catch { }
+        # Application logs of %LOCALAPPDATA%\ACL\logs go into the kept file only in the PR
+        # installer workflow; a release run prints them to the masked job log only.
+        $KeepMachineLogs = $env:ACL_EVIDENCE_COPY_MACHINE_LOGS -eq "1"
+
+        $Emit = {
+            param([string]$Text, [bool]$HostOnly = $false)
+            Write-Host $Text
+            if (-not $HostOnly) {
+                try { Add-Content -Path $Report -Value $Text -Encoding utf8 } catch { }
+            }
+        }
+        & $Emit "=== ACL DIAGNOSTICS: $Reason ==="
+        & $Emit "time: $((Get-Date).ToUniversalTime().ToString('o'))"
+
+        $ProgramRoot = Join-Path $env:LOCALAPPDATA "Programs\ACL"
+        $Sections = [System.Collections.Generic.List[object]]::new()
+        # Parentheses matter: "," binds tighter than "+" in an array literal.
+        $Sections.Add(@("process tree", $false,
+            ('Get-CimInstance Win32_Process -OperationTimeoutSec 15 | Sort-Object ParentProcessId, ProcessId | ' +
+            'Format-List ProcessId, ParentProcessId, Name, CreationDate, CommandLine | Out-String -Width 4096')))
+        $Sections.Add(@("ACL processes", $false,
+            ('$Root = ' + (ConvertTo-SingleQuoted $ProgramRoot) + '; ' +
+            '$Found = @(Get-CimInstance Win32_Process -OperationTimeoutSec 15 | Where-Object { ' +
+            '$_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase) }); ' +
+            'if ($Found.Count -eq 0) { "none under $Root" } else { $Found | ' +
+            'Format-Table ProcessId, ParentProcessId, Name, ExecutablePath -AutoSize | Out-String -Width 4096 }')))
+        $Sections.Add(@("disk", $false,
+            ('Get-PSDrive -PSProvider FileSystem | Format-Table Name, Root, ' +
+            '@{ n = "UsedGB"; e = { [math]::Round($_.Used / 1GB, 1) } }, ' +
+            '@{ n = "FreeGB"; e = { [math]::Round($_.Free / 1GB, 1) } } -AutoSize | Out-String -Width 512')))
+        $Sections.Add(@("memory and cpu", $false,
+            ('$Os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 15; ' +
+            '"free memory MB: {0} of {1}" -f [int]($Os.FreePhysicalMemory / 1KB), [int]($Os.TotalVisibleMemorySize / 1KB); ' +
+            '"logical processors: {0}" -f [Environment]::ProcessorCount; ' +
+            '$Columns = @("Id", "ProcessName", @{ n = "CPU"; e = { [math]::Round($_.CPU, 1) } }, ' +
+            '@{ n = "WorkingSetMB"; e = { [int]($_.WorkingSet64 / 1MB) } }); ' +
+            '"top by CPU:"; Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 $Columns | ' +
+            'Format-Table -AutoSize | Out-String -Width 512; ' +
+            '"top by working set:"; Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 $Columns | ' +
+            'Format-Table -AutoSize | Out-String -Width 512')))
+        $Sections.Add(@("defender", $false,
+            ('if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) { Get-MpComputerStatus | ' +
+            'Format-List RealTimeProtectionEnabled, BehaviorMonitorEnabled, OnAccessProtectionEnabled, AntivirusEnabled | ' +
+            'Out-String -Width 512 } else { "Get-MpComputerStatus is not available" }')))
+
+        $Tails = [System.Collections.Generic.List[object]]::new()
+        foreach ($Path in $LogPaths) { if ($Path) { $Tails.Add(@($Path, 60, $false)) } }
+        try {
+            foreach ($Watchdog in @(Get-ChildItem -Path $LogDirectory -Filter "watchdog-*.log" -File -ErrorAction SilentlyContinue)) {
+                $Tails.Add(@($Watchdog.FullName, 20, $false))
+            }
+            $MachineLogs = Join-Path $env:LOCALAPPDATA "ACL\logs"
+            foreach ($Log in @(Get-ChildItem -Path $MachineLogs -Filter "*.log" -File -ErrorAction SilentlyContinue)) {
+                $Tails.Add(@($Log.FullName, 60, -not $KeepMachineLogs))
+            }
+        }
+        catch {
+            & $Emit "(log list failed: $($_.Exception.Message))"
+        }
+        foreach ($Tail in $Tails) {
+            $Sections.Add(@("log tail: $($Tail[0])", $Tail[2],
+                ('$Path = ' + (ConvertTo-SingleQuoted $Tail[0]) + '; ' +
+                'if (Test-Path -LiteralPath $Path -PathType Leaf) { Get-Content -LiteralPath $Path -Tail ' + $Tail[1] +
+                ' | Out-String -Width 4096 } else { "(no such file)" }')))
+        }
+
+        foreach ($Section in $Sections) {
+            $Left = $BudgetSeconds - $Clock.Elapsed.TotalSeconds
+            if ($Left -lt 5) {
+                & $Emit "--- skipped: diagnostics budget used ---"
+                break
+            }
+            & $Emit "--- $($Section[0]) ---" $Section[1]
+            & $Emit (Invoke-DiagnosticSection -Script $Section[2] -TimeoutSeconds ([int][Math]::Min(15, [Math]::Floor($Left)))) $Section[1]
+        }
+        & $Emit "=== END ACL DIAGNOSTICS ($([int]$Clock.Elapsed.TotalSeconds) s) ==="
+    }
+    catch {
+        Write-Host "Diagnostics stopped early: $($_.Exception.Message)"
+    }
+}
+
+function Invoke-BoundedProcess {
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
+        [Parameter(Mandatory = $true)][string]$Label,
+        [string]$OutputPath = "",
+        [string[]]$LogPaths = @(),
+        [switch]$NoNewWindow
+    )
+    $Start = @{ FilePath = $FilePath; PassThru = $true }
+    $Quoted = @($ArgumentList | ForEach-Object { ConvertTo-ProcessArgument $_ })
+    if ($Quoted.Count -gt 0) { $Start.ArgumentList = $Quoted }
+    if ($NoNewWindow) { $Start.NoNewWindow = $true }
+    if ($OutputPath) {
+        $Start.RedirectStandardOutput = $OutputPath
+        $Start.RedirectStandardError = "$OutputPath.err"
+    }
+    try {
+        $Process = Start-Process @Start
+    }
+    catch {
+        throw "$Label could not start ($FilePath): $($_.Exception.Message)"
+    }
+    # Read the handle now: without it ExitCode can be empty after WaitForExit(ms).
+    $null = $Process.Handle
+    if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
+        Write-InstallerDiagnostics -Reason "$Label timeout" -LogPaths $LogPaths
+        Stop-ProcessTree -ProcessId $Process.Id
+        throw "TIMEOUT: $Label did not finish within $TimeoutSeconds s"
+    }
+    if ($OutputPath) {
+        foreach ($Path in @($OutputPath, "$OutputPath.err")) {
+            if (Test-Path -LiteralPath $Path) {
+                $Text = Get-Content -Raw -LiteralPath $Path
+                if ($Text) { Write-Host $Text.TrimEnd() }
+            }
+        }
+    }
+    $Code = $Process.ExitCode
+    if ($null -eq $Code) { throw "$Label finished, but its exit code could not be read." }
+    return [int]$Code
+}
+
+function Start-InstallerWatchdog {
+    # A separate pwsh that appends a heartbeat and the top processes by CPU to
+    # watchdog-<Label>.log every IntervalSeconds, and exits by itself after MaxSeconds.
+    # It writes to a file, not to the runner's pipe, so it never holds the step open.
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [int]$IntervalSeconds = 30,
+        [int]$MaxSeconds = 300
+    )
+    try {
+        $LogDirectory = Get-InstallerTestLogDirectory
+        New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
+        $Log = Join-Path $LogDirectory "watchdog-$Label.log"
+        $Script = '$ErrorActionPreference = "Continue"; $Log = ' + (ConvertTo-SingleQuoted $Log) + '; ' +
+            '$Deadline = (Get-Date).AddSeconds(' + $MaxSeconds + '); ' +
+            'while ((Get-Date) -lt $Deadline) { ' +
+            '$Top = Get-Process | Sort-Object CPU -Descending | Select-Object -First 5 Id, ProcessName, ' +
+            '@{ n = "CPU"; e = { [math]::Round($_.CPU, 1) } }, @{ n = "WorkingSetMB"; e = { [int]($_.WorkingSet64 / 1MB) } } | ' +
+            'Format-Table -AutoSize | Out-String -Width 512; ' +
+            '[System.IO.File]::AppendAllText($Log, "[watchdog ' + $Label + ' $((Get-Date).ToUniversalTime().ToString(''o''))]`n$Top"); ' +
+            'Start-Sleep -Seconds ' + $IntervalSeconds + ' }'
+        $Encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($Script))
+        $Temp = [System.IO.Path]::GetTempPath()
+        $Process = Start-Process -FilePath (Get-Process -Id $PID).Path -NoNewWindow -PassThru `
+            -ArgumentList @("-NoProfile", "-NonInteractive", "-EncodedCommand", $Encoded) `
+            -RedirectStandardOutput (Join-Path $Temp "acl-watchdog-$Label-$PID.out") `
+            -RedirectStandardError (Join-Path $Temp "acl-watchdog-$Label-$PID.err")
+        $null = $Process.Handle
+        return $Process
+    }
+    catch {
+        Write-Host "Watchdog for $Label did not start: $($_.Exception.Message)"
+        return $null
+    }
+}
+
+function Stop-InstallerWatchdog {
+    param([System.Diagnostics.Process]$Process)
+    if (-not $Process) { return }
+    try {
+        if (-not $Process.HasExited) {
+            $Process.Kill($true)
+            [void]$Process.WaitForExit(5000)
+        }
+    }
+    catch {
+        Write-Host "Watchdog could not be stopped: $($_.Exception.Message)"
+    }
+}
