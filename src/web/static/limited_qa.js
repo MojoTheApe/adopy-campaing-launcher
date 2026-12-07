@@ -135,6 +135,9 @@
 
   function refreshOpen(rows) {
     var open = rows.filter(isOpen).slice(0, 10);
+    var openIds = {};
+    open.forEach(function (row) { openIds[row.request_id] = true; });
+    Object.keys(statusErrors).forEach(function (id) { if (!openIds[id]) delete statusErrors[id]; });
     return Promise.all(open.map(function (row) {
       return requestJson('/api/limited-qa/requests/' + encodeURIComponent(row.request_id)).then(function (body) {
         delete statusErrors[row.request_id];
@@ -182,9 +185,13 @@
   list.addEventListener('click', function (event) {
     var button = event.target.closest('[data-retry]');
     if (!button) return;
+    var id = button.dataset.retry;
     button.disabled = true;
-    requestJson('/api/limited-qa/requests/' + encodeURIComponent(button.dataset.retry) + '/retry', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})
-      .then(loadRows).then(schedule)
+    requestJson('/api/limited-qa/requests/' + encodeURIComponent(id) + '/retry', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})
+      .then(function () {
+        delete statusErrors[id];  // ACL-3081: the resent request starts clean, not with the old n8n error
+        return loadRows();
+      }).then(schedule)
       .catch(function (exc) { error.textContent = exc.message; })
       .finally(function () { button.disabled = false; });
   });

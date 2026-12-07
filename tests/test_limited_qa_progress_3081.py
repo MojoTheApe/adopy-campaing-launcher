@@ -614,3 +614,50 @@ def test_history_reads_do_not_use_the_shared_thread_pool_acl3081(monkeypatch):
 
     listing, status = asyncio.run(run())
     assert (listing.status_code, status.status_code) == (200, 200)
+
+
+def test_status_save_waits_for_the_history_lock_off_the_event_loop_acl3081(monkeypatch):
+    """Review gap S9: the status route saves the n8n answer in _LQA_POOL, not on the event loop."""
+    lock_path = Path(get_local_config_dir()) / "limited_qa_requests_dev.lock"
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with machine_file_lock(lock_path):
+            held.set()
+            release.wait(5)
+
+    class LocksAfterReading(CountingClient):
+        def status(self, request_id):
+            # the history is locked by someone else between the n8n answer and the save
+            threading.Thread(target=hold, daemon=True).start()
+            held.wait(5)
+            return super().status(request_id)
+
+    monkeypatch.setattr(web_app, "_limited_qa_client", lambda: LocksAfterReading())
+    rid = _running()["request_id"]
+
+    async def probe(client):
+        gaps, stop = [], asyncio.Event()
+
+        async def tick():
+            last = time.monotonic()
+            while not stop.is_set():
+                await asyncio.sleep(0.05)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        ticker = asyncio.ensure_future(tick())
+        status = asyncio.ensure_future(client.get(f"/api/limited-qa/requests/{rid}"))
+        while not held.is_set():
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(1.0)              # the save is now waiting for the lock
+        release.set()
+        reply = await status
+        stop.set()
+        await ticker
+        return max(gaps), reply
+
+    worst, reply = _asgi(probe)
+    assert reply.status_code == 200 and reply.json()["stage"] == "publishing"
+    assert worst < 0.3

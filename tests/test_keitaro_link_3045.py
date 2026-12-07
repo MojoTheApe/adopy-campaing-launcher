@@ -501,6 +501,7 @@ class Panel:
         self.held_lists = []
         self.fail = set()         # request ids whose status read answers 502
         self.posted = None        # answer to the send (POST)
+        self.list_fail = None     # "502" or "abort": the list read fails
 
     def route(self, r):
         url, method = r.request.url, r.request.method
@@ -516,6 +517,11 @@ class Panel:
             if self.hold_list and self.hold_list(self.lists):
                 self.held_lists.append(r)
                 return
+            if self.list_fail == "abort":
+                return r.abort()
+            if self.list_fail:
+                return r.fulfill(status=502, content_type="application/json",
+                                 body=json.dumps({"error": "Could not read the requests."}))
             body = {"requests": self.rows}
         elif "/api/limited-qa/requests/" in url:
             rid = url.rsplit("/", 1)[1]
@@ -873,5 +879,88 @@ def test_tick_stops_on_close_and_detach_acl3081(how):
         page.wait_for_timeout(50)
         assert page.evaluate("window.__ticks.size") == 0
         assert "0:47 elapsed" in page.evaluate("window.__box.innerText")
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("how", ["502", "abort"])
+def test_failed_list_read_says_so_in_the_steps_acl3081(how):
+    """Review F1: a failed list read must not leave the timer ticking as if n8n answered."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('0:47 elapsed')")
+        fake.list_fail = how
+        page.clock.run_for(7100)                     # :07
+        _settle(page, "%s.includes('Status not available right now')" % RESULT)
+        assert "elapsed" not in _steps_text(page)
+        page.clock.run_for(3000)                     # the tick keeps the mark
+        assert "Status not available right now" in _steps_text(page)
+        fake.list_fail = None
+        page.clock.run_for(12000)                    # :22 — a good read clears it
+        _settle(page, f"{RESULT}.includes('elapsed')")
+        assert "Status not available" not in _steps_text(page)
+        assert not errors, errors
+        browser.close()
+
+
+def test_late_failed_list_read_after_reopening_is_ignored_acl3081():
+    """Review gap: the refresh .catch seq guard. An old read that fails after Close → Generate is ignored."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Panel([_run()])
+    fake.hold_list = lambda n: n == 1                # the list read on the first opening hangs
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        warnings = []
+        page.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
+        page.get_by_role("button", name="Generate").click()
+        _until(page, lambda: len(fake.held_lists) == 1)
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, f"{RESULT}.includes('0:47 elapsed')")
+        assert fake.count() == 1
+        fake.held_lists[0].abort()                   # the old read fails only now
+        page.wait_for_timeout(300)
+        assert not [w for w in warnings if "refresh failed" in w], warnings
+        assert "Status not available" not in _steps_text(page)
+        page.clock.run_for(6800)
+        page.wait_for_timeout(100)
+        assert fake.count() == 1                     # no extra read from the old refresh
+        page.clock.run_for(300)                      # :07
+        _until(page, lambda: fake.count() >= 2)
+        page.wait_for_timeout(100)
+        assert fake.count() == 2
+        assert not errors, errors
+        browser.close()
+
+
+def test_finished_duplicate_answer_is_not_undone_by_a_late_list_acl3081():
+    """Review gap: seq++ on the send answer. A finished duplicate starts no refresh of its own."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    running = _run()
+    finished = _run(status="succeeded", result_urls=["https://root.example/a"], duplicate_of_existing=True)
+    fake = Panel([running])
+    fake.posted = finished
+    fake.hold_list = lambda n: n == 1                # the list read on opening comes late
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'"
+                      " && document.querySelector('[data-lqa-urls]').value !== ''")
+        _until(page, lambda: len(fake.held_lists) == 1)
+        page.click("[data-lqa-go]")
+        _settle(page, f"{RESULT}.startsWith('Done')")
+        assert fake.lists == 1                       # the finished answer started no refresh
+        # the old list answer (the request still running) arrives after the send answer
+        fake.held_lists[0].fulfill(content_type="application/json", body=json.dumps({"requests": [running]}))
+        page.wait_for_timeout(300)
+        page.clock.run_for(20000)
+        page.wait_for_timeout(100)
+        assert page.evaluate(RESULT).startswith("Done")
+        assert fake.count() == 0
+        assert page.locator("[data-lqa-go]").is_enabled()
+        assert page.locator("[data-keitaro]").is_visible()
         assert not errors, errors
         browser.close()

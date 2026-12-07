@@ -230,6 +230,14 @@
     // After a failed read: keep the rhythm of whichever shown request still runs (an unknown
     // original next to a running newer request polls at the running pace).
     function scheduleShown() { schedule(isActive(newest) ? newest : current); }
+    // ACL-3081 review F1: a failed list read says so in the steps instead of ticking on as if
+    // the automation answered; the next good read paints the fresh row without the mark.
+    function markUnread(text) {
+      if (!isActive(current)) return;
+      current = Object.assign({}, current, {status_error: text});
+      if (stepsBox && !paintSteps(stepsBox, current)) stepsBox = null;
+      syncTick();
+    }
     function refresh() {
       clearTimeout(timer);
       if (!root.isConnected) { stopTick(); return Promise.resolve(); }
@@ -237,7 +245,11 @@
       return fetch('/api/limited-qa/requests').then(readJson).then(function (x) {
         if (mySeq !== seq) return;
         // A failed read keeps polling the shown request instead of leaving the button disabled (N3).
-        if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); scheduleShown(); return; }
+        if (!x[0]) {
+          say(x[1].error || 'LP duplication is unavailable.', true);
+          markUnread(x[1].error || 'The request list could not be read.');
+          scheduleShown(); return;
+        }
         // Сервер отдаёт новые сверху.
         var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
         var focused = focusId ? mine.filter(function (r) { return r.request_id === focusId; })[0] : null;
@@ -270,6 +282,7 @@
       }).catch(function (e) {
         if (mySeq !== seq) return;
         console.warn('ACL-3081: Limited_QA refresh failed', e);
+        markUnread('The request list could not be read.');
         scheduleShown();
       });
     }

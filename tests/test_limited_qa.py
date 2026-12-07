@@ -777,3 +777,80 @@ def test_standalone_page_polls_unknown_once_a_minute_and_shows_failed_reads_acl3
         assert not errors, errors
     finally:
         close()
+
+
+def test_retry_does_not_show_the_old_status_error_acl3081(monkeypatch):
+    """Review F2 (Reviewer-R1206P): Retry clears the n8n error remembered for the unknown request."""
+    t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    rows = [_page_rows(t0, status="unknown", jira_issue_key=None, dispatch_state=None, estimate=None)]
+    rid = rows[0]["request_id"]
+    page, state, errors, close = _standalone(monkeypatch, lambda: rows, t0=t0)
+    try:
+        state["fail"].add(rid)  # n8n does not know the unknown request: status read → 502
+        _until_calls(page, state, 1)
+
+        def retry(r):
+            # the server resends: 202, the row is accepted and sent; n8n now answers normally
+            state["fail"].discard(rid)
+            rows[0] = _page_rows(t0, status="accepted", jira_issue_key=None, dispatch_state=None,
+                                 sent_at=t0.isoformat(), created_at=t0.isoformat())
+            r.fulfill(status=202, content_type="application/json", body=json.dumps(rows[0]))
+
+        page.route("**/retry", retry)  # registered last → wins over the generic route
+        _wait(page, "!!document.querySelector('[data-retry]')")
+        page.click("[data-retry]")
+        _wait(page, "document.querySelector('.badge') && document.querySelector('.badge').textContent !== 'Needs attention'")
+        _wait(page, "!!document.querySelector('[data-progress]') && !document.querySelector('[data-progress]').hidden")
+        text = page.locator("[data-progress]").inner_text()
+        assert "Status not available" not in text, text
+        assert "Sent" in text
+        assert not errors, errors
+    finally:
+        close()
+
+
+def test_late_list_answer_does_not_repaint_over_a_newer_one_acl3081(monkeypatch):
+    """Review gap: the page loadSeq guard. A list read that answers after a newer one is ignored."""
+    t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    unknown = _page_rows(t0, status="unknown", jira_issue_key=None, dispatch_state=None, estimate=None)
+    rows = [unknown]
+    rid = unknown["request_id"]
+    page, state, errors, close = _standalone(monkeypatch, lambda: rows, t0=t0)
+    try:
+        _until_calls(page, state, 1)
+        page.wait_for_timeout(300)               # the first load is over; count from the reload
+        base, held = [None], []
+
+        def listing(r):
+            # the list read that follows the reloaded page's first status poll hangs
+            if r.request.method == "GET" and base[0] is not None and len(state["calls"]) > base[0] and not held:
+                held.append(r)
+                return
+            r.fallback()
+
+        def retry(r):
+            rows[0] = _page_rows(t0, status="accepted", jira_issue_key=None, dispatch_state=None,
+                                 sent_at=t0.isoformat(), created_at=t0.isoformat())
+            r.fulfill(status=202, content_type="application/json", body=json.dumps(rows[0]))
+
+        page.route("**/api/limited-qa/requests", listing)
+        page.route("**/retry", retry)
+        base[0] = len(state["calls"])
+        page.reload()
+        _wait(page, "!!document.querySelector('[data-retry]')")
+        for _ in range(250):
+            if held:
+                break
+            page.wait_for_timeout(20)
+        assert len(held) == 1
+        page.click("[data-retry]")
+        _wait(page, "document.querySelector('.badge') && document.querySelector('.badge').textContent !== 'Needs attention'")
+        badge = page.evaluate("document.querySelector('.badge').textContent")
+        held[0].fulfill(content_type="application/json", body=json.dumps({"requests": [unknown]}))
+        page.wait_for_timeout(300)
+        assert page.evaluate("document.querySelector('.badge').textContent") == badge
+        assert page.locator("[data-retry]").count() == 0
+        assert rid in state["calls"]
+        assert not errors, errors
+    finally:
+        close()
