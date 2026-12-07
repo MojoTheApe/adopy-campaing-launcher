@@ -205,9 +205,12 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     "devices_version_bad": (_with(os="Android", os_min="14.x"), "devices_consistent", "error", []),
     "start_empty_ok": (_with(), "start_time_valid", "ok", []),
     "start_future_ok": (_with(start_time="2026-10-20T10:00", now="2026-10-12T12:00"), "start_time_valid", "ok", []),
-    "start_today_ok": (_with(start_time="2026-10-12T08:00", now="2026-10-12T12:00"), "start_time_valid", "ok", []),
+    # ACL-3044: прошедший старт (сегодня или раньше) - warning «Publish moves it», не ошибка.
+    "start_earlier_today_moved": (_with(start_time="2026-10-12T08:00", now="2026-10-12T12:00"), "start_time_valid",
+                                  "warning", []),
+    "start_later_today_ok": (_with(start_time="2026-10-12T13:00", now="2026-10-12T12:00"), "start_time_valid", "ok", []),
     "start_bad_format": (_with(start_time="20.10.2026 10:00", now="2026-10-12T12:00"), "start_time_valid", "error", []),
-    "start_in_the_past": (_with(start_time="2026-10-11T23:00", now="2026-10-12T12:00"), "start_time_valid", "error", []),
+    "start_in_the_past": (_with(start_time="2026-10-11T23:00", now="2026-10-12T12:00"), "start_time_valid", "warning", []),
     # ACL-1443: lifetime-бюджет - конец, расписание, обязательный старт.
     "life_end_ok": (_with(budget_type="lifetime", start_time="2026-10-20T10:00", end_time="2026-10-25T10:00",
                           now="2026-10-12T12:00"), "end_time_valid", "ok", []),
@@ -295,7 +298,7 @@ CLIENT_CASES.update({
     "second_set_devices_bad": (_multi(_set("A"), _set("B", os="iOS", device="desktop")),
                                "devices_consistent", "error", []),
     "second_set_start_past": (_multi(_set("A"), _set("B", start_time="2026-10-01T10:00"), now="2026-10-12T12:00"),
-                              "start_time_valid", "error", []),
+                              "start_time_valid", "warning", []),
     "ads_numbered_across_sets": (_multi(_set("A"), _set("B", ads=_ad(0, file=""))), "media_chosen", "error", [3]),
     "same_ad_names_in_two_sets_ok": (_multi(_set("A"), _set("B")), "ad_names_unique", "ok", []),
     "same_ad_names_inside_a_set": (_multi(_set("A"), _set("B", ads=_ad(1, name="1000 - Text0"))),

@@ -480,3 +480,17 @@ t.api.close();
 pfCard = t.editor.children.find((c) => c.matches('.cbd-pf'));
 assert.ok(pfCard && pfCard.hidden, 'карточка осталась после закрытия кампании');
 console.log('ok (pre-flight audit)');
+
+// ACL-3044 R8: auditInput берёт старт набора через `[name$="_start_time"]:not([disabled])` - выключенное поле не в счёт.
+(function () {
+  const box = el('div');
+  const off = box.appendChild(el('input', { value: '2026-10-01T10:00' }));
+  off.name = 'adset_1_start_time'; off.disabled = true;
+  const on = box.appendChild(el('input', { value: '2026-10-02T10:00' }));
+  on.name = 'adset_2_start_time'; on.disabled = false;
+  const got = box.querySelectorAll('[name$="_start_time"]:not([disabled])');
+  assert.deepStrictEqual(got, [on], 'выключенное поле старта попало в аудит');
+  off.disabled = false;
+  assert.strictEqual(box.querySelectorAll('[name$="_start_time"]:not([disabled])').length, 2, ':not([disabled]) спрятал включённое поле');
+  console.log('ok (start field :not([disabled]))');
+})();
