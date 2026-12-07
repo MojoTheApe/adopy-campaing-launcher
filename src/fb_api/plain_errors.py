@@ -414,6 +414,25 @@ def readback_line(mismatches: list[dict]) -> str:
     return f"{READBACK_MARK}: {', '.join(names) or 'settings'} - {WHERE}"
 
 
+def _int_or_none(value: Any) -> int | None:
+    return value if type(value) is int else None  # bool and text codes are not Meta codes
+
+
+def refusal(stop_kind: str, failure: "Failure | None") -> dict:
+    """ACL-3042: who refused the plan, for the Check plan line.
+
+    `{"origin": "meta"|"acl", "code": int|None, "subcode": int|None}`. Only a real Graph API error
+    answer (`stop_kind == "graph_error"`) is Meta's; every other stop (our plan rules, Graph stops that
+    do not judge the plan, our call budget, name stops, "") is ACL's and carries no code.
+    """
+    if stop_kind != "graph_error":
+        return {"origin": "acl", "code": None, "subcode": None}
+    details = getattr(failure, "details", None)
+    details = details if isinstance(details, dict) else {}
+    return {"origin": "meta", "code": _int_or_none(details.get("code")),
+            "subcode": _int_or_none(details.get("subcode"))}
+
+
 __all__ = ["Failure", "Plain", "TABLE", "classify", "build_details", "left_in_meta", "readback_line",
-           "offending_note", "REJECTION_SUBCODES", "READBACK_MARK", "WHERE", "DETAILS_LINK", "STAGED", "stage_of", "DETAILS_HEADING", "COPY_LABEL",
+           "offending_note", "refusal", "REJECTION_SUBCODES", "READBACK_MARK", "WHERE", "DETAILS_LINK", "STAGED", "stage_of", "DETAILS_HEADING", "COPY_LABEL",
            "NO_DETAILS"]
