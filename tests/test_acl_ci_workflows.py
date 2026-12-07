@@ -197,27 +197,55 @@ INSTALLER_JOB = "phase-2-packaging-spike"
 # p95 и максимум (с) по шагу в 91 зелёном запуске windows-installer.yml
 # 2026-10-03..05 (шаги из API заданий, запуски с переиспользованием исключены).
 # Только шаги с лимитом; у остальных шагов (set up job, checkout, setup python,
-# тест setup, evidence, архив, upload, post) нет своего лимита, их суммарные
+# тест setup, архив, upload, post) нет своего лимита, их суммарные
 # значения: p95 = 884 - 787 = 97 с, максимум = 1093 - 892 = 201 с.
+# ACL-3090: старый шаг «Test install, launch, repair, and uninstall» (p95 85, max 110)
+# разделён на шесть фаз. Доли фаз взяты из двух зелёных логов 2026-12-06 (jobs
+# 146048419928 и 146131407845: install ≈15 с, bundle ≈13 с, launcher ≈2,5 с, repair ≈15 с,
+# uninstall ≈2,5 с) и отмасштабированы на старые p95/max, суммы остались 85 / 110.
+# Новый always-шаг evidence: 5 / 10 с. Пять лишних стартов шагов и новый upload
+# подняли «остальные» шаги на 10 / 20 с: 107 / 221. Самый тесный шаг — update-cycle:
+# elapsed + limit = 1188 с из 1200, запас 12 с. Лимит задания не поднимать без новых
+# замеров: сначала реальные тайминги фаз на PR-прогоне.
+INSTALLER_PHASES = [
+    ("Installer test 1/6: install", "Install"),
+    ("Installer test 2/6: installed bundle start and stop", "Bundle"),
+    ("Installer test 3/6: launcher and token protection", "Launcher"),
+    ("Installer test 4/6: stop server", "StopServer"),
+    ("Installer test 5/6: repair", "Repair"),
+    ("Installer test 6/6: uninstall", "Uninstall"),
+]
 STEP_P95 = {
     "Install runtime and packager": 90,
     "Build previous isolated test package from the candidate source": 232,
     "Build onedir bundle": 78, "Test the packaged executable": 12,
     "Build per-user Windows installer": 164,
-    "Test install, launch, repair, and uninstall": 85,
+    "Installer test 1/6: install": 27,
+    "Installer test 2/6: installed bundle start and stop": 23,
+    "Installer test 3/6: launcher and token protection": 10,
+    "Installer test 4/6: stop server": 3,
+    "Installer test 5/6: repair": 17,
+    "Installer test 6/6: uninstall": 5,
     "Test real package update, restart, and recovery": 126,
+    "Collect installer test evidence": 5,
 }
 STEP_MAX = {
     "Install runtime and packager": 97,
     "Build previous isolated test package from the candidate source": 252,
     "Build onedir bundle": 104, "Test the packaged executable": 16,
     "Build per-user Windows installer": 176,
-    "Test install, launch, repair, and uninstall": 110,
+    "Installer test 1/6: install": 35,
+    "Installer test 2/6: installed bundle start and stop": 30,
+    "Installer test 3/6: launcher and token protection": 13,
+    "Installer test 4/6: stop server": 4,
+    "Installer test 5/6: repair": 22,
+    "Installer test 6/6: uninstall": 6,
     "Test real package update, restart, and recovery": 137,
+    "Collect installer test evidence": 10,
 }
-OTHER_STEPS_P95, OTHER_STEPS_MAX = 97, 201
+OTHER_STEPS_P95, OTHER_STEPS_MAX = 107, 221
 JOB_P95, JOB_MAX = 774, 810
-SUM_STEP_P95 = sum(STEP_P95.values()) + OTHER_STEPS_P95  # 884
+SUM_STEP_P95 = sum(STEP_P95.values()) + OTHER_STEPS_P95  # 899
 
 
 def installer_job():
@@ -231,8 +259,12 @@ def test_installer_build_job_times_out_at_20_minutes():
 
 
 def test_data_is_consistent():
-    assert SUM_STEP_P95 == 884
-    assert sum(STEP_MAX.values()) + OTHER_STEPS_MAX == 1093
+    assert SUM_STEP_P95 == 899
+    assert sum(STEP_MAX.values()) + OTHER_STEPS_MAX == 1123
+    phases = [name for name, _ in INSTALLER_PHASES]
+    # The six phases replace the old single step with the same totals (p95 85 s, max 110 s).
+    assert sum(STEP_P95[name] for name in phases) == 85
+    assert sum(STEP_MAX[name] for name in phases) == 110
 
 
 def test_job_limit_has_headroom_over_measured_p95():
@@ -350,3 +382,187 @@ def test_delivery_continuation_keeps_product_checkout_and_current_receipt_writer
     assert 'sha=$(git rev-parse HEAD)' not in resolve
     assert 'resolve --repository "$SOURCE_REPO" --merge-sha "$sha" --ci-run "$CI_RUN"' in resolve
     assert jobs['publish']['uses'] == './.github/workflows/release.yml'
+
+
+# --- ACL-3090: the installer test runs as separate bounded phases with kept evidence -----------------
+
+WINDOWS = ROOT / "packaging/windows"
+PHASE_TIMEOUTS = {
+    "Install": ["InstallTimeoutSeconds"],
+    "Bundle": ["ConsoleCheckTimeoutSeconds"],
+    "Launcher": ["LauncherTimeoutSeconds", "SecondLaunchTimeoutSeconds"],
+    "StopServer": ["StopServerTimeoutSeconds"],
+    "Repair": ["RepairTimeoutSeconds"],
+    "Uninstall": ["UninstallTimeoutSeconds"],
+}
+# A timed-out call prints diagnostics (at most 60 s) and kills its tree (at most 30 s)
+# before it throws; the step limit must leave room for both.
+TIMEOUT_REPORT_SECONDS = 60 + 30
+PHASE_RUN = './packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase {}'
+EVIDENCE_STEP = "Collect installer test evidence"
+EVIDENCE_UPLOAD = "Keep installer test evidence even after failure"
+
+
+def script_timeouts(name):
+    text = (WINDOWS / name).read_text(encoding="utf-8")
+    return {key: int(value) for key, value in re.findall(r"^\$(\w+TimeoutSeconds)\s*=\s*(\d+)\s*$", text, re.M)}
+
+
+def step_named(steps, name):
+    matches = [s for s in steps if s.get("name") == name]
+    assert len(matches) == 1, name
+    return matches[0]
+
+
+def test_installer_phases_are_separate_timed_steps_in_order():
+    steps = installer_job()["steps"]
+    names = [s["name"] for s in steps]
+    assert "Test install, launch, repair, and uninstall" not in names
+    first = names.index(INSTALLER_PHASES[0][0])
+    assert names[first:first + len(INSTALLER_PHASES)] == [name for name, _ in INSTALLER_PHASES]
+    assert names[first - 1] == "Build per-user Windows installer"
+    assert names[first + len(INSTALLER_PHASES)] == "Test real package update, restart, and recovery"
+    for name, phase in INSTALLER_PHASES:
+        step = step_named(steps, name)
+        assert step["shell"] == "pwsh"
+        assert step["run"].strip() == PHASE_RUN.format(phase)
+        assert "if" not in step, name  # a failed phase skips the later ones
+
+
+def test_installer_evidence_is_uploaded_even_after_failure():
+    steps = installer_job()["steps"]
+    names = [s["name"] for s in steps]
+    collect, upload = step_named(steps, EVIDENCE_STEP), step_named(steps, EVIDENCE_UPLOAD)
+    assert names.index(EVIDENCE_STEP) == names.index("Test real package update, restart, and recovery") + 1
+    assert names.index(EVIDENCE_UPLOAD) == names.index(EVIDENCE_STEP) + 1
+    assert names.index(EVIDENCE_UPLOAD) < names.index("Keep update and recovery evidence even after failure")
+    assert collect["if"] == "always()" and upload["if"] == "always()"
+    assert collect["shell"] == "pwsh" and collect["timeout-minutes"] == 2
+    assert collect["run"].strip() == "./packaging/windows/installer_test_evidence.ps1"
+    assert upload["uses"] == "actions/upload-artifact@v4"
+    # A re-run attempt uploads under its own name instead of clashing with the first one.
+    assert upload["with"]["name"] == "ACL-installer-test-logs-${{ github.run_number }}-${{ github.run_attempt }}"
+    assert upload["with"]["path"] == "packaging/windows/.artifacts/installer-test-logs/"
+    assert upload["with"]["if-no-files-found"] == "warn"
+
+
+def test_step_limits_cover_script_timeouts():
+    timeouts = script_timeouts("test_installer.ps1")
+    assert set(timeouts) == {key for keys in PHASE_TIMEOUTS.values() for key in keys}
+    steps = installer_job()["steps"]
+    for name, phase in INSTALLER_PHASES:
+        longest = max(timeouts[key] for key in PHASE_TIMEOUTS[phase])
+        assert step_named(steps, name)["timeout-minutes"] * 60 >= longest + TIMEOUT_REPORT_SECONDS, name
+    # test_bundle.ps1 runs alone in «Test the packaged executable» and inside the Bundle phase.
+    bundle = script_timeouts("test_bundle.ps1")
+    assert set(bundle) == {"CheckTimeoutSeconds", "StopTimeoutSeconds"}
+    for steps_of in (steps, release_steps()):
+        limit = step_named(steps_of, "Test the packaged executable")["timeout-minutes"] * 60
+        assert limit >= bundle["CheckTimeoutSeconds"] + TIMEOUT_REPORT_SECONDS
+    assert step_named(steps, INSTALLER_PHASES[1][0])["timeout-minutes"] * 60 >= (
+        bundle["CheckTimeoutSeconds"] + TIMEOUT_REPORT_SECONDS)
+
+
+@pytest.mark.parametrize("name", ["test_installer.ps1", "test_bundle.ps1"])
+def test_installer_scripts_have_no_unbounded_waits(name):
+    text = (WINDOWS / name).read_text(encoding="utf-8")
+    assert not re.search(r"-Wait\b", text)
+    assert not re.search(r"WaitForExit\(\s*\)", text)
+    assert not re.search(r"&\s*\$(ConsoleExecutable|GuiExecutable|Executable|Encoders|Uninstaller|InstallerPath)", text)
+    assert ". (Join-Path $PSScriptRoot \"installer_test_common.ps1\")" in text
+
+
+def test_installer_test_phases_and_offline_update_channel():
+    text = (WINDOWS / "test_installer.ps1").read_text(encoding="utf-8")
+    assert re.search(r"\[ValidateSet\(\s*\"Install\",\s*\"Bundle\",\s*\"Launcher\",\s*\"StopServer\",\s*\"Repair\","
+                     r"\s*\"Uninstall\",\s*\"All\"\s*\)\]\s*\[string\]\$Phase\s*=\s*\"All\"", text)
+    # As in test_bundle.ps1: whitespace overrides a release build's embedded update channel.
+    assert '$env:ACL_RELEASES_REPO = " "' in text and '$env:ACL_UPDATE_TOKEN = " "' in text
+
+
+def braced_block(text, head):
+    """The text of the {...} block that follows ``head``."""
+    start = text.index("{", text.index(head))
+    depth = 0
+    for index in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[index], 0)
+        if depth == 0:
+            return text[start:index + 1]
+    raise AssertionError(f"unclosed block after {head}")
+
+
+def test_evidence_copies_only_logs():
+    text = (WINDOWS / "installer_test_evidence.ps1").read_text(encoding="utf-8")
+    copies = re.findall(r"Copy-Item\b[^\n]*", text)
+    assert len(copies) == 1
+    assert '$MachineLogs = Join-Path $env:LOCALAPPDATA "ACL\\logs"' in text
+    assert "-Path (Join-Path $MachineLogs" in copies[0]
+    # The copy happens only where the build has no update token (the PR installer workflow).
+    assert copies[0] in braced_block(text, 'if ($env:ACL_EVIDENCE_COPY_MACHINE_LOGS -eq "1")')
+    for forbidden in ("_internal", ".build", "Programs\\ACL\\versions", "Programs/ACL/versions", "Get-ChildItem env:",
+                      "Get-ChildItem Env:", "dir env:"):
+        assert forbidden not in text, forbidden
+    common = (WINDOWS / "installer_test_common.ps1").read_text(encoding="utf-8")
+    assert "Get-ChildItem env:" not in common and "Get-ChildItem Env:" not in common
+    assert "Environment" not in re.sub(r"\[Environment\]::(GetFolderPath|ProcessorCount)", "", common)
+
+
+def test_machine_logs_are_copied_only_by_the_pr_installer_workflow():
+    assert installer_job()["env"]["ACL_EVIDENCE_COPY_MACHINE_LOGS"] == "1"
+    assert "ACL_EVIDENCE_COPY_MACHINE_LOGS" not in (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+
+
+# --- ACL-3090: release.yml runs the same phases, with a fallback for tags made before them ----------
+
+LEGACY_STEP = "Installer test (tag before ACL-3090): install, launch, repair, and uninstall"
+DETECT_STEP = "Detect installer test layout"
+
+
+def release_steps():
+    return workflow("release.yml")["jobs"]["publish"]["steps"]
+
+
+def test_release_installer_phases_match_the_installer_workflow():
+    release, installer = release_steps(), installer_job()["steps"]
+    names = [s["name"] for s in release]
+    assert "Test install, launch, repair, and uninstall" not in names
+    start = names.index(DETECT_STEP)
+    assert names[start - 1] == "Build per-user Windows installer"
+    assert names[start + 1:start + 1 + len(INSTALLER_PHASES)] == [name for name, _ in INSTALLER_PHASES]
+    assert names[start + 1 + len(INSTALLER_PHASES)] == LEGACY_STEP
+    assert names[start + 2 + len(INSTALLER_PHASES)] == "Describe the release"
+    for name, _ in INSTALLER_PHASES:
+        ours, theirs = step_named(release, name), step_named(installer, name)
+        for key in ("run", "shell", "timeout-minutes"):
+            assert ours[key] == theirs[key], (name, key)
+    assert step_named(release, "Test the packaged executable")["timeout-minutes"] == 3
+
+
+def test_release_falls_back_for_tags_without_phases():
+    release = release_steps()
+    detect = step_named(release, DETECT_STEP)
+    assert detect["shell"] == "pwsh" and detect["timeout-minutes"] == 1
+    assert "Get-Command ./packaging/windows/test_installer.ps1 -ErrorAction Stop" in detect["run"]
+    assert ".Parameters.ContainsKey('Phase')" in detect["run"]
+    assert "catch { $phased = $false }" in detect["run"]
+    assert '"ACL_INSTALLER_TEST_PHASES=$($phased.ToString().ToLower())" | Out-File -Append $env:GITHUB_ENV' in detect["run"]
+    for name, _ in INSTALLER_PHASES:
+        assert step_named(release, name)["if"] == "env.ACL_INSTALLER_TEST_PHASES == 'true'", name
+    legacy = step_named(release, LEGACY_STEP)
+    assert legacy["if"] == "env.ACL_INSTALLER_TEST_PHASES != 'true'"
+    assert legacy["timeout-minutes"] == 10 and legacy["shell"] == "pwsh"
+    assert legacy["run"].strip() == './packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION"'
+    evidence = step_named(release, EVIDENCE_STEP)
+    assert evidence["if"] == "always()" and evidence["timeout-minutes"] == 2 and evidence["shell"] == "pwsh"
+    assert "if (Test-Path ./packaging/windows/installer_test_evidence.ps1)" in evidence["run"]
+    assert "./packaging/windows/installer_test_evidence.ps1" in evidence["run"]
+
+
+def test_release_keeps_installer_logs_after_failure():
+    release = release_steps()
+    names = [s["name"] for s in release]
+    assert names.index(EVIDENCE_STEP) == names.index("Keep test logs") - 1
+    keep = step_named(release, "Keep test logs")
+    assert keep["if"] == "always()"
+    assert "packaging/windows/.artifacts/installer-test-logs/" in keep["with"]["path"]
+    assert keep["with"]["name"] == "acl-release-logs-${{ github.run_number }}"

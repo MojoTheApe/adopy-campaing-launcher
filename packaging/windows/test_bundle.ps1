@@ -5,6 +5,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "installer_test_common.ps1")
+# ACL-3090: every call of the packaged program is bounded (see installer_test_common.ps1).
+$CheckTimeoutSeconds = 60
+$StopTimeoutSeconds = 30
 if (-not $BundleDirectory) {
     $BundleDirectory = Join-Path $PSScriptRoot ".artifacts/dist/ACL"
 }
@@ -12,11 +16,18 @@ $Executable = Join-Path $BundleDirectory "ACLConsole.exe"
 $LogDirectory = Join-Path $PSScriptRoot ".artifacts/test-logs"
 $StdoutLog = Join-Path $LogDirectory "acl.stdout.log"
 $StderrLog = Join-Path $LogDirectory "acl.stderr.log"
+$VersionLog = Join-Path $LogDirectory "acl-version.txt"
 
-function Assert-LastExitCode([string]$Step) {
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Step failed with exit code $LASTEXITCODE"
+function Assert-ExitCode([int]$Code, [string]$Step) {
+    if ($Code -ne 0) {
+        throw "$Step failed with exit code $Code"
     }
+}
+
+function Invoke-BundleCheck([string]$FilePath, [string[]]$Arguments, [string]$Step) {
+    $Code = Invoke-BoundedProcess -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow `
+        -TimeoutSeconds $CheckTimeoutSeconds -Label "$Step ($(Split-Path -Leaf $FilePath) $($Arguments -join ' '))"
+    Assert-ExitCode $Code $Step
 }
 
 if (-not (Test-Path $Executable -PathType Leaf)) {
@@ -35,21 +46,23 @@ $env:ACL_UPDATE_TOKEN = " "
 $env:ACL_CONFIG_DIR = Join-Path $PSScriptRoot ".artifacts/bundle-test-config"
 $env:ACL_NO_TELEMETRY = "1"
 New-Item -ItemType Directory -Force -Path $env:ACL_CONFIG_DIR | Out-Null
+New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
 $TargetFixture = '{"Local synthetic":{"name":"Local synthetic","interests":"Finance","narrow":"Owners"}}'
 Set-Content -Path (Join-Path $env:ACL_CONFIG_DIR "targeting_registry.json") -Value $TargetFixture -Encoding utf8
 Write-Host "Checking embedded version metadata..."
-$VersionOutput = (& $Executable --acl-version) -join "`n"
-Assert-LastExitCode "Version check"
+Remove-Item $VersionLog, "$VersionLog.err" -Force -ErrorAction SilentlyContinue
+$Code = Invoke-BoundedProcess -FilePath $Executable -ArgumentList @("--acl-version") -OutputPath $VersionLog `
+    -TimeoutSeconds $CheckTimeoutSeconds -Label "Version check (ACLConsole.exe --acl-version)"
+Assert-ExitCode $Code "Version check"
+$VersionOutput = (Get-Content -Raw $VersionLog) + ""
 $Manifest = Get-Content (Join-Path $BundleDirectory "_internal/acl-build-manifest.json") -Raw | ConvertFrom-Json
 if ($VersionOutput -notmatch [regex]::Escape("runtime source: $($Manifest.runtime_source_sha)") -or
     $VersionOutput -notmatch [regex]::Escape("installer source: $($Manifest.installer_source_sha)")) {
     throw "Packaged source identity differs from its embedded manifest."
 }
-Write-Host $VersionOutput
 
 Write-Host "Checking packaged imports..."
-& $Executable --smoke-check
-Assert-LastExitCode "Packaged import smoke check"
+Invoke-BundleCheck $Executable @("--smoke-check") "Packaged import smoke check"
 
 Write-Host "Checking bundled account name rules..."
 if (-not (Test-Path (Join-Path $BundleDirectory "_internal/config/account_name_rules.json") -PathType Leaf)) {
@@ -76,18 +89,14 @@ $Encoders = @(Get-ChildItem -Path $EncoderDirectory -Filter "ffmpeg*.exe" -File)
 if ($Encoders.Count -ne 1) {
     throw "Expected one bundled ffmpeg executable, found $($Encoders.Count)."
 }
-& $Encoders[0].FullName -hide_banner -version
-Assert-LastExitCode "Bundled creative encoder"
+Invoke-BundleCheck $Encoders[0].FullName @("-hide_banner", "-version") "Bundled creative encoder"
 
 Write-Host "Checking packaged Setup Wizard imports..."
-& $Executable --wizard-smoke-check
-Assert-LastExitCode "Packaged Setup Wizard import check"
+Invoke-BundleCheck $Executable @("--wizard-smoke-check") "Packaged Setup Wizard import check"
 
 Write-Host "Checking sanitized diagnostic export..."
-& $Executable --diagnostics-smoke-check
-Assert-LastExitCode "Packaged diagnostic export check"
+Invoke-BundleCheck $Executable @("--diagnostics-smoke-check") "Packaged diagnostic export check"
 
-New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
 Remove-Item $StdoutLog, $StderrLog -Force -ErrorAction SilentlyContinue
 
     Write-Host "Starting packaged dashboard on port $Port..."
@@ -97,6 +106,8 @@ Remove-Item $StdoutLog, $StderrLog -Force -ErrorAction SilentlyContinue
         -RedirectStandardOutput $StdoutLog `
         -RedirectStandardError $StderrLog `
         -PassThru
+    # Read the handle now: without it ExitCode can be empty once the process exits.
+    $null = $Process.Handle
 
     $Deadline = (Get-Date).AddSeconds(60)
     $Healthy = $false
@@ -144,7 +155,10 @@ finally {
     $env:ACL_RELEASES_REPO = $SavedReleaseRepository
     $env:ACL_UPDATE_TOKEN = $SavedUpdateToken
     if ($Process -and -not $Process.HasExited) {
-        Stop-Process -Id $Process.Id -Force
-        $Process.WaitForExit()
+        Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+        if (-not $Process.WaitForExit($StopTimeoutSeconds * 1000)) {
+            Write-Host "ACL dashboard did not stop within $StopTimeoutSeconds s; killing its process tree."
+            Stop-ProcessTree -ProcessId $Process.Id
+        }
     }
 }
