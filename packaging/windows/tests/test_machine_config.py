@@ -57,6 +57,23 @@ class MachineConfigTests(unittest.TestCase):
             # ACL-2867: без книги Excel строка FB_STATS_EXCEL не пишется.
             self.assertNotIn("FB_STATS_EXCEL", env)
 
+    def test_existing_stats_env_line_is_kept_untouched(self):
+        # ACL-3094 D5: an old FB_STATS_EXCEL line is ignored, not rewritten or removed.
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp)
+            (config / ".env").write_text("FB_STATS_EXCEL=C:/old.xlsx\n", encoding="utf-8")
+            configuration = MachineConfiguration(
+                "Anna Smith", (AccountAssignment("FacebookAnna1", "act_" + ("8" * 15)),))
+            apply_machine_configuration(configuration, config, creatives_directory=r"C:\Data\Creatives")
+            env = (config / ".env").read_text(encoding="utf-8")
+            self.assertIn("FB_STATS_EXCEL=C:/old.xlsx", env)
+            self.assertEqual(env.count("FB_STATS_EXCEL"), 1)
+
+    def test_apply_has_no_stats_workbook_parameter(self):
+        import inspect
+
+        self.assertNotIn("stats_workbook", inspect.signature(apply_machine_configuration).parameters)
+
 
 if __name__ == "__main__":
     unittest.main()

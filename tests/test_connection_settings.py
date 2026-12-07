@@ -355,7 +355,7 @@ class WizardTests(Base):
             sw.build_bi_setup(campaign_manager_name="Yotam B", accounts_for=lambda n: [])
         out = Path(self.tmp.name) / "setup"
         out.mkdir()
-        apply_machine_configuration(config, out, stats_workbook="", creatives_directory=str(out))
+        apply_machine_configuration(config, out, creatives_directory=str(out))
         self.assertNotIn("FB_STATS_EXCEL", (out / ".env").read_text(encoding="utf-8"))
 
 
@@ -447,7 +447,7 @@ class StatusTests(Base):
         finally:
             os.environ.pop("MULTILOGIN_AUTOMATION_TOKEN_A")
         st = cs.status()
-        self.assertEqual(st["source_line"], "Source: Stats workbook (BI not connected)")
+        self.assertEqual(st["source_line"], "Source: saved history (BI not connected)")
         self.assertIn("Multilogin", [c["name"] for c in cs.check_all()])
         self.assertNotIn("Multilogin", [c["name"] for c in cs.check_connections()])
 

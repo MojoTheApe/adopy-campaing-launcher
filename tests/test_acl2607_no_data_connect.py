@@ -20,7 +20,8 @@ def _fail_with(monkeypatch, exc):
     monkeypatch.setattr(web, "get_cached_report", boom)
 
 
-_EXCEL_MISSING = FileNotFoundError("Excel file not found: C:/x/cursor example.xlsx. Set FB_STATS_EXCEL or pass excel_path.")
+# ACL-3094: the loader's "nothing to show and BI not connected" is a type, not a message text.
+_NOT_CONNECTED = morning_service.StatsNotConnected()
 
 
 def _assert_friendly_step(html):
@@ -32,18 +33,20 @@ def _assert_friendly_step(html):
 
 
 def test_no_bi_shows_one_friendly_step_without_excel_or_env_text(client, monkeypatch):
-    _fail_with(monkeypatch, _EXCEL_MISSING)
+    _fail_with(monkeypatch, _NOT_CONNECTED)
     _assert_friendly_step(client.get("/").text)
 
 
 def test_excel_era_install_lands_on_the_same_step(client, monkeypatch):
-    monkeypatch.setenv("FB_STATS_EXCEL", "C:/gone/cursor example.xlsx")
-    _fail_with(monkeypatch, _EXCEL_MISSING)
+    # FB_STATS_EXCEL / FB_STATS_SOURCE=excel from an old .env are ignored (ACL-3094 D5).
+    monkeypatch.setenv("FB_STATS_EXCEL", "C:/gone/stats.xlsx")
+    monkeypatch.setenv("FB_STATS_SOURCE", "excel")
+    _fail_with(monkeypatch, _NOT_CONNECTED)
     _assert_friendly_step(client.get("/").text)
 
 
 def test_friendly_step_opens_the_dashboard_on_its_own(client, monkeypatch):
-    _fail_with(monkeypatch, _EXCEL_MISSING)
+    _fail_with(monkeypatch, _NOT_CONNECTED)
     html = client.get("/").text
     # success of the sign-in request, or the connection appearing by any route, reloads the dashboard
     assert "location.replace('/')" in html
@@ -91,7 +94,7 @@ def test_bi_connection_error_shows_class_and_code_never_credentials(client, monk
     monkeypatch.setattr(bi_stats, "fetch_raw", fetch)
     monkeypatch.setattr(bi_stats, "refresh_revision", lambda **k: None)
     try:
-        morning_service._load_enriched_df("/nonexistent/stats.xlsx")
+        morning_service._load_enriched_df()
     except FileNotFoundError as exc:
         err = exc
     else:

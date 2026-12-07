@@ -67,6 +67,20 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertIn('"winerror": 5', text)
             self.assertNotIn("y" * 16, text)
 
+    def test_no_stats_path_key(self):
+        # ACL-3094: statistics come only from BI and the local archive - no workbook path to report.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config"
+            config.mkdir()
+            (config / ".env").write_text("FB_STATS_EXCEL=C:/old/stats.xlsx\n", encoding="utf-8")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"version": "test", "product": "ACL"}), encoding="utf-8")
+            with zipfile.ZipFile(export_diagnostics(config, manifest)) as archive:
+                result = json.loads(archive.read("summary.json").decode("utf-8"))
+            self.assertIn("configuration", result)
+            self.assertNotIn("stats_path_configured", result["configuration"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ under the machine config folder so a restart can show it at once while the real
 report is rebuilt in the background.
 
 What is stored is the rendered page (text), not the report object: the report
-holds DataFrames and a 70k-row workbook, the page is what the buyer saw. The
+holds DataFrames of tens of thousands of statistics rows, the page is what the buyer saw. The
 file is gzip-compressed JSON with a SHA-256 of the page, so a damaged or foreign
 file is just "no stored page"; nothing in it is ever executed or unpickled.
 
@@ -15,7 +15,7 @@ A stored page is never presented as current when it may not be. Every stored
 page carries the key it was built under:
 
   code      the running version (release tag / git sha) and the template files
-  source    BI revision and stats workbook version
+  source    BI revision, or the local stats archive's version without BI
   settings  currencies / timezones, hidden accounts, the account map
 
 ``compare`` lists the parts that differ from now. Nothing differs -> "cached"

@@ -21,7 +21,9 @@ BI_METADATA_COLUMNS = {
     "DATE_TIMEZONE": "timezone",
     "DAY_BOUNDARY": "day_boundary",
 }
-SOURCE_NAMES = {"bi": "BI", "workbook": "Stats workbook", "unknown": "Saved statistics"}
+# "workbook" — строки, которые старая версия ACL импортировала из книги статистики;
+# ACL-3094: на экране это сохранённая история (ключ источника остаётся прежним).
+SOURCE_NAMES = {"bi": "BI", "workbook": "Saved history", "unknown": "Saved statistics"}
 TOLERANCE = 0.01
 
 
@@ -176,7 +178,7 @@ def provenance(source: str = "bi", frame: Optional[pd.DataFrame] = None) -> Dict
             "day_boundary": boundary, "day_boundary_defaulted": boundary_defaulted,
             "assumed": incomplete, "note": note,
             "description": "the BI data" if sources == ["bi"] else
-                           "the Stats workbook" if sources == ["workbook"] else
+                           "the saved history" if sources == ["workbook"] else
                            "the selected source data"}
 
 

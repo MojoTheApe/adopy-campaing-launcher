@@ -1,7 +1,7 @@
 """ACL-2260 / ACL-2668 (#24): the report defers a rebuild of its own only while memory is short.
 
 A running publish or a kept profile window no longer defers it: the rebuild reads BI / the
-workbook, not Meta. The scheduled account-read sweep still waits for a publish (not changed here).
+local stats archive, not Meta. The scheduled account-read sweep still waits for a publish (not changed here).
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import pytest
 from src.analysis_agent import account_refresh, bi_stats
 from src.web import app, cache, profile_slots, publish_jobs, report_store
 
-OLD, NEW = ("bi", 1, None), ("bi", 2, None)
+OLD, NEW = ("bi", 1), ("bi", 2)
 
 
 @pytest.fixture
@@ -22,8 +22,7 @@ def warm_cache(monkeypatch):
     """A report of the old source is in memory; the source key has moved on."""
     report = {"countries": [], "marker": "old"}
     monkeypatch.setattr(cache, "_CACHE", {**cache._CACHE, "entry": (OLD, {"": report}, "df", []), "key": OLD})
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p: "book.xlsx")
-    monkeypatch.setattr(cache, "_current_key", lambda _p: NEW)
+    monkeypatch.setattr(cache, "_current_key", lambda: NEW)
     monkeypatch.setattr(cache, "_cm_key", lambda cm: "")
     monkeypatch.setattr(bi_stats, "bi_enabled", lambda: False)
     builds = []

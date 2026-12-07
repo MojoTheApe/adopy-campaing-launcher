@@ -1,7 +1,7 @@
 """Which campaign manager's dashboard this machine is showing.
 
-Buyers are campaign managers, and the stats workbook already says who owns
-what: its `CM` column names one for every row. So the list of buyers is not
+Buyers are campaign managers, and the statistics already say who owns
+what: their `CM` column names one for every row. So the list of buyers is not
 something to configure — it is read from the data.
 
 The choice is stored per machine (next to the account map, outside the

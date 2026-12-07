@@ -73,7 +73,7 @@ def test_workbook_spend_is_kept_and_meta_spend_is_replaced_by_structure_status()
     head = t[t.index("<thead>"): t.index("</thead>")]
     from src.web.app import templates
     # ACL-103 source captions and newer ACL-2063 structure-only columns both apply.
-    for description in ("the Stats workbook", "the BI data", "the selected source data"):
+    for description in ("the saved history", "the BI data", "the selected source data"):
         shown = templates.env.from_string(head).render(amap={"source_info": {"description": description}})
         assert f"Spend from {description} for the chosen period" in shown
         assert "Campaign list" in shown and "Account spend" not in shown

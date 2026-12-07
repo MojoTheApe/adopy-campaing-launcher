@@ -5,7 +5,8 @@
     python serve.py --port 8765
     python serve.py --no-browser      # terminal only, no auto-open
 
-Reads FB_STATS_EXCEL + GSheet config from .env, same as run_morning.py.
+Reads the BI connection + GSheet config from the machine .env; statistics come
+from BI and the local stats archive (ACL-3094).
 """
 from __future__ import annotations
 

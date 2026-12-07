@@ -1,13 +1,13 @@
-"""Correlate a creative's interest + text_segment with best-performing combos in Excel.
+"""Correlate a creative's interest + text_segment with best-performing combos.
 
-Loads the enriched DataFrame from the morning pipeline and returns:
+Takes the enriched statistics DataFrame from the morning pipeline (the caller
+passes it; ACL-3094: nothing here reads a stats workbook) and returns:
   - top combos matching the same interest
   - top combos matching the same text_segment
   - best overall CPA / deposits for this interest × text_segment cell
 """
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -18,27 +18,11 @@ if str(_PROJ_ROOT) not in sys.path:
 
 import pandas as pd
 
-from config.paths import get_excel_path
-from src.analysis_agent.analyze_fb_stats import compute_metrics, enrich_structure
-from src.analysis_agent.stats_workbook import read_stats_workbook
 from src.analysis_agent.morning_report import (
     _safe_float,
     _safe_int,
     _display_value,
 )
-
-
-def _load_df(excel_path: Optional[str] = None) -> Optional[pd.DataFrame]:
-    path = (excel_path or "").strip() or get_excel_path()
-    if not path or not Path(path).is_file():
-        return None
-    try:
-        df_raw = read_stats_workbook(path)
-        df = compute_metrics(df_raw)
-        df = enrich_structure(df)
-        return df
-    except Exception:
-        return None
 
 
 def _combo_dict(r) -> Dict[str, Any]:
@@ -65,12 +49,12 @@ def correlate(
     country_code: str = "",
     *,
     df: Optional[pd.DataFrame] = None,
-    excel_path: Optional[str] = None,
     top_n: int = 5,
 ) -> Dict[str, Any]:
     """Return stats correlation for interest + text_segment.
 
-    Pass ``df`` (already-loaded enriched DataFrame) to skip Excel re-read.
+    ``df`` is the already-loaded enriched statistics DataFrame. Without it the
+    answer is "no data" (the same answer as before when no file was found).
 
     Returns:
         {
@@ -78,7 +62,7 @@ def correlate(
           "by_text_segment": top combos sharing same text_segment (sorted by deposits),
           "cell":           aggregate for interest × text_segment,
           "best_creative":  single best performing creative name for this interest,
-          "excel_found":    bool,
+          "excel_found":    bool — the statistics had rows (historic key name),
         }
     """
     empty: Dict[str, Any] = {
@@ -89,8 +73,6 @@ def correlate(
         "excel_found": False,
     }
 
-    if df is None:
-        df = _load_df(excel_path)
     if df is None or df.empty:
         return empty
 

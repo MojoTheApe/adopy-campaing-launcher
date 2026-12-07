@@ -14,8 +14,7 @@ def test_manager_switch_never_saves_another_managers_numbers(monkeypatch, tmp_pa
     key = {"code": "same", "source": "same", "settings": "same"}
     reports = {initial_cm: {"my_cm": initial_cm}, "Manager B": {"my_cm": "Manager B"}}
     monkeypatch.setitem(cache._CACHE, "entry", ("same", reports, None, []))
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _path=None: "fake.xlsx")
-    monkeypatch.setattr(cache, "_current_key", lambda _path: "same")
+    monkeypatch.setattr(cache, "_current_key", lambda: "same")
     monkeypatch.setattr(cache.bi_stats, "bi_enabled", lambda: False)
     monkeypatch.setattr(app, "_page_ready", lambda *args: True)
     monkeypatch.setattr(app, "_store_key", lambda _source: key)

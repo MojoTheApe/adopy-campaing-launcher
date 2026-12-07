@@ -56,7 +56,7 @@ def test_compare_change_asks_bi(client):
 
 
 def test_date_change_without_bi_does_not_ask(client, monkeypatch):
-    monkeypatch.setenv("FB_STATS_SOURCE", "excel")
+    monkeypatch.delenv("BI_MYSQL_PASSWORD")  # ACL-3094: BI is off only without its login
     client.get("/?date_from=2026-11-01")
     client.get("/?date_from=2026-11-02")
     assert client.calls == []
@@ -75,7 +75,7 @@ def test_recheck_forces_and_bounds_wait(bi_on, monkeypatch):
 
 
 def test_recheck_skipped_without_bi(monkeypatch):
-    monkeypatch.setenv("FB_STATS_SOURCE", "excel")
+    monkeypatch.delenv("BI_MYSQL_PASSWORD", raising=False)
     monkeypatch.setattr(bi_stats, "refresh_revision", lambda **kw: pytest.fail("no BI call"))
     cache.recheck_bi_revision(timeout=0.2)
 
@@ -84,7 +84,6 @@ def test_refresh_rebuild_forces_revision_check(bi_on, monkeypatch, tmp_path):
     calls = []
     monkeypatch.setitem(bi_stats._REV, "value", "r1")
     monkeypatch.setattr(bi_stats, "refresh_revision", lambda **kw: calls.append(kw))
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p: str(tmp_path / "none.xlsx"))
     monkeypatch.setattr(cache, "_build_locked", lambda *a, **k: ({}, None, []))
     cache.get_cached_report(force_rebuild=True)
     assert calls == [{"force": True}]
