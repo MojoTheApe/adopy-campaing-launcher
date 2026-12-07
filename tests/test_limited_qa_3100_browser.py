@@ -223,3 +223,60 @@ def test_page_jira_key_without_a_safe_link_is_plain_text(monkeypatch, url):
         assert not errors, errors
     finally:
         close()
+
+
+# ── review additions ─────────────────────────────────────────────────────────────────────────
+
+BARE = {"jira_issue_key": None, "jira_issue_url": None, "jira_status": None, "error": None}
+
+
+def test_a_failed_request_with_nothing_in_it_still_says_where_to_ask():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    row = _failed(**BARE)
+    row.pop("result_items")
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [row])
+        _settle(page, f"{RESULT}.startsWith('Failed')")
+        assert f"The automation did not give a reason. Ask the landing team with request {RID[:8]}." in page.evaluate(RESULT)
+        assert page.locator("[data-lqa-jira]").count() == 0
+        assert not errors, errors
+        browser.close()
+
+
+def test_mixed_shows_the_overall_reason_and_odd_indexes_use_the_position():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    row = _failed(status="mixed", error="One source failed.", result_urls=["https://root.example/b"], result_items=[
+        {"url": None, "state": "failed", "error": "Down"}, {"index": 1, "url": "https://root.example/b", "state": "ready"}])
+    with sync_api.sync_playwright() as pw:
+        _fake, browser, page, errors = _open_panel(pw, sync_api, [row])
+        _settle(page, f"{RESULT}.startsWith('Partly done')")
+        text = page.evaluate(RESULT)
+        assert "One source failed." in text and "Not created for source #1: Down" in text and "NaN" not in text
+        assert not errors, errors
+        browser.close()
+
+
+def test_page_failed_request_with_nothing_in_it(monkeypatch):
+    row = _page_failed(**BARE, result_items=[{"url": None, "state": "failed"}])
+    page, _state, errors, close = _standalone(monkeypatch, lambda: [row], t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('Failed')")
+        text = page.evaluate(LIST)
+        assert f"Ask the landing team with request {row['request_id'][:8]}." in text
+        assert "Waiting for internal task" in text and "Not created for source #1" in text and "NaN" not in text
+        assert not errors, errors
+    finally:
+        close()
+
+
+def test_page_running_request_has_one_jira_link(monkeypatch):
+    row = _page_rows(PAGE_T0, jira_issue_key="MAR-9", jira_issue_url=ATLASSIAN.replace("49625", "9"),
+                     jira_status="In Progress")
+    page, state, errors, close = _standalone(monkeypatch, lambda: [row], t0=PAGE_T0)
+    try:
+        _settle(page, f"{LIST}.includes('elapsed')")
+        assert "Jira: MAR-9 · In Progress" in page.evaluate(LIST)
+        assert len(_page_links(page)) == 1
+        assert not errors, errors
+    finally:
+        close()

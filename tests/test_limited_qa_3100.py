@@ -313,3 +313,74 @@ def test_the_list_cleans_rows_stored_before_this_change(api):
             "jira_issue_key": "MAR-49625", "jira_issue_url": GOOD, "created_at": "2026-12-07T11:00:00+00:00"}
     limited_qa.save_request(good)
     assert client.get("/api/limited-qa/requests").json()["requests"][0]["jira_issue_url"] == GOOD
+
+
+# ── review additions ─────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("label", [
+    "-", "Doc659 -", " - Jane Roe", "x" * 100, "Счёт 5 - Иван", "KLD_BFM_", "KLD_BFM_080 - Jane Roe",
+    "Doc659 -- Jane", "a - b - c",
+])
+def test_odd_labels_never_raise_and_never_send_an_empty_name(label):
+    normalized = limited_qa._normalize_account(label)
+    sent = limited_qa.n8n_account_name(normalized)
+    assert sent is None if normalized is None else (isinstance(sent, str) and sent.strip() == sent and sent)
+
+
+def _rules(monkeypatch, tmp_path, text):
+    path = tmp_path / "rules.json"
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(account_names, "_RULES_PATH", path)
+    account_names._CACHE.update(stamp=None, rules=[], checked=0.0)
+
+
+@pytest.fixture
+def reset_rules():
+    yield
+    account_names._CACHE.update(stamp=None, rules=[], checked=0.0)
+
+
+def test_a_broken_rules_file_sends_names_as_today(monkeypatch, tmp_path, reset_rules):
+    _rules(monkeypatch, tmp_path, "{not json")
+    assert _sent_name("KLD_BFM_080") == "KLD_BFM_080"
+    assert _sent_name("Doc659 - Jane Roe") == "Doc659"
+
+
+def test_a_rule_without_a_facebook_name_falls_through(monkeypatch, tmp_path, reset_rules):
+    _rules(monkeypatch, tmp_path, '{"rules": [{"prefixes": ["KLD_BFM_", "MLX_BFM_"]}]}')
+    assert _sent_name("KLD_BFM_080") == "KLD_BFM_080"
+    assert _sent_name("KLD_BFM_080 - Jane Roe") == "KLD_BFM_080"
+
+
+def test_a_dict_reason_shows_its_message_and_other_values_are_logged(caplog):
+    merged = limited_qa.merge_status(LOCAL, {"status": "failed", "error": {"message": " Source down "},
+                                             "result_items": [{"index": 0, "state": "failed", "error": ["x"]}]})
+    assert merged["error"] == "Source down"
+    assert "error" not in merged["result_items"][0]
+    assert "item error is not text (list" in caplog.text and LOCAL["request_id"] in caplog.text
+
+
+def test_jira_status_of_sixty_characters_is_kept():
+    assert limited_qa.merge_status(LOCAL, {"jira_status": "s" * 60})["jira_status"] == "s" * 60
+
+
+def test_a_new_jira_key_drops_the_link_to_the_old_task():
+    stored = {**LOCAL, "jira_issue_key": "MAR-1", "jira_issue_url": "https://example.atlassian.net/browse/MAR-1"}
+    assert limited_qa.merge_status(stored, {"jira_issue_key": "MAR-2"})["jira_issue_url"] is None
+
+
+def test_the_status_route_saves_and_answers_cleaned_n8n_fields(api, monkeypatch):
+    stub, client = api
+    rid = client.post("/api/limited-qa/requests", json=submission()).json()["request_id"]
+    monkeypatch.setattr(stub, "status", lambda request_id: {
+        "request_id": request_id, "status": "failed", "jira_issue_key": "MAR-123",
+        "jira_issue_url": "https://evil.example/browse/MAR-123", "jira_status": "In Progress",
+        "error": {"message": "Source page not reachable"},
+        "result_items": [{"index": 0, "state": "failed", "url": None, "reason": "<b>down</b>"}]})
+    web_app._lqa_forget_status(rid)
+    body = client.get(f"/api/limited-qa/requests/{rid}").json()
+    saved = _history()[rid]
+    for row in (body, saved):
+        assert row["status"] == "failed" and row["jira_issue_url"] is None
+        assert row["error"] == "Source page not reachable"
+        assert row["result_items"][0]["error"] == "<b>down</b>"

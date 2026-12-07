@@ -1852,6 +1852,8 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         # guard, the panel's own requests, Keitaro). ``payload`` is exactly what was sent, and
         # Retry resends it unchanged.
         payload = {**label, "facebook_account": _limited_qa.n8n_account_name(label["facebook_account"])}
+        if payload["facebook_account"] != label["facebook_account"]:
+            _lqa_log.info("Limited_QA %s: n8n gets account %r", label["request_id"], payload["facebook_account"])
         now = datetime.now(timezone.utc).isoformat()
         record = {
             **label,

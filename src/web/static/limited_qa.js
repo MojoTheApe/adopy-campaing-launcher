@@ -96,9 +96,9 @@
       return u.protocol === 'https:' && /\.atlassian\.net$/i.test(u.hostname) ? u.href : '';
     } catch (e) { return ''; }
   }
-  function jiraHtml(row) {
+  function jiraHtml(row, withLink) {
     var key = esc(text(row.jira_issue_key));
-    var href = jiraHref(row.jira_issue_url);
+    var href = withLink ? jiraHref(row.jira_issue_url) : '';
     var name = href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + key + '</a>' : key;
     return 'Jira: ' + name + (text(row.jira_status) ? ' · ' + esc(text(row.jira_status)) : '');
   }
@@ -128,12 +128,16 @@
       var output = urls.length ? '<ul>' + urls.map(function (url) {
         return '<li><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a></li>';
       }).join('') + '</ul>' : '';
-      var jira = text(row.jira_issue_key) ? '<small data-jira>' + jiraHtml(row) + '</small>' : '<small>Waiting for internal task</small>';
+      // While the steps are drawn they carry the Jira link; the header keeps the key and status.
+      var steps = withProgress && isActive(row);
+      var jira = text(row.jira_issue_key) ? '<small data-jira>' + jiraHtml(row, !steps) + '</small>' : '<small>Waiting for internal task</small>';
       var retry = row.status === 'unknown' ? '<button type="button" data-retry="' + esc(row.request_id) + '">Retry safely</button>' : '';
       // ACL-3100: n8n's reason per source and overall; a failure without one says where to look.
       var failedItems = (Array.isArray(row.result_items) ? row.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
       var items = failedItems.length ? '<ul class="item-errors">' + failedItems.map(function (i) {
-        return '<li class="error">Not created for source #' + esc(Number(i.index) + 1) + (text(i.error) ? ': ' + esc(text(i.error)) : '') + '</li>';
+        var n = Number(i.index);
+        var no = Number.isInteger(n) && n >= 0 ? n + 1 : row.result_items.indexOf(i) + 1;
+        return '<li class="error">Not created for source #' + esc(no) + (text(i.error) ? ': ' + esc(text(i.error)) : '') + '</li>';
       }).join('') + '</ul>' : '';
       var reason = text(row.error) || (row.status === 'failed' ? noReason(row) : '');
       var err = items + (reason ? '<p class="error">' + esc(reason) + '</p>' : '');

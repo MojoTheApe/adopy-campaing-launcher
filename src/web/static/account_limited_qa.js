@@ -57,6 +57,11 @@
     if (text(rec.jira_status)) line.appendChild(document.createTextNode(' · ' + text(rec.jira_status)));
     return line;
   }
+  // Source number from n8n's index; its place in the list when the index is not a number.
+  function sourceNo(item, rec) {
+    var n = Number(item.index);
+    return Number.isInteger(n) && n >= 0 ? n + 1 : rec.result_items.indexOf(item) + 1;
+  }
   function noReason(rec) {
     var key = text(rec.jira_issue_key);
     var id = String(rec.request_id || '').slice(0, 8);
@@ -197,15 +202,17 @@
       });
       var bad = (Array.isArray(rec.result_items) ? rec.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
       var plain = bad.filter(function (i) { return !text(i.error); });
-      if (plain.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + plain.map(function (i) { return '#' + (i.index + 1); }).join(', ')));
+      if (plain.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + plain.map(function (i) { return '#' + sourceNo(i, rec); }).join(', ')));
       bad.forEach(function (i) {
-        if (text(i.error)) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source #' + (i.index + 1) + ': ' + text(i.error)));
+        if (text(i.error)) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source #' + sourceNo(i, rec) + ': ' + text(i.error)));
       });
       if (rec.status === 'unknown') {
         out.appendChild(el('div', 'cb-lqa-bad', 'Not confirmed by the automation. Press "Create landing pages" again to resend it.'));
       }
       if (rec.status === 'failed') {
         out.appendChild(el('div', 'cb-lqa-bad', text(rec.error) || noReason(rec)));
+      } else if (rec.status === 'mixed' && text(rec.error)) {
+        out.appendChild(el('div', 'cb-lqa-bad', text(rec.error)));
       }
     }
 
