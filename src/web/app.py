@@ -1667,7 +1667,8 @@ app.mount("/static", SafeStaticFiles(directory=str(_STATIC_DIR)), name="static")
 def _limited_qa_public(record: dict) -> dict:
     """Browser-safe view: no webhook token, idempotency key, or replay payload."""
     hidden = {"payload", "idempotency_key", "token"}
-    return {key: value for key, value in record.items() if key not in hidden}
+    # ACL-3100: the Jira link is checked again on the way out (rows saved before the check).
+    return {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
 
 
 def _limited_qa_client() -> _limited_qa.LimitedQaClient:
@@ -1846,10 +1847,14 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             known = await asyncio.to_thread(_limited_qa_known_cms)
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "Campaign Managers are not loaded yet. Try again in a moment."}, status_code=503)
-        payload = _limited_qa.normalize_submission(raw, known_requesters=known)
+        label = _limited_qa.normalize_submission(raw, known_requesters=known)
+        # ACL-3100: n8n gets the BI account name; the record keeps the dashboard label (busy
+        # guard, the panel's own requests, Keitaro). ``payload`` is exactly what was sent, and
+        # Retry resends it unchanged.
+        payload = {**label, "facebook_account": _limited_qa.n8n_account_name(label["facebook_account"])}
         now = datetime.now(timezone.utc).isoformat()
         record = {
-            **payload,
+            **label,
             "payload": payload,
             "status": "accepted",
             "dispatch_state": "pending",
