@@ -319,14 +319,11 @@ def test_focus_moved_by_the_person_is_not_taken_back(page):
     _seed(page, count=2)
     page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-dup").click()
     # Сразу (до второй перерисовки ~120 мс) человек уходит на ⧉ другой кампании.
-    other = _rail(page)[2][0]
-    page.evaluate("""(id) => document.querySelector('#cbd-body .cbd-camp[data-camp="' + CSS.escape(id) + '"] .cbd-camp-dup').focus()""", other)
-    src = _rail(page)[0][0]
+    # Сразу (до второй перерисовки ~120 мс) человек переходит в поле поиска страны — оно перерисовку переживает.
+    page.evaluate("document.querySelector('input[placeholder=\"Find country\"]').focus()")
     page.wait_for_timeout(400)              # перерисовка от наблюдателя формы прошла
-    # Перерисовка рейла снимает фокус с любой его кнопки (так было и до ACL-3085);
-    # важно, что ⧉ не забирает его обратно на оригинал.
-    now = page.evaluate("document.activeElement && document.activeElement.closest('.cbd-camp') && document.activeElement.closest('.cbd-camp').dataset.camp")
-    assert now != src
+    assert page.evaluate("document.activeElement.getAttribute('placeholder')") == "Find country", \
+        "⧉ забрал фокус назад"
 
 
 def test_a_malformed_copy_number_in_a_draft_is_dropped(page):
@@ -336,6 +333,21 @@ def test_a_malformed_copy_number_in_a_draft_is_dropped(page):
       s.querySelector('.cb-copy-n').value = '0'; const had = 'copy_n' in cbKeep.readSlot(s).fields;
       cbKeep.writeSlot(s, d); return [had, s.querySelector('.cb-copy-n').value]; }""")
     assert out == [False, ""]
+
+
+def test_two_fast_enters_on_rail_duplicate_make_one_copy(page):
+    """Охрана по id (400 мс): клавиатура приходит с detail 0, e.detail её не ловит."""
+    _seed(page)
+    page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-dup").focus()
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")                # фокус уже на ⧉ оригинала в новой отрисовке
+    assert page.evaluate("document.activeElement && document.activeElement.classList.contains('cbd-camp-dup')")
+    _settle(page)
+    assert len(_names(page)) == 2, "две быстрые Enter сделали две копии"
+    page.wait_for_timeout(200)                  # прошло > 400 мс с первой копии
+    page.keyboard.press("Enter")
+    _settle(page)
+    assert len(_names(page)) == 3, "охрана держит дольше 400 мс"
 
 
 def test_double_click_on_rail_duplicate_makes_one_copy(page):
@@ -361,17 +373,30 @@ def test_rail_duplicate_and_card_button_make_the_same_copy(page):
     assert by_rail["fields"].get("copy_n") == "1"
 
 
+def _verdict_text(p, n):
+    """Полоса «Check with Meta» кампании n рейла, как её видит человек в редакторе (API backend)."""
+    p.locator("#cbd-body .cbd-camp").nth(n).locator(".cbd-camp-row").click()
+    _settle(p)
+    p.wait_for_selector("#cbd-editor .cbd-pf-meta .cbd-pf-when")
+    return p.locator("#cbd-editor .cbd-pf-meta .cbd-pf-when").first.inner_text()
+
+
+STORE_VERDICT = """(name) => { const f = (""" + FORM_JS + """)('Demo');
+  const s = Array.from(f.querySelectorAll('.cb-slot')).find(x => x.querySelector('.cb-name-hidden').value === name);
+  cbPfStore(f, { results: [{ campaign_name: name, audit: [] }] }, { [name]: cbPfRev(s) }); cbTree.refreshEditor(); }"""
+
+
 def test_rail_duplicate_copy_has_no_cached_verdict(page):
     _seed(page)
     base = _names(page)[0]
-    page.evaluate("""(name) => { const f = (""" + FORM_JS + """)('Demo'); const s = f.querySelector('.cb-slot');
-      cbPfStore(f, { results: [{ campaign_name: name, audit: [] }] }, { [name]: cbPfRev(s) }); }""", base)
-    _dup_in_rail(page, 0)
-    hits = page.evaluate("""(name) => { const f = (""" + FORM_JS + """)('Demo');
-      return [!!f._pfAudit.byName[name], !!f._pfAudit.byName[name + ' copy 1'], Object.keys(f._pfAudit.byName)]; }""", base)
-    assert hits[0], "вердикт оригинала пропал"
-    assert not hits[1], hits
-    assert hits[2] == [base]
+    page.evaluate("window.ACL_FB_BACKEND = 'api'")
+    _verdict_text(page, 0)                         # раскрыть оригинал: ревизия берётся у раскрытой карточки
+    page.evaluate(STORE_VERDICT, base)
+    assert "Checked with Meta" in page.locator("#cbd-editor .cbd-pf-meta .cbd-pf-when").first.inner_text(),         "фикстура не показала вердикт оригинала — проверка ничего бы не доказала"
+    _dup_in_rail(page, 0)                          # оригинал раскрыт, копия скрыта в гостящей форме
+    # То, что видит человек: у копии своего вердикта нет, у оригинала он на месте.
+    assert "Checked with Meta" not in _verdict_text(page, 1), "копия показывает вердикт оригинала"
+    assert "Checked with Meta" in _verdict_text(page, 0)
 
 
 def test_rail_duplicate_in_a_building_account_leaves_the_copy_unticked_and_out_of_the_run(page):
@@ -457,6 +482,12 @@ def test_rail_duplicate_is_saved_to_drafts_and_survives_reload(make):
     assert p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-name-hidden')).map(h => h.value)") == [base, base + " copy 1"]
     assert [r[1] for r in p.evaluate("""() => Array.from(document.querySelectorAll('#cbd-body .cbd-camp')).map(c =>
              [c.dataset.camp, c.querySelector('.cbd-camp-name').textContent])""")] == [base, base + " copy 1"]
+    # Только сервер (новый профиль, пустой localStorage): copy_n пережил /api/builder-state и merge_keep.
+    fresh = make(eager=["mexico"])
+    fp = fresh.open()
+    fp.wait_for_function("document.querySelectorAll('form.open-account-form .cb-slot').length === 2", timeout=8000)
+    assert fp.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-copy-n')).map(i => i.value)") == ["", "1"]
+    assert fp.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-name-hidden')).map(h => h.value)") == [base, base + " copy 1"]
     # Номер вернулся сам, а не только текст имени: имя дальше пересобирается с суффиксом.
     assert p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-copy-n')).map(i => i.value)") == ["", "1"]
     renamed = p.evaluate("""() => { const s = document.querySelectorAll('.cb-slot')[1];
@@ -472,9 +503,19 @@ def test_rail_duplicate_works_after_lazy_hydration(make):
     _until(lambda: len(_campaigns_on_server().get("chile|Other") or []) == 1, sp)
     seed.close()
 
-    prof = make(eager=[])
+    prof = make(eager=[], panel={"chile": "hang"})       # /builder-panel Chile держим
     p = prof.open()
     p.evaluate("cbDrawer.open()")
+    _until(lambda: bool(prof.hung), p)
+    p.wait_for_timeout(300)
+    # До гидратации у ленивой страны строк в рейле нет (дерево строится из построенных форм).
+    assert p.evaluate("document.querySelectorAll('form.open-account-form').length") == 0
+    assert p.evaluate("document.querySelectorAll('#cbd-body .cbd-camp, #cbd-body .cbd-camp-dup').length") == 0
+    assert not prof.errors, prof.errors
+    from test_acl2672_lazy_builder_browser import web as _web
+    country = next(c for c in prof.rep["countries"] if _web._anchor_slug(c["country"]) == "chile")
+    prof.hung.pop().fulfill(content_type="text/html", body=_web._render_builder_panel(
+        country, report=prof.rep, compare=None, account_preflight={}, draft_status={}))
     p.wait_for_function("document.querySelectorAll('form.open-account-form .cb-slot').length === 1", timeout=8000)
     p.wait_for_function("document.querySelectorAll('#cbd-body .cbd-camp-dup').length === 1", timeout=8000)
     assert p.evaluate("document.getElementById('manage-builder-chile').hasAttribute('data-lazy-builder')") is False
