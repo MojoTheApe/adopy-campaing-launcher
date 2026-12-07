@@ -14,16 +14,23 @@ from src.web import app, cache
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    book = tmp_path / "stats.xlsx"
-    book.touch()
-    monkeypatch.setenv("FB_STATS_EXCEL", str(book))
+    # ACL-3094: statistics come from the local archive (BI off here): one saved day.
+    from datetime import date
+    from src.analysis_agent import bi_archive, bi_stats
+    from tests.test_acl3094_stats_without_workbook import _raw
+
+    archive = tmp_path / "archive.sqlite3"
+    monkeypatch.setenv("BI_ARCHIVE_PATH", str(archive))
+    for name in ("BI_MYSQL_HOST", "BI_MYSQL_USER", "BI_MYSQL_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    bi_archive.ingest_bi_window(bi_stats.normalize(_raw([date(2026, 10, 18)])))
     monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "Tester")
     monkeypatch.setattr(service, "_fallback_accounts_from_csv", lambda cm: [])
     monkeypatch.setattr(cache, "_CACHE", dict(cache._CACHE))
     monkeypatch.setattr(cache, "_WARM", {"thread": None, "error": None, "token": None, "stage": None})
     monkeypatch.setattr(app, "_PERIOD_CACHE", {})
     cache.cache_clear()
-    yield book
+    yield archive
     thread = cache._WARM["thread"]
     if thread is not None:
         thread.join(10)
@@ -40,14 +47,14 @@ def get_status(**params):
     return asyncio.run(request())
 
 
-def test_workbook_progress_follows_real_read_and_processing(monkeypatch, isolated):
+def test_statistics_progress_follows_real_read_and_processing(monkeypatch, isolated):
     stages = []
     raw = pd.DataFrame(columns=["Country", "Account Alias", "Adset Name", "Ad Title",
                                 "# Leads", "# FTDs", "$ Spend", "CM", "Ad Asset", "$ Net"])
 
-    def read(path):
+    def read():
         assert stages == ["reading"]
-        return raw
+        return raw, "archive", None
 
     def metrics(frame):
         assert stages == ["reading", "processing"]
@@ -57,7 +64,7 @@ def test_workbook_progress_follows_real_read_and_processing(monkeypatch, isolate
         assert stages == ["reading", "processing", "preparing"]
         return {"countries": []}
 
-    monkeypatch.setattr(service, "read_stats_workbook", read)
+    monkeypatch.setattr(service, "_read_stats_rows", read)
     monkeypatch.setattr(service, "compute_metrics", metrics)
     monkeypatch.setattr(service, "enrich_structure", lambda frame: frame)
     monkeypatch.setattr(service, "apply_variant_backfill", lambda frame: frame)
@@ -66,22 +73,22 @@ def test_workbook_progress_follows_real_read_and_processing(monkeypatch, isolate
     assert stages == ["reading", "processing", "preparing"]
 
 
-def test_cached_workbook_skips_reading_and_processing(monkeypatch, isolated):
+def test_cached_statistics_skip_reading_and_processing(monkeypatch, isolated):
     stages = []
     monkeypatch.setattr(service, "build_morning_report", lambda **kw: {"countries": []})
-    monkeypatch.setattr(service, "read_stats_workbook", lambda *a: pytest.fail("cached workbook was reread"))
+    monkeypatch.setattr(service, "_read_stats_rows", lambda *a: pytest.fail("cached statistics were reread"))
     service.load_morning_report(enriched_df=pd.DataFrame(), account_rows_cached=[], progress=stages.append)
     assert stages == ["preparing"]
 
 
-def test_read_failure_does_not_complete_the_workbook_stage(monkeypatch, isolated):
+def test_read_failure_does_not_complete_the_reading_stage(monkeypatch, isolated):
     stages = []
 
-    def fail(path):
-        raise ValueError("broken workbook")
+    def fail():
+        raise ValueError("broken statistics")
 
-    monkeypatch.setattr(service, "read_stats_workbook", fail)
-    with pytest.raises(ValueError, match="broken workbook"):
+    monkeypatch.setattr(service, "_read_stats_rows", fail)
+    with pytest.raises(ValueError, match="broken statistics"):
         service.load_morning_report(skip_gsheet=True, progress=stages.append)
     assert stages == ["reading"]
 
@@ -93,7 +100,7 @@ def test_callbacks_cannot_update_foreign_or_later_jobs(isolated):
     def job():
         callback = cache.background_progress_callback()
         callbacks.append(callback)
-        # The real Excel loader calls from its pool thread, not the job thread.
+        # The real statistics loader calls from its pool thread, not the job thread.
         worker = threading.Thread(target=lambda: callback("processing"))
         worker.start()
         worker.join(5)

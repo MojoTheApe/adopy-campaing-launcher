@@ -496,7 +496,7 @@ def _render_country_section(section: Dict[str, Any], my_cm: str, has_gsheet: boo
 def render_morning_report_md(report: Dict[str, Any]) -> str:
     """Render MorningReport dict → full Markdown string."""
     date_s = report.get("date", "")
-    source = report.get("source_excel", "")
+    source = (report.get("source_info") or {}).get("source", "")
     my_cm = report.get("my_cm", "")
     trend_days = report.get("trend_days", 7)
     total_combos = report.get("total_combos", 0)

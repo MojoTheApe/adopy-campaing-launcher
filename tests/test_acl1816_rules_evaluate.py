@@ -700,8 +700,8 @@ def test_swallowed_listener_errors_are_logged(monkeypatch, caplog):
 
     monkeypatch.setattr(cache, "_BUILD_LISTENERS", [lambda k: 1 / 0])
     with caplog.at_level("ERROR"):
-        cache._notify_new_workbook("k")  # noqa: SLF001
-    assert "Workbook listener failed" in caplog.text
+        cache._notify_new_source("k")  # noqa: SLF001
+    assert "Statistics source listener failed" in caplog.text
 
 
 def test_gather_helpers():
@@ -780,15 +780,15 @@ def test_cache_listener_fires_only_for_a_new_workbook(monkeypatch):
     seen = []
     monkeypatch.setattr(cache, "_BUILD_LISTENERS", [seen.append])
     monkeypatch.setattr(cache, "_CACHE", {"key": None, "reports": {}, "df": None, "warnings": [], "built_at": None,
-                                          "excel_key": None, "excel_df": None, "entry": None})
+                                          "source_key": None, "source_df": None, "entry": None})
     monkeypatch.setattr(cache, "load_morning_report", lambda enriched_df=None, my_cm=None: ({}, pd.DataFrame(), []))
-    cache._build_locked(("book.xlsx", 1.0), "Dan")  # noqa: SLF001
-    cache._build_locked(("book.xlsx", 1.0), "Eve")  # noqa: SLF001 - тот же ключ: другой менеджер
-    assert seen == [("book.xlsx", 1.0)]
-    cache._build_locked(("book.xlsx", 2.0), "Dan")  # noqa: SLF001
-    assert seen == [("book.xlsx", 1.0), ("book.xlsx", 2.0)]
+    cache._build_locked(("bi", "r1"), "Dan")  # noqa: SLF001
+    cache._build_locked(("bi", "r1"), "Eve")  # noqa: SLF001 - тот же ключ: другой менеджер
+    assert seen == [("bi", "r1")]
+    cache._build_locked(("bi", "r2"), "Dan")  # noqa: SLF001
+    assert seen == [("bi", "r1"), ("bi", "r2")]
     monkeypatch.setattr(cache, "_BUILD_LISTENERS", [lambda k: 1 / 0])
-    cache._build_locked(("book.xlsx", 3.0), "Dan")  # сбой слушателя не ломает сборку  # noqa: SLF001
+    cache._build_locked(("bi", "r3"), "Dan")  # сбой слушателя не ломает сборку  # noqa: SLF001
 
 
 def test_read_campaigns_listener_fires_after_a_successful_read_only(monkeypatch, tmp_path):
@@ -823,9 +823,9 @@ def test_runtime_install_wires_both_triggers_to_the_queue(monkeypatch):
     monkeypatch.setattr(ci, "_RESULT_LISTENERS", [])
     rules_runtime.install()
     rules_runtime.install()  # повтор безвреден
-    cache._notify_new_workbook(("b.xlsx", 5.0))  # noqa: SLF001
+    cache._notify_new_source(("bi", "r5"))  # noqa: SLF001
     ci._notify_result(make_snapshot(CAMPS))  # noqa: SLF001
-    assert fake.calls == [("workbook", "('b.xlsx', 5.0)"), ("snapshot", "Acc")]
+    assert fake.calls == [("workbook", "('bi', 'r5')"), ("snapshot", "Acc")]
 
 
 # ───────────────────────── API ─────────────────────────

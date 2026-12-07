@@ -6,12 +6,10 @@ from datetime import datetime
 
 import pandas as pd
 import pytest
-from openpyxl import Workbook
 
 from src.analysis_agent import bi_stats, morning_service
-from src.analysis_agent.stats_workbook import STATS_REQUIRED_COLUMNS
 from src.web import app as web
-from tests.test_acl103_bi_stats import CM_MAP, ROW_KNOWN, _raw
+from tests.test_acl103_bi_stats import CM_MAP, ROW_KNOWN, _raw, _saved_history
 
 
 @pytest.fixture(autouse=True)
@@ -27,26 +25,20 @@ def isolated_source(monkeypatch, tmp_path):
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("FB_STATS_SOURCE", raising=False)
+    monkeypatch.delenv("BI_STATS_ALL_CMS", raising=False)  # shared machine defaults may set it
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: CM_MAP)
     monkeypatch.setattr(morning_service, "_fallback_accounts_from_csv", lambda cm: [])
     monkeypatch.setattr(morning_service, "fetch_account_rows", lambda **kw: [])
-    monkeypatch.setitem(morning_service._WORKBOOK_CACHE, "key", None)
     # Не оставляем новый cached period report между реальными вызовами маршрута.
     monkeypatch.setattr(web, "_PERIOD_CACHE", {})
 
 
 def history_frame(monkeypatch, tmp_path):
-    path = tmp_path / "stats.xlsx"
-    book = Workbook()
-    sheet = book.active
-    sheet.append(STATS_REQUIRED_COLUMNS + ["Date"])
-    sheet.append(["Mexico", "FacebookDoc101", "MX_AMZ_All_Image_134_HV_40_22.10",
-                  "Image 134", 1, 0, 7.0, "Evgeni Sedin", "Amazon", 0.0,
-                  datetime(2026, 1, 5)])
-    book.save(path)
+    # Сохранённая история (строки книги, импортированные старой версией ACL) + BI.
+    _saved_history([(datetime(2026, 1, 5), 7.0)])
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
     report, frame, _ = morning_service.load_morning_report(
-        excel_path=str(path), my_cm="Evgeni Sedin", skip_gsheet=True)
+        my_cm="Evgeni Sedin", skip_gsheet=True)
     return report, frame
 
 
@@ -56,12 +48,12 @@ def endpoint(monkeypatch, frame, readings, start="2026-10-18", end="2026-10-18")
     return json.loads(web.api_source_vs_account.__wrapped__(date_from=start, date_to=end).body)
 
 
-def test_selected_workbook_history_keeps_its_own_source(monkeypatch, tmp_path):
+def test_selected_saved_history_keeps_its_own_source(monkeypatch, tmp_path):
     report, frame = history_frame(monkeypatch, tmp_path)
     selected = web.report_for_period(report, frame, "2026-01-05", "2026-01-05")
-    assert selected["source_info"]["source"] == "Stats workbook"
+    assert selected["source_info"]["source"] == "Saved history"
     body = endpoint(monkeypatch, frame, {}, "2026-01-05", "2026-01-05")
-    assert body["source"]["source"] == "Stats workbook"
+    assert body["source"]["source"] == "Saved history"
     assert body["rows"][0]["source_spend"] == 7.0
 
 
@@ -69,9 +61,9 @@ def test_mixed_year_period_names_both_original_sources(monkeypatch, tmp_path):
     report, frame = history_frame(monkeypatch, tmp_path)
     selected = web.report_for_period(report, frame, "2026-01-05", "2026-10-18")
     assert "BI" in selected["source_info"]["source"]
-    assert "Stats workbook" in selected["source_info"]["source"]
+    assert "Saved history" in selected["source_info"]["source"]
     body = endpoint(monkeypatch, frame, {}, "2026-01-05", "2026-10-18")
-    assert "Stats workbook" in body["source"]["source"]
+    assert "Saved history" in body["source"]["source"]
     assert body["rows"][0]["source_spend"] == 19.5
 
 
@@ -129,12 +121,12 @@ def test_legacy_archive_additive_migration_preserves_history_and_unknown_units(m
         conn.execute('''INSERT INTO stats_rows ("Date", "Account Alias", "CM", "$ Spend", source)
             VALUES ('2026-01-05', 'FacebookDoc101', 'Evgeni Sedin', 7, 'workbook')''')
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
-    rows, _, _ = morning_service._read_stats_rows(str(tmp_path / "absent.xlsx"))
+    rows, _, _ = morning_service._read_stats_rows()
     historic = rows[rows.Date == pd.Timestamp("2026-01-05")]
     assert historic["$ Spend"].sum() == 7 and len(historic) == 1
     info = bi_compare.provenance(frame=historic)
     # ACL-2204/2248: старая строка без валюты, зоны и границы дня — значения по умолчанию.
-    assert info["source"] == "Stats workbook" and info["currency_code"] == "USD" and info["currency_defaulted"]
+    assert info["source"] == "Saved history" and info["currency_code"] == "USD" and info["currency_defaulted"]
     assert info["timezone"] == "Asia/Jerusalem" and info["timezone_defaulted"] and not info["assumed"]
     assert "currency: USD (default)" in info["note"] and "currency: unknown" not in info["note"]
     with sqlite3.connect(path) as conn:
@@ -157,23 +149,23 @@ def test_archive_keeps_original_unit_metadata_when_later_bi_window_changes(monke
         "2026-10-18": "USD", "2026-10-19": "EUR"}
     # Сохранённый источник не заменяется текущей глобальной настройкой EUR.
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: (_ for _ in ()).throw(ConnectionError("offline")))
-    combined, state, note = morning_service._read_stats_rows(str(tmp_path / "absent.xlsx"))
+    combined, state, note = morning_service._read_stats_rows()
     assert state == "archive" and "BI unavailable" in note
     assert bi_compare.provenance(frame=combined)["currency_code"] == ""
     selected = bi_compare.period_rows(combined, "2026-10-18", "2026-10-18")
     assert bi_compare.provenance(frame=selected)["currency_code"] == "USD"
 
 
-def test_archive_failure_fallback_still_keeps_both_real_row_sources(monkeypatch, tmp_path):
+def test_archive_failure_fallback_keeps_the_bi_window(monkeypatch, tmp_path):
     from src.analysis_agent import bi_archive, bi_compare
 
     history_frame(monkeypatch, tmp_path)
     monkeypatch.setattr(bi_archive, "read_archive", lambda: (_ for _ in ()).throw(OSError("synthetic archive failure")))
-    rows, state, note = morning_service._read_stats_rows(str(tmp_path / "stats.xlsx"))
+    rows, state, note = morning_service._read_stats_rows()
+    # ACL-3094: без архива — только окно BI (книги-фолбэка больше нет).
     assert state == "bi" and "Stats archive unavailable" in note
-    assert set(rows[bi_compare.SOURCE_COLUMN]) == {"bi", "workbook"}
-    assert rows.groupby("Date")["$ Spend"].sum().to_dict() == {
-        pd.Timestamp("2026-01-05"): 7.0, pd.Timestamp("2026-10-18"): 12.5}
+    assert set(rows[bi_compare.SOURCE_COLUMN]) == {"bi"}
+    assert rows.groupby("Date")["$ Spend"].sum().to_dict() == {pd.Timestamp("2026-10-18"): 12.5}
 
 
 @pytest.mark.parametrize("metadata_allowed", [True, False])
@@ -278,7 +270,7 @@ def test_unknown_cm_coverage_is_visible_without_taking_other_teams(monkeypatch, 
     from tests.test_acl103_bi_stats import ROW_FOREIGN
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN, ROW_FOREIGN]))
     report, frame, warnings = morning_service.load_morning_report(
-        excel_path=str(tmp_path / "absent.xlsx"), my_cm="Evgeni Sedin", skip_gsheet=True)
+        my_cm="Evgeni Sedin", skip_gsheet=True)
     assert list(frame["Account Alias"]) == ["FacebookDoc101"]
     assert any("coverage is incomplete" in note for note in warnings)
 

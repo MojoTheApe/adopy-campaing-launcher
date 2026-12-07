@@ -1,12 +1,14 @@
-"""File-version-keyed in-process cache for the morning report.
+"""Source-version-keyed in-process cache for the morning report.
 
 Single-user, single-uvicorn-worker tool. The cache holds:
 
-  - enriched Excel DataFrame (keyed by path + mtime + size) — expensive to rebuild
-  - full report dict (GSheet + Excel) — Refresh reuses the DF when Excel unchanged
+  - enriched statistics DataFrame (keyed by the source key: BI revision, or the
+    local archive's file version without BI) — expensive to rebuild
+  - full report dict (GSheet + statistics) — Refresh reuses the DF when the
+    source is unchanged
 
-  - GET /  : if report cache matches the file version, return instantly.
-  - POST /refresh : force-rebuild report (reuse Excel DF if the version is unchanged).
+  - GET /  : if report cache matches the source key, return instantly.
+  - POST /refresh : force-rebuild report (reuse the DF if the source is unchanged).
   - GET /details : uses cached enriched_df; builds if empty.
 
 Known race (per design 7C, accepted): if /refresh swaps the cache while a
@@ -16,51 +18,42 @@ state. Single-user, sub-second renders, low blast radius.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from itertools import count
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from src.analysis_agent import bi_stats
-from src.analysis_agent.morning_service import (
-    _resolve_excel_path,
-    _workbook_key,
-    load_morning_report,
-)
+from src.analysis_agent import bi_archive, bi_stats
+from src.analysis_agent.morning_service import load_morning_report
 
 
 # Reports are cached PER campaign manager: the enriched DataFrame is the
 # expensive part and is the same for everyone, while the report assembled on
-# top of it is per-CM. Keying only by the Excel file meant switching buyer
-# would have thrown away the parsed workbook and re-read ~71k rows each time.
+# top of it is per-CM. Keying only by the source meant switching buyer
+# would have thrown away the parsed statistics and re-read them each time.
 _REVISIONS = count(1)
 _CACHE: Dict[str, Any] = {
-    "key": None,            # file-version/source key for full report — None means empty
+    "key": None,            # source key for full report — None means empty
     "reports": {},          # cm -> report dict
-    "df": None,             # pd.DataFrame (same as excel_df when warm)
+    "df": None,             # pd.DataFrame (same as source_df when warm)
     "warnings": [],         # list[str]
     "built_at": None,       # ISO datetime string
-    "excel_key": None,      # file-version/source key for reused DF
-    "excel_df": None,       # pd.DataFrame — survives report-only refresh
+    "source_key": None,     # source key for reused DF
+    "source_df": None,      # pd.DataFrame — survives report-only refresh
     # (key, {cm: report}, df, warnings) — то, что видят читатели (ACL-1399)
     "entry": None,
 }
 
 
-def _excel_key(excel_path: str) -> Optional[Tuple[str, float, int]]:
-    if not os.path.isfile(excel_path):
-        return None
-    return _workbook_key(excel_path)
-
-
-def _current_key(excel_path: str):
-    # ACL-103: при BI ключ — последняя известная ревизия BI (без сети) плюс
-    # книга-фолбэк; ревизию обновляет get_cached_report из рабочего потока.
+def _current_key():
+    # ACL-103 / ACL-3094: при BI ключ — последняя известная ревизия BI (без
+    # сети); ревизию обновляет get_cached_report из рабочего потока. Без BI —
+    # версия файла локального архива (None, пока архива нет).
     if bi_stats.bi_enabled():
-        return bi_stats.source_key(_excel_key(excel_path))
-    return _excel_key(excel_path)
+        return bi_stats.source_key()
+    version = bi_archive.archive_version()
+    return ("archive", version) if version is not None else None
 
 
 # ACL-1399: сборку ведёт один поток за раз. Пока отчёт собирался прямо в
@@ -80,9 +73,9 @@ def _cm_key(my_cm: Optional[str]) -> str:
 
 def _warm_hit(expected_key, cm_key: str):
     # Один снимок, прочитанный одной операцией (ревью PR #408, R6): ключ,
-    # отчёты, книга и предупреждения всегда из одной сборки — чтение по
+    # отчёты, статистика и предупреждения всегда из одной сборки — чтение по
     # полям могло взять новый df к старому отчёту или словарь, который
-    # сборка другой книги успела заменить между проверкой и индексом.
+    # сборка другого источника успела заменить между проверкой и индексом.
     entry = _CACHE["entry"]
     if entry is None or expected_key is None or entry[0] != expected_key:
         return None
@@ -99,14 +92,14 @@ def peek_cached_report(my_cm: Optional[str] = None):
     решить, отдавать страницу или экран «цифры загружаются».
     """
     try:
-        expected_key = _current_key(_resolve_excel_path(None))
-    except Exception:  # noqa: BLE001 — нет пути к книге: «не готово»
+        expected_key = _current_key()
+    except Exception:  # noqa: BLE001 — источник не читается: «не готово»
         return None
     return _warm_hit(expected_key, _cm_key(my_cm))
 
 
 def report_ready(my_cm: Optional[str] = None) -> bool:
-    """Отчёт этого менеджера уже в памяти и книга с тех пор не менялась."""
+    """Отчёт этого менеджера уже в памяти и источник с тех пор не менялся."""
     return peek_cached_report(my_cm) is not None
 
 
@@ -122,10 +115,10 @@ def rebuild_deferred() -> bool:
     """ACL-2668 (#24): the computer is short of memory - the same 92 % gate that
     holds a new profile back (`ACL_MEMORY_MAX_USED_PCT`, ACL-2400).
 
-    A rebuild of the report parses a 70k-row workbook and takes memory, so it
-    does not start by itself while memory is short. A running publish or a kept
-    profile window no longer defers it (ACL-2260 did): the rebuild reads BI /
-    the workbook, not Meta. Refresh (force_rebuild) is the person's own choice
+    A rebuild of the report reads tens of thousands of statistics rows and takes
+    memory, so it does not start by itself while memory is short. A running
+    publish or a kept profile window no longer defers it (ACL-2260 did): the
+    rebuild reads BI / the local archive, not Meta. Refresh (force_rebuild) is the person's own choice
     and is never deferred. Memory that cannot be read does not block the page.
     """
     try:
@@ -152,28 +145,27 @@ def get_cached_report(
 ) -> Tuple[Dict[str, Any], pd.DataFrame, List[str]]:
     """Return the latest (report, df, warnings).
 
-    Rebuilds when the Excel file's version differs from the cached entry, or
-    when force_rebuild is set. On force_rebuild, reuses the enriched DataFrame
-    if the Excel version is unchanged (only GSheet + report assembly re-run).
+    Rebuilds when the source key differs from the cached entry, or when
+    force_rebuild is set. On force_rebuild, reuses the enriched DataFrame if
+    the source key is unchanged (only GSheet + report assembly re-run).
 
     Blocking: a cold build takes a minute. Never call it on the event loop —
     handlers go through a worker thread (see src/web/app.py, ACL-1399).
     """
-    excel_path = _resolve_excel_path(None)
     if bi_stats.bi_enabled():
         # Сеть — только когда ревизии ещё нет или нажат Refresh. Смену
         # периода проверяет recheck_bi_revision; фонового опроса нет
         # (ACL-2668 #21): запрос страницы не ждёт BI (ACL-1399).
         if force_rebuild or bi_stats.known_revision() is None:
             bi_stats.refresh_revision(force=True)
-    expected_key = _current_key(excel_path)
+    expected_key = _current_key()
     cm_key = _cm_key(my_cm)
 
     if not force_rebuild:
         hit = _warm_hit(expected_key, cm_key)
         if hit is not None:
             return hit
-        # ACL-2260 / ACL-2668: the source moved (new BI revision / workbook), but
+        # ACL-2260 / ACL-2668: the source moved (new BI revision / archive), but
         # memory is short: keep serving the report already in memory. Only when
         # there is none at all the build must run - there is nothing to show instead.
         if rebuild_deferred() and has_entry(cm_key):
@@ -186,7 +178,7 @@ def get_cached_report(
         # запроса это готовый ответ; для force_rebuild — только если та сборка
         # НАЧАЛАСЬ после нашего запроса (сборки идут строго по одной), иначе
         # её данные старше нажатия Refresh.
-        expected_key = _current_key(excel_path)
+        expected_key = _current_key()
         if not force_rebuild or _BUILDS_STARTED[0] > requested:
             hit = _warm_hit(expected_key, cm_key)
             if hit is not None:
@@ -203,10 +195,10 @@ def _build_locked(expected_key, cm_key: str, *, progress=None):
     reused_df = None
     if (
         expected_key is not None
-        and _CACHE.get("excel_key") == expected_key
-        and _CACHE.get("excel_df") is not None
+        and _CACHE.get("source_key") == expected_key
+        and _CACHE.get("source_df") is not None
     ):
-        reused_df = _CACHE["excel_df"]
+        reused_df = _CACHE["source_df"]
 
     options = {"progress": progress} if progress is not None else {}
     report, df, warnings = load_morning_report(
@@ -216,35 +208,36 @@ def _build_locked(expected_key, cm_key: str, *, progress=None):
     # Derived period reports must belong to this exact rebuild.
     report["_cache_revision"] = next(_REVISIONS)
 
-    # A new workbook invalidates every buyer's report, not just this one.
+    # A new source version invalidates every buyer's report, not just this one.
     # ACL-1399: читатели берут тёплый отчёт без замка (из цикла и из пула) —
     # только через снимок `entry` ниже, который ставится последним.
-    new_book = _CACHE["key"] != expected_key
-    reports = {} if new_book else dict(_CACHE["reports"])
+    new_source = _CACHE["key"] != expected_key
+    reports = {} if new_source else dict(_CACHE["reports"])
     reports[cm_key] = report
     _CACHE["df"] = df
     _CACHE["warnings"] = warnings
-    _CACHE["excel_key"] = expected_key
-    # ACL-103: книга, прочитанная вместо упавшего BI, не переиспользуется —
+    _CACHE["source_key"] = expected_key
+    # ACL-103: архив, прочитанный вместо упавшего BI, не переиспользуется —
     # следующий Refresh снова пробует BI, а не держит фолбэк до новой загрузки.
+    # Без BI (ACL-3094) архив и есть источник: его DF переиспользуется по ключу.
     bi_fallback = bi_stats.bi_enabled() and df.attrs.get("stats_source") != "bi"
-    _CACHE["excel_df"] = None if bi_fallback else df
+    _CACHE["source_df"] = None if bi_fallback else df
     _CACHE["reports"] = reports
     from datetime import datetime
     _CACHE["built_at"] = datetime.now().isoformat(timespec="seconds")
     _CACHE["key"] = expected_key
     # Читатели без замка видят только этот кортеж — он заменяется целиком.
     _CACHE["entry"] = (expected_key, reports, df, warnings)
-    if new_book:
-        _notify_new_workbook(expected_key)
+    if new_source:
+        _notify_new_source(expected_key)
     return report, df, warnings
 
 
 _log = logging.getLogger(__name__)
 
-# ACL-1816: слушатели «собрана новая книга BI» (ключ кэша сменился). Rules ставит
-# здесь только задание в очередь; пересборка отчёта другого менеджера по той же
-# книге слушателей не будит.
+# ACL-1816: слушатели «собран новый источник статистики» (ключ кэша сменился).
+# Rules ставит здесь только задание в очередь; пересборка отчёта другого
+# менеджера по тому же источнику слушателей не будит.
 _BUILD_LISTENERS: List[Callable[[Any], None]] = []
 
 
@@ -253,12 +246,12 @@ def add_build_listener(fn: Callable[[Any], None]) -> None:
         _BUILD_LISTENERS.append(fn)
 
 
-def _notify_new_workbook(key: Any) -> None:
+def _notify_new_source(key: Any) -> None:
     for fn in list(_BUILD_LISTENERS):
         try:
             fn(key)
         except Exception:  # noqa: BLE001 - слушатель не должен ломать сборку отчёта
-            _log.exception("Workbook listener failed")
+            _log.exception("Statistics source listener failed")
 
 
 # ── Фоновая сборка (ACL-1399) ──────────────────────────────────────────
@@ -379,8 +372,8 @@ def verified_source_key(timeout: float = 4.0):
             )
             worker.start()
             worker.join(timeout)
-        key = _current_key(_resolve_excel_path(None))
-    except Exception:  # noqa: BLE001 — no workbook path / BI settings: not verified
+        key = _current_key()
+    except Exception:  # noqa: BLE001 — unreadable source / BI settings: not verified
         return None
     # BI answered "unavailable": the revision is a placeholder, not a version.
     if bi_stats.bi_enabled() and bi_stats.known_revision() in (None, "unavailable"):
@@ -392,15 +385,15 @@ def cache_built_at() -> Optional[str]:
     return _CACHE["built_at"]
 
 
-def cache_clear(*, keep_excel_df: bool = False) -> None:
-    """Evict report cache. Optionally keep enriched Excel DF for a fast rebuild."""
-    excel_key = _CACHE.get("excel_key") if keep_excel_df else None
-    excel_df = _CACHE.get("excel_df") if keep_excel_df else None
+def cache_clear(*, keep_source_df: bool = False) -> None:
+    """Evict report cache. Optionally keep the enriched statistics DF for a fast rebuild."""
+    source_key = _CACHE.get("source_key") if keep_source_df else None
+    source_df = _CACHE.get("source_df") if keep_source_df else None
     _CACHE["entry"] = None
     _CACHE["key"] = None
     _CACHE["reports"] = {}
     _CACHE["df"] = None
     _CACHE["warnings"] = []
     _CACHE["built_at"] = None
-    _CACHE["excel_key"] = excel_key
-    _CACHE["excel_df"] = excel_df
+    _CACHE["source_key"] = source_key
+    _CACHE["source_df"] = source_df

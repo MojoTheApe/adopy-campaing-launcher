@@ -1,17 +1,17 @@
-"""Статистика из BI (MySQL, таблица `BI_Export`.`UF.Export`) вместо ручной книги.
+"""Статистика из BI (MySQL, таблица `BI_Export`.`UF.Export`).
 
-ACL-103. BI отдаёт те же поля, что и `cursor example.xlsx`, только с кодом
-менеджера (`CM_ID`) вместо имени и под своими именами колонок. Здесь строки
-приводятся к схеме книги, чтобы дальше работал тот же конвейер
+ACL-103 / ACL-3094. BI отдаёт строки статистики с кодом менеджера (`CM_ID`)
+вместо имени и под своими именами колонок. Здесь строки приводятся к общей
+схеме статистики, чтобы дальше работал тот же конвейер
 (``compute_metrics`` → ``enrich_structure``).
 
 Настройки — в машинном `.env` (через ``config.paths.load_env``):
 
 - ``BI_MYSQL_HOST``, ``BI_MYSQL_USER``, ``BI_MYSQL_PASSWORD`` — без любого из
-  них BI выключен, дешборд читает книгу (адрес и логин в репо не храним);
+  них BI выключен, дешборд показывает сохранённые дни локального архива или
+  экран входа (адрес и логин в репо не храним);
 - ``BI_MYSQL_PORT`` / ``BI_MYSQL_DATABASE`` / ``BI_MYSQL_TABLE`` — по
   умолчанию 3306 / BI_Export / UF.Export;
-- ``FB_STATS_SOURCE`` — ``excel`` принудительно возвращает книгу;
 - ``BI_STATS_ALL_CMS=1`` — оставить менеджеров вне config/bi_cm_map.json.
 
 Доступ только на чтение: сессия открывается ``READ ONLY``, запросы — SELECT.
@@ -62,9 +62,7 @@ _REV: Dict[str, Any] = {"value": None, "checked": 0.0}
 
 
 def bi_enabled() -> bool:
-    """BI включён: есть пароль и источник не переключён на книгу."""
-    if (os.environ.get("FB_STATS_SOURCE") or "").strip().lower() == "excel":
-        return False
+    """BI включён: заданы адрес, логин и пароль (ACL-3094: FB_STATS_SOURCE не читается)."""
     return all(
         (os.environ.get(name) or "").strip()
         for name in ("BI_MYSQL_HOST", "BI_MYSQL_USER", "BI_MYSQL_PASSWORD")
@@ -234,8 +232,8 @@ def redact(text: str) -> str:
 
 
 class BIUnavailable(FileNotFoundError):
-    """BI не ответил, а книги-фолбэка нет. FileNotFoundError — чтобы страницы
-    показали обычную ошибку «нет данных», а не 500."""
+    """BI не ответил, а сохранённых дней в архиве нет. FileNotFoundError — чтобы
+    страницы показали обычную ошибку «нет данных», а не 500."""
 
 
 def known_revision() -> Optional[str]:
@@ -250,16 +248,16 @@ def refresh_revision(*, force: bool = False) -> Optional[str]:
             return _REV["value"]
         try:
             _REV["value"] = fetch_revision()
-        except Exception:  # noqa: BLE001 — BI недоступен: решит загрузчик (фолбэк на книгу)
+        except Exception:  # noqa: BLE001 — BI недоступен: решит загрузчик (архив)
             if _REV["value"] is None:
                 _REV["value"] = "unavailable"
         _REV["checked"] = time.monotonic()
         return _REV["value"]
 
 
-def source_key(excel_key: Optional[Tuple[str, float, int]]) -> Optional[Tuple[Any, ...]]:
-    """Ключ кэша отчёта: ревизия BI плюс ключ книги (книга — фолбэк)."""
+def source_key() -> Optional[Tuple[Any, ...]]:
+    """Ключ кэша отчёта при BI: последняя известная ревизия BI (без сети)."""
     rev = known_revision()
     if rev is None:
         return None
-    return ("bi", rev, excel_key)
+    return ("bi", rev)

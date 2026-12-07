@@ -470,7 +470,6 @@ def report_for_period(report: dict, df, date_from: str, date_to: str) -> dict:
         from src.analysis_agent.morning_service import load_morning_report
 
         scoped, _df, _warnings = load_morning_report(
-            excel_path=report.get("source_excel"),
             my_cm=report.get("my_cm") or get_selected_cm(),
             enriched_df=rows, account_rows_cached=report.get("_account_rows")
         )
@@ -492,7 +491,6 @@ def _period_key(report: dict, date_from: str, date_to: str) -> tuple:
     from src.web.buyer import get_selected_cm
 
     return (
-        report.get("source_excel"),
         report.get("_cache_revision"),
         (report.get("my_cm") or get_selected_cm() or ""),
         date_from,
@@ -3675,13 +3673,13 @@ def _wants_json(request: Request) -> bool:
 @app.get("/api/source-vs-account")
 @_off_loop
 def api_source_vs_account(date_from: str = "", date_to: str = "") -> JSONResponse:
-    """ACL-103d: spend from the data source (BI / workbook) and spend read from
+    """ACL-103d: spend from the data source (BI / saved history) and spend read from
     the account, side by side and never merged. The difference is the signal."""
     from src.analysis_agent import bi_compare
 
     _report, df, _warnings = get_cached_report()
     date_from, date_to = resolve_period(df, date_from.strip(), date_to.strip(), "")
-    info = bi_compare.provenance(df.attrs.get("stats_source", "excel"),
+    info = bi_compare.provenance(df.attrs.get("stats_source", "archive"),
                                  bi_compare.period_rows(df, date_from, date_to))
     rows = bi_compare.compare_spend(
         bi_compare.source_spend_by_account(df, date_from, date_to),
@@ -3817,8 +3815,8 @@ async def refresh(request: Request, date_from: str = "", date_to: str = "", span
 
     Upload FB.xlsx ref caches are left alone — they already invalidate on mtime.
     """
-    # Keep excel_df so force_rebuild skips re-parsing when the file is unchanged.
-    cache_clear(keep_excel_df=True)
+    # Keep the statistics DF so force_rebuild skips re-reading when the source is unchanged.
+    cache_clear(keep_source_df=True)
     try:
         if not (date_from or date_to or span):
             # A saved page carries the older script, which posts without the
