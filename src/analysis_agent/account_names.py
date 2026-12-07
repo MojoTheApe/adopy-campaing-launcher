@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -159,3 +160,27 @@ def rule_prefixes(name) -> list[str]:
     """ACL-3052: все префиксы правила, под которое подпадает имя ([] — вне правил)."""
     hit = rule_split(name)
     return list(_snapshot()[hit[0]]) if hit else []
+
+
+_FACEBOOK_LEAD = re.compile(r"^facebook[\s:_-]*", re.IGNORECASE)
+
+
+def bi_name(name) -> str:
+    """ACL-3101: the account's BI name under an explicit rule ("KLD_BFM_080 Chile" → "FacebookMKTOBFM080"), or "".
+
+    The tail after the first word is ignored. No rule, no rules file or no `Facebook…` prefix in the rule → "".
+    Never raises: Keitaro link creation falls back to its own alias.
+    """
+    text = " ".join(("" if name is None else str(name)).split())
+    word = _first_word(_FACEBOOK_LEAD.sub("", text, count=1))
+    if not word:
+        return ""
+    hit = rule_split(word) or rule_split("Facebook" + word)
+    if not hit:
+        return ""
+    idx, suffix = hit
+    rules = _snapshot()
+    if idx >= len(rules):  # the file changed between the two reads
+        return ""
+    prefix = next((p for p in rules[idx] if p.casefold().startswith("facebook")), "")
+    return prefix + suffix.upper() if prefix else ""

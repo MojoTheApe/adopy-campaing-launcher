@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from src.analysis_agent import account_names
 from src.analysis_agent.country_names import COUNTRY_CODES
 
 _log = logging.getLogger(__name__)
@@ -121,6 +122,7 @@ def manager(requester_id: Any) -> dict[str, Any]:
 
 _ALIAS_RE = re.compile(r"[A-Za-z0-9_]{2,60}")
 _CODE_SPLIT_RE = re.compile(r"\s+[-–—]\s+")
+_TAIL_RE = re.compile(r"[A-Za-z0-9]+( [A-Za-z0-9]+)*")  # ACL-3101: words after the account code, e.g. "EC", "SV Ait"
 
 
 def _alias_text(value: str) -> str:
@@ -130,10 +132,22 @@ def _alias_text(value: str) -> str:
 
 
 def alias_for(account: Any) -> str:
-    """Facebook<account>; ACL-3083: "<code> - <name>" gives Facebook<code>, a bad name gets a named error."""
+    """Facebook<account>; ACL-3083: "<code> - <name>" gives Facebook<code>, a bad name gets a named error.
+
+    ACL-3101: a name under an account-name rule gets its BI name (KLD_BFM_080 -> FacebookMKTOBFM080), and a
+    letters/digits tail after the code is dropped ("Doc533 EC" -> FacebookDoc533)."""
     label = " ".join(str(account or "").split())
     if not label:
         raise ValidationError("Facebook account is required to build the tracking link.")
+    bi = account_names.bi_name(label)  # ACL-3101: KLD_BFM_080 -> FacebookMKTOBFM080, the name BI uses
+    if bi and _ALIAS_RE.fullmatch(bi[8:]):
+        return bi
+    rest = re.sub(r"^facebook\s+", "", label, flags=re.IGNORECASE)
+    if " " in rest:  # ACL-3101: "Doc533 EC" -> FacebookDoc533; "<code> - <name>" and other tails go on below
+        head, tail = rest.split(" ", 1)
+        code = _alias_text(head)
+        if _TAIL_RE.fullmatch(tail) and _ALIAS_RE.fullmatch(code):
+            return "Facebook" + code
     text = _alias_text(label)
     if _ALIAS_RE.fullmatch(text):
         return "Facebook" + text  # every alias that worked before ACL-3083, unchanged
