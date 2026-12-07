@@ -19,7 +19,10 @@ python packaging/windows/verify_core_isolation.py --require-clean
 python -m unittest discover -s packaging/windows/tests -p "test_*.py" -v
 ```
 
-Build and test the Phase 2 packaging spike on Windows:
+Build and test the Phase 2 packaging spike on Windows.
+
+> **Warning:** do not run `test_bundle.ps1` or `test_installer.ps1` on a working PC: the test
+> overwrites `%LOCALAPPDATA%\Programs\ACL` and `%LOCALAPPDATA%\ACL`. Use a clean VM or CI.
 
 ```powershell
 python -m pip install -r requirements.txt PyInstaller==6.22.2
@@ -28,6 +31,17 @@ python -m pip install -r requirements.txt PyInstaller==6.22.2
 ./packaging/windows/build_installer.ps1 -Version "0.1.0-spike.local"
 ./packaging/windows/test_installer.ps1 -Version "0.1.0-spike.local"
 ```
+
+`test_installer.ps1` runs its phases in order: `Install`, `Bundle`, `Launcher`,
+`StopServer`, `Repair`, `Uninstall`. CI runs each one as its own step with its own time
+limit (ACL-3090), for example
+`./packaging/windows/test_installer.ps1 -Version "0.1.0-spike.local" -Phase Install`;
+the default `-Phase All` runs them all. Every program the test starts has a time limit.
+On a timeout the test prints `=== ACL DIAGNOSTICS: ... ===` (process tree, disks,
+memory, CPU, Defender, log tails), kills the process tree and fails with
+`TIMEOUT: <step> did not finish within <N> s`. The CI step `Collect installer test
+evidence` adds a final snapshot to `installer-test-logs/diagnostics.txt` even after a
+failure.
 
 The result is an unpacked, self-contained application at
 `packaging/windows/.artifacts/dist/ACL/ACL.exe`. It contains Python and all

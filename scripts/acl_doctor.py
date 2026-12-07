@@ -2,7 +2,7 @@
 
 Written for distribution: ACL is moving from one repo on one machine to a
 launcher installed on every media buyer's computer. The parts that differ per
-machine — accounts, tokens, the Multilogin install, the stats workbook — are
+machine — accounts, tokens, the Multilogin install, the BI connection — are
 deliberately NOT in git, so a fresh checkout runs only after someone puts them
 in place. Without this, "it doesn't work" arrives as a stack trace from
 whichever module happened to touch the missing thing first.
@@ -34,7 +34,6 @@ from config.paths import (  # noqa: E402
     get_ad_account_map_path,
     get_creatives_root,
     get_env_files,
-    get_excel_path,
     get_google_oauth_client_path,
     get_local_config_dir,
     get_machine_env_path,
@@ -74,24 +73,52 @@ def check_path(label: str, path: str, *, required: bool, fix: str) -> None:
 
 
 def check_stats_source() -> None:
-    """ACL-2867: статистика идёт из BI, книга Excel — лишь запасной вариант."""
-    path = get_excel_path()
-    if path and os.path.exists(path):
-        report(OK, "Stats workbook", path)
-        return
+    """ACL-2867 / ACL-3094: статистика — только из BI и локального архива."""
     try:
         from src.analysis_agent import bi_stats
 
         bi = bi_stats.bi_enabled()
     except Exception:
         bi = False
+    # Архив проверяется в обоих режимах тем же чтением, что и у дешборда
+    # (review F3): COUNT DISTINCT мог пройти там, где полное чтение падает.
+    try:
+        from src.analysis_agent import bi_archive
+
+        stored = bi_archive.read_archive()
+        saved = int(stored["Date"].dropna().nunique()) if not stored.empty else 0
+    except Exception as e:  # noqa: BLE001 — сломанный архив называется отдельно, не «нет статистики»
+        try:
+            from src.analysis_agent.bi_stats import redact
+
+            detail = redact(str(e))
+        except Exception:  # noqa: BLE001
+            detail = ""
+        reason = f"{type(e).__name__}: {detail}" if detail else type(e).__name__
+        state = "BI is connected, but" if bi else "BI is not connected and"
+        report(
+            WARN,
+            "Stats source",
+            f"{state} the saved statistics could not be read ({reason})",
+            "Close ACL and restore bi_stats_archive.sqlite3 from a copy (docs/runtime/DELIVERY.md)"
+            + ("." if bi else ", or sign in with Google in the dashboard (Connections) so statistics come from BI."),
+        )
+        return
     if bi:
-        report(OK, "Stats source", "BI (the Excel workbook is not needed)")
+        report(OK, "Stats source", "BI")
+        return
+    if saved:
+        report(
+            WARN,
+            "Stats source",
+            f"BI is not connected — the dashboard shows saved days ({saved})",
+            "Sign in with Google in the dashboard (Connections) so new days come from BI.",
+        )
         return
     report(
         WARN,
         "Stats source",
-        "BI is not connected and no stats workbook was found",
+        "BI is not connected and there are no saved statistics",
         "Sign in with Google in the dashboard (Connections) so statistics come from BI. "
         "Without it the dashboard shows no statistics.",
     )
@@ -331,7 +358,7 @@ def check_campaign_manager_identity() -> None:
             MISSING,
             "Campaign manager identity",
             "MY_CM_NAME is not configured",
-            "Set it exactly as the campaign manager name appears in the stats workbook.",
+            "Set it exactly as the campaign manager name appears in the statistics.",
         )
 
 

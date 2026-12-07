@@ -1,18 +1,23 @@
-"""Локальный архив статистики: копит дни из BI, книга нужна только один раз.
+"""Локальный архив статистики: копит дни из BI, отчёт читается из него.
 
-ACL-103. BI отдаёт скользящее окно в ~8 дней и каждый день перезаливает его.
-Архив хранит все дни, которые когда-либо видел, в SQLite в папке машины
-(``config.paths.get_local_config_dir()``) — дешборду больше не нужна
-ручная годовая книга:
+ACL-103 / ACL-3094. BI отдаёт скользящее окно в ~8 дней и каждый день
+перезаливает его. Архив хранит все дни, которые когда-либо видел, в SQLite в
+папке машины (``config.paths.get_local_config_dir()``); это единственный
+источник отчёта:
 
-- день, за который в архиве есть строки BI, берётся только из BI; новое окно
-  BI целиком заменяет свои дни (BI пересчитывает прошлые дни, FTD дозревают);
-- день, которого BI в архиве нет, берётся из книги — книга импортируется
-  один раз на версию файла (mtime) и только за такие дни. Когда BI накопит
-  свою историю, книга перестаёт что-либо добавлять.
+- новое окно BI целиком заменяет свои дни (BI пересчитывает прошлые дни,
+  FTD дозревают);
+- строки с источником ``workbook`` импортировала старая версия ACL из ручной
+  книги статистики. Они остаются историей и читаются как есть; новых таких
+  строк больше нет (ACL-3094). Meta ``workbook_version`` тоже остаётся лежать
+  и не читается.
 
 Строки BI хранятся с ``CM_ID`` (имя подставляется при чтении, так что правка
-config/bi_cm_map.json действует и на прошлые дни); строки книги — с именем CM.
+config/bi_cm_map.json действует и на прошлые дни); сохранённая история — с
+именем CM.
+
+На новый компьютер историю переносят разовой копией файла архива
+(docs/runtime/DELIVERY.md, ACL-3094).
 """
 from __future__ import annotations
 
@@ -108,28 +113,18 @@ def ingest_bi_window(window: pd.DataFrame, path: Optional[str] = None) -> int:
     return len(days)
 
 
-def ingest_workbook(book: pd.DataFrame, version: str, path: Optional[str] = None) -> int:
-    """Строки книги — только за дни без BI в архиве; одна версия файла — один раз."""
-    with _LOCK, closing(_connect(path)) as conn, conn:
-        seen = conn.execute("SELECT value FROM meta WHERE key = 'workbook_version'").fetchone()
-        if seen and seen[0] == version:
-            return 0
-        bi_days = {r[0] for r in conn.execute(f"SELECT DISTINCT \"Date\" FROM {TABLE} WHERE source = 'bi'")}
-        rows = _rows(book, "workbook")
-        rows = rows[~rows["Date"].isin(bi_days)]
-        days = sorted(set(rows["Date"]))
-        conn.executemany(f"DELETE FROM {TABLE} WHERE \"Date\" = ? AND source = 'workbook'", [(d,) for d in days])
-        _insert(conn, rows)
-        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('workbook_version', ?)", (version,))
-    return len(days)
+def archive_version(path: Optional[str] = None) -> Optional[str]:
+    """``"<mtime_ns>|<size>"`` файла архива или None, если файла нет.
 
-
-def workbook_version_seen(path: Optional[str] = None) -> Optional[str]:
-    if not os.path.isfile(path or archive_path()):
+    Ключ кэша отчёта без BI (ACL-3094): меняется, только когда архив записан.
+    Чтение архива файл не меняет (журнал SQLite по умолчанию — rollback,
+    без -wal рядом), поэтому ключ стабилен между запросами.
+    """
+    try:
+        st = os.stat(path or archive_path())
+    except OSError:
         return None
-    with closing(_connect(path)) as conn:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'workbook_version'").fetchone()
-    return row[0] if row else None
+    return f"{st.st_mtime_ns}|{st.st_size}"
 
 
 def read_archive(path: Optional[str] = None) -> pd.DataFrame:

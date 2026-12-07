@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from src.analysis_agent import account_names
 from src.analysis_agent.country_names import COUNTRY_CODES
 
 _log = logging.getLogger(__name__)
@@ -121,6 +122,7 @@ def manager(requester_id: Any) -> dict[str, Any]:
 
 _ALIAS_RE = re.compile(r"[A-Za-z0-9_]{2,60}")
 _CODE_SPLIT_RE = re.compile(r"\s+[-–—]\s+")
+_TAIL_RE = re.compile(r"[A-Za-z0-9]+( [A-Za-z0-9]+)*")  # ACL-3101: words after the account code, e.g. "EC", "SV Ait"
 
 
 def _alias_text(value: str) -> str:
@@ -130,10 +132,34 @@ def _alias_text(value: str) -> str:
 
 
 def alias_for(account: Any) -> str:
-    """Facebook<account>; ACL-3083: "<code> - <name>" gives Facebook<code>, a bad name gets a named error."""
+    """Facebook<account>; ACL-3083: "<code> - <name>" gives Facebook<code>, a bad name gets a named error.
+
+    ACL-3101: a name under an account-name rule gets its BI name (KLD_BFM_080 -> FacebookMKTOBFM080), and a
+    letters/digits tail after a code with a digit is dropped ("Doc533 EC" -> FacebookDoc533, "Main 1" stays)."""
     label = " ".join(str(account or "").split())
     if not label:
         raise ValidationError("Facebook account is required to build the tracking link.")
+    bi = _bi_alias(label)  # ACL-3101: KLD_BFM_080 -> FacebookMKTOBFM080, the name BI uses
+    if bi:
+        return bi
+    alias = _plain_alias(label)
+    return _bi_alias(alias) or alias  # "KLD_ BFM_080" glues into a rule name: the same alias on a second call
+
+
+def _bi_alias(text: str) -> str:
+    bi = account_names.bi_name(text)
+    return bi if bi and _ALIAS_RE.fullmatch(bi[8:]) else ""
+
+
+def _plain_alias(label: str) -> str:
+    """The alias of a label outside the rules: tail drop (ACL-3101), then the ACL-3083 rule."""
+    rest = re.sub(r"^facebook\s+", "", label, flags=re.IGNORECASE)
+    if " " in rest:  # ACL-3101: "Doc533 EC" -> FacebookDoc533; "<code> - <name>" and other tails go on below
+        head, tail = rest.split(" ", 1)
+        code = _alias_text(head)
+        # owner (N1): only a code with a digit drops its tail, so "Main 1" and "Main 2" stay two aliases
+        if _TAIL_RE.fullmatch(tail) and _ALIAS_RE.fullmatch(code) and re.search(r"[0-9]", code):
+            return "Facebook" + code
     text = _alias_text(label)
     if _ALIAS_RE.fullmatch(text):
         return "Facebook" + text  # every alias that worked before ACL-3083, unchanged

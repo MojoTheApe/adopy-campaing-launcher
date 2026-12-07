@@ -14,9 +14,15 @@ from src.web import app, cache, goals
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("MY_CM_NAME", "Evgeni Sedin")
-    source = tmp_path / "synthetic.xlsx"
-    source.touch()
-    monkeypatch.setenv("FB_STATS_EXCEL", str(source))
+    # ACL-3094: the source is the local archive (BI off): one saved day keeps the key stable.
+    from datetime import date
+    from src.analysis_agent import bi_archive, bi_stats
+    from tests.test_acl3094_stats_without_workbook import _raw
+
+    monkeypatch.setenv("BI_ARCHIVE_PATH", str(tmp_path / "archive.sqlite3"))
+    for name in ("BI_MYSQL_HOST", "BI_MYSQL_USER", "BI_MYSQL_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    bi_archive.ingest_bi_window(bi_stats.normalize(_raw([date(2026, 4, 18)])))
     monkeypatch.setattr(app, "_PERIOD_CACHE", {})
     monkeypatch.setattr(cache, "_CACHE", deepcopy(cache._CACHE))
     cache.cache_clear()
@@ -36,12 +42,12 @@ def test_period_preserves_selected_buyer_and_goals(enriched_df, accounts_rows):
     assert goal_view["target"] == 5
 
 
-@pytest.mark.parametrize("change", ["excel", "accounts"])
+@pytest.mark.parametrize("change", ["statistics", "accounts"])
 def test_rebuild_invalidates_period_with_same_row_count(monkeypatch, change):
     source = {"spend": 10, "account": "first"}
     def load_base(**kwargs):
         df = pd.DataFrame({"Date": ["2026-04-18"], "$ Spend": [source["spend"]]})
-        return {"source_excel": "synthetic.xlsx", "my_cm": "Other CM",
+        return {"stats_source": "archive", "my_cm": "Other CM",
                 "_account_rows": [source["account"]]}, df, []
     def load_period(**kwargs):
         return {"spend": float(kwargs["enriched_df"]["$ Spend"].sum()),
@@ -51,8 +57,8 @@ def test_rebuild_invalidates_period_with_same_row_count(monkeypatch, change):
     base, df, _ = cache.get_cached_report(my_cm="Other CM")
     first = app.report_for_period(base, df, "2026-04-01", "2026-04-30")
     assert app.report_for_period(base, df, "2026-04-01", "2026-04-30") is first
-    source["spend" if change == "excel" else "account"] = 100 if change == "excel" else "second"
-    cache.cache_clear(keep_excel_df=change == "accounts")
+    source["spend" if change == "statistics" else "account"] = 100 if change == "statistics" else "second"
+    cache.cache_clear(keep_source_df=change == "accounts")
     base, df, _ = cache.get_cached_report(force_rebuild=True, my_cm="Other CM")
     second = app.report_for_period(base, df, "2026-04-01", "2026-04-30")
     assert second == {"spend": source["spend"], "accounts": [source["account"]],

@@ -95,12 +95,16 @@ jobs:
     # sum of step p95 884 s. Each step limit is at least 1.5x its p95, the job
     # limit at least 1.3x the sum of step p95 and 1.5x the job p95, so a hang
     # fails on the step that hung (tests/test_acl_ci_workflows.py checks this).
+    # ACL-3090: the installer test is six phase steps; the numbers are in that test.
     timeout-minutes: 20
     env:
       ACL_NO_TELEMETRY: "1"
       PYTHONIOENCODING: utf-8
       ACL_PACKAGE_VERSION: 0.1.0-alpha.${{ github.run_number }}
       ACL_TEST_PREVIOUS_VERSION: 0.0.0-ci.${{ github.run_number }}
+      # ACL-3090: this build has no update token, so the evidence may keep the
+      # application's own logs. release.yml never sets it.
+      ACL_EVIDENCE_COPY_MACHINE_LOGS: "1"
 
     steps:
       - name: Check out full history
@@ -137,7 +141,7 @@ jobs:
         run: ./packaging/windows/build.ps1 -Version "$env:ACL_PACKAGE_VERSION"
 
       - name: Test the packaged executable
-        timeout-minutes: 2
+        timeout-minutes: 3
         shell: pwsh
         run: ./packaging/windows/test_bundle.ps1
 
@@ -146,10 +150,38 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/build_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION"
 
-      - name: Test install, launch, repair, and uninstall
+      # ACL-3090: one step per installer test phase, so a hang shows which phase it was
+      # even when the runner dies and its logs are lost. Each limit covers the phase's
+      # longest in-script timeout plus 90 s for diagnostics and killing the process tree.
+      - name: "Installer test 1/6: install"
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Install
+
+      - name: "Installer test 2/6: installed bundle start and stop"
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Bundle
+
+      - name: "Installer test 3/6: launcher and token protection"
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Launcher
+
+      - name: "Installer test 4/6: stop server"
         timeout-minutes: 3
         shell: pwsh
-        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION"
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase StopServer
+
+      - name: "Installer test 5/6: repair"
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Repair
+
+      - name: "Installer test 6/6: uninstall"
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Uninstall
 
       - name: Test real package update, restart, and recovery
         # test_update_cycle.py waits up to 360 s (+30 s stop-server) and cleans up in
@@ -159,6 +191,21 @@ jobs:
         run: |
           python packaging/windows/test_update_cycle.py --old-version "$env:ACL_TEST_PREVIOUS_VERSION" --version "$env:ACL_PACKAGE_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "Real package update/recovery acceptance failed." }
+
+      - name: Collect installer test evidence
+        if: always()
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./packaging/windows/installer_test_evidence.ps1
+
+      - name: Keep installer test evidence even after failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ACL-installer-test-logs-${{ github.run_number }}-${{ github.run_attempt }}
+          path: packaging/windows/.artifacts/installer-test-logs/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Keep update and recovery evidence even after failure
         if: always()

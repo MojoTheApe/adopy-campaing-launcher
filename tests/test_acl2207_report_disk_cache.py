@@ -463,9 +463,6 @@ def test_nothing_in_memory_nothing_saved(remember, monkeypatch):
 # ── source key verification after a restart ────────────────────────────
 
 def test_source_key_is_unverified_when_bi_does_not_answer(monkeypatch, tmp_path):
-    book = tmp_path / "b.xlsx"
-    book.write_bytes(b"x")
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p=None: str(book))
     monkeypatch.setattr(cache.bi_stats, "bi_enabled", lambda: True)
     monkeypatch.setattr(cache.bi_stats, "known_revision", lambda: None)
     monkeypatch.setattr(cache.bi_stats, "refresh_revision", lambda **kw: time.sleep(2))
@@ -475,17 +472,17 @@ def test_source_key_is_unverified_when_bi_does_not_answer(monkeypatch, tmp_path)
 
 
 def test_source_key_of_unavailable_bi_is_unverified(monkeypatch, tmp_path):
-    book = tmp_path / "b.xlsx"
-    book.write_bytes(b"x")
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p=None: str(book))
     monkeypatch.setattr(cache.bi_stats, "bi_enabled", lambda: True)
     monkeypatch.setattr(cache.bi_stats, "known_revision", lambda: "unavailable")
     assert cache.verified_source_key(timeout=0.1) is None
 
 
-def test_source_key_without_bi_is_the_workbook_version(monkeypatch, tmp_path):
-    book = tmp_path / "b.xlsx"
-    book.write_bytes(b"x")
-    monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p=None: str(book))
+def test_source_key_without_bi_is_the_archive_version(monkeypatch, tmp_path):
+    # ACL-3094: without BI the source is the local archive file's version.
+    archive = tmp_path / "archive.sqlite3"
+    monkeypatch.setenv("BI_ARCHIVE_PATH", str(archive))
     monkeypatch.setattr(cache.bi_stats, "bi_enabled", lambda: False)
-    assert cache.verified_source_key()[0] == os.path.abspath(book)
+    assert cache.verified_source_key() is None  # no archive yet: nothing to call current
+    archive.write_bytes(b"x")
+    key = cache.verified_source_key()
+    assert key == ("archive", cache.bi_archive.archive_version(str(archive)))

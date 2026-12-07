@@ -234,12 +234,12 @@ def identity_verdicts(snap: Snapshot, joined: dict[str, dict], *, bi_available: 
         if renamed(key, name):
             return _verdict(RENAMED, "the name differs from the one saved or assigned")
         if not bi_available:
-            return _verdict(NOT_IN_WORKBOOK, "the stats workbook is not available")
+            return _verdict(NOT_IN_WORKBOOK, "statistics are not available")
         if not name or count > 1:
             return _verdict(DUPLICATE_NAME if name else NOT_IN_WORKBOOK,
                             "several objects of this account share the name" if name else "the object has no name")
         if name in multi:
-            return _verdict(MULTI_COUNTRY, "the workbook has this name under more than one country")
+            return _verdict(MULTI_COUNTRY, "the statistics have this name under more than one country")
         return None
 
     for a in snap.adsets:
@@ -248,9 +248,9 @@ def identity_verdicts(snap: Snapshot, joined: dict[str, dict], *, bi_available: 
         if hit is None:
             entry = joined.get(key)
             if entry is None:
-                hit = _verdict(NOT_IN_WORKBOOK, "no workbook rows under this exact name")
+                hit = _verdict(NOT_IN_WORKBOOK, "no statistics rows under this exact name")
             elif heuristic:
-                hit = _verdict(ALIAS_HEURISTIC, "the account was matched to the workbook by a name tail only")
+                hit = _verdict(ALIAS_HEURISTIC, "the account was matched to the statistics by a name tail only")
             elif name in copy_adsets:
                 hit = _verdict(COPY_SUFFIX, "unique exact name next to a copy")
             else:
@@ -266,7 +266,7 @@ def identity_verdicts(snap: Snapshot, joined: dict[str, dict], *, bi_available: 
             entry = joined.get(key)
             up = out.get(f"adset:{parent['id']}") if parent else None
             if entry is None:
-                hit = _verdict(NOT_IN_WORKBOOK, "no workbook rows under this ad title")
+                hit = _verdict(NOT_IN_WORKBOOK, "no statistics rows under this ad title")
             elif up and up["verdict"] in (ALIAS_HEURISTIC, MULTI_COUNTRY, RENAMED, COPY_SUFFIX):
                 hit = _verdict(up["verdict"], "inherited from the ad set")
             elif title in _copy_related(siblings):
@@ -283,7 +283,7 @@ def identity_verdicts(snap: Snapshot, joined: dict[str, dict], *, bi_available: 
             entry = joined.get(key)
             kids = tree["adsets_of"].get(c["id"], [])
             if entry is None:
-                hit = _verdict(NOT_IN_WORKBOOK, "no workbook rows under this name or under its ad sets")
+                hit = _verdict(NOT_IN_WORKBOOK, "no statistics rows under this name or under its ad sets")
             elif entry["match"] == "partial":
                 hit = _verdict(PARTIAL, f"only {entry.get('coverage', '?')} of its ad sets were matched")
             elif not adsets_ok:
@@ -295,7 +295,7 @@ def identity_verdicts(snap: Snapshot, joined: dict[str, dict], *, bi_available: 
                 hit = (_verdict(worst, "inherited from its ad sets") if worst
                        else _verdict(EXACT_BY_CHILDREN, f"all {len(kids)} ad sets matched exactly"))
             elif heuristic:
-                hit = _verdict(ALIAS_HEURISTIC, "the account was matched to the workbook by a name tail only")
+                hit = _verdict(ALIAS_HEURISTIC, "the account was matched to the statistics by a name tail only")
             elif name in copy_camps:
                 hit = _verdict(COPY_SUFFIX, "unique exact name next to a copy")
             else:
@@ -500,13 +500,13 @@ def bi_freshness(bi_through: Any, built_at: Any, *, now: Any = None, today: date
     through, built = _as_date(bi_through), _utc(built_at)
     reasons = []
     if through is None:
-        reasons.append("the workbook has no dates")
+        reasons.append("the statistics have no dates")
     elif through < day - timedelta(days=1):
-        reasons.append(f"the workbook ends on {through.isoformat()}, older than yesterday")
+        reasons.append(f"the statistics end on {through.isoformat()}, older than yesterday")
     if built is None:
-        reasons.append("the build time of the workbook is unknown")
+        reasons.append("the build time of the statistics is unknown")
     elif (current - built).total_seconds() > max_build_age_h * 3600:
-        reasons.append(f"the workbook was built more than {max_build_age_h:g} h ago")
+        reasons.append(f"the statistics were built more than {max_build_age_h:g} h ago")
     return {"fresh": not reasons, "blocker": "" if not reasons else STALE_BI, "reasons": reasons,
             "bi_through": through.isoformat() if through else "",
             "built_at": built.isoformat(timespec="seconds") if built else ""}
@@ -649,7 +649,7 @@ def build_evidence(snap: Snapshot | None, df: Any, aliases: dict[str, str], *, s
         raise ValueError("the inventory snapshot is required: objects come from it")
     last = _as_date(through) or workbook_through(df)
     if last is None:
-        raise ValueError("the workbook has no dates")
+        raise ValueError("the statistics have no dates")
     windows = maturity_windows(strategy, start, last, maturity_days(region, days))
 
     full_window = (windows.start, windows.through)

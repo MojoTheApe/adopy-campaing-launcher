@@ -24,12 +24,9 @@ if str(_PROJ_ROOT) not in sys.path:
 
 from src.analysis_agent.analyze_fb_stats import (
     aggregate_combos,
-    compute_metrics,
     alias_matches,
-    enrich_structure,
     split_ad_title,
 )
-from src.creative_variant import apply_backfill as apply_variant_backfill
 from src.analysis_agent.gsheet_accounts import (
     format_account_status_todo_cell,
     is_omitted_from_account_statuses_table,
@@ -782,72 +779,6 @@ def build_creative_breakdown(
             }
         )
     return rows
-
-
-# ── Section 6: Creative Brief Prompt ─────────────────────────────────────────
-
-def build_creative_brief_prompt(
-    df: pd.DataFrame,
-    country: str,
-    top_combos: List[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """Generate a creative brief prompt for the top creative of this country.
-
-    Uses KB audience lookup + stats only (no Vision API) so it's fast on page load.
-    Returns {"creative_name": str, "prompt": str} or empty dict if no data.
-    """
-    try:
-        from src.creative_agent.audience_builder import build_audience_profile, professional_ta_description
-        from src.creative_agent.stats_correlator import correlate
-        from src.creative_agent.prompt_generator import generate_brief
-        from src.creative_agent.creative_scanner import scan_file
-        from src.creative_agent.vision_analyzer import _empty_analysis
-    except ImportError:
-        return {}
-
-    # Pick best creative: top combo by deposits
-    if not top_combos:
-        return {}
-    best = top_combos[0]
-    creative_name = best.get("creative") or ""
-    interest = best.get("interest") or ""
-    text_segment = ""
-    offer = best.get("offer") or ""
-    device = best.get("device") or "all"
-    age = best.get("age") or ""
-
-    # Infer text_segment from df for this creative
-    if creative_name and "Ad Title" in df.columns and "TextSegment" in df.columns:
-        mask = (
-            (df["Country Final"] == country)
-            & (df["Ad Title"].fillna("").astype(str).str.strip() == creative_name.strip())
-        )
-        seg_vals = df.loc[mask, "TextSegment"].dropna()
-        if not seg_vals.empty:
-            text_segment = str(seg_vals.iloc[0]).strip()
-
-    # Minimal scan dict (no file on disk needed)
-    country_code = country[:2].upper() if country else ""
-    scan = {
-        "path": None, "filename": creative_name, "stem": creative_name,
-        "media_type": "image", "ext": ".jpg",
-        "country_code": country_code, "offer_raw": offer,
-        "device": device, "interest": interest,
-        "age": age, "text_segment": text_segment or "OTHER",
-    }
-
-    audience = build_audience_profile(interest, country_code)
-    stats = correlate(interest, text_segment or "OTHER", country_code)
-    vision = _empty_analysis("no-vision mode")
-
-    try:
-        result = generate_brief(scan, vision, stats, audience)
-        return {
-            "creative_name": creative_name,
-            "prompt": result.get("prompt", ""),
-        }
-    except Exception:
-        return {}
 
 
 # ── Section 6: Audience Portrait (removed) ────────────────────────────────────
@@ -2073,44 +2004,34 @@ def build_accounts_overview(df: pd.DataFrame) -> List[Dict[str, Any]]:
 # ── Main report builder ────────────────────────────────────────────────────────
 
 def build_morning_report(
-    excel_path: Optional[str] = None,
     account_rows: Optional[List[Dict[str, Any]]] = None,
     *,
+    df: pd.DataFrame,
     my_cm: str = "Evgeni Sedin",
     trend_days: int = 7,
     country_filter: Optional[str] = None,
     top_combos_n: int = 5,
-    df: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
     """Build the full MorningReport dict.
 
     Args:
-        excel_path: path to stats Excel (cursor example.xlsx). Required
-            unless `df` is given.
         account_rows: parsed rows from gsheet_accounts.fetch_account_rows().
             Pass [] for none.
         my_cm: CM name to highlight in section 1.
         trend_days: window for section 2 trend.
         country_filter: if set, only include this country (None = all).
         top_combos_n: max combos to show per country in section 3.
-        df: optional pre-loaded enriched DataFrame (post compute_metrics +
-            enrich_structure). When supplied, skips Excel I/O. Used by
-            morning_service to avoid double-parsing.
+        df: enriched statistics DataFrame (post compute_metrics +
+            enrich_structure), read by morning_service from BI + the local
+            archive (ACL-3094: no workbook reader here).
 
     Returns:
-        MorningReport dict with keys: date, source_excel, my_cm, countries[].
+        MorningReport dict with keys: date, my_cm, countries[].
     """
     if account_rows is None:
         account_rows = []
-
     if df is None:
-        if not excel_path:
-            raise ValueError("build_morning_report: excel_path or df required")
-        from src.analysis_agent.stats_workbook import read_stats_workbook
-
-        df_raw = read_stats_workbook(excel_path)
-        df = compute_metrics(df_raw)
-        df = apply_variant_backfill(enrich_structure(df))
+        raise ValueError("build_morning_report: df is required")
 
     combos = aggregate_combos(df)
 
@@ -2173,7 +2094,6 @@ def build_morning_report(
 
     return {
         "date": datetime.now().strftime("%Y-%m-%d"),
-        "source_excel": str(excel_path),
         "my_cm": my_cm,
         "trend_days": trend_days,
         "countries": country_sections,

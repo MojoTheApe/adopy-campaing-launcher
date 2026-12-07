@@ -1,7 +1,7 @@
 """ACL-106: an empty period says whose emptiness it is.
 
-"The workbook has no rows for anyone on these dates" means go update the file;
-"the workbook has rows, just none for this manager" means nothing to review.
+"The selected statistics have no rows for anyone on these dates" means the source may need
+updating; "the statistics have rows, just none for this manager" means nothing to review.
 """
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def test_manager_case_names_manager_and_dates_and_keeps_map_off_the_notice():
 
 def test_whole_workbook_case_blames_the_file_not_the_manager():
     out = _render(_period_owner(_report(None)), date_from="2026-09-09")
-    assert "The workbook has no rows" in out and "may need updating" in out
+    assert "The selected statistics have no rows" in out and "may need updating" in out
     assert "No rows for Bob" not in out
     assert "2026-09-09" in out
     assert "read the spend straight" not in out

@@ -4588,7 +4588,7 @@
   <div class="head-meta">
     <dl class="brand-meta">
       <div><dt>Last updated:</dt>
-      <dd id="acl-built-at" title="Source: {{ report.source_excel }}">{{ built_at or report.date }}</dd></div>
+      <dd id="acl-built-at" title="Source: {{ report.source_info.source if report.source_info else '' }}">{{ built_at or report.date }}</dd></div>
       {%- if report.source_info %}
       <div><dt>Figures:</dt>
       <dd id="acl-source-info" data-source-name="{{ report.source_info.description }}" data-source-currency="{{ report.source_info.currency_code }}" data-source-prev-currency="{{ source_comparison_info().currency_code }}" data-source-comparable="{{ 'true' if source_comparison_info().comparable else 'false' }}" title="{{ report.source_info.note }}">{{ report.source_info.source }} · {{ report.source_info.currency }}{% if report.source_info.assumed %} · incomplete metadata{% endif %}</dd></div>
@@ -4909,9 +4909,7 @@ function dashRefreshUpdateCheck() {
    filter, and place the notice before the dashboard rather than below it. #}
 {%- set book_covers_period = namespace(value=(not account_map) or
       (not account_map.date_from and not account_map.date_to)) %}
-{# Legacy workbook fragments predate source_info; an explicit empty/mixed source is not a workbook. #}
 {%- set empty_source_types = (account_map.source_info or {}).get('sources') if account_map else none %}
-{%- set empty_source_is_workbook = empty_source_types is none or empty_source_types == ['workbook'] %}
 {#- ACL-1652: шесть метрик (заголовки и ячейки) — из одного места. -#}
 {% import "_metrics.html" as mx with context %}
 {#- ACL-1800: командная таблица кампаний — компонент для областей под строками аккаунтов (стили, шаблон, hcMount). Секции на Home у неё нет. -#}
@@ -4939,21 +4937,18 @@ function dashRefreshUpdateCheck() {
 <div class="page-top" id="workbook-period-notice" role="status">
   {% if account_map and not book_covers_period.value %}
   <p style="color: var(--muted)" data-empty-owner="source">
-    {% if empty_source_is_workbook %}
-      {% if account_map.dates %}The workbook has no rows for{% else %}The workbook has no rows with readable dates for{% endif %}
-    {% elif empty_source_types == ['bi'] %}
+    {% if empty_source_types == ['bi'] %}
       {% if account_map.dates %}The BI data have no rows for{% else %}The BI data have no rows with readable dates for{% endif %}
     {% else %}
       {% if account_map.dates %}The selected statistics have no rows for{% else %}The selected statistics have no rows with readable dates for{% endif %}
     {% endif %}
     <b>{% if account_map.date_from %}{{ account_map.date_from }}{% if account_map.date_to and account_map.date_to != account_map.date_from %} → {{ account_map.date_to }}{% elif not account_map.date_to %} onward{% endif %}{% else %}dates through {{ account_map.date_to }}{% endif %}</b>.
     {% if account_map.dates %}It runs to {{ account_map.dates[-1] }}.{% endif %}
-    {% if empty_source_is_workbook %}Nobody has rows for these dates, so the workbook may need updating.
-    {% else %}Nobody has rows for these dates, so the statistics source may need updating.{% endif %}
+    Nobody has rows for these dates, so the statistics source may need updating.
     Pick another period. Saved account lists remain available below.
   </p>
   {% else %}
-  <p style="color: var(--muted)">No country data found. Check the Excel path and the filters.</p>
+  <p style="color: var(--muted)">No country data found. Check the period and the filters.</p>
   {% endif %}
   {% if not report.countries %}<div id="amap-slot">{% include "_account_map.html" %}</div>{% endif %}
 </div>
@@ -5063,16 +5058,12 @@ function dashRefreshUpdateCheck() {
       дальше менеджер меняет их здесь, а не в .env. -#}
   <section class="acc-connect" id="mp-box">
     <h3>This computer</h3>
-    <p class="acc-sub">Where ACM reads your stats and looks for creatives. Paste a path from Explorer (Shift + right-click → Copy as path).</p>
+    <p class="acc-sub">Where ACM looks for creatives. Paste a path from Explorer (Shift + right-click → Copy as path).</p>
     <div style="display:flex;flex-direction:column;gap:0.6rem;max-width:70ch">
       {#- ACL-1447: имя менеджера — тег `manager` у событий Sentry этой машины. -#}
       <label>
         <div style="font-size:var(--adopy-text-sm);color:var(--muted)">Your name (run reports from this computer are labelled with it)</div>
         <input id="mp-manager" type="text" style="width:100%" autocomplete="off" maxlength="60">
-      </label>
-      <label>
-        <div style="font-size:var(--adopy-text-sm);color:var(--muted)">Stats workbook (Excel)</div>
-        <input id="mp-stats" type="text" style="width:100%" autocomplete="off">
       </label>
       <label>
         <div style="font-size:var(--adopy-text-sm);color:var(--muted)">Creatives folder</div>
@@ -14010,7 +14001,7 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
     p.textContent = '';
     p.appendChild(el('span', 'aov-st ' + d.key, d.label));
     p.appendChild(el('h4', '', d.name));
-    p.appendChild(el('div', 'sub', (d.alias ? 'Workbook: ' + d.alias + ' · ' : '') + d.country));
+    p.appendChild(el('div', 'sub', (d.alias ? 'Statistics: ' + d.alias + ' · ' : '') + d.country));
     var dl = el('dl');
     [['Spend', d.spend], ['Leads', d.leads], ['CPL', d.cpl], ['FTDs', d.ftd], ['CPA', d.cpa]].forEach(function (kv) {
       var box = el('div'); box.appendChild(el('dt', '', kv[0])); box.appendChild(el('dd', '', kv[1])); dl.appendChild(box);
@@ -14891,9 +14882,8 @@ function amapTreeName(s) {
   }
 }
 
-var AMAP_SOURCE = (function () { var e = document.getElementById('acl-source-info'); return (e && e.dataset.sourceName) || 'the stats workbook'; })();
-var AMAP_BOOK_SOURCE = /workbook/i.test(AMAP_SOURCE);
-var AMAP_SHARED_TIP = (AMAP_BOOK_SOURCE ? 'The workbook' : 'The source data') + ' cannot tell ads with the same name apart; '
+var AMAP_SOURCE = (function () { var e = document.getElementById('acl-source-info'); return (e && e.dataset.sourceName) || 'statistics'; })();
+var AMAP_SHARED_TIP = 'The source data cannot tell ads with the same name apart; '
                     + 'these are the totals for all of them';
 
 function amapOwn(obj, key) {
@@ -14931,7 +14921,7 @@ function amapFillAttribution(box, objects, data) {
     var oldNowb = line.querySelector('.amap-tree-nowb');
     if (oldNowb) oldNowb.remove();
     if (!data || !data.ok) {
-      why = (data && data.error) || 'Workbook numbers are not available';
+      why = (data && data.error) || 'Statistics are not available';
     } else if (o.level === 'ad') {
       var camp = keys.campName[o.parent_id] || '';
       var n = amapTreeName(o.name);
@@ -14985,7 +14975,7 @@ function amapFillAttribution(box, objects, data) {
       if (nkind) {
         var tag = document.createElement('small');
         tag.className = 'amap-tree-nowb';
-        tag.textContent = AMAP_BOOK_SOURCE ? ' · not in workbook' : ' · not in source';
+        tag.textContent = ' · not in source';
         tag.title = 'Meta shows this campaign, but the selected source has no rows for it '
                   + 'for these dates (for example a warm-up campaign). The dashes are not an error.';
         nkind.appendChild(tag);
@@ -15303,7 +15293,7 @@ function amapPaintTree(row, s) {
        даты на экране; говорим это прямо, иначе рядом стоят числа за разное. */
     head.textContent += ' · Meta numbers for ' + s.date_from
       + (s.date_to && s.date_to !== s.date_from ? '…' + s.date_to : '')
-      + ', ' + (AMAP_BOOK_SOURCE ? 'workbook' : 'source') + ' numbers for the dates on screen';
+      + ', source numbers for the dates on screen';
     head.classList.add('old');
   }
   if (head) box.appendChild(head);
@@ -26313,19 +26303,17 @@ function aclPickerSearchAll(text, insts) {
   });
 })();
 
-// ── Пути этой машины: книга статистики и папка Creatives ─────────────────
+// ── Пути этой машины: папка Creatives и имя (ACL-3094: без книги статистики) ──
 // Machine paths UI.
 (function () {
   var pending = false, loaded = {};
   function el(id) { return document.getElementById(id); }
   function say(text, error) { el('mp-msg').textContent = text || ''; el('mp-msg').style.color = error ? 'var(--danger)' : 'var(--muted)'; }
   function show(d) {
-    loaded = {stats: d.stats_workbook || '', creatives: d.creatives_folder || '', manager: d.manager_name || ''};
+    loaded = {creatives: d.creatives_folder || '', manager: d.manager_name || ''};
     el('mp-manager').value = loaded.manager;
-    el('mp-stats').value = loaded.stats;
     el('mp-creatives').value = loaded.creatives;
     var missing = [];
-    if (!d.stats_workbook_found) missing.push('the Stats workbook is not at this path');
     if (!d.creatives_folder_found) missing.push('the Creatives folder does not exist yet');
     if (missing.length) say('Check: ' + missing.join('; ') + '.', true);
   }
@@ -26339,7 +26327,6 @@ function aclPickerSearchAll(text, insts) {
   async function save() {
     if (pending) return;
     var body = {};
-    if (el('mp-stats').value !== loaded.stats) body.stats_workbook = el('mp-stats').value;
     if (el('mp-creatives').value !== loaded.creatives) body.creatives_folder = el('mp-creatives').value;
     if (el('mp-manager').value !== loaded.manager) body.manager_name = el('mp-manager').value;
     if (!Object.keys(body).length) { say('Nothing changed.'); return; }
@@ -26351,7 +26338,6 @@ function aclPickerSearchAll(text, insts) {
       show(d);
       var parts = ['Saved.'];
       if (d.creatives_created) parts.push('The Creatives folder was created.');
-      if (d.stats_changed) parts.push('Reload the page to see the report from the new workbook.');
       say(parts.join(' '));
     } catch (e) { say(e.message || String(e), true); }
     finally { pending = false; el('mp-save').disabled = false; }
@@ -27715,7 +27701,7 @@ window.cwWorkbench = (function () {
   }
 
   var TAB_NOTE = {
-    campaigns: 'The workbook has ad-set names only — no campaign or ad-set IDs. These are observed setups: figures are attributable totals, and there are no controls here.',
+    campaigns: 'The statistics have ad-set names only — no campaign or ad-set IDs. These are observed setups: figures are attributable totals, and there are no controls here.',
     setups: 'Only combinations with FTDs. An observed setup becomes an incomplete draft when reused; the figures do not predict a changed combination.',
     landings: 'Landing is the Variant column. Tagging started on 30.07, so older rows fall into “no landing”.',
     targets: 'Targets come from parsed ad-set names. Use looks for a saved target with exactly this code or name; nothing is guessed.',

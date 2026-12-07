@@ -18,7 +18,9 @@ import time
 import uuid
 from pathlib import Path
 
-# Единственный док с отчётом (фиксируем): cursor example.xlsx на рабочем столе.
+# Файлы по умолчанию на рабочем столе: Upload FB.xlsx (аккаунты/офферы для
+# выгрузки) и папка Creatives. Статистика к ним не относится: ACL-3094 — она
+# приходит только из BI и локального архива (bi_archive), книги больше нет.
 #
 # Defaults are built from the CURRENT user's Desktop, not a literal
 # C:\Users\EvgeniSedin\... — on this machine they resolve to exactly the same
@@ -28,27 +30,12 @@ from pathlib import Path
 # confusing error naming someone else's account.
 _DESKTOP = os.path.join(os.path.expanduser("~"), "Desktop")
 
-EXCEL_PATH_DEFAULT = os.path.join(_DESKTOP, "cursor example.xlsx")
-REPORT_EXCEL_DEFAULT = EXCEL_PATH_DEFAULT  # тот же файл — док с отчётом
-STATS_FOLDER_DEFAULT = os.path.dirname(EXCEL_PATH_DEFAULT)
-STATS_FILENAME_DEFAULT = os.path.basename(EXCEL_PATH_DEFAULT)
-
 UPLOAD_FB_EXCEL_DEFAULT = os.path.join(_DESKTOP, "Upluad FB.xlsx")
 CREATIVES_ROOT_DEFAULT = os.path.join(_DESKTOP, "Creatives")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 AD_ACCOUNT_MAP_DEFAULT = str(PROJECT_ROOT / "config" / "ad_account_map.csv")
 AD_ACCOUNT_MAP_EXAMPLE = str(PROJECT_ROOT / "config" / "ad_account_map.example.csv")
 ENV_EXAMPLE = str(PROJECT_ROOT / ".env.example")
-
-
-def get_excel_path() -> str:
-    """Путь к доку с отчётом (cursor example.xlsx). Переменная FB_STATS_EXCEL переопределяет путь."""
-    return os.environ.get("FB_STATS_EXCEL", "").strip() or EXCEL_PATH_DEFAULT
-
-
-def get_stats_folder() -> str:
-    """Папка, куда заливаются данные (cursor example). Для подстановки имени файла."""
-    return os.environ.get("FB_STATS_FOLDER", "").strip() or STATS_FOLDER_DEFAULT
 
 
 def get_upload_fb_excel_path() -> str:

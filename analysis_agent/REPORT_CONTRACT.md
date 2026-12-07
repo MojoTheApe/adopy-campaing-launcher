@@ -6,6 +6,8 @@
 
 ## Входной Excel (обязательные колонки)
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 Те же, что проверяет [`analyze_fb_stats.main`](../src/analysis_agent/analyze_fb_stats.py):
 
 `Country`, `Account Alias`, `Adset Name`, `Ad Title`, `# Leads`, `# FTDs`, `$ Spend`, `CM`, `Ad Asset`, `$ Net`.
@@ -13,6 +15,8 @@
 Переопределение пути: `FB_STATS_EXCEL` или флаг `-e` / `--excel`.
 
 ## Режимы
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 | Режим | Как включить | Выход |
 |--------|----------------|--------|
@@ -36,5 +40,7 @@
 Секция `## Short report: top combos by country` — компактная таблица без разбивки по аккаунтам/CM/офферам.
 
 ## Связь с upload
+
+> Удалено в ACL-3094: статистика только из BI и локального архива.
 
 Генерация **upload .xlsx** не входит в этот контракт; для неё используйте `python run.py upload-bridge` или `run_upload_interactive.py` (см. [ANALYSIS_AGENT_WORKFLOW.md](ANALYSIS_AGENT_WORKFLOW.md)).

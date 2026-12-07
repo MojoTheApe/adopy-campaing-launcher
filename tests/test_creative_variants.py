@@ -269,9 +269,10 @@ def test_template_renders_variant_rows():
 
 def test_the_dashboard_loader_runs_the_backfill(tmp_path, monkeypatch):
     from src.analysis_agent import morning_service
-    xlsx = tmp_path / "stats.xlsx"
-    pd.DataFrame([{"Country": "Colombia", "Account Alias": "AC1", "Adset Name": "CAMP_A",
-                   "Ad Title": "2403 - Pro", "# Leads": 3, "# FTDs": 1, "$ Spend": 10.0,
-                   "CM": "x", "Ad Asset": "o", "$ Net": 0.0}]).to_excel(xlsx, index=False)
+    from tests.test_acl3094_stats_without_workbook import archive_rows_without_bi
+    archive_rows_without_bi(monkeypatch, tmp_path, pd.DataFrame([{
+        "Country": "Colombia", "Account Alias": "AC1", "Adset Name": "CAMP_A",
+        "Ad Title": "2403 - Pro", "# Leads": 3, "# FTDs": 1, "$ Spend": 10.0,
+        "CM": "x", "Ad Asset": "o", "$ Net": 0.0}]))
     monkeypatch.setattr(cv, "load_variant_map", lambda *a, **k: {("CAMP_A", "2403"): "3"})
-    assert morning_service._load_enriched_df(str(xlsx))["VariantId"].tolist() == ["3"]
+    assert morning_service._load_enriched_df()["VariantId"].tolist() == ["3"]

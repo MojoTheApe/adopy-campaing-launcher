@@ -188,7 +188,7 @@
   <div class="rl-top">
     <div class="rl-grow">
       <p class="rl-kicker">Workspace / Automation</p>
-      <h2>Rules <span class="rl-muted" style="font-size:.875rem;font-weight:400">your strategy, checked against the workbook and the saved campaign snapshot</span></h2>
+      <h2>Rules <span class="rl-muted" style="font-size:.875rem;font-weight:400">your strategy, checked against the statistics and the saved campaign snapshot</span></h2>
     </div>
   </div>
 {% if not rl_live %}
@@ -317,14 +317,14 @@
   // ── разметка ──
   function renderSources() {
     var s = (S.data && S.data.sources) || {}, bits = [];
-    bits.push('<span><b>Workbook</b> ' + (s.bi_through ? 'through ' + esc(s.bi_through) + ' · built ' + esc(ago(s.bi_built_at)) : '<span class="rl-muted">not used yet</span>') + '</span>');
+    bits.push('<span><b>Statistics</b> ' + (s.bi_through ? 'through ' + esc(s.bi_through) + ' · built ' + esc(ago(s.bi_built_at)) : '<span class="rl-muted">not used yet</span>') + '</span>');
     bits.push('<span><b>Snapshots</b> ' + (s.snapshot_accounts ? plural(s.snapshot_accounts, 'account') + ', oldest ' + esc(ago(s.snapshot_oldest_at)) : '<span class="rl-muted">none used yet</span>') + '</span>');
     bits.push('<span><b>Live changes</b> Automatic off</span>');
     $('rl-sources').innerHTML = bits.join('');
     var banner = '';
     var hours = s.bi_built_at ? (Date.now() - Date.parse(s.bi_built_at)) / 3600000 : 0;
     if (s.bi_built_at && hours > 36) {
-      banner = '<div class="rl-banner" role="status"><b>Stale BI</b>The workbook was built ' + esc(ago(s.bi_built_at)) + '. Rules that depend on it are held until it is refreshed.</div>';
+      banner = '<div class="rl-banner" role="status"><b>Stale BI</b>The statistics were built ' + esc(ago(s.bi_built_at)) + '. Rules that depend on it are held until it is refreshed.</div>';
     }
     $('rl-banner').innerHTML = banner;
   }
@@ -482,7 +482,7 @@
       '<div class="rl-sentence"><b>Conditions</b>' + esc(sentence) + (sel && sel.o ? '<div class="rl-sub">' + esc(R.observedText(sel.o.observed)) + '</div>' : '') + '</div>' +
       (noTarget ? '<div class="rl-banner bad" role="alert"><b>No target</b>No CPA goal is set for this country in My Goals. Set one, or override the target for this rule.</div>' : '') +
       (last && last.error ? '<div class="rl-banner bad" role="alert"><b>Evaluation failed</b>' + esc(last.error) + '</div>' : '') +
-      ((last && (last.reasons || []).indexOf('Ambiguous mapping') >= 0) ? '<div class="rl-banner"><b>Ambiguous mapping</b>Some objects match several workbook rows (duplicate or renamed). They are held, not guessed.</div>' : '') +
+      ((last && (last.reasons || []).indexOf('Ambiguous mapping') >= 0) ? '<div class="rl-banner"><b>Ambiguous mapping</b>Some objects match several statistics rows (duplicate or renamed). They are held, not guessed.</div>' : '') +
       '<h3>Review</h3><div class="rl-tablewrap"><table class="rl-table"><thead><tr><th>Object</th><th class="num">Spend (BI)</th><th class="num">FTDs</th><th class="num">Target</th><th>Match</th><th>Rule result</th></tr></thead><tbody>' +
       (rows.length ? rows.slice(0, 100).map(function (x) {
         var ob = (x.o && x.o.observed) || {};
@@ -497,7 +497,7 @@
           return '<div class="rl-resrow"><span class="rl-chip">' + esc(R.undoLabel(a)) + '</span><span class="t">' + esc(a.account + ' · ' + a.level + ' ' + a.id + ' · ' + R.proposalText(a)) + '</span>' +
             (R.canUndo(a) ? '<button type="button" class="rl-btn small" data-undo="' + esc(a.action_id) + '">Undo…</button>' : '') + '</div>';
         }).join('') + '</section>' : '') + '</div></div>';
-    html += '<div class="rl-foot"><span class="rl-grow" id="rl-evnote" role="status">' + esc(S.evalNote || 'Evaluate now only queues the check; it reads the workbook and the saved snapshot, not Meta.') + '</span>' +
+    html += '<div class="rl-foot"><span class="rl-grow" id="rl-evnote" role="status">' + esc(S.evalNote || 'Evaluate now only queues the check; it reads the statistics and the saved snapshot, not Meta.') + '</span>' +
       '<button type="button" class="rl-btn" id="rl-choose2">Choose campaigns</button>' +
       '<button type="button" class="rl-btn primary" id="rl-eval"' + (disabled || S.dirty ? ' disabled title="' + (S.dirty ? 'Save the rule first' : 'Enable the rule first') + '"' : '') + '>Evaluate now</button></div>';
     box.innerHTML = html;
@@ -567,7 +567,7 @@
           load(true).then(function () {
             var nr = rule(), cur = nr && nr.last_eval ? nr.last_eval.evaluation_id : '';
             if (cur && cur !== before) { say('Evaluated ' + ago(nr.last_eval.at) + '.'); return; }
-            if (++tries >= 10) { say('Still queued. Nothing is wrong: it runs when the workbook is ready.'); return; }
+            if (++tries >= 10) { say('Still queued. Nothing is wrong: it runs when the statistics are ready.'); return; }
             poll();
           });
         }, Math.min(800 * (tries + 1), 3000));
