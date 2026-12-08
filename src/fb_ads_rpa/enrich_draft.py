@@ -286,6 +286,22 @@ def enrich_campaign_drafts(
                             f"(pick a file from the folder or set creative_id in Upload FB)"
                         )
 
+                # ACL-3080: режим Type - тексты набраны в карточке, библиотека не читается, а
+                # Text name никогда не становится заголовком. Без `continue`: файлы ищутся ниже.
+                if isinstance(ad.typed_texts, dict):
+                    typed = ad.typed_texts
+                    bodies = [str(x).strip() for x in (typed.get("bodies") or []) if str(x).strip()]
+                    headlines = [str(x).strip() for x in (typed.get("headlines") or []) if str(x).strip()]
+                    descriptions = [str(x).strip() for x in (typed.get("descriptions") or []) if str(x).strip()]
+                    ad.ad_body = bodies[0] if bodies else ""
+                    ad.ad_title = headlines[0] if headlines else ""
+                    ad.ad_link_description = descriptions[0] if descriptions else ""
+                    ad.ad_body2 = ""
+                    ad.copy_name, ad.copy2_name, ad.more_copy_names = "", "", []
+                    if not bodies and not headlines:
+                        draft.warnings.append(f"Typed texts of ad {ad.ad_name() or ad.creative_filename!r} are empty "
+                                              "— the ad goes without text")
+
                 # Resolve against the same local library shown by the builder.
                 # Missing/deleted copy must be corrected before opening a browser.
                 if ad.copy_name:
