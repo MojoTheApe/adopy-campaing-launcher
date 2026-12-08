@@ -527,11 +527,19 @@ def test_failed_domains_load_is_asked_again():
         _open(page)
         _settle(page, f"{KT_MSG}.includes('Keitaro is unreachable')")
         fake.domains_status = 200
+        fake.hold_domains = lambda who: True  # keep the retry's answer until the message is checked
         page.fill("[data-keitaro-domain]", "tkr.lions.example")
         _go(page)
         _settle(page, f"{KT_MSG} === 'The tracking domains could not be loaded. Trying again…'")
+        for _ in range(100):
+            if fake.held_domains:
+                break
+            page.wait_for_timeout(20)
+        assert fake.linked == [] and len(fake.held_domains) == 1
+        fake.hold_domains = None
+        fake.held_domains.pop().fulfill(content_type="application/json",
+                                        body=json.dumps({"domains": DOMAINS["1101"]}))
         _ready_list(page)
-        assert fake.linked == []
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "4", "requester_id": "1101"}]
