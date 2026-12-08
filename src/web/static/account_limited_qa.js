@@ -101,7 +101,8 @@
         var names = x[1].buyers || [];
         if (!x[0] || !names.length) throw new Error(x[1].error || 'No Campaign Managers found in the stats.');
         names.forEach(function (n) { var o = el('option', null, n); o.value = n; manager.appendChild(o); });
-        manager.value = [x[1]['default'], x[1].selected].filter(function (n) { return n && names.indexOf(n) >= 0; })[0] || '';
+        // ACL-3111 [Q3-A]: Logged as first, then the machine's .env owner
+        manager.value = [x[1].selected, x[1]['default']].filter(function (n) { return n && names.indexOf(n) >= 0; })[0] || '';
       }).catch(function (e) { managersLoaded = null; say(e.message || 'Campaign Managers are unavailable.', true); });
       return managersLoaded;
     }
