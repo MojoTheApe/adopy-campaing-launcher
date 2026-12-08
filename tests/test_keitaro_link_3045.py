@@ -40,7 +40,7 @@ def _record(**changes):
 def test_stats_cm_names_resolve_to_the_keitaro_manager_code():
     assert keitaro.manager("Dan Dicker")["id"] == "1005"
     assert keitaro.manager("yotam balteriski")["id"] == "1107"  # написание из книги статистики
-    assert keitaro.manager("1106")["id"] == "1106"
+    assert keitaro.manager("1005")["id"] == "1005"
     with pytest.raises(keitaro.ValidationError, match="no Keitaro setup"):
         keitaro.manager("Somebody Else")
 
@@ -52,7 +52,7 @@ def test_link_is_built_from_the_stored_record_once(config, monkeypatch):
     done = limited_qa.create_tracking_link(RID, "Ecopetrol", "230")
     assert done["keitaro"]["name"] == (
         "Facebook_DD_LATAM - Global - FacebookDoc533 - All Brands - ES - Ecopetrol - CL - All")
-    assert calls == [("Dan Dicker", "LATAM", done["keitaro"]["name"],
+    assert calls == [("1005", "LATAM", done["keitaro"]["name"],  # ACL-3111: the manager's Keitaro code
                       ["https://domain.com/a", "https://domain.com/b"], "Doc533", 230)]
     # опрос статуса, начатый раньше, не стирает ссылку, и повтор не создаёт вторую кампанию
     limited_qa.save_request(limited_qa.merge_status(stale, {"status": "succeeded"}))

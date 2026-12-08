@@ -697,12 +697,16 @@ def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, A
     return merged
 
 
-def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[str, Any]:
+def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_id: Any = None) -> dict[str, Any]:
     """ACL-3045: Keitaro offers + one campaign for the landing pages this request created.
 
-    Manager, country, account and links come from the stored record; the browser
+    Country, account and links come from the stored record; the browser
     only chooses the asset name and the tracking domain.  One request makes at
     most one campaign.
+
+    ACL-3111: the browser may also choose the Keitaro manager (``requester_id``);
+    without it the record's requester is used.  The record's own requester (the
+    n8n/Jira reporter) is never changed; the link carries its own.
     """
     record = get_request(request_id)
     if record is None:
@@ -716,7 +720,9 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[st
     except (TypeError, ValueError):
         raise keitaro.ValidationError("Choose a tracking domain.") from None
     code, region, language = keitaro.geo_for(record.get("country"))
-    name = keitaro.offer_name(record.get("requester_id"), region, record.get("facebook_account"), language, asset, code)
+    who = requester_id if requester_id not in (None, "") else record.get("requester_id")
+    m = keitaro.manager(who)  # "no Keitaro setup" before any Keitaro call (ACL-3111, 1106)
+    name = keitaro.offer_name(m["id"], region, record.get("facebook_account"), language, asset, code)
     rid = record["request_id"]
     with _STORE_LOCK:
         if rid in _KEITARO_BUSY:
@@ -727,10 +733,18 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[st
         if record.get("keitaro"):
             return record
         link = _KEITARO_UNSAVED.get(rid)
-        if link is None:
+        if link is not None:
+            # R3: a link Keitaro already made is saved only under the manager it was made for
+            owner = str(link.get("requester_id") or keitaro.code_for(record.get("requester_id")))
+            if owner != m["id"]:
+                known = keitaro.MANAGERS.get(owner) or {}
+                shown = str(link.get("manager") or known.get("name") or owner or "another manager")
+                raise keitaro.ValidationError(
+                    f"A tracking link was already created in Keitaro for {shown}. Choose {shown} to save it.")
+        else:
             created = keitaro.create_tracking_link(
-                record.get("requester_id"), region, name, record["result_urls"], record.get("facebook_account"), domain)
-            link = {**created, "name": name}
+                m["id"], region, name, record["result_urls"], record.get("facebook_account"), domain)
+            link = {**created, "name": name, "requester_id": m["id"], "manager": m["name"]}
         return _save_link(rid, record, link)
     finally:
         _KEITARO_BUSY.discard(rid)
