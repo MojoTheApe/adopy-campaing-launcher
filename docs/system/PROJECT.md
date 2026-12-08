@@ -64,6 +64,17 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   (checked on merge and again in every answer); `jira_status` (≤ 60 chars), `error` and
   per-item `result_items[i].error`/`reason` (≤ 300 chars) are plain text. Finished requests show
   "Jira: KEY · status", the reasons, or a "no reason given" line naming the Jira task.
+  ACL-3111: the Campaign Manager select on the Generate panel and on `/limited-qa` preselects
+  "Logged as", then the machine's `.env` owner; a manual panel choice stays until reload. The
+  Keitaro tracking-link step has its own Campaign Manager select (Logged as, else the record's
+  requester), fed by the local `GET /api/keitaro/managers` (no Keitaro call, key or LQA config);
+  the link, its offer names and groups use the chosen manager, and the saved link keeps
+  `requester_id` and `manager` ("Manager: X" in the panel), while the record's own requester (the
+  n8n/Jira reporter) is never rewritten. A link Keitaro made but this machine could not save is
+  saved only under the manager it was made for. 1106 has no Keitaro setup (it stays in
+  `REQUESTER_IDS` and the BI map, so Generate and stats are unchanged). The tracking domain is
+  typed, pasted or picked from every active non-admin Keitaro domain (`?all=1`, own team first,
+  other teams marked); the server re-validates the id and never creates domains.
   ACL-141 uses queued, labelled page dialogs in place of browser alert/confirm/prompt;
   Escape/Cancel refuse, destructive actions initially focus Cancel, and focus returns
   to the initiating control. Recoverable control errors stay inline. Forms deletion
