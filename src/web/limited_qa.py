@@ -8,7 +8,10 @@ explicit and the webhook URL has the expected random ``acm-dev-`` path.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+import logging
+import math
+import statistics
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import threading
@@ -22,9 +25,11 @@ from urllib.parse import urlsplit
 import requests
 
 from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from src.analysis_agent import account_names
 from src.keitaro import client as keitaro
 
 
+_LOG = logging.getLogger(__name__)
 _HISTORY_NAME = "limited_qa_requests_dev.json"
 _LOCK_NAME = "limited_qa_requests_dev.lock"
 _ALLOWED_HOSTS = frozenset({"maragents.cloud", "n8n.maragents.cloud"})
@@ -227,6 +232,35 @@ def _normalize_account(value: Any) -> str | None:
     return account
 
 
+def n8n_account_name(account: Any) -> str | None:
+    """ACL-3100: the BI account name sent to n8n (it adds "Facebook" itself).
+
+    ``account`` is the label after ``_normalize_account``. The name is the Keitaro alias
+    (``keitaro.alias_for``, ACL-3083/ACL-3101) without "Facebook", so n8n, Keitaro and BI name
+    one account the same: ``KLD_BFM_080 Chile`` / ``KLD_BFM_ 080`` -> ``MKTOBFM080``,
+    ``Doc533 EC`` -> ``Doc533``, ``Doc 659 - Jane Roe`` -> ``Doc659``. Free text without a code
+    (the alias only glues its words: ``Some Account``, ``Main 1``) and a label with no valid alias
+    (``KLD_BFM_08ß``) are sent as before. Never raises. Only the sent body uses this; the record
+    keeps the label.
+    """
+    if account is None or not str(account).strip():
+        return None
+    label = " ".join(str(account).split())
+    try:
+        alias = keitaro.alias_for(label)
+    except keitaro.ValidationError:
+        return label
+    except Exception as exc:  # review N1: a helper bug must not turn Generate into a 500
+        _LOG.warning("Limited_QA: no n8n account name for %r, sending the label: %r", label, exc)
+        return label
+    name = alias[8:] if alias[:8] == "Facebook" else ""
+    # free text (outside the rules) whose alias only glues its words keeps the label; a rule name
+    # such as "MKTOBFM 080" is the BI name even when gluing gives the same text (review F1b)
+    if not name or (" " in label and not account_names.bi_name(label) and name == keitaro._alias_text(label)):
+        return label
+    return name
+
+
 def _normalize_requester(value: Any, known: Any) -> str:
     """ACL-3019: the Campaign Manager the backend maps to the Jira Reporter.
 
@@ -358,7 +392,10 @@ def _load_unlocked() -> list[dict[str, Any]]:
     except (OSError, ValueError):
         return []
     rows = payload.get("requests") if isinstance(payload, dict) else None
-    return [row for row in (rows or []) if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
+    # ACL-3081: ``{"requests": 5}`` (any non-list) is a broken history, not a crash of every reader.
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 
 
 #: ACL-3073 review D1: a submit takes at most ~40 s. A record still ``accepted`` with no answer
@@ -470,6 +507,163 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     return safe, False
 
 
+_STAGE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+def _clean_stage(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if _STAGE_RE.fullmatch(value) else None
+
+
+# ACL-3081: "usually 1.5–2.5 min" from the runs this machine already recorded.
+ESTIMATE_MIN_SAMPLES = 3
+ESTIMATE_MAX_SAMPLES = 10
+ESTIMATE_MAX_AGE = timedelta(days=30)
+ESTIMATE_BOUNDS_S = (20, 15 * 60)
+_ESTIMATE_STEP_S = 30
+
+
+def _utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):  # e.g. "0001-01-01T00:00:00+05:00" cannot move to UTC
+        return None
+
+
+def duration_estimate(rows: Any, *, source_count: int | None = None,
+                      now: datetime | None = None) -> dict[str, int] | None:
+    """``{"samples", "low_s", "high_s", "median_s"}`` of recent finished runs, or ``None``.
+
+    Only ``succeeded``/``mixed`` rows with readable ``created_at`` and ``completed_at`` count,
+    lasting 20 s – 15 min and finished within 30 days; the newest ten. When at least three of
+    them had the same number of sources as this request, only those count. Fewer than three →
+    ``None`` (the page then shows the timer alone). The range is min…max rounded out to half
+    a minute (never below half a minute); a broken row is skipped, never an error.
+    """
+    now = now or datetime.now(timezone.utc)
+    low_bound, high_bound = ESTIMATE_BOUNDS_S
+    samples: list[tuple[datetime, float, int | None]] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("status") not in ("succeeded", "mixed"):
+            continue
+        start, end = _utc(row.get("created_at")), _utc(row.get("completed_at"))
+        if start is None or end is None or now - end > ESTIMATE_MAX_AGE:
+            continue
+        seconds = (end - start).total_seconds()
+        if not low_bound <= seconds <= high_bound:
+            continue
+        urls = row.get("source_urls")
+        samples.append((end, seconds, len(urls) if isinstance(urls, list) else None))
+    samples.sort(key=lambda item: item[0], reverse=True)
+    if source_count is not None:
+        same = [item for item in samples if item[2] == source_count]
+        if len(same) >= ESTIMATE_MIN_SAMPLES:
+            samples = same
+    samples = samples[:ESTIMATE_MAX_SAMPLES]
+    if len(samples) < ESTIMATE_MIN_SAMPLES:
+        return None
+    durations = [item[1] for item in samples]
+    step = _ESTIMATE_STEP_S
+    return {
+        "samples": len(samples),
+        "low_s": max(step, int(math.floor(min(durations) / step) * step)),
+        "high_s": max(step, int(math.ceil(max(durations) / step) * step)),
+        "median_s": int(round(statistics.median(durations))),
+    }
+
+
+def with_estimate(record: dict[str, Any], rows: Any) -> dict[str, Any]:
+    """A running request gets ``estimate`` (dict or ``None``); any other record is returned as is."""
+    if record.get("status") not in _ACTIVE:
+        return record
+    urls = record.get("source_urls")
+    count = len(urls) if isinstance(urls, list) else None
+    return {**record, "estimate": duration_estimate(rows, source_count=count)}
+
+
+def request_and_history(request_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """ACL-3081: one history read gives the request and the rows its estimate needs."""
+    rid = str(request_id or "").lower()
+    if not _UUID_RE.fullmatch(rid):
+        raise LimitedQaValidationError("Request ID is invalid.")
+    rows = list_requests()
+    return next((row for row in rows if row.get("request_id") == rid), None), rows
+
+
+_JIRA_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,9}$")
+JIRA_STATUS_MAX = 60
+REASON_MAX = 300
+
+
+def _short_text(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip()[:limit] or None
+
+
+def _reason(value: Any, where: str, rid: Any) -> str | None:
+    """An n8n reason as short text: a string, or ``{"message": "..."}``. Anything else is not
+    shown (it could carry markup or objects) and is logged, so the reason is not lost silently."""
+    if isinstance(value, dict) and isinstance(value.get("message"), str):
+        value = value["message"]
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)  # review N4: an HTTP-like code such as 404 is still a reason
+    text = _short_text(value, REASON_MAX)
+    if text is None and value not in (None, ""):
+        _LOG.warning("Limited_QA %s: n8n %s is not text (%s %.120r); not shown",
+                     rid, where, type(value).__name__, value)
+    return text
+
+
+def _jira_url(url: Any, key: Any) -> str | None:
+    """ACL-3100: only ``https://<site>.atlassian.net/browse/<key>`` of this very task is a link."""
+    if not isinstance(url, str) or not isinstance(key, str) or not _JIRA_KEY_RE.fullmatch(key):
+        return None
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if (parsed.scheme != "https" or port is not None or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}\.atlassian\.net", host)
+            or parsed.path != f"/browse/{key}"):
+        return None
+    return url
+
+
+def public_jira(row: dict[str, Any]) -> dict[str, Any]:
+    """ACL-3100: the stored Jira link is shown only when it passes ``_jira_url``; also for rows
+    saved before this check (finished rows are never polled again)."""
+    if not row.get("jira_issue_url"):
+        return row
+    url = _jira_url(row.get("jira_issue_url"), row.get("jira_issue_key"))
+    return row if url == row.get("jira_issue_url") else {**row, "jira_issue_url": url}
+
+
+def _clean_items(items: Any, rid: Any = None) -> Any:
+    """Per-source n8n reason: ``error`` (or ``reason``) as a short text; other keys untouched."""
+    if not isinstance(items, list):
+        return items
+    cleaned = []
+    for item in items:
+        if isinstance(item, dict) and ("error" in item or "reason" in item):
+            item = dict(item)
+            reason = (_reason(item.get("error"), "item error", rid)
+                      or _reason(item.get("reason"), "item reason", rid))
+            if reason:
+                item["error"] = reason
+            else:
+                item.pop("error", None)
+        cleaned.append(item)
+    return cleaned
+
+
 def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, Any]:
     status = str(upstream.get("status") or local.get("status") or "unknown").lower()
     if status not in _STATUSES:
@@ -477,10 +671,27 @@ def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, A
     merged = dict(local)
     for key in (
         "jira_issue_key", "jira_issue_url", "jira_status", "dispatch_state", "result_urls",
-        "result_items", "error", "created_at", "updated_at", "completed_at",
+        "result_items", "error", "created_at", "updated_at", "completed_at", "stage", "stage_updated_at",
     ):
         if key in upstream:
             merged[key] = upstream[key]
+    # ACL-3100: n8n texts are shown to the buyer — short strings only, the Jira link only to its task.
+    rid = merged.get("request_id")
+    if "jira_issue_url" in upstream or "jira_issue_key" in upstream:
+        merged["jira_issue_url"] = _jira_url(merged.get("jira_issue_url"), merged.get("jira_issue_key"))
+    if "jira_status" in upstream:
+        jira_status = _short_text(merged.get("jira_status"), JIRA_STATUS_MAX + 1)
+        merged["jira_status"] = jira_status if jira_status and len(jira_status) <= JIRA_STATUS_MAX else None
+        if merged["jira_status"] is None and upstream["jira_status"] not in (None, ""):
+            _LOG.warning("Limited_QA %s: n8n jira_status not shown (%.80r)", rid, upstream["jira_status"])
+    if "error" in upstream:
+        merged["error"] = _reason(merged.get("error"), "error", rid)
+    if "result_items" in upstream:
+        merged["result_items"] = _clean_items(merged.get("result_items"), rid)
+    # ACL-3081: an optional n8n field (requested from its owner); only a short code passes.
+    merged["stage"] = _clean_stage(merged.get("stage"))
+    stamp = merged.get("stage_updated_at")
+    merged["stage_updated_at"] = stamp if isinstance(stamp, str) and 0 < len(stamp) <= 40 else None
     merged["status"] = status
     merged["terminal"] = status in _TERMINAL
     return merged

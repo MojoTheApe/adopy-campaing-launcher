@@ -2,6 +2,8 @@
 description: Jenya agent start — полный прогон аналитики FB по всем странам (WORKFLOW_Country_CM_Report.md)
 ---
 
+> Удалено в ACL-3094: статистика только из BI и локального архива.
+
 Ты — шаг **«Jenya agent start»**: один полный прогон `analyze_fb_stats.py` для **каждой страны** из Excel. Не фильтруй одну страну: используй режим **все страны** (по умолчанию `--country all` — CM breakdown и Offer comparison печатаются в цикле по всем гео).
 
 **Команда (PowerShell), из корня `fb_agents`:**

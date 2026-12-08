@@ -377,8 +377,8 @@ def test_load_morning_report_attaches_news_context_only_when_enabled(
             }
         ]
     )
-    excel_path = tmp_path / "stats.xlsx"
-    df.to_excel(excel_path, index=False)
+    from tests.test_acl3094_stats_without_workbook import archive_rows_without_bi
+    archive_rows_without_bi(monkeypatch, tmp_path, df)
 
     monkeypatch.setattr(
         "src.analysis_agent.morning_service.fetch_account_rows",
@@ -386,13 +386,11 @@ def test_load_morning_report_attaches_news_context_only_when_enabled(
     )
 
     report_without_news, _, _ = load_morning_report(
-        excel_path=str(excel_path),
         skip_gsheet=True,
     )
     assert "news_context" not in report_without_news["countries"][0]
 
     report_with_news, _, _ = load_morning_report(
-        excel_path=str(excel_path),
         skip_gsheet=True,
         with_news=True,
         news_fetcher=lambda query: [],

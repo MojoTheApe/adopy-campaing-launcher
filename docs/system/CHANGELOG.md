@@ -1,5 +1,106 @@
 # System history
 
+## ACL-3100 — Landing copies: BI account name to n8n, failure reason and Jira link — 2026-12-07
+
+The DEV Limited_QA request now sends `facebook_account` as the BI account name without "Facebook"
+— the same name Keitaro uses (`KLD_BFM_080 Chile` → `MKTOBFM080`, `Doc533 EC` → `Doc533`,
+`Doc 659 - <name>` → `Doc659`); free-text names without a code are sent as before. The saved request keeps the dashboard label, so the busy guard, the panel's own requests
+and the Keitaro alias are unchanged, and Retry resends the stored body with the same idempotency key.
+A finished request in the Generate panel and on `/limited-qa` shows "Jira: MAR-… · status" (a link only to
+`https://<site>.atlassian.net/browse/<that key>`), n8n's reason overall and per source, and, when n8n gave
+no reason, the Jira task and request to ask about instead of "Contact support".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2100).
+
+## ACL-3101 — Keitaro alias is the BI account name — 2026-12-07
+
+A new Keitaro offer link for a `KLD_BFM_xxx` / `KLD_BFL_xxx` account now carries the account's BI name
+(`KLD_BFM_080` → `alias=FacebookMKTOBFM080`), and the offer and campaign names use the same alias, so BI
+joins the landing traffic to the account's spend. The name comes from the account-name rules file
+(`account_names.bi_name`); one account under two names gets one alias. A letters/digits tail after a
+code with a digit is dropped (`Doc533 EC` → `FacebookDoc533`; `Main 1` stays `FacebookMain1`, so
+different accounts never share an alias). Doc accounts and canonical names are unchanged. Without
+the rules file the link is still created with the previous alias. Existing Keitaro offers keep their alias
+until they are fixed by hand.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2101).
+
+## ACL-3094 — Stats workbook removed: statistics only from BI and the local archive — 2026-12-07
+
+ACL no longer reads the Excel stats workbook (`cursor example.xlsx` / `FB_STATS_EXCEL`).
+The report comes from BI and the local stats archive; without BI the dashboard shows the
+saved days with "BI is not connected on this computer — showing saved days.", and with an
+empty archive the "Connect statistics" sign-in. Rows an older ACL imported from the
+workbook stay and are shown as "Saved history". `FB_STATS_EXCEL` and
+`FB_STATS_SOURCE=excel` are ignored and left in `.env`; a machine that ran on
+`FB_STATS_SOURCE=excel` has no saved days and gets the sign-in screen. The
+"Stats workbook" field, the installer parameter, the doctor check and the workbook-only
+scripts (`run_morning.py`, `run_upload_interactive.py`, `run_analysis_then_upload.py`,
+`run.py analyze/morning/upload-bridge` and others) are gone. History for a VPS or a new
+computer: copy `bi_stats_archive.sqlite3` once (docs/runtime/DELIVERY.md).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2094).
+
+## ACL-3090 — Installer CI test fails fast on a hang and keeps its evidence — 2026-12-07
+
+The Windows installer test (PR checks and the release build) now runs as six separate
+steps: install, installed bundle start and stop, launcher and token protection, stop
+server, repair and uninstall, each with its own time limit. Every program the test starts
+has a time limit; on a timeout the step prints the process tree, disks, memory, CPU,
+Defender state and log tails, stops the hung programs and fails with a clear `TIMEOUT`
+message. The installer logs and a final snapshot are kept as a build artifact even after a
+failure. Each step reports its own `TIMEOUT` before GitHub's step limit, including the
+health, REST and file-wait loops. The bundle check fails if its port is already taken or if the
+dashboard survives its stop, and the stop-server step checks that port 9090 is free.
+Releases of older versions still run their original test. The app itself is unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2090).
+
+## ACL-3085 — Builder rail: ⧉ Duplicate on every campaign row; copies are "… copy N" — 2026-12-07
+
+Every campaign row in the builder rail now shows ⧉ next to ×. One click copies the campaign with
+all its ads into the same account, right under the original, without opening or ticking the row.
+A copy inside the same account (rail ⧉ or the card's "⧉ Duplicate campaign") is named
+"<name> copy N" from a hidden copy number: editing the copy's targeting rebuilds the name and keeps
+the number, renaming it by hand drops the number, and a copy of a copy continues the count. Before,
+the copy had the same name, so Check plan refused both campaigns and the copy could reuse the
+original's cached verdict. The same-name warning now says that Check plan refuses both instead of
+promising to combine them. Page change — reload the dashboard page.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2085).
+
+## ACL-3083 — Tracking link works for "DocNNN - Name" accounts — 2026-12-07
+
+"Create tracking link" uses the account code as the Keitaro alias for accounts named "<code> - <name>" (e.g. FacebookDoc659). Every alias that worked before is unchanged. An account name that still can't become an alias gets an error naming the account and the problem instead of "Facebook account is required".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2083).
+
+## ACL-3081 — Generate and LP duplication show steps and elapsed time while landing pages are created — 2026-12-06
+
+While a Limited_QA request runs, the Generate panel and the LP duplication page show its steps:
+Sent → Jira MAR-… (with the live Jira status) → "Creating landing pages · 0:47 elapsed · usually
+1.5–2.5 min" → Done. The usual range comes from this computer's own finished requests (at least
+three in the last 30 days); after its upper bound the line says "taking a bit longer than usual".
+When the automation sends a stage, that stage is shown instead. Status is checked every 15 s at
+:07/:22/:37/:52, just after the automation's once-a-minute check, and ACL asks the automation at most
+once per 10 s per request however many panels or tabs are open. Limited_QA reads no longer run in
+the dashboard's event loop or in the pool shared with Keitaro, JCloud and Check plan, and a damaged
+request history no longer breaks the request list.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2081).
+
+## ACL-3075 — FacebookMKTOBFMnnn and KLD_BFM_nnn are one account — 2026-12-06
+
+An account of the BFM series is listed under two names, `FacebookMKTOBFMnnn` and
+`KLD_BFM_nnn`. ACL now knows they are the same account, as it already did for the BFL
+series: `FacebookMKTOBFM034` in a country builder finds the machine-map row of
+`KLD_BFM_034` (ad account, profile, tracking link) instead of "Account not in
+ad_account_map.csv", and a tracking link saved under one name is kept in that same row.
+Where the map still has a row under each name and they name different ad accounts, the
+account card says so, and Check plan warns ("One ad account in the account map") with both
+ad accounts and the row publishing uses — the row with the account's own name. Only when the
+account has no row of its own and two such rows disagree does Check plan stop that account,
+and saving it is refused, because ACL cannot tell which row to use.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2075).
+
+## ACL-3044 — Check plan: a start time in the past is moved forward with a note, not refused — 2026-12-06
+
+A start that has passed no longer stops the campaign, for Daily (ad account time zone) and Lifetime (Israel time), today or any earlier day. Publish moves it to the next quarter hour at least 5 minutes ahead and says so in the result ("the start 2026-12-01 09:00 (Israel time) had passed; moved to 14:45"). The builder and Check plan show a warning "Start … has passed; Publish moves it … (about HH:MM)" and do not rewrite the date; Daily uses the ad account time zone when the page knows it, otherwise the browser clock. The end and the Lifetime total budget stay as entered: an end at or before the moved start is an error naming both times, and the budget minimum counts the shortened period. A repeat or resume finds the earlier campaign instead of "copy 1". The Check plan cache does not keep a moved row and does not serve a verdict once its start may have passed. Python and page changes — restart the dashboard after release.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2044).
+
 ## ACL-3043 — Check plan: a restricted ad account is a warning, only a disabled or closed one blocks — 2026-12-06
 
 Check plan and the publish job now judge the ad account status the same way as Publish all,

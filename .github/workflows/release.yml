@@ -138,6 +138,7 @@ jobs:
           ./packaging/windows/build.ps1 -Version "$env:ACL_PACKAGE_VERSION"
 
       - name: Test the packaged executable
+        timeout-minutes: 3
         shell: pwsh
         run: ./packaging/windows/test_bundle.ps1
 
@@ -145,7 +146,56 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/build_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION"
 
-      - name: Test install, launch, repair, and uninstall
+      # ACL-3090: the scripts come from the tag. A tag made before ACL-3090 has no
+      # -Phase; it runs the whole old test in one bounded step instead.
+      - name: Detect installer test layout
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          try { $phased = (Get-Command ./packaging/windows/test_installer.ps1 -ErrorAction Stop).Parameters.ContainsKey('Phase') }
+          catch { Write-Host "::warning::Installer test layout detection failed: $($_.Exception.Message). Running the whole test in one step."; $phased = $false }
+          Write-Host "Installer test runs as separate phases: $phased"
+          "ACL_INSTALLER_TEST_PHASES=$($phased.ToString().ToLower())" | Out-File -Append $env:GITHUB_ENV
+
+      - name: "Installer test 1/6: install"
+        if: env.ACL_INSTALLER_TEST_PHASES == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Install
+
+      - name: "Installer test 2/6: installed bundle start and stop"
+        if: env.ACL_INSTALLER_TEST_PHASES == 'true'
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Bundle
+
+      - name: "Installer test 3/6: launcher and token protection"
+        if: env.ACL_INSTALLER_TEST_PHASES == 'true'
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Launcher
+
+      - name: "Installer test 4/6: stop server"
+        if: env.ACL_INSTALLER_TEST_PHASES == 'true'
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase StopServer
+
+      - name: "Installer test 5/6: repair"
+        if: env.ACL_INSTALLER_TEST_PHASES == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Repair
+
+      - name: "Installer test 6/6: uninstall"
+        if: env.ACL_INSTALLER_TEST_PHASES == 'true'
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION" -Phase Uninstall
+
+      - name: "Installer test (tag before ACL-3090): install, launch, repair, and uninstall"
+        if: env.ACL_INSTALLER_TEST_PHASES != 'true'
+        timeout-minutes: 10
         shell: pwsh
         run: ./packaging/windows/test_installer.ps1 -Version "$env:ACL_PACKAGE_VERSION"
 
@@ -198,6 +248,13 @@ jobs:
           python scripts/acl_publish_release.py --tag "$env:RELEASE_TAG" --repo "$env:RELEASES_REPO" `
             --directory packaging/windows/.artifacts/release
           if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed." }
+
+      - name: Collect installer test evidence
+        if: always()
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          if (Test-Path ./packaging/windows/installer_test_evidence.ps1) { ./packaging/windows/installer_test_evidence.ps1 } else { Write-Host "This tag has no installer evidence script." }
 
       - name: Keep test logs
         if: always()

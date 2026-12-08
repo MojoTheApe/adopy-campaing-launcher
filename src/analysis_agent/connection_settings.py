@@ -446,7 +446,7 @@ def status() -> dict:
     multilogin = any((os.environ.get(f"MULTILOGIN_AUTOMATION_TOKEN_{slot}") or "").strip() for slot in "AB")
     return {
         "multilogin": {"configured": multilogin, "masked": "********" if multilogin else ""},
-        "source_line": "Source: BI" if bi else "Source: Stats workbook (BI not connected)",
+        "source_line": "Source: BI" if bi else "Source: saved history (BI not connected)",
         "file_configured": bool(sheet_id()),
         "signed_in": has_google_token(),
         "library": {"configured": bool(token), "masked": "********" if token else ""},

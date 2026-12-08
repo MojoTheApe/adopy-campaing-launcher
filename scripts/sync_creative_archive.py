@@ -1,9 +1,14 @@
 """Наполнение архива статистики (`data/creative_archive.sqlite3`).
 
+Дневник креативов — вне ACL-рантайма (ACL-3094): дешборд статистику из книги
+больше не читает, а этот скрипт пока читает свой экспорт сам. Переход дневника
+на BI — отдельная задача.
+
 Два режима:
 
-* **Ежедневный снапшот** (по умолчанию) — заливает текущий экспорт из
-  `config.paths.get_excel_path()`. Это то, что вешается на планировщик Windows.
+* **Ежедневный снапшот** (по умолчанию) — заливает текущий экспорт: путь из
+  ``--excel``, иначе ``FB_STATS_EXCEL``, иначе «cursor example.xlsx» на рабочем
+  столе. Это то, что вешается на планировщик Windows.
 * **Бэкфилл** (``--backfill``) — заливает исторические выгрузки из папки (обычно
   ``~/Downloads``) в порядке их сохранения. Файлы с чужой схемой пропускаются.
 
@@ -30,8 +35,17 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, OSError):  # pragma: no cover — не-tty окружение
         pass
 
-from config.paths import get_excel_path  # noqa: E402
 from src.analysis_agent import creative_archive as ca  # noqa: E402
+
+
+def _default_export_path() -> str:
+    """Своя копия прежнего правила: FB_STATS_EXCEL или «cursor example.xlsx» на рабочем столе.
+
+    ACL-3094: config.paths больше не знает о книге статистики; дневнику путь нужен до
+    перехода на BI.
+    """
+    configured = (os.environ.get("FB_STATS_EXCEL") or "").strip()
+    return configured or os.path.join(os.path.expanduser("~"), "Desktop", "cursor example.xlsx")
 
 DB_DEFAULT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -99,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
                 f", обновлено {sum(r.updated for r in ok):,}"
             )
         else:
-            path = args.excel or get_excel_path()
+            path = args.excel or _default_export_path()
             if not os.path.exists(path):
                 print(f"нет файла экспорта: {path}", file=sys.stderr)
                 return 2

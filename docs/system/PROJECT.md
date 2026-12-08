@@ -45,6 +45,25 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
   may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
   is still required. The sidebar link appears only while the integration is enabled.
+  ACL-3081: while a request runs, the Generate panel and `/limited-qa` show its steps and
+  an elapsed timer with the usual range from this machine's finished requests
+  (`static/lqa_progress.js`, shared by both pages; without it they work as before). An
+  optional n8n `stage` field is shown when present (a short `[a-z0-9_]` code). Browsers
+  poll every 15 s at :07/:22/:37/:52; the server reads n8n status at most once per 10 s
+  per request (concurrent polls share one call) in its own two-thread pool, and history
+  reads run in the separate `_LQA_POOL`, never in the event loop or the shared
+  `asyncio.to_thread` pool.
+  ACL-3100: the body sent to n8n carries `facebook_account` as the BI account name
+  (`limited_qa.n8n_account_name` = `keitaro.alias_for` without "Facebook", so n8n, Keitaro and
+  BI name one account the same: `KLD_BFM_080 Chile` / `KLD_BFM_ 080` → `MKTOBFM080`,
+  `Doc533 EC` → `Doc533`, `Doc 659 - <name>` → `Doc659`; free text without a code such as
+  `Main 1`, and a label with no valid alias, is sent as before). The record's top-level `facebook_account` stays the dashboard label (busy guard,
+  the panel's own-request filter, Keitaro alias); `record["payload"]` is exactly what was
+  sent, and Retry resends it unchanged with the same `idempotency_key` (`acm-dev:<request_id>`).
+  n8n's `jira_issue_url` is kept only for `https://<site>.atlassian.net/browse/<jira_issue_key>`
+  (checked on merge and again in every answer); `jira_status` (≤ 60 chars), `error` and
+  per-item `result_items[i].error`/`reason` (≤ 300 chars) are plain text. Finished requests show
+  "Jira: KEY · status", the reasons, or a "no reason given" line naming the Jira task.
   ACL-141 uses queued, labelled page dialogs in place of browser alert/confirm/prompt;
   Escape/Cancel refuse, destructive actions initially focus Cancel, and focus returns
   to the initiating control. Recoverable control errors stay inline. Forms deletion
@@ -99,9 +118,13 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   failed outcome. Reloads mark unfinished jobs absent from this process interrupted;
   missing/unreadable status is explicitly unverified. Thread and process locks cover
   the complete read/modify/write transaction, with job/revision fencing for late writers.
-- `src/analysis_agent`: statistics workbook reading, reports and reconciliation.
-  The dashboard tells an empty chosen period apart by owner (ACL-106): no workbook rows for
-  anyone (the file may need updating) versus rows for other managers but none for the
+- `src/analysis_agent`: statistics from BI and the local stats archive (`bi_stats`,
+  `bi_archive`, `morning_service`), reports and reconciliation. ACL-3094: there is no
+  Stats workbook; without BI the dashboard shows the archive's saved days, and with an
+  empty archive the "Connect statistics" sign-in (`StatsNotConnected`). Report cache key:
+  `("bi", revision)` with BI, `("archive", file version)` without it.
+  The dashboard tells an empty chosen period apart by owner (ACL-106): no statistics rows
+  for anyone (the source may need updating) versus rows for other managers but none for the
   selected manager (nothing to review); the account map stays available in both.
 - `src/web/period_compare.py`: the dashboard can compare the selected workbook
   period with the previous range of equal length or a custom range (ACL-110).

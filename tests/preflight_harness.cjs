@@ -7,6 +7,8 @@
 //       -> {имя: {lines, count, blocks}}  (карточка: клиент + серверные вердикты)
 //   node preflight_harness.cjs <template> --topics <cases.json>
 //       -> {имя: [{id, label, status, rules}]}  (разделы карточки, ACL-1990)
+//   node preflight_harness.cjs <template> --moved <nows.json>
+//       -> {moved: [cbPreflight.movedStartWall(now)]}  (ACL-3044, сверяется с moved_start_wall)
 // Таблица правил — тот же JSON, что уходит на страницу (src/fb_api/preflight_rules.json).
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
 const html = fs.readFileSync(process.argv[2], 'utf8');
@@ -15,7 +17,8 @@ assert(start > 0, 'window.cbPreflight не найден в шаблоне');
 const tail = '\n})();';
 const code = html.slice(start, html.indexOf(tail, start) + tail.length);
 const rules = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'fb_api', 'preflight_rules.json'), 'utf8'));
-const sandbox = { window: { CB_PREFLIGHT_RULES: rules }, Object, Array, JSON, RegExp, Number, String, parseInt, isFinite };
+const sandbox = { window: { CB_PREFLIGHT_RULES: rules }, Object, Array, JSON, RegExp, Number, String, parseInt, isFinite,
+  Math, Date };
 vm.runInNewContext(code, sandbox);
 const P = sandbox.window.cbPreflight;
 
@@ -37,12 +40,15 @@ if (mode === '--evaluate') {
     out[k] = P.topics(P.lines(c.input, c.opts || {})).map((t) => ({ id: t.id, label: t.label, status: t.status,
       rules: t.lines.map((x) => x.rule) }));
   });
+} else if (mode === '--moved') {
+  // ACL-3044: the predicted moved start ("about HH:MM") for each wall clock `now`.
+  out.moved = data.map((now) => P.movedStartWall(now));
 } else if (mode === '--names') {
   out.names = data.map((x) => P.adName(x[0], x[1]));
 } else if (mode === '--typed-names') {
   // ACL-3080: Text name режима Type ([name, bodies, headlines]).
   out.names = data.map((x) => P.typedName(x[0], x[1], x[2]));
 } else {
-  throw new Error('режим: --evaluate | --lines | --topics | --names | --typed-names');
+  throw new Error('режим: --evaluate | --lines | --topics | --names | --moved | --typed-names');
 }
 process.stdout.write(JSON.stringify(out));

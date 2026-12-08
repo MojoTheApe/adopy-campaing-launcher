@@ -182,7 +182,7 @@
       </div>
       {% set blank = mc.rows | rejectattr('has_data') | list | length %}
       {% if blank %}
-      <div class="amap-empty">{{ blank }} of {{ mc.rows | length }} accounts have no rows in the workbook for this date.</div>
+      <div class="amap-empty">{{ blank }} of {{ mc.rows | length }} accounts have no rows in the statistics for this date.</div>
       {% endif %}
       {% else %}
       <div class="amap-empty">No accounts placed in this country yet.</div>

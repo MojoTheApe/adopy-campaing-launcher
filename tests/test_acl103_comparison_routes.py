@@ -58,8 +58,8 @@ def comparison_routes(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("start,end,amount,source,label", [
-    ("", "2026-01-05", 7.0, "Stats workbook", "Through 2026-01-05"),
-    ("2026-01-05", "", 19.5, "BI + Stats workbook", "From 2026-01-05 onward"),
+    ("", "2026-01-05", 7.0, "Saved history", "Through 2026-01-05"),
+    ("2026-01-05", "", 19.5, "BI + Saved history", "From 2026-01-05 onward"),
 ])
 def test_each_open_bound_matches_primary_rows_without_borrowing_a_single_day(comparison_routes, start, end, amount, source, label):
     setup, get, _save = comparison_routes

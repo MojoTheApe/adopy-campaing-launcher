@@ -115,3 +115,22 @@ The default machine folder `%LOCALAPPDATA%\ACL` is shared by every instance on t
 machine. Once a current version has protected the tokens, an older instance using the same
 folder (for example 9090/main) reads ciphertext until `--unprotect-tokens` is run or
 Multilogin and Google are connected again. Give a test instance its own `ACL_CONFIG_DIR`.
+
+### Statistics history on a new computer (ACL-3094)
+
+ACL has no Stats workbook any more: statistics come only from BI and the local stats
+archive `%LOCALAPPDATA%\ACL\bi_stats_archive.sqlite3` (or `BI_ARCHIVE_PATH`). BI returns
+only about the last 8 days; every read is saved into the archive, so history exists only
+on machines that have been reading BI. A new computer or the VPS starts with about 8 days.
+
+To give it the history once: close ACL on both computers, copy `bi_stats_archive.sqlite3`
+from the computer with the longest history (its archive holds every manager's rows) into
+the new computer's ACL folder, then start ACL there. Do not copy the file while either ACL
+is running. Rows an older ACL imported from the workbook stay in the archive and are shown
+as "Saved history".
+
+A computer without a BI connection shows its saved days with the note "BI is not
+connected on this computer — showing saved days." If its archive is empty (for example a
+machine that used `FB_STATS_SOURCE=excel` and never collected BI days), it shows the
+"Connect statistics" Google sign-in screen, like a new installation. `FB_STATS_EXCEL` and
+`FB_STATS_SOURCE` in an existing `.env` are ignored and left as they are.

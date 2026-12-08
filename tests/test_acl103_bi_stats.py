@@ -1,20 +1,23 @@
-"""ACL-103: статистика из BI (MySQL) в схеме Stats-книги, с фолбэком на книгу."""
+"""ACL-103: статистика из BI (MySQL) в общей схеме статистики, с локальным архивом (ACL-3094: без книги)."""
 from __future__ import annotations
 
-from copy import deepcopy
+from contextlib import closing
 from datetime import date, datetime
 from decimal import Decimal
-import os
 from pathlib import Path
 
 import pandas as pd
 import pytest
-from openpyxl import Workbook
 
-from src.analysis_agent import bi_stats, morning_service
-from src.analysis_agent.stats_workbook import STATS_REQUIRED_COLUMNS
+from src.analysis_agent import bi_archive, bi_stats, morning_service
 from src.web import cache
 from src.web.buyer import known_cms
+
+# Колонки общей схемы статистики (раньше — схема книги, ACL-3094).
+STATS_REQUIRED_COLUMNS = [
+    "Country", "Account Alias", "Adset Name", "Ad Title",
+    "# Leads", "# FTDs", "$ Spend", "CM", "Ad Asset", "$ Net",
+]
 
 RAW_COLS = ["CM_ID", *bi_stats.COLUMN_MAP]
 
@@ -36,8 +39,8 @@ CM_MAP = {"1106": "Evgeni Sedin"}
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch, tmp_path):
     monkeypatch.setenv("BI_ARCHIVE_PATH", str(tmp_path / "archive.sqlite3"))
-    monkeypatch.setitem(morning_service._WORKBOOK_CACHE, "key", None)
-    for name in ("BI_MYSQL_HOST", "BI_MYSQL_USER", "BI_MYSQL_PASSWORD", "FB_STATS_SOURCE",
+    # BI_STATS_ALL_CMS: shared machine defaults (load_env) may set it; the map tests need it off.
+    for name in ("BI_MYSQL_HOST", "BI_MYSQL_USER", "BI_MYSQL_PASSWORD", "FB_STATS_SOURCE", "BI_STATS_ALL_CMS",
                  "BI_CURRENCY", "BI_TIMEZONE", "BI_DAY_BOUNDARY", "BI_ASSUMPTIONS_CONFIRMED",
                  "STATS_CURRENCY", "STATS_TIMEZONE", "STATS_DAY_BOUNDARY"):
         monkeypatch.delenv(name, raising=False)
@@ -109,14 +112,14 @@ def test_shipped_cm_map_keeps_added_manager_rows():
     }
 
 
-def test_bi_enabled_needs_host_user_password_and_respects_excel_override(monkeypatch):
+def test_bi_enabled_needs_host_user_password_and_ignores_excel_override(monkeypatch):
     assert not bi_stats.bi_enabled()
     monkeypatch.setenv("BI_MYSQL_PASSWORD", "x")
     assert not bi_stats.bi_enabled()  # адрес и логин не зашиты в код
     _enable_bi(monkeypatch)
     assert bi_stats.bi_enabled()
     monkeypatch.setenv("FB_STATS_SOURCE", "excel")
-    assert not bi_stats.bi_enabled()
+    assert bi_stats.bi_enabled()  # ACL-3094: переключателя на книгу больше нет
 
 
 def test_table_name_with_dot_is_one_identifier():
@@ -124,14 +127,19 @@ def test_table_name_with_dot_is_one_identifier():
     assert ref == "`BI_Export`.`UF.Export`"
 
 
-def _book(path: Path) -> Path:
-    wb = Workbook()
-    ws = wb.active
-    ws.append(STATS_REQUIRED_COLUMNS + ["Date"])
-    ws.append(["Mexico", "FacebookDoc101", "MX_AMZ_All_Image_134_HV_40_22.10", "Image 134",
-               1, 0, 4.0, "Evgeni Sedin", "Amazon", 0.0, datetime(2026, 10, 18)])
-    wb.save(path)
-    return path
+def _saved_history(days_spend) -> None:
+    """Строки, которые старая версия ACL импортировала из книги (source='workbook')."""
+    book = pd.DataFrame([
+        ["Mexico", "FacebookDoc101", "MX_AMZ_All_Image_134_HV_40_22.10", "Image 134",
+         1, 0, spend, "Evgeni Sedin", "Amazon", 0.0, day]
+        for day, spend in days_spend
+    ], columns=STATS_REQUIRED_COLUMNS + ["Date"])
+    with closing(bi_archive._connect()) as conn, conn:
+        bi_archive._insert(conn, bi_archive._rows(book, "workbook"))
+
+
+def _book() -> None:
+    _saved_history([(datetime(2026, 10, 18), 4.0)])
 
 
 def test_bi_is_read_first_when_enabled(monkeypatch, tmp_path):
@@ -139,7 +147,7 @@ def test_bi_is_read_first_when_enabled(monkeypatch, tmp_path):
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: CM_MAP)
 
-    df = morning_service._load_enriched_df(str(tmp_path / "absent.xlsx"))
+    df = morning_service._load_enriched_df()
 
     assert df.attrs["stats_source"] == "bi"
     assert df.attrs["stats_note"] is None
@@ -153,32 +161,32 @@ def test_bi_failure_shows_saved_days_with_note(monkeypatch, tmp_path):
         raise ConnectionError("timed out")
 
     monkeypatch.setattr(bi_stats, "fetch_raw", boom)
-    book = _book(tmp_path / "stats.xlsx")
+    _book()
 
-    df = morning_service._load_enriched_df(str(book))
+    df = morning_service._load_enriched_df()
 
-    # Архив пуст, книга импортирована в него — показаны её дни; Refresh повторит BI.
+    # В архиве сохранённая история — показаны её дни; Refresh повторит BI.
     assert df.attrs["stats_source"] == "archive"
     assert "BI unavailable" in df.attrs["stats_note"]
     assert df["$ Spend"].sum() == pytest.approx(4.0)
 
 
-def test_bi_failure_without_workbook_is_an_error(monkeypatch, tmp_path):
+def test_bi_failure_with_empty_archive_is_an_error(monkeypatch, tmp_path):
     _enable_bi(monkeypatch)
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: (_ for _ in ()).throw(OSError("down")))
     # FileNotFoundError: страницы показывают «нет данных», а не 500.
     with pytest.raises(FileNotFoundError, match="BI unavailable"):
-        morning_service._load_enriched_df(str(tmp_path / "absent.xlsx"))
+        morning_service._load_enriched_df()
 
 
 def test_cache_key_follows_bi_revision_without_network(monkeypatch, tmp_path):
-    book = str(_book(tmp_path / "stats.xlsx"))
-    excel_only = cache._current_key(book)
-    assert excel_only[0] == book
+    _book()
+    archive_only = cache._current_key()
+    assert archive_only[0] == "archive"
 
     _enable_bi(monkeypatch)
-    # Ревизия ещё не известна — отчёт «не готов», а не построен по книге.
-    assert cache._current_key(book) is None
+    # Ревизия ещё не известна — отчёт «не готов», а не построен по архиву.
+    assert cache._current_key() is None
 
     calls = []
     monkeypatch.setattr(bi_stats, "fetch_revision", lambda cfg=None: calls.append(1) or "2026-10-19 11:11:22|12015")
@@ -188,7 +196,7 @@ def test_cache_key_follows_bi_revision_without_network(monkeypatch, tmp_path):
     bi_stats.refresh_revision(force=True)
     assert len(calls) == 2
 
-    assert cache._current_key(book) == ("bi", "2026-10-19 11:11:22|12015", excel_only)
+    assert cache._current_key() == ("bi", "2026-10-19 11:11:22|12015")
 
 
 def test_revision_survives_network_error(monkeypatch):
@@ -201,41 +209,18 @@ def test_revision_survives_network_error(monkeypatch):
     assert bi_stats.refresh_revision(force=True) == "r1"
 
 
-def _book_two_days(path: Path) -> Path:
-    wb = Workbook()
-    ws = wb.active
-    ws.append(STATS_REQUIRED_COLUMNS + ["Date"])
-    for day, spend in ((datetime(2026, 1, 5), 7.0), (datetime(2026, 10, 18), 4.0)):
-        ws.append(["Mexico", "FacebookDoc101", "MX_AMZ_All_Image_134_HV_40_22.10", "Image 134",
-                   1, 0, spend, "Evgeni Sedin", "Amazon", 0.0, day])
-    wb.save(path)
-    return path
-
-
-def test_workbook_supplies_history_for_days_bi_does_not_have(monkeypatch, tmp_path):
+def test_saved_history_supplies_days_bi_does_not_have(monkeypatch, tmp_path):
     _enable_bi(monkeypatch)
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: CM_MAP)
-    book = _book_two_days(tmp_path / "stats.xlsx")
+    _saved_history([(datetime(2026, 1, 5), 7.0)])
 
-    df = morning_service._load_enriched_df(str(book))
+    df = morning_service._load_enriched_df()
 
     by_day = df.groupby("Date")["$ Spend"].sum().to_dict()
-    # 05.01 — только в книге; 18.10 есть в BI, книжные 4.0 за этот день отброшены.
+    # 05.01 — только в сохранённой истории; 18.10 — из BI.
     assert by_day == {pd.Timestamp("2026-01-05"): 7.0, pd.Timestamp("2026-10-18"): 12.5}
     assert df.attrs["stats_source"] == "bi"
-
-
-def test_workbook_is_read_once_per_file_version(monkeypatch, tmp_path):
-    book = str(_book_two_days(tmp_path / "stats.xlsx"))
-    calls = []
-    real = morning_service.read_stats_workbook
-    monkeypatch.setattr(morning_service, "read_stats_workbook", lambda p: calls.append(p) or real(p))
-    monkeypatch.setitem(morning_service._WORKBOOK_CACHE, "key", None)
-
-    morning_service._read_workbook_cached(book)
-    morning_service._read_workbook_cached(book)
-    assert len(calls) == 1
 
 
 ROW_DAY = lambda day, spend, code="1106": [code, day, "FacebookDoc101", "MX_AMZ_All_Image_134_HV_40_22.10",  # noqa: E731
@@ -251,10 +236,8 @@ def test_archive_keeps_days_that_left_the_bi_window(monkeypatch, tmp_path):
         _raw([ROW_DAY(date(2026, 10, 14), "9"), ROW_DAY(date(2026, 10, 15), "7")]),
     ])
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: next(windows))
-    absent = str(tmp_path / "absent.xlsx")
-
-    morning_service._read_stats_rows(absent)
-    rows, source, note = morning_service._read_stats_rows(absent)
+    morning_service._read_stats_rows()
+    rows, source, note = morning_service._read_stats_rows()
 
     by_day = rows.groupby("Date")["$ Spend"].sum().to_dict()
     assert by_day == {pd.Timestamp("2026-10-13"): 5.0, pd.Timestamp("2026-10-14"): 9.0,
@@ -263,98 +246,29 @@ def test_archive_keeps_days_that_left_the_bi_window(monkeypatch, tmp_path):
     assert set(rows["CM"]) == {"Evgeni Sedin"}
 
 
-def test_workbook_imported_once_and_never_over_bi_days(monkeypatch, tmp_path):
-    from src.analysis_agent import bi_archive
-
+def test_bi_window_replaces_saved_history_for_its_days(monkeypatch, tmp_path):
     _enable_bi(monkeypatch)
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: CM_MAP)
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
-    book = str(_book_two_days(tmp_path / "stats.xlsx"))
-    reads = []
-    real = morning_service.read_stats_workbook
-    monkeypatch.setattr(morning_service, "read_stats_workbook", lambda p: reads.append(p) or real(p))
+    _saved_history([(datetime(2026, 1, 5), 7.0), (datetime(2026, 10, 18), 99.0)])
 
-    rows, _, _ = morning_service._read_stats_rows(book)
-    morning_service._read_stats_rows(book)
+    rows, source, _ = morning_service._read_stats_rows()
 
-    assert len(reads) == 1  # та же версия файла — не перечитывается
     by_day = rows.groupby("Date")["$ Spend"].sum().to_dict()
+    # День из окна BI целиком берётся из BI; остальная история остаётся.
     assert by_day == {pd.Timestamp("2026-01-05"): 7.0, pd.Timestamp("2026-10-18"): 12.5}
+    assert source == "bi"
     assert bi_archive.archive_days() == {"bi": 1, "workbook": 1}
-
-
-@pytest.mark.parametrize("report_refresh", [None, False, True], ids=["archive", "report", "forced-report"])
-def test_replaced_workbook_with_preserved_mtime_imports_its_actual_new_rows(monkeypatch, tmp_path, report_refresh):
-    from src.analysis_agent import bi_archive
-
-    _enable_bi(monkeypatch)
-    monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: CM_MAP)
-    monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
-    book = _book_two_days(tmp_path / "stats.xlsx")
-    read_rows = lambda: morning_service._read_stats_rows(str(book))
-    if report_refresh is not None:
-        monkeypatch.setattr(cache, "_CACHE", deepcopy(cache._CACHE))
-        cache.cache_clear()
-        monkeypatch.setattr(cache, "_resolve_excel_path", lambda _p: str(book))
-        monkeypatch.setitem(bi_stats._REV, "value", "unchanged-bi-revision")
-        monkeypatch.setattr(bi_stats, "refresh_revision", lambda **kw: "unchanged-bi-revision")
-        load = morning_service.load_morning_report
-        monkeypatch.setattr(cache, "load_morning_report", lambda **kw: load(
-            excel_path=str(book), skip_gsheet=True, account_rows_cached=[], **kw))
-
-        def read_rows():
-            _, rows, _ = cache.get_cached_report(force_rebuild=report_refresh, my_cm="Evgeni Sedin")
-            return rows, rows.attrs["stats_source"], rows.attrs["stats_note"]
-
-    original_stat = book.stat()
-    reads, imports = [], []
-    read = morning_service.read_stats_workbook
-    ingest = bi_archive.ingest_workbook
-    monkeypatch.setattr(morning_service, "read_stats_workbook", lambda p: reads.append(p) or read(p))
-    monkeypatch.setattr(bi_archive, "ingest_workbook", lambda df, version: imports.append(version) or ingest(df, version))
-
-    first, _, _ = read_rows()
-    assert first.groupby("Date")["$ Spend"].sum().to_dict() == {
-        pd.Timestamp("2026-01-05"): 7.0, pd.Timestamp("2026-10-18"): 12.5,
-    }
-    original_version = bi_archive.workbook_version_seen()
-
-    wb = Workbook()
-    ws = wb.active
-    ws.append(STATS_REQUIRED_COLUMNS + ["Date"])
-    for day, spend in ((datetime(2026, 1, 5), 91.0), (datetime(2026, 1, 6), 31.0),
-                       (datetime(2026, 10, 18), 99.0)):
-        ws.append(["Mexico", "FacebookDoc101", "MX_AMZ_All_Image_134_HV_40_22.10", "Image 134",
-                   1, 0, spend, "Evgeni Sedin", "Amazon", 0.0, day])
-    wb.save(book)
-    os.utime(book, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-    assert book.stat().st_mtime_ns == original_stat.st_mtime_ns
-    assert book.stat().st_size != original_stat.st_size
-
-    replaced, source, note = read_rows()
-    expected = {pd.Timestamp("2026-01-05"): 91.0, pd.Timestamp("2026-01-06"): 31.0,
-                pd.Timestamp("2026-10-18"): 12.5}
-    assert replaced.groupby("Date")["$ Spend"].sum().to_dict() == expected
-    assert source == "bi" and note is None
-    replacement_version = morning_service._workbook_version(str(book))
-    assert replacement_version != original_version
-    assert bi_archive.workbook_version_seen() == replacement_version
-
-    unchanged, _, _ = read_rows()
-    assert unchanged.groupby("Date")["$ Spend"].sum().to_dict() == expected
-    assert len(reads) == 2 and imports == [original_version, replacement_version]
-    assert bi_archive.archive_days() == {"bi": 1, "workbook": 2}
 
 
 def test_cm_map_change_applies_to_archived_days(monkeypatch, tmp_path):
     _enable_bi(monkeypatch)
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_DAY(date(2026, 10, 13), "5", "4006")]))
-    absent = str(tmp_path / "absent.xlsx")
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: {})
-    rows, _, _ = morning_service._read_stats_rows(absent)
+    rows, _, _ = morning_service._read_stats_rows()
     assert rows.empty  # код ещё не в карте — строка не наша
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: {"4006": "Yinon Avraham"})
-    rows, _, _ = morning_service._read_stats_rows(absent)
+    rows, _, _ = morning_service._read_stats_rows()
     assert list(rows["CM"]) == ["Yinon Avraham"]
 
 
@@ -398,11 +312,11 @@ def _assert_clean(text):
 def test_bi_failure_note_and_stderr_carry_no_host_or_login(monkeypatch, tmp_path, capsys, code, message):
     _enable_secret_bi(monkeypatch)
     monkeypatch.setattr(bi_stats, "fetch_raw", _failing_fetch(code, message))
-    book = _book(tmp_path / "stats.xlsx")
+    _book()
 
-    df = morning_service._load_enriched_df(str(book))
-    # Второе чтение: архив уже есть, BI снова не отвечает — это ветка с печатью в stderr.
-    rows, _, note = morning_service._read_stats_rows(str(book))
+    df = morning_service._load_enriched_df()
+    # Второе чтение: архив есть, BI снова не отвечает — это ветка с печатью в stderr.
+    rows, _, note = morning_service._read_stats_rows()
 
     captured = capsys.readouterr()
     for text in (df.attrs["stats_note"], note, captured.err, captured.out):
@@ -420,9 +334,8 @@ def test_bi_failure_error_page_carries_no_host_or_login(monkeypatch, tmp_path, c
 
     _enable_secret_bi(monkeypatch)
     monkeypatch.setattr(bi_stats, "fetch_raw", _failing_fetch(code, message))
-    absent = str(tmp_path / "absent.xlsx")
     with pytest.raises(bi_stats.BIUnavailable) as raised:
-        morning_service._load_enriched_df(absent)
+        morning_service._load_enriched_df()
     _assert_clean(str(raised.value))
 
     def unavailable(*args, **kwargs):
@@ -441,7 +354,8 @@ def test_bi_failure_error_page_carries_no_host_or_login(monkeypatch, tmp_path, c
 def test_report_warning_for_failed_bi_has_no_host_or_login(monkeypatch, tmp_path):
     _enable_secret_bi(monkeypatch)
     monkeypatch.setattr(bi_stats, "fetch_raw", _failing_fetch(*DRIVER_MESSAGES[1]))
-    df = morning_service._load_enriched_df(str(_book(tmp_path / "stats.xlsx")))
+    _book()
+    df = morning_service._load_enriched_df()
     # load_morning_report добавляет stats_note в warnings как есть (render: report.html).
     assert df.attrs["stats_note"]
     _assert_clean(df.attrs["stats_note"])
@@ -507,8 +421,7 @@ def test_report_carries_source_info_and_warns_while_assumed(monkeypatch, tmp_pat
     monkeypatch.delenv("BI_ASSUMPTIONS_CONFIRMED", raising=False)
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: CM_MAP)
-    report, _df, warnings = morning_service.load_morning_report(
-        excel_path=str(tmp_path / "absent.xlsx"), skip_gsheet=True)
+    report, _df, warnings = morning_service.load_morning_report(skip_gsheet=True)
     assert report["source_info"]["source"] == "BI" and report["source_info"]["assumed"] is False
     assert report["source_info"]["note"] not in warnings  # ACL-2248: значения по умолчанию не предупреждение
 

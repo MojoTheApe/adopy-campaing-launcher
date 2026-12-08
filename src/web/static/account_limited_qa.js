@@ -9,7 +9,22 @@
   var BUSY_TEXT = 'A request for this account is in progress.';
   var LABEL = {accepted: 'Starting', running: 'In progress', paused: 'Needs operator action',
                succeeded: 'Done', mixed: 'Partly done', failed: 'Failed', unknown: 'Needs attention (see LP duplication)'};
-  var POLL_MS = 20000;
+  // ACL-3081: steps and timer come from lqa_progress.js (loaded before this file); without it, or
+  // when it throws, the panel works as before and polls every 15 s.
+  var POLL_MS = 15000;
+  var IDLE_POLL_MS = 60000;  // an unknown request: no progress to show, read rarely (review N1)
+  function progress() { return window.aclLqaProgress || null; }
+  function pollDelay(rec) {
+    if (rec && ACTIVE.indexOf(rec.status) < 0) return IDLE_POLL_MS;
+    var P = progress();
+    if (!P) return POLL_MS;
+    try {
+      var ms = P.nextPollDelay(Date.now());
+      if (typeof ms === 'number' && ms >= 0 && ms <= IDLE_POLL_MS) return ms;
+      console.warn('ACL-3081: lqa_progress.nextPollDelay returned', ms);
+    } catch (e) { console.warn('ACL-3081: lqa_progress.nextPollDelay failed', e); }
+    return POLL_MS;
+  }
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -21,6 +36,40 @@
     return String(label || '').trim().replace(/\s+/g, ' ').replace(/^facebook[\s:_-]*/i, '').trim().toLowerCase();
   }
   function readJson(r) { return r.json().then(function (d) { return [r.ok, d]; }); }
+  function text(v) { return typeof v === 'string' && v.trim() ? v.trim() : ''; }
+  // ACL-3100: the server keeps only Jira links to the task itself; here only https *.atlassian.net.
+  function jiraHref(url) {
+    try {
+      var u = new URL(text(url));
+      return u.protocol === 'https:' && /\.atlassian\.net$/i.test(u.hostname) ? u.href : '';
+    } catch (e) { return ''; }
+  }
+  // "Jira: MAR-1 · In Progress" — the key is a link when the server kept one.
+  function jiraLine(rec) {
+    var key = text(rec.jira_issue_key);
+    if (!key) return null;
+    var line = el('div', 'cb-lqa-jira', 'Jira: ');
+    line.setAttribute('data-lqa-jira', '');
+    var href = jiraHref(rec.jira_issue_url);
+    var name = el(href ? 'a' : 'span', null, key);
+    if (href) { name.href = href; name.target = '_blank'; name.rel = 'noopener noreferrer'; }
+    line.appendChild(name);
+    if (text(rec.jira_status)) line.appendChild(document.createTextNode(' · ' + text(rec.jira_status)));
+    return line;
+  }
+  // Source number from n8n's index; its place in the list when the index is not a whole number.
+  function sourceNo(item, rec) {
+    var n = item.index;
+    return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n + 1 : rec.result_items.indexOf(item) + 1;
+  }
+  function noReason(rec) {
+    var key = text(rec.jira_issue_key);
+    var id = String(rec.request_id || '').slice(0, 8);
+    return 'The automation did not give a reason. ' + (key
+      ? 'Check Jira task ' + key + (text(rec.jira_status) ? ' (' + text(rec.jira_status) + ')' : '') +
+        ' or ask the landing team with request ' + id + '.'
+      : 'Ask the landing team with request ' + id + '.');
+  }
 
   function init(root) {
     var panel = root.querySelector('[data-lqa]');
@@ -39,6 +88,10 @@
     var msg = panel.querySelector('[data-lqa-msg]');
     var out = panel.querySelector('[data-lqa-result]');
     var timer = null;
+    var tick = null;
+    var stepsBox = null;
+    // ACL-3081 R3: every refresh and every send answer gets a number; an older answer never repaints.
+    var seq = 0;
 
     var managersLoaded = null;
     function loadManagers() {
@@ -119,20 +172,49 @@
       return !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
     }
 
-    function showRequest(rec) {
+    // The steps of the shown request (only that one), above its status line.
+    function paintSteps(box, rec) {
+      var P = progress();
+      try {
+        return !!P && P.render(box, rec, Date.now());
+      } catch (e) {
+        console.warn('ACL-3081: lqa_progress.render failed', e);
+        box.replaceChildren(); box.hidden = true;
+        return false;
+      }
+    }
+    function showRequest(rec, withSteps) {
+      var stepped = false;
+      if (withSteps && isActive(rec) && progress()) {
+        var box = el('div', 'cb-lqa-steps');
+        box.setAttribute('data-lqa-steps', '');
+        out.appendChild(box);
+        if (paintSteps(box, rec)) { stepsBox = box; stepped = true; }
+      }
       out.appendChild(el('div', null, (LABEL[rec.status] || rec.status) + ' · ' + rec.target_domain + ' · ' + rec.country));
+      // ACL-3100: the steps already show the Jira task; without them this line does.
+      var jira = stepped ? null : jiraLine(rec);
+      if (jira) out.appendChild(jira);
       (rec.result_urls || []).forEach(function (u) {
         var a = el('a', null, u);
         a.href = /^https?:\/\//i.test(u) ? u : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
         out.appendChild(a);
       });
-      var bad = (rec.result_items || []).filter(function (i) { return i.state === 'failed'; });
-      if (bad.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + bad.map(function (i) { return '#' + (i.index + 1); }).join(', ')));
+      var bad = (Array.isArray(rec.result_items) ? rec.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
+      var plain = bad.filter(function (i) { return !text(i.error); });
+      if (plain.length) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source ' + plain.map(function (i) { return '#' + sourceNo(i, rec); }).join(', ')));
+      bad.forEach(function (i) {
+        if (text(i.error)) out.appendChild(el('div', 'cb-lqa-bad', 'Not created for source #' + sourceNo(i, rec) + ': ' + text(i.error)));
+      });
       if (rec.status === 'unknown') {
         out.appendChild(el('div', 'cb-lqa-bad', 'Not confirmed by the automation. Press "Create landing pages" again to resend it.'));
       }
-      if (rec.status === 'failed') {
-        out.appendChild(el('div', 'cb-lqa-bad', rec.error || 'The landing pages could not be created. Contact support with request ' + rec.request_id + '.'));
+      // A failure with no reason at all says where to look; per-source reasons already explain it.
+      var said = text(rec.error) || (bad.some(function (i) { return text(i.error); }) ? '' : noReason(rec));
+      if (rec.status === 'failed' && said) {
+        out.appendChild(el('div', 'cb-lqa-bad', said));
+      } else if (rec.status === 'mixed' && text(rec.error)) {
+        out.appendChild(el('div', 'cb-lqa-bad', text(rec.error)));
       }
     }
 
@@ -152,7 +234,8 @@
       done = isReady(rec) ? rec : (done || null);
       paintKeitaro(done);
       out.replaceChildren();
-      if (rec) showRequest(rec);
+      stepsBox = null;
+      if (rec) showRequest(rec, true);
       if (isActive(newest)) {
         out.appendChild(el('div', null, 'Newer request for this account:'));
         showRequest(newest);
@@ -162,6 +245,17 @@
         showRequest(done);
       }
       setBusy();
+      syncTick();
+    }
+    // One 1 s tick redraws only the steps while the shown request runs and the panel is open.
+    function stopTick() { clearInterval(tick); tick = null; }
+    function syncTick() {
+      if (!(stepsBox && !panel.hidden && root.isConnected && isActive(current))) { stopTick(); return; }
+      if (tick) return;
+      tick = setInterval(function () {
+        if (!stepsBox || panel.hidden || !root.isConnected || !isActive(current)) { stopTick(); return; }
+        if (!paintSteps(stepsBox, current)) { stepsBox = null; stopTick(); }
+      }, 1000);
     }
     function setBusy() {
       var busy = isActive(current) || isActive(newest);
@@ -174,13 +268,34 @@
     // Последний запрос этого аккаунта: опрос идёт, пока он не завершён и панель открыта.
     function schedule(rec) {
       clearTimeout(timer);
-      if (rec && TERMINAL.indexOf(rec.status) < 0 && !panel.hidden) timer = setTimeout(refresh, POLL_MS);
+      // ACL-3081 R4: a block the lazy builder replaced (detached) stops polling.
+      if (rec && TERMINAL.indexOf(rec.status) < 0 && !panel.hidden && root.isConnected) {
+        timer = setTimeout(refresh, pollDelay(rec));
+      }
+    }
+    // After a failed read: keep the rhythm of whichever shown request still runs (an unknown
+    // original next to a running newer request polls at the running pace).
+    function scheduleShown() { schedule(isActive(newest) ? newest : current); }
+    // ACL-3081 review F1: a failed list read says so in the steps instead of ticking on as if
+    // the automation answered; the next good read paints the fresh row without the mark.
+    function markUnread(text) {
+      if (!isActive(current)) return;
+      current = Object.assign({}, current, {status_error: text});
+      if (stepsBox && !paintSteps(stepsBox, current)) stepsBox = null;
+      syncTick();
     }
     function refresh() {
       clearTimeout(timer);
+      if (!root.isConnected) { stopTick(); return Promise.resolve(); }
+      var mySeq = ++seq;
       return fetch('/api/limited-qa/requests').then(readJson).then(function (x) {
+        if (mySeq !== seq) return;
         // A failed read keeps polling the shown request instead of leaving the button disabled (N3).
-        if (!x[0]) { say(x[1].error || 'LP duplication is unavailable.', true); schedule(current); return; }
+        if (!x[0]) {
+          say(x[1].error || 'LP duplication is unavailable.', true);
+          markUnread(x[1].error || 'The request list could not be read.');
+          scheduleShown(); return;
+        }
         // Сервер отдаёт новые сверху.
         var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
         var focused = focusId ? mine.filter(function (r) { return r.request_id === focusId; })[0] : null;
@@ -194,16 +309,28 @@
         if (!pollRec && !pollNewest) { paint(rec, done, latest); return; }
         function status(r) {
           // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
+          // A failed read keeps the last known row, marked so the steps say the status is unavailable.
           return fetch('/api/limited-qa/requests/' + encodeURIComponent(r.request_id)).then(readJson)
-            .then(function (y) { return y[0] ? y[1] : r; }, function () { return r; });
+            .then(function (y) {
+              return y[0] ? y[1] : Object.assign({}, r, {status_error: (y[1] && y[1].error) || 'The automation status could not be read.'});
+            }, function (e) {
+              console.warn('ACL-3081: Limited_QA status read failed', e);
+              return Object.assign({}, r, {status_error: 'The automation status could not be read.'});
+            });
         }
         return Promise.all([pollRec ? status(rec) : rec, pollNewest ? status(latest) : latest])
           .then(function (fresh) {
+            if (mySeq !== seq) return;
             paint(fresh[0], done, fresh[1]);
             schedule(pollRec ? fresh[0] : fresh[1]);
             if (pollRec && isActive(fresh[1])) schedule(fresh[1]);
           });
-      }).catch(function () { schedule(current); });
+      }).catch(function (e) {
+        if (mySeq !== seq) return;
+        console.warn('ACL-3081: Limited_QA refresh failed', e);
+        markUnread('The request list could not be read.');
+        scheduleShown();
+      });
     }
 
     function open() {
@@ -222,7 +349,8 @@
       refresh();
     }
 
-    function close() { clearTimeout(timer); focusId = null; panel.hidden = true; }
+    // Closing stops the poll and the tick; answers still on their way are ignored.
+    function close() { clearTimeout(timer); stopTick(); seq++; focusId = null; panel.hidden = true; }
 
     go.addEventListener('click', function () {
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -245,13 +373,21 @@
               else say('Already sent — continuing with request ' + ref + '.');
               focusId = x[1].request_id || null;
             } else { focusId = null; say('Request sent.'); }
-            sending = false; paint(x[1]); schedule(x[1]);
-            if (!isReady(x[1])) refresh();
+            seq++;  // an older refresh still on its way must not repaint over this answer
+            sending = false;
+            try {
+              paint(x[1]); schedule(x[1]);
+              if (!isReady(x[1])) refresh();
+            } catch (e) {
+              // The request was sent: a drawing error must not turn that into "Could not send".
+              console.warn('ACL-3081: painting the sent request failed', e);
+              schedule(x[1]);
+            }
           }
           else if (x[1].busy) { say(BUSY_TEXT); refresh(); }  // the same text setBusy clears (N2)
           else say(x[1].error || 'Could not send the request.', true);
         })
-        .catch(function () { say('Could not send the request.', true); })
+        .catch(function (e) { console.warn('Limited_QA send failed', e); say('Could not send the request.', true); })
         .then(function () { sending = false; setBusy(); });
     });
     openBtn.addEventListener('click', function () { if (panel.hidden) open(); else close(); });

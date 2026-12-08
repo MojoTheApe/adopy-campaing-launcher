@@ -436,7 +436,7 @@ def test_the_row_says_which_spend_its_country_split_explains():
     assert 'class="amap-live' not in row and 'class="amap-list"' in row
     head = row[row.index("<thead>"):row.index("</thead>")]
     for sources, description in [(None, "the selected statistics"),
-            (["workbook"], "the Stats workbook"), (["bi"], "the BI data"),
+            (["workbook"], "the saved history"), (["bi"], "the BI data"),
             (["bi", "workbook"], "the selected source data")]:
         info = bi_compare.provenance(frame=pd.DataFrame({"_stats_source": sources})) if sources else None
         shown = templates.env.from_string(head).render(amap={"source_info": info})
