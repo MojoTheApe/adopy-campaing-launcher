@@ -398,3 +398,51 @@ def test_write_policy_refuses_an_unlabelled_file_and_three_files(tmp_path):
     out = _node_matrix([("acl3080_no_labels", no_labels, False, False, ""), ("acl3080_three", three, False, False, "")])
     assert out["acl3080_no_labels"].get("error") == "write_refused"
     assert out["acl3080_three"].get("error") == "write_refused"
+
+
+# ───────────────────────── ACL-3114: the owner's exact shape (G1) ─────────────────────────
+
+def test_owner_case_ad4_several_primary_texts_inherited_headline_video(tmp_path):
+    """ACL-3114 (CO, 08.12): 4 Library ads on Website; Ad 4 is a video with several primary texts and no headline of
+    its own (it inherits Ad 1's, ACL-2406), no Stories / Reels file. Was refused as `texts_dynamic`; now Ad 4 alone
+    goes as the one-file labelled feed and the ad set is not Dynamic Creative."""
+    d = _draft(tmp_path, ads=4, video=True)          # the last ad (Ad 4) is the video
+    ads = d.ad_sets[0].ads
+    ads[0].ad_title = "H"
+    ads[3].ad_title = ""
+    ads[3].text_variants = [{"name": f"T{i}", "body": f"B{i}", "headline": "", "description": ""} for i in (2, 3)]
+    meta = FakeMeta()
+    meta.next_id = 100000  # numeric-ID contract of asset-feed videos
+    out, _ = _run(meta, d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    adset, = _objs(meta, "adset")
+    assert "is_dynamic_creative" not in adset
+    assert len(_objs(meta, "ad")) == 4
+    creatives = _objs(meta, "creative")
+    feeds = [c["asset_feed_spec"] for c in creatives if "asset_feed_spec" in c]
+    assert len(feeds) == 1 and len([c for c in creatives if "object_story_spec" in c and "asset_feed_spec" not in c]) == 3
+    fs = feeds[0]
+    assert fs["optimization_type"] == "PLACEMENT" and fs["ad_formats"] == ["SINGLE_VIDEO"]
+    vmain, vvert = wp.instant_labels("videos")
+    assert len(fs["videos"]) == 1 and _labels(fs["videos"][0]) == [vmain, vvert]
+    assert sorted(b["text"] for b in fs["bodies"]) == ["B2", "B3", "Body 3"]
+    tmain, tvert = wp.instant_labels("titles")
+    assert [(t["text"], _labels(t)) for t in fs["titles"]] == [("H", [tmain, tvert])]
+
+    # The page agrees: the same campaign gives no error on Check plan.
+    from tests.test_acl1819_preflight import _harness
+
+    def ad(n, bodies, headline, **kw):
+        return {"name": f"A{n}", "file": f"{1000 + n}_img.png", "body": bodies[0], "bodies": bodies,
+                "headline": headline, "headlines": [headline] if headline else [], "cta": "LEARN_MORE", **kw}
+
+    inp = {"objective": "leads", "link": "https://example.invalid/l?utm_source=x", "country": "CO", "budget": 20,
+           "ad_sets": [{"name": "S", "destination": "website", "age_min": 25, "age_max": 55, "ads": [
+               ad(0, ["Body 0"], "H"),
+               ad(1, ["Body 1"], "H", shared_headline=True),
+               ad(2, ["Body 2"], "H", shared_headline=True),
+               ad(3, ["Body 3", "B2", "B3"], "H", shared_headline=True, file="1003_clip.mp4")]}]}
+    verdicts = pf.evaluate_client(inp)
+    assert not [v for v in verdicts if v["status"] == "error"], verdicts
+    assert {v["rule"]: v for v in verdicts}["texts_stories_first"]["ads"] == [4]
+    assert _harness("--evaluate", {"owner": inp})["owner"] == verdicts
