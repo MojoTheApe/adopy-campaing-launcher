@@ -58,6 +58,8 @@ class Fake(Panel):
         self.domains = DOMAINS
         self.domains_status = 200
         self.domain_calls = []
+        self.hold_domains = None      # predicate(requester) -> keep this answer for later
+        self.held_domains = []
         self.linked = []
 
     def route(self, r):
@@ -74,6 +76,9 @@ class Fake(Panel):
         if "/api/keitaro/domains" in url:
             who = (query.get("requester_id") or [""])[0]
             self.domain_calls.append((who, (query.get("all") or [""])[0]))
+            if self.hold_domains and self.hold_domains(who):
+                self.held_domains.append(r)
+                return
             if self.domains_status != 200:
                 return r.fulfill(status=self.domains_status, content_type="application/json",
                                  body=json.dumps({"error": "Keitaro is unreachable (ConnectTimeout)."}))
@@ -506,5 +511,174 @@ def test_two_blocks_have_distinct_datalists():
         page.locator("#a").get_by_role("button", name="Generate").click()
         _settle(page, "document.querySelectorAll('#a [data-keitaro-domains] option').length === 1")
         assert page.evaluate("document.querySelectorAll('#b [data-keitaro-domains] option').length") == 0
+        assert not errors, errors
+        browser.close()
+
+
+# ── review fixes (silent-failure-hunter) ──
+
+def test_failed_domains_load_is_asked_again():
+    """A Keitaro hiccup on the list is not final: pressing Create retries, and so does reopening."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    fake.domains_status = 502
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, f"{KT_MSG}.includes('Keitaro is unreachable')")
+        fake.domains_status = 200
+        page.fill("[data-keitaro-domain]", "tkr.lions.example")
+        _go(page)
+        _settle(page, f"{KT_MSG} === 'The tracking domains could not be loaded. Trying again…'")
+        _ready_list(page)
+        assert fake.linked == []
+        _go(page)
+        page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
+        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "4", "requester_id": "1101"}]
+        assert not errors, errors
+        browser.close()
+
+
+def test_failed_domains_load_retries_on_reopen():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    fake.domains_status = 502
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, f"{KT_MSG}.includes('Keitaro is unreachable')")
+        fake.domains_status = 200
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        _ready_list(page)
+        assert page.locator("[data-keitaro-manager]").input_value() == "1101"
+        assert not errors, errors
+        browser.close()
+
+
+def test_managers_failure_without_record_requester_says_how_to_retry():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**{**READY, "requester_id": ""})])
+    fake.managers_status = 500
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, f"{KT_MSG} === 'Could not load the Keitaro managers. (boom) Reopen the panel to retry.'")
+        assert fake.domain_calls == []
+        fake.managers_status = 200
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        _settle(page, "document.querySelector('[data-keitaro-manager]').value === '1101'")
+        _ready_list(page)
+        assert page.evaluate(KT_MSG) == ""
+        assert fake.managers_calls == ["", ""]
+        assert not errors, errors
+        browser.close()
+
+
+def test_inputs_are_locked_while_the_link_is_created():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    held = []
+    real = fake.route
+
+    def route(r):
+        if r.request.url.endswith("/tracking-link") and not held:
+            held.append(r)
+            return
+        return real(r)
+
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, route, scripts=PROD)
+        _open(page)
+        _ready_list(page)
+        page.fill("[data-keitaro-domain]", "tkr.lions.example")
+        _go(page)
+        _settle(page, f"{KT_MSG} === 'Creating…'")
+        for sel in ("[data-keitaro-manager]", "[data-keitaro-domain]", "[data-keitaro-brand]", "[data-keitaro-go]"):
+            assert page.locator(sel).is_disabled(), sel
+        held[0].fulfill(status=502, content_type="application/json", body=json.dumps({"error": "Keitaro said no."}))
+        _settle(page, f"{KT_MSG} === 'Keitaro said no.'")
+        for sel in ("[data-keitaro-manager]", "[data-keitaro-domain]", "[data-keitaro-brand]", "[data-keitaro-go]"):
+            assert page.locator(sel).is_enabled(), sel
+        assert not errors, errors
+        browser.close()
+
+
+def test_page_without_the_new_keitaro_markup_still_generates():
+    """Version skew: a block without the datalist turns only the Keitaro step off; Generate still sends."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([])
+    fake.posted = _run(status="running")
+    sent = []
+    real = fake.route
+
+    def route(r):
+        if r.request.url.endswith("/api/limited-qa/requests") and r.request.method == "POST":
+            sent.append(json.loads(r.request.post_data))
+        return real(r)
+
+    row = ROW.replace("<datalist data-keitaro-domains></datalist>", "")
+    assert row != ROW
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, route, scripts=PROD, body=f"<div>{row}</div>")
+        page.get_by_role("button", name="Generate").click()
+        page.wait_for_function("document.querySelector('[data-lqa-urls]').value !== ''")
+        page.click("[data-lqa-go]")
+        page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
+        assert len(sent) == 1
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("late", ["list", "error"])
+def test_late_domains_answer_for_previous_manager_is_ignored(late):
+    """R7, domains half: a slow list of the previous manager neither replaces nor clears the current one."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    fake.hold_domains = lambda who: who == "1101"
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, "document.querySelector('[data-keitaro-manager]').value === '1101'")
+        for _ in range(100):
+            if fake.held_domains:
+                break
+            page.wait_for_timeout(20)
+        page.select_option("[data-keitaro-manager]", "1005")
+        _settle(page, f"{OPTIONS}[0] === 'tkr.wolves.example'")
+        held = fake.held_domains.pop()
+        if late == "list":
+            held.fulfill(content_type="application/json",
+                         body=json.dumps({"domains": [{"id": 99, "name": "late.example", "group": "Lions", "own": True}]}))
+        else:
+            held.fulfill(status=502, content_type="application/json", body=json.dumps({"error": "late failure"}))
+        page.wait_for_timeout(300)
+        assert page.evaluate(OPTIONS) == ["tkr.wolves.example", "tkr.lions.example"]
+        assert "Could not load" not in page.evaluate(KT_MSG) and "late failure" not in page.evaluate(KT_MSG)
+        page.fill("[data-keitaro-domain]", "late.example")
+        assert page.evaluate(NOTE) == "No active Keitaro domain named late.example"
+        _go(page)
+        _settle(page, f"{KT_MSG} === 'No active Keitaro domain named late.example.'")
+        assert fake.linked == []
+        assert not errors, errors
+        browser.close()
+
+
+def test_empty_domains_list_keeps_box_editable_and_generate_enabled():
+    """R10, empty half."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    fake.domains = {"1101": []}
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, f"{KT_MSG} === 'No active tracking domains.'")
+        assert page.locator("[data-keitaro-domain]").is_editable()
+        assert page.locator("[data-lqa-go]").is_enabled()
+        page.fill("[data-keitaro-domain]", "tkr.lions.example")
+        _go(page)
+        _settle(page, f"{KT_MSG} === 'No active tracking domains.'")
+        assert fake.linked == [] and fake.domain_calls == [("1101", "1")]
         assert not errors, errors
         browser.close()

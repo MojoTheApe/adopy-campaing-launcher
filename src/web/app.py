@@ -1974,7 +1974,7 @@ def keitaro_managers(requester_id: str = "") -> JSONResponse:
     try:
         logged_as = get_selected_cm()
     except Exception as exc:  # noqa: BLE001 — the list still works; the browser falls back to the requester
-        _lqa_log.warning("ACL-3111: Logged as could not be read for the Keitaro managers (%s)", type(exc).__name__)
+        _lqa_log.warning("ACL-3111: Logged as could not be read for the Keitaro managers (%s)", exc, exc_info=True)
         logged_as = ""
     return JSONResponse({"managers": _keitaro.managers(), "logged_as": _keitaro.code_for(logged_as),
                          "requester": _keitaro.code_for(requester_id)})

@@ -284,3 +284,13 @@ def test_generate_with_1106_still_sends(monkeypatch, tmp_path):
     assert created.status_code == 202
     assert stub.submissions[0]["requester_id"] == BACKEND_1106
     assert BACKEND_1106 in limited_qa.REQUESTER_IDS.values()
+
+
+def test_unsaved_link_without_any_known_manager_is_named_by_campaign(config, calls):
+    """An in-memory link from before this change whose record requester has no Keitaro code."""
+    made, _raw = calls
+    _record(requester_id=BACKEND_1106)
+    limited_qa._KEITARO_UNSAVED[RID] = {**LINK, "name": "Unsaved"}
+    with pytest.raises(keitaro.ValidationError, match="Campaign 2 was already created.*manager is unknown"):
+        limited_qa.create_tracking_link(RID, "Ecopetrol", "230", "1101")
+    assert made == [] and RID in limited_qa._KEITARO_UNSAVED

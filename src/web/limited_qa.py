@@ -736,6 +736,11 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_
         if link is not None:
             # R3: a link Keitaro already made is saved only under the manager it was made for
             owner = str(link.get("requester_id") or keitaro.code_for(record.get("requester_id")))
+            if not owner:
+                _LOG.warning("ACL-3111: unsaved Keitaro link of request %s has no manager", rid)
+                raise keitaro.ValidationError(
+                    f"Campaign {link.get('campaign_id')} was already created in Keitaro ({link.get('tracking_url')}) "
+                    "but its manager is unknown. Save it in Keitaro by hand or restart ACL.")
             if owner != m["id"]:
                 known = keitaro.MANAGERS.get(owner) or {}
                 shown = str(link.get("manager") or known.get("name") or owner or "another manager")

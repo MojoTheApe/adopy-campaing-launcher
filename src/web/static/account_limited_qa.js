@@ -12,8 +12,8 @@
   // ACL-3081: steps and timer come from lqa_progress.js (loaded before this file); without it, or
   // when it throws, the panel works as before and polls every 15 s.
   var POLL_MS = 15000;
-  var IDLE_POLL_MS = 60000;
-  var listSeq = 0;  // ACL-3111: unique datalist ids across account blocks  // an unknown request: no progress to show, read rarely (review N1)
+  var IDLE_POLL_MS = 60000;  // an unknown request: no progress to show, read rarely (review N1)
+  var listSeq = 0;  // ACL-3111: unique datalist ids across account blocks
   function progress() { return window.aclLqaProgress || null; }
   function pollDelay(rec) {
     if (rec && ACTIVE.indexOf(rec.status) < 0) return IDLE_POLL_MS;
@@ -125,13 +125,18 @@
     var domainsFor = null;
     var assetDefault = '';
     // ACL-3111: each block gets its own datalist id, so two accounts never share a suggestion list.
-    ktList.id = 'kt-domains-' + (++listSeq);
-    ktDomain.setAttribute('list', ktList.id);
+    // A page without the new Keitaro markup (version skew) keeps Generate; only the Keitaro step is off.
+    var ktOn = !!(kt && ktBrand && ktManager && ktDomain && ktList && ktDomainNote && ktGo && ktMsg && ktOut);
+    if (!ktOn) console.warn('ACL-3111: the Keitaro block is incomplete; the tracking link step is off');
+    else { ktList.id = 'kt-domains-' + (++listSeq); ktDomain.setAttribute('list', ktList.id); }
     var managersFor = null;   // request id whose managers are loaded or loading (B5, R7)
+    var failedFor = null;     // request id whose managers list failed: a retry keeps the fallback list
     var managersOk = false;   // the managers list loaded for that record
+    var managersSettled = false;  // the managers answer (or its failure) arrived for that record
     var ktProblem = '';       // the managers failure, kept in front of later list messages
     var ktFallback = '';      // the record's requester, used only when the managers list failed (B4)
     var ktDomains = [];       // [{id, name, group, own}] of the manager in domainsFor
+    var domainsReady = false; // the list for domainsFor has arrived (it may be empty)
 
     function ktSay(text, bad) { ktMsg.textContent = text || ''; ktMsg.classList.toggle('cb-lqa-bad', !!bad); }
     function ktSayList(text, bad) {
@@ -158,7 +163,7 @@
       ktDomainNote.classList.toggle('cb-lqa-bad', bad);
     }
     function clearDomains() {
-      domainsFor = null; ktDomains = [];
+      domainsFor = null; ktDomains = []; domainsReady = false;
       ktList.replaceChildren();
       paintDomainNote();
     }
@@ -177,6 +182,7 @@
             return {id: d.id, name: domainKey(d.name), group: text(d.group), own: d.own !== false};
           });
         // the server sends the manager's team first; keep that even from an older server
+        domainsReady = true;
         ktDomains = rows.filter(function (d) { return d.own; }).concat(rows.filter(function (d) { return !d.own; }));
         ktDomains.forEach(function (d) {
           var o = el('option');
@@ -186,8 +192,9 @@
         });
         ktSayList(ktDomains.length ? '' : 'No active tracking domains.', !ktDomains.length);
         paintDomainNote();
-      }).catch(function () {
+      }).catch(function (e) {
         if (domainsFor !== code) return;
+        console.warn('ACL-3111: Keitaro tracking domains failed', e);
         domainsFor = null; ktSayList('Could not load the tracking domains.', true);
       });
     }
@@ -196,22 +203,33 @@
       var code = ktCode();
       if (code) { ktSayList(''); loadDomains(code); return; }
       clearDomains();
-      ktSayList(managersOk ? 'Choose a Campaign Manager.' : '', managersOk);
+      if (managersOk) ktSay('Choose a Campaign Manager.', true);
+      else if (managersSettled) ktSay(ktProblem + ' Reopen the panel to retry.', true);
     }
 
     // The managers list is asked once per shown record; later paints never touch the choice (B5).
     function loadKeitaroManagers(rec) {
       var rid = rec.request_id;
       if (managersFor === rid) return;
-      managersFor = rid; managersOk = false; ktProblem = '';
+      var retry = failedFor === rid;
+      managersFor = rid; failedFor = null; managersOk = false; managersSettled = retry;
       ktFallback = text(rec.requester_id);
-      while (ktManager.options.length > 1) ktManager.remove(1);
-      ktManager.value = '';
-      clearDomains();
+      if (!retry) {
+        ktProblem = '';
+        while (ktManager.options.length > 1) ktManager.remove(1);
+        ktManager.value = '';
+        clearDomains();
+      }
       fetch('/api/keitaro/managers?requester_id=' + encodeURIComponent(ktFallback)).then(readJson).then(function (x) {
         if (managersFor !== rid) return;  // R7: an answer for a record no longer shown
         var list = x[0] && x[1] && Array.isArray(x[1].managers) ? x[1].managers : null;
-        if (!list) throw new Error('no managers');
+        if (!list) {
+          var why = new Error('no managers');
+          why.detail = x[1] && typeof x[1].error === 'string' ? text(x[1].error).slice(0, 200) : '';
+          throw why;
+        }
+        while (ktManager.options.length > 1) ktManager.remove(1);
+        ktProblem = '';
         list.forEach(function (m) {
           var code = m && m.id != null ? String(m.id) : '';
           if (!code) return;
@@ -221,21 +239,26 @@
           ktManager.appendChild(o);
         });
         var codes = list.map(function (m) { return m && m.id != null ? String(m.id) : ''; });
-        managersOk = true;
+        managersOk = true; managersSettled = true;
         ktManager.value = [x[1].logged_as, x[1].requester].filter(function (c) {
           return c && codes.indexOf(String(c)) >= 0;
         }).map(String)[0] || '';
         managerChanged();
       }).catch(function (e) {
         if (managersFor !== rid) return;
-        if (e && e.message !== 'no managers') console.warn('ACL-3111: Keitaro managers failed', e);
-        managersOk = false;
-        ktProblem = 'Could not load the Keitaro managers.';
+        console.warn('ACL-3111: Keitaro managers failed', e);
+        managersOk = false; managersSettled = true;
+        ktProblem = 'Could not load the Keitaro managers.' + (e && e.detail ? ' (' + e.detail + ')' : '');
         managerChanged();
+        managersFor = null;  // the next paint (a poll or reopening the panel) asks again
+        failedFor = rid;
       });
     }
 
+    function ktBusy(on) { ktBrand.disabled = ktManager.disabled = ktDomain.disabled = ktGo.disabled = on; }
+
     function paintKeitaro(rec) {
+      if (!ktOn) return;
       var ready = !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
       if (!ktRecord || !rec || ktRecord.request_id !== rec.request_id) ktSay('');
       ktRecord = ready ? rec : null;
@@ -243,7 +266,7 @@
       ktOut.replaceChildren();
       if (!ready) return;
       var done = rec.keitaro;
-      ktBrand.disabled = ktManager.disabled = ktDomain.disabled = ktGo.disabled = !!done;
+      ktBusy(!!done);
       if (done) {
         var a = el('a', null, done.tracking_url);
         a.href = /^https:\/\//i.test(done.tracking_url) ? done.tracking_url : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
@@ -254,34 +277,42 @@
       }
       if (!ktBrand.value) ktBrand.value = assetDefault;
       loadKeitaroManagers(rec);
+      if (managersSettled && !domainsFor) loadDomains(ktCode());  // a failed list load is asked again
     }
 
-    ktManager.addEventListener('change', managerChanged);
-    ktDomain.addEventListener('input', paintDomainNote);
+    if (ktOn) {
+      ktManager.addEventListener('change', managerChanged);
+      ktDomain.addEventListener('input', paintDomainNote);
+    }
 
-    ktGo.addEventListener('click', function () {
+    if (ktOn) ktGo.addEventListener('click', function () {
       if (!ktRecord) return;
       if (managersOk && !ktManager.value) { ktSay('Choose a Campaign Manager.', true); return; }
       if (!ktBrand.value.trim() || !ktDomain.value.trim()) { ktSay('Enter the asset and choose a tracking domain.', true); return; }
       var match = resolveDomain(ktDomain.value);
       if (!match) {
         paintDomainNote();
-        ktSay(domainsFor && ktDomains.length ? 'No active Keitaro domain named ' + domainKey(ktDomain.value) + '.'
-          : 'The tracking domains are not loaded yet.', true);
+        if (domainsFor && ktDomains.length) ktSay('No active Keitaro domain named ' + domainKey(ktDomain.value) + '.', true);
+        else if (domainsReady) ktSay('No active tracking domains.', true);
+        else if (domainsFor) ktSay('The tracking domains are still loading.', true);
+        else { ktSay('The tracking domains could not be loaded. Trying again…', true); loadDomains(ktCode()); }
         return;
       }
       var body = {brand: ktBrand.value, domain_id: String(match.id)};
       if (ktManager.value) body.requester_id = ktManager.value;  // otherwise the server uses the record's (B4)
-      ktGo.disabled = true; ktSay('Creating…');
+      ktBusy(true); ktSay('Creating…');
       fetch('/api/limited-qa/requests/' + encodeURIComponent(ktRecord.request_id) + '/tracking-link', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body)})
         .then(readJson)
         .then(function (x) {
           if (x[0]) { ktSay('Tracking link created.'); paintKeitaro(x[1]); }
-          else { ktSay(x[1].error || 'Could not create the tracking link.', true); ktGo.disabled = false; }
+          else { ktSay(x[1].error || 'Could not create the tracking link.', true); ktBusy(false); }
         })
-        .catch(function () { ktSay('Could not create the tracking link.', true); ktGo.disabled = false; });
+        .catch(function (e) {
+          console.warn('ACL-3111: tracking link request failed', e);
+          ktSay('Could not create the tracking link.', true); ktBusy(false);
+        });
     });
 
     function isReady(rec) {
@@ -348,7 +379,8 @@
       current = rec;
       newest = latest && rec && latest.request_id !== rec.request_id ? latest : null;
       done = isReady(rec) ? rec : (done || null);
-      paintKeitaro(done);
+      // ACL-3111: the Keitaro step never stops the request lines and the Generate button
+      try { paintKeitaro(done); } catch (e) { console.warn('ACL-3111: painting the Keitaro step failed', e); }
       out.replaceChildren();
       stepsBox = null;
       if (rec) showRequest(rec, true);

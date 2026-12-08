@@ -236,6 +236,7 @@ def test_create_link_accepts_other_group_domain_and_refuses_admin_or_inactive(mo
     out = k.create_tracking_link("1101", "LATAM", "Name", "https://lp.example/a", "Doc533", 2)  # a Tigers domain
     assert out["tracking_url"] == "https://b.tigers.example/AbCd1234"
     assert [c[1] for c in calls].count("/domains") == 1
+    assert [c for c in calls if c[1] == "/domains"] == [("GET", "/domains")]  # ACL never creates domains
     for bad in (admin_id, 7, 8, 99):
         calls.clear()
         with pytest.raises(k.ValidationError, match="not an active Keitaro domain"):
