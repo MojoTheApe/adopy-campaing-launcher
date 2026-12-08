@@ -5752,6 +5752,7 @@ function dashRefreshUpdateCheck() {
       {# Landings row (ACL-2852): pick up to 3 landings from JCloudFront for this account #}
       <div class="cb-preflight-row cb-landings" data-landings-account="{{ acc_label | e }}"
            data-landings-country="{{ c.country | e }}" data-landings-domain="{{ (pf.domain or '') | e }}"
+           data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
            data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}">
         <span class="cb-preflight-label">Landings</span>
         <div class="cb-preflight-val cb-landings-val">

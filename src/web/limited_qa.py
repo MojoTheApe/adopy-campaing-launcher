@@ -421,6 +421,43 @@ def _expire_unsent(row: dict[str, Any], now: datetime | None = None) -> dict[str
             "error": row.get("error") or "The automation did not confirm this request. Press Retry to send it again."}
 
 
+def history_account_key(value: Any) -> str:
+    """ACL-3112 (B1): one key for a builder label and a history row of the same account.
+
+    The BI name casefolded: ``FacebookMKTOBFM034`` and ``KLD_BFM_034`` give ``mktobfm034``,
+    ``FacebookDoc1 - X`` and ``Doc1 - X`` give one key, ``Main 2`` never meets ``Main``.
+    ``""`` for an empty or invalid label. Never raises."""
+    try:
+        return (n8n_account_name(_normalize_account(value)) or "").casefold()
+    except Exception:  # noqa: BLE001 — a bad label only has no key
+        return ""
+
+
+#: ACL-3112: only a target that worked is suggested again; a failed typo never is (R5).
+_SUCCESSFUL = ("succeeded", "mixed")
+
+
+def last_targets() -> dict[str, str]:
+    """ACL-3112: ``history_account_key`` -> the newest successful target domain on this machine.
+
+    Runs inside every builder render (R1): it reads the history without the machine lock
+    (the writer replaces the file atomically) and never raises; any problem gives ``{}``."""
+    try:
+        rows = [row for row in _load_unlocked()
+                if row.get("status") in _SUCCESSFUL and isinstance(row.get("target_domain"), str)
+                and row["target_domain"].strip()]
+        rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        targets: dict[str, str] = {}
+        for row in rows:
+            key = history_account_key(row.get("facebook_account"))
+            if key and key not in targets:
+                targets[key] = row["target_domain"].strip().lower()
+        return targets
+    except Exception:  # noqa: BLE001 — the fallback is optional; the builder must render
+        _LOG.warning("ACL-3112: the Limited_QA history could not be read for the domain fallback", exc_info=True)
+        return {}
+
+
 def list_requests() -> list[dict[str, Any]]:
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
