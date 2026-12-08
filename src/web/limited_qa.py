@@ -384,16 +384,21 @@ def _history_path() -> Path:
     return Path(get_local_config_dir()) / _HISTORY_NAME
 
 
-def _load_unlocked() -> list[dict[str, Any]]:
+def _load_unlocked(*, warn: bool = False) -> list[dict[str, Any]]:
+    """``warn`` (ACL-3112): log an unreadable or broken history instead of returning ``[]`` silently."""
     try:
         payload = json.loads(_history_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
+        if warn:
+            _LOG.warning("ACL-3112: the Limited_QA history %s could not be read", _history_path(), exc_info=True)
         return []
     rows = payload.get("requests") if isinstance(payload, dict) else None
     # ACL-3081: ``{"requests": 5}`` (any non-list) is a broken history, not a crash of every reader.
     if not isinstance(rows, list):
+        if warn:
+            _LOG.warning("ACL-3112: the Limited_QA history %s has no request list", _history_path())
         return []
     return [row for row in rows if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 
@@ -429,7 +434,10 @@ def history_account_key(value: Any) -> str:
     ``""`` for an empty or invalid label. Never raises."""
     try:
         return (n8n_account_name(_normalize_account(value)) or "").casefold()
-    except Exception:  # noqa: BLE001 — a bad label only has no key
+    except LimitedQaValidationError:  # an empty or overlong label only has no key
+        return ""
+    except Exception:  # noqa: BLE001 — never break the builder, but say why the fallback is off
+        _LOG.warning("ACL-3112: no history key for an account label", exc_info=True)
         return ""
 
 
@@ -443,7 +451,7 @@ def last_targets() -> dict[str, str]:
     Runs inside every builder render (R1): it reads the history without the machine lock
     (the writer replaces the file atomically) and never raises; any problem gives ``{}``."""
     try:
-        rows = [row for row in _load_unlocked()
+        rows = [row for row in _load_unlocked(warn=True)
                 if row.get("status") in _SUCCESSFUL and isinstance(row.get("target_domain"), str)
                 and row["target_domain"].strip()]
         rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)

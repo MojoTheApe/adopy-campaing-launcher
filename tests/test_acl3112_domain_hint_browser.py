@@ -49,12 +49,13 @@ def _row(domain="", source=""):
 class Fake(Panel):
     """No requests yet; the account's landings are `sources`; records sends and domain saves."""
 
-    def __init__(self, sources=("https://lp.example/a",), save_ok=True):
+    def __init__(self, sources=("https://lp.example/a",), save_ok=True, status="running", reject=False):
         super().__init__([])
         self.sources = list(sources)
-        self.posted = _run(status="running")
+        self.posted = _run(status=status)
         self.sent, self.saved = [], []
         self.save_ok = save_ok
+        self.reject = reject
 
     def route(self, r):
         url, method = r.request.url, r.request.method
@@ -63,10 +64,15 @@ class Fake(Panel):
                 {"ok": True, "landings": [{"id": i, "url": u, "asset": ""} for i, u in enumerate(self.sources)]}))
         if url.endswith("/api/account-domain"):
             self.saved.append(r.request.post_data)
+            if self.save_ok is None:
+                return r.fulfill(status=500, content_type="text/html", body="<h1>Internal Server Error</h1>")
             return r.fulfill(content_type="application/json",
                              body=json.dumps({"ok": self.save_ok, "domain": "x"}))
         if url.endswith("/api/limited-qa/requests") and method == "POST":
             self.sent.append(json.loads(r.request.post_data))
+            if self.reject:
+                return r.fulfill(status=400, content_type="application/json",
+                                 body=json.dumps({"error": "Target root domain is not valid."}))
         return super().route(r)
 
 
@@ -152,6 +158,86 @@ def test_sending_a_history_domain_saves_it_once():
         browser.close()
 
 
+SOURCE = "document.querySelector('.cb-landings').getAttribute('data-landings-domain-source')"
+DOMAIN = "document.querySelector('.cb-landings').getAttribute('data-landings-domain')"
+
+
+def test_a_rejected_send_saves_nothing():
+    """B9: only an accepted send saves; a refused one leaves the history domain as it was."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(reject=True)
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        page.click("[data-lqa-go]")
+        _settle(page, "document.querySelector('[data-lqa-msg]').textContent.indexOf('not valid') >= 0")
+        page.wait_for_timeout(200)
+        assert len(fake.sent) == 1 and fake.saved == []
+        assert page.evaluate(SOURCE) == "history" and page.evaluate(NOTE) == HISTORY_NOTE
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("save_ok", [False, None])
+def test_a_failed_save_of_a_new_domain_is_tried_again(save_ok):
+    """History account, another domain typed: the save carries it; a failed save leaves the row
+    as it was (no "Last used" for the new domain) and the next accepted send saves again."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(save_ok=save_ok, status="succeeded")
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        page.fill("[data-lqa-domain]", "new.example")
+        page.click("[data-lqa-go]")
+        _settle(page, "document.querySelector('[data-lqa-go]').disabled === false")
+        page.wait_for_timeout(200)
+        assert len(fake.saved) == 1 and "new.example" in fake.saved[0]
+        assert page.evaluate(SOURCE) == "history" and page.evaluate(DOMAIN) == "hist.example"
+        assert page.evaluate(NOTE) == ""
+        fake.save_ok = True
+        page.click("[data-lqa-go]")
+        for _ in range(150):
+            if page.evaluate(SOURCE) == "saved":
+                break
+            page.wait_for_timeout(20)
+        assert len(fake.sent) == 2 and len(fake.saved) == 2
+        assert page.evaluate(SOURCE) == "saved" and page.evaluate(DOMAIN) == "new.example"
+        assert errors == [], errors
+        browser.close()
+
+
+def test_a_history_domain_is_saved_only_once_over_two_sends():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(status="succeeded")
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        page.click("[data-lqa-go]")
+        _settle(page, f"{SOURCE} === 'saved'")
+        _settle(page, "document.querySelector('[data-lqa-go]').disabled === false")
+        page.click("[data-lqa-go]")
+        page.wait_for_timeout(300)
+        assert len(fake.sent) == 2 and len(fake.saved) == 1
+        assert not errors, errors
+        browser.close()
+
+
+def test_history_note_ignores_case_and_spaces():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        page.fill("[data-lqa-domain]", "  HIST.Example ")
+        assert page.evaluate(NOTE) == HISTORY_NOTE
+        assert not errors, errors
+        browser.close()
+
+
 def test_a_saved_domain_is_not_saved_again_and_a_failed_save_keeps_history():
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Fake(save_ok=False)
@@ -216,6 +302,10 @@ def test_warning_follows_the_source_list_and_restores_the_right_note():
     ("https://lp.shop.com.br/p", "https://SHOP.com.br/", True),
     ("https://deep.lp.src.example/p", "lpa.src.example", True),
     ("https://src.example", "src.example.", True),
+    ("https://u@lp.src.example:8080/x", "src.example", True),
+    ("HTTP://LP.SRC.EXAMPLE", "src.example", True),
+    # Known limit: second-level suffixes outside the list (me.uk, ltd.uk) share a "root"; advisory only.
+    ("https://lp.y.me.uk/x", "x.me.uk", True),
 ])
 def test_cctld_root(url, typed, warned):
     sync_api = pytest.importorskip("playwright.sync_api")

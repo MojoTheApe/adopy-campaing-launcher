@@ -119,8 +119,45 @@ def test_last_targets_permission_error_returns_empty(cfg, monkeypatch):
 
 
 def test_last_targets_survives_an_unexpected_error(cfg, monkeypatch):
-    monkeypatch.setattr(limited_qa, "_load_unlocked", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(limited_qa, "_load_unlocked", lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
     assert limited_qa.last_targets() == {}
+
+
+@pytest.mark.parametrize("payload", ["{broken", json.dumps({"requests": 5})])
+def test_a_broken_history_is_logged_not_silent(cfg, payload, caplog):
+    """Review: a corrupt history turns the fallback off for everyone; the log must say why."""
+    limited_qa._history_path().write_text(payload, encoding="utf-8")
+    with caplog.at_level("WARNING", logger=limited_qa._LOG.name):
+        assert limited_qa.last_targets() == {}
+    assert any("ACL-3112" in r.getMessage() for r in caplog.records)
+
+
+def test_a_missing_history_is_not_logged(cfg, caplog):
+    with caplog.at_level("WARNING", logger=limited_qa._LOG.name):
+        assert limited_qa.last_targets() == {}
+    assert not caplog.records
+
+
+def test_other_history_readers_stay_quiet(cfg, caplog):
+    limited_qa._history_path().write_text("{broken", encoding="utf-8")
+    with caplog.at_level("WARNING", logger=limited_qa._LOG.name):
+        assert limited_qa._load_unlocked() == []
+    assert not caplog.records
+
+
+def test_last_targets_normalizes_the_target(cfg):
+    _history(cfg, [_row("Doc1", "  Hist.EXAMPLE ", created="2026-12-08T10:00:00+00:00"),
+                   _row("Doc1", "older.example", created="2026-12-01T10:00:00+00:00"),
+                   _row("Doc2", "   ")])
+    targets = limited_qa.last_targets()
+    assert targets == {limited_qa.history_account_key("Doc1"): "hist.example"}
+
+
+def test_history_key_logs_an_unexpected_error(monkeypatch, caplog):
+    monkeypatch.setattr(limited_qa, "n8n_account_name", lambda v: (_ for _ in ()).throw(AttributeError("refactor")))
+    with caplog.at_level("WARNING", logger=limited_qa._LOG.name):
+        assert limited_qa.history_account_key("Doc1") == ""
+    assert any("ACL-3112" in r.getMessage() for r in caplog.records)
 
 
 def test_history_key_joins_alias_names_and_keeps_numbered_accounts_apart():
@@ -129,6 +166,8 @@ def test_history_key_joins_alias_names_and_keeps_numbered_accounts_apart():
     assert key("FacebookMKTOBFM034") == key("KLD_BFM_034") == key("MKTOBFM034")
     assert key("FacebookDoc1 - X") == key("Doc1 - X")
     assert key("Main 2") != key("Main")
+    # One BI account in several countries is one Facebook account: it shares its domain (ACL-3100 names).
+    assert key("KLD_BFM_080 Chile") == key("KLD_BFM_080 Peru") == key("MKTOBFM080")
     assert key("") == key(None) == key("x" * 300) == ""
 
 

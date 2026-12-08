@@ -1251,11 +1251,6 @@ def _history_act_note(entry) -> str:
             "with wrong_ad_account - check the ad account id on the Accounts page.")
 
 
-def _account_domain(label: str, info: dict) -> str:
-    """Домен, который человек сохранил на аккаунте, главнее карты и таблицы."""
-    return _account_domain_source(label, info, None)[0]
-
-
 def _account_domain_source(label: str, info: dict, targets: dict[str, str] | None) -> tuple[str, str]:
     """ACL-3112: (domain, source) in the order saved -> map/workbook -> the last successful target.
 

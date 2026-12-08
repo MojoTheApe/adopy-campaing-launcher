@@ -355,6 +355,7 @@
     // One note, by priority: the source-domain warning, then "last used", then the empty-field hint (B11).
     // Advisory only: it never touches "Create landing pages".
     function paintTargetNote() {
+      if (!domainNote) return;
       var text = '', bad = false;
       try {
         var typed = domain.value.trim().toLowerCase();
@@ -366,9 +367,11 @@
         } else if (!typed) {
           text = "Enter this account's own root domain — the copies are created there. It is not the source landing's domain.";
         }
-      } catch (e) { text = ''; bad = false; }
-      domainNote.textContent = text;
-      domainNote.classList.toggle('cb-lqa-bad', bad);
+        domainNote.textContent = text;
+        domainNote.classList.toggle('cb-lqa-bad', bad);
+      } catch (e) {
+        console.warn('ACL-3112: the Target root domain note failed', e);
+      }
     }
     domain.addEventListener('input', paintTargetNote);
     urls.addEventListener('input', paintTargetNote);
@@ -402,15 +405,18 @@
         .then(readJson)
         .then(function (x) {
           if (x[0]) {
-            var changed = domain.value.trim().toLowerCase() !== (root.getAttribute('data-landings-domain') || '').toLowerCase();
+            var sentDomain = domain.value.trim().toLowerCase();
             // ACL-3112 B9: a domain remembered from history is saved on the account with its first accepted send.
-            if (changed || root.getAttribute('data-landings-domain-source') === 'history') {
+            // The row only takes the domain once the save answered ok, so a failed save is tried again next time.
+            if (sentDomain !== (root.getAttribute('data-landings-domain') || '').toLowerCase() ||
+                root.getAttribute('data-landings-domain-source') === 'history') {
               var save = new FormData(); save.append('account_label', account); save.append('domain', domain.value);
-              if (changed) root.setAttribute('data-landings-domain-source', '');
               fetch('/api/account-domain', {method: 'POST', body: save}).then(function (r) { return r.json(); }).then(function (d) {
-                if (d && d.ok) { root.setAttribute('data-landings-domain-source', 'saved'); paintTargetNote(); }
-              }).catch(function () {});
-              root.setAttribute('data-landings-domain', domain.value.trim().toLowerCase());
+                if (!(d && d.ok)) throw new Error((d && (d.error || d.message)) || 'not saved');
+                root.setAttribute('data-landings-domain', sentDomain);
+                root.setAttribute('data-landings-domain-source', 'saved');
+                paintTargetNote();
+              }).catch(function (e) { console.warn('ACL-3112: the account domain was not saved', e); });
             }
             if (x[1].duplicate_of_existing) {
               // ACL-3073: the same request was sent before — continue with it, nothing new was sent.
