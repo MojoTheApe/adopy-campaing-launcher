@@ -333,11 +333,51 @@
       });
     }
 
+    // ACL-3112: the Target root domain is the account's own domain, never the source landing's one.
+    var CCTLD_2ND = ['ac', 'asn', 'co', 'com', 'edu', 'firm', 'gen', 'go', 'gob', 'gov', 'id', 'ind', 'mil', 'ne', 'net', 'nom', 'or', 'org'];
+    function hostOf(value) {
+      var s = String(value || '').trim().toLowerCase();
+      var scheme = /^([a-z][a-z0-9+.-]*):\/\//.exec(s);
+      if (scheme && scheme[1] !== 'http' && scheme[1] !== 'https') return '';
+      s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[\/?#]/)[0].replace(/^[^@]*@/, '').replace(/:\d*$/, '').replace(/\.+$/, '');
+      return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s) ? s : '';
+    }
+    function rootOf(value) {
+      var labels = hostOf(value).split('.');
+      var n = (labels.length > 2 && labels[labels.length - 1].length === 2 && CCTLD_2ND.indexOf(labels[labels.length - 2]) >= 0) ? 3 : 2;
+      return labels.length >= n ? labels.slice(-n).join('.') : '';
+    }
+    function isSourceRoot() {
+      var typed = rootOf(domain.value);
+      if (!typed) return false;
+      return urls.value.split('\n').some(function (u) { return rootOf(u) === typed; });
+    }
+    // One note, by priority: the source-domain warning, then "last used", then the empty-field hint (B11).
+    // Advisory only: it never touches "Create landing pages".
+    function paintTargetNote() {
+      var text = '', bad = false;
+      try {
+        var typed = domain.value.trim().toLowerCase();
+        if (isSourceRoot()) {
+          text = "This is the source landing's domain. Copies go to the account's own domain — check it."; bad = true;
+        } else if (typed && root.getAttribute('data-landings-domain-source') === 'history' &&
+                   typed === (root.getAttribute('data-landings-domain') || '').trim().toLowerCase()) {
+          text = 'Last used for this account.';
+        } else if (!typed) {
+          text = "Enter this account's own root domain — the copies are created there. It is not the source landing's domain.";
+        }
+      } catch (e) { text = ''; bad = false; }
+      domainNote.textContent = text;
+      domainNote.classList.toggle('cb-lqa-bad', bad);
+    }
+    domain.addEventListener('input', paintTargetNote);
+    urls.addEventListener('input', paintTargetNote);
+
     function open() {
       panel.hidden = false;
       loadManagers();
       domain.value = domain.value || root.getAttribute('data-landings-domain') || '';
-      domainNote.textContent = domain.value ? '' : 'No domain on this account. Enter the root domain.';
+      paintTargetNote();
       // Источники — лендинги, уже выбранные на аккаунте; руками можно дописать любые.
       var body = new FormData(); body.append('account_label', account); body.append('op', 'get');
       fetch('/api/account-landings', {method: 'POST', body: body}).then(function (r) { return r.json(); }).then(function (d) {
@@ -345,6 +385,7 @@
         if (!ktBrand.value && !ktBrand.disabled) ktBrand.value = assetDefault;
         if (urls.value.trim()) return;
         urls.value = ((d && d.landings) || []).map(function (l) { return l.url; }).filter(Boolean).join('\n');
+        paintTargetNote();
       }).catch(function () {});
       refresh();
     }
@@ -361,9 +402,14 @@
         .then(readJson)
         .then(function (x) {
           if (x[0]) {
-            if (domain.value.trim().toLowerCase() !== (root.getAttribute('data-landings-domain') || '').toLowerCase()) {
+            var changed = domain.value.trim().toLowerCase() !== (root.getAttribute('data-landings-domain') || '').toLowerCase();
+            // ACL-3112 B9: a domain remembered from history is saved on the account with its first accepted send.
+            if (changed || root.getAttribute('data-landings-domain-source') === 'history') {
               var save = new FormData(); save.append('account_label', account); save.append('domain', domain.value);
-              fetch('/api/account-domain', {method: 'POST', body: save}).catch(function () {});
+              if (changed) root.setAttribute('data-landings-domain-source', '');
+              fetch('/api/account-domain', {method: 'POST', body: save}).then(function (r) { return r.json(); }).then(function (d) {
+                if (d && d.ok) { root.setAttribute('data-landings-domain-source', 'saved'); paintTargetNote(); }
+              }).catch(function () {});
               root.setAttribute('data-landings-domain', domain.value.trim().toLowerCase());
             }
             if (x[1].duplicate_of_existing) {

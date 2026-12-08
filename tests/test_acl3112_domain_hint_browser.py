@@ -1,0 +1,257 @@
+"""ACL-3112 [Q1-A]: the Target root domain hint, the history note and the source-domain warning (browser, no network).
+
+The warning is advisory: it never disables "Create landing pages" (R6). Domains are *.example.
+"""
+import json
+import socket
+
+import pytest
+import requests
+
+from tests.test_keitaro_link_3045 import CSS, PROD, TEMPLATE, Panel, _panel_page, _run
+
+EMPTY_HINT = ("Enter this account's own root domain — the copies are created there. "
+              "It is not the source landing's domain.")
+HISTORY_NOTE = "Last used for this account."
+WARNING = "This is the source landing's domain. Copies go to the account's own domain — check it."
+NOTE = "document.querySelector('[data-lqa-domain-note]').textContent"
+BAD = "document.querySelector('[data-lqa-domain-note]').classList.contains('cb-lqa-bad')"
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*a, **kw):
+        raise AssertionError("ACL-3112 tests must not reach the network")
+
+    monkeypatch.setattr(requests, "request", refuse)
+    monkeypatch.setattr(requests.Session, "request", refuse)
+    real = socket.getaddrinfo
+
+    def dns(host, *a, **kw):
+        if host in (None, "localhost", "127.0.0.1", "::1"):
+            return real(host, *a, **kw)
+        raise AssertionError(f"ACL-3112 tests must not resolve {host}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", dns)
+
+
+def _row(domain="", source=""):
+    """The real Landings row of report.html with this account's domain and its source (B12)."""
+    row = TEMPLATE[TEMPLATE.index("<div class=\"cb-preflight-row cb-landings\""):TEMPLATE.index("{# Account config row #}")]
+    out = (row.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile")
+           .replace("{{ (pf.domain or '') | e }}", domain)
+           .replace("{{ (pf.domain_source or '') | e }}", source)
+           .replace("{{ '1' if limited_qa_enabled() else '' }}", "1"))
+    assert "pf.domain" not in out
+    return f"<div>{out}</div>"
+
+
+class Fake(Panel):
+    """No requests yet; the account's landings are `sources`; records sends and domain saves."""
+
+    def __init__(self, sources=("https://lp.example/a",), save_ok=True):
+        super().__init__([])
+        self.sources = list(sources)
+        self.posted = _run(status="running")
+        self.sent, self.saved = [], []
+        self.save_ok = save_ok
+
+    def route(self, r):
+        url, method = r.request.url, r.request.method
+        if url.endswith("/api/account-landings"):
+            return r.fulfill(content_type="application/json", body=json.dumps(
+                {"ok": True, "landings": [{"id": i, "url": u, "asset": ""} for i, u in enumerate(self.sources)]}))
+        if url.endswith("/api/account-domain"):
+            self.saved.append(r.request.post_data)
+            return r.fulfill(content_type="application/json",
+                             body=json.dumps({"ok": self.save_ok, "domain": "x"}))
+        if url.endswith("/api/limited-qa/requests") and method == "POST":
+            self.sent.append(json.loads(r.request.post_data))
+        return super().route(r)
+
+
+def _open(page, fake):
+    page.get_by_role("button", name="Generate").click()
+    if fake.sources:
+        page.wait_for_function("document.querySelector('[data-lqa-urls]').value !== ''")
+
+
+def _settle(page, js, tries=150):
+    for _ in range(tries):
+        if page.evaluate(js):
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError(f"not reached: {js}")
+
+
+def _send(page, fake):
+    page.click("[data-lqa-go]")
+    _settle(page, "document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
+    return fake.sent[-1]
+
+
+def test_empty_domain_shows_own_domain_hint():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_row())
+        _open(page, fake)
+        assert page.evaluate(NOTE) == EMPTY_HINT and not page.evaluate(BAD)
+        page.fill("[data-lqa-domain]", "own.example")
+        assert page.evaluate(NOTE) == ""
+        page.fill("[data-lqa-domain]", "")
+        assert page.evaluate(NOTE) == EMPTY_HINT
+        assert not errors, errors
+        browser.close()
+
+
+def test_history_domain_prefilled_with_note():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        assert page.locator("[data-lqa-domain]").input_value() == "hist.example"
+        assert page.evaluate(NOTE) == HISTORY_NOTE
+        page.fill("[data-lqa-domain]", "other.example")
+        assert page.evaluate(NOTE) == ""
+        page.fill("[data-lqa-domain]", "hist.example")
+        assert page.evaluate(NOTE) == HISTORY_NOTE
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("source", ["saved", "map", "bogus", "{{ x }}"])
+def test_other_sources_show_no_history_note(source):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("acc.example", source))
+        _open(page, fake)
+        assert page.locator("[data-lqa-domain]").input_value() == "acc.example"
+        assert page.evaluate(NOTE) == ""
+        assert not errors, errors
+        browser.close()
+
+
+def test_sending_a_history_domain_saves_it_once():
+    """B9: the remembered domain becomes permanent on the first accepted send."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        assert _send(page, fake)["target_domain"] == "hist.example"
+        _settle(page, "document.querySelector('.cb-landings').getAttribute('data-landings-domain-source') === 'saved'")
+        assert len(fake.saved) == 1 and "hist.example" in fake.saved[0]
+        assert page.evaluate(NOTE) == ""  # no longer "last used": it is the saved domain now
+        assert not errors, errors
+        browser.close()
+
+
+def test_a_saved_domain_is_not_saved_again_and_a_failed_save_keeps_history():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(save_ok=False)
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        _send(page, fake)
+        page.wait_for_timeout(200)
+        assert len(fake.saved) == 1
+        assert page.evaluate("document.querySelector('.cb-landings').getAttribute('data-landings-domain-source')") == "history"
+        assert not errors, errors
+        browser.close()
+    fake = Fake()
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("acc.example", "saved"))
+        _open(page, fake)
+        _send(page, fake)
+        page.wait_for_timeout(200)
+        assert fake.saved == []
+        assert not errors, errors
+        browser.close()
+
+
+def test_source_root_warning_is_shown_and_go_stays_enabled():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(sources=["https://test.src.example/x"])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_row())
+        _open(page, fake)
+        page.fill("[data-lqa-domain]", "src.example")
+        assert page.evaluate(NOTE) == WARNING and page.evaluate(BAD)
+        assert page.locator("[data-lqa-go]").is_enabled()
+        assert _send(page, fake)["target_domain"] == "src.example"  # advisory only
+        assert not errors, errors
+        browser.close()
+
+
+def test_warning_follows_the_source_list_and_restores_the_right_note():
+    """B11: re-checked after the async landings fill and on urls input; a cleared warning restores the note."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(sources=["https://test.src.example/x"])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("src.example", "history"))
+        _open(page, fake)
+        _settle(page, f"{NOTE} === {json.dumps(WARNING)}")
+        page.fill("[data-lqa-urls]", "https://other.example/a")
+        assert page.evaluate(NOTE) == HISTORY_NOTE and not page.evaluate(BAD)
+        page.fill("[data-lqa-urls]", "https://www.SRC.example/b?x=1")
+        assert page.evaluate(NOTE) == WARNING
+        page.fill("[data-lqa-domain]", "")
+        assert page.evaluate(NOTE) == EMPTY_HINT
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("url, typed, warned", [
+    ("https://a.b.co.uk/x", "b.co.uk", True),
+    ("https://a.b.co.uk/x", "co.uk", False),
+    ("https://lp.shop.com.br/p", "https://SHOP.com.br/", True),
+    ("https://deep.lp.src.example/p", "lpa.src.example", True),
+    ("https://src.example", "src.example.", True),
+])
+def test_cctld_root(url, typed, warned):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(sources=[url])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_row())
+        _open(page, fake)
+        page.fill("[data-lqa-domain]", typed)
+        assert (page.evaluate(NOTE) == WARNING) is warned
+        assert not errors, errors
+        browser.close()
+
+
+def test_no_warning_for_other_domain():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(sources=["https://test.src.example/x", "https://lp.other.example/y"])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_row())
+        _open(page, fake)
+        page.fill("[data-lqa-domain]", "own.example")
+        assert page.evaluate(NOTE) == "" and not page.evaluate(BAD)
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("urls", ["not a url\nhttps://[bad", "ftp://x.example/\n\n   \nhttps://", "javascript:alert(1)"])
+def test_odd_source_text_never_breaks_the_panel(urls):
+    """R6: no page error, no warning, and "Create landing pages" stays enabled."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(sources=[])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_row())
+        page.get_by_role("button", name="Generate").click()
+        page.fill("[data-lqa-urls]", urls)
+        page.fill("[data-lqa-domain]", "x.example")
+        assert page.evaluate(NOTE) == ""
+        assert page.locator("[data-lqa-go]").is_enabled()
+        assert not errors, errors
+        browser.close()
