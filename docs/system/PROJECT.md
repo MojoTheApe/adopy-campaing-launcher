@@ -45,6 +45,11 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
   may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
   is still required. The sidebar link appears only while the integration is enabled.
+  ACL-3112: "Target root domain" is the account's own root domain. Without a saved domain or a
+  workbook mapping it falls back to the account's newest successful request in this machine's
+  Limited QA history (`domain_source` = `history`, shown as "Last used for this account."); the
+  first accepted send saves it on the account. A typed root equal to a source landing's root
+  (ccTLD-aware) gets an advisory warning that never disables "Create landing pages".
   ACL-3081: while a request runs, the Generate panel and `/limited-qa` show its steps and
   an elapsed timer with the usual range from this machine's finished requests
   (`static/lqa_progress.js`, shared by both pages; without it they work as before). An
