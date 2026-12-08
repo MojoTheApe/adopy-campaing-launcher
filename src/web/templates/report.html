@@ -5789,8 +5789,16 @@ function dashRefreshUpdateCheck() {
                 <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
               </div>
               <div class="cb-lqa-field">
+                <label>Campaign Manager</label>
+                <select class="cb-input" data-keitaro-manager><option value="">Choose…</option></select>
+              </div>
+              <div class="cb-lqa-field">
                 <label>Tracking domain</label>
-                <select class="cb-input" data-keitaro-domain><option value="">Choose…</option></select>
+                {# ACL-3111 [Q8-A]: typed, pasted or picked; the script gives each block its own datalist id #}
+                <input type="text" class="cb-input cb-input-url" data-keitaro-domain placeholder="Type or choose…"
+                       autocomplete="off" spellcheck="false">
+                <datalist data-keitaro-domains></datalist>
+                <span class="cb-field-status" data-keitaro-domain-note></span>
               </div>
               <div class="cb-landings-actions">
                 <button type="button" class="cb-field-save-btn" data-keitaro-go>Create tracking link</button>

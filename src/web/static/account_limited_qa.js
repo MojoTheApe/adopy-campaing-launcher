@@ -12,7 +12,8 @@
   // ACL-3081: steps and timer come from lqa_progress.js (loaded before this file); without it, or
   // when it throws, the panel works as before and polls every 15 s.
   var POLL_MS = 15000;
-  var IDLE_POLL_MS = 60000;  // an unknown request: no progress to show, read rarely (review N1)
+  var IDLE_POLL_MS = 60000;
+  var listSeq = 0;  // ACL-3111: unique datalist ids across account blocks  // an unknown request: no progress to show, read rarely (review N1)
   function progress() { return window.aclLqaProgress || null; }
   function pollDelay(rec) {
     if (rec && ACTIVE.indexOf(rec.status) < 0) return IDLE_POLL_MS;
@@ -110,28 +111,128 @@
     function say(text, bad) { msg.textContent = text || ''; msg.classList.toggle('cb-lqa-bad', !!bad); }
 
     // Keitaro: появляется, когда лендинги готовы. Ссылки сервер берёт из своей записи, отсюда уходят бренд и домен.
+    // ACL-3111: and the Keitaro manager [Q6-A], and a typed or picked tracking domain [Q8-A].
     var kt = panel.querySelector('[data-keitaro]');
     var ktBrand = panel.querySelector('[data-keitaro-brand]');
+    var ktManager = panel.querySelector('[data-keitaro-manager]');
     var ktDomain = panel.querySelector('[data-keitaro-domain]');
+    var ktList = panel.querySelector('[data-keitaro-domains]');
+    var ktDomainNote = panel.querySelector('[data-keitaro-domain-note]');
     var ktGo = panel.querySelector('[data-keitaro-go]');
     var ktMsg = panel.querySelector('[data-keitaro-msg]');
     var ktOut = panel.querySelector('[data-keitaro-result]');
     var ktRecord = null;
     var domainsFor = null;
     var assetDefault = '';
+    // ACL-3111: each block gets its own datalist id, so two accounts never share a suggestion list.
+    ktList.id = 'kt-domains-' + (++listSeq);
+    ktDomain.setAttribute('list', ktList.id);
+    var managersFor = null;   // request id whose managers are loaded or loading (B5, R7)
+    var managersOk = false;   // the managers list loaded for that record
+    var ktProblem = '';       // the managers failure, kept in front of later list messages
+    var ktFallback = '';      // the record's requester, used only when the managers list failed (B4)
+    var ktDomains = [];       // [{id, name, group, own}] of the manager in domainsFor
 
     function ktSay(text, bad) { ktMsg.textContent = text || ''; ktMsg.classList.toggle('cb-lqa-bad', !!bad); }
+    function ktSayList(text, bad) {
+      ktSay([ktProblem, text].filter(Boolean).join(' '), bad || !!ktProblem);
+    }
+    function ktCode() { return ktManager.value || (managersOk ? '' : ktFallback); }
 
-    function loadDomains(requesterId) {
-      if (!requesterId || domainsFor === requesterId) return;
-      domainsFor = requesterId;
-      while (ktDomain.options.length > 1) ktDomain.remove(1);
-      fetch('/api/keitaro/domains?requester_id=' + encodeURIComponent(requesterId)).then(readJson).then(function (x) {
-        if (domainsFor !== requesterId) return;
-        if (!x[0]) { domainsFor = null; ktSay(x[1].error || 'Could not load the tracking domains.', true); return; }
-        (x[1].domains || []).forEach(function (d) { var o = el('option', null, d.name); o.value = d.id; ktDomain.appendChild(o); });
-        ktSay(x[1].domains.length ? '' : 'No active tracking domains for this manager.', !x[1].domains.length);
-      }).catch(function () { domainsFor = null; ktSay('Could not load the tracking domains.', true); });
+    // "HTTPS://Tkr.Lions.Example/x?y" -> "tkr.lions.example"
+    function domainKey(value) {
+      var s = String(value || '').trim().toLowerCase().replace(/^https?:\/\//, '');
+      return s.split(/[\/?#\s]/)[0].replace(/\.$/, '');
+    }
+    function resolveDomain(value) {
+      var key = domainKey(value);
+      return key ? ktDomains.filter(function (d) { return d.name === key; })[0] || null : null;
+    }
+    function paintDomainNote() {
+      var typed = ktDomain.value.trim();
+      var match = resolveDomain(typed);
+      var note = '', bad = false;
+      if (typed && domainsFor && ktDomains.length && !match) { note = 'No active Keitaro domain named ' + domainKey(typed); bad = true; }
+      else if (match && !match.own) note = "Another team's domain" + (match.group ? ' (' + match.group + ')' : '');
+      ktDomainNote.textContent = note;
+      ktDomainNote.classList.toggle('cb-lqa-bad', bad);
+    }
+    function clearDomains() {
+      domainsFor = null; ktDomains = [];
+      ktList.replaceChildren();
+      paintDomainNote();
+    }
+
+    function loadDomains(code) {
+      if (!code || domainsFor === code) return;
+      clearDomains();
+      domainsFor = code;
+      fetch('/api/keitaro/domains?all=1&requester_id=' + encodeURIComponent(code)).then(readJson).then(function (x) {
+        if (domainsFor !== code) return;
+        if (!x[0] || !x[1] || !Array.isArray(x[1].domains)) {
+          domainsFor = null; ktSayList((x[1] && x[1].error) || 'Could not load the tracking domains.', true); return;
+        }
+        var rows = x[1].domains.filter(function (d) { return d && d.id != null && domainKey(d.name); })
+          .map(function (d) {
+            return {id: d.id, name: domainKey(d.name), group: text(d.group), own: d.own !== false};
+          });
+        // the server sends the manager's team first; keep that even from an older server
+        ktDomains = rows.filter(function (d) { return d.own; }).concat(rows.filter(function (d) { return !d.own; }));
+        ktDomains.forEach(function (d) {
+          var o = el('option');
+          o.value = d.name;
+          o.label = d.group ? d.name + ' · ' + d.group : d.name;
+          ktList.appendChild(o);
+        });
+        ktSayList(ktDomains.length ? '' : 'No active tracking domains.', !ktDomains.length);
+        paintDomainNote();
+      }).catch(function () {
+        if (domainsFor !== code) return;
+        domainsFor = null; ktSayList('Could not load the tracking domains.', true);
+      });
+    }
+
+    function managerChanged() {
+      var code = ktCode();
+      if (code) { ktSayList(''); loadDomains(code); return; }
+      clearDomains();
+      ktSayList(managersOk ? 'Choose a Campaign Manager.' : '', managersOk);
+    }
+
+    // The managers list is asked once per shown record; later paints never touch the choice (B5).
+    function loadKeitaroManagers(rec) {
+      var rid = rec.request_id;
+      if (managersFor === rid) return;
+      managersFor = rid; managersOk = false; ktProblem = '';
+      ktFallback = text(rec.requester_id);
+      while (ktManager.options.length > 1) ktManager.remove(1);
+      ktManager.value = '';
+      clearDomains();
+      fetch('/api/keitaro/managers?requester_id=' + encodeURIComponent(ktFallback)).then(readJson).then(function (x) {
+        if (managersFor !== rid) return;  // R7: an answer for a record no longer shown
+        var list = x[0] && x[1] && Array.isArray(x[1].managers) ? x[1].managers : null;
+        if (!list) throw new Error('no managers');
+        list.forEach(function (m) {
+          var code = m && m.id != null ? String(m.id) : '';
+          if (!code) return;
+          var name = text(m.name) || code;
+          var o = el('option', null, text(m.team) ? name + ' · ' + text(m.team) : name);
+          o.value = code;
+          ktManager.appendChild(o);
+        });
+        var codes = list.map(function (m) { return m && m.id != null ? String(m.id) : ''; });
+        managersOk = true;
+        ktManager.value = [x[1].logged_as, x[1].requester].filter(function (c) {
+          return c && codes.indexOf(String(c)) >= 0;
+        }).map(String)[0] || '';
+        managerChanged();
+      }).catch(function (e) {
+        if (managersFor !== rid) return;
+        if (e && e.message !== 'no managers') console.warn('ACL-3111: Keitaro managers failed', e);
+        managersOk = false;
+        ktProblem = 'Could not load the Keitaro managers.';
+        managerChanged();
+      });
     }
 
     function paintKeitaro(rec) {
@@ -142,25 +243,39 @@
       ktOut.replaceChildren();
       if (!ready) return;
       var done = rec.keitaro;
-      ktBrand.disabled = ktDomain.disabled = ktGo.disabled = !!done;
+      ktBrand.disabled = ktManager.disabled = ktDomain.disabled = ktGo.disabled = !!done;
       if (done) {
         var a = el('a', null, done.tracking_url);
         a.href = /^https:\/\//i.test(done.tracking_url) ? done.tracking_url : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
         ktOut.appendChild(a);
         ktOut.appendChild(el('div', null, done.name));
+        if (text(done.manager)) ktOut.appendChild(el('div', null, 'Manager: ' + text(done.manager)));
         return;
       }
       if (!ktBrand.value) ktBrand.value = assetDefault;
-      loadDomains(rec.requester_id);
+      loadKeitaroManagers(rec);
     }
+
+    ktManager.addEventListener('change', managerChanged);
+    ktDomain.addEventListener('input', paintDomainNote);
 
     ktGo.addEventListener('click', function () {
       if (!ktRecord) return;
-      if (!ktBrand.value.trim() || !ktDomain.value) { ktSay('Enter the asset and choose a tracking domain.', true); return; }
+      if (managersOk && !ktManager.value) { ktSay('Choose a Campaign Manager.', true); return; }
+      if (!ktBrand.value.trim() || !ktDomain.value.trim()) { ktSay('Enter the asset and choose a tracking domain.', true); return; }
+      var match = resolveDomain(ktDomain.value);
+      if (!match) {
+        paintDomainNote();
+        ktSay(domainsFor && ktDomains.length ? 'No active Keitaro domain named ' + domainKey(ktDomain.value) + '.'
+          : 'The tracking domains are not loaded yet.', true);
+        return;
+      }
+      var body = {brand: ktBrand.value, domain_id: String(match.id)};
+      if (ktManager.value) body.requester_id = ktManager.value;  // otherwise the server uses the record's (B4)
       ktGo.disabled = true; ktSay('Creating…');
       fetch('/api/limited-qa/requests/' + encodeURIComponent(ktRecord.request_id) + '/tracking-link', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({brand: ktBrand.value, domain_id: ktDomain.value})})
+        body: JSON.stringify(body)})
         .then(readJson)
         .then(function (x) {
           if (x[0]) { ktSay('Tracking link created.'); paintKeitaro(x[1]); }

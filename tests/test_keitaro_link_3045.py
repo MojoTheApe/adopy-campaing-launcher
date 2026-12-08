@@ -177,9 +177,9 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         page.click("[data-lqa-close]")
         page.get_by_role("button", name="Generate").click()
         page.locator("[data-keitaro]").wait_for()
-        page.wait_for_function("document.querySelectorAll('[data-keitaro-domain] option').length === 2")
+        page.wait_for_function("document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
         assert page.locator("[data-keitaro-brand]").input_value() == "Ecopetrol"
-        page.select_option("[data-keitaro-domain]", "230")
+        page.fill("[data-keitaro-domain]", "t.example")
         page.click("[data-keitaro-go]")
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         assert linked == [{"brand": "Ecopetrol", "domain_id": "230"}]
@@ -244,8 +244,8 @@ def test_generate_panel_smooth_path_acl3073():
         page.locator("[data-keitaro]").wait_for()
         result = page.locator("[data-lqa-result]").inner_text()
         assert "Failed" in result and "https://root.example/a" in result
-        page.wait_for_function("document.querySelectorAll('[data-keitaro-domain] option').length === 2")
-        page.select_option("[data-keitaro-domain]", "230")
+        page.wait_for_function("document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
+        page.fill("[data-keitaro-domain]", "t.example")
         page.click("[data-keitaro-go]")
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         assert state["linked"] == [f"http://acl.test/api/limited-qa/requests/{old}/tracking-link"]
@@ -533,8 +533,11 @@ class Panel:
                 return r.fulfill(status=502, content_type="application/json",
                                  body=json.dumps({"error": "Could not read the DEV automation status."}))
             body = self.status.get(rid) or next(row for row in self.rows if row["request_id"] == rid)
+        elif "/api/keitaro/managers" in url:  # ACL-3111: the Keitaro manager select (B3)
+            body = {"managers": [{"id": "1005", "name": "Manager A", "team": "Wolves"}],
+                    "logged_as": "1005", "requester": "1005"}
         elif "/api/keitaro/domains" in url:
-            body = {"domains": [{"id": 230, "name": "t.example"}]}
+            body = {"domains": [{"id": 230, "name": "t.example", "group": "Wolves", "own": True}]}
         elif "/api/account-landings" in url:
             body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "Ecopetrol"}]}
         elif url == "http://acl.test/":
@@ -799,8 +802,8 @@ def test_generate_survives_a_broken_progress_module_acl3081():
         page.clock.run_for(15100)                   # falls back to 15 s
         _settle(page, f"{RESULT}.startsWith('Done')")
         assert page.locator("[data-keitaro]").is_visible() and page.locator("[data-lqa-go]").is_enabled()
-        page.wait_for_function("document.querySelectorAll('[data-keitaro-domain] option').length === 2")
-        page.select_option("[data-keitaro-domain]", "230")
+        page.wait_for_function("document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
+        page.fill("[data-keitaro-domain]", "t.example")
         page.click("[data-keitaro-go]")
         _settle(page, "document.querySelector('[data-keitaro-result] a') !== null")
         assert not errors, errors
