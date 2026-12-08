@@ -8,6 +8,7 @@ explicit and the webhook URL has the expected random ``acm-dev-`` path.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import statistics
 from datetime import datetime, timedelta, timezone
@@ -24,9 +25,11 @@ from urllib.parse import urlsplit
 import requests
 
 from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from src.analysis_agent import account_names
 from src.keitaro import client as keitaro
 
 
+_LOG = logging.getLogger(__name__)
 _HISTORY_NAME = "limited_qa_requests_dev.json"
 _LOCK_NAME = "limited_qa_requests_dev.lock"
 _ALLOWED_HOSTS = frozenset({"maragents.cloud", "n8n.maragents.cloud"})
@@ -227,6 +230,35 @@ def _normalize_account(value: Any) -> str | None:
     if not account or len(account) > 100:
         raise LimitedQaValidationError("Facebook account name is invalid.")
     return account
+
+
+def n8n_account_name(account: Any) -> str | None:
+    """ACL-3100: the BI account name sent to n8n (it adds "Facebook" itself).
+
+    ``account`` is the label after ``_normalize_account``. The name is the Keitaro alias
+    (``keitaro.alias_for``, ACL-3083/ACL-3101) without "Facebook", so n8n, Keitaro and BI name
+    one account the same: ``KLD_BFM_080 Chile`` / ``KLD_BFM_ 080`` -> ``MKTOBFM080``,
+    ``Doc533 EC`` -> ``Doc533``, ``Doc 659 - Jane Roe`` -> ``Doc659``. Free text without a code
+    (the alias only glues its words: ``Some Account``, ``Main 1``) and a label with no valid alias
+    (``KLD_BFM_08ß``) are sent as before. Never raises. Only the sent body uses this; the record
+    keeps the label.
+    """
+    if account is None or not str(account).strip():
+        return None
+    label = " ".join(str(account).split())
+    try:
+        alias = keitaro.alias_for(label)
+    except keitaro.ValidationError:
+        return label
+    except Exception as exc:  # review N1: a helper bug must not turn Generate into a 500
+        _LOG.warning("Limited_QA: no n8n account name for %r, sending the label: %r", label, exc)
+        return label
+    name = alias[8:] if alias[:8] == "Facebook" else ""
+    # free text (outside the rules) whose alias only glues its words keeps the label; a rule name
+    # such as "MKTOBFM 080" is the BI name even when gluing gives the same text (review F1b)
+    if not name or (" " in label and not account_names.bi_name(label) and name == keitaro._alias_text(label)):
+        return label
+    return name
 
 
 def _normalize_requester(value: Any, known: Any) -> str:
@@ -563,6 +595,75 @@ def request_and_history(request_id: str) -> tuple[dict[str, Any] | None, list[di
     return next((row for row in rows if row.get("request_id") == rid), None), rows
 
 
+_JIRA_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,9}$")
+JIRA_STATUS_MAX = 60
+REASON_MAX = 300
+
+
+def _short_text(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip()[:limit] or None
+
+
+def _reason(value: Any, where: str, rid: Any) -> str | None:
+    """An n8n reason as short text: a string, or ``{"message": "..."}``. Anything else is not
+    shown (it could carry markup or objects) and is logged, so the reason is not lost silently."""
+    if isinstance(value, dict) and isinstance(value.get("message"), str):
+        value = value["message"]
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)  # review N4: an HTTP-like code such as 404 is still a reason
+    text = _short_text(value, REASON_MAX)
+    if text is None and value not in (None, ""):
+        _LOG.warning("Limited_QA %s: n8n %s is not text (%s %.120r); not shown",
+                     rid, where, type(value).__name__, value)
+    return text
+
+
+def _jira_url(url: Any, key: Any) -> str | None:
+    """ACL-3100: only ``https://<site>.atlassian.net/browse/<key>`` of this very task is a link."""
+    if not isinstance(url, str) or not isinstance(key, str) or not _JIRA_KEY_RE.fullmatch(key):
+        return None
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if (parsed.scheme != "https" or port is not None or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}\.atlassian\.net", host)
+            or parsed.path != f"/browse/{key}"):
+        return None
+    return url
+
+
+def public_jira(row: dict[str, Any]) -> dict[str, Any]:
+    """ACL-3100: the stored Jira link is shown only when it passes ``_jira_url``; also for rows
+    saved before this check (finished rows are never polled again)."""
+    if not row.get("jira_issue_url"):
+        return row
+    url = _jira_url(row.get("jira_issue_url"), row.get("jira_issue_key"))
+    return row if url == row.get("jira_issue_url") else {**row, "jira_issue_url": url}
+
+
+def _clean_items(items: Any, rid: Any = None) -> Any:
+    """Per-source n8n reason: ``error`` (or ``reason``) as a short text; other keys untouched."""
+    if not isinstance(items, list):
+        return items
+    cleaned = []
+    for item in items:
+        if isinstance(item, dict) and ("error" in item or "reason" in item):
+            item = dict(item)
+            reason = (_reason(item.get("error"), "item error", rid)
+                      or _reason(item.get("reason"), "item reason", rid))
+            if reason:
+                item["error"] = reason
+            else:
+                item.pop("error", None)
+        cleaned.append(item)
+    return cleaned
+
+
 def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, Any]:
     status = str(upstream.get("status") or local.get("status") or "unknown").lower()
     if status not in _STATUSES:
@@ -574,6 +675,19 @@ def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, A
     ):
         if key in upstream:
             merged[key] = upstream[key]
+    # ACL-3100: n8n texts are shown to the buyer — short strings only, the Jira link only to its task.
+    rid = merged.get("request_id")
+    if "jira_issue_url" in upstream or "jira_issue_key" in upstream:
+        merged["jira_issue_url"] = _jira_url(merged.get("jira_issue_url"), merged.get("jira_issue_key"))
+    if "jira_status" in upstream:
+        jira_status = _short_text(merged.get("jira_status"), JIRA_STATUS_MAX + 1)
+        merged["jira_status"] = jira_status if jira_status and len(jira_status) <= JIRA_STATUS_MAX else None
+        if merged["jira_status"] is None and upstream["jira_status"] not in (None, ""):
+            _LOG.warning("Limited_QA %s: n8n jira_status not shown (%.80r)", rid, upstream["jira_status"])
+    if "error" in upstream:
+        merged["error"] = _reason(merged.get("error"), "error", rid)
+    if "result_items" in upstream:
+        merged["result_items"] = _clean_items(merged.get("result_items"), rid)
     # ACL-3081: an optional n8n field (requested from its owner); only a short code passes.
     merged["stage"] = _clean_stage(merged.get("stage"))
     stamp = merged.get("stage_updated_at")

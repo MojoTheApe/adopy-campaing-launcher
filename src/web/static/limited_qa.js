@@ -54,7 +54,10 @@
     if (!progress() || document.visibilityState === 'hidden' || !shown.some(isActive)) { stopTick(); return; }
     if (tick) return;
     tick = setInterval(function () {
-      if (document.visibilityState === 'hidden' || !paintProgress()) stopTick();
+      if (document.visibilityState === 'hidden') { stopTick(); return; }
+      var any = paintProgress();
+      linkUnpainted();
+      if (!any) stopTick();
     }, 1000);
   }
 
@@ -88,6 +91,29 @@
     });
   }
 
+  function text(value) { return typeof value === 'string' && value.trim() ? value.trim() : ''; }
+  // ACL-3100: the server keeps only Jira links to the task itself; here only https *.atlassian.net.
+  function jiraHref(url) {
+    try {
+      var u = new URL(text(url));
+      return u.protocol === 'https:' && /\.atlassian\.net$/i.test(u.hostname) ? u.href : '';
+    } catch (e) { return ''; }
+  }
+  function jiraHtml(row, withLink) {
+    var key = esc(text(row.jira_issue_key));
+    var href = withLink ? jiraHref(row.jira_issue_url) : '';
+    var name = href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + key + '</a>' : key;
+    return 'Jira: ' + name + (text(row.jira_status) ? ' · ' + esc(text(row.jira_status)) : '');
+  }
+  function noReason(row) {
+    var key = text(row.jira_issue_key);
+    var id = String(row.request_id || '').slice(0, 8);
+    return 'The automation did not give a reason. ' + (key
+      ? 'Check Jira task ' + key + (text(row.jira_status) ? ' (' + text(row.jira_status) + ')' : '') +
+        ' or ask the landing team with request ' + id + '.'
+      : 'Ask the landing team with request ' + id + '.');
+  }
+
   function statusLabel(value) {
     return ({accepted:'Accepted',running:'Running',paused:'Paused',succeeded:'Succeeded',failed:'Failed',mixed:'Partly completed',unknown:'Needs attention'})[value] || 'Unknown';
   }
@@ -105,16 +131,41 @@
       var output = urls.length ? '<ul>' + urls.map(function (url) {
         return '<li><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a></li>';
       }).join('') + '</ul>' : '';
-      var jira = row.jira_issue_key ? '<small>Internal task ' + esc(row.jira_issue_key) + '</small>' : '<small>Waiting for internal task</small>';
+      // While the steps are drawn they carry the Jira link; the header keeps the key and status.
+      var steps = withProgress && isActive(row);
+      var jira = text(row.jira_issue_key) ? '<small data-jira>' + jiraHtml(row, !steps) + '</small>' : '<small>Waiting for internal task</small>';
       var retry = row.status === 'unknown' ? '<button type="button" data-retry="' + esc(row.request_id) + '">Retry safely</button>' : '';
-      var err = row.error ? '<p class="error">' + esc(row.error) + '</p>' : '';
+      // ACL-3100: n8n's reason per source and overall; a failure without one says where to look.
+      var failedItems = (Array.isArray(row.result_items) ? row.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
+      var items = failedItems.length ? '<ul class="item-errors">' + failedItems.map(function (i) {
+        var n = i.index;
+        var no = typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n + 1 : row.result_items.indexOf(i) + 1;
+        return '<li class="error">Not created for source #' + esc(no) + (text(i.error) ? ': ' + esc(text(i.error)) : '') + '</li>';
+      }).join('') + '</ul>' : '';
+      // A failure with no reason at all says where to look; per-source reasons already explain it.
+      var itemReason = failedItems.some(function (i) { return text(i.error); });
+      var reason = text(row.error) || (row.status === 'failed' && !itemReason ? noReason(row) : '');
+      var err = items + (reason ? '<p class="error">' + esc(reason) + '</p>' : '');
       return '<article class="request" data-id="' + esc(row.request_id) + '">' +
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
         (withProgress && isActive(row) ? '<div class="request-progress" data-progress="' + esc(row.request_id) + '" hidden></div>' : '') +
         '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_id ? ' · ' + esc(row.requester_id) : '') + '</small>' +
         output + err + retry + '</article>';
     }).join('');
-    if (withProgress) { paintProgress(); syncTick(); }
+    if (withProgress) { paintProgress(); linkUnpainted(); syncTick(); }
+  }
+  // Review N3/N6: the header links Jira only while the row's steps are not drawn, so there is
+  // always exactly one link, also when a later tick draws (or drops) the steps.
+  function linkUnpainted() {
+    list.querySelectorAll('[data-progress]').forEach(function (node) {
+      var link = node.hidden || !node.childNodes.length ? '1' : '0';
+      var id = node.getAttribute('data-progress');
+      var row = shown.filter(function (r) { return r.request_id === id; })[0];
+      var head = node.parentNode && node.parentNode.querySelector('[data-jira]');
+      if (!row || !head || head.getAttribute('data-linked') === link) return;
+      head.innerHTML = jiraHtml(row, link === '1');
+      head.setAttribute('data-linked', link);
+    });
   }
 
   function loadRows() {
