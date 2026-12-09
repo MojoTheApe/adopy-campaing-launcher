@@ -73,6 +73,16 @@ def test_two_blank_cards_get_no_number_while_they_are_filled_in(page):
     assert _hidden(page, "cb-copy-n") == ["", ""]
 
 
+def test_the_background_drawer_check_numbers_nothing_while_cards_are_edited(page):
+    # Ящик проверяет форму через ~350 мс после каждого ввода (cbDrawerScheduleCheck) - без номеров.
+    page.evaluate("() => { const f = " + _form() + "; cbAddSlot(f); cbAddSlot(f); }")
+    page.evaluate("""() => { const s = """ + _form() + """.querySelectorAll('.cb-slot')[1];
+      const el = s.querySelector('[name$="_budget"]'); el.value = '20'; el.dispatchEvent(new Event('input', {bubbles: true})); }""")
+    page.wait_for_timeout(900)
+    assert not any(" copy" in n for n in _names(page)), _names(page)
+    assert _hidden(page, "cb-copy-n") == ["", ""]
+
+
 def test_twins_are_numbered_when_they_are_sent_and_the_number_is_saved(page):
     _seed(page, count=2)
     _own(page, 0, "Twin")
@@ -105,6 +115,50 @@ def test_a_published_twin_keeps_its_number(page):
     _own(page, 0, "Other")
     assert _names(page) == ["Other", "Twin copy 1"]
     assert _hidden(page, "cb-sent-as") == ["", "Twin copy 1"]
+
+
+def test_a_twin_number_stays_when_the_published_original_is_deleted_or_renamed(page):
+    # «Twin» ушла в Publish: у имени квитанция. Её карточку удалили / переименовали - вторая не
+    # возвращается к «Twin», иначе она продолжила бы чужую кампанию.
+    for action in ("cbRemoveSlot(s)", "cbCommitCampaignName(s, 'Other')"):
+        page.evaluate("() => { const f = " + _form() + "; f.querySelectorAll('.cb-slot').forEach(s => cbRemoveSlot(s)); }")
+        _seed(page, count=2)
+        _own(page, 0, "Twin")
+        _own(page, 1, "Twin")
+        _send(page)
+        _published(page, 0)
+        page.evaluate("() => { const s = " + _form() + ".querySelector('.cb-slot'); " + action + "; }")
+        _settle(page)
+        page.evaluate(_form() + ".querySelectorAll('.cb-slot').forEach(s => cbUpdateName(s))")
+        _settle(page)
+        assert _names(page)[-1] == "Twin copy 1", (action, _names(page))
+
+
+def test_a_name_of_a_build_job_stays_taken_after_its_card_is_gone(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    _send(page)
+    page.evaluate("window.cbBuild.dot = (slot, n) => (n === 'Twin' ? { state: 'build-ok', sign: '✓', why: 'Built' } : null)")
+    page.evaluate("cbRemoveSlot(" + _form() + ".querySelector('.cb-slot'))")
+    _settle(page)
+    page.evaluate(_form() + ".querySelectorAll('.cb-slot').forEach(s => cbUpdateName(s))")
+    _settle(page)
+    assert _names(page) == ["Twin copy 1"]
+
+
+def test_publish_marks_the_cards_of_the_snapshot_not_the_current_holder_of_the_name(page):
+    _seed(page, count=2)
+    _own(page, 0, "X")
+    _own(page, 1, "Y")
+    # Снимок отправляет только первую («X»); до запроса её переименовали, а вторая стала «X».
+    page.evaluate("""() => { const f = """ + _form() + """;
+      window.__fd = cbFormDataSkipping(f, {1: true}, cbCollectFormData(f)).body; }""")
+    _own(page, 0, "Z")
+    _own(page, 1, "X")
+    page.evaluate("cbMarkSent(window.__fd)")
+    _settle(page)
+    assert _hidden(page, "cb-sent-as") == ["X", ""]
 
 
 def test_a_duplicate_number_is_never_released(page):

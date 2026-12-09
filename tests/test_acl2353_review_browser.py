@@ -676,6 +676,8 @@ def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browse
         p.locator("#sfc-ok").click()
         p.wait_for_function("() => !document.querySelector('#safe-confirm-modal')", timeout=8000)
         assert fake.jobs and _names(fake.jobs[-1]) == ["Twin", "Twin copy 1"], [_names(b) for b in fake.jobs]
+        # Обе карточки помнят, под каким именем ушли в Publish (у этих имён теперь квитанции).
+        assert p.evaluate("Array.from(document.querySelectorAll('form.open-account-form .cb-sent-as')).map(i => i.value)")             == ["Twin", "Twin copy 1"]
         assert not _real(errors), errors
     finally:
         ctx.close()
