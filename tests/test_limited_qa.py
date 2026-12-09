@@ -429,7 +429,7 @@ new Function('document', 'fetch', 'setTimeout', 'clearTimeout', __SCRIPT__)(docu
   els['country'].value = 'Mexico';
   form.listeners.submit({ preventDefault() {} });
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-  console.log(JSON.stringify({ initial, after: select.value, posts }));
+  console.log(JSON.stringify({ initial, after: select.value, posts, html: selectHtml }));
 })();
 """
 
@@ -445,11 +445,24 @@ def _run_page_script(buyers: dict) -> dict:
 
 
 def test_page_defaults_to_logged_in_buyer_and_posts_it_as_requester_id():
+    # ACL-3111 [Q3-A]: Logged as ("selected") wins over the machine's .env owner ("default")
     result = _run_page_script({"buyers": KNOWN_CMS, "default": CM, "selected": "Other Manager"})
-    assert result["initial"] == CM
-    assert [post["requester_id"] for post in result["posts"]] == [CM]
+    assert result["initial"] == "Other Manager"
+    assert [post["requester_id"] for post in result["posts"]] == ["Other Manager"]
     assert result["posts"][0]["source_urls"] == ["https://source.example/landing"]
-    assert result["after"] == CM  # the choice survives the form reset
+    assert result["after"] == "Other Manager"  # the choice survives the form reset
+
+
+def test_page_falls_back_to_default_when_selected_not_in_stats():
+    result = _run_page_script({"buyers": KNOWN_CMS, "default": CM, "selected": "Not In Stats"})
+    assert result["initial"] == CM
+    assert result["posts"][0]["requester_id"] == CM
+
+
+def test_page_empty_when_neither_known_shows_the_choose_option():
+    result = _run_page_script({"buyers": KNOWN_CMS, "default": "Not In Stats", "selected": "Nobody"})
+    assert result["initial"] == ""
+    assert result["html"].startswith('<option value="">Choose a Campaign Manager</option>')
 
 
 def test_page_falls_back_to_selected_cm_then_requires_a_choice():

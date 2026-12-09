@@ -177,13 +177,17 @@ def test_the_plan_has_no_texts_vertical_refusal(tmp_path):
     assert not any(r["id"] == "texts_vertical" for r in pf.RULES)
 
 
-def test_a_website_pair_with_several_texts_and_no_headline_is_refused_at_plan_time(tmp_path):
+def test_a_website_pair_with_several_texts_and_no_headline_publishes_with_one_empty_headline(tmp_path):
+    """ACL-3121: no longer refused at plan time; the lone "" headline carries both labels (Ads Manager HAR)."""
     d = website(tmp_path, extra=1)
     ad = d.ad_sets[0].ads[0]
     ad.ad_title = ""
     ad.text_variants = [{"body": f"Body {i}", "headline": "", "description": ""} for i in (2, 3)]
-    with pytest.raises(cr.PlanError, match="need a headline"):
-        cr.plan_from_draft(d)
+    cr.plan_from_draft(d)  # no PlanError
+    meta, out = run_website(d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    titles = _creative(meta)["asset_feed_spec"]["titles"]
+    assert titles == [{"text": "", "adlabels": [{"name": "acl_title_main"}, {"name": "acl_title_vertical"}]}]
 
 
 def test_a_sixth_text_is_still_refused_with_a_vertical_file(tmp_path):
