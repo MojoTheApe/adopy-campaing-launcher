@@ -16,6 +16,7 @@ import shutil
 import sys
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 # Файлы по умолчанию на рабочем столе: Upload FB.xlsx (аккаунты/офферы для
@@ -161,6 +162,76 @@ def get_real_local_appdata() -> str:
     if profile and os.name == "nt":
         return os.path.join(profile, "AppData", "Local")
     return ""
+
+
+# ── своя установка ACL.exe (ACL-3145) ─────────────────────────────────────
+# Установщик всегда кладёт версии в Programs\ACL текущего пользователя. Копия,
+# которую запустил ярлык на панели задач, может лежать в чужом профиле: тогда
+# обновление всё равно ставит, ищет и запускает СВОЮ копию.
+_ANY_PROFILE_VERSION_EXE = re.compile(
+    r"(?i)[\\/]AppData[\\/]Local[\\/]Programs[\\/]ACL[\\/]versions[\\/][^\\/]+[\\/]ACL\.exe$")
+
+
+def own_programs_dir() -> Path | None:
+    r"""The current user's ``%LOCALAPPDATA%\Programs\ACL`` (the installer's folder), or None when unknown."""
+    base = get_real_local_appdata()
+    return Path(base) / "Programs" / "ACL" if base else None
+
+
+@dataclass(frozen=True)
+class RunningCopy:
+    r"""Where the running ACL.exe is, compared with the user's own install folder.
+
+    ``kind``: ``own`` (inside the own ``versions``), ``other_profile`` (another
+    profile's ``Programs\ACL\versions``), ``custom_location`` or ``unknown``.
+    """
+
+    kind: str
+    running: str
+    own_folder: str
+
+
+def _comparable(path: str) -> str:
+    # CI идёт и на ubuntu, и на windows: normcase на ubuntu ничего не делает.
+    return os.path.realpath(path).replace("\\", "/").casefold()
+
+
+def classify_running_copy(exe, own_programs) -> RunningCopy:
+    """Classify ``exe`` against ``own_programs``. Never raises; on any error the kind is ``unknown``."""
+    try:
+        running = os.path.realpath(os.fspath(exe))
+        if own_programs is None:
+            return RunningCopy("unknown", running, "")
+        own_folder = os.path.realpath(os.fspath(own_programs))
+        versions = _comparable(os.path.join(own_folder, "versions")).rstrip("/") + "/"
+        if _comparable(running).startswith(versions):
+            kind = "own"
+        elif _ANY_PROFILE_VERSION_EXE.search(running):
+            kind = "other_profile"
+        else:
+            kind = "custom_location"
+        return RunningCopy(kind, running, own_folder)
+    except Exception:  # noqa: BLE001 - classification is advisory, never fatal
+        return RunningCopy("unknown", "", "")
+
+
+def display_exe_path(copy: RunningCopy) -> str:
+    r"""A path of the running copy that is safe to record: no user names, no full folders.
+
+    ``own``: ``%LOCALAPPDATA%\Programs\ACL\versions\<v>\ACL.exe``; ``other_profile``:
+    ``…\Users\<other profile>\AppData\Local\Programs\ACL\versions\<v>\ACL.exe``;
+    ``custom_location``: ``…\<parent folder>\ACL.exe``; otherwise the file name only.
+    """
+    parts = [p for p in re.split(r"[\\/]", copy.running or "") if p]
+    name = parts[-1] if parts else "ACL.exe"
+    parent = parts[-2] if len(parts) > 1 else ""
+    if copy.kind == "own" and parent:
+        return f"%LOCALAPPDATA%\\Programs\\ACL\\versions\\{parent}\\{name}"
+    if copy.kind == "other_profile" and parent:
+        return f"…\\Users\\<other profile>\\AppData\\Local\\Programs\\ACL\\versions\\{parent}\\{name}"
+    if copy.kind == "custom_location" and parent:
+        return f"…\\{parent}\\{name}"
+    return name
 
 
 def is_config_dir_explicit() -> bool:
