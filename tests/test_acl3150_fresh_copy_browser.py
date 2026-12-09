@@ -436,7 +436,12 @@ def test_copy_still_twin_keeps_suffix(page):
     _set_targeting(page, 0, "Zebra")
     _set_targeting(page, 1, "Zebra")
     names = _names(page)
-    assert names[0] != names[1], names
+    # Оригинал без номера; копия 2 с тем же новым именем остаётся двойником и держит свой номер;
+    # копия 1 не менялась.
+    assert "Zebra" in names[0] and " copy " not in names[0], names
+    assert names[1] == names[0] + " copy 2", names
+    assert names[2].endswith(" copy 1") and "Zebra" not in names[2], names
+    assert page.evaluate(SLOTS + "[1].querySelector('.cb-copy-n').value") == "2"
 
 
 def test_dropped_copy_colliding_again_is_numbered_at_send(page):
@@ -464,3 +469,121 @@ def test_restoring_draft_does_not_drop_number(page):
     _card_dup(page)
     page.evaluate("() => { const s = " + SLOTS + "[1]; cbKeep.isRestoring = () => true; s.querySelector('.cb-targeting-search').value = 'Zebra'; cbUpdateName(s); }")
     assert _names(page)[1].endswith(" copy 1")
+
+
+# ── R1209AA F2/F3/F3b: правила, которые раньше не держал ни один тест ──────
+
+def _open_copy(p, n=1, tab=None):
+    """Открыть карточку n в ящике (вкладка Campaign / Ad set / Ad)."""
+    p.locator("#cbd-body .cbd-camp").nth(n).locator(".cbd-camp-row").click()
+    _settle(p)
+    if tab:
+        p.locator("#cbd-editor [role=tab]", has_text=tab).first.click()
+        _settle(p)
+
+
+def test_trusted_typing_in_unnamed_search_then_escape_clears(page):
+    """Plan D4d, rule (a): ввод человека в поле без name (поиск таргетинга) и Esc без выбора - уже правка."""
+    _seed(page)
+    _card_dup(page)
+    _open_copy(page, 1, "Ad set")
+    assert _fresh(page) == [False, True]
+    search = page.locator(".cbd-host .cb-slot.cb-fresh:not([hidden]) .cb-targeting-search").first
+    search.click()
+    page.keyboard.type("x")
+    page.keyboard.press("Escape")
+    _settle(page)
+    assert _fresh(page) == [False, False]
+
+
+def test_lifetime_timer_keeps_tint(page):
+    """Таймер Lifetime (раз в минуту) сдвигает start_time и шлёт input - это не правка; дату меняет человек - правка."""
+    _seed(page)
+    page.evaluate("cbLtType(" + SLOTS + "[0].querySelector('[data-budget-type=\"lifetime\"]'))")
+    _card_dup(page)
+    assert page.evaluate(SLOTS + "[1].querySelector('[name$=\"_budget_type\"]').value") == "lifetime"
+    assert _fresh(page) == [False, True]
+    # Как setInterval в cbLifetime: новое значение start_time и fire(input), без человека.
+    page.evaluate("""() => { const s = """ + SLOTS + """[1].querySelector('input[name$="_start_time"]');
+      s.value = s.value ? s.value.replace(/T.*$/, 'T23:59') + 'x' : '2026-12-10T00:00:00+02:00';
+      s.dispatchEvent(new Event('input', { bubbles: true })); }""")
+    page.mouse.click(5, 5)
+    _settle(page)
+    assert _fresh(page) == [False, True], "сдвиг старта таймером снял подсветку"
+    # Пара: человек меняет первый день Lifetime - подсветка снимается.
+    _open_copy(page, 1)
+    date = page.locator(".cbd-host .cb-slot.cb-fresh:not([hidden]) .cb-lt-date[data-lt-part=start]").first
+    date.click()
+    page.keyboard.press("ArrowUp")
+    _settle(page)
+    assert _fresh(page) == [False, False]
+
+
+def test_rail_rename_clears_adset_tint(page):
+    _seed(page)
+    page.evaluate("cbCopyAdset(" + SLOTS + "[0], 0)")
+    _settle(page)
+    _open_copy(page, 0)
+    assert _fresh(page, ".cb-adset-sec") == [False, True]
+    page.wait_for_selector("#cbd-body .cbd-set.cbd-fresh")
+    page.locator("#cbd-body .cbd-set.cbd-fresh .cbd-set-name").dblclick()
+    page.keyboard.press("Control+A")
+    page.keyboard.type("Set two")
+    page.keyboard.press("Enter")
+    _settle(page)
+    assert page.evaluate(SLOTS + "[0].querySelectorAll('.cb-adset-sec')[1].querySelector('.cb-adset-name').value") == "Set two"
+    assert _fresh(page, ".cb-adset-sec") == [False, False]
+    assert page.locator("#cbd-body .cbd-set.cbd-fresh").count() == 0
+
+
+def test_library_type_toggle_clears(page):
+    _seed(page)
+    _card_dup(page)
+    page.evaluate("() => { window.ACL_FB_BACKEND = 'api'; }")   # Type доступен только с API-бэкендом
+    _open_copy(page, 1, "Campaign")
+    page.locator(".cbd-seg [data-level='ad']").click()
+    _settle(page)
+    page.locator(".cbd-host .cb-slot.cb-fresh:not([hidden]) .cb-text-mode button[data-mode=typed]").first.click()
+    _settle(page)
+    assert page.evaluate(SLOTS + "[1].querySelector('.cb-text-mode-val').value") == "typed"
+    assert _fresh(page) == [False, False]
+
+
+def test_date_rollover_keeps_copy_number(page):
+    """R11: смена дня меняет дату в имени, но не параметр - номер копии остаётся."""
+    _seed(page)
+    _card_dup(page)
+    before = _names(page)
+    page.evaluate("""() => { const D = Date;
+      window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(D.now() + 86400000); }
+        static now() { return D.now() + 86400000; } };
+      """ + SLOTS + """.forEach(s => cbUpdateName(s)); }""")
+    after = _names(page)
+    assert after[0] != before[0], "день не сменился - проверка ничего бы не доказала"
+    assert after[1] == after[0] + " copy 1", after
+
+
+def test_drawer_borrow_return_and_deleting_an_ad_above_keep_tint(page):
+    """R5: ящик берёт карточку и возвращает её; удаление объявления выше копии перенумеровывает поля."""
+    _seed(page, ads=2)
+    _ad_dup(page, row=1)
+    assert _fresh(page, ".cb-ad-row") == [False, False, True]
+    _open_copy(page, 0)
+    page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-row").click()   # закрыть - карточка вернулась
+    _settle(page)
+    assert _fresh(page, ".cb-ad-row") == [False, False, True]
+    page.evaluate("cbRemoveAd(" + SLOTS + "[0].querySelectorAll('.cb-ad-row')[0].querySelector('.cb-remove-ad-btn'))")
+    page.mouse.click(5, 5)
+    _settle(page)
+    assert _fresh(page, ".cb-ad-row") == [False, True]
+
+
+def test_build_receipt_keeps_number_on_targeting_change(page):
+    """R10 через квитанцию сборки (cbBuild.dot), а не через sent_as."""
+    _seed(page)
+    _card_dup(page)
+    copy_name = _names(page)[1]
+    page.evaluate("(nm) => { window.cbBuild.dot = (slot, name) => name === nm; }", copy_name)
+    _set_targeting(page, 1, "Zebra")
+    assert _names(page)[1].endswith(" copy 1"), _names(page)
+    assert page.evaluate(SLOTS + "[1].querySelector('.cb-sent-as').value") == ""
