@@ -21954,7 +21954,7 @@ function cbCollectFormData(form, opts) {
   if (window.cbNumberTwins && !(opts && opts.noTwins)) window.cbNumberTwins(form);
   cbUpdateCount(form);
   var fd = new FormData(form);
-  cbTagSentSlots(fd, form);
+  if (typeof cbTagSentSlots === 'function') cbTagSentSlots(fd, form);
   return fd;
 }
 
@@ -22511,7 +22511,7 @@ function cbFormDataSkipping(form, skip, snapshot) {
   });
   out.set('camp_count', String(kept));
   var src = snapshot && snapshot._cbSlots;
-  if (!src) { var tmp = {}; cbTagSentSlots(tmp, form); src = tmp._cbSlots; }
+  if (!src) { var tmp = {}; if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); src = tmp._cbSlots || []; }
   out._cbSlots = [];
   Object.keys(renumber).forEach(function (old) { out._cbSlots[renumber[old]] = src[+old]; });
   return { body: out, kept: kept };
