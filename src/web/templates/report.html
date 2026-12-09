@@ -4889,9 +4889,9 @@ function dashRefreshUpdateCheck() {
   // Итог последней установки пишет помощник обновления (ACL-1240). Показываем
   // один раз: ключ — время, когда он закончил.
   function aclLastAttempt(a) {
+    if (!a || !a.finished_at || !a.result || (a.result === 'updated' && a.shortcuts !== 'not_repointed') || a.shown_inline) return;
     // ACL-3145: успешное обновление молчит, если только ярлык не удалось переписать.
-    var shortcutsLeft = a && a.result === 'updated' && a.shortcuts === 'not_repointed';
-    if (!a || !a.finished_at || !a.result || (a.result === 'updated' && !shortcutsLeft) || a.shown_inline) return;
+    var shortcutsLeft = a.result === 'updated';
     var key = 'acl-update-seen:' + a.finished_at;
     try { if (localStorage.getItem(key)) return; localStorage.setItem(key, '1'); } catch (e) { /* без памяти — покажем снова */ }
     aclAlert(shortcutsLeft
