@@ -710,6 +710,16 @@ def public_jira(row: dict[str, Any]) -> dict[str, Any]:
     return row if url == row.get("jira_issue_url") else {**row, "jira_issue_url": url}
 
 
+#: ACL-3148 review: a broken name map is reported with its traceback once per error type, not on every poll.
+_BUYER_WARNED: set[str] = set()
+
+
+def _warn_buyer(message: str, rid: Any, exc: BaseException) -> None:
+    kind = type(exc).__name__
+    _LOG.warning(message + " (%s)", rid, kind, exc_info=kind not in _BUYER_WARNED)
+    _BUYER_WARNED.add(kind)
+
+
 def buyer_code(record: Any) -> str:
     """ACL-3148: the Keitaro manager code of a request: its link's manager, else its requester; ``""``.
 
@@ -722,8 +732,8 @@ def buyer_code(record: Any) -> str:
         if code in keitaro.MANAGERS:
             return code
         return keitaro.code_for(record.get("requester_id")) or ""
-    except Exception:  # noqa: BLE001 — the filter shows the row under "No Keitaro manager"
-        _LOG.warning("ACL-3148: no buyer for request %s", record.get("request_id"), exc_info=True)
+    except Exception as exc:  # noqa: BLE001 — the filter shows the row under "No Keitaro manager"
+        _warn_buyer("ACL-3148: no buyer for request %s", record.get("request_id"), exc)
         return ""
 
 
@@ -747,8 +757,8 @@ def with_buyers(rows: Any) -> Any:
                 seen[key] = buyer_code(row)
             code = seen[key]
             name = str((keitaro.MANAGERS.get(code) or {}).get("name") or "") if code else ""
-        except Exception:  # noqa: BLE001 — the list must still load (R4)
-            _LOG.warning("ACL-3148: the buyer of request %s could not be read", row.get("request_id"), exc_info=True)
+        except Exception as exc:  # noqa: BLE001 — the list must still load (R4)
+            _warn_buyer("ACL-3148: the buyer of request %s could not be read", row.get("request_id"), exc)
             code = name = ""
         out.append({**row, "buyer_code": code, "buyer_name": name})
     return out

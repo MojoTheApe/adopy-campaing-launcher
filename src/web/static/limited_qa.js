@@ -25,6 +25,9 @@
   var who = null;            // {codes: {code: {name, team}}, order: [code], logged: code} once loaded
   var whoState = 'loading';  // 'loading' | 'ok' | 'failed'
   var filterSig = '';
+  var filterTouched = false; // the user chose a view: repaints keep it; otherwise the default is re-applied
+  var filterNoteKey = '';
+  var filterLoading = false;
   var announceId = null;     // a request just sent from this page (D6)
   var announceName = '';
   function progress() { return (typeof window !== 'undefined' && window.aclLqaProgress) || null; }
@@ -177,7 +180,8 @@
 
   // ── ACL-3148: "Show" filter ──
   function loadFilter() {
-    if (!filterOn) return Promise.resolve();
+    if (!filterOn || filterLoading) return Promise.resolve();
+    filterLoading = true;
     // Local only (no Keitaro call): the managers with a Keitaro setup and Logged as as a code (ACL-3111).
     return fetch('/api/keitaro/managers').then(function (r) {
       return r.json().then(function (b) { return [r.ok, b]; });
@@ -198,7 +202,7 @@
       // R3: without the managers every request is shown, with a note; the list, form and Retry keep working
       console.warn('ACL-3148: the Keitaro managers for the filter could not be loaded', e);
       who = null; whoState = 'failed';
-    }).then(applyFilter);
+    }).then(function () { filterLoading = false; applyFilter(); });
   }
   function rowOf(id) { return shown.filter(function (r) { return r.request_id === id; })[0] || null; }
   function buyerOf(row) { return text(row && row.buyer_code); }
@@ -263,7 +267,7 @@
         });
         var values = opts.map(function (o) { return o[0]; });
         // the start is always "mine" when Logged as is a Keitaro manager; it is not remembered across reloads
-        filterSelect.value = values.indexOf(keep) >= 0 ? keep : (values.indexOf('mine') >= 0 ? 'mine' : 'all');
+        filterSelect.value = filterTouched && values.indexOf(keep) >= 0 ? keep : (values.indexOf('mine') >= 0 ? 'mine' : 'all');
         filterSig = sig;
       }
       var value = filterSelect.value || 'all';
@@ -286,6 +290,10 @@
       else if (value === 'all' && who && !who.logged) parts.push('Logged as has no Keitaro manager, so every request is shown.');
       parts.push(n === 0 ? 'No requests for ' + filterLabel(value) + ' here. ' + m + ' other requests are hidden.'
                          : 'Showing ' + n + ' of ' + m + ' requests.');
+      // review: the note and its button change only when their text does (focus, screen readers)
+      var noteKey = parts.join(' ') + (n < m ? '|all' : '');
+      if (noteKey === filterNoteKey && filterNote.childNodes.length) { filterBox.hidden = false; return; }
+      filterNoteKey = noteKey;
       filterNote.replaceChildren(document.createTextNode(parts.join(' ')));
       if (n < m) {
         var everyone = document.createElement('button');
@@ -300,9 +308,10 @@
     }
   }
   if (filterOn) {
-    filterSelect.addEventListener('change', applyFilter);
+    filterSelect.addEventListener('change', function () { filterTouched = true; applyFilter(); });
     filterNote.addEventListener('click', function (event) {
       if (!event.target.closest('[data-show-all]')) return;
+      filterTouched = true;
       filterSelect.value = 'all';
       applyFilter();
     });
@@ -329,11 +338,12 @@
       if (mine !== loadSeq) return shown;
       var rows = Array.isArray(body.requests) ? body.requests : [];
       paint(rows);
+      if (whoState === 'failed') loadFilter();  // review: a managers failure is retried with the next list read
       return rows;
     }).catch(function (exc) {
       if (mine !== loadSeq) return shown;
       list.innerHTML = '<p class="error">' + esc(exc.message) + '</p>';
-      if (filterOn) filterNote.replaceChildren();  // B15: the select stays, the count no longer applies
+      if (filterOn) { filterNote.replaceChildren(); filterNoteKey = ''; }  // B15: the select stays, the count no longer applies
       return [];
     });
   }
@@ -380,7 +390,8 @@
         var manager = cmSelect.value;
         // ACL-3148 D6: if the filter hides the new request, the note says so
         announceId = body && typeof body.request_id === 'string' ? body.request_id : null;
-        announceName = manager;
+        var picked = cmSelect.selectedOptions && cmSelect.selectedOptions[0];
+        announceName = picked ? picked.textContent : manager;
         form.reset();
         cmSelect.value = manager;  // keep the chosen CM for the next request
         return loadRows();

@@ -61,6 +61,8 @@ def test_buyer_code_prefers_the_link_manager():
 
 def test_buyer_code_falls_back_to_the_request_requester():
     assert limited_qa.buyer_code({"requester_id": "1005"}) == "1005"
+    # the page sends the stats name of the Campaign Manager: it is mapped too
+    assert limited_qa.buyer_code({"requester_id": _name("1005")}) == "1005"
     # a link without a known manager (older link) uses the request's requester
     assert limited_qa.buyer_code({"requester_id": "1005", "keitaro": {**LINK, "requester_id": "9999"}}) == "1005"
     assert limited_qa.buyer_code({"requester_id": "1005", "keitaro": {**LINK}}) == "1005"
@@ -147,3 +149,14 @@ def test_list_route_maps_buyers_inside_the_pool(config, monkeypatch):
     rows = client.get("/api/limited-qa/requests").json()["requests"]
     assert rows[0]["buyer_code"] == "1005"
     assert called == [1] and len(pooled) == 1
+
+
+def test_a_broken_name_map_logs_its_traceback_once(monkeypatch, caplog):
+    monkeypatch.setattr(limited_qa, "_BUYER_WARNED", set())
+    monkeypatch.setattr(keitaro, "code_for", lambda who: (_ for _ in ()).throw(ValueError("bad map")))
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        limited_qa.with_buyers([{"request_id": "a", "requester_id": "x"}])
+        limited_qa.with_buyers([{"request_id": "b", "requester_id": "y"}])
+    records = [r for r in caplog.records if "ACL-3148" in r.getMessage()]
+    assert len(records) == 2 and records[0].exc_info and not records[1].exc_info
+    assert "ValueError" in records[1].getMessage()

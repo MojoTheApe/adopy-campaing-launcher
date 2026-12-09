@@ -65,6 +65,7 @@ class Page:
         self.managers_status = 200
         self.calls, self.posts, self.retries = [], [], []
         self.posted_row = None
+        self.list_fail = False
         enable(monkeypatch)
         self.html = TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").text
         self.static = Path(web_app.__file__).parent / "static"
@@ -88,6 +89,8 @@ class Page:
             self.rows.insert(0, self.posted_row)
             body = {k: v for k, v in self.posted_row.items() if k not in ("buyer_code", "buyer_name")}
             status = 202
+        elif url.endswith("/api/limited-qa/requests") and self.list_fail:
+            status, body = 502, {"error": "Could not read the requests."}
         elif url.endswith("/api/limited-qa/requests"):
             body = {"requests": self.rows}
         elif url.endswith("/retry"):
@@ -97,7 +100,9 @@ class Page:
         elif "/api/limited-qa/requests/" in url:
             rid = url.rsplit("/", 1)[1]
             self.calls.append(rid)
-            body = next(row for row in self.rows if row["request_id"] == rid)
+            body = next((row for row in self.rows if row["request_id"] == rid), None)
+            if body is None:
+                status, body = 404, {"error": "Request not found."}
         r.fulfill(status=status, content_type="application/json", body=json.dumps(body))
 
     def __enter__(self):
@@ -181,8 +186,9 @@ def test_switch_to_other_buyer_team_and_all(monkeypatch):
         assert not p.errors, p.errors
 
 
-def test_unknown_logged_as_shows_everything_and_says_why(monkeypatch):
-    with Page(monkeypatch, _four(), logged_as="") as p:
+@pytest.mark.parametrize("logged_as", ["", "9999"])
+def test_unknown_logged_as_shows_everything_and_says_why(monkeypatch, logged_as):
+    with Page(monkeypatch, _four(), logged_as=logged_as) as p:
         p.wait(f"{NOTE}.includes('Showing')")
         assert p.page.evaluate(f"{SELECT}.value") == "all"
         assert len(p.visible()) == 4
@@ -235,11 +241,7 @@ def test_hidden_running_request_is_still_polled_and_painted(monkeypatch):
             p.page.wait_for_timeout(20)
         first = len(p.calls)
         assert first >= 1 and set(p.calls) == {running["request_id"]}  # the hidden row is read on load
-        p.page.clock.run_for(16000)
-        for _ in range(150):
-            if len(p.calls) > first:
-                break
-            p.page.wait_for_timeout(20)
+        _tick(p, first)
         assert len(p.calls) > first  # and polled again while hidden
         box = f"document.querySelector('[data-progress=\"{running['request_id']}\"]')"
         assert p.page.evaluate(f"{box} !== null")
@@ -294,9 +296,70 @@ def test_only_https_tracking_links_are_clickable(monkeypatch):
         assert not p.errors, p.errors
 
 
+def _tick(p, before):
+    """Move the paused page clock in 1 s steps until the next status read (the poll may not be set yet)."""
+    for _ in range(40):
+        if len(p.calls) > before:
+            break
+        p.page.clock.run_for(1000)
+        p.page.wait_for_timeout(40)
+    p.page.wait_for_timeout(200)
+
+
+def _running(code):
+    return _row(code, status="running", result_urls=[], sent_at=(T0 - timedelta(seconds=40)).isoformat())
+
+
 def test_empty_list_hides_the_filter(monkeypatch):
-    with Page(monkeypatch, []) as p:
+    running = _running("1005")
+    with Page(monkeypatch, [running]) as p:
+        p.wait(f"{NOTE}.includes('Showing 1 of 1')")
+        assert not p.page.evaluate("document.getElementById('request-filter-box').hidden")
+        p.rows = []  # the request is gone from this machine's history
+        _tick(p, len(p.calls))
         p.wait("document.getElementById('request-list').innerText.includes('No LP duplication requests yet.')")
-        p.page.wait_for_timeout(200)
         assert p.page.evaluate("document.getElementById('request-filter-box').hidden")
+        assert not p.errors, p.errors
+
+
+def test_a_chosen_view_is_kept_when_new_buyers_appear(monkeypatch):
+    running = _running("1101")
+    rows = [running, _row("1005")]
+    with Page(monkeypatch, rows) as p:
+        p.wait(f"{NOTE}.includes('Showing')")
+        p.choose("buyer:1101")
+        assert p.visible() == [running["request_id"]]
+        p.rows = rows + [_row(""), _row("2101")]  # new options: "No Keitaro manager", Manager D in the rows
+        _tick(p, len(p.calls))
+        p.wait(f"[...{SELECT}.options].some(o => o.value === 'unknown')")
+        assert p.page.evaluate(f"{SELECT}.value") == "buyer:1101"
+        assert p.visible() == [running["request_id"]]
+        assert p.page.locator(f"article[data-id='{rows[1]['request_id']}']").is_hidden()
+        assert not p.errors, p.errors
+
+
+def test_a_failed_list_read_clears_the_note(monkeypatch):
+    running = _running("1005")
+    with Page(monkeypatch, [running, _row("1101")]) as p:
+        p.wait(f"{NOTE}.includes('Showing 1 of 2')")
+        p.list_fail = True
+        _tick(p, len(p.calls))
+        p.wait("document.getElementById('request-list').innerText.includes('Could not read the requests.')")
+        assert p.page.evaluate(NOTE) == ""
+        assert p.page.evaluate(f"{SELECT}.value") == "mine"  # the select stays
+        assert not p.errors, p.errors
+
+
+def test_a_managers_failure_is_retried_with_the_next_list_read(monkeypatch):
+    running = _running("1101")
+    rows = [running, _row("1005")]
+    with Page(monkeypatch, rows) as p:
+        p.managers_status = 500
+        p.page.reload()
+        p.wait(f"{NOTE}.includes('Managers could not be loaded')")
+        p.managers_status = 200
+        _tick(p, len(p.calls))
+        p.wait(f"{SELECT}.value === 'mine'")
+        assert p.visible() == [rows[1]["request_id"]]
+        assert p.page.evaluate(NOTE).startswith("Showing 1 of 2 requests.")
         assert not p.errors, p.errors
