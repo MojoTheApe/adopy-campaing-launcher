@@ -13,12 +13,26 @@ OWNER = ("utm_source={{site_source_name}}&fbclid={fbclid}&utm_placement={{placem
 BASE = "https://tkr.example.com/AbC123"
 
 
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
-    def refuse(*a, **kw):
-        raise AssertionError("ACL-3124 tests must not reach the network")
-    monkeypatch.setattr(socket, "getaddrinfo", refuse)
-    monkeypatch.setattr(socket.socket, "connect", refuse)
+    """No network or DNS; loopback only (the Windows asyncio loop opens a local socket pair)."""
+    real_getaddrinfo, real_connect = socket.getaddrinfo, socket.socket.connect
+
+    def getaddrinfo(host, *a, **kw):
+        if host not in _LOOPBACK:
+            raise AssertionError("ACL-3124 tests must not reach the network")
+        return real_getaddrinfo(host, *a, **kw)
+
+    def connect(self, address):
+        if not (isinstance(address, tuple) and address[0] in _LOOPBACK):
+            raise AssertionError("ACL-3124 tests must not reach the network")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", connect)
 
 
 def test_the_query_is_the_owner_string_exactly():

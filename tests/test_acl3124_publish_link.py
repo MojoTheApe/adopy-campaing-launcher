@@ -24,12 +24,26 @@ BARE = "https://tkr.example.com/AbC123"
 FULL = f"{BARE}?{fq.FB_QUERY}"
 
 
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
-    def refuse(*a, **kw):
-        raise AssertionError("ACL-3124 tests must not reach the network")
-    monkeypatch.setattr(socket, "getaddrinfo", refuse)
-    monkeypatch.setattr(socket.socket, "connect", refuse)
+    """No network or DNS; loopback only (the Windows asyncio loop opens a local socket pair)."""
+    real_getaddrinfo, real_connect = socket.getaddrinfo, socket.socket.connect
+
+    def getaddrinfo(host, *a, **kw):
+        if host not in _LOOPBACK:
+            raise AssertionError("ACL-3124 tests must not reach the network")
+        return real_getaddrinfo(host, *a, **kw)
+
+    def connect(self, address):
+        if not (isinstance(address, tuple) and address[0] in _LOOPBACK):
+            raise AssertionError("ACL-3124 tests must not reach the network")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", connect)
 
 
 def _with_link(tmp_path, link, **kw):
@@ -179,3 +193,63 @@ def test_build_draft_gives_the_full_keitaro_link():
     country, label, slots = web._parse_build_upload_form(fields)
     [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
     assert draft.link == "https://example.invalid/l?x=1"
+
+
+# ───────────────────────── Task 5: Save link stores the full link ─────────────────────────
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    import csv
+
+    from src.web import account_links
+    from src.web import app as web
+
+    path = tmp_path / "map.csv"
+    monkeypatch.setenv("META_AD_ACCOUNT_MAP_PATH", str(path))
+    monkeypatch.setattr(account_links, "get_local_config_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(web, "get_upload_fb_excel_path", lambda: str(tmp_path / "missing.xlsx"))
+    monkeypatch.setattr(web, "_get_upload_ref_cached", lambda: {})
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account_name", "ad_account_id", "tracking_link"])
+        w.writeheader()
+        w.writerow({"account_name": "Demo", "ad_account_id": "act_1234567890", "tracking_link": ""})
+    return path
+
+
+def _patch(body):
+    import asyncio
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+
+    from src.web import app as web
+
+    response = asyncio.run(web.account_link_patch(NS(json=AsyncMock(return_value=body))))
+    return response.status_code, json.loads(response.body)
+
+
+def test_save_link_stores_and_returns_the_full_keitaro_link(machine):
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
+
+    status, body = _patch({"account_name": "Demo", "link": f"  {BARE}  "})
+    assert status == 200 and body["ok"] is True
+    assert body["link"] == FULL
+    assert load_ad_account_map(machine)["Demo"].tracking_link == FULL
+
+
+def test_save_link_keeps_another_link_as_typed(machine):
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
+
+    link = "https://example.invalid/l?Sub=A%20B"
+    status, body = _patch({"account_name": "Demo", "link": link})
+    assert status == 200 and body["link"] == link
+    assert load_ad_account_map(machine)["Demo"].tracking_link == link
+
+
+def test_save_link_to_the_workbook_gets_the_full_link_too(machine, monkeypatch):
+    from src.web import app as web
+
+    written = []
+    monkeypatch.setattr(web, "_save_link_to_machine_map", lambda name, link: False)
+    monkeypatch.setattr(web, "_write_link_to_excel", lambda name, link: written.append(link) or "Demo")
+    status, body = _patch({"account_name": "Demo", "link": BARE})
+    assert status == 200 and body["link"] == FULL and written == [FULL]

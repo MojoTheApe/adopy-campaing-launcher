@@ -21464,9 +21464,15 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       if (d.ok) {
         if (badge) { badge.textContent = '✓ Saved tracking link'; badge.className = 'cb-pf-ok cb-link-status-badge'; }
         input.classList.remove('cb-pf-missing');
+        /* ACL-3124: the server stores a Keitaro link with the Facebook query - show what was stored. */
+        var stored = d.link || link;
         window.ACCOUNT_PREFLIGHT[accountName] = window.ACCOUNT_PREFLIGHT[accountName] || {};
-        window.ACCOUNT_PREFLIGHT[accountName].link = link;
+        window.ACCOUNT_PREFLIGHT[accountName].link = stored;
         window.ACCOUNT_PREFLIGHT[accountName].link_status = d.link_status;
+        if (stored !== input.value) {
+          input.value = stored;
+          if (input.dispatchEvent && typeof Event === 'function') input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       } else {
         if (badge) { badge.textContent = '✗ ' + (d.error || 'Error'); badge.className = 'cb-pf-err cb-link-status-badge'; }
       }

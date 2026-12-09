@@ -7231,7 +7231,9 @@ async def account_link_patch(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
 
     account_name = (data.get("account_name") or "").strip()
-    link = (data.get("link") or "").strip()
+    # ACL-3124: a Keitaro link is stored with the Facebook query; the page puts the stored link back in the field.
+    from src.keitaro import fb_query as _fq
+    link = _fq.with_fb_query((data.get("link") or "").strip())
     if not account_name:
         return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
 
@@ -7241,7 +7243,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Could not save the link on this machine: {exc}"}, status_code=409)
     if saved:
-        return JSONResponse({"ok": True, "account": account_name,
+        return JSONResponse({"ok": True, "account": account_name, "link": link,
                              "link_status": classify_link(link), "stored_in": "machine"})
 
     try:
@@ -7279,6 +7281,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
             return JSONResponse({
                 "ok": True,
                 "account": account_name,
+                "link": link,
                 "link_status": classify_link(link),
                 "stored_in": "machine",
                 "note": "The account is not in Upload FB.xlsx — the link was saved in the map of this machine.",
@@ -7296,7 +7299,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
         )
 
     status = classify_link(link)
-    return JSONResponse({"ok": True, "account": matched, "link_status": status})
+    return JSONResponse({"ok": True, "account": matched, "link": link, "link_status": status})
 
 
 @app.post("/rpa-takeover")
