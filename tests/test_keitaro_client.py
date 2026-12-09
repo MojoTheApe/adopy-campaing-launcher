@@ -2,6 +2,7 @@
 import pytest
 
 from src.keitaro import client as k
+from src.keitaro.fb_query import FB_QUERY
 
 
 def test_offer_name_follows_the_tigers_standard():
@@ -71,7 +72,7 @@ def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
     monkeypatch.setattr(k, "_call", fake)
     out = k.create_tracking_link("4006", "LATAM", "Name", "https://lp.example/a", "Doc533", 230)
     assert out == {"offer_id": 111, "offer_ids": [111], "campaign_id": 222, "alias": "AbCd1234",
-                   "tracking_url": "https://tkr.t.example/AbCd1234"}
+                   "tracking_url": "https://tkr.t.example/AbCd1234?" + FB_QUERY}  # ACL-3124
     posts = [c for c in calls if c[0] == "POST"]
     assert [p[1] for p in posts] == ["/offers", "/campaigns", "/streams"]
     assert posts[1][2]["traffic_source_id"] == 5 and posts[2][2]["offers"][0]["offer_id"] == 111
