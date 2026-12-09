@@ -647,11 +647,11 @@ def _form_inp(dest):
                      "headlines": []}]}
 
 
-def test_no_headline_is_a_warning_for_instant_form_and_a_block_for_website():
+def test_no_headline_is_a_warning_for_instant_form_and_not_a_block_for_website():
     form = {v["rule"]: v for v in pf.evaluate_client(_form_inp("instant_form"))}["feed_texts"]
     assert form["status"] == "warning", form
     web = {v["rule"]: v for v in pf.evaluate_client(_form_inp("website"))}["feed_texts"]
-    assert web["status"] == "error", web
+    assert web["status"] == "ok", web  # ACL-3121
 
 
 def test_the_feed_texts_wording_does_not_claim_meta_requires_a_headline():

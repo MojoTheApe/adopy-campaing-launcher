@@ -563,19 +563,23 @@ def _check_website_labelled_feed(spec: dict, media_kind: str, refuse: Any) -> No
     ACL-3080 (Q3): или один файл с обеими метками (набор из 2+ объявлений вместо Dynamic Creative; так у Instant Form
     ACL-2584 принято вживую, у Website - ждёт PAUSED-приёмки владельца).
     Два файла (основной и вертикальный) с метками, тексты 1-5 непустых: все с основной меткой, первый ещё с
-    вертикальной; ссылка https с обеими метками; два правила, каждое называет метки всех видов ассета. Без заголовка
-    такая лента не проверена (как у Website с одним текстом).
+    вертикальной; ссылка https с обеими метками; два правила, каждое называет метки всех видов ассета.
+    ACL-3121: без заголовка - ровно один пустой (`""`) с обеими метками, как Ads Manager отправил объявление без
+    заголовка (HAR ACL-2584, у Instant Form принят); любые другие пустые тексты - отказ.
     """
     present = [k for k in ("bodies", "titles", "descriptions") if k in spec] + ["link_urls", media_kind]
     if "titles" not in spec:
-        refuse("titles must hold 1-5 non-empty texts (a Website ad with several texts and no headline is not verified yet)")
+        refuse("titles must be present: 1-5 non-empty texts, or exactly one empty text when the ad has no headline")
     for kind in ("bodies", "titles", "descriptions"):
         if kind not in spec:
             continue
         limit = ASSET_FEED_TEXT_MAX[kind]
-        for item in _instant_labelled_list(spec, kind, refuse, texts=True):
+        items = _instant_labelled_list(spec, kind, refuse, texts=True)
+        # ACL-3121 (as ACL-2584): the ONE empty text allowed is a lone title "" (no headline, as Ads Manager sent it).
+        no_headline = kind == "titles" and len(items) == 1
+        for item in items:
             text = item.get("text")
-            if set(item) != {"text", "adlabels"} or not isinstance(text, str) or not text.strip():
+            if set(item) != {"text", "adlabels"} or not isinstance(text, str)                     or not (text.strip() or (no_headline and text == "")):
                 refuse(f"{kind} must hold non-empty texts with labels only")
             if len(text) > limit:
                 refuse(f"{kind} text is {len(text)} characters long, the limit is {limit}")
