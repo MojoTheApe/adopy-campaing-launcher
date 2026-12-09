@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 from src.fb_api import creator as cr  # noqa: E402
 from src.fb_api import graph as g  # noqa: E402
 from src.fb_api import preflight_rules as pf  # noqa: E402
+from src.keitaro.fb_query import FB_PAIRS, FB_QUERY, TRACKER_RE  # noqa: E402
 from tests.test_acl1761_api_create import ACT, _draft  # noqa: E402
 from tests.test_acl1761_plan_check import _read_session  # noqa: E402
 from tests.test_acl1775_instant_forms import ARCHIVED, FORM, FormMeta  # noqa: E402
@@ -134,6 +135,18 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     "tracking_ok": (_with(), "link_tracking", "ok", []),
     "tracking_missing": (_with(link="https://track.example.com/c"), "link_tracking", "warning", []),
     "tracking_unknown_when_link_broken": (_with(link="nope"), "link_tracking", "unknown", []),
+    # ACL-3124: a Keitaro link is fixed by publish (ok); foreign adset_id / ad_id cannot be fixed (error).
+    "keitaro_bare": (_with(link="https://tkr.example.com/AbC"), "link_tracking", "ok", []),
+    "keitaro_partial": (_with(link="https://tkr.example.com/AbC?utm_source=x&adset_id={{adset.id}}"),
+                        "link_tracking", "ok", []),
+    "keitaro_empty_values": (_with(link="https://tkr.example.com/AbC/?adset_id=&ad_id=#f"), "link_tracking", "ok", []),
+    "keitaro_full": (_with(link="https://tkr.example.com/AbC?" + FB_QUERY), "link_tracking", "ok", []),
+    "keitaro_foreign_adset": (_with(link="https://tkr.example.com/AbC?adset_id=1"), "link_tracking", "error", []),
+    "keitaro_foreign_ad": (_with(link="https://TKR.example.com/AbC?" + FB_QUERY.replace("ad_id={{ad.id}}", "ad_id=7")),
+                           "link_tracking", "error", []),
+    "keitaro_repeated_ad_id": (_with(link="https://tkr.example.com/AbC?" + FB_QUERY + "&ad_id=123"),
+                               "link_tracking", "error", []),
+    "keitaro_two_segments_is_not_keitaro": (_with(link="https://tkr.example.com/a/b"), "link_tracking", "warning", []),
     "media_ok": (_with(), "media_chosen", "ok", []),
     "media_missing": (_with(ads=_ad(1, file="")), "media_chosen", "error", [2]),
     # ACL-1774: до 5 текстов и вертикальный файл только рядом с основным.
@@ -147,30 +160,30 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     "texts_vertical_combo_with_headline_ok": (_with(ads=_ad(0, vertical_file="1000_story.png", bodies=["a", "b"])),
                                               "feed_texts", "ok", []),
     # ACL-3080 (Q3, owner 2026-12-06): several texts next to other ads go as a labelled feed, not a
-    # one-ad Dynamic Creative set; only a missing headline blocks (like the labelled feed with a vertical file).
+    # one-ad Dynamic Creative set. ACL-3121: a missing headline no longer blocks (one empty headline, as Ads Manager).
     "several_texts_same_text_ok": (_with(ads=_ad(0, headline="", bodies=["a", "a "])), "feed_texts", "ok", []),
     "several_texts_two_ads_with_headline_ok": (_with(ads=_ad(0, bodies=["a", "b"])), "feed_texts", "ok", []),
-    "several_texts_two_ads_no_headline": (_with(ads=_ad(0, headline="", bodies=["a", "b"])), "feed_texts", "error", [1]),
-    "several_descriptions_two_ads_no_headline": (_with(ads=_ad(0, headline="", descriptions=["a", "b"])),
-                                                 "feed_texts", "error", [1]),
+    "several_texts_two_ads_no_headline_ok": (_with(ads=_ad(0, headline="", bodies=["a", "b"])), "feed_texts", "ok", []),
+    "several_descriptions_two_ads_no_headline_ok": (_with(ads=_ad(0, headline="", descriptions=["a", "b"])),
+                                                    "feed_texts", "ok", []),
     "several_texts_alone_no_headline_ok": (_with(ads=_ad(0, headline="", bodies=["a", "b", "c", "d", "e"])[:1]),
                                            "feed_texts", "ok", []),
-    # ACL-2403: лента ассетов по-прежнему требует и основной текст, и заголовок - отказ заранее, а не при Publish.
+    # ACL-3121: a Website labelled feed needs neither a primary text (ACL-2474) nor a headline - never blocked.
     "feed_texts_ok_plain": (_with(), "feed_texts", "ok", []),
     "feed_texts_ok_multi": (_with(ads=_ad(0, bodies=["a", "b"], headlines=["h"])), "feed_texts", "ok", []),
     # ACL-3030: one text with a Stories / Reels file and no headline goes out with one empty headline - not blocked.
     "feed_texts_vertical_no_headline": (_with(ads=_ad(0, vertical_file="v.png", headline="", headlines=[])),
                                         "feed_texts", "ok", []),
-    "feed_texts_multi_vertical_no_headline": (_with(ads=_ad(0, vertical_file="v.png", bodies=["a", "b"], headline="",
-                                                            headlines=[])), "feed_texts", "error", [1]),
+    "feed_texts_multi_vertical_no_headline_ok": (_with(ads=_ad(0, vertical_file="v.png", bodies=["a", "b"], headline="",
+                                                               headlines=[])), "feed_texts", "ok", []),
     # ACL-2474: без основного текста, но с заголовком Meta принимает ленту (живой прогон 08.11) - не ошибка.
     "feed_texts_vertical_no_body_ok": (_with(ads=_ad(1, vertical_file="v.png", body="", bodies=[])),
                                        "feed_texts", "ok", []),
     "feed_texts_vertical_no_text_at_all": (_with(ads=_ad(0, vertical_file="v.png", body="", bodies=[], headline="", headlines=[])),
                                            "feed_texts", "ok", []),
-    # ACL-3080 (Q3): next to another ad this is the labelled feed now, which needs a headline; alone it is fine.
-    "feed_texts_multi_no_headline": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])),
-                                     "feed_texts", "error", [1]),
+    # ACL-3080 (Q3): next to another ad this is the labelled feed; ACL-3121: it goes without a headline too.
+    "feed_texts_multi_no_headline_ok": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])),
+                                        "feed_texts", "ok", []),
     "feed_texts_multi_no_headline_alone_ok": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])[:1]),
                                               "feed_texts", "ok", []),
     # ACL-3080 (Q4): a labelled feed in Stories / Reels shows only text 1 and headline 1 - a grey note.
@@ -320,9 +333,9 @@ CLIENT_CASES.update({
     # ACL-1768: «несколько текстов» считает объявления СВОЕГО набора, а не кампании.
     "several_texts_alone_in_its_set": (
         _multi(_set("A", ads=_ad(0, headline="", bodies=["a", "b"])[:1]), _set("B")), "feed_texts", "ok", []),
-    "several_texts_shared_set_no_headline": (
+    "several_texts_shared_set_no_headline_ok": (
         _multi(_set("A", ads=_ad(0, bodies=["a", "b"])[:1]), _set("B", ads=_ad(0, headline="", bodies=["a", "b"]))),
-        "feed_texts", "error", [2]),
+        "feed_texts", "ok", []),
     # ACL-3080 (BC-2): manual placements of one group - the ad goes with its first texts, no feed, no block.
     "several_texts_one_placement_group_ok": (
         _multi(_set("A", placement_one_group=True, ads=_ad(0, headline="", bodies=["a", "b"]))),
@@ -354,6 +367,33 @@ def test_every_client_rule_has_an_ok_a_bad_fixture():
         assert "ok" in covered[r["id"]], r["id"]
         worst = "warning" if r["severity"] == pf.WARNING else "error"
         assert worst in covered[r["id"]], (r["id"], covered[r["id"]])
+
+
+def test_link_tracking_is_an_error_rule_and_the_page_gets_the_query():
+    """ACL-3124: the worst verdict is ERROR (foreign adset_id / ad_id on a Keitaro link)."""
+    assert pf.RULE_BY_ID["link_tracking"]["severity"] == pf.ERROR
+    consts = pf.export_rules()["consts"]
+    assert consts["fb_query"] == FB_QUERY
+    assert consts["fb_pairs"] == [list(p) for p in FB_PAIRS]
+    assert consts["tracker_re"] == TRACKER_RE
+    err = [v for v in pf.evaluate_client(CLIENT_CASES["keitaro_foreign_adset"][0]) if v["rule"] == "link_tracking"]
+    assert err[0]["detail"] == "this Keitaro link has another adset_id or ad_id"
+    assert "adset_id={{adset.id}} and ad_id={{ad.id}}" in pf.RULE_BY_ID["link_tracking"]["hint"]
+
+
+def test_the_page_adds_the_facebook_query_like_python():
+    """ACL-3124: the page's fbQuery mirror gives the same string as fb_query.with_fb_query."""
+    from src.keitaro import fb_query as fq
+    base = "https://tkr.example.com/AbC123"
+    links = [base, base + "/", base + "?", base + "?utm_source=x&adset_id={{adset.id}}", base + "?adset_id=&ad_id",
+             base + "?adset_id=123", base + "?a=1&&b=2", base + "#f", base + "?a=1#f", base + "?ADSET_ID=1",
+             base + "?" + FB_QUERY, "HTTPS://TKR.example.com/a", "https://tkr.example.com:8443/a",
+             "https://fb.me/", "https://example.com/x?a=1", "https://tkr.example.com/a/b", "http://tkr.example.com/a",
+             "https://xtkr.example.com/a", "https://tkr.example.com/a b", "",
+             base + "?adset_id=%7B%7Badset.id%7D%7D&ad_id=%7b%7bad.id%7d%7d&utm_source=x%7D",
+             base + "?" + FB_QUERY + "&ad_id=123", base + "?" + FB_QUERY + "&adset_id={{adset.id}}"]
+    js = _harness("--fbquery", links)["links"]
+    assert js == [[fq.with_fb_query(u), fq.has_fb_macros(u), fq.is_keitaro_link(u)] for u in links]
 
 
 def test_python_and_the_page_give_the_same_client_verdicts():

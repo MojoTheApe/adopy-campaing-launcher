@@ -581,7 +581,9 @@ _HELPER_JS = r"""
       for (const it of items) {
         const ks = Object.keys(it);
         if (!(ks.length === 2 && ks.indexOf('text') >= 0 && ks.indexOf('adlabels') >= 0)) return false;
-        if (typeof it.text !== 'string' || it.text.trim() === '' || it.text.length > AF.text_max[kind]) return false;
+        // ACL-3121 (as ACL-2584): the one empty text allowed is a lone title "" (no headline, as Ads Manager sent it).
+        const noHeadline = kind === 'titles' && items.length === 1 && it.text === '';
+        if (typeof it.text !== 'string' || (it.text.trim() === '' && !noHeadline) || it.text.length > AF.text_max[kind]) return false;
       }
     }
     const files = instantList(spec, mediaKind, false, true);

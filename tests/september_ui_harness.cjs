@@ -58,7 +58,7 @@ async function tracking() {
     _doCbPublish:()=>builds++,
     fetch:async(url,opts)=>{
       savedLink=JSON.parse(opts.body).link;
-      return {ok:true,json:async()=>({ok:true,link_status:'tracking'})};
+      return {ok:true,json:async()=>({ok:true,link_status:'tracking',link:context.serverLink})};
     },
   };
   context.window=context;
@@ -87,6 +87,20 @@ async function tracking() {
   assert.equal(context.cbTrackingWarning(form),null,'Save succeeded but warning still says unsaved');
   context.ACCOUNT_PREFLIGHT.Demo.link_status='jira';
   assert(context.cbTrackingWarning(form).text.includes('Jira'));
+
+  // ACL-3124: the server stores a Keitaro link with the Facebook query; the field shows what was stored.
+  let inputEvents = 0;
+  input.dispatchEvent = ev => { if (ev && ev.type === 'input' && ev.bubbles) inputEvents++; return true; };
+  context.Event = function (type, init) { this.type = type; this.bubbles = !!(init && init.bubbles); };
+  context.serverLink = 'https://tkr.example.com/AbC?utm_source=x';
+  input.value = 'https://tkr.example.com/AbC';
+  context.cbSaveTrackingLink(button,'Demo');
+  await flush();
+  assert.equal(savedLink,'https://tkr.example.com/AbC');
+  assert.equal(input.value,context.serverLink,'Save did not show the stored link');
+  assert.equal(context.ACCOUNT_PREFLIGHT.Demo.link,context.serverLink);
+  assert.equal(inputEvents,1,'The audit was not told that the field changed');
+  assert.equal(context.cbTrackingWarning(form),null,'The stored link looks unsaved');
 }
 
 (async()=>{ await library(); await tracking(); console.log('Library races, deletion, load errors and tracking save/confirmation passed.'); })()

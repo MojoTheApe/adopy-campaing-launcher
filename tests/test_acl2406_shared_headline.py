@@ -138,7 +138,8 @@ def test_several_texts_of_ad_two_need_no_headline_of_its_own():
     inp["ads"][0].update(headline="Head", headlines=["Head"])
     assert _verdict(inp, "feed_texts")["status"] == "ok"
     inp["ads"][0].update(headline="", headlines=[])
-    assert _verdict(inp, "feed_texts")["ads"] == [2]
+    # ACL-3121: no headline anywhere is not a block either (one empty headline goes, as Ads Manager sends it).
+    assert _verdict(inp, "feed_texts")["status"] == "ok" and _verdict(inp, "feed_texts")["ads"] == []
 
 
 def test_python_and_page_audit_agree_on_shared_headlines():

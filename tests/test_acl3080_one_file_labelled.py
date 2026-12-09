@@ -115,16 +115,20 @@ def test_check_plan_summary_names_the_placement_rules(tmp_path):
 
 # ───────────────────────── headline ─────────────────────────
 
-def test_one_file_labelled_without_headline_is_an_error_on_page_and_server(tmp_path):
-    with pytest.raises(cr.PlanError, match="several texts in an ad set with several ads need a headline"):
-        cr.plan_from_draft(_two_ads(tmp_path, headline=False))
+def test_one_file_labelled_without_headline_passes_on_page_and_server(tmp_path):
+    """ACL-3121: no headline is no longer a block; the feed goes with one empty headline carrying both labels."""
+    meta = FakeMeta()
+    out, _ = _run(meta, _two_ads(tmp_path, headline=False))
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    fs = next(c for c in _objs(meta, "creative") if "asset_feed_spec" in c)["asset_feed_spec"]
+    assert fs["titles"] == [{"text": "", "adlabels": [{"name": n} for n in wp.instant_labels("titles")]}]
     inp = {"destination": "website", "objective": "leads", "link": "https://example.invalid/l?utm_source=x",
            "country": "US", "budget": 20, "age_min": 25, "age_max": 55,
            "ads": [{"name": "A1", "file": "a.png", "bodies": ["a", "b"], "headlines": [], "body": "a",
                     "headline": "", "cta": "LEARN_MORE"},
                    {"name": "A2", "file": "b.png", "bodies": ["c"], "body": "c", "headline": "", "cta": "LEARN_MORE"}]}
     verdict = {v["rule"]: v for v in pf.evaluate_client(inp)}["feed_texts"]
-    assert verdict["status"] == "error" and verdict["ads"] == [1]
+    assert verdict["status"] == "ok" and verdict["ads"] == []
     from tests.test_acl1819_preflight import _harness
     assert _harness("--evaluate", {"x": inp})["x"] == pf.evaluate_client(inp)
 
@@ -315,13 +319,19 @@ def test_typed_ad_1_with_three_headlines_publishes_both_ads_as_labelled_feeds(tm
     assert "is_dynamic_creative" not in _objs(meta, "adset")[0]
 
 
-def test_typed_ad_1_without_headlines_blocks_ad_2_with_several_texts(tmp_path):
+def test_typed_ad_1_without_headlines_lets_ad_2_with_several_texts_publish(tmp_path):
+    """ACL-3121: Ad 2 inherits no headline and still goes as the labelled feed with one empty headline."""
     d = _draft(tmp_path, ads=2)
     one, two = d.ad_sets[0].ads
     _typed(one, bodies=["Body one"])
     _typed(two, bodies=["a", "b"])
-    with pytest.raises(cr.PlanError, match="Ad 2: several texts in an ad set with several ads need a headline"):
-        cr.plan_from_draft(d)
+    plan = cr.plan_from_draft(d)
+    assert plan.ad_sets[0].ads[1].one_file_labelled and plan.ad_sets[0].ads[1].titles == []
+    meta = FakeMeta()
+    out, _ = _run(meta, d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    fs = next(c for c in _objs(meta, "creative") if "asset_feed_spec" in c)["asset_feed_spec"]
+    assert [x["text"] for x in fs["titles"]] == [""]
 
 
 def test_both_ads_with_several_texts_publish_as_labelled_feeds(tmp_path):
