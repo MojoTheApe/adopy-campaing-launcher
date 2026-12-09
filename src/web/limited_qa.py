@@ -751,3 +751,41 @@ def _save_link(rid: str, record: dict[str, Any], link: dict[str, Any]) -> dict[s
         _KEITARO_UNSAVED.pop(rid, None)
         return saved
     raise AssertionError("unreachable")
+
+
+def repair_tracking_urls(backup: Any) -> int:
+    """ACL-3124: add the Facebook query to bare Keitaro links of the Generate records; returns how many changed.
+
+    Reads the store as it is (no UUID filter, no re-sort, no cap: those belong to the normal writers), changes only
+    ``keitaro.tracking_url`` and keeps the rows in their order. ``backup(path)`` copies the original first; if it
+    raises, nothing is written. A malformed store is left alone with a warning.
+    """
+    from src.keitaro import fb_query as _fq
+
+    path = _history_path()
+    with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return 0
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        rows = payload.get("requests") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            _LOG.warning("ACL-3124: the Generate records file is not readable; its links were not repaired")
+            return 0
+        changed = 0
+        for row in rows:
+            link = row.get("keitaro") if isinstance(row, dict) else None
+            url = link.get("tracking_url") if isinstance(link, dict) else None
+            if isinstance(url, str):
+                fixed = _fq.with_fb_query(url.strip())
+                if fixed != url.strip():
+                    link["tracking_url"] = fixed
+                    changed += 1
+        if changed:
+            backup(path)
+            _atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+        return changed

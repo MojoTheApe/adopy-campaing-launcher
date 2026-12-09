@@ -2337,6 +2337,13 @@ def _warm_control_paths() -> None:
 
 @app.on_event("startup")
 async def _warm_on_startup() -> None:
+    # ACL-3124: bare Keitaro links saved here get the Facebook query - first, before anything writes the map.
+    try:
+        from src.web import tracking_link_repair
+
+        tracking_link_repair.run_once()
+    except Exception:  # noqa: BLE001 - the repair must never stop the dashboard
+        logging.getLogger(__name__).warning("ACL-3124: saved tracking links were not repaired", exc_info=True)
     _warm_control_paths()
     # ACL-1816: подписки Rules на новую книгу и на чтение описи (только с бэкендом api)
     try:
