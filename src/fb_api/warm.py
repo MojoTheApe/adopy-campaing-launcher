@@ -678,6 +678,8 @@ class WarmRegistry:
         self._sessions: dict[str, WarmSession] = {}
         #: Записи, которые держит ДРУГОЙ живой процесс дешборда: не трогаем ни их, ни их вкладки.
         self._foreign: dict[str, dict] = {}
+        #: ACL-3108: robot tab of a dead neighbour's record, closed by our next good checkout (like `_load`).
+        self._dead_targets: dict[str, str] = {}
         self._removed: set[str] = set()
         #: Когда профиль, поднятый открытием, начал прогреваться (monotonic) — резерв под рост.
         self._settling: dict[str, float] = {}
@@ -767,7 +769,8 @@ class WarmRegistry:
         with self._lock:
             sess = self._sessions.get(profile_id)
             if sess is None or sess.port != int(port):
-                sess = WarmSession(profile_id=profile_id, started_at=self._wall())
+                sess = WarmSession(profile_id=profile_id, started_at=self._wall(),
+                                   stale_target=self._dead_targets.pop(profile_id, ""))
                 self._sessions[profile_id] = sess
             sess.account = account
             sess.port = int(port)
@@ -776,6 +779,7 @@ class WarmRegistry:
             sess.verified = True
             sess.owner_pid, sess.owner_started = self._me
             self._foreign.pop(profile_id, None)
+            self._dead_targets.pop(profile_id, None)
             # «Дешборд поднял» не пропадает от повторного открытия уже работающего профиля.
             sess.dashboard_started = bool(sess.dashboard_started or dashboard_started)
         self._save()
@@ -1225,7 +1229,7 @@ class WarmRegistry:
         pid = entry.profile_id.strip()
         try:
             with profile_lock(pid):
-                if pid in self._foreign:
+                if self._foreign_owner_live(pid):
                     return _result(False, "Another dashboard owns this profile; nothing was changed.", "other_dashboard")
                 sess = self.session(pid)
                 queue = self._slot_queue()
@@ -1257,11 +1261,49 @@ class WarmRegistry:
         except ProfileLeaseError as exc:
             return _result(False,f"{exc} Nothing was changed.","profile_lease")
 
+    def _foreign_owner_live(self, profile_id: str) -> bool:
+        """ACL-3108: is the neighbour dashboard that keeps `profile_id` still alive?
+
+        Checked at every refusal, with the same `_pid_alive(owner_pid, owner_started)` rule as `_load`
+        (a reused pid with another start time is dead). When the owner we loaded is gone, the store record
+        is read again before the profile is freed: a restarted neighbour may have taken the profile since
+        and written itself there, and it is refused like any live neighbour. A dead owner's entry is
+        dropped and its robot tab id is kept for our next session, so the profile is handled as unowned
+        without a restart.
+        """
+        with self._lock:
+            rec = self._foreign.get(profile_id)
+        if rec is None:
+            return False
+        if self._other_owner_live(rec):
+            return True
+        cur = (self._store.load().get("profiles") or {}).get(profile_id)
+        with self._lock:
+            if profile_id not in self._foreign:
+                return False                      # register() took the profile meanwhile
+            if isinstance(cur, dict) and self._other_owner_live(cur):
+                self._foreign[profile_id] = cur   # a new neighbour keeps it now
+                return True
+            self._foreign.pop(profile_id, None)
+            dead = cur if isinstance(cur, dict) and int(cur.get("owner_pid") or 0) not in (0, self._me[0]) else rec
+            target = str(dead.get("target_id") or rec.get("target_id") or "")
+            if target:
+                self._dead_targets[profile_id] = target
+        if int(dead.get("owner_pid") or 0) not in (0, self._me[0]):
+            log.warning("warm: the dashboard that kept %s is gone (pid %s, started %s); the profile is free, "
+                        "its robot tab %s is closed by the next action", profile_id, dead.get("owner_pid"),
+                        dead.get("owner_started"), target or "-")
+        return False
+
+    def _other_owner_live(self, rec: dict) -> bool:
+        """ACL-3108: the store record is kept by another dashboard process that is still alive."""
+        owner = int(rec.get("owner_pid") or 0)
+        return bool(owner and owner != self._me[0]
+                    and self._pid_alive(owner, float(rec.get("owner_started") or 0.0)))
+
     def _adopt(self, label: str, pid: str, port: int) -> dict:
         """Профиль уже открыт с портом: берём в реестр, но не из-под чужого задания (S1, S2)."""
-        with self._lock:
-            foreign = pid in self._foreign
-        if foreign:
+        if self._foreign_owner_live(pid):
             return _result(False, "This profile is kept warm by another dashboard window on this computer. "
                            "Use that window, or close it first. Nothing was changed.", "other_dashboard")
         # ACL-1853: замок профиля теперь по физическому UUID и отказывает словами (в карте не UUID,

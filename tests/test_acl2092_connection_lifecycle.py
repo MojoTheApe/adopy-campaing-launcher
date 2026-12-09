@@ -62,7 +62,7 @@ def test_manual_recovery_stops_at_the_actual_failed_stage(monkeypatch,tmp_path,m
     rig=Rig(tmp_path)
     rig.scan_result[PID]=("no_port",None)
     entry=SimpleNamespace(profile_id=PID,folder_id="",multilogin_instance="A",ad_account_id=ACT)
-    if mode=="foreign": rig.reg._foreign[PID]={"owner_pid":999}
+    if mode=="foreign": rig.reg._foreign[PID]={"owner_pid":999,"owner_started":5.0}; rig.alive_pids={999}  # ACL-3108: a live neighbour
     if mode=="busy": rig.others=True
     if mode=="stop_failed":
         def fail(*a): raise RuntimeError("stop unavailable")
