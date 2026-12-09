@@ -441,20 +441,6 @@
         "level": "ad",
         "sel": ".cb-adtitle-search"
       },
-      "hint": "An ad with several texts runs as Dynamic Creative, and Meta allows only one ad in such an ad set: move the other ads of this ad set to a separate ad set",
-      "id": "texts_dynamic",
-      "label": "Several texts need their own ad set",
-      "severity": "error",
-      "side": "client",
-      "topic": "creative",
-      "unit": "ad"
-    },
-    {
-      "applies": "always",
-      "field": {
-        "level": "ad",
-        "sel": ".cb-adtitle-search"
-      },
       "hint": "no primary text: the ad runs without it (fine for a headline-only or text-free ad)",
       "id": "primary_text",
       "label": "Primary text",
@@ -497,10 +483,24 @@
         "level": "ad",
         "sel": ".cb-adtitle-search"
       },
-      "hint": "Website ad: several texts with a Stories / Reels file and no headline are not verified yet, so the ad is blocked: add a headline, or use one text. One text with a Stories / Reels file needs no headline. Instant Form ad: this is only a warning, the ad goes out with no headline (Meta shows none)",
+      "hint": "Website ad: several texts with a Stories / Reels file, or in an ad set with several ads, and no headline are not verified yet, so the ad is blocked: add a headline, or use one text. One text with a Stories / Reels file needs no headline. Instant Form ad: this is only a warning, the ad goes out with no headline (Meta shows none)",
       "id": "feed_texts",
       "label": "Headline needed: several texts with a Stories / Reels file",
       "severity": "error",
+      "side": "client",
+      "topic": "creative",
+      "unit": "ad"
+    },
+    {
+      "applies": "always",
+      "field": {
+        "level": "ad",
+        "sel": ".cb-adtitle-search"
+      },
+      "hint": "Stories / Reels show only primary text 1 and headline 1; the other texts go to Feed placements. With only Feed or only Stories / Reels placements selected, the ad goes with primary text 1, headline 1 and description 1",
+      "id": "texts_stories_first",
+      "label": "Some placements show only the first texts",
+      "severity": "warning",
       "side": "client",
       "topic": "creative",
       "unit": "ad"

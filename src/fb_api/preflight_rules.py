@@ -158,6 +158,7 @@ _TOPIC_OF = {
     "headline": "creative",
     "headline_len": "creative",
     "feed_texts": "creative",
+    "texts_stories_first": "creative",
     "primary_len": "creative",
     "cta_allowed": "creative",
     "budget_set": "budget",
@@ -174,7 +175,6 @@ _TOPIC_OF = {
     "vertical_needs_main": "creative",
     "vertical_ratio": "creative",
     "texts_limit": "creative",
-    "texts_dynamic": "creative",
     "devices_consistent": "audience",
     "start_time_valid": "budget",
     "end_time_valid": "budget",
@@ -261,9 +261,6 @@ RULES: list[dict[str, Any]] = [
     _r("texts_limit", "Up to 5 texts per field", ERROR, "client",
        "an ad takes up to 5 primary texts, 5 headlines and 5 descriptions: remove the extra ones",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
-    _r("texts_dynamic", "Several texts need their own ad set", ERROR, "client",
-       _wp.MSG_TEXTS_DYNAMIC_SET,
-       sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("primary_text", "Primary text", WARNING, "client",
        "no primary text: the ad runs without it (fine for a headline-only or text-free ad)",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
@@ -273,9 +270,15 @@ RULES: list[dict[str, Any]] = [
     _r("headline_len", "Headline up to 40 characters", WARNING, "client",
        "a longer headline may be cut off", sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("feed_texts", "Headline needed: several texts with a Stories / Reels file", ERROR, "client",
-       "Website ad: several texts with a Stories / Reels file and no headline are not verified yet, so the ad is "
-       "blocked: add a headline, or use one text. One text with a Stories / Reels file needs no headline. "
+       "Website ad: several texts with a Stories / Reels file, or in an ad set with several ads, and no headline are "
+       "not verified yet, so the ad is blocked: add a headline, or use one text. One text with a Stories / Reels file "
+       "needs no headline. "
        "Instant Form ad: this is only a warning, the ad goes out with no headline (Meta shows none)",
+       sel=".cb-adtitle-search", level="ad", unit="ad"),
+    _r("texts_stories_first", "Some placements show only the first texts", WARNING, "client",
+       "Stories / Reels show only primary text 1 and headline 1; the other texts go to Feed placements. With only "
+       "Feed or only Stories / Reels placements selected, the ad goes with primary text 1, headline 1 and "
+       "description 1",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("primary_len", "Text visible in full (up to 125)", WARNING, "client",
        "after 125 characters the text is folded behind 'See more'",
@@ -354,7 +357,9 @@ def load_json() -> dict[str, Any]:
 #    "budget": number|None, "age_min": int, "age_max": int,
 #    "ads": [{"name": str, "file": str, "form_id": str, "template": {"privacy_url": str, "contact_fields": [str]}|None, "body": str, "headline": str, "cta": str,
 #             ACL-1774 (необязательные): "bodies": [str], "headlines": [str], "descriptions": [str],
-#             "vertical_file": str}],
+#             "vertical_file": str, ACL-3080: "typed": bool (тексты набраны в карточке, режим Type)}],
+#    ACL-3080 (необязательный, набор): "placement_one_group": bool - ручные площадки только Feed или только
+#    Stories / Reels (у ленты не будет второго правила).
 #    ACL-1767 (необязательные): "os": "All"|"iOS"|"Android", "device": ""|"mobile"|"desktop",
 #    "os_min": str, "start_time": "YYYY-MM-DDTHH:MM", "now": "YYYY-MM-DDTHH:MM" (часы страницы)}
 #    ACL-1443 (необязательные, уровень кампании): "budget_type": "daily"|"lifetime" (нет = daily),
@@ -365,7 +370,7 @@ def _multi_text(a: dict) -> bool:
     return any(len(_distinct(a.get(k))) > 1 for k in ("bodies", "headlines", "descriptions"))
 
 
-def _feed_missing_text(a: dict) -> bool:
+def _feed_missing_text(a: dict, st: dict | None = None) -> bool:
     """Несколько текстов с вертикальным файлом, а заголовка нет (размеченная лента ACL-2611 без заголовка).
 
     Сервер откажет такому Website-объявлению ещё в плане; правило переносит отказ в Check plan (ACL-2403).
@@ -374,10 +379,26 @@ def _feed_missing_text(a: dict) -> bool:
     # ACL-3030: только то, что отказывает сервер (`creator` - проверка текстов объявления): несколько текстов И
     # вертикальный файл. Один текст с вертикальным файлом или несколько текстов без него уходят с одним пустым
     # заголовком, как у Ads Manager (`feed_spec`).
-    if not (_multi_text(a) and _s(a.get("vertical_file"))):
+    # ACL-3080 (Q3): Website-набор из 2+ объявлений - та же размеченная лента с одним файлом (кроме ручных площадок
+    # одной группы: там объявление уходит с первыми текстами, `creator._plan_one_file_labelled`).
+    many = (st is not None and _dest_of(st) != "instant_form" and len(st.get("ads") or []) > 1
+            and not st.get("placement_one_group"))
+    if not (_multi_text(a) and (_s(a.get("vertical_file")) or many)):
         return False
     has_title = bool(_s(a.get("headline"))) or bool(_distinct(a.get("headlines")))
     return not has_title
+
+
+def _stories_first(a: dict, st: dict) -> bool:
+    """ACL-3080 (Q4): часть площадок покажет только первые тексты.
+
+    Несколько текстов И размеченная лента (вертикальный файл, Instant Form или Website-набор из 2+ объявлений):
+    Stories / Reels берут текст 1 и заголовок 1, а при ручных площадках одной группы объявление уходит только
+    с первыми текстами (`creator._first_texts_only`). Одно Website-объявление в наборе - Dynamic Creative, без заметки.
+    """
+    if not _multi_text(a):
+        return False
+    return bool(_s(a.get("vertical_file"))) or _dest_of(st) == "instant_form" or len(st.get("ads") or []) > 1
 
 
 def _feed_texts_verdict(inp: dict) -> dict[str, Any]:
@@ -385,7 +406,7 @@ def _feed_texts_verdict(inp: dict) -> dict[str, Any]:
 
     Instant Form уходит с одним пустым заголовком, как у Ads Manager (HAR владельца); Website без заголовка не проверен.
     """
-    rows = [(n, _dest_of(st) == "instant_form") for _si, n, st, ad in _numbered(inp) if _feed_missing_text(ad)]
+    rows = [(n, _dest_of(st) == "instant_form") for _si, n, st, ad in _numbered(inp) if _feed_missing_text(ad, st)]
     if not rows:
         return _v("feed_texts", OK)
     ads = [n for n, _form in rows]
@@ -470,6 +491,12 @@ def shared_headline_ad(ad: dict[str, Any], first: dict[str, Any]) -> dict[str, A
     """
     out = dict(ad)
     out["shared_headline"] = True
+    if first.get("typed"):
+        # ACL-3080: Ad 1 в режиме Type отдаёт ВСЕ свои заголовки и описания (как `share_first_headline`).
+        out["headlines"] = [_s(x) for x in (first.get("headlines") or []) if _s(x)]
+        out["descriptions"] = [_s(x) for x in (first.get("descriptions") or []) if _s(x)]
+        out["headline"] = out["headlines"][0] if out["headlines"] else ""
+        return out
     head = _s(first.get("headline"))
     out["headline"] = head
     out["headlines"] = [head] if head else []
@@ -567,11 +594,6 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
         elif rid == "texts_limit":
             out.append(_per_ad(rid, inp, lambda a, st: any(
                 len(_distinct(a.get(k))) > MAX_TEXTS for k in ("bodies", "headlines", "descriptions"))))
-        elif rid == "texts_dynamic":
-            # ACL-2584: only a Website ad set runs several texts as Dynamic Creative (one ad per set); an
-            # Instant Form ad set uses placement rules (Ads Manager shape) and takes as many ads as Meta allows.
-            out.append(_per_ad(rid, inp, lambda a, st: _multi_text(a) and not _s(a.get("vertical_file"))
-                                      and _dest_of(st) != "instant_form" and len(st.get("ads") or []) > 1))
         elif rid == "primary_text":
             out.append(_per_ad(rid, inp, lambda a, st: not _s(a.get("body")), WARNING))
         elif rid == "headline":
@@ -580,6 +602,8 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
             out.append(_per_ad(rid, inp, lambda a, st: not a.get("shared_headline") and len(_s(a.get("headline"))) > MAX_HEADLINE, WARNING))
         elif rid == "feed_texts":
             out.append(_feed_texts_verdict(inp))
+        elif rid == "texts_stories_first":
+            out.append(_per_ad(rid, inp, _stories_first, WARNING))
         elif rid == "primary_len":
             out.append(_per_ad(rid, inp, lambda a, st: len(_s(a.get("body"))) > MAX_PRIMARY_VISIBLE, WARNING))
         elif rid == "cta_allowed":

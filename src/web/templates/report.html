@@ -4057,6 +4057,29 @@
     .cb-note-shared { display: none; }
     .cb-hl-shared .cb-note-own { display: none; }
     .cb-hl-shared .cb-note-shared { display: inline; }
+    /* ACL-3080: переключатель Library | Type и списки набранных текстов. */
+    .cb-text-mode { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; margin-left: var(--space-sm); }
+    .cb-text-mode button { font: inherit; font-size: var(--adopy-text-sm); padding: 0.05rem 0.5rem; border: 0; background: transparent; color: var(--text); cursor: pointer; }
+    .cb-text-mode button + button { border-left: 1px solid var(--border); }
+    .cb-text-mode button[aria-pressed="true"] { background: var(--adopy-selected-bg); color: var(--adopy-selected-text); font-weight: 600; }
+    .cb-text-mode button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .cb-ad-row:not([data-text-mode="typed"]) .cb-typed { display: none; }
+    .cb-ad-row[data-text-mode="typed"] .cb-lib-text,
+    .cb-ad-row[data-text-mode="typed"] .cb-label:has(+ .cb-lib-text) { display: none !important; }
+    .cb-ad-row:not([data-typed-shared]) .cb-typed-inherit-label,
+    .cb-ad-row:not([data-typed-shared]) .cb-typed-inherit,
+    .cb-ad-row[data-typed-shared] .cb-typed-own { display: none; }
+    .cb-typed-list { display: flex; flex-direction: column; gap: 0.25rem; align-items: stretch; min-width: 0; }
+    .cb-typed-item { display: flex; gap: 0.25rem; align-items: flex-start; }
+    .cb-typed-item[hidden], .cb-typed-add[hidden] { display: none; }
+    .cb-typed-item .cb-typed-input { flex: 1 1 auto; min-width: 0; }
+    .cb-typed-item textarea.cb-typed-input { resize: vertical; font: inherit; }
+    .cb-typed-x { background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; padding: 0.1rem 0.3rem; }
+    .cb-typed-x:hover { color: var(--text); }
+    .cb-typed-add { align-self: flex-start; background: none; border: 0; padding: 0; color: var(--accent, inherit); font: inherit; font-size: var(--adopy-text-sm); cursor: pointer; }
+    .cb-typed-add:disabled { opacity: 0.55; cursor: not-allowed; }
+    .cb-typed-count { color: var(--muted); font-weight: 400; font-size: var(--adopy-text-sm); }
+    .cb-typed-note, .cb-typed-inherit { color: var(--muted); font-size: var(--adopy-text-sm); overflow-wrap: anywhere; }
     /* ACL-1775: выбор формы Страницы в объявлении */
     .cb-form-wrap { min-width: 0; }
     .cb-form-wrap[hidden], .cb-form-only[hidden] { display: none; }
@@ -7015,11 +7038,18 @@ window.cbKeep = (function () {
 
   /* ACL-1443: поля Lifetime в черновике (версию черновика не поднимаем: старые читают как Daily). */
   var LT_KEYS = ['budget_type', 'start_time', 'end_time', 'schedule', 'schedule_on', 'schedule_hand'];
+  /* ACL-3080 (BC-5): поля Type хранятся, только когда в них что-то есть, а режим - только «typed»:
+     черновик библиотечной карточки остаётся прежним ни ключом (иначе все старые кампании стали бы
+     «изменёнными» и устаревшая копия могла бы выиграть слияние). */
+  var TYPED_FIELD = /^ad_\d+_(t(body|head|desc)[1-5]|tname)$/;
+  var TYPED_MODE_FIELD = /^ad_\d+_text_mode$/;
   function readSlot(slot) {
     var fields = {};
     slot.querySelectorAll('[name]').forEach(function (el) {
       var f = field(el);
       if (!f) return;
+      if (TYPED_FIELD.test(f) && !el.value) return;
+      if (TYPED_MODE_FIELD.test(f) && el.value !== 'typed') return;
       if (el.type === 'radio') { if (el.checked) fields[f] = el.value; }
       else fields[f] = el.value;
     });
@@ -7101,6 +7131,13 @@ window.cbKeep = (function () {
 
     slot.querySelectorAll('[name]').forEach(function (el) {
       var f = field(el);
+      /* ACL-3080 (BC-5): нет ключа Type в копии - поле пустое, режим Library (обновление на месте,
+         ACL-2669, иначе оставило бы прежние набранные значения). */
+      if (f && !(f in data.fields) && (TYPED_FIELD.test(f) || TYPED_MODE_FIELD.test(f))) {
+        var blank = TYPED_MODE_FIELD.test(f) ? 'library' : '';
+        if (el.value !== blank) el.value = blank;
+        return;
+      }
       if (!f || !(f in data.fields)) return;
       /* ACL-1443: сроки и расписание берём только из черновика с Lifetime. */
       if (f !== 'start_time' && LT_KEYS.indexOf(f) !== -1 && data.fields.budget_type !== 'lifetime') return;
@@ -7150,6 +7187,19 @@ window.cbKeep = (function () {
       });
     }
     slot._cbdPick = data.picked === true;
+    /* ACL-3080: режим Type и строки после раскладки (и после ленивой сборки билдера). Text name
+       автоматический, если пуст или совпадает с тем, что дали бы тексты. */
+    slot.querySelectorAll('.cb-ad-row').forEach(function (row) {
+      if (window.cbApplyTextMode) window.cbApplyTextMode(row);
+      var nameEl = row.querySelector('.cb-typed-name');
+      if (nameEl && window.cbPreflight && window.cbPreflight.typedName && window.cbTypedValues) {
+        var auto = !nameEl.value.trim() || nameEl.value === window.cbPreflight.typedName(
+          '', window.cbTypedValues(row, 'body'), window.cbTypedValues(row, 'head'));
+        nameEl.dataset.auto = auto ? '1' : '0';
+      }
+      row.querySelectorAll('.cb-typed-list').forEach(function (list) { delete list.dataset.open; });
+      if (window.cbSyncTypedRows) window.cbSyncTypedRows(row, window.ACL_FB_BACKEND === 'api');
+    });
     if (window.cbSyncDestination) window.cbSyncDestination(slot);
     if (window.cbUpdateName) window.cbUpdateName(slot);
   }
@@ -8323,6 +8373,14 @@ window.cbPreflight = (function () {
     var out = {}, head = s(first.headline);
     out.shared_headline = true;
     Object.keys(ad).forEach(function (k) { out[k] = ad[k]; });
+    if (first.typed) {
+      /* ACL-3080: Ad 1 в режиме Type отдаёт все свои заголовки и описания. */
+      var nonEmpty = function (xs) { return (xs || []).map(s).filter(function (x) { return !!x; }); };
+      out.headlines = nonEmpty(first.headlines);
+      out.descriptions = nonEmpty(first.descriptions);
+      out.headline = out.headlines.length ? out.headlines[0] : '';
+      return out;
+    }
     out.headline = head;
     out.headlines = head ? [head] : [];
     out.descriptions = (first.descriptions || []).slice(0, 1);
@@ -8440,11 +8498,6 @@ window.cbPreflight = (function () {
       else if (id === 'texts_limit') out.push(perAd(id, inp, function (a) {
         return ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > (C.max_texts || 5); });
       }));
-      else if (id === 'texts_dynamic') out.push(perAd(id, inp, function (a, st) {
-        /* ACL-2611: несколько текстов с вертикальным файлом идут лентой с метками, не Dynamic Creative. */
-        var multi = ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; });
-        return multi && !s(a.vertical_file) && (st.ads || []).length > 1 && destOf(st) !== 'instant_form'; /* ACL-2584 */
-      }));
       else if (id === 'primary_text') out.push(perAd(id, inp, function (a) { return !s(a.body); }, 'warning'));
       else if (id === 'headline') out.push(perAd(id, inp, function (a) { return !a.shared_headline && !s(a.headline); }, 'warning'));
       else if (id === 'headline_len') out.push(perAd(id, inp, function (a) { return !a.shared_headline && s(a.headline).length > C.max_headline; }, 'warning'));
@@ -8456,13 +8509,20 @@ window.cbPreflight = (function () {
         numbered(inp).forEach(function (x) {
           var a = x.ad;
           var multi = ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; });
-          if (!multi || !s(a.vertical_file)) return;
+          /* ACL-3080 (Q3): или Website-набор из 2+ объявлений (размеченная лента с одним файлом). */
+          var many = destOf(x.st) !== 'instant_form' && (x.st.ads || []).length > 1 && !x.st.placement_one_group;
+          if (!multi || !(s(a.vertical_file) || many)) return;
           if (s(a.headline) || distinct(a.headlines).length) return; // ACL-2474: основной текст не обязателен
           ftBad.push(x.n);
           if (destOf(x.st) !== 'instant_form') ftWeb = true;
         });
         out.push(v(id, !ftBad.length ? 'ok' : (ftWeb ? 'error' : 'warning'), ftBad.length ? 'Ad ' + ftBad.join(', ') : '', ftBad));
       }
+      else if (id === 'texts_stories_first') out.push(perAd(id, inp, function (a, st) {
+        /* ACL-3080 (Q4): зеркало preflight_rules._stories_first. */
+        if (!['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; })) return false;
+        return !!s(a.vertical_file) || destOf(st) === 'instant_form' || (st.ads || []).length > 1;
+      }, 'warning'));
       else if (id === 'primary_len') out.push(perAd(id, inp, function (a) { return s(a.body).length > C.max_primary_visible; }, 'warning'));
       else if (id === 'cta_allowed') {
         var objective = s(inp.objective).toLowerCase() || C.default_objective;
@@ -8701,6 +8761,22 @@ window.cbPreflight = (function () {
     return creative && text ? creative + ' - ' + text : (text || creative);
   }
 
+  /* ACL-3080: Text name режима Type - двойник draft.typed_text_name (длина в символах, не в UTF-16). */
+  var TYPED_NAME_MAX = 30;
+  function typedName(name, bodies, headlines) {
+    var own = String(name === null || name === undefined ? '' : name).trim();
+    if (own) return own;
+    var source = '', all = [].concat(bodies || [], headlines || []);
+    for (var i = 0; i < all.length; i += 1) {
+      source = String(all[i] === null || all[i] === undefined ? '' : all[i]).split(/\s+/).filter(Boolean).join(' ');
+      if (source) break;
+    }
+    var chars = Array.from(source);
+    if (chars.length <= TYPED_NAME_MAX) return source;
+    var cut = chars.slice(0, TYPED_NAME_MAX + 1).lastIndexOf(' ');
+    return chars.slice(0, cut > 0 ? cut : TYPED_NAME_MAX).join('');
+  }
+
   function count(ls) {
     var n = { error: 0, warning: 0, ok: 0, unknown: 0 };
     ls.forEach(function (x) { n[x.status] = (n[x.status] || 0) + 1; });
@@ -8721,7 +8797,7 @@ window.cbPreflight = (function () {
     return x.status === 'ok' ? x.label : x.label + (detail ? ' (' + detail + ')' : '');
   }
 
-  return { adName: adName, evaluate: evaluate, movedStartWall: movedStartWall, lines: lines, count: count, blocks: blocks, capSeverity: capSeverity,
+  return { adName: adName, typedName: typedName, evaluate: evaluate, movedStartWall: movedStartWall, lines: lines, count: count, blocks: blocks, capSeverity: capSeverity,
            lineText: lineText, table: table, topics: topics, planRefusal: planRefusal };
 })();
 </script>
@@ -10509,10 +10585,12 @@ window.cbTree = (function () {
          у остальных объявлений набора строки нет, у них только свои Primary text. */
       var setKey = (window.cbRowSet ? window.cbRowSet(rows[i]) : 0);
       var shared = !!seenSets[setKey];
-      seenSets[setKey] = true;
+      if (!shared) seenSets[setKey] = rows[i];
       if (rows[i].classList.contains('cb-hl-shared') !== shared) rows[i].classList.toggle('cb-hl-shared', shared);
+      /* ACL-3080: строки Type; у объявления 2+ - заголовки Ad 1 этого набора. */
+      if (window.cbSyncTypedRows) window.cbSyncTypedRows(rows[i], api, shared ? seenSets[setKey] : null);
       if (line) {
-        var entry = !shared && pick && pick.value && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(pick.value) : null;
+        var entry = !shared && pick && pick.value && window.cbTextMode(rows[i]) !== 'typed' && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(pick.value) : null;
         line.hidden = !entry;
         /* Только при изменении: запись в textContent — мутация формы, её слушает
            наблюдатель дерева, и безусловная запись зациклила бы страницу. */
@@ -10577,6 +10655,25 @@ window.cbTree = (function () {
     return { privacy_url: hit ? String(hit.privacy_url || '') : '', contact_fields: hit ? (hit.contact_fields || []) : [] };
   }
 
+  /* ACL-3080: ручные площадки только Feed или только Stories / Reels (как creator.rule_positions: одно из двух
+     правил пустое). Advantage+ и прежний выбор по умолчанию - обе группы. */
+  var PF_POSITIONS = { facebook: ['feed', 'story', 'facebook_reels', 'instream_video'], instagram: ['stream', 'story', 'reels'] };
+  var PF_VERTICAL = { facebook: ['story', 'facebook_reels'], instagram: ['story', 'reels'] };
+  function placementOneGroup(raw) {
+    var p;
+    try { p = raw ? JSON.parse(raw) : null; } catch (e) { return false; }
+    if (!p || p.mode !== 'manual') return false;
+    var main = 0, vert = 0;
+    Object.keys(PF_POSITIONS).forEach(function (pl) {
+      (p[pl + '_positions'] || []).forEach(function (x) {
+        if (PF_POSITIONS[pl].indexOf(x) === -1) return;
+        if (PF_VERTICAL[pl].indexOf(x) !== -1) vert += 1; else main += 1;
+      });
+    });
+    return !main || !vert;
+  }
+  window.cbPlacementOneGroup = placementOneGroup;
+
   /* Вход аудита с карточки (то, что понимает evaluate_client / cbPreflight.evaluate).
      ACL-1768: поля уровня набора и объявления - по каждому набору (`ad_sets`). */
   function auditInput(slot) {
@@ -10596,6 +10693,20 @@ window.cbTree = (function () {
         var file = val(row, 'input[type="hidden"][name$="_creative_file"]').trim();
         var vertical = val(row, 'input[type="hidden"][name$="_creative_file_vertical"]').trim();
         if (window.cbSameCreativeFile && cbSameCreativeFile(file, vertical)) vertical = '';
+        /* ACL-3080: режим Type - тексты набраны в карточке, библиотека не читается. */
+        if (window.cbTextMode && window.cbTextMode(row) === 'typed') {
+          var tb = window.cbTypedValues(row, 'body'), th = window.cbTypedValues(row, 'head');
+          var tnameEl = row.querySelector('.cb-typed-name');
+          ads.push({
+            typed: true, bodies: tb, headlines: th, descriptions: window.cbTypedValues(row, 'desc'),
+            vertical_file: vertical,
+            name: window.cbPreflight.adName(file, window.cbPreflight.typedName(tnameEl ? tnameEl.value : '', tb, th)),
+            file: file, body: tb.length ? tb[0] : '', headline: th.length ? th[0] : '',
+            form_id: formMode(row) === 'template' ? '' : val(row, 'input[type="hidden"][name$="_form_id"]').trim(),
+            template: templateAudit(row), cta: val(row, 'select[name$="_cta"]').trim() || 'LEARN_MORE'
+          });
+          return;
+        }
         var copy = val(row, 'input[type="hidden"][name$="_copy"]').trim();
         var entry = copy && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(copy) : null;
         /* ACL-1774: все тексты объявления - записи библиотеки 1-5 по порядку. */
@@ -10627,7 +10738,9 @@ window.cbTree = (function () {
         os: val(sec, 'input[name$="_os"]').trim() || 'All', device: val(sec, '[name$="_device"]').trim(),
         os_min: val(sec, '[name$="_os_min"]').trim(),
         /* ACL-3044: отключённое (disabled) скрытое поле старта Lifetime у Daily не в счёт. */
-        start_time: val(sec, '[name$="_start_time"]:not([disabled])').trim()
+        start_time: val(sec, '[name$="_start_time"]:not([disabled])').trim(),
+        /* ACL-3080: ручные площадки одной группы - у размеченной ленты не будет второго правила. */
+        placement_one_group: placementOneGroup(val(sec, 'input[name$="_placements"]'))
       };
     });
     var out = {
@@ -18766,6 +18879,16 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       var headlineHtml = hlCopy && hlCopy.headline
         ? cbpEsc(hlCopy.headline)
         : '<span class="cbp-skel-text">headline</span>';
+      /* ACL-3080: режим Type - первый набранный текст и заголовок (у объявления 2+ - заголовок Ad 1). */
+      if (window.cbTextMode && window.cbTextMode(row) === 'typed') {
+        var tBodies = window.cbTypedValues(row, 'body');
+        bodyHtml = tBodies.length ? cbpEsc(tBodies[0]) : '<span class="cbp-skel-text">type the primary text…</span>';
+      }
+      var hlRow = isFirstInSet ? row : setFirstRow[rowSet(row)];
+      if (hlRow && window.cbTextMode && window.cbTextMode(hlRow) === 'typed') {
+        var tHeads = window.cbTypedValues(hlRow, 'head');
+        headlineHtml = tHeads.length ? cbpEsc(tHeads[0]) : '<span class="cbp-skel-text">headline</span>';
+      }
 
       cards.push(
         '<div class="cbp-item">' +
@@ -20159,6 +20282,12 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       '<input type="hidden" name="' + pfx + 'adset" class="cb-ad-adset" value="' + (setIdx | 0) + '">' +
       '<div class="cb-ad-row-header">' +
       '<span class="cb-ad-row-label">Ad ' + (aIdx + 1) + '</span>' +
+      /* ACL-3080: тексты объявления - из библиотеки (как всегда) или набраны здесь (Type). */
+      '<span class="cb-text-mode" role="group" aria-label="Where the texts of this ad come from">' +
+      '<button type="button" data-mode="library" aria-pressed="true" onclick="cbSetTextMode(this)" title="Primary texts from the ad-text library, each with its headline and description">Library</button>' +
+      '<button type="button" data-mode="typed" aria-pressed="false" onclick="cbSetTextMode(this)" title="Type primary texts, headlines and descriptions here">Type</button>' +
+      '</span>' +
+      '<input type="hidden" name="' + pfx + 'text_mode" class="cb-text-mode-val" value="library" disabled>' +
       '<button type="button" class="cb-dup-ad-btn" onclick="cbDuplicateAd(this)" title="Duplicate this ad">Duplicate</button>' +
       '<button type="button" class="cb-remove-ad-btn" onclick="cbRemoveAd(this)" title="Remove ad">×</button>' +
       '</div>' +
@@ -20178,8 +20307,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
          в черновик идёт основной текст (body), заголовок (headline) и описание.
          Подписан по главному, что он даёт: «Primary text 1». Имя поля `copy`
          не менялось. Заголовок записи показан строкой ниже, чтобы он не прятался. */
+      typedBlockHtml(pfx) +
       '<span class="cb-label">Primary text 1</span>' +
-      '<div class="cb-sel-wrap cb-adtitle-sel-wrap">' +
+      '<div class="cb-sel-wrap cb-adtitle-sel-wrap cb-lib-text">' +
       '<input type="text" class="cb-sel-text cb-adtitle-search" placeholder="— type to search ad text —" autocomplete="off" value="" oninput="cbAdTitleSearch(this)" title="The chosen ad text gives the primary text, the headline and the description">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
       '<input type="hidden" name="' + pfx + 'copy" value="">' +
@@ -20189,7 +20319,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       // второй вариант основного текста. Выбирается так же, как Ad Title, из
       // той же библиотеки текстов; роботу уходит body выбранной записи.
       '<span class="cb-label">Primary text 2 <span style="opacity:0.6">(optional)</span></span>' +
-      '<div class="cb-sel-wrap cb-text2-sel-wrap">' +
+      '<div class="cb-sel-wrap cb-text2-sel-wrap cb-lib-text">' +
       '<input type="text" class="cb-sel-text cb-text2-search" placeholder="— optional: search ad text —" autocomplete="off" value="" oninput="cbAdTitleSearch(this)" title="Optional second primary text: the body of the chosen ad text is added as a second text option">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
       '<input type="hidden" name="' + pfx + 'copy2" value="">' +
@@ -20199,7 +20329,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
          Подписи — «Primary text N», как просил владелец. Только API-бэкенд (cb-api-field). */
       textxRowHtml(pfx, 3) + textxRowHtml(pfx, 4) + textxRowHtml(pfx, 5) +
       '<span class="cb-label cb-textx-add-label">More primary texts</span>' +
-      '<div class="cb-textx-add-wrap"><button type="button" class="cb-textx-add" onclick="cbAddTextRow(this)">+ Primary text 3</button>' +
+      '<div class="cb-textx-add-wrap cb-lib-text"><button type="button" class="cb-textx-add" onclick="cbAddTextRow(this)">+ Primary text 3</button>' +
       '<span class="cb-textx-note"><span class="cb-note-own">Up to 5 primary texts per ad. Each brings its own headline and description; all belong to the same ad.</span><span class="cb-note-shared">Up to 5 primary texts per ad. The headline and description come from Ad 1.</span></span></div>' +
       /* ACL-1775: форма Страницы - только при Instant Form (cbSyncDestination). Скрытое
          поле `form_id` хранит выбор и уходит на сервер лишь у такого набора; у сайтового
@@ -20369,6 +20499,21 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       if (ah && bh) bh.value = ah.value;
     });
     if (srcRow.dataset.textsShown) newRow.dataset.textsShown = srcRow.dataset.textsShown;
+    /* ACL-3080: режим Type, все набранные строки и Text name (с его «автоматичностью») едут в копию. */
+    srcRow.querySelectorAll('.cb-text-mode-val, .cb-typed-input, .cb-typed-name').forEach(function (el) {
+      var suffix = String(el.name || '').replace(/^camp_\d+_ad_\d+_/, '');
+      var twin = suffix && Array.prototype.filter.call(newRow.querySelectorAll('[name]'), function (x) {
+        return String(x.name).replace(/^camp_\d+_ad_\d+_/, '') === suffix;
+      })[0];
+      if (!twin) return;
+      twin.value = el.value;
+      if (el.classList.contains('cb-typed-name')) twin.dataset.auto = el.dataset.auto || '1';
+    });
+    srcRow.querySelectorAll('.cb-typed-list').forEach(function (list) {
+      var twin = newRow.querySelector('.cb-typed-list[data-kind="' + list.dataset.kind + '"]');
+      if (twin && list.dataset.open !== undefined) twin.dataset.open = list.dataset.open;
+    });
+    if (window.cbSyncTypedRows) window.cbSyncTypedRows(newRow, window.ACL_FB_BACKEND === 'api');
     var srcVert = srcRow.querySelector('.cb-vertical-sel-wrap');
     var newVert = newRow.querySelector('.cb-vertical-sel-wrap');
     if (srcVert && newVert) {
@@ -20699,12 +20844,243 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   /* ACL-1774: ряд текста N (3-5): запись библиотеки, скрыт до открытия. */
   function textxRowHtml(pfx, n) {
     return '<span class="cb-label cb-textx-label" data-textx="' + n + '" hidden>Primary text ' + n + '</span>' +
-      '<div class="cb-sel-wrap cb-text2-sel-wrap cb-textx-sel-wrap" data-textx="' + n + '" hidden>' +
+      '<div class="cb-sel-wrap cb-text2-sel-wrap cb-textx-sel-wrap cb-lib-text" data-textx="' + n + '" hidden>' +
       '<input type="text" class="cb-sel-text cb-text2-search cb-textx-search cb-api-field" data-default="" data-tip="Primary text ' + n + ' with its headline and description" placeholder="— optional: search ad text —" autocomplete="off" value="" oninput="cbAdTitleSearch(this)" title="Optional primary text ' + n + ': the library entry gives the text, its headline and its description">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
       '<input type="hidden" name="' + pfx + 'copy' + n + '" value="">' +
       '</div>';
   }
+
+  /* ACL-3080: режим Type - три независимых списка (до 5 строк каждый) и Text name.
+     Все 5 полей каждого вида всегда в DOM (имена перенумеровывает cbRenumberAds); видны
+     заполненные и открытые кнопкой «+». В режиме Library поля выключены и в форму не уходят. */
+  var TYPED_KINDS = [
+    { kind: 'body', field: 'tbody', label: 'Primary text', open: 1 },
+    { kind: 'head', field: 'thead', label: 'Headline', open: 1 },
+    { kind: 'desc', field: 'tdesc', label: 'Description', open: 0 }
+  ];
+  var TYPED_MAX = 5;
+
+  function typedBlockHtml(pfx) {
+    var html = '';
+    TYPED_KINDS.forEach(function (k) {
+      var own = k.kind === 'body' ? '' : ' cb-typed-own';
+      html += '<span class="cb-label cb-typed' + own + '" data-kind="' + k.kind + '">' + k.label +
+        (k.kind === 'desc' ? ' <span style="opacity:0.6">(optional)</span>' : '') +
+        ' <span class="cb-typed-count" data-kind="' + k.kind + '">0 / ' + TYPED_MAX + '</span></span>' +
+        '<div class="cb-typed cb-typed-list' + own + '" data-kind="' + k.kind + '">';
+      for (var n = 1; n <= TYPED_MAX; n += 1) {
+        var name = pfx + k.field + n;
+        var aria = k.label + ' ' + n;
+        html += '<div class="cb-typed-item" data-n="' + n + '" hidden>' +
+          (k.kind === 'body'
+            ? '<textarea class="cb-input cb-typed-input" rows="2" name="' + name + '" aria-label="' + aria + '" disabled oninput="cbTypedInput(this)"></textarea>'
+            : '<input type="text" class="cb-input cb-typed-input" name="' + name + '" aria-label="' + aria + '" autocomplete="off" disabled oninput="cbTypedInput(this)">') +
+          '<button type="button" class="cb-typed-x" onclick="cbTypedRemove(this)" aria-label="Remove ' + aria.toLowerCase() + '" title="Remove this line">×</button>' +
+          '</div>';
+      }
+      html += '<button type="button" class="cb-typed-add" onclick="cbTypedAdd(this)">+ ' + k.label + '</button></div>';
+    });
+    /* Объявления 2+ набора берут заголовки и описания Ad 1 (ACL-2406): вместо своих списков - строка. */
+    html += '<span class="cb-label cb-typed cb-typed-inherit-label">Headlines</span>' +
+      '<div class="cb-typed cb-typed-inherit" data-typed-inherit></div>';
+    html += '<span class="cb-label cb-typed">Text name</span>' +
+      '<div class="cb-typed cb-typed-name-wrap">' +
+      '<input type="text" class="cb-input cb-typed-name" name="' + pfx + 'tname" data-auto="1" autocomplete="off" disabled ' +
+      'placeholder="first words of primary text 1" aria-label="Text name" oninput="cbTypedNameEdited(this)">' +
+      '<div class="cb-typed-note" data-typed-name-note></div>' +
+      '<div class="cb-typed-note">Meta mixes the texts and headlines itself. Up to 5 of each.</div>' +
+      '</div>';
+    return html;
+  }
+
+  /* 'typed' | 'library' по скрытому полю режима строки. */
+  window.cbTextMode = function (row) {
+    var hid = row && row.querySelector('.cb-text-mode-val');
+    return hid && hid.value === 'typed' ? 'typed' : 'library';
+  };
+
+  function typedValues(row, kind) {
+    var k = TYPED_KINDS.filter(function (x) { return x.kind === kind; })[0];
+    var out = [];
+    /* ACL-2406: у объявления 2+ свои заголовки и описания спрятаны и не уходят - их нет и в имени. */
+    if (kind !== 'body' && row.dataset.typedShared) return out;
+    for (var n = 1; n <= TYPED_MAX; n += 1) {
+      var el = row.querySelector('[name$="_' + k.field + n + '"]');
+      var v = el ? String(el.value || '').trim() : '';
+      if (v) out.push(v);
+    }
+    return out;
+  }
+  window.cbTypedValues = typedValues;
+
+  /* Показать режим строки: поля Type включены только в Type, библиотечные ряды спрятаны.
+     Пишет в DOM только при изменении (наблюдатель дерева слушает атрибуты). */
+  function applyTextMode(row) {
+    var typed = window.cbTextMode(row) === 'typed';
+    var want = typed ? 'typed' : 'library';
+    if (row.dataset.textMode !== want) row.dataset.textMode = want;
+    var hid = row.querySelector('.cb-text-mode-val');
+    if (hid && hid.disabled === typed) hid.disabled = !typed;
+    var shared = !!row.dataset.typedShared;
+    row.querySelectorAll('.cb-typed-input, .cb-typed-name').forEach(function (el) {
+      /* Объявление 2+: спрятанные свои заголовки и описания не отправляются (заголовки задаёт Ad 1). */
+      var off = !typed || (shared && !!el.closest('.cb-typed-own'));
+      if (el.disabled !== off) el.disabled = off;
+    });
+    row.querySelectorAll('.cb-text-mode [data-mode]').forEach(function (b) {
+      var on = String(b.dataset.mode === want);
+      if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on);
+    });
+  }
+  window.cbApplyTextMode = applyTextMode;
+
+  window.cbSetTextMode = function (btn) {
+    var row = btn.closest('.cb-ad-row');
+    if (!row || btn.disabled) return;
+    var hid = row.querySelector('.cb-text-mode-val');
+    if (!hid) return;
+    hid.value = btn.dataset.mode === 'typed' ? 'typed' : 'library';
+    applyTextMode(row);
+    window.cbSyncTypedRows(row, window.ACL_FB_BACKEND === 'api');
+    hid.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  function autoName(row) {
+    return window.cbPreflight && window.cbPreflight.typedName
+      ? window.cbPreflight.typedName('', typedValues(row, 'body'), typedValues(row, 'head')) : '';
+  }
+
+  window.cbTypedInput = function (el) {
+    var row = el.closest('.cb-ad-row');
+    if (row) window.cbSyncTypedRows(row, window.ACL_FB_BACKEND === 'api');
+  };
+
+  /* Text name, который человек правил, больше не заполняется сам; пустое поле снова автоматическое. */
+  window.cbTypedNameEdited = function (el) {
+    var auto = el.value.trim() ? '0' : '1';
+    if (el.dataset.auto !== auto) el.dataset.auto = auto;
+    var row = el.closest('.cb-ad-row');
+    if (row) window.cbSyncTypedRows(row, window.ACL_FB_BACKEND === 'api');
+  };
+
+  window.cbTypedAdd = function (btn) {
+    var list = btn.closest('.cb-typed-list'), row = btn.closest('.cb-ad-row');
+    if (!list || !row || btn.disabled) return;
+    var visible = list.querySelectorAll('.cb-typed-item:not([hidden])').length;
+    list.dataset.open = String(Math.min(TYPED_MAX, visible + 1));
+    window.cbSyncTypedRows(row, window.ACL_FB_BACKEND === 'api');
+    var next = list.querySelector('.cb-typed-item[data-n="' + list.dataset.open + '"] .cb-typed-input');
+    if (next && !next.disabled) next.focus();
+  };
+
+  /* «×»: строка очищается, следующие сдвигаются вверх, открытых строк на одну меньше. */
+  window.cbTypedRemove = function (btn) {
+    var item = btn.closest('.cb-typed-item'), list = btn.closest('.cb-typed-list'), row = btn.closest('.cb-ad-row');
+    if (!item || !list || !row) return;
+    var inputs = Array.prototype.slice.call(list.querySelectorAll('.cb-typed-input'));
+    var from = (parseInt(item.dataset.n, 10) || 1) - 1;
+    for (var i = from; i < inputs.length; i += 1) inputs[i].value = i + 1 < inputs.length ? inputs[i + 1].value : '';
+    var visible = list.querySelectorAll('.cb-typed-item:not([hidden])').length;
+    list.dataset.open = String(Math.max(0, visible - 1));
+    window.cbSyncTypedRows(row, window.ACL_FB_BACKEND === 'api');
+    if (inputs[0]) inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  /* Строки Type: видимость, счётчики «n / 5», «+» прячется на 5, Text name и наследование Ad 1.
+     `firstRow` - Ad 1 набора, если эта строка - объявление 2+ (ACL-2406). Только изменения в DOM. */
+  /* Ad 1 набора этой строки или null, если строка сама Ad 1 (как syncHost: первая строка набора в карточке). */
+  function typedFirstRow(row) {
+    var slot = row.closest('.cb-slot');
+    if (!slot) return null;
+    var set = window.cbRowSet ? window.cbRowSet(row) : 0;
+    var rows = slot.querySelectorAll('.cb-ad-row');
+    for (var i = 0; i < rows.length; i += 1) {
+      if ((window.cbRowSet ? window.cbRowSet(rows[i]) : 0) === set) return rows[i] === row ? null : rows[i];
+    }
+    return null;
+  }
+
+  window.cbSyncTypedRows = function (row, api, firstRow) {
+    if (!row) return;
+    if (firstRow === undefined) firstRow = typedFirstRow(row);
+    var sharedNow = firstRow ? '1' : '';
+    if ((row.dataset.typedShared || '') !== sharedNow) {
+      if (sharedNow) row.dataset.typedShared = sharedNow; else delete row.dataset.typedShared;
+    }
+    applyTextMode(row);
+    var typed = window.cbTextMode(row) === 'typed';
+    row.querySelectorAll('.cb-text-mode [data-mode="typed"]').forEach(function (b) {
+      /* RPA: включить Type нельзя (только API-бэкенд); уже набранное можно вернуть в Library. */
+      var off = !api && !typed;
+      if (b.disabled !== off) b.disabled = off;
+      var tip = !api ? 'API backend only: typed texts are set through the Graph API'
+        : 'Type primary texts, headlines and descriptions here';
+      if (b.title !== tip) b.title = tip;
+    });
+    TYPED_KINDS.forEach(function (k) {
+      var list = row.querySelector('.cb-typed-list[data-kind="' + k.kind + '"]');
+      if (!list) return;
+      var open = list.dataset.open !== undefined ? (parseInt(list.dataset.open, 10) || 0) : k.open;
+      var items = list.querySelectorAll('.cb-typed-item');
+      var last = 0, filled = 0;
+      items.forEach(function (it, i) {
+        var inp = it.querySelector('.cb-typed-input');
+        if (inp && inp.value.trim()) { last = i + 1; filled += 1; }
+      });
+      var shown = Math.min(TYPED_MAX, Math.max(open, last));
+      items.forEach(function (it, i) {
+        var on = i < shown;
+        if (it.hidden === on) it.hidden = !on;
+      });
+      var add = list.querySelector('.cb-typed-add');
+      if (add) {
+        var full = shown >= TYPED_MAX;
+        if (add.hidden !== full) add.hidden = full;
+        var offAdd = !typed;
+        if (add.disabled !== offAdd) add.disabled = offAdd;
+      }
+      var cnt = row.querySelector('.cb-typed-count[data-kind="' + k.kind + '"]');
+      var txt = filled + ' / ' + TYPED_MAX;
+      if (cnt && cnt.textContent !== txt) cnt.textContent = txt;
+    });
+    /* ACL-2406: у объявления 2+ заголовки и описания - от Ad 1 набора. */
+    var inherit = row.querySelector('[data-typed-inherit]');
+    if (inherit) {
+      var line = '';
+      if (firstRow) {
+        var heads = [], descs = [];
+        if (window.cbTextMode(firstRow) === 'typed') {
+          heads = typedValues(firstRow, 'head');
+          descs = typedValues(firstRow, 'desc');
+        } else {
+          var pick = firstRow.querySelector('.cb-adtitle-sel-wrap input[type="hidden"]');
+          var entry = pick && pick.value && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(pick.value) : null;
+          if (entry && (entry.headline || entry.ad_title)) heads = [String(entry.headline || entry.ad_title)];
+          if (entry && entry.description) descs = [String(entry.description)];
+        }
+        line = 'From Ad 1: ' + (heads.length ? heads.join(' · ') : 'no headline') +
+          (descs.length ? '. Descriptions: ' + descs.join(' · ') : '');
+      }
+      if (inherit.textContent !== line) inherit.textContent = line;
+    }
+    var nameEl = row.querySelector('.cb-typed-name');
+    if (nameEl) {
+      if (typed && nameEl.dataset.auto !== '0') {
+        var auto = autoName(row);
+        if (nameEl.value !== auto) nameEl.value = auto;
+      }
+      var note = row.querySelector('[data-typed-name-note]');
+      if (note) {
+        var file = row.querySelector('input[type="hidden"][name$="_creative_file"]');
+        var nm = window.cbPreflight && window.cbPreflight.typedName
+          ? window.cbPreflight.typedName(nameEl.value, typedValues(row, 'body'), typedValues(row, 'head')) : '';
+        var full = nm && window.cbPreflight ? window.cbPreflight.adName(file ? file.value : '', nm) : '';
+        var want = full ? 'Used in the ad name: "' + full + '".' : 'Used in the ad name.';
+        if (note.textContent !== want) note.textContent = want;
+      }
+    }
+  };
 
   /* Показать ряды 3-5: открытые кнопкой или с непустым значением. Запись в DOM только при изменении. */
   window.cbSyncTextRows = function (row, api) {
@@ -21672,7 +22048,9 @@ function cbMarkFields(slot, errors) {
     window.cbLayout.routes(e).forEach(function (r) {
       var scope = r.level === 'form' ? form : slot;
       if (!scope) return;
-      scope.querySelectorAll(r.sel).forEach(function (el) {
+      /* ACL-3080: у объявления в режиме Type поля библиотеки спрятаны - ошибка текстов ложится на его списки. */
+      var sel = /cb-(adtitle|text2|textx)-search/.test(r.sel) ? r.sel + ', [data-text-mode="typed"] .cb-typed-input' : r.sel;
+      scope.querySelectorAll(sel).forEach(function (el) {
         el.classList.add('cb-field-error');
         el.setAttribute('aria-invalid', 'true');
       });
@@ -21772,7 +22150,7 @@ document.addEventListener('acl:builder-hydrated', cbDrawerWatchChecks);
  * замечания и собрать компактное тело окна. Блок ограничен маркерами —
  * тест вырезает его и гоняет в node. */
 /* ACL-2118 begin */
-var CB_INFO_RULES = { primary_len: 1, headline_len: 1, media_vertical: 1 };
+var CB_INFO_RULES = { primary_len: 1, headline_len: 1, media_vertical: 1, texts_stories_first: 1 };
 
 /* Серьёзность замечания: ошибка блокирует (красное), справочные правила
  * о длине текста — серая мелочь, остальное — настоящее предупреждение (жёлтое). */
