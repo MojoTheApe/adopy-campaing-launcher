@@ -3301,38 +3301,58 @@ class CampaignCreator:
                 "Check it in Ads Manager.", created=out.created, kind="label_missing")
 
     def _creative_listing(self, plan: CampaignPlan, *, fresh: bool = False) -> list[dict]:
-        """Only a complete, well-formed listing proves absence before dispatch."""
+        """ACL-3129 (owner 2026-12-09): best-effort, never a stop. The rows that could be read, newest first.
+
+        `self._recovery_complete` says whether Meta's listing really ended. An incomplete or unreadable listing
+        only means "not found here": the caller writes a new creative (a rare duplicate is accepted). A row that
+        IS found still passes the full content check before it is reused. A GraphStop (rate limit, token, call
+        budget) still propagates; a GraphError on a page ends the listing, except in the readback right after an
+        unknown write (`fresh=True`), where it propagates so `_write_raw` keeps its readback-failed stop.
+        """
         if not fresh and getattr(self, "_recovery_rows", None) is not None:
             return self._recovery_rows
-        rows, cursors = [], set()
+        rows: list[dict] = []
+        cursors: set[str] = set()
+        complete = False
         params = {"fields": _cr.FIELDS, "limit": 100}
         for page in range(CREATIVE_LOOKUP_PAGES):
-            body = self.client.get(f"/{plan.act}/adcreatives", params)
-            valid = (isinstance(body, dict) and isinstance(body.get("data"), list)
-                     and all(isinstance(r, dict) and re.fullmatch(r"[0-9]{1,30}", str(r.get("id") or ""))
-                             and isinstance(r.get("name"), str) for r in body["data"]))
-            if not valid:
-                raise CreationStopped("The creative lookup is unreadable. No new creative was sent.",
-                                      kind="creative_unknown")
-            rows.extend(body["data"])
+            try:
+                body = self.client.get(f"/{plan.act}/adcreatives", params)
+            except GraphError as exc:          # GraphStop is not a GraphError (graph.py): it still propagates
+                if fresh:
+                    raise
+                log.warning("ACL-3129: creative listing page %d failed; going on with %d rows read: %s",
+                            page + 1, len(rows), scrub(str(exc)))
+                break
+            data = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(data, list):
+                log.warning("ACL-3129: creative listing page %d is unreadable; going on with %d rows read",
+                            page + 1, len(rows))
+                break
+            valid = [r for r in data if isinstance(r, dict) and isinstance(r.get("name"), str)
+                     and re.fullmatch(r"[0-9]{1,30}", str(r.get("id") or ""))]
+            rows.extend(valid)
+            if len(valid) != len(data):
+                log.warning("ACL-3129: creative listing page %d: %d unreadable rows skipped",
+                            page + 1, len(data) - len(valid))
+                break
             paging = body.get("paging", {})
-            if not isinstance(paging, dict):
-                raise CreationStopped("The creative pagination is unreadable. No new creative was sent.",
-                                      kind="creative_unknown")
-            if "next" in paging and paging["next"] is not None and not isinstance(paging["next"], str):
-                raise CreationStopped("The creative pagination is unreadable. No new creative was sent.",
-                                      kind="creative_unknown")
-            if not paging.get("next"):
-                self._recovery_rows = rows
-                return rows
-            cursor = (paging.get("cursors") or {}).get("after") if isinstance(paging.get("cursors", {}), dict) else None
-            if (not isinstance(paging["next"], str) or not isinstance(cursor, str)
-                    or not cursor or cursor in cursors or page + 1 == CREATIVE_LOOKUP_PAGES):
-                raise CreationStopped("The creative lookup is incomplete. No new creative was sent.",
-                                      kind="creative_unknown")
+            nxt = paging.get("next") if isinstance(paging, dict) else None
+            if not isinstance(paging, dict) or (nxt is not None and not isinstance(nxt, str)):
+                log.warning("ACL-3129: creative listing page %d has unreadable paging", page + 1)
+                break
+            if not nxt:
+                complete = True
+                break
+            cursors_obj = paging.get("cursors")
+            cursor = cursors_obj.get("after") if isinstance(cursors_obj, dict) else None
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                log.warning("ACL-3129: creative listing page %d has no usable cursor", page + 1)
+                break
             cursors.add(cursor)
             params = dict(params, after=cursor)
-        raise AssertionError("unreachable creative pagination")
+        self._recovery_rows, self._recovery_complete = rows, complete
+        return rows
 
     def _creative_candidates(self, plan: CampaignPlan, stem: str, params: dict,
                              *, fresh: bool = False) -> list[dict]:
@@ -3407,6 +3427,12 @@ class CampaignCreator:
                     if creative_id:
                         receipt.save(creative_id)
                     else:
+                        if not getattr(self, "_recovery_complete", True) and not getattr(self, "_recovery_told", False):
+                            # ACL-3129 (owner 2026-12-09): a large account is read only partly; that never stops.
+                            self._recovery_told = True
+                            self._step(out, f"creative lookup: the {len(self._recovery_rows or [])} most recent "
+                                            "creatives of the ad account were read (it has more, or the rest could "
+                                            "not be read); no earlier one matched, so a new creative is created")
                         # Owner decision 17.11 ("убирай 15 минут"): an earlier unknown write of this creative is
                         # reconciled by the readback above; not found -> written again (a duplicate is acceptable).
                         self._check_cancel(out)
@@ -5279,6 +5305,9 @@ class CampaignCreator:
     def run(self, plan: CampaignPlan) -> Outcome:
         self._videos_this_run = {}
         self._recovery_rows = None
+        self._recovery_complete = True
+        self._recovery_told = False
+        self._rolled_start_notes = []
         self._missing_creative_tag = False
         self._profile_page_checks = {}
         out = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
@@ -6150,6 +6179,9 @@ class CampaignCreator:
         `post` не зовётся ни разу.
         """
         self._recovery_rows = None
+        self._recovery_complete = True
+        self._recovery_told = False
+        self._rolled_start_notes = []
         self._missing_creative_tag = False
         self._profile_page_checks = {}
         out = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
