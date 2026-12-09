@@ -400,20 +400,21 @@
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
       if (sending || isActive(current) || isActive(newest)) { say(BUSY_TEXT); return; }
       sending = true; go.disabled = true; say('Sending…');
+      var typedDomain = domain.value;  // review N3: what was sent is what gets saved, not text typed meanwhile
       fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
-        source_urls: list, target_domain: domain.value, country: country, facebook_account: account, requester_id: manager.value})})
+        source_urls: list, target_domain: typedDomain, country: country, facebook_account: account, requester_id: manager.value})})
         .then(readJson)
         .then(function (x) {
           if (x[0]) {
-            var sentDomain = domain.value.trim().toLowerCase();
+            var sentDomain = typedDomain.trim().toLowerCase();
             // ACL-3112 B9: a domain remembered from history is saved on the account with its first accepted send.
             // The row only takes the domain once the save answered ok, so a failed save is tried again next time.
             if (sentDomain !== (root.getAttribute('data-landings-domain') || '').toLowerCase() ||
                 root.getAttribute('data-landings-domain-source') === 'history') {
-              var save = new FormData(); save.append('account_label', account); save.append('domain', domain.value);
+              var save = new FormData(); save.append('account_label', account); save.append('domain', typedDomain);
               fetch('/api/account-domain', {method: 'POST', body: save}).then(function (r) { return r.json(); }).then(function (d) {
                 if (!(d && d.ok)) throw new Error((d && (d.error || d.message)) || 'not saved');
-                root.setAttribute('data-landings-domain', sentDomain);
+                root.setAttribute('data-landings-domain', String(d.domain || sentDomain).toLowerCase());  // review N1: the canonical root
                 root.setAttribute('data-landings-domain-source', 'saved');
                 paintTargetNote();
               }).catch(function (e) { console.warn('ACL-3112: the account domain was not saved', e); });

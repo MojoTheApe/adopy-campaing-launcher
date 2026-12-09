@@ -384,6 +384,25 @@ def _history_path() -> Path:
     return Path(get_local_config_dir()) / _HISTORY_NAME
 
 
+#: ACL-3112 review N2: the history state (path, mtime, size) already reported as broken.
+_HISTORY_WARNED: tuple | None = None
+
+
+def _warn_history_once(message: str, exc_info: bool = False) -> None:
+    """Log a broken history once per file state, not on every builder render."""
+    global _HISTORY_WARNED
+    path = _history_path()
+    try:
+        st = path.stat()
+        state = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        state = (str(path), None, None)
+    if state == _HISTORY_WARNED:
+        return
+    _HISTORY_WARNED = state
+    _LOG.warning(message, path, exc_info=exc_info)
+
+
 def _load_unlocked(*, warn: bool = False) -> list[dict[str, Any]]:
     """``warn`` (ACL-3112): log an unreadable or broken history instead of returning ``[]`` silently."""
     try:
@@ -392,13 +411,13 @@ def _load_unlocked(*, warn: bool = False) -> list[dict[str, Any]]:
         return []
     except (OSError, ValueError):
         if warn:
-            _LOG.warning("ACL-3112: the Limited_QA history %s could not be read", _history_path(), exc_info=True)
+            _warn_history_once("ACL-3112: the Limited_QA history %s could not be read", exc_info=True)
         return []
     rows = payload.get("requests") if isinstance(payload, dict) else None
     # ACL-3081: ``{"requests": 5}`` (any non-list) is a broken history, not a crash of every reader.
     if not isinstance(rows, list):
         if warn:
-            _LOG.warning("ACL-3112: the Limited_QA history %s has no request list", _history_path())
+            _warn_history_once("ACL-3112: the Limited_QA history %s has no request list")
         return []
     return [row for row in rows if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 

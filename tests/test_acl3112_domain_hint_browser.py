@@ -54,11 +54,16 @@ class Fake(Panel):
         self.sources = list(sources)
         self.posted = _run(status=status)
         self.sent, self.saved = [], []
-        self.save_ok = save_ok
+        self.save_ok = save_ok  # True / False ({ok:false}) / None (HTTP 500) / "abort" (network error)
         self.reject = reject
+        self.canonical = None   # the root the server answers for a save (review N1)
+        self.hold_send = False  # keep the send's answer until the test releases it (review N3)
+        self.held = []
+        self.log = []           # every ACL path asked, in order (review N4: settle on order, not time)
 
     def route(self, r):
         url, method = r.request.url, r.request.method
+        self.log.append((method, url.split("acl.test", 1)[-1]))
         if url.endswith("/api/account-landings"):
             return r.fulfill(content_type="application/json", body=json.dumps(
                 {"ok": True, "landings": [{"id": i, "url": u, "asset": ""} for i, u in enumerate(self.sources)]}))
@@ -66,10 +71,15 @@ class Fake(Panel):
             self.saved.append(r.request.post_data)
             if self.save_ok is None:
                 return r.fulfill(status=500, content_type="text/html", body="<h1>Internal Server Error</h1>")
+            if self.save_ok == "abort":
+                return r.abort()
             return r.fulfill(content_type="application/json",
-                             body=json.dumps({"ok": self.save_ok, "domain": "x"}))
+                             body=json.dumps({"ok": self.save_ok, "domain": self.canonical or ""}))
         if url.endswith("/api/limited-qa/requests") and method == "POST":
             self.sent.append(json.loads(r.request.post_data))
+            if self.hold_send:
+                self.held.append(r)
+                return
             if self.reject:
                 return r.fulfill(status=400, content_type="application/json",
                                  body=json.dumps({"error": "Target root domain is not valid."}))
@@ -94,6 +104,17 @@ def _send(page, fake):
     page.click("[data-lqa-go]")
     _settle(page, "document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
     return fake.sent[-1]
+
+
+def _past_the_save(page, fake):
+    """Review N4: a save starts before the panel's next read, so once a read after the send has been
+    asked, any save of that send has been asked too (no fixed sleep before a negative assert)."""
+    sends = [i for i, (m, p) in enumerate(fake.log) if m == "POST" and p.endswith("/api/limited-qa/requests")]
+    for _ in range(200):
+        if any(m == "GET" for m, _p in fake.log[sends[-1] + 1:]):
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError(f"no read after the send: {fake.log}")
 
 
 def test_empty_domain_shows_own_domain_hint():
@@ -192,7 +213,8 @@ def test_a_failed_save_of_a_new_domain_is_tried_again(save_ok):
         page.fill("[data-lqa-domain]", "new.example")
         page.click("[data-lqa-go]")
         _settle(page, "document.querySelector('[data-lqa-go]').disabled === false")
-        page.wait_for_timeout(200)
+        _past_the_save(page, fake)
+        page.wait_for_timeout(100)  # its failed answer has landed
         assert len(fake.saved) == 1 and "new.example" in fake.saved[0]
         assert page.evaluate(SOURCE) == "history" and page.evaluate(DOMAIN) == "hist.example"
         assert page.evaluate(NOTE) == ""
@@ -219,8 +241,73 @@ def test_a_history_domain_is_saved_only_once_over_two_sends():
         _settle(page, f"{SOURCE} === 'saved'")
         _settle(page, "document.querySelector('[data-lqa-go]').disabled === false")
         page.click("[data-lqa-go]")
-        page.wait_for_timeout(300)
+        for _ in range(150):
+            if len(fake.sent) == 2:
+                break
+            page.wait_for_timeout(20)
+        _past_the_save(page, fake)
         assert len(fake.sent) == 2 and len(fake.saved) == 1
+        assert not errors, errors
+        browser.close()
+
+
+def test_a_network_error_on_save_keeps_history_and_the_next_send_saves():
+    """Review N4: an aborted save of an unchanged history domain is tried again on the next accepted send."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake(save_ok="abort", status="succeeded")
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD,
+                                            body=_row("hist.example", "history"))
+        _open(page, fake)
+        page.click("[data-lqa-go]")
+        _settle(page, "document.querySelector('[data-lqa-go]').disabled === false")
+        _past_the_save(page, fake)
+        page.wait_for_timeout(100)
+        assert len(fake.saved) == 1
+        assert page.evaluate(SOURCE) == "history" and page.evaluate(NOTE) == HISTORY_NOTE
+        fake.save_ok = True
+        page.click("[data-lqa-go]")
+        _settle(page, f"{SOURCE} === 'saved'")
+        assert len(fake.sent) == 2 and len(fake.saved) == 2 and "hist.example" in fake.saved[1]
+        assert not errors, errors
+        browser.close()
+
+
+def test_the_row_takes_the_canonical_root_the_server_saved():
+    """Review N1: typing www.new.example saves new.example; the row shows what was saved."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    fake.canonical = "new.example"
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_row())
+        _open(page, fake)
+        page.fill("[data-lqa-domain]", "WWW.New.example")
+        _send(page, fake)
+        _settle(page, f"{SOURCE} === 'saved'")
+        assert page.evaluate(DOMAIN) == "new.example"
+        assert not errors, errors
+        browser.close()
+
+
+def test_text_typed_during_the_send_is_not_what_gets_saved():
+    """Review N3: the domain is taken when the button is pressed, not when the answer arrives."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    fake.hold_send = True
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_row())
+        _open(page, fake)
+        page.fill("[data-lqa-domain]", "first.example")
+        page.click("[data-lqa-go]")
+        for _ in range(150):
+            if fake.held:
+                break
+            page.wait_for_timeout(20)
+        page.fill("[data-lqa-domain]", "second.example")
+        fake.held.pop().fulfill(content_type="application/json", body=json.dumps(fake.posted))
+        _settle(page, f"{SOURCE} === 'saved'")
+        assert len(fake.saved) == 1 and "first.example" in fake.saved[0] and "second.example" not in fake.saved[0]
+        assert page.evaluate(DOMAIN) == "first.example"
         assert not errors, errors
         browser.close()
 
@@ -246,7 +333,8 @@ def test_a_saved_domain_is_not_saved_again_and_a_failed_save_keeps_history():
                                             body=_row("hist.example", "history"))
         _open(page, fake)
         _send(page, fake)
-        page.wait_for_timeout(200)
+        _past_the_save(page, fake)
+        page.wait_for_timeout(100)  # the failed answer has landed
         assert len(fake.saved) == 1
         assert page.evaluate("document.querySelector('.cb-landings').getAttribute('data-landings-domain-source')") == "history"
         assert not errors, errors
@@ -257,7 +345,7 @@ def test_a_saved_domain_is_not_saved_again_and_a_failed_save_keeps_history():
                                             body=_row("acc.example", "saved"))
         _open(page, fake)
         _send(page, fake)
-        page.wait_for_timeout(200)
+        _past_the_save(page, fake)
         assert fake.saved == []
         assert not errors, errors
         browser.close()
@@ -297,9 +385,9 @@ def test_warning_follows_the_source_list_and_restores_the_right_note():
 
 
 @pytest.mark.parametrize("url, typed, warned", [
-    ("https://a.b.co.uk/x", "b.co.uk", True),
-    ("https://a.b.co.uk/x", "co.uk", False),
-    ("https://lp.shop.com.br/p", "https://SHOP.com.br/", True),
+    ("https://lp.acl-demo.co.uk/x", "acl-demo.co.uk", True),
+    ("https://lp.acl-demo.co.uk/x", "co.uk", False),
+    ("https://lp.acl-demo.com.br/p", "https://ACL-DEMO.com.br/", True),
     ("https://deep.lp.src.example/p", "lpa.src.example", True),
     ("https://src.example", "src.example.", True),
     ("https://u@lp.src.example:8080/x", "src.example", True),

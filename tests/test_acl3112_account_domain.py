@@ -124,12 +124,27 @@ def test_last_targets_survives_an_unexpected_error(cfg, monkeypatch):
 
 
 @pytest.mark.parametrize("payload", ["{broken", json.dumps({"requests": 5})])
-def test_a_broken_history_is_logged_not_silent(cfg, payload, caplog):
+def test_a_broken_history_is_logged_not_silent(cfg, payload, caplog, monkeypatch):
     """Review: a corrupt history turns the fallback off for everyone; the log must say why."""
+    monkeypatch.setattr(limited_qa, "_HISTORY_WARNED", None)
     limited_qa._history_path().write_text(payload, encoding="utf-8")
     with caplog.at_level("WARNING", logger=limited_qa._LOG.name):
         assert limited_qa.last_targets() == {}
     assert any("ACL-3112" in r.getMessage() for r in caplog.records)
+
+
+def test_a_broken_history_is_logged_once_per_file_state(cfg, caplog, monkeypatch):
+    """Review N2: every builder render reads the history; one warning per broken file, again when it changes."""
+    monkeypatch.setattr(limited_qa, "_HISTORY_WARNED", None)
+    path = limited_qa._history_path()
+    path.write_text("{broken", encoding="utf-8")
+    with caplog.at_level("WARNING", logger=limited_qa._LOG.name):
+        for _ in range(3):
+            assert limited_qa.last_targets() == {}
+        assert len([r for r in caplog.records if "ACL-3112" in r.getMessage()]) == 1
+        path.write_text("{broken differently", encoding="utf-8")
+        assert limited_qa.last_targets() == {}
+        assert len([r for r in caplog.records if "ACL-3112" in r.getMessage()]) == 2
 
 
 def test_a_missing_history_is_not_logged(cfg, caplog):
@@ -210,6 +225,8 @@ def test_preflight_history_matches_facebook_prefix_and_alias(cfg, monkeypatch):
     assert pf["FacebookMKTOBFM034"]["domain"] == "bfm.example"
     assert pf["Main 2"]["domain"] == "" and pf["Main 2"]["domain_source"] == ""
     assert pf["Main"]["domain"] == "main.example"
+    for label in ("FacebookDoc1 - X", "FacebookMKTOBFM034", "Main"):  # review N4
+        assert pf[label]["domain_source"] == "history", label
 
 
 def test_history_is_read_once_per_preflight_build(cfg, monkeypatch):
