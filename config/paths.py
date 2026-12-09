@@ -9,6 +9,7 @@ import csv
 import errno
 import io
 import json
+import logging
 import os
 import random
 import re
@@ -211,7 +212,9 @@ def classify_running_copy(exe, own_programs) -> RunningCopy:
         else:
             kind = "custom_location"
         return RunningCopy(kind, running, own_folder)
-    except Exception:  # noqa: BLE001 - classification is advisory, never fatal
+    except Exception as exc:  # noqa: BLE001 - classification is advisory, never fatal
+        # Только класс ошибки: её текст может содержать путь с именем пользователя.
+        logging.getLogger(__name__).warning("running copy could not be classified: %s", type(exc).__name__)
         return RunningCopy("unknown", "", "")
 
 

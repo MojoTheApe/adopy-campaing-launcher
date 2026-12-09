@@ -92,5 +92,19 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush(); await flush();
   assert.equal(button.hidden, true, 'an obsolete offer is hidden');
   assert.match(alerts[0], /could not fully restore/);
+
+  // ACL-3145 N1: обновилось, но ярлык не переписан — сказать один раз; обычный «updated» молчит.
+  status = { available: false, supervised: true, last_attempt: {
+    result: 'updated', to: '2026-09-20', finished_at: '2026-09-20T01:00:00Z' } };
+  context.window.aclUpdateCheck();
+  await flush(); await flush();
+  assert.equal(alerts.length, 1, 'a plain successful update shows nothing');
+  status = { available: false, supervised: true, last_attempt: {
+    result: 'updated', to: '2026-09-20', shortcuts: 'not_repointed', finished_at: '2026-09-20T02:00:00Z' } };
+  context.window.aclUpdateCheck();
+  await flush(); await flush();
+  assert.equal(alerts.length, 2);
+  assert.equal(alerts[1], 'ACM was updated to 2026-09-20, but a shortcut could not be changed. '
+    + 'If a desktop or taskbar icon still opens the old version, unpin it and pin ACM again from the Start Menu.');
   console.log('release update UI behavior OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });

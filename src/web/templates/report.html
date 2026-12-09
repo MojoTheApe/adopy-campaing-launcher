@@ -4889,10 +4889,15 @@ function dashRefreshUpdateCheck() {
   // Итог последней установки пишет помощник обновления (ACL-1240). Показываем
   // один раз: ключ — время, когда он закончил.
   function aclLastAttempt(a) {
-    if (!a || !a.finished_at || !a.result || a.result === 'updated' || a.shown_inline) return;
+    // ACL-3145: успешное обновление молчит, если только ярлык не удалось переписать.
+    var shortcutsLeft = a && a.result === 'updated' && a.shortcuts === 'not_repointed';
+    if (!a || !a.finished_at || !a.result || (a.result === 'updated' && !shortcutsLeft) || a.shown_inline) return;
     var key = 'acl-update-seen:' + a.finished_at;
     try { if (localStorage.getItem(key)) return; localStorage.setItem(key, '1'); } catch (e) { /* без памяти — покажем снова */ }
-    aclAlert(a.result === 'rollback_failed'
+    aclAlert(shortcutsLeft
+      ? 'ACM was updated to ' + (a.to || 'the new version') + ', but a shortcut could not be changed. '
+        + 'If a desktop or taskbar icon still opens the old version, unpin it and pin ACM again from the Start Menu.'
+      : a.result === 'rollback_failed'
       ? 'The update failed and ACM could not fully restore the previous version. Open the previous installer or contact support.\n\n' + (a.reason || '')
       : a.result === 'rolled_back'
       ? 'The update to ' + (a.to || 'the new version') + ' did not work, so ACM went back to '

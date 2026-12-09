@@ -109,9 +109,18 @@ def test_short_name_of_the_own_copy_is_own(own):
     assert paths.classify_running_copy(buf.value, own).kind == "own"
 
 
-def test_classifier_never_raises(own):
+def test_classifier_never_raises(own, caplog):
     assert paths.classify_running_copy("C:/x/ACL.exe", None).kind == "unknown"
-    assert paths.classify_running_copy(object(), own).kind == "unknown"  # type: ignore[arg-type]
+    with caplog.at_level("WARNING", logger="config.paths"):
+        assert paths.classify_running_copy(object(), own).kind == "unknown"  # type: ignore[arg-type]
+    # Ошибка не глотается молча, но в логе только её класс — без путей.
+    assert "running copy could not be classified: TypeError" in caplog.text
+
+
+def test_case_difference_in_a_folder_that_does_not_exist_yet_is_still_own(own):
+    # realpath не исправляет регистр несуществующих папок: сравнение само без регистра.
+    own.mkdir(parents=True)
+    assert paths.classify_running_copy(own / "VERSIONS" / "2026-09-03e" / "ACL.exe", own).kind == "own"
 
 
 def test_display_masks_profile_name(tmp_path, own):

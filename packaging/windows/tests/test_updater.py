@@ -313,13 +313,57 @@ class OwnProgramsTests(unittest.TestCase):
         self.assertEqual(json.loads((m.programs / "current.json").read_text())["version"], "2026-09-10")
 
     def test_a_bad_saved_current_json_falls_back_to_the_running_copy(self):
-        for content in ('{"version": "..\\\\..\\\\x"}', "not json", '{"version": 5}'):
+        for content in ('{"version": "..\\\\..\\\\x"}', "not json", '{"version": 5}', "{}", "[]"):
             with self.subTest(content=content):
                 m = self.foreign(setup_code=5)
                 (m.programs / "current.json").write_text(content)
                 self.updates.joinpath("last_update.json").unlink(missing_ok=True)
                 self.assertEqual(self.apply(m)["result"], "rolled_back")
                 self.assertEqual(m.shortcuts, [m.old_exe])
+                self.assertEqual((m.programs / "current.json").read_text(), content, "restored byte for byte")
+
+    def test_rollback_without_own_current_json_leaves_none(self):
+        m = self.foreign(new_starts=False)
+        (m.programs / "current.json").unlink()
+        self.assertEqual(self.apply(m)["result"], "rolled_back")
+        self.assertFalse((m.programs / "current.json").exists(), "the installer's pointer is removed again")
+        self.assertEqual(m.shortcuts, [m.old_exe])
+
+    def test_a_first_health_that_raises_falls_back_to_the_folder_name(self):
+        m = self.foreign(setup_code=5)
+        env = m.env(self.updates)
+        calls = []
+
+        def health():
+            calls.append(1)
+            if len(calls) == 1:
+                raise ConnectionError("probe failed")
+            return m.health()
+
+        env.health = health
+        result = self.apply(m, env)
+        self.assertEqual(result["result"], "rolled_back")
+        self.assertEqual(result["from"], "2026-09-03e")
+        self.assertIn("health did not answer before the stop wait: probe failed", self.last()["log"])
+        self.assertIn("previous version from the folder name", self.last()["log"])
+
+    def test_every_outcome_records_the_running_copy(self):
+        m = self.foreign(old_stops=False)
+        self.assertEqual(self.apply(m)["result"], "not_started")
+        self.assertEqual(self.last()["running_copy"], "other_profile")
+        m = self.foreign(setup_code=5)
+        env = m.env(self.updates)
+        env.start = lambda cmd: None  # прежняя копия не поднимается
+        self.assertEqual(self.apply(m, env)["result"], "rollback_failed")
+        self.assertEqual(self.last()["running_copy"], "other_profile")
+
+    def test_an_own_copy_keeps_the_short_missing_reason(self):
+        m = Machine(self.root, own_root=self.own_local)
+        env = m.env(self.updates)
+        env.run = lambda cmd, timeout: (m.commands.append(cmd), 0)[1]
+        result = self.apply(m, env)
+        self.assertEqual(result["reason"], "The installer finished but ACL.exe of 2026-09-20 is missing.")
+        self.assertEqual(self.last()["running_copy"], "own")
 
     def test_custom_location_rollback_uses_health_version(self):
         exe = self.root / "D" / "tools" / "ACL" / "ACL.exe"
@@ -435,6 +479,19 @@ class OwnProgramsTests(unittest.TestCase):
 
 
 class ShortcutScriptTests(unittest.TestCase):
+    def test_taskbar_rule_matches_only_acl_versions_of_any_profile(self):
+        import re
+        rule = re.compile(updater.TASKBAR_TARGET_RE)  # тот же синтаксис в .NET для этого выражения
+        for target in (r"C:\Users\a\AppData\Local\Programs\ACL\versions\2026-09-20\ACL.exe",
+                       r"C:\USERS\B\APPDATA\LOCAL\PROGRAMS\ACL\VERSIONS\x\acl.EXE"):
+            self.assertTrue(rule.search(target), target)
+        for target in (r"D:\tools\ACL\ACL.exe",
+                       r"C:\Users\a\AppData\Local\Programs\ACL\ACL.exe",
+                       r"C:\Users\a\AppData\Local\Programs\ACL\versions\v\sub\ACL.exe",
+                       r"C:\Users\a\AppData\Local\Programs\ACL\versions\v\ACL.exe.bak",
+                       r"C:\Users\a\AppData\Local\Programs\Other\versions\v\ACL.exe"):
+            self.assertFalse(rule.search(target), target)
+
     # Те же папки и то же правило, что до ACL-3145; тело цикла — в try/catch на каждый ярлык.
     TODAY_MENU_AND_DESKTOP = (
         "$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Adopy Campaign Launcher'; "
