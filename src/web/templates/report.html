@@ -8501,21 +8501,19 @@ window.cbPreflight = (function () {
       else if (id === 'headline') out.push(perAd(id, inp, function (a) { return !a.shared_headline && !s(a.headline); }, 'warning'));
       else if (id === 'headline_len') out.push(perAd(id, inp, function (a) { return !a.shared_headline && s(a.headline).length > C.max_headline; }, 'warning'));
       else if (id === 'feed_texts') {
-        /* ACL-2584: без заголовка Instant Form - предупреждение (уходит один пустой заголовок), Website - блок.
-           ACL-3030: только несколько текстов И вертикальный файл (это и отказывает сервер); один текст с
-           вертикальным файлом уходит с одним пустым заголовком. */
-        var ftBad = [], ftWeb = false;
+        /* Зеркало preflight_rules._feed_texts_verdict. ACL-2584: Instant Form без заголовка с несколькими текстами и
+           вертикальным файлом - предупреждение (уходит один пустой заголовок). ACL-3121: Website - никогда (уходит
+           так же, один пустой заголовок с обеими метками, как у Ads Manager). */
+        var ftBad = [];
         numbered(inp).forEach(function (x) {
           var a = x.ad;
+          if (destOf(x.st) !== 'instant_form') return;
           var multi = ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; });
-          /* ACL-3080 (Q3): или Website-набор из 2+ объявлений (размеченная лента с одним файлом). */
-          var many = destOf(x.st) !== 'instant_form' && (x.st.ads || []).length > 1 && !x.st.placement_one_group;
-          if (!multi || !(s(a.vertical_file) || many)) return;
+          if (!multi || !s(a.vertical_file)) return;
           if (s(a.headline) || distinct(a.headlines).length) return; // ACL-2474: основной текст не обязателен
           ftBad.push(x.n);
-          if (destOf(x.st) !== 'instant_form') ftWeb = true;
         });
-        out.push(v(id, !ftBad.length ? 'ok' : (ftWeb ? 'error' : 'warning'), ftBad.length ? 'Ad ' + ftBad.join(', ') : '', ftBad));
+        out.push(v(id, !ftBad.length ? 'ok' : 'warning', ftBad.length ? 'Ad ' + ftBad.join(', ') : '', ftBad));
       }
       else if (id === 'texts_stories_first') out.push(perAd(id, inp, function (a, st) {
         /* ACL-3080 (Q4): зеркало preflight_rules._stories_first. */
