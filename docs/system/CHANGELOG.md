@@ -1,5 +1,47 @@
 # System history
 
+## ACL-3131 — Identical campaigns in one form publish as "X" and "X copy N" — 2026-12-09
+
+Two campaigns with the same name in one account form (for example two cards built with the same settings,
+or a campaign dragged next to its twin) are no longer an error. When the cards are checked or published, one
+of them gets the same "copy N" number as ⧉ Duplicate, saved with the card, so both pass Check plan and Publish
+under their own names, also when only some cards are published. A card that was already published keeps its
+name and number (the dragged-in or newly matching card gets the number), and an unpublished card loses the
+number again once its name is unique. The drawer check shows each twin its own result. Older saved drafts are numbered the same way on the server, with a warning.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2131).
+
+## ACL-3110 — «Use landing» searches for the campaign open in the builder — 2026-12-09
+
+«Use landing» on a country's Landings statistics now opens the landing search, prefilled with
+the row's Variant, in the Landings block of the account that owns the campaign open in the
+builder drawer. It no longer switches to Manage or picks the expanded or the first account of
+the country. The stats page stays where it is; the drawer opens at the campaign level with that
+account's block unfolded. With no campaign open, or with a campaign of another country, a short
+note says what to open first and nothing is searched or saved. A second press with the same
+Variant does not start a second search; the picker's own Search button and Enter still do. The
+old endless retry when a country's builder could not be loaded is gone.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2110).
+
+## ACL-3108 — A dead neighbour dashboard stops blocking a warm profile — 2026-12-09
+
+A warm profile kept by another dashboard process (for example a branch test server on port 8765) is no
+longer refused with "kept warm by another dashboard" after that process has stopped. Opening and manual
+recovery re-check the owner's process (pid and start time) at every refusal; a dead owner's record is
+dropped and its leftover robot tab is closed by the next action, so no ACL restart is needed. A live
+neighbour is refused exactly as before.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2108).
+
+## ACL-3104 — Feed/Stories pairing by image/video size — 2026-12-09
+
+A creative file without a `_post`/`_square`/`_story` marker now gets its Feed/Stories role from
+its pixel size: 1:1 or 4:5 → Feed, 9:16 → Stories (1.5 % tolerance, the same as Check plan's pair
+check). Files with the same creative number then pair like marked files, in the builder
+(`Story: …`, the API Stories / Reels prefill) and in the RPA Crop step. A marker still wins over
+the size; the same prefix wins before size; then the most pixels, the heavier file, the shorter
+name. A size that cannot be read (WebP/AVIF, webm/mkv, a broken header) keeps the old behaviour.
+The builder's creatives list reads sizes only for same-number files, at most 2 s per call, cached.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2104).
+
 ## ACL-3129 — Publish no longer stops on accounts with many creatives — 2026-12-09
 
 Publish no longer stops with "The creative lookup is incomplete" on accounts with many creatives (or when Meta
