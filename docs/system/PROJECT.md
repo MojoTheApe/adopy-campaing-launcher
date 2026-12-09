@@ -499,12 +499,13 @@ Live finding on Doc120: readback reported ad set `languages` expected `[1002]` (
 Creative recovery persists a machine-local pending receipt before dispatch and
 known IDs immediately after confirmation. Reconciliation requires the exact
 account, Page, form and full requested material; unknown writes never expire
-into permission to send again. Complete bounded discovery is required before a
-first creative dispatch. An explicit ACL label belonging to another campaign
+into permission to send again. ACL-3129 (owner 2026-12-09): the bounded discovery
+is best-effort; an incomplete or unreadable listing goes ahead with a new creative
+(a rare duplicate is accepted) and only a full content match is reused. An explicit ACL label belonging to another campaign
 excludes that creative from orphan recovery, preserving suffixed campaign
 ownership. A legacy name tag alone is not ownership: missing-metadata creatives
-can still be recovered by verified identity and complete content. Ambiguity,
-incomplete discovery or unreadable receipts stop safely. Partial IDs survive
+can still be recovered by verified identity and complete content. Unreadable
+receipts stop safely; incomplete discovery no longer stops (ACL-3129). Partial IDs survive
 failure, and operator guidance requires reconciliation before retrying.
 
 
