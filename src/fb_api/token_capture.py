@@ -48,7 +48,7 @@ from typing import Any, Callable
 
 from src.fb_api.cdp import (CdpError, CdpTimeout, PageError, StaleContextError,
                             SessionLostError, PageIdentityError, host_and_path)
-from src.fb_api.graph import (LOCK_FIRST_SEGMENTS, LOCK_HOSTS, Checkpoint, GraphStop, LoggedOut, PageFailed,
+from src.fb_api.graph import (LOCK_FIRST_SEGMENTS, LOCK_HOSTS, LOCK_LOCALE_HOST_RE, Checkpoint, GraphStop, LoggedOut, PageFailed,
                               PageUnresponsive, classify_stop_url, stop_signal)
 from src.fb_api.telemetry import strip_tokens
 
@@ -196,8 +196,10 @@ _HELPER_JS = r"""
   // that mentions two_factor (Accounts Center, 2FA setup) is not a lock.
   const LOCK_HOSTS = __LOCK_HOSTS__;
   const LOCK_FIRST = __LOCK_FIRST__;
+  const LOCK_LOCALE = new RegExp(__LOCK_LOCALE__);
   function lockPage(h, p) {
-    if (LOCK_HOSTS.indexOf(String(h).toLowerCase().replace(/\.$/, '')) < 0) return false;
+    const host = String(h).toLowerCase().replace(/\.$/, '');
+    if (LOCK_HOSTS.indexOf(host) < 0 && !LOCK_LOCALE.test(host)) return false;
     const segs = String(p).toLowerCase().split('/').filter(function (s) { return s; });
     const first = segs[0] || '';
     return LOCK_FIRST.indexOf(first) >= 0 || (first === 'hacked-protection' && (segs[1] || '') !== 'details');
@@ -1976,6 +1978,13 @@ def _upload_value_policy() -> dict:
             "generic_host": _wp.RUPLOAD_GENERIC_HOST}
 
 
+def _state_signal(state: Any) -> str:
+    """ACL-3106: the sanitized page address of a helper state (host + path), for a stop's signal."""
+    if not isinstance(state, dict):
+        return ""
+    return stop_signal(host=str(state.get("host") or ""), path=str(state.get("path") or ""))
+
+
 def helper_source(name: str, write_policy: dict | None = None, validation_act: str | None = None) -> str:
     """Исходник помощника. `write_policy` — только у создателя кампаний (ACL-1761)."""
     return (_HELPER_JS.replace("__NAME__", json.dumps(name))
@@ -1983,7 +1992,8 @@ def helper_source(name: str, write_policy: dict | None = None, validation_act: s
             .replace("__UPLOAD__", json.dumps(_upload_value_policy()))
             .replace("__VALIDATE_ACT__", json.dumps(validation_act))
             .replace("__LOCK_HOSTS__", json.dumps(list(LOCK_HOSTS)))
-            .replace("__LOCK_FIRST__", json.dumps(list(LOCK_FIRST_SEGMENTS))))
+            .replace("__LOCK_FIRST__", json.dumps(list(LOCK_FIRST_SEGMENTS)))
+            .replace("__LOCK_LOCALE__", json.dumps(LOCK_LOCALE_HOST_RE)))
 
 
 def ads_manager_url(act_id: str) -> str:
@@ -2203,7 +2213,7 @@ class InPageGraph:
                 raise self._stop_connection(PageIdentityError())
             got = self._recapture_until_settled(timeout)
             if got.get("kind") in ("login", "checkpoint"):
-                raise self._stop_connection(PageIdentityError(got["kind"]))
+                raise self._stop_connection(PageIdentityError(got["kind"], signal=_state_signal(got)))
         state = self.state()
         return {**state, "pinned": True} if state.get("has_token") else state
 
@@ -2358,7 +2368,7 @@ class InPageGraph:
         except (CdpError, OSError) as exc:
             raise self._stop_connection(exc) from exc
         if isinstance(state, dict) and state.get("kind") in ("login", "checkpoint"):
-            raise self._stop_connection(PageIdentityError(state["kind"]))
+            raise self._stop_connection(PageIdentityError(state["kind"], signal=_state_signal(state)))
         if self.light:
             self._light_check(state, timeout=timeout)
             return
@@ -3321,9 +3331,9 @@ class InPageGraph:
         self._reset_world()
         got = self._recapture_until_settled(timeout)
         if got.get("kind") == "checkpoint":
-            raise self._stop_connection(PageIdentityError("checkpoint"))
+            raise self._stop_connection(PageIdentityError("checkpoint", signal=_state_signal(got)))
         if got.get("kind") == "login":
-            raise self._stop_connection(PageIdentityError("login"))
+            raise self._stop_connection(PageIdentityError("login", signal=_state_signal(got)))
 
     def _recapture_until_settled(self, timeout: float) -> dict:
         """ACL-2746: take the Graph session again until it is back - no count limit, no overall time bound. Only a

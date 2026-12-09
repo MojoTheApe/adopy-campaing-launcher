@@ -14,6 +14,7 @@ from src.analysis_agent import account_spend
 from src.fb_api import account_blocks as blocks
 from src.fb_api import graph
 from src.fb_api.graph import Checkpoint, LoggedOut, classify_stop_url, stop_signal
+from tests.test_acl1760_api_read import ACCOUNT, D, world  # noqa: F401,E402  (fixture)
 
 KEY = "prof-3106"
 LABEL = "TST_PROFILE_A"
@@ -63,6 +64,13 @@ LOCK = [
     ("web.facebook.com", "/checkpoint/1/", "checkpoint"),
     ("adsmanager.facebook.com", "/checkpoint/1/", "checkpoint"),
     ("www.facebook.com.", "/checkpoint/1/", "checkpoint"),      # a fully qualified host name
+    ("secure.facebook.com", "/checkpoint/1/", "checkpoint"),
+    ("free.facebook.com", "/checkpoint/1/", "checkpoint"),
+    ("0.facebook.com", "/checkpoint/1/", "checkpoint"),
+    ("x.facebook.com", "/two_factor/x", "checkpoint"),
+    ("iphone.facebook.com", "/checkpoint/1/", "checkpoint"),
+    ("ru-ru.facebook.com", "/checkpoint/1/", "checkpoint"),     # locale hosts serve the whole www site
+    ("es-la.facebook.com", "/hacked-protection/start", "checkpoint"),
     ("www.facebook.com", "/login/", "login"),
     ("www.facebook.com", "/recover/initiate", "login"),
     # A logged-out page is a logout on any host (the host rule is for checkpoints only).
@@ -81,6 +89,9 @@ ADVISORY = [
     ("www.facebook.com", "/settings/two_factor_x/", ""),
     ("adsmanager.facebook.com", "/adsmanager/manage/campaigns", ""),
     ("l.facebook.com", "/checkpoint", ""),                         # the link shim is not a lock page
+    ("lm.facebook.com", "/checkpoint/1/", ""),
+    ("ru-ru-x.facebook.com", "/checkpoint/1/", ""),               # not a locale host
+    ("ru.facebook.com", "/checkpoint/1/", ""),
 ]
 PATH_ONLY = [
     ("", "/checkpoint/1234", "checkpoint"), ("", "/two_step_verification/x", "checkpoint"),
@@ -142,6 +153,13 @@ def test_mutation_dropping_the_host_allowlist_holds_a_settings_host():
 
 def test_mutation_putting_the_host_rule_before_the_login_rule_loses_a_logout():
     assert classify_stop_url("/login/", "accountscenter.facebook.com") == "login"
+
+
+def test_mutation_dropping_the_added_hosts_or_the_locale_rule_loses_a_real_lock():
+    for host in ("secure.facebook.com", "free.facebook.com", "0.facebook.com", "x.facebook.com",
+                 "iphone.facebook.com", "ru-ru.facebook.com", "de-de.facebook.com"):
+        assert classify_stop_url("/checkpoint/1/", host) == "checkpoint", host
+    assert graph.is_lock_host("ES-LA.facebook.com.") and not graph.is_lock_host("accountscenter.facebook.com")
 
 
 def test_mutation_listed_mobile_hosts_still_hold():
@@ -467,3 +485,125 @@ def test_the_in_run_halt_names_the_signal(monkeypatch):
     with pytest.raises(publish_api.ApiPublishError) as err:
         pub._halt(Checkpoint("the profile is on a Facebook checkpoint"))
     assert str(err.value) == f"{LABEL}: Graph API stopped (checkpoint): the profile is on a Facebook checkpoint"
+
+
+# ───────── round 2 (review R1209R, T1): each fixed path is pinned ─────────
+
+def test_open_profile_with_the_accounts_center_two_factor_tab_sets_no_hold(monkeypatch, events):
+    # The host rule decides here: `/two_factor/` is a lock path, but Accounts Center never shows a lock page.
+    seen = _open(monkeypatch, [(ADS_URL, "Ads Manager"), ("https://accountscenter.facebook.com/two_factor/", "")])
+    assert seen["locked"] is False and not blocks.is_held(KEY)
+    assert [f["signal"] for n, f in events if n == "profile_lock_ignored"] == ["accountscenter.facebook.com/two_factor"]
+
+
+def test_open_profile_on_a_locale_host_checkpoint_still_holds(monkeypatch):
+    seen = _open(monkeypatch, [("https://ru-ru.facebook.com/checkpoint/1501092823525282/", "Facebook")])
+    assert seen["locked"] is True and blocks.hold_of(KEY)["signal"] == "ru-ru.facebook.com/checkpoint/N"
+
+
+def test_the_timeout_probe_reads_the_host_too():
+    from src.fb_api import token_capture
+
+    tab = SimpleNamespace(browser_url=lambda: "https://accountscenter.facebook.com/two_factor/")
+    stop = token_capture.InPageGraph(tab)._timeout_stop(TimeoutError())
+    assert isinstance(stop, graph.PageUnresponsive)
+
+
+def test_a_logout_found_after_an_unknown_write_stays_a_hold():
+    class OnLogin(_Transport):
+        def state(self):
+            return {"kind": "login", "host": "www.facebook.com", "path": "/login/"}
+
+    client = graph.GraphClient(OnLogin(190, 1), sleep=lambda s: None, min_interval_s=0.0, allow_writes=True)
+    with pytest.raises(graph.WriteUnknown):
+        client._check_page_after_write("/act_1/campaigns")
+    stop = client.stopped
+    assert isinstance(stop, LoggedOut) and stop.page_seen is True and stop.signal == "www.facebook.com/login"
+    assert blocks.note_stop(KEY, LABEL, stop, "Publish") is True
+
+
+def test_a_rebuilt_graph_stop_keeps_its_code():
+    class Transport(_Transport):
+        def state(self):
+            raise Checkpoint("c", code=190, subcode=459, signal="Graph 190/459")
+
+    client = graph.GraphClient(Transport(190, 1), sleep=lambda s: None, min_interval_s=0.0, allow_writes=True)
+    with pytest.raises(graph.WriteUnknown):
+        client._check_page_after_write("/act_1/campaigns")
+    assert (client.stopped.code, client.stopped.subcode, client.stopped.signal) == (190, 459, "Graph 190/459")
+
+
+def test_a_token_reacquired_onto_a_bare_checkpoint_state_names_the_graph_answer():
+    class Reacquire(_Transport):
+        def reacquire(self, timeout=None):
+            return {"kind": "checkpoint"}
+
+    client = graph.GraphClient(Reacquire(190, 460), sleep=lambda s: None, min_interval_s=0.0)
+    with pytest.raises(Checkpoint) as err:
+        client.get("/me/adaccounts")
+    assert err.value.signal == "Graph 190/460"
+
+
+def test_a_token_reacquired_onto_a_checkpoint_page_names_the_page():
+    class Reacquire(_Transport):
+        def reacquire(self, timeout=None):
+            return {"kind": "checkpoint", "host": "www.facebook.com", "path": "/checkpoint/77/"}
+
+    client = graph.GraphClient(Reacquire(190, 460), sleep=lambda s: None, min_interval_s=0.0)
+    with pytest.raises(Checkpoint) as err:
+        client.get("/me/adaccounts")
+    assert err.value.signal == "www.facebook.com/checkpoint/N"
+
+
+@pytest.mark.parametrize("state, cls, signal", [
+    ({"kind": "checkpoint", "host": "www.facebook.com", "path": "/checkpoint/12/"}, Checkpoint,
+     "www.facebook.com/checkpoint/N"),
+    ({"kind": "login", "host": "www.facebook.com", "path": "/login/"}, LoggedOut, "www.facebook.com/login"),
+    ({"kind": "checkpoint"}, Checkpoint, ""),
+])
+def test_the_one_page_state_stop_builder(state, cls, signal):
+    stop = graph.page_state_stop(state)
+    assert type(stop) is cls and stop.signal == signal
+    assert getattr(stop, "page_seen", True) is True
+    assert graph.page_state_stop({"kind": "ads_manager"}) is None and graph.page_state_stop(None) is None
+
+
+def test_the_cold_read_and_the_cold_publish_use_the_one_builder():
+    import inspect
+
+    from src.analysis_agent import account_spend_api
+    from src.web import publish_api
+
+    assert "page_state_stop(state)" in inspect.getsource(account_spend_api._open_session)
+    assert "page_state_stop(state)" in inspect.getsource(publish_api.ApiPublisher.open)
+
+
+def test_a_cold_read_on_a_checkpoint_page_names_it_in_the_hold(world):  # noqa: F811
+    from src.analysis_agent import account_spend_api as api
+
+    world.page.state_value = {"kind": "checkpoint", "has_token": False, "host": "www.facebook.com",
+                              "path": "/checkpoint/1501092823525282/"}
+    api.read_via_api(ACCOUNT, D, D)
+    held = blocks.hold_of(api._as._profile_key(ACCOUNT))
+    assert held["kind"] == "checkpoint" and held["signal"] == "www.facebook.com/checkpoint/N"
+
+
+def test_the_in_run_halt_does_not_repeat_a_graph_code(monkeypatch):
+    from src.web import publish_api
+
+    monkeypatch.setattr(publish_api._tm, "report_stop", lambda *a, **k: None)
+    monkeypatch.setattr(publish_api, "_start_cooldown", lambda *a, **k: None)
+    pub = publish_api.ApiPublisher()
+    pub.account_label = LABEL
+    with pytest.raises(publish_api.ApiPublishError) as err:
+        pub._halt(Checkpoint("the session is on a Facebook checkpoint (190/459)", code=190, subcode=459,
+                             signal="Graph 190/459"))
+    assert str(err.value).endswith("checkpoint (190/459)")
+
+
+def test_recapture_stops_carry_the_page_signal():
+    from src.fb_api import token_capture
+
+    assert token_capture._state_signal({"host": "www.facebook.com", "path": "/checkpoint/9/"}) == \
+        "www.facebook.com/checkpoint/N"
+    assert token_capture._state_signal(None) == ""

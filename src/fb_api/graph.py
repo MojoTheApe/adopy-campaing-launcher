@@ -140,7 +140,17 @@ def _read_context(path: str, params: dict | None) -> dict[str, str]:
 #: list (`token_capture.helper_source`), so Python and the page read one table.
 LOCK_HOSTS = ("facebook.com", "www.facebook.com", "web.facebook.com", "m.facebook.com", "mbasic.facebook.com",
               "mobile.facebook.com", "touch.facebook.com", "d.facebook.com", "business.facebook.com",
-              "adsmanager.facebook.com")
+              "adsmanager.facebook.com", "secure.facebook.com", "free.facebook.com", "0.facebook.com",
+              "x.facebook.com", "iphone.facebook.com")
+#: ACL-3106: the locale hosts (ru-ru., es-la., de-de., ...) serve the whole www site, so they are lock hosts too.
+LOCK_LOCALE_HOST_RE = r"^[a-z]{2}-[a-z]{2}\.facebook\.com$"
+
+
+def is_lock_host(host: str) -> bool:
+    """ACL-3106: can a page on this host be a Facebook lock? Settings hosts (accountscenter.) and the link shims
+    (l., lm.) never are. The page script runs the same list and pattern."""
+    low = str(host or "").lower().rstrip(".")
+    return low in LOCK_HOSTS or re.match(LOCK_LOCALE_HOST_RE, low) is not None
 #: ACL-3106: first path segments that are a lock page (the whole first segment, never a substring).
 LOCK_FIRST_SEGMENTS = ("checkpoint", "two_step_verification", "two_factor")
 
@@ -171,7 +181,7 @@ def classify_stop_url(path: str, host: str = "") -> str:
     low = str(path or "").lower()
     if low.startswith(("/login", "/recover")):
         return "login"
-    if host and str(host).lower().rstrip(".") not in LOCK_HOSTS:
+    if host and not is_lock_host(host):
         return ""
     segs = [s for s in low.split("/") if s]
     first = segs[0] if segs else ""
@@ -215,11 +225,25 @@ def stop_signal(url: str = "", *, host: str = "", path: str = "") -> str:
     return text.rstrip("/")[:80]
 
 
-def _graph_signal(code: Any, sub: Any) -> str:
+def graph_signal(code: Any, sub: Any) -> str:
     """ACL-3106: the signal of a stop decided by a Graph answer: `Graph <code>/<subcode>` (empty without a code)."""
     if code is None:
         return ""
     return f"Graph {code}/{sub}" if sub is not None else f"Graph {code}"
+
+
+def page_state_stop(state: dict | None) -> "GraphStop | None":
+    """ACL-3106: the stop of a page state from the page script: `Checkpoint` / `LoggedOut(page_seen=True)` named by
+    the page it was seen on (`stop_signal` of its host and path; a bare state gives no signal), else None.
+    One builder for the Graph client, the cold Publish open and the cold read."""
+    state = state or {}
+    kind = state.get("kind")
+    if kind not in ("checkpoint", "login"):
+        return None
+    sig = stop_signal(host=str(state.get("host") or ""), path=str(state.get("path") or ""))
+    if kind == "checkpoint":
+        return Checkpoint("the profile is on a Facebook checkpoint", signal=sig)
+    return LoggedOut("the profile is logged out of Facebook", page_seen=True, signal=sig)
 
 
 class GraphStop(RuntimeError):
@@ -555,13 +579,9 @@ class GraphClient:
         except GraphStop as exc:
             # Транспорт сам распознал причину зависания вкладки (логин/checkpoint/молчит).
             raise self._stop(exc) from exc
-        kind = state.get("kind")
-        if kind in ("checkpoint", "login"):
-            # ACL-3106: the stop names the page it was seen on (host + 3 safe segments, no ids).
-            sig = stop_signal(host=str(state.get("host") or ""), path=str(state.get("path") or ""))
-            if kind == "checkpoint":
-                raise self._stop(Checkpoint("the profile is on a Facebook checkpoint", signal=sig))
-            raise self._stop(LoggedOut("the profile is logged out of Facebook", page_seen=True, signal=sig))
+        stop = page_state_stop(state)
+        if stop is not None:
+            raise self._stop(stop)
         return state
 
     # -- повтор чтения (ACL-2301)
@@ -646,7 +666,7 @@ class GraphClient:
             kind = classify(code, sub)
             if is_auth_required(code, sub, str(gerr.get("error_user_title") or "")):
                 raise self._stop(AuthRequired(f"Meta asks to authenticate this account ({code}/{sub}): {msg}",
-                                              code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                                              code=code, subcode=sub, signal=graph_signal(code, sub)))
             if kind == "policy":
                 raise self._stop(PolicyBlocked(f"Graph API refused ({code}): {msg}", code=code, subcode=sub))
             if kind == "rate_limit":
@@ -655,7 +675,7 @@ class GraphClient:
             if kind == "token":
                 if sub in CHECKPOINT_SUBCODES:
                     raise self._stop(Checkpoint(f"the session is on a Facebook checkpoint ({code}/{sub})",
-                                                code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                                                code=code, subcode=sub, signal=graph_signal(code, sub)))
                 self._check_page()
                 return self._token_dead(path, params, code, sub)
             raise GraphError(f"Graph API error {code}: {msg}", code=code, subcode=sub, status=status,
@@ -716,15 +736,15 @@ class GraphClient:
             kind = classify(code)
             if is_auth_required(code, sub, str(gerr.get("error_user_title") or "")):
                 raise self._stop(AuthRequired(f"Meta asks to authenticate this account ({code}/{sub}): {msg}",
-                                              code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                                              code=code, subcode=sub, signal=graph_signal(code, sub)))
             if kind == "policy":
                 raise self._stop(PolicyBlocked(msg, code=code, subcode=sub))
             if kind == "rate_limit":
                 raise self._stop(RateLimited(msg, code=code, subcode=sub))
             if kind == "token":
                 if sub in CHECKPOINT_SUBCODES:
-                    raise self._stop(Checkpoint(msg, code=code, subcode=sub, signal=_graph_signal(code, sub)))
-                raise self._stop(LoggedOut(msg, code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                    raise self._stop(Checkpoint(msg, code=code, subcode=sub, signal=graph_signal(code, sub)))
+                raise self._stop(LoggedOut(msg, code=code, subcode=sub, signal=graph_signal(code, sub)))
             raise GraphError(msg, code=code, subcode=sub, status=status)
         if (not isinstance(status, int) or not 200 <= status < 300
                 or not isinstance(body, dict) or body.get("success") is not True or "id" in body or "error" in body):
@@ -812,7 +832,7 @@ class GraphClient:
             kind = classify(code, sub)
             if is_auth_required(code, sub, str(gerr.get("error_user_title") or "")):
                 raise self._stop(AuthRequired(f"Meta asks to authenticate this account ({code}/{sub}): {msg}",
-                                              code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                                              code=code, subcode=sub, signal=graph_signal(code, sub)))
             if kind == "policy":
                 raise self._stop(PolicyBlocked(f"Graph API refused ({code}): {msg}", code=code, subcode=sub))
             if kind == "rate_limit":
@@ -820,10 +840,10 @@ class GraphClient:
             if kind == "token":
                 if sub in CHECKPOINT_SUBCODES:
                     raise self._stop(Checkpoint(f"the session is on a Facebook checkpoint ({code}/{sub})",
-                                                code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                                                code=code, subcode=sub, signal=graph_signal(code, sub)))
                 self._check_page()
                 raise self._stop(LoggedOut("the session token is no longer valid; the write was not retried",
-                                           code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                                           code=code, subcode=sub, signal=graph_signal(code, sub)))
             if (sub in FILE_REFUSAL_SUBCODES and str(details.get("is_transient", "")).lower() == "false"
                     and path.endswith("/adimages")):
                 raise GraphError(f"Graph API error {code}: {msg}", code=code, subcode=sub, status=status,
@@ -1043,7 +1063,9 @@ class GraphClient:
         except GraphStop as exc:
             stop = type(exc)(f"the page stopped ({exc.kind}) after a write whose result is unknown; "
                              "check Ads Manager before publishing again")
-            # ACL-3106: the rebuilt stop keeps what it was seen on (and whether the login page was seen).
+            # ACL-3106: the rebuilt stop keeps its Graph code, what it was seen on and whether the login page was seen.
+            stop.code, stop.subcode = getattr(exc, "code", None), getattr(exc, "subcode", None)
+            stop.retry_after_s = getattr(exc, "retry_after_s", None)
             stop.signal = getattr(exc, "signal", "") or ""
             if hasattr(exc, "page_seen"):
                 stop.page_seen = bool(getattr(exc, "page_seen", False))
@@ -1053,12 +1075,12 @@ class GraphClient:
     def _token_dead(self, path: str, params: dict | None, code: int | None, sub: int | None) -> dict:
         if self._reacquired:
             raise self._stop(LoggedOut("the session token is no longer valid (logged out or checkpoint)",
-                                       code=code, subcode=sub, signal=_graph_signal(code, sub)))
+                                       code=code, subcode=sub, signal=graph_signal(code, sub)))
         self._reacquired = True
         state = self.transport.reacquire(timeout=self.reacquire_timeout_s) or {}
         # ACL-3106: the page it ended on names the stop; without one, the Graph answer does.
         sig = (stop_signal(host=str(state.get("host") or ""), path=str(state.get("path") or ""))
-               or _graph_signal(code, sub))
+               or graph_signal(code, sub))
         if state.get("kind") == "checkpoint":
             raise self._stop(Checkpoint("the profile is on a Facebook checkpoint", code=code, subcode=sub,
                                         signal=sig))
