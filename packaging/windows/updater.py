@@ -288,37 +288,46 @@ def apply_update(env: Environment, setup: Path, expect_version: str, previous_ex
 TASKBAR_TARGET_RE = r"(?i)\\AppData\\Local\\Programs\\ACL\\versions\\[^\\]+\\ACL\.exe$"
 
 
-def shortcut_script(exe: Path) -> str:
-    """PowerShell that points ACL's desktop, Start Menu and pinned taskbar shortcuts at ``exe``."""
+def shortcut_script(exe: Path, *, menu: Path | None = None, desktop: Path | None = None,
+                    taskbar: Path | None = None) -> str:
+    """PowerShell that points ACL's desktop, Start Menu and pinned taskbar shortcuts at ``exe``.
+
+    ``menu`` / ``desktop`` / ``taskbar`` replace the Windows known folders; only tests pass them.
+    """
     # Windows known folders include redirected / OneDrive desktops. All ACL
     # launch shortcuts must return to the old executable, not only "Open".
     def quote(value):
         return "'" + str(value).replace("'", "''") + "'"
     menu_and_desktop = (
-        "$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Adopy Campaign Launcher'; "
-        "$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Adopy Campaign Launcher.lnk'; "
-        "$links = @($desktop); if (Test-Path -LiteralPath $menu) { "
+        (f"$menu = {quote(menu)}; " if menu is not None else
+         "$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Adopy Campaign Launcher'; ")
+        + (f"$desktop = {quote(desktop)}; " if desktop is not None else
+           "$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Adopy Campaign Launcher.lnk'; ")
+        + "$links = @($desktop); if (Test-Path -LiteralPath $menu) { "
         "$links += @(Get-ChildItem -LiteralPath $menu -Filter '*.lnk' | ForEach-Object { $_.FullName }) }; "
-        "foreach ($link in $links) { if (Test-Path -LiteralPath $link) { "
+        "foreach ($link in $links) { try { if (Test-Path -LiteralPath $link) { "
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); "
         "if ([IO.Path]::GetFileName($s.TargetPath) -eq 'ACL.exe') { "
-        f"$s.TargetPath = {quote(exe)}; $s.Save() " + "} } }")
+        f"$s.TargetPath = {quote(exe)}; $s.Save() " + "} } } catch { $global:aclFailed++ } }")
     # ACL-3145: закреплённый ярлык установщик не пересоздаёт, поэтому без этого он
     # вечно открывал бы старую (или чужую) копию. Explorer может показывать
     # старую цель до перезапуска или нового входа в Windows.
-    taskbar = (
-        "; $bar = Join-Path ([Environment]::GetFolderPath('ApplicationData')) "
-        "'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'; "
-        "if (Test-Path -LiteralPath $bar) { "
+    pins = (
+        (f"; $bar = {quote(taskbar)}; " if taskbar is not None else
+         "; $bar = Join-Path ([Environment]::GetFolderPath('ApplicationData')) "
+         "'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'; ")
+        + "if (Test-Path -LiteralPath $bar) { "
         "foreach ($link in @(Get-ChildItem -LiteralPath $bar -Filter '*.lnk' | ForEach-Object { $_.FullName })) { "
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); "
+        "try { $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); "
         f"if ($s.TargetPath -match {quote(TASKBAR_TARGET_RE)}) {{ "
         f"$s.TargetPath = {quote(exe)}; $s.WorkingDirectory = {quote(exe.parent)}; $s.Save() "
-        "} } }")
-    # Любая ошибка (Save закреплённого ярлыка, недоступная папка) не прерывает
-    # остальные ярлыки, но код выхода 1 — запись «shortcuts not repointed».
+        "} } catch { $global:aclFailed++ } } }")
+    # Ошибка одного ярлыка (только для чтения, занят OneDrive) ловит его try/catch:
+    # остальные ярлыки всё равно переписываются, а код выхода 1 даёт запись
+    # «shortcuts not repointed». trap — только для строк вне циклов (Get-ChildItem):
+    # в PowerShell 5.1 его continue продолжает ПОСЛЕ всего цикла.
     guard = "$ErrorActionPreference = 'Stop'; $global:aclFailed = 0; trap { $global:aclFailed++; continue }; "
-    return guard + menu_and_desktop + taskbar + "; if ($global:aclFailed) { exit 1 }"
+    return guard + menu_and_desktop + pins + "; if ($global:aclFailed) { exit 1 }"
 
 
 def repoint_shortcuts(exe: Path) -> None:

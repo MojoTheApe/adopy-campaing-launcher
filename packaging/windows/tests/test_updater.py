@@ -435,15 +435,16 @@ class OwnProgramsTests(unittest.TestCase):
 
 
 class ShortcutScriptTests(unittest.TestCase):
+    # Те же папки и то же правило, что до ACL-3145; тело цикла — в try/catch на каждый ярлык.
     TODAY_MENU_AND_DESKTOP = (
         "$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Adopy Campaign Launcher'; "
         "$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Adopy Campaign Launcher.lnk'; "
         "$links = @($desktop); if (Test-Path -LiteralPath $menu) { "
         "$links += @(Get-ChildItem -LiteralPath $menu -Filter '*.lnk' | ForEach-Object { $_.FullName }) }; "
-        "foreach ($link in $links) { if (Test-Path -LiteralPath $link) { "
+        "foreach ($link in $links) { try { if (Test-Path -LiteralPath $link) { "
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); "
         "if ([IO.Path]::GetFileName($s.TargetPath) -eq 'ACL.exe') { "
-        "$s.TargetPath = 'C:\\x\\versions\\v\\ACL.exe'; $s.Save() } } }")
+        "$s.TargetPath = 'C:\\x\\versions\\v\\ACL.exe'; $s.Save() } } } catch { $global:aclFailed++ } }")
 
     def test_shortcut_script_covers_taskbar_pins_only_for_acl_versions(self):
         script = updater.shortcut_script(Path(r"C:\x\versions\v\ACL.exe"))
@@ -461,6 +462,50 @@ class ShortcutScriptTests(unittest.TestCase):
         self.assertTrue(script.startswith(
             "$ErrorActionPreference = 'Stop'; $global:aclFailed = 0; trap { $global:aclFailed++; continue }; "))
         self.assertTrue(script.endswith("; if ($global:aclFailed) { exit 1 }"))
+
+    @unittest.skipUnless(sys.platform == "win32", "WScript.Shell shortcuts exist only on Windows")
+    def test_a_read_only_link_does_not_stop_the_links_after_it(self):
+        # Только временные папки: настоящие рабочий стол, Пуск и панель задач не трогаются.
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = root / "Users" / "u" / "AppData" / "Local" / "Programs" / "ACL" / "versions" / "old" / "ACL.exe"
+            new = root / "own" / "versions" / "new" / "ACL.exe"
+            for exe in (old, new):
+                exe.parent.mkdir(parents=True)
+                exe.write_text("exe")
+            menu, bar, desktop = root / "menu", root / "bar", root / "desk.lnk"
+            menu.mkdir()
+            bar.mkdir()
+            links = [desktop, menu / "A.lnk", menu / "B.lnk", bar / "A.lnk", bar / "B.lnk"]
+            read_only = [desktop, menu / "A.lnk", bar / "A.lnk"]
+
+            def ps(script: str) -> subprocess.CompletedProcess:
+                return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                      capture_output=True, text=True, timeout=120)
+
+            def q(path):
+                return "'" + str(path).replace("'", "''") + "'"
+
+            make = "; ".join(
+                f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({q(link)}); "
+                f"$s.TargetPath = {q(old)}; $s.Save()" for link in links)
+            make += "; " + "; ".join(f"(Get-Item -LiteralPath {q(link)}).IsReadOnly = $true" for link in read_only)
+            self.assertEqual(ps(make).returncode, 0)
+            try:
+                run = ps(updater.shortcut_script(new, menu=menu, desktop=desktop, taskbar=bar))
+                targets = ps("; ".join(
+                    f"(New-Object -ComObject WScript.Shell).CreateShortcut({q(link)}).TargetPath" for link in links))
+            finally:
+                ps("; ".join(f"(Get-Item -LiteralPath {q(link)}).IsReadOnly = $false" for link in read_only))
+            import os
+            same = os.path.realpath  # WScript отдаёт длинные имена, tempfile — иногда 8.3
+            got = dict(zip(links, (same(t) for t in targets.stdout.strip().splitlines())))
+            self.assertEqual(run.returncode, 1, "a link that could not be saved fails the script")
+            self.assertEqual(got[menu / "B.lnk"], same(new), "the Start Menu link after the locked one")
+            self.assertEqual(got[bar / "B.lnk"], same(new), "the taskbar pin after the locked one")
+            for link in read_only:
+                self.assertEqual(got[link], same(old))
 
     @unittest.skipUnless(sys.platform == "win32", "PowerShell parser is on Windows")
     def test_the_script_parses_as_powershell(self):
