@@ -217,6 +217,24 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   are not parsed (`X copy 3` taken -> `X copy 3 copy 1`); legacy `NAME_2` campaigns are not family. The tag
   is computed from the chosen name, so a copy has its own tag; its video is found in the library by the tag
   of the builder name (`CampaignPlan.media_tag`) and not uploaded again. There is no limit on the count.
+  Two cards with the same name in one account form (ACL-3131, replaces the ACL-1768 refusal): when the cards
+  are sent (every Check plan / Publish snapshot, `cbCollectFormData`, `cbPlanFormData`, the publish review, the
+  publish queue before the account is marked busy; not the drawer's background check) or a card is dragged in,
+  one of them gets the ⧉ Duplicate number (`.cb-copy-n`, saved with the card;
+  `cbNumberTwins`): `NAME copy <n>`, n = highest `NAME copy k` in the form + 1. The card already sent to
+  Publish under `NAME` keeps it (`.cb-sent-as`, set by `cbMarkSent` before `/publish-jobs`: its name finds the
+  receipt), otherwise the card that just arrived, otherwise the upper one; nothing is renumbered while the
+  account builds. A number set this way (`.cb-twin-n`) is removed again when the name is unique in the form,
+  unless the base name was sent to Publish by any card of the form (`.cb-sent-as`, the form's sent names, or
+  a build job of the account, `cbBuild.dot`) or the card was ever sent to Publish (any `.cb-sent-as`: changing
+  a field and setting it back gives the same name, `cbReleaseTwins`). A card sent as `NAME copy k` is numbered
+  k again. A twin number that replaced a ⧉ number keeps that number in `.cb-twin-was` and gives it back on
+  release; ⧉ numbers are never removed. `cbMarkSent` marks the cards of the snapshot (`fd._cbSlots`), not
+  whoever holds the name at POST time, with the name the server publishes them under (`cbServerTwinNames`,
+  the JS copy of `number_twin_names`: a twin that appeared while the account was busy is marked `NAME copy N`).
+  The drawer's background check matches plan rows to cards by the same rule, so each twin gets its own verdict.
+  The server applies the same rule by card order to older drafts that carry no number
+  (`build_draft.number_twin_names`, with a warning), so each twin has its own record below.
   A repeat (new copy) is told from a resume or retry by a small local record per (ad account, builder
   name): `<local config>/campaign_name_receipts/<sha256>.json` (`src/fb_api/name_receipt.py`), written
   before the first write, with the campaign id added right after the campaign write. A live record -> the
