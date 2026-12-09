@@ -122,7 +122,7 @@ def test_keitaro_select_defaults_to_logged_as_for_old_record():
         page.fill("[data-keitaro-domain]", "tkr.lions.example")
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "4", "requester_id": "1101"}]
+        assert fake.linked == [{"brand": "AssetOne", "domain_id": "4", "requester_id": "1101"}]
         assert not errors, errors
         browser.close()
 
@@ -157,7 +157,7 @@ def test_changing_manager_reloads_domains_and_keeps_the_typed_text():
         _settle(page, f"{NOTE} === \"Another team's domain (Lions)\"")
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "4", "requester_id": "1005"}]
+        assert fake.linked == [{"brand": "AssetOne", "domain_id": "4", "requester_id": "1005"}]
         assert not errors, errors
         browser.close()
 
@@ -179,7 +179,7 @@ def test_managers_fetch_failure_keeps_keitaro_usable():
         page.fill("[data-keitaro-domain]", "t.example")
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "230"}]  # the server uses the record's requester
+        assert fake.linked == [{"brand": "AssetOne", "domain_id": "230"}]  # the server uses the record's requester
         assert not errors, errors
         browser.close()
 
@@ -418,7 +418,7 @@ def test_domain_can_be_typed_or_pasted_and_resolves_to_id():
         assert page.evaluate(NOTE) == ""
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "4", "requester_id": "1101"}]
+        assert fake.linked == [{"brand": "AssetOne", "domain_id": "4", "requester_id": "1101"}]
         assert not errors, errors
         browser.close()
 
@@ -457,7 +457,7 @@ def test_other_group_domain_shows_note_and_sends():
         assert not page.locator("[data-keitaro-domain-note]").evaluate("e => e.classList.contains('cb-lqa-bad')")
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "1", "requester_id": "1101"}]
+        assert fake.linked == [{"brand": "AssetOne", "domain_id": "1", "requester_id": "1101"}]
         assert not errors, errors
         browser.close()
 
@@ -542,7 +542,7 @@ def test_failed_domains_load_is_asked_again():
         _ready_list(page)
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "4", "requester_id": "1101"}]
+        assert fake.linked == [{"brand": "AssetOne", "domain_id": "4", "requester_id": "1101"}]
         assert not errors, errors
         browser.close()
 

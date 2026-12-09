@@ -485,6 +485,113 @@ def last_targets() -> dict[str, str]:
         return {}
 
 
+#: ACL-3147: the asset inside a name made by ``keitaro.offer_name`` (links saved before ``keitaro.asset``).
+#: The alias is ``[A-Za-z0-9_]``, so the part between the language and the country code is the asset.
+_ASSET_IN_NAME = re.compile(r"^Facebook_[A-Za-z]{2,3}_(?:LATAM|GCC) - Global - [A-Za-z0-9_]+ - All Brands - "
+                            r"[A-Za-z]{2,3} - (?P<asset>.+) - [A-Za-z]{2,3} - All$")
+_HINT_CANDIDATES = 10
+
+
+def _asset_text(value: Any) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _distinct_assets(values: Any) -> list[str]:
+    """Non-empty assets, whitespace collapsed, the first spelling of each case-insensitive value."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values:
+        text = _asset_text(value)
+        if text and text.casefold() not in seen:
+            seen.add(text.casefold())
+            out.append(text)
+    return out
+
+
+def asset_from_name(name: Any) -> str:
+    """ACL-3147: ``… - All Brands - ES - Asset Two - CO - All`` -> ``Asset Two``; ``""`` when it does not match."""
+    match = _ASSET_IN_NAME.match(name) if isinstance(name, str) else None
+    return _asset_text(match.group("asset")) if match else ""
+
+
+def _landing_assets(account: str, source_urls: Any) -> list[str]:
+    """The assets of the landings this request used; all the account's landings when none of them matches."""
+    from src.web import account_landings  # local: account_landings.set_domain imports this module
+
+    def key(url: Any) -> str:
+        try:
+            return _normalize_source_url(url)
+        except LimitedQaValidationError:
+            return ""
+
+    used = {key(url) for url in source_urls} - {""} if isinstance(source_urls, list) else set()
+    landings = account_landings.get_landings(account)
+    matched = [row for row in landings if key(row.get("url")) in used]
+    return _distinct_assets(row.get("asset") for row in (matched or landings))
+
+
+def _last_used_asset(account: str) -> str:
+    """The asset of this account's newest tracking link on this machine (ACL-3112 account key)."""
+    wanted = history_account_key(account)
+    if not wanted:
+        return ""
+    rows = [row for row in _load_unlocked(warn=True) if isinstance(row.get("keitaro"), dict)]
+    rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+    for row in rows:
+        if history_account_key(row.get("facebook_account")) != wanted:
+            continue
+        link = row["keitaro"]
+        asset = _asset_text(link.get("asset")) or asset_from_name(link.get("name"))
+        if asset:
+            return asset
+    return ""
+
+
+def _map_assets(account: str) -> list[str]:
+    from src.web import account_links
+
+    return _distinct_assets(account_links.values_for(account, "asset"))
+
+
+def _hint_part(what: str, fn: Any, empty: Any, *args: Any) -> Any:
+    try:
+        return fn(*args)
+    except Exception:  # noqa: BLE001 — one broken source never hides the others or the Keitaro step
+        _LOG.warning("ACL-3147: asset hint failed (%s)", what, exc_info=True)
+        return empty
+
+
+def asset_hint(record: Any) -> dict[str, Any]:
+    """ACL-3147: the Asset to pre-fill for this request's tracking link, and where it came from.
+
+    The landing's asset (``source="landing"``), else the account's last used one (``"last_used"``).
+    Landings with different assets fill nothing (``"landings_differ"``, ``differ`` lists them). The account
+    map is only a candidate: its names are not guaranteed to be the JCloud names. Local reads only, no
+    JCloud/Keitaro/n8n call. Never raises: any problem gives the empty answer for that source."""
+    empty = {"asset": "", "source": "", "candidates": []}
+    try:
+        if not isinstance(record, dict):
+            return empty
+        account = record.get("facebook_account")
+        account = account.strip() if isinstance(account, str) else ""
+        if not account:
+            return empty
+        landing = _hint_part("landings", _landing_assets, [], account, record.get("source_urls"))
+        last = _hint_part("history", _last_used_asset, "", account)
+        mapped = _hint_part("account map", _map_assets, [], account)
+        hint = {**empty, "candidates": _distinct_assets([*landing, last, *mapped])[:_HINT_CANDIDATES]}
+        if len(landing) == 1:
+            hint.update(asset=landing[0], source="landing")
+        elif landing:
+            hint.update(source="landings_differ", differ=landing)
+        elif last:
+            hint.update(asset=last, source="last_used")
+        return hint
+    except Exception:  # noqa: BLE001 — the Keitaro step works without a hint
+        _LOG.warning("ACL-3147: asset hint failed", exc_info=True)
+        return empty
+
+
 def list_requests() -> list[dict[str, Any]]:
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
@@ -813,7 +920,9 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_
         else:
             created = keitaro.create_tracking_link(
                 m["id"], region, name, record["result_urls"], record.get("facebook_account"), domain)
-            link = {**created, "name": name, "requester_id": m["id"], "manager": m["name"]}
+            # ACL-3147: the asset is kept, so "last used" is exact for new links
+            link = {**created, "name": name, "requester_id": m["id"], "manager": m["name"],
+                    "asset": _asset_text(str(asset or ""))}
         return _save_link(rid, record, link)
     finally:
         _KEITARO_BUSY.discard(rid)

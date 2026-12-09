@@ -5810,7 +5810,10 @@ function dashRefreshUpdateCheck() {
             <div class="cb-lqa" data-keitaro hidden>
               <div class="cb-lqa-field">
                 <label>Asset (as named in JCloud)</label>
-                <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
+                <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name"
+                       autocomplete="off">
+                <datalist data-keitaro-assets></datalist>
+                <span class="cb-field-status" data-keitaro-brand-note></span>
               </div>
               <div class="cb-lqa-field">
                 <label>Campaign Manager</label>

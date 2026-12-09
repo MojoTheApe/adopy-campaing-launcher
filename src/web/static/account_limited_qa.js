@@ -123,12 +123,18 @@
     var ktOut = panel.querySelector('[data-keitaro-result]');
     var ktRecord = null;
     var domainsFor = null;
-    var assetDefault = '';
+    // ACL-3147: the Asset hint; both elements are optional (an older page still pre-fills, R9)
+    var ktBrandNote = panel.querySelector('[data-keitaro-brand-note]');
+    var ktAssets = panel.querySelector('[data-keitaro-assets]');
+    var brandTouched = false;  // the user typed, picked or cleared: nothing writes the field again (R3)
+    var hintFor = null;        // request id whose hint is asked or applied (D4)
+    var hintShown = null;      // request id whose hint the untouched field holds (D5, R7)
     // ACL-3111: each block gets its own datalist id, so two accounts never share a suggestion list.
     // A page without the new Keitaro markup (version skew) keeps Generate; only the Keitaro step is off.
     var ktOn = !!(kt && ktBrand && ktManager && ktDomain && ktList && ktDomainNote && ktGo && ktMsg && ktOut);
     if (!ktOn) console.warn('ACL-3111: the Keitaro block is incomplete; the tracking link step is off');
     else { ktList.id = 'kt-domains-' + (++listSeq); ktDomain.setAttribute('list', ktList.id); }
+    if (ktOn && ktAssets) { ktAssets.id = 'kt-assets-' + (++listSeq); ktBrand.setAttribute('list', ktAssets.id); }
     var managersFor = null;   // request id whose managers are loaded or loading (B5, R7)
     var failedFor = null;     // request id whose managers list failed: a retry keeps the fallback list
     var managersOk = false;   // the managers list loaded for that record
@@ -257,6 +263,50 @@
 
     function ktBusy(on) { ktBrand.disabled = ktManager.disabled = ktDomain.disabled = ktGo.disabled = on; }
 
+    // ACL-3147: where the pre-filled Asset came from; empty once the user edits the field.
+    function paintBrandNote(source, differ) {
+      if (!ktBrandNote) return;
+      var note = '';
+      if (source === 'landing') note = 'From the landing.';
+      else if (source === 'last_used') note = 'Last used for this account.';
+      else if (source === 'landings_differ') {
+        note = 'The landings have different assets' + (differ.length ? ' (' + differ.join(', ') + ')' : '') + '. Choose one.';
+      }
+      ktBrandNote.textContent = note;
+      ktBrandNote.classList.toggle('cb-lqa-bad', source === 'landings_differ');
+    }
+    function paintAssets(list) {
+      if (!ktAssets) return;
+      ktAssets.replaceChildren();
+      list.forEach(function (name) { var o = el('option'); o.value = name; ktAssets.appendChild(o); });
+    }
+    function textList(v) { return Array.isArray(v) ? v.map(text).filter(Boolean) : []; }
+    // Asked once per shown ready record (and again when the panel reopens); a poll repaint never asks.
+    // An answer for a record no longer shown, or after the user touched the field, is dropped (R6).
+    function loadAssetHint(rec) {
+      var rid = rec.request_id;
+      if (hintFor === rid) return;
+      hintFor = rid;
+      if (!brandTouched && hintShown !== rid) {
+        // D5: an untouched field never carries an older request's asset into this one
+        hintShown = rid; ktBrand.value = ''; paintBrandNote(''); paintAssets([]);
+      }
+      fetch('/api/limited-qa/requests/' + encodeURIComponent(rid) + '/asset-hint').then(readJson).then(function (x) {
+        if (hintFor !== rid || brandTouched) return;
+        if (!x[0] || !x[1] || typeof x[1] !== 'object') {
+          throw new Error('no hint (' + ((x[1] && typeof x[1].error === 'string') ? x[1].error : 'bad answer') + ')');
+        }
+        var asset = text(x[1].asset), source = text(x[1].source);
+        var candidates = textList(x[1].candidates), differ = textList(x[1].differ);
+        paintAssets(candidates);
+        if (asset) ktBrand.value = asset;
+        paintBrandNote(asset || source === 'landings_differ' ? source : '', differ.length ? differ : candidates);
+      }).catch(function (e) {
+        // R4: no hint is not an error for the user; the field stays as it is, enabled
+        console.warn('ACL-3147: the asset hint failed', e);
+      });
+    }
+
     function paintKeitaro(rec) {
       if (!ktOn) return;
       var ready = !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
@@ -275,7 +325,7 @@
         if (text(done.manager)) ktOut.appendChild(el('div', null, 'Manager: ' + text(done.manager)));
         return;
       }
-      if (!ktBrand.value) ktBrand.value = assetDefault;
+      loadAssetHint(rec);
       loadKeitaroManagers(rec);
       if (managersSettled && !domainsFor) loadDomains(ktCode());  // a failed list load is asked again
     }
@@ -283,6 +333,7 @@
     if (ktOn) {
       ktManager.addEventListener('change', managerChanged);
       ktDomain.addEventListener('input', paintDomainNote);
+      ktBrand.addEventListener('input', function () { brandTouched = true; paintBrandNote(''); });
     }
 
     if (ktOn) ktGo.addEventListener('click', function () {
@@ -528,14 +579,13 @@
 
     function open() {
       panel.hidden = false;
+      hintFor = null;  // ACL-3147 D4: a reopened panel asks for the Asset hint again
       loadManagers();
       domain.value = domain.value || root.getAttribute('data-landings-domain') || '';
       paintTargetNote();
       // Источники — лендинги, уже выбранные на аккаунте; руками можно дописать любые.
       var body = new FormData(); body.append('account_label', account); body.append('op', 'get');
       fetch('/api/account-landings', {method: 'POST', body: body}).then(function (r) { return r.json(); }).then(function (d) {
-        assetDefault = (((d && d.landings) || []).map(function (l) { return l.asset; }).filter(Boolean))[0] || '';
-        if (!ktBrand.value && !ktBrand.disabled) ktBrand.value = assetDefault;
         if (urls.value.trim()) return;
         urls.value = ((d && d.landings) || []).map(function (l) { return l.url; }).filter(Boolean).join('\n');
         paintTargetNote();
