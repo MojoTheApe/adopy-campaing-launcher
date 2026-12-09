@@ -295,6 +295,8 @@
         if (domainsFor && ktDomains.length) ktSay('No active Keitaro domain named ' + domainKey(ktDomain.value) + '.', true);
         else if (domainsReady) ktSay('No active tracking domains.', true);
         else if (domainsFor) ktSay('The tracking domains are still loading.', true);
+        // Review N5: without any manager there is nothing to ask again until the panel reopens.
+        else if (!ktCode()) ktSay('Could not load the Keitaro managers. Reopen the panel to retry.', true);
         else { ktSay('The tracking domains could not be loaded. Trying again…', true); loadDomains(ktCode()); }
         return;
       }

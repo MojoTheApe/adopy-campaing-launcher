@@ -86,6 +86,23 @@ def test_panel_keeps_manual_choice_until_reload():
         browser.close()
 
 
+def test_manual_choice_survives_a_send_and_is_what_is_sent():
+    """Review N8: a non-default manual choice is sent and is still selected after the send."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = BuyersPanel({"buyers": MANAGERS + ["Manager C"], "selected": "Manager B", "default": "Manager A"})
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        page.get_by_role("button", name="Generate").click()
+        _wait_manager(page, "Manager B")
+        page.select_option("[data-lqa-manager]", "Manager C")
+        page.wait_for_function("document.querySelector('[data-lqa-urls]').value !== ''")
+        assert _send(page, fake)["requester_id"] == "Manager C"
+        page.wait_for_timeout(200)  # the repaint after the send has landed
+        assert page.locator("[data-lqa-manager]").input_value() == "Manager C"
+        assert not errors, errors
+        browser.close()
+
+
 @pytest.mark.parametrize("buyers, expected", [
     ({"buyers": MANAGERS, "default": "Manager A"}, "Manager A"),                          # today's stub shape
     ({"buyers": MANAGERS, "selected": "Not In Stats", "default": "Manager A"}, "Manager A"),

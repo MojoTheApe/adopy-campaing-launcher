@@ -584,6 +584,23 @@ def test_managers_failure_without_record_requester_says_how_to_retry():
         browser.close()
 
 
+def test_create_without_any_manager_says_reopen_not_trying_again():
+    """Review N5: managers failed and the record has no requester: Create cannot retry by itself."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**{**READY, "requester_id": ""})])
+    fake.managers_status = 500
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, f"{KT_MSG}.indexOf('Reopen the panel to retry.') >= 0")
+        page.fill("[data-keitaro-domain]", "tkr.lions.example")
+        _go(page)
+        _settle(page, f"{KT_MSG} === 'Could not load the Keitaro managers. Reopen the panel to retry.'")
+        assert fake.domain_calls == [] and fake.linked == []
+        assert not errors, errors
+        browser.close()
+
+
 def test_inputs_are_locked_while_the_link_is_created():
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Fake([_run(**READY)])
@@ -688,5 +705,119 @@ def test_empty_domains_list_keeps_box_editable_and_generate_enabled():
         _go(page)
         _settle(page, f"{KT_MSG} === 'No active tracking domains.'")
         assert fake.linked == [] and fake.domain_calls == [("1101", "1")]
+        assert not errors, errors
+        browser.close()
+
+
+# ── Review R1208D F1: "Logged as" comes before the record's requester ──
+
+def test_logged_as_wins_over_a_different_record_requester():
+    """The live bug: the record was stored with the wrong manager; the Keitaro select must start at Logged as."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**{**READY, "requester_id": "1005"})], logged_as="1101", requester="1005")
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, "document.querySelector('[data-keitaro-manager]').value === '1101'")
+        _ready_list(page)
+        assert fake.domain_calls == [("1101", "1")]
+        page.fill("[data-keitaro-domain]", "tkr.lions.example")
+        _go(page)
+        page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
+        assert [x["requester_id"] for x in fake.linked] == ["1101"]
+        assert not errors, errors
+        browser.close()
+
+
+def test_logged_as_outside_the_list_falls_back_to_the_record_requester():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**{**READY, "requester_id": "1005"})], logged_as="9999", requester="1005")
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, "document.querySelector('[data-keitaro-manager]').value === '1005'")
+        _ready_list(page)
+        assert fake.domain_calls == [("1005", "1")]
+        assert not errors, errors
+        browser.close()
+
+
+# ── Review R1208D F2: the Keitaro step never stops the request lines or Generate ──
+
+OLD_KEITARO = """<div class="cb-lqa" data-keitaro hidden>
+              <div class="cb-lqa-field">
+                <label>Asset (as named in JCloud)</label>
+                <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
+              </div>
+              <div class="cb-lqa-field">
+                <label>Tracking domain</label>
+                <select class="cb-input" data-keitaro-domain><option value="">Choose…</option></select>
+              </div>
+              <div class="cb-landings-actions">
+                <button type="button" class="cb-field-save-btn" data-keitaro-go>Create tracking link</button>
+                <span class="cb-field-status" data-keitaro-msg></span>
+              </div>
+              <div class="cb-lqa-result" data-keitaro-result></div>
+            </div>"""
+PAINT_FAILED = "ACL-3111: painting the Keitaro step failed"
+
+
+def _old_markup_row():
+    """ROW with the Keitaro block as main served it before ACL-3111 (a cached page after an update)."""
+    start = ROW.index('<div class="cb-lqa" data-keitaro hidden>')
+    end = ROW.index('<div class="cb-lqa-result" data-keitaro-result></div>', start)
+    end = ROW.index("</div>", end + len('<div class="cb-lqa-result" data-keitaro-result></div>')) + len("</div>")
+    row = ROW[:start] + OLD_KEITARO + ROW[end:]
+    assert "data-keitaro-manager" not in row and "<select class=\"cb-input\" data-keitaro-domain>" in row
+    return f"<div>{row}</div>"
+
+
+def _generate_still_sends(sync_api, pw, fake, body=None, before=None):
+    fake.posted = _run(rid=str(uuid.uuid4()), status="running")
+    sent = []
+    real = fake.route
+
+    def route(r):
+        if r.request.url.endswith("/api/limited-qa/requests") and r.request.method == "POST":
+            sent.append(json.loads(r.request.post_data))
+        return real(r)
+
+    browser, page, errors = _panel_page(sync_api, pw, route, scripts=PROD, body=body)
+    warnings = []
+    page.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
+    if before:
+        page.evaluate(before)
+    page.get_by_role("button", name="Generate").click()
+    # the ready record's lines are painted after the Keitaro step
+    _settle(page, "document.querySelector('[data-lqa-result]').textContent.indexOf('https://root.example/a') >= 0")
+    page.wait_for_function("document.querySelector('[data-lqa-urls]').value !== ''")
+    page.click("[data-lqa-go]")
+    page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
+    assert len(sent) == 1
+    return browser, page, errors, warnings
+
+
+def test_old_markup_with_a_ready_record_turns_only_keitaro_off():
+    """Version skew with a ready record: `if (!ktOn) return;` keeps paintKeitaro from touching missing inputs."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors, warnings = _generate_still_sends(sync_api, pw, fake, body=_old_markup_row())
+        assert page.locator("[data-keitaro]").is_hidden()
+        assert fake.managers_calls == [] and fake.domain_calls == []
+        assert not any(PAINT_FAILED in w for w in warnings), warnings
+        assert not errors, errors
+        browser.close()
+
+
+def test_a_throwing_keitaro_paint_keeps_request_lines_and_generate():
+    """`try { paintKeitaro(done) } catch` in paint(): a broken Keitaro block never stops the panel."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    broken = ("() => { document.querySelector('[data-keitaro-result]').replaceChildren = "
+              "function () { throw new Error('broken Keitaro result box'); }; }")
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors, warnings = _generate_still_sends(sync_api, pw, fake, before=broken)
+        assert any(PAINT_FAILED in w for w in warnings), warnings
         assert not errors, errors
         browser.close()

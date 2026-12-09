@@ -216,6 +216,20 @@ def test_domains_all_scope_lists_every_active_group_own_first_without_admin(monk
         k.list_tracking_domains("1101", scope="everything")
 
 
+def test_domains_all_scope_skips_idless_blank_and_disguised_admin_rows(monkeypatch):
+    """Review N9: no id or a blank name is unusable; an admin name in other case/spaces is still admin."""
+    admin = sorted(k.ADMIN_DOMAINS)[0]
+    rows = [{"id": None, "name": "noid.lions.example", "group": "Lions", "state": "active", "network_status": "active"},
+            {"name": "missing.lions.example", "group": "Lions", "state": "active", "network_status": "active"},
+            {"id": 2, "name": "   ", "group": "Lions", "state": "active", "network_status": "active"},
+            {"id": 3, "name": f"  {admin.upper()} ", "group": "Lions", "state": "active", "network_status": "active"},
+            {"id": 4, "name": "  Tkr.Lions.Example ", "group": "Lions", "state": "active", "network_status": "active"},
+            "not a row"]
+    monkeypatch.setattr(k, "_call", lambda *a, **kw: rows)
+    assert k.list_tracking_domains("1101", scope="all") == [
+        {"id": 4, "name": "Tkr.Lions.Example", "group": "Lions", "own": True}]
+
+
 def test_create_link_accepts_other_group_domain_and_refuses_admin_or_inactive(monkeypatch):
     """ACL-3111 [Q8-A, R9]: the server is the authority; a typed admin or inactive id creates nothing."""
     calls = []
