@@ -476,7 +476,8 @@ def stage_of(what: str) -> str:
 
 
 #: ACL-3130: a leftover without ads is named for cleanup; ACL itself never deletes (write policy: POST only).
-NO_ADS_NOTE = "It has no ads: delete it in Ads Manager if you will not publish again (ACL never deletes)."
+#: No "Ads Manager" in it: ACL-2575 keeps that advice out of stops that a re-publish resolves.
+NO_ADS_NOTE = "It has no ads: if you will not publish again, delete it yourself in Meta (ACL never deletes)."
 
 
 def left_in_meta(*, campaign: bool, adsets: int = 0, ads: int = 0, empty_note: bool = False,

@@ -153,8 +153,7 @@ def test_e2e_publish_result_names_link_domain_and_the_empty_leftover(tmp_path):
     res = publish_api.result_dict(out)
     assert f"(domain {HOST}" in res["error"] and "Sharing Debugger" in res["error"]
     assert '"MX Leads 1"' in res["error"]
-    assert "It has no ads: delete it in Ads Manager if you will not publish again (ACL never deletes)." \
-        in res["error"]
+    assert pe.NO_ADS_NOTE in res["error"] and "Ads Manager" not in pe.NO_ADS_NOTE  # ACL-2575: no Ads Manager advice
     assert ".." not in res["error"]
     assert res["failure"]["details"]["left_campaign_id"] == out.campaign_id
     # T9 (N/A by D1): a definite refusal sends no DELETE and no status edit, only the creates.
@@ -231,7 +230,7 @@ def test_t7_failure_uses_the_published_name_and_the_campaign_id(tmp_path):
 
 def test_t8_no_ads_says_acl_never_deletes_and_no_double_period():
     left, = pe.left_in_meta(campaign=True, adsets=1, ads=0, name="X")
-    assert left.endswith("It has no ads: delete it in Ads Manager if you will not publish again "
+    assert left.endswith("It has no ads: if you will not publish again, delete it yourself in Meta "
                          "(ACL never deletes).")
     with_ads, = pe.left_in_meta(campaign=True, adsets=1, ads=1, name="X")
     assert "It has no ads" not in with_ads
