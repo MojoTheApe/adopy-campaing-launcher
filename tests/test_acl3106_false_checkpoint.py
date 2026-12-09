@@ -60,6 +60,9 @@ LOCK = [
     ("business.facebook.com", "/checkpoint/N/", "checkpoint"),
     ("touch.facebook.com", "/checkpoint/1234/", "checkpoint"),
     ("facebook.com", "/checkpoint/", "checkpoint"),
+    ("web.facebook.com", "/checkpoint/1/", "checkpoint"),
+    ("adsmanager.facebook.com", "/checkpoint/1/", "checkpoint"),
+    ("www.facebook.com.", "/checkpoint/1/", "checkpoint"),      # a fully qualified host name
     ("www.facebook.com", "/login/", "login"),
     ("www.facebook.com", "/recover/initiate", "login"),
     # A logged-out page is a logout on any host (the host rule is for checkpoints only).
@@ -262,6 +265,24 @@ def test_an_existing_hold_without_a_signal_gets_one_on_the_next_look(monkeypatch
     assert "signal" not in blocks.hold_of(KEY)
     _open(monkeypatch, [(CHECKPOINT_URL, "Facebook")])
     assert blocks.hold_of(KEY)["signal"] == "www.facebook.com/checkpoint/N"
+
+
+def test_the_first_signal_of_a_hold_stays_when_the_lock_is_seen_elsewhere(monkeypatch):
+    _open(monkeypatch, [(CHECKPOINT_URL, "Facebook")])
+    _open(monkeypatch, [("https://www.facebook.com/two_factor/remember_browser", "Facebook")])
+    assert blocks.hold_of(KEY)["signal"] == "www.facebook.com/checkpoint/N"
+    blocks.note_stop(KEY, LABEL, Checkpoint("c", signal="www.facebook.com/two_factor/x"), "Publish")
+    assert blocks.hold_of(KEY)["signal"] == "www.facebook.com/checkpoint/N"
+
+
+def test_an_old_hold_file_without_a_signal_reads_with_todays_row_text():
+    import json
+    import time
+
+    blocks._path().write_text(json.dumps({KEY: {"kind": "checkpoint", "code": None, "label": LABEL,
+                                               "action": "Open profile", "at": time.time(), "target_id": ""}}),
+                              encoding="utf-8")
+    assert blocks.view({LABEL: KEY})[LABEL]["reason"] == f"Facebook security check on {LABEL}, found during Open profile."
 
 
 # ───────── T6: a false hold written by an older build ends on the next look ─────────

@@ -47,6 +47,8 @@ PASSWORD = [
     ("adsmanager.facebook.com", "/adsmanager/manage/campaigns", "plain", "login"),
     ("www.facebook.com", "/", "plain", "login"),
     ("www.facebook.com", "/", "dialog", "login"),        # a dialog is exempt on Ads Manager only
+    ("www.facebook.com", "/adsmanager/manage/campaigns", "dialog", "login"),   # ...on its own host only
+    ("adsmanager.facebook.com", "/adsmanager/manage/campaigns", "noclosest", "login"),
     ("www.facebook.com", "/login/", "none", "login"),
 ]
 
@@ -55,7 +57,7 @@ const ROWS = __ROWS__;
 const out = [];
 for (const r of ROWS) {
   const loc = { href: 'https://' + r.hostname + r.pathname, hostname: r.hostname, pathname: r.pathname };
-  const field = r.pass === 'none' ? null
+  const field = r.pass === 'none' ? null : r.pass === 'noclosest' ? {}
     : { closest: (sel) => (sel === '[role="dialog"]' && r.pass === 'dialog') ? {} : null };
   const doc = { readyState: 'complete', scripts: [], documentElement: { innerHTML: '' },
                 querySelector: (sel) => sel === 'input[name="pass"]' ? field : null };

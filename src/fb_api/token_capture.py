@@ -208,9 +208,11 @@ _HELPER_JS = r"""
     const p = location.pathname || '';
     let kind = 'other';
     const am = /(^|\.)adsmanager\.facebook\.com$/i.test(h) || p.indexOf('/adsmanager') === 0;
-    // ACL-3106: a password field inside a dialog on an Ads Manager page is a re-enter-password prompt, not a logout
+    // ACL-3106: a password field inside a dialog on the Ads Manager host is a re-enter-password prompt, not a logout.
+    // Only that host: a "log in to continue" dialog on www.facebook.com (even under /adsmanager) is still a logout.
+    const amHost = /^adsmanager\.facebook\.com$/i.test(h);
     const pass = document.querySelector('input[name="pass"]');
-    const passLogin = !!pass && !(am && typeof pass.closest === 'function' && !!pass.closest('[role="dialog"]'));
+    const passLogin = !!pass && !(amHost && typeof pass.closest === 'function' && !!pass.closest('[role="dialog"]'));
     if (lockPage(h, p)) kind = 'checkpoint';
     else if (/\/login(\.php)?(\/|$)/i.test(p) || /^\/recover(\/|$)/i.test(p) || passLogin) kind = 'login';
     else if (am) kind = 'ads_manager';
