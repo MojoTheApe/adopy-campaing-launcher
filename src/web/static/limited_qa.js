@@ -61,12 +61,13 @@
     }, 1000);
   }
 
-  // ACL-3019: the same CM list the dashboard shows; the logged-in buyer first.
+  // ACL-3019: the same CM list the dashboard shows; the logged-in buyer (Logged as) first.
   function loadManagers() {
     return requestJson('/api/buyers').then(function (body) {
       var names = Array.isArray(body.buyers) ? body.buyers : [];
       if (!names.length) throw new Error(body.error || 'No Campaign Managers found in the stats.');
-      var preferred = [body['default'], body.selected].filter(function (name) { return name && names.includes(name); })[0] || '';
+      // ACL-3111 [Q3-A]: Logged as first, then the machine's .env owner
+      var preferred = [body.selected, body['default']].filter(function (name) { return name && names.includes(name); })[0] || '';
       cmSelect.innerHTML = (preferred ? '' : '<option value="">Choose a Campaign Manager</option>') + names.map(function (name) {
         return '<option value="' + esc(name) + '"' + (name === preferred ? ' selected' : '') + '>' + esc(name) + '</option>';
       }).join('');

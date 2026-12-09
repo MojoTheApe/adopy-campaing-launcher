@@ -246,6 +246,44 @@ def _meta_said(exc: BaseException | None) -> str:
     return _tm.scrub(str(det.get("error_user_title") or det.get("error_user_msg") or "")).strip()
 
 
+#: ACL-3121 (D4): the creative or ad write of ad N (`stage_of`); uploads (`file_type_refused`) are not matched.
+_AD_WRITE_STAGE = re.compile(r"^while creating ad (\d+)( creative)?$")
+#: Subcodes with their own, more specific line at the ad write (ACL-2814: the pixel is named).
+_OWN_LINE_SUBCODES = {1784033}
+
+
+def _meta_words(exc: BaseException | None) -> str:
+    """ACL-3121: Meta's title AND message of a non-transient refusal (scrubbed, each once); empty if it gave none."""
+    det = getattr(exc, "details", None)
+    if not isinstance(det, dict) or str(det.get("is_transient", "")).lower() != "false":
+        return ""
+    parts: list[str] = []
+    for name in ("error_user_title", "error_user_msg"):
+        text = _tm.scrub(str(det.get(name) or "")).strip().rstrip(".").strip()
+        if text and text not in parts:
+            parts.append(text)
+    return " — ".join(parts)
+
+
+def _ad_write_refusal(exc: BaseException | None, stage: str, sub: Any, details: dict) -> "Failure | None":
+    """ACL-3121 (D4): a definite refusal at the creative / ad write of ad N shows Meta's own words for that ad.
+
+    Even when the catalog knows the code (100 is generic there); the catalog's advice stays the next step.
+    """
+    m = _AD_WRITE_STAGE.match(stage)
+    if not m or not isinstance(exc, GraphError) or sub in _OWN_LINE_SUBCODES:
+        return None
+    said = _meta_words(exc)
+    if not said:
+        return None
+    code = getattr(exc, "code", None)
+    x = _catalog.explain(code if isinstance(code, int) else None, sub, str(exc))
+    if not x.known and _by_text(str(exc), {}):
+        return None  # FM4: a class named by Meta's text (account blocked, form, Page...) keeps its own line
+    nxt = x.action_en if x.known and x.action_en else "Fix it in the draft, then Publish again."
+    return Failure("meta_ad_refusal", f"Ad {m.group(1)}: Meta: {said}", nxt, details=details, stage=stage)
+
+
 def _by_text(text: str, ctx: dict, *, own: bool = False) -> str:
     """Last-resort free-text match. `own`: our message with user data inside: quoted parts removed, phrases only."""
     if own:
@@ -312,6 +350,10 @@ def classify(exc: BaseException | str | None, *, kind: str = "", ctx: dict | Non
         key = {"page_unresponsive": "tab_unresponsive"}.get(kind, kind)
     names = [c.__name__ for c in type(exc).__mro__] if exc is not None and not isinstance(exc, str) else []
     own = any(n in _OWN_TEXT for n in names)
+    if not key:
+        ad_refusal = _ad_write_refusal(exc, stage, sub, details)
+        if ad_refusal is not None:
+            return ad_refusal
     if not key and (isinstance(exc, (GraphError, GraphStop)) or isinstance(code, int)):
         # The catalog (Meta's own code) wins over any free-text match: error_user_title is Meta/user data.
         x = _catalog.explain(code if isinstance(code, int) else None, sub, raw)

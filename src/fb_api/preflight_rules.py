@@ -44,6 +44,7 @@ AGE_MIN, AGE_MAX = 18, 65
 #: `write_policy` (CTA_WEBSITE / CTA_FORM): тот же набор разрешает и политика записи.
 #: Ключ `<цель>_instant_form` - список для лид-формы.
 from src.fb_api import write_policy as _wp  # noqa: E402
+from src.keitaro import fb_query as _fq  # noqa: E402
 
 ALLOWED_CTA = {
     "leads": _wp.CTA_WEBSITE,
@@ -112,6 +113,8 @@ VERTICAL_MAX_RATIO = 0.6
 
 _LINK_RE = r"^https://[^\s/?#:]+\.[^\s/?#:]+(:\d+)?([/?#]\S*)?$"
 _TRACK_RE = r"\?[^#\s]*[^=&#\s]="
+#: ACL-3124: detail of the link_tracking ERROR (same text on the page).
+KEITARO_NO_MACROS = "this Keitaro link has another adset_id or ad_id"
 
 JSON_PATH = Path(__file__).with_name("preflight_rules.json")
 
@@ -237,8 +240,9 @@ RULES: list[dict[str, Any]] = [
        sel=".cb-targeting-search", level="adset"),
     _r("link_https", "Link https://", ERROR, "client", "enter the website URL, starting with https://",
        sel='input[name="tracking_link"]', level="campaign", applies="website"),
-    _r("link_tracking", "Tracking parameters in the link", WARNING, "client",
-       "the link has no ?key=value parameters: clicks may not be attributed",
+    _r("link_tracking", "Tracking parameters in the link", ERROR, "client",
+       "a Keitaro link needs adset_id={{adset.id}} and ad_id={{ad.id}}; other links: no ?key=value parameters,"
+       " clicks may not be attributed",
        sel='input[name="tracking_link"]', level="campaign", applies="website"),
     _r("media_chosen", "Media chosen", ERROR, "client", "choose a file in each ad",
        sel=".cb-creative-search", level="ad", unit="ad"),
@@ -269,11 +273,10 @@ RULES: list[dict[str, Any]] = [
        sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("headline_len", "Headline up to 40 characters", WARNING, "client",
        "a longer headline may be cut off", sel=".cb-adtitle-search", level="ad", unit="ad"),
-    _r("feed_texts", "Headline needed: several texts with a Stories / Reels file", ERROR, "client",
-       "Website ad: several texts with a Stories / Reels file, or in an ad set with several ads, and no headline are "
-       "not verified yet, so the ad is blocked: add a headline, or use one text. One text with a Stories / Reels file "
-       "needs no headline. "
-       "Instant Form ad: this is only a warning, the ad goes out with no headline (Meta shows none)",
+    # ACL-3121: never an error. A Website ad with several texts and no headline goes out like Ads Manager sends it.
+    _r("feed_texts", "Instant Form ad without a headline", WARNING, "client",
+       "Instant Form ad with several texts and a Stories / Reels file has no headline: the ad goes out with no "
+       "headline (Meta shows none). Add a headline if the ad needs one",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
     _r("texts_stories_first", "Some placements show only the first texts", WARNING, "client",
        "Stories / Reels show only primary text 1 and headline 1; the other texts go to Feed placements. With only "
@@ -331,6 +334,9 @@ def export_rules() -> dict[str, Any]:
         "consts": {"max_headline": MAX_HEADLINE, "max_primary_visible": MAX_PRIMARY_VISIBLE,
                    "age_min": AGE_MIN, "age_max": AGE_MAX, "allowed_cta": {k: list(v) for k, v in ALLOWED_CTA.items()},
                    "default_objective": DEFAULT_OBJECTIVE, "link_re": _LINK_RE, "track_re": _TRACK_RE,
+                   # ACL-3124: the Facebook query a Keitaro link must carry (publish adds the missing pairs).
+                   "fb_query": _fq.FB_QUERY, "fb_pairs": [list(p) for p in _fq.FB_PAIRS],
+                   "tracker_re": _fq.TRACKER_RE, "keitaro_no_macros": KEITARO_NO_MACROS,
                    "os_min_re": _OS_MIN_RE, "os_versions": {k: list(v) for k, v in _wp.OS_VERSIONS.items()},
                    "start_re": _START_RE, "max_texts": MAX_TEXTS,
                    # ACL-1443: подписи правил бюджета при lifetime (страница подставляет их вместо daily).
@@ -370,20 +376,14 @@ def _multi_text(a: dict) -> bool:
     return any(len(_distinct(a.get(k))) > 1 for k in ("bodies", "headlines", "descriptions"))
 
 
-def _feed_missing_text(a: dict, st: dict | None = None) -> bool:
-    """Несколько текстов с вертикальным файлом, а заголовка нет (размеченная лента ACL-2611 без заголовка).
+def _feed_missing_text(a: dict, st: dict) -> bool:
+    """Instant Form: несколько текстов с вертикальным файлом, а заголовка нет (уходит один пустой заголовок).
 
-    Сервер откажет такому Website-объявлению ещё в плане; правило переносит отказ в Check plan (ACL-2403).
+    ACL-3121: Website больше не блокируется (ни с вертикальным файлом, ни в наборе из 2+ объявлений) - лента уходит
+    с одним пустым заголовком с обеими метками, как Ads Manager (HAR ACL-2584). Instant Form - прежнее предупреждение.
     ACL-2474: без основного текста, но с заголовком Meta принимает (живой прогон 08.11) - это предупреждение `primary_text`.
     """
-    # ACL-3030: только то, что отказывает сервер (`creator` - проверка текстов объявления): несколько текстов И
-    # вертикальный файл. Один текст с вертикальным файлом или несколько текстов без него уходят с одним пустым
-    # заголовком, как у Ads Manager (`feed_spec`).
-    # ACL-3080 (Q3): Website-набор из 2+ объявлений - та же размеченная лента с одним файлом (кроме ручных площадок
-    # одной группы: там объявление уходит с первыми текстами, `creator._plan_one_file_labelled`).
-    many = (st is not None and _dest_of(st) != "instant_form" and len(st.get("ads") or []) > 1
-            and not st.get("placement_one_group"))
-    if not (_multi_text(a) and (_s(a.get("vertical_file")) or many)):
+    if _dest_of(st) != "instant_form" or not (_multi_text(a) and _s(a.get("vertical_file"))):
         return False
     has_title = bool(_s(a.get("headline"))) or bool(_distinct(a.get("headlines")))
     return not has_title
@@ -402,16 +402,14 @@ def _stories_first(a: dict, st: dict) -> bool:
 
 
 def _feed_texts_verdict(inp: dict) -> dict[str, Any]:
-    """ACL-2584: без заголовка Website-объявление с несколькими текстами - ошибка, Instant Form - предупреждение.
+    """ACL-2584: Instant Form без заголовка с несколькими текстами - предупреждение (один пустой заголовок, HAR).
 
-    Instant Form уходит с одним пустым заголовком, как у Ads Manager (HAR владельца); Website без заголовка не проверен.
+    ACL-3121: Website - никогда (ни ошибки, ни предупреждения); единственная заметка там - серая `texts_stories_first`.
     """
-    rows = [(n, _dest_of(st) == "instant_form") for _si, n, st, ad in _numbered(inp) if _feed_missing_text(ad, st)]
-    if not rows:
+    ads = [n for _si, n, st, ad in _numbered(inp) if _feed_missing_text(ad, st)]
+    if not ads:
         return _v("feed_texts", OK)
-    ads = [n for n, _form in rows]
-    status = WARNING if all(form for _n, form in rows) else ERROR
-    return _v("feed_texts", status, "Ad " + ", ".join(map(str, ads)), ads)
+    return _v("feed_texts", WARNING, "Ad " + ", ".join(map(str, ads)), ads)
 
 
 def _s(v: Any) -> str:
@@ -585,6 +583,10 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
         elif rid == "link_tracking":
             if not link_ok:
                 out.append(_v(rid, UNKNOWN, "no_valid_link"))
+            elif _fq.is_keitaro_link(link):
+                # ACL-3124: publish adds the missing pairs itself; only a foreign adset_id / ad_id blocks.
+                fixed = _fq.with_fb_query(link)
+                out.append(_v(rid, OK) if _fq.has_fb_macros(fixed) else _v(rid, ERROR, KEITARO_NO_MACROS))
             else:
                 out.append(_v(rid, OK if re.search(_TRACK_RE, link) else WARNING))
         elif rid == "media_chosen":

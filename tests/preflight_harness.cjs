@@ -9,6 +9,8 @@
 //       -> {имя: [{id, label, status, rules}]}  (разделы карточки, ACL-1990)
 //   node preflight_harness.cjs <template> --moved <nows.json>
 //       -> {moved: [cbPreflight.movedStartWall(now)]}  (ACL-3044, сверяется с moved_start_wall)
+//   node preflight_harness.cjs <template> --fbquery <links.json>
+//       -> {links: [[fbQuery, hasFbMacros, isKeitaroLink]]}  (ACL-3124, сверяется с src/keitaro/fb_query.py)
 // Таблица правил — тот же JSON, что уходит на страницу (src/fb_api/preflight_rules.json).
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
 const html = fs.readFileSync(process.argv[2], 'utf8');
@@ -43,12 +45,15 @@ if (mode === '--evaluate') {
 } else if (mode === '--moved') {
   // ACL-3044: the predicted moved start ("about HH:MM") for each wall clock `now`.
   out.moved = data.map((now) => P.movedStartWall(now));
+} else if (mode === '--fbquery') {
+  // ACL-3124: the page's copy of fb_query.with_fb_query / has_fb_macros / is_keitaro_link.
+  out.links = data.map((x) => [P.fbQuery(x), P.hasFbMacros(x), P.isKeitaroLink(x)]);
 } else if (mode === '--names') {
   out.names = data.map((x) => P.adName(x[0], x[1]));
 } else if (mode === '--typed-names') {
   // ACL-3080: Text name режима Type ([name, bodies, headlines]).
   out.names = data.map((x) => P.typedName(x[0], x[1], x[2]));
 } else {
-  throw new Error('режим: --evaluate | --lines | --topics | --names | --moved | --typed-names');
+  throw new Error('режим: --evaluate | --lines | --topics | --names | --moved | --typed-names | --fbquery');
 }
 process.stdout.write(JSON.stringify(out));

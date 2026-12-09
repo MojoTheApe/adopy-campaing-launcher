@@ -1,8 +1,8 @@
 """ACL-3030: Check plan `feed_texts` blocks exactly what the publisher refuses, offline.
 
 Ложная ошибка 2026-12-01: один текст + Stories/Reels файл без заголовка блокировался в Check plan, хотя план
-сервера его не отказывает. Теперь такая лента уходит с одним пустым заголовком, как у Ads Manager (ACL-2584);
-блок остаётся только для Website с несколькими текстами + Stories/Reels без заголовка. Живых вызовов нет.
+сервера его не отказывает. Теперь такая лента уходит с одним пустым заголовком, как у Ads Manager (ACL-2584).
+ACL-3121: и несколько текстов + Stories/Reels без заголовка у Website больше не блок. Живых вызовов нет.
 """
 from __future__ import annotations
 
@@ -67,11 +67,14 @@ def test_instant_form_one_text_with_a_vertical_file_and_no_headline_passes(tmp_p
 
 # ───────────────────────── several texts + Stories/Reels, no headline ─────────────────────────
 
-def test_website_several_texts_with_a_vertical_file_and_no_headline_is_refused_on_both_sides(tmp_path):
+def test_website_several_texts_with_a_vertical_file_and_no_headline_passes_on_both_sides(tmp_path):
+    """ACL-3121: no longer refused - the labelled feed goes with one empty headline carrying both labels."""
     verdict = _client("website", bodies=["Body", "Body 2"])
-    assert verdict["status"] == pf.ERROR and verdict["ads"] == [1]
-    with pytest.raises(cr.PlanError, match="need a headline"):
-        cr.plan_from_draft(_no_headline(website(tmp_path, extra=0), extra=1))
+    assert verdict["status"] == pf.OK and verdict["ads"] == []
+    cr.plan_from_draft(_no_headline(website(tmp_path, extra=0), extra=1))  # no PlanError
+    meta, out = run_website(_no_headline(website(tmp_path, extra=0), extra=1))
+    assert out.error == "", out.error
+    assert [x["text"] for x in _creative(meta)["asset_feed_spec"]["titles"]] == [""]
 
 
 def test_instant_form_several_texts_with_a_vertical_file_and_no_headline_is_a_warning(tmp_path):
@@ -80,10 +83,10 @@ def test_instant_form_several_texts_with_a_vertical_file_and_no_headline_is_a_wa
     assert out.error == "", out.error
 
 
-def test_the_rule_wording_names_the_blocked_case():
+def test_the_rule_wording_names_only_the_instant_form_case():
     rule = next(r for r in pf.load_json()["rules"] if r["id"] == "feed_texts")
-    assert rule["label"] == "Headline needed: several texts with a Stories / Reels file"
-    assert "One text with a Stories / Reels file needs no headline" in rule["hint"]
+    assert rule["label"] == "Instant Form ad without a headline"  # ACL-3121: Website is never named
+    assert rule["severity"] == pf.WARNING and "Website" not in rule["hint"]
     assert pf.JSON_PATH.read_text(encoding="utf-8") == pf.export_json()  # generated file is up to date
 
 
