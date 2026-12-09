@@ -206,7 +206,8 @@
             results.appendChild(more);
           }
         })
-        .catch(function () {
+        .catch(function (err) {
+          if (window.console) console.error('Landing search failed', err);
           if (mine !== token) return;
           if (page === 1) ranFor = null;
           clearNotes();
@@ -340,7 +341,7 @@
       n = el('div', 'cb-landing-use-note');
       n.setAttribute('role', 'status');
       n.setAttribute('aria-live', 'polite');
-      n.style.cssText = 'position:fixed;left:50%;bottom:1.5rem;transform:translateX(-50%);z-index:10000;' +
+      n.style.cssText = 'position:fixed;left:50%;bottom:1.5rem;transform:translateX(-50%);z-index:10000;pointer-events:none;' +
         'max-width:min(40rem,90vw);padding:0.6rem 1rem;border-radius:8px;background:#1f2937;color:#fff;' +
         'font-size:0.9rem;box-shadow:0 4px 16px rgba(0,0,0,0.25)';
       document.body.appendChild(n);
@@ -350,8 +351,14 @@
     clearTimeout(noteTimer);
     noteTimer = setTimeout(function () { n.hidden = true; }, 8000);
   }
+  function hideUseNote() {
+    clearTimeout(noteTimer);
+    var n = document.querySelector('.cb-landing-use-note');
+    if (n) n.hidden = true;
+  }
   function countryLabel(cid) {
-    var btn = document.querySelector('.sidebar-country-btn[data-country="' + cid + '"]');
+    var sel = window.CSS && CSS.escape ? CSS.escape(String(cid)) : String(cid).replace(/[^\w-]/g, '');
+    var btn = document.querySelector('.sidebar-country-btn[data-country="' + sel + '"]');
     var name = btn ? (btn.textContent || '').trim() : '';
     return name || cid;
   }
@@ -366,7 +373,13 @@
     if (lazy && typeof lazy.isLazy === 'function' && lazy.isLazy(country)) { useNote(openFirst); return false; }
     var tree = window.cbTree;
     var act = null;
-    try { act = tree && typeof tree.active === 'function' ? tree.active() : null; } catch (e) { act = null; }
+    try {
+      act = tree && typeof tree.active === 'function' ? tree.active() : null;
+    } catch (e) {
+      if (window.console) console.error('Use landing: the builder could not report the open campaign', e);
+      useNote('The builder could not report the open campaign. Reload the page and try again.');
+      return false;
+    }
     if (!act) { useNote(openFirst); return false; }
     if (act.country !== country) {
       useNote('The builder has a ' + (act.countryName || act.country) + ' campaign open. Open a ' +
@@ -375,16 +388,20 @@
     }
     var form = act.slot && act.slot.closest ? act.slot.closest('form.open-account-form') : null;
     var root = form ? form.querySelector('.cb-landings') : null;
-    if (!root || !root._landingsOpen) { useNote('The landing picker is not available for ' + act.account + '.'); return false; }
+    if (!root || !root._landingsOpen) { useNote('The landing picker is not available for ' + (act.account || 'this account') + '.'); return false; }
     if (window.cbDrawer && typeof window.cbDrawer.open === 'function') window.cbDrawer.open();
     // Блок Account виден только на уровне кампании (на ad set / ad он скрыт CSS ящика).
     try {
       if (typeof tree.level === 'function' && typeof tree.setLevel === 'function' && tree.level() !== 'campaign') {
         tree.setLevel('campaign');
       }
-    } catch (e) { /* уровень — только вид; поиск всё равно открываем */ }
+    } catch (e) {
+      // уровень — только вид; поиск всё равно открываем, причину пишем в консоль
+      if (window.console) console.warn('Use landing: could not switch the builder to the campaign level', e);
+    }
     var pre = root.closest('.cb-preflight');
     if (pre) pre.classList.remove('cb-preflight-collapsed');
+    hideUseNote();
     root._landingsOpen(variant);
     if (!root.getClientRects().length) useNote('Turn off «names only» in the builder to see the landing picker.');
     else root.scrollIntoView({block: 'center'});

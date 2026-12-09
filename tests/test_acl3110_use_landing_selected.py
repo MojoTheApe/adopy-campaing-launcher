@@ -121,7 +121,7 @@ class Env:
         self.searches = []      # form fields of every /api/jcloud/landings/search
         self.ops = []           # (op, account_label) of every /api/account-landings
         self.errors = []
-        self.fail_search = False
+        self.fail_search = False   # False, True (500 + {ok:false} JSON) or "abort" (network error)
 
     def route(self, r):
         url = r.request.url
@@ -131,6 +131,8 @@ class Env:
         status, body = 200, {}
         if url.endswith("/api/jcloud/landings/search"):
             self.searches.append(fields)
+            if self.fail_search == "abort":
+                return r.abort()
             if self.fail_search:
                 status, body = 500, {"ok": False, "message": "Search failed. Try again."}
             else:
@@ -170,6 +172,12 @@ class Env:
 
     def gets(self):
         return [a for op, a in self.ops if op == "get"]
+
+    def untouched(self):
+        """No drawer, no level switch, every Account block still collapsed."""
+        assert self.page.evaluate("window.__drawer") == 0
+        assert self.page.evaluate("window.__setLevels") == []
+        assert self.page.evaluate("document.querySelectorAll('.cb-preflight:not(.cb-preflight-collapsed)').length") == 0
 
     def until(self, predicate, what, timeout_s=5.0):
         for _ in range(int(timeout_s / 0.05)):
@@ -250,7 +258,8 @@ def test_no_selected_campaign_shows_a_message_and_searches_nothing(env):
     assert env.searches == []
     assert env.gets() == before
     assert not any(env.search_open(k) for k in ("co-A", "co-B", "mx-A"))
-    assert env.page.evaluate("window.went") is None and env.page.evaluate("window.__drawer") == 0
+    assert env.page.evaluate("window.went") is None
+    env.untouched()
     assert env.page.get_attribute(".cb-landing-use-note", "role") == "status"
     assert not env.errors, env.errors
 
@@ -262,6 +271,7 @@ def test_campaign_of_another_country_shows_a_message(env):
     assert "Mexico" in note and "Colombia" in note
     env.page.wait_for_timeout(300)
     assert env.searches == []
+    env.untouched()
     assert not any(env.search_open(k) for k in ("co-A", "co-B", "mx-A"))
     assert not env.errors, env.errors
 
@@ -273,7 +283,7 @@ def test_missing_or_throwing_tree_is_a_message_not_an_error(env):
     assert "Open a Colombia campaign" in env.note()
     env.page.evaluate("window.cbTree = {active: function () { throw new Error('boom'); }}")
     assert env.use() is False
-    assert "Open a Colombia campaign" in env.note()
+    assert "could not report the open campaign" in env.note()
     env.page.wait_for_timeout(300)
     assert env.searches == []
     assert not env.errors, env.errors
@@ -367,4 +377,75 @@ def test_generate_and_keitaro_untouched_by_use_landing(env):
     assert env.use() is True
     env.results_shown("co-B")
     assert env.page.evaluate(state) == before
+    assert not env.errors, env.errors
+
+
+def test_lazy_country_wins_even_if_a_campaign_seems_open(env):
+    """New REQ4 on its own: the isLazy branch, not the no-campaign branch."""
+    env.page.evaluate("window.__lazy = true")
+    assert env.use() is False
+    assert "Open a Colombia campaign in the builder first" in env.note()
+    env.page.wait_for_timeout(300)
+    assert env.page.evaluate("window.__ensureCalls") == 0
+    assert env.searches == []
+    env.untouched()
+    assert not env.errors, env.errors
+
+
+def test_network_error_does_not_block_the_next_use_landing(env):
+    """REQ6: the .catch branch (aborted request / HTML 502) also resets the repeat guard."""
+    env.fail_search = "abort"
+    assert env.use() is True
+    env.until(lambda: len(env.searches) == 1, "aborted search sent")
+    env.page.locator('form[data-test="co-B"] [data-landing-note]', has_text="Search failed").wait_for()
+    env.fail_search = False
+    assert env.use() is True
+    env.until(lambda: len(env.searches) == 2, "Use landing after a network error searches again")
+    env.results_shown("co-B")
+    assert not env.errors, env.errors
+
+
+def test_edited_query_is_replaced_and_searched_again(env):
+    """REQ6: the person changed the text without searching; Use landing puts the Variant back and searches."""
+    assert env.use() is True
+    env.results_shown("co-B")
+    env.q("co-B").fill("something else")
+    assert env.use() is True
+    env.until(lambda: len(env.searches) == 2, "second search")
+    assert env.q("co-B").input_value() == "aipl_en_1_lp"
+    assert env.searches[-1]["query"] == "aipl_en_1_lp"
+    assert not env.errors, env.errors
+
+
+def test_slot_outside_an_account_form_is_a_message_not_another_account(env):
+    """R1: no form for the open campaign → a note; never a fallback to a block found some other way."""
+    env.page.evaluate("var d = document.createElement('div'); d.id = 'stray'; document.body.appendChild(d);"
+                      "window.__active = function () { return {account: 'B', country: 'co', countryName: 'Colombia',"
+                      " slot: document.getElementById('stray')}; }")
+    assert env.use() is False
+    assert "not available for B" in env.note()
+    env.page.wait_for_timeout(300)
+    assert env.searches == []
+    assert not any(env.search_open(k) for k in ("co-A", "co-B", "mx-A"))
+    env.untouched()
+    assert not env.errors, env.errors
+
+
+def test_names_only_mode_still_opens_the_picker_and_says_how_to_see_it(env):
+    """Builder check 1: the editor column is hidden; the search runs, the note explains."""
+    env.page.add_style_tag(content='form[data-test="co-B"] .cb-landings { display: none; }')
+    assert env.use() is True
+    assert "names only" in env.note()
+    env.until(lambda: len(env.searches) == 1, "search sent")
+    assert not env.errors, env.errors
+
+
+def test_the_note_never_takes_clicks_and_goes_away_on_success(env):
+    """Isolation: the note sits over the bottom-centre banners; clicks pass through. A later success hides it."""
+    env.page.evaluate("window.__activeKey = null")
+    assert env.use() is False
+    assert env.page.evaluate("getComputedStyle(document.querySelector('.cb-landing-use-note')).pointerEvents") == "none"
+    env.page.evaluate("window.__activeKey = 'co-B'")
+    assert env.use() is True
+    assert env.page.locator(".cb-landing-use-note").is_hidden()
     assert not env.errors, env.errors
