@@ -82,6 +82,9 @@ class Page:
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
         self.page.on('dialog', lambda d: (self.dialogs.append(d.message), d.accept()))
         self.page.route('**/*', self._route)
+        self.page.add_init_script(
+            "window.__vc = []; document.addEventListener('acl:viewchange',"
+            " e => window.__vc.push(Object.assign({}, e.detail)), true);")
 
     def _route(self, r):
         url = urlparse(r.request.url)
@@ -138,6 +141,26 @@ class Page:
         self.html = next_html
         self.page.reload()
         self.open_drawer()
+
+    def views(self):
+        return self.page.evaluate('window.__vc')
+
+    def park(self, country):
+        """«+ Account in selected country» for `country`, then nothing is connected."""
+        self.pick(country)
+        self.page.locator('#cbd-foot [data-act="connect-picked"]').click()
+        assert self.page.evaluate("sessionStorage.getItem('cbd-pick-after-connect')"), 'pick not parked'
+
+    def sidebar(self, view):
+        self.page.evaluate(f"document.querySelector('.sidebar-link[data-view=\"{view}\"]').click()")
+
+    def rebuild_foot(self):
+        """A campaign appears on the page: the publication label changes, the foot is rebuilt."""
+        self.page.evaluate('''() => { const f = document.querySelector('form.open-account-form');
+          cbAddSlot(f); f.dispatchEvent(new Event('input', {bubbles: true})); cbTree.paint(); }''')
+        self.page.wait_for_selector('#cbd-foot .cbd-publish-all')
+        for _ in range(3):
+            self.page.evaluate('cbTree.paint()')
 
     def close(self):
         self.ctx.close()
@@ -217,6 +240,37 @@ def test_navigation_after_reload_moves_foot(make):
     p.page.evaluate(f"location.hash = '#country-{B_ID}-combos'")
     p.page.wait_for_function(f"(document.querySelector('.view-panel.active') || {{dataset: {{}}}}).dataset.country === '{B_ID}'")
     assert p.foot()['country'] == B_ID, 'a hashchange after the pick reload must move the foot'
+    # 4. The sidebar country button (A is collapsed now) moves it.
+    p.page.locator(f'.sidebar-country-btn[data-country="{A_ID}"]').click()
+    assert p.page_country() == A_ID
+    assert p.foot()['country'] == A_ID, 'the sidebar country button must move the foot'
+    # 5. Opening B's builder from elsewhere is a navigation too.
+    p.page.evaluate(f"aclOpenCountryBuilder('{B_ID}')")
+    assert p.page_country() == B_ID
+    assert p.foot()['country'] == B_ID, 'aclOpenCountryBuilder must move the foot'
+
+
+def test_only_the_load_time_restore_is_marked(make):
+    # R5: each load sends exactly one restore; every navigation sends restore: false
+    # with the same view/country as before.
+    p = make(render())
+    p.goto(f'#country-{A_ID}-manage')
+    assert p.views() == [{'view': f'country-{A_ID}-manage', 'country': A_ID, 'restore': True}]
+    p.sidebar(f'country-{B_ID}-manage')
+    p.page.evaluate(f"location.hash = '#country-{A_ID}-manage'")
+    p.page.wait_for_function('window.__vc.length === 3')
+    p.page.locator(f'.sidebar-country-btn[data-country="{B_ID}"]').click()
+    p.page.evaluate(f"aclOpenCountryBuilder('{A_ID}')")
+    p.sidebar('home')
+    assert p.views()[1:] == [
+        {'view': f'country-{B_ID}-manage', 'country': B_ID, 'restore': False},
+        {'view': f'country-{A_ID}-manage', 'country': A_ID, 'restore': False},
+        {'view': f'country-{B_ID}-manage', 'country': B_ID, 'restore': False},
+        {'view': f'country-{A_ID}-manage', 'country': A_ID, 'restore': False},
+        {'view': 'home', 'country': '', 'restore': False},
+    ]
+    p.page.reload()
+    assert [v['restore'] for v in p.views()] == [True]
 
 
 @pytest.mark.parametrize('page_id,other_id', [(A_ID, B_ID), (B_ID, A_ID)])
@@ -229,6 +283,76 @@ def test_plain_reload_on_a_page_opens_foot_on_a(make, page_id, other_id):
     p.page.reload()                   # no «+ Account»: nothing parked
     p.open_drawer()
     assert p.foot()['country'] == page_id
+
+
+def test_abandoned_pick_then_back_to_a_and_reload_opens_foot_on_a(make):
+    # F1a: the buyer parks B, gives up, goes back to A's page and reloads.
+    p = make(render())
+    p.goto(f'#country-{A_ID}-manage')
+    p.park(B_ID)
+    p.sidebar(f'country-{A_ID}-manage')
+    assert p.foot()['country'] == A_ID
+    p.page.reload()                   # nothing was connected
+    p.open_drawer()
+    assert p.foot()['country'] == A_ID, 'a navigation drops the parked pick'
+    assert p.page.evaluate("sessionStorage.getItem('cbd-pick-after-connect')") is None
+
+
+def test_pick_with_nothing_connected_does_not_beat_the_page(make):
+    # F1b: parked B, reload on A's hash with no new account anywhere, no navigation.
+    p = make(render())
+    p.goto(f'#country-{A_ID}-manage')
+    p.park(B_ID)
+    p.page.reload()
+    p.open_drawer()
+    f = p.foot()
+    assert f['country'] == A_ID, f
+    assert f['msg'] == '', f
+
+
+def test_abandoned_pick_then_map_connect_into_a_says_nothing(make):
+    # F2: parked B, back to A, an account is connected into A from the account map.
+    p = make(render())
+    p.goto(f'#country-{A_ID}-manage')
+    p.park(B_ID)
+    p.sidebar(f'country-{A_ID}-manage')
+    p.html = render(a_accounts=('Demo', 'MAP1'))
+    p.page.reload()
+    p.open_drawer()
+    f = p.foot()
+    assert f['country'] == A_ID, f
+    assert f['msg'] == '', 'no «added to A, not B» note for a connect made outside the drawer'
+
+
+def _landed(make):
+    p = make(render())
+    p.goto(f'#country-{A_ID}-manage')
+    p.park(B_ID)
+    p.html = render(a_accounts=('Demo', 'NEW1'))
+    p.page.reload()
+    p.open_drawer()
+    return p
+
+
+LANDED = f'«NEW1» was added to {A}, not {B}.'
+
+
+def test_landed_note_ends_on_navigation(make):
+    p = _landed(make)
+    assert p.foot()['msg'] == LANDED
+    p.sidebar(f'country-{B_ID}-manage')
+    assert p.foot()['msg'] == '', 'the text goes at once, not at the next rebuild'
+    p.rebuild_foot()
+    assert p.foot()['msg'] == '', 'and does not come back with a rebuild'
+
+
+def test_landed_note_survives_script_events_in_the_foot(make):
+    p = _landed(make)
+    p.page.evaluate('''() => { const s = document.querySelector('#cbd-foot .cbd-pick-account');
+      s.dispatchEvent(new Event('change', {bubbles: true}));
+      s.dispatchEvent(new MouseEvent('click', {bubbles: true})); }''')
+    p.rebuild_foot()
+    assert p.foot()['msg'] == LANDED, 'only the buyer ends the note, not code'
 
 
 def test_account_landed_in_other_country_is_named(make):
@@ -253,18 +377,12 @@ def test_account_landed_in_other_country_is_named(make):
     assert p.foot()['country'] == B_ID
     # The buyer's next step in the foot ends it.
     p.page.locator('#cbd-foot .cbd-new-country').click()    # a real (trusted) click in the foot
+    assert p.foot()['msg'] == '', 'the text goes at once'
     p.pick(A_ID)
     p.page.evaluate('document.activeElement.blur(); cbTree.paint()')   # the foot repaints once left
-    p.page.wait_for_function("document.querySelector('#cbd-foot .cbd-new-msg').textContent === ''", timeout=5000)
+    p.rebuild_foot()
+    assert p.foot()['msg'] == ''
     assert p.foot()['country'] == A_ID
-
-
-def test_only_the_drawer_foot_reads_the_restore_flag():
-    # R5: every other acl:viewchange listener sees the same view/country as before.
-    tpl = (ROOT / 'src' / 'web' / 'templates' / 'report.html').read_text(encoding='utf-8')
-    assert tpl.count('detail.restore') == 1
-    assert tpl.count('restore: restore === true') == 1
-    assert tpl.count(', false, true)') == 2, 'only the two load-time calls mark a restore'
 
 
 def test_late_builder_panel_and_poll_keep_b(make):

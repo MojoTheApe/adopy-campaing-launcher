@@ -132,5 +132,24 @@ assert.equal(ctx2.api.takePick(), null);
   // Broken `all` shape: no throw, no elsewhere.
   s[KEY] = JSON.stringify({ country: 'KW', accounts: ['FacebookDoc283'], all: 'x', at: Date.now() });
   assert.equal(page(s, after).takePick().elsewhere, undefined);
+  // Two new accounts in other countries: not the buyer's connect - no note.
+  page(s, [{ country: 'AU', accounts: ['AU1'] }, { country: 'NZ', accounts: ['N1'] }, { country: 'KW', accounts: ['FacebookDoc283'] }]).rememberPick('KW');
+  const two = page(s, [{ country: 'AU', accounts: ['AU1', 'NEW1'] }, { country: 'NZ', accounts: ['N1', 'NEW2'] }, { country: 'KW', accounts: ['FacebookDoc283'] }]).takePick();
+  assert.equal(two.country, 'KW'); assert.equal(two.elsewhere, undefined);
+}
+
+// ACL-3152 F1: a hit that brought nothing (no new account here or elsewhere) is not
+// "applied": the load-time view restore may move the foot as before.
+{
+  const s = {};
+  page(s, after).rememberPick('KW');
+  const none = page(s, after);
+  const h = none.takePick();
+  assert.equal(h.country, 'KW'); assert.equal(h.account, '');
+  assert.equal(none.pickApplied, '', 'nothing connected: not applied');
+  page(s, before).rememberPick('KW');
+  const away = page(s, [{ country: 'AU', accounts: ['AU1', 'NEW1'] }, { country: 'KW', accounts: ['FacebookDoc283'] }]);
+  away.takePick();
+  assert.equal(away.pickApplied, 'KW', 'landed elsewhere still keeps the chosen country');
 }
 console.log('ok');
