@@ -132,6 +132,10 @@ def test_has_fb_macros():
     assert not fq.has_fb_macros(BASE)
     assert not fq.has_fb_macros(BASE + "#adset_id={{adset.id}}&ad_id={{ad.id}}")
     assert not fq.has_fb_macros(None)
+    # review N1: a repeated adset_id / ad_id with another value is not attributed either
+    assert not fq.has_fb_macros(f"{BASE}?{OWNER}&ad_id=123")
+    assert not fq.has_fb_macros(BASE + "?adset_id=1&adset_id={{adset.id}}&ad_id={{ad.id}}")
+    assert fq.has_fb_macros(f"{BASE}?{OWNER}&adset_id={{{{adset.id}}}}")
 
 
 def test_tracking_url_builds_the_full_link_for_any_domain():

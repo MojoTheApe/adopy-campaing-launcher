@@ -144,6 +144,8 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     "keitaro_foreign_adset": (_with(link="https://tkr.example.com/AbC?adset_id=1"), "link_tracking", "error", []),
     "keitaro_foreign_ad": (_with(link="https://TKR.example.com/AbC?" + FB_QUERY.replace("ad_id={{ad.id}}", "ad_id=7")),
                            "link_tracking", "error", []),
+    "keitaro_repeated_ad_id": (_with(link="https://tkr.example.com/AbC?" + FB_QUERY + "&ad_id=123"),
+                               "link_tracking", "error", []),
     "keitaro_two_segments_is_not_keitaro": (_with(link="https://tkr.example.com/a/b"), "link_tracking", "warning", []),
     "media_ok": (_with(), "media_chosen", "ok", []),
     "media_missing": (_with(ads=_ad(1, file="")), "media_chosen", "error", [2]),
@@ -388,7 +390,8 @@ def test_the_page_adds_the_facebook_query_like_python():
              base + "?" + FB_QUERY, "HTTPS://TKR.example.com/a", "https://tkr.example.com:8443/a",
              "https://fb.me/", "https://example.com/x?a=1", "https://tkr.example.com/a/b", "http://tkr.example.com/a",
              "https://xtkr.example.com/a", "https://tkr.example.com/a b", "",
-             base + "?adset_id=%7B%7Badset.id%7D%7D&ad_id=%7b%7bad.id%7d%7d&utm_source=x%7D"]
+             base + "?adset_id=%7B%7Badset.id%7D%7D&ad_id=%7b%7bad.id%7d%7d&utm_source=x%7D",
+             base + "?" + FB_QUERY + "&ad_id=123", base + "?" + FB_QUERY + "&adset_id={{adset.id}}"]
     js = _harness("--fbquery", links)["links"]
     assert js == [[fq.with_fb_query(u), fq.has_fb_macros(u), fq.is_keitaro_link(u)] for u in links]
 

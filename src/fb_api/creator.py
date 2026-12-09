@@ -34,7 +34,6 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.fb_api import account_status as _account_status
@@ -77,8 +76,7 @@ LABEL_RECHECK_WAITS = (2.0, 4.0, 6.0)
 #: Что человек читает в плане, в «Check plan» и в итоге (ACL-2114).
 STATUS_NOTE = "Campaign PAUSED — ad sets and ads are active and start when you turn the campaign on"
 #: ACL-3124: a Keitaro link reaches Meta only with the Facebook macros (deposits keep their ad set and ad).
-MSG_FB_QUERY_ADDED = ("Tracking link: ACL added the Facebook parameters (adset_id, ad_id and the others) to the "
-                      "Keitaro link")
+MSG_FB_QUERY_ADDED = _fq.ADDED_NOTE
 MSG_KEITARO_NO_MACROS = ("Tracking link: a Keitaro link needs adset_id={{adset.id}} and ad_id={{ad.id}}; "
                          "fix them in the link")
 OBJECTIVE = "OUTCOME_LEADS"
@@ -1213,7 +1211,8 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
     # ACL-3124: a website ad set publishes the Keitaro link with the Facebook query (pairs added, none repeated).
     if link and any(str(getattr(s, "destination", "") or DEST_WEBSITE) != DEST_FORM for s in ad_sets_src):
         fixed = _fq.with_fb_query(link)
-        if fixed != link:
+        # build_draft / enrich_draft fix the link earlier and leave this note in draft.warnings: show it once.
+        if fixed != link and MSG_FB_QUERY_ADDED not in warnings:
             warnings.append(MSG_FB_QUERY_ADDED)
         if _fq.is_keitaro_link(fixed) and not _fq.has_fb_macros(fixed):
             problems.append(MSG_KEITARO_NO_MACROS)
@@ -7127,9 +7126,10 @@ def _child_status_expected(actual: Any, reused: bool) -> str:
 
 
 def _same_link(expected: Any, actual: Any) -> bool:
-    """ACL-3124: Meta may return the macro braces percent-encoded (%7B%7B); the link is the same."""
+    """ACL-3124: Meta may return the macro braces percent-encoded (%7B%7B); the link is the same.
+    Only the braces are decoded (review N3): an encoded ``&`` (%26) is a different link."""
     if isinstance(expected, str) and isinstance(actual, str):
-        return unquote(expected) == unquote(actual)
+        return _fq.plain_braces(expected) == _fq.plain_braces(actual)
     return _same(expected, actual)
 
 

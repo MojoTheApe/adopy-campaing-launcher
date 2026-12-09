@@ -205,6 +205,9 @@ def test_a_missing_store_is_fine(cfg):
 def test_run_once_repairs_both_files_and_logs_counts_only(cfg, caplog):
     _write_map(cfg / "ad_account_map.csv")
     _store(cfg, REC)
+    (cfg / "builder_drafts.json").write_text(json.dumps({"link": BARE}), encoding="utf-8")
+    (cfg / "other.csv").write_text("tracking_link," + BARE + ",", encoding="utf-8")
+    untouched = {p.name: p.read_bytes() for p in cfg.iterdir() if p.name in ("builder_drafts.json", "other.csv")}
     with caplog.at_level(logging.INFO):
         assert tlr.run_once(NOW) == {"map": 2, "generate": 1}
     text = " ".join(r.getMessage() for r in caplog.records if "ACL-3124" in r.getMessage())
@@ -212,6 +215,11 @@ def test_run_once_repairs_both_files_and_logs_counts_only(cfg, caplog):
     for secret in ("tkr.example.com", "Acc A", "Buyer 1", "act_1234567890", "AbC123"):
         assert secret not in " ".join(r.getMessage() for r in caplog.records), secret
     assert tlr.run_once(NOW) == {"map": 0, "generate": 0}
+    # review N5: only the map and the Generate store (plus their backups) are touched
+    assert {p.name: p.read_bytes() for p in cfg.iterdir() if p.name in untouched} == untouched
+    assert sorted(p.name for p in cfg.iterdir() if p.name not in untouched and not p.name.endswith(".lock")) == [
+        "ad_account_map.csv", f"ad_account_map.csv.acl3124-{STAMP}.bak", "limited_qa_requests_dev.json",
+        f"limited_qa_requests_dev.json.acl3124-{STAMP}.bak"]
 
 
 def test_run_once_survives_a_broken_map_and_still_repairs_the_store(cfg, monkeypatch, caplog):

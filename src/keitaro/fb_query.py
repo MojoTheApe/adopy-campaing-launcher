@@ -26,6 +26,9 @@ FB_PAIRS: tuple[tuple[str, str], ...] = (
 )
 FB_QUERY = "&".join(f"{k}={v}" for k, v in FB_PAIRS)
 
+#: Check plan note when ACL changed a Keitaro link (the draft builders record it; plan_from_draft shows it once).
+ADDED_NOTE = "Tracking link: ACL added the Facebook parameters (adset_id, ad_id and the others) to the Keitaro link"
+
 # A Keitaro campaign link: https + a host whose first label is "tkr" + exactly one path segment (the alias).
 # Used case-insensitively here (re.I) and on the page (new RegExp(…, 'i')).
 TRACKER_RE = r"^https://tkr\.[^\s/?#:]+(:\d+)?/[^\s/?#]+/?([?#]\S*)?$"
@@ -43,7 +46,7 @@ def is_keitaro_link(url: Any) -> bool:
 _ENCODED_BRACE = re.compile(r"%7[bBdD]")
 
 
-def _plain_braces(value: str) -> str:
+def plain_braces(value: str) -> str:
     """%7B / %7D -> { / } (a macro pasted back from Meta is often encoded; Meta substitutes only plain braces)."""
     return _ENCODED_BRACE.sub(lambda m: "{" if m.group(0)[-1] in "bB" else "}", value)
 
@@ -69,7 +72,7 @@ def with_fb_query(url: Any) -> Any:
     out: list[str] = []
     for seg in segments:
         key, _, value = seg.partition("=")
-        if key in _PLACEHOLDER and key not in seen and (value == "" or _plain_braces(value) == _PLACEHOLDER[key]):
+        if key in _PLACEHOLDER and key not in seen and (value == "" or plain_braces(value) == _PLACEHOLDER[key]):
             seg = f"{key}={_PLACEHOLDER[key]}"
         seen.add(key)
         out.append(seg)
@@ -78,14 +81,15 @@ def with_fb_query(url: Any) -> Any:
 
 
 def has_fb_macros(url: Any) -> bool:
-    """True when the query (not the fragment) has adset_id={{adset.id}} and ad_id={{ad.id}} (first occurrence)."""
+    """True when the query (not the fragment) has adset_id={{adset.id}} and ad_id={{ad.id}}, and every repeat of
+    those two keys holds the macro too (a second ``ad_id=123`` may be the one Keitaro reads)."""
     if not isinstance(url, str):
         return False
-    values: dict[str, str] = {}
+    values: dict[str, list[str]] = {}
     for seg in _split(url)[1]:
         key, _, value = seg.partition("=")
-        values.setdefault(key, value)
-    return all(values.get(k) == v for k, v in _REQUIRED)
+        values.setdefault(key, []).append(value)
+    return all(values.get(k) and all(x == v for x in values[k]) for k, v in _REQUIRED)
 
 
 def tracking_url(domain: str, alias: str) -> str:

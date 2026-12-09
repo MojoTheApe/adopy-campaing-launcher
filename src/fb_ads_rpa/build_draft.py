@@ -195,7 +195,10 @@ def slots_to_campaign_drafts(
         # ACL-3124: a Keitaro link gets the Facebook query here too (the RPA backend publishes d.link as it is);
         # an Instant Form only campaign has no website link, so its link stays as typed.
         if any((s.destination or "website") != "instant_form" for s in ad_sets):
-            tracking_link = _fq.with_fb_query(tracking_link)
+            fixed = _fq.with_fb_query(tracking_link)
+            if fixed != tracking_link:
+                warnings.append(_fq.ADDED_NOTE)     # Check plan says so (review R1209D F1)
+            tracking_link = fixed
         # Preserve explicit emptiness; only omitted fields use legacy defaults.
         language = (first_campaign.get("language") or "").strip()
         draft = CampaignDraft(

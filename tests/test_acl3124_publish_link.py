@@ -162,6 +162,7 @@ def test_readback_accepts_the_link_with_encoded_braces(tmp_path):
     assert cr._same_link(FULL, encoded)
     assert not cr._same_link(FULL, BARE)
     assert not cr._same_link(FULL, None)
+    assert not cr._same_link(BARE + "?a=1&b=2", BARE + "?a=1%26b=2")   # review N3: only the braces are decoded
     # the readback check closure uses it for both link fields (Meta reads the ads back with the creative)
     meta2 = FakeMeta()
     meta2.mutate_ads["creative.object_story_spec.link_data.link"] = encoded
@@ -282,3 +283,55 @@ def test_a_link_filled_in_from_the_workbook_gets_the_query(tmp_path, monkeypatch
                               ad_account_map_path=str(tmp_path / "missing.csv"), creatives_root=str(tmp_path),
                               preview_mode=True)
     assert d.link == want
+
+
+# ───────────────────────── Review R1209D F1: the note survives the real form -> plan path ─────────────────────────
+
+def _form_draft(link, **extra):
+    from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
+    from src.web import app as web
+
+    fields = {"country": "Mexico", "account_label": "Acc", "tracking_link": link, "camp_count": "1",
+              "camp_0_name": "MX_test", "camp_0_ad_count": "1", "camp_0_budget": "20",
+              "camp_0_ad_0_creative_file": "a.png", "camp_0_ad_0_copy": "T1", **extra}
+    country, label, slots = web._parse_build_upload_form(fields)
+    [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
+    return draft
+
+
+def _plan_like(tmp_path, form):
+    """plan_from_draft of a valid draft that carries the form draft's link and warnings."""
+    d = _draft(tmp_path)
+    d.link, d.warnings = form.link, list(form.warnings)
+    return cr.plan_from_draft(d)
+
+
+def test_a_bare_link_from_the_form_shows_the_note_once_in_check_plan(tmp_path):
+    form = _form_draft(BARE)
+    assert form.link == FULL
+    assert form.warnings.count(cr.MSG_FB_QUERY_ADDED) == 1
+    plan = _plan_like(tmp_path, form)
+    assert plan.link == FULL and len(_added(plan)) == 1
+
+
+def test_a_full_link_from_the_form_has_no_note(tmp_path):
+    form = _form_draft(FULL)
+    assert cr.MSG_FB_QUERY_ADDED not in form.warnings
+    assert not _added(_plan_like(tmp_path, form))
+
+
+def test_an_instant_form_only_campaign_from_the_form_has_no_note():
+    form = _form_draft(BARE, camp_0_destination="instant_form", camp_0_ad_0_form_id=FORM)
+    assert form.link == BARE and cr.MSG_FB_QUERY_ADDED not in form.warnings
+
+
+def test_a_bare_workbook_link_shows_the_note_once(tmp_path, monkeypatch):
+    from src.fb_ads_rpa import enrich_draft as en
+
+    d = _draft(tmp_path)
+    d.link, d.link_provided = "", False
+    monkeypatch.setattr(en, "get_account_info", lambda ref, label, account_map=None: {"link": BARE})
+    en.enrich_campaign_drafts([d], account_label="Test", upload_fb_path=str(tmp_path / "missing.xlsx"),
+                              ad_account_map_path=str(tmp_path / "missing.csv"), creatives_root=str(tmp_path),
+                              preview_mode=True)
+    assert d.link == FULL and d.warnings.count(cr.MSG_FB_QUERY_ADDED) == 1
