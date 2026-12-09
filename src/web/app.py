@@ -1251,11 +1251,31 @@ def _history_act_note(entry) -> str:
             "with wrong_ad_account - check the ad account id on the Accounts page.")
 
 
-def _account_domain(label: str, info: dict) -> str:
-    """Домен, который человек сохранил на аккаунте, главнее карты и таблицы."""
+def _account_domain_source(label: str, info: dict, targets: dict[str, str] | None) -> tuple[str, str]:
+    """ACL-3112: (domain, source) in the order saved -> map/workbook -> the last successful target.
+
+    ``source`` is ``saved``, ``map``, ``history`` or ``""``. Saved and map values still win, so an
+    account that already has a domain keeps it."""
     from src.web import account_landings
 
-    return account_landings.get_domain(label) or (info.get("domain") or "").strip()
+    saved = account_landings.get_domain(label)
+    if saved:
+        return saved, "saved"
+    mapped = (info.get("domain") or "").strip()
+    if mapped:
+        return mapped, "map"
+    key = _limited_qa.history_account_key(label) if targets else ""
+    found = targets.get(key, "") if key else ""
+    return (found, "history") if found else ("", "")
+
+
+def _lqa_last_targets() -> dict[str, str]:
+    """ACL-3112: the history fallback, read once per preflight build; a failure only drops it (R1)."""
+    try:
+        return _limited_qa.last_targets()
+    except Exception:  # noqa: BLE001 — last_targets never raises; this guards a replaced or broken import
+        _lqa_log.warning("ACL-3112: the target-domain history is unavailable", exc_info=True)
+        return {}
 
 
 def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
@@ -1269,6 +1289,7 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
 
     result: dict[str, dict] = {}
+    targets = _lqa_last_targets() if account_labels else {}
     for label in account_labels:
         info = get_account_info(ref, label, account_map=account_map)
         link = (info.get("link") or "").strip()
@@ -1297,6 +1318,7 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
         if "ad_account_id" in missing and excel_act_id:
             prefill["ad_account_id"] = excel_act_id
 
+        domain, domain_source = _account_domain_source(label, info, targets)
         result[label] = {
             "link": link,
             "link_status": link_status,
@@ -1306,7 +1328,9 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             "page_name": page_name,
             "ad_account_note": _history_act_note(entry),
             # Корневой домен аккаунта (карта машины, затем таблица Accounts): подставляется в Generate.
-            "domain": _account_domain(label, info),
+            # ACL-3112: then the account's last successful Limited_QA target; the source names which.
+            "domain": domain,
+            "domain_source": domain_source,
             # ACL-3075: the same account under two names whose rows disagree — shown, not settled.
             "alias_conflict": alias_conflict(account_map, label),
         }

@@ -384,16 +384,40 @@ def _history_path() -> Path:
     return Path(get_local_config_dir()) / _HISTORY_NAME
 
 
-def _load_unlocked() -> list[dict[str, Any]]:
+#: ACL-3112 review N2: the history state (path, mtime, size) already reported as broken.
+_HISTORY_WARNED: tuple | None = None
+
+
+def _warn_history_once(message: str, exc_info: bool = False) -> None:
+    """Log a broken history once per file state, not on every builder render."""
+    global _HISTORY_WARNED
+    path = _history_path()
+    try:
+        st = path.stat()
+        state = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        state = (str(path), None, None)
+    if state == _HISTORY_WARNED:
+        return
+    _HISTORY_WARNED = state
+    _LOG.warning(message, path, exc_info=exc_info)
+
+
+def _load_unlocked(*, warn: bool = False) -> list[dict[str, Any]]:
+    """``warn`` (ACL-3112): log an unreadable or broken history instead of returning ``[]`` silently."""
     try:
         payload = json.loads(_history_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
+        if warn:
+            _warn_history_once("ACL-3112: the Limited_QA history %s could not be read", exc_info=True)
         return []
     rows = payload.get("requests") if isinstance(payload, dict) else None
     # ACL-3081: ``{"requests": 5}`` (any non-list) is a broken history, not a crash of every reader.
     if not isinstance(rows, list):
+        if warn:
+            _warn_history_once("ACL-3112: the Limited_QA history %s has no request list")
         return []
     return [row for row in rows if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 
@@ -419,6 +443,46 @@ def _expire_unsent(row: dict[str, Any], now: datetime | None = None) -> dict[str
         return row
     return {**row, "status": "unknown", "terminal": False,
             "error": row.get("error") or "The automation did not confirm this request. Press Retry to send it again."}
+
+
+def history_account_key(value: Any) -> str:
+    """ACL-3112 (B1): one key for a builder label and a history row of the same account.
+
+    The BI name casefolded: ``FacebookMKTOBFM034`` and ``KLD_BFM_034`` give ``mktobfm034``,
+    ``FacebookDoc1 - X`` and ``Doc1 - X`` give one key, ``Main 2`` never meets ``Main``.
+    ``""`` for an empty or invalid label. Never raises."""
+    try:
+        return (n8n_account_name(_normalize_account(value)) or "").casefold()
+    except LimitedQaValidationError:  # an empty or overlong label only has no key
+        return ""
+    except Exception:  # noqa: BLE001 — never break the builder, but say why the fallback is off
+        _LOG.warning("ACL-3112: no history key for an account label", exc_info=True)
+        return ""
+
+
+#: ACL-3112: only a target that worked is suggested again; a failed typo never is (R5).
+_SUCCESSFUL = ("succeeded", "mixed")
+
+
+def last_targets() -> dict[str, str]:
+    """ACL-3112: ``history_account_key`` -> the newest successful target domain on this machine.
+
+    Runs inside every builder render (R1): it reads the history without the machine lock
+    (the writer replaces the file atomically) and never raises; any problem gives ``{}``."""
+    try:
+        rows = [row for row in _load_unlocked(warn=True)
+                if row.get("status") in _SUCCESSFUL and isinstance(row.get("target_domain"), str)
+                and row["target_domain"].strip()]
+        rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        targets: dict[str, str] = {}
+        for row in rows:
+            key = history_account_key(row.get("facebook_account"))
+            if key and key not in targets:
+                targets[key] = row["target_domain"].strip().lower()
+        return targets
+    except Exception:  # noqa: BLE001 — the fallback is optional; the builder must render
+        _LOG.warning("ACL-3112: the Limited_QA history could not be read for the domain fallback", exc_info=True)
+        return {}
 
 
 def list_requests() -> list[dict[str, Any]]:
