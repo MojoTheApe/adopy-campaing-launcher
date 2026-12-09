@@ -45,8 +45,7 @@ class ValidationError(ValueError):
 MANAGERS: dict[str, dict[str, Any]] = {
     "1005": {"name": "Dan Dicker", "initials": "DD", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 8, "GCC": 9}},
-    "1106": {"name": "Evgeni Sedin", "initials": "JS", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
-             "networks": {"LATAM": 10, "GCC": 11}},
+    # ACL-3111: 1106 is not a Wolves buyer (owner, 2026-12-08); add back with the real groups.
     "1107": {"name": "Yotam Balteriski", "initials": "YB", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 6, "GCC": 7}},
     "1108": {"name": "Udi Levin", "initials": "UL", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
@@ -120,6 +119,20 @@ def manager(requester_id: Any) -> dict[str, Any]:
     if key not in MANAGERS:
         raise ValidationError("This Campaign Manager has no Keitaro setup.")
     return {"id": key, **MANAGERS[key]}
+
+
+def code_for(requester_id: Any) -> str:
+    """ACL-3111: the MANAGERS code for a code, a stats name or a backend id; "" when it has no Keitaro setup."""
+    try:
+        return manager(requester_id)["id"]
+    except ValidationError:
+        return ""
+
+
+def managers() -> list[dict[str, str]]:
+    """ACL-3111: the managers with a Keitaro setup, by name. Pure: no network, no config."""
+    rows = [{"id": code, "name": str(m["name"]), "team": str(m["team"])} for code, m in MANAGERS.items()]
+    return sorted(rows, key=lambda m: (m["name"].casefold(), m["id"]))
 
 
 _ALIAS_RE = re.compile(r"[A-Za-z0-9_]{2,60}")
@@ -305,13 +318,27 @@ def _call(method: str, path: str, *, params: dict | None = None, body: dict | No
     return data
 
 
-def list_tracking_domains(requester_id: Any) -> list[dict[str, Any]]:
-    """Активные трекинговые домены команды менеджера (поле `group` в Keitaro), без админских."""
+def _usable_domain(d: Any) -> bool:
+    """Active, network-active, named and not an admin domain."""
+    name = str(d.get("name") or "").strip().lower() if isinstance(d, dict) else ""
+    return (bool(name) and d.get("id") is not None and d.get("state") == "active"
+            and d.get("network_status") == "active" and name not in ADMIN_DOMAINS)
+
+
+def list_tracking_domains(requester_id: Any, scope: str = "team") -> list[dict[str, Any]]:
+    """Активные трекинговые домены команды менеджера (поле `group` в Keitaro), без админских.
+
+    ACL-3111 [Q8-A]: scope="all" gives every usable domain as {id, name, group, own}, the manager's team first."""
+    if scope not in ("team", "all"):
+        raise ValidationError("Unknown tracking domain scope.")
     team = manager(requester_id)["team"]
     data = _call("GET", "/domains", params={"limit": 500}) or []
-    return [{"id": d["id"], "name": d["name"]} for d in data
-            if d.get("group") == team and str(d.get("name") or "").strip().lower() not in ADMIN_DOMAINS
-            and d.get("state") == "active" and d.get("network_status") == "active"]
+    usable = [d for d in data if _usable_domain(d)]
+    if scope == "team":
+        return [{"id": d["id"], "name": d["name"]} for d in usable if d.get("group") == team]
+    rows = [{"id": d["id"], "name": str(d["name"]).strip(), "group": str(d.get("group") or ""),
+             "own": d.get("group") == team} for d in usable]
+    return sorted(rows, key=lambda d: (not d["own"], d["group"].casefold(), d["name"].casefold()))
 
 
 def traffic_source_id(requester_id: Any, region: str) -> int:
@@ -348,9 +375,10 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
         raise ValidationError("Send between 1 and 10 landing links.")
     bodies = [offer_body(m["id"], region, name if i == 0 else f"{name} v{i + 1}", u, account)
               for i, u in enumerate(urls)]  # у офферов имена уникальны, у кампании — имя первого
-    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"])}
+    # ACL-3111 [Q8-A]: any active non-admin domain; the browser only proposes, this check decides (R9)
+    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"], scope="all")}
     if int(domain_id) not in domains:
-        raise ValidationError("Choose a tracking domain of this manager's team.")
+        raise ValidationError("This tracking domain is not an active Keitaro domain.")
     source = traffic_source_id(m["id"], region)
     offers: list[dict[str, Any]] = []
     campaign = None

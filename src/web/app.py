@@ -1949,13 +1949,35 @@ def _keitaro_error(exc: Exception) -> JSONResponse:
 
 
 @app.get("/api/keitaro/domains")
-async def keitaro_domains(requester_id: str = "") -> JSONResponse:
-    """ACL-3045: active tracking domains of the manager's Keitaro group."""
+async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse:  # noqa: A002 — the query name
+    """ACL-3045: active tracking domains of the manager's Keitaro group.
+
+    ACL-3111 [Q8-A]: ``all=1`` lists every active non-admin domain, the manager's team first."""
     try:
         _limited_qa.load_config()
-        return JSONResponse({"domains": await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id)})
+        if all == "1":
+            domains = await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id, scope="all")
+        else:
+            domains = await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id)
+        return JSONResponse({"domains": domains})
     except _KEITARO_ERRORS as exc:
         return _keitaro_error(exc)
+
+
+@app.get("/api/keitaro/managers")
+def keitaro_managers(requester_id: str = "") -> JSONResponse:
+    """ACL-3111: the Keitaro managers, Logged as and the record's requester as codes.
+
+    Local only (R2): no Keitaro call, no key, no Limited_QA config."""
+    from src.web.buyer import get_selected_cm
+
+    try:
+        logged_as = get_selected_cm()
+    except Exception as exc:  # noqa: BLE001 — the list still works; the browser falls back to the requester
+        _lqa_log.warning("ACL-3111: Logged as could not be read for the Keitaro managers (%s)", exc, exc_info=True)
+        logged_as = ""
+    return JSONResponse({"managers": _keitaro.managers(), "logged_as": _keitaro.code_for(logged_as),
+                         "requester": _keitaro.code_for(requester_id)})
 
 
 @app.post("/api/limited-qa/requests/{request_id}/tracking-link")
@@ -1970,7 +1992,8 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
     try:
         _limited_qa.load_config()
         record = await asyncio.to_thread(
-            _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"))
+            _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"),
+            data.get("requester_id"))
     except _KEITARO_ERRORS as exc:
         return _keitaro_error(exc)
     return JSONResponse(_limited_qa_public(record))
