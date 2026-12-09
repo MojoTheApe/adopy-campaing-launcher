@@ -95,6 +95,8 @@ class Environment:
     # Где лежит запущенная копия (config.paths.classify_running_copy) и её путь без имён профилей.
     running_copy: str = "own"
     running_display: str = ""
+    # Версия сборки запущенного exe (тот же exe, что и помощник); "" — неизвестна.
+    running_version: str = ""
 
 
 def own_holder(local_acl_dir: Path) -> Callable[[], dict | None]:
@@ -147,7 +149,8 @@ def _health_version(env: Environment) -> str | None:
     """Версия, которую называет работающий дешборд, или None."""
     try:
         h = env.health()
-    except Exception:
+    except Exception as exc:
+        env.log.append(f"health did not answer before the stop wait: {exc}")
         return None
     version = h.get("version") if isinstance(h, dict) and h.get("app") == "ACL" else None
     return version if isinstance(version, str) and VERSION_RE.fullmatch(version) else None
@@ -162,8 +165,15 @@ def _saved_version(saved_current: bytes | None) -> str | None:
 
 
 def apply_update(env: Environment, setup: Path, expect_version: str, previous_exe: Path) -> dict:
-    # Папка копии может называться не версией (…\tools\ACL\ACL.exe): сначала верим /health.
-    previous_version = _health_version(env) or previous_exe.parent.name
+    # Папка копии может называться не версией (…\tools\ACL\ACL.exe): сначала верим
+    # /health, затем версии сборки самого exe, и только потом имени папки.
+    previous_version = _health_version(env)
+    if not previous_version and env.running_version and VERSION_RE.fullmatch(env.running_version):
+        previous_version = env.running_version
+        env.log.append("previous version from the running build")
+    if not previous_version:
+        previous_version = previous_exe.parent.name
+        env.log.append("previous version from the folder name")
     own = env.programs_dir
     current_json = own / "current.json" if own is not None else None
     saved_current = current_json.read_bytes() if current_json is not None and current_json.is_file() else None
@@ -305,7 +315,10 @@ def shortcut_script(exe: Path) -> str:
         f"if ($s.TargetPath -match {quote(TASKBAR_TARGET_RE)}) {{ "
         f"$s.TargetPath = {quote(exe)}; $s.WorkingDirectory = {quote(exe.parent)}; $s.Save() "
         "} } }")
-    return menu_and_desktop + taskbar
+    # Любая ошибка (Save закреплённого ярлыка, недоступная папка) не прерывает
+    # остальные ярлыки, но код выхода 1 — запись «shortcuts not repointed».
+    guard = "$ErrorActionPreference = 'Stop'; $global:aclFailed = 0; trap { $global:aclFailed++; continue }; "
+    return guard + menu_and_desktop + taskbar + "; if ($global:aclFailed) { exit 1 }"
 
 
 def repoint_shortcuts(exe: Path) -> None:
@@ -364,9 +377,15 @@ def main(args: list[str], local_acl_dir: Path) -> int:
     # Не папка запущенного exe: он мог прийти из чужого профиля (ACL-3145).
     programs = own_programs_dir()
     copy = classify_running_copy(previous, programs)
+    try:
+        from src.packaged_runtime import build_identity
+        running_version = build_identity().get("tag", "")
+    except Exception:
+        running_version = ""
     env = Environment(programs_dir=programs, updates_dir=local_acl_dir / "updates",
                       health=own_health(local_acl_dir), holder=own_holder(local_acl_dir),
-                      running_copy=copy.kind, running_display=display_exe_path(copy))
+                      running_copy=copy.kind, running_display=display_exe_path(copy),
+                      running_version=running_version)
     # Браузер не открываем: открытая страница сама ждёт /health и перезагружается.
     result = apply_update(env, setup, expect, previous)
     return 0 if result["result"] == "updated" else 1

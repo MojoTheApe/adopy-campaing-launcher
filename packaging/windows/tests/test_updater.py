@@ -264,19 +264,30 @@ class OwnProgramsTests(unittest.TestCase):
     def test_missing_new_exe_of_a_custom_copy_says_outside_own_folder(self):
         exe = self.root / "D" / "tools" / "ACL" / "ACL.exe"
         m = Machine(self.root, own_root=self.own_local, running_exe=exe, running_copy="custom_location",
-                    running_display=r"…\ACL\ACL.exe")
+                    running_display=r"…\ACL.exe")
         env = m.env(self.updates)
         env.run = lambda cmd, timeout: (m.commands.append(cmd), 0)[1]
         result = self.apply(m, env)
         self.assertIn("outside your own install folder", result["reason"])
+        self.assertIn(r"ACM was running from …\ACL.exe,", result["reason"])
         self.assertEqual(self.last()["running_copy"], "custom_location")
+
+    def test_missing_display_falls_back_to_the_file_name(self):
+        m = self.foreign()
+        m.running_display = ""
+        env = m.env(self.updates)
+        env.run = lambda cmd, timeout: (m.commands.append(cmd), 0)[1]
+        self.assertIn("ACM was running from ACL.exe, which is another Windows profile", self.apply(m, env)["reason"])
 
     def test_rollback_without_own_previous_copy_keeps_a_working_launcher(self):
         m = self.foreign(new_starts=False)
+        before = _tree(self.other_local)
         result = self.apply(m)
         self.assertEqual(result["result"], "rolled_back")
         self.assertTrue(result["previous_running"])
         self.assertEqual(m.shortcuts, [m.old_exe])
+        self.assertEqual(json.loads((m.programs / "current.json").read_text())["version"], "2026-09-03e")
+        self.assertEqual(_tree(self.other_local), before, "a rollback never changes the other profile's copy")
         self.assertIn("shortcuts point at the running copy outside your own folder", self.last()["log"])
         self.assert_no_private_paths(self.last())
 
@@ -313,11 +324,49 @@ class OwnProgramsTests(unittest.TestCase):
     def test_custom_location_rollback_uses_health_version(self):
         exe = self.root / "D" / "tools" / "ACL" / "ACL.exe"
         m = Machine(self.root, own_root=self.own_local, running_exe=exe, setup_code=5,
-                    running_copy="custom_location", running_display=r"…\ACL\ACL.exe")
+                    running_copy="custom_location", running_display=r"…\ACL.exe")
         result = self.apply(m)
         self.assertEqual(result["result"], "rolled_back")
         self.assertEqual(result["from"], "2026-09-03e")
         self.assertTrue(result["previous_running"])
+
+    def test_custom_location_without_health_uses_the_build_version(self):
+        # /health уже пропал, пока помощник стартовал: версия — из сборки самого exe.
+        exe = self.root / "D" / "tools" / "ACL" / "ACL.exe"
+        m = Machine(self.root, own_root=self.own_local, running_exe=exe, setup_code=5,
+                    running_copy="custom_location", running_display=r"…\ACL.exe")
+        m.running = None
+        env = m.env(self.updates)
+        env.running_version = "2026-09-03e"
+        result = self.apply(m, env)
+        self.assertEqual(result["result"], "rolled_back")
+        self.assertEqual(result["from"], "2026-09-03e")
+        self.assertTrue(result["previous_running"])
+        self.assertIn("previous version from the running build", self.last()["log"])
+
+    def test_untrusted_health_versions_are_ignored(self):
+        for answer in ({"app": "Other", "ok": True, "version": "2026-09-10"},
+                       {"app": "ACL", "ok": True, "version": "..\\..\\x"},
+                       {"app": "ACL", "ok": True, "version": 7}):
+            with self.subTest(answer=answer):
+                m = self.foreign(setup_code=5)
+                env = m.env(self.updates)
+                first = [answer]
+                env.health = lambda: first.pop() if first else m.health()
+                self.updates.joinpath("last_update.json").unlink(missing_ok=True)
+                result = self.apply(m, env)
+                self.assertEqual(result["from"], "2026-09-03e")
+                self.assertIn("previous version from the folder name", self.last()["log"])
+
+    def test_rollback_tries_the_previous_version_before_the_saved_current_json(self):
+        m = self.foreign(setup_code=5)
+        (m.programs / "current.json").write_text('{"version": "2026-09-10"}')
+        for version in ("2026-09-03e", "2026-09-10"):
+            exe = m.programs / "versions" / version / "ACL.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_text(version)
+        self.assertEqual(self.apply(m)["result"], "rolled_back")
+        self.assertEqual(m.shortcuts, [m.programs / "versions" / "2026-09-03e" / "ACL.exe"])
 
     def test_unknown_own_folder_installs_nothing(self):
         m = self.foreign()
@@ -354,6 +403,13 @@ class OwnProgramsTests(unittest.TestCase):
         self.assertEqual(env.programs_dir, own)
         self.assertEqual(env.running_copy, "other_profile")
         self.assertEqual(env.running_display, self.MASKED)
+        self.assertEqual(env.running_version, "")  # не замороженная сборка
+
+    def test_main_passes_the_build_version(self):
+        from unittest import mock
+        with mock.patch("src.packaged_runtime.build_identity", lambda: {"tag": "2026-09-03e"}):
+            env = self._main(self.own_local / "Programs" / "ACL")
+        self.assertEqual(env.running_version, "2026-09-03e")
 
     def test_main_without_own_folder_passes_none(self):
         env = self._main(None)
@@ -396,6 +452,29 @@ class ShortcutScriptTests(unittest.TestCase):
                       "'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'", script)
         self.assertIn("$s.TargetPath -match '(?i)\\\\AppData\\\\Local\\\\Programs\\\\ACL\\\\versions\\\\[^\\\\]+"
                       "\\\\ACL\\.exe$'", script)
+        taskbar = script[script.index("User Pinned"):]
+        self.assertIn("$s.TargetPath = 'C:\\x\\versions\\v\\ACL.exe'; "
+                      "$s.WorkingDirectory = 'C:\\x\\versions\\v'; $s.Save()", taskbar)
+
+    def test_a_failed_link_does_not_stop_the_others_but_fails_the_script(self):
+        script = updater.shortcut_script(Path(r"C:\x\versions\v\ACL.exe"))
+        self.assertTrue(script.startswith(
+            "$ErrorActionPreference = 'Stop'; $global:aclFailed = 0; trap { $global:aclFailed++; continue }; "))
+        self.assertTrue(script.endswith("; if ($global:aclFailed) { exit 1 }"))
+
+    @unittest.skipUnless(sys.platform == "win32", "PowerShell parser is on Windows")
+    def test_the_script_parses_as_powershell(self):
+        # Только разбор, без выполнения: настоящие ярлыки не трогаются.
+        import base64
+        import subprocess
+        script = updater.shortcut_script(Path(r"C:\it's\versions\v\ACL.exe"))
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        check = ("$t = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput("
+                 f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')), [ref]$t, [ref]$e); "
+                 "$e.Count")
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "0"), out.stderr)
 
     def test_quotes_in_the_path_are_escaped(self):
         script = updater.shortcut_script(Path(r"C:\it's\versions\v\ACL.exe"))

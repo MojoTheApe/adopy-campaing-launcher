@@ -40,8 +40,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.doesNotMatch(confirms[0], /This ACM is running from/);
 
   // ACL-3145: запущенная копия из чужого профиля — предупреждение в подсказке и в окне.
-  const running = 'C:\Users\kadmin\AppData\Local\Programs\ACL\versions\2026-09-03e\ACL.exe';
-  const own = 'C:\Users\anna\AppData\Local\Programs\ACL';
+  const running = String.raw`C:\Users\kadmin\AppData\Local\Programs\ACL\versions\2026-09-03e\ACL.exe`;
+  const own = String.raw`C:\Users\anna\AppData\Local\Programs\ACL`;
+  assert.equal(running.split('\\').length, 10, 'the test paths keep their backslashes');
   button.disabled = false;
   status = { available: true, supervised: true, channel: 'release', candidate: { version: '2026-09-20' }, fixed: [],
     running_copy: { kind: 'other_profile', running: running, own_folder: own } };
@@ -58,10 +59,15 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.ok(confirms[1].includes(running) && confirms[1].includes(own));
 
   button.disabled = false;
-  status = { ...status, running_copy: { kind: 'custom_location', running: 'D:\tools\ACL.exe', own_folder: own } };
+  const custom = String.raw`D:\tools\ACL.exe`;
+  status = { ...status, running_copy: { kind: 'custom_location', running: custom, own_folder: own } };
   context.window.aclUpdateCheck();
   await flush(); await flush();
-  assert.match(button.dataset.copyWarning, /^This ACM is running from D:\tools\ACL\.exe, outside your own install folder\./);
+  // Закреплённый ярлык на копию вне Programs\ACL не переписывается — не обещаем этого.
+  assert.equal(button.dataset.copyWarning, 'This ACM is running from ' + custom
+    + ', outside your own install folder. Your own copy is in ' + own
+    + '. The update installs into your own copy and starts it, and your Start Menu and desktop shortcuts'
+    + ' will open it from now on. A taskbar pin to the other copy is not changed. The other copy is not changed.');
 
   for (const kind of ['own', 'unknown']) {
     status = { ...status, running_copy: { kind: kind, running: running, own_folder: own } };

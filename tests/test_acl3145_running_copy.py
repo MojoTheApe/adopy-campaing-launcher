@@ -123,10 +123,10 @@ def test_display_masks_profile_name(tmp_path, own):
     assert text.startswith("…\\Users\\<other profile>\\")
     assert text.endswith(r"versions\2026-11-24.1886\ACL.exe")
 
-    custom = _exe(tmp_path / "D" / "tools" / "ACL.exe")
+    # Папка вне Programs\ACL может называться именем человека: только имя файла.
+    custom = _exe(tmp_path / "D" / "Bob" / "ACL.exe")
     text = paths.display_exe_path(paths.classify_running_copy(custom, own))
-    assert text == "…\\tools\\ACL.exe"
-    assert str(tmp_path) not in text
+    assert text == "…\\ACL.exe"
 
     mine = _exe(own / "versions" / "2026-09-03e" / "ACL.exe")
     assert (paths.display_exe_path(paths.classify_running_copy(mine, own))

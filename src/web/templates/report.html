@@ -4792,7 +4792,10 @@ function dashRefreshUpdateCheck() {
           : rc.kind === 'custom_location' ? 'outside your own install folder' : '';
         btn.dataset.copyWarning = where
           ? 'This ACM is running from ' + rc.running + ', ' + where + '. Your own copy is in ' + rc.own_folder
-            + '. The update installs into your own copy and starts it, and your shortcuts will open it from now on.'
+            + '. The update installs into your own copy and starts it, and your '
+            + (rc.kind === 'other_profile' ? 'shortcuts will open it from now on.'
+              // Закреплённый ярлык на копию вне Programs\ACL updater не трогает (TASKBAR_TARGET_RE).
+              : 'Start Menu and desktop shortcuts will open it from now on. A taskbar pin to the other copy is not changed.')
             + ' The other copy is not changed.'
           : '';
         if (!s.available || !s.supervised) { btn.hidden = true; return; }

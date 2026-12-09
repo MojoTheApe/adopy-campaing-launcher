@@ -220,7 +220,7 @@ def display_exe_path(copy: RunningCopy) -> str:
 
     ``own``: ``%LOCALAPPDATA%\Programs\ACL\versions\<v>\ACL.exe``; ``other_profile``:
     ``…\Users\<other profile>\AppData\Local\Programs\ACL\versions\<v>\ACL.exe``;
-    ``custom_location``: ``…\<parent folder>\ACL.exe``; otherwise the file name only.
+    ``custom_location``: ``…\ACL.exe``; otherwise the file name only.
     """
     parts = [p for p in re.split(r"[\\/]", copy.running or "") if p]
     name = parts[-1] if parts else "ACL.exe"
@@ -229,8 +229,9 @@ def display_exe_path(copy: RunningCopy) -> str:
         return f"%LOCALAPPDATA%\\Programs\\ACL\\versions\\{parent}\\{name}"
     if copy.kind == "other_profile" and parent:
         return f"…\\Users\\<other profile>\\AppData\\Local\\Programs\\ACL\\versions\\{parent}\\{name}"
-    if copy.kind == "custom_location" and parent:
-        return f"…\\{parent}\\{name}"
+    if copy.kind == "custom_location":
+        # Папки вне Programs\ACL могут называться именем человека: только имя файла.
+        return f"…\\{name}"
     return name
 
 
