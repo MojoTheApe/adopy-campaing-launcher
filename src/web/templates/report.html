@@ -10387,6 +10387,10 @@ window.cbTree = (function () {
     return !!(a && a !== foot && foot.contains(a) && /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName));
   }
 
+  function dropLandedMsg(e) { if (e.isTrusted) landedMsg = ''; }
+  foot.addEventListener('click', dropLandedMsg, true);
+  foot.addEventListener('change', dropLandedMsg, true);
+
   foot.addEventListener('focusout', function (e) {
     if (e.relatedTarget && foot.contains(e.relatedTarget)) return;
     setTimeout(function () { if (footPending && !footBusy()) paintFoot(); }, 0);
@@ -10456,6 +10460,9 @@ window.cbTree = (function () {
   /* ACL-3152: the country of the pick applied on this page load ('' if none).
      The load-time view restore must not move the foot off it. */
   var pickApplied = '';
+  /* ACL-3152: «X» was added to <other country> - kept over foot rebuilds
+     until the buyer does something in the foot or navigates. */
+  var landedMsg = '';
 
   function takePick() {
     if (!pendingPick) return null;
@@ -10530,13 +10537,11 @@ window.cbTree = (function () {
       if (typedNew && keepTyped) typedNew.value = keepTyped;
     }
     if (afterConnect && afterConnect.elsewhere) {
-      var landed = foot.querySelector('.cbd-new-msg');
-      if (landed) {
-        landed.className = 'cbd-new-msg';
-        landed.textContent = '«' + afterConnect.elsewhere.account + '» was added to '
-          + countryName(afterConnect.elsewhere.country) + ', not ' + countryName(afterConnect.country) + '.';
-      }
+      landedMsg = '«' + afterConnect.elsewhere.account + '» was added to '
+        + countryName(afterConnect.elsewhere.country) + ', not ' + countryName(afterConnect.country) + '.';
     }
+    var landed = landedMsg && foot.querySelector('.cbd-new-msg');
+    if (landed && !landed.textContent) { landed.className = 'cbd-new-msg'; landed.textContent = landedMsg; }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
     refreshTicks();
   }
@@ -11766,6 +11771,7 @@ window.cbTree = (function () {
     /* ACL-3152: the page restoring its view from the URL after a «+ Account»
        reload is not a navigation - the foot keeps the country just used. */
     if (e.detail && e.detail.restore && pickApplied) return;
+    landedMsg = '';
     var id = (e.detail && e.detail.country) || '';
     var sel = foot.querySelector('.cbd-pick-country');
     if (!id || !sel) return;

@@ -169,11 +169,13 @@ def test_two_adds_in_country_b_while_page_shows_a(make):
     p.connect_picked(render(b_accounts=('Other', 'NEW1')))
     f = p.foot()
     assert (f['country'], f['account']) == (B_ID, 'NEW1'), f
+    assert f['msg'] == '', 'the account landed where it was asked: nothing to say'
     assert p.page_country() == A_ID, 'the main view stays on the page the buyer reads'
     p.connect_picked(render(b_accounts=('Other', 'NEW1', 'NEW2')))
     f = p.foot()
     assert (f['country'], f['account']) == (B_ID, 'NEW2'), f
     assert {'NEW1', 'NEW2'} <= set(f['accounts']), f
+    assert f['msg'] == '', f
     assert p.page_country() == A_ID
 
 
@@ -236,10 +238,33 @@ def test_account_landed_in_other_country_is_named(make):
     p.page.locator('#cbd-foot [data-act="connect-picked"]').click()
     p.html = render(a_accounts=('Demo', 'NEW1'))
     p.page.reload()
-    p.page.evaluate('cbDrawer.open()')
+    p.open_drawer()
     f = p.foot()
     assert f['country'] == B_ID, f
-    assert f['msg'] == f'«NEW1» was added to {A}, not {B}.', f
+    said = f'«NEW1» was added to {A}, not {B}.'
+    assert f['msg'] == said, f
+    # A campaign appears on the page (publication block): the foot is rebuilt, the note stays.
+    p.page.evaluate('''() => { const f = document.querySelector('form.open-account-form');
+      cbAddSlot(f); f.dispatchEvent(new Event('input', {bubbles: true})); cbTree.paint(); }''')
+    p.page.wait_for_selector('#cbd-foot .cbd-publish-all')
+    for _ in range(3):
+        p.page.evaluate('cbTree.paint()')
+    assert p.foot()['msg'] == said
+    assert p.foot()['country'] == B_ID
+    # The buyer's next step in the foot ends it.
+    p.page.locator('#cbd-foot .cbd-new-country').click()    # a real (trusted) click in the foot
+    p.pick(A_ID)
+    p.page.evaluate('document.activeElement.blur(); cbTree.paint()')   # the foot repaints once left
+    p.page.wait_for_function("document.querySelector('#cbd-foot .cbd-new-msg').textContent === ''", timeout=5000)
+    assert p.foot()['country'] == A_ID
+
+
+def test_only_the_drawer_foot_reads_the_restore_flag():
+    # R5: every other acl:viewchange listener sees the same view/country as before.
+    tpl = (ROOT / 'src' / 'web' / 'templates' / 'report.html').read_text(encoding='utf-8')
+    assert tpl.count('detail.restore') == 1
+    assert tpl.count('restore: restore === true') == 1
+    assert tpl.count(', false, true)') == 2, 'only the two load-time calls mark a restore'
 
 
 def test_late_builder_panel_and_poll_keep_b(make):
@@ -263,7 +288,7 @@ def test_late_builder_panel_and_poll_keep_b(make):
     # /builder-panel answer arrives late, then the poll repaints.
     p.hold_panel = True
     p.page.evaluate(f"document.getElementById('manage-builder-{A_ID}').open = true")
-    p.page.wait_for_function(f"aclBuilderLazy.building()", timeout=5000)
+    p.page.wait_for_function("aclBuilderLazy.building()", timeout=5000)
     p.page.wait_for_timeout(1500)
     for r, body in p.held:
         r.fulfill(content_type='text/html', body=body)
