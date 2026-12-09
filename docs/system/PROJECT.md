@@ -543,3 +543,38 @@ When nothing exists, Check plan blocks that Page and publication stops before an
 media or ad write with: "This Page has no Instagram identity. In Ads Manager press 'Use Facebook
 Page' for this Page, then run Check plan again." Facebook-only plans do not read or need an
 identity. The ad-account Instagram list is no longer read (it was informational only).
+
+
+## ACL-3104 — Feed/Stories pairing by size (2026-12-09)
+
+Owner rule (Issue #2104, answers Q1a–Q4a): a creative file without a `_post`/`_square`/`_story`
+marker gets its role from its pixel size. Ratios (width/height) 1.0 and 0.8 → Feed (post), 9/16 →
+Stories (story), within a relative tolerance of 0.015, the same constants as
+`creator.MAIN_RATIOS` / `VERTICAL_RATIOS` / `RATIO_TOLERANCE` (a test pins them). Any other ratio,
+or an unknown size, gives no role, so the file behaves exactly as before (name-only rule).
+
+- A marker in the name always wins over the size. A marked and an unmarked file can pair.
+- Among several candidates for the wanted role: the same prefix first, then the most pixels,
+  then the larger file in bytes, then the old order (shorter name, alphabetical). This also
+  ranks several marked candidates; a lone candidate costs no size read.
+- `CropPlan.rule` is `size_pair` when at least one role came from a size (`pair` stays for
+  marker-only pairs); RPA telemetry `ad_creative_pair` carries it as `note`.
+- `src/fb_ads_rpa/media_dims.py` reads sizes without a decoder: the first 512 KiB of a
+  PNG/GIF/JPEG, or only the `moov` box (≤ 16 MiB, found by seeking over at most 64 top-level
+  boxes) of an MP4/MOV/M4V. It never raises, caches by (path, size, mtime) up to 16384
+  entries under a lock, and never caches a result cut by a time budget, a locked file or a
+  reader error (those are "unread", not "unknown"). WebP/AVIF/BMP images and
+  webm/mkv/avi/gif videos stay unknown; EXIF orientation is ignored (as in Check plan).
+- Builder `/api/creatives` reads sizes only for files whose creative number and media kind
+  occur twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S = 2.0` s per call (plus one
+  read in flight, the `moov` read is cut in 1 MiB steps). A group with any file not read in time
+  keeps the name-only label for that call (`creative_pairing.UNREAD`), so a partly read group
+  never picks a smaller partner; a later refresh pairs it through the cache. A reader failure
+  only affects that file's story fields; an unexpected error is logged once per type.
+- A marked file whose size cannot be read keeps its marker role and its place: when any
+  candidate's size is unknown, the candidates keep today's order with marked files first (review
+  R1209N). A locked file or a reader error counts as unread (name-only for that call), the same
+  on the robot path.
+- RPA `plan_for_path` reads the same-number files of its folder with no time budget, so the
+  robot's pair can be decided by size even when the builder label was still name-only. The API
+  publish path still re-checks every pair with `creator.pair_problems`.

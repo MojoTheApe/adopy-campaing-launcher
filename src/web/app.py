@@ -4189,6 +4189,7 @@ def api_creatives() -> JSONResponse:
         return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
 
     files = []
+    stats: dict[str, os.stat_result] = {}
     # Directory enumeration identifies file entries without a separate Path.stat
     # per entry. An unreadable size must not abort the whole picker on Windows.
     paths = (Path(folder) / name for folder, _dirs, names in os.walk(root) for name in names)
@@ -4206,12 +4207,16 @@ def api_creatives() -> JSONResponse:
             rel = Path(p.name)
         folder = str(rel.parent) if rel.parent != Path(".") else ""
         try:
-            size = p.stat().st_size
+            st = p.stat()
+            size = st.st_size
         except OSError:
-            size = 0
+            st, size = None, 0
+        rel_path = str(rel).replace("\\", "/")
+        if st is not None:
+            stats[rel_path] = st
         files.append({
             "filename": p.name,
-            "rel_path": str(rel).replace("\\", "/"),
+            "rel_path": rel_path,
             "folder": folder.replace("\\", "/"),
             "type": ftype,
             # Вес виден при выборе, а не через десять минут загрузки. В той же
@@ -4219,33 +4224,92 @@ def api_creatives() -> JSONResponse:
             # они не отличались никак.
             "size_bytes": size,
         })
-    _add_story_labels(files)
+    _add_story_labels(files, root, stats)
     return JSONResponse({"files": files})
 
 
-def _add_story_labels(files: list[dict]) -> None:
+# ACL-3104: reading pixel sizes may add at most this much to one /api/creatives call
+# (plus one read in flight). Files not read in time keep the name-only label; the
+# cache in media_dims fills them in on a later call.
+CREATIVE_SIZE_BUDGET_S = 2.0
+
+
+def _safe_size(path: Path, budget, stat: os.stat_result | None):
+    """The file's size, None when unknown, or `creative_pairing.UNREAD` when the budget left it unread."""
+    try:
+        from src.fb_ads_rpa import creative_pairing, media_dims
+
+        size, complete = media_dims.read_size_ex(path, budget, stat)
+        return size if complete else creative_pairing.UNREAD
+    except Exception:
+        return None
+
+
+def _add_story_labels(files: list[dict], root: Path | None = None,
+                      stats: dict[str, os.stat_result] | None = None) -> None:
     """ACL-1426: what goes on the Vertical (story) card of each file.
 
     Same rules as the robot (`creative_pairing.plan`): the pair is looked up by
     creative number among the files of the same folder. The Builder shows
     `story_label` next to the ad ("Story: 2403_story.mp4" / "Story: same file,
     Original").
+
+    ACL-3104: with `root`, a file without a _post/_story marker gets its role from
+    its pixel size. Sizes are read only for files whose number and media kind occur
+    twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S` per call. A group
+    with a file the budget left unread keeps the name-only result for this call.
+    `root=None` is the name-only rule.
     """
     from src.fb_ads_rpa import creative_pairing
 
     by_folder: dict[str, list[str]] = {}
     for f in files:
         by_folder.setdefault(f.get("folder") or "", []).append(f["filename"])
+    groups: dict[tuple[str, str, str], int] = {}
+    if root is not None:
+        for folder, names in by_folder.items():
+            for n in names:
+                try:
+                    c = creative_pairing.parse(n)
+                except Exception:
+                    continue
+                if c.number:
+                    key = (folder, c.number, c.kind)
+                    groups[key] = groups.get(key, 0) + 1
+    budget = None
+    if root is not None:
+        try:
+            from src.fb_ads_rpa import media_dims
+
+            budget = media_dims.Budget(CREATIVE_SIZE_BUDGET_S)
+        except Exception:
+            root = None
+    memo: dict[str, object] = {}
+    stats = stats or {}
+
+    def size_reader(folder: str):
+        def size_of(name: str):
+            rel = (folder + "/" if folder else "") + name
+            if rel not in memo:
+                memo[rel] = _safe_size(Path(root) / rel, budget, stats.get(rel))
+            return memo[rel]
+        return size_of
+
     for f in files:
         try:
-            plan = creative_pairing.plan(f["filename"], by_folder.get(f.get("folder") or "", []))
+            folder = f.get("folder") or ""
+            size_of = None
+            if root is not None:
+                c = creative_pairing.parse(f["filename"])
+                if c.number and groups.get((folder, c.number, c.kind), 0) >= 2:
+                    size_of = size_reader(folder)
+            plan = creative_pairing.plan(f["filename"], by_folder.get(folder, []), size_of)
             f["story_label"] = plan.builder_label()
             if plan.square_file != f["filename"]:
                 f["square_file"] = plan.square_file
             elif plan.replace_vertical and plan.vertical_file != f["filename"]:
                 # ACL-1774: на пути API это готовая вертикальная пара к квадратному файлу -
                 # конструктор подставляет её в пустое поле Stories / Reels.
-                folder = f.get("folder") or ""
                 f["vertical_partner"] = (folder + "/" if folder else "") + plan.vertical_file
         except Exception:
             f["story_label"] = ""
