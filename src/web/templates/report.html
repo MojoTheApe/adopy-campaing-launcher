@@ -4785,6 +4785,19 @@ function dashRefreshUpdateCheck() {
       .then(function (s) {
         if (!s) return;
         aclLastAttempt(s.last_attempt);
+        // ACL-3145: копия запущена не из своей папки (ярлык в чужой профиль) —
+        // предупреждаем до обновления. Каждая проверка ставит или снимает текст.
+        var rc = s.running_copy;
+        var where = !rc ? '' : rc.kind === 'other_profile' ? 'another Windows profile'
+          : rc.kind === 'custom_location' ? 'outside your own install folder' : '';
+        btn.dataset.copyWarning = where
+          ? 'This ACM is running from ' + rc.running + ', ' + where + '. Your own copy is in ' + rc.own_folder
+            + '. The update installs into your own copy and starts it, and your '
+            + (rc.kind === 'other_profile' ? 'shortcuts will open it from now on.'
+              // Закреплённый ярлык на копию вне Programs\ACL updater не трогает (TASKBAR_TARGET_RE).
+              : 'Start Menu and desktop shortcuts will open it from now on. A taskbar pin to the other copy is not changed.')
+            + ' The other copy is not changed.'
+          : '';
         if (!s.available || !s.supervised) { btn.hidden = true; return; }
         // Выпуски GitHub (установленный ACL.exe) называют версию, git — тег.
         var name = (s.candidate && (s.candidate.version || s.candidate.tag || s.candidate.short)) || '';
@@ -4792,7 +4805,8 @@ function dashRefreshUpdateCheck() {
           return '• ' + f.issue + (f.notes && f.notes.length ? ' — ' + f.notes.join('; ') : '');
         });
         btn.textContent = name && s.channel === 'release' ? 'Update to ' + name : 'Update ACM';
-        btn.title = 'A newer release is available' + (name ? ': ' + name : '')
+        btn.title = (btn.dataset.copyWarning ? btn.dataset.copyWarning + '\n\n' : '')
+          + 'A newer release is available' + (name ? ': ' + name : '')
           + (fixed.length ? '\n\nWhat changed:\n' + fixed.join('\n') : '')
           + '\n\nInstalling takes a few minutes and restarts the dashboard.';
         btn.hidden = false;
@@ -4811,7 +4825,9 @@ function dashRefreshUpdateCheck() {
     if (btn.disabled) return;
     var name = btn.dataset.target || 'the latest release';
     var fixed = btn.dataset.fixed || '';
-    aclConfirm((fixed ? 'What changed:\n' + fixed + '\n\n' : '')
+    var copyWarning = btn.dataset.copyWarning || '';
+    aclConfirm((copyWarning ? copyWarning + '\n\n' : '')
+      + (fixed ? 'What changed:\n' + fixed + '\n\n' : '')
       + 'The dashboard will restart and this page will reload by itself. '
       + 'It takes a few minutes. If the new version does not start, the current one comes back by itself.',
       { title: 'Update ACM to ' + name + '?', okLabel: 'Update' }).then(function (yes) {
@@ -4873,10 +4889,15 @@ function dashRefreshUpdateCheck() {
   // Итог последней установки пишет помощник обновления (ACL-1240). Показываем
   // один раз: ключ — время, когда он закончил.
   function aclLastAttempt(a) {
-    if (!a || !a.finished_at || !a.result || a.result === 'updated' || a.shown_inline) return;
+    if (!a || !a.finished_at || !a.result || (a.result === 'updated' && a.shortcuts !== 'not_repointed') || a.shown_inline) return;
+    // ACL-3145: успешное обновление молчит, если только ярлык не удалось переписать.
+    var shortcutsLeft = a.result === 'updated';
     var key = 'acl-update-seen:' + a.finished_at;
     try { if (localStorage.getItem(key)) return; localStorage.setItem(key, '1'); } catch (e) { /* без памяти — покажем снова */ }
-    aclAlert(a.result === 'rollback_failed'
+    aclAlert(shortcutsLeft
+      ? 'ACM was updated to ' + (a.to || 'the new version') + ', but a shortcut could not be changed. '
+        + 'If a desktop or taskbar icon still opens the old version, unpin it and pin ACM again from the Start Menu.'
+      : a.result === 'rollback_failed'
       ? 'The update failed and ACM could not fully restore the previous version. Open the previous installer or contact support.\n\n' + (a.reason || '')
       : a.result === 'rolled_back'
       ? 'The update to ' + (a.to || 'the new version') + ' did not work, so ACM went back to '

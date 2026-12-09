@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from config.paths import get_local_config_dir, _atomic_write
+from config.paths import classify_running_copy, get_local_config_dir, own_programs_dir, _atomic_write
 from src.web import release_signing
 
 API = "https://api.github.com"
@@ -266,6 +266,19 @@ def last_attempt() -> dict:
     return _read_json(updates_dir() / "last_update.json")
 
 
+def running_copy_payload() -> dict | None:
+    """Where the running ACL.exe is against the user's own install folder (ACL-3145). Never raises.
+
+    Full paths, for the Update dialog only: never cached in check.json, never in /health.
+    """
+    try:
+        copy = classify_running_copy(sys.executable, own_programs_dir())
+        return {"kind": copy.kind, "running": copy.running, "own_folder": copy.own_folder}
+    except Exception:  # noqa: BLE001 - a warning must never break the update offer
+        logging.getLogger(__name__).exception("running copy could not be classified")
+        return None
+
+
 def _check(*, force: bool = False, now: float | None = None) -> dict[str, Any]:
     """Offer the latest release if it is not the running one. Never raises."""
     now = time.time() if now is None else now
@@ -298,11 +311,16 @@ def _check(*, force: bool = False, now: float | None = None) -> dict[str, Any]:
     manifest = parse_release(json.dumps(manifest).encode("utf-8"))
     if not is_newer(manifest["version"], current["version"]):
         return {**base, "note": "ACM is up to date."}
-    return {**base, "available": True, "signature": state.get("signature") or {},
-            "candidate": {"tag": manifest.get("tag", ""), "version": manifest["version"],
-                          "published_at": manifest.get("published_at", "")},
-            "fixed": manifest.get("fixed", []),
-            "note": state.get("error") or f"New version {manifest['version']} is available."}
+    offer = {**base, "available": True, "signature": state.get("signature") or {},
+             "candidate": {"tag": manifest.get("tag", ""), "version": manifest["version"],
+                           "published_at": manifest.get("published_at", "")},
+             "fixed": manifest.get("fixed", []),
+             "note": state.get("error") or f"New version {manifest['version']} is available."}
+    # Только установленный ACL.exe: кнопка предупредит, если он не из своей папки.
+    copy = running_copy_payload() if getattr(sys, "frozen", False) else None
+    if copy:
+        offer["running_copy"] = copy
+    return offer
 
 
 def is_newer(candidate: str, installed: str) -> bool:
