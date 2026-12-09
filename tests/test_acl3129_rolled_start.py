@@ -158,3 +158,40 @@ def test_check_plan_on_the_leftover_says_resume_not_copy(tmp_path):
     assert out.plan["existing_campaign_id"] == first.campaign_id
     assert not any("Will be published as" in w for w in out.warnings), out.warnings
     assert len(_kept(out)) == 1
+
+
+# ── review round: the decision is taken once, and a switch to a copy drops the note ──
+
+def test_the_readback_accepts_the_kept_start_after_the_plan_start_has_come(tmp_path):
+    """The resume is decided at 10:59; the readback runs at 11:01, after the plan start 11:00 has come."""
+    meta = ZoneMeta()
+    first = _stopped_after_the_ad_set(tmp_path, meta, _daily(tmp_path, "2026-10-20T10:00"), _at(9, 0))
+    clock = {"now": _at(10, 59)}
+    creator = _creator(meta, now=_at(10, 59))
+    creator.now = lambda: clock["now"]
+    real_readback = creator._adset_checks
+
+    def checks(*a, **k):
+        if not k.get("note_rolled"):
+            clock["now"] = _at(11, 1)                   # the writes took past the hour
+        return real_readback(*a, **k)
+    creator._adset_checks = checks
+    second = creator.run(_plan(_daily(tmp_path, "2026-10-20T11:00")))
+    assert second.error == "" and second.campaign_id == first.campaign_id, second.error
+    assert clock["now"] == _at(11, 1)
+    assert second.readback["ok"] is True, second.mismatches
+
+
+def test_a_switch_to_a_copy_drops_the_keeps_the_start_note():
+    c = cr.CampaignCreator.__new__(cr.CampaignCreator)
+    c.progress = lambda text: None
+    out = cr.Outcome(campaign_name="C")
+    out.warnings.append("other warning")
+    c._start_move_notes = []
+    c._rolled_start_notes = ["Ad set 'S': keeps the start 10:00 (zone) from the earlier run (the builder now has 11:00)."]
+    c._drain_start_move_notes(out)
+    assert len(_kept(out)) == 1 and any("keeps the start" in st for st in out.steps)
+    c._rolled_kept = {"1": "x"}
+    c._drop_rolled_start_notes(out)
+    assert out.warnings == ["other warning"] and not any("keeps the start" in st for st in out.steps)
+    assert c._rolled_kept == {}

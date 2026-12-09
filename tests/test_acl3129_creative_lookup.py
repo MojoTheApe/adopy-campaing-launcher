@@ -179,6 +179,7 @@ def test_our_earlier_creative_on_page_one_is_reused_in_a_large_account(tmp_path)
     assert second.error == "" and len(second.ad_ids) == 1, second.error
     assert len(_creative_posts(meta)) == posts
     assert any("creative found from a previous run" in s for s in second.steps)
+    assert not any("most recent creatives" in s for s in second.steps)     # something matched: no note
 
 
 def _set_message(spec, text):
@@ -270,3 +271,75 @@ def test_valid_rows_next_to_unreadable_ones_are_kept():
     rows = creator._creative_listing(Plan())
     assert rows == [{"id": "123", "name": "kept"}]
     assert creator._recovery_complete is False
+
+
+def test_a_malformed_readback_after_an_unknown_write_resends_once_and_never_more(tmp_path):
+    """Owner 2026-12-09: a malformed (not failing) readback is "not found": one resend, no third POST."""
+    meta = FakeMeta()
+    meta.fail_next["adcreatives"] = "unsent"
+    original = meta._get
+    real_write = meta.write
+    state = {"posted": False}
+
+    def write(path, params, *a, **k):
+        if path.endswith("/adcreatives"):
+            state["posted"] = True
+        return real_write(path, params, *a, **k)
+    meta.write = write
+    meta._get = lambda path, params: ({"data": None} if path.endswith("/adcreatives") and state["posted"]
+                                      else original(path, params))
+    out, _ = _run(meta, _draft(tmp_path, ads=1))
+    assert out.error == "" and len(out.ad_ids) == 1, out.error
+    assert len(_creative_posts(meta)) == 2
+
+
+@pytest.mark.parametrize("paging", [{"next": "more"}, {"next": "more", "cursors": {"after": ""}},
+                                    {"next": "more", "cursors": "x"}])
+def test_a_next_without_a_usable_cursor_ends_the_listing(tmp_path, paging):
+    meta = FakeMeta()
+    original = meta._get
+    meta._get = lambda path, params: ({"data": [], "paging": dict(paging)} if path.endswith("/adcreatives")
+                                      else original(path, params))
+    out, _ = _run(meta, _draft(tmp_path, ads=1))
+    assert out.error == "" and len(_creative_posts(meta)) == 1
+    assert len(_listing_gets(meta)) == 1
+    assert any("most recent creatives" in s for s in out.steps)
+
+
+def test_a_repeated_cursor_ends_the_listing(tmp_path):
+    meta = FakeMeta()
+    original = meta._get
+    meta._get = lambda path, params: ({"data": [], "paging": {"next": "more", "cursors": {"after": "100"}}}
+                                      if path.endswith("/adcreatives") else original(path, params))
+    out, _ = _run(meta, _draft(tmp_path, ads=1))
+    assert out.error == "" and len(_creative_posts(meta)) == 1
+    assert len(_listing_gets(meta)) == 2
+
+
+def test_one_failed_listing_is_read_again_for_the_next_ad_not_cached(tmp_path):
+    """A transient error on page 1 is not cached for the campaign: the next ad reads the listing again."""
+    meta = FakeMeta()
+    draft = _draft(tmp_path, ads=2)
+    meta.fail_next["ads"] = "unsent_stuck"              # both creatives written, no ad
+    first, _ = _run(meta, draft)
+    assert first.stop_kind == "unknown"
+    plan = cr.plan_from_draft(draft)
+    before = len(_ours(meta, plan))
+    _drop_creative_receipts(meta)
+    original = meta._get
+    state = {"failed": False}
+
+    def get(path, params):
+        if path.endswith("/adcreatives") and not state["failed"]:
+            state["failed"] = True
+            return copy.deepcopy(GRAPH_ERROR)
+        return original(path, params)
+    meta._get = get
+    gets = len(_listing_gets(meta))
+    second, _ = _run(meta, draft)
+    assert second.error == "" and len(second.ad_ids) == 2, second.error
+    # ad 1: listing failed -> one duplicate; ad 2 (never written before) lists again instead of using a cached []
+    assert len(_ours(meta, plan)) == before + 2
+    assert len(_listing_gets(meta)) - gets == 2
+    told = [s for s in second.steps if "most recent creatives" in s]
+    assert len(told) <= 1 and all("error" in s for s in told)
