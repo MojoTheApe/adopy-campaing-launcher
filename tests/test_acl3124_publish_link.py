@@ -161,3 +161,21 @@ def test_readback_accepts_the_link_with_encoded_braces(tmp_path):
     meta3.mutate_ads["creative.object_story_spec.link_data.link"] = BARE
     out3, _ = _run(meta3, _with_link(tmp_path, FULL, ads=1))
     assert [c["ok"] for c in out3.readback["checks"] if c["field"] == "link"] == [False]
+
+
+# ───────────────────────── B7: the form -> draft path (both backends) ─────────────────────────
+
+def test_build_draft_gives_the_full_keitaro_link():
+    from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
+    from src.web import app as web
+
+    fields = {"country": "Mexico", "account_label": "Acc", "tracking_link": BARE, "camp_count": "1",
+              "camp_0_name": "MX_test", "camp_0_ad_count": "1", "camp_0_budget": "20",
+              "camp_0_ad_0_creative_file": "a.png", "camp_0_ad_0_copy": "T1"}
+    country, label, slots = web._parse_build_upload_form(fields)
+    [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
+    assert draft.link == FULL
+    fields["tracking_link"] = "https://example.invalid/l?x=1"
+    country, label, slots = web._parse_build_upload_form(fields)
+    [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
+    assert draft.link == "https://example.invalid/l?x=1"

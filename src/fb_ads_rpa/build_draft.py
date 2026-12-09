@@ -5,6 +5,8 @@ import re
 from collections import OrderedDict
 from typing import Any
 
+from src.keitaro import fb_query as _fq
+
 
 def _parse_age(age: str) -> tuple[int, int]:
     raw = (age or "35").strip()
@@ -189,7 +191,8 @@ def slots_to_campaign_drafts(
                 pixel_id=(first.get("pixel_id") or "").strip(),
             ))
 
-        tracking_link = (first_campaign.get("tracking_link") or "").strip()
+        # ACL-3124: a Keitaro link gets the Facebook query here too (the RPA backend publishes d.link as it is).
+        tracking_link = _fq.with_fb_query((first_campaign.get("tracking_link") or "").strip())
         # Preserve explicit emptiness; only omitted fields use legacy defaults.
         language = (first_campaign.get("language") or "").strip()
         draft = CampaignDraft(
