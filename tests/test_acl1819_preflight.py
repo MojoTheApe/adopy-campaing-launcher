@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 from src.fb_api import creator as cr  # noqa: E402
 from src.fb_api import graph as g  # noqa: E402
 from src.fb_api import preflight_rules as pf  # noqa: E402
+from src.keitaro.fb_query import FB_PAIRS, FB_QUERY, TRACKER_RE  # noqa: E402
 from tests.test_acl1761_api_create import ACT, _draft  # noqa: E402
 from tests.test_acl1761_plan_check import _read_session  # noqa: E402
 from tests.test_acl1775_instant_forms import ARCHIVED, FORM, FormMeta  # noqa: E402
@@ -134,6 +135,16 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     "tracking_ok": (_with(), "link_tracking", "ok", []),
     "tracking_missing": (_with(link="https://track.example.com/c"), "link_tracking", "warning", []),
     "tracking_unknown_when_link_broken": (_with(link="nope"), "link_tracking", "unknown", []),
+    # ACL-3124: a Keitaro link is fixed by publish (ok); foreign adset_id / ad_id cannot be fixed (error).
+    "keitaro_bare": (_with(link="https://tkr.example.com/AbC"), "link_tracking", "ok", []),
+    "keitaro_partial": (_with(link="https://tkr.example.com/AbC?utm_source=x&adset_id={{adset.id}}"),
+                        "link_tracking", "ok", []),
+    "keitaro_empty_values": (_with(link="https://tkr.example.com/AbC/?adset_id=&ad_id=#f"), "link_tracking", "ok", []),
+    "keitaro_full": (_with(link="https://tkr.example.com/AbC?" + FB_QUERY), "link_tracking", "ok", []),
+    "keitaro_foreign_adset": (_with(link="https://tkr.example.com/AbC?adset_id=1"), "link_tracking", "error", []),
+    "keitaro_foreign_ad": (_with(link="https://TKR.example.com/AbC?" + FB_QUERY.replace("ad_id={{ad.id}}", "ad_id=7")),
+                           "link_tracking", "error", []),
+    "keitaro_two_segments_is_not_keitaro": (_with(link="https://tkr.example.com/a/b"), "link_tracking", "warning", []),
     "media_ok": (_with(), "media_chosen", "ok", []),
     "media_missing": (_with(ads=_ad(1, file="")), "media_chosen", "error", [2]),
     # ACL-1774: до 5 текстов и вертикальный файл только рядом с основным.
@@ -354,6 +365,31 @@ def test_every_client_rule_has_an_ok_a_bad_fixture():
         assert "ok" in covered[r["id"]], r["id"]
         worst = "warning" if r["severity"] == pf.WARNING else "error"
         assert worst in covered[r["id"]], (r["id"], covered[r["id"]])
+
+
+def test_link_tracking_is_an_error_rule_and_the_page_gets_the_query():
+    """ACL-3124: the worst verdict is ERROR (foreign adset_id / ad_id on a Keitaro link)."""
+    assert pf.RULE_BY_ID["link_tracking"]["severity"] == pf.ERROR
+    consts = pf.export_rules()["consts"]
+    assert consts["fb_query"] == FB_QUERY
+    assert consts["fb_pairs"] == [list(p) for p in FB_PAIRS]
+    assert consts["tracker_re"] == TRACKER_RE
+    err = [v for v in pf.evaluate_client(CLIENT_CASES["keitaro_foreign_adset"][0]) if v["rule"] == "link_tracking"]
+    assert err[0]["detail"] == "this Keitaro link has another adset_id or ad_id"
+    assert "adset_id={{adset.id}} and ad_id={{ad.id}}" in pf.RULE_BY_ID["link_tracking"]["hint"]
+
+
+def test_the_page_adds_the_facebook_query_like_python():
+    """ACL-3124: the page's fbQuery mirror gives the same string as fb_query.with_fb_query."""
+    from src.keitaro import fb_query as fq
+    base = "https://tkr.example.com/AbC123"
+    links = [base, base + "/", base + "?", base + "?utm_source=x&adset_id={{adset.id}}", base + "?adset_id=&ad_id",
+             base + "?adset_id=123", base + "?a=1&&b=2", base + "#f", base + "?a=1#f", base + "?ADSET_ID=1",
+             base + "?" + FB_QUERY, "HTTPS://TKR.example.com/a", "https://tkr.example.com:8443/a",
+             "https://fb.me/", "https://example.com/x?a=1", "https://tkr.example.com/a/b", "http://tkr.example.com/a",
+             "https://xtkr.example.com/a", "https://tkr.example.com/a b", ""]
+    js = _harness("--fbquery", links)["links"]
+    assert js == [[fq.with_fb_query(u), fq.has_fb_macros(u), fq.is_keitaro_link(u)] for u in links]
 
 
 def test_python_and_the_page_give_the_same_client_verdicts():

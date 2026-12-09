@@ -24,6 +24,46 @@
       ]
     },
     "default_objective": "leads",
+    "fb_pairs": [
+      [
+        "utm_source",
+        "{{site_source_name}}"
+      ],
+      [
+        "fbclid",
+        "{fbclid}"
+      ],
+      [
+        "utm_placement",
+        "{{placement}}"
+      ],
+      [
+        "campaign_id",
+        "{{campaign.id}}"
+      ],
+      [
+        "adset_id",
+        "{{adset.id}}"
+      ],
+      [
+        "ad_id",
+        "{{ad.id}}"
+      ],
+      [
+        "adset_name",
+        "{{adset.name}}"
+      ],
+      [
+        "ad_name",
+        "{{ad.name}}"
+      ],
+      [
+        "utm_campaign",
+        "{{campaign.name}}"
+      ]
+    ],
+    "fb_query": "utm_source={{site_source_name}}&fbclid={fbclid}&utm_placement={{placement}}&campaign_id={{campaign.id}}&adset_id={{adset.id}}&ad_id={{ad.id}}&adset_name={{adset.name}}&ad_name={{ad.name}}&utm_campaign={{campaign.name}}",
+    "keitaro_no_macros": "this Keitaro link has another adset_id or ad_id",
     "lifetime_text": {
       "budget_min": {
         "hint": "raise the lifetime budget to Meta's minimum for the account currency times the number of days",
@@ -96,7 +136,8 @@
     "start_move_margin_min": 5,
     "start_move_step_min": 15,
     "start_re": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$",
-    "track_re": "\\?[^#\\s]*[^=&#\\s]="
+    "track_re": "\\?[^#\\s]*[^=&#\\s]=",
+    "tracker_re": "^https://tkr\\.[^\\s/?#:]+(:\\d+)?/[^\\s/?#]+/?([?#]\\S*)?$"
   },
   "rules": [
     {
@@ -329,10 +370,10 @@
         "level": "campaign",
         "sel": "input[name=\"tracking_link\"]"
       },
-      "hint": "the link has no ?key=value parameters: clicks may not be attributed",
+      "hint": "a Keitaro link needs adset_id={{adset.id}} and ad_id={{ad.id}}; other links: no ?key=value parameters, clicks may not be attributed",
       "id": "link_tracking",
       "label": "Tracking parameters in the link",
-      "severity": "warning",
+      "severity": "error",
       "side": "client",
       "topic": "destination",
       "unit": "campaign"

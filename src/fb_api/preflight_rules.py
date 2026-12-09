@@ -44,6 +44,7 @@ AGE_MIN, AGE_MAX = 18, 65
 #: `write_policy` (CTA_WEBSITE / CTA_FORM): тот же набор разрешает и политика записи.
 #: Ключ `<цель>_instant_form` - список для лид-формы.
 from src.fb_api import write_policy as _wp  # noqa: E402
+from src.keitaro import fb_query as _fq  # noqa: E402
 
 ALLOWED_CTA = {
     "leads": _wp.CTA_WEBSITE,
@@ -112,6 +113,8 @@ VERTICAL_MAX_RATIO = 0.6
 
 _LINK_RE = r"^https://[^\s/?#:]+\.[^\s/?#:]+(:\d+)?([/?#]\S*)?$"
 _TRACK_RE = r"\?[^#\s]*[^=&#\s]="
+#: ACL-3124: detail of the link_tracking ERROR (same text on the page).
+KEITARO_NO_MACROS = "this Keitaro link has another adset_id or ad_id"
 
 JSON_PATH = Path(__file__).with_name("preflight_rules.json")
 
@@ -237,8 +240,9 @@ RULES: list[dict[str, Any]] = [
        sel=".cb-targeting-search", level="adset"),
     _r("link_https", "Link https://", ERROR, "client", "enter the website URL, starting with https://",
        sel='input[name="tracking_link"]', level="campaign", applies="website"),
-    _r("link_tracking", "Tracking parameters in the link", WARNING, "client",
-       "the link has no ?key=value parameters: clicks may not be attributed",
+    _r("link_tracking", "Tracking parameters in the link", ERROR, "client",
+       "a Keitaro link needs adset_id={{adset.id}} and ad_id={{ad.id}}; other links: no ?key=value parameters,"
+       " clicks may not be attributed",
        sel='input[name="tracking_link"]', level="campaign", applies="website"),
     _r("media_chosen", "Media chosen", ERROR, "client", "choose a file in each ad",
        sel=".cb-creative-search", level="ad", unit="ad"),
@@ -331,6 +335,9 @@ def export_rules() -> dict[str, Any]:
         "consts": {"max_headline": MAX_HEADLINE, "max_primary_visible": MAX_PRIMARY_VISIBLE,
                    "age_min": AGE_MIN, "age_max": AGE_MAX, "allowed_cta": {k: list(v) for k, v in ALLOWED_CTA.items()},
                    "default_objective": DEFAULT_OBJECTIVE, "link_re": _LINK_RE, "track_re": _TRACK_RE,
+                   # ACL-3124: the Facebook query a Keitaro link must carry (publish adds the missing pairs).
+                   "fb_query": _fq.FB_QUERY, "fb_pairs": [list(p) for p in _fq.FB_PAIRS],
+                   "tracker_re": _fq.TRACKER_RE, "keitaro_no_macros": KEITARO_NO_MACROS,
                    "os_min_re": _OS_MIN_RE, "os_versions": {k: list(v) for k, v in _wp.OS_VERSIONS.items()},
                    "start_re": _START_RE, "max_texts": MAX_TEXTS,
                    # ACL-1443: подписи правил бюджета при lifetime (страница подставляет их вместо daily).
@@ -585,6 +592,10 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
         elif rid == "link_tracking":
             if not link_ok:
                 out.append(_v(rid, UNKNOWN, "no_valid_link"))
+            elif _fq.is_keitaro_link(link):
+                # ACL-3124: publish adds the missing pairs itself; only a foreign adset_id / ad_id blocks.
+                fixed = _fq.with_fb_query(link)
+                out.append(_v(rid, OK) if _fq.has_fb_macros(fixed) else _v(rid, ERROR, KEITARO_NO_MACROS))
             else:
                 out.append(_v(rid, OK if re.search(_TRACK_RE, link) else WARNING))
         elif rid == "media_chosen":
