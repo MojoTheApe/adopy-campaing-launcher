@@ -52,13 +52,14 @@ def test_a_creative_left_without_its_ad_is_reused_not_duplicated(tmp_path):
     assert any("creative found from a previous run" in s for s in second.steps)
 
 
-def test_creative_lookup_reads_at_most_the_page_cap(tmp_path):
+def test_creative_lookup_reads_at_most_the_page_cap_and_publish_goes_on(tmp_path):
+    """ACL-3129 (owner 2026-12-09): a large account is read only up to the cap, and that never stops Publish."""
     meta = FakeMeta()
     for i in range(500):
         meta._new("creative", name=f"someone else's {i}")
     out, _ = _run(meta, _draft(tmp_path, ads=1))
-    assert out.stop_kind == "creative_unknown"
-    assert not any(p.endswith("/adcreatives") for p, _ in meta.posts)
+    assert out.error == "" and out.stop_kind != "creative_unknown", out.error
+    assert len([p for p, _ in meta.posts if p.endswith("/adcreatives")]) == 1
     assert len([p for p, _ in meta.gets if p.endswith("/adcreatives")]) == cr.CREATIVE_LOOKUP_PAGES
 
 

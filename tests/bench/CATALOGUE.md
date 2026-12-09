@@ -65,7 +65,7 @@ Robot: CampaignCreator creative receipts (ACL-2231)
 
 | Layout | Seen live | Fixture · fragment | Test | Expected | Status |
 | --- | --- | --- | --- | --- | --- |
-| Created creative retains old ACL metadata and a Meta date/hash suffix | manually anonymized Graph response shape 2026-10-27; IDs/copy/media replaced | `acl2231_retained_creative_label.json` | `tests/test_acl2231_creative_recovery.py` | Reuse requires verified account and full material; changed content, unknown dispatch, incomplete reads and ambiguous candidates never authorize another creative POST | pass |
+| Created creative retains old ACL metadata and a Meta date/hash suffix | manually anonymized Graph response shape 2026-10-27; IDs/copy/media replaced | `acl2231_retained_creative_label.json` | `tests/test_acl2231_creative_recovery.py` | Reuse requires verified account and full material; changed content and ambiguous candidates are never adopted; incomplete reads go ahead with a new creative (owner 2026-12-09, ACL-3129) | pass |
 
 ## Graph creative video identity readback
 
