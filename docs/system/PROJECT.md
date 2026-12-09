@@ -522,7 +522,8 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
 - `src/fb_ads_rpa/media_dims.py` reads sizes without a decoder: the first 512 KiB of a
   PNG/GIF/JPEG, or only the `moov` box (≤ 16 MiB, found by seeking over at most 64 top-level
   boxes) of an MP4/MOV/M4V. It never raises, caches by (path, size, mtime) up to 16384
-  entries under a lock, and never caches a result cut by a time budget or a locked file. WebP/AVIF/BMP images and
+  entries under a lock, and never caches a result cut by a time budget, a locked file or a
+  reader error (those are "unread", not "unknown"). WebP/AVIF/BMP images and
   webm/mkv/avi/gif videos stay unknown; EXIF orientation is ignored (as in Check plan).
 - Builder `/api/creatives` reads sizes only for files whose creative number and media kind
   occur twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S = 2.0` s per call (plus one
@@ -530,8 +531,10 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
   keeps the name-only label for that call (`creative_pairing.UNREAD`), so a partly read group
   never picks a smaller partner; a later refresh pairs it through the cache. A reader failure
   only affects that file's story fields; an unexpected error is logged once per type.
-- An unknown size (not a budget cut) ranks as 0 pixels, so a `_story` file whose size cannot be
-  read loses to a readable unmarked 9:16 file of the same prefix (Q3a: one rule for all).
+- A marked file whose size cannot be read keeps its marker role and its place: when any
+  candidate's size is unknown, the candidates keep today's order with marked files first (review
+  R1209N). A locked file or a reader error counts as unread (name-only for that call), the same
+  on the robot path.
 - RPA `plan_for_path` reads the same-number files of its folder with no time budget, so the
   robot's pair can be decided by size even when the builder label was still name-only. The API
   publish path still re-checks every pair with `creator.pair_problems`.

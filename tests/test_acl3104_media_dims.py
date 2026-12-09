@@ -190,7 +190,7 @@ def test_moov_read_is_budgeted_in_chunks(tmp_path, monkeypatch):
 def test_read_size_ex_reports_budget_cuts(tmp_path):
     p = _write(tmp_path, "4_es_2403_b.png", png(1080, 1920))
     assert media_dims.read_size_ex(p, media_dims.Budget(0)) == (None, False)
-    assert media_dims.read_size_ex(tmp_path / "missing.png") == (None, True)
+    assert media_dims.read_size_ex(tmp_path / "missing.png") == (None, False)   # an OSError: unread
     size, complete = media_dims.read_size_ex(p)
     assert complete and size[:2] == (1080, 1920)
     assert media_dims.read_size_ex(p, media_dims.Budget(0)) == (size, True)   # cached
@@ -223,3 +223,31 @@ def test_unexpected_error_is_logged_once(tmp_path, monkeypatch, caplog):
         assert media_dims.read_size(q) is None
     hits = [r for r in caplog.records if "media size reader failed" in r.getMessage()]
     assert len(hits) == 1 and "AttributeError" in hits[0].getMessage()
+
+
+def test_moov_over_the_cap_is_not_read(tmp_path, monkeypatch):
+    """T1: a real moov larger than MOOV_MAX_BYTES is skipped (the cap check itself)."""
+    p = _write(tmp_path, "4_es_2403_b.mp4", mp4(1080, 1920))
+    monkeypatch.setattr(media_dims, "MOOV_MAX_BYTES", 64)
+    assert media_dims.read_size_ex(p) == (None, True)
+    media_dims.clear_cache()
+    monkeypatch.setattr(media_dims, "MOOV_MAX_BYTES", 16 * 1024 * 1024)
+    assert media_dims.read_size(p)[:2] == (1080, 1920)
+
+
+def test_os_errors_and_bugs_are_unread(tmp_path, monkeypatch):
+    """F2: a locked file or a reader bug is "unread" (complete=False), never a known unknown."""
+    p = _write(tmp_path, "4_es_2403_a.png", png(1080, 1080))
+
+    def locked(*a, **kw):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(media_dims, "_read_uncached", locked)
+    assert media_dims.read_size_ex(p) == (None, False)
+    monkeypatch.setattr(media_dims, "_LOGGED", set())
+
+    def bug(*a, **kw):
+        raise AttributeError("moved")
+
+    monkeypatch.setattr(media_dims, "_read_uncached", bug)
+    assert media_dims.read_size_ex(p) == (None, False)

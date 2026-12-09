@@ -33,6 +33,10 @@ Size roles (ACL-3104, owner 2026-12-07, answers Q1a-Q4a 2026-12-09, Issue #2104)
 * When several siblings fit the wanted role: the same prefix first, then the most
   pixels, then the heavier file, then today's order (shorter name, alphabetical).
   This applies to marked siblings too, but a lone candidate costs no size read.
+  If a candidate's size cannot be read (only a marked file can be a candidate
+  without a size), the candidates keep today's order with marked files first.
+* A file a reader could not read (time budget, locked file, reader error) is
+  UNREAD: that `plan` call falls back to the name-only rule.
 * `plan` reads sizes only through its optional `size_of` argument, and only for
   files that share the chosen file's number and media kind. Without `size_of` it is
   exactly the name-only rule above. A pair in which at least one role came from a
@@ -43,6 +47,7 @@ the sizes of same-number files there (`media_dims.read_size`).
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -157,15 +162,16 @@ def role_from_size(size) -> str:
 
 
 def _memo(size_of: Callable[[str], object]) -> Callable[[str], object]:
-    """Each name is read at most once per `plan` call; a failing reader means "unknown"."""
+    """Each name is read at most once per `plan` call; a failing reader means UNREAD."""
     seen: dict[str, object] = {}
 
     def read(name: str):
         if name not in seen:
             try:
                 seen[name] = size_of(name)
-            except Exception:
-                seen[name] = None
+            except Exception as exc:
+                _log_once(exc)
+                seen[name] = UNREAD
         value = seen[name]
         if value is UNREAD:
             read.unread = True
@@ -174,6 +180,17 @@ def _memo(size_of: Callable[[str], object]) -> Callable[[str], object]:
 
     read.unread = False
     return read
+
+
+_LOGGED: set[str] = set()
+
+
+def _log_once(exc: BaseException) -> None:
+    name = type(exc).__name__
+    if name not in _LOGGED:
+        _LOGGED.add(name)
+        logging.getLogger(__name__).warning(
+            "ACL-3104 size reader failed (%s: %s); pairing by name", name, exc, exc_info=True)
 
 
 def _pixels_bytes(size) -> tuple[int, int]:
@@ -235,7 +252,17 @@ def plan(chosen_name: str, available: Iterable[str],
         pixels, size_bytes = _pixels_bytes(read(s.name))
         return (s.prefix != me.prefix, -pixels, -size_bytes, len(s.name), s.name.lower())
 
-    best = cands[0] if len(cands) == 1 else min(cands, key=rank)
+    def today(s: CreativeName) -> tuple:
+        # Marked files first, then today's order: a marked file whose size cannot be
+        # read keeps its place instead of ranking as 0 px (review R1209N F1).
+        return (s.prefix != me.prefix, not s.marker, len(s.name), s.name.lower())
+
+    if len(cands) == 1:
+        best = cands[0]
+    elif any(_pixels_bytes(read(s.name))[0] == 0 for s in cands):
+        best = min(cands, key=today)
+    else:
+        best = min(cands, key=rank)
     if read.unread:
         # A file the budget left unread could change the roles or the ranking: the
         # builder shows the name-only result until a later call has read it.
@@ -259,4 +286,8 @@ def plan_for_path(creative_path: str) -> CropPlan:
         names = [n for n in os.listdir(p.parent) if (p.parent / n).is_file()]
     except OSError:
         names = []
-    return plan(p.name, names, size_of=lambda n: media_dims.read_size(p.parent / n))
+    def size_of(name: str):
+        size, complete = media_dims.read_size_ex(p.parent / name)
+        return size if complete else UNREAD     # a locked file or a reader bug: name-only
+
+    return plan(p.name, names, size_of=size_of)

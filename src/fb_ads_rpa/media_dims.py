@@ -158,7 +158,9 @@ def _read_uncached(path: str, size_bytes: int, budget: Budget | None) -> tuple[M
 
 def read_size_ex(path, budget: Budget | None = None,
                  stat: os.stat_result | None = None) -> tuple[MediaSize | None, bool]:
-    """`read_size` plus `complete`: False when the budget left the file unread or cut its read.
+    """`read_size` plus `complete`: False when the file was not read to the end (the budget,
+    an OSError such as a locked file, or a reader bug); True for a size or a finished
+    "unknown" (unsupported kind, malformed header, not a regular file).
 
     The builder uses `complete` so that a file it had no time to read never decides a pair.
     """
@@ -178,7 +180,7 @@ def read_size_ex(path, budget: Budget | None = None,
         try:
             size, complete = _read_uncached(p, st.st_size, budget)
         except OSError:
-            return None, True            # locked or gone: not cached, the next call tries again
+            return None, False           # locked or gone: unread, not cached, the next call tries again
         except (struct.error, ValueError, IndexError, TypeError):
             size, complete = None, True  # a malformed header: cached as unknown
         if complete:
@@ -189,10 +191,10 @@ def read_size_ex(path, budget: Budget | None = None,
                 _CACHE[key] = size
         return size, complete
     except OSError:
-        return None, True
-    except Exception as exc:  # a bug must not break pairing, but it is logged
+        return None, False
+    except Exception as exc:  # a bug must not break pairing, but it is logged; unread, not "unknown"
         _log_once(exc)
-        return None, True
+        return None, False
 
 
 def read_size(path, budget: Budget | None = None, stat: os.stat_result | None = None) -> MediaSize | None:

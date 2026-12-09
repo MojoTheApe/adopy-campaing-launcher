@@ -177,5 +177,7 @@ def test_builder_and_robot_agree(tmp_path, monkeypatch):
         f = files[rel]
         assert f["story_label"] == robot.builder_label(), rel
         assert f.get("square_file", robot.square_file) == robot.square_file, rel
-        if "vertical_partner" in f:
+        has_partner = robot.replace_vertical and robot.square_file == f["filename"]
+        assert ("vertical_partner" in f) == has_partner, rel
+        if has_partner:
             assert f["vertical_partner"] == "es/" + robot.vertical_file, rel
