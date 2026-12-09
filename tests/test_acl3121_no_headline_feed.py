@@ -264,31 +264,36 @@ def test_one_group_placements_still_send_first_texts_without_a_feed(tmp_path):
     assert any("only Feed or only Stories / Reels placements" in w for w in out.warnings), out.warnings
 
 
-def test_a_rerun_reuses_the_no_headline_creative(tmp_path):
+CASES = {"two_files": owner_case, "one_file": multi_ad_case}
+
+
+@pytest.mark.parametrize("shape", sorted(CASES))
+def test_a_rerun_reuses_the_no_headline_creative(tmp_path, shape):
     """FM6: the readback and reuse treat the lone empty headline as equal; Publish again creates nothing."""
     meta = FakeMeta()
     meta.next_id = 100000
-    first, _ = _run(meta, owner_case(tmp_path))
+    first, _ = _run(meta, CASES[shape](tmp_path))
     assert first.error == "" and first.readback["ok"], first.mismatches
     n_posts = len(meta.posts)
-    second, client = _run(meta, owner_case(tmp_path))
+    second, client = _run(meta, CASES[shape](tmp_path))
     assert second.error == "" and second.created == {}
     assert len(meta.posts) == n_posts and client.writes == 0
 
 
+@pytest.mark.parametrize("shape", sorted(CASES))
 @pytest.mark.parametrize("read_back", ["blank", "missing"])
-def test_meta_reading_the_empty_headline_back_differently_still_matches(tmp_path, read_back):
+def test_meta_reading_the_empty_headline_back_differently_still_matches(tmp_path, read_back, shape):
     """FM6 extra: Meta may read the lone "" back as " " (ACL-2290) or drop `titles`; that is not a mismatch."""
     meta = FakeMeta()
     meta.next_id = 100000
-    out, _ = _run(meta, owner_case(tmp_path))
+    out, _ = _run(meta, CASES[shape](tmp_path))
     assert out.error == ""
     feed, = _feed_creatives(meta)
     if read_back == "blank":
         feed["asset_feed_spec"]["titles"] = [{"text": " ", "adlabels": [{"name": T_MAIN}, {"name": T_VERT}]}]
     else:
         feed["asset_feed_spec"].pop("titles")
-    again, _ = _run(meta, owner_case(tmp_path))
+    again, _ = _run(meta, CASES[shape](tmp_path))
     assert again.error == "", again.error
     assert again.readback["ok"], again.mismatches
     assert len(_feed_creatives(meta)) == 1, "no duplicate creative"
@@ -477,3 +482,44 @@ def test_other_stops_keep_their_lines():
     caught.value.stage = pe.stage_of("ad 3")
     line = pe.classify(caught.value, ctx={"pixel": "222"}).line()
     assert line.startswith("Meta: pixel 222 is no longer available"), line
+
+
+def _creative_refusal(**over):
+    from src.fb_api import graph as g
+    from tests.test_acl2814_definite_refusal import _client
+    c = _client(_refusal(**over))
+    with pytest.raises((g.GraphError, g.GraphStop)) as caught:
+        c.post(f"/{ACT}/adcreatives", {"name": "x"})
+    from src.fb_api import plain_errors as pe
+    caught.value.stage = pe.stage_of("ad 3: creative")
+    return caught.value
+
+
+def test_mapped_codes_keep_their_own_key_at_the_creative_stage():
+    """A Meta code with its own class (policy 368, targeting_merged) wins over the new ad line."""
+    from src.fb_api import plain_errors as pe
+    assert pe.classify(_creative_refusal(code=368, sub=1)).key == "policy_block"
+    assert pe.classify(_creative_refusal(sub=1870226)).key == "targeting_merged"
+
+
+def test_meta_words_are_scrubbed_in_the_ad_line():
+    from src.fb_api import plain_errors as pe
+    token = "EAAB" + "x" * 40
+    f = pe.classify(_creative_refusal(error_user_msg=f"see https://example.invalid/x?access_token={token}"))
+    assert f.key == "meta_ad_refusal" and token not in f.short and token not in f.line()
+
+
+def test_a_refusal_without_is_transient_keeps_the_catalog_line():
+    """Meta did not say the refusal is definite: no Meta words are promoted, the catalog line stays."""
+    from src.fb_api import plain_errors as pe
+    exc = _creative_refusal()
+    exc.details.pop("is_transient", None)
+    assert pe.classify(exc).key == "catalog"
+
+
+def test_a_class_named_by_metas_text_keeps_its_line_at_the_creative_stage():
+    """FM4: an unknown code whose text names an account-level class keeps that class, not the ad line."""
+    from src.fb_api import plain_errors as pe
+    exc = _creative_refusal(code=3999, sub=999999, message="The ad account is not active")
+    assert pe.classify(exc).key == "account_blocked"
+    assert pe.classify(_creative_refusal(code=3999, sub=999999)).key == "meta_ad_refusal"

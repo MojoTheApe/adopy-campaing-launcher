@@ -278,6 +278,8 @@ def _ad_write_refusal(exc: BaseException | None, stage: str, sub: Any, details: 
         return None
     code = getattr(exc, "code", None)
     x = _catalog.explain(code if isinstance(code, int) else None, sub, str(exc))
+    if not x.known and _by_text(str(exc), {}):
+        return None  # FM4: a class named by Meta's text (account blocked, form, Page...) keeps its own line
     nxt = x.action_en if x.known and x.action_en else "Fix it in the draft, then Publish again."
     return Failure("meta_ad_refusal", f"Ad {m.group(1)}: Meta: {said}", nxt, details=details, stage=stage)
 
