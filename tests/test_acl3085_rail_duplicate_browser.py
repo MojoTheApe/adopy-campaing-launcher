@@ -147,7 +147,9 @@ def test_duplicating_again_and_duplicating_a_copy_continue_the_family(page):
     assert not any("copy 1 copy" in n for n in _names(page))
 
 
-def test_editing_the_copy_targeting_rebuilds_the_name_and_keeps_the_counter(page):
+def test_editing_the_copy_targeting_rebuilds_the_name_and_drops_the_counter(page):
+    # ACL-3150 (владелец, 2026-12-09): копия с другим таргетингом - уже не копия, номер снимается
+    # (раньше, ACL-3085 Q1, номер оставался).
     _seed(page)
     base = _names(page)[0]
     _card_dup(page)
@@ -155,8 +157,7 @@ def test_editing_the_copy_targeting_rebuilds_the_name_and_keeps_the_counter(page
       const t = s.querySelector('.cb-targeting-search'); t.value = 'Zebra'; cbUpdateName(s); }""")
     names = _names(page)
     assert names[0] == base, "оригинал поменялся"
-    assert "Zebra" in names[1] and names[1].endswith(" copy 1"), names
-    assert names[1] != base + " copy 1"
+    assert "Zebra" in names[1] and " copy " not in names[1], names
 
 
 def test_own_name_gets_the_counter_too(page):
@@ -495,7 +496,8 @@ def test_rail_duplicate_is_saved_to_drafts_and_survives_reload(make):
     assert p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-copy-n')).map(i => i.value)") == ["", "1"]
     renamed = p.evaluate("""() => { const s = document.querySelectorAll('.cb-slot')[1];
       s.querySelector('.cb-targeting-search').value = 'Zebra'; cbUpdateName(s); return s.querySelector('.cb-name-hidden').value; }""")
-    assert "Zebra" in renamed and renamed.endswith(" copy 1"), renamed
+    # ACL-3150: другой таргетинг у копии снимает номер (имя больше не повторяет оригинал).
+    assert "Zebra" in renamed and " copy " not in renamed, renamed
 
 
 def test_rail_duplicate_works_after_lazy_hydration(make):
