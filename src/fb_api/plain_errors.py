@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from src.fb_api import error_catalog as _catalog
 from src.fb_api import mlx_session as _mlx
@@ -106,8 +107,14 @@ class Failure:
         return f"{self.short}{self.sep}{self.next_step}" if self.next_step else self.short
 
     def text(self) -> str:
-        """The line plus the "Left in Meta" sentence: what the panel prints."""
-        return ". ".join([self.line(), *self.left]).strip() if self.left else self.line()
+        """The line plus the "Left in Meta" sentence: what the panel prints.
+
+        ACL-3130: a part that already ends with "." is not given a second one by the join.
+        """
+        if not self.left:
+            return self.line()
+        parts = [self.line(), *self.left]
+        return ". ".join([p.strip().rstrip(".") for p in parts[:-1]] + [parts[-1].strip()]).strip()
 
     def as_dict(self) -> dict:
         return {"key": self.key, "short": self.short, "next": self.next_step, "line": self.line(),
@@ -265,10 +272,54 @@ def _meta_words(exc: BaseException | None) -> str:
     return " — ".join(parts)
 
 
-def _ad_write_refusal(exc: BaseException | None, stage: str, sub: Any, details: dict) -> "Failure | None":
+#: ACL-3130: Meta's "blocked content" check (the link's domain, usually): its subcode, or its words in the message
+#: for a sibling subcode. Only matched on a definite refusal at the ad write (`_ad_write_refusal`).
+BLOCKED_CONTENT_SUBCODES = {1885260}
+_BLOCKED_CONTENT_TEXT = re.compile(r"blocked by our security systems", re.I)
+#: The part ACL-3130 adds to the ad line: what ACL sent is the tracker link, not the landing behind it.
+_LINK_NOTE = " — link {link} (domain {host}; the tracker link, the landing it opens may be the flagged one)"
+
+
+def _blocked_content(exc: BaseException | None, sub: Any) -> bool:
+    if sub in BLOCKED_CONTENT_SUBCODES:
+        return True
+    det = getattr(exc, "details", None)
+    return isinstance(det, dict) and bool(_BLOCKED_CONTENT_TEXT.search(str(det.get("error_user_msg") or "")))
+
+
+def link_host(link: Any) -> str:
+    """The lower-case host of an http(s) link; empty when there is none (ACL-3130)."""
+    try:
+        parts = urlsplit(str(link or "").strip())
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return ""
+    return host if parts.scheme.lower() in ("http", "https") else ""
+
+
+def shown_link(link: Any) -> tuple[str, str]:
+    """(link without user info, query and fragment, scrubbed; its host) - ("", "") when it is not an http(s) link.
+
+    The query carries click ids and macros, so it is never shown; the tracker host and path stay.
+    """
+    host = link_host(link)
+    if not host:
+        return "", ""
+    parts = urlsplit(str(link).strip())
+    try:
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        port = ""
+    return _tm.scrub(urlunsplit((parts.scheme.lower(), host + port, parts.path, "", ""))), host
+
+
+def _ad_write_refusal(exc: BaseException | None, stage: str, sub: Any, details: dict,
+                      ctx: dict | None = None) -> "Failure | None":
     """ACL-3121 (D4): a definite refusal at the creative / ad write of ad N shows Meta's own words for that ad.
 
     Even when the catalog knows the code (100 is generic there); the catalog's advice stays the next step.
+    ACL-3130: a blocked-content refusal adds the link (no query) and its domain from `ctx["link"]`, and marks the
+    host in `details["blocked_host"]` for the publisher (later campaigns with that host are not started).
     """
     m = _AD_WRITE_STAGE.match(stage)
     if not m or not isinstance(exc, GraphError) or sub in _OWN_LINE_SUBCODES:
@@ -281,7 +332,13 @@ def _ad_write_refusal(exc: BaseException | None, stage: str, sub: Any, details: 
     if not x.known and _by_text(str(exc), {}):
         return None  # FM4: a class named by Meta's text (account blocked, form, Page...) keeps its own line
     nxt = x.action_en if x.known and x.action_en else "Fix it in the draft, then Publish again."
-    return Failure("meta_ad_refusal", f"Ad {m.group(1)}: Meta: {said}", nxt, details=details, stage=stage)
+    short = f"Ad {m.group(1)}: Meta: {said}"
+    if _blocked_content(exc, sub):
+        link, host = shown_link((ctx or {}).get("link"))
+        if host:
+            short += _LINK_NOTE.format(link=link, host=host)
+            details["blocked_host"] = host
+    return Failure("meta_ad_refusal", short, nxt, details=details, stage=stage)
 
 
 def _by_text(text: str, ctx: dict, *, own: bool = False) -> str:
@@ -351,7 +408,7 @@ def classify(exc: BaseException | str | None, *, kind: str = "", ctx: dict | Non
     names = [c.__name__ for c in type(exc).__mro__] if exc is not None and not isinstance(exc, str) else []
     own = any(n in _OWN_TEXT for n in names)
     if not key:
-        ad_refusal = _ad_write_refusal(exc, stage, sub, details)
+        ad_refusal = _ad_write_refusal(exc, stage, sub, details, ctx=ctx)
         if ad_refusal is not None:
             return ad_refusal
     if not key and (isinstance(exc, (GraphError, GraphStop)) or isinstance(code, int)):
@@ -418,25 +475,39 @@ def stage_of(what: str) -> str:
     return "while writing to Meta"
 
 
+#: ACL-3130: a leftover without ads is named for cleanup; ACL itself never deletes (write policy: POST only).
+NO_ADS_NOTE = "It has no ads: delete it in Ads Manager if you will not publish again (ACL never deletes)."
+
+
 def left_in_meta(*, campaign: bool, adsets: int = 0, ads: int = 0, empty_note: bool = False,
-                 not_created: list[int] | None = None, name: str = "") -> list[str]:
-    """What a stop left in Meta (English). Nothing created -> []."""
+                 not_created: list[int] | None = None, name: str = "", is_copy: bool = False) -> list[str]:
+    """What a stop left in Meta (English). Nothing created -> [].
+
+    ACL-3130: `name` is the PUBLISHED name (named as the leftover); `is_copy`: it is itself a copy, so no next copy
+    name is guessed.
+    """
     if not campaign:
         return []
     if empty_note and not adsets and not ads:
         return ["Left in Meta: an empty paused campaign. Publishing again reuses it, you do not need to delete it."]
-    parts = ["a paused campaign"]
+    parts = ["a paused campaign" + (f' "{name}"' if name else "")]
     if adsets:
         parts.append(f"{adsets} ad set{'s' if adsets != 1 else ''}")
     if ads:
         parts.append(f"{ads} ad{'s' if ads != 1 else ''}")
     # ACL-2578: the real naming is the ACL-2250 copy counter ("X copy 1", then the next free number), never "_2".
-    again = (f'otherwise the new one is published as a new copy, "{name} copy 1" (or the next free number)'
-             if name else "otherwise a new one is published as a new copy")
+    if is_copy:
+        again = "otherwise the new one is published under the next free copy number"
+    elif name:
+        again = f'otherwise the new one is published as a new copy, "{name} copy 1" (or the next free number)'
+    else:
+        again = "otherwise a new one is published as a new copy"
     text = ("Left in Meta: " + ", ".join(parts)
             + f". Publishing again reuses it if its settings match; {again}.")
     if not_created:
         text += " Not created: " + ", ".join(f"ad {n}" for n in not_created) + "."
+    if not ads:
+        text += " " + NO_ADS_NOTE
     return [text]
 
 
