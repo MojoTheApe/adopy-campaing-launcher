@@ -223,9 +223,11 @@ def test_a_job_level_stop_names_the_phase():
 
 def test_left_text_names_the_reuse_rule_and_the_second_name():
     assert pe.left_in_meta(campaign=True, adsets=1, ads=2, name="MX") == [
-        'Left in Meta: a paused campaign, 1 ad set, 2 ads. Publishing again reuses it if its settings match; '
+        'Left in Meta: a paused campaign "MX", 1 ad set, 2 ads. Publishing again reuses it if its settings match; '
         'otherwise the new one is published as a new copy, "MX copy 1" (or the next free number).']
-    assert pe.left_in_meta(campaign=True, name="MX")[0].startswith("Left in Meta: a paused campaign. ")
+    # ACL-3130: the leftover is named; one without ads says ACL never deletes.
+    assert pe.left_in_meta(campaign=True, name="MX")[0].startswith('Left in Meta: a paused campaign "MX". ')
+    assert pe.left_in_meta(campaign=True)[0].startswith("Left in Meta: a paused campaign. ")
 
 
 def test_history_keeps_the_failure_and_old_lines_still_render(tmp_path, monkeypatch):
