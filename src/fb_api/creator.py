@@ -3098,6 +3098,7 @@ class CampaignCreator:
         третий элемент - причины текстом. Неполная: нет набора плана или объявления плана под найденным набором.
         Без Страницы объявления не считаются. Всего одно чтение объявлений кампании: и «подходят», и «неполная».
         """
+        self._rolled_start_notes = []      # ACL-3129: only the notes of the candidate that is really resumed
         found_sets = self._find_sets(cand, campaign_id)
         manual = needs_manual_page(cand)
         ads = self._children(campaign_id, "ads", "id,name,adset_id")
@@ -3106,6 +3107,7 @@ class CampaignCreator:
             return found_sets, False, ["it is a campaign with other ads"]
         bad = self._existing_differences(cand, targetings, campaign_id, found_sets, has_ads=bool(ads))
         if bad:
+            self._rolled_start_notes = []
             return found_sets, False, [f"{f['object']}: " + "; ".join(f["differences"]) for f in bad]
         have: dict[str, set[str]] = {}
         for r in ads:
@@ -3185,6 +3187,7 @@ class CampaignCreator:
             if str(row_left.get("id")) not in {str(r.get("id")) for r in known}:
                 known.append(row_left)
         if not fam:
+            self._rolled_start_notes = []
             self._check_name_length(plan)
             return NameChoice(plan, None, [None] * len(plan.ad_sets))
         top = max(fam)
@@ -3202,6 +3205,7 @@ class CampaignCreator:
             if why:
                 notes.append(f"{cand.name!r} (earlier campaign) is left as is; it differs from the builder: "
                              + " | ".join(why))
+        self._rolled_start_notes = []      # ACL-3129: no earlier campaign is resumed, so no "keeps the start"
         cand = copy_plan(plan, top + 1)
         self._check_name_length(cand)
         return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes)
@@ -3310,38 +3314,67 @@ class CampaignCreator:
                 "Check it in Ads Manager.", created=out.created, kind="label_missing")
 
     def _creative_listing(self, plan: CampaignPlan, *, fresh: bool = False) -> list[dict]:
-        """Only a complete, well-formed listing proves absence before dispatch."""
+        """ACL-3129 (owner 2026-12-09): best-effort, never a stop. The rows that could be read, newest first.
+
+        `self._recovery_complete` says whether Meta's listing really ended. An incomplete or unreadable listing
+        only means "not found here": the caller writes a new creative (a rare duplicate is accepted). A row that
+        IS found still passes the full content check before it is reused. A GraphStop (rate limit, token, call
+        budget) still propagates; a GraphError on a page ends the listing, except in the readback right after an
+        unknown write (`fresh=True`), where it propagates so `_write_raw` keeps its readback-failed stop.
+        """
         if not fresh and getattr(self, "_recovery_rows", None) is not None:
             return self._recovery_rows
-        rows, cursors = [], set()
+        rows: list[dict] = []
+        cursors: set[str] = set()
+        complete, reason = False, "cap"
         params = {"fields": _cr.FIELDS, "limit": 100}
         for page in range(CREATIVE_LOOKUP_PAGES):
-            body = self.client.get(f"/{plan.act}/adcreatives", params)
-            valid = (isinstance(body, dict) and isinstance(body.get("data"), list)
-                     and all(isinstance(r, dict) and re.fullmatch(r"[0-9]{1,30}", str(r.get("id") or ""))
-                             and isinstance(r.get("name"), str) for r in body["data"]))
-            if not valid:
-                raise CreationStopped("The creative lookup is unreadable. No new creative was sent.",
-                                      kind="creative_unknown")
-            rows.extend(body["data"])
+            try:
+                body = self.client.get(f"/{plan.act}/adcreatives", params)
+            except GraphError as exc:          # GraphStop is not a GraphError (graph.py): it still propagates
+                if fresh:
+                    raise
+                log.warning("ACL-3129: creative listing page %d failed; going on with %d rows read: %s",
+                            page + 1, len(rows), scrub(str(exc)))
+                reason = "error"
+                break
+            data = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(data, list):
+                log.warning("ACL-3129: creative listing page %d is unreadable; going on with %d rows read",
+                            page + 1, len(rows))
+                reason = "malformed"
+                break
+            valid = [r for r in data if isinstance(r, dict) and isinstance(r.get("name"), str)
+                     and re.fullmatch(r"[0-9]{1,30}", str(r.get("id") or ""))]
+            rows.extend(valid)
+            if len(valid) != len(data):
+                log.warning("ACL-3129: creative listing page %d: %d unreadable rows skipped",
+                            page + 1, len(data) - len(valid))
+                reason = "malformed"
+                break
             paging = body.get("paging", {})
-            if not isinstance(paging, dict):
-                raise CreationStopped("The creative pagination is unreadable. No new creative was sent.",
-                                      kind="creative_unknown")
-            if "next" in paging and paging["next"] is not None and not isinstance(paging["next"], str):
-                raise CreationStopped("The creative pagination is unreadable. No new creative was sent.",
-                                      kind="creative_unknown")
-            if not paging.get("next"):
-                self._recovery_rows = rows
-                return rows
-            cursor = (paging.get("cursors") or {}).get("after") if isinstance(paging.get("cursors", {}), dict) else None
-            if (not isinstance(paging["next"], str) or not isinstance(cursor, str)
-                    or not cursor or cursor in cursors or page + 1 == CREATIVE_LOOKUP_PAGES):
-                raise CreationStopped("The creative lookup is incomplete. No new creative was sent.",
-                                      kind="creative_unknown")
+            nxt = paging.get("next") if isinstance(paging, dict) else None
+            if not isinstance(paging, dict) or (nxt is not None and not isinstance(nxt, str)):
+                log.warning("ACL-3129: creative listing page %d has unreadable paging", page + 1)
+                reason = "malformed"
+                break
+            if not nxt:
+                complete = True
+                break
+            cursors_obj = paging.get("cursors")
+            cursor = cursors_obj.get("after") if isinstance(cursors_obj, dict) else None
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                log.warning("ACL-3129: creative listing page %d has no usable cursor", page + 1)
+                reason = "malformed"
+                break
             cursors.add(cursor)
             params = dict(params, after=cursor)
-        raise AssertionError("unreachable creative pagination")
+        # A listing cut short by a Graph error is not cached: the next ad of the campaign reads it again, so one
+        # transient error does not turn every ad's earlier creative into a duplicate.
+        self._recovery_rows = rows if (complete or reason != "error") else None
+        self._recovery_complete = complete
+        self._recovery_reason, self._recovery_read = ("" if complete else reason), len(rows)
+        return rows
 
     def _creative_candidates(self, plan: CampaignPlan, stem: str, params: dict,
                              *, fresh: bool = False) -> list[dict]:
@@ -3416,6 +3449,16 @@ class CampaignCreator:
                     if creative_id:
                         receipt.save(creative_id)
                     else:
+                        if not getattr(self, "_recovery_complete", True) and not getattr(self, "_recovery_told", False):
+                            # ACL-3129 (owner 2026-12-09): a large account is read only partly; that never stops.
+                            self._recovery_told = True
+                            read = getattr(self, "_recovery_read", 0)
+                            why = {"cap": "it has more",
+                                   "error": "Meta answered the rest with an error",
+                                   "malformed": "Meta's answer for the rest could not be read"}.get(
+                                       getattr(self, "_recovery_reason", ""), "it has more")
+                            self._step(out, f"creative lookup: the {read} most recent creatives of the ad account "
+                                            f"were read ({why}); no earlier one matched, so a new creative is created")
                         # Owner decision 17.11 ("убирай 15 минут"): an earlier unknown write of this creative is
                         # reconciled by the readback above; not found -> written again (a duplicate is acceptable).
                         self._check_cancel(out)
@@ -4746,6 +4789,13 @@ class CampaignCreator:
         if notes:
             out.start_moved = True
         self._start_move_notes = []
+        # ACL-3129: a resumed ad set that keeps the earlier run's start. Not `start_moved` (ACL-3044's plan cache).
+        for note in getattr(self, "_rolled_start_notes", None) or []:
+            if note not in out.warnings:
+                out.warnings.append(note)
+                self._step(out, note)
+                self._rolled_start_shown = [*(getattr(self, "_rolled_start_shown", None) or []), note]
+        self._rolled_start_notes = []
 
     def _moved_start_matches(self, ad_set: AdSetPlan, meta_start: Any) -> bool:
         """Старт набора в Meta - это сдвинутый (ACL-2465, ACL-3044) старт плана при повторе/продолжении?
@@ -4770,6 +4820,54 @@ class CampaignCreator:
             return False
         utc = got.astimezone(timezone.utc)
         return utc.minute % self.TODAY_START_STEP_MIN == 0 and utc.second == 0
+
+    def _rolled_start_matches(self, plan: CampaignPlan, ad_set: AdSetPlan, meta_start: Any) -> bool:
+        """ACL-3129: the Meta start is the one an earlier run wrote before the builder rolled today's start on?
+
+        The builder sets today's start to the next whole hour and moves it forward every hour, so a retry an hour
+        after a stopped run carries a later start than the leftover ad set in Meta. A match needs ALL of: not
+        Lifetime (its start belongs to the period the buyer typed); the plan start is still ahead; the Meta start
+        is earlier than it, on the same calendar day and on a whole hour, both in the plan start's zone (a +05:30
+        zone never sits on a UTC hour). Nothing is written to the ad set: the resume keeps the Meta start.
+        """
+        if plan.lifetime or ad_set.end_time or not ad_set.start_time:
+            return False
+        try:
+            plan_start = self._start_dt(ad_set)
+            got = datetime.strptime(str(meta_start), "%Y-%m-%dT%H:%M:%S%z")
+        except (ValueError, PlanError):
+            return False
+        if plan_start <= self.now() or got >= plan_start:
+            return False
+        local = got.astimezone(plan_start.tzinfo)
+        return local.date() == plan_start.date() and local.minute == 0 and local.second == 0
+
+    def _rolled_start_kept(self, row: dict) -> bool:
+        """ACL-3129: this ad set (by id) was resumed with this very Meta start earlier in the run."""
+        kept = getattr(self, "_rolled_kept", None) or {}
+        return bool(row.get("id")) and kept.get(str(row["id"])) == str(row.get("start_time"))
+
+    def _drop_rolled_start_notes(self, out: Outcome) -> None:
+        """ACL-3129: the run switched to a new copy after all, so no ad set keeps an earlier start."""
+        shown = set(getattr(self, "_rolled_start_shown", None) or [])
+        if shown:
+            out.warnings[:] = [w for w in out.warnings if w not in shown]
+            out.steps[:] = [st for st in out.steps if st not in shown]
+        self._rolled_start_shown = []
+        self._rolled_start_notes = []
+        self._rolled_kept = {}
+
+    def _note_rolled_start(self, ad_set: AdSetPlan, meta_start: Any) -> None:
+        """ACL-3129: the buyer sees that the resumed ad set keeps the start of the earlier run."""
+        plan_start = self._start_dt(ad_set)
+        got = datetime.strptime(str(meta_start), "%Y-%m-%dT%H:%M:%S%z").astimezone(plan_start.tzinfo)
+        note = (f"Ad set {ad_set.name!r}: keeps the start {got:%H:%M} ({self._zone_note(ad_set)}) from the earlier "
+                f"run (the builder now has {plan_start:%H:%M}).")
+        notes = getattr(self, "_rolled_start_notes", None)
+        if notes is None:
+            notes = self._rolled_start_notes = []
+        if note not in notes:
+            notes.append(note)
 
     def start_iso(self, ad_set: AdSetPlan) -> str:
         """«2026-10-20T10:00:00+0200» - с явным смещением кабинета (Graph: ISO 8601)."""
@@ -5146,7 +5244,7 @@ class CampaignCreator:
         checks[-1]["show_diff"] = True
 
     def _adset_checks(self, plan: CampaignPlan, ad_set: AdSetPlan, targeting: dict, row: dict,
-                      campaign_id: str, *, reused: bool = False) -> list[dict]:
+                      campaign_id: str, *, reused: bool = False, note_rolled: bool = False) -> list[dict]:
         obj = f"ad set {ad_set.name}"
         checks: list[dict] = []
 
@@ -5200,6 +5298,17 @@ class CampaignCreator:
         if ad_set.start_time:
             if self._moved_start_matches(ad_set, row.get("start_time")):
                 check("start_time", _utc(row.get("start_time")), _utc(row.get("start_time")))
+            elif reused and (self._rolled_start_kept(row) or
+                             self._rolled_start_matches(plan, ad_set, row.get("start_time"))):
+                # ACL-3129: a resumed ad set keeps the earlier run's start (the builder rolled the hour on).
+                check("start_time", _utc(row.get("start_time")), _utc(row.get("start_time")))
+                if note_rolled:
+                    self._note_rolled_start(ad_set, row.get("start_time"))
+                    if row.get("id"):
+                        # Decided once at resume: the readback after the writes accepts the same ad set and start
+                        # even if the plan start has come meanwhile (the run took past the hour).
+                        self._rolled_kept = {**(getattr(self, "_rolled_kept", None) or {}),
+                                             str(row["id"]): str(row.get("start_time"))}
             else:
                 check("start_time", _utc(self.start_iso(ad_set)), _utc(row.get("start_time")))
         # Площадки вручную, как у робота (паритет RPA): платформы, места, устройства.
@@ -5244,7 +5353,10 @@ class CampaignCreator:
             if not hit:
                 continue
             row = self.client.get(f"/{hit['id']}", {"fields": ADSET_FIELDS})
-            diffs = _describe_diffs(self._adset_checks(plan, ad_set, targeting, row, campaign_id, reused=True))
+            if isinstance(row, dict) and not row.get("id"):
+                row = {**row, "id": hit["id"]}
+            diffs = _describe_diffs(self._adset_checks(plan, ad_set, targeting, row, campaign_id, reused=True,
+                                                       note_rolled=True))
             if diffs:
                 found.append({"object": f"ad set {ad_set.name!r}", "kind": "adset", "differences": diffs})
         return found
@@ -5288,6 +5400,11 @@ class CampaignCreator:
     def run(self, plan: CampaignPlan) -> Outcome:
         self._videos_this_run = {}
         self._recovery_rows = None
+        self._recovery_complete = True
+        self._recovery_told = False
+        self._rolled_start_notes = []
+        self._rolled_start_shown = []
+        self._rolled_kept = {}
         self._missing_creative_tag = False
         self._profile_page_checks = {}
         out = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
@@ -6173,6 +6290,11 @@ class CampaignCreator:
         `post` не зовётся ни разу.
         """
         self._recovery_rows = None
+        self._recovery_complete = True
+        self._recovery_told = False
+        self._rolled_start_notes = []
+        self._rolled_start_shown = []
+        self._rolled_kept = {}
         self._missing_creative_tag = False
         self._profile_page_checks = {}
         out = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
@@ -6461,6 +6583,7 @@ class CampaignCreator:
                 self._check_name_length(plan)
                 choice = NameChoice(plan, None, [None] * len(plan.ad_sets), n, choice.earlier + 1)
                 out.published_as, out.copy_number, existing_id = plan.name, n, ""
+                self._drop_rolled_start_notes(out)      # ACL-3129: nothing is resumed under the new copy
                 self._check_planned(plan, targetings, choice.found_sets)
                 # ACL-3044: a move of the copy plan's start keeps its note (and `start_moved`).
                 self._drain_start_move_notes(out)
