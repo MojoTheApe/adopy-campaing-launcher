@@ -40,7 +40,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.doesNotMatch(confirms[0], /This ACM is running from/);
 
   // ACL-3145: запущенная копия из чужого профиля — предупреждение в подсказке и в окне.
-  const running = String.raw`C:\Users\kadmin\AppData\Local\Programs\ACL\versions\2026-09-03e\ACL.exe`;
+  const running = String.raw`C:\Users\olduser\AppData\Local\Programs\ACL\versions\2026-09-03e\ACL.exe`;
   const own = String.raw`C:\Users\anna\AppData\Local\Programs\ACL`;
   assert.equal(running.split('\\').length, 10, 'the test paths keep their backslashes');
   button.disabled = false;

@@ -210,7 +210,7 @@ class OwnProgramsTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.own_local = self.root / "Users" / "anna" / "AppData" / "Local"
-        self.other_local = self.root / "Users" / "kadmin" / "AppData" / "Local"
+        self.other_local = self.root / "Users" / "olduser" / "AppData" / "Local"
         self.updates = self.own_local / "ACL" / "updates"
         self.updates.mkdir(parents=True)
         (self.updates / "pending.json").write_text("{}")
@@ -233,7 +233,7 @@ class OwnProgramsTests(unittest.TestCase):
 
     def assert_no_private_paths(self, record: dict):
         text = json.dumps(record, ensure_ascii=False).replace("\\\\", "\\")
-        for private in ("kadmin", "anna", str(self.root), self.root.as_posix()):
+        for private in ("olduser", "anna", str(self.root), self.root.as_posix()):
             self.assertNotIn(private, text)
 
     def test_foreign_running_copy_updates_into_own_folder(self):

@@ -69,7 +69,7 @@ def test_copy_inside_own_versions_is_own(own):
 
 
 def test_copy_under_another_profile_is_other_profile(tmp_path, own):
-    exe = _exe(tmp_path / "Users" / "kadmin" / "AppData" / "Local" / "Programs" / "ACL" / "versions"
+    exe = _exe(tmp_path / "Users" / "olduser" / "AppData" / "Local" / "Programs" / "ACL" / "versions"
                / "2026-11-24.1886" / "ACL.exe")
     copy = paths.classify_running_copy(exe, own)
     assert copy.kind == "other_profile"
@@ -115,10 +115,10 @@ def test_classifier_never_raises(own):
 
 
 def test_display_masks_profile_name(tmp_path, own):
-    exe = _exe(tmp_path / "Users" / "kadmin" / "AppData" / "Local" / "Programs" / "ACL" / "versions"
+    exe = _exe(tmp_path / "Users" / "olduser" / "AppData" / "Local" / "Programs" / "ACL" / "versions"
                / "2026-11-24.1886" / "ACL.exe")
     text = paths.display_exe_path(paths.classify_running_copy(exe, own))
-    assert "kadmin" not in text
+    assert "olduser" not in text
     assert str(tmp_path) not in text
     assert text.startswith("…\\Users\\<other profile>\\")
     assert text.endswith(r"versions\2026-11-24.1886\ACL.exe")  # linux-ok: data
