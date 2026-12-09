@@ -58,6 +58,11 @@ def _form(*names: str, **over) -> dict:
     return f
 
 
+def _twin_notes(draft) -> list[str]:
+    """Только предупреждения ACL-3131: у черновика бывают и другие (ACL-3124 «Tracking link: …»)."""
+    return [w for w in draft.warnings if "appears twice in this form" in w]
+
+
 def _drafts(form: dict):
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
     from src.web import app as web
@@ -114,7 +119,7 @@ def test_two_identical_campaigns_become_two_drafts_without_errors():
     assert not any("Two campaigns are named" in e for d in drafts for e in d.errors)
     # каждая кампания - своё объявление, ничего не склеено
     assert [len(d.ad_sets[0].ads) for d in drafts] == [1, 1]
-    assert drafts[0].warnings == []
+    assert _twin_notes(drafts[0]) == []
     assert drafts[1].warnings.count(
         "Campaign 'MX_test' appears twice in this form; the second is published as 'MX_test copy 1'.") == 1
 
@@ -122,13 +127,13 @@ def test_two_identical_campaigns_become_two_drafts_without_errors():
 def test_a_numbered_twin_from_the_builder_needs_no_server_rename():
     drafts = _drafts(_form("MX_test", "MX_test copy 1"))
     assert [d.name for d in drafts] == ["MX_test", "MX_test copy 1"]
-    assert all(d.warnings == [] for d in drafts)
+    assert all(_twin_notes(d) == [] for d in drafts)
 
 
 def test_a_subset_with_only_the_numbered_twin_keeps_its_name():
     # Publish / Check plan может прислать одну карточку: номер приходит в имени, его не теряем
     [d] = _drafts(_form("MX_test copy 1"))
-    assert d.name == "MX_test copy 1" and d.warnings == []
+    assert d.name == "MX_test copy 1" and _twin_notes(d) == []
 
 
 def test_form_warnings_are_deduped_into_draft_warnings():
