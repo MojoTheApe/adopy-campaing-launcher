@@ -53,6 +53,11 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   per request (concurrent polls share one call) in its own two-thread pool, and history
   reads run in the separate `_LQA_POOL`, never in the event loop or the shared
   `asyncio.to_thread` pool.
+  ACL-3124: a Keitaro link (`https://tkr.<domain>/<alias>`) always carries the Facebook macro query
+  (`src/keitaro/fb_query.py`, the non-empty `CAMPAIGN_PARAMETERS` in order, braces not encoded): Generate
+  returns it, Save link stores it, publish adds the missing pairs to the website link (Instant Form and other
+  links untouched), the `link_tracking` rule blocks a Keitaro link whose `adset_id`/`ad_id` are not the macros,
+  and the first start repairs bare links in the account map and the Generate records (`.acl3124-*.bak` first).
   ACL-3100: the body sent to n8n carries `facebook_account` as the BI account name
   (`limited_qa.n8n_account_name` = `keitaro.alias_for` without "Facebook", so n8n, Keitaro and
   BI name one account the same: `KLD_BFM_080 Chile` / `KLD_BFM_ 080` → `MKTOBFM080`,

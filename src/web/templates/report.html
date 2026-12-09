@@ -8467,6 +8467,52 @@ window.cbPreflight = (function () {
       + ' at least ' + C.start_move_margin_min + ' minutes ahead (about ' + mv.slice(0, 10) + ' ' + mv.slice(11) + ')';
   }
 
+  /* ACL-3124: зеркало src/keitaro/fb_query.py (только split строк: в песочнице теста нет URL). */
+  function isKeitaroLink(link, C) {
+    C = C || consts();
+    return typeof link === 'string' && !!C.tracker_re && new RegExp(C.tracker_re, 'i').test(link);
+  }
+  function splitLink(link) {
+    var h = link.indexOf('#'), head = h < 0 ? link : link.slice(0, h), frag = h < 0 ? null : link.slice(h + 1);
+    var q = head.indexOf('?'), base = q < 0 ? head : head.slice(0, q), query = q < 0 ? '' : head.slice(q + 1);
+    return { base: base, segs: query.split('&').filter(function (x) { return x; }), frag: frag };
+  }
+  function plainBraces(val) {
+    return val.replace(/%7[bd]/gi, function (m) { return /b/i.test(m.charAt(2)) ? '{' : '}'; });
+  }
+  function fbQuery(link, C) {
+    C = C || consts();
+    if (!isKeitaroLink(link, C)) return link;
+    var parts = splitLink(link), seen = {}, out = [], ph = {};
+    (C.fb_pairs || []).forEach(function (p) { ph[p[0]] = p[1]; });
+    parts.segs.forEach(function (seg) {
+      var e = seg.indexOf('='), key = e < 0 ? seg : seg.slice(0, e), val = e < 0 ? '' : seg.slice(e + 1);
+      if (Object.prototype.hasOwnProperty.call(ph, key) && !seen[key]
+          && (val === '' || plainBraces(val) === ph[key])) seg = key + '=' + ph[key];
+      seen[key] = true;
+      out.push(seg);
+    });
+    (C.fb_pairs || []).forEach(function (p) { if (!seen[p[0]]) out.push(p[0] + '=' + p[1]); });
+    return parts.base + '?' + out.join('&') + (parts.frag === null ? '' : '#' + parts.frag);
+  }
+  function hasFbMacros(link, C) {
+    C = C || consts();
+    if (typeof link !== 'string') return false;
+    var values = {}, ph = {};
+    (C.fb_pairs || []).forEach(function (p) { ph[p[0]] = p[1]; });
+    splitLink(link).segs.forEach(function (seg) {
+      var e = seg.indexOf('='), key = e < 0 ? seg : seg.slice(0, e);
+      if (!Object.prototype.hasOwnProperty.call(values, key)) values[key] = [];
+      values[key].push(e < 0 ? '' : seg.slice(e + 1));
+    });
+    /* плейсхолдеры берём из таблицы: в шаблоне (Jinja) двойные фигурные скобки писать нельзя;
+       каждый повтор adset_id / ad_id тоже должен быть макросом (review N1) */
+    return ['adset_id', 'ad_id'].every(function (k) {
+      return !!ph[k] && Object.prototype.hasOwnProperty.call(values, k)
+        && values[k].every(function (x) { return x === ph[k]; });
+    });
+  }
+
   /* Клиентские вердикты в порядке таблицы (зеркало evaluate_client). */
   function evaluate(inp, rules) {
     rules = rules || table();
@@ -8491,7 +8537,10 @@ window.cbPreflight = (function () {
       }, 'error', 'instant_form'));
       else if (id === 'country_set') out.push(v(id, s(inp.country) ? 'ok' : 'error'));
       else if (id === 'link_https') out.push(!link ? v(id, 'error', 'empty') : !linkOk ? v(id, 'error', 'not_https') : v(id, 'ok'));
-      else if (id === 'link_tracking') out.push(!linkOk ? v(id, 'unknown', 'no_valid_link') : v(id, trackRe.test(link) ? 'ok' : 'warning'));
+      else if (id === 'link_tracking') out.push(!linkOk ? v(id, 'unknown', 'no_valid_link')
+        /* ACL-3124: Publish adds the missing Facebook pairs to a Keitaro link; a foreign adset_id / ad_id blocks. */
+        : isKeitaroLink(link, C) ? (hasFbMacros(fbQuery(link, C), C) ? v(id, 'ok') : v(id, 'error', C.keitaro_no_macros || ''))
+        : v(id, trackRe.test(link) ? 'ok' : 'warning'));
       else if (id === 'media_chosen') out.push(perAd(id, inp, function (a) { return !s(a.file); }));
       else if (id === 'vertical_needs_main') out.push(perAd(id, inp, function (a) { return !!s(a.vertical_file) && !s(a.file); }));
       else if (id === 'texts_limit') out.push(perAd(id, inp, function (a) {
@@ -8796,7 +8845,7 @@ window.cbPreflight = (function () {
     return x.status === 'ok' ? x.label : x.label + (detail ? ' (' + detail + ')' : '');
   }
 
-  return { adName: adName, typedName: typedName, evaluate: evaluate, movedStartWall: movedStartWall, lines: lines, count: count, blocks: blocks, capSeverity: capSeverity,
+  return { adName: adName, typedName: typedName, evaluate: evaluate, fbQuery: fbQuery, isKeitaroLink: isKeitaroLink, hasFbMacros: hasFbMacros, movedStartWall: movedStartWall, lines: lines, count: count, blocks: blocks, capSeverity: capSeverity,
            lineText: lineText, table: table, topics: topics, planRefusal: planRefusal };
 })();
 </script>
@@ -21424,9 +21473,15 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       if (d.ok) {
         if (badge) { badge.textContent = '✓ Saved tracking link'; badge.className = 'cb-pf-ok cb-link-status-badge'; }
         input.classList.remove('cb-pf-missing');
+        /* ACL-3124: the server stores a Keitaro link with the Facebook query - show what was stored. */
+        var stored = d.link || link;
         window.ACCOUNT_PREFLIGHT[accountName] = window.ACCOUNT_PREFLIGHT[accountName] || {};
-        window.ACCOUNT_PREFLIGHT[accountName].link = link;
+        window.ACCOUNT_PREFLIGHT[accountName].link = stored;
         window.ACCOUNT_PREFLIGHT[accountName].link_status = d.link_status;
+        if (stored !== input.value) {
+          input.value = stored;
+          if (input.dispatchEvent && typeof Event === 'function') input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       } else {
         if (badge) { badge.textContent = '✗ ' + (d.error || 'Error'); badge.className = 'cb-pf-err cb-link-status-badge'; }
       }

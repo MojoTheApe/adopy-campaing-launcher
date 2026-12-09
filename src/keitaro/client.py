@@ -19,6 +19,7 @@ import requests
 
 from src.analysis_agent import account_names
 from src.analysis_agent.country_names import COUNTRY_CODES
+from src.keitaro import fb_query
 
 _log = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ OFFER_QUERY = ("subc={subid}&adid={sub_id_4}&adset_id={sub_id_3}&campaign_id={su
                "&adset_name={sub_id_5}&campaign_name={utm_campaign}&source={utm_source}&placement={sub_id_1}")
 
 # Параметры кампании: одинаковые у 212 из 222 живых кампаний Tigers/Wolves/Lions.
+# ACL-3124: их непустые placeholder'ы в этом порядке = fb_query.FB_QUERY (тест держит их равными).
 CAMPAIGN_PARAMETERS: dict[str, dict[str, str]] = {
     "source": {"name": "utm_source", "placeholder": "{{site_source_name}}"},
     "external_id": {"name": "fbclid", "placeholder": "{fbclid}"},
@@ -380,4 +382,4 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
         raise
     final_alias = campaign.get("alias") or alias
     return {"offer_id": offers[0]["id"], "offer_ids": [o["id"] for o in offers], "campaign_id": campaign["id"],
-            "alias": final_alias, "tracking_url": f"https://{domains[int(domain_id)]}/{final_alias}"}
+            "alias": final_alias, "tracking_url": fb_query.tracking_url(domains[int(domain_id)], final_alias)}  # ACL-3124

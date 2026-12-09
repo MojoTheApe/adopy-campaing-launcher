@@ -751,3 +751,56 @@ def _save_link(rid: str, record: dict[str, Any], link: dict[str, Any]) -> dict[s
         _KEITARO_UNSAVED.pop(rid, None)
         return saved
     raise AssertionError("unreachable")
+
+
+def repair_tracking_urls(backup: Any, timeout: float = 2.0) -> int:
+    """ACL-3124: add the Facebook query to bare Keitaro links of the Generate records; returns how many changed.
+
+    Reads the store as it is (no UUID filter, no re-sort, no cap: those belong to the normal writers), changes only
+    ``keitaro.tracking_url`` and keeps the rows in their order. ``backup(path)`` copies the original first; if it
+    raises, nothing is written. A malformed store is left alone with a warning. The store lock is waited on for
+    ``timeout`` seconds at most (TimeoutError): another ACL process must not hold up the dashboard start.
+    """
+    path = _history_path()
+    if not _STORE_LOCK.acquire(timeout=timeout):
+        raise TimeoutError("the Generate records are busy")
+    try:
+        return _repair_tracking_urls_locked(path, backup, timeout)
+    finally:
+        _STORE_LOCK.release()
+
+
+def _repair_tracking_urls_locked(path: Path, backup: Any, timeout: float) -> int:
+    from src.keitaro import fb_query as _fq
+
+    with machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME, timeout=timeout):
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return 0
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        rows = payload.get("requests") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            _LOG.warning("ACL-3124: the Generate records file is not readable; its links were not repaired")
+            return 0
+        changed = 0
+        for row in rows:
+            link = row.get("keitaro") if isinstance(row, dict) else None
+            url = link.get("tracking_url") if isinstance(link, dict) else None
+            if isinstance(url, str):
+                fixed = _fq.with_fb_query(url.strip())
+                if fixed != url.strip():
+                    link["tracking_url"] = fixed
+                    changed += 1
+        if changed:
+            saved = backup(path)
+            try:
+                _atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+            except OSError as exc:
+                _LOG.warning("ACL-3124: %s was not rewritten (%s); the original is in %s", path.name,
+                             exc.strerror or type(exc).__name__, getattr(saved, "name", "the backup"))
+                raise
+        return changed
