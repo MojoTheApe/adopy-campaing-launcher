@@ -476,7 +476,7 @@ def test_helper_start_failure_is_not_alerted_a_second_time(tmp_path, monkeypatch
 # ── ACL-3145: где запущенная копия ─────────────────────────────────────────
 
 def _foreign_exe(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Users" / "anna" / "AppData" / "Local"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Users" / "anna" / "AppData" / "Local"))  # linux-ok: fake env
     exe = tmp_path / "Users" / "kadmin" / "AppData" / "Local" / "Programs" / "ACL" / "versions" / "2026-09-03e" / "ACL.exe"
     exe.parent.mkdir(parents=True)
     exe.write_text("old")

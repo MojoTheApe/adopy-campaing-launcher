@@ -46,17 +46,17 @@ def _exe(path: Path) -> Path:
 @pytest.fixture
 def own(tmp_path, monkeypatch) -> Path:
     local = tmp_path / "Users" / "anna" / "AppData" / "Local"
-    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))  # linux-ok: fake env
     return local / "Programs" / "ACL"
 
 
 def test_own_programs_dir_is_real_localappdata(tmp_path, monkeypatch, own):
     assert paths.own_programs_dir() == own
     real = tmp_path / "Users" / "anna" / "AppData" / "Local"
-    monkeypatch.setenv("LOCALAPPDATA", str(real / "Packages" / "Acl.Pkg_x" / "LocalCache" / "Local"))
-    assert str(paths.own_programs_dir()).replace("/", "\\") == str(real / "Programs" / "ACL").replace("/", "\\")
-    monkeypatch.delenv("LOCALAPPDATA")
-    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(real / "Packages" / "Acl.Pkg_x" / "LocalCache" / "Local"))  # linux-ok: fake env
+    assert str(paths.own_programs_dir()).replace("/", "\\") == str(real / "Programs" / "ACL").replace("/", "\\")  # linux-ok: both slashes
+    monkeypatch.delenv("LOCALAPPDATA")  # linux-ok: fake env
+    monkeypatch.delenv("USERPROFILE", raising=False)  # linux-ok: fake env
     assert paths.own_programs_dir() is None
 
 
@@ -89,22 +89,22 @@ def test_a_folder_that_only_starts_like_the_own_versions_is_not_own(own):
 
 def test_case_and_slash_differences_still_match_own(own):
     exe = _exe(own / "versions" / "2026-09-03e" / "ACL.exe")
-    if sys.platform == "win32":
-        odd = str(exe).upper().replace("\\", "/")
+    if sys.platform == "win32":  # linux-ok: case only on Windows
+        odd = str(exe).upper().replace("\\", "/")  # linux-ok: data
     else:
         # Без регистронезависимой ФС: проверяем хотя бы смешанные разделители
         # в папке установки и регистр только в сравнении.
         odd = str(exe)
-    copy = paths.classify_running_copy(odd, Path(str(own).replace("\\", "/")))
+    copy = paths.classify_running_copy(odd, Path(str(own).replace("\\", "/")))  # linux-ok: data
     assert copy.kind == "own"
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="8.3 short names exist only on Windows")
+@pytest.mark.skipif(sys.platform != "win32", reason="8.3 short names exist only on Windows")  # linux-ok: guarded
 def test_short_name_of_the_own_copy_is_own(own):
     import ctypes
     exe = _exe(own / "versions" / "2026-09-03e-long-folder-name" / "ACL.exe")
     buf = ctypes.create_unicode_buffer(1024)
-    if not ctypes.windll.kernel32.GetShortPathNameW(str(exe), buf, 1024) or buf.value == str(exe):
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(exe), buf, 1024) or buf.value == str(exe):  # linux-ok: skipped off Windows
         pytest.skip("8.3 names are disabled on this volume")
     assert paths.classify_running_copy(buf.value, own).kind == "own"
 
@@ -121,7 +121,7 @@ def test_display_masks_profile_name(tmp_path, own):
     assert "kadmin" not in text
     assert str(tmp_path) not in text
     assert text.startswith("…\\Users\\<other profile>\\")
-    assert text.endswith(r"versions\2026-11-24.1886\ACL.exe")
+    assert text.endswith(r"versions\2026-11-24.1886\ACL.exe")  # linux-ok: data
 
     # Папка вне Programs\ACL может называться именем человека: только имя файла.
     custom = _exe(tmp_path / "D" / "Bob" / "ACL.exe")
@@ -130,5 +130,5 @@ def test_display_masks_profile_name(tmp_path, own):
 
     mine = _exe(own / "versions" / "2026-09-03e" / "ACL.exe")
     assert (paths.display_exe_path(paths.classify_running_copy(mine, own))
-            == r"%LOCALAPPDATA%\Programs\ACL\versions\2026-09-03e\ACL.exe")
+            == r"%LOCALAPPDATA%\Programs\ACL\versions\2026-09-03e\ACL.exe")  # linux-ok: fake env
     assert paths.display_exe_path(paths.classify_running_copy(mine, None)) == "ACL.exe"
