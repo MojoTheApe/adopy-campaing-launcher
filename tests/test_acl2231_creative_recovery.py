@@ -107,7 +107,8 @@ def test_corrupt_receipt_stops_instead_of_becoming_absent(tmp_path):
     assert out.error and meta.posts == posts
 
 
-def test_incomplete_creative_lookup_never_allows_a_new_post(tmp_path):
+def test_incomplete_creative_lookup_goes_ahead_with_a_new_creative(tmp_path):
+    """ACL-3129 (owner 2026-12-09): an incomplete listing is not a stop; the creative is written once."""
     meta = UntaggedMeta()
     original = meta._get
     def get(path, params):
@@ -117,7 +118,8 @@ def test_incomplete_creative_lookup_never_allows_a_new_post(tmp_path):
         return row
     meta._get = get
     out, _ = _run(meta, _draft(tmp_path, ads=1))
-    assert out.error and not any(p.endswith("/adcreatives") for p, _ in meta.posts)
+    assert not out.error and out.stop_kind != "creative_unknown", out.error
+    assert len([p for p, _ in meta.posts if p.endswith("/adcreatives")]) == 1
 
 
 def test_recovery_identity_does_not_share_two_different_ad_indices():
@@ -127,13 +129,14 @@ def test_recovery_identity_does_not_share_two_different_ad_indices():
 
 @pytest.mark.parametrize("body", [{}, {"data": None}, {"data": {}}, {"data": [None]},
                                   {"data": [{"id": "123"}]}, {"data": [], "paging": []}])
-def test_unreadable_lookup_cannot_authorize_a_creative_post(tmp_path, body):
+def test_unreadable_lookup_goes_ahead_with_a_new_creative(tmp_path, body):
     meta = UntaggedMeta()
     original = meta._get
     meta._get = lambda path, params: copy.deepcopy(body) if path.endswith("/adcreatives") else original(path, params)
     out, _ = _run(meta, _draft(tmp_path, ads=1))
-    assert out.stop_kind == "creative_unknown"
-    assert not any(p.endswith("/adcreatives") for p, _ in meta.posts)
+    # ACL-3129 (owner 2026-12-09): nothing readable was found, so one new creative is written.
+    assert not out.error and out.stop_kind != "creative_unknown", out.error
+    assert len([p for p, _ in meta.posts if p.endswith("/adcreatives")]) == 1
 
 
 @pytest.mark.parametrize("field,value", [("account_id", "999"), ("object_story_spec.page_id", "999"),
@@ -165,13 +168,14 @@ def test_missing_tag_many_ads_finish_inside_real_create_budget(tmp_path):
 
 
 @pytest.mark.parametrize("paging", [{"next": []}, {"next": False}, {"next": 1}])
-def test_malformed_next_is_not_a_completed_listing(tmp_path, paging):
+def test_malformed_next_goes_ahead_with_a_new_creative(tmp_path, paging):
     meta = UntaggedMeta()
     original = meta._get
     meta._get = lambda path, params: {"data": [], "paging": paging} if path.endswith("/adcreatives") else original(path, params)
     out, _ = _run(meta, _draft(tmp_path, ads=1))
-    assert out.stop_kind == "creative_unknown"
-    assert not any(p.endswith("/adcreatives") for p, _ in meta.posts)
+    # ACL-3129: malformed paging only ends the listing; it is not a stop.
+    assert not out.error and out.stop_kind != "creative_unknown", out.error
+    assert len([p for p, _ in meta.posts if p.endswith("/adcreatives")]) == 1
 
 
 def test_same_ad_with_unreadable_content_is_skipped_and_the_repeat_goes_on(tmp_path):
