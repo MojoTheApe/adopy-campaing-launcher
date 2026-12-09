@@ -217,6 +217,24 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   are not parsed (`X copy 3` taken -> `X copy 3 copy 1`); legacy `NAME_2` campaigns are not family. The tag
   is computed from the chosen name, so a copy has its own tag; its video is found in the library by the tag
   of the builder name (`CampaignPlan.media_tag`) and not uploaded again. There is no limit on the count.
+  Two cards with the same name in one account form (ACL-3131, replaces the ACL-1768 refusal): when the cards
+  are sent (every Check plan / Publish snapshot, `cbCollectFormData`, `cbPlanFormData`, the publish review, the
+  publish queue before the account is marked busy; not the drawer's background check) or a card is dragged in,
+  one of them gets the ⧉ Duplicate number (`.cb-copy-n`, saved with the card;
+  `cbNumberTwins`): `NAME copy <n>`, n = highest `NAME copy k` in the form + 1. The card already sent to
+  Publish under `NAME` keeps it (`.cb-sent-as`, set by `cbMarkSent` before `/publish-jobs`: its name finds the
+  receipt), otherwise the card that just arrived, otherwise the upper one; nothing is renumbered while the
+  account builds. A number set this way (`.cb-twin-n`) is removed again when the name is unique in the form,
+  unless the base name was sent to Publish by any card of the form (`.cb-sent-as`, the form's sent names, or
+  a build job of the account, `cbBuild.dot`) or the card was ever sent to Publish (any `.cb-sent-as`: changing
+  a field and setting it back gives the same name, `cbReleaseTwins`). A card sent as `NAME copy k` is numbered
+  k again. A twin number that replaced a ⧉ number keeps that number in `.cb-twin-was` and gives it back on
+  release; ⧉ numbers are never removed. `cbMarkSent` marks the cards of the snapshot (`fd._cbSlots`), not
+  whoever holds the name at POST time, with the name the server publishes them under (`cbServerTwinNames`,
+  the JS copy of `number_twin_names`: a twin that appeared while the account was busy is marked `NAME copy N`).
+  The drawer's background check matches plan rows to cards by the same rule, so each twin gets its own verdict.
+  The server applies the same rule by card order to older drafts that carry no number
+  (`build_draft.number_twin_names`, with a warning), so each twin has its own record below.
   A repeat (new copy) is told from a resume or retry by a small local record per (ad account, builder
   name): `<local config>/campaign_name_receipts/<sha256>.json` (`src/fb_api/name_receipt.py`), written
   before the first write, with the campaign id added right after the campaign write. A live record -> the
@@ -525,3 +543,38 @@ When nothing exists, Check plan blocks that Page and publication stops before an
 media or ad write with: "This Page has no Instagram identity. In Ads Manager press 'Use Facebook
 Page' for this Page, then run Check plan again." Facebook-only plans do not read or need an
 identity. The ad-account Instagram list is no longer read (it was informational only).
+
+
+## ACL-3104 — Feed/Stories pairing by size (2026-12-09)
+
+Owner rule (Issue #2104, answers Q1a–Q4a): a creative file without a `_post`/`_square`/`_story`
+marker gets its role from its pixel size. Ratios (width/height) 1.0 and 0.8 → Feed (post), 9/16 →
+Stories (story), within a relative tolerance of 0.015, the same constants as
+`creator.MAIN_RATIOS` / `VERTICAL_RATIOS` / `RATIO_TOLERANCE` (a test pins them). Any other ratio,
+or an unknown size, gives no role, so the file behaves exactly as before (name-only rule).
+
+- A marker in the name always wins over the size. A marked and an unmarked file can pair.
+- Among several candidates for the wanted role: the same prefix first, then the most pixels,
+  then the larger file in bytes, then the old order (shorter name, alphabetical). This also
+  ranks several marked candidates; a lone candidate costs no size read.
+- `CropPlan.rule` is `size_pair` when at least one role came from a size (`pair` stays for
+  marker-only pairs); RPA telemetry `ad_creative_pair` carries it as `note`.
+- `src/fb_ads_rpa/media_dims.py` reads sizes without a decoder: the first 512 KiB of a
+  PNG/GIF/JPEG, or only the `moov` box (≤ 16 MiB, found by seeking over at most 64 top-level
+  boxes) of an MP4/MOV/M4V. It never raises, caches by (path, size, mtime) up to 16384
+  entries under a lock, and never caches a result cut by a time budget, a locked file or a
+  reader error (those are "unread", not "unknown"). WebP/AVIF/BMP images and
+  webm/mkv/avi/gif videos stay unknown; EXIF orientation is ignored (as in Check plan).
+- Builder `/api/creatives` reads sizes only for files whose creative number and media kind
+  occur twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S = 2.0` s per call (plus one
+  read in flight, the `moov` read is cut in 1 MiB steps). A group with any file not read in time
+  keeps the name-only label for that call (`creative_pairing.UNREAD`), so a partly read group
+  never picks a smaller partner; a later refresh pairs it through the cache. A reader failure
+  only affects that file's story fields; an unexpected error is logged once per type.
+- A marked file whose size cannot be read keeps its marker role and its place: when any
+  candidate's size is unknown, the candidates keep today's order with marked files first (review
+  R1209N). A locked file or a reader error counts as unread (name-only for that call), the same
+  on the robot path.
+- RPA `plan_for_path` reads the same-number files of its folder with no time budget, so the
+  robot's pair can be decided by size even when the builder label was still name-only. The API
+  publish path still re-checks every pair with `creator.pair_problems`.

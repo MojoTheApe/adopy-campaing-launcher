@@ -38,6 +38,9 @@
     var assetTimer = null;
     var chosen = [];
     var token = 0;         // номер поиска: устаревшие ответы и повторы при pending отбрасываются
+    // ACL-3110: текст|ассет последнего начатого и не упавшего поиска — повторное «Use landing» с тем же
+    // Variant не шлёт второй запрос. Кнопка Search и Enter этим не ограничены.
+    var ranFor = null;
     var previewTimer = null;
 
     function say(text) { statusEl.textContent = text || ''; }
@@ -171,7 +174,11 @@
         .then(function (data) {
           if (mine !== token) return;
           clearNotes();
-          if (!data || data.ok === false) { note((data && data.message) || 'Search failed. Try again.'); return; }
+          if (!data || data.ok === false) {
+            if (page === 1) ranFor = null;
+            note((data && data.message) || 'Search failed. Try again.');
+            return;
+          }
           if (data.state === 'pending') {
             note('JCloudFront is preparing the catalog…');
             setTimeout(function () {
@@ -199,7 +206,13 @@
             results.appendChild(more);
           }
         })
-        .catch(function () { if (mine === token) { clearNotes(); note('Search failed. Try again.'); } });
+        .catch(function (err) {
+          if (window.console) console.error('Landing search failed', err);
+          if (mine !== token) return;
+          if (page === 1) ranFor = null;
+          clearNotes();
+          note('Search failed. Try again.');
+        });
     }
 
     function doSearch() {
@@ -207,7 +220,8 @@
       token += 1;
       results.replaceChildren();
       hidePreview();
-      if (!text && !asset) { results.hidden = true; return; }
+      if (!text && !asset) { ranFor = null; results.hidden = true; return; }
+      ranFor = text + '|' + (asset ? asset.id : '');
       results.hidden = false;
       note('Searching…');
       run(text, 1, null, null, token, asset ? asset.id : null);
@@ -260,13 +274,19 @@
 
     function openSearch(prefill) {
       load();
+      var wasOpen = !search.hidden;
       search.hidden = false;
-      if (prefill != null) query.value = prefill;
+      var text = prefill == null ? null : String(prefill).trim();
+      // ACL-3110: тот же Variant, поиск уже открыт и идёт или показал ответ — второй запрос не нужен.
+      var same = text != null && wasOpen && (query.value || '').trim() === text &&
+        ranFor === text + '|' + (asset ? asset.id : '');
+      if (prefill != null && !same) query.value = prefill;
       query.focus();
-      if (prefill) doSearch();
+      if (prefill && !same) doSearch();
     }
     function closeSearch() {
       token += 1;
+      ranFor = null;
       assetToken += 1;
       assetList.hidden = true;
       search.hidden = true;
@@ -313,39 +333,79 @@
     return false;
   };
 
-  // «Use landing» в таблице Landings статистики страны: переходим в Manage, раскрываем билдер,
-  // аккаунт и блок Account, открываем выбор с этим Variant. Аккаунт — тот, чей блок уже раскрыт,
-  // иначе первый в списке страны; на нём же и подпись, чтобы было видно, куда попал выбор.
+  // ACL-3110: короткая неблокирующая подсказка внизу экрана (без alert): что открыть, чтобы «Use landing» сработал.
+  var noteTimer = null;
+  function useNote(text) {
+    var n = document.querySelector('.cb-landing-use-note');
+    if (!n) {
+      n = el('div', 'cb-landing-use-note');
+      n.setAttribute('role', 'status');
+      n.setAttribute('aria-live', 'polite');
+      n.style.cssText = 'position:fixed;left:50%;bottom:1.5rem;transform:translateX(-50%);z-index:10000;pointer-events:none;' +
+        'max-width:min(40rem,90vw);padding:0.6rem 1rem;border-radius:8px;background:#1f2937;color:#fff;' +
+        'font-size:0.9rem;box-shadow:0 4px 16px rgba(0,0,0,0.25)';
+      document.body.appendChild(n);
+    }
+    n.textContent = text;
+    n.hidden = false;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(function () { n.hidden = true; }, 8000);
+  }
+  function hideUseNote() {
+    clearTimeout(noteTimer);
+    var n = document.querySelector('.cb-landing-use-note');
+    if (n) n.hidden = true;
+  }
+  function countryLabel(cid) {
+    var sel = window.CSS && CSS.escape ? CSS.escape(String(cid)) : String(cid).replace(/[^\w-]/g, '');
+    var btn = document.querySelector('.sidebar-country-btn[data-country="' + sel + '"]');
+    var name = btn ? (btn.textContent || '').trim() : '';
+    return name || cid;
+  }
+
+  // «Use landing» в таблице Landings статистики страны (ACL-3110): выбор лендинга открывается у аккаунта
+  // кампании, открытой сейчас в ящике билдера (cbTree.active(), ACL-1799), — в её же форме, не по имени
+  // аккаунта. Нет открытой кампании этой страны — подсказка; другой аккаунт молча не берём.
   window.cbUseLandingFromStats = function (country, variant) {
-    var link = document.querySelector('.sidebar-link[data-view="country-' + country + '-manage"]');
-    if (link) link.click();
-    var builder = document.getElementById('manage-builder-' + country);
-    if (!builder) return false;
-    builder.open = true;
-    // ACL-2672: билдер страны ещё не строился — достраиваем и повторяем.
-    if (builder.hasAttribute('data-lazy-builder') && window.aclBuilderLazy) {
-      window.aclBuilderLazy.ensure(country).then(function () { window.cbUseLandingFromStats(country, variant); });
-      return true;
+    var openFirst = 'Open a ' + countryLabel(country) + " campaign in the builder first. Use landing searches for that campaign's account.";
+    // ACL-2672: у ещё не построенного билдера страны нет открытых кампаний — ensure() не нужен.
+    var lazy = window.aclBuilderLazy;
+    if (lazy && typeof lazy.isLazy === 'function' && lazy.isLazy(country)) { useNote(openFirst); return false; }
+    var tree = window.cbTree;
+    var act = null;
+    try {
+      act = tree && typeof tree.active === 'function' ? tree.active() : null;
+    } catch (e) {
+      if (window.console) console.error('Use landing: the builder could not report the open campaign', e);
+      useNote('The builder could not report the open campaign. Reload the page and try again.');
+      return false;
     }
-    var rows = builder.querySelectorAll('.cb-acc-row');
-    var row = null;
-    for (var i = 0; i < rows.length && !row; i++) {
-      if (rows[i].querySelector('.cb-acc-body.cb-acc-open')) row = rows[i];
+    if (!act) { useNote(openFirst); return false; }
+    if (act.country !== country) {
+      useNote('The builder has a ' + (act.countryName || act.country) + ' campaign open. Open a ' +
+        countryLabel(country) + ' campaign, then press Use landing again.');
+      return false;
     }
-    row = row || rows[0];
-    if (!row) return false;
-    var header = row.querySelector('.cb-acc-header');
-    var body = row.querySelector('.cb-acc-body');
-    if (body && !body.classList.contains('cb-acc-open') && typeof window.cbToggleAcc === 'function' && header) {
-      window.cbToggleAcc(header.getAttribute('data-acc-id'));
+    var form = act.slot && act.slot.closest ? act.slot.closest('form.open-account-form') : null;
+    var root = form ? form.querySelector('.cb-landings') : null;
+    if (!root || !root._landingsOpen) { useNote('The landing picker is not available for ' + (act.account || 'this account') + '.'); return false; }
+    if (window.cbDrawer && typeof window.cbDrawer.open === 'function') window.cbDrawer.open();
+    // Блок Account виден только на уровне кампании (на ad set / ad он скрыт CSS ящика).
+    try {
+      if (typeof tree.level === 'function' && typeof tree.setLevel === 'function' && tree.level() !== 'campaign') {
+        tree.setLevel('campaign');
+      }
+    } catch (e) {
+      // уровень — только вид; поиск всё равно открываем, причину пишем в консоль
+      if (window.console) console.warn('Use landing: could not switch the builder to the campaign level', e);
     }
-    var pre = row.querySelector('.cb-preflight');
+    var pre = root.closest('.cb-preflight');
     if (pre) pre.classList.remove('cb-preflight-collapsed');
-    var landings = row.querySelector('.cb-landings');
-    if (!landings) return false;
-    var opened = window.cbUseLanding(landings.getAttribute('data-landings-account'), variant);
-    landings.scrollIntoView({block: 'center'});
-    return opened;
+    hideUseNote();
+    root._landingsOpen(variant);
+    if (!root.getClientRects().length) useNote('Turn off «names only» in the builder to see the landing picker.');
+    else root.scrollIntoView({block: 'center'});
+    return true;
   };
 
   document.querySelectorAll('.cb-landings').forEach(init);

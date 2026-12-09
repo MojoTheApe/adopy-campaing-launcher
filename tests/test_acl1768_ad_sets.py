@@ -594,26 +594,29 @@ def _twin_fields(**over):
     return _multi_fields(**base)
 
 
-def test_two_cards_with_the_same_name_are_refused_not_merged():
+def test_two_cards_with_the_same_name_are_numbered_not_merged():
+    # ACL-3131 (было отказом ACL-1768): вторая карточка - «MX_test copy 1», наборы не склеиваются.
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
     from src.web import app as web
 
     country, label, slots = web._parse_build_upload_form(_twin_fields())
-    [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
-    assert draft.errors.count("Two campaigns are named MX_test. Give each campaign a distinct name.") == 1
-    with pytest.raises(cr.PlanError, match="Two campaigns are named MX_test"):
-        cr.plan_from_draft(draft)
+    a, b = slots_to_campaign_drafts(slots, account_label=label, country=country)
+    assert (a.name, b.name) == ("MX_test", "MX_test copy 1")
+    assert [len(s.ads) for s in a.ad_sets] == [2, 1] and [len(s.ads) for s in b.ad_sets] == [1]
+    assert a.errors == [] and not any("Two campaigns" in e for e in b.errors)
+    assert b.warnings == ["Campaign 'MX_test' appears twice in this form; the second is published as 'MX_test copy 1'."]
 
 
-def test_two_single_set_cards_with_the_same_name_are_refused_too():
+def test_two_single_set_cards_with_the_same_name_are_numbered_too():
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
     from src.web import app as web
 
     f = _fields(camp_count="2", camp_1_name="MX_test", camp_1_ad_count="1", camp_1_budget="20",
                 camp_1_ad_0_creative_file="z.png", camp_1_ad_0_copy="Z")
     country, label, slots = web._parse_build_upload_form(f)
-    [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
-    assert "Two campaigns are named MX_test. Give each campaign a distinct name." in draft.errors
+    drafts = slots_to_campaign_drafts(slots, account_label=label, country=country)
+    assert [d.name for d in drafts] == ["MX_test", "MX_test copy 1"]
+    assert all(d.errors == [] for d in drafts), [d.errors for d in drafts]
 
 
 def test_distinct_names_are_not_twins():

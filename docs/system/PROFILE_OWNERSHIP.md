@@ -56,6 +56,10 @@ next operation must acquire the lease before driving or closing it. Pending read
 auto-close reacquires the same physical lease before closing. `WarmRegistry._adopt`
 (ACL-1812) holds the lease while it takes over a running profile; a refusal there is
 a normal `profile_lease` result, so one bad map entry does not abort `open_many`.
+ACL-3108: a profile kept warm by another dashboard process is refused (`other_dashboard`)
+only while that process is alive; `_adopt` and `_reopen_manual` re-check
+`owner_pid`/`owner_started` at every refusal, and a dead owner's record is dropped
+(its robot tab is closed by the next good checkout).
 
 Merged paths that do **not** yet hold the lease across a whole session (ACL-1760,
 ACL-1761 and ACL-1812; follow-up issue #862):
