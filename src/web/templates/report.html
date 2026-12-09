@@ -123,6 +123,9 @@
       --bad-soft: var(--adopy-danger-bg);
       --warn: var(--adopy-warning);
       --warn-soft: var(--adopy-warning-bg);
+      /* ACL-3150: только что скопированная карточка - тёплый фон (не цвет «открыто/выбрано»). */
+      --cb-fresh-bg: var(--adopy-warning-bg);
+      --cb-fresh-edge: var(--adopy-warning);
       --space-xs: var(--adopy-space-1);
       --space-sm: var(--adopy-space-2);
       --space-md: var(--adopy-space-3);
@@ -3811,6 +3814,11 @@
 
     .cbd-root .cbd-camp { background: var(--adopy-surface); }
     .cbd-root .cbd-camp[data-open="1"] { background: var(--adopy-selected-bg); border-color: var(--accent); }
+    /* ACL-3150: копия до первой правки. */
+    .cb-slot.cb-fresh, .cb-ad-row.cb-fresh, .cb-adset-sec.cb-fresh,
+    .cbd-root .cbd-camp.cbd-fresh, .cbd-root .cbd-set.cbd-fresh {
+      background: var(--cb-fresh-bg); box-shadow: inset 3px 0 0 var(--cb-fresh-edge);
+    }
     .cbd-root .cbd-camp-row { align-items: flex-start; padding: 0.4rem 0.4rem; min-height: 2rem; }
     .cbd-root .cbd-camp-row .cbd-ind { margin-top: 0.1rem; }
     .cbd-root .cbd-camp-name {
@@ -7774,6 +7782,8 @@ window.cbKeep = (function () {
     watch: watchStructure,
     readSlot: readSlot,
     writeSlot: writeSlot,
+    /* ACL-3150: карточки раскладываются из черновика - поля приходят по одному, это не правка. */
+    isRestoring: function () { return restoring; },
     all: function () { return state.forms; },
     validate: validate,
     merge: merge,
@@ -10145,7 +10155,7 @@ window.cbTree = (function () {
     var locked = tickLocked(a);
     var tip = aclEscHtml(tickTitle(locked, picked(c.slot)));
     var meta = L.campMeta(c);
-    return '<div class="cbd-camp" data-camp="' + aclEscHtml(c.id) + '" data-open="' + (open ? '1' : '0') + '">'
+    return '<div class="cbd-camp' + (freshOf(c.slot) ? ' cbd-fresh' : '') + '" data-camp="' + aclEscHtml(c.id) + '" data-open="' + (open ? '1' : '0') + '">'
       + '<div class="cbd-camp-head">'
       + '<label class="cbd-tick" title="' + tip + '">'
       + '<input type="checkbox" class="cbd-tick-box" title="' + tip + '"'
@@ -10179,10 +10189,17 @@ window.cbTree = (function () {
   }
 
   /* Узлы наборов под открытой кампанией: набор - узел дерева, как в дизайне. */
+  /* ACL-3150: подсветка копии читается с карточки при каждой перерисовке; без cbFresh рейл рисуется как раньше. */
+  function freshOf(el) {
+    try { return !!(el && window.cbFresh && window.cbFresh.has(el)); } catch (e) { return false; }
+  }
+  function freshSet(c, k) {
+    try { return !!(c.slot && c.slot.querySelectorAll && freshOf(c.slot.querySelectorAll('.cb-adset-sec')[k])); } catch (e) { return false; }
+  }
   function setsHtml(c) {
     return c.sets.map(function (st) {
       var name = L.adsetName(c.name, st.idx, st.own) || 'Untitled ad set';
-      return '<button type="button" class="cbd-set" data-act="pick-set" data-set="' + st.idx + '"'
+      return '<button type="button" class="cbd-set' + (freshSet(c, st.idx) ? ' cbd-fresh' : '') + '" data-act="pick-set" data-set="' + st.idx + '"'
         + ' aria-current="' + (st.idx === setIdx ? 'true' : 'false') + '" title="' + aclEscHtml(name) + '">'
         + '<span class="cbd-set-branch" aria-hidden="true">└</span>'
         + '<span class="cbd-set-name">' + aclEscHtml(name) + '</span>'
@@ -19257,6 +19274,36 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     input.classList.toggle('cb-language-empty', !(input.value || '').trim());
   };
 
+  /* ACL-3150: номер копии («copy N» от ⧉ или от двойника, ACL-3085/3131) держится, пока параметры
+     имени копии те же, что в момент, когда номер появился (`key`: собранное имя без даты - смена дня
+     номер не снимает; у своего имени key не меняется от параметров). Параметр поменяли - номер
+     снимается, если новое имя ни с кем в форме не совпадает (иначе это снова двойник и номер нужен)
+     и если под этим именем карточка ещё не уходила в Publish (ACL-3131: там её квитанция). Пока
+     черновик раскладывается, номер не трогается. JS-свойство `_cbNumKey` не сохраняется. */
+  function cbCopyNumberFollows(slot, form, key, own) {
+    var cn = cbCopyN(slot);
+    if (!cn) { slot._cbNumKey = null; return; }
+    if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = null; return; }
+    if (!slot._cbNumKey || slot._cbNumKey.n !== cn) { slot._cbNumKey = { n: cn, key: key }; return; }
+    if (slot._cbNumKey.key === key) return;
+    var sent = typeof cbSentAs === 'function' ? cbSentAs(slot) : String((slot.querySelector('.cb-sent-as') || {}).value || '').trim();
+    if (sent) return;
+    var now = String((slot.querySelector('.cb-name-hidden') || {}).value || '').trim();
+    var dot = window.cbBuild && typeof window.cbBuild.dot === 'function' ? window.cbBuild.dot : null;
+    if (dot && ((now && dot(slot, now)) || dot(slot, own + ' copy ' + cn))) return;
+    var twin = form && Array.prototype.some.call(form.querySelectorAll('.cb-slot'), function (x) {
+      if (x === slot) return false;
+      var nm = String((x.querySelector('.cb-name-hidden') || {}).value || '').trim();
+      var sa = String((x.querySelector('.cb-sent-as') || {}).value || '').trim();
+      return nm === own || sa === own;
+    });
+    if (twin) return;
+    ['.cb-copy-n', '.cb-twin-n', '.cb-twin-was'].forEach(function (sel) { var el = slot.querySelector(sel); if (el) el.value = ''; });
+    slot._cbNumKey = null;
+    var out = slot.querySelector('.cb-copy-n');
+    if (out) out.dispatchEvent(new Event('input', { bubbles: true }));   /* cbKeep сохраняет copy_n пустым */
+  }
+
   window.cbUpdateName = function(slot) {
     if (!slot) return;
     var idx    = slot.dataset.idx;
@@ -19279,6 +19326,12 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
        Сервер получает одно поле `camp_N_name`, контракт не менялся. */
     var override = (slot.querySelector('.cb-name-override') || {}).value || '';
     var own    = window.cbLayout ? window.cbLayout.effectiveName(auto, override) : auto;
+    /* ACL-3150: копия, у которой поменяли параметр имени (таргетинг, ОС, возраст, ассет, тип
+       объявления 1), - уже не копия: номер снимается (cbCopyNumberFollows). */
+    try {
+      var keyParts = [countryCode(country), abbrevAsset(asset), os||'All', ctype, tgt, age].filter(Boolean).join('_');
+      cbCopyNumberFollows(slot, form, window.cbLayout ? window.cbLayout.effectiveName(keyParts, override) : keyParts, own);
+    } catch (e) { console.warn('ACL-3150 copy number: ' + (e && e.message || e)); }
     /* ACL-3085: копия в том же аккаунте — «<имя> copy N». Номер хранится отдельно
        (скрытое `.cb-copy-n`), поэтому собранная часть дальше следует за полями. */
     var name   = own + cbCopySuffix(slot);
@@ -20631,6 +20684,113 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   // lands right under its source. It used to be one list-bottom button
   // that silently took the last row — with three ads on screen nothing
   // said which one it meant (acl-705).
+  /* ACL-3150: только что скопированное объявление, набор или кампания подсвечены до первой
+     правки. Подсветка - класс и data-атрибут, не поле: в черновик (cbKeep), FormData и на сервер
+     не попадает. Что было в полях копии в момент копирования, помнит WeakMap; правка - это:
+     (a) ввод человека внутри копии; (b) событие кода по записанному полю, у которого значение
+     действительно другое; (c) `change` формы (выбор в выпадающем списке шлёт событие форме, не
+     полю) и (d) любой клик человека - тогда сравниваются записанные поля. Служебные поля без
+     `name` (номера копии/двойника, sent-as, собранное имя) и поля, которые код двигает сам
+     (счётчики, номер набора у объявления, старт/конец Lifetime), не записываются. Правка во
+     вложенной копии снимает и подсветку той копии, внутри которой она лежит. Снятая подсветка
+     не возвращается. */
+  window.cbFresh = (function () {
+    var rec = new WeakMap();                 // поле -> { token, v, c }
+    var groups = Object.create(null);        // token -> { nodes, els }
+    var seq = 0;
+    var SKIP = /_(ad_count|adset_count|adset|start_time|end_time)$/;
+    function fields(node) {
+      return Array.prototype.filter.call(node.querySelectorAll('[name], [data-keep="name_override"]'), function (el) {
+        if (el.classList.contains('cb-name-hidden')) return false;
+        return !(el.name && SKIP.test(el.name));
+      });
+    }
+    function snap(token) {
+      var g = groups[token];
+      if (!g) return;
+      g.els = [];
+      g.nodes.forEach(function (n) {
+        fields(n).forEach(function (el) { rec.set(el, { token: token, v: el.value, c: !!el.checked }); g.els.push(el); });
+      });
+    }
+    function changed(el) {
+      var r = rec.get(el);
+      return !!r && groups[r.token] && (el.value !== r.v || !!el.checked !== r.c);
+    }
+    function repaint() {
+      try { if (window.cbTree && window.cbTree.paint) window.cbTree.paint(); } catch (e) { console.warn('ACL-3150 fresh copy: ' + (e && e.message || e)); }
+    }
+    function drop(token) {
+      var g = groups[token];
+      if (!g) return false;
+      delete groups[token];
+      g.nodes.forEach(function (n) {
+        if (n.getAttribute('data-cb-fresh') === token) { n.classList.remove('cb-fresh'); n.removeAttribute('data-cb-fresh'); }
+      });
+      return true;
+    }
+    /* Снять группу узла и все подсвеченные группы вокруг него. */
+    function clearFrom(el) {
+      var hit = false;
+      for (var n = el; n && n.getAttribute; n = n.parentElement) {
+        var t = n.getAttribute('data-cb-fresh');
+        if (t && drop(t)) hit = true;
+      }
+      if (hit) repaint();
+      return hit;
+    }
+    function scan(form) {
+      Object.keys(groups).forEach(function (token) {
+        var g = groups[token];
+        if (!g) return;
+        var live = g.nodes.filter(function (n) { return n.isConnected; });
+        if (!live.length) { delete groups[token]; return; }
+        if (form && !form.contains(live[0])) return;
+        var el = g.els.filter(function (x) { return x.isConnected && changed(x); })[0];
+        if (el) clearFrom(el);
+      });
+    }
+    function mark(nodes) {
+      nodes = (nodes || []).filter(function (n) { return n && n.classList; });
+      if (!nodes.length) return '';
+      var token = 'f' + (++seq);
+      groups[token] = { nodes: nodes, els: [] };
+      nodes.forEach(function (n) { n.classList.add('cb-fresh'); n.setAttribute('data-cb-fresh', token); });
+      snap(token);
+      /* Поля, которые страница досчитывает сразу после копии, - ещё не правка. */
+      setTimeout(function () { snap(token); }, 0);
+      repaint();
+      return token;
+    }
+    function has(el) { return !!(el && el.classList && el.classList.contains('cb-fresh')); }
+    function clear(el) { return el ? clearFrom(el) : false; }
+    function onEdit(e) {
+      try {
+        var t = e.target;
+        if (!t || !t.closest) return;
+        if (e.isTrusted) { if (t.closest('[data-cb-fresh]')) clearFrom(t); return; }
+        if (changed(t)) clearFrom(t);
+      } catch (err) { console.warn('ACL-3150 fresh copy: ' + (err && err.message || err)); }
+    }
+    document.addEventListener('input', onEdit, true);
+    document.addEventListener('change', onEdit, true);
+    /* (c): выбор в выпадающем списке - `change` самой формы, уже после записи значения. */
+    document.addEventListener('change', function (e) {
+      try { if (e.target && e.target.tagName === 'FORM') scan(e.target); }
+      catch (err) { console.warn('ACL-3150 fresh copy: ' + (err && err.message || err)); }
+    });
+    /* (d): кнопки, переключатели, переименование в рейле меняют поля без ввода в них. */
+    ['click', 'mousedown', 'keyup'].forEach(function (type) {
+      document.addEventListener(type, function (e) {
+        if (!e.isTrusted || !Object.keys(groups).length) return;
+        setTimeout(function () {
+          try { scan(null); } catch (err) { console.warn('ACL-3150 fresh copy: ' + (err && err.message || err)); }
+        }, 0);
+      }, true);
+    });
+    return { mark: mark, has: has, clear: clear };
+  })();
+
   window.cbDuplicateAd = function(btn) {
     var srcRow = btn.closest('.cb-ad-row');
     var slot = btn.closest('.cb-slot');
@@ -20644,6 +20804,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     cbUpdateAdCount(slot);
     cbUpdateAdLabels(slot);
     window.cbSyncDestination(slot);
+    try { if (window.cbFresh) window.cbFresh.mark([newRow]); } catch (e) { console.warn('ACL-3150 fresh copy: ' + (e && e.message || e)); }
   };
 
   // "⧉" on each campaign slot's header duplicates THAT slot (targeting/
@@ -20763,6 +20924,10 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     cbRenumber(form);
     cbUpdateCount(form);
     window.cbSyncDestination(newSlot);
+    /* ACL-3150: номер копии сверяется с полями уже собранной копии (тип объявления 1 приходит последним). */
+    try { newSlot._cbNumKey = null; cbUpdateName(newSlot); } catch (e) { console.warn('ACL-3150 copy number: ' + (e && e.message || e)); }
+    /* Копия на месте (не перенос в другой аккаунт или форму - cbMove) подсвечена до первой правки. */
+    try { if (!destForm && window.cbFresh) window.cbFresh.mark([newSlot]); } catch (e) { console.warn('ACL-3150 fresh copy: ' + (e && e.message || e)); }
     return newSlot;
   };
 
@@ -20830,11 +20995,12 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     });
     var sh = src.querySelector('.cb-targeting-hint'), dh = dst.querySelector('.cb-targeting-hint');
     if (sh && dh) dh.textContent = sh.textContent;
-    var copied = 0;
+    var copied = 0, madeRows = [];
     Array.prototype.slice.call(slot.querySelectorAll('.cb-ad-row')).forEach(function (row) {
       if (rowSet(row) !== k) return;
       var aIdx = slot.querySelectorAll('.cb-ad-row').length;
       var made = placeAdRow(slot, nk, buildAdRowHTML(idx, aIdx, nk));
+      madeRows.push(made);
       _copyAdRowValues(row, made);
       var hid = made.querySelector('input[name$="_adset"]');
       if (hid) hid.value = String(nk);
@@ -20846,6 +21012,13 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     cbUpdateName(slot);
     cbUpdateAdLabels(slot);
     window.cbSyncDestination(slot);
+    /* ACL-3150: набор и его объявления (или пустое объявление пустого набора) - одна копия. */
+    try {
+      if (window.cbFresh) {
+        if (!madeRows.length) madeRows = Array.prototype.filter.call(slot.querySelectorAll('.cb-ad-row'), function (r) { return rowSet(r) === nk; });
+        window.cbFresh.mark([dst].concat(madeRows));
+      }
+    } catch (e) { console.warn('ACL-3150 fresh copy: ' + (e && e.message || e)); }
     return nk;
   };
 
