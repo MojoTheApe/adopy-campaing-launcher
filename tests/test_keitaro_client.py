@@ -248,7 +248,8 @@ def test_create_link_accepts_other_group_domain_and_refuses_admin_or_inactive(mo
 
     monkeypatch.setattr(k, "_call", fake)
     out = k.create_tracking_link("1101", "LATAM", "Name", "https://lp.example/a", "Doc533", 2)  # a Tigers domain
-    assert out["tracking_url"] == "https://b.tigers.example/AbCd1234"
+    # The link is the chosen domain and the campaign alias; ACL-3124 may append the Facebook query.
+    assert out["tracking_url"].split("?", 1)[0] == "https://b.tigers.example/AbCd1234"
     assert [c[1] for c in calls].count("/domains") == 1
     assert [c for c in calls if c[1] == "/domains"] == [("GET", "/domains")]  # ACL never creates domains
     for bad in (admin_id, 7, 8, 99):
