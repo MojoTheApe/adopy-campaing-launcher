@@ -62,6 +62,18 @@ FEED_RATIOS = (1.0, 0.8)
 STORY_RATIOS = (9 / 16,)
 RATIO_TOLERANCE = 0.015
 
+
+class _Unread:
+    """`size_of` result for a file a time budget left unread (not "unknown size")."""
+
+    def __repr__(self) -> str:
+        return "UNREAD"
+
+
+# A `size_of` reader returns UNREAD for a file it had no time to read. Such a file
+# must not decide a pair: `plan` then falls back to the name-only rule for that call.
+UNREAD = _Unread()
+
 _MARKERS = {"post": POST, "square": POST, "story": STORY}
 _SPLIT = re.compile(r"[_\-\s.]+")
 _NUMBER = re.compile(r"^\d{3,}$")
@@ -154,8 +166,13 @@ def _memo(size_of: Callable[[str], object]) -> Callable[[str], object]:
                 seen[name] = size_of(name)
             except Exception:
                 seen[name] = None
-        return seen[name]
+        value = seen[name]
+        if value is UNREAD:
+            read.unread = True
+            return None
+        return value
 
+    read.unread = False
     return read
 
 
@@ -212,13 +229,17 @@ def plan(chosen_name: str, available: Iterable[str],
     want = STORY if my_role == POST else POST
     cands = [s for s in siblings if role(s) == want]
     if not cands:
-        return _name_only(me, [])
+        return _name_only(me, siblings if read.unread else [])
 
     def rank(s: CreativeName) -> tuple:
         pixels, size_bytes = _pixels_bytes(read(s.name))
         return (s.prefix != me.prefix, -pixels, -size_bytes, len(s.name), s.name.lower())
 
     best = cands[0] if len(cands) == 1 else min(cands, key=rank)
+    if read.unread:
+        # A file the budget left unread could change the roles or the ranking: the
+        # builder shows the name-only result until a later call has read it.
+        return _name_only(me, siblings)
     rule = "pair" if me.marker and best.marker else "size_pair"
     if my_role == POST:
         return CropPlan(me.name, best.name, True, rule, me.number)

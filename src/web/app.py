@@ -4174,10 +4174,12 @@ CREATIVE_SIZE_BUDGET_S = 2.0
 
 
 def _safe_size(path: Path, budget, stat: os.stat_result | None):
+    """The file's size, None when unknown, or `creative_pairing.UNREAD` when the budget left it unread."""
     try:
-        from src.fb_ads_rpa import media_dims
+        from src.fb_ads_rpa import creative_pairing, media_dims
 
-        return media_dims.read_size(path, budget, stat)
+        size, complete = media_dims.read_size_ex(path, budget, stat)
+        return size if complete else creative_pairing.UNREAD
     except Exception:
         return None
 
@@ -4193,7 +4195,8 @@ def _add_story_labels(files: list[dict], root: Path | None = None,
 
     ACL-3104: with `root`, a file without a _post/_story marker gets its role from
     its pixel size. Sizes are read only for files whose number and media kind occur
-    twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S` per call.
+    twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S` per call. A group
+    with a file the budget left unread keeps the name-only result for this call.
     `root=None` is the name-only rule.
     """
     from src.fb_ads_rpa import creative_pairing

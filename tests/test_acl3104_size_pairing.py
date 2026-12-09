@@ -212,3 +212,35 @@ def test_ratio_constants_match_creator():
     assert cp.FEED_RATIOS == creator.MAIN_RATIOS
     assert cp.STORY_RATIOS[0] in creator.VERTICAL_RATIOS
     assert cp.RATIO_TOLERANCE == creator.RATIO_TOLERANCE
+
+
+def test_a_budget_unread_file_never_decides_a_pair():
+    """A sibling the builder had no time to read must not let a smaller read one win."""
+    names = ["2403.mp4", "2403_a.mp4", "2403_b.mp4"]
+    size_of = Spy({"2403.mp4": MediaSize(1080, 1080, 1), "2403_a.mp4": MediaSize(720, 1280, 1),
+                   "2403_b.mp4": cp.UNREAD})
+    assert cp.plan("2403.mp4", names, size_of) == cp.plan("2403.mp4", names)
+    # The chosen file itself unread: today's result as well.
+    size_of = Spy({"2403.mp4": cp.UNREAD, "2403_a.mp4": MediaSize(720, 1280, 1)})
+    assert cp.plan("2403.mp4", names, size_of) == cp.plan("2403.mp4", names)
+    # A marked candidate unread for ranking (Q3a): the name-only pick, not a guess.
+    names = ["4_es_2403_post.mp4", "4_es_2403_story.mp4", "4_es_2403_x_story.mp4"]
+    size_of = Spy({"4_es_2403_story.mp4": cp.UNREAD, "4_es_2403_x_story.mp4": MediaSize(1080, 1920, 1)})
+    assert cp.plan("4_es_2403_post.mp4", names, size_of) == cp.plan("4_es_2403_post.mp4", names)
+    # Unread files that cannot be candidates do not matter.
+    names = ["2403.mp4", "2403_a.mp4", "2403_b.mp4"]
+    size_of = Spy({"2403.mp4": MediaSize(1080, 1080, 1), "2403_a.mp4": MediaSize(1080, 1920, 1),
+                   "2403_b.mp4": MediaSize(1920, 1080, 1)})
+    assert cp.plan("2403.mp4", names, size_of).vertical_file == "2403_a.mp4"
+
+
+def test_marked_candidate_with_unknown_size_ranks_as_zero_pixels():
+    """Q3a as planned: one rule for all candidates; an unknown size counts as 0 pixels.
+
+    A `_story` file whose size cannot be read (not a budget cut) loses to a read
+    unmarked 9:16 file of the same prefix. Pinned so a change is deliberate.
+    """
+    names = ["4_es_2403_post.mp4", "4_es_2403_story.mp4", "4_es_2403_v2.mp4"]
+    size_of = Spy({"4_es_2403_v2.mp4": MediaSize(720, 1280, 1)})
+    plan = cp.plan("4_es_2403_post.mp4", names, size_of)
+    assert (plan.vertical_file, plan.rule) == ("4_es_2403_v2.mp4", "size_pair")

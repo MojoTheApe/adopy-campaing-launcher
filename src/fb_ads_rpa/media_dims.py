@@ -16,9 +16,11 @@ size cheaply and safely:
 """
 from __future__ import annotations
 
+import logging
 import os
 import stat as stat_mod
 import struct
+import threading
 import time
 from typing import NamedTuple
 
@@ -26,6 +28,9 @@ IMAGE_HEAD_BYTES = 512 * 1024
 MOOV_MAX_BYTES = 16 * 1024 * 1024
 MAX_TOP_BOXES = 64
 CACHE_MAX = 16384
+_READ_CHUNK = 1024 * 1024
+
+log = logging.getLogger(__name__)
 
 _MOOV_EXTS = frozenset({".mp4", ".mov", ".m4v"})
 
@@ -52,10 +57,23 @@ class Budget:
 
 
 _CACHE: dict[tuple, MediaSize | None] = {}
+_LOCK = threading.Lock()          # /api/creatives threads and RPA threads share the cache
+_LOGGED: set[str] = set()
 
 
 def clear_cache() -> None:
-    _CACHE.clear()
+    with _LOCK:
+        _CACHE.clear()
+
+
+def _log_once(exc: BaseException) -> None:
+    """An unexpected error (a bug, not a bad file) is logged once per type per process."""
+    name = type(exc).__name__
+    if name in _LOGGED:
+        return
+    _LOGGED.add(name)
+    log.warning("ACL-3104 media size reader failed (%s: %s); sizes read as unknown", name, exc,
+                exc_info=True)
 
 
 def _known(w, h, size_bytes: int) -> MediaSize | None:
@@ -106,9 +124,16 @@ def _read_moov(path: str, size_bytes: int, budget: Budget | None) -> tuple[Media
                 if box_size > MOOV_MAX_BYTES:
                     return None, True
                 fh.seek(pos)
-                data = fh.read(box_size)
-                if len(data) < box_size:
-                    return None, True
+                parts, got = [], 0
+                while got < box_size:
+                    if budget is not None and budget.spent():
+                        return None, False
+                    chunk = fh.read(min(_READ_CHUNK, box_size - got))
+                    if not chunk:
+                        return None, True
+                    parts.append(chunk)
+                    got += len(chunk)
+                data = b"".join(parts)
                 info = preflight_rules.video_info(data) or {}
                 return _known(info.get("width"), info.get("height"), size_bytes), True
             pos += box_size
@@ -131,30 +156,49 @@ def _read_uncached(path: str, size_bytes: int, budget: Budget | None) -> tuple[M
     return None, True
 
 
+def read_size_ex(path, budget: Budget | None = None,
+                 stat: os.stat_result | None = None) -> tuple[MediaSize | None, bool]:
+    """`read_size` plus `complete`: False when the budget left the file unread or cut its read.
+
+    The builder uses `complete` so that a file it had no time to read never decides a pair.
+    """
+    try:
+        if not path:
+            return None, True
+        p = os.path.abspath(os.fspath(path))
+        st = stat if stat is not None else os.stat(p)
+        if not stat_mod.S_ISREG(st.st_mode):
+            return None, True
+        key = (os.path.normcase(p), st.st_size, st.st_mtime_ns)
+        with _LOCK:
+            if key in _CACHE:
+                return _CACHE[key], True
+        if budget is not None and budget.spent():
+            return None, False
+        try:
+            size, complete = _read_uncached(p, st.st_size, budget)
+        except OSError:
+            return None, True            # locked or gone: not cached, the next call tries again
+        except (struct.error, ValueError, IndexError, TypeError):
+            size, complete = None, True  # a malformed header: cached as unknown
+        if complete:
+            with _LOCK:
+                if len(_CACHE) >= CACHE_MAX:
+                    for old in list(_CACHE)[: max(1, len(_CACHE) // 2)]:
+                        _CACHE.pop(old, None)
+                _CACHE[key] = size
+        return size, complete
+    except OSError:
+        return None, True
+    except Exception as exc:  # a bug must not break pairing, but it is logged
+        _log_once(exc)
+        return None, True
+
+
 def read_size(path, budget: Budget | None = None, stat: os.stat_result | None = None) -> MediaSize | None:
     """(width, height, bytes) of a creative file, or None when unknown. Never raises.
 
     A cached result is returned even when `budget` is spent; an uncached file is
     not read once it is. `stat` (already taken by the caller) saves one `os.stat`.
     """
-    try:
-        if not path:
-            return None
-        p = os.path.abspath(os.fspath(path))
-        st = stat if stat is not None else os.stat(p)
-        if not stat_mod.S_ISREG(st.st_mode):
-            return None
-        key = (os.path.normcase(p), st.st_size, st.st_mtime_ns)
-        if key in _CACHE:
-            return _CACHE[key]
-        if budget is not None and budget.spent():
-            return None
-        size, complete = _read_uncached(p, st.st_size, budget)
-        if complete:
-            if len(_CACHE) >= CACHE_MAX:
-                for old in list(_CACHE)[: max(1, len(_CACHE) // 2)]:
-                    _CACHE.pop(old, None)
-            _CACHE[key] = size
-        return size
-    except Exception:
-        return None
+    return read_size_ex(path, budget, stat)[0]

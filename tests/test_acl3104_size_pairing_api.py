@@ -113,7 +113,7 @@ def test_read_size_exception_keeps_the_list(tmp_path, monkeypatch):
     def boom(*a, **kw):
         raise RuntimeError("read_size broke")
 
-    monkeypatch.setattr(media_dims, "read_size", boom)
+    monkeypatch.setattr(media_dims, "read_size_ex", boom)
     files = _files(tmp_path, monkeypatch)
     assert len(files) == 4
     assert {f["story_label"] for f in files.values()} == {SAME}
@@ -124,8 +124,54 @@ def test_unique_numbers_read_no_sizes(tmp_path, monkeypatch):
         (tmp_path / f"9_xx_{7000 + i}.png").write_bytes(png(1080, 1080 if i % 2 else 1920))
     (tmp_path / "9_xx_7000.mp4").write_bytes(b"x")       # same number, other kind
     calls = []
-    real = media_dims.read_size
-    monkeypatch.setattr(media_dims, "read_size", lambda *a, **kw: calls.append(a) or real(*a, **kw))
+    real = media_dims.read_size_ex
+    monkeypatch.setattr(media_dims, "read_size_ex", lambda *a, **kw: calls.append(a) or real(*a, **kw))
     files = _files(tmp_path, monkeypatch)
     assert len(files) == 6
     assert calls == []
+
+
+def test_a_partly_read_group_keeps_the_name_only_label(tmp_path, monkeypatch):
+    """The budget ran out after the small story was read: no pair until the big one is read too."""
+    (tmp_path / "2403.png").write_bytes(png(1080, 1080))
+    (tmp_path / "2403_a.png").write_bytes(png(720, 1280))
+    (tmp_path / "2403_b.png").write_bytes(png(1080, 1920))
+    real = media_dims._read_uncached
+    clock = {"reads": 0}
+
+    def counted(*a, **kw):
+        clock["reads"] += 1
+        return real(*a, **kw)
+
+    class TwoReads(media_dims.Budget):
+        def spent(self) -> bool:
+            return clock["reads"] >= 2
+
+    monkeypatch.setattr(media_dims, "_read_uncached", counted)
+    monkeypatch.setattr(media_dims, "Budget", TwoReads)
+    files = _files(tmp_path, monkeypatch)
+    assert files["2403.png"]["story_label"] == SAME
+    assert "vertical_partner" not in files["2403.png"]
+    monkeypatch.setattr(media_dims, "Budget", lambda s: TwoReads.__mro__[1](10))
+    files = _files(tmp_path, monkeypatch)
+    assert files["2403.png"]["vertical_partner"] == "2403_b.png"
+
+
+def test_builder_and_robot_agree(tmp_path, monkeypatch):
+    from src.fb_ads_rpa import creative_pairing as cp
+
+    (tmp_path / "es").mkdir()
+    blobs = {"es/4_es_2403.png": png(1080, 1080), "es/4_es_2403_v.png": png(720, 1280),
+             "es/1_ar_2403.png": png(1080, 1920), "es/4_es_2403_story.png": png(1080, 1920),
+             "es/4_es_2404_post.png": png(1080, 1350), "es/4_es_2404.png": png(1080, 1920),
+             "es/4_es_2405.png": png(1920, 1080), "es/4_es_2405_b.png": png(1080, 1920)}
+    for rel, data in blobs.items():
+        (tmp_path / rel).write_bytes(data)
+    files = _files(tmp_path, monkeypatch)
+    for rel in blobs:
+        robot = cp.plan_for_path(str(tmp_path / rel))
+        f = files[rel]
+        assert f["story_label"] == robot.builder_label(), rel
+        assert f.get("square_file", robot.square_file) == robot.square_file, rel
+        if "vertical_partner" in f:
+            assert f["vertical_partner"] == "es/" + robot.vertical_file, rel

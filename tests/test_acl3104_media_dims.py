@@ -165,3 +165,61 @@ def test_cache_eviction_drops_oldest_half(tmp_path, monkeypatch):
     for p in paths:
         media_dims.read_size(p)
     assert len(media_dims._CACHE) <= 4
+
+
+def test_moov_read_is_budgeted_in_chunks(tmp_path, monkeypatch):
+    monkeypatch.setattr(media_dims, "_READ_CHUNK", 64)
+    p = _write(tmp_path, "4_es_2403_b.mp4", mp4(1080, 1920))
+
+    class CountBudget(media_dims.Budget):
+        """Spent after a fixed number of checks: inside the moov read."""
+
+        def __init__(self, checks):
+            super().__init__(10)
+            self.left = checks
+
+        def spent(self) -> bool:
+            self.left -= 1
+            return self.left < 0
+
+    # read_size check, ftyp box, moov box, then the first moov chunk is cut.
+    assert media_dims.read_size_ex(p, CountBudget(3)) == (None, False)
+    assert media_dims.read_size(p)[:2] == (1080, 1920)
+
+
+def test_read_size_ex_reports_budget_cuts(tmp_path):
+    p = _write(tmp_path, "4_es_2403_b.png", png(1080, 1920))
+    assert media_dims.read_size_ex(p, media_dims.Budget(0)) == (None, False)
+    assert media_dims.read_size_ex(tmp_path / "missing.png") == (None, True)
+    size, complete = media_dims.read_size_ex(p)
+    assert complete and size[:2] == (1080, 1920)
+    assert media_dims.read_size_ex(p, media_dims.Budget(0)) == (size, True)   # cached
+
+
+def test_locked_file_is_not_cached(tmp_path, monkeypatch):
+    p = _write(tmp_path, "4_es_2403_a.png", png(1080, 1080))
+    real = media_dims._read_uncached
+
+    def locked(*a, **kw):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(media_dims, "_read_uncached", locked)
+    assert media_dims.read_size(p) is None
+    monkeypatch.setattr(media_dims, "_read_uncached", real)
+    assert media_dims.read_size(p)[:2] == (1080, 1080)
+
+
+def test_unexpected_error_is_logged_once(tmp_path, monkeypatch, caplog):
+    p = _write(tmp_path, "4_es_2403_a.png", png(1080, 1080))
+    q = _write(tmp_path, "4_es_2403_b.png", png(1080, 1920))
+    monkeypatch.setattr(media_dims, "_LOGGED", set())
+
+    def bug(*a, **kw):
+        raise AttributeError("preflight_rules moved")
+
+    monkeypatch.setattr(media_dims, "_read_uncached", bug)
+    with caplog.at_level("WARNING", logger=media_dims.__name__):
+        assert media_dims.read_size(p) is None
+        assert media_dims.read_size(q) is None
+    hits = [r for r in caplog.records if "media size reader failed" in r.getMessage()]
+    assert len(hits) == 1 and "AttributeError" in hits[0].getMessage()
