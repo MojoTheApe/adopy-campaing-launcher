@@ -160,30 +160,30 @@ CLIENT_CASES: dict[str, tuple[dict, str, str, list[int]]] = {
     "texts_vertical_combo_with_headline_ok": (_with(ads=_ad(0, vertical_file="1000_story.png", bodies=["a", "b"])),
                                               "feed_texts", "ok", []),
     # ACL-3080 (Q3, owner 2026-12-06): several texts next to other ads go as a labelled feed, not a
-    # one-ad Dynamic Creative set; only a missing headline blocks (like the labelled feed with a vertical file).
+    # one-ad Dynamic Creative set. ACL-3121: a missing headline no longer blocks (one empty headline, as Ads Manager).
     "several_texts_same_text_ok": (_with(ads=_ad(0, headline="", bodies=["a", "a "])), "feed_texts", "ok", []),
     "several_texts_two_ads_with_headline_ok": (_with(ads=_ad(0, bodies=["a", "b"])), "feed_texts", "ok", []),
-    "several_texts_two_ads_no_headline": (_with(ads=_ad(0, headline="", bodies=["a", "b"])), "feed_texts", "error", [1]),
-    "several_descriptions_two_ads_no_headline": (_with(ads=_ad(0, headline="", descriptions=["a", "b"])),
-                                                 "feed_texts", "error", [1]),
+    "several_texts_two_ads_no_headline_ok": (_with(ads=_ad(0, headline="", bodies=["a", "b"])), "feed_texts", "ok", []),
+    "several_descriptions_two_ads_no_headline_ok": (_with(ads=_ad(0, headline="", descriptions=["a", "b"])),
+                                                    "feed_texts", "ok", []),
     "several_texts_alone_no_headline_ok": (_with(ads=_ad(0, headline="", bodies=["a", "b", "c", "d", "e"])[:1]),
                                            "feed_texts", "ok", []),
-    # ACL-2403: лента ассетов по-прежнему требует и основной текст, и заголовок - отказ заранее, а не при Publish.
+    # ACL-3121: a Website labelled feed needs neither a primary text (ACL-2474) nor a headline - never blocked.
     "feed_texts_ok_plain": (_with(), "feed_texts", "ok", []),
     "feed_texts_ok_multi": (_with(ads=_ad(0, bodies=["a", "b"], headlines=["h"])), "feed_texts", "ok", []),
     # ACL-3030: one text with a Stories / Reels file and no headline goes out with one empty headline - not blocked.
     "feed_texts_vertical_no_headline": (_with(ads=_ad(0, vertical_file="v.png", headline="", headlines=[])),
                                         "feed_texts", "ok", []),
-    "feed_texts_multi_vertical_no_headline": (_with(ads=_ad(0, vertical_file="v.png", bodies=["a", "b"], headline="",
-                                                            headlines=[])), "feed_texts", "error", [1]),
+    "feed_texts_multi_vertical_no_headline_ok": (_with(ads=_ad(0, vertical_file="v.png", bodies=["a", "b"], headline="",
+                                                               headlines=[])), "feed_texts", "ok", []),
     # ACL-2474: без основного текста, но с заголовком Meta принимает ленту (живой прогон 08.11) - не ошибка.
     "feed_texts_vertical_no_body_ok": (_with(ads=_ad(1, vertical_file="v.png", body="", bodies=[])),
                                        "feed_texts", "ok", []),
     "feed_texts_vertical_no_text_at_all": (_with(ads=_ad(0, vertical_file="v.png", body="", bodies=[], headline="", headlines=[])),
                                            "feed_texts", "ok", []),
-    # ACL-3080 (Q3): next to another ad this is the labelled feed now, which needs a headline; alone it is fine.
-    "feed_texts_multi_no_headline": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])),
-                                     "feed_texts", "error", [1]),
+    # ACL-3080 (Q3): next to another ad this is the labelled feed; ACL-3121: it goes without a headline too.
+    "feed_texts_multi_no_headline_ok": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])),
+                                        "feed_texts", "ok", []),
     "feed_texts_multi_no_headline_alone_ok": (_with(ads=_ad(0, bodies=["a", "b"], headline="", headlines=[])[:1]),
                                               "feed_texts", "ok", []),
     # ACL-3080 (Q4): a labelled feed in Stories / Reels shows only text 1 and headline 1 - a grey note.
@@ -333,9 +333,9 @@ CLIENT_CASES.update({
     # ACL-1768: «несколько текстов» считает объявления СВОЕГО набора, а не кампании.
     "several_texts_alone_in_its_set": (
         _multi(_set("A", ads=_ad(0, headline="", bodies=["a", "b"])[:1]), _set("B")), "feed_texts", "ok", []),
-    "several_texts_shared_set_no_headline": (
+    "several_texts_shared_set_no_headline_ok": (
         _multi(_set("A", ads=_ad(0, bodies=["a", "b"])[:1]), _set("B", ads=_ad(0, headline="", bodies=["a", "b"]))),
-        "feed_texts", "error", [2]),
+        "feed_texts", "ok", []),
     # ACL-3080 (BC-2): manual placements of one group - the ad goes with its first texts, no feed, no block.
     "several_texts_one_placement_group_ok": (
         _multi(_set("A", placement_one_group=True, ads=_ad(0, headline="", bodies=["a", "b"]))),

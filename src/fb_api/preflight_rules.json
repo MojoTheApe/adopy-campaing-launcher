@@ -524,10 +524,10 @@
         "level": "ad",
         "sel": ".cb-adtitle-search"
       },
-      "hint": "Website ad: several texts with a Stories / Reels file, or in an ad set with several ads, and no headline are not verified yet, so the ad is blocked: add a headline, or use one text. One text with a Stories / Reels file needs no headline. Instant Form ad: this is only a warning, the ad goes out with no headline (Meta shows none)",
+      "hint": "Instant Form ad with several texts and a Stories / Reels file has no headline: the ad goes out with no headline (Meta shows none). Add a headline if the ad needs one",
       "id": "feed_texts",
-      "label": "Headline needed: several texts with a Stories / Reels file",
-      "severity": "error",
+      "label": "Instant Form ad without a headline",
+      "severity": "warning",
       "side": "client",
       "topic": "creative",
       "unit": "ad"

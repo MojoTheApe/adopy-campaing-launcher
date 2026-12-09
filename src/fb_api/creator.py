@@ -965,10 +965,8 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
         if warnings is not None:
             warnings.append(f"Ad {i}: the same file was selected as main and Stories / Reels; "
                             "it will be used once as the main file.")
-    if vertical and plan_ad.multi_text and not plan_set.instant and not plan_ad.titles:
-        # Website без заголовка с лентой текстов не проверен (политика откажет при записи) - говорим сразу.
-        problems.append(f"Ad {i}: several texts with a Stories / Reels file need a headline on a Website ad; "
-                        "add a headline or switch the ad set to Instant Form")
+    # ACL-3121: Website без заголовка больше не отказ - лента уходит с одним пустым заголовком с обеими метками,
+    # как Ads Manager отправил объявление без заголовка (HAR ACL-2584); если Meta откажет, Publish покажет её слова.
     # ACL-2611: несколько текстов + вертикальный файл больше не отказ. Живой прогон 2026-10-14 (ACL-1774): Meta
     # отказала ленте с НЕразмеченными текстами и двумя правилами; ACL-2584 (12.11): тексты с метками правил принят.
     # Все тексты идут на основной файл, первый текст каждого вида - ещё и на Stories/Reels (`feed_spec`).
@@ -986,14 +984,14 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
                             f"{plan_ad.vertical_kind}; use two images or two videos")
 
 
-def _plan_one_file_labelled(plan_set: AdSetPlan, problems: list[str], warnings: list[str]) -> None:
+def _plan_one_file_labelled(plan_set: AdSetPlan, warnings: list[str]) -> None:
     """ACL-3080 (Q3, решение владельца 2026-12-06): Website-набор из 2+ объявлений с несколькими текстами.
 
     Dynamic Creative берёт одно объявление на набор, поэтому такие объявления идут размеченной лентой с правилами
     площадок (форма ACL-2611 с одним файлом, обе метки на нём); набор обычный. Набор из одного объявления остаётся
-    Dynamic Creative. Без заголовка - ошибка, как у ленты с вертикальным файлом. Ручные площадки только одной группы
-    (BC-2): правило Stories/Reels было бы пустым `{}` и Meta отказала бы уже после записи набора - объявление идёт
-    с первым текстом каждого вида и заметкой.
+    Dynamic Creative. ACL-3121: без заголовка - один пустой заголовок, как у ленты с вертикальным файлом. Ручные
+    площадки только одной группы (BC-2): правило Stories/Reels было бы пустым `{}` и Meta отказала бы уже после
+    записи набора - объявление идёт с первым текстом каждого вида и заметкой.
     """
     if plan_set.instant or len(plan_set.ads) < 2:
         return
@@ -1008,9 +1006,6 @@ def _plan_one_file_labelled(plan_set: AdSetPlan, problems: list[str], warnings: 
                 warnings.append(MSG_ONE_GROUP_FIRST_TEXTS.format(i=a.index))
                 continue
         a.one_file_labelled = True
-        if not a.titles:
-            problems.append(f"Ad {a.index}: several texts in an ad set with several ads need a headline on a Website "
-                            "ad; add a headline, use one text, or move the ad to its own ad set")
 
 
 #: ACL-3080 (Q4): заметка, когда ручные площадки только одной группы не дают правил ленты.
@@ -1321,7 +1316,7 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
             elif plan_set.instant and not plan_set.ads[-1].form_id:
                 problems.append(f"Ad {i}: no Instant Form selected (pick one of the Page's forms "
                                 "or a template)")
-        _plan_one_file_labelled(plan_set, problems, warnings)
+        _plan_one_file_labelled(plan_set, warnings)
         ad_sets.append(plan_set)
     # Ревью M2: одинаковые имена схлопнули бы объявления (поиск, сверка, повтор).
     # ACL-1768: сравнение без учёта регистра и пробелов по краям - Meta ищет наборы по имени.
@@ -7043,8 +7038,12 @@ def graph_problem(exc: BaseException) -> dict:
     x = _catalog.explain(getattr(exc, "code", None), getattr(exc, "subcode", None), str(exc))
     code = f"{x.code}/{x.subcode}" if x.subcode else str(x.code or "")
     raw = str(exc)
+    plain = _plain.classify(exc)
+    if plain.key == "meta_ad_refusal":
+        # ACL-3121 (D4): a creative / ad refusal names the ad and Meta's own words, even for a catalog-known code.
+        return {"title": plain.short, "impact": "", "action": plain.next_step, "severity": "blocking",
+                "step": "graph_error", "raw": (f"code {code}: " if code else "") + raw}
     if not x.known:
-        plain = _plain.classify(exc)
         return {"title": plain.short, "impact": "", "action": plain.next_step,
                 "severity": "blocking", "step": "graph_error", "raw": raw or "Meta refused the request (no details given)."}
     return {"title": x.message_en, "impact": "", "action": x.action_en, "severity": "blocking",
