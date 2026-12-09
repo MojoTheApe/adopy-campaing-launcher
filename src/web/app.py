@@ -3179,6 +3179,30 @@ def _abbrev_asset(s: str) -> str:
     return "".join(w[0] for w in words[:3])
 
 
+def _typed_texts_from_form(form, pfx: str) -> dict | None:
+    """ACL-3080: тексты режима Type объявления или None (режим Library, как раньше).
+
+    Списки независимы, по порядку полей 1..N, без пустых строк. Больше 5 строк уходят в слот
+    целиком: план откажет вслух (`up to 5 ... per ad`), молча ничего не обрезается.
+    """
+    if (form.get(pfx + "text_mode") or "").strip() != "typed":
+        return None
+
+    def lines(kind: str) -> list[str]:
+        # Every numbered field: lines over the limit reach the plan, which refuses them by name.
+        numbered = re.compile(re.escape(pfx + kind) + r"(\d+)$")
+        found = sorted((int(m.group(1)), key) for key in form.keys() if (m := numbered.match(str(key))))
+        out = []
+        for _n, key in found:
+            value = (form.get(key) or "").strip()
+            if value:
+                out.append(value)
+        return out
+
+    return {"name": (form.get(pfx + "tname") or "").strip(), "bodies": lines("tbody"),
+            "headlines": lines("thead"), "descriptions": lines("tdesc")}
+
+
 def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
     """Parse campaign builder form.
 
@@ -3356,6 +3380,12 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                                  for n in (3, 4, 5)]
                     while copy_more and not copy_more[-1]:
                         copy_more.pop()
+                    # ACL-3080: режим Type - тексты набраны в карточке; поля библиотеки игнорируются.
+                    typed = _typed_texts_from_form(form, f"camp_{idx}_ad_{a_idx}_")
+                    if typed is not None:
+                        slot["copy"] = ""
+                        copy2, copy_more = "", []
+                        slot["typed_texts"] = typed
                     file_vertical = (form.get(f"camp_{idx}_ad_{a_idx}_creative_file_vertical") or "").strip()
                     # Ключ — только у объявлений со вторым текстом: остальные слоты
                     # (и записанные из них задания) остаются прежними.
@@ -7628,7 +7658,7 @@ API_ONLY_SLOT_KEYS = {"placements": "Placements", "adset_name": "Ad set name", "
                       "os_min": "Minimum OS version", "start_time": "Start time", "cta": "CTA other than Learn more",
                       "budget_type": "Lifetime budget", "end_time": "End time", "schedule": "Ad schedule",
                       "copy_more": "Primary text 3-5 (with their headlines and descriptions)",
-                      "creative_file_vertical": "Stories / Reels file"}
+                      "creative_file_vertical": "Stories / Reels file", "typed_texts": "Typed texts"}
 
 
 def _api_only_fields_refusal(slots: list[dict]) -> JSONResponse | None:
@@ -8825,6 +8855,14 @@ async def build_upload(request: Request) -> Response:
             _render_report, request,
             upload_errors={(form.get("country") or "").strip() or country:
                            {account_label: ["Upload FB cannot hold a custom ad set name or pixel; "
+                                            "use Publish with the API backend."]}},
+        )
+    if any(s.get("typed_texts") for s in slots):
+        # ACL-3080: тексты Type живут в карточке, а таблица Upload FB берёт тексты из библиотеки по номеру.
+        return await _in_report_pool(
+            _render_report, request,
+            upload_errors={(form.get("country") or "").strip() or country:
+                           {account_label: ["Typed texts cannot be exported to Upload FB; "
                                             "use Publish with the API backend."]}},
         )
     if any(s.get("destination") == "instant_form" for s in slots):

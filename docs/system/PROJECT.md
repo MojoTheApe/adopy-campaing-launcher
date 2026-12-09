@@ -425,6 +425,12 @@ the visual Ads Manager presentation check remains pending):
   The RPA backend is out of scope (owner decision 2026-10-25). Open conditions: the live checks on
   TEST9095 (2-5 texts as Dynamic Creative; one text with a square + 9:16 pair and placement rules)
   and Instant Form asset feeds, which stay refused.
+- ACL-3080: an ad card can switch from library texts to **Type**: up to 5 primary texts, headlines and
+  descriptions typed in the card (slot `typed_texts`, API backend only); the name is the typed Text name or
+  the start of the first text. A typed Ad 1 gives all its headlines and descriptions to ads 2+ (ACL-2406).
+  A Website ad set with 2+ ads no longer refuses an ad with several texts and one file: it goes as the
+  placement-labelled feed with one file carrying both labels (live acceptance pending); a single ad stays
+  Dynamic Creative. Manual placements of one group publish the first texts with a note.
 
 
 ## ACL-1891 — Videos over 200 MB upload in chunks ([issue](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/891), 2026-10-14)
