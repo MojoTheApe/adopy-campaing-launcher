@@ -1,5 +1,47 @@
 # System history
 
+## ACL-3124 — Keitaro links carry the Facebook parameters — 2026-12-09
+
+Deposits arrived without the ad set and the ad because ACL published bare Keitaro links. Generate now
+returns the Keitaro link with the Facebook parameters (`utm_source={{site_source_name}}…&adset_id={{adset.id}}&ad_id={{ad.id}}…`),
+Save link stores the full link and shows it in the field, and publishing adds any missing parameter to the
+website link (no duplicates; Instant Form and other links stay as they are; Check plan says when ACL added
+them). A Keitaro link whose `adset_id` or `ad_id` holds something else is now an error in the pre-flight audit.
+On the first start after the update ACL repairs bare Keitaro links saved in the account map and in the Generate
+records, keeping a `.acl3124-<time>.bak` copy of each changed file. Live ads are not changed.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2124).
+
+## ACL-3121 — Several primary texts with no headline are not blocked — 2026-12-09
+
+A Website ad with several primary texts and no headline is no longer blocked, both with a Stories / Reels
+file and in an ad set with several ads. It goes as the placement-labelled feed with exactly one empty
+headline carrying both labels, the shape Ads Manager sends for an ad without a headline (ACL-2584). Check
+plan, the server plan and the write policy (and its page mirror) agree; the only note for this case is the
+grey "Some placements show only the first texts". The `feed_texts` rule is now only the Instant Form warning.
+If Meta refuses the creative or the ad of ad N, Publish shows "Ad N: Meta: …" with Meta's own words, even
+when the error catalog knows the code; other stops keep their lines. A PAUSED owner run of this shape follows
+delivery.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2121).
+
+## ACL-3112 — Target root domain falls back to the account's last used domain and warns on the source domain — 2026-12-08
+
+When an account has no saved domain and no workbook mapping, the Generate panel now fills "Target root
+domain" from that account's newest successful Limited QA request on this machine and says "Last used
+for this account."; the first accepted send saves it on the account. An empty field explains that the
+copies go to the account's own root domain, not the source landing's. Typing the source landing's
+root domain shows a warning but never blocks "Create landing pages".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2112).
+
+## ACL-3111 — Campaign Manager follows Logged as; Keitaro link has its own manager and a free tracking domain — 2026-12-08
+
+The Generate panel and `/limited-qa` now preselect "Logged as" instead of the machine's `.env` owner.
+The Keitaro tracking-link step has its own Campaign Manager select, so a request sent with the wrong
+manager still gets its link in the right groups; the link stores and shows that manager, and the
+request's n8n/Jira requester is unchanged. Manager 1106 has no Keitaro setup and gets a clear refusal
+instead of another team's groups. The tracking domain can be typed, pasted or picked from every active
+Keitaro domain (own team first); unknown text is refused in the panel and the server re-validates.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2111).
+
 ## ACL-3080 — Type ad texts in the card; several texts next to other ads — 2026-12-06
 
 The ad card has a Library / Type switch. In Type mode the person types up to 5 primary texts, 5 headlines
