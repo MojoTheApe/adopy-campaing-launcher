@@ -9781,10 +9781,9 @@ window.cbTree = (function () {
             budget: slotBudget(slot)
           };
         });
-        /* Две карточки аккаунта с одинаковым именем Check plan не пропустит
-           (ACL-1768: «Two campaigns are named …»), и кэш вердикта ключуется
-           именем. Узнавать об этом на Publish поздно, поэтому говорим сразу.
-           Копия ⧉ получает «… copy N» и двойником не становится (ACL-3085). */
+        /* Две карточки аккаунта с одинаковым именем: следующая получает
+           «… copy N» (ACL-3131, cbNumberTwins), как копия ⧉ (ACL-3085). Пока
+           номер не поставлен, говорим, чем это кончится. */
         var seen = {};
         campaigns.forEach(function (c) { if (c.name) seen[c.name] = (seen[c.name] || 0) + 1; });
         campaigns.forEach(function (c) { c.twin = !!(c.name && seen[c.name] > 1); });
@@ -9855,7 +9854,7 @@ window.cbTree = (function () {
     if (built) return built;
     var r = c.slot && c.slot._drawerResult;
     if (!r) return {state: 'wait', sign: '·', why: 'Checking campaign'};
-    if (r.state === 'ok' && c.twin) return {state: 'warn', sign: '△', why: 'Same name as another campaign of this account: Check plan refuses both. Give each a distinct name.'};
+    if (r.state === 'ok' && c.twin) return {state: 'warn', sign: '△', why: 'Same name as another campaign of this account: the later one is published as “' + c.name + ' copy N”.'};
     return r;
   }
 
@@ -12034,6 +12033,12 @@ window.cbMove = (function () {
     $all(slot.closest('form'), '.cb-slot').forEach(function (s) { if (s !== slot && slotName(s) === name) hit = true; });
     return hit;
   }
+  /* ACL-3131: одноимённую карточку нумерует cbNumberTwins — сразу, чтобы сказать, какое имя вышло. */
+  function twinNumbered(slot) {
+    var did = window.cbNumberTwins ? window.cbNumberTwins(slot.closest('form')) : [];
+    var hit = did.filter(function (c) { return c.to !== c.from; }).pop();
+    return hit ? 'The later one is published as “' + hit.to + '”' : 'The later one is published as “… copy N”';
+  }
 
   function doAd(plan) {
     var row = plan.row, k = plan.k, destSlot = plan.destSlot;
@@ -12100,8 +12105,7 @@ window.cbMove = (function () {
     var warn = false;
     if (plan.kind === 'camp' && twinClash(res.slot)) {
       res.notes.push(acctLabel(res.slot.closest('form')) + ' already has a campaign named “' + slotName(res.slot)
-        + '”. Check plan refuses both until one is renamed.');
-      warn = true;
+        + '”. ' + twinNumbered(res.slot) + '.');
     }
     var entry = push({ label: res.label, undo: res.undo });
     toast(res.text, { entry: entry, notes: res.notes, warn: warn });
@@ -12593,8 +12597,7 @@ window.cbMove = (function () {
         inp.dispatchEvent(new Event('change', { bubbles: true }));
       }
       if (twinClash(res.slot)) {
-        notes.push(r.label + ' already has a campaign named “' + slotName(res.slot) + '”. Check plan refuses both until one is renamed.');
-        warn = true;
+        notes.push(r.label + ' already has a campaign named “' + slotName(res.slot) + '”. ' + twinNumbered(res.slot) + '.');
       }
       done.push({ r: r, res: res });
     });
@@ -19185,6 +19188,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     // Update hidden name input
     var nameHidden = slot.querySelector('.cb-name-hidden');
     if (nameHidden) nameHidden.value = name;
+    /* ACL-3131: одноимённая карточка формы получит «copy N» (cbNumberTwins). */
+    if (form && window.cbScheduleTwins) window.cbScheduleTwins(form);
     // Update visible name display
     var nameDisplay = slot.querySelector('[data-name-display]');
     if (nameDisplay) nameDisplay.textContent = name;
@@ -20824,6 +20829,61 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     return /^[1-9]\d{0,5}$/.test(v) ? v : '';
   }
   function cbCopySuffix(slot) { var cn = cbCopyN(slot); return cn ? ' copy ' + cn : ''; }
+
+  /* ACL-3131: две карточки формы с одним именем — не ошибка (раньше Check plan отказывал обеим, ACL-1768).
+     Каждая следующая по порядку получает номер «<имя> copy N», как копия ⧉: тот же `.cb-copy-n`, номер
+     сохраняется с карточкой, поэтому Publish части карточек и повтор несут то же имя. N = наибольший
+     номер «<имя> copy k» среди имён формы + 1, занятые имена пропускаются (то же правило у сервера,
+     build_draft.number_twin_names). Номер, поставленный здесь, снимается, когда двойника больше нет
+     (имена разошлись, пока дозаполнялись поля); номер ⧉ и набранное руками не трогаются. */
+  function cbNumberTwins(form) {
+    if (!form || !form.isConnected) return [];
+    var slots = Array.prototype.slice.call(form.querySelectorAll('.cb-slot'));
+    var nameOf = function (s) { return ((s.querySelector('.cb-name-hidden') || {}).value || '').trim(); };
+    var changed = [], seen = Object.create(null);
+    slots.forEach(function (s) {
+      var out = s.querySelector('.cb-copy-n');
+      var name = nameOf(s);
+      if (out && s._cbTwinN) {
+        if (cbCopyN(s) !== s._cbTwinN) s._cbTwinN = '';          /* номер сменили ⧉ или руками: уже не наш */
+        else if (!seen[name.slice(0, name.length - (' copy ' + s._cbTwinN).length)]) {
+          var was = name;
+          out.value = ''; s._cbTwinN = '';
+          cbUpdateName(s);
+          name = nameOf(s);
+          changed.push({ slot: s, out: out, from: was, to: name });
+        }
+      }
+      if (out && name && seen[name]) {
+        var cn = cbCopyN(s), was2 = name;
+        var own = cn ? name.slice(0, name.length - (' copy ' + cn).length) : name;
+        var prefix = own + ' copy ', top = 0;
+        var others = slots.filter(function (x) { return x !== s; }).map(nameOf);
+        others.forEach(function (nm) {
+          var k = nm.indexOf(prefix) === 0 ? nm.slice(prefix.length) : '';
+          if (/^[1-9]\d{0,5}$/.test(k) && +k > top) top = +k;
+        });
+        var n = top + 1;
+        while (others.indexOf(prefix + n) !== -1) n += 1;
+        out.value = String(n);
+        s._cbTwinN = String(n);
+        cbUpdateName(s);
+        name = nameOf(s);
+        changed.push({ slot: s, out: out, from: was2, to: name });
+      }
+      if (name) seen[name] = true;
+    });
+    /* Событие ввода — чтобы черновик (cbKeep) сохранил номер. */
+    changed.forEach(function (c) { c.out.dispatchEvent(new Event('input', { bubbles: true })); });
+    return changed;
+  }
+  window.cbNumberTwins = cbNumberTwins;
+  /* Пересчёт после смены имени, отложенный: пачка cbUpdateName (восстановление, перерисовка формы)
+     даёт один проход, и он видит уже готовые имена всех карточек. */
+  window.cbScheduleTwins = function (form) {
+    if (!form || form._cbTwinT) return;
+    form._cbTwinT = setTimeout(function () { form._cbTwinT = null; cbNumberTwins(form); }, 0);
+  };
 
   function cbUpdateAdCount(slot) {
     var c = slot.querySelector('.cb-ad-count');
@@ -24607,7 +24667,7 @@ function _doCbPublish(form) {
     }
     if (trackingText) out.push({ level: 'warn', rule: 'tracking_link', label: trackingText, hint: '', detail: '', campaign: c.name });
     if (c.twin && c.rep) out.push({ level: 'warn', rule: 'twin', label: 'Same name',
-      hint: 'Check plan refuses campaigns with the same name in one account (' + c.name + ').', detail: '', campaign: c.name });
+      hint: 'the later campaign named ' + c.name + ' is published as “' + c.name + ' copy N”.', detail: '', campaign: c.name });
     if (sum && (sum.manual_required || []).length) {
       out.push({ level: 'warn', rule: 'manual_page', label: 'Manual completion required',
         hint: sum.manual_required.join(' '), detail: '', campaign: c.name });

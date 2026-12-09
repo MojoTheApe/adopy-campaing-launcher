@@ -269,7 +269,7 @@ def test_copy_campaign_into_other_account_and_undo(page):
     assert page.evaluate("document.querySelectorAll('form.open-account-form')[1].querySelectorAll('.cb-slot').length") == 0
 
 
-def test_name_clash_keeps_both_warns_and_writes_no_copy_suffix(page):
+def test_name_clash_keeps_both_and_numbers_the_later_one(page):
     _seed(page, account=0, count=1)
     page.evaluate("""() => { const f = document.querySelectorAll('form.open-account-form');
       cbAddSlot(f[1]); const s = f[1].querySelector('.cb-slot');
@@ -280,11 +280,16 @@ def test_name_clash_keeps_both_warns_and_writes_no_copy_suffix(page):
     page.evaluate("""async () => { const f = document.querySelectorAll('form.open-account-form');
       await cbMove.run({ kind: 'camp', slot: f[0].querySelector('.cb-slot'), destForm: f[1] }); }""")
     text = _toast(page).inner_text()
-    assert "already has a campaign named" in text and "Check plan refuses both until one is renamed" in text
+    # ACL-3131: не отказ, а номер у более поздней карточки - и тост называет вышедшее имя.
+    assert "already has a campaign named" in text and "The later one is published as" in text, text
     assert page.evaluate("document.querySelectorAll('form.open-account-form')[1].querySelectorAll('.cb-slot').length") == 2
-    names = page.evaluate("""() => Array.from(document.querySelectorAll('.cb-slot')).map(s =>
-      (s.querySelector('.cb-name-hidden') || {}).value + '|' + Array.from(s.querySelectorAll('[name$="name_override"]')).map(i => i.value).join(','))""")
-    assert not any(" copy" in n.lower() for n in names), names
+    dest = page.evaluate("""() => Array.from(document.querySelectorAll('form.open-account-form')[1].querySelectorAll('.cb-slot')).map(s =>
+      [(s.querySelector('.cb-name-hidden') || {}).value, s.querySelector('.cb-copy-n').value,
+       Array.from(s.querySelectorAll('[name$="name_override"]')).map(i => i.value).join(',')])""")
+    (first, n0, ov0), (later, n1, ov1) = dest
+    assert later == first + " copy 1" and (n0, n1) == ("", "1"), dest
+    assert later in text, text
+    assert ov0 == "" and ov1 == "", "номер - не своё имя: name_override пуст"
 
 
 def test_source_of_a_building_campaign_can_be_dragged_but_destination_lock_holds(page):
@@ -532,7 +537,7 @@ def test_static_strings_exist():
     for text in ("Drag to copy", "Copy here", "Copy to" + chr(0x2026), "Copy this ad to another campaign",
                  "Copy this campaign to another account", "Already here " + chr(0x2014) + " use Duplicate to copy in place.",
                  "Can" + chr(0x2019) + "t undo " + chr(0x2013) + " the draft changed.", "Budget unchanged",
-                 "Check plan refuses both until one is renamed.", "A campaign can hold up to 100 ads.", "Drop here"):
+                 "The later one is published as “", "A campaign can hold up to 100 ads.", "Drop here"):
         assert text in html, text
     for gone in ("Left a blank ad", "Move here", "Move to" + chr(0x2026), "Drag to move", "Moved 1 ad", "Moved campaign"):
         assert gone not in html, gone

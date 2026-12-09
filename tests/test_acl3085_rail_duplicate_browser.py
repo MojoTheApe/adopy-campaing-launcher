@@ -440,9 +440,11 @@ def test_same_name_warning_no_longer_promises_a_merge(page):
         assert gone not in html, gone
     _seed(page, count=2)
     page.evaluate("""() => (""" + FORM_JS + """)('Demo').querySelectorAll('.cb-slot').forEach(s => cbCommitCampaignName(s, 'Twin'))""")
+    _settle(page)
+    # ACL-3131: одноимённые не отказ - вторая получает номер, и △ «Same name» не остаётся.
+    assert _names(page) == ["Twin", "Twin copy 1"]
     _ok_all(page)
-    why = page.evaluate("Array.from(document.querySelectorAll('#cbd-body .cbd-ind-warn')).map(e => e.title)")
-    assert len(why) == 2 and all("Check plan refuses both" in w for w in why), why
+    assert page.locator("#cbd-body .cbd-ind-warn").count() == 0
 
 
 # ── черновики и ленивый билдер ───────────────────────────────────────────

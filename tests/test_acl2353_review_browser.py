@@ -653,40 +653,50 @@ def test_form_note_of_an_instant_form_ad_is_shown(browser):
         ctx.close()
 
 
-def test_twin_cards_are_one_campaign_in_the_count(browser):
+def _twins(p):
+    """Обе карточки - своё имя «Twin»; ACL-3131 нумерует вторую."""
+    p.evaluate("""() => document.querySelectorAll('form.open-account-form .cb-slot').forEach(s => cbCommitCampaignName(s, 'Twin'))""")
+    p.wait_for_function("""() => [...document.querySelectorAll('form.open-account-form .cb-name-hidden')].map(h => h.value).join('|')
+      === 'Twin|Twin copy 1'""")
+
+
+def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browser):
+    # ACL-3131 (было: «двойники - одна кампания»): «Twin» и «Twin copy 1» - две кампании везде.
     p, fake, errors, ctx = _open(browser)
     try:
         _ready(p, count=2)
-        p.evaluate("""() => document.querySelectorAll('form.open-account-form .cb-name-override').forEach(o => {
-          o.value = 'Twin'; o.dispatchEvent(new Event('input', {bubbles: true})); })""")
-        p.wait_for_function("() => [...document.querySelectorAll('form.open-account-form .cb-name-hidden')].every(h => h.value === 'Twin')")
+        _twins(p)
         _publish(p)
         _settle(p)
         lead = p.locator(".sfc-lead").inner_text()
-        assert "1 campaign" in lead and "2 campaigns" not in lead, lead
-        assert "Budget: 20 " in lead and "Budget: 40" not in lead, lead
-        assert p.locator("#safe-confirm-modal details.rv-camp").count() == 1
+        assert "2 campaigns" in lead and "Budget: 40" in lead, lead
+        assert p.locator("#safe-confirm-modal details.rv-camp").count() == 2
+        assert "Same name" not in _body(p)
+        assert fake.plans and all(_names(b) == ["Twin", "Twin copy 1"] for b in fake.plans), [_names(b) for b in fake.plans]
+        p.locator("#sfc-ok").click()
+        p.wait_for_function("() => !document.querySelector('#safe-confirm-modal')", timeout=8000)
+        assert fake.jobs and _names(fake.jobs[-1]) == ["Twin", "Twin copy 1"], [_names(b) for b in fake.jobs]
         assert not _real(errors), errors
     finally:
         ctx.close()
 
 
-def test_a_blocked_twin_blocks_the_whole_campaign(browser):
+def test_a_blocked_twin_blocks_only_its_own_campaign(browser):
     fake = Fake()
     p, fake, errors, ctx = _open(browser, fake=fake)
     try:
         _ready(p, count=2)
-        p.evaluate("""() => document.querySelectorAll('form.open-account-form .cb-name-override').forEach(o => {
-          o.value = 'Twin'; o.dispatchEvent(new Event('input', {bubbles: true})); })""")
-        p.wait_for_function("() => [...document.querySelectorAll('form.open-account-form .cb-name-hidden')].every(h => h.value === 'Twin')")
-        # Only the second card has a blocker: the Preview row of the name is found for the first one only,
-        # so give the second card an empty file (a client-side blocker).
+        _twins(p)
+        # Only the second card has a blocker (a missing file, a client-side blocker).
         p.evaluate("""() => { const s = document.querySelectorAll('form.open-account-form .cb-slot')[1];
           const f = s.querySelector('[name$="_ad_0_creative_file"]'); f.value = 'missing-file.png'; }""")
         _publish(p)
         _settle(p)
-        assert "Will not be created (1)" in p.locator("#safe-confirm-modal").inner_text()
-        assert not p.locator("#sfc-ok").is_enabled()
+        body = _body(p)
+        assert "Will not be created (1)" in body and "Twin copy 1" in body, body
+        # «Twin» - своя кампания: блокер второй её не останавливает.
+        assert p.locator("#safe-confirm-modal details.rv-camp").count() == 1
+        assert p.locator("#sfc-ok").is_enabled()
         assert not _real(errors), errors
     finally:
         ctx.close()
