@@ -17,6 +17,16 @@
   var tick = null;
   var loadSeq = 0;
   var statusErrors = {};  // request id -> why its last status read failed (shown in its steps)
+  // ACL-3148: the "Show" filter only hides rows: `shown`, polling, progress and Retry keep every row.
+  var filterBox = document.getElementById('request-filter-box');
+  var filterSelect = document.getElementById('request-filter');
+  var filterNote = document.getElementById('request-filter-note');
+  var filterOn = !!(filterBox && filterSelect && filterNote);
+  var who = null;            // {codes: {code: {name, team}}, order: [code], logged: code} once loaded
+  var whoState = 'loading';  // 'loading' | 'ok' | 'failed'
+  var filterSig = '';
+  var announceId = null;     // a request just sent from this page (D6)
+  var announceName = '';
   function progress() { return (typeof window !== 'undefined' && window.aclLqaProgress) || null; }
   function isOpen(row) { return TERMINAL.indexOf(row.status) < 0; }
   function isActive(row) { return ACTIVE.indexOf(row.status) >= 0; }
@@ -125,6 +135,7 @@
     if (!rows.length) {
       stopTick();
       list.innerHTML = '<p class="empty">No LP duplication requests yet.</p>';
+      applyFilter();
       return;
     }
     list.innerHTML = rows.map(function (row) {
@@ -147,13 +158,154 @@
       var itemReason = failedItems.some(function (i) { return text(i.error); });
       var reason = text(row.error) || (row.status === 'failed' && !itemReason ? noReason(row) : '');
       var err = items + (reason ? '<p class="error">' + esc(reason) + '</p>' : '');
+      // ACL-3148: the request's Keitaro tracking link; only https:// becomes a link (R5)
+      var kt = row.keitaro && typeof row.keitaro === 'object' ? row.keitaro : null;
+      var link = kt ? text(kt.tracking_url) : '';
+      var ktManager = kt ? text(kt.manager) || text(row.buyer_name) : '';
+      var tracking = link ? '<small class="tracking" data-tracking>Tracking link: ' + (/^https:\/\//i.test(link)
+        ? '<a href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">' + esc(link) + '</a>' : esc(link)) +
+        (ktManager ? ' · Manager: ' + esc(ktManager) : '') + '</small>' : '';
       return '<article class="request" data-id="' + esc(row.request_id) + '">' +
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
         (withProgress && isActive(row) ? '<div class="request-progress" data-progress="' + esc(row.request_id) + '" hidden></div>' : '') +
         '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_id ? ' · ' + esc(row.requester_id) : '') + '</small>' +
-        output + err + retry + '</article>';
+        tracking + output + err + retry + '</article>';
     }).join('');
     if (withProgress) { paintProgress(); linkUnpainted(); syncTick(); }
+    applyFilter();
+  }
+
+  // ── ACL-3148: "Show" filter ──
+  function loadFilter() {
+    if (!filterOn) return Promise.resolve();
+    // Local only (no Keitaro call): the managers with a Keitaro setup and Logged as as a code (ACL-3111).
+    return fetch('/api/keitaro/managers').then(function (r) {
+      return r.json().then(function (b) { return [r.ok, b]; });
+    }).then(function (x) {
+      var listed = x[0] && x[1] && Array.isArray(x[1].managers) ? x[1].managers : null;
+      if (!listed) throw new Error((x[1] && x[1].error) || 'no managers list');
+      var codes = {}, order = [];
+      listed.forEach(function (m) {
+        var code = m && m.id != null ? String(m.id) : '';
+        if (!code || codes[code]) return;
+        codes[code] = {name: text(m.name) || code, team: text(m.team)};
+        order.push(code);
+      });
+      var logged = x[1].logged_as != null ? String(x[1].logged_as) : '';
+      who = {codes: codes, order: order, logged: codes[logged] ? logged : ''};
+      whoState = 'ok';
+    }).catch(function (e) {
+      // R3: without the managers every request is shown, with a note; the list, form and Retry keep working
+      console.warn('ACL-3148: the Keitaro managers for the filter could not be loaded', e);
+      who = null; whoState = 'failed';
+    }).then(applyFilter);
+  }
+  function rowOf(id) { return shown.filter(function (r) { return r.request_id === id; })[0] || null; }
+  function buyerOf(row) { return text(row && row.buyer_code); }
+  function teamOf(code) { return who && who.codes[code] ? who.codes[code].team : ''; }
+  function buyerName(code) {
+    if (who && who.codes[code]) return who.codes[code].name;
+    var row = shown.filter(function (r) { return buyerOf(r) === code && text(r.buyer_name); })[0];
+    return row ? text(row.buyer_name) : code;
+  }
+  function filterOptions() {
+    var out = [], seen = {};
+    var logged = who ? who.logged : '';
+    if (logged) {
+      seen[logged] = true;
+      out.push(['mine', 'My requests (' + buyerName(logged) + ')']);
+      if (teamOf(logged)) out.push(['team', 'Team ' + teamOf(logged)]);
+    }
+    var byName = function (a, b) { return buyerName(a).localeCompare(buyerName(b)) || (a < b ? -1 : 1); };
+    var inRows = [];
+    shown.forEach(function (r) { var c = buyerOf(r); if (c && !seen[c]) { seen[c] = true; inRows.push(c); } });
+    var others = who ? who.order.filter(function (c) { return !seen[c]; }) : [];
+    inRows.sort(byName).concat(others.sort(byName)).forEach(function (c) { out.push(['buyer:' + c, buyerName(c)]); });
+    if (shown.some(function (r) { return !buyerOf(r); })) out.push(['unknown', 'No Keitaro manager']);
+    out.push(['all', 'Everyone on this machine']);
+    return out;
+  }
+  function matches(row, value) {
+    var code = buyerOf(row);
+    if (value === 'mine') return !!code && !!who && code === who.logged;
+    if (value === 'team') return !!code && !!who && !!teamOf(code) && teamOf(code) === teamOf(who.logged);
+    if (value === 'unknown') return !code;
+    if (value.indexOf('buyer:') === 0) return code === value.slice(6);
+    return true;
+  }
+  function filterLabel(value) {
+    if (value === 'mine') return buyerName(who.logged);
+    if (value === 'team') return 'Team ' + teamOf(who.logged);
+    if (value === 'unknown') return 'No Keitaro manager';
+    if (value.indexOf('buyer:') === 0) return buyerName(value.slice(6));
+    return 'everyone';
+  }
+  function showAllRows() {
+    list.querySelectorAll('article.request').forEach(function (a) { a.hidden = false; });
+  }
+  function applyFilter() {
+    if (!filterOn) return;
+    try {
+      var articles = list.querySelectorAll('article.request[data-id]');
+      // B15: nothing to filter (empty list, disabled page) or the managers still loading: everything shows
+      if (!enabled || whoState === 'loading' || !shown.length || !articles.length) {
+        filterBox.hidden = true; showAllRows(); return;
+      }
+      var opts = filterOptions();
+      var sig = JSON.stringify(opts);
+      if (sig !== filterSig) {
+        var keep = filterSelect.value;
+        filterSelect.replaceChildren();
+        opts.forEach(function (o) {
+          var option = document.createElement('option');
+          option.value = o[0]; option.textContent = o[1];
+          filterSelect.appendChild(option);
+        });
+        var values = opts.map(function (o) { return o[0]; });
+        // the start is always "mine" when Logged as is a Keitaro manager; it is not remembered across reloads
+        filterSelect.value = values.indexOf(keep) >= 0 ? keep : (values.indexOf('mine') >= 0 ? 'mine' : 'all');
+        filterSig = sig;
+      }
+      var value = filterSelect.value || 'all';
+      var n = 0;
+      articles.forEach(function (a) {
+        var row = rowOf(a.getAttribute('data-id'));
+        var ok = !row || matches(row, value);
+        a.hidden = !ok;
+        if (ok) n++;
+      });
+      var m = articles.length;
+      var parts = [];
+      if (announceId) {
+        var fresh = rowOf(announceId);
+        var node = fresh && list.querySelector('article.request[data-id="' + CSS.escape(announceId) + '"]');
+        if (node && node.hidden) parts.push('Your new request for ' + (text(fresh.buyer_name) || announceName || 'another manager') + ' is hidden by the filter.');
+        else if (node) announceId = null;
+      }
+      if (value === 'all' && whoState === 'failed') parts.push('Managers could not be loaded, so every request is shown.');
+      else if (value === 'all' && who && !who.logged) parts.push('Logged as has no Keitaro manager, so every request is shown.');
+      parts.push(n === 0 ? 'No requests for ' + filterLabel(value) + ' here. ' + m + ' other requests are hidden.'
+                         : 'Showing ' + n + ' of ' + m + ' requests.');
+      filterNote.replaceChildren(document.createTextNode(parts.join(' ')));
+      if (n < m) {
+        var everyone = document.createElement('button');
+        everyone.type = 'button'; everyone.textContent = 'Show everyone'; everyone.setAttribute('data-show-all', '');
+        filterNote.appendChild(everyone);
+      }
+      filterBox.hidden = false;
+    } catch (e) {
+      // never lose the list over the filter
+      console.warn('ACL-3148: the request filter failed', e);
+      filterBox.hidden = true; showAllRows();
+    }
+  }
+  if (filterOn) {
+    filterSelect.addEventListener('change', applyFilter);
+    filterNote.addEventListener('click', function (event) {
+      if (!event.target.closest('[data-show-all]')) return;
+      filterSelect.value = 'all';
+      applyFilter();
+    });
   }
   // Review N3/N6: the header links Jira only while the row's steps are not drawn, so there is
   // always exactly one link, also when a later tick draws (or drops) the steps.
@@ -181,6 +333,7 @@
     }).catch(function (exc) {
       if (mine !== loadSeq) return shown;
       list.innerHTML = '<p class="error">' + esc(exc.message) + '</p>';
+      if (filterOn) filterNote.replaceChildren();  // B15: the select stays, the count no longer applies
       return [];
     });
   }
@@ -223,8 +376,11 @@
     };
     submit.disabled = true;
     requestJson('/api/limited-qa/requests', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)})
-      .then(function () {
+      .then(function (body) {
         var manager = cmSelect.value;
+        // ACL-3148 D6: if the filter hides the new request, the note says so
+        announceId = body && typeof body.request_id === 'string' ? body.request_id : null;
+        announceName = manager;
         form.reset();
         cmSelect.value = manager;  // keep the chosen CM for the next request
         return loadRows();
@@ -249,6 +405,6 @@
   });
 
   if (progress() && document.addEventListener) document.addEventListener('visibilitychange', syncTick);
-  if (enabled) loadManagers();
+  if (enabled) { loadManagers(); loadFilter(); }
   loadRows().then(function (rows) { return refreshOpen(rows); }).then(schedule);
 }());
