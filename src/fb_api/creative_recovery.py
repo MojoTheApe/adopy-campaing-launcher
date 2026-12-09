@@ -122,7 +122,37 @@ def matches(act, params, row):
     if "instagram_user_id" not in story and actual.get("instagram_user_id"):
         story["instagram_user_id"] = actual["instagram_user_id"]
     actual["object_story_spec"] = story
+    if "asset_feed_spec" in actual:
+        actual["asset_feed_spec"] = _merged_file_rows(actual["asset_feed_spec"])
     return _contains(want, actual)
+
+
+def _merged_file_rows(feed):
+    """ACL-3080 (BC-12): Meta may read one labelled file back as two rows with the same id (ACL-2584 readback).
+    We never send one id twice, so rows with the same id are one file carrying the labels of all of them."""
+    if not isinstance(feed, dict):
+        return feed
+    out = dict(feed)
+    for key, ident in (("images", "hash"), ("videos", "video_id")):
+        rows = feed.get(key)
+        if not isinstance(rows, list):
+            continue
+        merged: list = []
+        by_id: dict = {}
+        for row in rows:
+            rid = row.get(ident) if isinstance(row, dict) else None
+            if not rid or rid not in by_id or not isinstance(row.get("adlabels"), list):
+                if rid and isinstance(row, dict):
+                    by_id[rid] = len(merged)
+                merged.append(copy.deepcopy(row))
+                continue
+            first = merged[by_id[rid]]
+            labels = first.get("adlabels") if isinstance(first.get("adlabels"), list) else []
+            names = {str(x.get("name")) for x in labels if isinstance(x, dict)}
+            first["adlabels"] = labels + [x for x in row["adlabels"]
+                                          if isinstance(x, dict) and str(x.get("name")) not in names]
+        out[key] = merged
+    return out
 
 
 def _short(value):

@@ -502,8 +502,9 @@ _HELPER_JS = r"""
     const kind = hasImages ? 'images' : 'videos';
     const media = spec[kind];
     if (!(Array.isArray(media) && media.length >= 1 && media.length <= AF.max_media)) return false;
-    // ACL-2611: Website, тексты с метками правил + два файла (зеркало write_policy._check_website_labelled_feed).
-    if (media.length > 1 && ['bodies', 'titles', 'descriptions'].some((k) => Array.isArray(spec[k])
+    // ACL-2611: Website, тексты с метками правил + два файла (зеркало write_policy._check_website_labelled_feed);
+    // ACL-3080 (BC-1): или один файл с обеими метками.
+    if (['bodies', 'titles', 'descriptions'].some((k) => Array.isArray(spec[k])
       && spec[k].some((x) => isObj(x) && 'adlabels' in x))) return websiteLabelledOk(spec, kind);
     if (AF.instant.optimization_key in spec) return false;  // ACL-2845: only the labelled Website feed sends it
     const cap = media.length > 1 ? AF.max_texts_with_rules : AF.max_texts;
@@ -572,7 +573,7 @@ _HELPER_JS = r"""
       }
     }
     const files = instantList(spec, mediaKind, false, true);
-    if (!files || files.length !== 2) return false;
+    if (!files || (files.length !== 1 && files.length !== 2)) return false;
     for (const m of files) {
       const mk = Object.keys(m);
       if (mediaKind === 'images') {

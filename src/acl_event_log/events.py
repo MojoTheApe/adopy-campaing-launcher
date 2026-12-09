@@ -17,7 +17,7 @@ RAW_RUN_PREFIXES = ("api_", "fb_api_")
 RAW_RUN_STEPS = {"job_phase", "graph_retry"}
 
 #: Ключи слота, которые попадают в `slots_brief` (ссылки здесь нет).
-_SLOT_KEYS = ("name", "targeting", "copy", "copy2", "copy_more", "creative_id", "creative_type",
+_SLOT_KEYS = ("name", "targeting", "copy", "copy2", "copy_more", "typed_texts", "creative_id", "creative_type",
               "lead_form_template", "adset_index", "adset_name", "budget")
 
 _RESULT_KEYS = ("campaign_name", "published_as", "status", "success", "publishable", "error",
