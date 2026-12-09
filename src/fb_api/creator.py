@@ -34,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.fb_api import account_status as _account_status
@@ -51,6 +52,7 @@ from src.fb_api import page_backed_ui as _pbu
 from src.fb_api import write_policy as _wpol
 from src.fb_api import team_time as _tt
 from src.fb_api import preflight_rules as _pf
+from src.keitaro import fb_query as _fq
 
 from src.fb_api import creative_recovery as _cr
 from src.fb_api import image_convert as _imgconv
@@ -74,6 +76,11 @@ CHILD_STATUS = ACTIVE
 LABEL_RECHECK_WAITS = (2.0, 4.0, 6.0)
 #: Что человек читает в плане, в «Check plan» и в итоге (ACL-2114).
 STATUS_NOTE = "Campaign PAUSED — ad sets and ads are active and start when you turn the campaign on"
+#: ACL-3124: a Keitaro link reaches Meta only with the Facebook macros (deposits keep their ad set and ad).
+MSG_FB_QUERY_ADDED = ("Tracking link: ACL added the Facebook parameters (adset_id, ad_id and the others) to the "
+                      "Keitaro link")
+MSG_KEITARO_NO_MACROS = ("Tracking link: a Keitaro link needs adset_id={{adset.id}} and ad_id={{ad.id}}; "
+                         "fix them in the link")
 OBJECTIVE = "OUTCOME_LEADS"
 OPTIMIZATION_GOAL = "OFFSITE_CONVERSIONS"
 BILLING_EVENT = "IMPRESSIONS"
@@ -1203,6 +1210,14 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
     if not link and (not ad_sets_src or any(str(getattr(s, "destination", "") or DEST_WEBSITE) != DEST_FORM
                                             for s in ad_sets_src)):
         problems.append("Tracking link is empty; the API backend needs it for the ads")
+    # ACL-3124: a website ad set publishes the Keitaro link with the Facebook query (pairs added, none repeated).
+    if link and any(str(getattr(s, "destination", "") or DEST_WEBSITE) != DEST_FORM for s in ad_sets_src):
+        fixed = _fq.with_fb_query(link)
+        if fixed != link:
+            warnings.append(MSG_FB_QUERY_ADDED)
+        if _fq.is_keitaro_link(fixed) and not _fq.has_fb_macros(fixed):
+            problems.append(MSG_KEITARO_NO_MACROS)
+        link = fixed
     if not ad_sets_src:
         problems.append("No ad sets in the campaign")
     if len(ad_sets_src) > MAX_AD_SETS:
@@ -6813,8 +6828,9 @@ class CampaignCreator:
         files = files or {}
 
         def check(obj: str, fld: str, expected: Any, actual: Any) -> None:
+            ok = _same_link(expected, actual) if fld in ("link", "cta_link") else _same(expected, actual)
             checks.append({"object": obj, "field": fld, "expected": expected, "actual": actual,
-                           "ok": _same(expected, actual), "not_read": _not_read(expected, actual)})
+                           "ok": ok, "not_read": _not_read(expected, actual)})
 
         def tag(obj: str, row: dict) -> None:
             check(obj, "tag", plan.label, plan.label if plan.label in _labels(row) else "")
@@ -7108,6 +7124,13 @@ def _child_status_expected(actual: Any, reused: bool) -> str:
     CAMPAIGN_PAUSED - это ожидаемо, а не расхождение.
     """
     return actual if reused and actual in (ACTIVE, PAUSED) else CHILD_STATUS
+
+
+def _same_link(expected: Any, actual: Any) -> bool:
+    """ACL-3124: Meta may return the macro braces percent-encoded (%7B%7B); the link is the same."""
+    if isinstance(expected, str) and isinstance(actual, str):
+        return unquote(expected) == unquote(actual)
+    return _same(expected, actual)
 
 
 def _same(expected: Any, actual: Any) -> bool:

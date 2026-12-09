@@ -1,0 +1,163 @@
+"""ACL-3124 Tasks 4-5: publish and Save link put the Facebook query on a Keitaro link.
+
+No network: Graph is FakeMeta in memory (tests.test_acl1761_api_create / test_acl1775_instant_forms).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.fb_api import creator as cr  # noqa: E402
+from src.keitaro import fb_query as fq  # noqa: E402
+from tests.test_acl1761_api_create import FakeMeta, _draft, _run  # noqa: E402
+from tests.test_acl1775_instant_forms import FORM, FORM2, FormMeta, _run as _run_forms  # noqa: E402
+
+BARE = "https://tkr.example.com/AbC123"
+FULL = f"{BARE}?{fq.FB_QUERY}"
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*a, **kw):
+        raise AssertionError("ACL-3124 tests must not reach the network")
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+def _with_link(tmp_path, link, **kw):
+    d = _draft(tmp_path, **kw)
+    d.link = link
+    return d
+
+
+def _added(plan) -> list[str]:
+    return [w for w in plan.warnings if w == cr.MSG_FB_QUERY_ADDED]
+
+
+def _creative_links(meta) -> list[str]:
+    """Every link value in the written creatives (website_url, link_data.link, CTA value.link)."""
+    found: list[str] = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k in ("website_url", "link") and isinstance(v, str):
+                    found.append(v)
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+        elif isinstance(x, str) and x[:1] in "{[":
+            try:
+                walk(json.loads(x))
+            except ValueError:
+                pass
+
+    for path, params in meta.posts:
+        if path.endswith("/adcreatives"):
+            walk(params)
+    return found
+
+
+# ───────────────────────── Task 4: plan_from_draft ─────────────────────────
+
+def test_a_bare_keitaro_link_gets_the_query_and_one_note(tmp_path):
+    plan = cr.plan_from_draft(_with_link(tmp_path, BARE))
+    assert plan.link == FULL
+    assert len(_added(plan)) == 1
+    assert "Facebook parameters" in cr.MSG_FB_QUERY_ADDED
+
+
+def test_a_full_link_is_unchanged_and_has_no_note(tmp_path):
+    plan = cr.plan_from_draft(_with_link(tmp_path, FULL))
+    assert plan.link == FULL and not _added(plan)
+
+
+def test_a_partial_link_gets_each_missing_pair_once(tmp_path):
+    plan = cr.plan_from_draft(_with_link(tmp_path, BARE + "?utm_source=x&adset_id={{adset.id}}"))
+    query = plan.link.split("?", 1)[1]
+    keys = [seg.split("=", 1)[0] for seg in query.split("&")]
+    assert sorted(keys) == sorted(k for k, _ in fq.FB_PAIRS) and len(keys) == len(set(keys))
+    assert "utm_source=x" in keys or "utm_source=x" in query
+    assert len(_added(plan)) == 1
+
+
+@pytest.mark.parametrize("query, name", [("?adset_id=123", "adset_id={{adset.id}}"),
+                                         ("?ad_id=7", "ad_id={{ad.id}}")])
+def test_a_foreign_adset_or_ad_id_blocks_the_plan(tmp_path, query, name):
+    with pytest.raises(cr.PlanError) as err:
+        cr.plan_from_draft(_with_link(tmp_path, BARE + query))
+    assert name in str(err.value)
+
+
+def test_a_non_keitaro_link_is_left_as_it_is(tmp_path):
+    for link in ("https://example.invalid/l", "https://track.example.com/c?sub=1", "https://tkr.example.com/a/b"):
+        plan = cr.plan_from_draft(_with_link(tmp_path, link))
+        assert plan.link == link and not _added(plan)
+
+
+def test_an_instant_form_only_campaign_keeps_its_link_and_has_no_note(tmp_path):
+    d = _with_link(tmp_path, BARE)
+    d.ad_sets[0].destination = "instant_form"
+    for ad, fid in zip(d.ad_sets[0].ads, (FORM, FORM2)):
+        ad.lead_form_id = fid
+    plan = cr.plan_from_draft(d)
+    assert plan.link == BARE and not _added(plan)
+
+
+# ───────────────────────── Task 4: the written creatives ─────────────────────────
+
+def test_the_written_website_creatives_carry_the_full_link(tmp_path):
+    meta = FakeMeta()
+    out, _ = _run(meta, _with_link(tmp_path, BARE, video=True, ads=2))
+    assert out.error == "", out.error
+    links = _creative_links(meta)
+    assert links and set(links) == {FULL}
+    assert out.readback["ok"] is True
+
+
+def test_a_mixed_campaign_keeps_the_instant_form_link(tmp_path):
+    d = _with_link(tmp_path, BARE)
+    form_set = copy.deepcopy(d.ad_sets[0])
+    form_set.name = "MX Leads 2"
+    form_set.destination = "instant_form"
+    for ad, fid in zip(form_set.ads, (FORM, FORM2)):
+        ad.lead_form_id = fid
+    d.ad_sets.append(form_set)
+    meta = FormMeta()
+    out, _ = _run_forms(meta, d)
+    assert out.error == "", out.error
+    links = _creative_links(meta)
+    assert FULL in links and cr.INSTANT_FORM_LINK in links
+    assert set(links) == {FULL, cr.INSTANT_FORM_LINK}
+
+
+def test_readback_accepts_the_link_with_encoded_braces(tmp_path):
+    meta = FakeMeta()
+    out, _ = _run(meta, _with_link(tmp_path, FULL, ads=1))
+    assert out.error == "" and out.readback["ok"] is True
+    encoded = FULL.replace("{", "%7B").replace("}", "%7D")
+    assert cr._same_link(FULL, encoded)
+    assert not cr._same_link(FULL, BARE)
+    assert not cr._same_link(FULL, None)
+    # the readback check closure uses it for both link fields (Meta reads the ads back with the creative)
+    meta2 = FakeMeta()
+    meta2.mutate_ads["creative.object_story_spec.link_data.link"] = encoded
+    meta2.mutate_ads["creative.object_story_spec.link_data.call_to_action.value.link"] = encoded
+    out2, _ = _run(meta2, _with_link(tmp_path, FULL, ads=1))
+    links = [c for c in out2.readback["checks"] if c["field"] in ("link", "cta_link")]
+    assert len(links) == 2 and all(c["actual"] == encoded and c["ok"] for c in links), links
+    assert out2.readback["ok"] is True
+    # another link is still a mismatch
+    meta3 = FakeMeta()
+    meta3.mutate_ads["creative.object_story_spec.link_data.link"] = BARE
+    out3, _ = _run(meta3, _with_link(tmp_path, FULL, ads=1))
+    assert [c["ok"] for c in out3.readback["checks"] if c["field"] == "link"] == [False]
