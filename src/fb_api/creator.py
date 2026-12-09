@@ -3089,6 +3089,7 @@ class CampaignCreator:
         третий элемент - причины текстом. Неполная: нет набора плана или объявления плана под найденным набором.
         Без Страницы объявления не считаются. Всего одно чтение объявлений кампании: и «подходят», и «неполная».
         """
+        self._rolled_start_notes = []      # ACL-3129: only the notes of the candidate that is really resumed
         found_sets = self._find_sets(cand, campaign_id)
         manual = needs_manual_page(cand)
         ads = self._children(campaign_id, "ads", "id,name,adset_id")
@@ -3097,6 +3098,7 @@ class CampaignCreator:
             return found_sets, False, ["it is a campaign with other ads"]
         bad = self._existing_differences(cand, targetings, campaign_id, found_sets, has_ads=bool(ads))
         if bad:
+            self._rolled_start_notes = []
             return found_sets, False, [f"{f['object']}: " + "; ".join(f["differences"]) for f in bad]
         have: dict[str, set[str]] = {}
         for r in ads:
@@ -3176,6 +3178,7 @@ class CampaignCreator:
             if str(row_left.get("id")) not in {str(r.get("id")) for r in known}:
                 known.append(row_left)
         if not fam:
+            self._rolled_start_notes = []
             self._check_name_length(plan)
             return NameChoice(plan, None, [None] * len(plan.ad_sets))
         top = max(fam)
@@ -3193,6 +3196,7 @@ class CampaignCreator:
             if why:
                 notes.append(f"{cand.name!r} (earlier campaign) is left as is; it differs from the builder: "
                              + " | ".join(why))
+        self._rolled_start_notes = []      # ACL-3129: no earlier campaign is resumed, so no "keeps the start"
         cand = copy_plan(plan, top + 1)
         self._check_name_length(cand)
         return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes)
@@ -4763,6 +4767,12 @@ class CampaignCreator:
         if notes:
             out.start_moved = True
         self._start_move_notes = []
+        # ACL-3129: a resumed ad set that keeps the earlier run's start. Not `start_moved` (ACL-3044's plan cache).
+        for note in getattr(self, "_rolled_start_notes", None) or []:
+            if note not in out.warnings:
+                out.warnings.append(note)
+                self._step(out, note)
+        self._rolled_start_notes = []
 
     def _moved_start_matches(self, ad_set: AdSetPlan, meta_start: Any) -> bool:
         """Старт набора в Meta - это сдвинутый (ACL-2465, ACL-3044) старт плана при повторе/продолжении?
@@ -4787,6 +4797,39 @@ class CampaignCreator:
             return False
         utc = got.astimezone(timezone.utc)
         return utc.minute % self.TODAY_START_STEP_MIN == 0 and utc.second == 0
+
+    def _rolled_start_matches(self, plan: CampaignPlan, ad_set: AdSetPlan, meta_start: Any) -> bool:
+        """ACL-3129: the Meta start is the one an earlier run wrote before the builder rolled today's start on?
+
+        The builder sets today's start to the next whole hour and moves it forward every hour, so a retry an hour
+        after a stopped run carries a later start than the leftover ad set in Meta. A match needs ALL of: not
+        Lifetime (its start belongs to the period the buyer typed); the plan start is still ahead; the Meta start
+        is earlier than it, on the same calendar day and on a whole hour, both in the plan start's zone (a +05:30
+        zone never sits on a UTC hour). Nothing is written to the ad set: the resume keeps the Meta start.
+        """
+        if plan.lifetime or ad_set.end_time or not ad_set.start_time:
+            return False
+        try:
+            plan_start = self._start_dt(ad_set)
+            got = datetime.strptime(str(meta_start), "%Y-%m-%dT%H:%M:%S%z")
+        except (ValueError, PlanError):
+            return False
+        if plan_start <= self.now() or got >= plan_start:
+            return False
+        local = got.astimezone(plan_start.tzinfo)
+        return local.date() == plan_start.date() and local.minute == 0 and local.second == 0
+
+    def _note_rolled_start(self, ad_set: AdSetPlan, meta_start: Any) -> None:
+        """ACL-3129: the buyer sees that the resumed ad set keeps the start of the earlier run."""
+        plan_start = self._start_dt(ad_set)
+        got = datetime.strptime(str(meta_start), "%Y-%m-%dT%H:%M:%S%z").astimezone(plan_start.tzinfo)
+        note = (f"Ad set {ad_set.name!r}: keeps the start {got:%H:%M} ({self._zone_note(ad_set)}) from the earlier "
+                f"run (the builder moved it to {plan_start:%H:%M}).")
+        notes = getattr(self, "_rolled_start_notes", None)
+        if notes is None:
+            notes = self._rolled_start_notes = []
+        if note not in notes:
+            notes.append(note)
 
     def start_iso(self, ad_set: AdSetPlan) -> str:
         """«2026-10-20T10:00:00+0200» - с явным смещением кабинета (Graph: ISO 8601)."""
@@ -5163,7 +5206,7 @@ class CampaignCreator:
         checks[-1]["show_diff"] = True
 
     def _adset_checks(self, plan: CampaignPlan, ad_set: AdSetPlan, targeting: dict, row: dict,
-                      campaign_id: str, *, reused: bool = False) -> list[dict]:
+                      campaign_id: str, *, reused: bool = False, note_rolled: bool = False) -> list[dict]:
         obj = f"ad set {ad_set.name}"
         checks: list[dict] = []
 
@@ -5217,6 +5260,11 @@ class CampaignCreator:
         if ad_set.start_time:
             if self._moved_start_matches(ad_set, row.get("start_time")):
                 check("start_time", _utc(row.get("start_time")), _utc(row.get("start_time")))
+            elif reused and self._rolled_start_matches(plan, ad_set, row.get("start_time")):
+                # ACL-3129: a resumed ad set keeps the earlier run's start (the builder rolled the hour on).
+                check("start_time", _utc(row.get("start_time")), _utc(row.get("start_time")))
+                if note_rolled:
+                    self._note_rolled_start(ad_set, row.get("start_time"))
             else:
                 check("start_time", _utc(self.start_iso(ad_set)), _utc(row.get("start_time")))
         # Площадки вручную, как у робота (паритет RPA): платформы, места, устройства.
@@ -5261,7 +5309,8 @@ class CampaignCreator:
             if not hit:
                 continue
             row = self.client.get(f"/{hit['id']}", {"fields": ADSET_FIELDS})
-            diffs = _describe_diffs(self._adset_checks(plan, ad_set, targeting, row, campaign_id, reused=True))
+            diffs = _describe_diffs(self._adset_checks(plan, ad_set, targeting, row, campaign_id, reused=True,
+                                                       note_rolled=True))
             if diffs:
                 found.append({"object": f"ad set {ad_set.name!r}", "kind": "adset", "differences": diffs})
         return found
