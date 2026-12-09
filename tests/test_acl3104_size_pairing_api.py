@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from acl3104_media import no_network, png  # noqa: E402,F401
 from src.fb_ads_rpa import media_dims  # noqa: E402
-from src.web import app as webapp  # noqa: E402
 
 SAME = "Story: same file, Original"
 
@@ -33,6 +32,11 @@ def _offline_and_fresh_cache(no_network):
 
 
 def _files(tmp_path, monkeypatch) -> dict:
+    # Imported inside the test, as in test_builder_story_label: importing the web app
+    # at collection time, before conftest isolates the environment, leaks state into
+    # other tests of the same worker.
+    from src.web import app as webapp
+
     monkeypatch.setattr(webapp, "get_creatives_root", lambda: str(tmp_path))
     body = asyncio.run(webapp.api_creatives()).body
     return {f["rel_path"]: f for f in json.loads(body)["files"]}
