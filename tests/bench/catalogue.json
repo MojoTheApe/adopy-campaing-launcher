@@ -48,7 +48,7 @@
           "fixture": "acl2231_retained_creative_label.json",
           "fragment": null,
           "test": "tests/test_acl2231_creative_recovery.py",
-          "expected": "Reuse requires verified account and full material; changed content, unknown dispatch, incomplete reads and ambiguous candidates never authorize another creative POST",
+          "expected": "Reuse requires verified account and full material; changed content and ambiguous candidates are never adopted; incomplete reads go ahead with a new creative (owner 2026-12-09, ACL-3129)",
           "status": "pass"
         }
       ]
