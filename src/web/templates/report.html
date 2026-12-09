@@ -10410,14 +10410,29 @@ window.cbTree = (function () {
     var before = saved.accounts || [];
     var added = '';
     found.accounts.forEach(function (a) { if (!added && before.indexOf(a) === -1) added = a; });
-    return { country: saved.country, account: added };
+    var hit = { country: saved.country, account: added };
+    /* ACL-3152: nothing new in the picked country, but a new account in
+       another one - the profile was linked there. Say where it landed. */
+    var all = saved.all;
+    if (!added && all && typeof all === 'object') {
+      list.forEach(function (p) {
+        if (hit.elsewhere || p.country === saved.country || !Array.isArray(all[p.country])) return;
+        p.accounts.forEach(function (a) {
+          if (!hit.elsewhere && all[p.country].indexOf(a) === -1) hit.elsewhere = { country: p.country, account: a };
+        });
+      });
+    }
+    return hit;
   }
 
   function rememberPick(country) {
     try {
-      var accounts = [];
-      places().forEach(function (p) { if (p.country === country) accounts = p.accounts; });
-      sessionStorage.setItem(PICK_KEY, JSON.stringify({ country: country, accounts: accounts, at: Date.now() }));
+      var accounts = [], all = {};
+      places().forEach(function (p) {
+        all[p.country] = p.accounts;
+        if (p.country === country) accounts = p.accounts;
+      });
+      sessionStorage.setItem(PICK_KEY, JSON.stringify({ country: country, accounts: accounts, all: all, at: Date.now() }));
     } catch (e) { /* storage blocked: the old behaviour, nothing worse */ }
   }
 
@@ -10438,10 +10453,14 @@ window.cbTree = (function () {
     try { return JSON.parse(raw); } catch (e) { return null; }
   }
   var pendingPick = loadPick();
+  /* ACL-3152: the country of the pick applied on this page load ('' if none).
+     The load-time view restore must not move the foot off it. */
+  var pickApplied = '';
 
   function takePick() {
     if (!pendingPick) return null;
     var hit = resolvePick(pendingPick, places(), Date.now());
+    if (hit) pickApplied = hit.country;
     // Keep it in memory while the country is not in the tree yet; drop it once used or stale.
     if (hit || (Date.now() - (pendingPick.at || 0)) > PICK_TTL_MS) pendingPick = null;
     return hit;
@@ -10509,6 +10528,14 @@ window.cbTree = (function () {
       }
       var typedNew = foot.querySelector('.cbd-new-country');
       if (typedNew && keepTyped) typedNew.value = keepTyped;
+    }
+    if (afterConnect && afterConnect.elsewhere) {
+      var landed = foot.querySelector('.cbd-new-msg');
+      if (landed) {
+        landed.className = 'cbd-new-msg';
+        landed.textContent = '«' + afterConnect.elsewhere.account + '» was added to '
+          + countryName(afterConnect.elsewhere.country) + ', not ' + countryName(afterConnect.country) + '.';
+      }
     }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
     refreshTicks();
@@ -11736,6 +11763,9 @@ window.cbTree = (function () {
 
   /* Перешёл на другую страну — «+ Campaign» внизу едет за ним. */
   document.addEventListener('acl:viewchange', function (e) {
+    /* ACL-3152: the page restoring its view from the URL after a «+ Account»
+       reload is not a navigation - the foot keeps the country just used. */
+    if (e.detail && e.detail.restore && pickApplied) return;
     var id = (e.detail && e.detail.country) || '';
     var sel = foot.querySelector('.cbd-pick-country');
     if (!id || !sel) return;
@@ -13318,7 +13348,9 @@ function aclCountryBuilder(country) {
     return viewId;
   }
 
-  function showView(viewId, pushHash) {
+  /* restore = true only for the load-time restore from the URL hash (ACL-3152):
+     listeners that move a user's choice can tell it from a navigation. */
+  function showView(viewId, pushHash, restore) {
     var revealBuilder = /^country-.+-open$/.test(viewId || '');
     viewId = resolveView(viewId);
     var panel = document.getElementById('view-' + viewId);
@@ -13346,7 +13378,7 @@ function aclCountryBuilder(country) {
       }
     }
     document.dispatchEvent(new CustomEvent('acl:viewchange', {
-      detail: { view: viewId, country: panel.dataset.country || '' }
+      detail: { view: viewId, country: panel.dataset.country || '', restore: restore === true }
     }));
     return true;
   }
@@ -13385,8 +13417,8 @@ function aclCountryBuilder(country) {
   });
 
   var initial = parseHash(location.hash);
-  if (!showView(initial.view, false)) {
-    showView('home', false);
+  if (!showView(initial.view, false, true)) {
+    showView('home', false, true);
   }
 
   window.addEventListener('hashchange', function () {

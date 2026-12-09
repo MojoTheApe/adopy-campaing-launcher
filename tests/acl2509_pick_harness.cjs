@@ -22,7 +22,7 @@ function page(store, tree) {
     places: () => holder.tree.map(t => ({ country: t.country, name: t.country, accounts: t.accounts.slice() })),
   };
   vm.createContext(ctx);
-  vm.runInContext(code + '\nthis.api = {rememberPick, takePick, forgetPick, resolvePick};', ctx);
+  vm.runInContext(code + '\nthis.api = {rememberPick, takePick, forgetPick, resolvePick, get pickApplied() { return pickApplied; }};', ctx);
   ctx.api.holder = holder;
   return ctx.api;
 }
@@ -75,4 +75,62 @@ vm.createContext(ctx2);
 vm.runInContext(code + '\nthis.api = {rememberPick, takePick};', ctx2);
 ctx2.api.rememberPick('KW');
 assert.equal(ctx2.api.takePick(), null);
+
+// ACL-3152: pickApplied is the country of a pick applied on this page load, else ''.
+{
+  const s = {};
+  const pre = page(s, before);
+  pre.rememberPick('KW');
+  assert.equal(pre.takePick(), null);
+  assert.equal(pre.pickApplied, '', 'nothing applied before the reload');
+  assert.deepEqual(JSON.parse(s[KEY]).all, { AU: ['AU1'], KW: ['FacebookDoc283'] }, 'every country is parked');
+  const post = page(s, after);
+  assert.equal(post.pickApplied, '', 'not set before the first paint');
+  assert.equal(post.takePick().account, 'KLD_BFL_F95');
+  assert.equal(post.pickApplied, 'KW', 'set by the hit');
+  assert.equal(post.takePick(), null);
+  assert.equal(post.pickApplied, 'KW', 'stays for the rest of the page load');
+  assert.equal(page(s, after).pickApplied, '', 'a plain reload has none');
+  // Late tree: '' until the country arrives.
+  page(s, before).rememberPick('KW');
+  const lateTree = page(s, []);
+  assert.equal(lateTree.takePick(), null);
+  assert.equal(lateTree.pickApplied, '');
+  lateTree.holder.tree = after;
+  lateTree.takePick();
+  assert.equal(lateTree.pickApplied, 'KW');
+  // Stale or forgotten entry: ''.
+  s[KEY] = JSON.stringify({ country: 'KW', accounts: [], at: Date.now() - 3600 * 1000 });
+  const stale = page(s, after);
+  assert.equal(stale.takePick(), null);
+  assert.equal(stale.pickApplied, '');
+  const f = page(s, before); f.rememberPick('KW'); f.forgetPick();
+  const forgotten = page(s, after);
+  assert.equal(forgotten.takePick(), null);
+  assert.equal(forgotten.pickApplied, '');
+}
+
+// ACL-3152: the account landed in another country - the hit names it, the country stays.
+{
+  const s = {};
+  page(s, before).rememberPick('KW');
+  const hit = page(s, [{ country: 'AU', accounts: ['AU1', 'NEW1'] }, { country: 'KW', accounts: ['FacebookDoc283'] }]).takePick();
+  assert.equal(hit.country, 'KW'); assert.equal(hit.account, '');
+  assert.deepEqual({ ...hit.elsewhere }, { country: 'AU', account: 'NEW1' });   // vm object: another realm
+  // A new account in the picked country wins; no elsewhere.
+  page(s, before).rememberPick('KW');
+  const both = page(s, [{ country: 'AU', accounts: ['AU1', 'NEW1'] }, { country: 'KW', accounts: ['FacebookDoc283', 'NEW2'] }]).takePick();
+  assert.equal(both.account, 'NEW2'); assert.equal(both.elsewhere, undefined);
+  // A country that was not on the page before has no snapshot: not "elsewhere".
+  page(s, before).rememberPick('KW');
+  const fresh = page(s, [{ country: 'AU', accounts: ['AU1'] }, { country: 'NZ', accounts: ['N1'] }, { country: 'KW', accounts: ['FacebookDoc283'] }]).takePick();
+  assert.equal(fresh.elsewhere, undefined);
+  // Old parked entry without `all` (page open during the upgrade): hit, no elsewhere.
+  s[KEY] = JSON.stringify({ country: 'KW', accounts: ['FacebookDoc283'], at: Date.now() });
+  const old = page(s, [{ country: 'AU', accounts: ['AU1', 'NEW1'] }, { country: 'KW', accounts: ['FacebookDoc283'] }]).takePick();
+  assert.equal(old.country, 'KW'); assert.equal(old.elsewhere, undefined);
+  // Broken `all` shape: no throw, no elsewhere.
+  s[KEY] = JSON.stringify({ country: 'KW', accounts: ['FacebookDoc283'], all: 'x', at: Date.now() });
+  assert.equal(page(s, after).takePick().elsewhere, undefined);
+}
 console.log('ok');

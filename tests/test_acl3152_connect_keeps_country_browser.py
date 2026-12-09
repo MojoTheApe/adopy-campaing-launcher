@@ -217,13 +217,16 @@ def test_navigation_after_reload_moves_foot(make):
     assert p.foot()['country'] == B_ID, 'a hashchange after the pick reload must move the foot'
 
 
-def test_plain_reload_on_a_page_opens_foot_on_a(make):
+@pytest.mark.parametrize('page_id,other_id', [(A_ID, B_ID), (B_ID, A_ID)])
+def test_plain_reload_on_a_page_opens_foot_on_a(make, page_id, other_id):
+    # B is second in the list: with nothing parked the foot first paints on the
+    # first country, so only the load-time restore brings it to B's page.
     p = make(render())
-    p.goto(f'#country-{A_ID}-manage')
-    p.pick(B_ID)
+    p.goto(f'#country-{page_id}-manage')
+    p.pick(other_id)
     p.page.reload()                   # no «+ Account»: nothing parked
     p.open_drawer()
-    assert p.foot()['country'] == A_ID
+    assert p.foot()['country'] == page_id
 
 
 def test_account_landed_in_other_country_is_named(make):
