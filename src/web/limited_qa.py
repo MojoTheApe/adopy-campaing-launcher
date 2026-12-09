@@ -521,7 +521,7 @@ def _landing_assets(account: str, source_urls: Any) -> list[str]:
     def key(url: Any) -> str:
         try:
             return _normalize_source_url(url)
-        except LimitedQaValidationError:
+        except (LimitedQaValidationError, ValueError):  # "http://h:99999" raises a plain ValueError
             return ""
 
     used = {key(url) for url in source_urls} - {""} if isinstance(source_urls, list) else set()

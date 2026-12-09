@@ -2032,14 +2032,14 @@ async def limited_qa_asset_hint(request_id: str) -> JSONResponse:
     try:
         _limited_qa.load_config()
         record = await _in_lqa_pool(_limited_qa.get_request, request_id)
+        if record is None:
+            return JSONResponse({"error": "Request not found."}, status_code=404)
+        return JSONResponse(await _in_lqa_pool(_limited_qa.asset_hint, record))
     except _KEITARO_ERRORS as exc:
         return _keitaro_error(exc)
     except Exception:  # noqa: BLE001 — a locked history only means no hint
-        _lqa_log.warning("ACL-3147: asset hint failed for %s", request_id, exc_info=True)
+        _lqa_log.exception("ACL-3147: asset hint failed for %s", request_id)
         return JSONResponse(_limited_qa.asset_hint(None))
-    if record is None:
-        return JSONResponse({"error": "Request not found."}, status_code=404)
-    return JSONResponse(await _in_lqa_pool(_limited_qa.asset_hint, record))
 
 
 async def _limited_qa_resend(local: dict) -> dict:

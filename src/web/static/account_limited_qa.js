@@ -292,7 +292,7 @@
         hintShown = rid; ktBrand.value = ''; paintBrandNote(''); paintAssets([]);
       }
       fetch('/api/limited-qa/requests/' + encodeURIComponent(rid) + '/asset-hint').then(readJson).then(function (x) {
-        if (hintFor !== rid || brandTouched) return;
+        if (hintFor !== rid || brandTouched || ktBrand.disabled) return;  // review F6: not while a link is made
         if (!x[0] || !x[1] || typeof x[1] !== 'object') {
           throw new Error('no hint (' + ((x[1] && typeof x[1].error === 'string') ? x[1].error : 'bad answer') + ')');
         }

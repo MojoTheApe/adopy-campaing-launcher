@@ -97,8 +97,8 @@ def test_no_url_match_falls_back_to_all_account_landings(config):
     _landings(config, "Demo", [{"url": "https://lp.example/a", "asset": "AssetOne"},
                                {"url": "https://lp.example/b", "asset": ""}])
     record = _row(source_urls=["https://lp.example/c"])
-    assert limited_qa.asset_hint(record)[("asset")] == "AssetOne"
-    assert limited_qa.asset_hint(record)["source"] == "landing"
+    hint = limited_qa.asset_hint(record)
+    assert (hint["asset"], hint["source"]) == ("AssetOne", "landing")
 
 
 def test_different_landing_assets_prefill_nothing(config):
@@ -276,3 +276,19 @@ def test_asset_hint_route_never_500s_on_a_locked_history(config, monkeypatch, ca
         reply = client.get(f"/api/limited-qa/requests/{record['request_id']}/asset-hint")
     assert reply.status_code == 200 and reply.json() == EMPTY
     assert "ACL-3147" in caplog.text
+
+
+def test_a_landing_url_with_a_bad_port_does_not_hide_the_others(config):
+    """Review F2: ``http://h:99999`` raises a plain ValueError in urlsplit().port."""
+    _landings(config, "Demo", [{"url": "http://lp.example:99999/x", "asset": "AssetBad"},
+                               {"url": "https://lp.example/a", "asset": "AssetOne"}])
+    record = _row(source_urls=["https://lp.example/a"])
+    assert limited_qa.asset_hint(record)["asset"] == "AssetOne"
+
+
+def test_used_landing_is_matched_by_its_normalized_url(config):
+    """A fragment or spaces do not break the match (a plain string compare would fall back to all landings)."""
+    _landings(config, "Demo", [{"url": "https://lp.example/a", "asset": "AssetOne"},
+                               {"url": "https://lp.example/b#top", "asset": "AssetTwo"}])
+    record = _row(source_urls=[" https://lp.example/b "])
+    assert limited_qa.asset_hint(record) == {"asset": "AssetTwo", "source": "landing", "candidates": ["AssetTwo"]}

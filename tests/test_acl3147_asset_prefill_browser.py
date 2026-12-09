@@ -294,3 +294,42 @@ def test_rehydrated_block_gets_its_own_hint():
         assert new_ids[0][0] == new_ids[0][1] and new_ids[0][0] not in {x for row in ids for x in row}
         assert not errors, errors
         browser.close()
+
+
+def test_late_hint_for_a_record_no_longer_shown_is_dropped():
+    """R6 with an untouched field: the earlier record's answer arrives after the newer record's one."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    running, ready = _running_and_ready()
+    fake = Fake([running, ready])
+    fake.hints = {ready["request_id"]: _hint("AssetOne", candidates=["AssetOne", "AssetOld"]),
+                  running["request_id"]: _hint("AssetTwo", "last_used")}
+    fake.hold_hint = lambda rid: rid == ready["request_id"]
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        _open(page)
+        _until(page, lambda: len(fake.held_hints) == 1)
+        fake.status[running["request_id"]] = {**running, "status": "succeeded",
+                                               "result_urls": ["https://root.example/b"]}
+        _poll(page, fake, running["request_id"], 7100)
+        _settle(page, f"{BRAND} === 'AssetTwo'")
+        _release(fake, page)
+        assert page.evaluate(BRAND) == "AssetTwo"
+        assert page.evaluate(NOTE) == "Last used for this account."
+        assert page.evaluate(ASSETS) == ["AssetTwo"]
+        assert not errors, errors
+        browser.close()
+
+
+def test_landings_differ_without_a_differ_list_names_the_candidates():
+    """An older server sends no ``differ``: the note lists the candidates instead."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    fake.hint = {"asset": "", "source": "landings_differ", "candidates": ["AssetOne", "AssetTwo"]}
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
+        _open(page)
+        _settle(page, f"{NOTE} !== ''")
+        assert page.evaluate(NOTE) == "The landings have different assets (AssetOne, AssetTwo). Choose one."
+        assert page.evaluate(BRAND) == ""
+        assert not errors, errors
+        browser.close()
