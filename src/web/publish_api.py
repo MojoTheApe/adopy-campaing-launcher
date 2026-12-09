@@ -603,7 +603,7 @@ class ApiPublisher:
         self.progress("profile attached")
         self._tab = _open_tab(self._opened.cdp_url)
         graph = _make_graph(self._tab, self.act, writes=not self.dry_run)
-        from src.fb_api.graph import Checkpoint, LoggedOut
+        from src.fb_api.graph import Checkpoint, LoggedOut, stop_signal
 
         try:
             graph.install()
@@ -619,10 +619,12 @@ class ApiPublisher:
             _launch.note_graph_session(profile_id, bool(state.get("has_token")), account=account_label)
         except Exception:  # noqa: BLE001 — телеметрия не роняет публикацию
             pass
+        # ACL-3106: the stop names the page it was seen on (sanitized; a bare state gives none).
+        page_sig = stop_signal(host=str(state.get("host") or ""), path=str(state.get("path") or ""))
         if state.get("kind") == "checkpoint":
-            self._halt(Checkpoint("the profile is on a Facebook checkpoint"))
+            self._halt(Checkpoint("the profile is on a Facebook checkpoint", signal=page_sig))
         if state.get("kind") == "login":
-            self._halt(LoggedOut("the profile is logged out of Facebook", page_seen=True))
+            self._halt(LoggedOut("the profile is logged out of Facebook", page_seen=True, signal=page_sig))
         if not state.get("has_token"):
             raise ApiPublishError(f"{account_label}: Ads Manager did not finish loading "
                                   "(no Graph session in the page); nothing was created",
@@ -769,8 +771,11 @@ class ApiPublisher:
     def _halt(self, stop: GraphStop) -> None:
         self.stop = stop
         _start_cooldown(self.account_label, stop)
-        _tm.report_stop(stop.kind, str(stop), {"source": "publish", "code": stop.code})
-        raise ApiPublishError(f"{self.account_label}: Graph API stopped ({stop.kind}): {stop}",
+        # ACL-3106: the stop names what it was seen on (a sanitized page address or the Graph answer).
+        signal = str(getattr(stop, "signal", "") or "")
+        text = f"{stop} ({signal})" if signal else str(stop)
+        _tm.report_stop(stop.kind, text, {"source": "publish", "code": stop.code})
+        raise ApiPublishError(f"{self.account_label}: Graph API stopped ({stop.kind}): {text}",
                               code=stop.kind, stage=getattr(stop, "stage", "") or "while loading Ads Manager") from stop
 
     def _slot_of(self, draft: Any) -> int:

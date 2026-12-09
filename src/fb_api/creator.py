@@ -2734,7 +2734,7 @@ class CampaignCreator:
                 # Защитная ветка: клиент сам бросает AuthRequired; `_stop` держит `client.stopped` согласованным.
                 raise self.client._stop(AuthRequired(
                     f"Meta asks to authenticate this account ({exc.code}/{exc.subcode}): {exc}",
-                    code=exc.code, subcode=exc.subcode)) from exc
+                    code=exc.code, subcode=exc.subcode, signal=f"Graph {exc.code}/{exc.subcode}")) from exc
             # Только код/подкод и вид объекта: ни номеров кабинета/объекта, ни токенов в журнал не идёт.
             log.warning("resume check: read of %s refused (code=%s subcode=%s status=%s)",
                         what, exc.code, exc.subcode, exc.status)

@@ -48,8 +48,8 @@ from typing import Any, Callable
 
 from src.fb_api.cdp import (CdpError, CdpTimeout, PageError, StaleContextError,
                             SessionLostError, PageIdentityError, host_and_path)
-from src.fb_api.graph import (Checkpoint, GraphStop, LoggedOut, PageFailed,
-                              PageUnresponsive, classify_stop_url)
+from src.fb_api.graph import (LOCK_FIRST_SEGMENTS, LOCK_HOSTS, Checkpoint, GraphStop, LoggedOut, PageFailed,
+                              PageUnresponsive, classify_stop_url, stop_signal)
 from src.fb_api.telemetry import strip_tokens
 
 ADS_MANAGER_URL = "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act={act}"
@@ -191,17 +191,29 @@ _HELPER_JS = r"""
     } catch (e) {}
   }
 
+  // ACL-3106: the lock rule of graph.classify_stop_url, from the same Python table: a lock page only by its FIRST
+  // path segment (/hacked-protection except its /details notice, ACL-3068) and only on a lock host. A settings page
+  // that mentions two_factor (Accounts Center, 2FA setup) is not a lock.
+  const LOCK_HOSTS = __LOCK_HOSTS__;
+  const LOCK_FIRST = __LOCK_FIRST__;
+  function lockPage(h, p) {
+    if (LOCK_HOSTS.indexOf(String(h).toLowerCase().replace(/\.$/, '')) < 0) return false;
+    const segs = String(p).toLowerCase().split('/').filter(function (s) { return s; });
+    const first = segs[0] || '';
+    return LOCK_FIRST.indexOf(first) >= 0 || (first === 'hacked-protection' && (segs[1] || '') !== 'details');
+  }
   function state() {
     scanFast();
     const h = location.hostname || '';
     const p = location.pathname || '';
     let kind = 'other';
-    // ACL-3068: /hacked-protection/details is a security notice, not a lock (graph.classify_stop_url)
-    if (/\/hacked-protection\/details(\/|$)/i.test(p)) kind = 'other';
-    else if (/\/checkpoint(\/|$)/i.test(p) || /\/(two_step_verification|two_factor|hacked-protection)(\/|$)/i.test(p)) kind = 'checkpoint';
-    else if (/\/login(\.php)?(\/|$)/i.test(p) || /^\/recover(\/|$)/i.test(p)
-             || !!document.querySelector('input[name="pass"]')) kind = 'login';
-    else if (/(^|\.)adsmanager\.facebook\.com$/i.test(h) || p.indexOf('/adsmanager') === 0) kind = 'ads_manager';
+    const am = /(^|\.)adsmanager\.facebook\.com$/i.test(h) || p.indexOf('/adsmanager') === 0;
+    // ACL-3106: a password field inside a dialog on an Ads Manager page is a re-enter-password prompt, not a logout
+    const pass = document.querySelector('input[name="pass"]');
+    const passLogin = !!pass && !(am && typeof pass.closest === 'function' && !!pass.closest('[role="dialog"]'));
+    if (lockPage(h, p)) kind = 'checkpoint';
+    else if (/\/login(\.php)?(\/|$)/i.test(p) || /^\/recover(\/|$)/i.test(p) || passLogin) kind = 'login';
+    else if (am) kind = 'ads_manager';
     // ACL-2344: the light work tab is on the Ads Manager host but the app is NOT open there
     const light = kind === 'ads_manager' && /^adsmanager\.facebook\.com$/i.test(h) && p === '/__acl_work';
     return { kind: kind, light: light, host: h, path: p.slice(0, 120), ready_state: document.readyState,
@@ -1965,7 +1977,9 @@ def helper_source(name: str, write_policy: dict | None = None, validation_act: s
     return (_HELPER_JS.replace("__NAME__", json.dumps(name))
             .replace("__WRITE__", json.dumps(write_policy) if write_policy else "null")
             .replace("__UPLOAD__", json.dumps(_upload_value_policy()))
-            .replace("__VALIDATE_ACT__", json.dumps(validation_act)))
+            .replace("__VALIDATE_ACT__", json.dumps(validation_act))
+            .replace("__LOCK_HOSTS__", json.dumps(list(LOCK_HOSTS)))
+            .replace("__LOCK_FIRST__", json.dumps(list(LOCK_FIRST_SEGMENTS))))
 
 
 def ads_manager_url(act_id: str) -> str:
@@ -2067,14 +2081,16 @@ class InPageGraph:
             return None
         if not url:
             return None
-        path = urllib.parse.urlsplit(url).path.lower()
+        parts = urllib.parse.urlsplit(url)
+        path = parts.path.lower()
         where = host_and_path(url) or "an unknown page"
-        seen = classify_stop_url(path)
+        seen = classify_stop_url(path, parts.hostname or "")    # ACL-3106: host and first segment
         if seen == "login":
             return LoggedOut("the profile was logged out while the job ran; log in inside "
-                             "Multilogin, then retry. Nothing more was sent.", page_seen=True)
+                             "Multilogin, then retry. Nothing more was sent.", page_seen=True,
+                             signal=stop_signal(url))
         if seen == "checkpoint":
-            return Checkpoint("the profile is on a Facebook checkpoint")
+            return Checkpoint("the profile is on a Facebook checkpoint", signal=stop_signal(url))
         return PageUnresponsive(f"the Ads Manager tab stopped answering (now at {where}); "
                                 "nothing more was sent")
 
@@ -2251,10 +2267,11 @@ class InPageGraph:
 
     def _stop_connection(self, exc: BaseException) -> GraphStop:
         kind = getattr(exc, "kind", "")
+        signal = str(getattr(exc, "signal", "") or "")     # ACL-3106: the address the owned tab was found on
         if kind == "checkpoint":
-            stop = Checkpoint("the profile is on a Facebook checkpoint")
+            stop = Checkpoint("the profile is on a Facebook checkpoint", signal=signal)
         elif kind == "login":
-            stop = LoggedOut("the profile is logged out of Facebook", page_seen=True)
+            stop = LoggedOut("the profile is logged out of Facebook", page_seen=True, signal=signal)
         else:
             stop = PageFailed("connection to the owned Ads Manager tab was lost or its account changed; "
                               "recovery stopped without replaying the interrupted request")
