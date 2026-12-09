@@ -1,5 +1,15 @@
 # System history
 
+## ACL-3129 — Publish no longer stops on accounts with many creatives — 2026-12-09
+
+Publish no longer stops with "The creative lookup is incomplete" on accounts with many creatives (or when Meta
+answers the creative listing badly): it creates a new creative instead, and a rare duplicate creative is accepted
+(owner decision 2026-12-09). An earlier creative is still reused only after the full content check. A retry an
+hour later continues the same leftover campaign instead of making "copy N+1" when only the builder's start hour
+moved (same day, whole hour, start still ahead, not Lifetime); the result says "keeps the start HH:MM from the
+earlier run".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2129).
+
 ## ACL-3124 — Keitaro links carry the Facebook parameters — 2026-12-09
 
 Deposits arrived without the ad set and the ad because ACL published bare Keitaro links. Generate now
