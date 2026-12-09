@@ -510,7 +510,7 @@ class Panel:
         self.hint = {"asset": "AssetOne", "source": "landing", "candidates": ["AssetOne"]}
         self.hints = {}           # request id -> its own hint answer
         self.hint_calls = []      # request ids of hint reads, in order
-        self.hint_fail = None     # 503, 500 (not JSON) or "abort"
+        self.hint_fail = None     # 503/404 (JSON error), 500 (not JSON), "null", "notjson" (200) or "abort"
         self.hold_hint = None     # predicate(rid) -> keep this hint answer for later
         self.held_hints = []      # (route, rid)
 
@@ -570,6 +570,10 @@ class Panel:
             return r.abort()
         if self.hint_fail == 500:
             return r.fulfill(status=500, content_type="text/plain", body="Internal Server Error")
+        if self.hint_fail == "null":  # 200 with a JSON null body
+            return r.fulfill(content_type="application/json", body="null")
+        if self.hint_fail == "notjson":  # 200 with a body that is not JSON
+            return r.fulfill(content_type="text/html", body="<html>proxy page</html>")
         if self.hint_fail:
             return r.fulfill(status=self.hint_fail, content_type="application/json",
                              body=json.dumps({"error": "Limited_QA is not available here."}))

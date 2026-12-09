@@ -153,6 +153,7 @@ def test_last_used_reads_legacy_names(config):
     ("Facebook_YAB_GCC - Global - FacebookMKTO_1 - All Brands - AR - Asset - Two - AE - All", "Asset - Two"),
     ("Facebook_DD_LATAM - Global - Facebook Demo - All Brands - ES - X - CO - All", ""),
     ("Facebook_DD_LATAM - Global - FacebookDemo - All Brands - ES -  - CO - All", ""),
+    ("Facebook_DD_LATAM - Global - FacebookDemo - All Brands - ES - X - CO - All (copy)", ""),  # review F3: anchored
     ("", ""),
     (None, ""),
     (5, ""),

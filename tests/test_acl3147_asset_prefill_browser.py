@@ -137,20 +137,30 @@ def test_landings_differ_shows_choices_and_leaves_empty():
         browser.close()
 
 
-@pytest.mark.parametrize("failure", [503, 500, "abort"])
+def _no_user_error(page):
+    for sel in ("[data-lqa-msg]", "[data-keitaro-msg]"):
+        text = page.locator(sel).inner_text()
+        assert "not available" not in text and "hint" not in text.lower() and "fail" not in text.lower(), text
+    assert not page.locator("[data-keitaro-msg]").evaluate("e => e.classList.contains('cb-lqa-bad')")
+
+
+@pytest.mark.parametrize("failure", [503, 404, 500, "null", "notjson", "abort"])
 def test_hint_failure_keeps_keitaro_usable(failure):
     """R4: no hint leaves the field empty and enabled; a typed asset is sent; no error for the user."""
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Fake([_run(**READY)])
     fake.hint_fail = failure
+    fake.hold_hint = lambda rid: True  # review F1: the failure lands last, after managers and domains
     with sync_api.sync_playwright() as pw:
         browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
         _open(page)
         _ready_list(page)
-        _until(page, lambda: len(fake.hint_calls) == 1)
+        _until(page, lambda: len(fake.held_hints) == 1)
         page.wait_for_timeout(300)
+        _release(fake, page)
         assert page.evaluate(BRAND) == "" and page.locator("[data-keitaro-brand]").is_enabled()
         assert page.evaluate(NOTE) == ""
+        _no_user_error(page)  # review F1: right after the failed hint, before anything overwrites the message
         page.fill("[data-keitaro-brand]", "AssetOne")
         page.fill("[data-keitaro-domain]", "tkr.lions.example")
         _go(page)
@@ -224,6 +234,48 @@ def test_sent_brand_is_exactly_the_field():
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         assert fake.linked == [{"brand": "AssetOne X", "domain_id": "4", "requester_id": "1101"}]
+        assert not errors, errors
+        browser.close()
+
+
+def test_hint_answer_during_create_does_not_touch_the_field():
+    """Review F2 (plan review F6): a hint that lands while the link is being created is dropped."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake([_run(**READY)])
+    fake.hold_hint = lambda rid: len(fake.hint_calls) == 2  # the reopened panel's answer comes late
+    held = []
+    real = fake.route
+
+    def route(r):
+        if r.request.url.endswith("/tracking-link") and not held:
+            held.append(r)
+            return
+        return real(r)
+
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, route, scripts=PROD)
+        _open(page)
+        _ready_list(page)
+        _settle(page, f"{BRAND} === 'AssetOne'")  # untouched field holds this record's hint
+        page.click("[data-lqa-close]")
+        page.get_by_role("button", name="Generate").click()
+        _until(page, lambda: len(fake.held_hints) == 1)
+        assert page.evaluate(BRAND) == "AssetOne"
+        fake.hint = _hint("AssetLate", "last_used")
+        page.fill("[data-keitaro-domain]", "tkr.lions.example")
+        _go(page)
+        _until(page, lambda: len(held) == 1)
+        assert page.locator("[data-keitaro-brand]").is_disabled()
+        assert json.loads(held[0].request.post_data)["brand"] == "AssetOne"
+        _release(fake, page)  # the late hint arrives while Create runs
+        assert page.evaluate(BRAND) == "AssetOne"
+        held[0].fulfill(status=502, content_type="application/json", body=json.dumps({"error": "Keitaro said no."}))
+        _settle(page, "!document.querySelector('[data-keitaro-brand]').disabled")
+        page.wait_for_timeout(300)
+        assert page.evaluate(BRAND) == "AssetOne"
+        assert page.evaluate(NOTE) != "Last used for this account."
+        assert page.evaluate(ASSETS) == ["AssetOne"]
+        assert fake.hint_calls == [fake.rows[0]["request_id"]] * 2
         assert not errors, errors
         browser.close()
 
