@@ -50,6 +50,42 @@ def parse_adset_index(raw: Any, count: int | None = None) -> int | None:
     return k if 0 <= k < limit else None
 
 
+_COPY_N = re.compile(r"[1-9][0-9]{0,5}")
+
+
+def twin_warning(name: str, new: str) -> str:
+    """ACL-3131: предупреждение на переименованной кампании (не ошибка: публикуются обе)."""
+    return f"Campaign '{name}' appears twice in this form; the second is published as '{new}'."
+
+
+def number_twin_names(names: list[str], taken: list[str] | None = None) -> list[str]:
+    """ACL-3131: одинаковые имена кампаний одной формы -> «X», «X copy N».
+
+    Запасной путь для черновиков, где билдер номер ещё не поставил (он нумерует сам, см.
+    `cbNumberTwins` в report.html). Первая карточка с именем остаётся как есть, каждая следующая
+    получает «<имя> copy N», где N = наибольший номер «<имя> copy k» среди имён формы (и `taken` -
+    имён карточек без объявлений) + 1. Порядок карточек решает всё, поэтому повтор той же формы
+    даёт те же имена и находит те же квитанции (`name_receipt`). Пустые имена не трогаются.
+    Отличие от билдера: у копии ⧉ («X copy 1» дважды) билдер знает номер отдельно и даёт
+    «X copy 2», сервер видит только имя и даёт «X copy 1 copy 1».
+    """
+    known = {n for n in list(names) + list(taken or []) if n}
+    seen: set[str] = set()
+    out: list[str] = []
+    for name in names:
+        new = name
+        if name and name in seen:
+            prefix = name + " copy "
+            top = max((int(t[len(prefix):]) for t in known
+                       if t.startswith(prefix) and _COPY_N.fullmatch(t[len(prefix):])), default=0)
+            new = f"{prefix}{top + 1}"
+            known.add(new)
+        out.append(new)
+        if new:
+            seen.add(new)
+    return out
+
+
 def bad_adset_message(ad_no: int, raw: Any) -> str:
     """Отказ вслух: объявление указывает на набор, которого нет. Номер набора - как в билдере (с 1)."""
     shown = raw
@@ -104,6 +140,10 @@ def slots_to_campaign_drafts(
             for msg in slot.get("form_errors") or []:
                 if msg not in slot_errors:
                     slot_errors.append(msg)
+            # ACL-3131: переименование двойника - предупреждение, не отказ.
+            for msg in slot.get("form_warnings") or []:
+                if msg not in warnings:
+                    warnings.append(msg)
             # Нет ключа - набор 0 (старые формы и черновики); есть, но не целое в [0, число наборов) - отказ.
             if "adset_index" not in slot:
                 k = 0

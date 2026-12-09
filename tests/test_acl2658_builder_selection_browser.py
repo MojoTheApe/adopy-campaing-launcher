@@ -227,7 +227,11 @@ def test_publish_sends_exactly_the_ticked_campaigns(ui):
     p.locator('#sfc-ok').click()
     wait_posts(p, state, 2)
     by = {f['account_label']: sent_names(f) for f in state['posts']}
-    assert by == {'A1': [a1n[1]], 'A2': [a2n[0], a2n[2]]}, by
+    # ACL-3131: три одинаковые карточки аккаунта - двойники; при отправке вторая и третья получают
+    # «copy N», и уходят ровно отмеченные карточки под этими именами.
+    a1s, a2s = names_of(p, 'A1'), names_of(p, 'A2')
+    assert len(set(a1n)) == 1 and a1s == [a1n[0], a1n[0] + ' copy 1', a1n[0] + ' copy 2'], a1s
+    assert by == {'A1': [a1s[1]], 'A2': [a2s[0], a2s[2]]}, by
 
     # Отправленное снято с галочек; аккаунты в сборке второй раз не берутся.
     assert ticked_names(p) == []
