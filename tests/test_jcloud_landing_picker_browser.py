@@ -156,24 +156,26 @@ def test_every_row_has_an_open_in_new_tab_link_and_hover_shows_preview(page):
 
 
 def test_use_landing_from_stats_reveals_the_builder_and_searches(page):
-    # Каркас страны: ссылка в Manage, свёрнутый билдер, аккордеон аккаунта и блок Account.
+    # ACL-3110: the account is the one of the campaign open in the builder drawer (cbTree.active()),
+    # not the expanded or the first row of Manage; the stats page stays where it is.
     page.set_content(
         '<a class="sidebar-link" data-view="country-mx-manage" href="#" onclick="window.went=1;return false">Manage</a>'
-        '<details class="manage-builder" id="manage-builder-mx"><div class="cb-acc-row">'
-        '<div class="cb-acc-header" data-acc-id="Demo"></div>'
-        '<div class="cb-acc-body" id="cb-body-Demo"><div class="cb-preflight cb-preflight-collapsed">' + ROW + '</div></div>'
-        '</div></details>')
-    page.add_script_tag(content="window.cbToggleAcc = function (id) { "
-                                "document.getElementById('cb-body-' + id).classList.add('cb-acc-open'); };")
+        '<form class="open-account-form"><div class="cb-preflight cb-preflight-collapsed">' + ROW + '</div>'
+        '<div class="cb-slot" id="slot-demo"></div></form>')
+    page.add_script_tag(content="window.cbTree = {active: function () { return {country: 'mx', countryName: 'Mexico', "
+                                "account: 'Demo', slot: document.getElementById('slot-demo')}; }};"
+                                "window.cbDrawer = {open: function () { window.drawer = 1; }};")
     page.add_script_tag(content=JS)
     assert page.evaluate("cbUseLandingFromStats('mx', 'aipl_en_1_lp')") is True
-    assert page.evaluate("window.went") == 1
-    assert page.evaluate("document.getElementById('manage-builder-mx').open") is True
-    assert page.locator(".cb-acc-body.cb-acc-open").count() == 1
+    assert page.evaluate("window.went") is None
+    assert page.evaluate("window.drawer") == 1
     assert page.locator(".cb-preflight-collapsed").count() == 0
     page.locator("[data-landing-id]").first.wait_for()
     assert page.locator("[data-landings-query]").input_value() == "aipl_en_1_lp"
+    # another country has no open campaign here: a note, nothing opened
     assert page.evaluate("cbUseLandingFromStats('zz', 'x')") is False
+    assert "Open a zz campaign" in page.locator(".cb-landing-use-note").inner_text()
+    assert len(page.searches) == 1
 
 
 def test_asset_chip_is_not_visible_until_an_asset_is_chosen(page):
