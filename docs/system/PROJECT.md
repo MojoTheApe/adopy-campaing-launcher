@@ -226,9 +226,13 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   receipt), otherwise the card that just arrived, otherwise the upper one; nothing is renumbered while the
   account builds. A number set this way (`.cb-twin-n`) is removed again when the name is unique in the form,
   unless the base name was sent to Publish by any card of the form (`.cb-sent-as`, the form's sent names, or
-  a build job of the account, `cbBuild.dot`) or the card was sent under its numbered name (`cbReleaseTwins`);
-  ⧉ numbers are never removed. `cbMarkSent` marks the cards of the snapshot (`fd._cbSlots`), not whoever holds
-  the name at POST time.
+  a build job of the account, `cbBuild.dot`) or the card was ever sent to Publish (any `.cb-sent-as`: changing
+  a field and setting it back gives the same name, `cbReleaseTwins`). A card sent as `NAME copy k` is numbered
+  k again. A twin number that replaced a ⧉ number keeps that number in `.cb-twin-was` and gives it back on
+  release; ⧉ numbers are never removed. `cbMarkSent` marks the cards of the snapshot (`fd._cbSlots`), not
+  whoever holds the name at POST time, with the name the server publishes them under (`cbServerTwinNames`,
+  the JS copy of `number_twin_names`: a twin that appeared while the account was busy is marked `NAME copy N`).
+  The drawer's background check matches plan rows to cards by the same rule, so each twin gets its own verdict.
   The server applies the same rule by card order to older drafts that carry no number
   (`build_draft.number_twin_names`, with a warning), so each twin has its own record below.
   A repeat (new copy) is told from a resume or retry by a small local record per (ad account, builder

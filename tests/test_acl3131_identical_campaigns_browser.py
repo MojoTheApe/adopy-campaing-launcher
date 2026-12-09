@@ -294,6 +294,97 @@ def test_an_unnumbered_twin_shows_the_warning_with_the_outcome(page):
     assert len(why) == 2 and all("one of them gets “Twin copy N”" in w for w in why), why
 
 
+# ── Раунд 2 (ревью R1209I): R2-F1…R2-F4 ─────────────────────────────────────
+
+def test_a_published_twin_keeps_its_number_when_a_field_changes_and_is_set_back(page):
+    # R2-F1: «X copy 1» ушла в Publish; поле поменяли и вернули - снова «X copy 1», а не «X copy 2»
+    # (под «X copy 1» её квитанция: новый номер дал бы вторую кампанию вместо продолжения).
+    page.evaluate("() => { const f = " + _form() + "; cbAddSlot(f); cbAddSlot(f); }")
+    _settle(page)
+    base = _names(page)[0]
+    assert _send(page) == [base, base + " copy 1"]
+    _published(page, 1)
+    age = page.evaluate("() => " + _form() + ".querySelectorAll('.cb-slot')[1].querySelector('[name$=\"_age\"]').value")
+    _edit(page, 1, "age", "25" if age != "25" else "35")
+    assert _names(page)[1] != base + " copy 1" and _names(page)[1].endswith(" copy 1"), _names(page)
+    _edit(page, 1, "age", age)
+    assert _names(page) == [base, base + " copy 1"]
+    assert _send(page) == [base, base + " copy 1"]
+
+
+def test_the_drawer_check_gives_each_twin_its_own_verdict(page):
+    # R2-F2: фоновая проверка идёт без номеров, сервер публикует повтор как «Twin copy 1» - строка плана
+    # «Twin copy 1» принадлежит нижней карточке: её ошибка - у неё, верхняя чистая.
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    page.evaluate("""() => cbDrawerApplyPlan(""" + _form() + """, [
+      {'Campaign Name': 'Twin', errors: [], warnings: []},
+      {'Campaign Name': 'Twin copy 1', errors: ['Ad 1: creative file is missing'],
+       warnings: ["Campaign 'Twin' appears twice in this form; the second is published as 'Twin copy 1'."]}], '')""")
+    got = page.evaluate("Array.from(" + _form() + ".querySelectorAll('.cb-slot')).map(s => [s._drawerResult.state, s._drawerResult.why])")
+    assert got[0][0] == "ok", got
+    assert got[1][0] == "bad" and "creative file is missing" in got[1][1], got
+
+
+def test_a_twin_made_while_the_account_is_busy_is_marked_with_the_name_the_server_gives_it(page):
+    # R2-F3: двойник появился между batch.add и снимком pump() (аккаунт уже занят, номера не ставятся):
+    # в снимке два «Twin», сервер опубликует второй как «Twin copy 1» - так его карточка и помечается.
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Other")
+    page.evaluate("window.cbAccountBusy = () => true")
+    _own(page, 1, "Twin")
+    page.evaluate("() => { window.__fd = cbCollectFormData(" + _form() + "); }")
+    assert page.evaluate("[window.__fd.get('camp_0_name'), window.__fd.get('camp_1_name')]") == ["Twin", "Twin"]
+    page.evaluate("cbMarkSent(window.__fd)")
+    _settle(page)
+    assert _hidden(page, "cb-sent-as") == ["Twin", "Twin copy 1"]
+    page.evaluate("window.cbAccountBusy = () => false")
+    assert _send(page) == ["Twin", "Twin copy 1"], "номер берётся из имени, под которым карточка ушла"
+    page.evaluate("cbRemoveSlot(" + _form() + ".querySelectorAll('.cb-slot')[0])")
+    _settle(page)
+    assert _names(page) == ["Twin copy 1"], "«Twin» - квитанция удалённой карточки: номер не снимается"
+
+
+def test_the_published_mark_of_a_snapshot_without_slots_follows_the_server_names(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    page.evaluate("""() => { const f = """ + _form() + """; const fd = new FormData();
+      fd.set('account_label', 'Demo'); fd.set('camp_count', '2');
+      fd.set('camp_0_name', 'Twin'); fd.set('camp_1_name', 'Twin'); cbMarkSent(fd); }""")
+    _settle(page)
+    assert _hidden(page, "cb-sent-as") == ["Twin", "Twin copy 1"]
+
+
+def test_a_released_twin_number_gives_back_the_duplicate_number(page):
+    # R2-F4: ⧉-копия «X copy 1» столкнулась с другой «X copy 1» и стала «X copy 2»; когда столкновения
+    # нет, она снова «X copy 1» (номер ⧉ - решение ACL-3085), а не голое «X».
+    _seed(page)
+    base = _names(page)[0]
+    _card_dup(page)
+    _own(page, 0, base + " copy 1")
+    assert _send(page) == [base + " copy 1", base + " copy 2"]
+    assert _hidden(page, "cb-twin-was") == ["", "1"]
+    saved = page.evaluate("cbKeep.readSlot(" + _form() + ".querySelectorAll('.cb-slot')[1]).fields")
+    assert saved.get("twin_was") == "1" and saved.get("twin_n") == "2"
+    _own(page, 0, "Other")
+    assert _names(page) == ["Other", base + " copy 1"]
+    assert _hidden(page, "cb-twin-n") == ["", ""] and _hidden(page, "cb-twin-was") == ["", ""]
+
+
+def test_the_page_twin_rule_matches_the_server_rule(page):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.fb_ads_rpa.build_draft import number_twin_names
+    cases = [
+        ["X", "X"], ["X", "X", "X"], ["X", "X copy 2", "X"], ["X", "Y", "X", "Y"],
+        ["X copy 1", "X copy 1"], ["", "", "X"], ["X", "X copy 1", "X", "X copy 1"],
+    ]
+    for names in cases:
+        assert page.evaluate("(n) => cbServerTwinNames(n)", names) == number_twin_names(names), names
+
+
 # ── черновик: перезагрузка и ленивая гидратация ────────────────────────────
 
 from test_acl2672_lazy_builder_browser import _build, _campaigns_on_server, _until, make, Profile  # noqa: E402,F401
