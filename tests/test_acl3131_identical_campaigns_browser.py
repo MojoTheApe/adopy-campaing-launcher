@@ -2,9 +2,17 @@
 
 Настоящий ящик билдера в офлайн-Chromium (тот же стенд, что ACL-3085): страница целиком,
 все её скрипты вместе, сеть - только перехваченные маршруты страницы, тестовые данные.
+
+Правила (ревью R1209I):
+- номер ставится, когда карточки уходят (снимок Check plan / Publish) или переносятся, а не пока
+  человек правит поля: у двух пустых карточек одно собранное имя;
+- номер двойника снимается, когда имя снова одно, пока под этим именем карточка не публиковалась;
+- карточка, уже опубликованная под «X» (по имени найдётся её квитанция), остаётся «X»: номер получает
+  другая, даже верхняя; пришедшая переносом - тоже она.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -14,102 +22,92 @@ from test_acl3085_rail_duplicate_browser import (  # noqa: E402,F401
 )
 
 
+def _form(account="Demo"):
+    return "(" + FORM_JS + ")('" + account + "')"
+
+
 def _own(p, n, name, account="Demo"):
     """Своё имя карточки `n` - как двойной щелчок по имени."""
-    p.evaluate("([a, n, v]) => cbCommitCampaignName((" + FORM_JS + ")(a).querySelectorAll('.cb-slot')[n], v)",
-               [account, n, name])
+    p.evaluate("([n, v]) => cbCommitCampaignName(" + _form(account) + ".querySelectorAll('.cb-slot')[n], v)", [n, name])
     _settle(p)
 
 
-def _copy_n(p, account="Demo"):
-    return p.evaluate("(a) => Array.from((" + FORM_JS + ")(a).querySelectorAll('.cb-slot')).map(s => s.querySelector('.cb-copy-n').value)",
-                      account)
+def _send(p, account="Demo"):
+    """Снимок Check plan / Publish; возвращает имена, которые ушли бы на сервер."""
+    return p.evaluate("""() => { const fd = cbCollectFormData(""" + _form(account) + """);
+      const n = +fd.get('camp_count'); return Array.from({length: n}, (_, i) => fd.get('camp_' + i + '_name')); }""")
 
 
-def test_the_later_twin_is_numbered_and_the_form_sends_distinct_names(page):
-    _seed(page, count=2)
-    _own(page, 0, "Twin")
-    _own(page, 1, "Twin")
-    assert _names(page) == ["Twin", "Twin copy 1"]
-    assert _copy_n(page) == ["", "1"], "номер хранится как у ⧉ (.cb-copy-n) и уходит в черновик"
-    sent = page.evaluate("() => { const fd = new FormData((" + FORM_JS + ")('Demo')); return [fd.get('camp_0_name'), fd.get('camp_1_name')]; }")
-    assert sent == ["Twin", "Twin copy 1"]
-    _ok_all(page)
-    assert page.locator("#cbd-body .cbd-ind-warn").count() == 0, "после номера △ «Same name» не остаётся"
+def _hidden(p, cls, account="Demo"):
+    return p.evaluate("(c) => Array.from(" + _form(account) + ".querySelectorAll('.cb-slot')).map(s => s.querySelector(c).value)",
+                      "." + cls)
 
 
-def test_identical_auto_names_are_numbered_too(page):
-    _seed(page, count=2)
-    page.evaluate("""() => { const f = (""" + FORM_JS + """)('Demo'); const [a, b] = f.querySelectorAll('.cb-slot');
-      b.querySelector('[name$="_asset"]').value = a.querySelector('[name$="_asset"]').value; cbUpdateName(b); }""")
+def _published(p, n, account="Demo"):
+    """Карточка `n` ушла в Publish под своим нынешним именем (как cbPostPublish -> cbMarkSent)."""
+    p.evaluate("""(n) => { const f = """ + _form(account) + """; const fd = cbCollectFormData(f);
+      const keep = new FormData(); ['account_label', 'country'].forEach(k => keep.set(k, fd.get(k)));
+      keep.set('camp_count', '1'); keep.set('camp_0_name', f.querySelectorAll('.cb-slot')[n].querySelector('.cb-name-hidden').value);
+      cbMarkSent(keep); }""", n)
+    _settle(p)
+
+
+def _edit(p, n, field, value, account="Demo"):
+    p.evaluate("""([n, field, value]) => { const s = """ + _form(account) + """.querySelectorAll('.cb-slot')[n];
+      const el = s.querySelector('[name$="_' + field + '"]'); el.value = value; cbUpdateName(s); }""", [n, field, value])
+    _settle(p)
+
+
+# ── F1: правка полей не нумерует, номер двойника снимается ─────────────────
+
+def test_two_blank_cards_get_no_number_while_they_are_filled_in(page):
+    page.evaluate("() => { const f = " + _form() + "; cbAddSlot(f); cbAddSlot(f); }")
     _settle(page)
     a, b = _names(page)
-    assert a and b == a + " copy 1"
+    assert a == b and " copy" not in b, "одинаковые собранные имена пустых карточек - не повод для номера"
+    _edit(page, 1, "asset", "Zebra")
+    _edit(page, 1, "age", "25")
+    names = _names(page)
+    assert names[0] != names[1] and not any(" copy" in n for n in names), names
+    assert not any(" copy" in n for n in _send(page))
+    assert _hidden(page, "cb-copy-n") == ["", ""]
 
 
-def test_the_number_is_saved_with_the_card(page):
+def test_twins_are_numbered_when_they_are_sent_and_the_number_is_saved(page):
     _seed(page, count=2)
     _own(page, 0, "Twin")
     _own(page, 1, "Twin")
-    saved = page.evaluate("""() => { const f = (""" + FORM_JS + """)('Demo');
-      return Array.from(f.querySelectorAll('.cb-slot')).map(s => (cbKeep.readSlot(s).fields || {}).copy_n || ''); }""")
-    assert saved == ["", "1"]
+    assert _send(page) == ["Twin", "Twin copy 1"]
+    assert _names(page) == ["Twin", "Twin copy 1"]
+    assert _hidden(page, "cb-copy-n") == ["", "1"] and _hidden(page, "cb-twin-n") == ["", "1"]
+    saved = page.evaluate("Array.from(" + _form() + ".querySelectorAll('.cb-slot')).map(s => cbKeep.readSlot(s).fields)")
+    assert [f.get("copy_n") for f in saved] == [None, "1"] and [f.get("twin_n") for f in saved] == [None, "1"]
+    _ok_all(page)
+    assert page.locator("#cbd-body .cbd-ind-warn").count() == 0
 
 
-def test_a_hand_typed_copy_number_is_skipped(page):
-    _seed(page, count=3)
-    _own(page, 0, "Twin")
-    _own(page, 1, "Twin copy 2")
-    _own(page, 2, "Twin")
-    assert _names(page) == ["Twin", "Twin copy 2", "Twin copy 3"]
-
-
-def test_a_twin_number_stays_when_the_names_part(page):
-    # Номер не снимается сам: по имени ищется квитанция кампании (name_receipt), снятый номер
-    # отдал бы карточке чужую кампанию.
+def test_a_twin_number_goes_away_when_the_unpublished_card_is_edited_apart(page):
     _seed(page, count=2)
     _own(page, 0, "Twin")
     _own(page, 1, "Twin")
+    _send(page)
+    _own(page, 0, "Other")
+    assert _names(page) == ["Other", "Twin"], "двойника нет, публикации не было - номер снят"
+    assert _hidden(page, "cb-twin-n") == ["", ""]
+
+
+def test_a_published_twin_keeps_its_number(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    _send(page)
+    _published(page, 1)                                   # «Twin copy 1» ушла в Publish: у имени квитанция
     _own(page, 0, "Other")
     assert _names(page) == ["Other", "Twin copy 1"]
+    assert _hidden(page, "cb-sent-as") == ["", "Twin copy 1"]
 
 
-def test_deleting_the_first_twin_keeps_the_later_name(page):
-    _seed(page, count=2)
-    _own(page, 0, "Twin")
-    _own(page, 1, "Twin")
-    page.evaluate("cbRemoveSlot((" + FORM_JS + ")('Demo').querySelector('.cb-slot'))")
-    _settle(page)
-    page.evaluate("(" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot').forEach(s => cbUpdateName(s))")
-    _settle(page)
-    assert _names(page) == ["Twin copy 1"]
-
-
-def test_an_old_draft_with_unnumbered_twins_is_numbered_before_any_send(page):
-    # Старый черновик: две «Twin» без номера (таймер ещё не прошёл). Снимок для Check plan /
-    # Publish (cbCollectFormData) нумерует сам, и часть карточек уходит уже «Twin copy 1».
-    _seed(page, count=2)
-    sent = page.evaluate("""() => { const f = (""" + FORM_JS + """)('Demo');
-      f.querySelectorAll('.cb-slot').forEach(s => { s.querySelector('.cb-name-override').value = 'Twin';
-        s.querySelector('.cb-copy-n').value = ''; s.querySelector('.cb-name-hidden').value = 'Twin'; });
-      const fd = cbFormDataSkipping(f, {0: true}, cbCollectFormData(f)).body;
-      return [fd.get('camp_count'), fd.get('camp_0_name')]; }""")
-    assert sent == ["1", "Twin copy 1"]
-    assert _copy_n(page) == ["", "1"]
-
-
-def test_no_renumbering_while_the_account_is_building(page):
-    _seed(page, count=2)
-    page.evaluate("window.cbAccountBusy = () => true")
-    page.evaluate("""() => { const f = (""" + FORM_JS + """)('Demo');
-      f.querySelectorAll('.cb-slot').forEach(s => { s.querySelector('.cb-name-override').value = 'Twin';
-        s.querySelector('.cb-copy-n').value = ''; cbUpdateName(s); });
-      return cbNumberTwins(f).length; }""")
-    _settle(page)
-    assert _names(page) == ["Twin", "Twin"]
-
-
-def test_a_duplicate_number_is_kept_when_the_original_is_renamed(page):
+def test_a_duplicate_number_is_never_released(page):
     _seed(page)
     base = _names(page)[0]
     _card_dup(page)
@@ -117,15 +115,178 @@ def test_a_duplicate_number_is_kept_when_the_original_is_renamed(page):
     assert _names(page) == ["Other", base + " copy 1"], "номер ⧉ - решение ACL-3085, его не снимаем"
 
 
+# ── F2: опубликованная остаётся «X», номер у той, что стала двойником ──────
+
+def test_renaming_an_upper_card_onto_a_published_lower_name_numbers_the_upper(page):
+    _seed(page, count=2)
+    _own(page, 1, "Live")
+    _published(page, 1)
+    _own(page, 0, "Live")
+    assert _send(page) == ["Live copy 1", "Live"], "нижняя опубликована под «Live»: имя за ней"
+    assert _hidden(page, "cb-sent-as")[1] == "Live"
+
+
+def test_editing_an_upper_card_into_a_published_lower_auto_name_numbers_the_upper(page):
+    _seed(page, count=2)
+    lower = _names(page)[1]
+    _published(page, 1)
+    asset = page.evaluate(_form() + ".querySelectorAll('.cb-slot')[1].querySelector('[name$=\"_asset\"]').value")
+    _edit(page, 0, "asset", asset)
+    _send(page)                       # (фоновая проверка ящика могла пронумеровать и раньше - тем же правилом)
+    assert _names(page) == [lower + " copy 1", lower]
+
+
+def test_a_card_dragged_next_to_a_published_one_takes_the_number(page):
+    _seed(page, account=0, count=1)
+    page.evaluate("""() => { const f = document.querySelectorAll('form.open-account-form');
+      cbAddSlot(f[1]); const s = f[1].querySelector('.cb-slot');
+      s.querySelector('[name$="_asset"]').value = f[0].querySelector('[name$="_asset"]').value; cbUpdateName(s); }""")
+    _settle(page)
+    _published(page, 0, account="Other")
+    name = _names(page, "Other")[0]
+    page.evaluate("""async () => { const f = document.querySelectorAll('form.open-account-form');
+      await cbMove.run({ kind: 'camp', slot: f[0].querySelector('.cb-slot'), destForm: f[1] }); }""")
+    _settle(page)
+    assert _names(page, "Other") == [name, name + " copy 1"]
+    # Перенесённую ставим наверх: номер остаётся за ней, а не переходит к опубликованной.
+    page.evaluate("() => { const f = " + _form("Other") + "; const ss = f.querySelectorAll('.cb-slot'); ss[0].before(ss[1]); }")
+    _send(page, "Other")
+    assert _names(page, "Other") == [name + " copy 1", name]
+
+
+def test_a_dragged_card_above_an_unpublished_twin_is_the_one_numbered(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    page.evaluate("() => { const f = " + _form() + "; cbNumberTwins(f, f.querySelector('.cb-slot')); }")
+    assert _names(page) == ["Twin copy 1", "Twin"]
+
+
+# ── отправка, подмножество, сборка ─────────────────────────────────────────
+
+def test_check_plan_of_one_card_numbers_first_and_sends_only_it(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    sent = page.evaluate("""() => { const f = """ + _form() + """; const s = f.querySelectorAll('.cb-slot')[1];
+      const fd = cbPlanFormData(f, [s]); return [fd.get('camp_count'), fd.get('camp_0_name')]; }""")
+    assert sent == ["1", "Twin copy 1"]
+
+
+def test_an_old_draft_with_unnumbered_twins_is_numbered_before_a_subset_send(page):
+    _seed(page, count=2)
+    sent = page.evaluate("""() => { const f = """ + _form() + """;
+      f.querySelectorAll('.cb-slot').forEach(s => { s.querySelector('.cb-name-override').value = 'Twin';
+        s.querySelector('.cb-copy-n').value = ''; s.querySelector('.cb-name-hidden').value = 'Twin'; });
+      const fd = cbFormDataSkipping(f, {0: true}, cbCollectFormData(f)).body;
+      return [fd.get('camp_count'), fd.get('camp_0_name')]; }""")
+    assert sent == ["1", "Twin copy 1"]
+
+
+def test_a_hand_typed_copy_number_is_skipped(page):
+    _seed(page, count=3)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin copy 2")
+    _own(page, 2, "Twin")
+    assert _send(page) == ["Twin", "Twin copy 2", "Twin copy 3"]
+
+
+def test_three_twins_and_the_middle_one_deleted(page):
+    _seed(page, count=3)
+    for i in range(3):
+        _own(page, i, "Twin")
+    assert _send(page) == ["Twin", "Twin copy 1", "Twin copy 2"]
+    page.evaluate("cbRemoveSlot(" + _form() + ".querySelectorAll('.cb-slot')[1])")
+    _settle(page)
+    page.evaluate(_form() + ".querySelectorAll('.cb-slot').forEach(s => cbUpdateName(s))")
+    _settle(page)
+    assert _names(page) == ["Twin", "Twin copy 2"], "«Twin» ещё занята первой: номер третьей не снят и не сдвинут"
+
+
+def test_no_renumbering_while_the_account_is_building(page):
+    _seed(page, count=2)
+    page.evaluate("window.cbAccountBusy = () => true")
+    page.evaluate("""() => { const f = """ + _form() + """;
+      f.querySelectorAll('.cb-slot').forEach(s => { s.querySelector('.cb-name-override').value = 'Twin';
+        s.querySelector('.cb-copy-n').value = ''; cbUpdateName(s); });
+      return cbNumberTwins(f).length; }""")
+    _settle(page)
+    assert _names(page) == ["Twin", "Twin"]
+
+
 def test_twins_in_different_accounts_keep_their_names(page):
     _seed(page, account=0, count=1)
     _seed(page, account=1, count=1)
     _own(page, 0, "Twin", account="Demo")
     _own(page, 0, "Twin", account="Other")
-    assert _names(page, "Demo") == ["Twin"] and _names(page, "Other") == ["Twin"]
+    assert _send(page, "Demo") == ["Twin"] and _send(page, "Other") == ["Twin"]
 
 
 def test_texts_no_longer_say_check_plan_refuses_both():
     html = REPORT.read_text(encoding="utf-8")
     for gone in ("Check plan refuses both", "Check plan refuses campaigns with the same name"):
         assert gone not in html, gone
+    assert "on Check plan or Publish one of them gets “" in html
+
+
+def test_an_unnumbered_twin_shows_the_warning_with_the_outcome(page):
+    _seed(page, count=2)
+    page.evaluate("window.cbAccountBusy = () => true")      # номер не ставится - видно предупреждение
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    page.evaluate("window.cbAccountBusy = () => false")
+    _ok_all(page)
+    why = page.evaluate("Array.from(document.querySelectorAll('#cbd-body .cbd-ind-warn')).map(e => e.title)")
+    assert len(why) == 2 and all("one of them gets “Twin copy N”" in w for w in why), why
+
+
+# ── черновик: перезагрузка и ленивая гидратация ────────────────────────────
+
+from test_acl2672_lazy_builder_browser import _build, _campaigns_on_server, _until, make, Profile  # noqa: E402,F401
+from test_acl2672_lazy_builder_browser import _local_dir  # noqa: E402,F401
+from test_acl3085_rail_duplicate_browser import _server_fields  # noqa: E402
+
+
+def _twin_draft(p):
+    """Две «Twin» в Mexico/Demo, пронумерованы снимком, вторая ушла в Publish."""
+    _build(p, "mexico", "Demo", "Gold")
+    _build(p, "mexico", "Demo", "Gold")
+    _until(lambda: len(_campaigns_on_server().get("mexico|Demo") or []) == 2, p)
+    p.evaluate("""() => { const f = document.querySelector('form.open-account-form');
+      f.querySelectorAll('.cb-slot').forEach(s => cbCommitCampaignName(s, 'Twin')); cbCollectFormData(f);
+      const fd = new FormData(); fd.set('account_label', 'Demo'); fd.set('country', f.querySelector('[name="country"]').value);
+      fd.set('camp_count', '1'); fd.set('camp_0_name', 'Twin copy 1'); cbMarkSent(fd); }""")
+    _until(lambda: (_server_fields("mexico|Demo")[1:2] or [{}])[0].get("sent_as") == "Twin copy 1", p)
+
+
+def test_twin_numbers_and_the_published_mark_survive_reload(make):
+    prof = make(eager=["mexico"])
+    p = prof.open()
+    _twin_draft(p)
+    fields = _server_fields("mexico|Demo")
+    assert [f.get("copy_n") for f in fields] == [None, "1"] and [f.get("twin_n") for f in fields] == [None, "1"], fields
+    local = json.loads(p.evaluate("localStorage.getItem('acl.builder.v2')"))
+    assert local["forms"]["mexico|Demo"]["campaigns"][1]["fields"]["sent_as"] == "Twin copy 1"
+    p.reload()
+    p.wait_for_function("window.cbSrv && cbSrv.ready()", polling=100)
+    p.wait_for_function("document.querySelectorAll('form.open-account-form .cb-slot').length === 2", timeout=8000)
+    p.wait_for_timeout(300)
+    assert p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-name-hidden')).map(h => h.value)") == ["Twin", "Twin copy 1"]
+    # После перезагрузки опубликованная не теряет номер, даже когда первая переименована.
+    p.evaluate("cbCommitCampaignName(document.querySelector('.cb-slot'), 'Other')")
+    p.wait_for_timeout(300)
+    assert p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-name-hidden')).map(h => h.value)") == ["Other", "Twin copy 1"]
+
+
+def test_twin_numbers_survive_lazy_hydration_from_the_server_only(make):
+    seed = make(eager=["mexico"])
+    sp = seed.open()
+    _twin_draft(sp)
+    seed.close()
+    fresh = make(eager=["mexico"])                         # новый профиль: пустой localStorage, только сервер
+    fp = fresh.open()
+    fp.wait_for_function("document.querySelectorAll('form.open-account-form .cb-slot').length === 2", timeout=8000)
+    fp.wait_for_timeout(300)
+    assert fp.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-name-hidden')).map(h => h.value)") == ["Twin", "Twin copy 1"]
+    assert fp.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-twin-n')).map(i => i.value)") == ["", "1"]
+    assert fp.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-sent-as')).map(i => i.value)") == ["", "Twin copy 1"]

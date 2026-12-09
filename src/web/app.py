@@ -3425,7 +3425,8 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
     # здесь - то же правило для старых черновиков, по порядку карточек (повтор даёт те же имена).
     from src.fb_ads_rpa.build_draft import number_twin_names, twin_warning
     built = [span for span in camp_spans if span[1] < span[2]]
-    for (name, start, end, _errs), new in zip(built, number_twin_names([span[0] for span in built])):
+    empty = [span[0] for span in camp_spans if span[1] >= span[2]]       # имена без объявлений тоже заняты
+    for (name, start, end, _errs), new in zip(built, number_twin_names([span[0] for span in built], empty)):
         if new != name:
             for slot in slots[start:end]:
                 slot["name"] = new

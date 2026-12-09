@@ -281,7 +281,7 @@ def test_name_clash_keeps_both_and_numbers_the_later_one(page):
       await cbMove.run({ kind: 'camp', slot: f[0].querySelector('.cb-slot'), destForm: f[1] }); }""")
     text = _toast(page).inner_text()
     # ACL-3131: не отказ, а номер у более поздней карточки - и тост называет вышедшее имя.
-    assert "already has a campaign named" in text and "The later one is published as" in text, text
+    assert "already has a campaign named" in text and "This copy is published as" in text, text
     assert page.evaluate("document.querySelectorAll('form.open-account-form')[1].querySelectorAll('.cb-slot').length") == 2
     dest = page.evaluate("""() => Array.from(document.querySelectorAll('form.open-account-form')[1].querySelectorAll('.cb-slot')).map(s =>
       [(s.querySelector('.cb-name-hidden') || {}).value, s.querySelector('.cb-copy-n').value,
@@ -537,7 +537,7 @@ def test_static_strings_exist():
     for text in ("Drag to copy", "Copy here", "Copy to" + chr(0x2026), "Copy this ad to another campaign",
                  "Copy this campaign to another account", "Already here " + chr(0x2014) + " use Duplicate to copy in place.",
                  "Can" + chr(0x2019) + "t undo " + chr(0x2013) + " the draft changed.", "Budget unchanged",
-                 "The later one is published as “", "A campaign can hold up to 100 ads.", "Drop here"):
+                 "This copy is published as “", "A campaign can hold up to 100 ads.", "Drop here"):
         assert text in html, text
     for gone in ("Left a blank ad", "Move here", "Move to" + chr(0x2026), "Drag to move", "Moved 1 ad", "Moved campaign"):
         assert gone not in html, gone

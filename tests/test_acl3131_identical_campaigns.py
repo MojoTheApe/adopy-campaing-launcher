@@ -89,6 +89,14 @@ def test_number_twin_names(names, want):
     assert number_twin_names(names) == want
 
 
+def test_names_of_cards_without_ads_are_taken_too():
+    # Билдер считает занятыми имена всех карточек; сервер - тоже, включая карточки без объявлений.
+    from src.fb_ads_rpa.build_draft import number_twin_names
+
+    assert number_twin_names(["X", "X"], ["X copy 1"]) == ["X", "X copy 2"]
+    assert number_twin_names(["X", "X"], ["", "Y"]) == ["X", "X copy 1"]
+
+
 def test_numbering_is_deterministic_by_card_order():
     from src.fb_ads_rpa.build_draft import number_twin_names
 

@@ -441,7 +441,8 @@ def test_same_name_warning_no_longer_promises_a_merge(page):
     _seed(page, count=2)
     page.evaluate("""() => (""" + FORM_JS + """)('Demo').querySelectorAll('.cb-slot').forEach(s => cbCommitCampaignName(s, 'Twin'))""")
     _settle(page)
-    # ACL-3131: одноимённые не отказ - вторая получает номер, и △ «Same name» не остаётся.
+    # ACL-3131: одноимённые не отказ - при отправке вторая получает номер, и △ «Same name» не остаётся.
+    page.evaluate("cbCollectFormData((" + FORM_JS + ")('Demo'))")
     assert _names(page) == ["Twin", "Twin copy 1"]
     _ok_all(page)
     assert page.locator("#cbd-body .cbd-ind-warn").count() == 0

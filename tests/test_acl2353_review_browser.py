@@ -654,10 +654,10 @@ def test_form_note_of_an_instant_form_ad_is_shown(browser):
 
 
 def _twins(p):
-    """Обе карточки - своё имя «Twin»; ACL-3131 нумерует вторую."""
+    """Обе карточки - своё имя «Twin»; ACL-3131 нумерует вторую, когда карточки уходят (Check plan / Publish)."""
     p.evaluate("""() => document.querySelectorAll('form.open-account-form .cb-slot').forEach(s => cbCommitCampaignName(s, 'Twin'))""")
-    p.wait_for_function("""() => [...document.querySelectorAll('form.open-account-form .cb-name-hidden')].map(h => h.value).join('|')
-      === 'Twin|Twin copy 1'""")
+    p.wait_for_function("""() => ['Twin|Twin', 'Twin|Twin copy 1'].includes(
+      [...document.querySelectorAll('form.open-account-form .cb-name-hidden')].map(h => h.value).join('|'))""")
 
 
 def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browser):

@@ -56,28 +56,28 @@ def twin_warning(name: str, new: str) -> str:
     return f"Campaign '{name}' appears twice in this form; the second is published as '{new}'."
 
 
-def number_twin_names(names: list[str]) -> list[str]:
-    """ACL-3131: одинаковые имена кампаний одной формы -> «X», «X copy N» (правило ACL-3085 `cbCopyNumber`).
+def number_twin_names(names: list[str], taken: list[str] | None = None) -> list[str]:
+    """ACL-3131: одинаковые имена кампаний одной формы -> «X», «X copy N».
 
-    Первая карточка с именем остаётся как есть, каждая следующая получает «<имя> copy N», где
-    N = наибольший номер «<имя> copy k» среди имён формы + 1, а занятые имена (набранное руками
-    «X copy 2» дальше по форме) пропускаются. Порядок карточек решает всё, поэтому повтор той же
-    формы даёт те же имена и находит те же квитанции (`name_receipt`). Пустые имена не трогаются.
+    Запасной путь для черновиков, где билдер номер ещё не поставил (он нумерует сам, см.
+    `cbNumberTwins` в report.html). Первая карточка с именем остаётся как есть, каждая следующая
+    получает «<имя> copy N», где N = наибольший номер «<имя> copy k» среди имён формы (и `taken` -
+    имён карточек без объявлений) + 1. Порядок карточек решает всё, поэтому повтор той же формы
+    даёт те же имена и находит те же квитанции (`name_receipt`). Пустые имена не трогаются.
+    Отличие от билдера: у копии ⧉ («X copy 1» дважды) билдер знает номер отдельно и даёт
+    «X copy 2», сервер видит только имя и даёт «X copy 1 copy 1».
     """
-    taken = {n for n in names if n}
+    known = {n for n in list(names) + list(taken or []) if n}
     seen: set[str] = set()
     out: list[str] = []
     for name in names:
         new = name
         if name and name in seen:
             prefix = name + " copy "
-            top = max((int(t[len(prefix):]) for t in taken
+            top = max((int(t[len(prefix):]) for t in known
                        if t.startswith(prefix) and _COPY_N.fullmatch(t[len(prefix):])), default=0)
-            n = top + 1
-            while f"{prefix}{n}" in taken:
-                n += 1
-            new = f"{prefix}{n}"
-            taken.add(new)
+            new = f"{prefix}{top + 1}"
+            known.add(new)
         out.append(new)
         if new:
             seen.add(new)

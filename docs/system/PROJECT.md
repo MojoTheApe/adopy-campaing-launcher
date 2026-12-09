@@ -196,12 +196,15 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   are not parsed (`X copy 3` taken -> `X copy 3 copy 1`); legacy `NAME_2` campaigns are not family. The tag
   is computed from the chosen name, so a copy has its own tag; its video is found in the library by the tag
   of the builder name (`CampaignPlan.media_tag`) and not uploaded again. There is no limit on the count.
-  Two cards with the same name in one account form (ACL-3131, replaces the ACL-1768 refusal): the builder
-  gives each later card the ⧉ Duplicate number (`.cb-copy-n`, saved with the card, `cbNumberTwins`), so it
-  is sent as `NAME copy <n>` (highest `NAME copy k` in the form + 1, taken names skipped), also right before
-  every Check plan / Publish snapshot (`cbCollectFormData`). A number is never removed by itself (the name
-  finds the receipt) and nothing is renumbered while the account builds. The server applies the same rule by
-  card order to older drafts
+  Two cards with the same name in one account form (ACL-3131, replaces the ACL-1768 refusal): when the cards
+  are sent (every Check plan / Publish snapshot, `cbCollectFormData`, `cbPlanFormData`, the publish review) or
+  a card is dragged in, one of them gets the ⧉ Duplicate number (`.cb-copy-n`, saved with the card;
+  `cbNumberTwins`): `NAME copy <n>`, n = highest `NAME copy k` in the form + 1. The card already sent to
+  Publish under `NAME` keeps it (`.cb-sent-as`, set by `cbMarkSent` before `/publish-jobs`: its name finds the
+  receipt), otherwise the card that just arrived, otherwise the upper one; nothing is renumbered while the
+  account builds. A number set this way (`.cb-twin-n`) is removed again when the name is unique in the form,
+  unless the card was sent to Publish under its numbered name (`cbReleaseTwins`); ⧉ numbers are never removed.
+  The server applies the same rule by card order to older drafts that carry no number
   (`build_draft.number_twin_names`, with a warning), so each twin has its own record below.
   A repeat (new copy) is told from a resume or retry by a small local record per (ad account, builder
   name): `<local config>/campaign_name_receipts/<sha256>.json` (`src/fb_api/name_receipt.py`), written
