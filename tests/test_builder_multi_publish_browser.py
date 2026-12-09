@@ -75,9 +75,11 @@ def _route_for(html, state):
         data = {'files': OFFLINE_FILES, 'texts': [], 'profiles': [], 'waiting': False}
         if path == '/preview-publish':
             f = fields(r.request)
-            data = {'plan': [{'Campaign Name': f[f'camp_{i}_name'], 'errors': [], 'warnings': [], '_ads_raw': []}
-                             for i in range(int(f['camp_count']))],
-                    'review': {f[f'camp_{i}_name']: 'fp-%d' % i for i in range(int(f['camp_count']))}}
+            # Как настоящий сервер (ACL-3131): повтор имени в форме публикуется как «X copy N».
+            from src.fb_ads_rpa.build_draft import number_twin_names
+            names = number_twin_names([f[f'camp_{i}_name'] for i in range(int(f['camp_count']))])
+            data = {'plan': [{'Campaign Name': n, 'errors': [], 'warnings': [], '_ads_raw': []} for n in names],
+                    'review': {n: 'fp-%d' % i for i, n in enumerate(names)}}
         elif path == '/publish-plan' and r.request.method == 'POST':
             f = fields(r.request)
             data = {'account': f['account_label'], 'error': '', 'account_audit': None,
