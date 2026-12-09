@@ -12106,7 +12106,9 @@ window.cbMove = (function () {
      чтобы сказать, какое имя вышло. */
   function twinNumbered(slot) {
     var was = slotName(slot);
-    var did = window.cbNumberTwins ? window.cbNumberTwins(slot.closest('form'), slot) : [];
+    var did = [];
+    /* ACL-3131: учёт двойников не должен ломать перенос карточки. */
+    try { if (window.cbNumberTwins) did = window.cbNumberTwins(slot.closest('form'), slot) || []; } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }
     var hit = did.filter(function (c) { return c.from === was && c.to !== c.from; }).pop();
     twinNumbered.last = !!hit;       /* ничего не пронумеровано - тост остаётся предупреждением */
     return hit ? 'This copy is published as “' + hit.to + '”' : 'One of them is published as “… copy N”';
@@ -21970,10 +21972,11 @@ function cbCollectFormData(form, opts) {
   form.querySelectorAll('.cb-slot').forEach(function(slot) { cbUpdateName(slot); });
   /* ACL-3131: одноимённые получают «copy N» до снимка - и часть карточек (Publish selected,
      проверка одной) уходит уже с номером, а не «X», который нашёл бы квитанцию первой. */
-  if (window.cbNumberTwins && !(opts && opts.noTwins)) window.cbNumberTwins(form);
+  /* ACL-3131: сбой учёта двойников не останавливает снимок (квитанция имени на сервере всё равно бережёт от дубля). */
+  try { if (window.cbNumberTwins && !(opts && opts.noTwins)) window.cbNumberTwins(form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }
   cbUpdateCount(form);
   var fd = new FormData(form);
-  if (typeof cbTagSentSlots === 'function') cbTagSentSlots(fd, form);
+  try { if (typeof cbTagSentSlots === 'function') cbTagSentSlots(fd, form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }
   return fd;
 }
 
@@ -22284,7 +22287,7 @@ function cbDrawerApplyPlan(form, plan, error) {
   /* ACL-3131: проверка шла без номеров двойников, и сервер опубликовал бы повтор как «X copy N» - строку
      плана карточке даёт то же правило по порядку карточек (иначе обе получили бы вердикт верхней). */
   var all = Array.prototype.slice.call(form.querySelectorAll('.cb-slot'));
-  var ordered = all.slice().sort(function(a, b) { return (parseInt(a.dataset.idx, 10) || 0) - (parseInt(b.dataset.idx, 10) || 0); });
+  var ordered = all.slice().sort(function(a, b) { return (parseInt((a.dataset || {}).idx, 10) || 0) - (parseInt((b.dataset || {}).idx, 10) || 0); });
   var liveNames = ordered.map(function(slot) { return String((slot.querySelector('.cb-name-hidden') || {}).value || '').trim(); });
   var sentNames = typeof cbServerTwinNames === 'function' ? cbServerTwinNames(liveNames) : liveNames;
   all.forEach(function(slot) {
@@ -22533,6 +22536,7 @@ function cbServerTwinNames(names) {
 }
 function cbTagSentSlots(fd, form) {
   var by = [];
+  if (!form || typeof form.querySelectorAll !== 'function') return;   /* не форма страницы (стенд, RPA-снимок) */
   form.querySelectorAll('.cb-slot').forEach(function (slot) {
     var i = parseInt(slot.dataset.idx, 10);
     if (i >= 0) by[i] = slot;
@@ -22541,7 +22545,7 @@ function cbTagSentSlots(fd, form) {
 }
 
 function cbFormDataSkipping(form, skip, snapshot) {
-  if (!snapshot && window.cbNumberTwins) window.cbNumberTwins(form);   // ACL-3131: см. cbCollectFormData
+  try { if (!snapshot && window.cbNumberTwins) window.cbNumberTwins(form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }   // ACL-3131: см. cbCollectFormData
   var total = parseInt(snapshot ? snapshot.get('camp_count') : ((form.querySelector('[name="camp_count"]') || {}).value || '0'), 10) || 0;
   var renumber = {};
   var kept = 0;
@@ -22558,7 +22562,7 @@ function cbFormDataSkipping(form, skip, snapshot) {
   });
   out.set('camp_count', String(kept));
   var src = snapshot && snapshot._cbSlots;
-  if (!src) { var tmp = {}; if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); src = tmp._cbSlots || []; }
+  if (!src) { var tmp = {}; try { if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); } src = tmp._cbSlots || []; }
   out._cbSlots = [];
   Object.keys(renumber).forEach(function (old) { out._cbSlots[renumber[old]] = src[+old]; });
   return { body: out, kept: kept };
@@ -23022,7 +23026,7 @@ window.cbPreflightGate = function (items, proceed) {
 function cbPlanFormData(form, only) {
   var fd;
   /* ACL-3131: сначала номера двойников, потом выбор карточек по имени. */
-  if (window.cbNumberTwins) window.cbNumberTwins(form);
+  try { if (window.cbNumberTwins) window.cbNumberTwins(form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }
   if (only) {
     var names = only.map(cbSlotTitle);
     var total = parseInt(((form.querySelector('[name="camp_count"]') || {}).value || '0'), 10) || 0;
@@ -23793,7 +23797,8 @@ function cbPostPublish(fd, onPrepared) {
     ? new AbortController() : null;
   var timer = ctl ? setTimeout(function () { ctl.abort(); }, CB_PUBLISH_TIMEOUT_MS) : null;
   function done() { if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer); }
-  cbMarkSent(fd);
+  /* ACL-3131: пометка ушедших имён - учёт, а не условие публикации: её сбой Publish не останавливает. */
+  try { if (typeof cbMarkSent === 'function') cbMarkSent(fd); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }
   return fetch('/publish-jobs', ctl ? { method: 'POST', body: fd, signal: ctl.signal } : { method: 'POST', body: fd })
     .then(function (r) {
       done();
@@ -24105,7 +24110,7 @@ function cbNewRun(notify) {
   function entry(form, key, label, only) {
     /* ACL-3131: номера двойников - пока аккаунт ещё не в очереди: дальше он «собирается»,
        и cbNumberTwins имён не трогает. */
-    if (form && window.cbNumberTwins) window.cbNumberTwins(form);
+    try { if (form && window.cbNumberTwins) window.cbNumberTwins(form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }
     var bar = key.indexOf('|');
     var e = { form: form, key: key, country: key.slice(0, bar), account: key.slice(bar + 1),
               label: label, only: only || null, sent: null,
@@ -25273,7 +25278,7 @@ function _doCbPublish(form) {
   function makeEntry(form, slots) {
     var sel = allSlots(form).filter(function (s) { return slots.indexOf(s) >= 0; });
     /* ACL-3131: номера двойников - до подсчёта имён: окно, снимок и вердикты видят одни и те же имена. */
-    if (window.cbNumberTwins) window.cbNumberTwins(form);
+    try { if (window.cbNumberTwins) window.cbNumberTwins(form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }
     var names = {};
     allSlots(form).forEach(function (s) { var n = cbPfName(s); names[n] = (names[n] || 0) + 1; });
     var lost = [];

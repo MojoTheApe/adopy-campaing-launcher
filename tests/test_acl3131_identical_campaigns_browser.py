@@ -385,6 +385,37 @@ def test_the_page_twin_rule_matches_the_server_rule(page):
         assert page.evaluate("(n) => cbServerTwinNames(n)", names) == number_twin_names(names), names
 
 
+# ── Раунд 3 (R3-F2): сбой учёта двойников не останавливает Publish ─────────
+
+def test_publish_still_posts_when_the_sent_name_bookkeeping_throws(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    got = page.evaluate("""async () => {
+      const posted = [], warned = [];
+      const realWarn = console.warn; console.warn = (m) => { warned.push(String(m)); };
+      window.cbMarkSent = () => { throw new Error('boom'); };
+      window.fetch = (url, init) => { posted.push(String(url));
+        return Promise.resolve(new Response(JSON.stringify({job_id: 'j1'}), {status: 200})); };
+      try {
+        const fd = cbCollectFormData(""" + _form() + """);
+        const res = await cbPostPublish(fd);
+        return {posted, warned, res};
+      } finally { console.warn = realWarn; }
+    }""")
+    assert got["posted"] == ["/publish-jobs"], got
+    assert got["res"] == {"job_id": "j1"}
+    assert any("ACL-3131 twin names: boom" in w for w in got["warned"]), got["warned"]
+
+
+def test_a_snapshot_is_still_taken_when_twin_numbering_throws(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    page.evaluate("() => { window.cbNumberTwins = () => { throw new Error('boom'); }; }")
+    assert _send(page) == ["Twin", "Twin"], "без номеров, но снимок есть: сервер сам пронумерует повтор"
+
+
 # ── черновик: перезагрузка и ленивая гидратация ────────────────────────────
 
 from test_acl2672_lazy_builder_browser import _build, _campaigns_on_server, _until, make, Profile  # noqa: E402,F401
