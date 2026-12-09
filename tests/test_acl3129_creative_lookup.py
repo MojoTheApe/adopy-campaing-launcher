@@ -253,6 +253,7 @@ def test_an_unreadable_listing_goes_ahead_with_one_new_creative(tmp_path, body):
     out, _ = _run(meta, _draft(tmp_path, ads=1))
     assert out.error == "" and out.stop_kind != "creative_unknown", out.error
     assert len(_creative_posts(meta)) == 1 and len(out.ad_ids) == 1
+    assert len(_listing_gets(meta)) == 1                 # R1209O F3: an unreadable page is not read again
 
 
 def test_valid_rows_next_to_unreadable_ones_are_kept():
