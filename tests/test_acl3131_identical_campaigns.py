@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import os
 import socket
 import sys
 from pathlib import Path
@@ -21,16 +22,30 @@ from tests.test_acl1761_api_create import ACT, FakeMeta  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _offline(monkeypatch, tmp_path):
+def _offline(monkeypatch):
     """Ни сокета, ни DNS; квитанции имён - только во временной папке."""
     def refuse(*_a, **_k):
         raise AssertionError("ACL-3131 tests must not touch the network")
 
-    monkeypatch.setattr(socket.socket, "connect", refuse)
-    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+    def loopback_only(real):
+        # Windows asyncio открывает пару сокетов через 127.0.0.1 (self-pipe цикла) - только она.
+        def connect(self, address, *a, **k):
+            host = address[0] if isinstance(address, tuple) and address else ""
+            if host not in ("127.0.0.1", "::1"):
+                refuse()
+            return real(self, address, *a, **k)
+        return connect
+
+    monkeypatch.setattr(socket.socket, "connect", loopback_only(real_connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", loopback_only(real_connect_ex))
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
-    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path / "acl-config"))
+    # Квитанции имён - во временной папке conftest (у длинного tmp_path под -n путь квитанции
+    # не влезает в MAX_PATH); реальная папка ACL сюда не попадает.
+    cfg = os.environ.get("ACL_CONFIG_DIR", "")
+    assert cfg and os.path.join("AppData", "Local", "ACL") not in cfg, cfg
 
 
 def _form(*names: str, **over) -> dict:
@@ -190,3 +205,29 @@ def test_a_retry_of_the_same_form_resumes_each_twin_under_its_own_name(tmp_path)
     assert len(meta.posts) == n_posts, "a retry must create nothing new"
     assert [o.campaign_id for o in again] == [o.campaign_id for o in first]
     assert [o.created for o in again] == [{}, {}]
+
+
+# ───────────────────────────── маршрут ─────────────────────────────
+
+def test_the_preview_route_gets_the_numbered_twin(monkeypatch):
+    # Маршрут берёт слоты разбора формы: свой разбор имён дал бы «MX_test» дважды.
+    import asyncio
+
+    import httpx
+
+    from src.web import app as web
+    from src.web import publish_api
+
+    seen = []
+    monkeypatch.setattr(web, "use_rpa_publish", lambda: False)
+    monkeypatch.setattr(publish_api, "api_enabled", lambda: False)
+    monkeypatch.setattr(web, "preview_jobs", lambda slots, **_k: seen.extend(s["name"] for s in slots) or [])
+
+    async def post():
+        transport = httpx.ASGITransport(app=web.app, raise_app_exceptions=True)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            return await client.post("/preview-publish", data=_form("MX_test", "MX_test"))
+
+    res = asyncio.run(post())
+    assert res.status_code == 200, res.text
+    assert seen == ["MX_test", "MX_test copy 1"]

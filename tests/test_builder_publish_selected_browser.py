@@ -426,7 +426,9 @@ def test_of_two_cards_with_one_name_only_the_ticked_goes(ui):
       s[1].querySelector('[name$="_asset"]').value = s[0].querySelector('[name$="_asset"]').value;
       f.dispatchEvent(new Event('input',{bubbles:true})); }""")
     p.wait_for_function("""() => { const n=(""" + FORM_JS + """)('Demo').querySelectorAll('.cb-name-hidden');
-      return n[0].value === n[1].value; }""")
+      return !!n[0].value && n[1].value === n[0].value + ' copy 1'; }""")
+    # ACL-3131: the later same-name card is numbered "… copy 1" and keeps it when published alone.
+    first = p.evaluate("(" + FORM_JS + ")('Demo').querySelector('.cb-name-hidden').value")
     p.wait_for_function("Array.from(document.querySelectorAll('.cb-slot')).every(s => s._drawerResult && s._drawerResult.state !== 'wait')")
     p.locator('.cbd-camp input[type=checkbox]').nth(1).click()
     expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
@@ -436,3 +438,4 @@ def test_of_two_cards_with_one_name_only_the_ticked_goes(ui):
     post = state['posts'][0]
     assert post['camp_count'] == '1', post
     assert post['camp_0_ad_0_creative_file'] == 'offline-1.png', post
+    assert post['camp_0_name'] == first + ' copy 1', post

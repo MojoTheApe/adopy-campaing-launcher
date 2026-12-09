@@ -64,13 +64,49 @@ def test_a_hand_typed_copy_number_is_skipped(page):
     assert _names(page) == ["Twin", "Twin copy 2", "Twin copy 3"]
 
 
-def test_a_twin_number_goes_away_when_the_names_part(page):
+def test_a_twin_number_stays_when_the_names_part(page):
+    # Номер не снимается сам: по имени ищется квитанция кампании (name_receipt), снятый номер
+    # отдал бы карточке чужую кампанию.
     _seed(page, count=2)
     _own(page, 0, "Twin")
     _own(page, 1, "Twin")
-    assert _names(page) == ["Twin", "Twin copy 1"]
     _own(page, 0, "Other")
-    assert _names(page) == ["Other", "Twin"], "номер, поставленный двойнику, снят: двойника больше нет"
+    assert _names(page) == ["Other", "Twin copy 1"]
+
+
+def test_deleting_the_first_twin_keeps_the_later_name(page):
+    _seed(page, count=2)
+    _own(page, 0, "Twin")
+    _own(page, 1, "Twin")
+    page.evaluate("cbRemoveSlot((" + FORM_JS + ")('Demo').querySelector('.cb-slot'))")
+    _settle(page)
+    page.evaluate("(" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot').forEach(s => cbUpdateName(s))")
+    _settle(page)
+    assert _names(page) == ["Twin copy 1"]
+
+
+def test_an_old_draft_with_unnumbered_twins_is_numbered_before_any_send(page):
+    # Старый черновик: две «Twin» без номера (таймер ещё не прошёл). Снимок для Check plan /
+    # Publish (cbCollectFormData) нумерует сам, и часть карточек уходит уже «Twin copy 1».
+    _seed(page, count=2)
+    sent = page.evaluate("""() => { const f = (""" + FORM_JS + """)('Demo');
+      f.querySelectorAll('.cb-slot').forEach(s => { s.querySelector('.cb-name-override').value = 'Twin';
+        s.querySelector('.cb-copy-n').value = ''; s.querySelector('.cb-name-hidden').value = 'Twin'; });
+      const fd = cbFormDataSkipping(f, {0: true}, cbCollectFormData(f)).body;
+      return [fd.get('camp_count'), fd.get('camp_0_name')]; }""")
+    assert sent == ["1", "Twin copy 1"]
+    assert _copy_n(page) == ["", "1"]
+
+
+def test_no_renumbering_while_the_account_is_building(page):
+    _seed(page, count=2)
+    page.evaluate("window.cbAccountBusy = () => true")
+    page.evaluate("""() => { const f = (""" + FORM_JS + """)('Demo');
+      f.querySelectorAll('.cb-slot').forEach(s => { s.querySelector('.cb-name-override').value = 'Twin';
+        s.querySelector('.cb-copy-n').value = ''; cbUpdateName(s); });
+      return cbNumberTwins(f).length; }""")
+    _settle(page)
+    assert _names(page) == ["Twin", "Twin"]
 
 
 def test_a_duplicate_number_is_kept_when_the_original_is_renamed(page):
