@@ -274,7 +274,7 @@ def test_landing_alias_equals_the_bi_account_name():
     rows = set(bi["Account Alias"])
     for label, expected in [("KLD_BFM_080", "FacebookMKTOBFM080"), ("KLD_BFM_080 Chile", "FacebookMKTOBFM080"),
                             ("FacebookMKTOBFM080", "FacebookMKTOBFM080"), ("Doc659 - Jane Roe", "FacebookDoc659")]:
-        url = k.offer_url("https://lp.example/p?x=1", label, "1106")
+        url = k.offer_url("https://lp.example/p?x=1", label, "1005")
         alias = parse_qs(urlsplit(url).query)["alias"]
         assert alias == [expected], label
         assert alias[0] in rows

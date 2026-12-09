@@ -45,6 +45,11 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
   may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
   is still required. The sidebar link appears only while the integration is enabled.
+  ACL-3112: "Target root domain" is the account's own root domain. Without a saved domain or a
+  workbook mapping it falls back to the account's newest successful request in this machine's
+  Limited QA history (`domain_source` = `history`, shown as "Last used for this account."); the
+  first accepted send saves it on the account. A typed root equal to a source landing's root
+  (ccTLD-aware) gets an advisory warning that never disables "Create landing pages".
   ACL-3081: while a request runs, the Generate panel and `/limited-qa` show its steps and
   an elapsed timer with the usual range from this machine's finished requests
   (`static/lqa_progress.js`, shared by both pages; without it they work as before). An
@@ -53,6 +58,11 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   per request (concurrent polls share one call) in its own two-thread pool, and history
   reads run in the separate `_LQA_POOL`, never in the event loop or the shared
   `asyncio.to_thread` pool.
+  ACL-3124: a Keitaro link (`https://tkr.<domain>/<alias>`) always carries the Facebook macro query
+  (`src/keitaro/fb_query.py`, the non-empty `CAMPAIGN_PARAMETERS` in order, braces not encoded): Generate
+  returns it, Save link stores it, publish adds the missing pairs to the website link (Instant Form and other
+  links untouched), the `link_tracking` rule blocks a Keitaro link whose `adset_id`/`ad_id` are not the macros,
+  and the first start repairs bare links in the account map and the Generate records (`.acl3124-*.bak` first).
   ACL-3100: the body sent to n8n carries `facebook_account` as the BI account name
   (`limited_qa.n8n_account_name` = `keitaro.alias_for` without "Facebook", so n8n, Keitaro and
   BI name one account the same: `KLD_BFM_080 Chile` / `KLD_BFM_ 080` → `MKTOBFM080`,
@@ -64,6 +74,17 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   (checked on merge and again in every answer); `jira_status` (≤ 60 chars), `error` and
   per-item `result_items[i].error`/`reason` (≤ 300 chars) are plain text. Finished requests show
   "Jira: KEY · status", the reasons, or a "no reason given" line naming the Jira task.
+  ACL-3111: the Campaign Manager select on the Generate panel and on `/limited-qa` preselects
+  "Logged as", then the machine's `.env` owner; a manual panel choice stays until reload. The
+  Keitaro tracking-link step has its own Campaign Manager select (Logged as, else the record's
+  requester), fed by the local `GET /api/keitaro/managers` (no Keitaro call, key or LQA config);
+  the link, its offer names and groups use the chosen manager, and the saved link keeps
+  `requester_id` and `manager` ("Manager: X" in the panel), while the record's own requester (the
+  n8n/Jira reporter) is never rewritten. A link Keitaro made but this machine could not save is
+  saved only under the manager it was made for. 1106 has no Keitaro setup (it stays in
+  `REQUESTER_IDS` and the BI map, so Generate and stats are unchanged). The tracking domain is
+  typed, pasted or picked from every active non-admin Keitaro domain (`?all=1`, own team first,
+  other teams marked); the server re-validates the id and never creates domains.
   ACL-141 uses queued, labelled page dialogs in place of browser alert/confirm/prompt;
   Escape/Cancel refuse, destructive actions initially focus Cancel, and focus returns
   to the initiating control. Recoverable control errors stay inline. Forms deletion
