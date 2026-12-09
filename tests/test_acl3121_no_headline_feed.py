@@ -376,3 +376,104 @@ def test_instant_form_several_texts_no_headline_still_publishes_with_the_lone_em
     assert out.error == "", out.error
     fs = next(o for o in meta.objects.values() if o["_kind"] == "creative")["asset_feed_spec"]
     assert [x["text"] for x in fs["titles"]] == [""]
+
+
+# ───────────────────────── Task 4: Meta's own words for that ad in the Publish result ─────────────────────────
+
+META_TITLE = "Invalid headline settings"
+META_MSG = "The ad needs a headline for the selected placements."
+
+
+def _refusal(code=100, sub=1885999, **over):
+    err = {"message": "Invalid parameter", "type": "OAuthException", "code": code, "error_subcode": sub,
+           "is_transient": False, "error_user_title": META_TITLE, "error_user_msg": META_MSG}
+    err.update(over)
+    return {"status": 400, "body": {"error": err}}
+
+
+class RefusingMeta(FakeMeta):
+    """Meta refuses the labelled-feed creative (Ad 3 of the owner case) with a definite code-100 answer."""
+
+    def __init__(self, reply=None):
+        super().__init__()
+        self.next_id = 100000
+        self.reply = reply or _refusal()
+        self.feed_posts = 0
+
+    def write(self, path, params, files=None, filename="", **kw):
+        if path.endswith("/adcreatives") and "asset_feed_spec" in params:
+            wp.check(ACT, "POST", path, params, files)  # the policy accepts it; Meta is the one refusing
+            self.feed_posts += 1
+            return self.reply
+        return super().write(path, params, files=files, filename=filename, **kw)
+
+
+def test_meta_refusal_of_the_no_headline_creative_shows_meta_text_for_that_ad(tmp_path):
+    from src.web import publish_api
+    meta = RefusingMeta()
+    out, _ = _run(meta, owner_case(tmp_path))
+    assert out.error and out.stop_kind == "graph_error"
+    line = out.failure.line()
+    assert line.startswith("Ad 3: Meta: "), line
+    assert META_MSG.rstrip(".") in line and META_TITLE in line
+    assert meta.feed_posts == 1, "a definite refusal is never re-sent with another shape"
+    res = publish_api.result_dict(out)
+    assert META_MSG.rstrip(".") in res["error"] and "Ad 3" in res["error"]
+    assert res["failure"]["key"] == "meta_ad_refusal" and META_MSG.rstrip(".") in res["failure"]["line"]
+    problem, = out.problems
+    assert problem["title"].startswith("Ad 3: Meta: ") and META_MSG.rstrip(".") in problem["title"]
+
+
+def test_catalog_known_code_at_creative_stage_still_shows_meta_text():
+    from src.fb_api import error_catalog as cat
+    from src.fb_api import graph as g
+    from src.fb_api import plain_errors as pe
+    from tests.test_acl2814_definite_refusal import _client
+    assert cat.explain(100, 1885999, "").known  # the catalog knows code 100 ...
+    c = _client(_refusal())
+    with pytest.raises(g.GraphError) as caught:
+        c.post(f"/{ACT}/adcreatives", {"name": "x"})
+    for what, n in (("ad 3: creative", "3"), ("ad 12", "12")):
+        caught.value.stage = pe.stage_of(what)
+        f = pe.classify(caught.value, kind="graph_error")
+        assert f.key == "meta_ad_refusal" and f.short == f"Ad {n}: Meta: {META_TITLE} — {META_MSG.rstrip('.')}"
+        assert f.next_step == cat.explain(100, 1885999, "").action_en  # ... and its advice stays the next step
+        assert f.details.get("raw")
+    assert "meta_ad_refusal" not in __import__("src.fb_api.stop_reason", fromlist=["x"]).OVERRIDABLE
+
+
+def test_only_title_or_only_message_is_shown_alone():
+    from src.fb_api import graph as g
+    from src.fb_api import plain_errors as pe
+    from tests.test_acl2814_definite_refusal import _client
+    for over, want in (({"error_user_msg": ""}, META_TITLE), ({"error_user_title": ""}, META_MSG.rstrip(".")),
+                       ({"error_user_msg": META_TITLE}, META_TITLE)):
+        c = _client(_refusal(**over))
+        with pytest.raises(g.GraphError) as caught:
+            c.post(f"/{ACT}/adcreatives", {"name": "x"})
+        caught.value.stage = pe.stage_of("ad 3: creative")
+        assert pe.classify(caught.value).short == f"Ad 3: Meta: {want}"
+
+
+def test_other_stops_keep_their_lines():
+    """FM4: an ad-set stop, a transient answer, an upload refusal and the pixel line are unchanged."""
+    from src.fb_api import graph as g
+    from src.fb_api import plain_errors as pe
+    from tests.test_acl2814_definite_refusal import _client
+    c = _client(_refusal())
+    with pytest.raises(g.GraphError) as caught:
+        c.post(f"/{ACT}/adsets", {"name": "x"})
+    exc = caught.value
+    for what in ("ad set 'S'", "campaign", "ad 3: image upload"):
+        exc.stage = pe.stage_of(what)
+        assert pe.classify(exc).key == "catalog", what
+    exc.stage = pe.stage_of("ad 3: creative")
+    exc.details["is_transient"] = True
+    assert pe.classify(exc).key == "catalog"
+    exc.details["is_transient"] = False
+    pixel = _client(_refusal(sub=1784033))
+    with pytest.raises(g.GraphError) as caught:
+        pixel.post(f"/{ACT}/ads", {"name": "x"})
+    caught.value.stage = pe.stage_of("ad 3")
+    line = pe.classify(caught.value, ctx={"pixel": "222"}).line()
+    assert line.startswith("Meta: pixel 222 is no longer available"), line

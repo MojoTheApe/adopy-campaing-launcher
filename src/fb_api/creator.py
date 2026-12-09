@@ -7023,8 +7023,12 @@ def graph_problem(exc: BaseException) -> dict:
     x = _catalog.explain(getattr(exc, "code", None), getattr(exc, "subcode", None), str(exc))
     code = f"{x.code}/{x.subcode}" if x.subcode else str(x.code or "")
     raw = str(exc)
+    plain = _plain.classify(exc)
+    if plain.key == "meta_ad_refusal":
+        # ACL-3121 (D4): a creative / ad refusal names the ad and Meta's own words, even for a catalog-known code.
+        return {"title": plain.short, "impact": "", "action": plain.next_step, "severity": "blocking",
+                "step": "graph_error", "raw": (f"code {code}: " if code else "") + raw}
     if not x.known:
-        plain = _plain.classify(exc)
         return {"title": plain.short, "impact": "", "action": plain.next_step,
                 "severity": "blocking", "step": "graph_error", "raw": raw or "Meta refused the request (no details given)."}
     return {"title": x.message_en, "impact": "", "action": x.action_en, "severity": "blocking",
