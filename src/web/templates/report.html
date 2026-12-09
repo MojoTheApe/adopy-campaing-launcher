@@ -10387,7 +10387,12 @@ window.cbTree = (function () {
     return !!(a && a !== foot && foot.contains(a) && /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName));
   }
 
-  function dropLandedMsg(e) { if (e.isTrusted) landedMsg = ''; }
+  function dropLandedNote() {
+    var span = landedMsg && foot.querySelector('.cbd-new-msg');
+    if (span && span.textContent === landedMsg) span.textContent = '';
+    landedMsg = '';
+  }
+  function dropLandedMsg(e) { if (e.isTrusted) dropLandedNote(); }
   foot.addEventListener('click', dropLandedMsg, true);
   foot.addEventListener('change', dropLandedMsg, true);
 
@@ -10417,15 +10422,17 @@ window.cbTree = (function () {
     var hit = { country: saved.country, account: added };
     /* ACL-3152: nothing new in the picked country, but a new account in
        another one - the profile was linked there. Say where it landed. */
-    var all = saved.all;
+    var all = saved.all, fresh = [];
     if (!added && all && typeof all === 'object') {
       list.forEach(function (p) {
-        if (hit.elsewhere || p.country === saved.country || !Array.isArray(all[p.country])) return;
+        if (p.country === saved.country || !Array.isArray(all[p.country])) return;
         p.accounts.forEach(function (a) {
-          if (!hit.elsewhere && all[p.country].indexOf(a) === -1) hit.elsewhere = { country: p.country, account: a };
+          if (all[p.country].indexOf(a) === -1) fresh.push({ country: p.country, account: a });
         });
       });
     }
+    // Exactly one: more than one new account is not the buyer's one connect.
+    if (fresh.length === 1) hit.elsewhere = fresh[0];
     return hit;
   }
 
@@ -10467,7 +10474,9 @@ window.cbTree = (function () {
   function takePick() {
     if (!pendingPick) return null;
     var hit = resolvePick(pendingPick, places(), Date.now());
-    if (hit) pickApplied = hit.country;
+    // ACL-3152: applied only when the connect brought an account (here or elsewhere);
+    // a pick that brought nothing must not hold the foot against the page's country.
+    if (hit && (hit.account || hit.elsewhere)) pickApplied = hit.country;
     // Keep it in memory while the country is not in the tree yet; drop it once used or stale.
     if (hit || (Date.now() - (pendingPick.at || 0)) > PICK_TTL_MS) pendingPick = null;
     return hit;
@@ -11771,7 +11780,9 @@ window.cbTree = (function () {
     /* ACL-3152: the page restoring its view from the URL after a «+ Account»
        reload is not a navigation - the foot keeps the country just used. */
     if (e.detail && e.detail.restore && pickApplied) return;
-    landedMsg = '';
+    // A real navigation: an abandoned «+ Account» pick must not come back on the next reload.
+    if (!(e.detail && e.detail.restore)) forgetPick();
+    dropLandedNote();
     var id = (e.detail && e.detail.country) || '';
     var sel = foot.querySelector('.cbd-pick-country');
     if (!id || !sel) return;
