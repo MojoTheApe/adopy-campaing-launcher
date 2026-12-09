@@ -162,10 +162,10 @@ def _store(cfg: Path, rows) -> Path:
 
 REC = [
     {"request_id": "not-a-uuid-row-kept", "created_at": "2026-12-01", "keitaro": {"tracking_url": BARE, "alias": "AbC123"}},
-    {"request_id": "00000000-0000-4000-8000-000000000001", "created_at": "2026-12-02",
+    {"request_id": "550e8400-e29b-41d4-a716-446655440000", "created_at": "2026-12-02",
      "keitaro": {"tracking_url": FULL, "alias": "AbC123"}},
-    {"request_id": "00000000-0000-4000-8000-000000000002", "created_at": "2026-12-03", "status": "done"},
-    {"request_id": "00000000-0000-4000-8000-000000000003", "created_at": "2026-12-04",
+    {"request_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "created_at": "2026-12-03", "status": "done"},
+    {"request_id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "created_at": "2026-12-04",
      "keitaro": {"tracking_url": "https://t.example/AbCd1234", "name": "x"}},
 ]
 
