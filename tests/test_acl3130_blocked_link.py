@@ -12,6 +12,7 @@ import json
 import socket
 import sys
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +27,7 @@ from src.fb_api import plain_errors as pe  # noqa: E402
 from src.fb_api import write_policy as wp  # noqa: E402
 from src.web import publish_api  # noqa: E402
 from tests.test_acl1761_api_create import ACT, FakeMeta, _draft, _publisher, _run  # noqa: E402
+from tests.test_acl1775_instant_forms import FORM, FormMeta  # noqa: E402
 from tests.test_acl2814_definite_refusal import _client  # noqa: E402
 
 
@@ -119,8 +121,8 @@ def test_catalog_entry_is_an_observed_blocked_content_entry():
 
 # ───────────────────────── end to end through the creator ─────────────────────────
 
-class BlockedMeta(FakeMeta):
-    """Meta refuses every creative whose link uses a blocked host, with the live 1885260 answer."""
+class BlockedMeta(FormMeta):
+    """Meta refuses every creative whose link uses a blocked host, with the live 1885260 answer (Page forms readable)."""
 
     def __init__(self, hosts=(HOST,), reply=None):
         super().__init__()
@@ -175,8 +177,8 @@ def test_t4_later_campaigns_with_the_blocked_host_are_not_started(tmp_path):
     for name in ("MX Leads 2", "MX Leads 3"):
         res = pub.publish_draft(_d(tmp_path, name, link=f"https://{HOST}/other-landing"))
         assert res["not_started"] is True and res["campaign_id"] is None
-        assert res["error"] == (f"Not started: Meta blocked the link domain {HOST} in 'MX Leads 1'. Check it in the "
-                                "Sharing Debugger, change the link, then Publish again.")
+        assert res["error"] == (f"Not started: Meta refused 'MX Leads 1' as blocked content, most likely its link "
+                                f"domain {HOST}. Check it in the Sharing Debugger, change the link, then Publish again.")
     assert len(meta.posts) == n, "the skipped campaigns write nothing"
     assert meta.refused == 1
 
@@ -273,3 +275,51 @@ def test_failure_text_keeps_the_join_for_parts_without_a_period():
     f = pe.Failure("k", "Meta: A", "Publish again", left=["Left in Meta: x", "Not created: ad 2."])
     assert f.text() == "Meta: A - Publish again. Left in Meta: x. Not created: ad 2."
     assert pe.Failure("k", "Meta: A", "B.").text() == "Meta: A - B."
+
+
+# ───────────────────────── round 2 (review R1209U F1): Instant Form campaigns send no tracker link ─────────────────────────
+
+def _form_set(s_):
+    s_.destination = "instant_form"
+    for ad in s_.ads:
+        ad.lead_form_id = FORM
+
+
+def test_f1_a_form_only_campaign_with_the_blocked_link_is_started(tmp_path):
+    meta = BlockedMeta()
+    pub = _publisher(meta)
+    pub.publish_draft(_d(tmp_path, "MX Leads 1"))
+    assert HOST in pub.blocked_link_hosts
+    n = len(meta.posts)
+    d = _d(tmp_path, "MX Form 2")
+    _form_set(d.ad_sets[0])
+    res = pub.publish_draft(d)
+    assert res["not_started"] is False and "blocked content" not in (res["error"] or ""), res["error"]
+    assert len(meta.posts) > n, res["error"]
+
+
+def test_f1_a_mixed_campaign_with_the_blocked_link_is_still_skipped(tmp_path):
+    from src.fb_ads_rpa.draft import AdSetDraft
+
+    meta = BlockedMeta()
+    pub = _publisher(meta)
+    pub.publish_draft(_d(tmp_path, "MX Leads 1"))
+    n = len(meta.posts)
+    d = _d(tmp_path, "MX Mixed 2")
+    web = d.ad_sets[0]
+    form = AdSetDraft(**{**web.__dict__, "name": "MX Mixed form", "ads": [replace(a) for a in web.ads]})
+    _form_set(form)
+    d.ad_sets.append(form)
+    res = pub.publish_draft(d)
+    assert res["not_started"] is True and "blocked content" in res["error"], res["error"]
+    assert len(meta.posts) == n
+
+
+def test_the_text_rule_ignores_case_and_publishers_do_not_share_hosts(tmp_path):
+    f = pe.classify(_refusal(_blocked_reply(sub=1885999, msg="Content BLOCKED BY OUR SECURITY SYSTEMS")),
+                    kind="graph_error", ctx={"link": LINK})
+    assert f.details["blocked_host"] == HOST
+    meta = BlockedMeta()
+    first = _publisher(meta)
+    first.publish_draft(_d(tmp_path, "MX Leads 1"))
+    assert first.blocked_link_hosts and _publisher(meta).blocked_link_hosts == {}

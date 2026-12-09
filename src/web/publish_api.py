@@ -803,11 +803,12 @@ class ApiPublisher:
         except PlanError as exc:
             return result_dict(Outcome(campaign_name=name), error=f"{exc}. Nothing was created.")
         host = _plain.link_host(plan.link)
-        if host and host in self.blocked_link_hosts:
-            # ACL-3130: Meta already refused this link's domain as blocked content in this job: no write at all.
+        # ACL-3130: Meta already refused this link's domain as blocked content in this job: no write at all. Only a
+        # campaign that sends the link counts: Instant Form ad sets send INSTANT_FORM_LINK, never the tracker link.
+        if host and host in self.blocked_link_hosts and any(not s_.instant for s_ in plan.ad_sets):
             return result_dict(Outcome(campaign_name=name), not_started=True, error=(
-                f"Not started: Meta blocked the link domain {host} in '{self.blocked_link_hosts[host]}'. "
-                "Check it in the Sharing Debugger, change the link, then Publish again."))
+                f"Not started: Meta refused '{self.blocked_link_hosts[host]}' as blocked content, most likely its "
+                f"link domain {host}. Check it in the Sharing Debugger, change the link, then Publish again."))
         if self.reviewed is not None:
             # ACL-2353: за время очереди мог смениться шаблон формы или файл: отпечаток плана уже не тот,
             # что в ревью. Отказ по этой кампании, ни одной записи; остальные идут.
