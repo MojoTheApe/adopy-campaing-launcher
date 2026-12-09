@@ -1142,6 +1142,7 @@ def test_a_graph_error_with_the_authentication_code_in_the_resume_check_is_a_che
         creator._verify_resume(choice.plan, out, camp["id"])
     assert client.stopped is exc.value
     assert exc.value.kind == "checkpoint" and (exc.value.code, exc.value.subcode) == (31, 3858385)
+    assert exc.value.signal == "Graph 31/3858385"           # ACL-3106: the stop names the Graph answer
 
 
 def test_another_refused_resume_read_is_logged_with_code_and_still_a_mismatch(tmp_path, journal, caplog):

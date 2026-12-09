@@ -2062,7 +2062,8 @@ def _profile_problem(publisher: Any, account_label: str) -> dict[str, str] | Non
         kind = ""
     if not kind:
         return None
-    reason, step = account_blocks.describe(kind, account_label, "Publish", getattr(stop, "code", None))
+    reason, step = account_blocks.describe(kind, account_label, "Publish", getattr(stop, "code", None),
+                                           signal=str(getattr(stop, "signal", "") or ""))
     return {"kind": kind, "reason": reason, "next": step}
 
 
