@@ -1251,11 +1251,31 @@ def _history_act_note(entry) -> str:
             "with wrong_ad_account - check the ad account id on the Accounts page.")
 
 
-def _account_domain(label: str, info: dict) -> str:
-    """Домен, который человек сохранил на аккаунте, главнее карты и таблицы."""
+def _account_domain_source(label: str, info: dict, targets: dict[str, str] | None) -> tuple[str, str]:
+    """ACL-3112: (domain, source) in the order saved -> map/workbook -> the last successful target.
+
+    ``source`` is ``saved``, ``map``, ``history`` or ``""``. Saved and map values still win, so an
+    account that already has a domain keeps it."""
     from src.web import account_landings
 
-    return account_landings.get_domain(label) or (info.get("domain") or "").strip()
+    saved = account_landings.get_domain(label)
+    if saved:
+        return saved, "saved"
+    mapped = (info.get("domain") or "").strip()
+    if mapped:
+        return mapped, "map"
+    key = _limited_qa.history_account_key(label) if targets else ""
+    found = targets.get(key, "") if key else ""
+    return (found, "history") if found else ("", "")
+
+
+def _lqa_last_targets() -> dict[str, str]:
+    """ACL-3112: the history fallback, read once per preflight build; a failure only drops it (R1)."""
+    try:
+        return _limited_qa.last_targets()
+    except Exception:  # noqa: BLE001 — last_targets never raises; this guards a replaced or broken import
+        _lqa_log.warning("ACL-3112: the target-domain history is unavailable", exc_info=True)
+        return {}
 
 
 def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
@@ -1269,6 +1289,7 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
 
     result: dict[str, dict] = {}
+    targets = _lqa_last_targets() if account_labels else {}
     for label in account_labels:
         info = get_account_info(ref, label, account_map=account_map)
         link = (info.get("link") or "").strip()
@@ -1297,6 +1318,7 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
         if "ad_account_id" in missing and excel_act_id:
             prefill["ad_account_id"] = excel_act_id
 
+        domain, domain_source = _account_domain_source(label, info, targets)
         result[label] = {
             "link": link,
             "link_status": link_status,
@@ -1306,7 +1328,9 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             "page_name": page_name,
             "ad_account_note": _history_act_note(entry),
             # Корневой домен аккаунта (карта машины, затем таблица Accounts): подставляется в Generate.
-            "domain": _account_domain(label, info),
+            # ACL-3112: then the account's last successful Limited_QA target; the source names which.
+            "domain": domain,
+            "domain_source": domain_source,
             # ACL-3075: the same account under two names whose rows disagree — shown, not settled.
             "alias_conflict": alias_conflict(account_map, label),
         }
@@ -1949,13 +1973,35 @@ def _keitaro_error(exc: Exception) -> JSONResponse:
 
 
 @app.get("/api/keitaro/domains")
-async def keitaro_domains(requester_id: str = "") -> JSONResponse:
-    """ACL-3045: active tracking domains of the manager's Keitaro group."""
+async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse:  # noqa: A002 — the query name
+    """ACL-3045: active tracking domains of the manager's Keitaro group.
+
+    ACL-3111 [Q8-A]: ``all=1`` lists every active non-admin domain, the manager's team first."""
     try:
         _limited_qa.load_config()
-        return JSONResponse({"domains": await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id)})
+        if all == "1":
+            domains = await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id, scope="all")
+        else:
+            domains = await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id)
+        return JSONResponse({"domains": domains})
     except _KEITARO_ERRORS as exc:
         return _keitaro_error(exc)
+
+
+@app.get("/api/keitaro/managers")
+def keitaro_managers(requester_id: str = "") -> JSONResponse:
+    """ACL-3111: the Keitaro managers, Logged as and the record's requester as codes.
+
+    Local only (R2): no Keitaro call, no key, no Limited_QA config."""
+    from src.web.buyer import get_selected_cm
+
+    try:
+        logged_as = get_selected_cm()
+    except Exception as exc:  # noqa: BLE001 — the list still works; the browser falls back to the requester
+        _lqa_log.warning("ACL-3111: Logged as could not be read for the Keitaro managers (%s)", exc, exc_info=True)
+        logged_as = ""
+    return JSONResponse({"managers": _keitaro.managers(), "logged_as": _keitaro.code_for(logged_as),
+                         "requester": _keitaro.code_for(requester_id)})
 
 
 @app.post("/api/limited-qa/requests/{request_id}/tracking-link")
@@ -1970,7 +2016,8 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
     try:
         _limited_qa.load_config()
         record = await asyncio.to_thread(
-            _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"))
+            _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"),
+            data.get("requester_id"))
     except _KEITARO_ERRORS as exc:
         return _keitaro_error(exc)
     return JSONResponse(_limited_qa_public(record))
@@ -2337,6 +2384,13 @@ def _warm_control_paths() -> None:
 
 @app.on_event("startup")
 async def _warm_on_startup() -> None:
+    # ACL-3124: bare Keitaro links saved here get the Facebook query - first, before anything writes the map.
+    try:
+        from src.web import tracking_link_repair
+
+        tracking_link_repair.run_once()
+    except Exception:  # noqa: BLE001 - the repair must never stop the dashboard
+        logging.getLogger(__name__).warning("ACL-3124: saved tracking links were not repaired", exc_info=True)
     _warm_control_paths()
     # ACL-1816: подписки Rules на новую книгу и на чтение описи (только с бэкендом api)
     try:
@@ -7231,7 +7285,9 @@ async def account_link_patch(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
 
     account_name = (data.get("account_name") or "").strip()
-    link = (data.get("link") or "").strip()
+    # ACL-3124: a Keitaro link is stored with the Facebook query; the page puts the stored link back in the field.
+    from src.keitaro import fb_query as _fq
+    link = _fq.with_fb_query((data.get("link") or "").strip())
     if not account_name:
         return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
 
@@ -7241,7 +7297,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Could not save the link on this machine: {exc}"}, status_code=409)
     if saved:
-        return JSONResponse({"ok": True, "account": account_name,
+        return JSONResponse({"ok": True, "account": account_name, "link": link,
                              "link_status": classify_link(link), "stored_in": "machine"})
 
     try:
@@ -7279,6 +7335,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
             return JSONResponse({
                 "ok": True,
                 "account": account_name,
+                "link": link,
                 "link_status": classify_link(link),
                 "stored_in": "machine",
                 "note": "The account is not in Upload FB.xlsx — the link was saved in the map of this machine.",
@@ -7296,7 +7353,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
         )
 
     status = classify_link(link)
-    return JSONResponse({"ok": True, "account": matched, "link_status": status})
+    return JSONResponse({"ok": True, "account": matched, "link": link, "link_status": status})
 
 
 @app.post("/rpa-takeover")

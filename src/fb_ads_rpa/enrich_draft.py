@@ -8,6 +8,7 @@ from typing import Any
 
 from config.paths import get_ad_account_map_path, get_creatives_root, get_upload_fb_excel_path
 from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
+from src.keitaro.fb_query import ADDED_NOTE, with_fb_query
 from src.meta_campaign_agent.creative_finder import AmbiguousCreativeError, CreativeNotFoundError, find_creative_file
 from src.upload_agent.build_upload_excel import (
     get_account_info,
@@ -210,7 +211,11 @@ def enrich_campaign_drafts(
         # видел «Link empty» и не мог понять, куда она делась.
         draft.link = str(draft.link or "").strip()
         if not draft.link and not getattr(draft, "link_provided", False):
-            draft.link = str(account_info.get("link") or "").strip()
+            # ACL-3124: the workbook may hold a bare Keitaro link; the RPA backend publishes draft.link as it is.
+            workbook_link = str(account_info.get("link") or "").strip()
+            draft.link = with_fb_query(workbook_link)
+            if draft.link != workbook_link and ADDED_NOTE not in draft.warnings:
+                draft.warnings.append(ADDED_NOTE)   # Check plan says so (review R1209D F1)
         # Язык — так же: пришёл из формы, значит его и выбрали. Правило по
         # стране осталось умолчанием формы, а не заменой ответа человека.
         # Книга спрашивается последней и только за страны вне GCC и LatAm —

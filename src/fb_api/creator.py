@@ -51,6 +51,7 @@ from src.fb_api import page_backed_ui as _pbu
 from src.fb_api import write_policy as _wpol
 from src.fb_api import team_time as _tt
 from src.fb_api import preflight_rules as _pf
+from src.keitaro import fb_query as _fq
 
 from src.fb_api import creative_recovery as _cr
 from src.fb_api import image_convert as _imgconv
@@ -74,6 +75,10 @@ CHILD_STATUS = ACTIVE
 LABEL_RECHECK_WAITS = (2.0, 4.0, 6.0)
 #: Что человек читает в плане, в «Check plan» и в итоге (ACL-2114).
 STATUS_NOTE = "Campaign PAUSED — ad sets and ads are active and start when you turn the campaign on"
+#: ACL-3124: a Keitaro link reaches Meta only with the Facebook macros (deposits keep their ad set and ad).
+MSG_FB_QUERY_ADDED = _fq.ADDED_NOTE
+MSG_KEITARO_NO_MACROS = ("Tracking link: a Keitaro link needs adset_id={{adset.id}} and ad_id={{ad.id}}; "
+                         "fix them in the link")
 OBJECTIVE = "OUTCOME_LEADS"
 OPTIMIZATION_GOAL = "OFFSITE_CONVERSIONS"
 BILLING_EVENT = "IMPRESSIONS"
@@ -960,10 +965,8 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
         if warnings is not None:
             warnings.append(f"Ad {i}: the same file was selected as main and Stories / Reels; "
                             "it will be used once as the main file.")
-    if vertical and plan_ad.multi_text and not plan_set.instant and not plan_ad.titles:
-        # Website без заголовка с лентой текстов не проверен (политика откажет при записи) - говорим сразу.
-        problems.append(f"Ad {i}: several texts with a Stories / Reels file need a headline on a Website ad; "
-                        "add a headline or switch the ad set to Instant Form")
+    # ACL-3121: Website без заголовка больше не отказ - лента уходит с одним пустым заголовком с обеими метками,
+    # как Ads Manager отправил объявление без заголовка (HAR ACL-2584); если Meta откажет, Publish покажет её слова.
     # ACL-2611: несколько текстов + вертикальный файл больше не отказ. Живой прогон 2026-10-14 (ACL-1774): Meta
     # отказала ленте с НЕразмеченными текстами и двумя правилами; ACL-2584 (12.11): тексты с метками правил принят.
     # Все тексты идут на основной файл, первый текст каждого вида - ещё и на Stories/Reels (`feed_spec`).
@@ -981,14 +984,14 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
                             f"{plan_ad.vertical_kind}; use two images or two videos")
 
 
-def _plan_one_file_labelled(plan_set: AdSetPlan, problems: list[str], warnings: list[str]) -> None:
+def _plan_one_file_labelled(plan_set: AdSetPlan, warnings: list[str]) -> None:
     """ACL-3080 (Q3, решение владельца 2026-12-06): Website-набор из 2+ объявлений с несколькими текстами.
 
     Dynamic Creative берёт одно объявление на набор, поэтому такие объявления идут размеченной лентой с правилами
     площадок (форма ACL-2611 с одним файлом, обе метки на нём); набор обычный. Набор из одного объявления остаётся
-    Dynamic Creative. Без заголовка - ошибка, как у ленты с вертикальным файлом. Ручные площадки только одной группы
-    (BC-2): правило Stories/Reels было бы пустым `{}` и Meta отказала бы уже после записи набора - объявление идёт
-    с первым текстом каждого вида и заметкой.
+    Dynamic Creative. ACL-3121: без заголовка - один пустой заголовок, как у ленты с вертикальным файлом. Ручные
+    площадки только одной группы (BC-2): правило Stories/Reels было бы пустым `{}` и Meta отказала бы уже после
+    записи набора - объявление идёт с первым текстом каждого вида и заметкой.
     """
     if plan_set.instant or len(plan_set.ads) < 2:
         return
@@ -1003,9 +1006,6 @@ def _plan_one_file_labelled(plan_set: AdSetPlan, problems: list[str], warnings: 
                 warnings.append(MSG_ONE_GROUP_FIRST_TEXTS.format(i=a.index))
                 continue
         a.one_file_labelled = True
-        if not a.titles:
-            problems.append(f"Ad {a.index}: several texts in an ad set with several ads need a headline on a Website "
-                            "ad; add a headline, use one text, or move the ad to its own ad set")
 
 
 #: ACL-3080 (Q4): заметка, когда ручные площадки только одной группы не дают правил ленты.
@@ -1203,6 +1203,15 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
     if not link and (not ad_sets_src or any(str(getattr(s, "destination", "") or DEST_WEBSITE) != DEST_FORM
                                             for s in ad_sets_src)):
         problems.append("Tracking link is empty; the API backend needs it for the ads")
+    # ACL-3124: a website ad set publishes the Keitaro link with the Facebook query (pairs added, none repeated).
+    if link and any(str(getattr(s, "destination", "") or DEST_WEBSITE) != DEST_FORM for s in ad_sets_src):
+        fixed = _fq.with_fb_query(link)
+        # build_draft / enrich_draft fix the link earlier and leave this note in draft.warnings: show it once.
+        if fixed != link and MSG_FB_QUERY_ADDED not in warnings:
+            warnings.append(MSG_FB_QUERY_ADDED)
+        if _fq.is_keitaro_link(fixed) and not _fq.has_fb_macros(fixed):
+            problems.append(MSG_KEITARO_NO_MACROS)
+        link = fixed
     if not ad_sets_src:
         problems.append("No ad sets in the campaign")
     if len(ad_sets_src) > MAX_AD_SETS:
@@ -1307,7 +1316,7 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
             elif plan_set.instant and not plan_set.ads[-1].form_id:
                 problems.append(f"Ad {i}: no Instant Form selected (pick one of the Page's forms "
                                 "or a template)")
-        _plan_one_file_labelled(plan_set, problems, warnings)
+        _plan_one_file_labelled(plan_set, warnings)
         ad_sets.append(plan_set)
     # Ревью M2: одинаковые имена схлопнули бы объявления (поиск, сверка, повтор).
     # ACL-1768: сравнение без учёта регистра и пробелов по краям - Meta ищет наборы по имени.
@@ -6936,8 +6945,9 @@ class CampaignCreator:
         files = files or {}
 
         def check(obj: str, fld: str, expected: Any, actual: Any) -> None:
+            ok = _same_link(expected, actual) if fld in ("link", "cta_link") else _same(expected, actual)
             checks.append({"object": obj, "field": fld, "expected": expected, "actual": actual,
-                           "ok": _same(expected, actual), "not_read": _not_read(expected, actual)})
+                           "ok": ok, "not_read": _not_read(expected, actual)})
 
         def tag(obj: str, row: dict) -> None:
             check(obj, "tag", plan.label, plan.label if plan.label in _labels(row) else "")
@@ -7151,8 +7161,12 @@ def graph_problem(exc: BaseException) -> dict:
     x = _catalog.explain(getattr(exc, "code", None), getattr(exc, "subcode", None), str(exc))
     code = f"{x.code}/{x.subcode}" if x.subcode else str(x.code or "")
     raw = str(exc)
+    plain = _plain.classify(exc)
+    if plain.key == "meta_ad_refusal":
+        # ACL-3121 (D4): a creative / ad refusal names the ad and Meta's own words, even for a catalog-known code.
+        return {"title": plain.short, "impact": "", "action": plain.next_step, "severity": "blocking",
+                "step": "graph_error", "raw": (f"code {code}: " if code else "") + raw}
     if not x.known:
-        plain = _plain.classify(exc)
         return {"title": plain.short, "impact": "", "action": plain.next_step,
                 "severity": "blocking", "step": "graph_error", "raw": raw or "Meta refused the request (no details given)."}
     return {"title": x.message_en, "impact": "", "action": x.action_en, "severity": "blocking",
@@ -7231,6 +7245,14 @@ def _child_status_expected(actual: Any, reused: bool) -> str:
     CAMPAIGN_PAUSED - это ожидаемо, а не расхождение.
     """
     return actual if reused and actual in (ACTIVE, PAUSED) else CHILD_STATUS
+
+
+def _same_link(expected: Any, actual: Any) -> bool:
+    """ACL-3124: Meta may return the macro braces percent-encoded (%7B%7B); the link is the same.
+    Only the braces are decoded (review N3): an encoded ``&`` (%26) is a different link."""
+    if isinstance(expected, str) and isinstance(actual, str):
+        return _fq.plain_braces(expected) == _fq.plain_braces(actual)
+    return _same(expected, actual)
 
 
 def _same(expected: Any, actual: Any) -> bool:

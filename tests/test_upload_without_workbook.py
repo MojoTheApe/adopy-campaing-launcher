@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.fb_ads_rpa import enrich_draft as en  # noqa: E402
 from src.fb_ads_rpa.draft import AdDraft, AdSetDraft, CampaignDraft  # noqa: E402
+from src.keitaro import fb_query  # noqa: E402
 
 
 @pytest.fixture
@@ -91,7 +92,10 @@ def test_the_link_typed_in_the_builder_survives_enrichment(enrich):
 
 def test_the_workbook_fills_the_link_only_when_the_form_did_not(enrich):
     ref = {"accounts": {"Test": {"link": "https://tkr.example.com/book"}}}
-    assert enrich(_draft(), ref=ref).link == "https://tkr.example.com/book"
+    d = enrich(_draft(), ref=ref)
+    # ACL-3124: a bare Keitaro link from the workbook gets the Facebook query, and Check plan says so once.
+    assert d.link == fb_query.with_fb_query("https://tkr.example.com/book") != "https://tkr.example.com/book"
+    assert d.warnings.count(fb_query.ADDED_NOTE) == 1
 
 
 # ── интересы ──────────────────────────────────────────────────────────────

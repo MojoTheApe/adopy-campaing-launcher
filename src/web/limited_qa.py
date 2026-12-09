@@ -384,16 +384,40 @@ def _history_path() -> Path:
     return Path(get_local_config_dir()) / _HISTORY_NAME
 
 
-def _load_unlocked() -> list[dict[str, Any]]:
+#: ACL-3112 review N2: the history state (path, mtime, size) already reported as broken.
+_HISTORY_WARNED: tuple | None = None
+
+
+def _warn_history_once(message: str, exc_info: bool = False) -> None:
+    """Log a broken history once per file state, not on every builder render."""
+    global _HISTORY_WARNED
+    path = _history_path()
+    try:
+        st = path.stat()
+        state = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        state = (str(path), None, None)
+    if state == _HISTORY_WARNED:
+        return
+    _HISTORY_WARNED = state
+    _LOG.warning(message, path, exc_info=exc_info)
+
+
+def _load_unlocked(*, warn: bool = False) -> list[dict[str, Any]]:
+    """``warn`` (ACL-3112): log an unreadable or broken history instead of returning ``[]`` silently."""
     try:
         payload = json.loads(_history_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
+        if warn:
+            _warn_history_once("ACL-3112: the Limited_QA history %s could not be read", exc_info=True)
         return []
     rows = payload.get("requests") if isinstance(payload, dict) else None
     # ACL-3081: ``{"requests": 5}`` (any non-list) is a broken history, not a crash of every reader.
     if not isinstance(rows, list):
+        if warn:
+            _warn_history_once("ACL-3112: the Limited_QA history %s has no request list")
         return []
     return [row for row in rows if isinstance(row, dict) and _UUID_RE.fullmatch(str(row.get("request_id") or ""))]
 
@@ -419,6 +443,46 @@ def _expire_unsent(row: dict[str, Any], now: datetime | None = None) -> dict[str
         return row
     return {**row, "status": "unknown", "terminal": False,
             "error": row.get("error") or "The automation did not confirm this request. Press Retry to send it again."}
+
+
+def history_account_key(value: Any) -> str:
+    """ACL-3112 (B1): one key for a builder label and a history row of the same account.
+
+    The BI name casefolded: ``FacebookMKTOBFM034`` and ``KLD_BFM_034`` give ``mktobfm034``,
+    ``FacebookDoc1 - X`` and ``Doc1 - X`` give one key, ``Main 2`` never meets ``Main``.
+    ``""`` for an empty or invalid label. Never raises."""
+    try:
+        return (n8n_account_name(_normalize_account(value)) or "").casefold()
+    except LimitedQaValidationError:  # an empty or overlong label only has no key
+        return ""
+    except Exception:  # noqa: BLE001 — never break the builder, but say why the fallback is off
+        _LOG.warning("ACL-3112: no history key for an account label", exc_info=True)
+        return ""
+
+
+#: ACL-3112: only a target that worked is suggested again; a failed typo never is (R5).
+_SUCCESSFUL = ("succeeded", "mixed")
+
+
+def last_targets() -> dict[str, str]:
+    """ACL-3112: ``history_account_key`` -> the newest successful target domain on this machine.
+
+    Runs inside every builder render (R1): it reads the history without the machine lock
+    (the writer replaces the file atomically) and never raises; any problem gives ``{}``."""
+    try:
+        rows = [row for row in _load_unlocked(warn=True)
+                if row.get("status") in _SUCCESSFUL and isinstance(row.get("target_domain"), str)
+                and row["target_domain"].strip()]
+        rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        targets: dict[str, str] = {}
+        for row in rows:
+            key = history_account_key(row.get("facebook_account"))
+            if key and key not in targets:
+                targets[key] = row["target_domain"].strip().lower()
+        return targets
+    except Exception:  # noqa: BLE001 — the fallback is optional; the builder must render
+        _LOG.warning("ACL-3112: the Limited_QA history could not be read for the domain fallback", exc_info=True)
+        return {}
 
 
 def list_requests() -> list[dict[str, Any]]:
@@ -697,12 +761,16 @@ def merge_status(local: dict[str, Any], upstream: dict[str, Any]) -> dict[str, A
     return merged
 
 
-def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[str, Any]:
+def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_id: Any = None) -> dict[str, Any]:
     """ACL-3045: Keitaro offers + one campaign for the landing pages this request created.
 
-    Manager, country, account and links come from the stored record; the browser
+    Country, account and links come from the stored record; the browser
     only chooses the asset name and the tracking domain.  One request makes at
     most one campaign.
+
+    ACL-3111: the browser may also choose the Keitaro manager (``requester_id``);
+    without it the record's requester is used.  The record's own requester (the
+    n8n/Jira reporter) is never changed; the link carries its own.
     """
     record = get_request(request_id)
     if record is None:
@@ -716,7 +784,9 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[st
     except (TypeError, ValueError):
         raise keitaro.ValidationError("Choose a tracking domain.") from None
     code, region, language = keitaro.geo_for(record.get("country"))
-    name = keitaro.offer_name(record.get("requester_id"), region, record.get("facebook_account"), language, asset, code)
+    who = requester_id if requester_id not in (None, "") else record.get("requester_id")
+    m = keitaro.manager(who)  # "no Keitaro setup" before any Keitaro call (ACL-3111, 1106)
+    name = keitaro.offer_name(m["id"], region, record.get("facebook_account"), language, asset, code)
     rid = record["request_id"]
     with _STORE_LOCK:
         if rid in _KEITARO_BUSY:
@@ -727,10 +797,23 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any) -> dict[st
         if record.get("keitaro"):
             return record
         link = _KEITARO_UNSAVED.get(rid)
-        if link is None:
+        if link is not None:
+            # R3: a link Keitaro already made is saved only under the manager it was made for
+            owner = str(link.get("requester_id") or keitaro.code_for(record.get("requester_id")))
+            if not owner:
+                _LOG.warning("ACL-3111: unsaved Keitaro link of request %s has no manager", rid)
+                raise keitaro.ValidationError(
+                    f"Campaign {link.get('campaign_id')} was already created in Keitaro ({link.get('tracking_url')}) "
+                    "but its manager is unknown. Save it in Keitaro by hand or restart ACL.")
+            if owner != m["id"]:
+                known = keitaro.MANAGERS.get(owner) or {}
+                shown = str(link.get("manager") or known.get("name") or owner or "another manager")
+                raise keitaro.ValidationError(
+                    f"A tracking link was already created in Keitaro for {shown}. Choose {shown} to save it.")
+        else:
             created = keitaro.create_tracking_link(
-                record.get("requester_id"), region, name, record["result_urls"], record.get("facebook_account"), domain)
-            link = {**created, "name": name}
+                m["id"], region, name, record["result_urls"], record.get("facebook_account"), domain)
+            link = {**created, "name": name, "requester_id": m["id"], "manager": m["name"]}
         return _save_link(rid, record, link)
     finally:
         _KEITARO_BUSY.discard(rid)
@@ -751,3 +834,56 @@ def _save_link(rid: str, record: dict[str, Any], link: dict[str, Any]) -> dict[s
         _KEITARO_UNSAVED.pop(rid, None)
         return saved
     raise AssertionError("unreachable")
+
+
+def repair_tracking_urls(backup: Any, timeout: float = 2.0) -> int:
+    """ACL-3124: add the Facebook query to bare Keitaro links of the Generate records; returns how many changed.
+
+    Reads the store as it is (no UUID filter, no re-sort, no cap: those belong to the normal writers), changes only
+    ``keitaro.tracking_url`` and keeps the rows in their order. ``backup(path)`` copies the original first; if it
+    raises, nothing is written. A malformed store is left alone with a warning. The store lock is waited on for
+    ``timeout`` seconds at most (TimeoutError): another ACL process must not hold up the dashboard start.
+    """
+    path = _history_path()
+    if not _STORE_LOCK.acquire(timeout=timeout):
+        raise TimeoutError("the Generate records are busy")
+    try:
+        return _repair_tracking_urls_locked(path, backup, timeout)
+    finally:
+        _STORE_LOCK.release()
+
+
+def _repair_tracking_urls_locked(path: Path, backup: Any, timeout: float) -> int:
+    from src.keitaro import fb_query as _fq
+
+    with machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME, timeout=timeout):
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return 0
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        rows = payload.get("requests") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            _LOG.warning("ACL-3124: the Generate records file is not readable; its links were not repaired")
+            return 0
+        changed = 0
+        for row in rows:
+            link = row.get("keitaro") if isinstance(row, dict) else None
+            url = link.get("tracking_url") if isinstance(link, dict) else None
+            if isinstance(url, str):
+                fixed = _fq.with_fb_query(url.strip())
+                if fixed != url.strip():
+                    link["tracking_url"] = fixed
+                    changed += 1
+        if changed:
+            saved = backup(path)
+            try:
+                _atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+            except OSError as exc:
+                _LOG.warning("ACL-3124: %s was not rewritten (%s); the original is in %s", path.name,
+                             exc.strerror or type(exc).__name__, getattr(saved, "name", "the backup"))
+                raise
+        return changed
