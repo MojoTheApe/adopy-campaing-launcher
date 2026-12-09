@@ -253,3 +253,32 @@ def test_save_link_to_the_workbook_gets_the_full_link_too(machine, monkeypatch):
     monkeypatch.setattr(web, "_write_link_to_excel", lambda name, link: written.append(link) or "Demo")
     status, body = _patch({"account_name": "Demo", "link": BARE})
     assert status == 200 and body["link"] == FULL and written == [FULL]
+
+
+def test_an_instant_form_only_campaign_from_the_form_keeps_its_link():
+    """Review: the real form -> draft -> plan path leaves an Instant Form only campaign's link as typed."""
+    from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
+    from src.web import app as web
+
+    fields = {"country": "Mexico", "account_label": "Acc", "tracking_link": BARE, "camp_count": "1",
+              "camp_0_name": "MX_test", "camp_0_ad_count": "1", "camp_0_budget": "20",
+              "camp_0_destination": "instant_form", "camp_0_ad_0_form_id": FORM,
+              "camp_0_ad_0_creative_file": "a.png", "camp_0_ad_0_copy": "T1"}
+    country, label, slots = web._parse_build_upload_form(fields)
+    [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
+    assert draft.ad_sets[0].destination == "instant_form"
+    assert draft.link == BARE
+
+
+@pytest.mark.parametrize("workbook, want", [(BARE, FULL), ("https://example.invalid/l", "https://example.invalid/l")])
+def test_a_link_filled_in_from_the_workbook_gets_the_query(tmp_path, monkeypatch, workbook, want):
+    """Review: the RPA backend publishes draft.link as it is; a bare workbook link must not reach it."""
+    from src.fb_ads_rpa import enrich_draft as en
+
+    d = _draft(tmp_path)
+    d.link, d.link_provided = "", False
+    monkeypatch.setattr(en, "get_account_info", lambda ref, label, account_map=None: {"link": workbook})
+    en.enrich_campaign_drafts([d], account_label="Test", upload_fb_path=str(tmp_path / "missing.xlsx"),
+                              ad_account_map_path=str(tmp_path / "missing.csv"), creatives_root=str(tmp_path),
+                              preview_mode=True)
+    assert d.link == want

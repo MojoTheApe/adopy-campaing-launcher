@@ -387,7 +387,8 @@ def test_the_page_adds_the_facebook_query_like_python():
              base + "?adset_id=123", base + "?a=1&&b=2", base + "#f", base + "?a=1#f", base + "?ADSET_ID=1",
              base + "?" + FB_QUERY, "HTTPS://TKR.example.com/a", "https://tkr.example.com:8443/a",
              "https://fb.me/", "https://example.com/x?a=1", "https://tkr.example.com/a/b", "http://tkr.example.com/a",
-             "https://xtkr.example.com/a", "https://tkr.example.com/a b", ""]
+             "https://xtkr.example.com/a", "https://tkr.example.com/a b", "",
+             base + "?adset_id=%7B%7Badset.id%7D%7D&ad_id=%7b%7bad.id%7d%7d&utm_source=x%7D"]
     js = _harness("--fbquery", links)["links"]
     assert js == [[fq.with_fb_query(u), fq.has_fb_macros(u), fq.is_keitaro_link(u)] for u in links]
 

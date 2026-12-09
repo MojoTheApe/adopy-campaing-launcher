@@ -136,3 +136,12 @@ def test_has_fb_macros():
 
 def test_tracking_url_builds_the_full_link_for_any_domain():
     assert fq.tracking_url("t.example.org", "AbCd1234") == f"https://t.example.org/AbCd1234?{OWNER}"
+
+
+def test_percent_encoded_macros_are_written_as_plain_braces():
+    """Review: a value pasted from Meta with %7B%7B…%7D%7D is the same macro; publish sends plain braces."""
+    enc = BASE + "?adset_id=%7B%7Badset.id%7D%7D&ad_id=%7b%7bad.id%7d%7d&utm_source=x%7D"
+    got = fq.with_fb_query(enc)
+    assert got.startswith(BASE + "?adset_id={{adset.id}}&ad_id={{ad.id}}&utm_source=x%7D&fbclid=")
+    assert fq.has_fb_macros(got) and fq.with_fb_query(got) == got
+    assert not fq.has_fb_macros(enc)

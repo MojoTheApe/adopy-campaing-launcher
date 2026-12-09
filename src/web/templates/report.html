@@ -8477,6 +8477,9 @@ window.cbPreflight = (function () {
     var q = head.indexOf('?'), base = q < 0 ? head : head.slice(0, q), query = q < 0 ? '' : head.slice(q + 1);
     return { base: base, segs: query.split('&').filter(function (x) { return x; }), frag: frag };
   }
+  function plainBraces(val) {
+    return val.replace(/%7[bd]/gi, function (m) { return /b/i.test(m.charAt(2)) ? '{' : '}'; });
+  }
   function fbQuery(link, C) {
     C = C || consts();
     if (!isKeitaroLink(link, C)) return link;
@@ -8484,7 +8487,8 @@ window.cbPreflight = (function () {
     (C.fb_pairs || []).forEach(function (p) { ph[p[0]] = p[1]; });
     parts.segs.forEach(function (seg) {
       var e = seg.indexOf('='), key = e < 0 ? seg : seg.slice(0, e), val = e < 0 ? '' : seg.slice(e + 1);
-      if (Object.prototype.hasOwnProperty.call(ph, key) && val === '' && !seen[key]) seg = key + '=' + ph[key];
+      if (Object.prototype.hasOwnProperty.call(ph, key) && !seen[key]
+          && (val === '' || plainBraces(val) === ph[key])) seg = key + '=' + ph[key];
       seen[key] = true;
       out.push(seg);
     });

@@ -67,6 +67,11 @@ def repair_account_map(path: Path, now: datetime) -> int:
         reader = csv.DictReader(f)
         rows = list(reader)
         fieldnames = list(reader.fieldnames or [])
+    # A rewrite would drop surplus cells (key None) and merge repeated column names: leave such a map alone.
+    if len(set(fieldnames)) != len(fieldnames) or any(None in row for row in rows):
+        _log.warning("ACL-3124: %s has repeated columns or rows longer than the header; its links were not "
+                     "repaired", path.name)
+        return 0
     changed = 0
     for row in rows:
         for col in _LINK_COLUMNS:
@@ -78,9 +83,22 @@ def repair_account_map(path: Path, now: datetime) -> int:
                 row[col] = fixed
                 changed += 1
     if changed:
-        _backup(path, now)
-        _write_map(path, fieldnames, rows)
+        saved = _backup(path, now)
+        try:
+            _write_map(path, fieldnames, rows)
+        except OSError as exc:
+            _log.warning("ACL-3124: %s was not rewritten (%s); the original is in %s", path.name,
+                         exc.strerror or type(exc).__name__, saved.name)
+            raise
     return changed
+
+
+def _reason(exc: Exception) -> str:
+    """Error type and the OS reason with the file name, never the file content (links, account names)."""
+    if isinstance(exc, OSError) and exc.strerror:
+        name = Path(exc.filename).name if isinstance(exc.filename, str) else ""
+        return f"{type(exc).__name__}: {exc.strerror}" + (f" ({name})" if name else "")
+    return type(exc).__name__
 
 
 def run_once(now: datetime | None = None) -> dict[str, int]:
@@ -92,11 +110,11 @@ def run_once(now: datetime | None = None) -> dict[str, int]:
     try:
         counts["map"] = repair_account_map(Path(get_ad_account_map_path()), now)
     except Exception as exc:  # noqa: BLE001 — the start of the dashboard matters more
-        _log.warning("ACL-3124: the account map links were not repaired (%s)", type(exc).__name__)
+        _log.warning("ACL-3124: the account map links were not repaired (%s)", _reason(exc))
     try:
         counts["generate"] = limited_qa.repair_tracking_urls(lambda p: _backup(p, now))
     except Exception as exc:  # noqa: BLE001
-        _log.warning("ACL-3124: the Generate records were not repaired (%s)", type(exc).__name__)
+        _log.warning("ACL-3124: the Generate records were not repaired (%s)", _reason(exc))
     if counts["map"] or counts["generate"]:
         _log.info("ACL-3124: repaired %d map link(s), %d Generate record(s)", counts["map"], counts["generate"])
     return counts

@@ -40,6 +40,14 @@ def is_keitaro_link(url: Any) -> bool:
     return isinstance(url, str) and bool(_TRACKER.match(url))
 
 
+_ENCODED_BRACE = re.compile(r"%7[bBdD]")
+
+
+def _plain_braces(value: str) -> str:
+    """%7B / %7D -> { / } (a macro pasted back from Meta is often encoded; Meta substitutes only plain braces)."""
+    return _ENCODED_BRACE.sub(lambda m: "{" if m.group(0)[-1] in "bB" else "}", value)
+
+
 def _split(url: str) -> tuple[str, list[str], str | None]:
     head, hashed, fragment = url.partition("#")
     base, _, query = head.partition("?")
@@ -50,7 +58,8 @@ def with_fb_query(url: Any) -> Any:
     """Add the missing Facebook pairs to a Keitaro link; any other value is returned as it is (same object).
 
     Keeps the existing query text (order, values, encoding); appends each owner pair whose key is missing, in the
-    owner's order; fills a present key whose value is empty; leaves a key with another value as written. Empty
+    owner's order; fills a present key whose value is empty (or is the macro with %7B/%7D-encoded braces);
+    leaves a key with another value as written. Empty
     ``&&`` segments are dropped and a ``#fragment`` stays at the end. Idempotent.
     """
     if not is_keitaro_link(url):
@@ -60,7 +69,7 @@ def with_fb_query(url: Any) -> Any:
     out: list[str] = []
     for seg in segments:
         key, _, value = seg.partition("=")
-        if key in _PLACEHOLDER and value == "" and key not in seen:
+        if key in _PLACEHOLDER and key not in seen and (value == "" or _plain_braces(value) == _PLACEHOLDER[key]):
             seg = f"{key}={_PLACEHOLDER[key]}"
         seen.add(key)
         out.append(seg)

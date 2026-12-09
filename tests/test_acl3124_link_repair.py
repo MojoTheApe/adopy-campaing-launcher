@@ -264,3 +264,47 @@ def test_start_up_goes_on_when_the_repair_fails(monkeypatch, caplog):
         order = _startup(monkeypatch, boom)
     assert order[0] == "repair" and "refresh" in order and "heal" in order
     assert any("ACL-3124" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("data", [
+    b"account_name,tracking_link\r\nAcc A," + BARE.encode() + b",surplus\r\n",           # a row longer than the header
+    b"account_name,tracking_link,tracking_link\r\nAcc A," + BARE.encode() + b",x\r\n",    # a repeated column name
+])
+def test_a_map_that_would_lose_cells_is_left_alone(cfg, caplog, data):
+    path = cfg / "ad_account_map.csv"
+    path.write_bytes(data)
+    with caplog.at_level(logging.WARNING):
+        assert tlr.repair_account_map(path, NOW) == 0
+    assert path.read_bytes() == data and not _backups(cfg, "ad_account_map.csv")
+    assert any("ACL-3124" in r.getMessage() for r in caplog.records)
+
+
+def test_the_generate_store_lock_is_not_waited_on_for_long(cfg, monkeypatch):
+    """Review: a lock held by another ACL process must not hold up the dashboard start."""
+    from contextlib import contextmanager
+
+    seen = []
+
+    @contextmanager
+    def lock(path, timeout=None):
+        seen.append(timeout)
+        raise TimeoutError("held")
+        yield
+    monkeypatch.setattr(limited_qa, "machine_file_lock", lock)
+    _store(cfg, REC)
+    assert tlr.run_once(NOW) == {"map": 0, "generate": 0}
+    assert seen and seen[0] is not None and seen[0] <= 5
+
+
+def test_a_failed_write_after_the_backup_names_the_backup(cfg, monkeypatch, caplog):
+    path = cfg / "ad_account_map.csv"
+    _write_map(path)
+
+    def broken(*a):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(tlr, "_write_map", broken)
+    with caplog.at_level(logging.WARNING):
+        tlr.run_once(NOW)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert f"ad_account_map.csv.acl3124-{STAMP}.bak" in text and "Access is denied" in text
+    assert "tkr.example.com" not in text and "Acc A" not in text
