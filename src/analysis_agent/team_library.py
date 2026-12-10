@@ -45,11 +45,13 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from src import github_repos
+
 API = "https://api.github.com"
 
 #: ACL-2038: репозиторий и ветка по умолчанию. Обновление несёт всё, кроме токена;
 #: настройки машины (`ACL_LIBRARY_REPO` / `ACL_LIBRARY_BRANCH`) главнее.
-DEFAULT_REPO = "MojoTheApe/acl-lib"
+DEFAULT_REPO = github_repos.LIBRARY
 DEFAULT_BRANCH = "main"
 
 #: kind → файл в репозитории и ключ записей внутри него.
