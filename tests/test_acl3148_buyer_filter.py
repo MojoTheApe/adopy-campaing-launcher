@@ -6,6 +6,7 @@ fixtures; no network.
 import logging
 import socket
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -134,21 +135,30 @@ def test_list_route_maps_buyers_inside_the_pool(config, monkeypatch):
     limited_qa.save_request({"request_id": str(uuid.uuid4()), "status": "failed", "target_domain": "root.example",
                              "country": "Chile", "facebook_account": "Demo", "requester_id": "1005",
                              "created_at": "2026-12-09T10:00:00+00:00"})
-    pooled = []
+    pooled, loop_threads = [], []
     real_pool = web_app._in_lqa_pool
 
     async def spy(fn, /, *args):
         pooled.append(fn)
+        loop_threads.append(threading.get_ident())  # the event loop's thread
         return await real_pool(fn, *args)
 
-    called = []
+    called, threads = [], []
     real_with = limited_qa.with_buyers
-    monkeypatch.setattr(limited_qa, "with_buyers", lambda rows: called.append(len(rows)) or real_with(rows))
+
+    def with_buyers(rows):
+        called.append(len(rows))
+        threads.append(threading.get_ident())
+        return real_with(rows)
+
+    monkeypatch.setattr(limited_qa, "with_buyers", with_buyers)
     monkeypatch.setattr(web_app, "_in_lqa_pool", spy)
     client = TestClient(web_app.app, base_url="http://127.0.0.1")
     rows = client.get("/api/limited-qa/requests").json()["requests"]
     assert rows[0]["buyer_code"] == "1005"
     assert called == [1] and len(pooled) == 1
+    # review F3 (B10): the buyer mapping reads files, so it runs in the pool, never on the event loop
+    assert threads[0] not in loop_threads
 
 
 def test_a_broken_name_map_logs_its_traceback_once(monkeypatch, caplog):
@@ -160,3 +170,12 @@ def test_a_broken_name_map_logs_its_traceback_once(monkeypatch, caplog):
     records = [r for r in caplog.records if "ACL-3148" in r.getMessage()]
     assert len(records) == 2 and records[0].exc_info and not records[1].exc_info
     assert "ValueError" in records[1].getMessage()
+
+
+def test_buyer_code_itself_never_raises(monkeypatch, caplog):
+    """Review F4 (R4): buyer_code on its own swallows a broken name map and logs it."""
+    monkeypatch.setattr(limited_qa, "_BUYER_WARNED", set())
+    monkeypatch.setattr(keitaro, "code_for", lambda who: (_ for _ in ()).throw(ValueError("bad map")))
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        assert limited_qa.buyer_code({"request_id": "a", "requester_id": "x"}) == ""
+    assert any("ACL-3148" in r.getMessage() for r in caplog.records)

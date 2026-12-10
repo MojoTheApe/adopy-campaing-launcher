@@ -66,6 +66,8 @@ class Page:
         self.calls, self.posts, self.retries = [], [], []
         self.posted_row = None
         self.list_fail = False
+        self.hang_managers = False  # review F2: the managers request never answers
+        self.held_managers = []
         enable(monkeypatch)
         self.html = TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").text
         self.static = Path(web_app.__file__).parent / "static"
@@ -82,6 +84,9 @@ class Page:
         status, body = 200, {}
         if url.endswith("/api/buyers"):
             body = {"buyers": ["Manager A", "Manager C"], "selected": "Manager A"}
+        elif "/api/keitaro/managers" in url and self.hang_managers:
+            self.held_managers.append(r)
+            return
         elif "/api/keitaro/managers" in url:
             status, body = self.managers_status, self.managers if self.managers_status == 200 else {"error": "boom"}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
@@ -253,7 +258,8 @@ def test_hidden_running_request_is_still_polled_and_painted(monkeypatch):
 def test_new_request_hidden_by_the_filter_is_announced(monkeypatch):
     with Page(monkeypatch, [_row("1005")]) as p:
         p.wait(f"{NOTE}.includes('Showing')")
-        p.posted_row = _row("1107", status="accepted", result_urls=[])
+        # no buyer_name in the list row either: the note falls back to the Campaign Manager picked in the form
+        p.posted_row = _row("1107", status="accepted", result_urls=[], buyer_name="")
         p.page.select_option("#campaign-manager", "Manager C")
         p.page.fill("#lp-urls", "https://lp.example/b")
         p.page.fill("#target-domain", "root.example")
@@ -265,6 +271,11 @@ def test_new_request_hidden_by_the_filter_is_announced(monkeypatch):
         p.page.get_by_role("button", name="Show everyone").click()
         assert len(p.visible()) == 2
         assert "hidden by the filter" not in p.page.evaluate(NOTE)
+        # review F6 (D6): once seen, the announcement is done; hiding the row again does not bring it back
+        p.choose("mine")
+        assert len(p.visible()) == 1
+        assert "hidden by the filter" not in p.page.evaluate(NOTE)
+        assert p.page.evaluate(NOTE).startswith("Showing 1 of 2 requests.")
         assert not p.errors, p.errors
 
 
@@ -277,7 +288,13 @@ def test_only_https_tracking_links_are_clickable(monkeypatch):
     plain = _row("1005", keitaro=link("http://tkr.example.com/x"))
     markup = _row("1005", keitaro=link("https://tkr.example.com/<b>x</b>"))
     none = _row("1005")
-    with Page(monkeypatch, [good, script, plain, markup, none]) as p:
+    # review F1: the scheme check is anchored and the href is escaped
+    hidden_https = _row("1005", keitaro=link("javascript:alert('https://x')"))
+    quoted = 'https://tkr.example.com/x"onmouseover="alert(1)'
+    quote = _row("1005", keitaro=link(quoted))
+    upper = _row("1005", keitaro=link("HTTPS://TKR.EXAMPLE.COM/A"))
+    data = _row("1005", keitaro=link("data:text/html,x"))
+    with Page(monkeypatch, [good, script, plain, markup, none, hidden_https, quote, upper, data]) as p:
         p.wait(f"{NOTE}.includes('Showing')")
 
         def article(row):
@@ -293,6 +310,14 @@ def test_only_https_tracking_links_are_clickable(monkeypatch):
         assert article(markup).locator("b").count() == 0
         assert "Tracking link" not in article(none).inner_text()
         assert p.page.evaluate("document.querySelectorAll('#request-list a[href^=\"javascript\"]').length") == 0
+        for row in (hidden_https, data):
+            assert article(row).locator("[data-tracking] a").count() == 0
+        anchor = article(quote).locator("[data-tracking] a")
+        assert anchor.count() == 1
+        assert anchor.get_attribute("href") == quoted
+        assert anchor.get_attribute("onmouseover") is None
+        assert anchor.evaluate("a => [...a.attributes].map(x => x.name).sort()") == ["href", "rel", "target"]
+        assert article(upper).locator("[data-tracking] a").get_attribute("href") == "HTTPS://TKR.EXAMPLE.COM/A"
         assert not p.errors, p.errors
 
 
@@ -362,4 +387,57 @@ def test_a_managers_failure_is_retried_with_the_next_list_read(monkeypatch):
         p.wait(f"{SELECT}.value === 'mine'")
         assert p.visible() == [rows[1]["request_id"]]
         assert p.page.evaluate(NOTE).startswith("Showing 1 of 2 requests.")
+        assert not p.errors, p.errors
+
+
+def test_managers_that_never_answer_leave_every_row_visible(monkeypatch):
+    """Review F2 (R3, B15): while the managers are loading the list is complete and the filter is hidden."""
+    rows = _four()
+    with Page(monkeypatch, rows) as p:
+        p.hang_managers = True
+        p.page.reload()
+        p.wait("document.querySelectorAll('#request-list article.request').length === 4")
+        assert p.held_managers
+        p.page.wait_for_timeout(300)
+        assert len(p.visible()) == 4
+        assert p.page.evaluate("document.getElementById('request-filter-box').hidden")
+        assert not p.errors, p.errors
+
+
+def test_a_failing_filter_shows_every_row_again(monkeypatch):
+    """Review F2 (R3): if the filter throws after it hid rows, every row comes back and the filter hides."""
+    with Page(monkeypatch, [_row("1005")]) as p:
+        p.page.add_init_script(
+            "(() => { const real = CSS.escape;"
+            " CSS.escape = function (s) { if (window.__failEscape) throw new Error('escape broke'); return real(s); };"
+            "})()")
+        p.page.reload()
+        p.wait(f"{NOTE}.includes('Showing 1 of 1')")
+        p.page.evaluate("window.__failEscape = true")  # the announcement of the next send needs CSS.escape
+        p.posted_row = _row("1107", status="accepted", result_urls=[])
+        p.page.select_option("#campaign-manager", "Manager C")
+        p.page.fill("#lp-urls", "https://lp.example/b")
+        p.page.fill("#target-domain", "root.example")
+        p.page.fill("#country", "Chile")
+        p.page.click("#submit-request")
+        p.wait("document.querySelectorAll('#request-list article.request').length === 2")
+        p.page.wait_for_timeout(300)
+        assert len(p.visible()) == 2  # the new request for Manager C is not left hidden
+        assert p.page.evaluate("document.getElementById('request-filter-box').hidden")
+        assert not p.errors, p.errors
+
+
+def test_show_everyone_is_kept_when_new_buyers_appear(monkeypatch):
+    """Review F5: "Show everyone" is the user's choice; a poll that changes the options keeps it."""
+    running = _running("1101")
+    rows = [running, _row("1005")]
+    with Page(monkeypatch, rows) as p:
+        p.wait(f"{NOTE}.includes('Showing 1 of 2')")
+        p.page.get_by_role("button", name="Show everyone").click()
+        assert p.page.evaluate(f"{SELECT}.value") == "all" and len(p.visible()) == 2
+        p.rows = rows + [_row("2101"), _row("")]  # new options: Manager D in the rows, "No Keitaro manager"
+        _tick(p, len(p.calls))
+        p.wait(f"[...{SELECT}.options].some(o => o.value === 'unknown')")
+        assert p.page.evaluate(f"{SELECT}.value") == "all"
+        assert len(p.visible()) == 4
         assert not p.errors, p.errors
