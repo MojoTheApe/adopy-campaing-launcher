@@ -268,6 +268,41 @@ def test_without_a_rename_a_previous_name_link_is_another_repository(monkeypatch
     assert ok is False and asked == []
 
 
+def test_a_run_link_in_another_letter_case_is_verified(monkeypatch):
+    # GitHub names are case-insensitive; the tag text may differ in case (R1210A T5).
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://GitHub.com/{TODAY['SOURCE'].upper()}/actions/runs/1"))
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is True, detail
+    assert asked == ["1"]
+
+
+# A previous name with dots: each dot must match only a dot (R1210A T4).
+DOTTED = "Old.Owner/a.b"
+
+
+@pytest.fixture
+def dotted(monkeypatch):
+    monkeypatch.setattr(github_repos, "PREVIOUS_SOURCES", (DOTTED,))
+
+
+def test_a_dotted_previous_name_is_matched_literally_in_the_remote(dotted, checkout):
+    assert _remote_for(checkout, "https://github.com/" + DOTTED + ".git") == "work"
+    _git(checkout, "remote", "set-url", "work", "https://github.com/OldXOwner/aXb.git")
+    assert acl_update._project_remote() == ""
+
+
+def test_a_dotted_previous_name_is_matched_literally_in_run_links(dotted, monkeypatch):
+    asked = _gate_with(monkeypatch, _annotation(
+        "CI success https://github.com/OldXOwner/aXb/actions/runs/12345"))
+    ok, _detail = gate.validate_candidate("origin/main")
+    assert ok is False and asked == []
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://github.com/{DOTTED}/actions/runs/12345"))
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is True and asked == ["12345"], detail
+
+
 # ── 5. the standalone installers carry one bound literal each ───────────
 
 _OWNER_REPO = re.compile(r"[A-Za-z0-9-]+/(?:adopy-campaing-launcher|acl-releases|acl-lib)\b")
@@ -363,6 +398,7 @@ def test_install_command_origin_accepts_current_and_previous_names(remote):
     assert _command_origin_ok(remote.format(PREVIOUS), previous=PREVIOUS)
     assert not _command_origin_ok(remote.format("x" + TODAY["SOURCE"]), previous=PREVIOUS)
     assert not _command_origin_ok(remote.format("ThirdOwnerExample/adopy-campaing-launcher"), previous=PREVIOUS)
+    assert not _command_origin_ok(remote.format(TODAY["SOURCE"] + "-fork"), previous=PREVIOUS)
 
 
 @needs_bash
@@ -476,9 +512,11 @@ def test_every_allowlisted_file_still_names_a_repository():
 
 @pytest.mark.parametrize("path", ["src/web/x.py", "scripts/acl_x.py", "packaging/windows/x.ps1",  # linux-ok: path data
                                   ".github/workflows/x.yml", "deploy/acl-hub/src/x.js", "install_acl.sh"])
-def test_the_guard_catches_a_new_literal(path):
-    files = {**_tracked(), path: 'REPO = "SomeOwner/acl-releases"\n'}
-    assert _hard_coded(files) == [f"{path}: SomeOwner/acl-releases"]
+@pytest.mark.parametrize("literal", ["SomeOwner/acl-releases", "SomeOwner/acl-lib",
+                                     "SomeOwner/adopy-campaing-launcher"])
+def test_the_guard_catches_a_new_literal(path, literal):
+    files = {**_tracked(), path: f'REPO = "{literal}"\n'}
+    assert _hard_coded(files) == [f"{path}: {literal}"]
 
 
 @pytest.mark.parametrize("path", ["docs/x.md", "deploy/event-log/README.md", "tests/test_x.py",

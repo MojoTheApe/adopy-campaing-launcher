@@ -125,6 +125,20 @@ try {
     & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
         function Invoke-AclGitHubApi { throw 'another repository must not reach the API' }
         Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
+    # With two accepted names the run link stays one group under https://github.com/:
+    # a current-name link still yields its run id, a previous name on another host
+    # never reaches the API (R1210A T1).
+    & $git -C $temp tag -d acl-release-test | Out-Null
+    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success https://evil.example/$previousName/actions/runs/123"
+    & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
+        function Invoke-AclGitHubApi { throw 'another host must not reach the API' }
+        Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
+    & $git -C $temp tag -d acl-release-test | Out-Null
+    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success https://github.com/$(Get-AclRepoName)/actions/runs/123"
+    & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
+        function Invoke-AclGitHubApi { @{ Code = 200; Body = (New-FakeRun @{}) } }
+        $release = Get-AclRelease $git $temp $true
+        Assert ($release.Sha -eq $sha -and $release.Run -eq '123') 'A current-name run link must verify with two accepted names' }
     & $git -C $temp tag -d acl-release-test | Out-Null
     & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m 'CI success https://github.com/MojoTheApe/adopy-campaing-launcher/actions/runs/123'
 
@@ -136,7 +150,8 @@ try {
     }
     foreach ($url in @("https://github.com/$previousName.git", "https://github.com/x$(Get-AclRepoName).git",
                        "https://github.com/$(Get-AclRepoName)-fork.git", "https://evil.example/https://github.com/$(Get-AclRepoName).git",
-                       "git@github.com:x$(Get-AclRepoName)", "https://git.example.com/$(Get-AclRepoName).git")) {
+                       "git@github.com:x$(Get-AclRepoName)", "https://git.example.com/$(Get-AclRepoName).git",
+                       "evilgit@github.com:$(Get-AclRepoName).git")) {
         Assert (!(Test-AclOrigin $url)) "Foreign origin accepted: $url"
     }
     & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
