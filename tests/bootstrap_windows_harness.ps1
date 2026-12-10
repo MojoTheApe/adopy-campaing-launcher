@@ -221,6 +221,43 @@ try {
         }
     }
 
+    # ACL-3176 (R1210A note): the stored credential is asked for every accepted name,
+    # the current one first; the first non-empty answer wins.
+    & {
+        function Invoke-FakeGit {
+            $query = @($input) -join "`n"
+            $path = ([regex]::Match($query, '(?m)^path=(.+)$')).Groups[1].Value
+            $script:pathsAsked += @($path)
+            if ($script:answers.ContainsKey($path)) {
+                $global:LASTEXITCODE = 0
+                'protocol=https'; 'host=github.com'; "password=$($script:answers[$path])"
+            } else { $global:LASTEXITCODE = 128 }
+        }
+        ${function:Get-AclGitHubToken} = $realTokenLookup
+        $saved = @{}
+        foreach ($name in @('ACL_UPDATE_GATE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN')) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
+        try {
+            $current = "$(Get-AclRepoName).git"; $previous = "$previousName.git"
+            $script:answers = @{ $current = 'current-token'; $previous = 'previous-token' }
+            $script:pathsAsked = @()
+            Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq 'current-token') 'current name first'
+            Assert (($script:pathsAsked -join ',') -eq $current) "asked: $($script:pathsAsked -join ',')"
+            $script:answers = @{ $previous = 'previous-token' }
+            $script:pathsAsked = @()
+            Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq '') 'a previous name is not asked before a rename'
+            Assert (($script:pathsAsked -join ',') -eq $current) "asked: $($script:pathsAsked -join ',')"
+            & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
+                $script:pathsAsked = @()
+                Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq 'previous-token') 'previous-name credential must be used after a rename'
+                Assert (($script:pathsAsked -join ',') -eq "$current,$previous") "asked: $($script:pathsAsked -join ',')" }
+        } finally {
+            foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        }
+    }
+
     # The token-lookup scenario above puts the real lookup back; the scenarios below
     # must not depend on a GitHub credential of the machine running them.
     function Get-AclGitHubToken { 'test-token' }

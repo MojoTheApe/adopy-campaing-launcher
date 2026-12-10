@@ -20,9 +20,11 @@ REPO_NAME="MojoTheApe/adopy-campaing-launcher"
 PREVIOUS_REPO_NAMES=""
 REPO_URL="https://github.com/${REPO_NAME}.git"
 # ERE alternation of the accepted names, dots escaped, for release-tag CI links.
+# The dots go through sed: macOS bash 3.2 keeps both backslashes of a quoted
+# ${VAR//./\\.} replacement, bash 5 keeps one; sed is the same everywhere.
 ACCEPTED_REPOS_RE="$(printf '%s|' $REPO_NAME $PREVIOUS_REPO_NAMES)"
 ACCEPTED_REPOS_RE="(${ACCEPTED_REPOS_RE%|})"
-ACCEPTED_REPOS_RE="${ACCEPTED_REPOS_RE//./\\.}"
+ACCEPTED_REPOS_RE="$(printf '%s' "$ACCEPTED_REPOS_RE" | sed 's/\./\\./g')"
 TARGET="$HOME/Documents/ACL"
 
 fail() {

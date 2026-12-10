@@ -385,12 +385,16 @@ def prepare(root, destination, actor, session, claim, *, apply=False, rebuild=Fa
             previous_head=None, read=execution, request=github):
     root, destination = Path(root).resolve(), Path(destination).absolute()
     config = json.loads((root / "tracker/config.json").read_text())
-    if config["project"]["repository"] != REPOSITORY:
+    # ACL-3176: GitHub names are case-insensitive, and a clone made before a
+    # rename keeps the previous name in its config and origin until it is updated.
+    accepted = {name.lower() for name in github_repos.accepted_sources()}
+    if str(config["project"]["repository"]).lower() not in accepted:
         raise ValueError("Use the ACL checkout")
     batch = owned_batch(read(root), config, actor, session, claim)
     validate_remote(batch, request)
-    remote = git(root, "remote", "get-url", "origin").removesuffix(".git")
-    if remote not in ("https://github.com/" + REPOSITORY, "git@github.com:" + REPOSITORY):
+    remote = git(root, "remote", "get-url", "origin").lower().removesuffix(".git")
+    if remote not in {prefix + name for name in accepted
+                      for prefix in ("https://github.com/", "git@github.com:")}:
         raise ValueError("Use the official ACL origin; do not copy historical push destinations")
     if bool(previous_head) != rebuild or rebuild and not SHA.fullmatch(previous_head):
         raise ValueError("Rebuild requires the explicit previous integration head")

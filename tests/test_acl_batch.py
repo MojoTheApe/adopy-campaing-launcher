@@ -521,3 +521,69 @@ def test_rebuild_refuses_existing_worktree(fixture):
     with pytest.raises(ValueError, match="new isolated worktree"):
         acl_batch.prepare(root, root, "Coordinator-TEST", "coordinator_test", "a"*32, rebuild=True, previous_head="b"*40,
             read=lambda _:section, request=request)
+
+
+# ACL-3176 (R1210A note): the Coordinator clone's origin and the checkout's config may
+# name the project under any accepted name, in any letter case; a third owner, another
+# host or a fork is still refused before any worktree exists.
+_PREVIOUS = "OldOwnerExample/adopy-campaing-launcher"
+
+
+def _with_origin(root, url):
+    subprocess.run(["git", "-C", str(root), "remote", "set-url", "origin", url], check=True)
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/{}", "https://github.com/{}.git", "git@github.com:{}", "git@github.com:{}.git"])
+@pytest.mark.parametrize("spell", [str, str.lower, str.upper], ids=["same", "lower", "upper"])
+def test_origin_under_the_current_name_in_any_letter_case_is_official(fixture, url, spell):
+    root, _, _, _, assemble = fixture
+    _with_origin(root, url.format(spell(acl_batch.REPOSITORY)))
+    assert assemble()["applied"] is False
+
+
+@pytest.mark.parametrize("url", ["https://github.com/{}.git", "git@github.com:{}"])
+def test_origin_under_a_previous_name_is_official_only_after_a_rename(fixture, monkeypatch, url):
+    from src import github_repos
+    root, _, _, _, assemble = fixture
+    _with_origin(root, url.format(_PREVIOUS.lower()))
+    with pytest.raises(ValueError, match="official ACL origin"):
+        assemble()
+    monkeypatch.setattr(github_repos, "PREVIOUS_SOURCES", (_PREVIOUS,))
+    assert assemble()["applied"] is False
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/x{}", "https://github.com/{}-fork.git", "git@github.com:x{}",
+    "https://github.com/ThirdOwnerExample/adopy-campaing-launcher", "https://git.example.com/{}.git",
+    "https://evil.example/https://github.com/{}", "evilgit@github.com:{}"])
+def test_another_origin_is_refused_even_after_a_rename(fixture, monkeypatch, url):
+    from src import github_repos
+    root, _, _, _, assemble = fixture
+    monkeypatch.setattr(github_repos, "PREVIOUS_SOURCES", (_PREVIOUS,))
+    _with_origin(root, url.format(acl_batch.REPOSITORY))
+    with pytest.raises(ValueError, match="official ACL origin"):
+        assemble()
+    assert not (root.parent / "integration").exists()
+
+
+def _config_names(root, name):
+    path = root / "tracker/config.json"
+    config = json.loads(path.read_text())
+    config["project"]["repository"] = name
+    path.write_text(json.dumps(config))
+
+
+def test_config_naming_the_project_in_another_letter_case_or_a_previous_name_is_the_acl_checkout(fixture, monkeypatch):
+    from src import github_repos
+    root, _, _, _, assemble = fixture
+    _config_names(root, acl_batch.REPOSITORY.lower())
+    assert assemble()["applied"] is False
+    _config_names(root, _PREVIOUS)
+    with pytest.raises(ValueError, match="Use the ACL checkout"):
+        assemble()
+    monkeypatch.setattr(github_repos, "PREVIOUS_SOURCES", (_PREVIOUS,))
+    assert assemble()["applied"] is False
+    _config_names(root, "ThirdOwnerExample/adopy-campaing-launcher")
+    with pytest.raises(ValueError, match="Use the ACL checkout"):
+        assemble()
