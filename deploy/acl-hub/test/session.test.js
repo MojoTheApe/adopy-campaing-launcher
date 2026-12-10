@@ -252,3 +252,38 @@ test("cf access: empty JWKS answer keeps working keys; failures back off 30s", a
     assert.equal(jwksCalls.length, calls);                // no refetch per request while failing
   } finally { restore(); }
 });
+
+test("cf access: aud absent or exp absent is 401 (J9, J10)", async () => {
+  await setupJwks();
+  try {
+    const env = cfEnv();
+    const noAud = claims(); delete noAud.aud;
+    const noExp = claims(); delete noExp.exp;
+    for (const body of [noAud, noExp]) {
+      const res = await cfSession(env, await signJwt(KEY_A, body));
+      assert.equal(res.status, 401, JSON.stringify(Object.keys(body)));
+    }
+    const users = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+    assert.equal(users.n, 0);
+  } finally { restore(); }
+});
+
+test("cf access: unknown kid within 30s of a fresh fetch does not refetch JWKS (J8)", async () => {
+  await setupJwks();
+  try {
+    const env = cfEnv();
+    const t0 = Date.now();
+    assert.equal((await verifyAccessJwt(await signJwt(KEY_A, claims()), env, t0)).ok, true);
+    assert.equal(jwksCalls.length, 1);
+    jwks = { keys: [KEY_A.jwk, KEY_B.jwk] };
+    const forB = await signJwt(KEY_B, claims());
+    for (let i = 0; i < 5; i++) {
+      const res = await verifyAccessJwt(forB, env, t0 + 1000 * (i + 1));
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 401);
+    }
+    assert.equal(jwksCalls.length, 1);                    // a flood of unknown kids cannot hammer Access
+    assert.equal((await verifyAccessJwt(forB, env, t0 + 31_000)).ok, true);
+    assert.equal(jwksCalls.length, 2);
+  } finally { restore(); }
+});

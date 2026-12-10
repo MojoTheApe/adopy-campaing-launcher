@@ -1,7 +1,14 @@
-"""ACL-3098: в файлах веб-режима только заполнители — ни настоящих почт, ни IP, ни имён хостов и ПК."""
+"""ACL-3098: в файлах веб-режима только заполнители — ни настоящих почт, ни IP, ни имён хостов и ПК.
+
+Сам тест не содержит ни одного настоящего имени: проверки структурные (почты вне example-доменов,
+IP вне документационных сетей, имена ПК Windows по умолчанию `DESKTOP-XXXXXX`, команда Access не
+заполнитель). Свой список запрещённых слов (имена ПК, домены, команды) владелец кладёт в файл ВНЕ
+репозитория, по слову в строке, и указывает путь в `ACL_PLACEHOLDER_DENY_FILE`.
+"""
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from pathlib import Path
 
@@ -18,26 +25,48 @@ NEW_FILES = [
     ROOT / "docs" / "system" / "changelog.d" / "ACL-3098.md",
     *sorted(p for p in (ROOT / "tests").glob("test_acl3098_*.py") if p.name != Path(__file__).name),
 ]
-#: Строки уже существующих файлов, которые добавил ACL-3098 (узнаются по этим словам).
+#: Уже существующие файлы, которые меняет ACL-3098: проверяются целиком.
+TOUCHED_FILES = [ROOT / rel for rel in (
+    "config/paths.py", "serve.py", "src/analysis_agent/account_refresh.py", "src/web/app.py",
+    "src/web/profile_slots.py", "src/web/publish_jobs.py", "src/web/run_limits.py", "src/web/user_accounts.py",
+    "deploy/acl-hub/src/users.js", "deploy/acl-hub/test/session.test.js",
+)]
+#: Строки больших существующих файлов, которые добавил ACL-3098 (узнаются по этим словам).
 TOUCHED = {
     ROOT / "deploy" / "acl-hub" / "wrangler.toml": ("CF_ACCESS",),
     ROOT / "deploy" / "acl-hub" / "README.md": ("cf_access_jwt", "CF_ACCESS"),
-    ROOT / "deploy" / "acl-hub" / "test" / "session.test.js": ("TEAM", "AUD", "cf_access", "claims", "@"),
 }
 SAFE_DOMAINS = ("example.com", "example.net", "example.org", "example", "test", "invalid", "localhost")
 SAFE_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "0.0.0.0/32", "192.0.2.0/24", "198.51.100.0/24",
                                                "203.0.113.0/24")]
-FORBIDDEN = re.compile(r"adopy|son-of-anton|soa[12]\b|desktop-[a-z0-9]{6,}", re.IGNORECASE)
+#: Имена ПК Windows по умолчанию: `DESKTOP-`/`LAPTOP-` и 7 знаков.
+PC_NAME = re.compile(r"\b(?:desktop|laptop)-[a-z0-9]{6,}\b", re.IGNORECASE)
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 IPV4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 CF_HOST = re.compile(r"([A-Za-z0-9<>_.-]*)\.cloudflareaccess\.com")
 
 
+def _deny_words() -> list[str]:
+    path = os.environ.get("ACL_PLACEHOLDER_DENY_FILE", "").strip()
+    if not path:
+        return []
+    deny = Path(path)
+    assert not deny.resolve().is_relative_to(ROOT.resolve()), "the deny list must live outside the repo"
+    return [w.strip().lower() for w in deny.read_text(encoding="utf-8").splitlines() if w.strip()]
+
+
+#: Отметка на строке выше: следующая строка намеренно содержит домен-двойник (тест точного совпадения).
+LOOKALIKE_MARK = "placeholder-lookalike:"
+
+
 def _lines():
-    for path in NEW_FILES:
+    for path in [*NEW_FILES, *TOUCHED_FILES]:
         assert path.is_file(), path
+        prev = ""
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            yield path, n, line
+            if LOOKALIKE_MARK not in prev:
+                yield path, n, line
+            prev = line
     for path, words in TOUCHED.items():
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if any(w in line for w in words):
@@ -53,6 +82,7 @@ def _safe_domain(domain: str) -> bool:
 @pytest.mark.parametrize("check", ["emails", "ips", "names", "access_team"])
 def test_only_placeholders(check):
     bad = []
+    deny = _deny_words()
     for path, n, line in _lines():
         where = f"{path.relative_to(ROOT)}:{n}"
         if check == "emails":
@@ -67,7 +97,8 @@ def test_only_placeholders(check):
                 if not any(ip in net for net in SAFE_NETS):
                     bad.append(f"{where} {ip}")
         elif check == "names":
-            if FORBIDDEN.search(line) and "adopy-campaing-launcher/issues" not in line:
+            low = line.lower()
+            if PC_NAME.search(line) or any(w in low for w in deny):
                 bad.append(where)
         else:
             for m in CF_HOST.finditer(line):
@@ -76,3 +107,18 @@ def test_only_placeholders(check):
                         or team in ("", "other", "other-team")):
                     bad.append(f"{where} {team}")
     assert bad == []
+
+
+def test_owner_deny_list_is_applied(tmp_path, monkeypatch):
+    """The owner's private word list (outside the repo) is read and enforced."""
+    deny = tmp_path / "deny.txt"
+    deny.write_text("ACL-Web" + chr(10), encoding="utf-8")   # a word that IS in the files: must be reported
+    monkeypatch.setenv("ACL_PLACEHOLDER_DENY_FILE", str(deny))
+    with pytest.raises(AssertionError):
+        test_only_placeholders("names")
+
+
+def test_pc_name_pattern_is_structural():
+    assert PC_NAME.search("host DESKTOP-ABC1234 here")
+    assert PC_NAME.search("laptop-x1y2z3w")
+    assert not PC_NAME.search("desktop-only mode")

@@ -115,3 +115,45 @@ def test_slot_server_start_waits_until_listening():
             pass
     finally:
         server.should_exit = True
+
+
+# ── F1 (R1210K): the scheduled task runs pythonw.exe — no stdout/stderr ──
+
+PYTHONW_SCRIPT = r"""
+import json, logging, os, sys
+from pathlib import Path
+sys.path.insert(0, os.getcwd())
+sys.stdout = None          # what pythonw.exe gives the process
+sys.stderr = None
+import uvicorn
+import serve_gateway
+ran = {}
+
+def fake_run(app, **kw):   # build the real uvicorn Config (that is what crashed), serve nothing
+    uvicorn.Config(app, **kw)
+    logging.getLogger("src.web_gateway.probe").warning("probe-warning-from-gateway")
+    ran["gateway"] = True
+
+uvicorn.run = fake_run
+serve_gateway.start_slots_server = lambda server, **kw: ran.setdefault("slots", True)
+web_root = Path(os.environ["LOCALAPPDATA"]) / "ACL-Web"
+code = serve_gateway.main(["--web-root", str(web_root)])
+Path(os.environ["RESULT_FILE"]).write_text(json.dumps({"code": code, **ran}), encoding="utf-8")
+"""
+
+
+def test_gateway_starts_under_pythonw_and_logs_to_a_file(tmp_path):
+    lad = tmp_path / "LocalAppData"
+    lad.mkdir()
+    result = tmp_path / "result.json"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ACL_WEB_", "ACL_SLOT_"))
+           and k not in ("ACL_CONFIG_DIR",)}
+    env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8", "RESULT_FILE": str(result)})
+    proc = subprocess.run([sys.executable, "-c", PYTHONW_SCRIPT], cwd=ROOT, env=env, capture_output=True,
+                          text=True, timeout=120)
+    assert result.is_file(), proc.stderr[-2000:]
+    assert json.loads(result.read_text(encoding="utf-8")) == {"code": 0, "gateway": True, "slots": True}
+    log = (lad / "ACL-Web" / "gateway" / "logs" / "gateway.log").read_text(encoding="utf-8")
+    assert "probe-warning-from-gateway" in log
+    assert "[gateway]" in log            # the start line printed to stderr lands in the file too
+    assert not (lad / "ACL").exists()

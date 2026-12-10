@@ -141,6 +141,13 @@ def gw(tmp_path):
     return g
 
 
+def without(*keys: str) -> dict:
+    body = claims()
+    for k in keys:
+        body.pop(k)
+    return body
+
+
 def forged(key: Key, alg: str, sig: bytes) -> str:
     """Well-formed token with a swapped algorithm: must be refused before any key is used."""
     head = b64(json.dumps({"alg": alg, "kid": key.kid, "typ": "JWT"}).encode())
@@ -183,6 +190,14 @@ def test_spoofed_email_header_without_jwt_is_401(gw):
     pytest.param(lambda: KEY_A.sign(claims(nbf=int(time.time()) + 600)), id="not-yet"),
     pytest.param(lambda: KEY_A.sign(claims(email="user@other.test")), id="foreign-domain"),
     pytest.param(lambda: "a.b.c", id="garbage"),
+    pytest.param(lambda: KEY_A.sign(without("aud")), id="aud-absent"),
+    pytest.param(lambda: KEY_A.sign(claims(aud="other-aud")), id="aud-plain-string-other"),
+    pytest.param(lambda: KEY_A.sign(without("exp")), id="exp-absent"),
+    pytest.param(lambda: KEY_A.sign(without("email")), id="email-absent"),
+    # placeholder-lookalike: must end in the allowed domain to test the exact match
+    pytest.param(lambda: KEY_A.sign(claims(email="a@evilexample.com")), id="domain-prefix-lookalike"),
+    pytest.param(lambda: KEY_A.sign(claims(email="a@sub.example.com")), id="subdomain"),
+    pytest.param(lambda: KEY_A.sign(claims(email="a@example.com.invalid")), id="domain-suffix-lookalike"),
     pytest.param(lambda: forged(KEY_A, "none", b""), id="alg-none"),
     pytest.param(lambda: forged(KEY_A, "HS256", b"x" * 32), id="alg-hs256"),
     pytest.param(lambda: KEY_A.sign(claims()).rsplit(".", 1)[0] + "." + b64(b"x" * 256), id="bad-signature"),
@@ -231,6 +246,12 @@ def test_unreachable_child_is_502_and_marked_for_restart(tmp_path):
     # the next request asks for the child again (a restart), it does not reuse a dead one
     client.get("/", headers=jwt_headers(token))
     assert len(kids.calls) == 2
+
+
+def test_aud_as_plain_string_of_this_app_is_accepted(gw):
+    """Access may send aud as a string; the matching one passes, so the string branch is really checked."""
+    res = gw.client.get("/", headers=jwt_headers(KEY_A.sign(claims(aud=AUD))))
+    assert res.status_code == 200
 
 
 def test_jwks_down_with_no_cache_is_503(gw):

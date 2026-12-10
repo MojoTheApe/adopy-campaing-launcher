@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET = "gw-secret-" + "q" * 32
@@ -198,3 +199,36 @@ def test_web_mode_without_secret_refuses_everything_but_health(monkeypatch):
     assert client.get("/api/jobs").status_code == 403
     assert client.get("/api/jobs", headers={"x-acl-gateway": "", "x-acl-web-user": "user.a@example.com"}
                       ).status_code == 403
+
+
+@pytest.mark.parametrize("path", ["/health/x", "/health/../x", "//health", "/health/", "/healthz", "/Health"])
+def test_only_exact_health_is_open_without_the_secret(path):
+    """M29 (R1210K): a prefix match on /health would open the whole child to any local process."""
+    from src.web.web_child import WebChildGuard
+
+    reached = []
+
+    async def inner(scope, receive, send):
+        reached.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    guard = WebChildGuard(inner, secret="s" * 40, user="user.a@example.com")
+
+    def call(p):
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            sent.append(msg)
+
+        scope = {"type": "http", "method": "GET", "path": p, "raw_path": p.encode(), "query_string": b"",
+                 "headers": [], "scheme": "http", "server": ("127.0.0.1", 9401), "client": ("127.0.0.1", 5000),
+                 "root_path": "", "http_version": "1.1"}
+        asyncio.run(guard(scope, receive, send))
+        return sent[0]["status"]
+
+    assert call(path) == 403 and reached == []
+    assert call("/health") == 200 and reached == ["/health"]

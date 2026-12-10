@@ -361,3 +361,93 @@ def test_children_die_with_the_gateway_process():
     else:
         psutil.Process(child_pid).kill()   # our own grandchild: do not leak it, then fail
         pytest.fail("workspace process outlived the gateway")
+
+
+# ── F4 (R1210K): a child is never outside the Job Object ────────────────
+
+def test_no_job_means_no_child_at_all(monkeypatch):
+    """Job creation fails → nothing is started (the job comes before Popen)."""
+    started = []
+
+    def broken_job():
+        raise OSError("CreateJobObjectW failed")
+
+    monkeypatch.setattr(ch, "_kill_on_close_job", broken_job)
+    monkeypatch.setattr(ch.subprocess, "Popen", lambda *a, **k: started.append(a) or pytest.fail("Popen ran"))
+    with pytest.raises(OSError):
+        ch._default_spawn(["x"], {}, ".")
+    assert started == []
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Job Object is Windows-only")
+def test_assign_failure_kills_the_started_process(monkeypatch, tmp_path):
+    import sys
+
+    import psutil
+
+    class K32:
+        def AssignProcessToJobObject(self, job, handle):  # noqa: N802 - Win32 name
+            return 0
+
+    monkeypatch.setattr(ch, "_kill_on_close_job", lambda: (K32(), 1))
+    seen = []
+    real_popen = ch.subprocess.Popen
+
+    def popen(*a, **k):
+        proc = real_popen(*a, **k)
+        seen.append(proc)
+        return proc
+
+    monkeypatch.setattr(ch.subprocess, "Popen", popen)
+    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}
+    with pytest.raises(OSError):
+        ch._default_spawn([sys.executable, "-c", "import time; time.sleep(60)"], env, ".")
+    assert len(seen) == 1
+    seen[0].wait(timeout=10)
+    assert not psutil.pid_exists(seen[0].pid) or psutil.Process(seen[0].pid).status() == psutil.STATUS_ZOMBIE
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Job Object is Windows-only")
+def test_child_starts_suspended_and_is_resumed_only_inside_the_job(monkeypatch, tmp_path):
+    import sys
+
+    flags = []
+    real_popen = ch.subprocess.Popen
+
+    def popen(*a, **k):
+        flags.append(k.get("creationflags", 0))
+        return real_popen(*a, **k)
+
+    monkeypatch.setattr(ch.subprocess, "Popen", popen)
+    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}
+    proc = ch._default_spawn([sys.executable, "-c", "print('ran')"], env, ".")
+    assert proc.wait(timeout=30) == 0                      # resumed after assignment: it ran to the end
+    assert flags[0] & 0x00000004                           # CREATE_SUSPENDED
+    assert "ran" in (tmp_path / "logs" / "workspace.log").read_text(encoding="utf-8")
+
+
+def test_spawn_error_is_503_and_nothing_is_kept(tmp_path):
+    cfg = GatewayConfig(web_root=tmp_path / "web", install_dir=tmp_path / "install")
+
+    def spawn(cmd, env, cwd):
+        raise OSError("Could not tie the workspace process to the gateway")
+
+    kids = ch.Children(cfg, slot_url="u", slot_token="t", spawn=spawn, is_free=lambda p: True,
+                       health=lambda p: None, save_key=lambda d, k: None, clock=lambda: 0.0, sleep=lambda s: None)
+    with pytest.raises(AccessError) as err:
+        kids.ensure("user.a@example.com", "key", True)
+    assert err.value.status == 503
+    assert kids.get("user.a@example.com").proc is None
+
+
+def test_child_log_has_no_email_and_rolls_over(tmp_path, monkeypatch):
+    folder = tmp_path / "users" / ch.holder_of("user.a@example.com")
+    (folder / "logs").mkdir(parents=True)
+    (folder / "logs" / "workspace.log").write_bytes(b"x" * 64)
+    monkeypatch.setattr(ch, "CHILD_LOG_MAX_BYTES", 32)
+    out = ch._child_log({"ACL_CONFIG_DIR": str(folder)})
+    out.close()
+    names = sorted(p.name for p in (folder / "logs").iterdir())
+    assert names == ["workspace.log", "workspace.log.1"]
+    assert "example" not in str(folder)
+    assert ch._child_log({}) is ch.subprocess.DEVNULL

@@ -42,6 +42,40 @@ def pin_gateway_config_dir(web_root: Path) -> Path:
     return gateway_dir
 
 
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 3
+
+
+def setup_gateway_logging(web_root: Path) -> Path:
+    """Журнал шлюза — `<web-root>\gateway\logs\gateway.log`.
+
+    Задача Планировщика запускает `pythonw.exe`: у процесса нет stdout/stderr, и uvicorn без них
+    не стартует (`Unable to configure formatter 'default'`). Пустые потоки идут в отдельный
+    `gateway.stdout.log` (его держит открытым процесс, ротировать его нельзя), а логи — шлюза и
+    uvicorn (`log_config=None`, они всплывают в корневой логгер) — в ротируемый `gateway.log`.
+    JWT и ключей в логах нет: шлюз пишет только короткий хэш.
+    """
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    logs = Path(web_root) / "gateway" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / "gateway.log"
+    if sys.stdout is None or sys.stderr is None:
+        streams = open(logs / "gateway.stdout.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+        sys.stdout = sys.stdout or streams
+        sys.stderr = sys.stderr or streams
+    root = logging.getLogger()
+    if not any(getattr(h, "baseFilename", None) == str(path) for h in root.handlers):
+        handler = RotatingFileHandler(path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8",
+                                      delay=True)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+    return path
+
+
 def _version() -> str:
     try:
         from src.web import acl_update
@@ -106,25 +140,30 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     web_root = Path(args.web_root) if args.web_root else _default_web_root()
     pin_gateway_config_dir(web_root)
+    setup_gateway_logging(web_root)
+
+    import logging
 
     import uvicorn
 
     from src.web_gateway.slots_server import start_ticker
 
+    log = logging.getLogger("acl.gateway")
+
     cfg, app, coordinator, slots_app, children = build(web_root, host=args.host)
     stop = threading.Event()
     start_ticker(coordinator, stop)
+    # log_config=None: uvicorn не настраивает свои обработчики на stderr, его логи идут в gateway.log.
     slots_server = uvicorn.Server(uvicorn.Config(slots_app, host="127.0.0.1", port=cfg.slot_port,
-                                                 log_level="warning"))
+                                                 log_level="warning", log_config=None))
     if not start_slots_server(slots_server):
         stop.set()
-        print(f"[gateway] slot coordinator could not listen on 127.0.0.1:{cfg.slot_port}; not starting",
-              file=sys.stderr)
+        log.error("[gateway] slot coordinator could not listen on 127.0.0.1:%s; not starting", cfg.slot_port)
         return 1
-    print(f"[gateway] http://127.0.0.1:{cfg.gateway_port}/  slots 127.0.0.1:{cfg.slot_port}  "
-          f"ceiling {cfg.slot_ceiling}", file=sys.stderr)
+    log.info("[gateway] http://127.0.0.1:%s/  slots 127.0.0.1:%s  ceiling %s", cfg.gateway_port, cfg.slot_port,
+             cfg.slot_ceiling)
     try:
-        uvicorn.run(app, host=args.host, port=cfg.gateway_port, log_level="info")
+        uvicorn.run(app, host=args.host, port=cfg.gateway_port, log_level="info", log_config=None)
     finally:
         stop.set()
         slots_server.should_exit = True

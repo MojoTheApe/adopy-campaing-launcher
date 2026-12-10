@@ -195,15 +195,67 @@ def _kill_on_close_job() -> Any:
         return _JOB
 
 
-def _default_spawn(cmd: list[str], env: dict[str, str], cwd: str) -> Any:
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, creationflags=flags)  # noqa: S603
+CREATE_SUSPENDED = 0x00000004
+CHILD_LOG_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _resume(proc: Any) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    status = ntdll.NtResumeProcess(int(proc._handle))  # noqa: SLF001 - Popen handle
+    if status != 0:
+        raise OSError(f"NtResumeProcess failed with 0x{status & 0xFFFFFFFF:08x}")
+
+
+def _child_log(env: dict[str, str] | None) -> Any:
+    """stdout/stderr ребёнка — в `<его папка>\\logs\\workspace.log` (без почты в имени).
+
+    Шлюз под pythonw.exe: своих потоков у него нет, и `serve.py` → uvicorn без них не стартует.
+    """
+    folder = (env or {}).get("ACL_CONFIG_DIR")
+    if not folder:
+        return subprocess.DEVNULL
+    logs = Path(folder) / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / "workspace.log"
+    try:
+        if path.stat().st_size > CHILD_LOG_MAX_BYTES:   # один старый файл на запуск, не бесконечный рост
+            path.replace(logs / "workspace.log.1")
+    except OSError:
+        pass   # файла ещё нет или он занят: пишем дальше в тот же
+    return open(path, "ab", buffering=0)  # noqa: SIM115 - handed to the child
+
+
+def _default_spawn(cmd: list[str], env: dict[str, str] | None, cwd: str) -> Any:
+    """Запуск ребёнка внутри Job Object шлюза — ни мгновения вне его.
+
+    Job создаётся ДО процесса (не создался — ребёнка нет вовсе), процесс стартует приостановленным,
+    попадает в job и только потом продолжает работу: ни он, ни его внуки не успевают выйти за пределы job.
+    Любой сбой после старта убивает процесс.
+    """
     job = _kill_on_close_job()
-    if job is not None:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | (CREATE_SUSPENDED if job is not None else 0)
+    out = _child_log(env)
+    try:
+        proc = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,  # noqa: S603
+                                stderr=subprocess.STDOUT, creationflags=flags)
+    finally:
+        if out is not subprocess.DEVNULL:
+            out.close()   # у ребёнка своя копия дескриптора
+    if job is None:
+        return proc
+    try:
         k32, handle = job
         if not k32.AssignProcessToJobObject(handle, int(proc._handle)):  # noqa: SLF001 - Popen handle
-            proc.kill()   # ребёнок вне job пережил бы шлюз: не запускаем такого вовсе
             raise OSError("Could not tie the workspace process to the gateway")
+        _resume(proc)
+    except BaseException:
+        proc.kill()   # ребёнок вне job пережил бы шлюз: не запускаем такого вовсе
+        proc.wait(timeout=10)
+        raise
     return proc
 
 
