@@ -1,0 +1,80 @@
+"""ACL-3098 M4: процесс шлюза не создаёт ничего в `%LOCALAPPDATA%\\ACL` владельца.
+
+Отдельный процесс: LOCALAPPDATA — временная папка, шлюз собирается целиком (`serve_gateway.build`),
+запускает подставного ребёнка и пишет ему ключ настоящим `save_key_for`.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SCRIPT = r"""
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, os.getcwd())
+import serve_gateway
+web_root = Path(os.environ["LOCALAPPDATA"]) / "ACL-Web"
+pinned = serve_gateway.pin_gateway_config_dir(web_root)
+(web_root / "shared").mkdir(parents=True, exist_ok=True)
+cfg, app, coordinator, slots_app, children = serve_gateway.build(web_root)
+from config.paths import config_identity
+from src.web_gateway.children import Children
+
+class Proc:
+    def poll(self): return None
+    def terminate(self): pass
+    def wait(self, timeout=None): return 0
+
+calls = []
+def spawn(cmd, env, cwd):
+    calls.append(env["ACL_CONFIG_DIR"])
+    return Proc()
+
+kids = Children(cfg, slot_url="http://127.0.0.1:9450", slot_token="t", spawn=spawn, is_free=lambda p: True,
+                health=lambda p: {"app": "ACL", "ok": True, "config": config_identity(calls[-1])},
+                sleep=lambda s: None)
+child = kids.ensure("user.a@example.com", "user.a@example.com.9999999999." + "a" * 64, True)
+refused = False
+try:
+    serve_gateway.build(web_root, host="0.0.0.0")
+except ValueError:
+    refused = True
+print("RESULT " + json.dumps({"pinned": str(pinned), "child_dir": str(child.config_dir),
+                              "acl_config_dir": os.environ["ACL_CONFIG_DIR"], "refused_wildcard": refused,
+                              "ceiling": cfg.slot_ceiling, "port": cfg.gateway_port}))
+"""
+
+
+def test_full_gateway_run_creates_nothing_in_the_desktop_acl_folder(tmp_path):
+    lad = tmp_path / "LocalAppData"
+    lad.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ACL_WEB_", "ACL_SLOT_"))
+           and k not in ("ACL_CONFIG_DIR",)}
+    env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8"})
+    proc = subprocess.run([sys.executable, "-c", SCRIPT], cwd=str(ROOT), env=env, capture_output=True, text=True,
+                          encoding="utf-8", timeout=240)
+    line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")), None)
+    assert line, proc.stdout[-2000:] + proc.stderr[-4000:]
+    out = json.loads(line[len("RESULT "):])
+    assert Path(out["pinned"]) == lad / "ACL-Web" / "gateway"
+    assert Path(out["acl_config_dir"]) == lad / "ACL-Web" / "gateway"
+    assert Path(out["child_dir"]).parent == lad / "ACL-Web" / "users"
+    assert (Path(out["child_dir"]) / "user_session.json").is_file()
+    assert out["refused_wildcard"] is True
+    assert out["port"] == 9400
+    assert not (lad / "ACL").exists(), sorted(p.name for p in (lad / "ACL").rglob("*"))
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.0.2.5"])
+def test_gateway_entry_point_refuses_non_loopback(host):
+    from src.web_gateway.slots_server import check_loopback_host
+
+    with pytest.raises(ValueError):
+        check_loopback_host(host)

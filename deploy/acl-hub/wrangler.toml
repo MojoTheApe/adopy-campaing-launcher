@@ -9,6 +9,9 @@ HUB_URL = "https://acl-hub.acl-hub.workers.dev"
 # Вход юзеров ACL (ACL-2898): настоящие значения только в wrangler.local.toml.
 ALLOWED_EMAIL_DOMAINS = "example.com"   # домены через запятую
 GOOGLE_CLIENT_ID = "REPLACE_WITH_GOOGLE_CLIENT_ID"
+# Веб-шлюз (ACL-3098): команда и тег AUD приложения Cloudflare Access; настоящие значения только в wrangler.local.toml.
+CF_ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
+CF_ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD"
 
 # Каждые 5 мин: зависшие задания и дайджест за вчера (после 07:00 по Израилю, один раз, с повтором).
 [triggers]

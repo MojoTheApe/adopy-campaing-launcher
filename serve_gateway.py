@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""ACL-3098: веб-шлюз ACL — `http://127.0.0.1:9400/` за Cloudflare Tunnel и Access.
+
+    python serve_gateway.py                     # настройки из %LOCALAPPDATA%\\ACL-Web\\gateway\\gateway.json
+    python serve_gateway.py --web-root D:\\acl-web
+
+Слушает только loopback. Сотрудник приходит через туннель с JWT Access, шлюз запускает ему
+отдельный процесс ACL со своей папкой и портом и пересылает туда запросы. Координатор мест
+профилей — на `127.0.0.1:<slot_port>` (9450), туннель туда не ведёт.
+Обычный ACL владельца (`%LOCALAPPDATA%\\ACL`, порты 8765 и 9090–9109) не трогается.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import secrets
+import sys
+import threading
+from pathlib import Path
+
+_root = Path(__file__).resolve().parent
+if str(_root) not in sys.path:
+    sys.path.insert(0, str(_root))
+
+
+def _default_web_root() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "ACL-Web"
+
+
+def pin_gateway_config_dir(web_root: Path) -> Path:
+    """ACL-3098 M4: папка настроек самого шлюза — `<web-root>\\gateway`, до первого импорта `config`.
+
+    Замок токенов (`token_vault`) и всё, что зовёт `get_local_config_dir()`, тогда остаются в
+    папке шлюза, а не в `%LOCALAPPDATA%\\ACL` владельца.
+    """
+    gateway_dir = Path(web_root) / "gateway"
+    gateway_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["ACL_CONFIG_DIR"] = str(gateway_dir)
+    return gateway_dir
+
+
+def _version() -> str:
+    try:
+        from src.web import acl_update
+
+        return str((acl_update.installed() or {}).get("tag") or "")
+    except Exception:
+        return ""
+
+
+def build(web_root: Path, *, host: str = "127.0.0.1"):
+    """Собрать шлюз: (настройки, приложение, координатор мест, его приложение, дети)."""
+    from src.web_gateway.app import create_app
+    from src.web_gateway.children import Children
+    from src.web_gateway.config import load_config
+    from src.web_gateway.hub_identity import HubSessions
+    from src.web_gateway.slots import SlotCoordinator
+    from src.web_gateway.slots_server import check_loopback_host, create_slots_app
+    from src.web_gateway.trust import JwksCache
+
+    check_loopback_host(host)
+    cfg = load_config(web_root=web_root)
+    if not cfg.hub_url:
+        from dataclasses import replace
+
+        from src.web.user_accounts import hub_url
+
+        cfg = replace(cfg, hub_url=hub_url())
+    slot_token = secrets.token_urlsafe(32)
+    coordinator = SlotCoordinator(ceiling=cfg.slot_ceiling, per_holder_max=cfg.slots_per_holder_max,
+                                  multilogin_limit=cfg.multilogin_concurrency_limit,
+                                  warm_idle_close_s=cfg.warm_idle_close_min * 60.0,
+                                  kept_idle_close_s=cfg.kept_idle_close_min * 60.0)
+    children = Children(cfg, slot_url=f"http://127.0.0.1:{cfg.slot_port}", slot_token=slot_token)
+    app = create_app(cfg, jwks=JwksCache(cfg.team_domain), hub=HubSessions(cfg.hub_url), children=children,
+                     version=_version())
+    return cfg, app, coordinator, create_slots_app(coordinator, slot_token), children
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ACL web gateway (Cloudflare Access, one ACL per employee).")
+    parser.add_argument("--web-root", default="", help="Web data folder (default: %%LOCALAPPDATA%%\\ACL-Web)")
+    parser.add_argument("--host", default="127.0.0.1", help="Loopback address only")
+    args = parser.parse_args(argv)
+    web_root = Path(args.web_root) if args.web_root else _default_web_root()
+    pin_gateway_config_dir(web_root)
+
+    import uvicorn
+
+    from src.web_gateway.slots_server import start_ticker
+
+    cfg, app, coordinator, slots_app, children = build(web_root, host=args.host)
+    stop = threading.Event()
+    start_ticker(coordinator, stop)
+    slots_server = uvicorn.Server(uvicorn.Config(slots_app, host="127.0.0.1", port=cfg.slot_port,
+                                                 log_level="warning"))
+    threading.Thread(target=slots_server.run, name="acl-slots", daemon=True).start()
+    print(f"[gateway] http://127.0.0.1:{cfg.gateway_port}/  slots 127.0.0.1:{cfg.slot_port}  "
+          f"ceiling {cfg.slot_ceiling}", file=sys.stderr)
+    try:
+        uvicorn.run(app, host=args.host, port=cfg.gateway_port, log_level="info")
+    finally:
+        stop.set()
+        slots_server.should_exit = True
+        children.stop_all()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
