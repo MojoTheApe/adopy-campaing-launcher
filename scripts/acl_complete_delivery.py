@@ -15,7 +15,12 @@ try:
 except ImportError:
     import tracker_delivery_receipt as receipt
 
-REPOSITORY = "MojoTheApe/adopy-campaing-launcher"
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from src import github_repos  # noqa: E402  (ACL-3138: repo names in one place)
+
+REPOSITORY = github_repos.SOURCE
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 

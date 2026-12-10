@@ -201,6 +201,7 @@ def test_classify_tells_linux_and_windows_apart():
     "scripts/acl_publish_release.py", "scripts/acl_release_manifest.py", "scripts/acl_sign_release.py",
     "scripts/acl_smoke.py", "scripts/acl_update_gate.py", "scripts/acl_scan_secrets.py", "scripts/acl_ci_scope.py",
     "src/web/acl_update.py", "src/web/release_updates.py", "src/web/release_signing.py", "src/web/machine_paths.py",
+    "src/github_repos.py",
 ])
 def test_installer_inputs_need_the_installer_in_the_light_context(path):
     assert touches_installer(path)
