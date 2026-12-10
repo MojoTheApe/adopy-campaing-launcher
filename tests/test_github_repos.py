@@ -277,6 +277,41 @@ def test_a_run_link_in_another_letter_case_is_verified(monkeypatch):
     assert asked == ["1"]
 
 
+# ACL-3176 (R1210A note): the stored Git credential is asked for every accepted
+# name, the current one first; the first non-empty answer wins. With GCM's default
+# useHttpPath=false the path is ignored and the first question already answers.
+def _credential_answers(monkeypatch, answers: dict[str, str]) -> list[str]:
+    asked: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        path = next(line[len("path="):] for line in kwargs["input"].splitlines() if line.startswith("path="))
+        asked.append(path)
+        token = answers.get(path, "")
+        return subprocess.CompletedProcess(cmd, 0 if token else 128,
+                                           f"protocol=https\nhost=github.com\npassword={token}\n" if token else "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    return asked
+
+
+def test_the_credential_is_asked_for_the_current_name_first(renamed, monkeypatch):
+    asked = _credential_answers(monkeypatch, {f"{TODAY['SOURCE']}.git": "current", f"{PREVIOUS}.git": "previous"})
+    assert gate._git_credential_token() == "current"
+    assert asked == [f"{TODAY['SOURCE']}.git"]
+
+
+def test_a_credential_stored_for_a_previous_name_is_used_after_a_rename(renamed, monkeypatch):
+    asked = _credential_answers(monkeypatch, {f"{PREVIOUS}.git": "previous"})
+    assert gate._git_credential_token() == "previous"
+    assert asked == [f"{TODAY['SOURCE']}.git", f"{PREVIOUS}.git"]
+
+
+def test_without_a_rename_only_the_current_name_is_asked(monkeypatch):
+    asked = _credential_answers(monkeypatch, {f"{PREVIOUS}.git": "previous"})
+    assert gate._git_credential_token() == ""
+    assert asked == [f"{TODAY['SOURCE']}.git"]
+
+
 # A previous name with dots: each dot must match only a dot (R1210A T4).
 DOTTED = "Old.Owner/a.b"
 
@@ -371,7 +406,7 @@ def _command_names(previous: str) -> str:
     """The .command's name block, with PREVIOUS_REPO_NAMES set to `previous`."""
     text = _text("Install ACL.command")
     start = text.index('REPO_NAME="')
-    end = text.index("\n", text.index('ACCEPTED_REPOS_RE="${ACCEPTED_REPOS_RE//')) + 1
+    end = text.index('TARGET="$HOME/Documents/ACL"\n')
     block = text[start:end]
     assert 'PREVIOUS_REPO_NAMES=""\n' in block
     return block.replace('PREVIOUS_REPO_NAMES=""', f'PREVIOUS_REPO_NAMES="{previous}"')
@@ -407,10 +442,24 @@ def test_install_command_origin_accepts_current_and_previous_names(remote):
     (PREVIOUS, f"({TODAY['SOURCE']}|{PREVIOUS})"),
     ("Old.Owner/a.b", f"({TODAY['SOURCE']}|Old" + "\\" + ".Owner/a" + "\\" + ".b)"),  # linux-ok: ERE escapes
 ])
-def test_install_command_run_link_pattern_covers_accepted_names(previous, expected):
+@pytest.mark.parametrize("compat", [None, "32"], ids=["bash", "bash-3.2-compat"])
+def test_install_command_run_link_pattern_covers_accepted_names(previous, expected, compat):
+    import os
+    env = {k: v for k, v in os.environ.items() if k != "BASH_COMPAT"}
+    if compat:
+        env["BASH_COMPAT"] = compat
     script = _command_names(previous) + 'printf "%s" "$ACCEPTED_REPOS_RE"\n'
-    got = subprocess.run([_BASH, "-s"], input=script, capture_output=True, text=True, check=True).stdout
+    got = subprocess.run([_BASH, "-s"], input=script, capture_output=True, text=True, check=True, env=env).stdout
     assert got == expected
+
+
+def test_install_command_escapes_dots_without_pattern_substitution():
+    # ACL-3176 (R1210A N1): macOS ships bash 3.2, where a double-quoted
+    # ${VAR//./\\.} keeps both backslashes (no quote removal in the replacement),
+    # so a dotted name would need "\\." in the tag. A sed pipe is the same on 3.2 and 5.
+    block = _command_names("")
+    assert "${ACCEPTED_REPOS_RE//" not in block
+    assert "sed 's/\\./\\\\./g'" in block
 
 
 @needs_bash
