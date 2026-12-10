@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
@@ -205,18 +206,43 @@ def github_token() -> str:
 
 # ── GitHub API ──────────────────────────────────────────────────────────
 
+def _same_origin(url: str) -> bool:
+    return urllib.parse.urlsplit(url)[:2] == urllib.parse.urlsplit(API)[:2]
+
+
 def _api_get(path: str, token: str) -> Any:
-    request = urllib.request.Request(
-        f"{API}{path}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "acl-update-gate",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=API_TIMEOUT_S) as response:
-        return json.loads(response.read(1 << 20))
+    """GET from the API with the token.
+
+    ACL-3191: after a transfer GitHub answers the old path with a redirect. urllib
+    would carry the token to any redirect target, so the token is an unredirected
+    header, and a redirect within the API host is repeated here with it. An answer
+    from another host is never used.
+    """
+    url = f"{API}{path}"
+    for _hop in range(4):
+        request = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "acl-update-gate",
+            },
+        )
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(request, timeout=API_TIMEOUT_S) as response:
+                final = getattr(response, "geturl", lambda: url)() or url
+                body = response.read(1 << 20)
+        except urllib.error.HTTPError as exc:
+            final = exc.geturl() or url
+            if final == url or not _same_origin(final):
+                raise
+            url = final  # redirected within the API host: ask again with the token
+            continue
+        if not _same_origin(final):
+            raise urllib.error.URLError("redirected off the GitHub API host")
+        return json.loads(body)
+    raise urllib.error.URLError("too many redirects")
 
 
 def _repo_visible(token: str) -> bool:

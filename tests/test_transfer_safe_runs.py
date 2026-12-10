@@ -84,12 +84,14 @@ def test_the_gate_link_pattern_takes_any_owner_but_only_our_repository_name():
 class _Api(http.server.BaseHTTPRequestHandler):
     seen: list[tuple[str, str]] = []
     run: dict = {}
+    location = f"/repositories/{github_repos.SOURCE_ID}/actions/runs/123"
 
     def do_GET(self):  # noqa: N802 — http.server API
-        type(self).seen.append((self.path, self.headers.get("Authorization", "")))
+        host = (self.headers.get("Host") or "").split(":")[0]
+        type(self).seen.append((host + self.path, self.headers.get("Authorization", "")))
         if self.path.startswith("/repos/"):
             self.send_response(301)
-            self.send_header("Location", f"/repositories/{github_repos.SOURCE_ID}/actions/runs/123")
+            self.send_header("Location", type(self).location.replace("{port}", str(self.server.server_port)))
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -109,9 +111,10 @@ class _Api(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_the_gate_verifies_a_run_behind_the_transfer_redirect_with_its_token(monkeypatch):
+def _verify_behind_redirect(monkeypatch, location: str) -> tuple[str, str]:
     sha = "c" * 40
     _Api.seen = []
+    _Api.location = location
     _Api.run = {"id": 123, "repository": {"id": github_repos.SOURCE_ID, "full_name": ORG_SOURCE},
                 "path": gate.CI_WORKFLOW_PATH, "head_sha": sha, "head_branch": "main",
                 "event": "push", "status": "completed", "conclusion": "success"}
@@ -120,14 +123,32 @@ def test_the_gate_verifies_a_run_behind_the_transfer_redirect_with_its_token(mon
     thread.start()
     try:
         monkeypatch.setattr(gate, "API", f"http://127.0.0.1:{server.server_port}")
-        verdict, why = gate.verify_ci_run("123", sha, fetch_run=lambda run_id: gate.fetch_run(run_id, "test-token"))
+        return gate.verify_ci_run("123", sha, fetch_run=lambda run_id: gate.fetch_run(run_id, "test-token"))
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_gate_follows_a_redirect_off_the_api_host_never(monkeypatch):
+    verdict, why = _verify_behind_redirect(
+        monkeypatch, f"http://localhost:{{port}}/repositories/{github_repos.SOURCE_ID}/actions/runs/123")
+    assert verdict == gate.UNVERIFIED, why
+    # The token reached only the API host; the other host's answer was not used.
+    assert _Api.seen[0] == (f"127.0.0.1/repos/{gate.RELEASE_REPO}/actions/runs/123", "Bearer test-token")
+    off_host = [(where, auth) for where, auth in _Api.seen if not where.startswith("127.0.0.1/")]
+    assert off_host and all(auth == "" for _, auth in off_host), _Api.seen
+
+
+def test_the_gate_verifies_a_run_behind_the_transfer_redirect_with_its_token(monkeypatch):
+    verdict, why = _verify_behind_redirect(
+        monkeypatch, f"/repositories/{github_repos.SOURCE_ID}/actions/runs/123")
     assert (verdict, why) == (gate.VERIFIED, "")
-    assert [path for path, _ in _Api.seen] == [f"/repos/{gate.RELEASE_REPO}/actions/runs/123",
-                                                f"/repositories/{github_repos.SOURCE_ID}/actions/runs/123"]
-    assert all(auth == "Bearer test-token" for _, auth in _Api.seen)
+    moved = f"127.0.0.1/repositories/{github_repos.SOURCE_ID}/actions/runs/123"
+    # urllib follows the redirect without the token (the stub answers 401); the gate
+    # then asks the new address itself, with the token, on the same API host.
+    assert _Api.seen[0] == (f"127.0.0.1/repos/{gate.RELEASE_REPO}/actions/runs/123", "Bearer test-token")
+    assert _Api.seen[-1] == (moved, "Bearer test-token")
+    assert all(where.startswith("127.0.0.1/") for where, _ in _Api.seen)
 
 
 # ── Install ACL.command does no API check: accepted names only ──────────────

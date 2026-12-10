@@ -204,7 +204,9 @@ function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
             }
             $code = [int]$response.StatusCode
             if (@(301, 302, 307, 308) -contains $code) {
-                $next = [Uri]::new([Uri]$uri, [string]$response.Headers['Location'])
+                $location = [string]$response.Headers['Location']
+                if (!$location) { return @{ Code = $code; Body = $null } }
+                $next = [Uri]::new([Uri]$uri, $location)
                 if ($next.GetLeftPart('Authority') -ne $api) { return @{ Code = $code; Body = $null } }
                 $uri = $next.AbsoluteUri
                 continue
