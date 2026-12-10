@@ -49,9 +49,9 @@ def test_link_is_built_from_the_stored_record_once(config, monkeypatch):
     calls = []
     monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: calls.append(a) or dict(LINK))
     stale = _record()
-    done = limited_qa.create_tracking_link(RID, "Ecopetrol", "230")
+    done = limited_qa.create_tracking_link(RID, "AssetOne", "230")
     assert done["keitaro"]["name"] == (
-        "Facebook_DD_LATAM - Global - FacebookDoc533 - All Brands - ES - Ecopetrol - CL - All")
+        "Facebook_DD_LATAM - Global - FacebookDoc533 - All Brands - ES - AssetOne - CL - All")
     assert calls == [("1005", "LATAM", done["keitaro"]["name"],  # ACL-3111: the manager's Keitaro code
                       ["https://domain.com/a", "https://domain.com/b"], "Doc533", 230)]
     # опрос статуса, начатый раньше, не стирает ссылку, и повтор не создаёт вторую кампанию
@@ -70,7 +70,7 @@ def test_link_is_refused_before_anything_is_created(config, monkeypatch, changes
     monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: pytest.fail("must not create"))
     _record(**changes)
     with pytest.raises(keitaro.ValidationError, match=message):
-        limited_qa.create_tracking_link(RID, "Ecopetrol", 230)
+        limited_qa.create_tracking_link(RID, "AssetOne", 230)
 
 
 def test_unsaved_campaign_is_saved_later_not_created_twice(config, monkeypatch):
@@ -85,9 +85,9 @@ def test_unsaved_campaign_is_saved_later_not_created_twice(config, monkeypatch):
 
     monkeypatch.setattr(limited_qa, "save_request", broken)
     with pytest.raises(keitaro.KeitaroError, match="Campaign 2 was created .*AbCd1234"):
-        limited_qa.create_tracking_link(RID, "Ecopetrol", 230)
+        limited_qa.create_tracking_link(RID, "AssetOne", 230)
     monkeypatch.setattr(limited_qa, "save_request", real_save)
-    assert limited_qa.create_tracking_link(RID, "Ecopetrol", 230)["keitaro"]["campaign_id"] == 2
+    assert limited_qa.create_tracking_link(RID, "AssetOne", 230)["keitaro"]["campaign_id"] == 2
     assert len(calls) == 1 and limited_qa.get_request(RID)["keitaro"]["campaign_id"] == 2
 
 
@@ -99,7 +99,7 @@ def test_endpoints_report_errors_and_stay_closed_outside_dev(config, monkeypatch
     monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: dict(LINK))
     _record()
     url = f"/api/limited-qa/requests/{RID}/tracking-link"
-    reply = client.post(url, json={"brand": "Ecopetrol", "domain_id": 230})
+    reply = client.post(url, json={"brand": "AssetOne", "domain_id": 230})
     assert reply.status_code == 200 and reply.json()["keitaro"]["tracking_url"] == LINK["tracking_url"]
     assert client.post(url, json=[1]).status_code == 400
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
@@ -146,8 +146,10 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
             body = state["rows"][0]
         elif "/api/keitaro/domains" in url:
             body = {"domains": [{"id": 230, "name": "t.example"}]}
+        elif url.endswith("/asset-hint"):  # ACL-3147
+            body = {"asset": "AssetOne", "source": "landing", "candidates": ["AssetOne"]}
         elif url.endswith("/api/account-landings"):
-            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "Ecopetrol"}]}
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "AssetOne"}]}
         elif url == "http://acl.test/":
             return r.fulfill(content_type="text/html", body="<html></html>")
         r.fulfill(content_type="application/json", body=json.dumps(body))
@@ -178,11 +180,11 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         page.get_by_role("button", name="Generate").click()
         page.locator("[data-keitaro]").wait_for()
         page.wait_for_function("document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
-        assert page.locator("[data-keitaro-brand]").input_value() == "Ecopetrol"
+        assert page.locator("[data-keitaro-brand]").input_value() == "AssetOne"
         page.fill("[data-keitaro-domain]", "t.example")
         page.click("[data-keitaro-go]")
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert linked == [{"brand": "Ecopetrol", "domain_id": "230"}]
+        assert linked == [{"brand": "AssetOne", "domain_id": "230"}]
         assert not errors, errors
         browser.close()
 
@@ -214,8 +216,10 @@ def test_generate_panel_smooth_path_acl3073():
             body = {"requests": state["rows"]}
         elif "/api/keitaro/domains" in url:
             body = {"domains": [{"id": 230, "name": "t.example"}]}
+        elif url.endswith("/asset-hint"):  # ACL-3147
+            body = {"asset": "AssetOne", "source": "landing", "candidates": ["AssetOne"]}
         elif url.endswith("/api/account-landings"):
-            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "Ecopetrol"}]}
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "AssetOne"}]}
         elif url == "http://acl.test/":
             return r.fulfill(content_type="text/html", body="<html></html>")
         r.fulfill(content_type="application/json", body=json.dumps(body))
@@ -502,6 +506,13 @@ class Panel:
         self.fail = set()         # request ids whose status read answers 502
         self.posted = None        # answer to the send (POST)
         self.list_fail = None     # "502" or "abort": the list read fails
+        # ACL-3147: the Asset hint of the Keitaro step (default: the landing's asset)
+        self.hint = {"asset": "AssetOne", "source": "landing", "candidates": ["AssetOne"]}
+        self.hints = {}           # request id -> its own hint answer
+        self.hint_calls = []      # request ids of hint reads, in order
+        self.hint_fail = None     # 503/404 (JSON error), 500 (not JSON), "null", "notjson" (200) or "abort"
+        self.hold_hint = None     # predicate(rid) -> keep this hint answer for later
+        self.held_hints = []      # (route, rid)
 
     def route(self, r):
         url, method = r.request.url, r.request.method
@@ -510,6 +521,13 @@ class Panel:
             body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
         elif url.endswith("/tracking-link"):
             body = {**self.rows[0], "keitaro": {**LINK, "name": "Campaign name"}}
+        elif url.endswith("/asset-hint"):
+            rid = url.rsplit("/", 2)[1]
+            self.hint_calls.append(rid)
+            if self.hold_hint and self.hold_hint(rid):
+                self.held_hints.append((r, rid))
+                return
+            return self.answer_hint(r, rid)
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
             body = self.posted or self.rows[0]
         elif url.endswith("/api/limited-qa/requests"):
@@ -539,13 +557,27 @@ class Panel:
         elif "/api/keitaro/domains" in url:
             body = {"domains": [{"id": 230, "name": "t.example", "group": "Wolves", "own": True}]}
         elif "/api/account-landings" in url:
-            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "Ecopetrol"}]}
+            body = {"ok": True, "landings": [{"id": 1, "url": "https://lp.example/a", "asset": "AssetOne"}]}
         elif url == "http://acl.test/":
             return r.fulfill(content_type="text/html", body="<html></html>")
         r.fulfill(content_type="application/json", body=json.dumps(body))
 
     def count(self, rid=RID):
         return self.calls.count(rid)
+
+    def answer_hint(self, r, rid):
+        if self.hint_fail == "abort":
+            return r.abort()
+        if self.hint_fail == 500:
+            return r.fulfill(status=500, content_type="text/plain", body="Internal Server Error")
+        if self.hint_fail == "null":  # 200 with a JSON null body
+            return r.fulfill(content_type="application/json", body="null")
+        if self.hint_fail == "notjson":  # 200 with a body that is not JSON
+            return r.fulfill(content_type="text/html", body="<html>proxy page</html>")
+        if self.hint_fail:
+            return r.fulfill(status=self.hint_fail, content_type="application/json",
+                             body=json.dumps({"error": "Limited_QA is not available here."}))
+        r.fulfill(content_type="application/json", body=json.dumps(self.hints.get(rid, self.hint)))
 
 
 def _settle(page, js, tries=100):
