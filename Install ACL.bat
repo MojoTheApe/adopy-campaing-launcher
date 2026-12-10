@@ -126,6 +126,21 @@ function Invoke-AclGit([string]$Git, [string]$Target, [string[]]$GitArgs) {
 # before it still link valid CI runs.
 function Get-AclRepoName { 'MojoTheApe/adopy-campaing-launcher' }
 function Get-AclAcceptedRepos { @((Get-AclRepoName)) }
+# GitHub's id of the same repository; keep equal to SOURCE_ID in src/github_repos.py
+# (a test compares them). Unlike the name it survives a transfer (ACL-3191).
+function Get-AclRepoId { 1346243985 }
+function Get-AclApiBase { 'https://api.github.com' }
+
+# True for an API repository object that is this project: its id, or an accepted
+# name in any letter case. A name that merely ends like ours is not.
+function Test-AclSourceRepository($Repository) {
+    if (!$Repository) { return $false }
+    $id = $Repository.id
+    if (($id -is [int] -or $id -is [long]) -and [long]$id -eq (Get-AclRepoId)) { return $true }
+    $name = [string]$Repository.full_name
+    foreach ($accepted in (Get-AclAcceptedRepos)) { if ($name -and $name -ieq $accepted) { return $true } }
+    return $false
+}
 
 # True when an existing install's origin is this project under an accepted name.
 function Test-AclOrigin([string]$Remote) {
@@ -168,17 +183,43 @@ function Get-AclGitHubToken([string]$Git, [string]$Target) {
 function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
     # @{ Code = HTTP status (0 = unreachable); Body = parsed JSON on 200 }.
     # Only the status leaves this function: never the request or its token.
+    # ACL-3191: after a transfer GitHub answers the old path with a redirect, and
+    # PowerShell 5.1 drops the Authorization header when it follows one. Redirects
+    # are therefore followed here, only within the API host, with the token.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    try {
-        $body = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Uri "https://api.github.com/repos/$(Get-AclRepoName)$Path" -Headers @{
-            Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'
-            'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'acl-installer' }
-        return @{ Code = 200; Body = $body }
-    } catch {
-        $code = 0
-        if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-        return @{ Code = $code; Body = $null }
+    $api = ([Uri](Get-AclApiBase)).GetLeftPart('Authority')
+    $uri = "$api/repos/$(Get-AclRepoName)$Path"
+    for ($hop = 0; $hop -lt 4; $hop++) {
+        $response = $null
+        try {
+            $request = [Net.HttpWebRequest]::Create($uri)
+            $request.AllowAutoRedirect = $false
+            $request.Timeout = 20000; $request.ReadWriteTimeout = 20000
+            $request.Accept = 'application/vnd.github+json'; $request.UserAgent = 'acl-installer'
+            $request.Headers['Authorization'] = "Bearer $Token"
+            $request.Headers['X-GitHub-Api-Version'] = '2022-11-28'
+            try { $response = $request.GetResponse() } catch [Net.WebException] {
+                $response = $_.Exception.Response
+                if (!$response) { return @{ Code = 0; Body = $null } }
+            }
+            $code = [int]$response.StatusCode
+            if (@(301, 302, 307, 308) -contains $code) {
+                $next = [Uri]::new([Uri]$uri, [string]$response.Headers['Location'])
+                if ($next.GetLeftPart('Authority') -ne $api) { return @{ Code = $code; Body = $null } }
+                $uri = $next.AbsoluteUri
+                continue
+            }
+            if ($code -ne 200) { return @{ Code = $code; Body = $null } }
+            $reader = New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            return @{ Code = 200; Body = ($text | ConvertFrom-Json) }
+        } catch {
+            return @{ Code = 0; Body = $null }
+        } finally {
+            if ($response) { $response.Close() }
+        }
     }
+    return @{ Code = 0; Body = $null }
 }
 
 function Test-AclCiRun($Run, [string]$RunId, [string]$Sha) {
@@ -186,7 +227,7 @@ function Test-AclCiRun($Run, [string]$RunId, [string]$Sha) {
     # the exact tagged commit, completed with success.
     if (!$Run) { return 'no API answer' }
     if ([string]$Run.id -cne $RunId) { return 'is not the linked run' }
-    if ([string]$Run.repository.full_name -ne (Get-AclRepoName)) { return 'belongs to another repository' }
+    if (!(Test-AclSourceRepository $Run.repository)) { return 'belongs to another repository' }
     if ([string]$Run.path -cne '.github/workflows/ci.yml') { return 'is not the CI workflow' }
     if ([string]$Run.head_sha -cne $Sha) { return 'was not run on the tagged commit' }
     if ([string]$Run.head_branch -cne 'main') { return 'did not run on main' }
@@ -209,7 +250,7 @@ function Get-AclCiVerdict([string]$Git, [string]$Target, [string]$RunId, [string
     if ($run.Code -eq 404) {
         # A missing run is a made-up link only if the same token sees the repository.
         $repo = Invoke-AclGitHubApi $token ''
-        if ($repo.Code -eq 200 -and [string]$repo.Body.full_name -eq (Get-AclRepoName)) {
+        if ($repo.Code -eq 200 -and (Test-AclSourceRepository $repo.Body)) {
             return @{ Verdict = 'rejected'; Why = 'does not exist in the repository (not a real run)' }
         }
     }
@@ -241,7 +282,9 @@ function Get-AclRelease([string]$Git, [string]$Target, [bool]$FreshInstall) {
     }
     $enforce = $AclGateEnforce -or (([string]$env:ACL_UPDATE_GATE).Trim() -eq 'enforce')
     $problems = @()
-    $runLink = 'https://github\.com/(?:' + ((Get-AclAcceptedRepos | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')/actions/runs/(\d+)\b'
+    # ACL-3191 (G1): any owner, our repository name; the API answer decides whose run it is.
+    $repoNames = @(Get-AclAcceptedRepos | ForEach-Object { [regex]::Escape(($_ -split '/', 2)[1]) } | Select-Object -Unique)
+    $runLink = 'https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]*/(?:' + ($repoNames -join '|') + ')/actions/runs/(\d+)\b'
     $tags = (Invoke-AclGit $Git $Target @('tag', '--merged', $mainSha, '--list', 'acl-release-*', '--sort=-*committerdate')) -split "`n"
     foreach ($tag in $tags) {
         $tag = $tag.Trim()

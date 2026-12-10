@@ -87,6 +87,7 @@ try {
         return [pscustomobject]$run
     }
     $realTokenLookup = ${function:Get-AclGitHubToken}
+    $realApi = ${function:Invoke-AclGitHubApi}
     function Get-AclGitHubToken { 'test-token' }
     function Invoke-AclGitHubApi { throw 'scenario must define the API' }
 
@@ -109,22 +110,35 @@ try {
         Assert ($release.Sha -eq $sha) 'Annotated release must select its exact commit'
         Assert ($release.Run -eq '123' -and !$release.Unverified) 'Release must name the verified run' }
 
-    # ACL-3138: after a rename, a tag that links a run under the previous name still
-    # verifies; an owner whose name merely ends the same never reaches the API.
+    # ACL-3138 / ACL-3191 (G1): a tag that links a run under any owner of our
+    # repository name reaches the API, and the API answer decides: our repository id,
+    # or an accepted name. Another repository name never reaches the API.
     $previousName = 'OldOwnerExample/adopy-campaing-launcher'
+    $orgName = 'NewOrgExample/adopy-campaing-launcher'
+    foreach ($owner in @('OldOwnerExample', 'NewOrgExample', "x$((Get-AclRepoName).Split('/')[0])")) {
+        & $git -C $temp tag -d acl-release-test | Out-Null
+        & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success https://github.com/$owner/adopy-campaing-launcher/actions/runs/123"
+        # The moved repository: GitHub answers the new name and the same id.
+        & { function Invoke-AclGitHubApi { @{ Code = 200; Body = (New-FakeRun @{ repository = [pscustomobject]@{ id = 1346243985; full_name = $orgName } }) } }
+            $release = Get-AclRelease $git $temp $true
+            Assert ($release.Sha -eq $sha -and $release.Run -eq '123' -and !$release.Unverified) "A run of our moved repository must verify ($owner)" }
+        # Another repository with the same name: rejected, in every mode.
+        & { function Invoke-AclGitHubApi { @{ Code = 200; Body = (New-FakeRun @{ repository = [pscustomobject]@{ id = 999; full_name = "$owner/adopy-campaing-launcher" } }) } }
+            Expect-Failure { Get-AclRelease $git $temp $true } 'another repository' }
+    }
     & $git -C $temp tag -d acl-release-test | Out-Null
     & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success https://github.com/$previousName/actions/runs/123"
-    & { function Invoke-AclGitHubApi { throw 'a previous name is not accepted before a rename' }
-        Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
     & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
         function Invoke-AclGitHubApi { @{ Code = 200; Body = (New-FakeRun @{}) } }
         $release = Get-AclRelease $git $temp $true
         Assert ($release.Sha -eq $sha -and $release.Run -eq '123') 'A previous-name run link must verify after a rename' }
-    & $git -C $temp tag -d acl-release-test | Out-Null
-    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success https://github.com/x$(Get-AclRepoName)/actions/runs/123"
-    & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
-        function Invoke-AclGitHubApi { throw 'another repository must not reach the API' }
-        Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
+    foreach ($link in @("https://github.com/$(Get-AclRepoName)-fork/actions/runs/123", 'https://github.com/OldOwnerExample/another-repository/actions/runs/123')) {
+        & $git -C $temp tag -d acl-release-test | Out-Null
+        & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success $link"
+        & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
+            function Invoke-AclGitHubApi { throw 'another repository name must not reach the API' }
+            Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
+    }
     # With two accepted names the run link stays one group under https://github.com/:
     # a current-name link still yields its run id, a previous name on another host
     # never reaches the API (R1210A T1).
@@ -173,6 +187,86 @@ try {
     & { function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
             if ($Path) { @{ Code = 404 } } else { @{ Code = 200; Body = [pscustomobject]@{ full_name = 'MojoTheApe/adopy-campaing-launcher' } } } }
         Expect-Failure { Get-AclRelease $git $temp $true } 'not a real run' }
+    # ACL-3191: the visibility check uses the same rule: our id under the new name.
+    & { function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
+            if ($Path) { @{ Code = 404 } } else { @{ Code = 200; Body = [pscustomobject]@{ id = 1346243985; full_name = 'NewOrgExample/adopy-campaing-launcher' } } } }
+        Expect-Failure { Get-AclRelease $git $temp $true } 'not a real run' }
+    & { function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
+            if ($Path) { @{ Code = 404 } } else { @{ Code = 200; Body = [pscustomobject]@{ id = 999; full_name = 'NewOrgExample/adopy-campaing-launcher' } } } }
+        $release = Get-AclRelease $git $temp $true 3>$null
+        Assert ($release.Unverified -match 'HTTP 404') 'another visible repository must not turn a 404 into a rejection' }
+
+    # ACL-3191: the repository rule itself. The API's id is a number; a string or a
+    # name that merely ends like ours is not ours.
+    foreach ($case in @(
+            @{ Repo = [pscustomobject]@{ id = 1346243985; full_name = 'NewOrgExample/adopy-campaing-launcher' }; Ours = $true },
+            @{ Repo = [pscustomobject]@{ full_name = (Get-AclRepoName).ToUpper() }; Ours = $true },
+            @{ Repo = [pscustomobject]@{ id = 999; full_name = 'NewOrgExample/adopy-campaing-launcher' }; Ours = $false },
+            @{ Repo = [pscustomobject]@{ id = '1346243985'; full_name = 'NewOrgExample/adopy-campaing-launcher' }; Ours = $false },
+            @{ Repo = [pscustomobject]@{ full_name = "x$(Get-AclRepoName)" }; Ours = $false },
+            @{ Repo = $null; Ours = $false })) {
+        Assert ((Test-AclSourceRepository $case.Repo) -eq $case.Ours) "repository rule: $($case.Repo | ConvertTo-Json -Compress)"
+    }
+
+    # ACL-3191 (G4): after a transfer the run lookup is answered with a 301. PowerShell
+    # 5.1 drops the token when it follows one itself, so the installer follows it with
+    # the token, and only within the API host. A local stub plays the API.
+    function Start-AclApiStub([string]$Redirect) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $port = $listener.LocalEndpoint.Port
+        $runJson = (New-FakeRun @{ repository = [pscustomobject]@{ id = 1346243985; full_name = 'NewOrgExample/adopy-campaing-launcher' } }) | ConvertTo-Json -Compress -Depth 4
+        $shell = [PowerShell]::Create()
+        $null = $shell.AddScript({
+            param($listener, $port, $runJson, $redirect)
+            $seen = @()
+            $listener.Server.ReceiveTimeout = 15000
+            for ($i = 0; $i -lt 2; $i++) {
+                $wait = $listener.BeginAcceptTcpClient($null, $null)
+                if (!$wait.AsyncWaitHandle.WaitOne(15000)) { break }
+                $client = $listener.EndAcceptTcpClient($wait)
+                $stream = $client.GetStream()
+                $reader = New-Object IO.StreamReader($stream)
+                $lines = @()
+                while (($line = $reader.ReadLine())) { $lines += $line }
+                $auth = [bool]($lines | Where-Object { $_ -ceq 'Authorization: Bearer test-token' })
+                $seen += "$($lines[0]) auth=$auth"
+                if ($lines[0] -match '^GET /repos/') {
+                    $location = $redirect.Replace('{port}', [string]$port)
+                    $resp = "HTTP/1.1 301 Moved Permanently`r`nLocation: $location`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+                } elseif ($auth) {
+                    $resp = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($runJson.Length)`r`nConnection: close`r`n`r`n$runJson"
+                } else {
+                    $resp = "HTTP/1.1 401 Unauthorized`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+                }
+                $bytes = [Text.Encoding]::ASCII.GetBytes($resp)
+                $stream.Write($bytes, 0, $bytes.Length); $stream.Flush(); $client.Close()
+            }
+            $listener.Stop()
+            $seen
+        }).AddArgument($listener).AddArgument($port).AddArgument($runJson).AddArgument($Redirect)
+        return @{ Port = $port; Shell = $shell; Async = $shell.BeginInvoke() }
+    }
+    function Stop-AclApiStub($Stub) {
+        try { return @($Stub.Shell.EndInvoke($Stub.Async)) } finally { $Stub.Shell.Dispose() }
+    }
+    $stub = Start-AclApiStub 'http://127.0.0.1:{port}/repositories/1346243985/actions/runs/123'
+    try {
+        & { ${function:Invoke-AclGitHubApi} = $realApi
+            function Get-AclApiBase { "http://127.0.0.1:$($stub.Port)" }
+            $release = Get-AclRelease $git $temp $true
+            Assert ($release.Sha -eq $sha -and $release.Run -eq '123' -and !$release.Unverified) "A redirected run lookup must verify with the token: $($release.Unverified)" }
+    } finally { $seen = Stop-AclApiStub $stub }
+    Assert ($seen.Count -eq 2 -and $seen[0] -like 'GET /repos/*/actions/runs/123 * auth=True' -and $seen[1] -like 'GET /repositories/1346243985/actions/runs/123 * auth=True') "stub saw: $($seen -join ' / ')"
+    # A redirect to another host is not followed: the token never leaves the API host.
+    $stub = Start-AclApiStub 'http://localhost:{port}/repositories/1346243985/actions/runs/123'
+    try {
+        & { ${function:Invoke-AclGitHubApi} = $realApi
+            function Get-AclApiBase { "http://127.0.0.1:$($stub.Port)" }
+            $release = Get-AclRelease $git $temp $true 3>$null
+            Assert ($release.Unverified -match 'HTTP 301') "A redirect off the API host must stay unverified: $($release.Unverified)" }
+    } finally { $seen = Stop-AclApiStub $stub }
+    Assert ($seen.Count -eq 1) "the token must not follow a redirect to another host: $($seen -join ' / ')"
 
     # Nothing to verify with: warn falls back to the tag text, enforce refuses.
     $unverifiable = @(

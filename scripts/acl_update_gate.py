@@ -79,9 +79,13 @@ UNVERIFIED_NOTE = "CI not verified"
 # именем (ACL-3138: теги до переименования ссылаются на старое имя, а прогоны
 # переехавшего репозитория API отдаёт под новым): ссылка на чужой — не
 # доказательство, её даже не спрашиваем у API.
+# ACL-3191 (G1): владелец в ссылке любой, имя репозитория — наше. После переноса
+# теги ссылаются на прогоны под новым владельцем, которого клон без перехода ещё
+# не знает; чей это прогон, решает ответ API — по id репозитория или принятому имени.
 def _run_link() -> re.Pattern[str]:
-    names = "|".join(re.escape(name) for name in github_repos.accepted_sources())
-    return re.compile(r"https://github\.com/(?:" + names + r")/actions/runs/(\d+)\b", re.IGNORECASE)
+    names = "|".join(re.escape(name) for name in github_repos.source_repo_names())
+    return re.compile(r"https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]*/(?:" + names
+                      + r")/actions/runs/(\d+)\b", re.IGNORECASE)
 
 
 _ANY_RUN_LINK = re.compile(r"github\.com/[^\s/]+/[^\s/]+/actions/runs/\d+", re.IGNORECASE)
@@ -221,7 +225,8 @@ def _repo_visible(token: str) -> bool:
         repo = _api_get(f"/repos/{RELEASE_REPO}", token)
     except (urllib.error.URLError, OSError, ValueError):
         return False
-    return isinstance(repo, dict) and str(repo.get("full_name", "")).lower() == RELEASE_REPO.lower()
+    # ACL-3191: тот же признак «наш», что и у прогона: id или принятое имя.
+    return github_repos.is_source(repo)
 
 
 def fetch_run(run_id: str, token: str | None = None) -> dict[str, Any]:
@@ -249,11 +254,10 @@ def fetch_run(run_id: str, token: str | None = None) -> dict[str, Any]:
 
 def ci_run_problem(run: dict[str, Any], run_id: str, sha: str) -> str:
     """Why this run does not prove the release, or "" when it does."""
-    repository = run.get("repository") if isinstance(run.get("repository"), dict) else {}
     checks = [
         (str(run.get("id", "")) == str(run_id), "is not the run the tag links to"),
-        (str(repository.get("full_name", "")).lower() == RELEASE_REPO.lower(),
-         f"does not belong to {RELEASE_REPO}"),
+        # ACL-3191: по id репозитория (не меняется при переносе) или принятому имени.
+        (github_repos.is_source(run.get("repository")), "does not belong to the ACL source repository"),
         (run.get("path") == CI_WORKFLOW_PATH, f"is not the {CI_WORKFLOW_PATH} workflow"),
         (bool(_SHA.fullmatch(sha)) and run.get("head_sha") == sha, "was not run on the tagged commit"),
         (run.get("head_branch") == CI_BRANCH, f"did not run on {CI_BRANCH}"),
