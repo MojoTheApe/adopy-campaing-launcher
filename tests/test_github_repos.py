@@ -105,6 +105,34 @@ def test_board_url_defaults_to_the_source_and_keeps_its_override(monkeypatch):
         importlib.reload(acl_board)
 
 
+@pytest.mark.parametrize("script,name", [
+    ("acl_complete_delivery.py", "REPOSITORY"),
+    ("acl_release_check.py", "_REPO"), ("acl_update_gate.py", "RELEASE_REPO"), ("acl_board.py", "REPO_URL"),
+])
+def test_scripts_find_the_module_when_run_directly(tmp_path, script, name):
+    # Workflows run `python scripts/<x>.py`: only the scripts dir is on sys.path,
+    # not the repository root. The script's own path setup must find src/.
+    path = ROOT / "scripts" / script
+    probe = (f"import runpy, sys\nsys.path[:] = [p for p in sys.path if p not in ('', {str(ROOT)!r})]\n"
+             f"sys.path.insert(0, {str(path.parent)!r})\n"
+             f"print(runpy.run_path({str(path)!r}, run_name='probe')[{name!r}])\n")
+    env = {k: v for k, v in __import__("os").environ.items() if k not in ("PYTHONPATH", "ACL_REPO_URL")}
+    result = subprocess.run([sys.executable, "-s", "-c", probe], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith(github_repos.SOURCE)
+
+
+def test_process_settings_name_the_same_source():
+    # Read by the tracker CI gate and delivery: PR B must change them together.
+    import json
+
+    config = json.loads((ROOT / "tracker/config.json").read_text(encoding="utf-8"))
+    delivery = json.loads((ROOT / "delivery.json").read_text(encoding="utf-8"))
+    assert config["project"]["repository"] == github_repos.SOURCE
+    assert delivery["project"]["repository"] == "https://github.com/" + github_repos.SOURCE
+
+
 @pytest.mark.parametrize("setting,expected", [
     ("", TODAY["LIBRARY"]), ("   ", TODAY["LIBRARY"]), ("TeamExample/lib", "TeamExample/lib")])
 def test_library_setting_keeps_its_precedence(monkeypatch, setting, expected):
@@ -139,6 +167,7 @@ def _remote_for(checkout: Path, url: str) -> str:
 @pytest.mark.parametrize("form", [
     "https://github.com/{}", "https://github.com/{}.git", "https://github.com/{}/",
     "git@github.com:{}", "git@github.com:{}.git", "ssh://git@github.com/{}.git",
+    "https://someone@github.com/{}.git", "ssh://git@ssh.github.com:443/{}.git", "ssh://git@github.com:22/{}",
 ])
 def test_current_and_previous_names_are_the_project_remote(renamed, checkout, name, form):
     assert _remote_for(checkout, form.format(name)) == "work"
@@ -154,6 +183,8 @@ def test_the_remote_match_ignores_case(checkout):
     "git@github.com:x" + TODAY["SOURCE"] + ".git",
     "https://git.example.com/" + TODAY["SOURCE"] + ".git",  # not GitHub
     "https://github.com/" + TODAY["SOURCE"] + "-fork.git",
+    "https://someone@git.example.com/" + TODAY["SOURCE"] + ".git",
+    "https://github.com.example.com/" + TODAY["SOURCE"] + ".git",
     "https://github.com/ThirdOwnerExample/adopy-campaing-launcher.git",
 ])
 def test_other_repositories_are_not_the_project_remote(renamed, checkout, url):
@@ -338,7 +369,7 @@ def test_install_command_origin_accepts_current_and_previous_names(remote):
 @pytest.mark.parametrize("previous,expected", [
     ("", f"({TODAY['SOURCE']})"),
     (PREVIOUS, f"({TODAY['SOURCE']}|{PREVIOUS})"),
-    ("Old.Owner/a.b", f"({TODAY['SOURCE']}|Old" + "\\" + ".Owner/a" + "\\" + ".b)"),
+    ("Old.Owner/a.b", f"({TODAY['SOURCE']}|Old" + "\\" + ".Owner/a" + "\\" + ".b)"),  # linux-ok: ERE escapes
 ])
 def test_install_command_run_link_pattern_covers_accepted_names(previous, expected):
     script = _command_names(previous) + 'printf "%s" "$ACCEPTED_REPOS_RE"\n'
@@ -393,6 +424,8 @@ ROOT_LAUNCHERS = re.compile(
 # Files allowed to name a repository, each with its reason.
 ALLOWED = {
     "src/github_repos.py": "the config point itself",
+    "scripts/acl_adoption.py": "copied and run without src/ by tests; bound to SOURCE above",
+    "scripts/acl_ci_minutes.py": "standalone adapter (privacy boundary); bound to SOURCE above",
     "Install ACL.bat": "standalone bootstrap; literal bound by the tests above",
     "Install ACL.command": "standalone bootstrap; literal bound by the tests above",
     "deploy/acl-hub/src/auth.js": "Cloudflare worker default; bound to LIBRARY above",
@@ -441,7 +474,7 @@ def test_every_allowlisted_file_still_names_a_repository():
     assert stale == []
 
 
-@pytest.mark.parametrize("path", ["src/web/x.py", "scripts/acl_x.py", "packaging/windows/x.ps1",
+@pytest.mark.parametrize("path", ["src/web/x.py", "scripts/acl_x.py", "packaging/windows/x.ps1",  # linux-ok: path data
                                   ".github/workflows/x.yml", "deploy/acl-hub/src/x.js", "install_acl.sh"])
 def test_the_guard_catches_a_new_literal(path):
     files = {**_tracked(), path: 'REPO = "SomeOwner/acl-releases"\n'}

@@ -6,14 +6,11 @@ This adapter retains ACL's CLI, privacy boundary and orchestration names only.
 from pathlib import Path
 import hashlib
 import importlib.util
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-from src import github_repos  # noqa: E402  (ACL-3138: repo names in one place)
-
-DEFAULT_REPO = github_repos.SOURCE
+# Standalone adapter (privacy boundary: runs without src/ or the private engine),
+# so the name stays a literal; tests/test_github_repos.py keeps it equal to github_repos.SOURCE.
+DEFAULT_REPO = "MojoTheApe/adopy-campaing-launcher"
 OVERHEAD = {"Classify and check project tooling", "ACL verification", "Process instructions",
             "Verify build inputs", "descriptor", "tracker-link", "Installer verification"}
 _PROVIDER = ROOT / ".workflow/tools/tracker_ci_accounting.py"

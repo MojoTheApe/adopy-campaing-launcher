@@ -135,6 +135,7 @@ try {
         Assert (Test-AclOrigin $url) "Own origin refused: $url"
     }
     foreach ($url in @("https://github.com/$previousName.git", "https://github.com/x$(Get-AclRepoName).git",
+                       "https://github.com/$(Get-AclRepoName)-fork.git", "https://evil.example/https://github.com/$(Get-AclRepoName).git",
                        "git@github.com:x$(Get-AclRepoName)", "https://git.example.com/$(Get-AclRepoName).git")) {
         Assert (!(Test-AclOrigin $url)) "Foreign origin accepted: $url"
     }

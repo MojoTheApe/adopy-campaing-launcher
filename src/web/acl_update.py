@@ -142,13 +142,16 @@ def _project_remote() -> str:
     """Remote, который смотрит в репозиторий проекта, или "".
 
     Только точное имя: текущее или прежнее (после переименования, ACL-3138),
-    в формах https://github.com/<имя>, git@github.com:<имя> и
-    ssh://git@github.com/<имя> (с .git и / на конце или без). Чужой владелец с
-    тем же окончанием имени не подходит.
+    в формах https://[учётка@]github.com/<имя>, git@github.com:<имя> и
+    ssh://git@[ssh.]github.com[:порт]/<имя> (с .git и / на конце или без).
+    Чужой владелец с тем же окончанием имени и чужой хост не подходят; алиас
+    хоста из ~/.ssh/config (git@github-work:…) тоже не узнаётся — значок тогда
+    просто не подтягивает теги, как с любым посторонним remote.
     """
     names = "|".join(re.escape(name) for name in github_repos.accepted_sources())
     project = re.compile(
-        rf"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(?:{names})(?:\.git)?/?",
+        r"(?:https://(?:[^@/\s]+@)?github\.com/|git@github\.com:|ssh://git@(?:ssh\.)?github\.com(?::\d+)?/)"
+        rf"(?:{names})(?:\.git)?/?",
         re.IGNORECASE)
     for line in _git_out("remote", "-v").splitlines():
         parts = line.split()

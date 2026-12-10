@@ -9,11 +9,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-from src import github_repos  # noqa: E402  (ACL-3138: repo names in one place)
-
-REPOSITORY = github_repos.SOURCE
+# Standalone: copied and run without src/ (tests/test_master_adoption.py), so the
+# name stays a literal; tests/test_github_repos.py keeps it equal to github_repos.SOURCE.
+REPOSITORY = 'MojoTheApe/adopy-campaing-launcher'
 # These commands cannot change Issues, queue state, labels or delivery receipts.
 READ_ONLY_TRACKER = {'guide', 'check-pr', 'check-merge'}
 ACTIVATION_EVIDENCE = ('open_prs', 'historical_completion', 'branch_transition',
