@@ -1,5 +1,30 @@
 # System history
 
+## ACL-3138 — Repository names live in one place — 2026-12-10
+
+No visible change for installs. The GitHub repository names (source, releases, team library) now come from one
+setting, `src/github_repos.py`, ahead of the move to the company organization. After a rename, the source
+installers (`Install ACL.bat`, `Install ACL.command`), the update gate and the release badge still accept the
+previous name, so existing installs keep updating. A test fails on any new hard-coded repository name.
+One deliberate narrowing for developer clones: the release badge now recognises the project remote by its exact
+name (`https://github.com/…`, `git@github.com:…`, `ssh://git@github.com/…`), so an ssh host alias
+(`git@github-work:…`), `http://` or `git://` remote is no longer recognised; the badge then simply does not fetch
+release tags.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2138).
+
+## ACL-3152 — Builder drawer keeps the chosen country after «+ Account» — 2026-12-09
+
+After «+ Account in selected country» (or a country row's «+ Account» in the drawer tree) connected an
+account and the page reloaded, the drawer foot came back on the country of the page that was open (the
+one in the address bar) instead of the country the buyer had chosen. The load-time restore of the view
+from the URL was taken for a navigation. Now the foot keeps the chosen country with the new account
+selected; a later click in the sidebar or a hash change still moves it. The main view does not change.
+A «+ Account» that connected nothing, or that the buyer left by going to another page, does not hold
+the foot after a reload.
+If the one new account turned out to be linked to another country, the foot says «<account>» was added to
+<country>, not <chosen country>. Template-only change; no server restart, no Meta call.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2152).
+
 ## ACL-3150 — Duplicated cards are highlighted until their first edit — 2026-12-09
 
 Builder: a just-duplicated ad, ad set or campaign is tinted until its first edit. A copy drops its " copy N"
