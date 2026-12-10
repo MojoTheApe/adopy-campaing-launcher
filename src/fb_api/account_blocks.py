@@ -221,7 +221,7 @@ def note_stop(key: str, label: str, stop: Any, action: str = "", *, replacement_
             with _LOCK:
                 _TIMED_META[key] = (action, str(label or ""), time.monotonic())
             _event("profile_block_set", kind=kind, code=getattr(stop, "code", None), action=action, timed=True,
-                   page_seen=bool(getattr(stop, "page_seen", False)))
+                   page_seen=bool(getattr(stop, "page_seen", False)), signal=_signal_of(stop))
         return False
     with _LOCK:
         holds = _load()
@@ -236,13 +236,22 @@ def note_stop(key: str, label: str, stop: Any, action: str = "", *, replacement_
             holds[key]["page"] = page
         if title:
             holds[key]["title"] = title
+        # ACL-3106: what the stop was seen on; the same stop found again keeps the first signal it had.
+        signal = (old.get("signal") if again else "") or _signal_of(stop)
+        if signal:
+            holds[key]["signal"] = signal
         if again:
             holds[key]["seen"] = now
         if not _save(holds):
             return False        # fail open: the caller keeps its timer
     _event("profile_block_set", kind=kind, code=_code_of(stop), action=action, timed=False,
-           page_seen=bool(getattr(stop, "page_seen", False)))
+           page_seen=bool(getattr(stop, "page_seen", False)), signal=signal)
     return True
+
+
+def _signal_of(stop: Any) -> str:
+    """ACL-3106: the stop's own sanitized signal (`graph.stop_signal` / "Graph <code>/<sub>"), bounded."""
+    return str(getattr(stop, "signal", "") or "")[:80]
 
 
 def is_person_lock(held: dict[str, Any] | None) -> bool:
@@ -255,32 +264,38 @@ def _clean_title(title: str) -> str:
     return " ".join(str(title or "").split())[:200]
 
 
-def note_person_lock(key: str, label: str, action: str = "", *, page: str = "", title: str = "") -> bool:
+def note_person_lock(key: str, label: str, action: str = "", *, page: str = "", title: str = "",
+                     signal: str = "") -> bool:
     """Record a person-level Facebook lock (no Graph code). Keeps the original `at` of a hold that already exists.
 
     `page="login"`: the tab is on the Facebook login page (the profile is logged out). `title`: Meta's page title.
     Returns True when a new hold was written. Nothing here talks to Meta; only a person's Retry clears it.
+    ACL-3106: `signal` is the sanitized address (`graph.stop_signal`) the lock was seen on.
     """
     if not key:
         return False
     title = _clean_title(title)
     if is_held(key):
-        _touch_seen(key, title)
+        _touch_seen(key, title, signal)
         return False
     from src.fb_api.graph import Checkpoint
 
     text = "the profile is logged out of Facebook" if page == "login" else "the profile is on a Facebook checkpoint"
-    return note_stop(key, label, Checkpoint(text), action or current_action(), page=page, title=title)
+    return note_stop(key, label, Checkpoint(text, signal=signal), action or current_action(), page=page, title=title)
 
 
-def _touch_seen(key: str, title: str = "") -> None:
-    """The time the lock was last seen (read time of the refusal); the first date `at` stays."""
+def _touch_seen(key: str, title: str = "", signal: str = "") -> None:
+    """The time the lock was last seen (read time of the refusal); the first date `at` stays.
+
+    ACL-3106: a checkpoint hold without a signal (an older build wrote it) takes the one seen now; one it has stays."""
     with _LOCK:
         holds = _load()
         if key in holds:
             holds[key]["seen"] = time.time()
             if title and holds[key].get("kind") == "checkpoint":
                 holds[key]["title"] = title
+            if signal and holds[key].get("kind") == "checkpoint" and not holds[key].get("signal"):
+                holds[key]["signal"] = str(signal)[:80]
             _save(holds)
 
 
@@ -288,10 +303,13 @@ def note_tab_url(key: str, label: str, url: str, action: str = "", title: str = 
     """ACL-2653: a profile tab on facebook.com/checkpoint/... is a Facebook lock: record the hold (once) and say so.
 
     ACL-2841: the login/recover page counts too (the profile is logged out); `title` is the tab title, Meta's own text.
-    No Graph call, only the address. True when the address is a lock."""
+    No Graph call, only the address. True when the address is a lock.
+    ACL-3106: a lock is read by host and first path segment (`graph.classify_stop_url`); a settings or verification
+    page (Accounts Center two-factor, a 2FA setup page) is not one. Such a page that an older build read as a lock is
+    only noted in telemetry (`profile_lock_ignored`). The hold keeps the sanitized address as its `signal`."""
     import urllib.parse
 
-    from src.fb_api.graph import classify_stop_url
+    from src.fb_api import graph
 
     try:
         parts = urllib.parse.urlsplit(url or "")
@@ -300,11 +318,14 @@ def note_tab_url(key: str, label: str, url: str, action: str = "", title: str = 
     host = (parts.hostname or "").lower()
     if not (host == "facebook.com" or host.endswith(".facebook.com")):
         return False
-    where = classify_stop_url(parts.path)
+    where = graph.classify_stop_url(parts.path, host)
     if where not in ("checkpoint", "login"):
+        if graph._legacy_stop_kind(parts.path) == "checkpoint":  # noqa: SLF001 - telemetry of the narrowed rule
+            _event("profile_lock_ignored", signal=graph.stop_signal(url))
         return False
     _LOCK_SEEN.set(key)
-    note_person_lock(key, label, action, page="login" if where == "login" else "", title=title)    # keeps the `at` of an existing hold
+    note_person_lock(key, label, action, page="login" if where == "login" else "", title=title,
+                     signal=graph.stop_signal(url))    # keeps the `at` of an existing hold
     return True
 
 
@@ -429,12 +450,14 @@ def forget_timed(key: str) -> None:
 
 # ───────────────────────── texts ─────────────────────────
 
-def _reason(kind: str, label: str, action: str, code: int | None, same_profile: bool) -> str:
+def _reason(kind: str, label: str, action: str, code: int | None, same_profile: bool, signal: str = "") -> str:
     who = f"{label} (same profile)" if same_profile else (label or "the profile")
     if kind == "checkpoint" and code == AUTH_REQUIRED_CODE:
         return "Meta asks to confirm this account (security check)."
     if kind == "checkpoint":
-        return f"Facebook security check on {who}, found during {action}."
+        # ACL-3106: the signal that set the hold (a page address or a Graph answer); old holds have none.
+        return (f"Facebook security check on {who}, found during {action} ({signal})." if signal
+                else f"Facebook security check on {who}, found during {action}.")
     if kind == "logged_out":
         return f"{who} is logged out of Facebook, found during {action}."
     if kind == "policy_block":
@@ -488,11 +511,13 @@ def _suffix(verb: str) -> str:
 
 
 def describe(kind: str, label: str, action: str, code: int | None = None, *, same_profile: bool = False,
-             left_s: float = 0.0, replaceable: bool = False) -> tuple[str, str]:
-    """`(reason line, next step)` for one stop. `kind` may be `token_expired` for a token-only logout."""
+             left_s: float = 0.0, replaceable: bool = False, signal: str = "") -> tuple[str, str]:
+    """`(reason line, next step)` for one stop. `kind` may be `token_expired` for a token-only logout.
+
+    ACL-3106: `signal` (the hold's `signal`) is named only by a Facebook security-check sentence."""
     mins = int(left_s // 60) + 1 if left_s and left_s != float("inf") else 0
     step_kind = "rate_limited" if kind == "token_expired" else kind
-    return (_reason(kind, label, action, code, same_profile),
+    return (_reason(kind, label, action, code, same_profile, str(signal or "")),
             _next_step(step_kind, code, mins=mins, replaceable=replaceable))
 
 
@@ -510,7 +535,8 @@ def refusal(key: str, label: str, verb: str = "", *, timed: tuple[float, str] | 
         return f"{LOGIN_REASON} {LOGIN_NEXT}", ACCOUNT_BLOCKED_CODE     # ACL-2847: the same words everywhere, no suffix
     if held:
         reason, step = describe(held["kind"], held.get("label") or label, held.get("action") or _FALLBACK_ACTION,
-                                held.get("code"), same_profile=bool(label and held.get("label") not in ("", label)))
+                                held.get("code"), same_profile=bool(label and held.get("label") not in ("", label)),
+                                signal=held.get("signal") or "")
         _event("profile_block_refused", kind=held["kind"], verb=verb, action_of_block=held.get("action"))
         # ACL-2652: a frozen tab is not a problem of the account; its code stays the tab's own.
         code_out = "page_unresponsive" if held["kind"] == "page_unresponsive" else ACCOUNT_BLOCKED_CODE
@@ -542,7 +568,8 @@ def view(labels: dict[str, str] | list[str]) -> dict[str, dict[str, Any]]:
         if not held:
             continue
         reason, step = describe(held["kind"], held.get("label") or label, held.get("action") or _FALLBACK_ACTION,
-                                held.get("code"), same_profile=held.get("label") not in ("", label))
+                                held.get("code"), same_profile=held.get("label") not in ("", label),
+                                signal=held.get("signal") or "")
         login = is_login_hold(held)
         if login:
             reason, step = LOGIN_REASON, LOGIN_NEXT

@@ -144,6 +144,8 @@ CATALOG: dict[tuple[int, int | None], Entry] = {
     (1885088, None): _e("This ad is archived and cannot be edited.", "Duplicate it to make changes.", False, "validation"),
     (1885183, None): _e("The creative post was created by an app in development mode.", "Make the app public (live), then retry.", False, "validation"),
     (1885204, None): _e("The chosen optimization needs automatic bidding.", "Set the bid strategy to automatic.", False, "validation"),
+    # ACL-3130: observed live (HTTP 400, code 500, is_transient=False) at the creative write; Meta's pages do not list it.
+    (1885260, None): _e("Meta blocked content in the ad (often the link's domain).", "Check the link in Meta's Sharing Debugger (developers.facebook.com/tools/debug) and use another domain or landing; then Publish again.", False, "policy", "tests/test_acl3130_blocked_link.py", False),
     (1885272, None): _e("The budget is too low.", "Raise the budget and publish again.", False, "validation"),
     (1885557, None): _e("The ad promotes a post that is unavailable (deleted or unpublished).", "Pick an available post.", False, "validation"),
     (1885621, None): _e("Set either an ad set budget or a campaign budget, not both.", "Keep one budget level.", False, "validation"),
