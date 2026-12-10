@@ -11,7 +11,7 @@ import uuid
 import pytest
 import requests
 
-from tests.test_keitaro_link_3045 import PROD, RESULT, RID, T0, Panel, _panel_page, _run, _settle
+from tests.test_keitaro_link_3045 import ANNOUNCED, PROD, RESULT, RID, T0, Panel, _panel_page, _run, _settle
 from tests.test_limited_qa import _page_rows, _standalone
 
 ATLASSIAN = "https://example.atlassian.net/browse/MAR-49625"
@@ -147,7 +147,8 @@ def test_a_failed_newer_request_keeps_the_earlier_keitaro_step():
     with sync_api.sync_playwright() as pw:
         _fake, browser, page, errors = _open_panel(pw, sync_api, [_failed(), older])
         _settle(page, f"{RESULT}.includes('Earlier request')")
-        assert page.locator("[data-keitaro]").is_visible()
+        # ACL-3177: the earlier ready landings are still offered to the Keitaro link block
+        assert older["request_id"] in page.evaluate(ANNOUNCED)
         assert NO_REASON in page.evaluate(RESULT)
         assert not errors, errors
         browser.close()

@@ -872,3 +872,60 @@ def test_late_list_answer_does_not_repaint_over_a_newer_one_acl3081(monkeypatch)
         assert not errors, errors
     finally:
         close()
+
+
+class RaisingSession(FakeSession):
+    """ACL-3177: the n8n DEV intake and status read fail with one requests exception."""
+
+    def __init__(self, exc):
+        super().__init__()
+        self.exc = exc
+
+    def post(self, url, **kwargs):
+        self.calls.append(("POST", url, kwargs))
+        raise self.exc
+
+    def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs))
+        raise self.exc
+
+
+@pytest.mark.parametrize("exc, said", [
+    (__import__("requests").ReadTimeout("read timed out"), "did not answer within 35 s; it may still have received"),
+    (__import__("requests").ConnectionError("refused"), "could not be reached (connection failed)"),
+    (__import__("requests").exceptions.SSLError("bad cert"), "could not be reached (connection failed)"),
+    (__import__("requests").ConnectTimeout("connect timed out"), "could not be reached (connection failed)"),
+    (__import__("requests").exceptions.ChunkedEncodingError("cut"), "did not confirm whether"),
+])
+def test_submit_timeout_and_connect_error_are_told_apart_and_logged(monkeypatch, caplog, exc, said):
+    enable(monkeypatch)
+    client = limited_qa.LimitedQaClient(limited_qa.load_config(), RaisingSession(exc))
+    payload = limited_qa.normalize_submission(submission())
+    with caplog.at_level("WARNING", logger="src.web.limited_qa"):
+        with pytest.raises(limited_qa.LimitedQaUpstreamError) as info:
+            client.submit(payload)
+    text = str(info.value)
+    assert said in text and "LP duplication automation (n8n DEV)" in text
+    assert "Retry uses the same request ID." in text and info.value.ambiguous is True
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert payload["request_id"] in logged and type(exc).__name__ in logged
+    assert DEV_TOKEN not in logged and DEV_URL not in logged and "acm-dev-" not in logged
+
+
+def test_status_read_failure_logs_the_exception_class(monkeypatch, caplog):
+    import requests as _requests
+
+    enable(monkeypatch)
+    row = limited_qa.normalize_submission(submission())
+    row.update({"status": "unknown", "created_at": "2026-12-10T10:00:00+00:00"})
+    limited_qa.save_request(row)
+    session = RaisingSession(_requests.ReadTimeout("slow"))
+    monkeypatch.setattr(web_app, "_limited_qa_client",
+                        lambda: limited_qa.LimitedQaClient(limited_qa.load_config(), session))
+    web_app._lqa_forget_status(row["request_id"])
+    with caplog.at_level("WARNING"):
+        reply = TestClient(web_app.app, base_url="http://127.0.0.1").get(f"/api/limited-qa/requests/{row['request_id']}")
+    assert reply.status_code == 502
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert row["request_id"] in logged and "ReadTimeout" in logged
+    assert DEV_TOKEN not in logged and "acm-dev-" not in logged

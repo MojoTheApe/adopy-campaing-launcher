@@ -112,6 +112,7 @@ class _Env:
     name: str
     title: str                 # "DEV" / "PROD" in texts about the environment itself
     automation: str            # how user texts name the automation
+    label: str                 # "n8n DEV" / "n8n": logs and the ACL-3177 submit texts
     url_vars: tuple[str, ...]
     token_vars: tuple[str, ...]
     token_header: str
@@ -121,10 +122,10 @@ class _Env:
 
 
 _ENVS = {
-    "dev": _Env("dev", "DEV", "The DEV automation", ("ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL"),
+    "dev": _Env("dev", "DEV", "The DEV automation", "n8n DEV", ("ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL"),
                 ("ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN"), "X-ACM-DEV-Token",
                 (("X-ACM-DEV-Environment", "dev"),), DEV_IDEMPOTENCY_PREFIX, True),
-    "prod": _Env("prod", "PROD", "The LP duplication automation (n8n)", ("ACM_PROD_LIMITED_QA_URL",),
+    "prod": _Env("prod", "PROD", "The LP duplication automation (n8n)", "n8n", ("ACM_PROD_LIMITED_QA_URL",),
                  ("ACM_PROD_TOKEN",), "X-ACM-PROD-Token", (), PROD_IDEMPOTENCY_PREFIX, False),
 }
 
@@ -542,6 +543,25 @@ def _json_response(response: requests.Response, config: LimitedQaConfig | None =
     return payload
 
 
+_AUTOMATION = "The LP duplication automation (n8n DEV)"
+_SAME_ID = "Retry uses the same request ID."
+
+
+def _submit_name(config: LimitedQaConfig | None) -> str:
+    """ACL-3189: the automation as submit texts name it — "(n8n DEV)" in DEV (ACL-3177), "(n8n)" in PROD."""
+    return _AUTOMATION if config is None or config.env.name == "dev" else f"The LP duplication automation ({config.env.label})"
+
+
+def submit_failure_text(exc: BaseException, config: LimitedQaConfig | None = None) -> str:
+    """ACL-3177: a slow automation (it may have the request) is told apart from an unreachable one."""
+    automation = _submit_name(config)
+    if isinstance(exc, requests.ConnectionError):  # also ConnectTimeout, SSLError, proxy and DNS errors
+        return f"{automation} could not be reached (connection failed). {_SAME_ID}"
+    if isinstance(exc, requests.Timeout):
+        return f"{automation} did not answer within 35 s; it may still have received the request. {_SAME_ID}"
+    return f"{automation} did not confirm whether the request was accepted. {_SAME_ID}"
+
+
 class LimitedQaClient:
     def __init__(self, config: LimitedQaConfig, session: requests.Session | Any | None = None) -> None:
         self.config = config
@@ -557,17 +577,17 @@ class LimitedQaClient:
                 **_request_options(self.config),
             )
         except requests.RequestException as exc:
-            raise LimitedQaUpstreamError(
-                f"{self.config.env.automation} did not confirm whether the request was accepted. "
-                "Retry uses the same request ID.",
-                ambiguous=True,
-                status_code=502,
-            ) from exc
+            # ACL-3177 (R9): say which failure it was and log its class with the request id; the token
+            # and the webhook path never reach the log or the text.
+            _LOG.warning("Limited_QA %s: the %s intake failed (%s)", payload.get("request_id"),
+                         self.config.env.label, type(exc).__name__)
+            raise LimitedQaUpstreamError(submit_failure_text(exc, self.config), ambiguous=True,
+                                         status_code=502) from exc
         if 300 <= int(response.status_code or 0) < 400 and not self.config.env.follow_redirects:
             # ACL-3189 (M1): a redirected intake may or may not have the request; Retry keeps the IDs
             raise LimitedQaUpstreamError(
-                f"{self.config.env.automation} answered with a redirect; it may or may not have the request. "
-                "Retry uses the same request ID.", ambiguous=True, status_code=502)
+                f"{_submit_name(self.config)} answered with a redirect; it may or may not have the request. "
+                f"{_SAME_ID}", ambiguous=True, status_code=502)
         return _json_response(response, self.config)
 
     def status(self, request_id: str) -> dict[str, Any]:
@@ -1091,12 +1111,32 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_
                 raise keitaro.ValidationError(
                     f"A tracking link was already created in Keitaro for {shown}. Choose {shown} to save it.")
         else:
-            created = keitaro.create_tracking_link(
-                m["id"], region, name, record["result_urls"], record.get("facebook_account"), domain)
-            link = {**created, "name": name, "requester_id": m["id"], "manager": m["name"]}
+            # ACL-3177 (A4): one link core and one store for Generate and typed URLs, so a link already
+            # made for these landings (by hand, or before a restart) is returned, not a second campaign.
+            from src.web import keitaro_links
+
+            created = keitaro_links.create_link({
+                "source": "generated", "request_id": rid, "account": record.get("facebook_account"),
+                "country": record.get("country"), "landing_urls": record["result_urls"], "brand": asset,
+                "domain_id": domain, "requester_id": m["id"]})
+            link = {**{k: created.get(k) for k in ("offer_id", "offer_ids", "campaign_id", "alias", "tracking_url")},
+                    "name": created.get("name") or name, "requester_id": m["id"], "manager": m["name"]}
         return _save_link(rid, record, link)
     finally:
         _KEITARO_BUSY.discard(rid)
+
+
+def attach_link(request_id: str, created: dict[str, Any]) -> dict[str, Any] | None:
+    """ACL-3177: a display copy of a link made from this record's own landings (the link store decides)."""
+    record = get_request(request_id)
+    if record is None or record.get("keitaro"):
+        return record
+    if sorted(record.get("result_urls") or []) != sorted(created.get("urls") or []):
+        return record  # typed URLs that are not this record's landings stay a manual link
+    link = {**{k: created.get(k) for k in ("offer_id", "offer_ids", "campaign_id", "alias", "tracking_url")},
+            "name": created.get("name"), "requester_id": created.get("requester_id"),
+            "manager": created.get("manager")}
+    return save_request({**record, "keitaro": link})
 
 
 def _save_link(rid: str, record: dict[str, Any], link: dict[str, Any]) -> dict[str, Any]:
