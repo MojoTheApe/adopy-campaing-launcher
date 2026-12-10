@@ -3,7 +3,7 @@
 import { broadcast, botReady, cut, escapeHtml as h, hubUrl, runLink, syncCommands } from "./telegram.js";
 import { buyersBetween, summary } from "./report.js";
 import { DASH, preTable, shortNames } from "./table.js";
-import { biLoaded, firstLoadedDay, ftdBetween, lastLoadedDay, loadAttribution } from "./bi.js";
+import { biAlias, biLoaded, firstLoadedDay, ftdBetween, lastLoadedDay, loadAttribution, loadBuyers } from "./bi.js";
 
 const HOLD_MS = 30 * 60 * 1000;          // один и тот же сбой — не чаще раза в 30 мин
 const FRESH_MS = 2 * 3600 * 1000;         // сбой старше 2 ч (машина была без сети) — без алерта, он будет в дайджесте
@@ -179,12 +179,62 @@ const total = (v) => v.campaign + v.account;
 const ftdCell = (v) => (v ? `${total(v)}${v.account ? "*" : ""}` : DASH);
 const STAR_NOTE = "* в т.ч. FTD по аккаунту (ад-сет Unknown в BI)";
 
-async function bi(env, fn) {
+async function bi(env, fn, what = "BI FTD") {
   try { return { value: await fn() }; } catch (err) {
-    console.error(`ftd: cannot read BI FTD: ${err?.message || err}`);
+    console.error(`ftd: cannot read ${what}: ${err?.message || err}`);
     return { error: true };
   }
 }
+
+// Байеры операторов за окно [from, to): запуски по CM_ID аккаунта из BI ('' — аккаунта в BI нет) и имена байеров.
+async function loadSplit(env, from, to) {
+  const { accountCm, names } = await loadBuyers(env);
+  const { results } = await env.DB.prepare(
+    "SELECT manager, account, count(*) AS campaigns, sum(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok, "
+    + "sum(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS failed FROM runs "
+    + "WHERE finished_at >= ? AND finished_at < ? AND manager IS NOT NULL GROUP BY manager, account",
+  ).bind(from, to).all();
+  const runs = new Map();
+  for (const r of results) {
+    const cm = accountCm.get(biAlias(r.account).toLowerCase()) || "";
+    const m = runs.get(r.manager) || runs.set(r.manager, new Map()).get(r.manager);
+    const c = m.get(cm) || m.set(cm, { campaigns: 0, ok: 0, failed: 0 }).get(cm);
+    c.campaigns += Number(r.campaigns) || 0;
+    c.ok += Number(r.ok) || 0;
+    c.failed += Number(r.failed) || 0;
+  }
+  return { runs, names };
+}
+
+// Байеры одного оператора: запуски и FTD по имени байера; неизвестный CM_ID или аккаунт вне BI — «?».
+// [] — если среди байеров нет ни одного известного: тогда у оператора одна строка, без вложенных.
+const UNKNOWN_BUYER = "?";
+function buyersOf(m, split, res) {
+  if (!split) return [];
+  const label = (cm) => (cm && split.names.get(cm)) || UNKNOWN_BUYER;
+  const map = new Map();
+  const get = (l) => map.get(l) || map.set(l, { label: l, launched: false, campaigns: 0, ok: 0, failed: 0, ftd: { campaign: 0, account: 0 } }).get(l);
+  for (const [cm, c] of split.runs.get(m) || []) {
+    const b = get(label(cm));
+    b.launched = true;
+    b.campaigns += c.campaigns;
+    b.ok += c.ok;
+    b.failed += c.failed;
+  }
+  const fm = res && res.byManager.get(m);
+  if (fm) {
+    for (const [cm, v] of fm.buyers) {
+      const b = get(label(cm));
+      b.ftd.campaign += v.campaign;
+      b.ftd.account += v.account;
+    }
+  }
+  const list = [...map.values()];
+  if (!list.some((b) => b.label !== UNKNOWN_BUYER)) return [];
+  return list.sort((a, b) => (a.label === UNKNOWN_BUYER) - (b.label === UNKNOWN_BUYER) || b.campaigns - a.campaigns
+    || total(b.ftd) - total(a.ftd) || a.label.localeCompare(b.label));
+}
+const INDENT = "  ";
 
 // FTD для дневного отчёта: вчера, если BI его загрузил, иначе последний загруженный день не позже day (с подписью).
 export async function dayFtd(env, day) {
@@ -194,21 +244,27 @@ export async function dayFtd(env, day) {
   return { day, loaded, ftdDay, res: ftdDay ? await ftdBetween(env, attr, ftdDay, ftdDay) : null };
 }
 
-// Таблица байеров: Менеджер · Камп · OK · Fail [· FTD]. ftd: { res, error } | null (без колонки FTD).
+// Таблица: оператор (кто запускал) · Камп · OK · Fail [· FTD], под ним с отступом — его байеры (CM_ID из BI).
+// Строка оператора — сумма его байеров. ftd: { res, error } | null (без колонки FTD); split: loadSplit() | null (без байеров).
 // «Подробнее» (задания, часы, не начатые, с проблемами) — свёрнутой цитатой под таблицей.
-function buyersTable(buyers, ftd, { hours = true } = {}) {
+function buyersTable(buyers, ftd, { hours = true, split = null } = {}) {
   const res = ftd && ftd.res;
   const withFtd = Boolean(ftd) && !ftd.error;
   const of = (m) => (res && res.byManager.get(m)) || null;
   const launched = new Set(buyers.map((b) => b.manager));
   const idle = res ? [...res.byManager.keys()].filter((m) => !launched.has(m) && total(of(m)) > 0)
     .sort((a, b) => total(of(b)) - total(of(a)) || a.localeCompare(b)) : [];
-  const names = shortNames([...buyers.map((b) => b.manager), ...idle]);
+  const nested = new Map([...buyers.map((b) => b.manager), ...idle].map((m) => [m, buyersOf(m, split, res)]));
+  const buyerLabels = [...nested.values()].flat().map((b) => b.label).filter((l) => l !== UNKNOWN_BUYER);
+  const names = shortNames([...new Set([...buyers.map((b) => b.manager), ...idle, ...buyerLabels])]);
+  const sub = (l) => INDENT + (l === UNKNOWN_BUYER ? l : names.get(l));
   const head = ["Менеджер", "Камп", "OK", "Fail", ...(withFtd ? ["FTD"] : [])];
   const cell = (m) => (res ? ftdCell(of(m) || ZERO) : DASH);
+  const subRows = (m) => nested.get(m).map((b) => [sub(b.label), ...(b.launched ? [b.campaigns, b.ok, b.failed] : [DASH, DASH, DASH]),
+    ...(withFtd ? [res ? ftdCell(b.ftd) : DASH] : [])]);
   const rows = [
-    ...buyers.map((b) => [names.get(b.manager), b.campaigns, b.ok, b.failed, ...(withFtd ? [cell(b.manager)] : [])]),
-    ...idle.map((m) => [names.get(m), DASH, DASH, DASH, cell(m)]),
+    ...buyers.flatMap((b) => [[names.get(b.manager), b.campaigns, b.ok, b.failed, ...(withFtd ? [cell(b.manager)] : [])], ...subRows(b.manager)]),
+    ...idle.flatMap((m) => [[names.get(m), DASH, DASH, DASH, cell(m)], ...subRows(m)]),
   ].map((r) => r.map(String));
   const sum = (k) => buyers.reduce((s, b) => s + b[k], 0);
   const ftdTotal = res ? `${res.total}${[...res.byManager.values()].some((v) => v.account) ? "*" : ""}` : DASH;
@@ -238,8 +294,10 @@ export async function dayTable(env, day, title, { ftd = false } = {}) {
   const tz = israelOffsetMin(Date.parse(day + "T12:00:00Z"));
   const { buyers } = await (await summary(env, new URL(`https://x/?day=${day}&tz=${tz}`))).json();
   const f = ftd ? await bi(env, () => dayFtd(env, day)) : null;
+  const start = Date.parse(day + "T00:00:00Z") - tz * 60000;   // то же окно, что у summary: суммы байеров = строке оператора
+  const s = await bi(env, () => loadSplit(env, iso(start), iso(start + 86400000)), "BI buyers");
   const lines = [`<b>${h(title)} · ${dayLabel(day)}</b>`,
-    ...buyersTable(buyers, f ? (f.error ? { error: true } : f.value) : null)];
+    ...buyersTable(buyers, f ? (f.error ? { error: true } : f.value) : null, { split: s.error ? null : s.value })];
   const note = f ? dayFtdNote(f) : null;
   if (note) lines.push(note);
   return { lines, ftd: f };
@@ -253,10 +311,16 @@ async function ftdFollowUpText(env, day) {
   const of = (m) => res.byManager.get(m) || ZERO;
   const list = [...res.byManager.keys()].filter((m) => total(of(m)) > 0)
     .sort((a, b) => total(of(b)) - total(of(a)) || a.localeCompare(b));
-  const names = shortNames(list);
+  // Байеры — те же, что в дайджесте: только по FTD этого дня (запуски здесь не нужны).
+  const { names: cmNames } = await loadBuyers(env);
+  const split = { runs: new Map(), names: cmNames };
+  const nested = new Map(list.map((m) => [m, buyersOf(m, split, res)]));
+  const names = shortNames([...new Set([...list, ...[...nested.values()].flat().map((b) => b.label).filter((l) => l !== UNKNOWN_BUYER)])]);
   const star = list.some((m) => of(m).account);
+  const rows = list.flatMap((m) => [[names.get(m), ftdCell(of(m))],
+    ...nested.get(m).map((b) => [INDENT + (b.label === UNKNOWN_BUYER ? b.label : names.get(b.label)), ftdCell(b.ftd)])]);
   const lines = [`<b>💰 FTD · ${dayLabel(day)}</b>`,
-    preTable(["Менеджер", "FTD"], list.map((m) => [names.get(m), ftdCell(of(m))]), ["Итого", `${res.total}${star ? "*" : ""}`])];
+    preTable(["Менеджер", "FTD"], rows, ["Итого", `${res.total}${star ? "*" : ""}`])];
   if (star) lines.push(STAR_NOTE);
   return lines.join("\n");
 }
@@ -301,7 +365,9 @@ export async function rangeText(env, now, { title, fromDay }) {
     // С первого загруженного дня: недогруженные дни раньше него не попадают в сумму «с <first>».
     return { first, through, res: through ? await ftdBetween(env, attr, first, through) : null };
   });
-  const lines = [`<b>${h(title)} · ${head}</b>`, ...buyersTable(buyers, f.error ? { error: true } : f.value, { hours: false })];
+  const s = await bi(env, () => loadSplit(env, from, to), "BI buyers");
+  const lines = [`<b>${h(title)} · ${head}</b>`,
+    ...buyersTable(buyers, f.error ? { error: true } : f.value, { hours: false, split: s.error ? null : s.value })];
   if (f.error) lines.push("FTD: unavailable");
   else if (!f.value.through) lines.push(fromDay ? "FTD: в BI ещё нет данных за этот месяц" : "FTD: в BI ещё нет данных");
   else if (fromDay) lines.push(`FTD — ${dayLabel(fromDay)} – ${dayLabel(f.value.through)}, последний день в BI`);

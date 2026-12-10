@@ -343,7 +343,7 @@ test("8: a BI read failure never blocks the digest, a stuck-job alert or /yester
   await december(env);
   const started = YOTAM.find((e) => e.type === "job.started");   // задание идёт час без конца → алерт в том же тике
   await ingestEvents(env, [{ ...YOTAM[0], ts: "2026-12-10T06:19:00.000+00:00" }, { ...started, ts: "2026-12-10T06:20:00.000+00:00" }], { batchId: "s" });
-  await env.DB.exec("DROP TABLE bi_ftd; DROP TABLE bi_loads");
+  await env.DB.exec("DROP TABLE bi_ftd; DROP TABLE bi_loads; DROP TABLE bi_accounts; DROP TABLE bi_cm");
   const errors = [];
   const realError = console.error;
   console.error = (...a) => errors.push(a.join(" "));
@@ -567,4 +567,120 @@ test("bot menu is left alone by a hub without the webhook (DEV)", async () => {
   const env = makeEnv({ TG_WEBHOOK_SECRET: "" });
   await tick(env, "2026-12-10T06:00:00Z");
   assert.equal(menuCalls().length, 0);
+});
+
+// ── оператор → байеры (CM_ID из BI), выбор владельца c) ──
+// Коды и имена байеров — выдуманные; в хаб их кладёт пуш (accounts, cms), как это делает скрипт выгрузки.
+async function pushBuyers(env, accounts, cms) {
+  const res = await worker.fetch(new Request("https://hub/v1/bi-ftd", { method: "POST",
+    headers: { "content-type": "application/json", Authorization: `Bearer ${KEY}` },
+    body: JSON.stringify({ loaded_at: null, days: [], accounts, cms }) }), env);
+  assert.equal(res.status, 200);
+}
+const rc = (alias, adset, cm, ftds) => ({ alias, adset, cm, ftds });
+const acc = (alias, cm, day = "2026-12-09") => ({ alias, cm, day });
+// Строка байера под оператором: сразу после строки оператора, с отступом в 2 пробела.
+const nestedUnder = (t, op) => {
+  const lines = pre(t);
+  const i = lines.findIndex((l) => l.startsWith(op + " "));
+  assert.ok(i >= 0, `no operator ${op}`);
+  const out = [];
+  for (const l of lines.slice(i + 1)) { if (!l.startsWith("  ")) break; out.push(l.trim().split(/\s{2,}/)); }
+  return out;
+};
+
+// Manager A запускал на аккаунтах двух байеров (Uno, Dos) и на аккаунте вне BI; Zed Q — на аккаунте Uno
+// (один байер у двух операторов); Cat C — только на аккаунте с кодом без имени.
+async function buyersWorld(env, at = "2026-12-09T10:00:00.000+00:00") {
+  await addRun(env, { manager: "Manager A", account: "FacebookDoc100 - Alpha", adsets: ["CL_a_1"], at });
+  await addRun(env, { manager: "Manager A", account: "FacebookDoc200 - Beta", adsets: ["CL_b_1"], at });
+  await addRun(env, { manager: "Manager A", account: "FacebookDoc400", adsets: ["CL_d_1"], at });
+  await addRun(env, { manager: "Zed Q", account: "FacebookDoc300", adsets: ["CL_c_1"], at, outcome: "failed" });
+  await addRun(env, { manager: "Cat C", account: "FacebookDoc900", adsets: ["CL_z_1"], at });
+  await pushBuyers(env, [acc("FacebookDoc100", "C1"), acc("FacebookDoc200", "C2"), acc("FacebookDoc300", "C1"), acc("FacebookDoc900", "C9")],
+    [{ code: "C1", name: "Buyer Uno" }, { code: "C2", name: "Buyer Dos" }]);
+}
+const buyersDay9 = ["2026-12-09", [rc("FacebookDoc100", "CL_a_1", "C1", 2), rc("FacebookDoc100", "Unknown", "C1", 1),
+  rc("FacebookDoc200", "CL_b_1", "C2", 1), rc("FacebookDoc300", "CL_c_1", "C1", 3), rc("FacebookDoc900", "CL_z_1", "C9", 4)]];
+
+test("c) digest: operator rows with their buyers nested; operator = sum of its buyers; one buyer under two operators", async () => {
+  const env = makeEnv();
+  await buyersWorld(env);
+  await push(env, [buyersDay9]);
+  await tick(env, "2026-12-10T07:20:00Z");
+  const d = digests()[0];
+  assert.deepEqual(row(d, "Manager"), ["Manager", "3", "3", "0", "4*"]);
+  assert.deepEqual(nestedUnder(d, "Manager"), [["Buyer U", "1", "1", "0", "3*"], ["Buyer D", "1", "1", "0", "1"], ["?", "1", "1", "0", "0"]]);
+  // Строка оператора = сумма байеров по каждой колонке
+  assert.deepEqual(row(d, "Zed"), ["Zed", "1", "0", "1", "3"]);
+  assert.deepEqual(nestedUnder(d, "Zed"), [["Buyer U", "1", "0", "1", "3"]], "the same buyer also under the second operator");
+  // Все байеры Cat неизвестны (код без имени) — одна строка, без вложенных; её FTD всё равно в итоге
+  assert.deepEqual(row(d, "Cat"), ["Cat", "1", "1", "0", "4"]);
+  assert.deepEqual(nestedUnder(d, "Cat"), []);
+  assert.deepEqual(row(d, "Итого"), ["Итого", "5", "4", "1", "11*"]);
+  const lines = pre(d);
+  for (const l of lines) assert.equal(l.length, lines[0].length, `misaligned: "${l}"`);
+  assert.ok(lines[0].length <= TABLE_MAX);
+});
+
+test("c) operator sums: every column of an operator row equals the sum of its buyer rows", async () => {
+  const env = makeEnv();
+  await buyersWorld(env);
+  await push(env, [buyersDay9]);
+  await tick(env, "2026-12-10T07:20:00Z");
+  const d = digests()[0];
+  for (const op of ["Manager", "Zed"]) {
+    const top = row(d, op).slice(1).map((c) => Number(c.replace("*", "")));
+    const subs = nestedUnder(d, op).map((b) => b.slice(1).map((c) => Number(c.replace("*", "").replace("–", "0"))));
+    assert.deepEqual(top, top.map((_, i) => subs.reduce((s, b) => s + b[i], 0)), op);
+  }
+});
+
+test("c) /today, /mtd and /alltime use the same operator → buyer rows; the follow-up nests FTD by buyer", async () => {
+  const env = makeEnv();
+  await buyersWorld(env, new Date().toISOString());
+  await hook(env, "/today");
+  assert.deepEqual(nestedUnder(texts()[0], "Manager"), [["Buyer D", "1", "1", "0"], ["Buyer U", "1", "1", "0"], ["?", "1", "1", "0"]]);
+  const env2 = makeEnv();
+  await buyersWorld(env2);
+  await push(env2, [buyersDay9]);
+  for (const fromDay of ["2026-12-01", null]) {
+    const t = await rangeText(env2, Date.parse("2026-12-10T08:00:00Z"), { title: "x", fromDay });
+    assert.deepEqual(nestedUnder(t, "Manager")[0], ["Buyer U", "1", "1", "0", "3*"]);
+    assert.deepEqual(nestedUnder(t, "Zed"), [["Buyer U", "1", "0", "1", "3"]]);
+  }
+  // догрузка дня после дайджеста: «💰 FTD» тоже по байерам
+  const env3 = makeEnv();
+  await buyersWorld(env3);
+  await tick(env3, "2026-12-10T07:20:00Z");
+  await push(env3, [buyersDay9]);
+  await tick(env3, "2026-12-10T17:00:00Z");
+  const f = followUps().at(-1);
+  assert.deepEqual(row(f, "Manager"), ["Manager", "4*"]);
+  assert.deepEqual(nestedUnder(f, "Manager"), [["Buyer U", "3*"], ["Buyer D", "1"]]);
+});
+
+test("c) nested rows keep ≤ 34 characters with long buyer names and big numbers", async () => {
+  const env = makeEnv();
+  await addRun(env, { manager: "Averyveryverylongname Person", account: "FacebookDoc100", adsets: ["CL_a_1"], at: "2026-12-09T10:00:00.000+00:00" });
+  await pushBuyers(env, [acc("FacebookDoc100", "C1")], [{ code: "C1", name: "Anotherveryverylongbuyer Name" }]);
+  await push(env, [["2026-12-09", [rc("FacebookDoc100", "CL_a_1", "C1", 999)]]]);
+  await tick(env, "2026-12-10T07:20:00Z");
+  const lines = pre(digests()[0]);
+  for (const l of lines) {
+    assert.equal(l.length, lines[0].length, `misaligned: "${l}"`);
+    assert.ok(l.length <= TABLE_MAX, `too wide: "${l}"`);
+  }
+  assert.ok(lines.some((l) => /^ {2}Another… +1 /.test(l)), lines.join("\n"));
+});
+
+test("c) BI buyers unreadable: the table still goes, one row per operator", async () => {
+  const env = makeEnv();
+  await buyersWorld(env);
+  await env.DB.exec("DROP TABLE bi_cm");
+  const errors = await quiet(() => tick(env, "2026-12-10T07:20:00Z"));
+  const d = digests()[0];
+  assert.deepEqual(row(d, "Manager").slice(0, 4), ["Manager", "3", "3", "0"]);
+  assert.deepEqual(nestedUnder(d, "Manager"), []);
+  assert.ok(errors.some((e) => /BI buyers/.test(e)), errors.join("\n"));
 });

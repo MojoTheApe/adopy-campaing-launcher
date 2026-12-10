@@ -31,18 +31,28 @@ def _no_network(monkeypatch, tmp_path):
     monkeypatch.setenv("BI_MYSQL_PASSWORD", PASSWORD)
     monkeypatch.setenv("ACL_HUB_URL", "https://tkr.example.com/")
     monkeypatch.setenv("ACL_HUB_BI_PUSH_KEY", KEY)
+    monkeypatch.setattr(bp, "_load_cm_map", lambda: dict(CM_MAP))
 
 
 TOTALS = [
     (dt.date(2026, 12, 8), 1500, Decimal("3"), dt.datetime(2026, 12, 9, 19, 9, 0)),
     (dt.date(2026, 12, 9), 1677, Decimal("4"), dt.datetime(2026, 12, 10, 9, 6, 25)),
 ]
-ROWS = [
-    (dt.date(2026, 12, 8), "FacebookDoc100", "CL_x_1", Decimal("3")),
-    (dt.date(2026, 12, 9), "FacebookDoc100", "CL_x_1", Decimal("1")),
-    (dt.date(2026, 12, 9), "facebookdoc100", "cl_x_1", Decimal("1")),   # тот же ад-сет в другом регистре
-    (dt.date(2026, 12, 9), "FacebookDoc200", None, Decimal("2")),          # без ад-сета → Unknown
+ROWS = [   # DATE, ACCOUNT_ALIAS, ADSET_NAME, CM_ID, SUM(FTDS)
+    (dt.date(2026, 12, 8), "FacebookDoc100", "CL_x_1", 7001, Decimal("3")),
+    (dt.date(2026, 12, 9), "FacebookDoc100", "CL_x_1", Decimal("7001"), Decimal("1")),
+    (dt.date(2026, 12, 9), "facebookdoc100", "cl_x_1", "7001", Decimal("1")),   # тот же ад-сет в другом регистре, код строкой
+    (dt.date(2026, 12, 9), "FacebookDoc200", None, None, Decimal("2")),            # без ад-сета и байера → Unknown
 ]
+ACCOUNTS = [   # ACCOUNT_ALIAS, CM_ID, MAX(DATE)
+    ("FacebookDoc100", 7001, dt.date(2026, 12, 9)),
+    ("FacebookDoc200", "7002", dt.date(2026, 12, 8)),
+    ("FacebookDoc200", "7003", dt.date(2026, 12, 9)),   # аккаунт перешёл к другому байеру: берём последний день
+    ("FacebookDoc300", None, dt.date(2026, 12, 9)),     # байер неизвестен — не шлём
+]
+# Выдуманная карта кодов: в тестах её подставляет monkeypatch вместо bi_stats.load_cm_map().
+CM_MAP = {"7001": "Buyer Uno", "7003": "Buyer Tres", "7999": "Buyer Unused"}
+REAL_LOAD_CM_MAP = bp._load_cm_map
 
 
 class FakeCursor:
@@ -82,7 +92,7 @@ def fake_connect(conn):
     return connect
 
 
-def run(capsys, argv=(), *, results=(TOTALS, ROWS), status=200, today=dt.date(2026, 12, 10)):
+def run(capsys, argv=(), *, results=(TOTALS, ROWS, ACCOUNTS), status=200, today=dt.date(2026, 12, 10)):
     conn = FakeConn(results)
     sent = []
 
@@ -109,7 +119,9 @@ def test_sql_is_read_only_grouped_and_filtered(capsys):
     assert sqls[0] == "SET SESSION TRANSACTION READ ONLY"
     assert all(s.lstrip().upper().startswith(("SELECT", "SET SESSION TRANSACTION READ ONLY")) for s in sqls)
     assert "GROUP BY `DATE`" in sqls[1]
-    assert "`FTDS` > 0" in sqls[2] and "GROUP BY `DATE`, `ACCOUNT_ALIAS`, `ADSET_NAME`" in sqls[2]
+    assert "`FTDS` > 0" in sqls[2] and "GROUP BY `DATE`, `ACCOUNT_ALIAS`, `ADSET_NAME`, `CM_ID`" in sqls[2]
+    assert "GROUP BY `ACCOUNT_ALIAS`, `CM_ID`" in sqls[3] and "MAX(`DATE`)" in sqls[3]
+    assert len(sqls) == 4
     assert conn.log[1][1] == ("2026-12-01", "2026-12-09")
     assert conn.closed
 
@@ -117,25 +129,32 @@ def test_sql_is_read_only_grouped_and_filtered(capsys):
 def test_payload_shape(capsys):
     code, _, sent, _ = run(capsys)
     assert code == 0
-    url, body, headers = sent[0]
+    url, meta, headers = sent[0]
     assert url == "https://tkr.example.com/v1/bi-ftd"
     assert headers["Authorization"] == f"Bearer {KEY}"
-    assert body == {
+    # первый пуш — байеры: имена (только коды окна) и байер каждого аккаунта на его последний день
+    assert meta == {
+        "loaded_at": "2026-12-10T09:06:25+02:00", "days": [],
+        "accounts": [{"alias": "FacebookDoc100", "cm": "7001", "day": "2026-12-09"},
+                     {"alias": "FacebookDoc200", "cm": "7003", "day": "2026-12-09"}],
+        "cms": [{"code": "7001", "name": "Buyer Uno"}, {"code": "7003", "name": "Buyer Tres"}],
+    }
+    assert sent[1][1] == {
         "loaded_at": "2026-12-10T09:06:25+02:00",
         "days": [
             {"day": "2026-12-08", "rows_total": 1500, "ftd_total": 3,
-             "rows": [{"alias": "FacebookDoc100", "adset": "CL_x_1", "ftds": 3}]},
+             "rows": [{"alias": "FacebookDoc100", "adset": "CL_x_1", "cm": "7001", "ftds": 3}]},
             {"day": "2026-12-09", "rows_total": 1677, "ftd_total": 4,
-             "rows": [{"alias": "FacebookDoc100", "adset": "CL_x_1", "ftds": 2},
-                      {"alias": "FacebookDoc200", "adset": "Unknown", "ftds": 2}]},
+             "rows": [{"alias": "FacebookDoc100", "adset": "CL_x_1", "cm": "7001", "ftds": 2},
+                      {"alias": "FacebookDoc200", "adset": "Unknown", "cm": "Unknown", "ftds": 2}]},
         ],
     }
-    assert set(body) == {"loaded_at", "days"}
-    assert all(set(r) == {"alias", "adset", "ftds"} for d in body["days"] for r in d["rows"])
+    assert len(sent) == 2
+    assert all(set(r) == {"alias", "adset", "cm", "ftds"} for d in sent[1][1]["days"] for r in d["rows"])
 
 
 def test_a_day_without_ftd_is_still_sent(capsys):
-    _, _, sent, _ = run(capsys, results=([(dt.date(2026, 12, 9), 900, 0, "2026-12-10 09:00:00")], []))
+    _, _, sent, _ = run(capsys, results=([(dt.date(2026, 12, 9), 900, 0, "2026-12-10 09:00:00")], [], []))
     assert sent[0][1]["days"] == [{"day": "2026-12-09", "rows_total": 900, "ftd_total": 0, "rows": []}]
 
 
@@ -177,7 +196,7 @@ def test_unreachable_hub_exits_1(capsys, monkeypatch):
             raise bp.urllib.error.URLError(f"no route to tkr.example.com with {KEY}")
 
     monkeypatch.setattr(bp.urllib.request, "build_opener", lambda *h: Opener())
-    conn = FakeConn((TOTALS, ROWS))
+    conn = FakeConn((TOTALS, ROWS, ACCOUNTS))
     code = bp.main([], connect=fake_connect(conn), today=dt.date(2026, 12, 10))
     out = capsys.readouterr()
     assert code == 1
@@ -202,7 +221,7 @@ def test_missing_settings_exit_1(capsys, monkeypatch):
 
 
 def test_over_the_hub_limit_is_an_error_not_a_clamp(capsys):
-    code, _, sent, out = run(capsys, results=(TOTALS, [(dt.date(2026, 12, 9), "FacebookDoc100", "CL_x_1", 1001)]))
+    code, _, sent, out = run(capsys, results=(TOTALS, [(dt.date(2026, 12, 9), "FacebookDoc100", "CL_x_1", 7001, 1001)], []))
     assert code == 1 and sent == []
     assert "over the hub limit" in out
 
@@ -252,23 +271,23 @@ def test_real_post_reads_the_hub_reason_and_refuses_redirects(monkeypatch):
 
 
 def test_a_day_over_the_one_push_limit_fails_loudly(capsys):
-    # 1076 строк = 2 + 44 оператора D1 > 45: день не делится между пушами, значит — ошибка, а не обрезка
-    many = [(dt.date(2026, 12, 9), "FacebookDoc100", f"CL_{i}", 1) for i in range(1076)]
-    code, _, sent, out = run(capsys, results=(TOTALS, many))
+    # 861 строка = 2 + 44 оператора D1 > 45: день не делится между пушами, значит — ошибка, а не обрезка
+    many = [(dt.date(2026, 12, 9), "FacebookDoc100", f"CL_{i}", 7001, 1) for i in range(861)]
+    code, _, sent, out = run(capsys, results=(TOTALS, many, []))
     assert code == 1 and sent == []
-    assert "2026-12-09: 1076 FTD rows, over the hub limit for one push" in out
+    assert "2026-12-09: 861 FTD rows, over the hub limit for one push" in out
 
 
 def _window38(rows_per_day=60):
     days = [dt.date(2026, 11, 2) + dt.timedelta(days=i) for i in range(38)]
     totals = [(d, 900, Decimal(rows_per_day), dt.datetime(2026, 12, 10, 9, 6, 25)) for d in days]
-    rows = [(d, f"FacebookDoc{k}", "CL_x_1", 1) for d in days for k in range(rows_per_day)]
+    rows = [(d, f"FacebookDoc{k}", "CL_x_1", None, 1) for d in days for k in range(rows_per_day)]   # без байеров: только пуши дней
     return days, totals, rows
 
 
 def test_a_38_day_window_goes_as_several_pushes_within_the_d1_free_budget(capsys):
     days, totals, rows = _window38()
-    code, _, sent, out = run(capsys, results=(totals, rows), today=dt.date(2026, 12, 10))
+    code, _, sent, out = run(capsys, results=(totals, rows, []), today=dt.date(2026, 12, 10))
     assert code == 0
     assert len(sent) > 1
     for _, body, _ in sent:
@@ -292,11 +311,11 @@ def test_a_refused_part_stops_the_push_and_says_what_was_accepted(capsys):
         sent.append(json.loads(body))
         return answers.pop(0) if answers else (200, "")
 
-    code = bp.main([], connect=fake_connect(FakeConn((totals, rows))), post=post, today=dt.date(2026, 12, 10))
+    code = bp.main([], connect=fake_connect(FakeConn((totals, rows, []))), post=post, today=dt.date(2026, 12, 10))
     out = capsys.readouterr()
     assert code == 1
     assert len(sent) == 2, "no part after the refused one"
-    n = len(bp.split(bp.build_payload(totals, rows)))
+    n = len(bp.split(bp.build_payload(totals, rows)))   # без аккаунтов: только пуши дней
     first, last = sent[1]["days"][0]["day"], sent[1]["days"][-1]["day"]
     assert f"part 2/{n} ({first}..{last}): hub answered HTTP 503: storage unavailable, retry; 1 of {n} part(s) accepted" in out.err
     assert KEY not in out.out + out.err
@@ -314,12 +333,16 @@ def test_push_limits_match_the_hub():
         return eval(m.group(1), {})  # noqa: S307 — только цифры и *
 
     assert const("ROWS_PER_INSERT") == bp.ROWS_PER_INSERT
+    assert const("ACCOUNTS_PER_INSERT") == bp.ACCOUNTS_PER_INSERT
+    assert const("CMS_PER_INSERT") == bp.CMS_PER_INSERT
     assert const("MAX_STMTS") == bp.MAX_STMTS
     assert const("MAX_BODY") == bp.MAX_BODY
     assert const("MAX_ROWS") == bp.MAX_ROWS
     assert const("MAX_DAYS") == bp.MAX_DAYS
     assert "2 + Math.ceil(rows / ROWS_PER_INSERT)" in src
-    assert [bp.day_statements({"rows": [0] * n}) for n in (0, 1, 25, 26, 1075)] == [2, 3, 3, 4, 45]
+    assert [bp.day_statements({"rows": [0] * n}) for n in (0, 1, 20, 21, 860)] == [2, 3, 3, 4, 45]
+    assert "Math.ceil(accounts / ACCOUNTS_PER_INSERT) + Math.ceil(cms / CMS_PER_INSERT)" in src
+    assert [bp.meta_statements(a, c) for a, c in ((0, 0), (33, 1), (34, 50), (34, 51))] == [0, 2, 3, 4]
 
 
 def test_real_connect_closes_the_connection_when_read_only_fails(monkeypatch):
@@ -353,3 +376,41 @@ def test_bad_port_exits_1_without_traceback(capsys, monkeypatch):
     code, conn, sent, out = run(capsys)
     assert code == 1 and sent == [] and conn.log == []
     assert "BI_MYSQL_PORT is not a number" in out
+
+
+def test_buyer_names_come_only_from_the_bi_stats_loader(monkeypatch):
+    from pathlib import Path
+
+    import src.analysis_agent.bi_stats as bi_stats
+
+    calls = []
+    monkeypatch.setattr(bi_stats, "load_cm_map", lambda *a, **kw: calls.append(a) or {"7001": "Buyer Uno"})
+    assert REAL_LOAD_CM_MAP() == {"7001": "Buyer Uno"}
+    assert calls == [()], "the loader picks the path itself (local map after ACL-3162)"
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "acl_hub_bi_push.py").read_text(encoding="utf-8")
+    assert "bi_cm_map" not in src, "no own reader of the map file"
+
+
+def test_names_unreadable_push_goes_without_names(capsys, monkeypatch):
+    def boom():
+        raise OSError("no map")
+
+    monkeypatch.setattr(bp, "_load_cm_map", boom)
+    code, _, sent, out = run(capsys)
+    assert code == 0
+    assert sent[0][1]["cms"] == [] and len(sent[0][1]["accounts"]) == 2
+    assert "buyer names not loaded (OSError); buyers will show as ?" in out
+
+
+def test_many_accounts_go_as_several_buyer_pushes_within_the_budget(capsys):
+    accounts = [(f"FacebookDoc{k}", 7001 + k % 3, dt.date(2026, 12, 9)) for k in range(2000)]
+    code, _, sent, out = run(capsys, results=(TOTALS, ROWS, accounts))
+    assert code == 0
+    meta = [b for _, b, _ in sent if not b["days"]]
+    assert len(meta) >= 2
+    for b in meta:
+        assert bp.meta_statements(len(b["accounts"]), len(b["cms"])) <= bp.MAX_STMTS
+        assert len(json.dumps(b, ensure_ascii=False).encode("utf-8")) <= bp.MAX_BODY
+    assert sorted(a["alias"] for b in meta for a in b["accounts"]) == sorted(f"FacebookDoc{k}" for k in range(2000))
+    assert sent[-1][1]["days"], "days go after the buyers"
+    assert "2000 account(s)" in out

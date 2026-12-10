@@ -14,8 +14,11 @@ Settings from the machine env (``config.paths.load_env``): ``BI_MYSQL_HOST``,
 ``BI_MYSQL_DATABASE`` / ``BI_MYSQL_TABLE``), ``ACL_HUB_URL`` and
 ``ACL_HUB_BI_PUSH_KEY`` (= the hub's ``BI_PUSH_KEY`` secret).
 
-The payload carries only account alias, ad set name and FTD counts: no CM ids,
-no people, no money. Never prints the password or the key. Exit code 1 on any failure.
+The payload carries account alias, ad set name, the BI buyer code (``CM_ID``) and
+FTD counts, plus each account's buyer code and the buyer names for those codes.
+Names come only from ``bi_stats.load_cm_map()`` (the machine's local map); if it
+can't be read, the push goes without names and the hub shows such buyers as «?».
+No money. Never prints the password or the key. Exit code 1 on any failure.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -44,7 +48,10 @@ MAX_FTDS = 1000          # пределы хаба (deploy/acl-hub/src/bi.js, т
 MAX_ROWS = 3000
 MAX_DAYS = 40
 MAX_BODY = 512 * 1024    # байт на пуш
-ROWS_PER_INSERT = 25     # строк в одном INSERT хаба
+ROWS_PER_INSERT = 20     # строк FTD в одном INSERT хаба
+ACCOUNTS_PER_INSERT = 33  # байеров аккаунтов в одном INSERT
+CMS_PER_INSERT = 50      # имён байеров в одном INSERT
+MAX_CODE = 32
 MAX_STMTS = 45           # операторов D1 на пуш (тариф Free: 50 запросов на вызов)
 TIMEOUT_S = 60
 
@@ -126,8 +133,38 @@ def _name(value: Any) -> str:
     return text
 
 
+def _code(value: Any) -> str:
+    """CM_ID из BI → строка кода (7001 → "7001"); пусто → Unknown."""
+    if isinstance(value, Decimal) and value == value.to_integral_value():
+        value = int(value)
+    text = str(value if value is not None else "").strip() or UNKNOWN
+    return text[:MAX_CODE]
+
+
+def _load_cm_map() -> Dict[str, str]:
+    """Имена байеров: только через загрузчик bi_stats (он знает, где лежит локальная карта машины)."""
+    from src.analysis_agent.bi_stats import load_cm_map
+
+    return load_cm_map()
+
+
+def cm_names(codes: List[str]) -> List[Dict[str, str]]:
+    """Имена для кодов окна. Карта не читается — без имён (в хабе «?»), пуш не падает."""
+    try:
+        names = _load_cm_map()
+    except Exception as exc:  # noqa: BLE001
+        print(f"bi push: buyer names not loaded ({type(exc).__name__}); buyers will show as ?", file=sys.stderr)
+        return []
+    out = []
+    for code in sorted(set(codes)):
+        name = _name(names.get(code) or "")
+        if code != UNKNOWN and name != UNKNOWN:
+            out.append({"code": code, "name": name})
+    return out
+
+
 def read_bi(cfg: Dict[str, Any], first: dt.date, last: dt.date, connect=None) -> Dict[str, Any]:
-    """Два SELECT в сессии READ ONLY: итоги по дням и сгруппированные строки с FTDS > 0."""
+    """Три SELECT в сессии READ ONLY: итоги по дням, строки с FTDS > 0 и байер (CM_ID) каждого аккаунта."""
     conn = (connect or _connect)(cfg)
     table = _table_ref(cfg)
     try:
@@ -138,17 +175,25 @@ def read_bi(cfg: Dict[str, Any], first: dt.date, last: dt.date, connect=None) ->
                 (first.isoformat(), last.isoformat()))
             totals = list(cur.fetchall())
             cur.execute(
-                f"SELECT `DATE`, `ACCOUNT_ALIAS`, `ADSET_NAME`, SUM(`FTDS`) FROM {table} "
+                f"SELECT `DATE`, `ACCOUNT_ALIAS`, `ADSET_NAME`, `CM_ID`, SUM(`FTDS`) FROM {table} "
                 "WHERE `DATE` >= %s AND `DATE` <= %s AND `FTDS` > 0 "
-                "GROUP BY `DATE`, `ACCOUNT_ALIAS`, `ADSET_NAME`",
+                "GROUP BY `DATE`, `ACCOUNT_ALIAS`, `ADSET_NAME`, `CM_ID`",
                 (first.isoformat(), last.isoformat()))
             rows = list(cur.fetchall())
+            cur.execute(
+                f"SELECT `ACCOUNT_ALIAS`, `CM_ID`, MAX(`DATE`) FROM {table} "
+                "WHERE `DATE` >= %s AND `DATE` <= %s GROUP BY `ACCOUNT_ALIAS`, `CM_ID`",
+                (first.isoformat(), last.isoformat()))
+            accounts = list(cur.fetchall())
     finally:
         conn.close()
-    return build_payload(totals, rows)
+    payload = build_payload(totals, rows, accounts)
+    codes = [r["cm"] for d in payload["days"] for r in d["rows"]] + [a["cm"] for a in payload["accounts"]]
+    payload["cms"] = cm_names(codes)
+    return payload
 
 
-def build_payload(totals: List[tuple], rows: List[tuple]) -> Dict[str, Any]:
+def build_payload(totals: List[tuple], rows: List[tuple], accounts: List[tuple] = ()) -> Dict[str, Any]:
     days: Dict[str, Dict[str, Any]] = {}
     loaded: List[str] = []
     for day, rows_total, ftd_total, inserted in totals:
@@ -157,25 +202,35 @@ def build_payload(totals: List[tuple], rows: List[tuple]) -> Dict[str, Any]:
         stamp = _loaded_at(inserted)
         if stamp:
             loaded.append(stamp)
-    merged: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-    for day, alias, adset, ftds in rows:
+    merged: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
+    for day, alias, adset, cm, ftds in rows:
         key = _day(day)
         if key not in days:
             raise PushError(f"BI row for {key} without a day total")
-        a, s = _name(alias), _name(adset)
-        k = (key, a.lower(), s.lower())
-        item = merged.setdefault(k, {"day": key, "alias": a, "adset": s, "ftds": 0})
+        a, s, c = _name(alias), _name(adset), _code(cm)
+        k = (key, a.lower(), s.lower(), c)
+        item = merged.setdefault(k, {"day": key, "alias": a, "adset": s, "cm": c, "ftds": 0})
         item["ftds"] += int(ftds or 0)
     for item in merged.values():
         if item["ftds"] <= 0:
             continue
         if item["ftds"] > MAX_FTDS:
             raise PushError(f"{item['ftds']} FTD on one ad set on {item['day']}: over the hub limit {MAX_FTDS}")
-        days[item["day"]]["rows"].append({"alias": item["alias"], "adset": item["adset"], "ftds": item["ftds"]})
+        days[item["day"]]["rows"].append({"alias": item["alias"], "adset": item["adset"], "cm": item["cm"], "ftds": item["ftds"]})
     if len(days) > MAX_DAYS:
         raise PushError(f"{len(days)} days: over the hub limit {MAX_DAYS}")
+    # Байер аккаунта — CM_ID его последнего дня в окне (аккаунт мог перейти к другому байеру).
+    owners: Dict[str, Dict[str, str]] = {}
+    for alias, cm, last in accounts:
+        a, c, d = _name(alias), _code(cm), _day(last)
+        if a == UNKNOWN or c == UNKNOWN:
+            continue
+        prev = owners.get(a.lower())
+        if prev is None or (d, c) > (prev["day"], prev["cm"]):
+            owners[a.lower()] = {"alias": a, "cm": c, "day": d}
     # Время загрузки — по последнему дню окна, который есть в BI (по нему хаб решает «загружен ли вчера»).
-    return {"loaded_at": max(loaded) if loaded else None, "days": [days[k] for k in sorted(days)]}
+    return {"loaded_at": max(loaded) if loaded else None, "days": [days[k] for k in sorted(days)],
+            "accounts": [owners[k] for k in sorted(owners)], "cms": []}
 
 
 def day_statements(day: Dict[str, Any]) -> int:
@@ -183,28 +238,54 @@ def day_statements(day: Dict[str, Any]) -> int:
     return 2 + -(-len(day["rows"]) // ROWS_PER_INSERT)
 
 
-def _body(days: List[Dict[str, Any]], loaded_at: Optional[str]) -> bytes:
-    return json.dumps({"loaded_at": loaded_at, "days": days}, ensure_ascii=False).encode("utf-8")
+def meta_statements(accounts: int, cms: int) -> int:
+    return -(-accounts // ACCOUNTS_PER_INSERT) + -(-cms // CMS_PER_INSERT)
+
+
+def _body(part: Dict[str, Any]) -> bytes:
+    return json.dumps(part, ensure_ascii=False).encode("utf-8")
 
 
 def split(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Окно → пуши под пределы хаба. День целиком в одном пуше; новые дни — в первом пуше."""
-    parts: List[List[Dict[str, Any]]] = []
-    cur: List[Dict[str, Any]] = []
-    stmts = 0
-    for day in reversed(payload["days"]):
-        n = day_statements(day)
-        if n > MAX_STMTS or len(day["rows"]) > MAX_ROWS or len(_body([day], payload["loaded_at"])) > MAX_BODY:
-            raise PushError(f"{day['day']}: {len(day['rows'])} FTD rows, over the hub limit for one push")
-        if cur and (stmts + n > MAX_STMTS or len(cur) >= MAX_DAYS or sum(len(d["rows"]) for d in cur) + len(day["rows"]) > MAX_ROWS
-                    or len(_body([*cur, day], payload["loaded_at"])) > MAX_BODY):
+    """Окно → пуши под пределы хаба (≤ MAX_STMTS операторов, ≤ MAX_BODY байт).
+
+    Сначала байеры (имена и аккаунты), потом дни: новые дни — в первом пуше дней, день целиком в одном пуше.
+    """
+    loaded = payload["loaded_at"]
+    parts: List[Dict[str, Any]] = []
+    # Имена и аккаунты: куски по одному оператору, набиваются в пуши без дней.
+    units = [("cms", payload.get("cms", [])[i:i + CMS_PER_INSERT]) for i in range(0, len(payload.get("cms", [])), CMS_PER_INSERT)]
+    units += [("accounts", payload.get("accounts", [])[i:i + ACCOUNTS_PER_INSERT])
+              for i in range(0, len(payload.get("accounts", [])), ACCOUNTS_PER_INSERT)]
+    empty = lambda: {"loaded_at": loaded, "days": [], "accounts": [], "cms": []}  # noqa: E731
+    cur: Dict[str, Any] = empty()
+    n = 0
+    for kind, chunk in units:
+        trial = {**cur, kind: cur[kind] + chunk}
+        if n and (n + 1 > MAX_STMTS or len(_body(trial)) > MAX_BODY):
             parts.append(cur)
-            cur, stmts = [], 0
-        cur.append(day)
-        stmts += n
-    if cur:
+            cur, n = empty(), 0
+            trial = {**cur, kind: chunk}
+        cur, n = trial, n + 1
+    if n:
         parts.append(cur)
-    return [{"loaded_at": payload["loaded_at"], "days": sorted(p, key=lambda d: d["day"])} for p in parts]
+    days: List[Dict[str, Any]] = []
+    stmts = 0
+    groups: List[List[Dict[str, Any]]] = []
+    for day in reversed(payload["days"]):
+        k = day_statements(day)
+        if k > MAX_STMTS or len(day["rows"]) > MAX_ROWS or len(_body({"loaded_at": loaded, "days": [day]})) > MAX_BODY:
+            raise PushError(f"{day['day']}: {len(day['rows'])} FTD rows, over the hub limit for one push")
+        if days and (stmts + k > MAX_STMTS or len(days) >= MAX_DAYS or sum(len(d["rows"]) for d in days) + len(day["rows"]) > MAX_ROWS
+                     or len(_body({"loaded_at": loaded, "days": [*days, day]})) > MAX_BODY):
+            groups.append(days)
+            days, stmts = [], 0
+        days.append(day)
+        stmts += k
+    if days:
+        groups.append(days)
+    parts += [{"loaded_at": loaded, "days": sorted(g, key=lambda d: d["day"])} for g in groups]
+    return parts
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -251,7 +332,8 @@ def summary(payload: Dict[str, Any]) -> str:
         return "BI has no rows in the window."
     rows = sum(len(d["rows"]) for d in days)
     ftd = sum(d["ftd_total"] for d in days)
-    return f"{len(days)} day(s) {days[0]['day']}..{days[-1]['day']}, {rows} FTD row(s), {ftd} FTD, loaded_at {payload['loaded_at']}"
+    return (f"{len(days)} day(s) {days[0]['day']}..{days[-1]['day']}, {rows} FTD row(s), {ftd} FTD, "
+            f"{len(payload.get('accounts', []))} account(s), {len(payload.get('cms', []))} buyer name(s), loaded_at {payload['loaded_at']}")
 
 
 def _describe(exc: BaseException) -> str:
@@ -300,7 +382,7 @@ def main(argv: Optional[List[str]] = None, *, connect=None, post: Optional[Post]
         print(f"bi push: {exc}", file=sys.stderr)
         return 1
     for i, part in enumerate(parts, 1):
-        days = f"{part['days'][0]['day']}..{part['days'][-1]['day']}"
+        days = f"{part['days'][0]['day']}..{part['days'][-1]['day']}" if part["days"] else "buyers"
         try:
             status, reason = push(part, hub_url, key, post=post)
         except Exception as exc:  # noqa: BLE001

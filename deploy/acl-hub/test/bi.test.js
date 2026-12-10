@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { FakeD1 } from "./fake-d1.js";
 import worker from "../src/index.js";
 import { addRun } from "./bi-helpers.js";
-import { BI_ALIAS_RULES, MAX_BODY, MAX_STMTS, biAlias, biLoaded, dayStatementCount, ftdBetween, lastLoadedDay, loadAttribution } from "../src/bi.js";
+import { BI_ALIAS_RULES, MAX_BODY, MAX_STMTS, biAlias, biLoaded, dayStatementCount, ftdBetween, lastLoadedDay, loadAttribution, loadBuyers, metaStatementCount } from "../src/bi.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const KEY = "bipush_" + "k".repeat(30);
@@ -83,7 +83,7 @@ test("push stores rows and loads; a replay is idempotent", async () => {
     { alias: "FacebookDoc100", adset: "Unknown", ftds: 1 }])]);
   const res = await push(env, body);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ok: true, days: 2, rows: 2 });
+  assert.deepEqual(await res.json(), { ok: true, days: 2, rows: 2, accounts: 0, cms: 0 });
   assert.equal(await sumRows(env), 4, "rows differing only in case are summed");
   assert.equal(await biLoaded(env, "2026-12-08"), true, "a 0-FTD day still marks BI as loaded");
   assert.equal(await biLoaded(env, "2026-12-07"), false);
@@ -159,10 +159,10 @@ test("F6: a 38-day × 60-row window fits the D1 Free limit only as several pushe
 test("F6: the budget is exact: 45 statements pass, 46 are refused", async () => {
   const env = makeEnv();
   const rows = (n) => Array.from({ length: n }, (_, k) => ({ alias: `FacebookDoc${k}`, adset: "CL_x_1", ftds: 1 }));
-  // 1 день × 1075 строк = 2 + 43 = 45 операторов
-  assert.equal((await push(env, payload([day("2026-12-09", rows(1075))]))).status, 200);
-  assert.equal((await push(env, payload([day("2026-12-09", rows(1076))]))).status, 413);
-  assert.equal(await sumRows(env), 1075, "the refused push changed nothing");
+  // 1 день × 860 строк = 2 + 43 = 45 операторов
+  assert.equal((await push(env, payload([day("2026-12-09", rows(860))]))).status, 200);
+  assert.equal((await push(env, payload([day("2026-12-09", rows(861))]))).status, 413);
+  assert.equal(await sumRows(env), 860, "the refused push changed nothing");
 });
 
 test("F7b: a D1 failure in the second push keeps the first push's days new and its own days old", async () => {
@@ -196,7 +196,7 @@ async function fixture(env) {
     { alias: "FacebookDoc100", adset: "CL_x_1", ftds: 2 }, { alias: "FacebookMKTOBFM001", adset: "cl_X_1", ftds: 1 },
     { alias: "FacebookDoc200", adset: "CL_x_1", ftds: 3 }, { alias: "FacebookDoc999", adset: "CL_x_1", ftds: 5 }])]));
 }
-const byMgr = (r) => Object.fromEntries([...r.byManager].map(([m, v]) => [m, v]));
+const byMgr = (r) => Object.fromEntries([...r.byManager].map(([m, v]) => [m, { campaign: v.campaign, account: v.account }]));
 
 test("F4: an ad set with no ACM pair on an ACM account is not account FTD (only «Unknown» is)", async () => {
   const env = makeEnv();
@@ -261,4 +261,55 @@ test("loaded needs at least BI_MIN_ROWS rows; lastLoadedDay looks inside the ran
   assert.equal(await biLoaded(env, "2026-12-08"), false, "a partial load is not loaded");
   assert.equal(await lastLoadedDay(env, "2026-12-01", "2026-12-09"), "2026-12-07");
   assert.equal(await lastLoadedDay(env, "2026-12-08", "2026-12-09"), null);
+});
+
+// ── байеры из BI (CM_ID): accounts и cms в пуше ──
+test("2b: push stores CM per FTD row, the account's buyer (a later day wins) and buyer names", async () => {
+  const env = makeEnv();
+  const body = (accounts, cms, rows = []) => ({ loaded_at: null, days: rows.length ? [day("2026-12-09", rows)] : [], accounts, cms });
+  assert.equal((await push(env, body([{ alias: "FacebookDoc100", cm: "C1", day: "2026-12-09" }], [{ code: "C1", name: "Buyer Uno" }],
+    [{ alias: "FacebookDoc100", adset: "CL_x_1", cm: "C1", ftds: 2 }, { alias: "FacebookDoc100", adset: "CL_x_1", cm: "C2", ftds: 1 }]))).status, 200);
+  const rows = (await env.DB.prepare("SELECT cm, ftds FROM bi_ftd ORDER BY cm").all()).results;
+  assert.deepEqual(rows.map((x) => [x.cm, x.ftds]), [["C1", 2], ["C2", 1]], "the same ad set under two CMs stays apart");
+  await push(env, body([{ alias: "facebookdoc100", cm: "C7", day: "2026-12-01" }], []));       // более ранний день — не затирает
+  assert.equal(await env.DB.prepare("SELECT cm FROM bi_accounts").first("cm"), "C1");
+  await push(env, body([{ alias: "FacebookDoc100", cm: "C2", day: "2026-12-10" }], [{ code: "C1", name: "Buyer Uno Renamed" }]));
+  assert.equal(await env.DB.prepare("SELECT cm FROM bi_accounts").first("cm"), "C2");
+  assert.equal(await env.DB.prepare("SELECT name FROM bi_cm WHERE code = 'C1'").first("name"), "Buyer Uno Renamed");
+  const { accountCm, names } = await loadBuyers(env);
+  assert.equal(accountCm.get("facebookdoc100"), "C2");
+  assert.equal(names.get("C1"), "Buyer Uno Renamed");
+  // ftdBetween раскладывает FTD оператора по CM_ID
+  await addRun(env, { manager: "Manager A", account: "FacebookDoc100", adsets: ["CL_x_1"] });
+  const r = await ftdBetween(env, await loadAttribution(env), "2026-12-09", "2026-12-09");
+  const a = r.byManager.get("Manager A");
+  assert.equal(a.campaign, 3);
+  assert.deepEqual(Object.fromEntries(a.buyers), { C1: { campaign: 2, account: 0 }, C2: { campaign: 1, account: 0 } });
+});
+
+test("2b: bad accounts or cms are refused with a reason", async () => {
+  const env = makeEnv();
+  const send = async (extra) => { const res = await push(env, { loaded_at: null, days: [], ...extra }); return [res.status, (await res.json()).error]; };
+  assert.deepEqual(await send({ accounts: [{ alias: "FacebookDoc100", cm: "C1" }] }), [400, "bad payload: accounts: each is {alias, cm, day}"]);
+  assert.deepEqual(await send({ cms: [{ code: "C1", name: "" }] }), [400, "bad payload: cms: each is {code, name}"]);
+  assert.deepEqual(await send({ cms: [{ code: "x".repeat(33), name: "N" }] }), [400, "bad payload: cms: each is {code, name}"]);
+  assert.deepEqual(await send({ people: [] }), [400, "bad payload: top level: only loaded_at, days[], accounts[], cms[]"]);
+  const res = await push(env, payload([day("2026-12-09", [{ alias: "FacebookDoc100", adset: "CL_x_1", cm: "", ftds: 1 }])]));
+  assert.equal(res.status, 400);
+});
+
+test("2b: accounts and names count in the 45-statement budget", async () => {
+  const env = makeEnv();
+  const rows = (n) => Array.from({ length: n }, (_, k) => ({ alias: `FacebookDoc${k}`, adset: "CL_x_1", cm: "C1", ftds: 1 }));
+  const accounts = (n) => Array.from({ length: n }, (_, k) => ({ alias: `FacebookDoc${k}`, cm: "C1", day: "2026-12-09" }));
+  // 1 день × 820 строк = 2 + 41 = 43; + 33 аккаунта (1) + 1 имя (1) = 45
+  const ok = { ...payload([day("2026-12-09", rows(820))]), accounts: accounts(33), cms: [{ code: "C1", name: "N" }] };
+  const c = countQueries(env);
+  assert.equal((await push(env, ok)).status, 200);
+  assert.ok(c.n <= MAX_STMTS, `${c.n} queries`);
+  assert.equal(metaStatementCount(33, 1), 2);
+  const over = { ...ok, accounts: accounts(34) };   // 34 аккаунта — уже 2 оператора: 46
+  const res = await push(env, over);
+  assert.equal(res.status, 413);
+  assert.match((await res.json()).error, /46 D1 statements, limit 45/);
 });
