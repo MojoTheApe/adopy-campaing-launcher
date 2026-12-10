@@ -144,7 +144,8 @@ keeps `config/bi_cm_map.example.json` with example names; it is never read as da
   in its `connection` tab are written to the machine map at sign-in and at every
   dashboard start. A file without such rows leaves the machine map as it is. The lead's
   Publish writes the rows from the lead's own map, and keeps the file's rows when that
-  map is empty. Older builds ignore the rows.
+  map is empty. Older builds ignore the rows. The file's list replaces the machine map,
+  so add or rename managers in the team connection file, not in the local file.
 - Without a map, BI rows without a manager are left out (as before with an unknown code),
   the saved archive keeps them by code, and Connections shows
   "Manager map: missing — sign in to the team connection file".

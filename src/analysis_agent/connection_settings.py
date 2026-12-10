@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 
@@ -58,8 +59,18 @@ class SettingsError(Exception):
 # -- ACL-3162: BI manager map rows (BI_CM_<code> | name) ---------------------
 
 _CM_KEY = re.compile(r"BI_CM_(\d{1,8})")
-# Letters (any script), then letters, spaces, dots, apostrophes or hyphens; 1-64 chars.
-_CM_NAME = re.compile(r"[^\W\d_](?:[^\W\d_]|[ .'\-]){0,63}")
+# Names go to a JSON file, never to .env: any script, marks, digits and punctuation are fine.
+# Refused: empty, over 64 chars, not starting with a letter, control/format/line-separator
+# characters and markup characters.
+_CM_NAME_MAX = 64
+_CM_NAME_REFUSED = set('<>"`{}\\')
+
+
+def _cm_name_ok(name: str) -> bool:
+    if not name or len(name) > _CM_NAME_MAX or not name[0].isalpha():
+        return False
+    return not any(ch in _CM_NAME_REFUSED or unicodedata.category(ch)[0] == "C"
+                   or unicodedata.category(ch) in ("Zl", "Zp") for ch in name)
 CM_MAP_COMMENT = "From the team connection file (ACL-3162)"
 
 
@@ -73,7 +84,7 @@ def _split_map_rows(values: dict) -> tuple[dict, dict]:
             rest[key] = value
             continue
         name = " ".join(str(value or "").split()) if len(str(value or "").splitlines()) <= 1 else ""
-        if _CM_NAME.fullmatch(name):
+        if _cm_name_ok(name):
             codes[match.group(1)] = name
     return rest, codes
 
@@ -103,8 +114,13 @@ def _write_cm_map(codes: dict) -> int:
         target = paths.get_bi_cm_map_path()
         from src.analysis_agent import cm_map
 
-        if cm_map.read_bi_cm_map_file(target) == codes:
+        before = cm_map.read_bi_cm_map_file(target) or {}
+        if before == codes:
             return len(codes)
+        # The sheet is the team's source of truth and replaces the local map; say so when it shrinks.
+        if len(codes) < len(before):
+            log.warning("The team connection file has %d manager codes; this computer had %d. "
+                        "The file's list replaces the local one.", len(codes), len(before))
         body = {"_comment": CM_MAP_COMMENT, "codes": dict(sorted(codes.items()))}
         paths._atomic_write(target, (json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     except Exception:
@@ -487,6 +503,15 @@ def check_cm_map() -> dict:
     count = len(_local_cm_map())
     if count:
         return {"name": "Manager map", "ok": True, "configured": True, "line": f"Manager map: {count} managers"}
+    try:
+        from src.analysis_agent import cm_map
+
+        state = cm_map.map_state()
+    except Exception:
+        state = "unusable"
+    if state == "unusable":
+        return {"name": "Manager map", "ok": False, "configured": True,
+                "line": "Manager map: the file on this computer cannot be read \u2014 ask your team lead"}
     return {"name": "Manager map", "ok": False, "configured": False,
             "line": "Manager map: missing \u2014 sign in to the team connection file"}
 
@@ -606,11 +631,14 @@ def publish(service=None) -> dict:
         if _http_status(exc) == 400:
             raise SettingsError("The ACL connection file has no connection tab. Nothing was published.") from None
         raise SettingsError("Could not open the ACL connection file. You need edit access to it.") from None
-    # ACL-3162: the lead's own map; an empty one keeps the sheet's map rows (a publish never wipes the team map).
-    codes = _local_cm_map() or _split_map_rows(_sheet_rows(existing))[1]
-    codes = _split_map_rows({f"BI_CM_{c}": n for c, n in codes.items()})[1]
-    rows = [[k, v] for k, v in sorted(have.items())]
-    rows += [[f"BI_CM_{c}", n] for c, n in sorted(codes.items(), key=lambda item: (len(item[0]), item[0]))]
+    # ACL-3162: the lead's own map; an empty one keeps the sheet's map rows exactly as they are
+    # (also rows this build cannot read), so a publish never wipes or trims the team map.
+    local = _split_map_rows({f"BI_CM_{c}": n for c, n in _local_cm_map().items()})[1]
+    if local:
+        map_rows = [[f"BI_CM_{c}", n] for c, n in sorted(local.items(), key=lambda item: (len(item[0]), item[0]))]
+    else:
+        map_rows = [[k, v] for k, v in _sheet_rows(existing).items() if str(k).strip().upper().startswith("BI_CM_")]
+    rows = [[k, v] for k, v in sorted(have.items())] + map_rows
     try:
         service.spreadsheets().values().clear(spreadsheetId=sid, range=f"'{tab}'!A:B", body={}).execute()
         service.spreadsheets().values().update(
@@ -619,4 +647,4 @@ def publish(service=None) -> dict:
     except Exception:
         raise SettingsError("Could not write the ACL connection file. You need edit access to it.") from None
     return {"published": True, "library": report["library"], "bi": report["bi"], "notes": report["notes"],
-            "cm_map": len(codes)}
+            "cm_map": len(map_rows)}

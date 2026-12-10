@@ -24,12 +24,23 @@ _LOGGED: set = set()
 _LOG_LOCK = threading.Lock()
 
 
-def _log_once(state: str, message: str) -> None:
+def _log_once(state: str, message: str, level: int = logging.INFO) -> None:
     with _LOG_LOCK:
         if state in _LOGGED:
             return
         _LOGGED.add(state)
-    log.info(message)
+    log.log(level, message)
+
+
+def map_state(path: Optional[Union[str, Path]] = None) -> str:
+    """"ok", "missing" or "unusable" (exists but unreadable, broken or an example). Never raises."""
+    target = Path(path) if path is not None else Path(paths.get_bi_cm_map_path())
+    if read_bi_cm_map_file(target) is not None:
+        return "ok"
+    try:
+        return "unusable" if target.exists() else "missing"
+    except OSError:
+        return "unusable"
 
 
 def read_bi_cm_map_file(path: Union[str, Path]) -> Optional[Dict[str, str]]:
@@ -51,8 +62,9 @@ def load_cm_map(path: Optional[Union[str, Path]] = None) -> Dict[str, str]:
     target = Path(path) if path is not None else Path(paths.get_bi_cm_map_path())
     codes = read_bi_cm_map_file(target)
     if codes is None:
-        state = "missing" if not target.exists() else "unusable"
-        _log_once(state, f"BI manager map is {state}; BI rows without a mapped manager are left out")
+        state = map_state(target)
+        _log_once(state, f"BI manager map is {state}; BI rows without a mapped manager are left out",
+                  logging.INFO if state == "missing" else logging.WARNING)
         return {}
     _log_once("ok", f"BI manager map loaded ({len(codes)} codes)")
     return codes

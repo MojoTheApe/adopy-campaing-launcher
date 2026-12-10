@@ -323,7 +323,7 @@ def test_git_source_reads_parent_of_deleting_commit(tmp_path):
 
     assert paths._bi_cm_map_git_source(repo, run=run) == blob
     log_args, show_args = calls[0][0], calls[1][0]
-    assert log_args[:3] == ["git", "-C", str(repo)]
+    assert log_args[:3] == ["git", "-C", str(repo)] and "--diff-filter=D" in log_args
     assert log_args[-2:] == ["--", "config/bi_cm_map.json"]
     assert show_args[-1] == "abc123^:config/bi_cm_map.json"
     assert all(kw.get("timeout") == 10 for _, kw in calls)
@@ -347,13 +347,24 @@ def test_default_sources_order_and_frozen_gate(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(paths, "BI_CM_MAP_LEGACY", str(tmp_path / "legacy.json"))
     monkeypatch.setattr(paths, "_bi_cm_map_git_source", lambda repo, **kw: seen.setdefault("git", b"{}"))
-    monkeypatch.setattr(paths, "_bi_cm_map_version_sources", lambda exe, frozen: seen.setdefault("v", [tmp_path / "v.json"]) if frozen else [])
+    monkeypatch.setattr(paths, "_bi_cm_map_version_sources",
+                        lambda exe, frozen: seen.setdefault("exe", exe) and [tmp_path / "v.json"] if frozen else [])
     monkeypatch.setattr(sys, "frozen", False, raising=False)
-    assert real() == [tmp_path / "legacy.json", b"{}"]
+    built = real()
+    assert built[0] == tmp_path / "legacy.json" and len(built) == 2 and callable(built[1])
+    assert "git" not in seen  # lazy: git has not run yet
+    assert built[1]() == b"{}" and "git" in seen
+    # A valid checkout file wins and git never runs.
+    seen.clear()
+    _write_map(tmp_path / "legacy.json", FAKE)
+    assert paths.migrate_legacy_bi_cm_map(real())
+    assert "git" not in seen
+    _local().unlink()
     seen.clear()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert real() == [tmp_path / "legacy.json", tmp_path / "v.json"]
     assert "git" not in seen  # a frozen build has no checkout history to read
+    assert seen["exe"] == sys.executable
 
 
 def test_migration_never_raises(tmp_path, monkeypatch):
@@ -380,8 +391,11 @@ def test_prepare_config_dir_runs_migration_and_survives_failure(monkeypatch):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(paths, "migrate_legacy_bi_cm_map", boom)
+    after = []
+    monkeypatch.setattr(paths, "is_virtualized_environment", lambda: after.append(1) or False)
     result = config_unify.prepare_config_dir()
     assert calls == [1]
+    assert after == [1] and result.warnings == []  # the steps after the migration still ran
     assert Path(result.config_dir) == Path(paths.get_local_config_dir())
 
 
@@ -465,7 +479,7 @@ def test_sheet_with_only_map_rows_is_not_an_error(sheet_env):
 
 @pytest.mark.parametrize("row", [["BI_CM_", "Example Manager C"], ["BI_CM_12x", "Example Manager C"],
                                  ["BI_CM_123456789", "Example Manager C"], ["BI_CM_9003", ""],
-                                 ["BI_CM_9003", "Example 9"], ["BI_CM_9003", "<script>"],
+                                 ["BI_CM_9003", "9 Example"], ["BI_CM_9003", "<script>"],
                                  ["BI_CM_9003", "A" * 65], ["BI_CM_9003", "Line\u2028Break"]])
 def test_invalid_map_row_is_ignored(sheet_env, row):
     cs, written, writer = sheet_env
@@ -476,9 +490,11 @@ def test_invalid_map_row_is_ignored(sheet_env, row):
 
 def test_sheet_map_with_cyrillic_and_apostrophe_names_is_accepted(sheet_env):
     cs, _written, writer = sheet_env
-    names = [["BI_CM_9004", "\u0422\u0435\u0441\u0442 \u041f\u0440\u0438\u043c\u0435\u0440"], ["BI_CM_9005", "O'Example Jr."]]
+    names = [["BI_CM_9004", "\u0422\u0435\u0441\u0442 \u041f\u0440\u0438\u043c\u0435\u0440"], ["BI_CM_9005", "O'Example Jr."],
+             ["BI_CM_9006", "O\u2019Example"], ["BI_CM_9007", "\u05d3\u05d5\u05d3\u05d5 \u05d0\u05f3"],
+             ["BI_CM_9008", "Example Manager 2 (Ops)"]]
     cs.sign_in(writer=writer, service=FakeSheet(BI_ROWS + names))
-    assert set(cm_map.load_cm_map()) == {"9004", "9005"}
+    assert set(cm_map.load_cm_map()) == {"9004", "9005", "9006", "9007", "9008"}
 
 
 def test_refresh_on_start_writes_map_and_keeps_it_on_failure(sheet_env, monkeypatch):
@@ -524,7 +540,8 @@ def test_publish_writes_map_rows_and_keeps_existing_when_local_empty(sheet_env, 
         svc = FakeSheet([["ACL_LIBRARY_TOKEN", "old"], ["BI_CM_9009", "Example Manager Z"], ["BI_CM_bad", "x"]])
         cs.publish(svc)
         sent = dict(map(tuple, svc.updated["body"]["values"]))
-        assert sent == {"ACL_LIBRARY_TOKEN": FAKE_TOKEN, "BI_CM_9009": "Example Manager Z"}
+        # Kept exactly, even rows this build cannot read: a publish never trims the team map.
+        assert sent == {"ACL_LIBRARY_TOKEN": FAKE_TOKEN, "BI_CM_9009": "Example Manager Z", "BI_CM_bad": "x"}
 
 
 def test_status_reports_map_count_without_names(sheet_env):
@@ -537,12 +554,16 @@ def test_status_reports_map_count_without_names(sheet_env):
     assert cs.status()["cm_map"] == 2
     assert cs.check_cm_map() == {"name": "Manager map", "ok": True, "configured": True, "line": "Manager map: 2 managers"}
     assert "Example Manager" not in shown
+    _local().write_text("{", encoding="utf-8")
+    broken = cs.check_cm_map()
+    assert not broken["ok"] and broken["configured"] and "cannot be read" in broken["line"]
     assert "Manager map" in [c["name"] for c in cs.check_all()]
     assert "Manager map" not in [c["name"] for c in cs.check_connections()]
 
 
-def test_map_values_never_reach_logs(sheet_env, caplog):
+def test_map_values_never_reach_logs(sheet_env, caplog, monkeypatch):
     cs, _written, writer = sheet_env
+    monkeypatch.setattr(cm_map, "_LOGGED", set())  # log-once state is per process; start fresh
     caplog.set_level("DEBUG")
     cs.sign_in(writer=writer, service=FakeSheet(BI_ROWS + MAP_ROWS))
     cm_map.load_cm_map()
@@ -550,3 +571,47 @@ def test_map_values_never_reach_logs(sheet_env, caplog):
     cm_map.load_cm_map()
     paths.migrate_legacy_bi_cm_map([_write_map(Path(paths.get_local_config_dir()) / "src" / "m.json", OTHER)])
     assert "Example Manager" not in caplog.text and "Fake Person" not in caplog.text
+    assert "loaded (2 codes)" in caplog.text and "is unusable" in caplog.text  # the logs were really seen
+
+
+def test_sheet_map_replaces_the_local_map_exactly(sheet_env, caplog):
+    cs, _written, writer = sheet_env
+    _write_map(_local(), {"9001": "Fake Person One", "9005": "Fake Person Five"})
+    caplog.set_level("DEBUG")
+    cs.sign_in(writer=writer, service=FakeSheet(BI_ROWS + MAP_ROWS[:1]))
+    assert cm_map.load_cm_map() == {"9001": "Example Manager A"}  # the team file is the source of truth
+    assert "has 1 manager codes; this computer had 2" in caplog.text
+    assert "Fake Person" not in caplog.text and "Example Manager" not in caplog.text
+
+
+def test_version_folders_with_equal_numbers_have_a_fixed_order(tmp_path):
+    root = _versions(tmp_path, {"2026-09-03": OTHER, "2026-09-03e": {"9001": "Fake Person E"}, "2026-12-10.9": None})
+    sources = paths._bi_cm_map_version_sources(str(root / "2026-12-10.9" / "ACL.exe"), True)
+    assert [s.parents[2].name for s in sources] == ["2026-09-03e", "2026-09-03"]
+
+
+def test_git_source_with_a_real_repository(tmp_path):
+    import shutil
+
+    if not shutil.which("git"):
+        pytest.skip("git is not installed")
+    repo = tmp_path / "repo"
+    (repo / "config").mkdir(parents=True)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    assert paths._bi_cm_map_git_source(repo) is None  # no history at all
+    original = json.dumps({"codes": OTHER}).encode("utf-8")
+    (repo / "config" / "bi_cm_map.json").write_bytes(original)
+    (repo / "README").write_text("x", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "add")
+    assert paths._bi_cm_map_git_source(repo) is None  # never deleted yet: the checkout file is the source
+    git("rm", "-q", "config/bi_cm_map.json")
+    git("commit", "-q", "-m", "remove")
+    (repo / "README").write_text("y", encoding="utf-8")
+    git("commit", "-q", "-am", "later")
+    assert paths._bi_cm_map_git_source(repo) == original

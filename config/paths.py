@@ -731,7 +731,7 @@ def _bi_cm_map_git_source(repo: str | Path, *, run=None) -> bytes | None:
     run = run or subprocess.run
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        found = run(["git", "-C", str(repo), "log", "-1", "--format=%H", "--", _BI_CM_MAP_GIT_PATH],
+        found = run(["git", "-C", str(repo), "log", "-1", "--diff-filter=D", "--format=%H", "--", _BI_CM_MAP_GIT_PATH],
                     capture_output=True, timeout=_BI_CM_MAP_GIT_TIMEOUT, creationflags=flags)
         commit = (found.stdout or b"").decode("ascii", "replace").strip() if found.returncode == 0 else ""
         if not re.fullmatch(r"[0-9a-fA-F]{4,64}", commit):
@@ -746,12 +746,12 @@ def _bi_cm_map_git_source(repo: str | Path, *, run=None) -> bytes | None:
 def _version_sort_key(folder: Path) -> tuple:
     parts = re.findall(r"\d+", folder.name)
     if parts:
-        return (1, tuple(int(p) for p in parts), 0.0)
+        return (1, tuple(int(p) for p in parts), 0.0, folder.name)
     try:
         mtime = folder.stat().st_mtime
     except OSError:
         mtime = 0.0
-    return (0, (), mtime)
+    return (0, (), mtime, folder.name)
 
 
 def _bi_cm_map_version_sources(executable: str, frozen: bool) -> list[Path]:
@@ -780,14 +780,13 @@ def _bi_cm_map_sources_default() -> list:
     if frozen:
         sources += _bi_cm_map_version_sources(sys.executable, True)
     else:
-        history = _bi_cm_map_git_source(PROJECT_ROOT)
-        if history:
-            sources.append(history)
+        # Lazy: git runs only when the checkout file is not a valid source.
+        sources.append(lambda: _bi_cm_map_git_source(PROJECT_ROOT))
     return sources
 
 
 def _bi_cm_map_sources() -> list:
-    """Migration sources in order (Path or bytes). Tests replace this with ``[]``."""
+    """Migration sources in order (Path, bytes, or a callable returning bytes/None). Tests replace this with ``[]``."""
     return _bi_cm_map_sources_default()
 
 
@@ -809,6 +808,10 @@ def migrate_legacy_bi_cm_map(sources: list | None = None) -> str:
                 valid = False
             return "" if valid else "machine BI manager map (bi_cm_map.json) needs attention; left untouched"
         for source in (_bi_cm_map_sources() if sources is None else sources):
+            if callable(source):
+                source = source()
+                if not source:
+                    continue
             if isinstance(source, (bytes, bytearray)):
                 data, origin = bytes(source), "git history"
             else:
