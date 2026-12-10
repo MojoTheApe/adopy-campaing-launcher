@@ -1154,6 +1154,16 @@ def get_hidden_accounts_path() -> str:
     return os.path.join(get_local_config_dir(), "hidden_accounts.json")
 
 
+def get_builder_hidden_path() -> str:
+    """ACL-3178: accounts a buyer removed from the Builder of one country on THIS machine.
+
+    A view setting of the Builder only: the account map, the Accounts tab, the
+    statistics workbook and Meta keep the account. Per machine, like the hidden
+    accounts of the Accounts tab, because each buyer builds on their own set.
+    """
+    return os.path.join(get_local_config_dir(), "builder_hidden_accounts.json")
+
+
 def get_account_notes_path() -> str:
     """Заметки менеджера к аккаунтам (ACL-1620) — только на ЭТОЙ машине.
 

@@ -1487,6 +1487,34 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
                 or _ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)]
 
 
+def _drop_builder_hidden_rows(report: dict) -> int:
+    """ACL-3178: accounts the buyer removed from the Builder of a country leave its `open_recs`.
+
+    Only the Builder list: the country overview (`account_rows`), the account map and
+    the Accounts tab keep the account. Called after `_add_linked_accounts_to_builder`
+    on both Builder render paths (page and `/builder-panel`), on the report copy.
+    An unreadable list hides nothing."""
+    from src.web import builder_hidden
+    from src.web.buyer import get_selected_cm
+
+    try:
+        hidden = builder_hidden.load(get_selected_cm())
+    except Exception:  # noqa: BLE001 - a broken view setting must not hide the Builder
+        return 0
+    if not hidden:
+        return 0
+    dropped = 0
+    for country in report.get("countries", []):
+        name = (country.get("country") or "").strip()
+        recs = country.get("open_recs")
+        if not name or not isinstance(recs, dict):
+            continue
+        keep = {k: v for k, v in recs.items() if not builder_hidden.is_hidden(None, name, k, hidden)}
+        dropped += len(recs) - len(keep)
+        country["open_recs"] = keep
+    return dropped
+
+
 def _builder_dedupe_key(label) -> str:
     """ACL-3075: one builder card per account per country — names equal by an explicit
     rule (`FacebookMKTOBFM034` = `KLD_BFM_034`) are one account; other names by case only."""
@@ -2808,6 +2836,7 @@ def _render_report(
     # готовности, и строку в билдере, а не одно из двух.
     _add_linked_accounts_to_builder(report)
     _drop_other_buyers_builder_rows(report)
+    _drop_builder_hidden_rows(report)
     _enrich_country_overview(report)
     period_cmp, compare_note = _build_compare(
         base_report, _df, date_from, date_to, span.strip(),
@@ -3591,6 +3620,12 @@ def _store_settings_key() -> dict:
         hidden = sorted(hidden_accounts.load()) + sorted(account_links.hidden_keys())
     except Exception:  # noqa: BLE001 - unreadable list: the digest below still changes
         hidden = ["unreadable"]
+    try:
+        from src.web import builder_hidden
+
+        hidden.append("builder:" + builder_hidden.stamp())
+    except Exception:  # noqa: BLE001
+        hidden.append("builder:unreadable")
     try:
         account_map = _file_stamp(get_ad_account_map_path())
     except Exception:  # noqa: BLE001
@@ -5675,6 +5710,66 @@ async def api_accounts_hidden(request: Request) -> JSONResponse:
 
 
 
+_BUILDER_HIDDEN_MAX = 200
+
+
+@app.get("/api/builder-hidden")
+async def api_builder_hidden_list(country: str = "") -> JSONResponse:
+    """ACL-3178: accounts this buyer removed from the Builder of `country` (the real
+    country name or its code), for the «Hidden in builder: N · show» counter."""
+    from src.web import builder_hidden
+    from src.web.buyer import get_selected_cm
+
+    country = country.strip()
+    if not country:
+        return JSONResponse({"ok": False, "error": "country is required"}, status_code=400)
+    try:
+        labels = await _in_report_pool(builder_hidden.labels_in, get_selected_cm(), country)
+    except OSError:
+        return JSONResponse({"ok": False, "error": "Could not read the builder's hidden accounts."},
+                            status_code=500)
+    return JSONResponse({"ok": True, "country": country, "accounts": labels})
+
+
+@app.post("/api/builder-hidden")
+async def api_builder_hidden_edit(request: Request) -> JSONResponse:
+    """ACL-3178: remove accounts from the Builder of one country, or bring them back.
+
+    Body: {action: "hide"|"unhide", country: str, accounts: [str, ...]}.
+    A Builder view setting of this buyer on this machine. It never touches the
+    account map, account links, the Accounts tab, the workbook or Meta."""
+    from src.web import builder_hidden
+    from src.web.buyer import get_selected_cm
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Expected JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
+    action = body.get("action")
+    country = body.get("country")
+    accounts = body.get("accounts")
+    if action not in ("hide", "unhide"):
+        return JSONResponse({"ok": False, "error": "action must be hide or unhide"}, status_code=400)
+    if not isinstance(country, str) or not country.strip():
+        return JSONResponse({"ok": False, "error": "country is required"}, status_code=400)
+    if (not isinstance(accounts, list) or not accounts
+            or not all(isinstance(a, str) and a.strip() for a in accounts)):
+        return JSONResponse({"ok": False, "error": "accounts must be a non-empty list of names"},
+                            status_code=400)
+    if len(accounts) > _BUILDER_HIDDEN_MAX:
+        return JSONResponse({"ok": False, "error": f"At most {_BUILDER_HIDDEN_MAX} accounts at a time"},
+                            status_code=400)
+    fn = builder_hidden.hide if action == "hide" else builder_hidden.unhide
+    try:
+        changed = await _in_report_pool(fn, get_selected_cm(), country.strip(), accounts)
+    except (OSError, TimeoutError) as exc:
+        return JSONResponse({"ok": False, "error": f"Could not save the builder's hidden accounts: {exc}"},
+                            status_code=500)
+    return JSONResponse({"ok": True, "action": action, "changed": changed})
+
+
 @app.post("/account-map-patch")
 async def account_map_patch(request: Request) -> JSONResponse:
     """Upsert a row in config/ad_account_map.csv with the provided account fields.
@@ -6846,6 +6941,7 @@ def builder_panel_fragment(
     report = deepcopy(report)
     _add_linked_accounts_to_builder(report)
     _drop_other_buyers_builder_rows(report)
+    _drop_builder_hidden_rows(report)
     _enrich_country_overview(report)
     want = country.strip()
     found = next((c for c in report.get("countries", []) if _anchor_slug(c.get("country", "")) == want), None)
@@ -7104,7 +7200,14 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if not account:
                 return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
             added = account_links.link(account, kind, value, buyer=get_selected_cm())
-            return JSONResponse({"ok": True, "changed": added})
+            shown = []
+            if kind == "country":
+                # ACL-3178: linking an account to a country again («+ Account», the
+                # account map) brings it back into that country's Builder too.
+                from src.web import builder_hidden
+
+                shown = await _in_report_pool(builder_hidden.unhide, get_selected_cm(), value, [account])
+            return JSONResponse({"ok": True, "changed": bool(added or shown)})
 
         if action in ("unlink", "close"):
             spending = await _in_report_pool(
