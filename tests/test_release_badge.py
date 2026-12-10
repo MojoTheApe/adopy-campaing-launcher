@@ -10,6 +10,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.web import acl_update as u  # noqa: E402
 
+_REAL_LATEST_RELEASE_TAG = u._latest_release_tag
 TAG = "acl-release-2026-11-14.1636"
 NAME = "2026-11-14.1636"
 
@@ -169,6 +171,35 @@ def test_unreachable_release_api_gives_unknown_not_a_stale_number(repo, monkeypa
     last = u._badge_state["last"]
     assert last["text"] == "release unknown" and last["known"] is False
     assert u._badge_state["fetching"] is False
+
+
+@pytest.mark.parametrize("code", [401, 404])
+def test_a_refused_or_missing_release_repo_gives_unknown(repo, monkeypatch, code):
+    # ACL-3138: a private or moved releases repository answers 401/404; the
+    # header still renders, with a readable reason and no stale number.
+    _commit(repo, "b.txt", "[ACL-1] X")
+    _main_moves_on(repo)
+    u._badge_refresh()
+    assert u._badge_state["last"]["text"] == "+1 task not in release"
+
+    asked = []
+
+    def refused(request, timeout):
+        asked.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, code, "refused", {}, None)
+
+    # The real request code runs; only the network answer is faked.
+    monkeypatch.setattr(u, "_latest_release_tag", _REAL_LATEST_RELEASE_TAG)
+    monkeypatch.setattr(u.urllib.request, "urlopen", refused)
+    u._badge_refresh()
+    last = u._badge_state["last"]
+    assert last["text"] == "release unknown" and last["known"] is False
+    assert last["why"] == "HTTPError" and "HTTPError" in last["tooltip"]
+    assert asked == [f"https://api.github.com/repos/{u.RELEASES_REPO}/releases/latest"]
+    assert u._badge_state["fetching"] is False
+    monkeypatch.setattr(u, "_badge_state", {**u._badge_state, "checked": time.monotonic()})
+    shown = u.release_badge()
+    assert shown["channel"] == "source" and shown["text"] == "release unknown"
 
 
 def test_an_empty_release_answer_is_unknown(repo, monkeypatch):
