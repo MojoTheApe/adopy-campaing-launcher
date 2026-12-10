@@ -251,11 +251,93 @@ def test_real_post_reads_the_hub_reason_and_refuses_redirects(monkeypatch):
     assert handler.redirect_request(req, None, 302, "Found", {}, "https://other.example.com/") is None
 
 
-def test_rows_over_the_hub_limit_fail_loudly(capsys):
-    many = [(dt.date(2026, 12, 9), "FacebookDoc100", f"CL_{i}", 1) for i in range(3001)]
+def test_a_day_over_the_one_push_limit_fails_loudly(capsys):
+    # 1076 строк = 2 + 44 оператора D1 > 45: день не делится между пушами, значит — ошибка, а не обрезка
+    many = [(dt.date(2026, 12, 9), "FacebookDoc100", f"CL_{i}", 1) for i in range(1076)]
     code, _, sent, out = run(capsys, results=(TOTALS, many))
     assert code == 1 and sent == []
-    assert "3001 FTD rows: over the hub limit 3000" in out
+    assert "2026-12-09: 1076 FTD rows, over the hub limit for one push" in out
+
+
+def _window38(rows_per_day=60):
+    days = [dt.date(2026, 11, 2) + dt.timedelta(days=i) for i in range(38)]
+    totals = [(d, 900, Decimal(rows_per_day), dt.datetime(2026, 12, 10, 9, 6, 25)) for d in days]
+    rows = [(d, f"FacebookDoc{k}", "CL_x_1", 1) for d in days for k in range(rows_per_day)]
+    return days, totals, rows
+
+
+def test_a_38_day_window_goes_as_several_pushes_within_the_d1_free_budget(capsys):
+    days, totals, rows = _window38()
+    code, _, sent, out = run(capsys, results=(totals, rows), today=dt.date(2026, 12, 10))
+    assert code == 0
+    assert len(sent) > 1
+    for _, body, _ in sent:
+        stmts = sum(bp.day_statements(d) for d in body["days"])
+        assert stmts <= bp.MAX_STMTS < 50, stmts
+        assert len(json.dumps(body, ensure_ascii=False).encode("utf-8")) <= bp.MAX_BODY
+        assert len(body["days"]) <= bp.MAX_DAYS and sum(len(d["rows"]) for d in body["days"]) <= bp.MAX_ROWS
+    sent_days = [d["day"] for _, body, _ in sent for d in body["days"]]
+    assert sorted(sent_days) == [d.isoformat() for d in days], "every day exactly once"
+    assert sent[0][1]["days"][-1]["day"] == "2026-12-09", "newest days go first"
+    assert sum(len(d["rows"]) for _, body, _ in sent for d in body["days"]) == 38 * 60
+    assert f"hub accepted {len(sent)} part(s)" in out
+
+
+def test_a_refused_part_stops_the_push_and_says_what_was_accepted(capsys):
+    _, totals, rows = _window38()
+    answers = [(200, ""), (503, "storage unavailable, retry")]
+    sent = []
+
+    def post(url, body, headers):
+        sent.append(json.loads(body))
+        return answers.pop(0) if answers else (200, "")
+
+    code = bp.main([], connect=fake_connect(FakeConn((totals, rows))), post=post, today=dt.date(2026, 12, 10))
+    out = capsys.readouterr()
+    assert code == 1
+    assert len(sent) == 2, "no part after the refused one"
+    n = len(bp.split(bp.build_payload(totals, rows)))
+    first, last = sent[1]["days"][0]["day"], sent[1]["days"][-1]["day"]
+    assert f"part 2/{n} ({first}..{last}): hub answered HTTP 503: storage unavailable, retry; 1 of {n} part(s) accepted" in out.err
+    assert KEY not in out.out + out.err
+
+
+def test_push_limits_match_the_hub():
+    import re
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "deploy" / "acl-hub" / "src" / "bi.js").read_text(encoding="utf-8")
+
+    def const(name):
+        m = re.search(rf"const {name} = ([0-9 *]+);", src)
+        assert m, name
+        return eval(m.group(1), {})  # noqa: S307 — только цифры и *
+
+    assert const("ROWS_PER_INSERT") == bp.ROWS_PER_INSERT
+    assert const("MAX_STMTS") == bp.MAX_STMTS
+    assert const("MAX_BODY") == bp.MAX_BODY
+    assert const("MAX_ROWS") == bp.MAX_ROWS
+    assert const("MAX_DAYS") == bp.MAX_DAYS
+    assert "2 + Math.ceil(rows / ROWS_PER_INSERT)" in src
+    assert [bp.day_statements({"rows": [0] * n}) for n in (0, 1, 25, 26, 1075)] == [2, 3, 3, 4, 45]
+
+
+def test_real_connect_closes_the_connection_when_read_only_fails(monkeypatch):
+    import sys
+    import types
+
+    class RefusingConn(FakeConn):
+        def cursor(self):
+            class Cur(FakeCursor):
+                def execute(self, sql, params=None):
+                    raise RuntimeError("read only refused")
+            return Cur(self.log, self.results)
+
+    conn = RefusingConn([])
+    monkeypatch.setitem(sys.modules, "pymysql", types.SimpleNamespace(connect=lambda **kw: conn))
+    with pytest.raises(RuntimeError):
+        bp._connect(bp._settings())
+    assert conn.closed
 
 
 def test_names_are_cut_to_200_utf16_units():

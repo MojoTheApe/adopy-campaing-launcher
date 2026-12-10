@@ -25,7 +25,7 @@ export const ownerDay = (now, shiftDays = 0) =>
   new Date(now + israelOffsetMin(now) * 60000 + shiftDays * 86400000).toISOString().slice(0, 10);
 const localMinutes = (now) => { const d = new Date(now + israelOffsetMin(now) * 60000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
 // Начало местного дня day (YYYY-MM-DD) в UTC, мс. Смещение берётся на саму полночь (в день перевода часов оно другое, чем в полдень).
-const dayStartMs = (day) => {
+export const dayStartMs = (day) => {
   const utc = Date.parse(day + "T00:00:00Z");
   const guess = utc - israelOffsetMin(Date.parse(day + "T12:00:00Z")) * 60000;
   return utc - israelOffsetMin(guess) * 60000;
@@ -245,9 +245,11 @@ export async function dayTable(env, day, title, { ftd = false } = {}) {
   return { lines, ftd: f };
 }
 
-// Разовое «💰 FTD · <день>», когда BI догрузил день уже после дайджеста.
+// Разовое «💰 FTD · <день>», когда BI догрузил день уже после дайджеста. null — этого самого дня в BI ещё нет
+// (данные более раннего дня под заголовком этого дня не показываем).
 async function ftdFollowUpText(env, day) {
-  const { res } = await dayFtd(env, day);
+  const { loaded, ftdDay, res } = await dayFtd(env, day);
+  if (!loaded || ftdDay !== day || !res) return null;
   const of = (m) => res.byManager.get(m) || ZERO;
   const list = [...res.byManager.keys()].filter((m) => total(of(m)) > 0)
     .sort((a, b) => total(of(b)) - total(of(a)) || a.localeCompare(b));
@@ -259,14 +261,29 @@ async function ftdFollowUpText(env, day) {
   return lines.join("\n");
 }
 
-// Ждём вчера и позавчера: BI может догрузить день и после полуночи.
+// Ждём день до FTD_WAIT_DAYS дней: BI может догрузить его после полуночи или только после выходных.
+// Не дождались — так и пишем в бот (один раз), а не молчим.
+export const FTD_WAIT_DAYS = 7;
+const ftdExpiredText = (day) => `<b>💰 FTD · ${dayLabel(day)}</b>\nBI не загрузил этот день за ${FTD_WAIT_DAYS} дней — `
+  + "FTD за него в дайджесте не будет. Если BI догрузит его позже, он войдёт в /mtd и /alltime.";
+
 async function ftdFollowUp(env, now) {
-  for (const day of [ownerDay(now, -2), ownerDay(now, -1)]) {
-    const state = async (k) => env.DB.prepare("SELECT 1 FROM bot_state WHERE k = ?").bind(k).first();
-    if (!(await state(`ftdwait:${day}`)) || (await state(`ftd:${day}`)) || !(await biLoaded(env, day))) continue;
-    if (await broadcast(env, await ftdFollowUpText(env, day))) {
-      await env.DB.prepare("INSERT OR IGNORE INTO bot_state (k, v) VALUES (?, ?)").bind(`ftd:${day}`, iso(now)).run();
-    }
+  const days = Array.from({ length: FTD_WAIT_DAYS }, (_, i) => ownerDay(now, i - FTD_WAIT_DAYS));   // от старого к вчера
+  const keys = days.flatMap((d) => [`ftdwait:${d}`, `ftd:${d}`]);
+  const { results } = await env.DB.prepare(`SELECT k FROM bot_state WHERE k IN (${keys.map(() => "?").join(", ")})`).bind(...keys).all();
+  const have = new Set(results.map((r) => r.k));
+  for (const day of days) {
+    if (!have.has(`ftdwait:${day}`) || have.has(`ftd:${day}`)) continue;
+    try {   // каждый день отдельно: сбой одного дня не задерживает другой
+      let text = await ftdFollowUpText(env, day);
+      if (!text) {
+        if (day !== days[0]) continue;   // ещё ждём
+        text = ftdExpiredText(day);
+      }
+      if (await broadcast(env, text)) {
+        await env.DB.prepare("INSERT OR IGNORE INTO bot_state (k, v) VALUES (?, ?)").bind(`ftd:${day}`, iso(now)).run();
+      }
+    } catch (err) { console.error(`ftd follow-up ${day}: ${err?.message || err}`); }
   }
 }
 
@@ -281,7 +298,8 @@ export async function rangeText(env, now, { title, fromDay }) {
     const attr = await loadAttribution(env);
     const first = fromDay || (await firstLoadedDay(env));
     const through = await lastLoadedDay(env, fromDay || "0000-00-00", today);
-    return { first, through, res: through ? await ftdBetween(env, attr, fromDay, through) : null };
+    // С первого загруженного дня: недогруженные дни раньше него не попадают в сумму «с <first>».
+    return { first, through, res: through ? await ftdBetween(env, attr, first, through) : null };
   });
   const lines = [`<b>${h(title)} · ${head}</b>`, ...buyersTable(buyers, f.error ? { error: true } : f.value, { hours: false })];
   if (f.error) lines.push("FTD: unavailable");

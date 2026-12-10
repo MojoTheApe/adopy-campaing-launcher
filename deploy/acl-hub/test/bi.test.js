@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { FakeD1 } from "./fake-d1.js";
 import worker from "../src/index.js";
 import { addRun } from "./bi-helpers.js";
-import { BI_ALIAS_RULES, biAlias, biLoaded, ftdBetween, lastLoadedDay, loadAttribution } from "../src/bi.js";
+import { BI_ALIAS_RULES, MAX_BODY, MAX_STMTS, biAlias, biLoaded, dayStatementCount, ftdBetween, lastLoadedDay, loadAttribution } from "../src/bi.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const KEY = "bipush_" + "k".repeat(30);
@@ -114,13 +114,77 @@ test("M4: a push for days 8–9 keeps days 1–7; a removed row disappears only 
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM bi_ftd WHERE day = '2026-12-08'").first("n")), 0);
 });
 
-test("push of a full 38-day window with many rows is stored in several batches", async () => {
+// Каждый запрос к D1 проходит через raw.prepare фейка: это и есть счёт «запросов на вызов» D1.
+function countQueries(env) {
+  const raw = env.DB.raw;
+  const orig = raw.prepare.bind(raw);
+  const c = { n: 0 };
+  raw.prepare = (sql) => { c.n++; return orig(sql); };
+  return c;
+}
+// Как режет окно скрипт: дни подряд, пока операторы пуша ≤ MAX_STMTS.
+function splitByBudget(days) {
+  const out = [];
+  let cur = [], n = 0;
+  for (const d of days) {
+    const k = dayStatementCount(d.rows.length);
+    if (cur.length && n + k > MAX_STMTS) { out.push(cur); cur = []; n = 0; }
+    cur.push(d); n += k;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+const window38 = (rowsPerDay) => Array.from({ length: 38 }, (_, i) => day(new Date(Date.UTC(2026, 10, 2 + i)).toISOString().slice(0, 10),
+  Array.from({ length: rowsPerDay }, (_, k) => ({ alias: `FacebookDoc${k}`, adset: "CL_x_1", ftds: 1 }))));
+
+test("F6: a 38-day × 60-row window fits the D1 Free limit only as several pushes, each ≤ 45 queries", async () => {
   const env = makeEnv();
-  const days = Array.from({ length: 38 }, (_, i) => day(new Date(Date.UTC(2026, 10, 2 + i)).toISOString().slice(0, 10),
-    Array.from({ length: 78 }, (_, k) => ({ alias: `FacebookDoc${k}`, adset: "CL_x_1", ftds: 1 }))));
-  const res = await push(env, payload(days));
-  assert.equal(res.status, 200);
-  assert.equal(await sumRows(env), 38 * 78);
+  const days = window38(60);
+  const whole = await push(env, payload(days));
+  assert.equal(whole.status, 413, "one push of the whole window would need ~190 D1 statements");
+  assert.match((await whole.json()).error, /D1 statements, limit 45; send fewer days per push/);
+  assert.equal(await sumRows(env), 0, "nothing written");
+  const parts = splitByBudget(days);
+  assert.ok(parts.length > 1);
+  for (const part of parts) {
+    const c = countQueries(env);
+    assert.equal((await push(env, payload(part))).status, 200);
+    assert.ok(c.n <= MAX_STMTS, `one push used ${c.n} D1 queries`);
+    assert.ok(c.n < 50, "under the Workers Free limit of 50 per invocation");
+  }
+  assert.equal(await sumRows(env), 38 * 60);
+  assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM bi_loads").first("n"), 38);
+});
+
+test("F6: the budget is exact: 45 statements pass, 46 are refused", async () => {
+  const env = makeEnv();
+  const rows = (n) => Array.from({ length: n }, (_, k) => ({ alias: `FacebookDoc${k}`, adset: "CL_x_1", ftds: 1 }));
+  // 1 день × 1075 строк = 2 + 43 = 45 операторов
+  assert.equal((await push(env, payload([day("2026-12-09", rows(1075))]))).status, 200);
+  assert.equal((await push(env, payload([day("2026-12-09", rows(1076))]))).status, 413);
+  assert.equal(await sumRows(env), 1075, "the refused push changed nothing");
+});
+
+test("F7b: a D1 failure in the second push keeps the first push's days new and its own days old", async () => {
+  const env = makeEnv();
+  const r = (n) => [{ alias: "FacebookDoc100", adset: "CL_x_1", ftds: n }];
+  await push(env, payload([day("2026-12-01", r(1)), day("2026-12-02", r(1)), day("2026-12-08", r(1)), day("2026-12-09", r(1))]));
+  assert.equal((await push(env, payload([day("2026-12-01", r(5)), day("2026-12-02", r(5))]))).status, 200);
+  const orig = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => orig([...stmts, env.DB.prepare("INSERT INTO no_such_table VALUES (1)")]);   // сбой внутри транзакции
+  const res = await push(env, payload([day("2026-12-08", r(7)), day("2026-12-09", r(7))]));
+  assert.equal(res.status, 503);
+  env.DB.batch = orig;
+  const per = async (d) => env.DB.prepare("SELECT sum(ftds) AS n FROM bi_ftd WHERE day = ?").bind(d).first("n");
+  assert.deepEqual([await per("2026-12-01"), await per("2026-12-02")], [5, 5], "first push: new");
+  assert.deepEqual([await per("2026-12-08"), await per("2026-12-09")], [1, 1], "failed push: old, not half-written");
+});
+
+test("N4: the 512 KB limit counts bytes, not characters", async () => {
+  const env = makeEnv();
+  const body = JSON.stringify(payload([])) + " ".repeat(10) + "я".repeat(300 * 1024);   // 300 K знаков, 600 KB
+  assert.ok(body.length < MAX_BODY && new TextEncoder().encode(body).length > MAX_BODY);
+  assert.equal((await push(env, null, { raw: body })).status, 413);
 });
 
 // ── T3: привязка ──
@@ -133,6 +197,17 @@ async function fixture(env) {
     { alias: "FacebookDoc200", adset: "CL_x_1", ftds: 3 }, { alias: "FacebookDoc999", adset: "CL_x_1", ftds: 5 }])]));
 }
 const byMgr = (r) => Object.fromEntries([...r.byManager].map(([m, v]) => [m, v]));
+
+test("F4: an ad set with no ACM pair on an ACM account is not account FTD (only «Unknown» is)", async () => {
+  const env = makeEnv();
+  await addRun(env, { manager: "Manager A", account: "FacebookDoc100 - Alpha", adsets: ["CL_x_1"] });
+  await push(env, payload([day("2026-12-09", [
+    { alias: "FacebookDoc100", adset: "CL_other", ftds: 4 },        // ад-сет не из ACM: ничей
+    { alias: "FacebookDoc100", adset: "Unknown", ftds: 1 }])]));    // Unknown: по аккаунту
+  const r = await ftdBetween(env, await loadAttribution(env), "2026-12-09", "2026-12-09");
+  assert.deepEqual(byMgr(r), { "Manager A": { campaign: 0, account: 1 } });
+  assert.equal(r.total, 1, "CL_other is in no manager and not in the total");
+});
 
 test("1: FTD match by (account alias, ad set), never by name only", async () => {
   const env = makeEnv();

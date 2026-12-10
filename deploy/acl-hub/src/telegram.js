@@ -90,6 +90,7 @@ export async function answerButton(env, callbackId, text) {
 }
 
 // Меню команд бота (кнопка слева от поля ввода). ACL-3160: + /mtd и /alltime.
+// setMyCommands заменяет всё меню: здесь — каждая команда, которую понимает bot.js (тест паритета).
 export const BOT_COMMANDS = [
   { command: "today", description: "Buyers today" },
   { command: "yesterday", description: "Buyers yesterday, with FTD" },
@@ -100,6 +101,11 @@ export const BOT_COMMANDS = [
   { command: "tasks", description: "Open task requests" },
   { command: "buyer", description: "One buyer: /buyer <name>" },
   { command: "machine", description: "One machine: /machine <name>" },
+  { command: "done", description: "Close a task request: /done <n from /tasks>" },
+  { command: "cleared", description: "Hide a campaign from /unfinished: /cleared <n>" },
+  { command: "hint", description: "Save a fix for an alert: /hint <id> <what to do>" },
+  { command: "mute", description: "Silence an alert: /mute <id> [hours]" },
+  { command: "unmute", description: "Turn an alert back on: /unmute <id>" },
   { command: "help", description: "All commands" },
 ];
 
@@ -113,7 +119,10 @@ export async function syncCommands(env, now = Date.now()) {
   // После отказа Telegram — не чаще раза в час (постоянная ошибка не должна сыпать в лог каждые 5 мин).
   const failedAt = Date.parse((await env.DB.prepare("SELECT v FROM bot_state WHERE k = 'bot_commands_failed_at'").first("v")) || "");
   if (Number.isFinite(failedAt) && now - failedAt < MENU_RETRY_MS) return;
-  const r = await call(env, { commands: BOT_COMMANDS }, "setMyCommands");
+  let r;
+  try { r = await call(env, { commands: BOT_COMMANDS }, "setMyCommands"); } catch (err) {
+    r = { status: 0, description: `network: ${err?.message || err}` };   // сеть — та же часовая пауза, что и отказ
+  }
   if (r.status !== 200) {
     console.error(`telegram setMyCommands ${r.status}: ${r.description}`);
     await env.DB.prepare("INSERT INTO bot_state (k, v) VALUES ('bot_commands_failed_at', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")

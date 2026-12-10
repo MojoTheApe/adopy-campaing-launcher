@@ -56,7 +56,8 @@ export default {
     if (method === "POST" && url.pathname === "/v1/bi-ftd") return handleBiPush(request, env);
     if (method === "POST" && url.pathname === "/api/digest-preview") {
       if (!(await isOwner(request, env))) return json({ error: "unauthorized" }, 401);
-      return json({ ok: true, sent: await digestPreview(env) });
+      const sent = await digestPreview(env);
+      return json({ ok: sent > 0, sent }, sent > 0 ? 200 : 502);   // Telegram не принял ни в один чат — не «ok»
     }
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);

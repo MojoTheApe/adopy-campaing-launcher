@@ -7,11 +7,15 @@ import { bearer, sameSecret } from "./auth.js";
 // Имя аккаунта ACL → ACCOUNT_ALIAS в BI. Совпадает с config/account_name_rules.json (тест паритета).
 export const BI_ALIAS_RULES = [["KLD_BFL_", "FacebookMKTOBFL"], ["KLD_BFM_", "FacebookMKTOBFM"]];
 export const BI_MIN_ROWS = 200;            // день с меньшим числом строк — недогруженный, не «загружен»
-const MAX_BODY = 512 * 1024;
+// Пределы одного пуша. Скрипт scripts/acl_hub_bi_push.py режет окно на пуши под них (тест паритета).
+export const MAX_BODY = 512 * 1024;        // байт
 const MAX_DAYS = 40;                       // окно пуша: с 1-го числа (или вчера − 7) по вчера, ≤ 38 дней
 const MAX_ROWS = 3000;
-const ROWS_PER_INSERT = 20;                // 4 параметра на строку: 80 < 100 у D1
-const STMTS_PER_BATCH = 100;
+export const ROWS_PER_INSERT = 25;         // 4 параметра на строку: 100 — предел D1 на оператор
+// Тариф Workers Free — 50 запросов к D1 на вызов (каждый оператор batch считается). Пуш — ≤ 45 операторов
+// одной транзакцией, на любом тарифе; длинное окно скрипт шлёт несколькими пушами.
+export const MAX_STMTS = 45;
+export const dayStatementCount = (rows) => 2 + Math.ceil(rows / ROWS_PER_INSERT);   // DELETE + INSERT… + bi_loads
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const iso = (ms) => new Date(ms).toISOString().replace("Z", "+00:00");
 
@@ -78,25 +82,19 @@ function dayStatements(db, d, loadedAt, receivedAt) {
 export async function handleBiPush(request, env) {
   if (!env.BI_PUSH_KEY) return json({ error: "not configured" }, 503);
   if (!(await sameSecret(bearer(request), env.BI_PUSH_KEY))) return json({ error: "unauthorized" }, 401);
-  const text = await request.text();
-  if (text.length > MAX_BODY) return json({ error: "too large" }, 413);
+  const raw = await request.arrayBuffer();
+  if (raw.byteLength > MAX_BODY) return json({ error: "too large" }, 413);
   let body;
-  try { body = JSON.parse(text); } catch (_) { return json({ error: "bad json" }, 400); }
+  try { body = JSON.parse(new TextDecoder().decode(raw)); } catch (_) { return json({ error: "bad json" }, 400); }
   const p = parsePush(body);
   if (p.error) return json({ error: `bad payload: ${p.error}` }, 400);
+  const need = p.days.reduce((s, d) => s + dayStatementCount(d.rows.length), 0);
+  if (need > MAX_STMTS) return json({ error: `too large: ${need} D1 statements, limit ${MAX_STMTS}; send fewer days per push` }, 413);
   const receivedAt = iso(Date.now());
-  // Пачки по целым дням: сбой посередине оставляет каждый день либо старым, либо новым.
-  let batch = [];
-  const flush = async () => { if (batch.length) await env.DB.batch(batch); batch = []; };
+  // Весь пуш — одна транзакция: при сбое ни один его день не меняется; дни прежних пушей уже записаны целиком.
   try {
-    for (const d of p.days) {
-      const stmts = dayStatements(env.DB, d, p.loaded_at, receivedAt);
-      if (batch.length && batch.length + stmts.length > STMTS_PER_BATCH) await flush();
-      batch.push(...stmts);
-    }
-    await flush();
+    if (p.days.length) await env.DB.batch(p.days.flatMap((d) => dayStatements(env.DB, d, p.loaded_at, receivedAt)));
   } catch (err) {
-    // Уже записанные пачки остаются (каждый день целиком); повтор пуша перезапишет всё окно.
     console.error(`bi push: D1 write failed: ${err?.message || err}`);
     return json({ error: "storage unavailable, retry" }, 503);
   }

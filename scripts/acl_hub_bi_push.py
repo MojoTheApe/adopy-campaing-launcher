@@ -4,8 +4,10 @@
   python scripts/acl_hub_bi_push.py --dry-run   # read BI, print counts only, send nothing
 
 Window: from the 1st of yesterday's month (or yesterday - 7, if earlier) through
-yesterday, Israel time. Every push re-sends the whole window; the hub replaces the
-rows of each day it receives, so a BI recount never adds up twice.
+yesterday, Israel time. Every run re-sends the whole window; the hub replaces the
+rows of each day it receives, so a BI recount never adds up twice. The window goes
+as several pushes (newest days first), each within the hub's per-push limits: at
+most 45 D1 statements (the Workers Free plan allows 50 per request) and 512 KB.
 
 Settings from the machine env (``config.paths.load_env``): ``BI_MYSQL_HOST``,
 ``BI_MYSQL_USER``, ``BI_MYSQL_PASSWORD`` (+ optional ``BI_MYSQL_PORT`` /
@@ -38,9 +40,12 @@ DEFAULT_DATABASE = "BI_Export"
 DEFAULT_TABLE = "UF.Export"
 UNKNOWN = "Unknown"
 MAX_NAME = 200
-MAX_FTDS = 1000          # пределы хаба (deploy/acl-hub/src/bi.js): на строку, строк и дней в пуше
+MAX_FTDS = 1000          # пределы хаба (deploy/acl-hub/src/bi.js, тест паритета): на строку, строк и дней в пуше
 MAX_ROWS = 3000
 MAX_DAYS = 40
+MAX_BODY = 512 * 1024    # байт на пуш
+ROWS_PER_INSERT = 25     # строк в одном INSERT хаба
+MAX_STMTS = 45           # операторов D1 на пуш (тариф Free: 50 запросов на вызов)
 TIMEOUT_S = 60
 
 Post = Callable[[str, bytes, Dict[str, str]], Tuple[int, str]]
@@ -77,8 +82,12 @@ def _connect(cfg: Dict[str, Any]):
         password=cfg["password"], database=cfg["database"],
         connect_timeout=15, read_timeout=120, charset="utf8mb4",
     )
-    with conn.cursor() as cur:
-        cur.execute("SET SESSION TRANSACTION READ ONLY")
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET SESSION TRANSACTION READ ONLY")
+    except BaseException:
+        conn.close()     # не оставляем соединение, если сессию не удалось сделать READ ONLY
+        raise
     return conn
 
 
@@ -163,13 +172,39 @@ def build_payload(totals: List[tuple], rows: List[tuple]) -> Dict[str, Any]:
         if item["ftds"] > MAX_FTDS:
             raise PushError(f"{item['ftds']} FTD on one ad set on {item['day']}: over the hub limit {MAX_FTDS}")
         days[item["day"]]["rows"].append({"alias": item["alias"], "adset": item["adset"], "ftds": item["ftds"]})
-    rows_total = sum(len(d["rows"]) for d in days.values())
-    if rows_total > MAX_ROWS:
-        raise PushError(f"{rows_total} FTD rows: over the hub limit {MAX_ROWS}")
     if len(days) > MAX_DAYS:
         raise PushError(f"{len(days)} days: over the hub limit {MAX_DAYS}")
     # Время загрузки — по последнему дню окна, который есть в BI (по нему хаб решает «загружен ли вчера»).
     return {"loaded_at": max(loaded) if loaded else None, "days": [days[k] for k in sorted(days)]}
+
+
+def day_statements(day: Dict[str, Any]) -> int:
+    """Операторы D1 на один день в хабе: DELETE + INSERT по ROWS_PER_INSERT строк + bi_loads."""
+    return 2 + -(-len(day["rows"]) // ROWS_PER_INSERT)
+
+
+def _body(days: List[Dict[str, Any]], loaded_at: Optional[str]) -> bytes:
+    return json.dumps({"loaded_at": loaded_at, "days": days}, ensure_ascii=False).encode("utf-8")
+
+
+def split(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Окно → пуши под пределы хаба. День целиком в одном пуше; новые дни — в первом пуше."""
+    parts: List[List[Dict[str, Any]]] = []
+    cur: List[Dict[str, Any]] = []
+    stmts = 0
+    for day in reversed(payload["days"]):
+        n = day_statements(day)
+        if n > MAX_STMTS or len(day["rows"]) > MAX_ROWS or len(_body([day], payload["loaded_at"])) > MAX_BODY:
+            raise PushError(f"{day['day']}: {len(day['rows'])} FTD rows, over the hub limit for one push")
+        if cur and (stmts + n > MAX_STMTS or len(cur) >= MAX_DAYS or sum(len(d["rows"]) for d in cur) + len(day["rows"]) > MAX_ROWS
+                    or len(_body([*cur, day], payload["loaded_at"])) > MAX_BODY):
+            parts.append(cur)
+            cur, stmts = [], 0
+        cur.append(day)
+        stmts += n
+    if cur:
+        parts.append(cur)
+    return [{"loaded_at": payload["loaded_at"], "days": sorted(p, key=lambda d: d["day"])} for p in parts]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -260,14 +295,23 @@ def main(argv: Optional[List[str]] = None, *, connect=None, post: Optional[Post]
         print("bi push: dry run, nothing sent")
         return 0
     try:
-        status, reason = push(payload, hub_url, key, post=post)
-    except Exception as exc:  # noqa: BLE001
-        print(f"bi push: cannot send: {_describe(exc)}", file=sys.stderr)
+        parts = split(payload)
+    except PushError as exc:
+        print(f"bi push: {exc}", file=sys.stderr)
         return 1
-    if status != 200:
-        print(f"bi push: hub answered HTTP {status}{f': {reason}' if reason else ''}", file=sys.stderr)
-        return 1
-    print("bi push: hub accepted")
+    for i, part in enumerate(parts, 1):
+        days = f"{part['days'][0]['day']}..{part['days'][-1]['day']}"
+        try:
+            status, reason = push(part, hub_url, key, post=post)
+        except Exception as exc:  # noqa: BLE001
+            print(f"bi push: cannot send part {i}/{len(parts)} ({days}): {_describe(exc)}", file=sys.stderr)
+            return 1
+        if status != 200:
+            # Принятые части уже записаны целиком; не принятые дни остаются прежними. Следующий запуск перешлёт всё окно.
+            print(f"bi push: part {i}/{len(parts)} ({days}): hub answered HTTP {status}{f': {reason}' if reason else ''}; "
+                  f"{i - 1} of {len(parts)} part(s) accepted", file=sys.stderr)
+            return 1
+    print(f"bi push: hub accepted {len(parts)} part(s)")
     return 0
 
 

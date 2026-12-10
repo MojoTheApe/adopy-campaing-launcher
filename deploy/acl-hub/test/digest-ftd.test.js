@@ -6,8 +6,9 @@ import { readFileSync } from "node:fs";
 import { FakeD1 } from "./fake-d1.js";
 import { addRun } from "./bi-helpers.js";
 import { ingestEvents } from "../src/ingest.js";
-import { dayText, rangeText } from "../src/alerts.js";
-import { shortNames, TABLE_MAX } from "../src/table.js";
+import { dayStartMs, dayText, FTD_WAIT_DAYS, rangeText } from "../src/alerts.js";
+import { compact, NAME_MAX, preTable, shortNames, TABLE_MAX } from "../src/table.js";
+import { BOT_COMMANDS } from "../src/telegram.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
@@ -26,6 +27,7 @@ beforeEach(() => {
     if (!String(url).startsWith("https://api.telegram.org/")) throw new Error(`network in test: ${url}`);
     sent.push({ url: String(url), body: JSON.parse(init.body) });
     const status = tgStatus.length ? tgStatus.shift() : 200;
+    if (status === "throw") throw new TypeError("fetch failed");   // сеть до Telegram недоступна
     return new Response(JSON.stringify({ ok: status === 200, description: "test" }), { status });
   };
 });
@@ -89,6 +91,55 @@ test("short names: first word, initial on collision, full name if still equal", 
   assert.equal(m.get("Ovo"), "Ovo");
   assert.equal(m.get("Ann Lee"), "Ann Lee");
   assert.equal(m.get("Ann Lu"), "Ann Lu");
+});
+
+test("F3: the widest possible numbers still fit 34 characters: compact numbers, then a 1-space gap", () => {
+  assert.equal(compact("9999"), "9999");
+  assert.equal(compact("9999*"), "9999*");
+  assert.equal(compact("10000"), "10k");
+  assert.equal(compact("12345"), "12k");
+  assert.equal(compact("999999*"), "999k*");
+  assert.equal(compact("1234567"), "1.2M");
+  assert.equal(compact("123456789"), "123M");
+  assert.equal(compact("–"), "–");
+  const head = ["Менеджер", "Камп", "OK", "Fail", "FTD"];
+  const cases = [
+    // /alltime за годы: 5–6-значные итоги
+    [[["Averyvery…", "12345", "12000", "345", "1234*"], ["Bob", "9999", "9999", "9999", "999"]], ["Итого", "1234567", "1200000", "34567", "12345*"]],
+    // худший случай: имя 10 знаков, каждая колонка максимальной ширины
+    [[["A".repeat(NAME_MAX), "9999", "9999", "9999", "9999*"]], ["Итого", "999999", "999999", "999999", "999999*"]],
+  ];
+  for (const [rows, total] of cases) {
+    const lines = /<pre>([\s\S]*)<\/pre>/.exec(preTable(head, rows, total))[1].split("\n");
+    const w = lines[0].length;
+    assert.ok(w <= TABLE_MAX, `width ${w}: ${lines.join(" | ")}`);
+    for (const l of lines) assert.equal(l.length, w, `misaligned: "${l}"`);
+  }
+  const t = /<pre>([\s\S]*)<\/pre>/.exec(preTable(head, cases[0][0], cases[0][1]))[1];
+  assert.match(t, /Итого\s+1\.2M\s+1\.2M\s+34k\s+12k\*$/m);
+  assert.match(t, /Bob\s+9999\s+9999\s+9999\s+999$/m, "below 10 000 numbers stay exact");
+  const worst = /<pre>([\s\S]*)<\/pre>/.exec(preTable(head, cases[1][0], cases[1][1]))[1].split("\n");
+  assert.equal(worst[2], `${"A".repeat(NAME_MAX)} 9999 9999 9999 9999*`, "a 1-space gap first; the name keeps all 10 characters");
+});
+
+test("N2: names that collide only after the cut to 10 characters stay distinct", () => {
+  const m = shortNames(["Averyverylongname A", "Averyverylongname B", "Zorvo Pelt"]);
+  const a = m.get("Averyverylongname A"), b = m.get("Averyverylongname B");
+  assert.notEqual(a, b);
+  assert.ok(a.length <= NAME_MAX && b.length <= NAME_MAX);
+  assert.equal(m.get("Zorvo Pelt"), "Zorvo");
+});
+
+test("F7a: a name with & and tags is escaped both in the table and in «Подробнее»", async () => {
+  const env = makeEnv();
+  await addRun(env, { manager: "A&B <i>", account: "FacebookDoc100", adsets: ["CL_x_1"], at: "2026-12-09T10:00:00.000+00:00" });
+  await tick(env, "2026-12-10T07:20:00Z");
+  const d = digests()[0];
+  const p = /<pre>([\s\S]*?)<\/pre>/.exec(d)[1];
+  assert.ok(p.includes("A&amp;B"), p);
+  const q = /<blockquote expandable>([\s\S]*?)<\/blockquote>/.exec(d)[1];
+  assert.ok(q.includes("A&amp;B &lt;i&gt;: 1 job(s)"), q);
+  assert.ok(!/<i>|&B|A&B/.test(d.replace(/&amp;|&lt;|&gt;/g, "")), "no raw & or tag from the name");
 });
 
 test("HTML in names is escaped inside <pre>", async () => {
@@ -203,6 +254,77 @@ test("a follow-up that Telegram refused is retried, then not repeated", async ()
   assert.ok(await env.DB.prepare("SELECT 1 FROM bot_state WHERE k = 'ftd:2026-12-09'").first());
 });
 
+// Сбой чтения FTD только для одного дня (остальные дни читаются как обычно).
+function breakDay(env, day) {
+  const orig = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    const s = orig(sql);
+    if (!/FROM bi_ftd/.test(sql)) return s;
+    return { bind: (...a) => (a.includes(day) ? { all: async () => { throw new Error(`broken ${day}`); } } : s.bind(...a)) };
+  };
+  return () => { env.DB.prepare = orig; };
+}
+const quiet = async (fn) => {
+  const errors = [];
+  const realError = console.error;
+  console.error = (...a) => errors.push(a.join(" "));
+  try { await fn(); } finally { console.error = realError; }
+  return errors;
+};
+
+test("F5a: a broken day −2 does not block the follow-up for day −1; it comes once the day reads again", async () => {
+  const env = makeEnv();
+  await december(env);
+  await tick(env, "2026-12-09T07:20:00Z");                 // дайджест за 8 Dec: BI пуст → ждём
+  await tick(env, "2026-12-10T07:20:00Z");                 // дайджест за 9 Dec: ждём
+  await push(env, [["2026-12-08", [r("FacebookDoc100", "CL_x_1", 1)]], ["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2)]]]);
+  const restore = breakDay(env, "2026-12-08");
+  const errors = await quiet(() => tick(env, "2026-12-10T17:00:00Z"));
+  assert.deepEqual(followUps().map((t) => /💰 FTD · (\d+ \w+)/.exec(t)[1]), ["9 Dec"]);
+  assert.ok(errors.some((e) => /ftd follow-up 2026-12-08: broken 2026-12-08/.test(e)), errors.join("\n"));
+  restore();
+  await tick(env, "2026-12-10T17:05:00Z");
+  assert.deepEqual(followUps().map((t) => /💰 FTD · (\d+ \w+)/.exec(t)[1]), ["9 Dec", "8 Dec"]);
+});
+
+test("F5a: a follow-up shows only that exact day, never an earlier loaded day under its title", async () => {
+  const env = makeEnv();
+  await december(env);
+  await push(env, early);
+  await tick(env, "2026-12-10T07:20:00Z");                 // 9 Dec не загружен → ждём
+  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2)], 37]]);   // пришёл, но недогружен
+  await tick(env, "2026-12-10T18:00:00Z");
+  assert.equal(followUps().length, 0);
+});
+
+test("F5b: BI loads Friday only on Monday — the follow-up still comes (wait up to 7 days)", async () => {
+  const env = makeEnv();
+  await december(env);
+  await tick(env, "2026-12-12T07:20:00Z");                 // суббота: дайджест за пятницу 11 Dec, BI нет
+  await tick(env, "2026-12-13T07:20:00Z");
+  await tick(env, "2026-12-14T07:20:00Z");
+  await push(env, [["2026-12-11", [r("FacebookDoc100", "CL_x_1", 3)]]]);
+  await tick(env, "2026-12-14T09:00:00Z");                 // понедельник: пятница уже позавчера-позавчера
+  const f = followUps().filter((t) => /11 Dec/.test(t));
+  assert.equal(f.length, 1);
+  assert.deepEqual(row(f[0], "Manager"), ["Manager", "3"]);
+});
+
+test("F5b: a day BI never loads gets one explicit «не загрузил» message after 7 days, then silence", async () => {
+  assert.equal(FTD_WAIT_DAYS, 7);
+  const env = makeEnv();
+  await tick(env, "2026-12-04T07:20:00Z");                 // дайджест за 3 Dec, BI пуст → ждём
+  await tick(env, "2026-12-09T12:00:00Z");                 // 6 дней: ещё ждём
+  assert.equal(followUps().length, 0);
+  await tick(env, "2026-12-10T12:00:00Z");                 // 7 дней: сдаёмся и говорим об этом
+  await tick(env, "2026-12-10T12:05:00Z");
+  await tick(env, "2026-12-11T12:00:00Z");
+  const f = followUps().filter((t) => /3 Dec/.test(t));
+  assert.equal(f.length, 1, "exactly once");
+  assert.match(f[0], /BI не загрузил этот день за 7 дней/);
+  assert.match(f[0], /\/mtd и \/alltime/);
+});
+
 test("6: Telegram 500 at 09:20 retries at 09:25 with the same key", async () => {
   const env = makeEnv();
   await december(env);
@@ -216,9 +338,11 @@ test("6: Telegram 500 at 09:20 retries at 09:25 with the same key", async () => 
   assert.ok(await env.DB.prepare("SELECT 1 FROM bot_state WHERE k = 'digest:2026-12-09'").first());
 });
 
-test("8: a BI read failure never blocks the digest; the follow-up still comes when BI is back", async () => {
+test("8: a BI read failure never blocks the digest, a stuck-job alert or /yesterday; the follow-up comes when BI is back", async () => {
   const env = makeEnv();
   await december(env);
+  const started = YOTAM.find((e) => e.type === "job.started");   // задание идёт час без конца → алерт в том же тике
+  await ingestEvents(env, [{ ...YOTAM[0], ts: "2026-12-10T06:19:00.000+00:00" }, { ...started, ts: "2026-12-10T06:20:00.000+00:00" }], { batchId: "s" });
   await env.DB.exec("DROP TABLE bi_ftd; DROP TABLE bi_loads");
   const errors = [];
   const realError = console.error;
@@ -231,6 +355,13 @@ test("8: a BI read failure never blocks the digest; the follow-up still comes wh
   assert.deepEqual(row(d[0], "Manager"), ["Manager", "1", "1", "0"]);
   assert.ok(await env.DB.prepare("SELECT 1 FROM bot_state WHERE k = 'digest:2026-12-09'").first(), "digest is marked");
   assert.ok(errors.some((e) => /ftd/i.test(e)), "the error is logged");
+  assert.equal(texts().filter((t) => /Job running/.test(t)).length, 1, "stuck-job alert in the same tick");
+  let res;
+  const realError2 = console.error;
+  console.error = () => {};
+  try { res = await hook(env, "/yesterday"); } finally { console.error = realError2; }
+  assert.equal(res.status, 200);
+  assert.match(texts().at(-1), /<b>Вчера · [^<]+<\/b>[\s\S]*FTD: unavailable/);
   env.DB.raw.exec(readFileSync(new URL("../migrations/0010_bi_ftd.sql", import.meta.url), "utf8"));
   await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 1)]]]);
   await tick(env, "2026-12-10T17:10:00Z");
@@ -311,7 +442,8 @@ test("/alltime with partial BI history names the date FTD is counted from", asyn
   const env = makeEnv();
   await december(env);
   await addRun(env, { manager: "Cat C", account: "FacebookDoc300", adsets: ["CL_c_1"], outcome: "failed", at: "2026-09-01T10:00:00.000+00:00" });
-  await push(env, [["2026-11-25", [r("FacebookDoc100", "CL_x_1", 5), r("FacebookDoc300", "Unknown", 1)]], ...early.slice(1)]);
+  await push(env, [["2026-11-20", [r("FacebookDoc100", "CL_x_1", 50)], 37],   // N3: недогруженный день до первого — не в сумме
+    ["2026-11-25", [r("FacebookDoc100", "CL_x_1", 5), r("FacebookDoc300", "Unknown", 1)]], ...early.slice(1)]);
   const t = await rangeText(env, Date.parse("2026-12-10T08:00:00Z"), { title: "🗂 Всё время", fromDay: null });
   assert.match(t, /<b>🗂 Всё время · до 10 Dec<\/b>/);
   assert.deepEqual(row(t, "Manager"), ["Manager", "1", "1", "0", "8*"]);
@@ -357,6 +489,19 @@ test("digest preview: owner only, sent now with [preview], does not mark the day
   assert.equal((await res.json()).sent, 1);
   assert.match(texts()[0], /\[preview\] ☀️ Вчера/);
   assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM bot_state WHERE k LIKE 'digest:%' OR k LIKE 'ftdwait:%'").first("n"), 0);
+  tgStatus = [500, 500];                                   // N6: Telegram не принял — не «ok»
+  const failed = await call(OWNER);
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { ok: false, sent: 0 });
+});
+
+test("N9: the day starts at the Israel midnight on both DST change days", () => {
+  const at = (d) => new Date(dayStartMs(d)).toISOString();
+  assert.equal(at("2026-03-27"), "2026-03-26T22:00:00.000Z", "summer time starts at 02:00 that day: midnight is still +2");
+  assert.equal(at("2026-03-28"), "2026-03-27T21:00:00.000Z");
+  assert.equal(at("2026-10-25"), "2026-10-24T21:00:00.000Z", "summer time ends at 02:00 that day: midnight is still +3");
+  assert.equal(at("2026-10-26"), "2026-10-25T22:00:00.000Z");
+  assert.equal(at("2026-12-10"), "2026-12-09T22:00:00.000Z");
 });
 
 // ── меню бота ──
@@ -378,6 +523,35 @@ test("bot menu: registered with /mtd and /alltime; a refusal waits an hour befor
     assert.match(c.command, /^[a-z0-9_]{1,32}$/);
     assert.ok(c.description.length >= 1 && c.description.length <= 256);
   }
+});
+
+test("F1: the menu has every command the bot answers, and only those (setMyCommands replaces the whole menu)", async () => {
+  const src = readFileSync(new URL("../src/bot.js", import.meta.url), "utf8");
+  const handled = new Set([...src.matchAll(/name === "\/([a-z0-9_]+)"/g)].map((m) => m[1]));
+  const ALIASES = new Set(["all_time"]);                  // тот же ответ, что /alltime; в меню не нужен
+  const menu = new Set(BOT_COMMANDS.map((c) => c.command));
+  for (const c of handled) if (!ALIASES.has(c)) assert.ok(menu.has(c), `/${c} is handled but missing in the menu`);
+  for (const c of menu) if (c !== "help") assert.ok(handled.has(c), `/${c} is in the menu but the bot does not answer it`);
+  for (const c of ["today", "yesterday", "mtd", "alltime", "failures", "unfinished", "tasks", "buyer", "machine",
+    "done", "cleared", "hint", "mute", "unmute", "help"]) assert.ok(menu.has(c), `/${c}`);
+  const env = makeEnv();
+  await hook(env, "/help");
+  for (const c of menu) if (c !== "help") assert.ok(texts()[0].includes(`/${c}`), `/${c} is in the menu but not in /help`);
+});
+
+test("N5: a network error on setMyCommands also waits an hour", async () => {
+  const env = makeEnv();
+  tgStatus = ["throw"];
+  const errors = await quiet(async () => {
+    await tick(env, "2026-12-10T06:00:00Z");
+    await tick(env, "2026-12-10T06:05:00Z");
+  });
+  assert.equal(menuCalls().length, 1, "one try, no second within the hour");
+  assert.ok(await env.DB.prepare("SELECT 1 FROM bot_state WHERE k = 'bot_commands_failed_at'").first());
+  assert.ok(errors.some((e) => /setMyCommands 0: network/.test(e)), errors.join("\n"));
+  await tick(env, "2026-12-10T07:01:00Z");
+  assert.equal(menuCalls().length, 2);
+  assert.ok(await env.DB.prepare("SELECT 1 FROM bot_state WHERE k = 'bot_commands'").first());
 });
 
 test("bot menu: an old stored list is replaced once", async () => {
