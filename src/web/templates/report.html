@@ -10425,6 +10425,15 @@ window.cbTree = (function () {
     return !!(a && a !== foot && foot.contains(a) && /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName));
   }
 
+  function dropLandedNote() {
+    var span = landedMsg && foot.querySelector('.cbd-new-msg');
+    if (span && span.textContent === landedMsg) span.textContent = '';
+    landedMsg = '';
+  }
+  function dropLandedMsg(e) { if (e.isTrusted) dropLandedNote(); }
+  foot.addEventListener('click', dropLandedMsg, true);
+  foot.addEventListener('change', dropLandedMsg, true);
+
   foot.addEventListener('focusout', function (e) {
     if (e.relatedTarget && foot.contains(e.relatedTarget)) return;
     setTimeout(function () { if (footPending && !footBusy()) paintFoot(); }, 0);
@@ -10448,14 +10457,31 @@ window.cbTree = (function () {
     var before = saved.accounts || [];
     var added = '';
     found.accounts.forEach(function (a) { if (!added && before.indexOf(a) === -1) added = a; });
-    return { country: saved.country, account: added };
+    var hit = { country: saved.country, account: added };
+    /* ACL-3152: nothing new in the picked country, but a new account in
+       another one - the profile was linked there. Say where it landed. */
+    var all = saved.all, fresh = [];
+    if (!added && all && typeof all === 'object') {
+      list.forEach(function (p) {
+        if (p.country === saved.country || !Array.isArray(all[p.country])) return;
+        p.accounts.forEach(function (a) {
+          if (all[p.country].indexOf(a) === -1) fresh.push({ country: p.country, account: a });
+        });
+      });
+    }
+    // Exactly one: more than one new account is not the buyer's one connect.
+    if (fresh.length === 1) hit.elsewhere = fresh[0];
+    return hit;
   }
 
   function rememberPick(country) {
     try {
-      var accounts = [];
-      places().forEach(function (p) { if (p.country === country) accounts = p.accounts; });
-      sessionStorage.setItem(PICK_KEY, JSON.stringify({ country: country, accounts: accounts, at: Date.now() }));
+      var accounts = [], all = {};
+      places().forEach(function (p) {
+        all[p.country] = p.accounts;
+        if (p.country === country) accounts = p.accounts;
+      });
+      sessionStorage.setItem(PICK_KEY, JSON.stringify({ country: country, accounts: accounts, all: all, at: Date.now() }));
     } catch (e) { /* storage blocked: the old behaviour, nothing worse */ }
   }
 
@@ -10476,10 +10502,19 @@ window.cbTree = (function () {
     try { return JSON.parse(raw); } catch (e) { return null; }
   }
   var pendingPick = loadPick();
+  /* ACL-3152: the country of the pick applied on this page load ('' if none).
+     The load-time view restore must not move the foot off it. */
+  var pickApplied = '';
+  /* ACL-3152: «X» was added to <other country> - kept over foot rebuilds
+     until the buyer does something in the foot or navigates. */
+  var landedMsg = '';
 
   function takePick() {
     if (!pendingPick) return null;
     var hit = resolvePick(pendingPick, places(), Date.now());
+    // ACL-3152: applied only when the connect brought an account (here or elsewhere);
+    // a pick that brought nothing must not hold the foot against the page's country.
+    if (hit && (hit.account || hit.elsewhere)) pickApplied = hit.country;
     // Keep it in memory while the country is not in the tree yet; drop it once used or stale.
     if (hit || (Date.now() - (pendingPick.at || 0)) > PICK_TTL_MS) pendingPick = null;
     return hit;
@@ -10548,6 +10583,12 @@ window.cbTree = (function () {
       var typedNew = foot.querySelector('.cbd-new-country');
       if (typedNew && keepTyped) typedNew.value = keepTyped;
     }
+    if (afterConnect && afterConnect.elsewhere) {
+      landedMsg = '«' + afterConnect.elsewhere.account + '» was added to '
+        + countryName(afterConnect.elsewhere.country) + ', not ' + countryName(afterConnect.country) + '.';
+    }
+    var landed = landedMsg && foot.querySelector('.cbd-new-msg');
+    if (landed && !landed.textContent) { landed.className = 'cbd-new-msg'; landed.textContent = landedMsg; }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
     refreshTicks();
   }
@@ -11774,6 +11815,12 @@ window.cbTree = (function () {
 
   /* Перешёл на другую страну — «+ Campaign» внизу едет за ним. */
   document.addEventListener('acl:viewchange', function (e) {
+    /* ACL-3152: the page restoring its view from the URL after a «+ Account»
+       reload is not a navigation - the foot keeps the country just used. */
+    if (e.detail && e.detail.restore && pickApplied) return;
+    // A real navigation: an abandoned «+ Account» pick must not come back on the next reload.
+    if (!(e.detail && e.detail.restore)) forgetPick();
+    dropLandedNote();
     var id = (e.detail && e.detail.country) || '';
     var sel = foot.querySelector('.cbd-pick-country');
     if (!id || !sel) return;
@@ -13356,7 +13403,9 @@ function aclCountryBuilder(country) {
     return viewId;
   }
 
-  function showView(viewId, pushHash) {
+  /* restore = true only for the load-time restore from the URL hash (ACL-3152):
+     listeners that move a user's choice can tell it from a navigation. */
+  function showView(viewId, pushHash, restore) {
     var revealBuilder = /^country-.+-open$/.test(viewId || '');
     viewId = resolveView(viewId);
     var panel = document.getElementById('view-' + viewId);
@@ -13384,7 +13433,7 @@ function aclCountryBuilder(country) {
       }
     }
     document.dispatchEvent(new CustomEvent('acl:viewchange', {
-      detail: { view: viewId, country: panel.dataset.country || '' }
+      detail: { view: viewId, country: panel.dataset.country || '', restore: restore === true }
     }));
     return true;
   }
@@ -13423,8 +13472,8 @@ function aclCountryBuilder(country) {
   });
 
   var initial = parseHash(location.hash);
-  if (!showView(initial.view, false)) {
-    showView('home', false);
+  if (!showView(initial.view, false, true)) {
+    showView('home', false, true);
   }
 
   window.addEventListener('hashchange', function () {

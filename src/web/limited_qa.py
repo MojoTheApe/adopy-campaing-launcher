@@ -710,6 +710,60 @@ def public_jira(row: dict[str, Any]) -> dict[str, Any]:
     return row if url == row.get("jira_issue_url") else {**row, "jira_issue_url": url}
 
 
+#: ACL-3148 review: a broken name map is reported with its traceback once per error type, not on every poll.
+_BUYER_WARNED: set[str] = set()
+
+
+def _warn_buyer(message: str, rid: Any, exc: BaseException) -> None:
+    kind = type(exc).__name__
+    _LOG.warning(message + " (%s)", rid, kind, exc_info=kind not in _BUYER_WARNED)
+    _BUYER_WARNED.add(kind)
+
+
+def buyer_code(record: Any) -> str:
+    """ACL-3148: the Keitaro manager code of a request: its link's manager, else its requester; ``""``.
+
+    Never raises: an odd row only has no buyer."""
+    try:
+        if not isinstance(record, dict):
+            return ""
+        link = record.get("keitaro")
+        code = str(link.get("requester_id") or "") if isinstance(link, dict) else ""
+        if code in keitaro.MANAGERS:
+            return code
+        return keitaro.code_for(record.get("requester_id")) or ""
+    except Exception as exc:  # noqa: BLE001 — the filter shows the row under "No Keitaro manager"
+        _warn_buyer("ACL-3148: no buyer for request %s", record.get("request_id"), exc)
+        return ""
+
+
+def with_buyers(rows: Any) -> Any:
+    """ACL-3148: copies of the rows with ``buyer_code`` and ``buyer_name`` for the /limited-qa "Show" filter.
+
+    Each distinct (link manager, requester) pair is mapped once per call (``code_for`` reads
+    ``bi_cm_map.json``). Never raises; a failed row gets ``""`` for both."""
+    if not isinstance(rows, list):
+        return rows
+    seen: dict[str, str] = {}
+    out: list[Any] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        try:
+            link = row.get("keitaro")
+            key = repr((link.get("requester_id") if isinstance(link, dict) else None, row.get("requester_id")))
+            if key not in seen:
+                seen[key] = buyer_code(row)
+            code = seen[key]
+            name = str((keitaro.MANAGERS.get(code) or {}).get("name") or "") if code else ""
+        except Exception as exc:  # noqa: BLE001 — the list must still load (R4)
+            _warn_buyer("ACL-3148: the buyer of request %s could not be read", row.get("request_id"), exc)
+            code = name = ""
+        out.append({**row, "buyer_code": code, "buyer_name": name})
+    return out
+
+
 def _clean_items(items: Any, rid: Any = None) -> Any:
     """Per-source n8n reason: ``error`` (or ``reason``) as a short text; other keys untouched."""
     if not isinstance(items, list):
