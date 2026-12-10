@@ -153,12 +153,17 @@ function Get-AclGitHubToken([string]$Git, [string]$Target) {
         [Environment]::SetEnvironmentVariable('SSH_ASKPASS', $null, 'Process')
         # ACL-3176: asked for every accepted name, the current one first; a clone made
         # before a rename may store it under the previous path (GCM useHttpPath).
+        # One failed lookup never hides the next name.
         foreach ($repoName in (Get-AclAcceptedRepos)) {
-            $query = "protocol=https`nhost=github.com`npath=$repoName.git`n`n"
-            $answer = $query | & $Git -C $Target -c 'core.askPass=' credential fill 2>$null
-            if ($LASTEXITCODE -ne 0) { continue }
-            foreach ($line in @($answer)) {
-                if ($line -like 'password=*' -and $line.Substring(9).Trim()) { return $line.Substring(9).Trim() }
+            try {
+                $query = "protocol=https`nhost=github.com`npath=$repoName.git`n`n"
+                $answer = $query | & $Git -C $Target -c 'core.askPass=' credential fill 2>$null
+                if ($LASTEXITCODE -ne 0) { continue }
+                foreach ($line in @($answer)) {
+                    if ($line -like 'password=*' -and $line.Substring(9).Trim()) { return $line.Substring(9).Trim() }
+                }
+            } catch {
+                Write-Warning "Stored GitHub credential for $repoName could not be read."
             }
         }
     } catch {

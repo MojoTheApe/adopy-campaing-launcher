@@ -228,6 +228,7 @@ try {
             $query = @($input) -join "`n"
             $path = ([regex]::Match($query, '(?m)^path=(.+)$')).Groups[1].Value
             $script:pathsAsked += @($path)
+            if ($script:throwFor -eq $path) { throw 'git credential crashed' }
             if ($script:answers.ContainsKey($path)) {
                 $global:LASTEXITCODE = 0
                 'protocol=https'; 'host=github.com'; "password=$($script:answers[$path])"
@@ -252,7 +253,14 @@ try {
             & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
                 $script:pathsAsked = @()
                 Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq 'previous-token') 'previous-name credential must be used after a rename'
-                Assert (($script:pathsAsked -join ',') -eq "$current,$previous") "asked: $($script:pathsAsked -join ',')" }
+                Assert (($script:pathsAsked -join ',') -eq "$current,$previous") "asked: $($script:pathsAsked -join ',')"
+                # An empty stored password for the current name is no answer.
+                $script:answers = @{ $current = ''; $previous = 'previous-token' }
+                Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq 'previous-token') 'empty password must not stop the lookup'
+                # A failing lookup for one name never hides the next one.
+                $script:answers = @{ $previous = 'previous-token' }; $script:throwFor = $current
+                try { Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target' 3>$null) -eq 'previous-token') 'a failed lookup must not hide the next name' }
+                finally { $script:throwFor = $null } }
         } finally {
             foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
         }
