@@ -376,6 +376,9 @@ class ApiPublisher:
         self.dry_run = bool(dry_run)
         #: Результат прошлой записи неизвестен и не сверен — дальше не пишем (M4).
         self.blocked = ""
+        #: ACL-3130: host of a link Meta refused as blocked content -> the first campaign that hit it. Later
+        #: campaigns of this job with the same host are not started (one publisher per job and account).
+        self.blocked_link_hosts: dict[str, str] = {}
         #: ACL-2668: ключ профиля на паузе, который это нажатие человека проверяет (пусто — пауза не проверяется).
         self._probe_key = ""
         #: Точка подмены в тестах (паузы опроса видео и сверки).
@@ -603,7 +606,7 @@ class ApiPublisher:
         self.progress("profile attached")
         self._tab = _open_tab(self._opened.cdp_url)
         graph = _make_graph(self._tab, self.act, writes=not self.dry_run)
-        from src.fb_api.graph import Checkpoint, LoggedOut
+        from src.fb_api.graph import page_state_stop
 
         try:
             graph.install()
@@ -619,10 +622,10 @@ class ApiPublisher:
             _launch.note_graph_session(profile_id, bool(state.get("has_token")), account=account_label)
         except Exception:  # noqa: BLE001 — телеметрия не роняет публикацию
             pass
-        if state.get("kind") == "checkpoint":
-            self._halt(Checkpoint("the profile is on a Facebook checkpoint"))
-        if state.get("kind") == "login":
-            self._halt(LoggedOut("the profile is logged out of Facebook", page_seen=True))
+        # ACL-3106: a checkpoint/login page stops, named by the page it was seen on (sanitized).
+        page_stop = page_state_stop(state)
+        if page_stop is not None:
+            self._halt(page_stop)
         if not state.get("has_token"):
             raise ApiPublishError(f"{account_label}: Ads Manager did not finish loading "
                                   "(no Graph session in the page); nothing was created",
@@ -769,8 +772,13 @@ class ApiPublisher:
     def _halt(self, stop: GraphStop) -> None:
         self.stop = stop
         _start_cooldown(self.account_label, stop)
-        _tm.report_stop(stop.kind, str(stop), {"source": "publish", "code": stop.code})
-        raise ApiPublishError(f"{self.account_label}: Graph API stopped ({stop.kind}): {stop}",
+        # ACL-3106: the stop names what it was seen on (a sanitized page address or the Graph answer).
+        # A Graph signal whose code the stop text already says ("... (190/459)") is not repeated.
+        signal = str(getattr(stop, "signal", "") or "")
+        said = signal.startswith("Graph ") and f"({signal[len('Graph '):]})" in str(stop)
+        text = f"{stop} ({signal})" if signal and not said else str(stop)
+        _tm.report_stop(stop.kind, text, {"source": "publish", "code": stop.code})
+        raise ApiPublishError(f"{self.account_label}: Graph API stopped ({stop.kind}): {text}",
                               code=stop.kind, stage=getattr(stop, "stage", "") or "while loading Ads Manager") from stop
 
     def _slot_of(self, draft: Any) -> int:
@@ -799,6 +807,13 @@ class ApiPublisher:
             plan = plan_from_draft(draft)
         except PlanError as exc:
             return result_dict(Outcome(campaign_name=name), error=f"{exc}. Nothing was created.")
+        host = _plain.link_host(plan.link)
+        # ACL-3130: Meta already refused this link's domain as blocked content in this job: no write at all. Only a
+        # campaign that sends the link counts: Instant Form ad sets send INSTANT_FORM_LINK, never the tracker link.
+        if host and host in self.blocked_link_hosts and any(not s_.instant for s_ in plan.ad_sets):
+            return result_dict(Outcome(campaign_name=name), not_started=True, error=(
+                f"Not started: Meta refused '{self.blocked_link_hosts[host]}' as blocked content, most likely its "
+                f"link domain {host}. Check it in the Sharing Debugger, change the link, then Publish again."))
         if self.reviewed is not None:
             # ACL-2353: за время очереди мог смениться шаблон формы или файл: отпечаток плана уже не тот,
             # что в ревью. Отказ по этой кампании, ни одной записи; остальные идут.
@@ -914,6 +929,10 @@ class ApiPublisher:
         # ACL-2392: a deterministic rejection proven by readback ("rejected") does not block the next campaigns.
         if blocks_run(outcome, self._client):
             self.blocked = outcome.campaign_name
+        blocked_host = (getattr(outcome.failure, "details", None) or {}).get("blocked_host")
+        if blocked_host:
+            # ACL-3130: set only by a definite blocked-content refusal (never by a transient answer).
+            self.blocked_link_hosts.setdefault(str(blocked_host), outcome.campaign_name)
         if self._client.stopped is not None and not isinstance(self._client.stopped, CallBudget):
             self.stop = self._client.stopped
             _start_cooldown(self.account_label, self.stop)

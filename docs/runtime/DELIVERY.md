@@ -15,6 +15,18 @@ Packaged ACL.exe uses src/web/release_updates.py and packaging/windows/updater.p
 validate manifest/version/size/hash, serialize an update, avoid active campaign
 jobs, run the installer, verify the new process/version, and recover the previous
 version/shortcuts when the known failure permits it. Keep machine data/configuration.
+The updater installs into, looks in and starts the current user's own
+`%LOCALAPPDATA%\Programs\ACL` (the installer's folder), never the folder of the
+running ACL.exe, which may belong to another Windows profile through an old taskbar
+pin (ACL-3145). The Update dialog warns when the running copy is outside that folder.
+After every successful update the desktop, Start Menu and pinned taskbar shortcuts
+are pointed at the new own copy; only taskbar pins whose target is some
+`…\AppData\Local\Programs\ACL\versions\<v>\ACL.exe` are rewritten. A failure there
+is recorded as `"shortcuts": "not_repointed"` and is not a rollback. Explorer may
+keep showing the old pin target until it restarts or the user signs in again. A
+rollback points the shortcuts at the user's own previous copy when it exists, and at
+the running copy only as a last resort. The other profile's copy is never changed;
+`last_update.json` names it without the profile name.
 Source checkouts retain their own gated update path; do not replace it with packaged
 logic. The adoption changes their stable branch reference to main, with the old-master
 bridge described in the cutover runbook.

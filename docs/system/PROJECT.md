@@ -229,7 +229,9 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   a build job of the account, `cbBuild.dot`) or the card was ever sent to Publish (any `.cb-sent-as`: changing
   a field and setting it back gives the same name, `cbReleaseTwins`). A card sent as `NAME copy k` is numbered
   k again. A twin number that replaced a ⧉ number keeps that number in `.cb-twin-was` and gives it back on
-  release; ⧉ numbers are never removed. `cbMarkSent` marks the cards of the snapshot (`fd._cbSlots`), not
+  release; a ⧉ number is not released this way. A copy's number (⧉ or twin) is removed instead when a
+  parameter its name is built from changes (targeting, OS, age, asset, ad 1 creative type; not the date) and
+  the new name is unique in the form and was never sent to Publish (`cbCopyNumberFollows`, ACL-3150). `cbMarkSent` marks the cards of the snapshot (`fd._cbSlots`), not
   whoever holds the name at POST time, with the name the server publishes them under (`cbServerTwinNames`,
   the JS copy of `number_twin_names`: a twin that appeared while the account was busy is marked `NAME copy N`).
   The drawer's background check matches plan rows to cards by the same rule, so each twin gets its own verdict.
