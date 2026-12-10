@@ -326,44 +326,7 @@ def test_save_key_for_writes_into_the_child_dir_only(tmp_path, monkeypatch):
     assert user_accounts.load_key() == "user.a@example.com.1.abc"
 
 
-@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Job Object is Windows-only")
-def test_children_die_with_the_gateway_process():
-    """A crashed gateway must not leave orphan workspaces (a restarted one would start a second ACL per folder)."""
-    import subprocess
-    import sys
-    import time
-
-    import psutil
-
-    script = (
-        "import sys, time\n"
-        f"sys.path.insert(0, {str(ROOT)!r})\n"
-        "from src.web_gateway.children import _default_spawn\n"
-        "p = _default_spawn([sys.executable, '-c', 'import time; time.sleep(120)'], None, '.')\n"
-        "print(p.pid, flush=True)\n"
-        "time.sleep(120)\n"
-    )
-    gateway = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
-    try:
-        child_pid = int(gateway.stdout.readline())
-        assert psutil.pid_exists(child_pid)
-    finally:
-        gateway.kill()   # only our own PID
-        gateway.wait(timeout=10)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        try:
-            if psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE:
-                break
-        except psutil.NoSuchProcess:
-            break
-        time.sleep(0.2)
-    else:
-        psutil.Process(child_pid).kill()   # our own grandchild: do not leak it, then fail
-        pytest.fail("workspace process outlived the gateway")
-
-
-# ── F4 (R1210K): a child is never outside the Job Object ────────────────
+# ── F4 (R1210K): a child is never outside the Job Object (real-process tests: test_acl3098_job_object.py) ──
 
 def test_no_job_means_no_child_at_all(monkeypatch):
     """Job creation fails → nothing is started (the job comes before Popen)."""
@@ -377,53 +340,6 @@ def test_no_job_means_no_child_at_all(monkeypatch):
     with pytest.raises(OSError):
         ch._default_spawn(["x"], {}, ".")
     assert started == []
-
-
-@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Job Object is Windows-only")
-def test_assign_failure_kills_the_started_process(monkeypatch, tmp_path):
-    import sys
-
-    import psutil
-
-    class K32:
-        def AssignProcessToJobObject(self, job, handle):  # noqa: N802 - Win32 name
-            return 0
-
-    monkeypatch.setattr(ch, "_kill_on_close_job", lambda: (K32(), 1))
-    seen = []
-    real_popen = ch.subprocess.Popen
-
-    def popen(*a, **k):
-        proc = real_popen(*a, **k)
-        seen.append(proc)
-        return proc
-
-    monkeypatch.setattr(ch.subprocess, "Popen", popen)
-    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}  # linux-ok: test skipped off Windows
-    with pytest.raises(OSError):
-        ch._default_spawn([sys.executable, "-c", "import time; time.sleep(60)"], env, ".")
-    assert len(seen) == 1
-    seen[0].wait(timeout=10)
-    assert not psutil.pid_exists(seen[0].pid) or psutil.Process(seen[0].pid).status() == psutil.STATUS_ZOMBIE
-
-
-@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Job Object is Windows-only")
-def test_child_starts_suspended_and_is_resumed_only_inside_the_job(monkeypatch, tmp_path):
-    import sys
-
-    flags = []
-    real_popen = ch.subprocess.Popen
-
-    def popen(*a, **k):
-        flags.append(k.get("creationflags", 0))
-        return real_popen(*a, **k)
-
-    monkeypatch.setattr(ch.subprocess, "Popen", popen)
-    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}  # linux-ok: test skipped off Windows
-    proc = ch._default_spawn([sys.executable, "-c", "print('ran')"], env, ".")
-    assert proc.wait(timeout=30) == 0                      # resumed after assignment: it ran to the end
-    assert flags[0] & 0x00000004                           # CREATE_SUSPENDED
-    assert "ran" in (tmp_path / "logs" / "workspace.log").read_text(encoding="utf-8")
 
 
 def test_spawn_error_is_503_and_nothing_is_kept(tmp_path):
