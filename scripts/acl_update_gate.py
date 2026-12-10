@@ -45,6 +45,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts._console import use_utf8  # noqa: E402
+from src import github_repos  # noqa: E402
 
 use_utf8()
 
@@ -55,7 +56,7 @@ STABLE_REF = "origin/main"
 # Выпуски приходят только из этого репозитория и только от полного прогона CI
 # на main — те же условия, что scripts/acl_publish_release.py проверяет перед
 # публикацией упакованной сборки.
-RELEASE_REPO = "MojoTheApe/adopy-campaing-launcher"
+RELEASE_REPO = github_repos.SOURCE
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 CI_BRANCH = "main"
 CI_EVENTS = frozenset({"push", "workflow_dispatch"})
@@ -74,12 +75,15 @@ UNVERIFIED = "unverified"
 # По этой метке дешборд понимает, что выпуск пропущен без проверки CI.
 UNVERIFIED_NOTE = "CI not verified"
 
-# Ссылку на прогон берём только из этого репозитория: ссылка на чужой — не
+# Ссылку на прогон берём только из этого репозитория — под нынешним или прежним
+# именем (ACL-3138: теги до переименования ссылаются на старое имя, а прогоны
+# переехавшего репозитория API отдаёт под новым): ссылка на чужой — не
 # доказательство, её даже не спрашиваем у API.
-_RUN_LINK = re.compile(
-    r"https://github\.com/" + re.escape(RELEASE_REPO) + r"/actions/runs/(\d+)\b",
-    re.IGNORECASE,
-)
+def _run_link() -> re.Pattern[str]:
+    names = "|".join(re.escape(name) for name in github_repos.accepted_sources())
+    return re.compile(r"https://github\.com/(?:" + names + r")/actions/runs/(\d+)\b", re.IGNORECASE)
+
+
 _ANY_RUN_LINK = re.compile(r"github\.com/[^\s/]+/[^\s/]+/actions/runs/\d+", re.IGNORECASE)
 _SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -370,10 +374,11 @@ def validate_candidate(
         if not object_match or object_match.group(1) != candidate_sha:
             problems.append(f"{tag} does not annotate the candidate commit")
             continue
-        run_ids = list(dict.fromkeys(_RUN_LINK.findall(annotation)))
+        run_ids = list(dict.fromkeys(_run_link().findall(annotation)))
         if not run_ids:
             where = "another repository's" if _ANY_RUN_LINK.search(annotation) else "no"
-            problems.append(f"{tag} links {where} CI run, not a CI run of {RELEASE_REPO}")
+            problems.append(f"{tag} links {where} CI run, not a CI run of "
+                            + " or ".join(github_repos.accepted_sources()))
             continue
         rejected: list[str] = []
         unverified: list[str] = []

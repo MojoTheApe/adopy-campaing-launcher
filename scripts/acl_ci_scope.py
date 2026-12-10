@@ -31,6 +31,7 @@ INSTALLER_FILES = {
     "delivery.json", ".env.example", "pyproject.toml", "setup.py", "setup.cfg", ".python-version",
     "src/web/acl_update.py", "src/web/machine_paths.py", "src/web/release_signing.py",
     "src/web/release_updates.py", "scripts/acl_runtime_manager.py",   # скрытый импорт пакета (acl_windows.spec)
+    "src/github_repos.py",   # ACL-3138: имена репозиториев для гейта обновлений и значка
 }
 # Данные, которые acl_windows.spec кладёт в пакет. Правка содержимого установщик не ломает (путь в main
 # всё равно проверяет его целиком), но добавление, удаление или переименование такого файла меняет

@@ -16,7 +16,7 @@ and this one: their mandatory ``Tracker issues:`` line (see
 
     python scripts/acl_release_manifest.py --tag acl-release-2026-09-20 \\
         --installer packaging/windows/.artifacts/installer/Adopy-Campaign-Launcher-Setup-2026-09-20.exe \\
-        --repo MojoTheApe/adopy-campaing-launcher
+        --repo OWNER/REPO
 """
 from __future__ import annotations
 

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from config.paths import get_local_config_dir
+from src import github_repos
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -113,7 +114,7 @@ def installed() -> dict[str, str]:
 # После пакетной доставки v2 (09.10) через ветку stage ничего не идёт, поэтому
 # сравнение с ней только росло и ничего не говорило. Теперь сборку, запущенную
 # из исходников, сравниваем с последним опубликованным выпуском
-# (MojoTheApe/acl-releases, Latest): равна выпуску — показываем его имя; впереди —
+# (репозиторий выпусков RELEASES_REPO, Latest): равна выпуску — показываем его имя; впереди —
 # «+N tasks not in release» (задачи ACL по темам коммитов, коммиты — только если
 # задачи не распознаны); тестовая сборка с ветками задач поверх main — выпуск и
 # id этих задач. Выпуск неизвестен или недоступен — «release unknown».
@@ -122,8 +123,8 @@ def installed() -> dict[str, str]:
 # Сеть — только в фоне раз в RELEASE_REFRESH_S: отрисовка шапки отдаёт последнее
 # известное и никогда не ждёт. До первой сверки — «release unknown».
 
-PROJECT_REPO = "MojoTheApe/adopy-campaing-launcher"
-RELEASES_REPO = "MojoTheApe/acl-releases"
+PROJECT_REPO = github_repos.SOURCE
+RELEASES_REPO = github_repos.RELEASES
 RELEASE_TAG_PREFIX = "acl-release-"
 RELEASE_REFRESH_S = 600
 RELEASE_API_TIMEOUT_S = 10
@@ -138,13 +139,24 @@ _TITLE_PREFIX_RE = re.compile(r"^\w+(\([^)]*\))?!?:\s*")
 
 
 def _project_remote() -> str:
-    """Remote, который смотрит в репозиторий проекта, или ""."""
+    """Remote, который смотрит в репозиторий проекта, или "".
+
+    Только точное имя: текущее или прежнее (после переименования, ACL-3138),
+    в формах https://[учётка@]github.com/<имя>, git@github.com:<имя> и
+    ssh://git@[ssh.]github.com[:порт]/<имя> (с .git и / на конце или без).
+    Чужой владелец с тем же окончанием имени и чужой хост не подходят; алиас
+    хоста из ~/.ssh/config (git@github-work:…) тоже не узнаётся — значок тогда
+    просто не подтягивает теги, как с любым посторонним remote.
+    """
+    names = "|".join(re.escape(name) for name in github_repos.accepted_sources())
+    project = re.compile(
+        r"(?:https://(?:[^@/\s]+@)?github\.com/|git@github\.com:|ssh://git@(?:ssh\.)?github\.com(?::\d+)?/)"
+        rf"(?:{names})(?:\.git)?/?",
+        re.IGNORECASE)
     for line in _git_out("remote", "-v").splitlines():
         parts = line.split()
-        if len(parts) >= 3 and parts[2] == "(fetch)":
-            url = parts[1].lower().rstrip("/")
-            if url.endswith(PROJECT_REPO.lower()) or url.endswith(PROJECT_REPO.lower() + ".git"):
-                return parts[0]
+        if len(parts) >= 3 and parts[2] == "(fetch)" and project.fullmatch(parts[1]):
+            return parts[0]
     return ""
 
 
