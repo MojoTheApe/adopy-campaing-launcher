@@ -312,8 +312,9 @@ async function ftdFollowUpText(env, day) {
   const list = [...res.byManager.keys()].filter((m) => total(of(m)) > 0)
     .sort((a, b) => total(of(b)) - total(of(a)) || a.localeCompare(b));
   // Байеры — те же, что в дайджесте: только по FTD этого дня (запуски здесь не нужны).
-  const { names: cmNames } = await loadBuyers(env);
-  const split = { runs: new Map(), names: cmNames };
+  // Таблицы байеров не читаются — сообщение всё равно уходит, по строке на оператора.
+  const cms = await bi(env, () => loadBuyers(env), "BI buyers");
+  const split = cms.error ? null : { runs: new Map(), names: cms.value.names };
   const nested = new Map(list.map((m) => [m, buyersOf(m, split, res)]));
   const names = shortNames([...new Set([...list, ...[...nested.values()].flat().map((b) => b.label).filter((l) => l !== UNKNOWN_BUYER)])]);
   const star = list.some((m) => of(m).account);

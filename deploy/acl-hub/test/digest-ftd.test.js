@@ -58,20 +58,20 @@ const r = (alias, adset, ftds) => ({ alias, adset, ftds });
 
 // Manager A и Zed Q запускали вчера (9 Dec); Bob B — только 2 Dec.
 async function december(env) {
-  await addRun(env, { manager: "Manager A", account: "FacebookDoc100 - Alpha", adsets: ["CL_x_1"], at: "2026-12-09T10:00:00.000+00:00" });
-  await addRun(env, { manager: "Zed Q", account: "FacebookDoc900", adsets: ["CL_q_1"], at: "2026-12-09T11:00:00.000+00:00", outcome: "failed" });
-  await addRun(env, { manager: "Bob B", account: "FacebookDoc200 - Beta", adsets: ["CL_y_1"], at: "2026-12-02T10:00:00.000+00:00" });
+  await addRun(env, { manager: "Manager A", account: "FacebookTst100 - Alpha", adsets: ["CL_x_1"], at: "2026-12-09T10:00:00.000+00:00" });
+  await addRun(env, { manager: "Zed Q", account: "FacebookTst900", adsets: ["CL_q_1"], at: "2026-12-09T11:00:00.000+00:00", outcome: "failed" });
+  await addRun(env, { manager: "Bob B", account: "FacebookTst200 - Beta", adsets: ["CL_y_1"], at: "2026-12-02T10:00:00.000+00:00" });
 }
-const early = [["2026-11-30", [r("FacebookDoc100", "CL_x_1", 9)]], ["2026-12-02", [r("FacebookDoc100", "CL_x_1", 1), r("FacebookDoc200", "CL_y_1", 3)]],
-  ["2026-12-08", [r("FacebookDoc100", "Unknown", 2), r("FacebookDoc200", "CL_y_1", 4)]]];
-const day9 = ["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2), r("FacebookDoc100", "Unknown", 1)]];
+const early = [["2026-11-30", [r("FacebookTst100", "CL_x_1", 9)]], ["2026-12-02", [r("FacebookTst100", "CL_x_1", 1), r("FacebookTst200", "CL_y_1", 3)]],
+  ["2026-12-08", [r("FacebookTst100", "Unknown", 2), r("FacebookTst200", "CL_y_1", 4)]]];
+const day9 = ["2026-12-09", [r("FacebookTst100", "CL_x_1", 2), r("FacebookTst100", "Unknown", 1)]];
 
 // ── таблица ──
 test("table: every <pre> line has the same width, fits a phone, numbers align on the right", async () => {
   const env = makeEnv();
   await december(env);
-  await addRun(env, { manager: "Averyveryverylongname Person", account: "FacebookDoc300", adsets: ["CL_l_1"], at: "2026-12-09T12:00:00.000+00:00" });
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 12), r("FacebookDoc100", "Unknown", 1), r("FacebookDoc200", "CL_y_1", 3)]]]);
+  await addRun(env, { manager: "Averyveryverylongname Person", account: "FacebookTst300", adsets: ["CL_l_1"], at: "2026-12-09T12:00:00.000+00:00" });
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 12), r("FacebookTst100", "Unknown", 1), r("FacebookTst200", "CL_y_1", 3)]]]);
   await tick(env, "2026-12-10T07:20:00Z");
   const lines = pre(digests()[0]);
   const w = lines[0].length;
@@ -132,7 +132,7 @@ test("N2: names that collide only after the cut to 10 characters stay distinct",
 
 test("F7a: a name with & and tags is escaped both in the table and in «Подробнее»", async () => {
   const env = makeEnv();
-  await addRun(env, { manager: "A&B <i>", account: "FacebookDoc100", adsets: ["CL_x_1"], at: "2026-12-09T10:00:00.000+00:00" });
+  await addRun(env, { manager: "A&B <i>", account: "FacebookTst100", adsets: ["CL_x_1"], at: "2026-12-09T10:00:00.000+00:00" });
   await tick(env, "2026-12-10T07:20:00Z");
   const d = digests()[0];
   const p = /<pre>([\s\S]*?)<\/pre>/.exec(d)[1];
@@ -144,7 +144,7 @@ test("F7a: a name with & and tags is escaped both in the table and in «Подр
 
 test("HTML in names is escaped inside <pre>", async () => {
   const env = makeEnv();
-  await addRun(env, { manager: "<b>x", account: "FacebookDoc100", adsets: ["CL_x_1"], at: "2026-12-09T10:00:00.000+00:00" });
+  await addRun(env, { manager: "<b>x", account: "FacebookTst100", adsets: ["CL_x_1"], at: "2026-12-09T10:00:00.000+00:00" });
   await tick(env, "2026-12-10T07:20:00Z");
   const p = /<pre>([\s\S]*?)<\/pre>/.exec(digests()[0])[1];
   assert.ok(p.includes("&lt;b&gt;x"));
@@ -174,18 +174,18 @@ test("5: summer time — 09:15 no, 09:20 yes, label is the Israel yesterday", as
 test("case 1 — yesterday loaded: FTD for yesterday, no note, no MTD, no follow-up", async () => {
   const env = makeEnv();
   await december(env);
-  await push(env, [...early, ["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2), r("FacebookDoc100", "Unknown", 1),
-    r("FacebookDoc200", "CL_y_1", 5), r("FacebookDoc999", "CL_x_1", 7)]]]);
+  await push(env, [...early, ["2026-12-09", [r("FacebookTst100", "CL_x_1", 2), r("FacebookTst100", "Unknown", 1),
+    r("FacebookTst200", "CL_y_1", 5), r("FacebookTst999", "CL_x_1", 7)]]]);
   await tick(env, "2026-12-10T07:20:00Z");
   const d = digests()[0];
   assert.deepEqual(row(d, "Manager"), ["Manager", "1", "1", "0", "3*"]);
   assert.deepEqual(row(d, "Zed"), ["Zed", "1", "0", "1", "0"]);
   assert.deepEqual(row(d, "Bob"), ["Bob", "–", "–", "–", "5"], "no launches yesterday, FTD > 0 → a row with dashes");
-  assert.deepEqual(row(d, "Итого"), ["Итого", "2", "1", "1", "8*"], "Doc999 is not ACM");
+  assert.deepEqual(row(d, "Итого"), ["Итого", "2", "1", "1", "8*"], "Tst999 is not ACM");
   assert.match(d, /\* в т\.ч\. FTD по аккаунту/);
   assert.doesNotMatch(d, /MTD|последний день в BI|not loaded/);
   assert.match(d, /<blockquote expandable>Подробнее\nManager A: 1 job\(s\)/);
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 5)]]]);
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 5)]]]);
   for (const t of ["2026-12-10T07:25:00Z", "2026-12-10T17:00:00Z"]) await tick(env, t);
   assert.equal(digests().length, 1);
   assert.equal(followUps().length, 0, "yesterday was loaded at digest time — no follow-up");
@@ -194,17 +194,17 @@ test("case 1 — yesterday loaded: FTD for yesterday, no note, no MTD, no follow
 test("case 2 — yesterday not loaded: FTD of the last BI day with its date; one follow-up when yesterday loads", async () => {
   const env = makeEnv();
   await december(env);
-  await push(env, [...early, ["2026-12-09", [r("FacebookDoc100", "CL_x_1", 4)], 37]]);   // недогруженный день
+  await push(env, [...early, ["2026-12-09", [r("FacebookTst100", "CL_x_1", 4)], 37]]);   // недогруженный день
   await tick(env, "2026-12-10T07:20:00Z");
   await tick(env, "2026-12-10T07:25:00Z");
   const d = digests();
   assert.equal(d.length, 1, "exactly one digest");
-  assert.deepEqual(row(d[0], "Manager"), ["Manager", "1", "1", "0", "2*"], "8 Dec: Doc100 Unknown = 2");
+  assert.deepEqual(row(d[0], "Manager"), ["Manager", "1", "1", "0", "2*"], "8 Dec: Tst100 Unknown = 2");
   assert.deepEqual(row(d[0], "Bob"), ["Bob", "–", "–", "–", "4"]);
   assert.match(d[0], /FTD — за 8 Dec, последний день в BI/);
   await tick(env, "2026-12-10T12:00:00Z");
   assert.equal(followUps().length, 0, "nothing while yesterday is still not loaded");
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2), r("FacebookDoc200", "CL_y_1", 1)]]]);
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 2), r("FacebookTst200", "CL_y_1", 1)]]]);
   await tick(env, "2026-12-10T17:10:00Z");
   await tick(env, "2026-12-10T17:15:00Z");
   const f = followUps();
@@ -226,7 +226,7 @@ test("case 3 — BI has no day at all: FTD column with dashes and a note; follow
   const d = digests()[0];
   assert.deepEqual(row(d, "Manager"), ["Manager", "1", "1", "0", "–"]);
   assert.match(d, /FTD: в BI ещё нет данных/);
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 1)]]]);
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 1)]]]);
   await tick(env, "2026-12-10T18:00:00Z");
   assert.equal(followUps().length, 1);
 });
@@ -235,7 +235,7 @@ test("follow-up when BI loads yesterday after midnight", async () => {
   const env = makeEnv();
   await december(env);
   await tick(env, "2026-12-10T07:20:00Z");
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 1)]]]);
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 1)]]]);
   await tick(env, "2026-12-10T22:30:00Z");                 // 00:30 11 Dec по Израилю
   assert.equal(followUps().filter((t) => /9 Dec/.test(t)).length, 1);
 });
@@ -245,7 +245,7 @@ test("a follow-up that Telegram refused is retried, then not repeated", async ()
   await december(env);
   await push(env, early);
   await tick(env, "2026-12-10T07:20:00Z");
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2)]]]);
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 2)]]]);
   tgStatus = [500, 500];
   await tick(env, "2026-12-10T17:10:00Z");
   await tick(env, "2026-12-10T17:15:00Z");
@@ -277,7 +277,7 @@ test("F5a: a broken day −2 does not block the follow-up for day −1; it comes
   await december(env);
   await tick(env, "2026-12-09T07:20:00Z");                 // дайджест за 8 Dec: BI пуст → ждём
   await tick(env, "2026-12-10T07:20:00Z");                 // дайджест за 9 Dec: ждём
-  await push(env, [["2026-12-08", [r("FacebookDoc100", "CL_x_1", 1)]], ["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2)]]]);
+  await push(env, [["2026-12-08", [r("FacebookTst100", "CL_x_1", 1)]], ["2026-12-09", [r("FacebookTst100", "CL_x_1", 2)]]]);
   const restore = breakDay(env, "2026-12-08");
   const errors = await quiet(() => tick(env, "2026-12-10T17:00:00Z"));
   assert.deepEqual(followUps().map((t) => /💰 FTD · (\d+ \w+)/.exec(t)[1]), ["9 Dec"]);
@@ -292,7 +292,7 @@ test("F5a: a follow-up shows only that exact day, never an earlier loaded day un
   await december(env);
   await push(env, early);
   await tick(env, "2026-12-10T07:20:00Z");                 // 9 Dec не загружен → ждём
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 2)], 37]]);   // пришёл, но недогружен
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 2)], 37]]);   // пришёл, но недогружен
   await tick(env, "2026-12-10T18:00:00Z");
   assert.equal(followUps().length, 0);
 });
@@ -303,7 +303,7 @@ test("F5b: BI loads Friday only on Monday — the follow-up still comes (wait up
   await tick(env, "2026-12-12T07:20:00Z");                 // суббота: дайджест за пятницу 11 Dec, BI нет
   await tick(env, "2026-12-13T07:20:00Z");
   await tick(env, "2026-12-14T07:20:00Z");
-  await push(env, [["2026-12-11", [r("FacebookDoc100", "CL_x_1", 3)]]]);
+  await push(env, [["2026-12-11", [r("FacebookTst100", "CL_x_1", 3)]]]);
   await tick(env, "2026-12-14T09:00:00Z");                 // понедельник: пятница уже позавчера-позавчера
   const f = followUps().filter((t) => /11 Dec/.test(t));
   assert.equal(f.length, 1);
@@ -363,15 +363,15 @@ test("8: a BI read failure never blocks the digest, a stuck-job alert or /yester
   assert.equal(res.status, 200);
   assert.match(texts().at(-1), /<b>Вчера · [^<]+<\/b>[\s\S]*FTD: unavailable/);
   env.DB.raw.exec(readFileSync(new URL("../migrations/0010_bi_ftd.sql", import.meta.url), "utf8"));
-  await push(env, [["2026-12-09", [r("FacebookDoc100", "CL_x_1", 1)]]]);
+  await push(env, [["2026-12-09", [r("FacebookTst100", "CL_x_1", 1)]]]);
   await tick(env, "2026-12-10T17:10:00Z");
   assert.equal(followUps().length, 1);
 });
 
 test("rollover: on the 1st the digest reports the last day of the previous month", async () => {
   const env = makeEnv();
-  await addRun(env, { manager: "Manager A", account: "FacebookDoc100 - Alpha", adsets: ["CL_x_1"], at: "2026-11-30T10:00:00.000+00:00" });
-  await push(env, [["2026-11-30", [r("FacebookDoc100", "CL_x_1", 1)]], ["2026-12-31", [r("FacebookDoc100", "CL_x_1", 4)]]]);
+  await addRun(env, { manager: "Manager A", account: "FacebookTst100 - Alpha", adsets: ["CL_x_1"], at: "2026-11-30T10:00:00.000+00:00" });
+  await push(env, [["2026-11-30", [r("FacebookTst100", "CL_x_1", 1)]], ["2026-12-31", [r("FacebookTst100", "CL_x_1", 4)]]]);
   await tick(env, "2026-12-01T07:20:00Z");
   await tick(env, "2027-01-01T07:20:00Z");
   const d = digests();
@@ -383,8 +383,8 @@ test("rollover: on the 1st the digest reports the last day of the previous month
 
 test("10: no launches and no FTD that day — no row; nothing at all — No activity.", async () => {
   const env = makeEnv();
-  await addRun(env, { manager: "Manager Q", account: "FacebookDoc700", adsets: ["CL_p_1"], at: "2026-11-02T10:00:00.000+00:00" });
-  await push(env, [["2026-11-02", [r("FacebookDoc700", "CL_p_1", 3)]], ["2026-12-09", []]]);
+  await addRun(env, { manager: "Manager Q", account: "FacebookTst700", adsets: ["CL_p_1"], at: "2026-11-02T10:00:00.000+00:00" });
+  await push(env, [["2026-11-02", [r("FacebookTst700", "CL_p_1", 3)]], ["2026-12-09", []]]);
   await tick(env, "2026-12-10T07:20:00Z");
   assert.doesNotMatch(digests()[0], /Manager/);
   assert.match(digests()[0], /No activity\./);
@@ -399,7 +399,7 @@ function hook(env, text) {
 
 test("/today is a table without FTD; /yesterday is the digest table; the buyer card is unchanged", async () => {
   const env = makeEnv();
-  await addRun(env, { manager: "Manager A", account: "FacebookDoc100", adsets: ["CL_x_1"], at: new Date().toISOString() });
+  await addRun(env, { manager: "Manager A", account: "FacebookTst100", adsets: ["CL_x_1"], at: new Date().toISOString() });
   await hook(env, "/today");
   assert.match(texts()[0], /<b>Сегодня · /);
   assert.match(pre(texts()[0])[0], /^Менеджер\s+Камп\s+OK\s+Fail$/);
@@ -441,9 +441,9 @@ test("/mtd: the month to date, FTD through the last BI day; equals the sum of th
 test("/alltime with partial BI history names the date FTD is counted from", async () => {
   const env = makeEnv();
   await december(env);
-  await addRun(env, { manager: "Cat C", account: "FacebookDoc300", adsets: ["CL_c_1"], outcome: "failed", at: "2026-09-01T10:00:00.000+00:00" });
-  await push(env, [["2026-11-20", [r("FacebookDoc100", "CL_x_1", 50)], 37],   // N3: недогруженный день до первого — не в сумме
-    ["2026-11-25", [r("FacebookDoc100", "CL_x_1", 5), r("FacebookDoc300", "Unknown", 1)]], ...early.slice(1)]);
+  await addRun(env, { manager: "Cat C", account: "FacebookTst300", adsets: ["CL_c_1"], outcome: "failed", at: "2026-09-01T10:00:00.000+00:00" });
+  await push(env, [["2026-11-20", [r("FacebookTst100", "CL_x_1", 50)], 37],   // N3: недогруженный день до первого — не в сумме
+    ["2026-11-25", [r("FacebookTst100", "CL_x_1", 5), r("FacebookTst300", "Unknown", 1)]], ...early.slice(1)]);
   const t = await rangeText(env, Date.parse("2026-12-10T08:00:00Z"), { title: "🗂 Всё время", fromDay: null });
   assert.match(t, /<b>🗂 Всё время · до 10 Dec<\/b>/);
   assert.deepEqual(row(t, "Manager"), ["Manager", "1", "1", "0", "8*"]);
@@ -462,7 +462,7 @@ test("/mtd and /alltime via the bot; /all_time alias; no BI → note; BI error �
   await hook(env, "/all_time");
   assert.match(texts()[1], /🗂 Всё время/);
   assert.equal(texts()[2], texts()[1]);
-  await addRun(env, { manager: "Manager A", account: "FacebookDoc100", adsets: ["CL_x_1"], at: new Date().toISOString() });
+  await addRun(env, { manager: "Manager A", account: "FacebookTst100", adsets: ["CL_x_1"], at: new Date().toISOString() });
   await env.DB.exec("DROP TABLE bi_loads");
   const realError = console.error;
   console.error = () => {};
@@ -592,16 +592,16 @@ const nestedUnder = (t, op) => {
 // Manager A запускал на аккаунтах двух байеров (Uno, Dos) и на аккаунте вне BI; Zed Q — на аккаунте Uno
 // (один байер у двух операторов); Cat C — только на аккаунте с кодом без имени.
 async function buyersWorld(env, at = "2026-12-09T10:00:00.000+00:00") {
-  await addRun(env, { manager: "Manager A", account: "FacebookDoc100 - Alpha", adsets: ["CL_a_1"], at });
-  await addRun(env, { manager: "Manager A", account: "FacebookDoc200 - Beta", adsets: ["CL_b_1"], at });
-  await addRun(env, { manager: "Manager A", account: "FacebookDoc400", adsets: ["CL_d_1"], at });
-  await addRun(env, { manager: "Zed Q", account: "FacebookDoc300", adsets: ["CL_c_1"], at, outcome: "failed" });
-  await addRun(env, { manager: "Cat C", account: "FacebookDoc900", adsets: ["CL_z_1"], at });
-  await pushBuyers(env, [acc("FacebookDoc100", "C1"), acc("FacebookDoc200", "C2"), acc("FacebookDoc300", "C1"), acc("FacebookDoc900", "C9")],
+  await addRun(env, { manager: "Manager A", account: "FacebookTst100 - Alpha", adsets: ["CL_a_1"], at });
+  await addRun(env, { manager: "Manager A", account: "FacebookTst200 - Beta", adsets: ["CL_b_1"], at });
+  await addRun(env, { manager: "Manager A", account: "FacebookTst400", adsets: ["CL_d_1"], at });
+  await addRun(env, { manager: "Zed Q", account: "FacebookTst300", adsets: ["CL_c_1"], at, outcome: "failed" });
+  await addRun(env, { manager: "Cat C", account: "FacebookTst900", adsets: ["CL_z_1"], at });
+  await pushBuyers(env, [acc("FacebookTst100", "C1"), acc("FacebookTst200", "C2"), acc("FacebookTst300", "C1"), acc("FacebookTst900", "C9")],
     [{ code: "C1", name: "Buyer Uno" }, { code: "C2", name: "Buyer Dos" }]);
 }
-const buyersDay9 = ["2026-12-09", [rc("FacebookDoc100", "CL_a_1", "C1", 2), rc("FacebookDoc100", "Unknown", "C1", 1),
-  rc("FacebookDoc200", "CL_b_1", "C2", 1), rc("FacebookDoc300", "CL_c_1", "C1", 3), rc("FacebookDoc900", "CL_z_1", "C9", 4)]];
+const buyersDay9 = ["2026-12-09", [rc("FacebookTst100", "CL_a_1", "C1", 2), rc("FacebookTst100", "Unknown", "C1", 1),
+  rc("FacebookTst200", "CL_b_1", "C2", 1), rc("FacebookTst300", "CL_c_1", "C1", 3), rc("FacebookTst900", "CL_z_1", "C9", 4)]];
 
 test("c) digest: operator rows with their buyers nested; operator = sum of its buyers; one buyer under two operators", async () => {
   const env = makeEnv();
@@ -662,9 +662,9 @@ test("c) /today, /mtd and /alltime use the same operator → buyer rows; the fol
 
 test("c) nested rows keep ≤ 34 characters with long buyer names and big numbers", async () => {
   const env = makeEnv();
-  await addRun(env, { manager: "Averyveryverylongname Person", account: "FacebookDoc100", adsets: ["CL_a_1"], at: "2026-12-09T10:00:00.000+00:00" });
-  await pushBuyers(env, [acc("FacebookDoc100", "C1")], [{ code: "C1", name: "Anotherveryverylongbuyer Name" }]);
-  await push(env, [["2026-12-09", [rc("FacebookDoc100", "CL_a_1", "C1", 999)]]]);
+  await addRun(env, { manager: "Averyveryverylongname Person", account: "FacebookTst100", adsets: ["CL_a_1"], at: "2026-12-09T10:00:00.000+00:00" });
+  await pushBuyers(env, [acc("FacebookTst100", "C1")], [{ code: "C1", name: "Anotherveryverylongbuyer Name" }]);
+  await push(env, [["2026-12-09", [rc("FacebookTst100", "CL_a_1", "C1", 999)]]]);
   await tick(env, "2026-12-10T07:20:00Z");
   const lines = pre(digests()[0]);
   for (const l of lines) {
@@ -683,4 +683,40 @@ test("c) BI buyers unreadable: the table still goes, one row per operator", asyn
   assert.deepEqual(row(d, "Manager").slice(0, 4), ["Manager", "3", "3", "0"]);
   assert.deepEqual(nestedUnder(d, "Manager"), []);
   assert.ok(errors.some((e) => /BI buyers/.test(e)), errors.join("\n"));
+});
+
+test("R1: buyer tables broken — the follow-up still goes, one row per operator", async () => {
+  for (const table of ["bi_cm", "bi_accounts"]) {
+    sent = [];
+    const env = makeEnv();
+    await buyersWorld(env);
+    await tick(env, "2026-12-10T07:20:00Z");                 // 9 Dec не загружен → ждём
+    await push(env, [buyersDay9]);
+    await env.DB.exec(`DROP TABLE ${table}`);
+    const errors = await quiet(() => tick(env, "2026-12-10T17:00:00Z"));
+    const f = followUps();
+    assert.equal(f.length, 1, table);
+    assert.deepEqual(row(f[0], "Manager"), ["Manager", "4*"]);
+    assert.deepEqual(nestedUnder(f[0], "Manager"), [], "no buyer rows");
+    assert.deepEqual(row(f[0], "Итого"), ["Итого", "11*"]);
+    assert.ok(await env.DB.prepare("SELECT 1 FROM bot_state WHERE k = 'ftd:2026-12-09'").first(), "marked as sent");
+    if (table === "bi_cm") assert.ok(errors.some((e) => /cannot read BI buyers/.test(e)), errors.join("\n"));
+  }
+});
+
+test("R2: buyer tables broken — /mtd and /alltime still answer with FTD, one row per operator", async () => {
+  const env = makeEnv();
+  await buyersWorld(env);
+  await push(env, [buyersDay9]);
+  await env.DB.exec("DROP TABLE bi_cm");
+  for (const fromDay of ["2026-12-01", null]) {
+    let t;
+    const errors = await quiet(async () => { t = await rangeText(env, Date.parse("2026-12-10T08:00:00Z"), { title: "x", fromDay }); });
+    assert.deepEqual(row(t, "Manager"), ["Manager", "3", "3", "0", "4*"]);
+    assert.deepEqual(nestedUnder(t, "Manager"), []);
+    assert.deepEqual(row(t, "Итого"), ["Итого", "5", "4", "1", "11*"]);
+    assert.ok(errors.some((e) => /cannot read BI buyers/.test(e)), errors.join("\n"));
+  }
+  await quiet(() => hook(env, "/mtd"));
+  assert.match(texts().at(-1), /Manager\s+3\s+3\s+0\s+4\*/);
 });

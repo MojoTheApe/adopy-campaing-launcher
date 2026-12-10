@@ -2,7 +2,7 @@
 -- Каждый пуш заменяет строки своих дней целиком; дни вне пуша не трогаются (история месяца).
 CREATE TABLE bi_ftd (
   day TEXT NOT NULL,                          -- YYYY-MM-DD, день BI (Израиль)
-  account_alias TEXT NOT NULL COLLATE NOCASE, -- ACCOUNT_ALIAS из BI, напр. FacebookDoc100
+  account_alias TEXT NOT NULL COLLATE NOCASE, -- ACCOUNT_ALIAS из BI, напр. FacebookTst100
   adset_name TEXT NOT NULL COLLATE NOCASE,    -- ADSET_NAME из BI ('Unknown' — без ад-сета)
   cm TEXT NOT NULL DEFAULT '',                -- CM_ID из BI: байер (владелец аккаунта); имя — в bi_cm
   ftds INTEGER NOT NULL,

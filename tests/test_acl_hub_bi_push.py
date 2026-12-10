@@ -39,16 +39,16 @@ TOTALS = [
     (dt.date(2026, 12, 9), 1677, Decimal("4"), dt.datetime(2026, 12, 10, 9, 6, 25)),
 ]
 ROWS = [   # DATE, ACCOUNT_ALIAS, ADSET_NAME, CM_ID, SUM(FTDS)
-    (dt.date(2026, 12, 8), "FacebookDoc100", "CL_x_1", 7001, Decimal("3")),
-    (dt.date(2026, 12, 9), "FacebookDoc100", "CL_x_1", Decimal("7001"), Decimal("1")),
-    (dt.date(2026, 12, 9), "facebookdoc100", "cl_x_1", "7001", Decimal("1")),   # тот же ад-сет в другом регистре, код строкой
-    (dt.date(2026, 12, 9), "FacebookDoc200", None, None, Decimal("2")),            # без ад-сета и байера → Unknown
+    (dt.date(2026, 12, 8), "FacebookTst100", "CL_x_1", 7001, Decimal("3")),
+    (dt.date(2026, 12, 9), "FacebookTst100", "CL_x_1", Decimal("7001"), Decimal("1")),
+    (dt.date(2026, 12, 9), "facebooktst100", "cl_x_1", "7001", Decimal("1")),   # тот же ад-сет в другом регистре, код строкой
+    (dt.date(2026, 12, 9), "FacebookTst200", None, None, Decimal("2")),            # без ад-сета и байера → Unknown
 ]
 ACCOUNTS = [   # ACCOUNT_ALIAS, CM_ID, MAX(DATE)
-    ("FacebookDoc100", 7001, dt.date(2026, 12, 9)),
-    ("FacebookDoc200", "7002", dt.date(2026, 12, 8)),
-    ("FacebookDoc200", "7003", dt.date(2026, 12, 9)),   # аккаунт перешёл к другому байеру: берём последний день
-    ("FacebookDoc300", None, dt.date(2026, 12, 9)),     # байер неизвестен — не шлём
+    ("FacebookTst100", 7001, dt.date(2026, 12, 9)),
+    ("FacebookTst200", "7002", dt.date(2026, 12, 8)),
+    ("FacebookTst200", "7003", dt.date(2026, 12, 9)),   # аккаунт перешёл к другому байеру: берём последний день
+    ("FacebookTst300", None, dt.date(2026, 12, 9)),     # байер неизвестен — не шлём
 ]
 # Выдуманная карта кодов: в тестах её подставляет monkeypatch вместо bi_stats.load_cm_map().
 CM_MAP = {"7001": "Buyer Uno", "7003": "Buyer Tres", "7999": "Buyer Unused"}
@@ -135,18 +135,18 @@ def test_payload_shape(capsys):
     # первый пуш — байеры: имена (только коды окна) и байер каждого аккаунта на его последний день
     assert meta == {
         "loaded_at": "2026-12-10T09:06:25+02:00", "days": [],
-        "accounts": [{"alias": "FacebookDoc100", "cm": "7001", "day": "2026-12-09"},
-                     {"alias": "FacebookDoc200", "cm": "7003", "day": "2026-12-09"}],
+        "accounts": [{"alias": "FacebookTst100", "cm": "7001", "day": "2026-12-09"},
+                     {"alias": "FacebookTst200", "cm": "7003", "day": "2026-12-09"}],
         "cms": [{"code": "7001", "name": "Buyer Uno"}, {"code": "7003", "name": "Buyer Tres"}],
     }
     assert sent[1][1] == {
         "loaded_at": "2026-12-10T09:06:25+02:00",
         "days": [
             {"day": "2026-12-08", "rows_total": 1500, "ftd_total": 3,
-             "rows": [{"alias": "FacebookDoc100", "adset": "CL_x_1", "cm": "7001", "ftds": 3}]},
+             "rows": [{"alias": "FacebookTst100", "adset": "CL_x_1", "cm": "7001", "ftds": 3}]},
             {"day": "2026-12-09", "rows_total": 1677, "ftd_total": 4,
-             "rows": [{"alias": "FacebookDoc100", "adset": "CL_x_1", "cm": "7001", "ftds": 2},
-                      {"alias": "FacebookDoc200", "adset": "Unknown", "cm": "Unknown", "ftds": 2}]},
+             "rows": [{"alias": "FacebookTst100", "adset": "CL_x_1", "cm": "7001", "ftds": 2},
+                      {"alias": "FacebookTst200", "adset": "Unknown", "cm": "Unknown", "ftds": 2}]},
         ],
     }
     assert len(sent) == 2
@@ -221,7 +221,7 @@ def test_missing_settings_exit_1(capsys, monkeypatch):
 
 
 def test_over_the_hub_limit_is_an_error_not_a_clamp(capsys):
-    code, _, sent, out = run(capsys, results=(TOTALS, [(dt.date(2026, 12, 9), "FacebookDoc100", "CL_x_1", 7001, 1001)], []))
+    code, _, sent, out = run(capsys, results=(TOTALS, [(dt.date(2026, 12, 9), "FacebookTst100", "CL_x_1", 7001, 1001)], []))
     assert code == 1 and sent == []
     assert "over the hub limit" in out
 
@@ -272,7 +272,7 @@ def test_real_post_reads_the_hub_reason_and_refuses_redirects(monkeypatch):
 
 def test_a_day_over_the_one_push_limit_fails_loudly(capsys):
     # 861 строка = 2 + 44 оператора D1 > 45: день не делится между пушами, значит — ошибка, а не обрезка
-    many = [(dt.date(2026, 12, 9), "FacebookDoc100", f"CL_{i}", 7001, 1) for i in range(861)]
+    many = [(dt.date(2026, 12, 9), "FacebookTst100", f"CL_{i}", 7001, 1) for i in range(861)]
     code, _, sent, out = run(capsys, results=(TOTALS, many, []))
     assert code == 1 and sent == []
     assert "2026-12-09: 861 FTD rows, over the hub limit for one push" in out
@@ -281,7 +281,7 @@ def test_a_day_over_the_one_push_limit_fails_loudly(capsys):
 def _window38(rows_per_day=60):
     days = [dt.date(2026, 11, 2) + dt.timedelta(days=i) for i in range(38)]
     totals = [(d, 900, Decimal(rows_per_day), dt.datetime(2026, 12, 10, 9, 6, 25)) for d in days]
-    rows = [(d, f"FacebookDoc{k}", "CL_x_1", None, 1) for d in days for k in range(rows_per_day)]   # без байеров: только пуши дней
+    rows = [(d, f"FacebookTst{k}", "CL_x_1", None, 1) for d in days for k in range(rows_per_day)]   # без байеров: только пуши дней
     return days, totals, rows
 
 
@@ -403,7 +403,7 @@ def test_names_unreadable_push_goes_without_names(capsys, monkeypatch):
 
 
 def test_many_accounts_go_as_several_buyer_pushes_within_the_budget(capsys):
-    accounts = [(f"FacebookDoc{k}", 7001 + k % 3, dt.date(2026, 12, 9)) for k in range(2000)]
+    accounts = [(f"FacebookTst{k}", 7001 + k % 3, dt.date(2026, 12, 9)) for k in range(2000)]
     code, _, sent, out = run(capsys, results=(TOTALS, ROWS, accounts))
     assert code == 0
     meta = [b for _, b, _ in sent if not b["days"]]
@@ -411,6 +411,6 @@ def test_many_accounts_go_as_several_buyer_pushes_within_the_budget(capsys):
     for b in meta:
         assert bp.meta_statements(len(b["accounts"]), len(b["cms"])) <= bp.MAX_STMTS
         assert len(json.dumps(b, ensure_ascii=False).encode("utf-8")) <= bp.MAX_BODY
-    assert sorted(a["alias"] for b in meta for a in b["accounts"]) == sorted(f"FacebookDoc{k}" for k in range(2000))
+    assert sorted(a["alias"] for b in meta for a in b["accounts"]) == sorted(f"FacebookTst{k}" for k in range(2000))
     assert sent[-1][1]["days"], "days go after the buyers"
     assert "2000 account(s)" in out
