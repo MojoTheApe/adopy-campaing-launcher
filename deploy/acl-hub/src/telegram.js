@@ -88,3 +88,37 @@ export async function answerButton(env, callbackId, text) {
   if (!env.TG_BOT_TOKEN) return;
   try { await call(env, { callback_query_id: callbackId, text: cut(text, 190) }, "answerCallbackQuery"); } catch (_) { /* не важно */ }
 }
+
+// Меню команд бота (кнопка слева от поля ввода). ACL-3160: + /mtd и /alltime.
+export const BOT_COMMANDS = [
+  { command: "today", description: "Buyers today" },
+  { command: "yesterday", description: "Buyers yesterday, with FTD" },
+  { command: "mtd", description: "Month to date, with FTD" },
+  { command: "alltime", description: "All time, with FTD" },
+  { command: "failures", description: "Top failures, last 24 h" },
+  { command: "unfinished", description: "Campaigns left half-made in Meta" },
+  { command: "tasks", description: "Open task requests" },
+  { command: "buyer", description: "One buyer: /buyer <name>" },
+  { command: "machine", description: "One machine: /machine <name>" },
+  { command: "help", description: "All commands" },
+];
+
+// Меню ставит только хаб, который принимает команды (задан webhook): DEV без webhook меню общего бота не трогает.
+// Отметка — после ответа 200, иначе повтор в следующем тике; новое меню (другой список) уходит само после выпуска.
+const MENU_RETRY_MS = 3600 * 1000;
+export async function syncCommands(env, now = Date.now()) {
+  if (!env.TG_BOT_TOKEN || !env.TG_WEBHOOK_SECRET) return;
+  const want = JSON.stringify(BOT_COMMANDS);
+  if ((await env.DB.prepare("SELECT v FROM bot_state WHERE k = 'bot_commands'").first("v")) === want) return;
+  // После отказа Telegram — не чаще раза в час (постоянная ошибка не должна сыпать в лог каждые 5 мин).
+  const failedAt = Date.parse((await env.DB.prepare("SELECT v FROM bot_state WHERE k = 'bot_commands_failed_at'").first("v")) || "");
+  if (Number.isFinite(failedAt) && now - failedAt < MENU_RETRY_MS) return;
+  const r = await call(env, { commands: BOT_COMMANDS }, "setMyCommands");
+  if (r.status !== 200) {
+    console.error(`telegram setMyCommands ${r.status}: ${r.description}`);
+    await env.DB.prepare("INSERT INTO bot_state (k, v) VALUES ('bot_commands_failed_at', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+      .bind(new Date(now).toISOString()).run();
+    return;
+  }
+  await env.DB.prepare("INSERT INTO bot_state (k, v) VALUES ('bot_commands', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(want).run();
+}

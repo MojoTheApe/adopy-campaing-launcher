@@ -209,28 +209,31 @@ test("job with every result in, or older than 3 h, is not stuck", async () => {
   assert.equal(texts().filter((x) => /Job running/.test(x)).length, 0);
 });
 
-test("morning digest after 07:00 Israel, once per day, retried if Telegram failed", async () => {
+test("morning digest after 09:20 Israel, once per day, retried if Telegram failed", async () => {
   const env = makeEnv();
   await ingestEvents(env, YOTAM, { batchId: "b" });
-  await tick(env, "2026-11-17T04:55:00Z");          // 06:55 по Израилю — ещё рано
+  await tick(env, "2026-11-17T05:00:00Z");          // 07:00 по Израилю — прежнее время, теперь рано (ACL-3160)
+  await tick(env, "2026-11-17T07:15:00Z");          // 09:15 — ещё рано
   assert.equal(texts().length, 0);
   tgStatus = [500, 500];
-  await tick(env, "2026-11-17T05:00:00Z");          // Telegram не принял (и HTML, и простой текст)
-  await tick(env, "2026-11-17T05:05:00Z");          // повтор
-  await tick(env, "2026-11-17T05:10:00Z");          // уже отправлен
-  const t = texts().filter((x) => /Yesterday/.test(x));
+  await tick(env, "2026-11-17T07:20:00Z");          // Telegram не принял (и HTML, и простой текст)
+  await tick(env, "2026-11-17T07:25:00Z");          // повтор
+  await tick(env, "2026-11-17T07:30:00Z");          // уже отправлен
+  const t = texts().filter((x) => /Вчера ·/.test(x));
   assert.equal(t.length, 3);
-  assert.match(t[2], /Yesterday · 16 Nov/);
-  assert.match(t[2], /Yotam Balteriski: 2 campaigns · 0 ok · 1 failed · 1 not started/);
+  assert.match(t[2], /☀️ Вчера · 16 Nov/);
+  assert.match(t[2], /Yotam {4,}2 {2,}0 {2,}1 {4,}–/, "table row: 2 campaigns, 0 ok, 1 failed, FTD –");
+  assert.match(t[2], /Yotam Balteriski: 1 job[(]s[)] · active 0.4 h · 1 not started/);
+  assert.match(t[2], /FTD: в BI ещё нет данных/);
   assert.match(t[2], /Top failures/);
 });
 
 test("digest follows Israel summer time", async () => {
   const env = makeEnv();
-  await tick(env, "2026-07-01T03:55:00Z");          // 06:55 летом (UTC+3)
+  await tick(env, "2026-07-01T06:15:00Z");          // 09:15 летом (UTC+3)
   assert.equal(texts().length, 0);
-  await tick(env, "2026-07-01T04:00:00Z");          // 07:00
-  assert.equal(texts().filter((x) => /Yesterday · 30 Jun/.test(x)).length, 1);
+  await tick(env, "2026-07-01T06:20:00Z");          // 09:20
+  assert.equal(texts().filter((x) => /Вчера · 30 Jun/.test(x)).length, 1);
 });
 
 // ── webhook ──
@@ -259,7 +262,7 @@ test("/today and /help answer", async () => {
   await hook(env, "/today");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].body.chat_id, OWNER_CHAT);
-  assert.match(texts()[0], /Today/);
+  assert.match(texts()[0], /Сегодня/);
   await hook(env, "/help");
   assert.match(texts()[1], /\/today/);
 });
