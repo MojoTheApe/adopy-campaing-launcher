@@ -26,6 +26,44 @@ from tests.test_web_drill import _MOCK_REPORT
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = "Synthetic buyer"
+DBG = {}
+
+
+def _dbg_click(page, selector):
+    """ACL-3167 debug: dump the rules page state when the selector never renders."""
+    import sys, time as _t
+    try:
+        page.locator(selector).first.wait_for(timeout=10000)
+    except Exception as exc:  # noqa: BLE001
+        d = DBG.get(id(page), {})
+        def ev(js):
+            try:
+                return page.evaluate(js)
+            except Exception as e:  # noqa: BLE001
+                return "EVAL-FAIL " + repr(e)
+        out = ["ACL3167-DEBUG selector=" + selector + " exc=" + repr(exc)[:300],
+               "pid=%s time=%s TZ=%r" % (os.getpid(), _t.time(), os.environ.get("TZ")),
+               "errors=" + repr(d.get("errors"))[:3000],
+               "console=" + repr(d.get("console"))[-6000:],
+               "requests=" + repr(d.get("requests"))[:4000],
+               "rules_log=" + repr(d.get("rules"))[:12000],
+               "hash=" + repr(ev("location.href")),
+               "state=" + str(ev("JSON.stringify(window.aclRulesPage && window.aclRulesPage.state)"))[:12000],
+               "editor=" + str(ev("(document.getElementById('rl-editor')||{}).innerHTML"))[:8000],
+               "list=" + str(ev("(document.getElementById('rl-list')||{}).innerHTML"))[:4000],
+               "visible_views=" + str(ev("Array.from(document.querySelectorAll('[id^=view-]')).filter(e=>e.offsetParent).map(e=>e.id)")),
+               "date_now_js=" + str(ev("Date.now() + ' ' + new Date().toString()")),
+               "test_modules=" + repr(sorted(m for m in sys.modules if m.startswith("tests.")))]
+        try:
+            import base64
+            shot = page.screenshot(type="jpeg", quality=25)
+            out.append("shot_b64_len=%d" % len(shot))
+            Path(os.environ.get("RUNNER_TEMP", "/tmp")).joinpath("acl3167.jpg").write_bytes(shot)
+        except Exception as e:  # noqa: BLE001
+            out.append("shot-fail " + repr(e))
+        print(chr(10).join(out))
+        raise AssertionError(chr(10).join(out)) from exc
+    page.locator(selector).first.click()
 
 
 
@@ -130,7 +168,10 @@ def dashboard(browser, monkeypatch, tmp_path):
         context = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme)
         page = context.new_page()
         errors, requests = [], []
+        console, rules_log = [], []
+        DBG[id(page)] = {"errors": errors, "console": console, "requests": requests, "rules": rules_log}
         page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: console.append((m.type, m.text[:300])))
         page.add_init_script("localStorage.setItem('acl.theme', " + repr(theme) + ")")
 
         def handle(route):
@@ -155,6 +196,7 @@ def dashboard(browser, monkeypatch, tmp_path):
                      "/rules/undo-result": lambda: rules_api.record_undo_result(body, store=store)}
             if path in rules:
                 data, code = rules[path]()
+                rules_log.append((path, code, json.dumps(data, default=str)[:3000]))
                 return route.fulfill(status=code, json=data)
             if path.startswith("/campaign-commands/"):
                 if path.endswith("/availability"):
@@ -207,7 +249,7 @@ def dashboard(browser, monkeypatch, tmp_path):
 @pytest.mark.parametrize("width", [390, 768, 1024, 1280])
 def test_full_dashboard_apply_then_undo_each_require_confirm(dashboard, surface, theme, width):
     page, world, store, requests = dashboard(theme, width, surface)
-    page.locator("[data-apply]" if surface == "rules" else "[data-rapply]").first.click()
+    _dbg_click(page, "[data-apply]" if surface == "rules" else "[data-rapply]")
     page.locator("dialog.acm-confirm[open]").wait_for()
     assert world.meta.posts == []
     assert "Switch off 1 object" in page.inner_text("dialog.acm-confirm")
@@ -253,7 +295,7 @@ def test_full_dashboard_apply_then_undo_each_require_confirm(dashboard, surface,
 @pytest.mark.parametrize("surface", ["rules", "cell"])
 def test_scale_undo_restores_confirmed_budget_with_another_human_confirm(dashboard, surface):
     page, world, store, requests = dashboard("light", 1280, surface, kind="budget_up")
-    page.locator("[data-apply]" if surface == "rules" else "[data-rapply]").first.click()
+    _dbg_click(page, "[data-apply]" if surface == "rules" else "[data-rapply]")
     page.locator("dialog.acm-confirm[open]").wait_for()
     assert world.meta.posts == []
     page.locator('dialog.acm-confirm [data-acm="confirm"]').click()
