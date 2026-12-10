@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEV_ONLY: set[str] = {
     "google_credentials.json",  # machine files, never shipped
     "token_accounts.json",  # machine files, never shipped
+    "bi_cm_map.example.json",  # ACL-3162: example only, never read or shipped (the map is a machine file)
 }
 _READ = re.compile(r'"config"\s*/\s*"([\w.-]+\.json)"|config/([\w.-]+\.json)')
 
@@ -53,30 +54,32 @@ def test_account_name_rules_file_is_packaged_and_checked():
     assert "rules_status" in (ROOT / "scripts/acl_smoke.py").read_text(encoding="utf-8")
 
 
-def test_bi_cm_map_is_packaged_checked_and_resolves_from_installed_module(tmp_path):
+def test_installed_bi_stats_reads_the_machine_map_not_the_bundle(tmp_path, monkeypatch):
+    """ACL-3162: the map is not shipped; the installed loader reads only the machine folder."""
     spec = (ROOT / "packaging/windows/acl_windows.spec").read_text(encoding="utf-8")
-    assert '"config" / "bi_cm_map.json"), "config")' in spec
-    assert is_bundled("config/bi_cm_map.json")
+    assert "bi_cm_map" not in spec
+    assert not is_bundled("config/bi_cm_map.json")
     bundle_check = (ROOT / "packaging/windows/test_bundle.ps1").read_text(encoding="utf-8")  # linux-ok: reads the packaging script as data; does not execute PowerShell
-    assert '"_internal/config/bi_cm_map.json"' in bundle_check
-    assert 'throw "config/bi_cm_map.json is missing from the bundle."' in bundle_check
+    assert 'throw "config/bi_cm_map.json must not ship in the bundle."' in bundle_check
 
-    # Exercise the real loader at its frozen-layout location, without a BI connection.
+    # The real loader at its frozen-layout location, without a BI connection.
     installed = tmp_path / "_internal"
-    module_path = installed / "src/analysis_agent/bi_stats.py"
+    module_path = installed / "src/analysis_agent/cm_map.py"
     module_path.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / "src/analysis_agent/bi_stats.py", module_path)
-    mapping = installed / "config/bi_cm_map.json"
-    mapping.parent.mkdir()
-    shutil.copyfile(ROOT / "config/bi_cm_map.json", mapping)
-    module_spec = importlib.util.spec_from_file_location("acl_bi_stats_installed", module_path)
+    shutil.copyfile(ROOT / "src/analysis_agent/cm_map.py", module_path)
+    module_spec = importlib.util.spec_from_file_location("acl_cm_map_installed", module_path)
     module = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(module)
-    assert module.CM_MAP_PATH == mapping
-    expected = module.load_cm_map(ROOT / "config/bi_cm_map.json")
-    assert expected and module.load_cm_map() == expected
-    mapping.unlink()
-    assert module.load_cm_map() == {}, "the installed-map check must catch this otherwise silent loss"
+    (installed / "config").mkdir()
+    bundled = installed / "config/bi_cm_map.json"
+    bundled.write_text('{"codes": {"9001": "Example Manager Bundled"}}', encoding="utf-8")
+    machine = tmp_path / "machine"
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(machine))
+    machine.mkdir()
+    (machine / "bi_cm_map.json").write_text('{"codes": {"9001": "Example Manager A"}}', encoding="utf-8")
+    assert module.load_cm_map() == {"9001": "Example Manager A"}
+    (machine / "bi_cm_map.json").unlink()
+    assert module.load_cm_map() == {}, "the bundle copy is never read"
 
 
 def test_rules_status_reports_missing_and_broken(monkeypatch, tmp_path):

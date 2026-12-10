@@ -19,6 +19,11 @@ keep the last values in the machine settings for offline work.
 
 Values never go to logs, telemetry, URLs or page responses. Errors are fixed
 texts; status answers carry only booleans and counters.
+
+ACL-3162: rows ``BI_CM_<code> | <name>`` carry the BI manager map. They never go
+to ``.env``: they are written to the machine map file (``paths.get_bi_cm_map_path()``).
+A sheet without such rows leaves the local map as it is, and the lead's publish
+keeps the sheet's rows when the lead's own map is empty, so neither can wipe it.
 """
 from __future__ import annotations
 
@@ -48,6 +53,64 @@ _SIMPLE = re.compile(r"[A-Za-z0-9_.:+\- /]{1,64}")
 
 class SettingsError(Exception):
     """Plain-language reason; never contains a setting value."""
+
+
+# -- ACL-3162: BI manager map rows (BI_CM_<code> | name) ---------------------
+
+_CM_KEY = re.compile(r"BI_CM_(\d{1,8})")
+# Letters (any script), then letters, spaces, dots, apostrophes or hyphens; 1-64 chars.
+_CM_NAME = re.compile(r"[^\W\d_](?:[^\W\d_]|[ .'\-]){0,63}")
+CM_MAP_COMMENT = "From the team connection file (ACL-3162)"
+
+
+def _split_map_rows(values: dict) -> tuple[dict, dict]:
+    """(other rows, valid map rows code -> name). Malformed map rows are dropped silently."""
+    rest: dict = {}
+    codes: dict = {}
+    for key, value in values.items():
+        match = _CM_KEY.fullmatch(str(key).strip().upper())
+        if not match:
+            rest[key] = value
+            continue
+        name = " ".join(str(value or "").split()) if len(str(value or "").splitlines()) <= 1 else ""
+        if _CM_NAME.fullmatch(name):
+            codes[match.group(1)] = name
+    return rest, codes
+
+
+class RemoteValues(dict):
+    """Validated connection values (the dict) plus the sheet's map rows (``cm_map``)."""
+
+    def __init__(self, values: dict, cm_map: dict | None = None):
+        super().__init__(values)
+        self.cm_map = dict(cm_map or {})
+
+
+def _local_cm_map() -> dict:
+    try:
+        from src.analysis_agent import cm_map
+
+        return cm_map.load_cm_map()
+    except Exception:
+        return {}
+
+
+def _write_cm_map(codes: dict) -> int:
+    """Save the sheet's map to the machine file when it differs. Returns the codes saved (0 = not saved)."""
+    if not codes:
+        return 0
+    try:
+        target = paths.get_bi_cm_map_path()
+        from src.analysis_agent import cm_map
+
+        if cm_map.read_bi_cm_map_file(target) == codes:
+            return len(codes)
+        body = {"_comment": CM_MAP_COMMENT, "codes": dict(sorted(codes.items()))}
+        paths._atomic_write(target, (json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    except Exception:
+        log.info("The BI manager map from the team connection file could not be saved on this computer.")
+        return 0
+    return len(codes)
 
 
 # -- where the file is -------------------------------------------------------
@@ -99,7 +162,7 @@ def _validate_one(key: str, value: str) -> str:
     return value
 
 
-def validate(values: dict) -> dict:
+def validate(values: dict, *, allow_empty: bool = False) -> dict:
     """Allowed keys only, every value well-formed, each connection complete."""
     clean: dict = {}
     for key, value in values.items():
@@ -112,7 +175,7 @@ def validate(values: dict) -> dict:
     bi_core = [k for k in ("BI_MYSQL_HOST", "BI_MYSQL_USER", "BI_MYSQL_PASSWORD") if k in clean]
     if bi_core and len(bi_core) != 3:
         raise SettingsError("The team connection file has incomplete BI settings. Ask your team lead to fix it.")
-    if not clean:
+    if not clean and not allow_empty:
         raise SettingsError("The team connection file has no connection settings yet. Ask your team lead to fill it.")
     return clean
 
@@ -269,8 +332,13 @@ def _http_status(exc: BaseException) -> int:
         return 0
 
 
-def read_remote(service=None, *, interactive: bool = False) -> dict:
-    """Rows `KEY | value` of the team connection sheet, validated."""
+def _sheet_rows(result) -> dict:
+    rows = (result or {}).get("values") or []
+    return {str(r[0]).strip(): str(r[1]) for r in rows if len(r) >= 2 and str(r[0]).strip()}
+
+
+def read_remote(service=None, *, interactive: bool = False) -> RemoteValues:
+    """Rows `KEY | value` of the team connection sheet, validated; map rows apart (ACL-3162)."""
     sid = sheet_id()
     if not sid:
         raise SettingsError("The team connection file is not configured in this build. Ask your team lead.")
@@ -289,9 +357,8 @@ def read_remote(service=None, *, interactive: bool = False) -> dict:
         if status == 400:
             raise SettingsError("The ACL connection file has no connection tab. Ask your team lead to fix it.") from None
         raise SettingsError("Could not read the ACL connection file. Check the internet connection and try again.") from None
-    rows = (result or {}).get("values") or []
-    values = {str(r[0]).strip(): str(r[1]) for r in rows if len(r) >= 2 and str(r[0]).strip()}
-    return validate(values)
+    values, codes = _split_map_rows(_sheet_rows(result))
+    return RemoteValues(validate(values, allow_empty=True) if codes else validate(values), codes)
 
 
 # -- writing the machine settings --------------------------------------------
@@ -306,8 +373,16 @@ def _clear_text_secrets() -> set:
 
 
 def apply(values: dict, writer: Callable[[dict], Any] | None = None) -> dict:
-    """Validate, then save to the machine settings only. Nothing is saved on error."""
-    clean = validate(values)
+    """Validate, then save to the machine settings only. Nothing is saved on error.
+
+    ACL-3162: map rows go to the machine map file, never to `.env`; no map rows = the map is left as it is.
+    """
+    if isinstance(values, RemoteValues):
+        codes = values.cm_map
+        values = dict(values)
+    else:
+        values, codes = _split_map_rows(values)
+    clean = validate(values, allow_empty=True) if codes else validate(values)
     # ACL-2330: a secret whose stored line is still clear text is rewritten even when the value is the same,
     # so it gets encrypted (the vault migration leaves such lines it cannot move on its own).
     clear = _clear_text_secrets()
@@ -324,7 +399,9 @@ def apply(values: dict, writer: Callable[[dict], Any] | None = None) -> dict:
                 tl.use_backend(None)
             except Exception:
                 pass
-    return {"updated": len(changed), "library": "ACL_LIBRARY_TOKEN" in clean, "bi": "BI_MYSQL_HOST" in clean}
+    saved = _write_cm_map(codes)
+    return {"updated": len(changed), "library": "ACL_LIBRARY_TOKEN" in clean, "bi": "BI_MYSQL_HOST" in clean,
+            "cm_map": saved}
 
 
 def sign_in(writer: Callable[[dict], Any] | None = None, service=None) -> dict:
@@ -405,14 +482,23 @@ def check_multilogin() -> dict:
             "line": "Multilogin: connected" if on else "Multilogin: not connected (press Connect Multilogin on the Accounts screen)"}
 
 
+def check_cm_map() -> dict:
+    """ACL-3162: local only. A count, never names."""
+    count = len(_local_cm_map())
+    if count:
+        return {"name": "Manager map", "ok": True, "configured": True, "line": f"Manager map: {count} managers"}
+    return {"name": "Manager map", "ok": False, "configured": False,
+            "line": "Manager map: missing \u2014 sign in to the team connection file"}
+
+
 def check_connections() -> list:
     """The two connections the team file provides; one read each."""
     return [check_library(), check_bi()]
 
 
 def check_all() -> list:
-    """Dashboard Connections: library, BI, Multilogin."""
-    return check_connections() + [check_multilogin()]
+    """Dashboard Connections: library, BI, Multilogin, manager map."""
+    return check_connections() + [check_multilogin(), check_cm_map()]
 
 
 def bi_accounts_for_manager(name: str) -> list:
@@ -451,6 +537,7 @@ def status() -> dict:
         "signed_in": has_google_token(),
         "library": {"configured": bool(token), "masked": "********" if token else ""},
         "bi": {"configured": bi, "masked": "********" if bi else ""},
+        "cm_map": len(_local_cm_map()),
     }
 
 
@@ -514,16 +601,22 @@ def publish(service=None) -> dict:
         service = ts._service_oauth(sid)  # write-scope user token, separate from the read token
     tab = tab_name()
     try:
-        service.spreadsheets().values().get(spreadsheetId=sid, range=f"'{tab}'!A1").execute()
+        existing = service.spreadsheets().values().get(spreadsheetId=sid, range=f"'{tab}'!A:B").execute()
     except Exception as exc:  # noqa: BLE001
         if _http_status(exc) == 400:
             raise SettingsError("The ACL connection file has no connection tab. Nothing was published.") from None
         raise SettingsError("Could not open the ACL connection file. You need edit access to it.") from None
+    # ACL-3162: the lead's own map; an empty one keeps the sheet's map rows (a publish never wipes the team map).
+    codes = _local_cm_map() or _split_map_rows(_sheet_rows(existing))[1]
+    codes = _split_map_rows({f"BI_CM_{c}": n for c, n in codes.items()})[1]
+    rows = [[k, v] for k, v in sorted(have.items())]
+    rows += [[f"BI_CM_{c}", n] for c, n in sorted(codes.items(), key=lambda item: (len(item[0]), item[0]))]
     try:
         service.spreadsheets().values().clear(spreadsheetId=sid, range=f"'{tab}'!A:B", body={}).execute()
         service.spreadsheets().values().update(
             spreadsheetId=sid, range=f"'{tab}'!A1", valueInputOption="RAW",
-            body={"values": [[k, v] for k, v in sorted(have.items())]}).execute()
+            body={"values": rows}).execute()
     except Exception:
         raise SettingsError("Could not write the ACL connection file. You need edit access to it.") from None
-    return {"published": True, "library": report["library"], "bi": report["bi"], "notes": report["notes"]}
+    return {"published": True, "library": report["library"], "bi": report["bi"], "notes": report["notes"],
+            "cm_map": len(codes)}

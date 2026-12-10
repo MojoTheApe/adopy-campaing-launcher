@@ -1,0 +1,8 @@
+{
+  "_comment": "ACL-3162: example only, never read as data. The real BI CM_ID -> campaign manager map lives in the machine's ACL config folder (bi_cm_map.json next to the machine .env), filled from an older install or from the BI_CM_<code> rows of the team connection file.",
+  "_example": true,
+  "codes": {
+    "9001": "Example Manager A",
+    "9002": "Example Manager B"
+  }
+}

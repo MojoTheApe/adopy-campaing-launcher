@@ -91,25 +91,8 @@ def test_cm_map_file_is_codes_to_names(tmp_path: Path):
     path.write_text('{"_comment": "x", "codes": {"1106": "Evgeni Sedin", "9": ""}}', encoding="utf-8")
     assert bi_stats.load_cm_map(path) == {"1106": "Evgeni Sedin"}
     assert bi_stats.load_cm_map(tmp_path / "missing.json") == {}
-    # Карта в репо покрывает менеджеров команды.
-    assert "Evgeni Sedin" in bi_stats.load_cm_map().values()
-
-
-def test_shipped_cm_map_keeps_added_manager_rows():
-    rows = [[code, *ROW_KNOWN[1:]] for code in ("1101", "1104", "1109", "2101", "2102", "1106", "9999")]
-    df = bi_stats.to_workbook_frame(_raw(rows), bi_stats.load_cm_map())
-    added = ["Dudi Rali", "Sara Salmo", "Daniel Tyukavkin", "Julia Orlitsa", "Karin Shwartz"]
-    assert list(df["CM"]) == [*added, "Evgeni Sedin"]
-    assert known_cms(df) == sorted([*added, "Evgeni Sedin"])
-    mapping = bi_stats.load_cm_map()
-    assert {code: mapping[code] for code in ("1003", "1005", "1106", "1107", "1108", "4006")} == {
-        "1003": "Gil Zangi",
-        "1005": "Dan Dicker",
-        "1106": "Evgeni Sedin",
-        "1107": "Yotam Balteriski",
-        "1108": "Udi Levin",
-        "4006": "Yinon Avraham",
-    }
+    # ACL-3162: без локальной карты машины — пусто (карты в репо нет).
+    assert bi_stats.load_cm_map() == {}
 
 
 def test_bi_enabled_needs_host_user_password_and_ignores_excel_override(monkeypatch):

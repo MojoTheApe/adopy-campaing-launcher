@@ -1,0 +1,58 @@
+"""BI manager map: CM_ID -> campaign manager name (ACL-3162).
+
+The map holds employee names, so it lives only in the machine's ACL config
+folder (``config.paths.get_bi_cm_map_path()``). The repo and the installer carry
+a generic ``config/bi_cm_map.example.json`` that is never read as data. The
+machine file is written by the one-time migration and by the team connection
+sheet refresh; this module only reads.
+
+Pandas-free on purpose: the Keitaro path (Limited QA, Generate link) reads the
+map too and must not import pandas or BI code to do so.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from typing import Dict, Optional, Union
+
+from config import paths
+
+log = logging.getLogger(__name__)
+
+_LOGGED: set = set()
+_LOG_LOCK = threading.Lock()
+
+
+def _log_once(state: str, message: str) -> None:
+    with _LOG_LOCK:
+        if state in _LOGGED:
+            return
+        _LOGGED.add(state)
+    log.info(message)
+
+
+def read_bi_cm_map_file(path: Union[str, Path]) -> Optional[Dict[str, str]]:
+    """Codes -> names, or None when the file is missing, unreadable, broken or an example."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    return paths.parse_bi_cm_map(data)
+
+
+def load_cm_map(path: Optional[Union[str, Path]] = None) -> Dict[str, str]:
+    """CM_ID -> manager name; ``{}`` when there is no usable map. Read on every call.
+
+    Never raises for a bad file: a missing or broken map means rows without a
+    manager, exactly like an empty map. Logs the state once per process, with
+    no names.
+    """
+    target = Path(path) if path is not None else Path(paths.get_bi_cm_map_path())
+    codes = read_bi_cm_map_file(target)
+    if codes is None:
+        state = "missing" if not target.exists() else "unusable"
+        _log_once(state, f"BI manager map is {state}; BI rows without a mapped manager are left out")
+        return {}
+    _log_once("ok", f"BI manager map loaded ({len(codes)} codes)")
+    return codes

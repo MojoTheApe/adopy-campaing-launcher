@@ -121,6 +121,15 @@ def _machine_config_off_the_live_folder(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _bi_cm_map_migration_sources_off(monkeypatch):
+    # ACL-3162 (R9): the map migration's default sources are the checkout file, git history and the
+    # real Programs\ACL version folders. Tests never read them; migration tests pass their own sources.
+    from config import paths
+
+    monkeypatch.setattr(paths, "_bi_cm_map_sources", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _profile_leases_off_the_live_folder(tmp_path_factory, monkeypatch):
     from src.fb_ads_rpa import profile_lease
 
