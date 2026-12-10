@@ -201,6 +201,43 @@ def test_child_env_is_clean_and_pinned(tmp_path):
     assert "META_AD_ACCOUNT_MAP_PATH" not in env and "ACL_BIND_HOST" not in env
 
 
+def test_child_env_inherits_only_system_variables(tmp_path):
+    """Server-account values must not beat the employee's own .env (load_dotenv never overrides)."""
+    cfg = GatewayConfig(web_root=tmp_path / "web")
+    base = {"Path": "p", "SystemRoot": "C:/Windows", "TEMP": "t", "META_ACCESS_TOKEN": "server-token",
+            "ACL_FB_BACKEND": "rpa", "MLX_TOKEN": "server", "HTTPS_PROXY": "http://proxy.invalid"}
+    env = ch.child_env(cfg, email="user.a@example.com", config_dir=tmp_path / "u", secret="s", slot_url="u",
+                       slot_token="t", base=base)
+    assert env["Path"] == "p" and env["SystemRoot"] == "C:/Windows" and env["TEMP"] == "t"
+    for leaked in ("META_ACCESS_TOKEN", "ACL_FB_BACKEND", "MLX_TOKEN", "HTTPS_PROXY"):
+        assert leaked not in env
+
+
+def test_failure_after_spawn_stops_the_process_and_is_503(tmp_path, monkeypatch):
+    cfg, sp, kids, _ = make(tmp_path)
+    monkeypatch.setattr(kids, "_wait_ready", lambda child: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(AccessError) as err:
+        kids.ensure("user.a@example.com", "key", True)
+    assert err.value.status == 503
+    assert sp.calls[0]["proc"].terminated
+    child = kids.get("user.a@example.com")
+    assert child.proc is None   # the unverified process is never handed out later
+
+
+def test_save_key_error_is_503_not_500(tmp_path):
+    cfg = GatewayConfig(web_root=tmp_path / "web", install_dir=tmp_path / "install")
+    sp = Spawner()
+
+    def broken(d, k):
+        raise OSError("disk full")
+
+    kids = ch.Children(cfg, slot_url="u", slot_token="t", spawn=sp.spawn, is_free=lambda p: True,
+                       health=sp.health, save_key=broken, clock=lambda: 0.0, sleep=lambda s: None)
+    with pytest.raises(AccessError) as err:
+        kids.ensure("user.a@example.com", "key", True)
+    assert err.value.status == 503 and sp.calls == []
+
+
 def test_spawn_command_pins_the_port_in_both_modes(tmp_path):
     install = tmp_path / "install"
     install.mkdir()
@@ -287,3 +324,40 @@ def test_save_key_for_writes_into_the_child_dir_only(tmp_path, monkeypatch):
     assert sorted(p.name for p in child_dir.iterdir()) == ["user_session.json"]
     monkeypatch.setenv("ACL_CONFIG_DIR", str(child_dir))
     assert user_accounts.load_key() == "user.a@example.com.1.abc"
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Job Object is Windows-only")
+def test_children_die_with_the_gateway_process():
+    """A crashed gateway must not leave orphan workspaces (a restarted one would start a second ACL per folder)."""
+    import subprocess
+    import sys
+    import time
+
+    import psutil
+
+    script = (
+        "import sys, time\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "from src.web_gateway.children import _default_spawn\n"
+        "p = _default_spawn([sys.executable, '-c', 'import time; time.sleep(120)'], None, '.')\n"
+        "print(p.pid, flush=True)\n"
+        "time.sleep(120)\n"
+    )
+    gateway = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    try:
+        child_pid = int(gateway.stdout.readline())
+        assert psutil.pid_exists(child_pid)
+    finally:
+        gateway.kill()   # only our own PID
+        gateway.wait(timeout=10)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            if psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.NoSuchProcess:
+            break
+        time.sleep(0.2)
+    else:
+        psutil.Process(child_pid).kill()   # our own grandchild: do not leak it, then fail
+        pytest.fail("workspace process outlived the gateway")

@@ -7,7 +7,8 @@ const REFETCH_MIN_MS = 30 * 1000;        // перезапрос на незна
 
 // Кэш ключей на изолят Worker: { url: { at, keys: Map(kid -> CryptoKey) } }.
 const cache = new Map();
-export function resetJwksCache() { cache.clear(); }
+const failures = new Map();   // origin -> время последней неудачной загрузки
+export function resetJwksCache() { cache.clear(); failures.clear(); }
 
 // "<team>.cloudflareaccess.com" или "https://<team>.cloudflareaccess.com/" -> "https://<team>.cloudflareaccess.com".
 export function teamOrigin(teamDomain) {
@@ -43,8 +44,9 @@ async function fetchKeys(origin) {
     try {
       keys.set(jwk.kid, await crypto.subtle.importKey("jwk", { kty: "RSA", n: jwk.n, e: jwk.e, alg: "RS256", ext: true },
         { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
-    } catch (_) { /* битый ключ пропускается */ }
+    } catch (_) { console.warn(`access key ${String(jwk.kid).slice(0, 12)} is malformed, skipped`); }
   }
+  if (!keys.size) throw new JwksUnavailable("no usable keys");   // пустой ответ не стирает рабочие ключи
   return keys;
 }
 
@@ -52,14 +54,19 @@ async function keyFor(origin, kid, nowMs) {
   let entry = cache.get(origin);
   const stale = !entry || nowMs - entry.at > JWKS_TTL_MS;
   const unknownKid = entry && !entry.keys.has(kid) && nowMs - entry.at > REFETCH_MIN_MS;
-  if (stale || unknownKid) {
+  const failedAt = failures.get(origin);
+  const backoff = failedAt !== undefined && nowMs - failedAt <= REFETCH_MIN_MS;
+  if ((stale || unknownKid) && !backoff) {
     try {
       entry = { at: nowMs, keys: await fetchKeys(origin) };
       cache.set(origin, entry);
+      failures.delete(origin);
     } catch (err) {
+      failures.set(origin, nowMs);   // повтор не чаще раза в 30 с, а не на каждый запрос
       if (!entry) throw err;      // нет ни одного ключа: 503
     }
   }
+  if (!entry) throw new JwksUnavailable("no keys yet");
   return entry.keys.get(kid) || null;
 }
 

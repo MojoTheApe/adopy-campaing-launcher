@@ -91,7 +91,7 @@ test("logout clears cookie", async () => {
 });
 
 // ── ACL-3098: POST /v1/session {cf_access_jwt} — хаб сам проверяет JWT Cloudflare Access ──
-import { resetJwksCache } from "../src/cf_access.js";
+import { resetJwksCache, verifyAccessJwt } from "../src/cf_access.js";
 
 const TEAM = "team-placeholder.cloudflareaccess.com";
 const AUD = "aud-placeholder-0123456789";
@@ -113,6 +113,8 @@ async function signJwt(key, claims, kid = key.kid) {
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key.privateKey, new TextEncoder().encode(`${head}.${body}`));
   return `${head}.${body}.${b64url(new Uint8Array(sig))}`;
 }
+const forgedAlg = (alg, sig) => `${b64url(Buffer.from(JSON.stringify({ alg, kid: "kid-a", typ: "JWT" })))}.`
+  + `${b64url(Buffer.from(JSON.stringify(claims())))}.${sig}`;
 const claims = (over = {}) => ({ iss: `https://${TEAM}`, aud: [AUD], email: "buyer.one@example.com",
   exp: now() + 600, nbf: now() - 5, iat: now() - 5, sub: "sub-1", ...over });
 
@@ -160,6 +162,9 @@ test("cf access: wrong aud, iss, expiry, nbf or signature is 401", async () => {
       await signJwt(KEY_A, claims({ nbf: now() + 600 })),
       await signJwt(KEY_B, claims(), "kid-a"),      // подпись чужим ключом под kid A
       "not.a.jwt",
+      forgedAlg("none", ""),                         // подмена алгоритма: отказ до любого ключа
+      forgedAlg("HS256", b64url(Buffer.alloc(32, 1))),
+      await signJwt(KEY_A, claims({ email: undefined })),   // нет email в токене
     ];
     for (const jwt of cases) {
       const res = await cfSession(env, jwt);
@@ -229,5 +234,21 @@ test("cf access: unknown kid refetches JWKS (key rotation)", async () => {
       assert.equal((await cfSession(env, await signJwt(KEY_B, claims({ exp: now() + 600 })))).status, 200);
     } finally { Date.now = realNow; }
     assert.equal(jwksCalls.length, 2);
+  } finally { restore(); }
+});
+
+test("cf access: empty JWKS answer keeps working keys; failures back off 30s", async () => {
+  await setupJwks();
+  try {
+    const env = cfEnv();
+    const t0 = Date.now();
+    const jwt = await signJwt(KEY_A, claims({ exp: now() + 4 * 3600 }));   // still valid 2h later
+    assert.equal((await verifyAccessJwt(jwt, env, t0)).ok, true);
+    jwks = { keys: [] };                                   // Access answers with no usable key
+    const later = t0 + 2 * 3600 * 1000;
+    assert.equal((await verifyAccessJwt(jwt, env, later)).ok, true);
+    const calls = jwksCalls.length;
+    for (let i = 0; i < 5; i++) await verifyAccessJwt(jwt, env, later + 1000);
+    assert.equal(jwksCalls.length, calls);                // no refetch per request while failing
   } finally { restore(); }
 });

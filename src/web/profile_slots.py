@@ -1390,6 +1390,12 @@ class RemoteSlots:
         self._lock = threading.Lock()
         self._leases: dict[str, dict[str, Any]] = {}
         self.on_close: Callable[[str, str], None] | None = None
+        #: Закрытие окна идёт вне цикла heartbeat: медленный стоп MLX не должен задержать продление
+        #: остальных мест дольше LEASE_TTL координатора (тогда их место ушло бы другому, а reattach
+        #: вернул бы его сверх потолка). Тесты подменяют на синхронный вызов.
+        self.run_close: Callable[[Callable[[], None]], None] = (
+            lambda fn: threading.Thread(target=fn, name="acl-slot-close", daemon=True).start())
+        self._closing: set[str] = set()
         self._stop = threading.Event()
         if start_thread:
             threading.Thread(target=self._loop, name="acl-slot-heartbeat", daemon=True).start()
@@ -1473,10 +1479,26 @@ class RemoteSlots:
                 self._call("/slots/reattach", {"lease_id": lease_id, "holder": self.holder, **meta})
                 continue
             if ans.get("close") and self.on_close is not None:
-                try:
-                    self.on_close(lease_id, str(ans["close"]))
-                except Exception:
-                    log.exception("Could not close a profile the slot coordinator asked to close")
+                self._close_in_background(lease_id, str(ans["close"]))
+
+    def _close_in_background(self, lease_id: str, reason: str) -> None:
+        with self._lock:
+            if lease_id in self._closing:
+                return            # уже закрывается: второй стоп того же окна не нужен
+            self._closing.add(lease_id)
+        on_close = self.on_close
+
+        def run() -> None:
+            try:
+                if on_close is not None:
+                    on_close(lease_id, reason)
+            except Exception:
+                log.exception("Could not close a profile the slot coordinator asked to close")
+            finally:
+                with self._lock:
+                    self._closing.discard(lease_id)
+
+        self.run_close(run)
 
     def _loop(self) -> None:
         while not self._stop.wait(self._heartbeat_s):
@@ -1497,10 +1519,19 @@ def remote_slots_from_env(*, start_thread: bool = True) -> RemoteSlots | None:
     """
     url = (os.environ.get(SLOT_URL_ENV) or "").strip()
     token = os.environ.pop(SLOT_TOKEN_ENV, "")
-    if not url:
+    user = (os.environ.get("ACL_WEB_USER") or "").strip().lower()
+    if not url and not user:
         return None
     import hashlib
 
-    user = (os.environ.get("ACL_WEB_USER") or "").strip().lower()
     holder = hashlib.sha256(user.encode("utf-8")).hexdigest()[:16] if user else "anonymous"
+    if not url or not token:
+        # Веб-режим без координатора — сбой запуска. Локальные места здесь значили бы обход потолка
+        # машины, поэтому клиент «всегда недоступен»: новые старты ждут очередь сервера.
+        log.error("Web workspace started without its slot coordinator; profiles will not start")
+        return RemoteSlots("", "", holder, post=_coordinator_missing, start_thread=False)
     return RemoteSlots(url, token, holder, start_thread=start_thread)
+
+
+def _coordinator_missing(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    raise ConnectionError("slot coordinator is not configured")

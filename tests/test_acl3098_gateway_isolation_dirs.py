@@ -78,3 +78,40 @@ def test_gateway_entry_point_refuses_non_loopback(host):
 
     with pytest.raises(ValueError):
         check_loopback_host(host)
+
+
+def test_gateway_refuses_to_start_when_the_slot_port_is_taken():
+    """A coordinator that cannot listen must stop the gateway, not leave a green /health."""
+    import socket
+
+    import uvicorn
+    from fastapi import FastAPI
+
+    import serve_gateway
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as squatter:
+        squatter.bind(("127.0.0.1", 0))     # an OS-chosen port: never an owner or test port
+        squatter.listen(1)
+        port = squatter.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(FastAPI(), host="127.0.0.1", port=port, log_level="critical"))
+        assert serve_gateway.start_slots_server(server, timeout_s=10) is False
+
+
+def test_slot_server_start_waits_until_listening():
+    import socket
+
+    import uvicorn
+    from fastapi import FastAPI
+
+    import serve_gateway
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(FastAPI(), host="127.0.0.1", port=port, log_level="critical"))
+    try:
+        assert serve_gateway.start_slots_server(server, timeout_s=10) is True
+        with socket.create_connection(("127.0.0.1", port), timeout=2):
+            pass
+    finally:
+        server.should_exit = True

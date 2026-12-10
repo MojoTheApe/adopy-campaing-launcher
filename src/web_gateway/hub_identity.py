@@ -88,7 +88,8 @@ class HubSessions:
             raise AccessError(503, "ACL Hub is unavailable, try in a minute") from None
         if status in (401, 403):
             log.info("ACL Hub refused %s with %s", short_hash(jwt), status)
-            raise AccessError(status, str((data or {}).get("error") or "ACL Hub refused this account"))
+            error = data.get("error") if isinstance(data, dict) else None
+            raise AccessError(status, str(error or "ACL Hub refused this account"))
         if status != 200 or not isinstance(data, dict) or not data.get("key"):
             log.warning("ACL Hub answered %s for %s", status, short_hash(jwt))
             raise AccessError(503, "ACL Hub is unavailable, try in a minute")

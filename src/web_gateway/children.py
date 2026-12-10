@@ -5,7 +5,10 @@
   занятых другими детьми и любого порта, который уже слушают. Ребёнок получает ровно этот порт
   (`--port-scan 1` / `--server` у ACL.exe): порт не «уезжает».
 * Секрет ребёнка — 32 случайных байта на каждый запуск, только в env и в памяти шлюза.
-* Окружение чистое: ни унаследованного `ACL_CONFIG_DIR`, ни чужих `ACL_WEB_*`/`ACL_SLOT_*`.
+* Окружение — белый список системных переменных Windows плюс то, что задаёт шлюз. Всё остальное
+  (Meta, MLX, токены учётки сервера) ребёнок берёт только из своего `.env` и `shared\\.env`:
+  `load_dotenv` не перекрывает унаследованное, поэтому наследовать его нельзя.
+* Дети живут в Job Object шлюза (Windows): умер шлюз — умерли и они, сирот и двойников нет.
 * Готовность — `/health` ребёнка с отпечатком именно его папки настроек; иначе процесс
   останавливается и запрос получает 503.
 * Упал — перезапуск при следующем запросе, с паузой между попытками. Детей больше
@@ -37,10 +40,16 @@ log = logging.getLogger(__name__)
 READY_TIMEOUT_S = 120.0
 READY_POLL_S = 0.5
 BACKOFF_MAX_S = 60.0
-#: Переменные, которые ребёнок не наследует от шлюза: их задаёт только сам шлюз.
-CLEAN_ENV_PREFIXES = ("ACL_WEB_", "ACL_SLOT_")
-CLEAN_ENV_KEYS = frozenset({"ACL_CONFIG_DIR", "ACL_SHARED_ENV", "ACL_BIND_HOST", "ACL_RUNTIME_DIR",
-                            "ACL_DEFER_TOKEN_PROTECTION", "META_AD_ACCOUNT_MAP_PATH"})
+#: Единственные переменные, которые ребёнок наследует от шлюза: то, без чего не работают Windows и Python.
+INHERITED_ENV_KEYS = frozenset({
+    "ALLUSERSPROFILE", "APPDATA", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+    "COMPUTERNAME", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATH",
+    "PATHEXT", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
+    "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PUBLIC", "SYSTEMDRIVE", "SYSTEMROOT",
+    "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR", "HOME", "LANG", "LC_ALL", "TZ",
+    # инфраструктура машины, не секреты: где браузеры Playwright и какой корпоративный CA
+    "PLAYWRIGHT_BROWSERS_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+})
 
 
 def holder_of(email: str) -> str:
@@ -94,8 +103,7 @@ def spawn_command(cfg: GatewayConfig, port: int) -> list[str]:
 
 def child_env(cfg: GatewayConfig, *, email: str, config_dir: Path, secret: str, slot_url: str,
               slot_token: str, base: dict[str, str] | None = None) -> dict[str, str]:
-    env = {k: v for k, v in (os.environ if base is None else base).items()
-           if k not in CLEAN_ENV_KEYS and not k.startswith(CLEAN_ENV_PREFIXES)}
+    env = {k: v for k, v in (os.environ if base is None else base).items() if k.upper() in INHERITED_ENV_KEYS}
     env.update({
         "ACL_CONFIG_DIR": str(config_dir),
         "ACL_WEB_CHILD_SECRET": secret,
@@ -137,9 +145,66 @@ class Child:
         return self.proc is not None and self.proc.poll() is None
 
 
+_JOB: Any = None
+_JOB_LOCK = threading.Lock()
+
+
+def _kill_on_close_job() -> Any:
+    """Job Object с KILL_ON_JOB_CLOSE: его единственный дескриптор у шлюза, умер шлюз — умерли дети.
+
+    Без него упавший шлюз оставляет детей-сирот: их места не видит новый координатор, а новый шлюз
+    запускает второй ACL на ту же папку сотрудника.
+    """
+    global _JOB
+    if sys.platform != "win32":
+        return None
+    with _JOB_LOCK:
+        if _JOB is not None:
+            return _JOB
+        import ctypes
+        from ctypes import wintypes
+
+        class _Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class _Io(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("Read", "Write", "Other", "ReadB", "WriteB", "OtherB")]
+
+        class _Ext(ctypes.Structure):
+            _fields_ = [("Basic", _Basic), ("Io", _Io), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+        info = _Ext()
+        info.Basic.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+        _JOB = (k32, job)
+        return _JOB
+
+
 def _default_spawn(cmd: list[str], env: dict[str, str], cwd: str) -> Any:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, creationflags=flags)  # noqa: S603
+    proc = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, creationflags=flags)  # noqa: S603
+    job = _kill_on_close_job()
+    if job is not None:
+        k32, handle = job
+        if not k32.AssignProcessToJobObject(handle, int(proc._handle)):  # noqa: SLF001 - Popen handle
+            proc.kill()   # ребёнок вне job пережил бы шлюз: не запускаем такого вовсе
+            raise OSError("Could not tie the workspace process to the gateway")
+    return proc
 
 
 class Children:
@@ -200,17 +265,24 @@ class Children:
                 port = pick_port(self.cfg, self._live_ports(email), is_free=self._is_free)
             if port is None:
                 raise AccessError(503, "The server is busy, try again in a few minutes")
-            child.config_dir.mkdir(parents=True, exist_ok=True)
-            self._save_key(child.config_dir, key)
-            child.port, child.secret = port, secrets.token_urlsafe(32)
-            env = child_env(self.cfg, email=email, config_dir=child.config_dir, secret=child.secret,
-                            slot_url=self._slot_url, slot_token=self._slot_token)
-            cmd = spawn_command(self.cfg, port)
-            cwd = str(install_dir_of(self.cfg))
-            log.info("Starting workspace %s on port %s", holder_of(email), port)
-            child.proc = self._spawn(cmd, env, cwd)
-            if not self._wait_ready(child):
+            try:
+                child.config_dir.mkdir(parents=True, exist_ok=True)
+                self._save_key(child.config_dir, key)
+                child.port, child.secret = port, secrets.token_urlsafe(32)
+                env = child_env(self.cfg, email=email, config_dir=child.config_dir, secret=child.secret,
+                                slot_url=self._slot_url, slot_token=self._slot_token)
+                cmd = spawn_command(self.cfg, port)
+                cwd = str(install_dir_of(self.cfg))
+                log.info("Starting workspace %s on port %s", holder_of(email), port)
+                child.proc = self._spawn(cmd, env, cwd)
+                ready = self._wait_ready(child)
+            except Exception:
+                log.exception("Workspace %s failed to start", holder_of(email))
+                ready = False
+            if not ready:
+                # Непроверенный процесс не остаётся жить: иначе следующий запрос взял бы его без проверки папки.
                 self._stop(child)
+                child.proc = None
                 child.failures += 1
                 child.next_try = self._clock() + min(BACKOFF_MAX_S, 2.0 ** child.failures)
                 raise AccessError(503, "Your workspace did not start, try again in a minute")

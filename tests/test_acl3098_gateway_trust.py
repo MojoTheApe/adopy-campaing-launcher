@@ -141,6 +141,12 @@ def gw(tmp_path):
     return g
 
 
+def forged(key: Key, alg: str, sig: bytes) -> str:
+    """Well-formed token with a swapped algorithm: must be refused before any key is used."""
+    head = b64(json.dumps({"alg": alg, "kid": key.kid, "typ": "JWT"}).encode())
+    return f"{head}.{b64(json.dumps(claims()).encode())}.{b64(sig)}"
+
+
 def jwt_headers(token: str, **extra) -> dict:
     return {"Cf-Access-Jwt-Assertion": token, **extra}
 
@@ -177,12 +183,54 @@ def test_spoofed_email_header_without_jwt_is_401(gw):
     pytest.param(lambda: KEY_A.sign(claims(nbf=int(time.time()) + 600)), id="not-yet"),
     pytest.param(lambda: KEY_A.sign(claims(email="user@other.test")), id="foreign-domain"),
     pytest.param(lambda: "a.b.c", id="garbage"),
+    pytest.param(lambda: forged(KEY_A, "none", b""), id="alg-none"),
+    pytest.param(lambda: forged(KEY_A, "HS256", b"x" * 32), id="alg-hs256"),
     pytest.param(lambda: KEY_A.sign(claims()).rsplit(".", 1)[0] + "." + b64(b"x" * 256), id="bad-signature"),
 ])
 def test_invalid_jwt_is_403_and_never_reaches_hub_or_child(gw, token_factory):
     res = gw.client.get("/", headers=jwt_headers(token_factory()))
     assert res.status_code == 403
     assert gw.hub.calls == 0 and gw.kids.calls == [] and gw.child.state.requests == []
+
+
+@pytest.mark.parametrize("field,value", [("aud", ""), ("team_domain", ""), ("allowed_email_domains", ())])
+def test_gateway_without_access_settings_is_503_not_open(gw, field, value):
+    object.__setattr__(gw.cfg, field, value)  # frozen config; the app reads it per request
+    res = gw.client.get("/", headers=jwt_headers(KEY_A.sign(claims())))
+    assert res.status_code == 503
+    assert gw.hub.calls == 0 and gw.kids.calls == [] and gw.child.state.requests == []
+
+
+def test_unreachable_child_is_502_and_marked_for_restart(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / ".env").write_text("X=1\n", encoding="utf-8")
+    cfg = GatewayConfig(web_root=tmp_path, public_host=PUBLIC, team_domain=TEAM, aud=AUD,
+                        allowed_email_domains=("example.com",), hub_url="https://hub.invalid")
+
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    class Kids(FakeChildren):
+        def __init__(self):
+            super().__init__()
+            self.unreachable = []
+
+        def mark_unreachable(self, email):
+            self.unreachable.append(email)
+
+    kids = Kids()
+    app = create_app(cfg, jwks=JwksCache(TEAM, fetch=FakeJwks()), hub=HubSessions(cfg.hub_url, post=FakeHub()),
+                     children=kids, version="v-test",
+                     client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(refuse)))
+    client = TestClient(app)
+    token = KEY_A.sign(claims())
+    res = client.get("/", headers=jwt_headers(token))
+    assert res.status_code == 502
+    assert "not reachable" in res.text
+    assert kids.unreachable == ["user.a@example.com"]
+    # the next request asks for the child again (a restart), it does not reuse a dead one
+    client.get("/", headers=jwt_headers(token))
+    assert len(kids.calls) == 2
 
 
 def test_jwks_down_with_no_cache_is_503(gw):
@@ -212,6 +260,38 @@ def test_cached_keys_survive_jwks_outage():
     fetch.down = True
     clock["t"] += 7200
     assert cache.key("kid-a") is not None
+
+
+def test_empty_jwks_answer_keeps_working_keys_and_failures_back_off():
+    clock = {"t": 0.0}
+    fetch = FakeJwks()
+    cache = JwksCache(TEAM, fetch=fetch, clock=lambda: clock["t"])
+    assert cache.key("kid-a") is not None
+    fetch.keys = []                       # Access answers with no usable key
+    clock["t"] += 7200
+    assert cache.key("kid-a") is not None  # good keys are not wiped
+    calls = fetch.calls
+    for _ in range(5):                    # no refetch per request while the source is failing
+        cache.key("kid-unknown")
+    assert fetch.calls == calls
+    fetch.keys = [KEY_A.jwk, KEY_B.jwk]
+    clock["t"] += 31
+    assert cache.key("kid-b") is not None
+
+
+def test_no_usable_jwks_ever_is_503_not_403():
+    fetch = FakeJwks()
+    fetch.keys = [{"kty": "RSA", "kid": "kid-x", "n": "!!", "e": "!!"}]
+    with pytest.raises(AccessError) as err:
+        JwksCache(TEAM, fetch=fetch).key("kid-x")
+    assert err.value.status == 503
+
+
+def test_hub_refusal_with_odd_body_is_still_a_refusal():
+    hub = HubSessions("https://hub.invalid", post=lambda url, body: (403, ["not", "a", "dict"]))
+    with pytest.raises(AccessError) as err:
+        hub.resolve("jwt-token", "user.a@example.com", int(time.time()) + 600)
+    assert err.value.status == 403
 
 
 def test_jwt_in_cookie_is_accepted(gw):

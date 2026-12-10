@@ -16,7 +16,9 @@ import os
 import secrets
 import sys
 import threading
+import time
 from pathlib import Path
+from typing import Any
 
 _root = Path(__file__).resolve().parent
 if str(_root) not in sys.path:
@@ -78,6 +80,25 @@ def build(web_root: Path, *, host: str = "127.0.0.1"):
     return cfg, app, coordinator, create_slots_app(coordinator, slot_token), children
 
 
+def start_slots_server(server: Any, *, timeout_s: float = 15.0) -> bool:
+    """Поднять координатор мест в потоке и дождаться, что он слушает свой порт.
+
+    Не поднялся (порт занят чужим процессом, ошибка) — шлюз не стартует: иначе дети слали бы токен
+    мест тому, кто сидит на порту, или вечно ждали бы «очередь сервера» при зелёном /health.
+    """
+    thread = threading.Thread(target=server.run, name="acl-slots", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if getattr(server, "started", False):
+            return True
+        if not thread.is_alive():
+            return False
+        time.sleep(0.05)
+    server.should_exit = True
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="ACL web gateway (Cloudflare Access, one ACL per employee).")
     parser.add_argument("--web-root", default="", help="Web data folder (default: %%LOCALAPPDATA%%\\ACL-Web)")
@@ -95,7 +116,11 @@ def main(argv: list[str] | None = None) -> int:
     start_ticker(coordinator, stop)
     slots_server = uvicorn.Server(uvicorn.Config(slots_app, host="127.0.0.1", port=cfg.slot_port,
                                                  log_level="warning"))
-    threading.Thread(target=slots_server.run, name="acl-slots", daemon=True).start()
+    if not start_slots_server(slots_server):
+        stop.set()
+        print(f"[gateway] slot coordinator could not listen on 127.0.0.1:{cfg.slot_port}; not starting",
+              file=sys.stderr)
+        return 1
     print(f"[gateway] http://127.0.0.1:{cfg.gateway_port}/  slots 127.0.0.1:{cfg.slot_port}  "
           f"ceiling {cfg.slot_ceiling}", file=sys.stderr)
     try:

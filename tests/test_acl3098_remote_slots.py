@@ -51,7 +51,9 @@ class Transport:
 
 
 def remote(transport, holder="holder-a"):
-    return RemoteSlots("http://127.0.0.1:1", "unused", holder, post=transport, start_thread=False)
+    rem = RemoteSlots("http://127.0.0.1:1", "unused", holder, post=transport, start_thread=False)
+    rem.run_close = lambda fn: fn()   # closes run inline in these tests; the default is a thread
+    return rem
 
 
 def local_memory_must_not_be_read():
@@ -226,8 +228,48 @@ def test_heartbeat_reattaches_after_coordinator_restart():
     assert [lease["lease_id"] for lease in c2.snapshot()["leases"]] == [lease_id]
 
 
+def test_slow_close_never_delays_other_heartbeats():
+    """A slow MLX stop must not hold the heartbeat loop past the coordinator's lease TTL."""
+    import threading
+    import time as _time
+
+    c = make_coordinator(ceiling=3)
+    rem = RemoteSlots("http://127.0.0.1:1", "unused", "holder-a", post=Transport(c), start_thread=False)
+    release = threading.Event()
+    calls: list[str] = []
+    slots = ProfileSlots(remote=rem, memory=local_memory_must_not_be_read, tick_s=0.01,
+                         evictor=lambda *a, **k: True)
+    rem.on_close = lambda lease_id, reason: calls.append(lease_id) or release.wait(10)
+    slots.acquire("warm", "p1")
+    slots.keep("warm", "Acc", KEPT_CONVENIENCE)
+    slots.acquire("run", "p2")
+    with c._lock:
+        for lease in c._leases.values():
+            if lease["state"] == "warm":
+                lease["close"] = "cold"
+    started = _time.monotonic()
+    rem.heartbeat_once()
+    rem.heartbeat_once()   # the close is still running: not started twice
+    assert _time.monotonic() - started < 2
+    deadline = _time.monotonic() + 5
+    while not calls and _time.monotonic() < deadline:
+        _time.sleep(0.01)
+    assert len(calls) == 1
+    release.set()
+
+
+def test_web_mode_without_coordinator_never_falls_back_to_local_slots(monkeypatch):
+    monkeypatch.delenv("ACL_SLOT_COORDINATOR_URL", raising=False)
+    monkeypatch.delenv("ACL_SLOT_TOKEN", raising=False)
+    monkeypatch.setenv("ACL_WEB_USER", "user.a@example.com")
+    rem = profile_slots.remote_slots_from_env(start_thread=False)
+    assert rem is not None
+    assert rem.acquire("j", "p") == {"allow": False, "reason": profile_slots.SERVER_QUEUE_DOWN}
+
+
 def test_without_coordinator_env_local_profile_slots_is_unchanged(monkeypatch):
     monkeypatch.delenv("ACL_SLOT_COORDINATOR_URL", raising=False)
+    monkeypatch.delenv("ACL_WEB_USER", raising=False)
     assert profile_slots.remote_slots_from_env() is None
     seen = []
     slots = ProfileSlots(memory=lambda: seen.append(1) or MemoryReading(total_mb=64 * GB, available_mb=60 * GB),

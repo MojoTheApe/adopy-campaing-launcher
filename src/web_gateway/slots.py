@@ -50,6 +50,10 @@ HEARTBEAT_S = 15
 WARM_IDLE_CLOSE_S = 15 * 60.0
 KEPT_IDLE_CLOSE_S = 60 * 60.0
 MEASURE_TTL_S = 5.0
+#: Окно, которое попросили закрыть ради места, не закрылось за это время (окно занято, стоп MLX
+#: не прошёл): просьба снимается, окно больше не выбирается жертвой, и вытеснение идёт дальше.
+#: Иначе одно зависшее окно навсегда остановило бы вытеснение для всех сотрудников.
+PRESSURE_CLOSE_TIMEOUT_S = 120.0
 SERVER_PROFILE_GB = 3.5
 RUNNING = "running"
 WARM = "warm"
@@ -176,6 +180,10 @@ class SlotCoordinator:
     def _cool(self) -> None:
         now = self._clock()
         for lease in self._leases.values():
+            if lease.get("close") == "pressure" and now - lease.get("close_at", now) >= PRESSURE_CLOSE_TIMEOUT_S:
+                lease["close"] = None
+                lease["evict_failed"] = True
+                log.warning("Warm profile of holder %s did not close for room; trying another", lease["holder"])
             if lease["state"] != WARM or lease.get("close") or lease.get("held"):
                 continue
             limit = (self._kept_idle_close_s if lease["kind"] in (KEPT_REVIEW, KEPT_PROBLEM)
@@ -187,7 +195,7 @@ class SlotCoordinator:
         """Самое холодное удобное тёплое окно (LRU): не на проверке, не с проблемой, не «у байера»."""
         best = None
         for lease in self._leases.values():
-            if (lease["state"] != WARM or lease.get("close") or lease.get("held")
+            if (lease["state"] != WARM or lease.get("close") or lease.get("held") or lease.get("evict_failed")
                     or lease["kind"] not in ("", KEPT_CONVENIENCE)
                     or _norm(lease["profile_id"]) == _norm(for_profile)):
                 continue
@@ -257,6 +265,7 @@ class SlotCoordinator:
                     victim = self._evictable(w["profile_id"])
                     if victim is not None:
                         victim["close"] = "pressure"
+                        victim["close_at"] = self._clock()
                         log.info("Closing the coldest warm profile of holder %s for room", victim["holder"])
                 out["closing"] = self._closing()
             head_reason = out
@@ -358,6 +367,7 @@ class SlotCoordinator:
             if lease is None:
                 return {"ok": False, "unknown": True}
             lease["last_used"] = lease["last_hb"] = self._clock()
+            lease.pop("evict_failed", None)   # окно снова в работе: в следующий раз его можно закрыть
             return {"ok": True}
 
     def reattach(self, *, lease_id: str, holder: str, job_id: str, profile_id: str, account: str = "",

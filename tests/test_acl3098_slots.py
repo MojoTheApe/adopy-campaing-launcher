@@ -297,6 +297,19 @@ def test_memory_pressure_closes_coldest_warm_first_before_refusing():
     assert c.heartbeat(leases["new"]).get("close") is None
 
 
+def test_stuck_pressure_close_times_out_and_the_next_coldest_is_asked():
+    """One window that never closes must not stop eviction for every employee on the machine."""
+    from src.web_gateway.slots import PRESSURE_CLOSE_TIMEOUT_S
+
+    c, clock, leases = _pressured([("old", "convenience", False), ("new", "convenience", False)])
+    ans = c.acquire(holder="B", job_id="b", profile_id="pb", account="b")
+    assert ans.get("closing") == 1 and c.heartbeat(leases["old"])["close"] == "pressure"
+    idle(c, clock, PRESSURE_CLOSE_TIMEOUT_S + 15, *leases.values())   # "old" stays open (window busy)
+    c.acquire(holder="B", job_id="b", profile_id="pb", account="b")      # the waiter polls again
+    assert c.heartbeat(leases["old"]).get("close") is None
+    assert c.heartbeat(leases["new"])["close"] == "pressure"
+
+
 def test_review_problem_and_held_windows_are_never_pressure_evicted():
     c, _, leases = _pressured([("rev", "review", False), ("prob", "problem", False),
                                ("held", "convenience", True)])

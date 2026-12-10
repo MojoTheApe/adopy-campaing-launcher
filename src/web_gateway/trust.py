@@ -87,6 +87,7 @@ class JwksCache:
         self._lock = threading.Lock()
         self._keys: dict[str, rsa.RSAPublicKey] = {}
         self._at: float | None = None
+        self._failed_at: float | None = None
 
     def _load(self) -> dict[str, rsa.RSAPublicKey]:
         body = self._fetch(self.url)
@@ -97,23 +98,31 @@ class JwksCache:
             try:
                 keys[str(jwk["kid"])] = rsa.RSAPublicNumbers(_b64int(jwk["e"]), _b64int(jwk["n"])).public_key()
             except Exception:
-                continue
+                log.warning("Access key %s is malformed and is skipped", str(jwk.get("kid"))[:12])
+        if not keys:
+            raise ValueError("no usable Access keys in the answer")
         return keys
 
     def key(self, kid: str) -> rsa.RSAPublicKey | None:
-        """Ключ по `kid`; None — такого нет. Нет ни одного ключа и загрузить нельзя — AccessError(503)."""
+        """Ключ по `kid`; None — такого нет. Нет ни одного ключа и загрузить нельзя — AccessError(503).
+
+        Неудачная загрузка (сеть, пустой или битый ответ) не стирает рабочие ключи и повторяется не
+        чаще раза в 30 с: иначе каждый запрос ждал бы таймаут под общим замком.
+        """
         with self._lock:
             now = self._clock()
             stale = self._at is None or now - self._at > JWKS_TTL_S
             unknown = self._at is not None and kid not in self._keys and now - self._at > JWKS_REFETCH_MIN_S
-            if stale or unknown:
+            backoff = self._failed_at is not None and now - self._failed_at <= JWKS_REFETCH_MIN_S
+            if (stale or unknown) and not backoff:
                 try:
                     self._keys = self._load()
-                    self._at = now
+                    self._at, self._failed_at = now, None
                 except Exception as exc:
                     log.warning("Access keys could not be fetched: %s", type(exc).__name__)
-                    if self._at is None:
-                        raise AccessError(503, "Sign-in check is unavailable, try in a minute") from None
+                    self._failed_at = now
+            if not self._keys:
+                raise AccessError(503, "Sign-in check is unavailable, try in a minute")
             return self._keys.get(kid)
 
 

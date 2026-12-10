@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 from typing import Any
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+log = logging.getLogger(__name__)
 
 SECRET_ENV = "ACL_WEB_CHILD_SECRET"
 USER_ENV = "ACL_WEB_USER"
@@ -86,7 +89,10 @@ def install(app: Any) -> bool:
     у Starlette последняя добавленная прослойка — внешняя, и запрос без секрета получает 403 отсюда,
     а не 400 от проверки Host. Возвращает, включена ли охрана."""
     secret = os.environ.pop(SECRET_ENV, "")
-    if not secret:
+    if not secret and not web_user():
         return False
+    if not secret:
+        # Веб-режим без секрета — сбой запуска, а не «десктоп»: охрана ставится и закрывает всё, кроме /health.
+        log.error("Web workspace started without its gateway secret; every request is refused")
     app.add_middleware(WebChildGuard, secret=secret, user=web_user())
     return True

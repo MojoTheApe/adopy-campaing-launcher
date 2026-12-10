@@ -171,3 +171,30 @@ def test_desktop_env_files_unchanged(tmp_path, monkeypatch):
     monkeypatch.setenv("META_AD_ACCOUNT_MAP_PATH", str(tmp_path / "x.csv"))
     assert paths.get_ad_account_map_path() == str(tmp_path / "x.csv")
     assert paths.get_runtime_workspace() == paths.PROJECT_ROOT
+
+
+def test_web_mode_without_secret_refuses_everything_but_health(monkeypatch):
+    """A workspace started in web mode without its secret is a broken start, not a desktop: no open port."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.web import web_child
+
+    monkeypatch.delenv(web_child.SECRET_ENV, raising=False)
+    monkeypatch.setenv(web_child.USER_ENV, "user.a@example.com")
+    app = FastAPI()
+
+    @app.get("/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/api/jobs")
+    def jobs():
+        return {"jobs": []}
+
+    assert web_child.install(app) is True
+    client = TestClient(app)
+    assert client.get("/health").status_code == 200
+    assert client.get("/api/jobs").status_code == 403
+    assert client.get("/api/jobs", headers={"x-acl-gateway": "", "x-acl-web-user": "user.a@example.com"}
+                      ).status_code == 403
