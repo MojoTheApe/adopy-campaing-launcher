@@ -9775,6 +9775,37 @@ window.cbMetaCaps = (function () {
  * подключения. Страница знает, какие аккаунты к какой стране привязаны,
  * — её и спрашиваем.
  */
+/* ACL-3178: «hidden in builder» на сервере — отдельно от дерева: дерево само на сервер не ходит
+   (test_the_builder_tree), оно зовёт этот модуль, как amapSend для «+ Country». */
+window.cbBuilderHidden = (function () {
+  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
+  function within(url, opts, ms) {
+    var ctl = ms && typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+    return fetch(url, Object.assign({}, opts || {}, ctl ? { signal: ctl.signal } : {})).then(function (r) {
+      clearTimeout(timer);
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
+        return d;
+      });
+    }, function (err) {
+      clearTimeout(timer);
+      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
+    });
+  }
+  return {
+    list: function (country) {
+      return within('/api/builder-hidden?country=' + encodeURIComponent(country));
+    },
+    send: function (action, country, accounts, ms) {
+      return within('/api/builder-hidden', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: action, country: country, accounts: accounts })
+      }, ms);
+    }
+  };
+})();
+
 window.cbTree = (function () {
   var OPEN_KEY = 'acl.builder.open-campaign';
 
@@ -10355,18 +10386,6 @@ window.cbTree = (function () {
     removeToastEl.classList.toggle('cbm-warn', warns.length > 0);
   }
 
-  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
-  function fetchWithin(url, opts, ms) {
-    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
-    return fetch(url, Object.assign({}, opts, ctl ? { signal: ctl.signal } : {})).then(function (r) {
-      clearTimeout(timer); return r;
-    }, function (err) {
-      clearTimeout(timer);
-      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
-    });
-  }
-
   /* Один запрос на страну. Ответ не пришёл или ошибка — аккаунт остаётся на месте,
      причина видна внизу рейла; кампании уже убраны, публикация не задета. */
   function hideAccounts(accounts, entry) {
@@ -10374,15 +10393,8 @@ window.cbTree = (function () {
     accounts.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
     return Promise.all(Object.keys(byCountry).map(function (country) {
       var list = byCountry[country];
-      return fetchWithin('/api/builder-hidden', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'hide', country: country, accounts: list.map(function (a) { return a.account; }) })
-      }, HIDE_WAIT_MS).then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (d) {
-          if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
-          return true;
-        });
-      }).then(function () {
+      return window.cbBuilderHidden.send('hide', country, list.map(function (a) { return a.account; }), HIDE_WAIT_MS)
+      .then(function () {
         if (entry.used) return true;   /* Undo нажали раньше ответа: строки не снимаем */
         list.forEach(function (a) {
           entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
@@ -10450,15 +10462,7 @@ window.cbTree = (function () {
   }
 
   function postUnhide(country, accounts) {
-    return fetchWithin('/api/builder-hidden', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'unhide', country: country, accounts: accounts })
-    }, HIDE_WAIT_MS).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (d) {
-        if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
-        return d;
-      });
-    });
+    return window.cbBuilderHidden.send('unhide', country, accounts, HIDE_WAIT_MS);
   }
 
   function undoRemoval(entry) {
@@ -10569,13 +10573,8 @@ window.cbTree = (function () {
   function loadHidden() {
     var where = hiddenCountry();
     var seq = ++hiddenSeq;
-    if (!where.name) { hiddenState = { country: where.cid, name: '', accounts: [] }; paintHidden(); return Promise.resolve(); }
-    return fetch('/api/builder-hidden?country=' + encodeURIComponent(where.name)).then(function (r) {
-      return r.json().then(function (d) {
-        if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
-        return d;
-      });
-    }).then(function (d) {
+    if (!where.name || !window.cbBuilderHidden) { hiddenState = { country: where.cid, name: '', accounts: [] }; paintHidden(); return Promise.resolve(); }
+    return window.cbBuilderHidden.list(where.name).then(function (d) {
       if (seq !== hiddenSeq) return;
       hiddenState = { country: where.cid, name: where.name, accounts: d.accounts || [] };
       paintHidden();
