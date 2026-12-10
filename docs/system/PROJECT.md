@@ -45,6 +45,19 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
   may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
   is still required. The sidebar link appears only while the integration is enabled.
+  ACL-3189: `ACL_LIMITED_QA_ENV` is `dev` or `prod` (anything else: off). Each environment reads
+  only its own variables. PROD calls only `https://maragents.cloud/webhook/acm-prod-limited-qa` and
+  its `-status` path (`ACM_PROD_LIMITED_QA_URL`, if set, must equal it), sends only
+  `X-ACM-PROD-Token` (`ACM_PROD_TOKEN`, DPAPI-protected like the other machine secrets), never
+  follows a redirect, and uses `acm-prod:<request_id>` as the idempotency key. Its `requester_id`
+  comes from the machine file `limited_qa_prod_requesters.json`
+  (`{"version": 1, "requesters": [{"name": "<CM as in the stats>", "requester_id": "<PROD value>"}]}`,
+  installed by the owner, never in git); a missing or invalid list keeps PROD off, and an unlisted
+  manager is refused before any call. PROD rows in the shared history carry `environment` and
+  `requester_name` (the Keitaro manager and buyer filter use the name); DEV rows are unchanged. A
+  row of the other environment is never polled, resent (409) or a duplicate/busy original; one
+  left in progress is shown as needing attention. A token echoed by the automation is replaced by
+  `<hidden>` before it is shown, stored or logged. The `DEV` badge on `/limited-qa` shows only in DEV.
   ACL-3112: "Target root domain" is the account's own root domain. Without a saved domain or a
   workbook mapping it falls back to the account's newest successful request in this machine's
   Limited QA history (`domain_source` = `history`, shown as "Last used for this account."); the
@@ -69,7 +82,8 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   `Doc533 EC` → `Doc533`, `Doc 659 - <name>` → `Doc659`; free text without a code such as
   `Main 1`, and a label with no valid alias, is sent as before). The record's top-level `facebook_account` stays the dashboard label (busy guard,
   the panel's own-request filter, Keitaro alias); `record["payload"]` is exactly what was
-  sent, and Retry resends it unchanged with the same `idempotency_key` (`acm-dev:<request_id>`).
+  sent, and Retry resends it unchanged with the same `idempotency_key` (`acm-dev:<request_id>`,
+  PROD `acm-prod:<request_id>`).
   n8n's `jira_issue_url` is kept only for `https://<site>.atlassian.net/browse/<jira_issue_key>`
   (checked on merge and again in every answer); `jira_status` (≤ 60 chars), `error` and
   per-item `result_items[i].error`/`reason` (≤ 300 chars) are plain text. Finished requests show

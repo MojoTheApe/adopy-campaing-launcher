@@ -1,9 +1,13 @@
-"""DEV-only ACM client and local request history for Limited_QA duplication.
+"""ACM client and local request history for Limited_QA duplication (DEV or PROD).
 
 The browser never receives the n8n token.  This module is the same-origin,
-server-side boundary between the local ACM dashboard and the dedicated DEV
-n8n webhook.  It deliberately refuses to start unless every DEV boundary is
-explicit and the webhook URL has the expected random ``acm-dev-`` path.
+server-side boundary between the local ACM dashboard and the n8n webhook of
+one explicitly chosen environment (``ACL_LIMITED_QA_ENV`` = ``dev`` or
+``prod``; anything else keeps the feature off).  DEV needs a webhook with the
+random ``acm-dev-`` path; PROD (ACL-3189) calls only its two fixed paths on
+``PROD_HOST`` with its own header and token, and sends a ``requester_id`` only
+from the machine's PROD Campaign Manager list.  Variables of one environment
+are never read in the other.
 """
 from __future__ import annotations
 
@@ -17,14 +21,15 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import requests
 
-from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from config.paths import (_atomic_write, get_limited_qa_prod_requesters_path, get_local_config_dir,
+                          machine_file_lock)
 from src.analysis_agent import account_names
 from src.keitaro import client as keitaro
 
@@ -89,11 +94,54 @@ class LimitedQaUpstreamError(LimitedQaError):
         self.status_code = status_code
 
 
+class LimitedQaOtherEnvironmentError(LimitedQaError):
+    """ACL-3189: a request of the other environment is never resent (answered with 409)."""
+
+
+#: ACL-3189: the PROD side, confirmed by the landing team (ACL-3190). One host and two fixed paths.
+PROD_HOST = "maragents.cloud"
+PROD_INTAKE_PATH = "/webhook/acm-prod-limited-qa"
+PROD_INTAKE_URL = f"https://{PROD_HOST}{PROD_INTAKE_PATH}"
+PROD_IDEMPOTENCY_PREFIX = "acm-prod:"
+DEV_IDEMPOTENCY_PREFIX = "acm-dev:"
+
+
+@dataclass(frozen=True)
+class _Env:
+    """ACL-3189: everything that differs between DEV and PROD, in one place."""
+    name: str
+    title: str                 # "DEV" / "PROD" in texts about the environment itself
+    automation: str            # how user texts name the automation
+    url_vars: tuple[str, ...]
+    token_vars: tuple[str, ...]
+    token_header: str
+    extra_headers: tuple[tuple[str, str], ...]
+    idem_prefix: str
+    follow_redirects: bool     # PROD never follows a redirect: requests keeps custom headers across hosts
+
+
+_ENVS = {
+    "dev": _Env("dev", "DEV", "The DEV automation", ("ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL"),
+                ("ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN"), "X-ACM-DEV-Token",
+                (("X-ACM-DEV-Environment", "dev"),), DEV_IDEMPOTENCY_PREFIX, True),
+    "prod": _Env("prod", "PROD", "The LP duplication automation (n8n)", ("ACM_PROD_LIMITED_QA_URL",),
+                 ("ACM_PROD_TOKEN",), "X-ACM-PROD-Token", (), PROD_IDEMPOTENCY_PREFIX, False),
+}
+
+
+def _env_of(name: Any) -> _Env:
+    return _ENVS.get(str(name or "dev"), _ENVS["dev"])
+
+
 @dataclass(frozen=True)
 class LimitedQaConfig:
     environment: str
     intake_url: str
-    token: str
+    token: str = field(repr=False)
+
+    @property
+    def env(self) -> _Env:
+        return _env_of(self.environment)
 
     @property
     def status_base_url(self) -> str:
@@ -120,6 +168,11 @@ def _valid_dev_webhook_url(value: str) -> bool:
     )
 
 
+def _valid_prod_webhook_url(value: str) -> bool:
+    """ACL-3189: PROD accepts exactly its fixed intake URL (no other host, path, port, query or slash)."""
+    return value == PROD_INTAKE_URL
+
+
 def _env(*names: str) -> tuple[str, str]:
     """First non-empty value among ``names`` and the name it came from."""
     for name in names:
@@ -133,23 +186,44 @@ def load_config() -> LimitedQaConfig:
     # ACL-3019: DEV machines were provisioned with ACM_LIMITED_QA_URL and
     # ACM_DEV_TOKEN; those names are accepted for the URL and token, but DEV
     # is never implied — ACL_LIMITED_QA_ENV=dev stays required (fail closed).
+    # ACL-3189: ``prod`` is the other explicit choice. Each environment reads only its own
+    # variables, so a DEV token never goes to PROD and a PROD token never goes to DEV.
     environment = os.environ.get("ACL_LIMITED_QA_ENV", "").strip().lower()
-    intake_url, _ = _env("ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL")
-    token, _ = _env("ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN")
-    if environment != "dev":
-        raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev.")
-    if not _valid_dev_webhook_url(intake_url):
-        raise LimitedQaConfigError("LP duplication is disabled: the DEV n8n webhook URL is not trusted.")
+    env = _ENVS.get(environment)
+    if env is None:
+        raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev or prod.")
+    intake_url, _ = _env(*env.url_vars)
+    token, _ = _env(*env.token_vars)
+    if env.name == "dev":
+        if not _valid_dev_webhook_url(intake_url):
+            raise LimitedQaConfigError("LP duplication is disabled: the DEV n8n webhook URL is not trusted.")
+    else:
+        # The URL is fixed in code; ACM_PROD_LIMITED_QA_URL, when set, must be exactly that URL.
+        if intake_url and not _valid_prod_webhook_url(intake_url):
+            raise LimitedQaConfigError("LP duplication is disabled: the PROD n8n webhook URL is not trusted.")
+        intake_url = PROD_INTAKE_URL
     if len(token) < 32 or token.startswith("__"):
-        raise LimitedQaConfigError("LP duplication is disabled: the DEV integration token is missing.")
-    return LimitedQaConfig(environment="dev", intake_url=intake_url, token=token)
+        raise LimitedQaConfigError(f"LP duplication is disabled: the {env.title} integration token is missing.")
+    if env.name == "prod":
+        prod_requesters()  # no Campaign Manager list on this machine -> PROD stays off (Q2)
+    return LimitedQaConfig(environment=env.name, intake_url=intake_url, token=token)
+
+
+def automation_name() -> str:
+    """How user texts name the configured automation; "The automation" when none is configured."""
+    try:
+        return load_config().env.automation
+    except LimitedQaConfigError:
+        return "The automation"
 
 
 def availability() -> dict[str, Any]:
     try:
         config = load_config()
     except LimitedQaConfigError as exc:
-        return {"enabled": False, "environment": "dev", "reason": str(exc)}
+        environment = os.environ.get("ACL_LIMITED_QA_ENV", "").strip().lower()
+        return {"enabled": False, "environment": environment if environment in _ENVS else "",
+                "reason": str(exc)}
     return {
         "enabled": True,
         "environment": config.environment,
@@ -261,12 +335,102 @@ def n8n_account_name(account: Any) -> str | None:
     return name
 
 
-def _normalize_requester(value: Any, known: Any) -> str:
+# ── ACL-3189: the PROD Campaign Manager list (machine config, never the repo) ──
+#
+# ``limited_qa_prod_requesters.json`` next to the other machine settings:
+# ``{"version": 1, "requesters": [{"name": "<CM name as in the stats>", "requester_id": "<PROD value>"}]}``.
+# It is read only when the file changes (path, mtime, size); a missing or invalid list keeps PROD off.
+_PROD_REQUESTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$")
+_PROD_REQUESTERS_MAX = 100
+_PROD_LIST_INVALID = "LP duplication is disabled: the PROD Campaign Manager list is missing or invalid."
+_prod_requesters_cache: tuple[tuple, dict[str, str] | str] | None = None
+_prod_requesters_warned: tuple | None = None
+_PROD_LOCK = threading.Lock()
+
+
+def _parse_prod_requesters(raw: bytes) -> dict[str, str]:
+    """name -> requester_id, or ValueError naming what is wrong (never a value from the file)."""
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("it is not JSON") from None
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        raise ValueError("its version is not 1")
+    rows = payload.get("requesters")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= _PROD_REQUESTERS_MAX:
+        raise ValueError(f"it needs 1-{_PROD_REQUESTERS_MAX} requesters")
+    table: dict[str, str] = {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"row {index + 1} is not an object")
+        name = " ".join(str(row.get("name") or "").split()) if isinstance(row.get("name"), str) else ""
+        rid = row.get("requester_id")
+        if not 1 <= len(name) <= 100:
+            raise ValueError(f"row {index + 1} has no valid name")
+        if not isinstance(rid, str) or not _PROD_REQUESTER_ID_RE.fullmatch(rid):
+            raise ValueError(f"row {index + 1} has no valid requester_id")
+        if any(name.casefold() == known.casefold() for known in table):
+            raise ValueError(f"row {index + 1} repeats a name")
+        if rid in table.values():
+            raise ValueError(f"row {index + 1} repeats a requester_id")
+        table[name] = rid
+    return table
+
+
+def prod_requesters() -> dict[str, str]:
+    """ACL-3189: the PROD Campaign Manager list of this machine, or ``LimitedQaConfigError``.
+
+    Stat on every call, read only when the file changed (the sidebar asks on every render).
+    A problem is logged once per file state, naming the file and the problem, never its content."""
+    global _prod_requesters_cache, _prod_requesters_warned
+    path = Path(get_limited_qa_prod_requesters_path())
+    try:
+        st = path.stat()
+        state: tuple = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        state = (str(path), None, None)
+    with _PROD_LOCK:
+        cached = _prod_requesters_cache
+        if cached is None or cached[0] != state:
+            if state[1] is None:
+                result: dict[str, str] | str = "it is missing"
+            else:
+                try:
+                    result = _parse_prod_requesters(path.read_bytes())
+                except OSError as exc:
+                    result = f"it cannot be read ({type(exc).__name__})"
+                except ValueError as exc:
+                    result = str(exc)
+            _prod_requesters_cache = cached = (state, result)
+        result = cached[1]
+        if isinstance(result, str):
+            if _prod_requesters_warned != state:
+                _prod_requesters_warned = state
+                _LOG.warning("ACL-3189: the PROD Campaign Manager list %s is not usable: %s", path, result)
+            raise LimitedQaConfigError(_PROD_LIST_INVALID)
+        return dict(result)
+
+
+def _requester_table(environment: str) -> dict[str, str]:
+    return prod_requesters() if environment == "prod" else REQUESTER_IDS
+
+
+def requester_name(requester_id: Any, environment: str) -> str | None:
+    """ACL-3189 (R6): the CM name a requester_id stands for in that environment's list, or ``None``."""
+    try:
+        table = _requester_table(environment)
+    except LimitedQaConfigError:
+        return None
+    return next((name for name, rid in table.items() if rid == requester_id), None)
+
+
+def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> str:
     """ACL-3019: the Campaign Manager the backend maps to the Jira Reporter.
 
     ``known`` is the CM list ACM already shows (stats ``CM`` column).  ``None``
     skips the membership check — used on retry, which must resend the original
-    request unchanged even if the stats moved on.
+    request unchanged even if the stats moved on.  ACL-3189: the value comes from the
+    environment's own list (PROD: the machine file), checked before any network call.
     """
     requester = re.sub(r"\s+", " ", str(value or "").strip())
     if not requester:
@@ -275,15 +439,16 @@ def _normalize_requester(value: Any, known: Any) -> str:
         raise LimitedQaValidationError("Campaign Manager is invalid.")
     if known is not None and requester not in set(known):
         raise LimitedQaValidationError("Choose a Campaign Manager from the list.")
-    return _backend_requester_id(requester)
+    return _backend_requester_id(requester, _requester_table(environment))
 
 
-def _backend_requester_id(requester: str) -> str:
-    """Manager name from the stats -> backend value; a stored value passes unchanged."""
-    if requester in REQUESTER_IDS.values():
+def _backend_requester_id(requester: str, table: dict[str, str] | None = None) -> str:
+    """Manager name from the stats -> backend value; a stored value of the same list passes unchanged."""
+    table = REQUESTER_IDS if table is None else table
+    if requester in table.values():
         return requester
     wanted = requester.casefold()
-    value = next((rid for name, rid in REQUESTER_IDS.items() if name.casefold() == wanted), "")
+    value = next((rid for name, rid in table.items() if name.casefold() == wanted), "")
     if not value:
         raise LimitedQaValidationError("This Campaign Manager is not set up for LP duplication yet.")
     return value
@@ -295,7 +460,11 @@ def normalize_submission(
     request_id: str | None = None,
     idempotency_key: str | None = None,
     known_requesters: Any = None,
+    environment: str = "dev",
 ) -> dict[str, Any]:
+    env = _ENVS.get(environment)
+    if env is None:
+        raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev or prod.")
     if not isinstance(data, dict):
         raise LimitedQaValidationError("A JSON request is required.")
     source_values = data.get("source_urls")
@@ -307,8 +476,8 @@ def normalize_submission(
     rid = str(request_id or uuid.uuid4()).lower()
     if not _UUID_RE.fullmatch(rid):
         raise LimitedQaValidationError("Request ID is invalid.")
-    idem = str(idempotency_key or f"acm-dev:{rid}").strip()
-    if not re.fullmatch(r"acm-dev:[A-Za-z0-9][A-Za-z0-9._:-]{7,151}", idem):
+    idem = str(idempotency_key or _idempotency_key(env, rid)).strip()
+    if not re.fullmatch(re.escape(env.idem_prefix) + r"[A-Za-z0-9][A-Za-z0-9._:-]{7,151}", idem):
         raise LimitedQaValidationError("Idempotency key is invalid.")
     return {
         "request_id": rid,
@@ -317,28 +486,58 @@ def normalize_submission(
         "target_domain": canonical_root_domain(data.get("target_domain")),
         "country": _normalize_country(data.get("country")),
         "facebook_account": _normalize_account(data.get("facebook_account")),
-        "requester_id": _normalize_requester(data.get("requester_id"), known_requesters),
+        "requester_id": _normalize_requester(data.get("requester_id"), known_requesters, env.name),
     }
+
+
+def _idempotency_key(env: _Env, rid: str) -> str:
+    """The agreed format: ``acm-dev:<request_id>`` / ``acm-prod:<request_id>`` (ACL-3190)."""
+    return f"{env.idem_prefix}{rid}"
 
 
 def _headers(config: LimitedQaConfig) -> dict[str, str]:
+    env = config.env
     return {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "X-ACM-DEV-Token": config.token,
-        "X-ACM-DEV-Environment": "dev",
+        env.token_header: config.token,
+        **dict(env.extra_headers),
     }
 
 
-def _json_response(response: requests.Response) -> dict[str, Any]:
+def _request_options(config: LimitedQaConfig) -> dict[str, Any]:
+    """ACL-3189 (M1): PROD never follows a redirect; DEV calls keep today's arguments exactly."""
+    return {} if config.env.follow_redirects else {"allow_redirects": False}
+
+
+def _scrub(value: Any, token: str) -> Any:
+    """ACL-3189 (R4): the configured token never comes back from an upstream answer (texts, lists, objects)."""
+    if not token:
+        return value
+    if isinstance(value, str):
+        return value.replace(token, "<hidden>")
+    if isinstance(value, list):
+        return [_scrub(item, token) for item in value]
+    if isinstance(value, dict):
+        return {_scrub(key, token): _scrub(item, token) for key, item in value.items()}
+    return value
+
+
+def _json_response(response: requests.Response, config: LimitedQaConfig | None = None) -> dict[str, Any]:
+    automation = config.env.automation if config is not None else "The DEV automation"
+    token = config.token if config is not None else ""
+    if 300 <= int(response.status_code or 0) < 400 and config is not None and not config.env.follow_redirects:
+        raise LimitedQaUpstreamError(f"{automation} answered with a redirect, which is not followed.",
+                                     status_code=502)
     try:
         payload = response.json()
     except ValueError as exc:
-        raise LimitedQaUpstreamError("The DEV automation returned an invalid response.", status_code=502) from exc
+        raise LimitedQaUpstreamError(f"{automation} returned an invalid response.", status_code=502) from exc
     if not isinstance(payload, dict):
-        raise LimitedQaUpstreamError("The DEV automation returned an invalid response.", status_code=502)
+        raise LimitedQaUpstreamError(f"{automation} returned an invalid response.", status_code=502)
+    payload = _scrub(payload, token)
     if response.status_code >= 400:
-        message = str(payload.get("error") or "The DEV automation rejected the request.")[:500]
+        message = str(payload.get("error") or f"{automation} rejected the request.")[:500]
         raise LimitedQaUpstreamError(message, status_code=502)
     return payload
 
@@ -355,14 +554,21 @@ class LimitedQaClient:
                 headers=_headers(self.config),
                 json=payload,
                 timeout=(3.05, 35),
+                **_request_options(self.config),
             )
         except requests.RequestException as exc:
             raise LimitedQaUpstreamError(
-                "The DEV automation did not confirm whether the request was accepted. Retry uses the same request ID.",
+                f"{self.config.env.automation} did not confirm whether the request was accepted. "
+                "Retry uses the same request ID.",
                 ambiguous=True,
                 status_code=502,
             ) from exc
-        return _json_response(response)
+        if 300 <= int(response.status_code or 0) < 400 and not self.config.env.follow_redirects:
+            # ACL-3189 (M1): a redirected intake may or may not have the request; Retry keeps the IDs
+            raise LimitedQaUpstreamError(
+                f"{self.config.env.automation} answered with a redirect; it may or may not have the request. "
+                "Retry uses the same request ID.", ambiguous=True, status_code=502)
+        return _json_response(response, self.config)
 
     def status(self, request_id: str) -> dict[str, Any]:
         rid = str(request_id or "").lower()
@@ -374,10 +580,12 @@ class LimitedQaClient:
                 headers=_headers(self.config),
                 params={"request_id": rid},
                 timeout=(3.05, 20),
+                **_request_options(self.config),
             )
         except requests.RequestException as exc:
-            raise LimitedQaUpstreamError("Could not read the DEV automation status.", ambiguous=True) from exc
-        return _json_response(response)
+            raise LimitedQaUpstreamError(
+                f"Could not read the {self.config.env.title} automation status.", ambiguous=True) from exc
+        return _json_response(response, self.config)
 
 
 def _history_path() -> Path:
@@ -528,6 +736,16 @@ def save_request(record: dict[str, Any]) -> dict[str, Any]:
     return safe
 
 
+def row_environment(row: Any) -> str:
+    """ACL-3189: the environment a history row was sent to; rows without the field are DEV."""
+    value = row.get("environment") if isinstance(row, dict) else None
+    return value if value in _ENVS else "dev"
+
+
+def environment_title(name: Any) -> str:
+    return _env_of(name).title
+
+
 def _account_key(value: Any) -> str:
     return " ".join(str(value or "").split()).lower()
 
@@ -548,13 +766,17 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """
     safe = _safe_record(record)
     account = _account_key(safe.get("facebook_account"))
+    environment = row_environment(safe)
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
         # Only a request for a named account can be a repeated press: without an account
         # (the standalone LP duplication page) every submission is sent (review D2).
+        # ACL-3189 (R3): a row of the other environment is never polled again, so it is neither
+        # an original nor a busy request.
         same_account = sorted(
             (_expire_unsent(row) for row in rows
-             if account and _account_key(row.get("facebook_account")) == account),
+             if account and _account_key(row.get("facebook_account")) == account
+             and row_environment(row) == environment),
             key=lambda row: str(row.get("created_at") or ""), reverse=True)
         original = next((row for row in same_account
                          if row.get("status") != "failed" and _same_copy(row, safe)), None)
@@ -731,7 +953,8 @@ def buyer_code(record: Any) -> str:
         code = str(link.get("requester_id") or "") if isinstance(link, dict) else ""
         if code in keitaro.MANAGERS:
             return code
-        return keitaro.code_for(record.get("requester_id")) or ""
+        # ACL-3189 (R6): a PROD row keeps the CM name; its PROD requester_id may not be a known form
+        return keitaro.code_for(record.get("requester_name") or record.get("requester_id")) or ""
     except Exception as exc:  # noqa: BLE001 — the filter shows the row under "No Keitaro manager"
         _warn_buyer("ACL-3148: no buyer for request %s", record.get("request_id"), exc)
         return ""
@@ -752,7 +975,8 @@ def with_buyers(rows: Any) -> Any:
             continue
         try:
             link = row.get("keitaro")
-            key = repr((link.get("requester_id") if isinstance(link, dict) else None, row.get("requester_id")))
+            key = repr((link.get("requester_id") if isinstance(link, dict) else None,
+                        row.get("requester_name") or row.get("requester_id")))
             if key not in seen:
                 seen[key] = buyer_code(row)
             code = seen[key]
@@ -838,7 +1062,8 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_
     except (TypeError, ValueError):
         raise keitaro.ValidationError("Choose a tracking domain.") from None
     code, region, language = keitaro.geo_for(record.get("country"))
-    who = requester_id if requester_id not in (None, "") else record.get("requester_id")
+    who = (requester_id if requester_id not in (None, "")
+           else record.get("requester_name") or record.get("requester_id"))  # ACL-3189 (R6)
     m = keitaro.manager(who)  # "no Keitaro setup" before any Keitaro call (ACL-3111, 1106)
     name = keitaro.offer_name(m["id"], region, record.get("facebook_account"), language, asset, code)
     rid = record["request_id"]
@@ -853,7 +1078,8 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_
         link = _KEITARO_UNSAVED.get(rid)
         if link is not None:
             # R3: a link Keitaro already made is saved only under the manager it was made for
-            owner = str(link.get("requester_id") or keitaro.code_for(record.get("requester_id")))
+            owner = str(link.get("requester_id")
+                        or keitaro.code_for(record.get("requester_name") or record.get("requester_id")))
             if not owner:
                 _LOG.warning("ACL-3111: unsaved Keitaro link of request %s has no manager", rid)
                 raise keitaro.ValidationError(

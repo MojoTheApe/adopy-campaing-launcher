@@ -61,6 +61,10 @@ for _name in ("ACL_LIBRARY_REPO", "ACL_LIBRARY_TOKEN", "ACL_LIBRARY_BRANCH"):
 # ACL-103: с паролем BI из машинного .env тесты отчёта читали бы живую базу
 # вместо своих книг. Тесты BI включают его сами через monkeypatch.
 os.environ["BI_MYSQL_PASSWORD"] = ""
+# ACL-3189: LP duplication PROD never comes from the machine `.env` during tests: no PROD
+# token, no PROD URL, and no environment chosen. Tests that need one set it via monkeypatch.
+for _name in ("ACM_PROD_TOKEN", "ACM_PROD_LIMITED_QA_URL", "ACL_LIMITED_QA_ENV"):
+    os.environ[_name] = ""
 
 # Тесты не спрашивают MLX API про прокси профиля (ACL-1138).
 #
