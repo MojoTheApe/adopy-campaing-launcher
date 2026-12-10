@@ -56,7 +56,7 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   manager is refused before any call. PROD rows in the shared history carry `environment` and
   `requester_name` (the Keitaro manager and buyer filter use the name); DEV rows are unchanged. A
   row of the other environment is never polled, resent (409) or a duplicate/busy original; one
-  left in progress is shown as needing attention. A token echoed by the automation is replaced by
+  left unfinished is shown as finished without a result, with why (the stored row is unchanged). A token echoed by the automation is replaced by
   `<hidden>` before it is shown, stored or logged. The `DEV` badge on `/limited-qa` shows only in DEV.
   ACL-3112: "Target root domain" is the account's own root domain. Without a saved domain or a
   workbook mapping it falls back to the account's newest successful request in this machine's

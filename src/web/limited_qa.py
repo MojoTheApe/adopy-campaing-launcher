@@ -205,6 +205,9 @@ def load_config() -> LimitedQaConfig:
         intake_url = PROD_INTAKE_URL
     if len(token) < 32 or token.startswith("__"):
         raise LimitedQaConfigError(f"LP duplication is disabled: the {env.title} integration token is missing.")
+    if env.name == "prod" and not (token.isascii() and token.isprintable() and " " not in token):
+        # a header library error would quote the value; such a token is refused before any request
+        raise LimitedQaConfigError("LP duplication is disabled: the PROD integration token is invalid.")
     if env.name == "prod":
         prod_requesters()  # no Campaign Manager list on this machine -> PROD stays off (Q2)
     return LimitedQaConfig(environment=env.name, intake_url=intake_url, token=token)
@@ -219,9 +222,13 @@ def automation_name() -> str:
 
 
 def availability() -> dict[str, Any]:
+    """Never raises: it runs in the sidebar of every page (ACL-3189 R5)."""
     try:
         config = load_config()
-    except LimitedQaConfigError as exc:
+    except Exception as exc:  # noqa: BLE001
+        if not isinstance(exc, LimitedQaConfigError):
+            _LOG.warning("Limited_QA: the configuration could not be read (%s)", type(exc).__name__)
+            exc = LimitedQaConfigError("LP duplication is disabled: its configuration could not be read.")
         environment = os.environ.get("ACL_LIMITED_QA_ENV", "").strip().lower()
         return {"enabled": False, "environment": environment if environment in _ENVS else "",
                 "reason": str(exc)}
@@ -343,6 +350,7 @@ def n8n_account_name(account: Any) -> str | None:
 # It is read only when the file changes (path, mtime, size); a missing or invalid list keeps PROD off.
 _PROD_REQUESTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$")
 _PROD_REQUESTERS_MAX = 100
+_PROD_LIST_MAX_BYTES = 64 * 1024
 _PROD_LIST_INVALID = "LP duplication is disabled: the PROD Campaign Manager list is missing or invalid."
 _prod_requesters_cache: tuple[tuple, dict[str, str] | str] | None = None
 _prod_requesters_warned: tuple | None = None
@@ -351,11 +359,14 @@ _PROD_LOCK = threading.Lock()
 
 def _parse_prod_requesters(raw: bytes) -> dict[str, str]:
     """name -> requester_id, or ValueError naming what is wrong (never a value from the file)."""
+    if len(raw) > _PROD_LIST_MAX_BYTES:
+        raise ValueError(f"it is larger than {_PROD_LIST_MAX_BYTES // 1024} KiB")
     try:
         payload = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):  # deep nesting must not reach the sidebar
         raise ValueError("it is not JSON") from None
-    if not isinstance(payload, dict) or payload.get("version") != 1:
+    version = payload.get("version") if isinstance(payload, dict) else None
+    if type(version) is not int or version != 1:
         raise ValueError("its version is not 1")
     rows = payload.get("requesters")
     if not isinstance(rows, list) or not 1 <= len(rows) <= _PROD_REQUESTERS_MAX:
@@ -402,6 +413,8 @@ def prod_requesters() -> dict[str, str]:
                     result = f"it cannot be read ({type(exc).__name__})"
                 except ValueError as exc:
                     result = str(exc)
+                except Exception as exc:  # noqa: BLE001 — R5: a broken list only keeps PROD off
+                    result = f"it cannot be read ({type(exc).__name__})"
             _prod_requesters_cache = cached = (state, result)
         result = cached[1]
         if isinstance(result, str):

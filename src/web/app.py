@@ -1859,14 +1859,17 @@ async def limited_qa_requests() -> JSONResponse:
 
 
 def _lqa_other_env_view(record: dict, environment: str) -> dict:
-    """ACL-3189 (R3, M17): a request sent to the other environment is shown as it was stored and is never
-    polled. One left in progress is shown as needing attention, with why, instead of spinning for good."""
+    """ACL-3189 (R3, M17): a request sent to the other environment is never polled or resent. A finished one
+    is shown as stored; one left unfinished (in progress or unconfirmed) is shown as finished without a
+    result, with why, so neither page spins or offers a Retry that cannot work. Pressing "Create landing
+    pages" again sends a new request to this environment. The stored row is not changed."""
     sent_to = _limited_qa.row_environment(record)
-    if sent_to == environment or record.get("status") not in ("accepted", "running", "paused"):
+    if sent_to == environment or record.get("status") not in ("accepted", "running", "paused", "unknown"):
         return record
-    return {**record, "status": "unknown", "terminal": False,
+    return {**record, "status": "failed", "terminal": True, "other_environment": True,
             "error": (f"This request was sent to the {_limited_qa.environment_title(sent_to)} automation; "
-                      "its status is no longer checked.")}
+                      "its status is no longer checked here. Create the landing pages again to send a new "
+                      "request.")}
 
 
 def _lqa_with_estimate(record: dict, rows: Any) -> dict:

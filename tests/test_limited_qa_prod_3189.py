@@ -433,7 +433,7 @@ def test_prod_list_is_read_only_when_the_file_changes(monkeypatch):
     reads = []
     real = limited_qa._parse_prod_requesters
     monkeypatch.setattr(limited_qa, "_parse_prod_requesters", lambda raw: reads.append(1) or real(raw))
-    limited_qa._prod_requesters_cache = None
+    monkeypatch.setattr(limited_qa, "_prod_requesters_cache", None)
     for _ in range(3):
         assert limited_qa.availability()["enabled"] is True
     assert len(reads) == 1
@@ -618,36 +618,63 @@ def test_dev_history_row_has_no_environment_field(monkeypatch):
     assert "environment" not in row and "requester_name" not in row
 
 
-def test_a_dev_row_is_never_polled_resent_or_a_duplicate_in_prod(monkeypatch):
-    enable(monkeypatch)
+@pytest.mark.parametrize("sent_to, now", [("dev", "prod"), ("prod", "dev")])
+def test_a_row_of_the_other_environment_is_never_polled_resent_or_a_duplicate(monkeypatch, sent_to, now):
     account = "Doc533 EC"
-    running = limited_qa.normalize_submission(submission(facebook_account=account))
-    limited_qa.save_request({**running, "payload": dict(running), "status": "running",
+    setup = {"dev": enable, "prod": enable_prod}
+    setup[sent_to](monkeypatch)
+    requester = CM_A if sent_to == "prod" else CM
+    extra = {"environment": "prod"} if sent_to == "prod" else {}
+    running = limited_qa.normalize_submission(submission(facebook_account=account, requester_id=requester),
+                                              environment=sent_to)
+    limited_qa.save_request({**running, **extra, "payload": dict(running), "status": "running",
                              "created_at": "2026-12-10T09:00:00+00:00", "sent_at": "2026-12-10T09:00:01+00:00"})
-    unknown = limited_qa.normalize_submission(submission(target_domain="u.com"))
-    limited_qa.save_request({**unknown, "payload": dict(unknown), "status": "unknown",
+    unknown = limited_qa.normalize_submission(submission(target_domain="u.com", requester_id=requester),
+                                              environment=sent_to)
+    limited_qa.save_request({**unknown, **extra, "payload": dict(unknown), "status": "unknown",
                              "created_at": "2026-12-10T08:00:00+00:00"})
-    enable_prod(monkeypatch)
+    setup[now](monkeypatch)
+    write_mapping()
     adapter = CaptureAdapter()
     client = use_session(monkeypatch, adapter)
+    was, this = sent_to.upper(), now.upper()
 
-    polled = client.get(f"/api/limited-qa/requests/{running['request_id']}")
-    assert polled.status_code == 200
-    assert polled.json()["status"] == "unknown"
-    assert polled.json()["error"] == "This request was sent to the DEV automation; its status is no longer checked."
     for rid in (running["request_id"], unknown["request_id"]):
+        polled = client.get(f"/api/limited-qa/requests/{rid}")
+        assert polled.status_code == 200
+        body = polled.json()
+        # shown as finished without a result: no spinner, no Retry that cannot work, no further polls
+        assert (body["status"], body["terminal"], body["other_environment"]) == ("failed", True, True)
+        assert body["error"] == (f"This request was sent to the {was} automation; its status is no longer "
+                                 "checked here. Create the landing pages again to send a new request.")
         retry = client.post(f"/api/limited-qa/requests/{rid}/retry", json={})
         assert retry.status_code == 409
-        assert retry.json()["error"] == ("This request was sent to the DEV automation and cannot be resent to PROD.")
+        assert retry.json()["error"] == f"This request was sent to the {was} automation and cannot be resent to {this}."
     assert adapter.seen == []
     assert limited_qa.get_request(running["request_id"])["status"] == "running"  # stored as it was
+    assert limited_qa.get_request(unknown["request_id"])["status"] == "unknown"
 
-    # the same account, domain and sources in PROD: neither a duplicate nor busy
-    again = client.post("/api/limited-qa/requests", json=submission(requester_id=CM_A, facebook_account=account))
+    # the same account, domain and sources here: neither a duplicate nor busy
+    again = client.post("/api/limited-qa/requests", json=submission(
+        requester_id=CM_A if now == "prod" else CM, facebook_account=account))
     assert again.status_code == 202 and "duplicate_of_existing" not in again.json()
     assert again.json()["request_id"] != running["request_id"] and len(adapter.seen) == 1
-    listed = {r["request_id"]: r["status"] for r in client.get("/api/limited-qa/requests").json()["requests"]}
-    assert listed[running["request_id"]] == "unknown" and listed[unknown["request_id"]] == "unknown"
+    assert adapter.seen[0].url == (PROD_URL if now == "prod" else DEV_URL)
+    listed = {r["request_id"]: r for r in client.get("/api/limited-qa/requests").json()["requests"]}
+    assert listed[running["request_id"]]["status"] == listed[unknown["request_id"]]["status"] == "failed"
+    assert listed[again.json()["request_id"]].get("other_environment") is None
+
+
+def test_a_finished_row_of_the_other_environment_is_shown_as_stored(monkeypatch):
+    enable(monkeypatch)
+    row = limited_qa.normalize_submission(submission())
+    limited_qa.save_request({**row, "payload": dict(row), "status": "succeeded", "result_urls": ["https://domain.com/p"],
+                             "created_at": "2026-12-10T09:00:00+00:00"})
+    enable_prod(monkeypatch)
+    adapter = CaptureAdapter()
+    body = use_session(monkeypatch, adapter).get(f"/api/limited-qa/requests/{row['request_id']}").json()
+    assert body["status"] == "succeeded" and body["result_urls"] == ["https://domain.com/p"]
+    assert "other_environment" not in body and adapter.seen == []
 
 
 def test_sidebar_renders_when_the_prod_list_is_broken(monkeypatch):
@@ -689,3 +716,92 @@ def test_prod_rows_get_a_buyer_and_keitaro_manager_by_name(monkeypatch):
 def test_standalone_list_shows_the_cm_name_of_a_prod_row():
     js = (Path(web_app.__file__).parent / "static" / "limited_qa.js").read_text(encoding="utf-8")
     assert "esc(row.requester_name || row.requester_id)" in js
+
+
+def test_prod_list_is_reread_when_only_its_time_or_only_its_size_changes(monkeypatch):
+    import os
+
+    enable_prod(monkeypatch)
+    path = _mapping_path()
+    assert limited_qa.prod_requesters() == {CM_A: CM_A_ID, CM_B: CM_B_ID}
+    st = path.stat()
+    write_mapping({"version": 1, "requesters": [{"name": CM_A, "requester_id": "test.b"},  # same length
+                                                {"name": CM_B, "requester_id": CM_B_ID}]})
+    assert path.stat().st_size == st.st_size
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert limited_qa.prod_requesters()[CM_A] == "test.b"
+    st = path.stat()
+    write_mapping({"version": 1, "requesters": [{"name": CM_A, "requester_id": "test.cc"}]})
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))  # same time, other size
+    assert limited_qa.prod_requesters() == {CM_A: "test.cc"}
+
+
+@pytest.mark.parametrize("raw", [b"[" * 5000 + b"]" * 5000,
+                                 b'{"version": 1, "requesters": ' + b"[" * 5000 + b"]" * 5000 + b"}",
+                                 b" " * (64 * 1024 + 1),
+                                 json.dumps({"version": True, "requesters": MAPPING["requesters"]}).encode()],
+                         ids=["deep-list", "deep-requesters", "oversized", "version-true"])
+def test_a_hostile_prod_list_never_breaks_the_pages(monkeypatch, raw):
+    """R5: deep nesting (RecursionError), an oversized file or a non-integer version only keep PROD off."""
+    from tests.test_limited_qa import _sidebar_link_block
+
+    enable_prod(monkeypatch, mapping=None)
+    write_mapping(raw=raw)
+    assert limited_qa.availability()["enabled"] is False
+    block = web_app.templates.env.from_string(_sidebar_link_block())
+    assert 'href="/limited-qa"' not in block.render()
+    assert TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").status_code == 200
+
+
+def test_availability_never_raises(monkeypatch, caplog):
+    def broken():
+        raise RuntimeError(f"boom {PROD_TOKEN}")
+
+    monkeypatch.setattr(limited_qa, "load_config", broken)
+    state = limited_qa.availability()
+    assert state["enabled"] is False and "could not be read" in state["reason"]
+    assert PROD_TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize("token", [PROD_TOKEN + " x", PROD_TOKEN + "\r\nX-Evil: 1", PROD_TOKEN + "\u00e9"])
+def test_prod_refuses_a_token_a_header_cannot_carry(monkeypatch, token):
+    enable_prod(monkeypatch)
+    monkeypatch.setenv("ACM_PROD_TOKEN", token)
+    with pytest.raises(limited_qa.LimitedQaConfigError, match="PROD integration token is invalid") as caught:
+        limited_qa.load_config()
+    assert PROD_TOKEN not in str(caught.value)
+
+
+def test_an_unsaved_keitaro_link_of_a_prod_row_finds_its_manager_by_name(monkeypatch):
+    """R6: the owner of a link Keitaro made but this machine could not save comes from requester_name."""
+    monkeypatch.setitem(keitaro.MANAGERS, "TMB", {"name": CM_B, "team": "Test"})
+    real_code_for = keitaro.code_for
+    monkeypatch.setattr(keitaro, "code_for", lambda value: "TMB" if value == CM_B else real_code_for(value))
+    monkeypatch.setattr(keitaro, "manager", lambda who: {"id": "TMB", "name": CM_B, "team": "Test"}
+                        if who in (CM_B, "TMB") else (_ for _ in ()).throw(keitaro.ValidationError("no")))
+    monkeypatch.setattr(keitaro, "geo_for", lambda country: ("MX", "Mexico", "es"))
+    monkeypatch.setattr(keitaro, "offer_name", lambda *a: "offer")
+    row = {"request_id": RID, "requester_id": CM_B_ID, "requester_name": CM_B, "environment": "prod",
+           "status": "succeeded", "result_urls": ["https://domain.com/p"], "country": "Mexico",
+           "created_at": "2026-12-10T10:00:00+00:00"}
+    limited_qa.save_request(row)
+    monkeypatch.setitem(limited_qa._KEITARO_UNSAVED, RID, {"campaign_id": 7, "tracking_url": "https://tkr.x/a"})
+    saved = limited_qa.create_tracking_link(RID, "brand", 1)
+    assert saved["keitaro"]["campaign_id"] == 7
+
+
+def test_keitaro_routes_work_while_prod_lp_duplication_is_off(monkeypatch):
+    """R1 (ACL-3177 kept): PROD chosen but without its list or token never takes the Keitaro routes down."""
+    enable_prod(monkeypatch, mapping=None)
+    monkeypatch.delenv("ACM_PROD_TOKEN")
+    assert limited_qa.availability()["enabled"] is False
+    monkeypatch.setattr(keitaro, "list_tracking_domains", lambda requester_id, scope="team": [{"id": 1, "name": "d.com"}])
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
+    answer = client.get("/api/keitaro/domains", params={"requester_id": "x"})
+    assert answer.status_code == 200 and answer.json() == {"domains": [{"id": 1, "name": "d.com"}]}
+    assert client.get("/api/keitaro/managers").status_code == 200
+
+
+def test_keitaro_panel_defaults_to_the_cm_name_of_a_prod_row():
+    js = (Path(web_app.__file__).parent / "static" / "account_keitaro_link.js").read_text(encoding="utf-8")
+    assert js.count(".requester_name || ") == 2
