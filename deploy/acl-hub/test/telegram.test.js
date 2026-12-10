@@ -222,8 +222,9 @@ test("morning digest after 09:20 Israel, once per day, retried if Telegram faile
   const t = texts().filter((x) => /Вчера ·/.test(x));
   assert.equal(t.length, 3);
   assert.match(t[2], /☀️ Вчера · 16 Nov/);
-  assert.match(t[2], /Yotam {4,}2 {2,}0 {2,}1 {4,}–/, "table row: 2 campaigns, 0 ok, 1 failed, FTD –");
-  assert.match(t[2], /Yotam Balteriski: 1 job[(]s[)] · active 0.4 h · 1 not started/);
+  const who = YOTAM[0].manager;                      // имя берём из фикстуры, не пишем в тест (ACL-3160)
+  assert.match(t[2], new RegExp(`${who.split(" ")[0]} {4,}2 {2,}0 {2,}1 {4,}–`), "table row: 2 campaigns, 0 ok, 1 failed, FTD –");
+  assert.ok(t[2].includes(`${who}: 1 job(s) · active 0.4 h · 1 not started`));
   assert.match(t[2], /FTD: в BI ещё нет данных/);
   assert.match(t[2], /Top failures/);
 });

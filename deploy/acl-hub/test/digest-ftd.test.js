@@ -82,11 +82,11 @@ test("table: every <pre> line has the same width, fits a phone, numbers align on
 });
 
 test("short names: first word, initial on collision, full name if still equal", () => {
-  const m = shortNames(["Dudi Rali", "Daniel Cohen", "Daniel Levi", "Udi", "Ann Lee", "Ann Lu"]);
-  assert.equal(m.get("Dudi Rali"), "Dudi");
-  assert.equal(m.get("Daniel Cohen"), "Daniel C");
-  assert.equal(m.get("Daniel Levi"), "Daniel L");
-  assert.equal(m.get("Udi"), "Udi");
+  const m = shortNames(["Zorvo Pelt", "Marek Tovin", "Marek Ulvan", "Ovo", "Ann Lee", "Ann Lu"]);
+  assert.equal(m.get("Zorvo Pelt"), "Zorvo");
+  assert.equal(m.get("Marek Tovin"), "Marek T");
+  assert.equal(m.get("Marek Ulvan"), "Marek U");
+  assert.equal(m.get("Ovo"), "Ovo");
   assert.equal(m.get("Ann Lee"), "Ann Lee");
   assert.equal(m.get("Ann Lu"), "Ann Lu");
 });
@@ -280,7 +280,7 @@ test("/today is a table without FTD; /yesterday is the digest table; the buyer c
   const env2 = makeEnv();
   await ingestEvents(env2, YOTAM, { batchId: "b" });
   assert.equal((await dayText(env2, "2026-11-16", "Today")).join("\n"),
-    "<b>Today · 16 Nov</b>\nYotam Balteriski: 2 campaigns · 0 ok · 1 failed · 1 not started · 1 job(s) · active 0.4 h");
+    `<b>Today · 16 Nov</b>\n${YOTAM[0].manager}: 2 campaigns · 0 ok · 1 failed · 1 not started · 1 job(s) · active 0.4 h`);
 });
 
 test("/mtd: the month to date, FTD through the last BI day; equals the sum of the digest days", async () => {
