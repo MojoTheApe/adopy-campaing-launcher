@@ -249,10 +249,7 @@ def test_all_three_detectors_know_hacked_protection_and_two_factor():
         tab = SimpleNamespace(browser_url=lambda p=path: "https://www.facebook.com" + p)
         tc = token_capture.InPageGraph(tab)
         assert isinstance(tc._timeout_stop(TimeoutError()), Checkpoint)
-    # the page script mirrors the Python rule
-    src = open(token_capture.__file__, encoding="utf-8").read()
-    assert "two_step_verification|two_factor|hacked-protection" in src
-    assert r"/\/hacked-protection\/details(\/|$)/i.test(p)) kind = 'other'" in src
+    # the page script runs the same rule: pinned by running it in Node (tests/test_acl3106_stop_url_parity_node.py)
 
 
 def test_acl3068_the_notice_details_page_stops_no_detector():

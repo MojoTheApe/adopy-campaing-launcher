@@ -112,8 +112,10 @@ class SessionLostError(CdpError):
 class PageIdentityError(CdpError):
     """The owned target no longer shows the expected Ads Manager account."""
 
-    def __init__(self, kind: str = "other"):
+    def __init__(self, kind: str = "other", signal: str = ""):
         self.kind = kind
+        #: ACL-3106: the sanitized address the owned tab was found on (`graph.stop_signal`), for the stop text.
+        self.signal = signal
         super().__init__("the owned tab no longer shows the expected Ads Manager account")
 
 
@@ -527,10 +529,13 @@ class PageTab:
     @staticmethod
     def _check_url(actual: str, expected: str) -> None:
         """Check location only; never navigate to repair a changed identity."""
+        from src.fb_api import graph
+
         got, wanted = urllib.parse.urlsplit(actual), urllib.parse.urlsplit(expected)
         path = got.path.lower()
-        if path.startswith(("/checkpoint", "/two_step_verification", "/two_factor")):
-            raise PageIdentityError("checkpoint")
+        # ACL-3106: the one lock rule (host + first segment); a 2FA setup page is only "another page" below.
+        if graph.classify_stop_url(path, got.hostname or "") == "checkpoint":
+            raise PageIdentityError("checkpoint", signal=graph.stop_signal(actual))
         if path.startswith(("/login", "/recover")):
             raise PageIdentityError("login")
         from src.fb_api.light_tab import LIGHT_URL
