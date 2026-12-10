@@ -100,12 +100,12 @@ print("RESULT " + json.dumps(out))
 
 
 def run_child(tmp_path: Path, **extra) -> dict:
-    lad = tmp_path / "LocalAppData"
+    lad = tmp_path / "LocalAppData"  # linux-ok: temp LOCALAPPDATA, same on Linux
     lad.mkdir(exist_ok=True)
     child_dir = tmp_path / "web" / "users" / "0123456789abcdef"
     child_dir.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ACL_WEB_", "ACL_SLOT_"))}
-    env.update({"ACL_CONFIG_DIR": str(child_dir), "LOCALAPPDATA": str(lad), "ACL_WEB_CHILD_SECRET": SECRET,
+    env.update({"ACL_CONFIG_DIR": str(child_dir), "LOCALAPPDATA": str(lad), "ACL_WEB_CHILD_SECRET": SECRET,  # linux-ok: temp LOCALAPPDATA, same on Linux
                 "ACL_WEB_USER": USER, "T_SECRET": SECRET, "T_USER": USER, "PYTHONIOENCODING": "utf-8",
                 "META_AD_ACCOUNT_MAP_PATH": str(tmp_path / "team_map.csv"), "ACL_AUTO_REFRESH": "1",
                 "ACL_SHARED_ENV": str(tmp_path / "web" / "shared" / ".env"), **extra})

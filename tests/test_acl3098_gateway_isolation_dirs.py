@@ -15,7 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCRIPT = r"""
+SCRIPT = r"""  # linux-ok: temp LOCALAPPDATA, same on Linux
 import json, os, sys
 from pathlib import Path
 sys.path.insert(0, os.getcwd())
@@ -53,11 +53,11 @@ print("RESULT " + json.dumps({"pinned": str(pinned), "child_dir": str(child.conf
 
 
 def test_full_gateway_run_creates_nothing_in_the_desktop_acl_folder(tmp_path):
-    lad = tmp_path / "LocalAppData"
+    lad = tmp_path / "LocalAppData"  # linux-ok: temp LOCALAPPDATA, same on Linux
     lad.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ACL_WEB_", "ACL_SLOT_"))
            and k not in ("ACL_CONFIG_DIR",)}
-    env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8"})
+    env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8"})  # linux-ok: temp LOCALAPPDATA, same on Linux
     proc = subprocess.run([sys.executable, "-c", SCRIPT], cwd=str(ROOT), env=env, capture_output=True, text=True,
                           encoding="utf-8", timeout=240)
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")), None)
@@ -119,7 +119,7 @@ def test_slot_server_start_waits_until_listening():
 
 # ── F1 (R1210K): the scheduled task runs pythonw.exe — no stdout/stderr ──
 
-PYTHONW_SCRIPT = r"""
+PYTHONW_SCRIPT = r"""  # linux-ok: temp LOCALAPPDATA, same on Linux
 import json, logging, os, sys
 from pathlib import Path
 sys.path.insert(0, os.getcwd())
@@ -143,12 +143,12 @@ Path(os.environ["RESULT_FILE"]).write_text(json.dumps({"code": code, **ran}), en
 
 
 def test_gateway_starts_under_pythonw_and_logs_to_a_file(tmp_path):
-    lad = tmp_path / "LocalAppData"
+    lad = tmp_path / "LocalAppData"  # linux-ok: temp LOCALAPPDATA, same on Linux
     lad.mkdir()
     result = tmp_path / "result.json"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ACL_WEB_", "ACL_SLOT_"))
            and k not in ("ACL_CONFIG_DIR",)}
-    env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8", "RESULT_FILE": str(result)})
+    env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8", "RESULT_FILE": str(result)})  # linux-ok: temp LOCALAPPDATA, same on Linux
     proc = subprocess.run([sys.executable, "-c", PYTHONW_SCRIPT], cwd=ROOT, env=env, capture_output=True,
                           text=True, timeout=120)
     assert result.is_file(), proc.stderr[-2000:]

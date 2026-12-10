@@ -21,7 +21,7 @@ NEW_FILES = [
     ROOT / "src" / "web" / "web_child.py",
     *sorted((ROOT / "deploy" / "acl-web").glob("*")),
     ROOT / "deploy" / "acl-hub" / "src" / "cf_access.js",
-    ROOT / "packaging" / "windows" / "acl_web_task.ps1",
+    ROOT / "packaging" / "windows" / "acl_web_task.ps1",  # linux-ok: a file name as data
     ROOT / "docs" / "system" / "changelog.d" / "ACL-3098.md",
     *sorted(p for p in (ROOT / "tests").glob("test_acl3098_*.py") if p.name != Path(__file__).name),
 ]

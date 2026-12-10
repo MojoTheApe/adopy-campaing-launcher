@@ -136,7 +136,7 @@ def test_every_fixed_test_or_script_port_in_child_range_is_denied():
     found = set()
     for folder in ("tests", "scripts"):
         for path in (ROOT / folder).rglob("*"):
-            if path.suffix not in (".py", ".ps1", ".js", ".cjs") or not path.is_file():
+            if path.suffix not in (".py", ".ps1", ".js", ".cjs") or not path.is_file():  # linux-ok: a file name as data
                 continue
             if path.name.startswith("test_acl3098_"):
                 continue    # эти тесты сами задают диапазон ребёнка
@@ -275,7 +275,7 @@ def test_web_root_inside_or_equal_to_desktop_dir_is_refused(tmp_path):
 
 
 def test_default_web_root_is_not_the_desktop_dir(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # linux-ok: temp LOCALAPPDATA, same on Linux
     from src.web_gateway import config as gc
 
     monkeypatch.setattr("config.paths.get_real_local_appdata", lambda: str(tmp_path))
@@ -314,13 +314,13 @@ def test_save_key_for_writes_into_the_child_dir_only(tmp_path, monkeypatch):
     gateway_dir = tmp_path / "web" / "gateway"
     child_dir = tmp_path / "web" / "users" / "0123456789abcdef"
     monkeypatch.setenv("ACL_CONFIG_DIR", str(gateway_dir))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))  # linux-ok: temp LOCALAPPDATA, same on Linux
     from src.web import user_accounts
 
     path = user_accounts.save_key_for(child_dir, "user.a@example.com.1.abc")
     assert path == child_dir / "user_session.json"
     assert path.is_file()
-    assert not (tmp_path / "LocalAppData" / "ACL").exists()
+    assert not (tmp_path / "LocalAppData" / "ACL").exists()  # linux-ok: temp LOCALAPPDATA, same on Linux
     assert sorted(p.name for p in child_dir.iterdir()) == ["user_session.json"]
     monkeypatch.setenv("ACL_CONFIG_DIR", str(child_dir))
     assert user_accounts.load_key() == "user.a@example.com.1.abc"
@@ -399,7 +399,7 @@ def test_assign_failure_kills_the_started_process(monkeypatch, tmp_path):
         return proc
 
     monkeypatch.setattr(ch.subprocess, "Popen", popen)
-    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}
+    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}  # linux-ok: test skipped off Windows
     with pytest.raises(OSError):
         ch._default_spawn([sys.executable, "-c", "import time; time.sleep(60)"], env, ".")
     assert len(seen) == 1
@@ -419,7 +419,7 @@ def test_child_starts_suspended_and_is_resumed_only_inside_the_job(monkeypatch, 
         return real_popen(*a, **k)
 
     monkeypatch.setattr(ch.subprocess, "Popen", popen)
-    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}
+    env = {"SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""), "ACL_CONFIG_DIR": str(tmp_path)}  # linux-ok: test skipped off Windows
     proc = ch._default_spawn([sys.executable, "-c", "print('ran')"], env, ".")
     assert proc.wait(timeout=30) == 0                      # resumed after assignment: it ran to the end
     assert flags[0] & 0x00000004                           # CREATE_SUSPENDED

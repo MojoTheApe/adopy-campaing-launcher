@@ -167,7 +167,7 @@ def _web_child(monkeypatch, tmp_path):
 
     child = tmp_path / "users" / "0123456789abcdef"
     monkeypatch.setenv("ACL_CONFIG_DIR", str(child))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))  # linux-ok: temp LOCALAPPDATA, same on Linux
     monkeypatch.setenv("ACL_WEB_USER", "user.a@example.com")
     monkeypatch.setenv("ACL_HUB_URL", "https://hub.invalid")
     monkeypatch.delenv("META_AD_ACCOUNT_MAP_PATH", raising=False)
@@ -187,7 +187,7 @@ def test_web_sync_works_without_any_google_token(monkeypatch, tmp_path):
                   token_provider=lambda: (_ for _ in ()).throw(AssertionError("no Google in web mode")))
     assert out["status"] == "updated"
     assert (child / "ad_account_map.csv").is_file()
-    assert not (tmp_path / "LocalAppData" / "ACL").exists()
+    assert not (tmp_path / "LocalAppData" / "ACL").exists()  # linux-ok: temp LOCALAPPDATA, same on Linux
 
 
 def test_web_sync_expired_key_never_opens_google_session(monkeypatch, tmp_path):

@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "packaging" / "windows" / "acl_web_task.ps1"
 NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+pytestmark = pytest.mark.windows_only(reason="Task Scheduler XML from a PowerShell script with Windows paths")
 
 
 def _shell() -> str | None:
