@@ -1499,18 +1499,22 @@ def _drop_builder_hidden_rows(report: dict) -> int:
 
     try:
         hidden = builder_hidden.load(get_selected_cm())
-    except Exception:  # noqa: BLE001 - a broken view setting must not hide the Builder
-        return 0
-    if not hidden:
+        if not hidden:
+            return 0
+        filtered = []
+        for country in report.get("countries", []):
+            name = (country.get("country") or "").strip()
+            recs = country.get("open_recs")
+            if not name or not isinstance(recs, dict):
+                continue
+            filtered.append((country, {k: v for k, v in recs.items()
+                                       if not builder_hidden.is_hidden(None, name, k, hidden)}))
+    except Exception:  # noqa: BLE001 - a broken view setting must not take the Builder down
+        logging.getLogger(__name__).exception("ACL-3178: builder hidden list not applied; showing every account")
         return 0
     dropped = 0
-    for country in report.get("countries", []):
-        name = (country.get("country") or "").strip()
-        recs = country.get("open_recs")
-        if not name or not isinstance(recs, dict):
-            continue
-        keep = {k: v for k, v in recs.items() if not builder_hidden.is_hidden(None, name, k, hidden)}
-        dropped += len(recs) - len(keep)
+    for country, keep in filtered:
+        dropped += len(country["open_recs"]) - len(keep)
         country["open_recs"] = keep
     return dropped
 
@@ -7206,7 +7210,14 @@ async def account_links_edit(request: Request) -> JSONResponse:
                 # account map) brings it back into that country's Builder too.
                 from src.web import builder_hidden
 
-                shown = await _in_report_pool(builder_hidden.unhide, get_selected_cm(), value, [account])
+                try:
+                    shown = await _in_report_pool(builder_hidden.unhide, get_selected_cm(), value, [account])
+                except (OSError, TimeoutError) as exc:
+                    # The link itself is saved: say so, and name the Builder step that failed.
+                    logging.getLogger(__name__).warning("ACL-3178: unhide after link failed", exc_info=True)
+                    return JSONResponse({"ok": True, "changed": bool(added),
+                                         "warning": f"Linked, but it is still hidden in the builder: {exc}. "
+                                                    f"Use «show» under the builder."})
             return JSONResponse({"ok": True, "changed": bool(added or shown)})
 
         if action in ("unlink", "close"):

@@ -309,3 +309,69 @@ def test_no_meta_call(monkeypatch):
     assert _get("Mexico")[0] == 200
     assert _panel("mexico")[0] == 200
     assert _post({"action": "unhide", "country": "Mexico", "accounts": ["KLD_TST_901"]})[0] == 200
+
+
+# ── review round: the page render path, broken files, link warning ───────
+
+def test_page_render_path_omits_hidden_account(monkeypatch):
+    """`_render_report` (the page itself), not only `/builder-panel`; a second render after hide."""
+    rep = _report()
+    monkeypatch.setattr(web, "get_cached_report", lambda: (rep, None, []))
+    monkeypatch.setattr(web, "_load_ref_options", lambda: {})
+    monkeypatch.setattr(web, "_load_draft_status", lambda: {})
+    monkeypatch.setattr(web, "_build_account_map_view", lambda *a: {})
+    monkeypatch.setattr(web, "_build_goals_view", lambda *a: {})
+    monkeypatch.setattr(web, "_installed_release", lambda: {})
+    monkeypatch.setattr(web, "resolve_period", lambda df, a, b, c: (a, b))
+    monkeypatch.setattr(web, "report_for_period", lambda r, df, a, b: r)
+
+    def recs(resp):
+        return {c["country"]: sorted(c["open_recs"]) for c in resp.context["report"]["countries"]}
+
+    first = web._render_report(MagicMock())
+    assert recs(first)["Mexico"] == ["KLD_TST_901", "KLD_TST_902"]
+    bh.hide(BUYER, "Mexico", ["KLD_TST_901"])
+    second = web._render_report(MagicMock())
+    assert recs(second) == {"Mexico": ["KLD_TST_902"], "Chile": ["KLD_TST_901"]}
+    assert sorted(rep["countries"][0]["open_recs"]) == ["KLD_TST_901", "KLD_TST_902"], "cached report mutated"
+
+
+def test_broken_file_is_kept_before_it_is_replaced(_local_dir, caplog):
+    path = Path(_local_dir) / "builder_hidden_accounts.json"
+    path.write_text("{broken", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        assert bh.load(BUYER) == set()
+    assert "unreadable" in caplog.text
+    bh.hide(BUYER, "Mexico", ["KLD_TST_901"])
+    copies = list(Path(_local_dir).glob("builder_hidden_accounts.json.bad-*"))
+    assert len(copies) == 1 and copies[0].read_text(encoding="utf-8") == "{broken"
+    bh.hide(BUYER, "Mexico", ["KLD_TST_902"])   # a good file is not copied again
+    assert len(list(Path(_local_dir).glob("builder_hidden_accounts.json.bad-*"))) == 1
+
+
+def test_filter_error_is_logged_and_shows_everything(monkeypatch, caplog):
+    bh.hide(BUYER, "Mexico", ["KLD_TST_901"])
+
+    def boom(*a, **k):
+        raise RuntimeError("key rule broken")
+
+    monkeypatch.setattr(bh, "is_hidden", boom)
+    rep = _report()
+    with caplog.at_level("ERROR"):
+        assert web._drop_builder_hidden_rows(rep) == 0
+    assert "builder hidden list not applied" in caplog.text
+    assert sorted(rep["countries"][0]["open_recs"]) == ["KLD_TST_901", "KLD_TST_902"]
+
+
+def test_link_still_succeeds_when_unhide_fails(monkeypatch):
+    from src.web import account_links
+
+    bh.hide(BUYER, "Mexico", ["KLD_TST_901"])
+
+    def boom(*a, **k):
+        raise TimeoutError("lock busy")
+
+    monkeypatch.setattr(bh, "unhide", boom)
+    out = _link("KLD_TST_901", "Mexico")
+    assert out["ok"] is True and out["changed"] is True and "still hidden in the builder" in out["warning"]
+    assert "KLD_TST_901" in account_links.accounts_for("country", "Mexico")

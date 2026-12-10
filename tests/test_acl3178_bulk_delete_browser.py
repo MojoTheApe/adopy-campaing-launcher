@@ -450,7 +450,9 @@ def test_hide_failure_isolated(make):
     assert _cards(p, A2) == [], "campaigns must be removed even when the hide fails"
     assert A2 in _rows(p), "the account row went away although the hide failed"
     assert p.locator("#cbd-foot .cbd-publish-all").is_enabled()
-    assert not _remove_btn(p).is_visible() or _remove_btn(p).is_enabled()
+    assert "Could not hide an account" in _toast(p), "the toast claims the account was removed"
+    _tick(p, A1, 0)
+    assert _remove_btn(p).is_enabled(), "the remove button stayed blocked after a failed hide"
 
 
 def test_lazy_country_stays_hidden(make):
@@ -466,7 +468,7 @@ def test_lazy_country_stays_hidden(make):
     p.evaluate("cid => aclBuilderLazy.ensure(cid)", "chile")
     p.wait_for_function("!document.getElementById('manage-builder-chile').hasAttribute('data-lazy-builder')")
     assert _rows(p, "chile") == [A3], "hydration brought the hidden account back"
-    assert A1 in _rows(p, "mexico") or p.evaluate("aclBuilderLazy.isLazy('mexico')"), "hidden in Chile only"
+    assert A1 in _rows(p, "mexico"), "hidden in Chile only"
 
 
 # ── Task 5: Undo ────────────────────────────────────────────────────────
@@ -613,3 +615,44 @@ def test_bulk_delete_makes_no_meta_or_publish_call(make):
     assert not [x for x in paths if x.startswith(FORBIDDEN)], paths
     posts = {urlparse(u).path for m, u in site.requests if m != "GET"}
     assert posts <= set(SERVER_PATHS + READINESS), posts
+
+
+def test_build_started_while_dialog_open(make):
+    """The account starts building while the confirmation is open: nothing of it is removed or hidden."""
+    site = make()
+    p = site.open()
+    _seed(p, "mexico", {A1: ["Alpha"], A2: ["Gamma"]})
+    before = _cards(p, A1)
+    _tick(p, A2, 0)
+    p.locator('#cbd-body .cbd-acc[data-acc="mexico|%s"] .cbd-acc-tick-box' % A1).click()
+    _remove_btn(p).click()
+    _dialog(p)
+    p.evaluate("""(a) => { const key = cbFormKey((""" + FORM_JS + """)(a));
+      const real = window.cbAccountBusy; window.cbAccountBusy = k => k === key || real(k); }""", A1)
+    _answer(p, True)
+    d = _dialog(p)                      # A1 was whole when the dialog opened
+    assert A1 in d["body"]
+    _answer(p, True)
+    _until(lambda: A2 not in _rows(p), p, what="the free account removed")
+    p.wait_for_timeout(300)
+    assert _cards(p, A1) == before, "a card of an account that started building was removed"
+    assert A1 in _rows(p) and bh.labels_in(None, "Mexico") == [A2], "an account that started building was hidden"
+    p.evaluate("window.cbAccountBusy = () => false; cbTree.paint()")   # the run ends
+    assert p.locator("#cbd-foot .cbd-publish-all").is_enabled()
+
+
+def test_undo_with_hung_hide_restores_cards_at_once(make):
+    site = make(hide_mode=("delay", 0))
+    p = site.open()
+    _seed(p, "mexico", {A1: ["Alpha", "Beta"], A2: ["Gamma"]})
+    _tick(p, A1, 0)
+    _remove_account(p, A2)
+    _until(lambda: site.held, p, what="hide request held")
+    assert "Hiding 1 account" in _toast(p) and "and 1 account" not in _toast(p)
+    _undo(p)
+    assert len(_cards(p, A1)) == 2, "Undo waited for the hung hide before restoring cards"
+    assert "Bringing the accounts back" in _toast(p)
+    site.release_held()
+    _until(lambda: "and 1 account" in _toast(p), p, what="accounts back")
+    assert A2 in _rows(p) and len(_cards(p, A2)) == 1
+    assert bh.labels_in(None, "Mexico") == []

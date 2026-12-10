@@ -16,7 +16,10 @@ File format: ``{"v": 1, "buyers": {"<buyer key or ''>": {"<country>|<account>": 
 from __future__ import annotations
 
 import json
+import logging
+import os
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterable
@@ -24,6 +27,7 @@ from typing import Iterable
 from config.paths import _atomic_write, get_builder_hidden_path, machine_file_lock
 
 _lock = threading.RLock()
+_log = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -80,13 +84,18 @@ def key(country: str, account: str) -> str:
 def _read_all() -> dict[str, dict[str, str]]:
     """Unreadable or missing file → nothing hidden: showing every account beats
     losing accounts to a broken view setting."""
+    path = get_builder_hidden_path()
     try:
-        with open(get_builder_hidden_path(), encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        _log.warning("ACL-3178: %s is unreadable; nothing is hidden in the builder", path, exc_info=True)
         return {}
     buyers = data.get("buyers") if isinstance(data, dict) else None
     if not isinstance(buyers, dict):
+        _log.warning("ACL-3178: %s has no buyers map; nothing is hidden in the builder", path)
         return {}
     out: dict[str, dict[str, str]] = {}
     for buyer, items in buyers.items():
@@ -96,7 +105,27 @@ def _read_all() -> dict[str, dict[str, str]]:
     return out
 
 
+def _keep_broken_copy() -> None:
+    """Before the first write over a file we could not read, keep it next to it: the
+    next hide would otherwise replace every buyer's list without a trace."""
+    path = get_builder_hidden_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict) and isinstance(data.get("buyers"), dict):
+            return
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        pass
+    try:
+        os.replace(path, f"{path}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
+    except OSError:
+        _log.warning("ACL-3178: could not keep a copy of the broken %s", path, exc_info=True)
+
+
 def _write_all(buyers: dict[str, dict[str, str]]) -> None:
+    _keep_broken_copy()
     clean = {b: dict(sorted(v.items())) for b, v in buyers.items() if v}
     _atomic_write(get_builder_hidden_path(),
                   json.dumps({"v": 1, "buyers": clean}, ensure_ascii=False, indent=2).encode("utf-8"))

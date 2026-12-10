@@ -10168,7 +10168,7 @@ window.cbTree = (function () {
      его). Meta, карта аккаунтов и вкладка Accounts не трогаются никогда.
      Карточки аккаунта, который сейчас собирается, пропускаются с причиной.
      Undo 10 с возвращает карточки под НОВЫМ id: старый id лежит надгробием. */
-  var REMOVE_UNDO_MS = 10000;
+  var REMOVE_UNDO_MS = 10000, HIDE_WAIT_MS = 15000;
   var SKIP_BUSY = 'being built now — wait for the run or press Stop';
   var removing = false, removeEntry = null, removeToastEl = null, removeToastTimer = 0;
   var hiddenState = { country: '', name: '', accounts: [] }, hiddenSeq = 0;
@@ -10307,20 +10307,64 @@ window.cbTree = (function () {
     var entry = { camps: [], accounts: [], targets: accounts.map(function (a) {
       return { country: a.country, account: a.account };
     }), hidePromise: Promise.resolve(true), used: false };
+    var failed = 0;
     camps.forEach(function (c) {
       var form = c.slot.closest('form') || c.form;
-      entry.camps.push({ slot: c.slot, form: form, parent: c.slot.parentNode, next: c.slot.nextElementSibling,
-                         account: c.account });
+      var where = { slot: c.slot, form: form, parent: c.slot.parentNode, next: c.slot.nextElementSibling,
+                    account: c.account };
+      try {
+        window.cbRemoveSlot(c.slot);
+      } catch (err) {
+        /* одна карточка не ушла — остальные уходят, и Undo знает ровно ушедшие */
+        if (window.console) console.error('ACL-3178: could not remove a campaign', err);
+        failed += 1;
+        if (c.slot.isConnected) return;
+      }
       c.slot._cbdPick = false;
-      window.cbRemoveSlot(c.slot);
+      entry.camps.push(where);
     });
-    removeMsg('');
-    if (accounts.length) entry.hidePromise = hideAccounts(accounts, entry);
+    removeMsg(failed ? failed + (failed === 1 ? ' campaign' : ' campaigns') + ' could not be removed.' : '');
     keepTicks();
     paint();
     var nc = entry.camps.length, na = accounts.length;
-    removeToast('Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns')
-      + (na ? ' and ' + na + (na === 1 ? ' account' : ' accounts') : '') + ' from the builder', entry);
+    var head = 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder';
+    removeToast(head, entry, { notes: na ? ['Hiding ' + na + (na === 1 ? ' account' : ' accounts') + '…'] : [] });
+    if (na) {
+      entry.hidePromise = hideAccounts(accounts, entry).then(function (ok) {
+        /* Тост говорит то, что сервер сделал, а не то, что просили. */
+        var done = entry.accounts.length;
+        setToastNotes(entry, done ? [done + (done === 1 ? ' account' : ' accounts') + ' removed from the builder.'] : [],
+                      ok ? [] : ['Could not hide ' + (na - done === 1 ? 'an account' : (na - done) + ' accounts')
+                                  + ' in the builder — see the message under the rail.']);
+        return ok;
+      });
+    }
+  }
+
+  /* Заметки текущего тоста этого удаления; таймер Undo не продлевается. */
+  function setToastNotes(entry, notes, warns) {
+    if (!removeToastEl || removeToastEl.hidden || removeEntry !== entry) return;
+    Array.prototype.forEach.call(removeToastEl.querySelectorAll('.cbm-toast-note'), function (n) { n.remove(); });
+    var btns = removeToastEl.querySelector('.cbm-toast-btns');
+    notes.concat(warns).forEach(function (text) {
+      var d = document.createElement('div');
+      d.className = 'cbm-toast-note';
+      d.textContent = text;
+      removeToastEl.insertBefore(d, btns);
+    });
+    removeToastEl.classList.toggle('cbm-warn', warns.length > 0);
+  }
+
+  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
+  function fetchWithin(url, opts, ms) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+    return fetch(url, Object.assign({}, opts, ctl ? { signal: ctl.signal } : {})).then(function (r) {
+      clearTimeout(timer); return r;
+    }, function (err) {
+      clearTimeout(timer);
+      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
+    });
   }
 
   /* Один запрос на страну. Ответ не пришёл или ошибка — аккаунт остаётся на месте,
@@ -10330,10 +10374,10 @@ window.cbTree = (function () {
     accounts.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
     return Promise.all(Object.keys(byCountry).map(function (country) {
       var list = byCountry[country];
-      return fetch('/api/builder-hidden', {
+      return fetchWithin('/api/builder-hidden', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'hide', country: country, accounts: list.map(function (a) { return a.account; }) })
-      }).then(function (r) {
+      }, HIDE_WAIT_MS).then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) {
           if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
           return true;
@@ -10406,10 +10450,10 @@ window.cbTree = (function () {
   }
 
   function postUnhide(country, accounts) {
-    return fetch('/api/builder-hidden', {
+    return fetchWithin('/api/builder-hidden', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'unhide', country: country, accounts: accounts })
-    }).then(function (r) {
+    }, HIDE_WAIT_MS).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
         return d;
@@ -10434,50 +10478,85 @@ window.cbTree = (function () {
     entry.used = true;
     removeEntry = null;
     hideRemoveToast();
-    return entry.hidePromise.then(function () { return null; }, function () { return null; }).then(function () {
+    /* Карточки — сразу: они от сервера не зависят. Аккаунты — после ответа на hide
+       (иначе unhide мог бы обогнать hide), но не дольше HIDE_WAIT_MS на каждый шаг. */
+    var notes = [], lost = [], forms = [];
+    entry.camps.forEach(function (c) {
+      if (!c.form || !c.form.isConnected) { lost.push(c); return; }
+      restoreCard(c, forms);
+    });
+    if (forms.length) settleForms(forms, entry, notes);
+    var back = entry.camps.length - lost.length;
+    var campText = 'Restored ' + back + (back === 1 ? ' campaign' : ' campaigns');
+    if (!entry.targets.length) {
+      if (lost.length) notes.push(lost.length + (lost.length === 1 ? ' campaign' : ' campaigns')
+        + ' could not be restored: the account was reloaded meanwhile.');
+      removeToast(campText, null, { warn: notes.length > 0, notes: notes });
+      return Promise.resolve(true);
+    }
+    removeToast(campText, null, { notes: ['Bringing the accounts back…'] });
+    var waitHide = Promise.race([
+      entry.hidePromise.then(function () { return null; }, function () { return null; }),
+      new Promise(function (res) { setTimeout(res, HIDE_WAIT_MS); })
+    ]);
+    return waitHide.then(function () {
       var byCountry = {};
       entry.targets.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
       return Promise.all(Object.keys(byCountry).map(function (country) {
-        return postUnhide(country, byCountry[country].map(function (a) { return a.account; }))
-          .then(function () { return true; }, function () { return false; });
+        var names = byCountry[country].map(function (a) { return a.account; });
+        return postUnhide(country, names).then(function () { return names; }, function (err) {
+          if (window.console) console.warn('ACL-3178: unhide failed', err);
+          notes.push('Could not bring ' + names.join(', ') + ' back in the builder: ' + ((err && err.message) || err)
+            + ' — use «show» under the builder.');
+          return [];
+        });
       }));
-    }).then(function (unhidden) {
-      var notes = [], stale = [];
-      if (unhidden.some(function (ok) { return !ok; })) {
-        notes.push('Could not bring an account back in the builder — use «show» under the builder.');
-      }
+    }).then(function (shownLists) {
+      var shown = [].concat.apply([], shownLists), stale = [];
       entry.accounts.forEach(function (a) {
-        if (a.parent && a.parent.isConnected && !a.row.isConnected) {
+        if (a.row.isConnected) return;
+        if (a.parent && a.parent.isConnected) {
           a.parent.insertBefore(a.row, a.next && a.next.parentNode === a.parent ? a.next : null);
-        } else if (!a.row.isConnected) stale.push(a.account);
+        } else stale.push(a.account);
       });
+      /* Карточки спрятанных аккаунтов возвращаются вместе со строкой. */
+      var late = [];
+      lost.forEach(function (c) {
+        if (c.form && c.form.isConnected) restoreCard(c, late); else notes.push('“' + (c.account || '') + '”: a campaign could not be restored — the account was reloaded meanwhile.');
+      });
+      if (late.length) settleForms(late, entry, notes);
       if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
-      var lost = [], forms = [];
-      entry.camps.forEach(function (c) {
-        if (!c.form || !c.form.isConnected) { lost.push(c.slot); return; }
-        delete c.slot.dataset.cbdId;   /* новый id: старый лежит надгробием */
-        c.slot._cbdPick = false;
-        var parent = c.parent && c.form.contains(c.parent) ? c.parent : c.form;
-        parent.insertBefore(c.slot, c.next && c.next.parentNode === parent ? c.next : null);
-        if (forms.indexOf(c.form) === -1) forms.push(c.form);
-      });
-      forms.forEach(function (form) {
-        var parts = window.cbMoveParts || {};
-        if (parts.renumber) parts.renumber(form);
-        if (window.cbUpdateCount) window.cbUpdateCount(form);
-        entry.camps.forEach(function (c) { if (c.form === form) slotId(c.slot); });
-      });
-      if (lost.length) notes.push(lost.length + (lost.length === 1 ? ' campaign' : ' campaigns')
-        + ' could not be restored: the account was reloaded meanwhile.');
-      try { if (window.cbKeep) window.cbKeep.save(); } catch (e) { /* MutationObserver сохранит позже */ }
-      paint();
       loadHidden();
-      var back = entry.camps.length - lost.length;
-      removeToast('Restored ' + back + (back === 1 ? ' campaign' : ' campaigns')
-        + (entry.targets.length ? ' and ' + entry.targets.length + (entry.targets.length === 1 ? ' account' : ' accounts') : ''),
+      var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
+      removeToast('Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
+        + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
         null, { warn: notes.length > 0, notes: notes });
       return true;
     });
+  }
+
+  function restoreCard(c, forms) {
+    delete c.slot.dataset.cbdId;   /* новый id: старый лежит надгробием */
+    c.slot._cbdPick = false;
+    var parent = c.parent && c.form.contains(c.parent) ? c.parent : c.form;
+    parent.insertBefore(c.slot, c.next && c.next.parentNode === parent ? c.next : null);
+    if (forms.indexOf(c.form) === -1) forms.push(c.form);
+  }
+
+  function settleForms(forms, entry, notes) {
+    forms.forEach(function (form) {
+      var parts = window.cbMoveParts || {};
+      if (parts.renumber) parts.renumber(form);
+      if (window.cbUpdateCount) window.cbUpdateCount(form);
+      entry.camps.forEach(function (c) { if (c.form === form) slotId(c.slot); });
+    });
+    try {
+      if (window.cbKeep) window.cbKeep.save();
+    } catch (err) {
+      if (window.console) console.error('ACL-3178: restored campaigns were not saved', err);
+      notes.push('Restored here, but the drafts could not be saved: a reload may lose them.');
+    }
+    paint();
   }
 
   /* «Hidden in builder: N · show» для страны, выбранной внизу рейла. */
@@ -10492,12 +10571,21 @@ window.cbTree = (function () {
     var seq = ++hiddenSeq;
     if (!where.name) { hiddenState = { country: where.cid, name: '', accounts: [] }; paintHidden(); return Promise.resolve(); }
     return fetch('/api/builder-hidden?country=' + encodeURIComponent(where.name)).then(function (r) {
-      return r.json();
+      return r.json().then(function (d) {
+        if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
+        return d;
+      });
     }).then(function (d) {
       if (seq !== hiddenSeq) return;
-      hiddenState = { country: where.cid, name: where.name, accounts: (d && d.ok && d.accounts) || [] };
+      hiddenState = { country: where.cid, name: where.name, accounts: d.accounts || [] };
       paintHidden();
-    }, function () { /* счётчик не важнее билдера: без ответа его просто нет */ });
+    }, function (err) {
+      /* счётчик не важнее билдера: без ответа его нет, но и чужой страны он не показывает */
+      if (window.console) console.warn('ACL-3178: hidden list unavailable', err);
+      if (seq !== hiddenSeq) return;
+      hiddenState = { country: where.cid, name: where.name, accounts: [] };
+      paintHidden();
+    });
   }
 
   function paintHidden() {
