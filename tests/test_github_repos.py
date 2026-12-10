@@ -1,0 +1,454 @@
+"""ACL-3138: one place for the project's GitHub owner/repo names.
+
+`src/github_repos.py` holds the names; Python callers read them from there and
+the standalone files (the installers, the Cloudflare workers) keep one literal
+each, bound to the module by the tests below. After a rename the install script
+and the release-tag gate still accept the previous name, so an old clone keeps
+updating and old release tags still link valid CI runs.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from src import github_repos  # noqa: E402
+from src.web import acl_update  # noqa: E402
+from scripts import acl_update_gate as gate  # noqa: E402
+
+# Today's values. PR B (the move to the organization) changes them on purpose.
+TODAY = {
+    "SOURCE": "MojoTheApe/adopy-campaing-launcher",
+    "RELEASES": "MojoTheApe/acl-releases",
+    "LIBRARY": "MojoTheApe/acl-lib",
+    "TRACKER_ENGINE": "MojoTheApe/task-tracker",
+}
+NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+")
+# A renamed owner for the "previous name" cases; not a real account.
+PREVIOUS = "OldOwnerExample/adopy-campaing-launcher"
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*_a, **_kw):
+        raise AssertionError("ACL-3138 tests must not touch the network")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+@pytest.fixture
+def renamed(monkeypatch):
+    """The project after a rename: the old name is a previous source."""
+    monkeypatch.setattr(github_repos, "PREVIOUS_SOURCES", (PREVIOUS,))
+
+
+def _text(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+# ── 1. the module: today's values, right shape ──────────────────────────
+
+def test_defaults_are_todays_names():
+    assert {key: getattr(github_repos, key) for key in TODAY} == TODAY
+    assert github_repos.PREVIOUS_SOURCES == ()
+
+
+def test_every_name_is_owner_slash_repo():
+    for value in (github_repos.SOURCE, github_repos.RELEASES, github_repos.LIBRARY,
+                  github_repos.TRACKER_ENGINE, *github_repos.PREVIOUS_SOURCES):
+        assert NAME.fullmatch(value), value
+    assert isinstance(github_repos.PREVIOUS_SOURCES, tuple)
+
+
+def test_accepted_sources_is_current_first_then_previous(renamed):
+    assert github_repos.accepted_sources() == (github_repos.SOURCE, PREVIOUS)
+
+
+def test_python_callers_read_the_module():
+    from src.analysis_agent import team_library
+    from scripts import (acl_adoption, acl_batch, acl_board, acl_ci_minutes,
+                         acl_complete_delivery, acl_release_check)
+
+    assert acl_update.PROJECT_REPO == github_repos.SOURCE
+    assert acl_update.RELEASES_REPO == github_repos.RELEASES
+    assert gate.RELEASE_REPO == github_repos.SOURCE
+    assert team_library.DEFAULT_REPO == github_repos.LIBRARY
+    assert acl_adoption.REPOSITORY == github_repos.SOURCE
+    assert acl_batch.REPOSITORY == github_repos.SOURCE
+    assert acl_ci_minutes.DEFAULT_REPO == github_repos.SOURCE
+    assert acl_complete_delivery.REPOSITORY == github_repos.SOURCE
+    assert acl_release_check._REPO == github_repos.SOURCE
+
+
+def test_board_url_defaults_to_the_source_and_keeps_its_override(monkeypatch):
+    import importlib
+
+    from scripts import acl_board
+
+    try:
+        monkeypatch.delenv("ACL_REPO_URL", raising=False)
+        assert importlib.reload(acl_board).REPO_URL == "https://github.com/" + github_repos.SOURCE
+        monkeypatch.setenv("ACL_REPO_URL", "https://git.example.com/team/acl/")
+        assert importlib.reload(acl_board).REPO_URL == "https://git.example.com/team/acl"
+    finally:
+        monkeypatch.delenv("ACL_REPO_URL", raising=False)
+        importlib.reload(acl_board)
+
+
+@pytest.mark.parametrize("setting,expected", [
+    ("", TODAY["LIBRARY"]), ("   ", TODAY["LIBRARY"]), ("TeamExample/lib", "TeamExample/lib")])
+def test_library_setting_keeps_its_precedence(monkeypatch, setting, expected):
+    from src.analysis_agent import team_library
+
+    monkeypatch.setattr(team_library, "_backend_override", None)
+    monkeypatch.setenv("ACL_LIBRARY_REPO", setting)
+    monkeypatch.setenv("ACL_LIBRARY_TOKEN", "test-token")
+    monkeypatch.delenv("ACL_LIBRARY_BRANCH", raising=False)
+    assert team_library.backend().repo == expected
+
+
+# ── 3. the release badge finds the project remote by exact name ─────────
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    _git(tmp_path, "init", "-q")
+    monkeypatch.setattr(acl_update, "_ROOT", tmp_path)
+    return tmp_path
+
+
+def _remote_for(checkout: Path, url: str) -> str:
+    _git(checkout, "remote", "add", "work", url)
+    return acl_update._project_remote()
+
+
+@pytest.mark.parametrize("name", [TODAY["SOURCE"], PREVIOUS])
+@pytest.mark.parametrize("form", [
+    "https://github.com/{}", "https://github.com/{}.git", "https://github.com/{}/",
+    "git@github.com:{}", "git@github.com:{}.git", "ssh://git@github.com/{}.git",
+])
+def test_current_and_previous_names_are_the_project_remote(renamed, checkout, name, form):
+    assert _remote_for(checkout, form.format(name)) == "work"
+
+
+def test_the_remote_match_ignores_case(checkout):
+    assert _remote_for(checkout, "https://github.com/" + TODAY["SOURCE"].upper() + ".git") == "work"
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/x" + TODAY["SOURCE"],              # another owner whose name ends the same
+    "https://github.com/x" + TODAY["SOURCE"] + ".git",
+    "git@github.com:x" + TODAY["SOURCE"] + ".git",
+    "https://git.example.com/" + TODAY["SOURCE"] + ".git",  # not GitHub
+    "https://github.com/" + TODAY["SOURCE"] + "-fork.git",
+    "https://github.com/ThirdOwnerExample/adopy-campaing-launcher.git",
+])
+def test_other_repositories_are_not_the_project_remote(renamed, checkout, url):
+    assert _remote_for(checkout, url) == ""
+
+
+def test_without_a_rename_the_previous_name_is_not_accepted(checkout):
+    assert _remote_for(checkout, "https://github.com/" + PREVIOUS + ".git") == ""
+
+
+# ── 3b. release tags made under the previous name still link CI runs ───
+
+CANDIDATE = "b" * 40
+
+
+def _annotation(body: str) -> str:
+    return f"object {CANDIDATE}\ntype commit\ntag acl-release-2026-09-01\n\n{body}\n"
+
+
+def _gate_with(monkeypatch, annotation: str) -> list[str]:
+    def fake_out(*args):
+        if args[:2] == ("rev-parse", f"{gate.STABLE_REF}^{{commit}}"):
+            return CANDIDATE
+        if args[:2] == ("rev-parse", "HEAD"):
+            return "a" * 40
+        if args[:2] == ("tag", "--points-at"):
+            return "acl-release-2026-09-01"
+        if args[:2] == ("cat-file", "-t"):
+            return "tag"
+        if args[:2] == ("cat-file", "-p"):
+            return annotation
+        return ""
+
+    asked: list[str] = []
+
+    def fake_fetch(run_id):
+        asked.append(run_id)
+        return {"id": int(run_id), "repository": {"full_name": gate.RELEASE_REPO},
+                "path": gate.CI_WORKFLOW_PATH, "head_sha": CANDIDATE, "head_branch": "main",
+                "event": "push", "status": "completed", "conclusion": "success"}
+
+    monkeypatch.setattr(gate, "_out", fake_out)
+    monkeypatch.setattr(gate, "_run", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(gate, "fetch_run", fake_fetch)
+    monkeypatch.setattr(gate, "report_unverified", lambda *a: None)
+    return asked
+
+
+def test_a_tag_linking_a_run_under_the_previous_name_is_verified(renamed, monkeypatch):
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://github.com/{PREVIOUS}/actions/runs/12345"))
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is True, detail
+    assert asked == ["12345"]
+
+
+def test_a_tag_linking_the_current_name_is_verified(renamed, monkeypatch):
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://github.com/{gate.RELEASE_REPO}/actions/runs/777"))
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is True, detail
+    assert asked == ["777"]
+
+
+@pytest.mark.parametrize("link", [
+    "https://github.com/ThirdOwnerExample/adopy-campaing-launcher/actions/runs/12345",
+    "https://github.com/x" + TODAY["SOURCE"] + "/actions/runs/12345",
+])
+def test_a_tag_linking_another_repository_is_not_asked_about(renamed, monkeypatch, link):
+    asked = _gate_with(monkeypatch, _annotation(f"CI success {link}"))
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is False
+    assert asked == []
+    assert "another repository's CI run" in detail
+
+
+def test_without_a_rename_a_previous_name_link_is_another_repository(monkeypatch):
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://github.com/{PREVIOUS}/actions/runs/12345"))
+    ok, _detail = gate.validate_candidate("origin/main")
+    assert ok is False and asked == []
+
+
+# ── 5. the standalone installers carry one bound literal each ───────────
+
+_OWNER_REPO = re.compile(r"[A-Za-z0-9-]+/(?:adopy-campaing-launcher|acl-releases|acl-lib)\b")
+
+
+def _bat_payload() -> str:
+    text = (ROOT / "Install ACL.bat").read_text(encoding="ascii")
+    return re.split(r"(?m)^# ACL_POWERSHELL_BEGIN\r?$", text, maxsplit=1)[1]
+
+
+def _bat_function(payload: str, name: str) -> str:
+    start = re.search(rf"(?m)^function {re.escape(name)}(?![\w-])", payload).start()
+    end = payload.find("\nfunction ", start + 1)
+    return payload[start:] if end < 0 else payload[start:end]
+
+
+def test_install_bat_has_one_repo_literal_equal_to_the_source():
+    payload = _bat_payload()
+    assert re.search(r"(?m)^function Get-AclRepoName \{ '([^']+)' \}\r?$", payload).group(1) \
+        == github_repos.SOURCE
+    names = _OWNER_REPO.findall(payload)
+    # The current name once; previous names once each in Get-AclAcceptedRepos.
+    assert sorted(names) == sorted([github_repos.SOURCE, *github_repos.PREVIOUS_SOURCES])
+
+
+def test_install_bat_accepts_exactly_the_accepted_sources():
+    accepted = _bat_function(_bat_payload(), "Get-AclAcceptedRepos")
+    body = re.search(r"\{\s*@\((.*)\)\s*\}", accepted, re.S).group(1)
+    items = [part.strip() for part in body.split(",") if part.strip()]
+    assert items[0] == "(Get-AclRepoName)"
+    assert tuple(item.strip("'") for item in items[1:]) == github_repos.PREVIOUS_SOURCES
+    assert all(item.startswith("'") and item.endswith("'") for item in items[1:])
+
+
+def test_install_bat_builds_clone_url_origin_check_and_run_link_from_those_names():
+    payload = _bat_payload()
+    install = _bat_function(payload, "Install-Acl")
+    assert "$repo = 'https://github.com/' + (Get-AclRepoName) + '.git'" in install
+    origin = install[install.index("remote', 'get-url', 'origin'"):]
+    origin = origin[:origin.index("refusing to update it")]
+    assert "if (!(Test-AclOrigin $remote))" in origin
+    check = _bat_function(payload, "Test-AclOrigin")
+    assert "foreach ($name in (Get-AclAcceptedRepos))" in check
+    assert "[regex]::Escape($name)" in check
+    release = _bat_function(payload, "Get-AclRelease")
+    run_link = next(line for line in release.splitlines() if "$runLink =" in line)
+    assert "Get-AclAcceptedRepos" in run_link and "[regex]::Escape" in run_link
+    assert "/actions/runs/(\\d+)\\b" in run_link
+
+
+def test_install_command_has_one_repo_literal_equal_to_the_source():
+    text = _text("Install ACL.command")
+    assert re.search(r'(?m)^REPO_NAME="([^"]+)"$', text).group(1) == github_repos.SOURCE
+    previous = re.search(r'(?m)^PREVIOUS_REPO_NAMES="([^"]*)"$', text).group(1)
+    assert tuple(previous.split()) == github_repos.PREVIOUS_SOURCES
+    assert sorted(_OWNER_REPO.findall(text)) == sorted([github_repos.SOURCE, *github_repos.PREVIOUS_SOURCES])
+    assert 'REPO_URL="https://github.com/${REPO_NAME}.git"' in text
+    assert 'for NAME in $REPO_NAME $PREVIOUS_REPO_NAMES; do' in text
+    assert 'pick_release "$CHECKOUT" "$MAIN_SHA" "$ACCEPTED_REPOS_RE"' in text
+
+
+_BASH = shutil.which("bash")
+
+
+def _command_names(previous: str) -> str:
+    """The .command's name block, with PREVIOUS_REPO_NAMES set to `previous`."""
+    text = _text("Install ACL.command")
+    start = text.index('REPO_NAME="')
+    end = text.index("\n", text.index('ACCEPTED_REPOS_RE="${ACCEPTED_REPOS_RE//')) + 1
+    block = text[start:end]
+    assert 'PREVIOUS_REPO_NAMES=""\n' in block
+    return block.replace('PREVIOUS_REPO_NAMES=""', f'PREVIOUS_REPO_NAMES="{previous}"')
+
+
+def _command_origin_ok(remote: str, previous: str = "") -> bool:
+    text = _text("Install ACL.command")
+    start = text.index("    OURS=0\n")
+    end = text.index("\n", text.index('[ "$OURS" = "1" ] || fail')) + 1
+    script = ("fail() { exit 1; }\n" + _command_names(previous)
+              + f"REMOTE='{remote}'\n" + text[start:end] + "exit 0\n")
+    return subprocess.run([_BASH, "-s"], input=script, capture_output=True, text=True).returncode == 0
+
+
+needs_bash = pytest.mark.skipif(not _BASH, reason="bash runs the macOS installer's own lines")
+
+
+@needs_bash
+@pytest.mark.parametrize("remote", ["https://github.com/{}", "https://github.com/{}.git",
+                                    "git@github.com:{}", "git@github.com:{}.git"])
+def test_install_command_origin_accepts_current_and_previous_names(remote):
+    assert _command_origin_ok(remote.format(TODAY["SOURCE"]))
+    assert not _command_origin_ok(remote.format(PREVIOUS))
+    assert _command_origin_ok(remote.format(PREVIOUS), previous=PREVIOUS)
+    assert not _command_origin_ok(remote.format("x" + TODAY["SOURCE"]), previous=PREVIOUS)
+    assert not _command_origin_ok(remote.format("ThirdOwnerExample/adopy-campaing-launcher"), previous=PREVIOUS)
+
+
+@needs_bash
+@pytest.mark.parametrize("previous,expected", [
+    ("", f"({TODAY['SOURCE']})"),
+    (PREVIOUS, f"({TODAY['SOURCE']}|{PREVIOUS})"),
+    ("Old.Owner/a.b", f"({TODAY['SOURCE']}|Old" + "\\" + ".Owner/a" + "\\" + ".b)"),
+])
+def test_install_command_run_link_pattern_covers_accepted_names(previous, expected):
+    script = _command_names(previous) + 'printf "%s" "$ACCEPTED_REPOS_RE"\n'
+    got = subprocess.run([_BASH, "-s"], input=script, capture_output=True, text=True, check=True).stdout
+    assert got == expected
+
+
+@needs_bash
+@pytest.mark.skipif(not shutil.which("git"), reason="git is needed for release tags")
+@pytest.mark.parametrize("owner,previous,picked", [
+    (TODAY["SOURCE"], "", True),
+    (PREVIOUS, "", False),
+    (PREVIOUS, PREVIOUS, True),
+    ("x" + TODAY["SOURCE"], PREVIOUS, False),
+])
+def test_install_command_picks_a_release_linking_an_accepted_name(tmp_path, owner, previous, picked):
+    _git(tmp_path, "init", "-q")
+    env = {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    import os
+    run = dict(cwd=tmp_path, check=True, capture_output=True, text=True, env={**os.environ, **env})
+    subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "released"], **run)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], **run).stdout.strip()
+    subprocess.run(["git", "tag", "-a", "acl-release-1", "-m",
+                    f"CI success https://github.com/{owner}/actions/runs/123"], **run)
+    text = _text("Install ACL.command")
+    start = text.index("pick_release() {")
+    function = text[start:text.index("\n}\n", start) + 3]
+    script = (_command_names(previous) + function
+              + f'pick_release "{tmp_path.as_posix()}" "{sha}" "$ACCEPTED_REPOS_RE"\n')
+    result = subprocess.run([_BASH, "-s"], input=script, capture_output=True, text=True)
+    assert (result.returncode == 0 and result.stdout.split() == ["acl-release-1", sha]) is picked, result
+
+
+# ── 6. the Cloudflare workers' library default ──────────────────────────
+
+@pytest.mark.parametrize("path,pattern", [
+    ("deploy/acl-hub/src/auth.js", r'(?m)^const DEFAULT_REPO = "([^"]+)";'),
+    ("deploy/event-log/worker.js", r'(?m)^const DEFAULT_REPO = "([^"]+)";'),
+    ("deploy/acl-hub/wrangler.toml", r'(?m)^LIBRARY_REPO = "([^"]+)"'),
+    ("deploy/event-log/wrangler.toml", r'(?m)^LIBRARY_REPO = "([^"]+)"'),
+])
+def test_worker_library_defaults_equal_the_library(path, pattern):
+    assert re.search(pattern, _text(path)).group(1) == github_repos.LIBRARY
+
+
+# ── 7. guard: no new hard-coded owner/repo path ─────────────────────────
+
+GUARD = re.compile(r"\b[A-Za-z0-9-]+/(?:adopy-campaing-launcher|acl-releases|acl-lib)\b")
+ROOT_LAUNCHERS = re.compile(
+    r"(Install ACL\.bat|Install ACL\.command|install_acl\.[^/]+|start_dashboard\.[^/]+|enable_stable_updates\.bat)")
+# Files allowed to name a repository, each with its reason.
+ALLOWED = {
+    "src/github_repos.py": "the config point itself",
+    "Install ACL.bat": "standalone bootstrap; literal bound by the tests above",
+    "Install ACL.command": "standalone bootstrap; literal bound by the tests above",
+    "deploy/acl-hub/src/auth.js": "Cloudflare worker default; bound to LIBRARY above",
+    "deploy/event-log/worker.js": "Cloudflare worker default; bound to LIBRARY above",
+    "deploy/acl-hub/wrangler.toml": "Cloudflare deploy setting; bound to LIBRARY above",
+    "deploy/event-log/wrangler.toml": "Cloudflare deploy setting; bound to LIBRARY above",
+}
+
+
+def _in_scope(path: str) -> bool:
+    if path.startswith(("src/", "scripts/", ".github/workflows/")):
+        return True
+    if path.startswith("packaging/"):
+        return "/tests/" not in "/" + path
+    if path.startswith("deploy/"):
+        return not path.endswith(".md") and "/test/" not in "/" + path
+    return ROOT_LAUNCHERS.fullmatch(path) is not None
+
+
+def _hard_coded(files: dict[str, str]) -> list[str]:
+    return sorted(f"{path}: {match}" for path, text in files.items()
+                  if _in_scope(path) and path not in ALLOWED for match in GUARD.findall(text))
+
+
+def _tracked() -> dict[str, str]:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True).stdout
+    files = {}
+    for raw in out.split(b"\0"):
+        path = raw.decode("utf-8")
+        if not path or not _in_scope(path) or not (ROOT / path).is_file():
+            continue
+        data = (ROOT / path).read_bytes()
+        if b"\0" in data[:8192]:
+            continue
+        files[path] = data.decode("utf-8", errors="replace")
+    return files
+
+
+def test_no_hard_coded_owner_repo_outside_the_config_point():
+    assert _hard_coded(_tracked()) == []
+
+
+def test_every_allowlisted_file_still_names_a_repository():
+    stale = [path for path in ALLOWED
+             if not (ROOT / path).is_file() or not GUARD.search((ROOT / path).read_text(encoding="utf-8"))]
+    assert stale == []
+
+
+@pytest.mark.parametrize("path", ["src/web/x.py", "scripts/acl_x.py", "packaging/windows/x.ps1",
+                                  ".github/workflows/x.yml", "deploy/acl-hub/src/x.js", "install_acl.sh"])
+def test_the_guard_catches_a_new_literal(path):
+    files = {**_tracked(), path: 'REPO = "SomeOwner/acl-releases"\n'}
+    assert _hard_coded(files) == [f"{path}: SomeOwner/acl-releases"]
+
+
+@pytest.mark.parametrize("path", ["docs/x.md", "deploy/event-log/README.md", "tests/test_x.py",
+                                  "packaging/windows/tests/x.py"])
+def test_the_guard_leaves_history_and_tests_alone(path):
+    assert _hard_coded({path: "SomeOwner/acl-releases"}) == []

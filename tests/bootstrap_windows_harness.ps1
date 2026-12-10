@@ -109,6 +109,40 @@ try {
         Assert ($release.Sha -eq $sha) 'Annotated release must select its exact commit'
         Assert ($release.Run -eq '123' -and !$release.Unverified) 'Release must name the verified run' }
 
+    # ACL-3138: after a rename, a tag that links a run under the previous name still
+    # verifies; an owner whose name merely ends the same never reaches the API.
+    $previousName = 'OldOwnerExample/adopy-campaing-launcher'
+    & $git -C $temp tag -d acl-release-test | Out-Null
+    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success https://github.com/$previousName/actions/runs/123"
+    & { function Invoke-AclGitHubApi { throw 'a previous name is not accepted before a rename' }
+        Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
+    & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
+        function Invoke-AclGitHubApi { @{ Code = 200; Body = (New-FakeRun @{}) } }
+        $release = Get-AclRelease $git $temp $true
+        Assert ($release.Sha -eq $sha -and $release.Run -eq '123') 'A previous-name run link must verify after a rename' }
+    & $git -C $temp tag -d acl-release-test | Out-Null
+    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m "CI success https://github.com/x$(Get-AclRepoName)/actions/runs/123"
+    & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
+        function Invoke-AclGitHubApi { throw 'another repository must not reach the API' }
+        Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
+    & $git -C $temp tag -d acl-release-test | Out-Null
+    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m 'CI success https://github.com/MojoTheApe/adopy-campaing-launcher/actions/runs/123'
+
+    # ACL-3138: the origin check accepts the project under its current name and,
+    # after a rename, its previous one; never another owner or host.
+    foreach ($url in @("https://github.com/$(Get-AclRepoName)", "https://github.com/$(Get-AclRepoName).git/",
+                       "git@github.com:$(Get-AclRepoName).git")) {
+        Assert (Test-AclOrigin $url) "Own origin refused: $url"
+    }
+    foreach ($url in @("https://github.com/$previousName.git", "https://github.com/x$(Get-AclRepoName).git",
+                       "git@github.com:x$(Get-AclRepoName)", "https://git.example.com/$(Get-AclRepoName).git")) {
+        Assert (!(Test-AclOrigin $url)) "Foreign origin accepted: $url"
+    }
+    & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
+        Assert (Test-AclOrigin "https://github.com/$previousName.git") 'Previous-name origin refused after a rename'
+        Assert (Test-AclOrigin "git@github.com:$previousName") 'Previous-name ssh origin refused after a rename'
+        Assert (!(Test-AclOrigin 'https://github.com/ThirdOwnerExample/adopy-campaing-launcher.git')) 'Third owner accepted' }
+
     # Definite negatives: refused in every mode.
     foreach ($case in @(
             @{ Change = @{ conclusion = 'failure' }; Why = 'did not succeed' },
