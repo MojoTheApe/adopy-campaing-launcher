@@ -274,7 +274,7 @@ def test_account_map_and_accounts_tab_unchanged(_local_dir):
     from src.web import account_links, hidden_accounts
 
     cfg = Path(_local_dir)
-    (cfg / "ad_account_map.csv").write_text("account_name,ad_account_id\nKLD_TST_901,act_1000000001\n",
+    (cfg / "ad_account_map.csv").write_text("account_name,ad_account_id\nKLD_TST_901,act_1234567890\n",
                                             encoding="utf-8")
     account_links.link("KLD_TST_901", "country", "Mexico", buyer=BUYER)
     (cfg / "lqa_history.json").write_text('{"KLD_TST_901": ["tkr.example.com"]}', encoding="utf-8")
