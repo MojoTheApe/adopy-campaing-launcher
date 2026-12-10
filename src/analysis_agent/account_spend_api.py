@@ -62,6 +62,7 @@ from src.fb_api.graph import (
     WritesBlocked,
     WriteUnknown,
     normalize_act,
+    page_state_stop,
 )
 
 log = logging.getLogger(__name__)
@@ -828,13 +829,10 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                     pass
             _start_cooldown(key, exc, account)
             raise
-        page_stop: GraphStop | None = None
         _launch_note_session(getattr(opened, "profile_id", ""), state, account)
-        if state.get("kind") == "checkpoint":
-            page_stop = Checkpoint("the profile is on a Facebook checkpoint")
-        elif state.get("kind") == "login":
-            page_stop = LoggedOut("the profile is logged out of Facebook", page_seen=True)
-        elif not state.get("has_token"):
+        # ACL-3106: a checkpoint/login page stops, named by the page it was seen on (sanitized).
+        page_stop = page_state_stop(state)
+        if page_stop is None and not state.get("has_token"):
             raise PageFailed("Ads Manager did not finish loading (no Graph session in the page); "
                              "the profile may be logged out")
         if page_stop is not None:

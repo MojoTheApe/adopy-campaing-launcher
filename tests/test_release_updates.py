@@ -471,3 +471,57 @@ def test_helper_start_failure_is_not_alerted_a_second_time(tmp_path, monkeypatch
     html = (Path(ru.__file__).parent / "templates" / "report.html").read_text(encoding="utf-8")
     body = html[html.index("function aclLastAttempt"):]
     assert "a.shown_inline) return;" in body[:300]
+
+
+# ── ACL-3145: где запущенная копия ─────────────────────────────────────────
+
+def _foreign_exe(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Users" / "anna" / "AppData" / "Local"))  # linux-ok: fake env
+    exe = tmp_path / "Users" / "olduser" / "AppData" / "Local" / "Programs" / "ACL" / "versions" / "2026-09-03e" / "ACL.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("old")
+    monkeypatch.setattr(ru.sys, "executable", str(exe))
+    return exe
+
+
+def test_running_copy_is_reported_only_for_the_installed_exe(github, tmp_path, monkeypatch):
+    import os
+    exe = _foreign_exe(tmp_path, monkeypatch)
+    monkeypatch.setattr(ru.sys, "frozen", True, raising=False)
+    state = ru.check()
+    assert state["available"]
+    copy = state["running_copy"]
+    assert copy["kind"] == "other_profile"
+    assert copy["running"] == os.path.realpath(exe)
+    assert copy["own_folder"] == os.path.realpath(tmp_path / "Users" / "anna" / "AppData" / "Local" / "Programs" / "ACL")
+    # Не кэшируется: каждый check считает заново, в check.json путей нет.
+    assert "running_copy" not in (tmp_path / "updates" / "check.json").read_text(encoding="utf-8")
+    assert "olduser" not in (tmp_path / "updates" / "check.json").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(ru.sys, "frozen", False, raising=False)
+    assert "running_copy" not in ru.check()
+
+
+def test_running_copy_is_not_added_when_nothing_is_offered(github, tmp_path, monkeypatch):
+    _foreign_exe(tmp_path, monkeypatch)
+    monkeypatch.setattr(ru.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ru, "installed_version", lambda: "2026-09-20")
+    state = ru.check()
+    assert not state["available"]
+    assert "running_copy" not in state
+
+
+def test_check_survives_a_failing_running_copy_probe(github, tmp_path, monkeypatch):
+    _foreign_exe(tmp_path, monkeypatch)
+    monkeypatch.setattr(ru.sys, "frozen", True, raising=False)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(ru, "classify_running_copy", broken)
+    state = ru.check()
+    assert state["ok"] and state["available"]
+    assert state["candidate"]["version"] == "2026-09-20"
+    assert state.get("running_copy") is None
+    monkeypatch.setattr(ru, "own_programs_dir", broken)
+    assert ru.check()["available"]

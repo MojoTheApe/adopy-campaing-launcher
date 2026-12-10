@@ -59,7 +59,7 @@ from src.fb_api import name_receipt as _nr
 from src.fb_api import operation_journal as _oj
 from src.fb_api import pages as _pg
 from src.fb_api.telemetry import mask_id as _mask_id, scrub
-from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, RuploadLost, WritesBlocked, WriteUnknown, is_auth_required, normalize_act
+from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, RuploadLost, WritesBlocked, WriteUnknown, graph_signal, is_auth_required, normalize_act
 from src.fb_api.graph import REJECTION_SUBCODES as _REJECTION_SUBCODES
 from src.fb_api.graph import FILE_REFUSAL_SUBCODES as _FILE_REFUSAL_SUBCODES
 
@@ -2743,7 +2743,7 @@ class CampaignCreator:
                 # Защитная ветка: клиент сам бросает AuthRequired; `_stop` держит `client.stopped` согласованным.
                 raise self.client._stop(AuthRequired(
                     f"Meta asks to authenticate this account ({exc.code}/{exc.subcode}): {exc}",
-                    code=exc.code, subcode=exc.subcode)) from exc
+                    code=exc.code, subcode=exc.subcode, signal=graph_signal(exc.code, exc.subcode))) from exc
             # Только код/подкод и вид объекта: ни номеров кабинета/объекта, ни токенов в журнал не идёт.
             log.warning("resume check: read of %s refused (code=%s subcode=%s status=%s)",
                         what, exc.code, exc.subcode, exc.status)
@@ -5469,17 +5469,31 @@ class CampaignCreator:
         stage = getattr(exc, "stage", "") or CampaignCreator._stage_from_outcome(out)
         pid = str(plan.pixel_id or next((s_.pixel_id for s_ in plan.ad_sets if s_.pixel_id), "") or "")
         names = getattr(getattr(self, "facts", None), "pixel_names", None) or {}
-        failure = _plain.classify(exc, kind=kind, ctx={"stage": stage, "pixel": names.get(pid) or pid})
+        # ACL-3130: the link the refused ad sent goes along, so a blocked-content refusal names it and its domain.
+        failure = _plain.classify(exc, kind=kind, ctx={"stage": stage, "pixel": names.get(pid) or pid,
+                                                        "link": CampaignCreator._sent_link(plan, stage)})
         if failure.key == "targeting_merged":
             planned = [str(n) for s_ in plan.ad_sets for g in s_.interest_groups for n in g]
             hits, note = _plain.offending_note(planned, str((failure.details or {}).get("error_user_msg") or ""))
             failure.details.update({"offending": hits, "offending_note": note})
         if out.campaign_id and not failure.left:
+            # ACL-3130: the leftover is named as published ("X copy 2"), never by the requested name; its id goes to
+            # the details so the buyer can find it in Ads Manager.
             failure.left = _plain.left_in_meta(
-                campaign=True, adsets=len(out.adset_ids), ads=len(out.ad_ids), name=plan.name,
-                empty_note=failure.key == "targeting_merged",
+                campaign=True, adsets=len(out.adset_ids), ads=len(out.ad_ids), name=out.published_as or plan.name,
+                is_copy=out.copy_number > 0, empty_note=failure.key == "targeting_merged",
                 not_created=[ad.index for s_ in plan.ad_sets for ad in s_.ads if ad.index not in out.ad_media])
+            failure.details.setdefault("left_campaign_id", out.campaign_id)
         return failure
+
+    @staticmethod
+    def _sent_link(plan: CampaignPlan, stage: str) -> str:
+        """ACL-3130: the campaign link the ad of `stage` sent; "" for an Instant Form ad (it sends INSTANT_FORM_LINK,
+        not the tracker link, so no tracker domain is blamed or skipped)."""
+        m = _plain._AD_WRITE_STAGE.match(str(stage or ""))
+        if m and any(s_.instant and any(ad.index == int(m.group(1)) for ad in s_.ads) for s_ in plan.ad_sets):
+            return ""
+        return plan.link
 
     @staticmethod
     def _stage_from_outcome(out: Outcome) -> str:

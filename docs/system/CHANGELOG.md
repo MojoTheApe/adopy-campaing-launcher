@@ -1,5 +1,46 @@
 # System history
 
+## ACL-3150 — Duplicated cards are highlighted until their first edit — 2026-12-09
+
+Builder: a just-duplicated ad, ad set or campaign is tinted until its first edit. A copy drops its " copy N"
+when you change a parameter its name is built from (targeting, OS, age, asset, creative type), unless it was
+already published under that name or the new name still repeats another card's. Page change — reload the
+dashboard page.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2150).
+
+## ACL-3145 — Update finds the new version in your own folder — 2026-12-09
+
+In-app Update now installs into, looks in and starts the current user's own
+`%LOCALAPPDATA%\Programs\ACL`, even when the running ACL.exe came from another
+Windows profile through an old taskbar pin; before, that update rolled back with
+"ACL.exe of <v> is missing". The Update dialog warns when the running copy is
+outside your own folder. After every successful update the desktop, Start Menu
+and pinned taskbar shortcuts open the new own copy. Rollback texts name both
+places without profile names.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2145).
+
+## ACL-3130 — Meta "blocked content" names the link and stops the pile-up — 2026-12-09
+
+When Meta refuses an ad as blocked content (subcode 1885260, or its "blocked by our security systems" words),
+the Publish result keeps Meta's words for that ad and adds the link without its query (long numbers in the
+link are hidden) and its domain, noting that ACL sends the tracker link. The next step is to check the link in
+Meta's Sharing Debugger and use another domain or landing. The later campaigns of the same job whose link has
+the same domain are not started and write nothing; their result says why. A campaign made only of Instant
+Form ad sets sends no tracker link and still publishes. A transient answer changes nothing.
+The stop message names the leftover campaign as published (a copy is not given a guessed copy name), its id
+goes to the technical details, a leftover without ads says to delete it in Meta if it will not be
+published again (ACL never deletes), and the double period is gone.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2130).
+
+## ACL-3106 — A Facebook settings page no longer stops Publish as a security check — 2026-12-09
+
+A Facebook settings or verification page open in the profile (Accounts Center two-factor, a 2FA setup page) no
+longer sets a security-check hold during Open profile, so Publish is not refused on a healthy account. A real
+checkpoint, two-step or hacked-protection page and Meta's checkpoint answers still stop it, and the error now says
+where it was seen (a short address with no ids, or the Graph answer). The page script reads lock addresses from
+the same table as Python. A password dialog on an Ads Manager page is no longer read as a logout.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2106).
+
 ## ACL-3131 — Identical campaigns in one form publish as "X" and "X copy N" — 2026-12-09
 
 Two campaigns with the same name in one account form (for example two cards built with the same settings,
