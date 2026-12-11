@@ -82,13 +82,20 @@ def test_move_with_a_convenience_window_is_allowed(tmp_path):
 
 
 def test_move_when_source_node_down_409(tmp_path):
-    p = Primary(tmp_path, assignments=pinned(USER_A, "n2"), node_up=False, coordinator=coordinator())
+    calls = []
+
+    def call(method, url, *, jwt, params=None, body=None):
+        calls.append(url)
+        return 200, {"busy": False}
+
+    p = Primary(tmp_path, assignments=pinned(USER_A, "n2"), node_up=False, coordinator=coordinator(),
+                node_call=call)
     res = move(p, USER_A, "local")
-    assert res.status_code == 409 and "cannot check" in res.json()["error"]
-    assert p.assignments() == pinned(USER_A, "n2")
+    assert res.status_code == 409 and "down" in res.json()["error"]
+    assert p.assignments() == pinned(USER_A, "n2") and calls == []          # a down node is not even asked
 
 
-@pytest.mark.parametrize("answer", ["raise", (500, {}), (200, {"busy": "no"}), (200, {"busy": True})])
+@pytest.mark.parametrize("answer", ["raise", (500, {}), (200, {"busy": 0}), (200, {}), (200, {"busy": True})])
 def test_move_from_a_node_that_cannot_confirm_idle_is_409(tmp_path, answer):
     def call(method, url, *, jwt, params=None, body=None):
         if answer == "raise":
