@@ -155,7 +155,7 @@ def test_preflight_slot_sits_next_to_check_with_meta():
 
 def test_partial_texts():
     text = PARTIAL.read_text(encoding="utf-8")
-    for needle in ("Открыть у себя", "Вернуть на сервер", "'у байера ' + st.by + ' до ' + st.until", "'на сервере'",
+    for needle in ("Open on my PC", "Return to server", "'with buyer ' + st.by + ' until ' + st.until", "'on the server'",
                    "data-bh-copy", "Close the profile in your Multilogin first"):
         assert needle in text
 
@@ -206,17 +206,17 @@ def page(monkeypatch):
 
 def test_slot_shows_on_server_then_take_shows_the_panel(page):
     pg, _, seen = page
-    assert pg.inner_text(".acl-bh-chip") == "на сервере"
+    assert pg.inner_text(".acl-bh-chip") == "on the server"
     pg.click("[data-bh-act=take]")
     pg.wait_for_selector(".acl-bh-panel")
-    assert pg.inner_text(".acl-bh-chip") == "у байера buyer до 17:00"
+    assert pg.inner_text(".acl-bh-chip") == "with buyer buyer until 17:00"
     panel = pg.inner_text(".acl-bh-panel")
     for needle in (PID, "folder-1", "Meta asked to confirm", "Created 1 of 3"):
         assert needle in panel
     assert pg.locator("[data-bh-copy]").count() == 4
     assert ("POST", "/take", json.dumps({"account": "Acc", "job_id": "job-1"}).replace(" ", "")) in [
         (m, u, (d or "").replace(" ", "")) for m, u, d in seen]
-    assert pg.inner_text("[data-bh-act=return]") == "Вернуть на сервер"
+    assert pg.inner_text("[data-bh-act=return]") == "Return to server"
 
 
 def test_take_refusal_shows_the_plain_text_and_allows_retry(page):
@@ -237,5 +237,17 @@ def test_return_asks_first_and_goes_back_to_on_server(page):
     assert not any(u == "/return" for _, u, _ in seen)
     pg.evaluate("window.aclConfirm = function () { return Promise.resolve(true); }")
     pg.click("[data-bh-act=return]")
-    pg.wait_for_function("document.querySelector('.acl-bh-chip').textContent === 'на сервере'")
+    pg.wait_for_function("document.querySelector('.acl-bh-chip').textContent === 'on the server'")
     assert pg.locator(".acl-bh-panel").count() == 0
+
+
+def test_admin_removes_a_damaged_hold_by_its_id(web):
+    bh.root().mkdir(parents=True, exist_ok=True)
+    bh._path(PID).write_text("{broken", encoding="utf-8")
+    listed = client().get("/api/buyer-holds/all", headers={"x-acl-web-role": "admin"}).json()
+    [row] = listed["holds"]
+    assert row["damaged"] and row["hold_id"] and listed["problem"] == ""
+    assert post("/api/buyer-holds/return-any", {"hold_id": row["hold_id"]}).status_code == 403
+    assert post("/api/buyer-holds/return-any", {"hold_id": "x" * 64}, role="admin").status_code == 400
+    assert post("/api/buyer-holds/return-any", {"hold_id": row["hold_id"]}, role="admin").status_code == 200
+    assert not bh._path(PID).exists()

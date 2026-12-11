@@ -245,3 +245,45 @@ def test_public_view_has_no_email(clock):
     view = hold.public()
     assert BUYER not in json.dumps(view) and view["by"] == "buyer" and view["profile"]["folder_id"] == "f"
     assert bh.by_email("BUYER@example.com ") == [hold] and bh.by_email("x@example.com") == []
+
+
+# ── review fixes ──
+
+def test_damaged_hold_removed_by_its_id_only_while_damaged(clock):
+    bh.root().mkdir(parents=True)
+    bh._path(PID).write_text("{broken", encoding="utf-8")
+    [held] = bh.active()
+    assert held.damaged and held.file_id == bh._path(PID).stem and held.profile_key == ""
+    assert bh.delete_damaged("not-an-id") is False
+    assert bh.delete_damaged(held.file_id) is True and bh.get(PID) is None
+    assert bh.audit_lines()[-1]["event"] == "return" and bh.audit_lines()[-1]["damaged"] is True
+    take()
+    assert bh.delete_damaged(bh._path(PID).stem) is False and bh.get(PID) is not None
+
+
+def test_store_problem_reported_when_the_folder_cannot_be_listed(monkeypatch):
+    assert bh.store_problem() == ""
+    bh.root().mkdir(parents=True)
+
+    def denied(self, pattern):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(type(bh.root()), "glob", denied)
+    assert "cannot be read" in bh.store_problem() and bh.active() == []
+
+
+def test_sweep_goes_on_when_one_file_cannot_be_deleted(clock, monkeypatch):
+    take()
+    take(PID2, account="Account B")
+    clock.at = T0 + timedelta(hours=9)
+    stuck = bh._path(PID)
+    real = type(stuck).unlink
+
+    def unlink(self, missing_ok=False):
+        if self == stuck:
+            raise PermissionError(13, "in use")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(type(stuck), "unlink", unlink)
+    assert [h.account for h in bh.sweep()] == ["Account B"]
+    assert stuck.exists() and not bh._path(PID2).exists()

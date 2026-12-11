@@ -80,11 +80,19 @@ def _norm(profile: str) -> str:
 GONE_KEEP_S = 600.0
 
 
-def _profile_held(profile_id: str) -> bool:
-    """ACL-3173: the profile is with a buyer on their own PC (same machine, same OS user)."""
+#: `is_held` answers: a real hold (refuse for good) or an unreadable/damaged record (wait, ask again).
+HELD = "held"
+UNSURE = "unsure"
+
+
+def _profile_held(profile_id: str) -> str:
+    """ACL-3173: "held" — with a buyer on their own PC; "unsure" — its hold record cannot be read; "" — free."""
     from src.web import buyer_holds
 
-    return buyer_holds.held_profile_id(profile_id) is not None
+    hold = buyer_holds.held_profile_id(profile_id)
+    if hold is None:
+        return ""
+    return UNSURE if hold.damaged else HELD
 
 
 def _holds_of(holder: str) -> int:
@@ -113,7 +121,7 @@ class SlotCoordinator:
         reattach_grace_s: float = REATTACH_GRACE_S,
         warm_idle_close_s: float = WARM_IDLE_CLOSE_S,
         kept_idle_close_s: float = KEPT_IDLE_CLOSE_S,
-        is_held: Callable[[str], bool] = _profile_held,
+        is_held: Callable[[str], Any] = _profile_held,
         holds_of: Callable[[str], int] = _holds_of,
     ) -> None:
         self.ceiling = max(1, int(ceiling))
@@ -270,7 +278,13 @@ class SlotCoordinator:
             head = None
             for jid in self._order():
                 w = self._waiters[jid]
-                if self._held(w["profile_id"]):
+                verdict = self._held(w["profile_id"])
+                if verdict == UNSURE:
+                    # A record that cannot be read (damaged, or a passing read error): never started, never
+                    # failed for good — this waiter is skipped and asked about again.
+                    held[jid] = {"reason": "held"}
+                    continue
+                if verdict:
                     # ACL-3173 M5: refused for good, never parked at the head of the queue.
                     self._waiters.pop(jid)
                     self._final[jid] = {"granted": False, "reason": "held", "final": True}
@@ -316,13 +330,17 @@ class SlotCoordinator:
             entry["position"] = pos
         return held
 
-    def _held(self, profile_id: str) -> bool:
+    def _held(self, profile_id: str) -> str:
+        """HELD, UNSURE or "" (a bool from a test double counts as HELD / "")."""
         try:
-            return bool(self._is_held(str(profile_id or "")))
+            got = self._is_held(str(profile_id or ""))
         except Exception:
-            # Fail closed for this profile only: a broken hold check never starts it.
-            log.exception("Could not check the buyer hold of a profile; treating it as held")
-            return True
+            # Fail closed for this profile only: a broken hold check never starts it (and never fails it).
+            log.exception("Could not check the buyer hold of a profile; it waits")
+            return UNSURE
+        if got in (HELD, UNSURE):
+            return got
+        return HELD if got else ""
 
     def _prune_gone(self) -> None:
         now = self._clock()
@@ -356,7 +374,7 @@ class SlotCoordinator:
             if final is not None:
                 return dict(final)
             lease = self._by_job(job_id)
-            if lease is None and self._held(str(profile_id or "")):
+            if lease is None and self._held(str(profile_id or "")) == HELD:
                 self._waiters.pop(job_id, None)
                 return {"granted": False, "reason": "held", "final": True}
             if lease is None:
@@ -404,6 +422,8 @@ class SlotCoordinator:
                 lease = self._by_job(str(job_id))
                 gone = self._leases.pop(lease["lease_id"]) if lease else None
             dropped = self._waiters.pop(str(job_id), None) if job_id else None
+            if job_id:
+                self._final.pop(str(job_id), None)
             self._evaluate()
             return {"released": gone is not None, "dropped_waiter": dropped is not None}
 
@@ -441,7 +461,7 @@ class SlotCoordinator:
             if lease_id in self._gone:
                 # ACL-3173 B3: dropped because the profile went to a buyer; never brought back.
                 return {"ok": False, "gone": self._gone[lease_id][0]}
-            if lease_id not in self._leases and self._held(str(profile_id or job_id)):
+            if lease_id not in self._leases and self._held(str(profile_id or job_id)) == HELD:
                 log.warning("Refused a reattach of a profile that is with a buyer (holder %s)", holder)
                 return {"ok": False, "refused": "held", "close": REATTACH_REFUSED}
             if lease_id not in self._leases and now >= self._grace_until:
