@@ -27,7 +27,7 @@ PROD_VARS = ("ACM_PROD_TOKEN", "ACM_PROD_LIMITED_QA_URL")
 CM_A, CM_A_ID = "Test Manager A", "test.a"
 CM_B, CM_B_ID = "Test Manager B", "cm-0007"
 KNOWN = [CM, CM_A, CM_B, "Other Manager"]
-RID = "123e4567-e89b-12d3-a456-426614174000"
+RID = "550e8400-e29b-41d4-a716-446655440000"
 MAPPING = {"version": 1, "requesters": [{"name": CM_A, "requester_id": CM_A_ID},
                                         {"name": CM_B, "requester_id": CM_B_ID}]}
 
@@ -227,10 +227,11 @@ def test_config_repr_never_shows_the_token(monkeypatch):
 
 # ── A2: PROD sends only X-ACM-PROD-Token; DEV byte for byte ─────────────────────────────────────
 
-#: Recorded from origin/main 9a13e935f (before ACL-3189) with this adapter and these inputs.
+#: Recorded from origin/main 9a13e935f (before ACL-3189) with this adapter and these inputs
+#: (RID is the RFC 4122 example UUID the secret scan accepts; re-recorded in review round 3).
 _DEV_GOLDEN_BODY = (
-    b'{"request_id": "123e4567-e89b-12d3-a456-426614174000", "idempotency_key": '
-    b'"acm-dev:123e4567-e89b-12d3-a456-426614174000", "source_urls": ["https://source.example/landing"], '
+    b'{"request_id": "550e8400-e29b-41d4-a716-446655440000", "idempotency_key": '
+    b'"acm-dev:550e8400-e29b-41d4-a716-446655440000", "source_urls": ["https://source.example/landing"], '
     b'"target_domain": "domain.com", "country": "Mexico", "facebook_account": null, "requester_id": "dan.dicker"}')
 _DEV_GOLDEN_HEADERS = {
     "User-Agent": requests.utils.default_user_agent(), "Accept-Encoding": "gzip, deflate",
