@@ -423,6 +423,18 @@ def test_page_placement_helper_matches_the_creator_groups(page):
             assert (not feed or not vert) is one_group, c
 
 
+def test_page_placement_auto_helper_matches_the_creator(page):
+    """ACL-3047: `placement_auto` only for Advantage+; empty / broken = the legacy full manual list."""
+    from src.fb_api import creator as cr
+
+    cases = [("", False), ("not json", False), (json.dumps({"mode": "advantage_plus"}), True),
+             (json.dumps({"mode": "manual", "facebook_positions": ["feed"], "instagram_positions": []}), False)]
+    got = page.evaluate("rs => rs.map(r => cbPlacementAuto(r))", [r for r, _ in cases])
+    assert got == [o for _r, o in cases]
+    assert not cr.placement_targeting({"mode": "advantage_plus"})
+    assert cr.placement_targeting(None), "no selection is the legacy full list, not Advantage+"
+
+
 def test_ad_2_name_and_form_ignore_its_hidden_own_headlines(page):
     """Review (silent-failure-hunter, 2026-12-06): a duplicated Ad 2 without a primary text must not take its
     hidden headline for the ad name, and must not send it."""

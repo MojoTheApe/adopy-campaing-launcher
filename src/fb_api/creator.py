@@ -1015,7 +1015,10 @@ def _drop_unused_pair_file(ad: AdPlan, placements: dict | None, warnings: list[s
     if not ad.vertical_path or not ad.path:
         return False
     i = ad.index
-    if not placement_targeting(placements):
+    targets = placement_targeting(placements)
+    if targets and not targets.get("publisher_platforms"):
+        return False            # ручной выбор без площадок - уже отказ `_plan_placements`, заметка была бы ложной
+    if not targets:
         ad.vertical_path = ad.vertical_kind = ""
         warnings.append(MSG_PAIR_ADVANTAGE.format(i=i))
         return True

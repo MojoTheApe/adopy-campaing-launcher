@@ -70,6 +70,12 @@ def test_unreadable_vertical_size_publishes_with_a_note(tmp_path):
     assert out.error == "", out.error
     assert any("cannot be read" in w for w in out.warnings), out.warnings
     assert len(_uploads(meta)) == 2
+    from tests.test_acl1819_preflight import _audit
+
+    d2 = _ad_with(_sub(tmp_path, "audit"))
+    Path(d2.ad_sets[0].ads[0].vertical_path).write_bytes(b"not an image at all")
+    row = {v["rule"]: v for v in _audit(FakeMeta(), d2).audit}["vertical_ratio"]
+    assert row["status"] == "warning" and "cannot be read" in row["detail"], row
 
 
 def test_audit_ratio_row_is_a_warning(tmp_path):
@@ -153,6 +159,64 @@ def test_feed_only_two_files_drop_the_vertical(tmp_path):
     assert cr.MSG_PAIR_FEED_ONLY.format(i=1) in plan.warnings
 
 
+def test_feed_only_two_files_publish_one_file(tmp_path):
+    meta = FakeMeta()
+    d = _ad_with(tmp_path)
+    d.ad_sets[0].placements = dict(FEED_ONLY)
+    out, _ = _run(meta, d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    cre = _creative(meta)
+    assert "asset_feed_spec" not in cre and "object_story_spec" in cre
+    assert len(_uploads(meta)) == 1
+
+
+def _two_ads_with_pairs(tmp_path, placements):
+    from tests.test_acl1761_api_create import _draft
+
+    d = _draft(tmp_path, ads=2)
+    d.ad_sets[0].placements = dict(placements)
+    for n, ad in enumerate(d.ad_sets[0].ads):
+        Path(ad.creative_path).write_bytes(png(1080, 1080, salt=f"main{n}"))
+        v = tmp_path / f"{1000 + n}_story.png"
+        v.write_bytes(png(1080, 1920, salt=f"vert{n}"))
+        ad.vertical_filename, ad.vertical_path = v.name, str(v)
+        ad.text_variants = [{"name": f"T{n}{i}", "body": f"Body {n} {i}", "headline": f"Head {n} {i}",
+                             "description": f"Desc {n} {i}"} for i in range(2, 4)]
+    return d
+
+
+def test_advantage_two_files_several_texts_two_ads_go_one_file_labelled(tmp_path):
+    """Review Focus 1 for a 2+ ad set: the drop runs before `_plan_one_file_labelled` (ACL-3080 Q3)."""
+    plan = cr.plan_from_draft(_two_ads_with_pairs(tmp_path, ADVANTAGE))
+    st = plan.ad_sets[0]
+    assert [a.vertical_path for a in st.ads] == ["", ""] and all(a.one_file_labelled for a in st.ads)
+    assert not st.dynamic
+    assert [cr.MSG_PAIR_ADVANTAGE.format(i=i) in plan.warnings for i in (1, 2)] == [True, True]
+    meta = FakeMeta()
+    out, _ = _run(meta, _two_ads_with_pairs(_sub(tmp_path, "run"), ADVANTAGE))
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    ad_set = next(o for o in meta.objects.values() if o["_kind"] == "adset")
+    assert "is_dynamic_creative" not in ad_set
+    assert len(_uploads(meta)) == 2, "one file per ad"
+    for cre in (o for o in meta.objects.values() if o["_kind"] == "creative"):
+        fs = cre["asset_feed_spec"]
+        assert len(fs["images"]) == 1
+        assert len(fs["images"][0]["adlabels"]) == 2, "both rule labels on the one file (ACL-3080 Q3)"
+
+
+def test_feed_only_two_files_several_texts_two_ads_publish_first_texts(tmp_path):
+    plan = cr.plan_from_draft(_two_ads_with_pairs(tmp_path, FEED_ONLY))
+    for a in plan.ad_sets[0].ads:
+        assert a.vertical_path == "" and len(a.bodies) == 1 and not a.one_file_labelled
+        assert cr.MSG_PAIR_FEED_ONLY.format(i=a.index) in plan.warnings
+        assert cr.MSG_ONE_GROUP_FIRST_TEXTS.format(i=a.index) in plan.warnings
+    meta = FakeMeta()
+    out, _ = _run(meta, _two_ads_with_pairs(_sub(tmp_path, "run"), FEED_ONLY))
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    assert len(_uploads(meta)) == 2
+    assert all("asset_feed_spec" not in o for o in meta.objects.values() if o["_kind"] == "creative")
+
+
 def test_stories_only_uses_the_vertical_as_the_only_file(tmp_path):
     d = _ad_with(tmp_path, main=(1080, 1350))
     vertical = d.ad_sets[0].ads[0].vertical_path
@@ -192,6 +256,22 @@ def test_both_groups_keep_both_files(tmp_path):
     assert ad.vertical_path and ad.vertical_kind == "image"
     assert not any(m.format(i=1) in plan.warnings
                    for m in (cr.MSG_PAIR_ADVANTAGE, cr.MSG_PAIR_FEED_ONLY, cr.MSG_PAIR_STORIES_ONLY))
+
+
+def test_manual_without_positions_adds_no_false_pair_note(tmp_path):
+    """No position at all is refused by `_plan_placements`; no 'only Stories / Reels' note next to it."""
+    d = _ad_with(tmp_path)
+    d.ad_sets[0].placements = {"mode": "manual", "facebook_positions": [], "instagram_positions": []}
+    with pytest.raises(cr.PlanError) as err:
+        cr.plan_from_draft(d)
+    assert "Placement selection is invalid" in str(err.value)
+    plan_ad = cr.AdPlan(index=1, name="a", kind="image", path="m.png", title="", body="", description="",
+                        form_id="", cta="LEARN_MORE")
+    plan_ad.vertical_path, plan_ad.vertical_kind = "v.png", "image"
+    notes: list[str] = []
+    assert cr._drop_unused_pair_file(plan_ad, {"mode": "manual", "facebook_positions": [],
+                                               "instagram_positions": []}, notes) is False
+    assert notes == [] and plan_ad.path == "m.png" and plan_ad.vertical_path == "v.png"
 
 
 def test_legacy_placements_keep_both_files(tmp_path):
@@ -246,11 +326,20 @@ def test_server_mirror_reads_the_effective_vertical(st, status):
     assert _status(_form_inp(**st), "feed_texts") == status
 
 
+@pytest.mark.parametrize("st,status", [({"placement_auto": True}, "ok"), ({}, "warning")])
+def test_stories_first_note_reads_the_effective_vertical(st, status):
+    """A one-ad Website set with several texts: only a really sent vertical file makes a labelled feed."""
+    inp = _form_inp(destination="website", **st)
+    inp["ad_sets"][0]["ads"][0]["headline"] = "Head"
+    assert _status(inp, "texts_stories_first") == status
+
+
 def test_page_and_server_agree_on_dropped_vertical():
     from tests.test_acl1819_preflight import _harness
 
     fixtures = {"auto": _form_inp(placement_auto=True), "one": _form_inp(placement_one_group=True),
-                "both": _form_inp(), "web_auto": _form_inp(placement_auto=True, destination="website")}
+                "both": _form_inp(), "web_auto": _form_inp(placement_auto=True, destination="website"),
+                "web_both": _form_inp(destination="website")}
     js = _harness("--evaluate", fixtures)
     for name, inp in fixtures.items():
         assert js[name] == pf.evaluate_client(inp), name
