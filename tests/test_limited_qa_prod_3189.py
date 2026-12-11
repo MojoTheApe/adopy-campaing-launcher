@@ -257,7 +257,7 @@ def test_dev_request_unchanged_byte_for_byte(monkeypatch):
 
 
 def test_dev_session_arguments_unchanged(monkeypatch):
-    """No new keyword (such as allow_redirects) reaches the DEV session call."""
+    """The DEV session call keeps its arguments; ACL-3204 adds only ``allow_redirects=False`` (as PROD)."""
     from tests.test_limited_qa import FakeSession
 
     enable(monkeypatch)
@@ -266,9 +266,10 @@ def test_dev_session_arguments_unchanged(monkeypatch):
     client.submit(limited_qa.normalize_submission(submission(), request_id=RID))
     client.status(RID)
     assert [(m, u, sorted(k)) for m, u, k in fake.calls] == [
-        ("POST", DEV_URL, ["headers", "json", "timeout"]),
-        ("GET", DEV_URL + "-status", ["headers", "params", "timeout"])]
+        ("POST", DEV_URL, ["allow_redirects", "headers", "json", "timeout"]),
+        ("GET", DEV_URL + "-status", ["allow_redirects", "headers", "params", "timeout"])]
     assert fake.calls[0][2]["timeout"] == (3.05, 35) and fake.calls[1][2]["timeout"] == (3.05, 20)
+    assert fake.calls[0][2]["allow_redirects"] is False and fake.calls[1][2]["allow_redirects"] is False
 
 
 def test_prod_headers_are_exact(monkeypatch):
