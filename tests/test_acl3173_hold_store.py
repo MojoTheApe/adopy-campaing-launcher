@@ -287,3 +287,16 @@ def test_sweep_goes_on_when_one_file_cannot_be_deleted(clock, monkeypatch):
     monkeypatch.setattr(type(stuck), "unlink", unlink)
     assert [h.account for h in bh.sweep()] == ["Account B"]
     assert stuck.exists() and not bh._path(PID2).exists()
+
+
+def test_sweep_rechecks_the_expiry_under_the_lease(clock, monkeypatch):
+    """The first look says expired; under the lease the same hold is no longer expired: it stays."""
+    take()
+    calls = []
+
+    def expired(self, at=None):
+        calls.append(1)
+        return len(calls) == 1
+
+    monkeypatch.setattr(bh.Hold, "expired", expired)
+    assert bh.sweep() == [] and bh._path(PID).exists() and len(calls) >= 2
