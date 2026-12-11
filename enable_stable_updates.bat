@@ -10,7 +10,7 @@ if not exist "%PY%" (
     exit /b 1
 )
 
-git fetch --quiet origin main --tags
+call :git_fetch_no_prompt
 if errorlevel 1 (
     echo ERROR: could not fetch the promoted channel origin/main.
     pause
@@ -32,3 +32,28 @@ echo Stable updates enabled for origin/main.
 echo Disable by deleting: %LOCALAPPDATA%\ACL\auto_update
 pause
 exit /b 0
+
+REM The project repository is private: on a machine without a stored GitHub
+REM login the fetch is refused. It must fail at once, never open a login window
+REM or wait on the console (ACL-3211, same rules as scripts\acl_update_gate.py
+REM and the dashboard's release badge). setlocal keeps these settings off the
+REM rest of the launcher: GIT_TERMINAL_PROMPT=0 closes the console prompt,
+REM GCM_INTERACTIVE keeps Git Credential Manager to stored logins, the askpass
+REM programs are dropped and core.askPass emptied, and ssh runs in BatchMode.
+REM The user's own ssh command is kept, picked the way git picks it
+REM (GIT_SSH_COMMAND, then core.sshCommand); a bare GIT_SSH (plink) is left
+REM alone. Delayed expansion keeps & | < > in an ssh command from being parsed.
+:git_fetch_no_prompt
+setlocal
+set "GIT_ASKPASS="
+set "SSH_ASKPASS="
+set "GIT_TERMINAL_PROMPT=0"
+set "GCM_INTERACTIVE=never"
+set "SSH_CMD="
+for /f "delims=" %%c in ('git config --get core.sshCommand 2^>nul') do set "SSH_CMD=%%c"
+setlocal EnableDelayedExpansion
+if defined GIT_SSH_COMMAND set "SSH_CMD=!GIT_SSH_COMMAND!"
+if not defined SSH_CMD if not defined GIT_SSH set "SSH_CMD=ssh"
+if defined SSH_CMD set "GIT_SSH_COMMAND=!SSH_CMD! -o BatchMode=yes"
+git -c core.askPass= fetch --quiet origin main --tags
+exit /b !errorlevel!
