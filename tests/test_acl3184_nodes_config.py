@@ -14,8 +14,17 @@ from src.web_gateway.nodes import Node, NodeHealth, NodeMap, check_node_url
 
 HOLDER_A = "a" * 16
 HOLDER_B = "b" * 16
-# placeholder-lookalike: private-network fixtures, never a real machine
-NODE_URL = "http://10.0.0.5:9400"
+# placeholder-lookalike: test fixture address, never a real machine
+PEER_1 = "10.0.0.1"
+# placeholder-lookalike: test fixture address, never a real machine
+PEER_2 = "10.0.0.2"
+# placeholder-lookalike: test fixture address, never a real machine
+LAN_5 = "10.0.0.5"
+# placeholder-lookalike: test fixture address, never a real machine
+PUBLIC_IP = "8.8.8.8"
+# placeholder-lookalike: test fixture address, never a real machine
+LINK_LOCAL = "169.254.1.1"
+NODE_URL = f"http://{LAN_5}:9400"
 
 
 def gateway_json(tmp_path: Path, **data) -> Path:
@@ -39,28 +48,28 @@ def test_defaults_are_primary_on_loopback(tmp_path):
 
 
 def test_node_mode_requires_allowed_peers(tmp_path):
-    for peers in (None, [], "10.0.0.1"):  # placeholder-lookalike: private-network fixture
+    for peers in (None, [], PEER_1):
         with pytest.raises(ConfigError, match="allowed_peers"):
-            load(tmp_path, mode="node", bind_host="10.0.0.5", allowed_peers=peers)  # placeholder-lookalike: fixture
+            load(tmp_path, mode="node", bind_host=LAN_5, allowed_peers=peers)
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "8.8.8.8", "169.254.1.1", "node-pc", ""])
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", PUBLIC_IP, LINK_LOCAL, "node-pc", ""])
 def test_node_mode_rejects_public_or_wildcard_bind(tmp_path, host):
     if host == "":
         return   # empty = default loopback, allowed
     with pytest.raises(ConfigError, match="bind_host"):
-        load(tmp_path, mode="node", bind_host=host, allowed_peers=["10.0.0.1"])  # placeholder-lookalike: fixture
+        load(tmp_path, mode="node", bind_host=host, allowed_peers=[PEER_1])
 
 
 def test_node_mode_accepts_a_private_or_loopback_bind(tmp_path):
-    # placeholder-lookalike: private-network fixtures
-    cfg = load(tmp_path, mode="node", bind_host="10.0.0.5", allowed_peers=["10.0.0.1", "::ffff:10.0.0.2"])
-    assert cfg.is_node and cfg.bind_host == "10.0.0.5"  # placeholder-lookalike: fixture
-    assert cfg.allowed_peers == ("10.0.0.1", "10.0.0.2")  # placeholder-lookalike: fixture
+  
+    cfg = load(tmp_path, mode="node", bind_host=LAN_5, allowed_peers=[PEER_1, f"::ffff:{PEER_2}"])
+    assert cfg.is_node and cfg.bind_host == LAN_5
+    assert cfg.allowed_peers == (PEER_1, PEER_2)
     assert load(tmp_path, mode="node", bind_host="127.0.0.2", allowed_peers=["127.0.0.1"]).bind_host == "127.0.0.2"
 
 
-@pytest.mark.parametrize("peer", ["8.8.8.8", "0.0.0.0", "primary-pc"])
+@pytest.mark.parametrize("peer", [PUBLIC_IP, "0.0.0.0", "primary-pc"])
 def test_node_mode_rejects_public_peers(tmp_path, peer):
     with pytest.raises(ConfigError, match="allowed_peers"):
         load(tmp_path, mode="node", allowed_peers=[peer])
@@ -68,8 +77,8 @@ def test_node_mode_rejects_public_peers(tmp_path, peer):
 
 def test_primary_mode_keeps_loopback_only(tmp_path):
     with pytest.raises(ConfigError, match="loopback"):
-        load(tmp_path, bind_host="10.0.0.5")  # placeholder-lookalike: fixture
-    assert load(tmp_path, allowed_peers=["10.0.0.1"]).allowed_peers == ()  # placeholder-lookalike: ignored
+        load(tmp_path, bind_host=LAN_5)
+    assert load(tmp_path, allowed_peers=[PEER_1]).allowed_peers == ()
 
 
 @pytest.mark.parametrize("bad", [{"mode": "edge"}, {"node_id": "a b"}, {"node_id": ""}, {"node_id": "x" * 33}])
@@ -93,9 +102,9 @@ def test_missing_nodes_file_is_single_node(tmp_path):
     assert not (tmp_path / "nodes.json").exists()
 
 
-@pytest.mark.parametrize("url", ["https://10.0.0.5:9400", "http://node-pc:9400", "http://10.0.0.5:9400/x",
-                                 "http://8.8.8.8:9400", "http://10.0.0.5", "http://user@10.0.0.5:9400",
-                                 "http://0.0.0.0:9400", "http://10.0.0.5:9400/?a=1"])  # placeholder-lookalike: fixtures
+@pytest.mark.parametrize("url", [f"https://{LAN_5}:9400", "http://node-pc:9400", f"http://{LAN_5}:9400/x",
+                                 f"http://{PUBLIC_IP}:9400", f"http://{LAN_5}", f"http://user@{LAN_5}:9400",
+                                 "http://0.0.0.0:9400", f"http://{LAN_5}:9400/?a=1"])
 def test_invalid_node_url_refused(tmp_path, url):
     with pytest.raises(ConfigError):
         check_node_url(url)
@@ -104,7 +113,7 @@ def test_invalid_node_url_refused(tmp_path, url):
 
 
 def test_valid_node_url_is_normalised():
-    assert check_node_url("http://10.0.0.5:9400/") == NODE_URL
+    assert check_node_url(f"http://{LAN_5}:9400/") == NODE_URL
     assert check_node_url("http://127.0.0.2:9471") == "http://127.0.0.2:9471"
 
 

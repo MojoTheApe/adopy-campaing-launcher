@@ -106,8 +106,66 @@ the owner's Windows session logged on and unlocked.
   all processes, the owner's included. Scheduled account auto-refresh is off in web processes;
   refresh is on demand.
 
+## Several computers (ACL-3184)
+
+One public address, several computers ("nodes"). The **primary** runs Cloudflare Tunnel and the
+gateway as above. A **node** is a second computer on the same local network that runs the same web
+install and the same gateway in node mode. Every employee is pinned to one node: their workspace,
+drafts, history and profile slots stay on that computer. Nothing moves on its own.
+
+Node `gateway.json` (on the second computer), in addition to the Access values above:
+
+```json
+{
+  "mode": "node",
+  "node_id": "<node-id>",
+  "bind_host": "<node-lan-ip>",
+  "allowed_peers": ["<primary-lan-ip>"],
+  "public_host": "<public-host>"
+}
+```
+
+* `bind_host` must be a private (local network) address, never `0.0.0.0`. The slot coordinator
+  stays on `127.0.0.1:9450`; only the gateway port faces the network.
+* The node answers only `allowed_peers`, on every path, `/health` included. It checks the Access
+  JWT of every request itself, so a request without a valid sign-in is refused even from the primary.
+* Windows firewall on the node: allow inbound TCP 9400 only from `<primary-lan-ip>`.
+* The node needs its own Multilogin + launcher under the same team account, its own
+  `<web-root>\shared\.env` (the same team settings), and the same build version as the primary.
+* Autostart is the same task: `acl_web_task.ps1 install` (the mode comes from `gateway.json`).
+* `public_host` is the primary's public address: the node checks the browser's Origin against it.
+* Plain HTTP on the local network, protected by the firewall rule and `allowed_peers`. TLS between
+  computers is a separate task.
+
+Primary `<web-root>\gateway\nodes.json`:
+
+```json
+{
+  "nodes": [
+    {"id": "local", "label": "Main server", "url": "local", "enabled": true},
+    {"id": "<node-id>", "label": "<label>", "url": "http://<node-lan-ip>:9400", "enabled": true}
+  ],
+  "default_policy": "most_free_slots"
+}
+```
+
+* No file, or only this computer in it: one computer, exactly as before.
+* A new employee goes to the enabled, reachable node with the most free profile slots
+  (`"fixed:<node-id>"` sends every new employee to that node). Employees who already have a
+  folder on the primary are pinned to it when the file is first read.
+* A node that is down gives its employees a 503 page: "Your workspace server (<label>) is not
+  available right now. ..." Nothing is moved or started elsewhere.
+* The file keeps `sha256(email)[:16]` per employee, never an email.
+
+Admin page: `https://<public-host>/_gateway/admin/nodes/page` (Hub role admin). It lists the
+nodes (up/down, free slots, version, pinned employees), disables a node for new employees (pinned
+ones stay), and moves an idle employee to another node. A move is refused while the employee has a
+running or queued job or a review/problem window open on the old node, and when the old node is
+down. After a move the old node stops that employee's workspace. Drafts and history stay on the
+old server.
+
 ## Out of scope here
 
-Admin-only routes and web-mode refusals of PC-browser sign-in flows (ACL-3183), multi-node
-(ACL-3184), the rollout itself (ACL-3168). Anyone who can read the gateway's process memory on the
+Admin-only routes and web-mode refusals of PC-browser sign-in flows (ACL-3183), the rollout
+itself (ACL-3168), holds across computers (ACL-3213). Anyone who can read the gateway's process memory on the
 PC (an administrator of the Windows user) controls the PC anyway.

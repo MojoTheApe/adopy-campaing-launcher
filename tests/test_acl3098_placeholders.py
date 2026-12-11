@@ -24,6 +24,9 @@ NEW_FILES = [
     ROOT / "packaging" / "windows" / "acl_web_task.ps1",  # linux-ok: a file name as data
     ROOT / "docs" / "system" / "changelog.d" / "ACL-3098.md",
     *sorted(p for p in (ROOT / "tests").glob("test_acl3098_*.py") if p.name != Path(__file__).name),
+    # ACL-3184: multi-node
+    *sorted((ROOT / "tests").glob("test_acl3184_*.py")),
+    ROOT / "docs" / "system" / "changelog.d" / "ACL-3184.md",
 ]
 #: Уже существующие файлы, которые меняет ACL-3098: проверяются целиком.
 TOUCHED_FILES = [ROOT / rel for rel in (

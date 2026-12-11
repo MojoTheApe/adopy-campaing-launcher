@@ -29,7 +29,8 @@ USER_A, USER_B = "user.a@example.com", "user.b@example.com"
 ADMIN = "admin.a@example.com"
 # placeholder-lookalike: private-network fixtures, never a real machine
 PRIMARY_IP, OTHER_IP = "10.0.0.1", "10.0.0.9"
-NODE_HOST = "10.0.0.5:9400"  # placeholder-lookalike: fixture
+# placeholder-lookalike: private-network fixture
+NODE_HOST = "10.0.0.5:9400"
 NODE_URL = f"http://{NODE_HOST}"
 NODE_LABEL = "Second server"
 
