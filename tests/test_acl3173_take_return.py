@@ -283,3 +283,103 @@ def test_mark_taken_sets_notice_once_per_job(rig):
     pj._mark_taken("k")
     assert pj._jobs["k"]["profile_closed"] is True
     pj._mark_taken("missing")
+
+
+# ── review gaps (pr-test-analyzer) ──
+
+@pytest.mark.parametrize("answer,gone", [("stopped", True), ("running", False), (None, False), (OSError, False)])
+def test_profile_gone_probe_real_mapping(monkeypatch, answer, gone):
+    from src.fb_api import warm
+
+    asked = []
+
+    def state(pid, instance):
+        asked.append((pid, instance))
+        if answer is OSError:
+            raise OSError("launcher down")
+        return answer
+
+    monkeypatch.setattr(warm, "_default_lock_state", state)
+    entry = SimpleNamespace(profile_id=PID, multilogin_instance="B")
+    assert pj._profile_gone_on_server(entry) is gone and asked == [(PID, "B")]
+    asked.clear()
+    pj._profile_gone_on_server(SimpleNamespace(profile_id=PID, multilogin_instance=""))
+    assert asked == [(PID, "A")]
+
+
+def test_problem_marker_survives_child_restart(rig, monkeypatch):
+    monkeypatch.setattr(pj._slots, "release", lambda job_id: None)
+    pj._jobs["kept-1"] = {"account_label": "Acc", "status": "done", "kept_kind": "problem", "profile_closed": False,
+                          "profile_problem": {"kind": "checkpoint", "reason": "Meta asked to confirm"},
+                          "step": "Ad set 2", "done": 1, "total": 3, "errors": [], "creative_notices": []}
+    assert take(job_id="kept-1")[0] == 200
+    code = ("import json,sys; from pathlib import Path; from src.fb_ads_rpa import profile_lease as pl; "
+            "pl._lease_root=lambda: Path(sys.argv[1]); from src.web import buyer_holds as bh; "
+            "print(json.dumps(bh.get(sys.argv[2]).public()))")
+    out = subprocess.run([sys.executable, "-c", code, str(profile_lease._lease_root()), PID],
+                         capture_output=True, text=True, timeout=60, cwd=".")
+    assert out.returncode == 0, out.stderr
+    problem = json.loads(out.stdout)["problem"]
+    assert problem["problem_reason"] == "Meta asked to confirm" and problem["step"] == "Ad set 2"
+    assert (problem["done"], problem["total"], problem["job_id"]) == (1, 3, "kept-1")
+
+
+def test_another_process_holding_the_lease_makes_the_take_busy(rig):
+    code = ("import sys; from pathlib import Path; from src.fb_ads_rpa import profile_lease as pl; "
+            "pl._lease_root=lambda: Path(sys.argv[1]); lease=pl.profile_lock(sys.argv[2]); lease.acquire(); "
+            "print('ready', flush=True); sys.stdin.readline()")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(profile_lease._lease_root()), PID],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=".")
+    try:
+        assert proc.stdout.readline().strip() == "ready"
+        status, body = take()
+        assert (status, body["code"]) == (409, "busy") and rig.calls == [] and bh.get(PID) is None
+    finally:
+        proc.communicate("\n", timeout=30)
+
+
+def test_return_answers_busy_while_the_lease_is_used(rig):
+    take()
+    got, done = threading.Event(), threading.Event()
+
+    def hold_lease():
+        with bh.bypass(), profile_lease.profile_lock(PID):
+            got.set()
+            done.wait(5)
+
+    t = threading.Thread(target=hold_lease)
+    t.start()
+    got.wait(5)
+    try:
+        assert pj.return_hold(PID, email=BUYER)[0] == 409 and bh.get(PID) is not None
+    finally:
+        done.set()
+        t.join(5)
+
+
+def test_the_real_queue_marks_a_dropped_kept_job_taken(rig):
+    slots = pj._make_slots(None)
+    pj._jobs["k2"] = {"account_label": "Acc", "status": "done", "kept_kind": "review", "profile_closed": False,
+                      "errors": [], "creative_notices": []}
+    slots._on_gone("k2", "taken")
+    assert pj._jobs["k2"]["profile_closed"] is True
+
+
+def test_idle_close_of_a_taken_account_counts_as_closed(rig):
+    take()
+    res = pj._stop_idle_profile("Acc", PID, busy_msg="busy")
+    assert res == {"ok": True, "held": True}
+
+
+def test_taken_notice_once_even_when_take_and_gone_both_mark(rig):
+    pj._jobs["k3"] = {"account_label": "Acc", "status": "done", "kept_kind": "review", "profile_closed": False,
+                      "errors": [], "creative_notices": []}
+    pj._mark_taken("k3")
+    pj._mark_taken("k3")
+    assert pj._jobs["k3"]["creative_notices"].count(pj.TAKEN_NOTICE) == 1
+
+
+def test_dolphin_account_refused_plainly(rig, monkeypatch):
+    monkeypatch.setattr(pj, "profile_key_for", lambda label: "dolphin:42")
+    status, body = take()
+    assert (status, body["code"]) == (409, "unsupported") and rig.calls == []

@@ -108,7 +108,9 @@ async def all_holds(request: Request) -> JSONResponse:
     if refused:
         return refused
     holds = await asyncio.to_thread(buyer_holds.active)
-    return JSONResponse({"holds": [{**h.public(), "profile_key": h.profile_key} for h in holds]})
+    problem = await asyncio.to_thread(buyer_holds.store_problem)
+    return JSONResponse({"holds": [{**h.public(), "profile_key": h.profile_key, "hold_id": h.file_id} for h in holds],
+                         "problem": problem})
 
 
 @router.post("/api/buyer-holds/return-any")
@@ -119,8 +121,16 @@ async def return_any(request: Request) -> JSONResponse:
     from src.fb_ads_rpa.profile_lease import ProfileLeaseError, physical_profile_key
     from src.web import publish_jobs
 
+    body = await _body(request)
+    if body.get("hold_id") and not body.get("profile_key"):
+        # A damaged hold has no readable profile key: the admin removes it by its id from the list.
+        done = await asyncio.to_thread(buyer_holds.delete_damaged, str(body.get("hold_id")))
+        if not done:
+            return JSONResponse({"ok": False, "code": "bad_request",
+                                 "error": "Only a damaged hold is removed by its id."}, status_code=400)
+        return JSONResponse({"ok": True, "held": False})
     try:
-        key = physical_profile_key(str((await _body(request)).get("profile_key") or ""))
+        key = physical_profile_key(str(body.get("profile_key") or ""))
     except ProfileLeaseError:
         return JSONResponse({"ok": False, "code": "bad_request", "error": "Unknown profile."}, status_code=400)
     status, out = await asyncio.to_thread(publish_jobs.return_hold, key, email=web_child.web_user(),

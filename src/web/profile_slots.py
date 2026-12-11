@@ -1574,7 +1574,8 @@ class RemoteSlots:
             hold = buyer_holds.held_profile_id(profile)
             if hold is not None:
                 raise buyer_holds.ProfileHeld(hold)
-            raise ProfileLeaseError("This account is with a buyer on their own PC; the server will not open it.")
+            raise ProfileLeaseError("This account was with a buyer on their own PC when the job asked for it. "
+                                    "Start the job again once it is back on the server.")
         if ans.get("granted") is True and ans.get("lease_id"):
             with self._lock:
                 self._leases[str(ans["lease_id"])] = {"job_id": job_id, "profile_id": profile, "account": account,

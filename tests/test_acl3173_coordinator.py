@@ -201,3 +201,53 @@ def test_new_slot_routes_keep_the_token_rule():
     assert t("/slots/drop-profile", {"profile_id": PID})[0] == 403
     ok = Transport(c)
     assert ok("/slots/profile", {})[0] == 400 and ok("/slots/drop-profile", {})[0] == 400
+
+
+# ── review fixes (silent-failure-hunter) ──
+
+def test_reattach_gone_through_the_server_is_200_and_the_child_forgets(monkeypatch):
+    c, clock = coordinator()
+    t = Transport(c)
+    rem = remote(t)
+    gone = []
+    rem.on_gone = lambda lid, why: gone.append(why)
+    lid = warm_lease(c)
+    rem._leases[lid] = {"job_id": "j1", "profile_id": PID, "account": "", "state": "warm", "kind": KEPT_REVIEW,
+                        "held": False}
+    c.drop_profile(PID)
+    assert t("/slots/reattach", {"lease_id": lid, "holder": "A", "job_id": "j1", "profile_id": PID}) == (
+        200, {"ok": False, "gone": "taken"})
+    monkeypatch.setattr(c, "heartbeat", lambda lease_id: {"ok": False, "unknown": True})   # lost "gone" reply
+    rem.heartbeat_once()
+    assert gone == ["taken"] and rem._leases == {}
+
+
+def test_damaged_hold_record_keeps_the_waiter_waiting_not_failed():
+    c, _ = coordinator()
+    bh.root().mkdir(parents=True, exist_ok=True)
+    bh._path(PID).write_text("{broken", encoding="utf-8")
+    first = c.acquire(holder="A", job_id="w", profile_id=PID)
+    assert first == {"granted": False, "reason": "held", "position": 1}
+    with bh.bypass():
+        bh._path(PID).unlink()
+    assert granted(c.acquire(holder="A", job_id="w", profile_id=PID))
+
+
+def test_a_broken_hold_check_makes_the_waiter_wait():
+    def broken(pid):
+        raise OSError("sharing violation")
+
+    c, _ = coordinator(is_held=broken)
+    ans = c.acquire(holder="A", job_id="x", profile_id=PID)
+    assert ans["granted"] is False and "final" not in ans
+
+
+def test_final_answers_are_dropped_on_release():
+    c, _ = coordinator(ceiling=1, per_holder=1)
+    busy = c.acquire(holder="A", job_id="j0", profile_id=PID2)
+    c.acquire(holder="A", job_id="held-job", profile_id=PID)
+    put_hold()
+    c.release(busy["lease_id"])
+    assert "held-job" in c._final
+    c.release(job_id="held-job")
+    assert c._final == {}

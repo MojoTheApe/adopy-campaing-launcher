@@ -76,6 +76,8 @@ class Hold:
     profile: dict = field(default_factory=dict)
     #: True when the file exists but could not be understood (fail closed).
     damaged: bool = False
+    #: The file name stem (sha256 of the key): how an admin returns a damaged hold whose key is unknown.
+    file_id: str = field(default="", compare=False)
 
     @property
     def name(self) -> str:
@@ -108,6 +110,7 @@ class Hold:
     def to_json(self) -> dict:
         data = asdict(self)
         data.pop("damaged")
+        data.pop("file_id")
         return {"v": VERSION, **data}
 
     def public(self) -> dict:
@@ -154,8 +157,9 @@ def _path(key: str) -> Path:
     return root() / (hashlib.sha256(key.encode("ascii")).hexdigest() + ".json")
 
 
-def _damaged(key: str) -> Hold:
-    return Hold(profile_key=key, account="", by_email="", by_role="", taken_at="", expires_at="", damaged=True)
+def _damaged(key: str, path: Path | None = None) -> Hold:
+    return Hold(profile_key=key, account="", by_email="", by_role="", taken_at="", expires_at="", damaged=True,
+                file_id=path.stem if path is not None else "")
 
 
 def _read(path: Path, key: str | None) -> Hold | None:
@@ -166,7 +170,7 @@ def _read(path: Path, key: str | None) -> Hold | None:
         return None
     except OSError:
         log.warning("Cannot read the buyer hold file %s; treating the profile as held", path.name)
-        return _damaged(key or "")
+        return _damaged(key or "", path)
     try:
         data = json.loads(raw)
         if not isinstance(data, dict) or data.get("v") != VERSION:
@@ -184,7 +188,8 @@ def _read(path: Path, key: str | None) -> Hold | None:
             raise ValueError("profile key mismatch")
     except (ValueError, KeyError, TypeError):
         log.warning("The buyer hold file %s is damaged; treating the profile as held", path.name)
-        return _damaged(key or "")
+        return _damaged(key or "", path)
+    hold.file_id = path.stem
     return hold
 
 
@@ -235,8 +240,20 @@ def new_hold(*, profile_key: str, account: str, email: str, role: str, node_id: 
 def _files() -> list[Path]:
     try:
         return sorted(p for p in root().glob("*.json") if p.is_file())
-    except OSError:
+    except OSError as exc:
+        log.error("Cannot list the buyer holds folder (errno %s)", getattr(exc, "errno", None))
         return []
+
+
+def store_problem() -> str:
+    """Plain text when the holds folder exists but cannot be listed (then every hold read fails closed)."""
+    try:
+        if not root().exists():
+            return ""
+        list(root().glob("*.json"))
+        return ""
+    except OSError as exc:
+        return f"The buyer holds folder cannot be read (errno {getattr(exc, 'errno', None)}). Tell the admin."
 
 
 def active() -> list[Hold]:
@@ -336,6 +353,21 @@ def check_profile_id(profile_id: str, what: str = "", *, provider: str = "multil
     check(key, what)
 
 
+def delete_damaged(file_id: str) -> bool:
+    """Admin: remove a damaged hold whose profile key is unknown (no take or return can rewrite it:
+    both refuse while it is damaged, and the sweeper skips it). False when it is not a damaged hold."""
+    name = str(file_id or "").strip().lower()
+    if len(name) != 64 or any(c not in "0123456789abcdef" for c in name):
+        return False
+    path = root() / (name + ".json")
+    hold = _read(path, None)
+    if hold is None or not hold.damaged:
+        return False
+    path.unlink(missing_ok=True)
+    audit("return", hold=hold, damaged=True)
+    return True
+
+
 def held_profile_id(profile_id: str) -> Hold | None:
     """The hold of a raw profile id without recording a skip (coordinator, UI)."""
     try:
@@ -366,7 +398,12 @@ def sweep() -> list[Hold]:
                 again = _read(path, hold.profile_key)
                 if again is None or again.damaged or again.taken_at != hold.taken_at or not again.expired():
                     continue
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    # One stuck file never stops the round; it is tried again next round.
+                    log.warning("Could not delete an expired buyer hold (errno %s)", getattr(exc, "errno", None))
+                    continue
                 audit("expire", hold=again)
                 gone.append(again)
             finally:

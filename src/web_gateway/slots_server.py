@@ -99,7 +99,9 @@ def create_slots_app(coordinator: SlotCoordinator, token: str) -> FastAPI:
                                    account=str(b.get("account") or ""), state=str(b.get("state") or "running"),
                                    kind=str(b.get("kind") or ""), held=bool(b.get("held")))
         # N1: отказ позднему возврату — ответ по делу (200 с `refused`), а не ошибка запроса.
-        return JSONResponse(ans, status_code=200 if ans.get("ok") or ans.get("refused") else 400)
+        # ACL-3173 B3: "gone" is an answer too (200), so the child forgets the lease instead of retrying.
+        return JSONResponse(ans, status_code=200 if ans.get("ok") or ans.get("refused") or ans.get("gone")
+                            else 400)
 
     @app.post("/slots/drop-profile")
     async def drop_profile(request: Request):

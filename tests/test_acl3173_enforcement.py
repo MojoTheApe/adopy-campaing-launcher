@@ -246,3 +246,47 @@ def test_refresh_tick_skips_a_held_account_quietly(monkeypatch):
     hold()
     assert account_refresh._profile_held("Acc") is True
     assert skips() == []                              # a quiet check, not a refused operation
+
+
+# ── review gaps (pr-test-analyzer) ──
+
+def test_prepare_connection_of_held_account_is_409_held(api):
+    from src.web import warm_api
+
+    h = hold()
+    body, code = warm_api.prepare_connection("Acc")
+    assert code == 409 and body["code"] == "held" and body["error"] == h.message()
+
+
+def test_api_read_session_and_campaign_command_refused_with_the_hold_text(monkeypatch):
+    from src.analysis_agent import account_spend_api as api_read
+
+    h = hold()
+    with pytest.raises(api_read.ApiReadError) as err:
+        with api_read._warm_session("Acc", "act_1", PID, PID, commands=True):
+            pass
+    assert err.value.code == "held" and str(err.value) == h.message()
+    text, code = api_read._failure("Acc", err.value)                 # what a Rules command shows
+    assert code == "held" and "buyer buyer" in text and "busy" not in text
+    assert skips()
+
+
+def test_refresh_execution_slot_is_not_taken_for_a_held_account(monkeypatch):
+    from src.analysis_agent import account_refresh, account_spend
+
+    monkeypatch.setattr(account_spend, "_lock_for", lambda account: profile_lease.profile_lock(PID))
+    monkeypatch.setattr(account_spend, "_profile_key", lambda account, *a, **k: PID)
+    hold()
+    with account_refresh.RefreshQueue._execution_available(None, "Acc") as ok:
+        assert ok is False
+    assert profile_lease.profile_lock(PID).depth == 0
+
+
+def test_remote_held_answer_without_a_hold_file_is_not_called_busy():
+    from src.web.profile_slots import RemoteSlots
+
+    rem = RemoteSlots("http://127.0.0.1:1", "t", "h", start_thread=False,
+                      post=lambda path, body: (202, {"granted": False, "reason": "held", "final": True}))
+    with pytest.raises(ProfileLeaseError) as err:
+        rem.acquire("j", PID)
+    assert "with a buyer" in str(err.value) and "busy" not in str(err.value) and "again" in str(err.value)

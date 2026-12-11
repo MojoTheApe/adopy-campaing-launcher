@@ -74,15 +74,15 @@ today. Each employee's process reads its own `users\<hash>\.env` first, then thi
 One team set of credentials is the default; per-person separation is the Hub assignments plus the
 per-employee folders.
 
-`ACL_HOLD_HOURS=8` (1–72; other values → 8) — how long an account taken with «Открыть у себя» stays
+`ACL_HOLD_HOURS=8` (1–72; other values → 8) — how long an account taken with "Open on my PC" stays
 with the buyer before it returns to the server by itself. See "Account on the buyer's own PC" below.
 
 ## Account on the buyer's own PC (ACL-3173)
 
-«Открыть у себя» on an account (Home, the Pre-flight check header, a kept review/problem window)
+"Open on my PC" on an account (Home, the Pre-flight check header, a kept review/problem window)
 closes its Multilogin profile on the server and holds it for that buyer: no publish, read, warm-up,
 command or start opens it on this machine — the owner's desktop ACL on the same PC included — until
-the buyer presses «Вернуть на сервер» or `ACL_HOLD_HOURS` pass. The buyer opens the same profile in
+the buyer presses "Return to server" or `ACL_HOLD_HOURS` pass. The buyer opens the same profile in
 their own Multilogin (same team account) with the profile ID and folder ID shown after the take.
 
 * The take is refused while a run, a read or a queued job uses the profile, while the server queue

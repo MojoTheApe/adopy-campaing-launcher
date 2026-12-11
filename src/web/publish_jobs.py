@@ -2484,8 +2484,15 @@ def _stop_idle_profile(account_label: str, profile: str, *, busy_msg: str,
     """
     from src.fb_ads_rpa import rpa_publisher as _rp
 
+    from src.web.buyer_holds import ProfileHeld
+
     lease = _publish_serial(profile)
-    if not lease.acquire(blocking=False):
+    try:
+        got = lease.acquire(blocking=False)
+    except ProfileHeld:
+        # ACL-3173: the account is with a buyer — its profile was closed on the server by the take.
+        return {"ok": True, "held": True}
+    if not got:
         return {"ok": False, "code": "busy", "error": busy_msg}
     try:
         try:
@@ -2762,6 +2769,7 @@ TAKE_STILL_RUNNING = ("The profile is still running on the server. Nothing was c
                       "try again, or tell the admin.")
 TAKE_SAVE_FAILED = "The profile was closed on the server, but the hold could not be saved. Try again."
 TAKE_MULTI_NODE = "Taking an account to your PC is not available yet with two servers. Tell the admin."
+TAKE_DOLPHIN = "Taking an account to your PC works with Multilogin profiles only."
 RETURN_NOT_YOURS = "Only the buyer who took this account, or an admin, can return it."
 
 
@@ -2771,7 +2779,7 @@ def _mark_taken(job_id: str) -> None:
         if job_id not in _jobs or _abandoned(job_id):
             return
         _jobs[job_id]["profile_closed"] = True
-    _append_creative_notice(job_id, TAKEN_NOTICE)
+    _append_creative_notice(job_id, TAKEN_NOTICE)       # the notice is added once (take or the coordinator's "gone")
 
 
 def _take_entry(account_label: str) -> Any:
@@ -2858,9 +2866,11 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
         # M2: only accounts in the caller's own (Hub-assigned) map, admins included.
         return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
     try:
-        profile = physical_profile_key(pid)
+        profile = profile_key_for(label)
     except ProfileLeaseError:
         return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
+    if profile.startswith("dolphin:"):
+        return 409, {"ok": False, "code": "unsupported", "error": TAKE_DOLPHIN}
     profile_view = {"account": label, "profile_id": pid, "folder_id": str(entry.folder_id or ""),
                     "workspace": str(entry.multilogin_instance or "")}
     lease = profile_lock(profile)
@@ -2897,7 +2907,10 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
             log_take.warning("Take-over stop of %s failed: %s", label, scrub(str(exc))[:200])
             return 502, {"ok": False, "code": "stop_failed", "error": TAKE_STOP_FAILED}
         finally:
-            _stop_log.record_stop(profile)
+            try:
+                _stop_log.record_stop(profile)
+            except Exception:
+                log_take.exception("Could not record the stop of %s", label)
         if stopped != "closed" or not _profile_gone_on_server(entry):
             return 502, {"ok": False, "code": "stop_failed", "error": TAKE_STILL_RUNNING}
         kept = _kept_job_of(label, profile, job_id)
@@ -2914,9 +2927,10 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
                 log_take.warning("The slot coordinator did not confirm dropping the windows of %s", label)
         except Exception:
             log_take.exception("Could not tell the slot coordinator that %s was taken", label)
-        for jid in {kept} | {jid for jid, j in list(_jobs.items()) if j.get("kept_kind")
-                             and not j.get("profile_closed")
-                             and _same_profile(str(j.get("account_label") or ""), profile)}:
+        with _jobs_lock:
+            kept_here = [(jid, str(j.get("account_label") or "")) for jid, j in _jobs.items()
+                         if j.get("kept_kind") and not j.get("profile_closed")]
+        for jid in {kept} | {jid for jid, other in kept_here if _same_profile(other, profile)}:
             if jid:
                 _slots.release(jid)
                 _mark_taken(jid)

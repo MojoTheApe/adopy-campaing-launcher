@@ -1,5 +1,5 @@
 <script data-acl-buyer-hold>
-/* ACL-3173: «Открыть у себя» / «Вернуть на сервер» — web mode only (this partial is not rendered on the desktop).
+/* ACL-3173: «Открыть у себя» (Open on my PC) / «Вернуть на сервер» (Return to server) — web mode only (this partial is not rendered on the desktop).
    Pages put an empty slot (`aclBuyerHold.slot(account, jobId)` / `slotHtml(...)`) on the Home account panel and row,
    the Pre-flight check header and the panel of a kept review/problem window. This script fills every slot with
    the account's state chip and its button, and after a take shows what the buyer needs to open the profile
@@ -20,7 +20,7 @@
   function chipText(st) {
     if (!st || !st.known) return '';
     if (st.damaged) return 'held (damaged record)';
-    return st.held ? 'у байера ' + st.by + ' до ' + st.until : 'на сервере';
+    return st.held ? 'with buyer ' + st.by + ' until ' + st.until : 'on the server';
   }
 
   function slotHtml(account, jobId) {
@@ -71,10 +71,10 @@
     if (!st || !st.known) { el.innerHTML = ''; return; }
     var job = el.getAttribute('data-bh-job') || '';
     var button = st.held
-      ? (st.mine ? '<button type="button" class="acl-bh-btn" data-bh-act="return">Вернуть на сервер</button>'
+      ? (st.mine ? '<button type="button" class="acl-bh-btn" data-bh-act="return">Return to server</button>'
           + ' <button type="button" class="acl-bh-btn acl-bh-quiet" data-bh-act="details">'
           + (el.getAttribute('data-bh-open') === '1' ? 'Hide details' : 'Details') + '</button>' : '')
-      : '<button type="button" class="acl-bh-btn" data-bh-act="take">Открыть у себя</button>';
+      : '<button type="button" class="acl-bh-btn" data-bh-act="take">Open on my PC</button>';
     el.innerHTML = '<span class="acl-bh-chip' + (st.held ? ' acl-bh-held' : '') + '">' + esc(chipText(st)) + '</span> '
       + button + '<small class="acl-bh-msg" role="status" aria-live="polite"></small>'
       + (st.held && st.mine && el.getAttribute('data-bh-open') === '1' ? panelHtml(st) : '');
