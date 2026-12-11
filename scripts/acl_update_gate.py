@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
@@ -79,9 +80,13 @@ UNVERIFIED_NOTE = "CI not verified"
 # именем (ACL-3138: теги до переименования ссылаются на старое имя, а прогоны
 # переехавшего репозитория API отдаёт под новым): ссылка на чужой — не
 # доказательство, её даже не спрашиваем у API.
+# ACL-3191 (G1): владелец в ссылке любой, имя репозитория — наше. После переноса
+# теги ссылаются на прогоны под новым владельцем, которого клон без перехода ещё
+# не знает; чей это прогон, решает ответ API — по id репозитория или принятому имени.
 def _run_link() -> re.Pattern[str]:
-    names = "|".join(re.escape(name) for name in github_repos.accepted_sources())
-    return re.compile(r"https://github\.com/(?:" + names + r")/actions/runs/(\d+)\b", re.IGNORECASE)
+    names = "|".join(re.escape(name) for name in github_repos.source_repo_names())
+    return re.compile(r"https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]*/(?:" + names
+                      + r")/actions/runs/(\d+)\b", re.IGNORECASE)
 
 
 _ANY_RUN_LINK = re.compile(r"github\.com/[^\s/]+/[^\s/]+/actions/runs/\d+", re.IGNORECASE)
@@ -201,18 +206,48 @@ def github_token() -> str:
 
 # ── GitHub API ──────────────────────────────────────────────────────────
 
+def _same_origin(url: str) -> bool:
+    return urllib.parse.urlsplit(url)[:2] == urllib.parse.urlsplit(API)[:2]
+
+
 def _api_get(path: str, token: str) -> Any:
-    request = urllib.request.Request(
-        f"{API}{path}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "acl-update-gate",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=API_TIMEOUT_S) as response:
-        return json.loads(response.read(1 << 20))
+    """GET from the API with the token.
+
+    ACL-3191: after a transfer GitHub answers the old path with a redirect. urllib
+    would carry the token to any redirect target, so the token is an unredirected
+    header, and a redirect within the API host is repeated here with it. An answer
+    from another host is never used.
+    """
+    url = f"{API}{path}"
+    for _hop in range(4):
+        request = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "acl-update-gate",
+            },
+        )
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(request, timeout=API_TIMEOUT_S) as response:
+                final = getattr(response, "geturl", lambda: url)() or url
+                body = response.read(1 << 20)
+        except urllib.error.HTTPError as exc:
+            final = exc.geturl() or url
+            if final == url:
+                raise
+            exc.close()
+            if not _same_origin(final):
+                # Another host's status says nothing about our run: unverified,
+                # as in the installer, never a hard rejection.
+                raise urllib.error.URLError("redirected off the GitHub API host") from None
+            url = final  # redirected within the API host: ask again with the token
+            continue
+        if not _same_origin(final):
+            raise urllib.error.URLError("redirected off the GitHub API host")
+        return json.loads(body)
+    raise urllib.error.URLError("too many redirects")
 
 
 def _repo_visible(token: str) -> bool:
@@ -221,7 +256,8 @@ def _repo_visible(token: str) -> bool:
         repo = _api_get(f"/repos/{RELEASE_REPO}", token)
     except (urllib.error.URLError, OSError, ValueError):
         return False
-    return isinstance(repo, dict) and str(repo.get("full_name", "")).lower() == RELEASE_REPO.lower()
+    # ACL-3191: тот же признак «наш», что и у прогона: id или принятое имя.
+    return github_repos.is_source(repo)
 
 
 def fetch_run(run_id: str, token: str | None = None) -> dict[str, Any]:
@@ -249,11 +285,10 @@ def fetch_run(run_id: str, token: str | None = None) -> dict[str, Any]:
 
 def ci_run_problem(run: dict[str, Any], run_id: str, sha: str) -> str:
     """Why this run does not prove the release, or "" when it does."""
-    repository = run.get("repository") if isinstance(run.get("repository"), dict) else {}
     checks = [
         (str(run.get("id", "")) == str(run_id), "is not the run the tag links to"),
-        (str(repository.get("full_name", "")).lower() == RELEASE_REPO.lower(),
-         f"does not belong to {RELEASE_REPO}"),
+        # ACL-3191: по id репозитория (не меняется при переносе) или принятому имени.
+        (github_repos.is_source(run.get("repository")), "does not belong to the ACL source repository"),
         (run.get("path") == CI_WORKFLOW_PATH, f"is not the {CI_WORKFLOW_PATH} workflow"),
         (bool(_SHA.fullmatch(sha)) and run.get("head_sha") == sha, "was not run on the tagged commit"),
         (run.get("head_branch") == CI_BRANCH, f"did not run on {CI_BRANCH}"),
