@@ -7,10 +7,21 @@ from scripts.acl_ci_scope import changed_paths, classify, select
 
 @pytest.mark.parametrize("paths", [
     ["README.md", "docs/DEVELOPMENT_WORKFLOW.md"],
-    ["tracker/config.json", "tracker/engine.json", "AGENTS.md"],
+    ["AGENTS.md", "docs/repository/WORKFLOW.md"],
 ])
-def test_planning_and_tracker_metadata_prs_use_light_checks(paths):
-    assert classify(paths, "pull_request")["windows"] is False
+def test_pure_markdown_prs_stay_docs_only(paths):
+    result = classify(paths, "pull_request")
+    assert result["windows"] is False and result["linux"] is False
+
+
+# ACL-3209: tests read the tracker config (repository id, master adoption), so it is not documentation.
+@pytest.mark.parametrize("paths", [
+    ["tracker/config.json"], ["tracker/engine.json"], ["tracker/config.json", "AGENTS.md"],
+])
+@pytest.mark.parametrize("base", ["stage", "main"])
+def test_a_tracker_config_change_runs_the_tests(paths, base):
+    result = classify(paths, "pull_request", base)
+    assert result["linux"] is True and result["windows"] is True
 
 
 @pytest.mark.parametrize("paths", [
