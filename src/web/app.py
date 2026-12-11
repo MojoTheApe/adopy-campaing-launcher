@@ -1617,6 +1617,16 @@ def _campaign_table_api() -> bool:
 
 
 templates.env.globals["campaign_table_api"] = _campaign_table_api
+
+
+def _web_storage_ns() -> str:
+    """ACL-3217: localStorage key prefix of this web-mode employee (a hash, never the email); empty on the desktop."""
+    from src.web.web_child import user_namespace
+
+    return user_namespace()
+
+
+templates.env.globals["web_storage_ns"] = _web_storage_ns
 from src.web import source_display
 templates.env.filters["fmt_usd"] = source_display.source_money
 templates.env.filters["fmt_currency"] = fmt_currency
@@ -2168,6 +2178,13 @@ async def local_dashboard_boundary(request: Request, call_next):
         and response.status_code in (200, 206, 304)
     )
     return _secure_headers(response, keep_cache_control=keep)
+
+
+# ACL-3098: ребёнок веб-режима (шлюз запустил его с ACL_WEB_CHILD_SECRET) — охрана снаружи
+# local_dashboard_boundary. Без этой переменной ничего не добавляется.
+from src.web import web_child as _web_child  # noqa: E402
+
+_web_child.install(app)
 
 
 @app.get("/favicon.ico", include_in_schema=False)

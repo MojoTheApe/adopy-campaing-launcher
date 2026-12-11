@@ -402,7 +402,10 @@ def decorate(stored: StoredPage, *, error: Optional[str] = None, deferred: bool 
         slots = _load_slots()
     state = "error" if error else "outdated" if stored.outdated else "cached"
     text = status_text(stored, error=error, deferred=deferred, slots=slots)
-    page = stored.html
+    # ACL-3217: a page saved before the per-employee localStorage namespace gets it now.
+    from src.web.web_child import with_web_storage
+
+    page = with_web_storage(stored.html)
     lower = page.lower()
     meta = lower.find('class="brand-meta"')
     dl_end = lower.find("</dl>", meta) if meta != -1 else -1

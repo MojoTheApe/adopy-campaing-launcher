@@ -40,6 +40,8 @@ def current_window(now: datetime) -> str | None:
 
 
 def auto_refresh_enabled(port: int) -> bool:
+    if (os.environ.get("ACL_WEB_USER") or "").strip():
+        return False   # ACL-3098 M7: в ребёнке веб-режима кабинеты читаются только по запросу
     value = os.environ.get("ACL_AUTO_REFRESH", "").strip().lower()
     if value:
         return value in {"1", "true", "yes", "on"}

@@ -2,6 +2,7 @@
 // Токен Google нигде не хранится и не логируется: он живёт только внутри handleSession.
 import { json } from "./respond.js";
 import { bearer, isOwner, sameSecret, sha256hex } from "./auth.js";
+import { verifyAccessJwt } from "./cf_access.js";
 
 export const USER_TTL_S = 30 * 86400;
 export const ROLES = ["admin", "buyer"];
@@ -44,10 +45,36 @@ async function adminFrom(request, env) {
 const domainOf = (email) => email.slice(email.lastIndexOf("@") + 1).toLowerCase();
 const truthy = (v) => v === true || v === "true";
 
-// POST /v1/session {google_access_token} -> {key, email, role, expires_at}
+// Ключ юзера по уже проверенному email: юзер создаётся как buyer, отключённый не проходит.
+async function issueUserKey(env, email, name) {
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.prepare("INSERT OR IGNORE INTO users (email, name, created_at) VALUES (?, ?, ?)")
+    .bind(email, name ? String(name) : null, new Date(now * 1000).toISOString()).run();
+  const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
+  if (user.disabled) return json({ error: "user disabled" }, 403);
+  const { key, exp } = await makeUserKey(env, email, now);
+  return json({ key, email, role: user.role, expires_at: new Date(exp * 1000).toISOString() });
+}
+
+// ACL-3098: вход веб-шлюза. JWT Cloudflare Access хаб проверяет сам (подпись, iss, aud, срок), домен — по ALLOWED_EMAIL_DOMAINS.
+async function handleAccessSession(env, jwt) {
+  if (!env.USER_KEY_SECRET) return json({ error: "not configured" }, 503);
+  const verdict = await verifyAccessJwt(jwt, env);
+  if (!verdict.ok) return json({ error: verdict.error }, verdict.status);
+  if (!allowedDomains(env).includes(domainOf(verdict.email))) return json({ error: "domain not allowed" }, 403);
+  return issueUserKey(env, verdict.email, null);
+}
+
+// POST /v1/session {google_access_token} | {cf_access_jwt} -> {key, email, role, expires_at}
 export async function handleSession(request, env) {
-  let token = "";
-  try { token = String((await request.json())?.google_access_token || ""); } catch (_) { /* пусто */ }
+  let body = null;
+  try { body = await request.json(); } catch (_) { /* пусто */ }
+  if (body && typeof body === "object" && body.cf_access_jwt !== undefined) {
+    const jwt = String(body.cf_access_jwt || "");
+    if (!jwt) return json({ error: "cf_access_jwt required" }, 400);
+    return handleAccessSession(env, jwt);
+  }
+  const token = String(body?.google_access_token || "");
   if (!token) return json({ error: "google_access_token required" }, 400);
   if (!env.USER_KEY_SECRET) return json({ error: "not configured" }, 503);
   let info;
@@ -61,18 +88,12 @@ export async function handleSession(request, env) {
     return json({ error: "google unavailable" }, 503);
   }
   const email = String(info?.email || "").toLowerCase();
-  const domains = String(env.ALLOWED_EMAIL_DOMAINS || "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+  const domains = allowedDomains(env);
   const client = env.GOOGLE_CLIENT_ID || "";
   if (!email.includes("@") || !truthy(info.email_verified)) return json({ error: "email not verified" }, 403);
   if (!domains.includes(domainOf(email))) return json({ error: "domain not allowed" }, 403);
   if (!client || (info.azp !== client && info.aud !== client)) return json({ error: "wrong client" }, 403);
-  const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare("INSERT OR IGNORE INTO users (email, name, created_at) VALUES (?, ?, ?)")
-    .bind(email, info.name ? String(info.name) : null, new Date(now * 1000).toISOString()).run();
-  const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
-  if (user.disabled) return json({ error: "user disabled" }, 403);
-  const { key, exp } = await makeUserKey(env, email, now);
-  return json({ key, email, role: user.role, expires_at: new Date(exp * 1000).toISOString() });
+  return issueUserKey(env, email, info.name);
 }
 
 // GET /v1/my-accounts: строки юзера, активные и снятые; ETag по содержимому.
