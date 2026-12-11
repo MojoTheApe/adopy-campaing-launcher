@@ -263,3 +263,112 @@ def test_a_reachable_coordinator_always_decides_even_if_the_health_probe_fails(t
     got, waits = wait_first(lambda **kw: slots.acquire("j2", "p2", **kw), threading.Event())
     assert got is None and waits[0]["reason"] == "server_queue"
     assert coord.snapshot()["running"] == 1
+
+
+# ── ревью агентов: отказ ≠ недоступен, настоящая проверка шлюза, ребёнок без почты ──
+
+def test_a_refusal_is_not_unreachable_so_a_stale_token_never_falls_back(tmp_path):
+    coord = coordinator()
+    t = FileTokenTransport(coord, TOKEN_B)
+    rem = desktop_remote(tmp_path, t, gateway_up=False)
+    (tmp_path / "gateway").mkdir()
+    (tmp_path / "gateway" / "slot_token").write_text(TOKEN_A, encoding="utf-8")   # устаревший → 403
+    slots = ProfileSlots(remote=rem, memory=local_memory(), tick_s=0.01)
+    got, waits = wait_first(lambda **kw: slots.acquire("j1", "p1", **kw), threading.Event())
+    assert got is None and waits[0]["reason"] == profile_slots.SERVER_QUEUE_DOWN
+    assert "fallback" not in waits[0]
+
+
+def test_a_child_with_a_slot_token_but_no_email_stays_on_the_coordinator(monkeypatch):
+    monkeypatch.setenv(profile_slots.SLOT_URL_ENV, "http://127.0.0.1:9450")
+    monkeypatch.setenv(profile_slots.SLOT_TOKEN_ENV, TOKEN_A)
+    rem = profile_slots.remote_slots_from_env(start_thread=False)
+    assert rem is not None and rem.holder == "anonymous" and rem.gateway_alive is None
+
+
+def test_a_child_with_its_secret_but_no_slot_settings_never_gets_local_slots(monkeypatch):
+    monkeypatch.setenv("ACL_WEB_CHILD_SECRET", "s" * 40)
+    rem = profile_slots.remote_slots_from_env(start_thread=False)
+    assert rem is not None and rem.gateway_alive is None
+    assert rem.acquire("j", "p")["reason"] == profile_slots.SERVER_QUEUE_DOWN
+
+
+@pytest.fixture
+def health_server():
+    import http.server
+
+    state = {"code": 200}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(state["code"] if self.path == "/health" else 404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", state
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("code", [200, 503])
+def test_real_health_probe_counts_any_answer_as_alive(monkeypatch, tmp_path, health_server, code):
+    url, state = health_server
+    state["code"] = code
+    monkeypatch.setenv(profile_slots.SLOT_URL_ENV, "http://127.0.0.1:9450")
+    monkeypatch.setenv(profile_slots.SLOT_TOKEN_FILE_ENV, str(tmp_path / "slot_token"))
+    monkeypatch.setenv(profile_slots.GATEWAY_URL_ENV, url)
+    rem = profile_slots.remote_slots_from_env(start_thread=False)
+    assert rem.gateway_alive() is True and rem.local_fallback_allowed() is False
+
+
+def test_real_health_probe_with_nothing_listening_is_down(tmp_path):
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]          # закрыт после with: соединение будет отвергнуто
+    assert profile_slots._gateway_health_ok(f"http://127.0.0.1:{port}") is False
+
+
+def test_default_gateway_url_is_used_without_the_setting(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(profile_slots, "_gateway_health_ok", lambda url: seen.append(url) or True)
+    monkeypatch.setenv(profile_slots.SLOT_URL_ENV, "http://127.0.0.1:9450")
+    monkeypatch.setenv(profile_slots.SLOT_TOKEN_FILE_ENV, str(tmp_path / "slot_token"))
+    profile_slots.remote_slots_from_env(start_thread=False).gateway_alive()
+    assert seen == [profile_slots.DEFAULT_GATEWAY_URL]
+
+
+def test_fallback_profiles_are_unknown_to_the_returning_coordinator_and_new_starts_need_a_grant(tmp_path, caplog):
+    """Принятое поведение (Review Focus): поднятые в откате профили координатор не видит; новые — только с выдачей."""
+    coord = coordinator(ceiling=1)
+    t = FileTokenTransport(coord, TOKEN_A)
+    (tmp_path / "gateway").mkdir()
+    (tmp_path / "gateway" / "slot_token").write_text(TOKEN_A, encoding="utf-8")
+    alive = [False]
+    rem = desktop_remote(tmp_path, t, gateway_up=alive)
+    slots = ProfileSlots(remote=rem, memory=local_memory(), settings=lambda: profile_slots.SlotSettings(ceiling=8),
+                         tick_s=0.01)
+    t.down = True
+    with caplog.at_level("INFO", logger=profile_slots.__name__):
+        assert slots.acquire("f1", "pf", cancelled=within())["decision"]["fallback"] == profile_slots.DESKTOP_FALLBACK
+        t.down = False
+        alive[0] = True
+        grant = slots.acquire("g1", "pg", cancelled=within())
+    assert grant["decision"]["reason"] == "server_grant"
+    assert coord.snapshot()["running"] == 1          # только выданное место; профиль отката вне счёта
+    text = caplog.text
+    assert "deciding locally" in text and "Slot coordinator is back" in text
+
+
+def test_unreadable_token_file_is_logged_once(tmp_path, caplog):
+    rem = RemoteSlots("http://127.0.0.1:1", "", "desktop", token_file=tmp_path / "missing", start_thread=False,
+                      gateway_alive=lambda: True)
+    with caplog.at_level("WARNING", logger=profile_slots.__name__):
+        assert rem.current_token() == "" and rem.current_token() == ""
+    assert caplog.text.count("is not readable") == 1
