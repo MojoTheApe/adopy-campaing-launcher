@@ -730,7 +730,7 @@ class ProfileSlots:
         open_probe: OpenProfileProbe | None = None,
         evictor: Callable[[str, str, str, float], bool] | None = None,
         remote: "RemoteSlots | None" = None,
-        canceller: Callable[[str], Any] | None = None,
+        canceller: Callable[[str, str], Any] | None = None,
     ) -> None:
         # ACL-2113: `evictor(job_id, label, profile, idle_s)` закрывает простаивающее «удобное»
         # окно (MLX stop, ждёт выхода процесса) и отвечает, закрыто ли. Вызывается
@@ -1269,18 +1269,23 @@ class ProfileSlots:
         with self._cond:
             job_id = next((j for j, r in self._running.items() if r.get("lease_id") == lease_id), None)
             entry = self._running.get(job_id) if job_id else None
-            refused_running = (reason == REATTACH_REFUSED and entry is not None and not entry.get("kept"))
+            refused = reason.startswith(REATTACH_REFUSED)
+            refused_running = refused and entry is not None and not entry.get("kept")
             if refused_running:
                 entry["lease_id"] = None      # место не наше: release по концу задания координатору не шлём
             elif entry is not None and (not entry.get("kept") or entry.get("closing")):
                 return
         if refused_running:
-            log.error("Job %s lost its profile slot while the slot coordinator restarted; stopping it", job_id)
-            if self._canceller is not None:
-                try:
-                    self._canceller(job_id)
-                except Exception:
-                    log.exception("Could not stop job %s after its slot was refused", job_id)
+            why = reason.partition(":")[2] or "ceiling"
+            log.error("Job %s lost its profile slot while the slot coordinator restarted (%s); stopping it",
+                      job_id, why)
+            if self._canceller is None:
+                log.error("Job %s keeps running outside the machine slot count: nothing can stop it here", job_id)
+                return
+            try:
+                self._canceller(job_id, why)
+            except Exception:
+                log.exception("Could not stop job %s after its slot was refused", job_id)
             return
         with self._cond:
             entry = self._running.get(job_id) if job_id else None
@@ -1309,6 +1314,10 @@ class ProfileSlots:
             self._cond.notify_all()
         if closed:
             self._remote.release(lease_id)
+        elif reason.startswith(REATTACH_REFUSED):
+            # Место уже забыто (координатор его не принял): повтора не будет — сказать об этом в лог.
+            log.error("Kept window of %s stays open outside the machine slot count: it could not be closed",
+                      label)
 
     def keep(self, job_id: str, label: str = "", kind: str = KEPT_REVIEW, *,
              preemptible: bool = False) -> None:
@@ -1591,7 +1600,7 @@ class RemoteSlots:
                     log.warning("Slot coordinator refused to take back a slot (%s); closing it", back["refused"])
                     self.forget(lease_id)
                     if self.on_close is not None:
-                        self._close_in_background(lease_id, REATTACH_REFUSED)
+                        self._close_in_background(lease_id, f"{REATTACH_REFUSED}:{back['refused']}")
                 continue
             if ans.get("close") and self.on_close is not None:
                 self._close_in_background(lease_id, str(ans["close"]))

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.web import profile_slots
@@ -76,7 +77,7 @@ def test_late_reattach_over_the_ceiling_is_refused_and_the_running_job_is_stoppe
     clock = Clock()
     t = Transport(coord(clock))
     stopped: list[str] = []
-    rem_a, slots_a = child(t, "A", canceller=stopped.append)
+    rem_a, slots_a = child(t, "A", canceller=lambda job_id, why: stopped.append((job_id, why)))
     assert slots_a.acquire("job-a", "prof-a", cancelled=within())["decision"]["reason"] == "server_grant"
     c2 = restart(t, clock)
     clock.t += 30                                    # льготное окно прошло
@@ -86,7 +87,7 @@ def test_late_reattach_over_the_ceiling_is_refused_and_the_running_job_is_stoppe
     rem_a.heartbeat_once()
     snap = c2.snapshot()
     assert snap["running"] == 1 and [lease["holder"] for lease in snap["leases"]] == ["B"]
-    assert stopped == ["job-a"]
+    assert stopped == [("job-a", "ceiling")]
     assert rem_a._leases == {}                       # место больше не держим и не продлеваем
     rem_a.heartbeat_once()
     assert c2.snapshot()["running"] == 1             # повторного возврата нет
@@ -98,14 +99,14 @@ def test_late_reattach_of_a_busy_profile_is_refused():
     clock = Clock()
     t = Transport(coord(clock, ceiling=4))
     stopped: list[str] = []
-    rem_a, slots_a = child(t, "A", canceller=stopped.append)
+    rem_a, slots_a = child(t, "A", canceller=lambda job_id, why: stopped.append((job_id, why)))
     slots_a.acquire("job-a", "shared-prof", cancelled=within())
     c2 = restart(t, clock, ceiling=4)
     clock.t += 30
     _, slots_b = child(Transport(c2), "B")
     assert slots_b.acquire("job-b", "shared-prof", cancelled=within())["decision"]["reason"] == "server_grant"
     rem_a.heartbeat_once()
-    assert stopped == ["job-a"]
+    assert stopped == [("job-a", "profile_busy")]
     assert c2.snapshot()["running"] == 1
 
 
@@ -189,3 +190,88 @@ def test_cancel_keeps_the_other_jobs_leases(monkeypatch):
     assert slots.acquire("keep", "p-keep", cancelled=within())["decision"]["reason"] == "server_grant"
     rem.cancel("other-job")
     assert [m["job_id"] for m in rem._leases.values()] == ["keep"]
+
+
+def test_late_reattach_onto_another_holders_warm_window_is_refused():
+    clock = Clock()
+    c = coord(clock, ceiling=4)
+    grant = c.acquire(holder="B", job_id="b", profile_id="shared")
+    c.warm(grant["lease_id"], kind="convenience")
+    assert c.reattach(lease_id="L-a", holder="A", job_id="a", profile_id="shared")["refused"] == "profile_busy"
+
+
+# ── проводка: publish_jobs останавливает задание и закрывает профиль ────
+
+def test_publish_jobs_wires_stop_and_close_for_a_refused_running_job(monkeypatch):
+    from src.web import publish_jobs as pj
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(pj, "stop_job_and_close_profile", lambda job_id, why: calls.append(("stop", job_id, why)))
+    slots = pj._make_slots()
+    assert slots._canceller is not None and slots._evictor is not None
+    slots._canceller("job-z", "profile_busy")
+    assert calls == [("stop", "job-z", "profile_busy")]
+
+
+def test_stop_job_and_close_profile_cancels_then_closes_after_the_job_ends(monkeypatch):
+    from src.web import publish_jobs as pj
+
+    order: list[str] = []
+    job = {"status": "running", "account_label": "acc"}
+    monkeypatch.setitem(pj._jobs, "job-q", job)
+
+    def cancel(job_id):
+        order.append("cancel")
+        return {"ok": True}
+
+    def close(job_id):
+        order.append(f"close:{job['status']}")
+        return {"ok": True}
+
+    monkeypatch.setattr(pj, "cancel_job", cancel)
+    monkeypatch.setattr(pj, "close_profile", close)
+    steps = iter(["cancelling", "cancelled"])
+
+    def fake_sleep(s):
+        job["status"] = next(steps)
+
+    monkeypatch.setattr(pj.time, "sleep", fake_sleep)
+    pj.stop_job_and_close_profile("job-q", wait_s=60, poll_s=0.01, run=lambda fn: fn())
+    assert order == ["cancel", "close:cancelled"]
+
+
+@pytest.mark.parametrize("why,closes", [("ceiling", True), ("profile_busy", False)])
+def test_stop_closes_the_profile_only_when_it_is_not_another_employees(monkeypatch, why, closes):
+    from src.web import publish_jobs as pj
+
+    closed: list[str] = []
+    monkeypatch.setitem(pj._jobs, "job-w", {"status": "cancelled", "account_label": "acc"})
+    monkeypatch.setattr(pj, "cancel_job", lambda job_id: {"ok": True})
+    monkeypatch.setattr(pj, "close_profile", lambda job_id: closed.append(job_id) or {"ok": True})
+    pj.stop_job_and_close_profile("job-w", why, wait_s=1, poll_s=0.01, run=lambda fn: fn())
+    assert closed == (["job-w"] if closes else [])
+
+
+def test_a_slot_user_that_cannot_be_stopped_is_logged_and_nothing_is_closed(monkeypatch, caplog):
+    from src.web import publish_jobs as pj
+
+    closed: list[str] = []
+    monkeypatch.setattr(pj, "close_profile", lambda job_id: closed.append(job_id) or {"ok": True})
+    with caplog.at_level("ERROR", logger=pj.__name__):
+        pj.stop_job_and_close_profile("spend-read-1", wait_s=1, poll_s=0.01, run=lambda fn: fn())
+    assert closed == [] and "could not be stopped" in caplog.text
+
+
+def test_refused_kept_window_that_does_not_close_is_logged(caplog):
+    clock = Clock()
+    t = Transport(coord(clock))
+    rem_a, slots_a = child(t, "A", evictor=lambda *a, **k: False)
+    slots_a.acquire("job-a", "prof-a", cancelled=within())
+    slots_a.keep("job-a", "Label A", KEPT_REVIEW)
+    c2 = restart(t, clock)
+    clock.t += 30
+    _, slots_b = child(Transport(c2), "B")
+    slots_b.acquire("job-b", "prof-b", cancelled=within())
+    with caplog.at_level("ERROR", logger=profile_slots.__name__):
+        rem_a.heartbeat_once()
+    assert "stays open outside the machine slot count" in caplog.text

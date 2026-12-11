@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from collections.abc import Callable
 from typing import Any
 
 from config.paths import get_draft_status_path
@@ -49,10 +50,15 @@ _active_publishers: dict[str, RpaPublisher] = {}
 # Задания сверх решения ждут в «queued» в порядке отправки; см. profile_slots.
 # ACL-2113: окна, оставленные «для удобства», уступают место простоем (`_evict_kept_window`).
 # ACL-3098: в ребёнке веб-режима (ACL_SLOT_COORDINATOR_URL) место выдаёт машинный координатор шлюза.
-_slots = ProfileSlots(
-    evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s),
-    remote=remote_slots_from_env(),
-    canceller=lambda job_id: cancel_job(job_id))
+def _make_slots(remote: "Any" = None) -> ProfileSlots:
+    """Очередь профилей этого процесса (фабрика — чтобы тесты проверяли настоящую проводку)."""
+    return ProfileSlots(
+        evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s),
+        remote=remote,
+        canceller=lambda job_id, why="ceiling": stop_job_and_close_profile(job_id, why))
+
+
+_slots = _make_slots(remote_slots_from_env())
 # ACL-1399: ключ отправки со страницы → задание. Publish, чей ответ потерялся
 # (сервер был занят, «Failed to fetch»), страница повторяет с тем же ключом —
 # и получает то же задание, а не второе на тот же аккаунт.
@@ -286,6 +292,42 @@ def create_job(
     except Exception:
         pass
     return job_id
+
+
+def stop_job_and_close_profile(job_id: str, why: str = "ceiling", *, wait_s: float | None = None,
+                               poll_s: float = 1.0,
+                               run: "Callable[[Callable[[], None]], None] | None" = None) -> None:
+    """ACL-3199 N1: место задания координатор не принял обратно — задание останавливается, а когда его
+    поток вышел, профиль закрывается (обычная отмена окно оставляет). Закрытие — в своём потоке.
+
+    `why == "profile_busy"`: тот же профиль уже ведёт другой сотрудник — окно не закрываем, иначе
+    оборвали бы его работу; только останавливаем своё задание."""
+    stopped = cancel_job(job_id)
+    if not stopped.get("ok"):
+        logging.getLogger(__name__).error(
+            "Slot of %s was refused but it could not be stopped (%s); it runs outside the machine slot count",
+            job_id, stopped.get("error"))
+        return
+    if why == "profile_busy":
+        return
+    deadline = time.monotonic() + (CANCEL_DEADLINE_S + 30.0 if wait_s is None else wait_s)
+
+    def close_when_done() -> None:
+        while time.monotonic() < deadline:
+            with _jobs_lock:
+                job = _jobs.get(job_id)
+                active = job is not None and job.get("status") in _ACTIVE_STATUSES
+            if not active:
+                break
+            time.sleep(poll_s)
+        res = close_profile(job_id)
+        if not res.get("ok"):
+            logging.getLogger(__name__).error(
+                "Could not close the profile of job %s after its slot was refused: %s", job_id,
+                      res.get("code") or res.get("error"))
+
+    (run or (lambda fn: threading.Thread(target=fn, daemon=True, name=f"slot-refused-{job_id[:8]}").start()))(
+        close_when_done)
 
 
 def cancel_job(job_id: str) -> dict[str, Any]:

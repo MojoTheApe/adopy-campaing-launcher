@@ -31,6 +31,8 @@ log = logging.getLogger(__name__)
 
 #: ACL-3199 N4: сколько запусков сотрудников идёт разом (остальные ждут в своей очереди).
 SPAWN_WORKERS = 4
+#: Сколько ждать (без потока) чужого уже идущего запуска того же сотрудника (запуск — до 120 с).
+START_WAIT_S = 130.0
 ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -109,7 +111,14 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
         try:
             hub_ident, fresh = await asyncio.to_thread(hub.resolve, token, ident.email, ident.exp)
             running = children.get(ident.email)
-            if running is not None and running.alive():
+            # Этого сотрудника уже запускают: ждём без потока, а не занимаем рабочих пула под его замком.
+            waited = 0.0
+            while running is not None and running.lock.locked() and waited < START_WAIT_S:
+                await asyncio.sleep(0.2)
+                waited += 0.2
+            if running is not None and running.lock.locked():
+                return error(503, "Your workspace is still starting, reload the page in a moment.")
+            if running is not None and running.alive() and running.ready:
                 child = await asyncio.to_thread(children.ensure, ident.email, hub_ident.key, fresh)
             else:
                 # ACL-3199 N4: запуск (до 120 с) — в своём ограниченном пуле: после рестарта шлюза
@@ -126,8 +135,10 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
         except httpx.TransportError as exc:
             log.warning("Workspace proxy failed: %s", type(exc).__name__)
             # В потоке: замок ребёнка может держать его запуск (до 120 с) — цикл событий не ждёт.
-            await asyncio.to_thread(children.mark_unreachable, ident.email, connect_failed=isinstance(
-                exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)))
+            # Только отказ соединения: таймауты пула и ответа — общий клиент шлюза или долгий запрос,
+            # по ним чужой исправный процесс перезапускать нельзя.
+            await asyncio.to_thread(children.mark_unreachable, ident.email,
+                                    connect_failed=isinstance(exc, httpx.ConnectError))
             return error(502, "Your workspace is not reachable right now, reload the page in a moment.")
 
     return app

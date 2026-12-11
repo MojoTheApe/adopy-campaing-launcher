@@ -8,6 +8,7 @@ Hub проверяет тот же JWT сам (`POST /v1/session {cf_access_jwt}
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import threading
@@ -23,6 +24,8 @@ log = logging.getLogger(__name__)
 CACHE_S = 300.0
 #: ACL-3199 N4: если срок ключа хаб не назвал — столько секунд последняя личность годится на время сбоя.
 OUTAGE_REUSE_MAX_S = 12 * 3600.0
+#: Ответы, которые значат «хаб недоступен», а не решение хаба.
+OUTAGE_STATUSES = frozenset({502, 504})
 
 #: post(url, body) -> (status, json|None)
 Post = Callable[[str, dict[str, Any]], tuple[int, Any]]
@@ -100,9 +103,13 @@ class HubSessions:
             raise AccessError(503, "ACL Hub is not configured on the server")
         try:
             status, data = self._post(f"{self.hub_url}/v1/session", {"cf_access_jwt": jwt})
-        except Exception as exc:
+        except (OSError, http.client.HTTPException) as exc:
+            # Сеть/таймаут/обрыв — настоящий сбой связи с хабом.
             log.warning("ACL Hub unreachable for %s: %s", short_hash(jwt), type(exc).__name__)
             return self._outage_fallback(email, jwt, now, "is unreachable")
+        except Exception:
+            log.exception("ACL Hub call failed for %s", short_hash(jwt))
+            raise AccessError(503, "ACL Hub is unavailable, try in a minute") from None
         if status in (401, 403):
             log.info("ACL Hub refused %s with %s", short_hash(jwt), status)
             with self._lock:           # отключённый сотрудник не вернётся под старой личностью при сбое хаба
@@ -111,7 +118,9 @@ class HubSessions:
             raise AccessError(status, str(error or "ACL Hub refused this account"))
         if status != 200 or not isinstance(data, dict) or not data.get("key"):
             log.warning("ACL Hub answered %s for %s", status, short_hash(jwt))
-            if status >= 500:
+            # Только «хаб недоступен» (502/504 от Cloudflare). 503 хаб отвечает намеренно (не настроен,
+            # ключи Access устарели) — его не обходим.
+            if status in OUTAGE_STATUSES:
                 return self._outage_fallback(email, jwt, now, f"answered {status}")
             raise AccessError(503, "ACL Hub is unavailable, try in a minute")
         hub_email = str(data.get("email") or "").strip().lower()

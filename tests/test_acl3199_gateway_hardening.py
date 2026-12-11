@@ -78,8 +78,9 @@ def test_a_broken_answer_is_not_a_connect_error(tmp_path):
     assert sp.calls[0]["proc"].terminated is False
 
 
-@pytest.mark.parametrize("exc,counts", [(httpx.ConnectError, True), (httpx.ConnectTimeout, True),
-                                        (httpx.ReadTimeout, False), (httpx.RemoteProtocolError, False)])
+@pytest.mark.parametrize("exc,counts", [(httpx.ConnectError, True), (httpx.ConnectTimeout, False),
+                                        (httpx.PoolTimeout, False), (httpx.ReadTimeout, False),
+                                        (httpx.RemoteProtocolError, False)])
 def test_gateway_counts_only_connect_failures(tmp_path, exc, counts):
     seen: list[bool] = []
 
@@ -163,6 +164,7 @@ def test_spawns_never_block_requests_for_a_running_child(tmp_path):
             return None
 
     running.proc = Proc()
+    running.ready = True
     threads: dict[str, set[str]] = {"spawn": set(), "running": set()}
 
     class Kids(FakeChildren):
@@ -223,7 +225,7 @@ def test_hub_outage_reuses_the_last_identity_for_a_new_valid_jwt():
     first, fresh = hub.resolve(KEY_A.sign(claims(sub="t1")), EMAIL, time.time() + 600)
     assert fresh is True
     clock["t"] += 3600                                    # кэш по JWT давно истёк, Access выдал новый JWT
-    for down in ("raise", (502, {}), (503, None)):
+    for down in ("raise", (502, {}), (504, None)):
         post.down = down == "raise"
         post.answer = None if down == "raise" else down
         ident, fresh = hub.resolve(KEY_A.sign(claims(sub="t2")), EMAIL, time.time() + 600)
@@ -275,7 +277,7 @@ def test_hub_outage_reuse_without_key_expiry_is_bounded():
     hub = HubSessions("https://hub.invalid", post=post, clock=lambda: clock["t"])
     post.answer = (200, {"key": "k", "email": EMAIL, "role": "buyer"})
     hub.resolve(KEY_A.sign(claims(sub="t1")), EMAIL, time.time() + 600)
-    post.answer = (500, {})
+    post.answer = (502, {})
     clock["t"] += OUTAGE_REUSE_MAX_S - 1
     assert hub.resolve(KEY_A.sign(claims(sub="t2")), EMAIL, time.time() + 600)[1] is False
     clock["t"] += 2
@@ -378,3 +380,191 @@ def test_default_gateway_and_slot_ports_are_always_denied_to_children(tmp_path):
         taken.add(port)
     assert DEFAULT_GATEWAY_PORT not in picked and DEFAULT_SLOT_PORT not in picked
     assert 9399 in picked and 9401 in picked and 9452 in picked
+
+
+# ── ревью агента: проводка в настоящих точках входа ─────────────────────
+
+MAIN_SCRIPT = r"""  # linux-ok: temp LOCALAPPDATA, same on Linux
+import json, os, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, os.getcwd())
+import uvicorn
+from fastapi.testclient import TestClient
+import serve_gateway
+ran = {}
+
+def fake_start(server, **kw):
+    t = threading.Thread(target=time.sleep, args=(30,), daemon=True)
+    if os.environ["SLOTS_THREAD"] == "alive":
+        t.start()
+    server.acl_thread = t       # "dead": never started, as a thread that has already exited
+    return True
+
+def fake_run(app, **kw):
+    ran["health"] = TestClient(app).get("/health").status_code
+
+uvicorn.run = fake_run
+serve_gateway.start_slots_server = fake_start
+code = serve_gateway.main(["--web-root", str(Path(os.environ["LOCALAPPDATA"]) / "ACL-Web")])
+Path(os.environ["RESULT_FILE"]).write_text(json.dumps({"code": code, **ran}), encoding="utf-8")
+"""
+
+
+@pytest.mark.parametrize("thread,status", [("alive", 200), ("dead", 503)])
+def test_real_gateway_main_wires_the_slot_health_check(tmp_path, thread, status):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    lad = tmp_path / "LocalAppData"  # linux-ok: temp LOCALAPPDATA, same on Linux
+    lad.mkdir()
+    result = tmp_path / "result.json"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ACL_WEB_", "ACL_SLOT_"))
+           and k != "ACL_CONFIG_DIR"}
+    env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8", "RESULT_FILE": str(result),  # linux-ok: temp LOCALAPPDATA, same on Linux
+                "SLOTS_THREAD": thread})
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run([sys.executable, "-c", MAIN_SCRIPT], cwd=root, env=env, capture_output=True, text=True,
+                          timeout=120)
+    assert result.is_file(), proc.stderr[-2000:]
+    assert json.loads(result.read_text(encoding="utf-8")) == {"code": 0, "health": status}
+
+
+def test_gateway_resets_the_connect_error_count_after_a_good_answer(tmp_path):
+    seen: list[str] = []
+
+    class Kids(FakeChildren):
+        def mark_reachable(self, email):
+            seen.append(email)
+
+    app, _ = gateway(tmp_path, kids=Kids())
+    assert TestClient(app).get("/", headers=jwt_headers(KEY_A.sign(claims()))).status_code == 200
+    assert seen == [EMAIL]
+
+
+def test_pool_timeout_is_not_charged_to_the_employee(tmp_path):
+    """F3: пул — общий клиент шлюза; его исчерпание другим сотрудником не повод убить этого."""
+    seen: list[bool] = []
+
+    class Kids(FakeChildren):
+        def mark_unreachable(self, email, *, connect_failed=True):
+            seen.append(connect_failed)
+
+    def fail(request):
+        raise httpx.PoolTimeout("x", request=request)
+
+    app, _ = gateway(tmp_path, kids=Kids(), transport=httpx.MockTransport(fail))
+    assert TestClient(app).get("/", headers=jwt_headers(KEY_A.sign(claims()))).status_code == 502
+    assert seen == [False]
+
+
+@pytest.mark.parametrize("answer", [(400, {}), (429, {}), (200, {"email": EMAIL}), (200, None), (500, {}),
+                                    (503, {"error": "not configured"})])
+def test_non_5xx_hub_trouble_is_503_not_the_last_identity(answer):
+    post = OutageHub()
+    hub = HubSessions("https://hub.invalid", post=post)
+    hub.resolve(KEY_A.sign(claims(sub="t1")), EMAIL, time.time() + 600)
+    post.answer = answer
+    with pytest.raises(AccessError) as err:
+        hub.resolve(KEY_A.sign(claims(sub="t2")), EMAIL, time.time() + 600)
+    assert err.value.status == 503
+
+
+def test_a_programming_error_talking_to_the_hub_never_grants_the_last_identity():
+    calls = {"n": 0}
+
+    def post(url, body):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return FakeHub()(url, body)
+        raise KeyError("bug")
+
+    hub = HubSessions("https://hub.invalid", post=post)
+    hub.resolve(KEY_A.sign(claims(sub="t1")), EMAIL, time.time() + 600)
+    with pytest.raises(AccessError) as err:
+        hub.resolve(KEY_A.sign(claims(sub="t2")), EMAIL, time.time() + 600)
+    assert err.value.status == 503
+
+
+def _one_child(ready: bool, locked: bool):
+    c = ch.Child(email=EMAIL, config_dir=Path("unused"), port=9402, secret="s" * 40)
+
+    class Proc:
+        def poll(self):
+            return None
+
+    c.proc, c.ready = Proc(), ready
+    if locked:
+        c.lock.acquire()
+    return c
+
+
+@pytest.mark.parametrize("ready,pool", [(True, False), (False, True)])
+def test_a_child_that_is_not_ready_yet_goes_through_the_spawn_pool(tmp_path, ready, pool):
+    c = _one_child(ready, locked=False)
+    names: list[str] = []
+
+    class Kids(FakeChildren):
+        def get(self, email):
+            return c
+
+        def ensure(self, email, key, fresh):
+            names.append(threading.current_thread().name)
+            return c
+
+    app, _ = gateway(tmp_path, kids=Kids())
+    assert TestClient(app).get("/", headers=jwt_headers(KEY_A.sign(claims()))).status_code == 200
+    assert names and names[0].startswith("acl-spawn") is pool
+
+
+def test_requests_during_a_start_wait_without_a_thread_then_503(tmp_path, monkeypatch):
+    from src.web_gateway import app as gw_app
+
+    monkeypatch.setattr(gw_app, "START_WAIT_S", 0.5)
+    c = _one_child(False, locked=True)
+    calls: list[str] = []
+
+    class Kids(FakeChildren):
+        def get(self, email):
+            return c
+
+        def ensure(self, email, key, fresh):
+            calls.append(email)
+            return c
+
+    app, _ = gateway(tmp_path, kids=Kids())
+    res = TestClient(app).get("/", headers=jwt_headers(KEY_A.sign(claims())))
+    assert res.status_code == 503 and "still starting" in res.text and calls == []
+    c.lock.release()
+
+
+def test_ready_flag_is_set_by_a_successful_start_and_cleared_by_a_stuck_restart(tmp_path):
+    _, sp, kids, _ = make(tmp_path)
+    child = kids.ensure(EMAIL, "key", True)
+    assert child.ready is True
+    for _ in range(ch.UNREACHABLE_RESTART_AFTER):
+        kids.mark_unreachable(EMAIL)
+    assert child.ready is False
+
+
+def test_a_request_waits_for_a_start_in_progress_and_then_goes_through(tmp_path):
+    c = _one_child(False, locked=True)
+
+    class Kids(FakeChildren):
+        def get(self, email):
+            return c
+
+        def ensure(self, email, key, fresh):
+            return c
+
+    def finish_start():
+        c.ready = True
+        c.lock.release()
+
+    timer = threading.Timer(0.5, finish_start)
+    timer.start()
+    app, _ = gateway(tmp_path, kids=Kids())
+    res = TestClient(app).get("/", headers=jwt_headers(KEY_A.sign(claims())))
+    timer.join()
+    assert res.status_code == 200

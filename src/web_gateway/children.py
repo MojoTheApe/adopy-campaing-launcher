@@ -142,6 +142,8 @@ class Child:
     failures: int = 0
     next_try: float = 0.0
     connect_errors: int = 0
+    #: Прошёл проверку готовности (`_wait_ready`): до этого процесс жив, но ещё не отвечает.
+    ready: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def alive(self) -> bool:
@@ -323,6 +325,7 @@ class Children:
             try:
                 child.config_dir.mkdir(parents=True, exist_ok=True)
                 self._save_key(child.config_dir, key)
+                child.ready = False
                 child.port, child.secret = port, secrets.token_urlsafe(32)
                 env = child_env(self.cfg, email=email, config_dir=child.config_dir, secret=child.secret,
                                 slot_url=self._slot_url, slot_token=self._slot_token)
@@ -342,6 +345,7 @@ class Children:
                 child.next_try = self._clock() + min(BACKOFF_MAX_S, 2.0 ** child.failures)
                 raise AccessError(503, "Your workspace did not start, try again in a minute")
             child.failures = 0
+            child.ready = True
             return child
 
     def _wait_ready(self, child: Child) -> bool:
@@ -385,6 +389,7 @@ class Children:
                       holder_of(email), child.connect_errors)
             self._stop(child)
             child.proc = None
+            child.ready = False
             child.connect_errors = 0
 
     def mark_reachable(self, email: str) -> None:
