@@ -264,3 +264,34 @@ def test_holder_busy_counts_a_held_convenience_window_and_a_waiting_request():
     assert c2.acquire(holder="h2", job_id="j2", profile_id="p2")["granted"] is False   # ceiling 1: waits
     c = c2
     assert c.holder_busy("h2") == {"busy": True, "running": 0, "waiting": 1, "kept": 0}
+
+
+def test_nodes_are_polled_in_parallel_so_a_hanging_node_never_downs_another(tmp_path):
+    import time as _time
+
+    m, health, fleet, clock, *_ = setup(tmp_path, nodes=[{"id": "na", "url": URL_A}, {"id": "nb", "url": URL_B},
+                                                         {"id": "nc", "url": "http://127.0.0.3:9471"}])
+    real = health._fetch
+
+    def fetch(url):
+        if not url.startswith("http://127.0.0.3"):
+            _time.sleep(0.8)                         # two hanging nodes
+            raise OSError("timed out")
+        return real(url)
+
+    health._fetch = fetch
+    t0 = _time.monotonic()
+    health.poll_once()
+    assert _time.monotonic() - t0 < 1.5              # not 0.8 + 0.8
+    assert health.is_up("nc") and not health.is_up("na") and not health.is_up("nb")
+
+
+def test_is_up_never_waits_for_the_map_lock(tmp_path):
+    m, health, *_ = setup(tmp_path)
+    health.poll_once()
+    done = []
+    with m.lock:                                     # e.g. route() writing the file
+        t = threading.Thread(target=lambda: done.append((health.is_up("na"), health.is_up("local"))))
+        t.start()
+        t.join(2)
+    assert done == [(True, True)]

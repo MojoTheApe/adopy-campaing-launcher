@@ -243,9 +243,10 @@ def test_pin_unchanged_after_recovery(tmp_path):
     assert p.assignments() == pinned(USER_A, "n2") and len(p.node.state.requests) == 1
 
 
-def test_transport_error_marks_down_and_503(tmp_path):
+@pytest.mark.parametrize("exc", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_transport_error_marks_down_and_503(tmp_path, exc):
     def refuse(request):
-        raise httpx.ConnectError("refused", request=request)
+        raise exc("refused", request=request)
 
     p = Primary(tmp_path, assignments=pinned(USER_A, "n2"), node_target=refuse)
     assert p.health.is_up("n2")
@@ -261,6 +262,14 @@ def test_read_timeout_is_504_and_does_not_mark_down(tmp_path):
     p = Primary(tmp_path, assignments=pinned(USER_A, "n2"), node_target=slow)
     res = p.client.get("/", headers=jwt_headers(token()))
     assert res.status_code == 504 and p.health.is_up("n2")
+
+
+def test_protocol_error_is_502_and_does_not_mark_down(tmp_path):
+    def broken(request):
+        raise httpx.RemoteProtocolError("bad answer", request=request)
+
+    p = Primary(tmp_path, assignments=pinned(USER_A, "n2"), node_target=broken)
+    assert p.client.get("/", headers=jwt_headers(token())).status_code == 502 and p.health.is_up("n2")
 
 
 def test_mid_stream_drop_does_not_repin(tmp_path):
@@ -321,3 +330,53 @@ def test_cross_site_post_is_blocked_before_routing(tmp_path):
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def test_primary_to_a_real_node_end_to_end(tmp_path):
+    """Primary → real node app (peer + own JWT check) → the node's child: the node, not the browser, names the user."""
+    from tests.test_acl3184_node_mode import Node
+
+    node = Node(tmp_path / "n")
+    p = Primary(tmp_path / "p", assignments=pinned(USER_A, "n2"),
+                node_target=httpx.ASGITransport(app=node.app, client=(PRIMARY_IP, 50000)))
+    tok = token()
+    spoof = {"X-Acl-Web-User": USER_B, "X-Acl-Web-Role": "admin", "X-Acl-Gateway": "forged"}
+    assert p.client.get("/report", headers=jwt_headers(tok, **spoof)).status_code == 200
+    assert p.client.post("/api/save", content=b"x", headers=jwt_headers(
+        tok, Origin=f"https://{PUBLIC}", **spoof)).status_code == 200
+    p.client.cookies.set("CF_Authorization", tok)
+    assert p.client.get("/cookie-only", headers=spoof).status_code == 200
+    p.client.cookies.clear()
+    seen = node.child.state.requests
+    assert [r["path"] for r in seen] == ["/report", "/api/save", "/cookie-only"]
+    for r in seen:
+        assert r["headers"]["x-acl-web-user"] == USER_A and r["headers"]["x-acl-web-role"] == "buyer"
+        assert r["headers"]["x-acl-gateway"] != "forged"
+    assert p.client.post("/api/save", content=b"x", headers=jwt_headers(
+        tok, Origin="https://evil.example")).status_code == 403
+    assert len(node.child.state.requests) == 3 and p.kids.calls == []
+
+
+def test_a_save_failure_says_so(tmp_path, monkeypatch):
+    p = Primary(tmp_path)
+
+    def broken(holder, health):
+        raise OSError("file locked")
+
+    monkeypatch.setattr(p.map, "route", broken)
+    res = p.client.get("/", headers=jwt_headers(token()))
+    assert res.status_code == 503 and "could not save" in res.text
+
+
+def test_missing_team_settings_on_the_primary_blocks_only_its_own_buyers(tmp_path):
+    p = Primary(tmp_path, assignments={**pinned(USER_A, "n2"), **pinned(USER_B, "local")})
+    p.cfg.shared_env.unlink()
+    assert p.client.get("/", headers=jwt_headers(token(USER_A))).status_code == 200
+    res = p.client.get("/", headers=jwt_headers(token(USER_B)))
+    assert res.status_code == 503 and "team settings" in res.text and p.kids.calls == []
+
+
+def test_single_node_missing_team_settings_is_checked_before_the_hub(tmp_path):
+    p = Primary(tmp_path, nodes=False)
+    p.cfg.shared_env.unlink()
+    assert p.client.get("/", headers=jwt_headers(token())).status_code == 503 and p.hub.calls == 0

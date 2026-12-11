@@ -53,7 +53,7 @@ def test_admin_lists_nodes(tmp_path):
 def test_move_idle_buyer(tmp_path):
     p = Primary(tmp_path, assignments=pinned(USER_A, "local"), coordinator=coordinator())
     res = move(p, USER_A, "n2")
-    assert res.status_code == 200 and res.json() == {"moved": True, "node": "n2", "warning": MOVE_WARNING}
+    assert res.status_code == 200 and res.json() == {"moved": True, "node": "n2", "warning": MOVE_WARNING, "stopped": True}
     assert p.assignments() == pinned(USER_A, "n2")
     assert p.kids.stopped == [H_A]
     assert "@" not in p.path.read_text(encoding="utf-8")
@@ -222,3 +222,44 @@ def test_single_node_has_no_admin_nodes_routes(tmp_path):
     p = Primary(tmp_path, nodes=False)
     res = p.client.get("/_gateway/admin/nodes", headers=admin())
     assert res.status_code == 200 and res.json()["path"] == "/_gateway/admin/nodes"   # proxied to the child
+
+
+def test_no_request_is_routed_while_a_move_runs(tmp_path):
+    from src.web_gateway.nodes import MOVING_MESSAGE
+
+    p = Primary(tmp_path, assignments=pinned(USER_A, "local"), coordinator=coordinator())
+    assert p.map.begin_move(H_A) is True
+    res = p.client.get("/", headers=jwt_headers(token(USER_A)))
+    assert res.status_code == 503 and MOVING_MESSAGE in res.text.replace("&#x27;", "'") and p.kids.calls == []
+    assert move(p, USER_A, "n2").status_code == 409                 # a second move of the same buyer waits
+    p.map.end_move(H_A)
+    assert p.client.get("/", headers=jwt_headers(token(USER_A))).status_code == 200
+
+
+def test_move_refused_when_the_pin_changed_during_the_idle_check(tmp_path):
+    holder_map = {}
+
+    class Racing:
+        def holder_busy(self, holder):
+            holder_map["map"]._assignments[holder] = "n2"      # a pin changed meanwhile (simulated)
+            return {"busy": False}
+
+    p = Primary(tmp_path, assignments=pinned(USER_A, "local"), coordinator=Racing())
+    holder_map["map"] = p.map
+    res = move(p, USER_A, "n2")
+    assert res.status_code == 409 and "changed" in res.json()["error"] and p.kids.stopped == []
+    assert p.map.begin_move(H_A) is True                               # the flag was released
+
+
+def test_a_failed_stop_is_reported_not_hidden(tmp_path):
+    def call(method, url, *, jwt, params=None, body=None):
+        return (200, {"busy": False}) if method == "GET" else (500, {})
+
+    p = Primary(tmp_path, assignments=pinned(USER_A, "n2"), node_call=call, coordinator=coordinator())
+    res = move(p, USER_A, "local")
+    assert res.status_code == 200 and res.json()["stopped"] is False
+    assert "did not confirm" in res.json()["warning"] and p.assignments() == pinned(USER_A, "local")
+    p2 = Primary(tmp_path / "f", assignments=pinned(USER_A, "n2"), node_call=call, coordinator=coordinator())
+    form = p2.client.post("/_gateway/admin/nodes/move", data={"email": USER_A, "to": "local"}, headers=admin(),
+                          follow_redirects=False)
+    assert form.status_code == 200 and form.json()["stopped"] is False    # shown, not a silent redirect

@@ -253,16 +253,26 @@ def fake_run(app, **kw):
 uvicorn.Config = Config
 uvicorn.run = fake_run
 serve_gateway.start_slots_server = lambda server, **kw: True
+from src.web_gateway import nodes
+seen["poller"] = 0
+def start(self, stop, interval_s=5.0):
+    seen["poller"] += 1
+nodes.NodeHealth.start = start
 code = serve_gateway.main(["--web-root", os.environ["WEB_ROOT"]])
 Path(os.environ["RESULT_FILE"]).write_text(json.dumps({"code": code, **seen}), encoding="utf-8")
 """
 
 
-def run_main(tmp_path: Path, **data) -> dict:
+TWO_NODES = {"nodes": [{"id": "local", "url": "local"}, {"id": "n2", "label": "Second", "url": "http://127.0.0.2:9471"}]}
+
+
+def run_main(tmp_path: Path, nodes: dict | None = None, **data) -> dict:
     lad = tmp_path / "LocalAppData"  # linux-ok: temp LOCALAPPDATA, same on Linux
-    lad.mkdir()
+    lad.mkdir(parents=True)
     root = lad / "ACL-Web"
     gateway_json(root, **data)
+    if nodes is not None:
+        (root / "gateway" / "nodes.json").write_text(json.dumps(nodes), encoding="utf-8")
     result = tmp_path / "result.json"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ACL_WEB_", "ACL_SLOT_")) and k != "ACL_CONFIG_DIR"}
     env.update({"LOCALAPPDATA": str(lad), "PYTHONIOENCODING": "utf-8", "RESULT_FILE": str(result),  # linux-ok: temp
@@ -321,3 +331,40 @@ def test_per_node_multilogin_limit(tmp_path):
 
 def test_child_port_of_this_test_is_the_shared_fixture():
     assert CHILD_PORT == 9401
+
+
+def test_main_starts_the_node_health_poller_only_on_a_multi_node_primary(tmp_path):
+    assert run_main(tmp_path / "multi", nodes=TWO_NODES)["poller"] == 1
+    assert run_main(tmp_path / "single")["poller"] == 0
+    assert run_main(tmp_path / "node", nodes=TWO_NODES, **NODE_CFG)["poller"] == 0
+
+
+def test_build_with_two_nodes_wires_routing(tmp_path):
+    import serve_gateway
+
+    root = tmp_path / "web"
+    gateway_json(root)
+    (root / "gateway" / "nodes.json").write_text(json.dumps(TWO_NODES), encoding="utf-8")
+    (root / "users" / ("d" * 16)).mkdir(parents=True)
+    _cfg, app, coord, _slots_app, _kids = serve_gateway.build(root)
+    health = app.state.node_health
+    assert health is not None
+    data = json.loads((root / "gateway" / "nodes.json").read_text(encoding="utf-8"))
+    assert data["assignments"] == {"d" * 16: "local"} and data["existing_pinned"] is True
+    assert health.free_slots("local") == coord.free_slots() == 1
+    assert [r.path for r in app.routes if getattr(r, "path", "").startswith("/_gateway/admin/nodes")]
+
+
+def test_real_children_stop_holder_stops_only_that_employee(tmp_path):
+    from src.web_gateway.children import holder_of
+    from tests.test_acl3098_children import make
+
+    _, sp, kids, _ = make(tmp_path)
+    a = kids.ensure(USER_A, "key-a", True)
+    b = kids.ensure("user.b@example.com", "key-b", True)
+    proc_a, proc_b = sp.calls[0]["proc"], sp.calls[1]["proc"]
+    assert kids.stop_holder(holder_of(USER_A)) is True
+    assert proc_a.terminated is True and proc_b.terminated is False
+    assert a.proc is None and a.ready is False and b.alive()
+    assert kids.stop_holder(holder_of(USER_A)) is False
+    assert kids.stop_holder("f" * 16) is False

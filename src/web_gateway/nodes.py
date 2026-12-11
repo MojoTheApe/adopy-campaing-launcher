@@ -43,6 +43,7 @@ HOLDER_RE = re.compile(r"^[0-9a-f]{16}$")
 EXISTING_PINNED = "existing_pinned"
 
 NO_NODE_MESSAGE = "No workspace server is available right now. Tell the admin."
+MOVING_MESSAGE = "Your workspace is being moved to another server. Try again in a minute."
 UNKNOWN_LABEL = "unknown server"
 
 
@@ -106,8 +107,10 @@ class NodeMap:
         self._assignments = assignments
         self.policy = policy
         self.exists = exists
-        # Reentrant: `route` decides under it and asks NodeHealth, which reads the map again.
+        # Reentrant: `route` decides under it and asks NodeHealth for free slots.
         self.lock = threading.RLock()
+        #: Employees an admin is moving right now: no request is routed for them until the move ends.
+        self._moving: set[str] = set()
 
     # ── loading and saving ──────────────────────────────────────────────
 
@@ -240,6 +243,26 @@ class NodeMap:
                     self._assignments[holder] = old
                 raise
 
+    def begin_move(self, holder: str) -> bool:
+        """Mark a move as running (False: another move of this employee is running)."""
+        with self.lock:
+            if holder in self._moving:
+                return False
+            self._moving.add(holder)
+            return True
+
+    def end_move(self, holder: str) -> None:
+        with self.lock:
+            self._moving.discard(holder)
+
+    def assign_if(self, holder: str, expected: str | None, node_id: str) -> bool:
+        """Compare-and-set: pin to `node_id` only if the pin is still `expected` (False: it changed)."""
+        with self.lock:
+            if self._assignments.get(holder) != expected:
+                return False
+            self.assign(holder, node_id)
+            return True
+
     def set_enabled(self, node_id: str, enabled: bool) -> bool:
         with self.lock:
             for i, n in enumerate(self._nodes):
@@ -260,6 +283,8 @@ class NodeMap:
         RouteError: pinned to a node that no longer exists, or no node can take a new employee.
         """
         with self.lock:
+            if holder in self._moving:
+                raise RouteError(503, MOVING_MESSAGE)
             nid = self._assignments.get(holder)
             if nid is not None:
                 node = next((n for n in self._nodes if n.id == nid), None)
@@ -325,8 +350,8 @@ class NodeHealth:
         self.last_poll: float | None = None
 
     def _is_local(self, node_id: str) -> bool:
-        node = self._map.node(node_id)
-        return node is not None and node.local
+        # No map lock: this runs on the event loop, and `route` holds the lock while it writes the file.
+        return node_id == self._map.local_id
 
     def is_up(self, node_id: str) -> bool:
         if self._is_local(node_id):
@@ -358,25 +383,32 @@ class NodeHealth:
             self._state.setdefault(node_id, {})["failed"] = True
 
     def poll_once(self) -> None:
-        for node in self._map.nodes():
-            if node.local:
-                continue
-            try:
-                data = self._fetch(node.url + "/health")
-                ok = data.get("ok") is True and data.get("mode") == "node"
-                free = data.get("free_slots")
-                free = int(free) if isinstance(free, int) and not isinstance(free, bool) else None
-            except Exception as exc:
-                log.warning("Node %s did not answer its health check: %s", node.id, type(exc).__name__)
-                ok, data, free = False, {}, None
-            with self._lock:
-                st = self._state.setdefault(node.id, {})
-                if ok:
-                    st.update({"ok_at": self._clock(), "failed": False, "free_slots": free,
-                               "version": str(data.get("version") or "")})
-                else:
-                    st["failed"] = True
+        """All nodes at once: a hanging node never delays (and falsely downs) another one."""
+        remote = [n for n in self._map.nodes() if not n.local]
+        threads = [threading.Thread(target=self._poll_node, args=(n,), name=f"acl-node-health-{n.id}", daemon=True)
+                   for n in remote]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(FETCH_TIMEOUT_S + 2.0)
         self.last_poll = self._clock()
+
+    def _poll_node(self, node: Node) -> None:
+        try:
+            data = self._fetch(node.url + "/health")
+            ok = data.get("ok") is True and data.get("mode") == "node"
+            free = data.get("free_slots")
+            free = int(free) if isinstance(free, int) and not isinstance(free, bool) else None
+        except Exception as exc:
+            log.warning("Node %s did not answer its health check: %s", node.id, type(exc).__name__)
+            ok, data, free = False, {}, None
+        with self._lock:
+            st = self._state.setdefault(node.id, {})
+            if ok:
+                st.update({"ok_at": self._clock(), "failed": False, "free_slots": free,
+                           "version": str(data.get("version") or "")})
+            else:
+                st["failed"] = True
 
     def run(self, stop: threading.Event, interval_s: float = POLL_S) -> None:
         """Poll until `stop`; an error in one round is logged and the next round runs (never dies)."""

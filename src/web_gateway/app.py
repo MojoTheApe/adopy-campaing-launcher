@@ -60,7 +60,11 @@ def _page(status: int, title: str, message: str) -> Response:
 TITLES = {401: "Sign in required", 403: "Access denied", 502: "Workspace not reachable",
           503: "Temporarily unavailable", 504: "Workspace did not answer"}
 ADMIN_ROLE = "admin"
+NOT_CONFIGURED = "The server is not configured yet: the team settings file is missing. Tell the admin."
 MOVE_WARNING = "Drafts and history stay on the old server."
+NOT_STOPPED_WARNING = ("The old server did not confirm that it stopped the buyer's workspace; "
+                       "check that server before the buyer starts work.")
+SAVE_FAILED_MESSAGE = "The server could not save which computer you work on. Tell the admin."
 #: ACL-3184: a connection to the node failed (it is down). Read/write timeouts are a slow answer, not a dead node.
 NODE_DOWN_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 NODE_CALL_TIMEOUT_S = 10.0
@@ -230,10 +234,9 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
         if isinstance(got, Response):
             return got
         token, ident = got
-        if not cfg.shared_env.is_file():
+        if not routing and not cfg.shared_env.is_file():
             # ACL-3098 B3: без общих настроек команды ребёнку не на чем работать.
-            return error(503, "The server is not configured yet: the team settings file is missing. "
-                              "Tell the admin.")
+            return error(503, NOT_CONFIGURED)
         try:
             hub_ident, fresh = await asyncio.to_thread(hub.resolve, token, ident.email, ident.exp)
         except AccessError as exc:
@@ -246,11 +249,17 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
                 node = await asyncio.to_thread(node_map.route, holder, health)
             except RouteError as exc:
                 return error(exc.status, exc.message)
+            except OSError:
+                log.exception("Could not save the node of employee %s", holder)
+                return error(503, SAVE_FAILED_MESSAGE)
             except Exception:
                 log.exception("Could not route employee %s to a node", holder)
                 return error(503, NO_NODE_MESSAGE)
             if not node.local:
+                # The node checks its own team settings file; this computer's file is not needed for them.
                 return await to_node(request, node, token)
+            if not cfg.shared_env.is_file():
+                return error(503, NOT_CONFIGURED)
         try:
             running = children.get(ident.email)
             # Этого сотрудника уже запускают: ждём без потока, а не занимаем рабочих пула под его замком.
@@ -343,16 +352,19 @@ def _admin_routes(app: FastAPI, cfg: GatewayConfig, node_map: NodeMap, health: N
             return True, "That server did not answer: cannot check that the buyer is idle."
         return data["busy"], "The buyer has a running job or an open profile on that server."
 
-    def stop_on(node: Any, holder: str, token: str) -> None:
+    def stop_on(node: Any, holder: str, token: str) -> bool:
+        """True when the old computer confirmed (stopped, or nothing was running)."""
         try:
             if node.local:
                 children.stop_holder(holder)
-            else:
-                status, _ = node_call("POST", node.url + "/_node/stop-child", jwt=token, body={"holder": holder})
-                if status != 200:
-                    log.warning("Node %s did not stop the moved buyer's workspace (HTTP %s)", node.id, status)
+                return True
+            status, _ = node_call("POST", node.url + "/_node/stop-child", jwt=token, body={"holder": holder})
+            if status == 200:
+                return True
+            log.error("Node %s did not stop the moved buyer's workspace (HTTP %s)", node.id, status)
         except Exception:
             log.exception("Could not stop the moved buyer's workspace on node %s", node.id)
+        return False
 
     def move(email: str, to: str, token: str) -> tuple[int, dict[str, Any]]:
         email = email.strip().lower()
@@ -367,17 +379,27 @@ def _admin_routes(app: FastAPI, cfg: GatewayConfig, node_map: NodeMap, health: N
             return 200, {"moved": False, "node": target.id}
         if not target.enabled or not health.is_up(target.id):
             return 400, {"error": "That server is disabled or down."}
-        source = node_map.node(source_id) if source_id else None
-        if source is not None:
-            busy, why = busy_on(source, holder, token)
-            if busy:
-                return 409, {"error": why}
-        node_map.assign(holder, target.id)
-        log.info("Admin moved employee %s from %s to %s", holder, source_id, target.id)
-        if source is not None:
-            stop_on(source, holder, token)
+        # While the move runs, no request of this buyer is routed (it waits on a 503 "being moved"), so
+        # nothing can start a job or a workspace on the old computer between the idle check and the stop.
+        if not node_map.begin_move(holder):
+            return 409, {"error": "This buyer is already being moved."}
+        try:
+            source = node_map.node(source_id) if source_id else None
+            if source is not None:
+                busy, why = busy_on(source, holder, token)
+                if busy:
+                    return 409, {"error": why}
+            if not node_map.assign_if(holder, source_id, target.id):
+                return 409, {"error": "The buyer's server changed meanwhile. Try again."}
+            log.info("Admin moved employee %s from %s to %s", holder, source_id, target.id)
+            stopped = stop_on(source, holder, token) if source is not None else True
+        finally:
+            node_map.end_move(holder)
         seen.setdefault(holder, email)
-        return 200, {"moved": True, "node": target.id, "warning": MOVE_WARNING}
+        out = {"moved": True, "node": target.id, "warning": MOVE_WARNING, "stopped": stopped}
+        if not stopped:
+            out["warning"] = f"{MOVE_WARNING} {NOT_STOPPED_WARNING}"
+        return 200, out
 
     @app.get("/_gateway/admin/nodes", include_in_schema=False)
     async def admin_nodes(request: Request) -> Response:
@@ -393,7 +415,8 @@ def _admin_routes(app: FastAPI, cfg: GatewayConfig, node_map: NodeMap, health: N
             return got
         data, form = await body_of(request)
         status, out = await asyncio.to_thread(move, str(data.get("email") or ""), str(data.get("to") or ""), got[0])
-        return answer(status, out, form and status == 200)
+        # A move whose old workspace was not confirmed stopped is shown, not hidden behind a redirect.
+        return answer(status, out, form and status == 200 and out.get("stopped", True))
 
     @app.post("/_gateway/admin/nodes/enable", include_in_schema=False)
     async def admin_enable(request: Request) -> Response:
