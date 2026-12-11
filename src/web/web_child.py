@@ -24,6 +24,7 @@ import hashlib
 import hmac
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 from starlette.responses import JSONResponse
@@ -80,6 +81,39 @@ def user_namespace(email: str | None = None) -> str:
     """Короткий отпечаток сотрудника: имена папок и ключи без самой почты."""
     value = (web_user() if email is None else str(email or "").strip().lower())
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16] if value else ""
+
+
+WEB_STORAGE_MARK = "data-acl-web-storage"
+_storage_env: Any = None
+
+
+def web_storage_script() -> str:
+    """ACL-3217: the localStorage namespace script of this employee for `<head>`; empty on the desktop.
+
+    Same partial as the pages (`_web_storage.html`), for HTML that was not rendered just now (a saved report).
+    """
+    global _storage_env
+    if not user_namespace():
+        return ""
+    if _storage_env is None:
+        import jinja2
+
+        env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(Path(__file__).parent / "templates")),
+                                 autoescape=True)
+        env.globals["web_storage_ns"] = user_namespace
+        _storage_env = env
+    return _storage_env.get_template("_web_storage.html").render()
+
+
+def with_web_storage(page: str) -> str:
+    """Put the namespace script first in `<head>` of a page that has none (saved before ACL-3217)."""
+    script = web_storage_script()
+    if not script or WEB_STORAGE_MARK in page:
+        return page
+    lower = page.lower()
+    head = lower.find("<head")
+    end = lower.find(">", head) + 1 if head != -1 else 0
+    return page[:end] + script + page[end:]
 
 
 def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
