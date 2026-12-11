@@ -1,5 +1,58 @@
 # System history
 
+## ACL-3177 — the Keitaro link no longer depends on LP duplication — 2026-12-10
+
+The account's Landings row has its own "Keitaro link" button. It works whenever Keitaro is configured on this
+machine, whatever state LP duplication (the n8n DEV automation) is in: not configured, unconfirmed, failed or
+unreachable. The landing URLs come from the newest ready LP duplication request of the account, or the buyer
+types 1–10 URLs by hand. A later LP duplication result never replaces typed URLs; a "Use the URLs of …" button
+offers them instead. Pressing again with the same account, country, landings, manager and tracking domain returns
+the link already made instead of a second Keitaro campaign, also after a restart or from a second ACL process;
+"Create a new link" makes another one on purpose. A new link fills the row's Tracking link field only when it is
+empty (Save stays the buyer's); otherwise "Use this link" offers it. An unconfirmed LP duplication now says
+whether the automation did not answer in time or could not be reached, shows the full request ID, and logs the
+error class. The Keitaro routes and LP duplication sends run in their own thread pools.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2177).
+
+## ACL-3167 — Rules tests no longer inherit an earlier app start's trigger subscriptions — 2026-12-10
+
+Tests only, no product change. The dashboard startup subscribes the rules engine to every saved inventory
+snapshot and new workbook for the whole process. On Linux CI a test that started the app earlier in the
+same worker made the ACL-1822 rules page run a real evaluation ("statistics are not available"), so the
+seeded suggestion lost its Apply button. Every test now starts without those subscriptions.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2167).
+
+## ACL-3160 — Hub reports as tables with FTD from BI, /mtd and /alltime — 2026-12-10
+
+The hub's morning digest now goes at 09:20 Israel time (was 07:00) as a monospace table: each operator (who launched) with the buyers whose accounts they launched on nested underneath, each with campaigns, ok, failed and FTD, and a total row. The buyer of an account is its BI owner (`CM_ID`); the operator row is the sum of its buyers. Jobs, active hours and problem runs fold into an expandable «Подробнее» under the table. FTD are BI deposits on the campaigns the manager launched through ACM, matched by account and ad set. Deposits without an ad set count by account and are marked `*`.
+
+BI usually loads yesterday only in the evening. In that case the digest shows FTD for the last day BI has loaded, with its date. When yesterday loads, one short «💰 FTD · <day>» table follows, never more than once a day. The hub waits up to 7 days for a day, for example over a weekend. If BI never loads it, the bot says so once. If BI can't be read, the digest still goes and says `FTD: unavailable`. The digest has no month total.
+
+/today and /yesterday use the same table. The new menu commands /mtd (month to date) and /alltime show it with FTD; /alltime says from which date BI data exists in the hub. The hub sets the bot's command menu itself, with every command the bot answers. The owner can send a test copy of the digest now with `POST /api/digest-preview`.
+
+BI data arrives by push: `scripts/acl_hub_bi_push.py` (or n8n with the same SQL) reads BI read-only and POSTs FTD counts to the new `POST /v1/bi-ftd` (secret `BI_PUSH_KEY`). The window goes as several small pushes that fit the D1 limits of any Workers plan. The hub keeps no BI credentials. The new D1 migration is `0010_bi_ftd`.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2160).
+
+## ACL-3098 — Web mode, part 1: gateway with Cloudflare Access, one ACL per employee, shared profile slots — 2026-12-10
+
+New `serve_gateway.py` runs Campaign Manager as a web application on one shared PC, behind Cloudflare
+Tunnel and Access. It listens on `127.0.0.1:9400` only and trusts nothing but the signed Access JWT
+(RS256 against the team keys, issuer, audience, expiry and the email domain): no JWT gets 401, a bad one
+403, unavailable keys 503; identity headers are ignored and stripped. ACL Hub verifies the same JWT on
+`POST /v1/session {cf_access_jwt}` and returns the employee's key, so each employee sees only their Hub
+assignments. Every employee gets their own ACL process with its own settings folder
+(`%LOCALAPPDATA%\ACL-Web\users\<hash>`), port and per-start secret; the gateway never uses the owner's
+`%LOCALAPPDATA%\ACL`, 8765 or 9090–9109. One machine-wide coordinator on `127.0.0.1:9450` decides how
+many Multilogin profiles run at once, with a fair queue across employees and a configurable server ceiling;
+a crashed process frees its slots, and the employee processes stop together with the gateway. Finished
+profiles close after 15 idle minutes (windows left for review or with a problem after 60); memory pressure
+closes the coldest finished profile first and never a review, problem or held window. If the coordinator
+cannot start, the gateway does not start either. The gateway logs to `<web-root>\gateway\logs\gateway.log`
+and each employee process to `logs\workspace.log` in its own folder (no tokens in either). Without the web-mode settings the desktop app
+behaves exactly as before. Autostart: `packaging\windows\acl_web_task.ps1`; setup notes in
+`deploy/acl-web/README.md`. Admin routes and the owner rollout are separate tasks (ACL-3183, ACL-3168).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2098).
+
 ## ACL-3138 — Repository names live in one place — 2026-12-10
 
 No visible change for installs. The GitHub repository names (source, releases, team library) now come from one
