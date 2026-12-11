@@ -18,8 +18,8 @@ from scripts import acl_ci_scope as scope
 
 REPO = "MojoTheApe/adopy-campaing-launcher"
 URL = "https://github.com/" + REPO + "/actions/runs/{}"
-BASE_JOBS = [f"linux tests (3.13, {s})" for s in (1, 2, 3)] + ["windows tests (3.13)", "ACL verification"]
-PY311_JOBS = [f"linux tests (3.11, {s})" for s in (1, 2, 3)]
+BASE_JOBS = [f"linux tests (3.13, {s})" for s in reuse.CI_LINUX_SHARDS] + ["windows tests (3.13)", "ACL verification"]
+PY311_JOBS = [f"linux tests (3.11, {s})" for s in reuse.CI_LINUX_SHARDS]
 SCOPE_JOB = reuse.SCOPE_JOB["ci.yml"]
 
 
@@ -245,7 +245,7 @@ def test_a_pr_run_is_never_taken_for_a_commit_without_a_verified_head(chain):
 
 # --- R2-B1: only pull_request runs are taken from a PR head, and only with the marker -------------------
 
-FULL_JOBS = [f"linux tests ({p}, {k})" for p in ("3.11", "3.13") for k in (1, 2, 3)] + [
+FULL_JOBS = [f"linux tests ({p}, {k})" for p in ("3.11", "3.13") for k in reuse.CI_LINUX_SHARDS] + [
     "windows tests (3.13)", "ACL verification"]
 
 

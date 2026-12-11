@@ -10,12 +10,13 @@ sys.path.insert(0, str(ROOT))
 
 from scripts import acl_test_platform as platforms  # noqa: E402
 from scripts import acl_test_shard as shard  # noqa: E402
+from scripts import acl_ci_reuse as reuse  # noqa: E402
 
 
 def test_every_test_file_is_in_exactly_one_shard():
     everything = shard.test_files()
     assert Path(__file__).resolve() in everything
-    for count in (1, 2, 3, 4):
+    for count in (1, 2, 3, 4, 6):
         parts = shard.shards(count)
         assert len(parts) == count
         flat = [p for part in parts for p in part]
@@ -47,7 +48,7 @@ def test_a_shard_outside_the_range_is_refused():
 
 @pytest.mark.parametrize("platform", ["linux", "windows"])
 def test_platform_shards_are_exactly_that_platforms_selection(platform):
-    for count in (1, 2, 3):
+    for count in (1, 2, 3, 6):
         flat = [p for part in shard.shards(count, platform) for p in part]
         assert sorted(flat) == platforms.select(platform)
 
@@ -117,6 +118,17 @@ def test_the_browser_files_are_spread_evenly_over_the_linux_shards():
               for part in shard.shards(3, "linux")]
     assert max(counts) - min(counts) <= 3, counts
 
+
+
+def test_the_production_linux_shard_count_splits_evenly():
+    # ACL-3097: the shard count ci.yml really runs, not a sample count.
+    parts = shard.shards(len(reuse.CI_LINUX_SHARDS), "linux")
+    assert len(parts) == len(reuse.CI_LINUX_SHARDS) and all(parts)
+    browser = [sum(1 for p in part if shard._BROWSER.search(p.read_text(encoding="utf-8", errors="replace")))
+               for part in parts]
+    assert max(browser) - min(browser) <= 1, browser
+    loads = [sum(shard.cost(p) for p in part) for part in parts]
+    assert max(loads) - min(loads) <= max(shard.cost(p) for part in parts for p in part), loads
 
 def test_costly_nonbrowser_addition_preserves_browser_balance(tmp_path, monkeypatch):
     # The cost-only greedy rule gives [5, 5, 5] before the addition and

@@ -354,7 +354,7 @@ CI (`.github/workflows/ci.yml`, ACL-1582) splits the suite by platform:
 
 | Job name (exact) | Runner | Python | Files |
 |---|---|---|---|
-| `linux tests (<py>, <k>)` | ubuntu-latest | 3.11 and 3.13 on pushes and manual runs, 3.13 on most PRs (below); shards k = 1..3 | every `tests/test_*.py` without the `windows_only` marker: `python scripts/acl_test_shard.py --platform linux <k> 3` |
+| `linux tests (<py>, <k>)` | ubuntu-latest | 3.11 and 3.13 on pushes and manual runs, 3.13 on most PRs (below); shards k = 1..6 | every `tests/test_*.py` without the `windows_only` marker: `python scripts/acl_test_shard.py --platform linux <k> 6` |
 | `windows tests (<py>)` | windows-2022; actual Server 2022/build 20348 checked before tests | 3.13 | the complete `windows_only` + Windows smoke selection (`--platform windows 1 1`), after secret scan and startup smoke; checked each-once phases: general files in parallel, then ACL-1309, ACL-2063 and lock stress separately below |
 | `ACL verification` | ubuntu-latest | - | aggregates `scope`, both Linux and Windows test jobs |
 
@@ -374,7 +374,11 @@ that hides the Windows behaviour. `python scripts/acl_test_platform.py report`
 prints the split and every reason. Without `--platform`, `acl_test_shard.py`
 shards all files as before; the shards together are exactly the platform's
 selection (`tests/test_acl_test_shard.py`). The hosted runners of this private
-repository have two CPUs, so xdist alone did not shorten CI.
+repository have two CPUs, so xdist alone did not shorten CI. On them three
+shards took 25-33 minutes against the 32-minute limit, so there are six
+(ACL-3097, about 15-19 minutes each). The count lives in one place,
+`CI_LINUX_SHARDS` in `scripts/acl_ci_reuse.py`; `ci.yml` spells the matrix
+out and `tests/test_ci_layout.py` keeps the two equal.
 
 The job names are fixed with `name:` because `scripts/acl_ci_reuse.py`
 (`REQUIRED_JOBS`) and the release gate (`scripts/acl_publish_release.py`) look
@@ -398,7 +402,7 @@ a combined candidate. Release/manual rules stay in force.
 A new push to a PR branch cancels that PR's superseded CI and installer runs;
 stage/main/master pushes and manual runs retain their own run identities.
 The installer build/install job stops at 20 minutes.
-The Chromium install step (Linux and Windows) runs through `scripts/ci_retry.sh`: 3 attempts, each cut at 300 s (Linux) or 180 s (Windows), apt sources switched off the stalling Azure mirror, apt locks cleaned between attempts, the browser download cached by Playwright version, and a hard step limit (16 min Linux, 12 min Windows). The Linux test job stops at 32 minutes (shard 1 normally takes 20-22 min, the longest green run was 29.2), the Windows one at 30 (ACL-1710: an `apt-get update` hang used to burn 35 minutes per job).
+The Chromium install step (Linux and Windows) runs through `scripts/ci_retry.sh`: 3 attempts, each cut at 300 s (Linux) or 180 s (Windows), apt sources switched off the stalling Azure mirror, apt locks cleaned between attempts, the browser download cached by Playwright version, and a hard step limit (16 min Linux, 12 min Windows). The Linux test job stops at 32 minutes (each of the six shards takes about 15-19 min on the two-CPU runners, ACL-3097), the Windows one at 30 (ACL-1710: an `apt-get update` hang used to burn 35 minutes per job).
 `--dist loadfile` keeps every test file on one worker: more than 80 files start
 their own Chromium in a module fixture, and spreading one file over all workers
 starts that browser once per worker (on the owner's laptop the test-by-test

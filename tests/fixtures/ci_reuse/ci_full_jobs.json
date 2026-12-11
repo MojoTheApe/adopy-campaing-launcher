@@ -1,5 +1,5 @@
 {
-    "_note": "ACL-1582: derived from ci_full_jobs_legacy.json (recorded run 37197547291) by renaming the jobs to the current ci.yml layout; synthetic, not a recording.",
+    "_note": "ACL-1582: derived from ci_full_jobs_legacy.json (recorded run 37197547291) by renaming the jobs to the current ci.yml layout; synthetic, not a recording. ACL-3097: linux shards 4-6 added for the six-shard layout.",
     "jobs": [
         {
             "conclusion": "success",
@@ -72,7 +72,55 @@
             "run_attempt": 1,
             "run_id": 37197547291,
             "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320545,
+            "name": "linux tests (3.11, 4)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320546,
+            "name": "linux tests (3.11, 5)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320547,
+            "name": "linux tests (3.11, 6)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320548,
+            "name": "linux tests (3.13, 4)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320549,
+            "name": "linux tests (3.13, 5)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320550,
+            "name": "linux tests (3.13, 6)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
         }
     ],
-    "total_count": 9
+    "total_count": 15
 }
