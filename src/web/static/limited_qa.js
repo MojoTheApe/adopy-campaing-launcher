@@ -31,10 +31,21 @@
   var announceId = null;     // a request just sent from this page (D6)
   var announceName = '';
   function progress() { return (typeof window !== 'undefined' && window.aclLqaProgress) || null; }
-  function isOpen(row) { return TERMINAL.indexOf(row.status) < 0; }
+  // ACL-3102: whether a finished request's landing really opens (lqa_landing.js); without it, or when it
+  // throws, rows look as before and finished rows are not polled.
+  var LANDING_POLL_MS = 30000;
+  function landing() { return (typeof window !== 'undefined' && window.aclLqaLanding) || null; }
+  function landingCall(name, row) {
+    var L = landing();
+    if (!L || !row) return null;
+    try { return L[name](row, Date.now()); } catch (e) { console.warn('ACL-3102: lqa_landing.' + name + ' failed', e); return null; }
+  }
+  function landingOpen(row) { return TERMINAL.indexOf(row.status) >= 0 && landingCall('needsPoll', row) === true; }
+  function isOpen(row) { return TERMINAL.indexOf(row.status) < 0 || landingOpen(row); }
   function isActive(row) { return ACTIVE.indexOf(row.status) >= 0; }
   function pollDelay(rows) {
-    if (!rows.some(isActive)) return IDLE_POLL_MS;
+    // ACL-3102 (B8): active rows keep their pace; otherwise a landing row is read every 30 s, an unknown one every 60 s.
+    if (!rows.some(isActive)) return rows.some(landingOpen) ? LANDING_POLL_MS : IDLE_POLL_MS;
     var P = progress();
     if (!P) return POLL_MS;
     try {
@@ -149,6 +160,11 @@
       // While the steps are drawn they carry the Jira link; the header keeps the key and status.
       var steps = withProgress && isActive(row);
       var jira = text(row.jira_issue_key) ? '<small data-jira>' + jiraHtml(row, !steps) + '</small>' : '<small>Waiting for internal task</small>';
+      var said = landingCall('text', row);
+      var landingLine = said && typeof said.text === 'string'
+        ? '<p class="' + (said.bad ? 'error' : 'landing') + '" data-landing="' + esc(row.request_id) + '">' + esc(said.text) +
+          (said.checkAgain ? ' <button type="button" data-check-again="' + esc(row.request_id) + '">Check again</button>' : '') + '</p>'
+        : '';
       var retry = row.status === 'unknown' ? '<button type="button" data-retry="' + esc(row.request_id) + '">Retry safely</button>' : '';
       // ACL-3100: n8n's reason per source and overall; a failure without one says where to look.
       var failedItems = (Array.isArray(row.result_items) ? row.result_items : []).filter(function (i) { return i && i.state === 'failed'; });
@@ -172,7 +188,7 @@
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
         (withProgress && isActive(row) ? '<div class="request-progress" data-progress="' + esc(row.request_id) + '" hidden></div>' : '') +
         '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_name || row.requester_id ? ' · ' + esc(row.requester_name || row.requester_id) : '') + '</small>' +
-        tracking + output + err + retry + '</article>';
+        tracking + landingLine + output + err + retry + '</article>';
     }).join('');
     if (withProgress) { paintProgress(); linkUnpainted(); syncTick(); }
     applyFilter();
@@ -349,7 +365,9 @@
   }
 
   function refreshOpen(rows) {
-    var open = rows.filter(isOpen).slice(0, 10);
+    // ACL-3102 (B8): active and unknown rows first; rows waiting for their landing fill the rest of the 10.
+    var open = rows.filter(function (r) { return TERMINAL.indexOf(r.status) < 0; })
+      .concat(rows.filter(landingOpen)).slice(0, 10);
     var openIds = {};
     open.forEach(function (row) { openIds[row.request_id] = true; });
     Object.keys(statusErrors).forEach(function (id) { if (!openIds[id]) delete statusErrors[id]; });
@@ -399,6 +417,16 @@
       .then(schedule)
       .catch(function (exc) { error.textContent = exc.message; })
       .finally(function () { submit.disabled = false; });
+  });
+
+  // ACL-3102: "Check again" after the automatic window; the next read shows "checking", then the result.
+  list.addEventListener('click', function (event) {
+    var button = event.target.closest('[data-check-again]');
+    if (!button) return;
+    button.disabled = true;
+    requestJson('/api/limited-qa/requests/' + encodeURIComponent(button.dataset.checkAgain) + '/landing-check', {method: 'POST'})
+      .then(loadRows).then(schedule)
+      .catch(function (exc) { error.textContent = exc.message; button.disabled = false; });
   });
 
   list.addEventListener('click', function (event) {

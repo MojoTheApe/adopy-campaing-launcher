@@ -26,6 +26,17 @@
     return POLL_MS;
   }
 
+  // ACL-3102: whether a finished request's landing really opens comes from lqa_landing.js; without it,
+  // or when it throws, the panel shows the request as before and does not poll a finished one.
+  var LANDING_POLL_MS = 30000;
+  function landing() { return window.aclLqaLanding || null; }
+  function landingCall(name, rec) {
+    var L = landing();
+    if (!L || !rec) return null;
+    try { return L[name](rec, Date.now()); } catch (e) { console.warn('ACL-3102: lqa_landing.' + name + ' failed', e); return null; }
+  }
+  function needsLandingPoll(rec) { return landingCall('needsPoll', rec) === true; }
+
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -136,6 +147,19 @@
       // ACL-3100: the steps already show the Jira task; without them this line does.
       var jira = stepped ? null : jiraLine(rec);
       if (jira) out.appendChild(jira);
+      var said = landingCall('text', rec);
+      if (said && typeof said.text === 'string') {
+        var line = el('div', said.bad ? 'cb-lqa-bad' : null, said.text);
+        line.setAttribute('data-lqa-landing', rec.request_id);
+        out.appendChild(line);
+        if (said.checkAgain) {
+          var again = el('button', 'cb-field-save-btn cb-landing-secondary', 'Check again');
+          again.type = 'button';
+          again.setAttribute('data-lqa-check-again', rec.request_id);
+          again.addEventListener('click', function () { checkAgain(rec.request_id, again); });
+          out.appendChild(again);
+        }
+      }
       (rec.result_urls || []).forEach(function (u) {
         var a = el('a', null, u);
         a.href = /^https?:\/\//i.test(u) ? u : '#'; a.target = '_blank'; a.rel = 'noopener noreferrer';
@@ -154,12 +178,22 @@
           ' Keitaro link by hand with "Keitaro link".'));
       }
       // A failure with no reason at all says where to look; per-source reasons already explain it.
-      var said = text(rec.error) || (bad.some(function (i) { return text(i.error); }) ? '' : noReason(rec));
-      if (rec.status === 'failed' && said) {
-        out.appendChild(el('div', 'cb-lqa-bad', said));
+      var reason = text(rec.error) || (bad.some(function (i) { return text(i.error); }) ? '' : noReason(rec));
+      if (rec.status === 'failed' && reason) {
+        out.appendChild(el('div', 'cb-lqa-bad', reason));
       } else if (rec.status === 'mixed' && text(rec.error)) {
         out.appendChild(el('div', 'cb-lqa-bad', text(rec.error)));
       }
+    }
+
+    // ACL-3102: "Check again" after the automatic window; the answer says "checking", the poll reads the result.
+    function checkAgain(id, btn) {
+      btn.disabled = true;
+      fetch('/api/limited-qa/requests/' + encodeURIComponent(id) + '/landing-check', {method: 'POST'})
+        .then(readJson)
+        .then(function (x) { if (!x[0]) say(x[1].error || 'The page could not be checked.', true); })
+        .catch(function (e) { console.warn('ACL-3102: Check again failed', e); say('The page could not be checked.', true); })
+        .then(function () { if (!panel.hidden) refresh(); });
     }
 
     function announce(done) {
@@ -217,12 +251,18 @@
     }
 
     // Последний запрос этого аккаунта: опрос идёт, пока он не завершён и панель открыта.
-    function schedule(rec) {
+    // ACL-3102 (B8): one timer; a finished request whose landing is still being checked adds a 30 s need.
+    function delayFor(rec) {
+      if (!rec) return null;
+      if (TERMINAL.indexOf(rec.status) < 0) return pollDelay(rec);
+      return needsLandingPoll(rec) ? LANDING_POLL_MS : null;
+    }
+    function schedule() {
       clearTimeout(timer);
       // ACL-3081 R4: a block the lazy builder replaced (detached) stops polling.
-      if (rec && TERMINAL.indexOf(rec.status) < 0 && !panel.hidden && root.isConnected) {
-        timer = setTimeout(refresh, pollDelay(rec));
-      }
+      if (panel.hidden || !root.isConnected) return;
+      var delays = Array.prototype.slice.call(arguments).map(delayFor).filter(function (d) { return d !== null; });
+      if (delays.length) timer = setTimeout(refresh, Math.min.apply(null, delays));
     }
     // After a failed read: keep the rhythm of whichever shown request still runs (an unknown
     // original next to a running newer request polls at the running pace).
@@ -255,9 +295,11 @@
         // Опрашиваются показанный незавершённый запрос и более новый, который ещё идёт (N4):
         // иначе кнопка ждала бы новый запрос, чей статус никто не обновляет.
         var latest = mine[0] || null;
-        var pollRec = rec && TERMINAL.indexOf(rec.status) < 0;
+        var pollRec = !!rec && (TERMINAL.indexOf(rec.status) < 0 || needsLandingPoll(rec));
         var pollNewest = isActive(latest) && (!rec || latest.request_id !== rec.request_id);
-        if (!pollRec && !pollNewest) { paint(rec, done, latest); return; }
+        // ACL-3102: the earlier ready request is read too while its landing is being checked.
+        var pollDone = !!done && (!rec || done.request_id !== rec.request_id) && needsLandingPoll(done);
+        if (!pollRec && !pollNewest && !pollDone) { paint(rec, done, latest); return; }
         function status(r) {
           // Незавершённый запрос: статус у автоматизации спрашивает только чтение по id.
           // A failed read keeps the last known row, marked so the steps say the status is unavailable.
@@ -269,12 +311,13 @@
               return Object.assign({}, r, {status_error: 'The automation status could not be read.'});
             });
         }
-        return Promise.all([pollRec ? status(rec) : rec, pollNewest ? status(latest) : latest])
+        return Promise.all([pollRec ? status(rec) : rec, pollNewest ? status(latest) : latest,
+                            pollDone ? status(done) : done])
           .then(function (fresh) {
             if (mySeq !== seq) return;
-            paint(fresh[0], done, fresh[1]);
-            schedule(pollRec ? fresh[0] : fresh[1]);
-            if (pollRec && isActive(fresh[1])) schedule(fresh[1]);
+            var freshDone = isReady(fresh[2]) ? fresh[2] : done;
+            paint(fresh[0], freshDone, fresh[1]);
+            schedule(pollRec ? fresh[0] : null, pollNewest ? fresh[1] : null, pollDone ? freshDone : null);
           });
       }).catch(function (e) {
         if (mySeq !== seq) return;
