@@ -416,6 +416,20 @@ class Children:
         except Exception:
             log.warning("Could not stop workspace process", exc_info=True)
 
+    def stop_holder(self, holder: str) -> bool:
+        """ACL-3184: stop the process of this employee (by hash) after an admin moved them. False: not running."""
+        with self._lock:
+            kids = [c for e, c in self._children.items() if holder_of(e) == holder]
+        stopped = False
+        for child in kids:
+            with child.lock:
+                if child.alive():
+                    self._stop(child)
+                    stopped = True
+                child.proc = None
+                child.ready = False
+        return stopped
+
     def stop_all(self) -> None:
         with self._lock:
             kids = list(self._children.values())
