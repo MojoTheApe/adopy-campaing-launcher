@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,8 @@ class Fake:
         self.fp_suffix = ""
         self.review_fp_on_check = None   # callable(name, fp) -> fp, подмена review_fp в строке проверки
         self.currency = "USD"
+        self.hold_prepare = False        # ACL-3174: держать ответ /connection/prepare, пока тест его не отпустит
+        self.held = []
 
 
 def _real(errors):
@@ -72,6 +75,8 @@ def _open(browser, backend="api", theme="light", size=(1366, 768), fake=None):
                                        "Age Min": 25, "Age Max": 55, "Ad Title": "Head", "Creative Path": "offline-0.png",
                                        "errors": [], "warnings": []} for n in names],
                             "review": {n: fp(n) for n in names}})
+        elif "/connection/prepare" in url and fake.hold_prepare:
+            fake.held.append(r)
         elif "/connection/prepare" in url:
             r.fulfill(json={"ok": True, "code": "rpa_backend"})
         elif "/api/publish-preflight" in url:
@@ -653,6 +658,19 @@ def test_form_note_of_an_instant_form_ad_is_shown(browser):
         ctx.close()
 
 
+def _until(p, cond, what, timeout_s=8.0):
+    """Ждать условия на стороне Python: события подмены разбираются, пока страница ждёт."""
+    deadline = time.monotonic() + timeout_s
+    while not cond():
+        assert time.monotonic() < deadline, "не дождались: " + what
+        p.wait_for_timeout(20)
+
+
+def _job_posted(resp):
+    """Ответ на POST /publish-jobs: подмена уже записала тело задания в fake.jobs."""
+    return resp.request.method == "POST" and resp.url.split("?")[0].endswith("/publish-jobs")
+
+
 def _twins(p):
     """Обе карточки - своё имя «Twin»; ACL-3131 нумерует вторую, когда карточки уходят (Check plan / Publish)."""
     p.evaluate("""() => document.querySelectorAll('form.open-account-form .cb-slot').forEach(s => cbCommitCampaignName(s, 'Twin'))""")
@@ -660,7 +678,8 @@ def _twins(p):
       [...document.querySelectorAll('form.open-account-form .cb-name-hidden')].map(h => h.value).join('|'))""")
 
 
-def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browser):
+@pytest.mark.parametrize("cpu,late", [(1, False), (4, False), (1, True)], ids=["cpu1", "slow-cpu4", "post-after-close"])
+def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browser, cpu, late):
     # ACL-3131 (было: «двойники - одна кампания»): «Twin» и «Twin copy 1» - две кампании везде.
     p, fake, errors, ctx = _open(browser)
     try:
@@ -673,9 +692,20 @@ def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browse
         assert p.locator("#safe-confirm-modal details.rv-camp").count() == 2
         assert "Same name" not in _body(p)
         assert fake.plans and all(_names(b) == ["Twin", "Twin copy 1"] for b in fake.plans), [_names(b) for b in fake.plans]
-        p.locator("#sfc-ok").click()
-        p.wait_for_function("() => !document.querySelector('#safe-confirm-modal')", timeout=8000)
-        assert fake.jobs and _names(fake.jobs[-1]) == ["Twin", "Twin copy 1"], [_names(b) for b in fake.jobs]
+        # ACL-3174: окно закрывается сразу, а POST задания уходит позже (после /connection/prepare).
+        # Медленный раннер CI: замедленный CPU или prepare, отпущенный только после закрытия окна.
+        if cpu > 1:
+            ctx.new_cdp_session(p).send("Emulation.setCPUThrottlingRate", {"rate": cpu})
+        fake.hold_prepare = late
+        with p.expect_response(_job_posted, timeout=30000):  # общий срок на всё внутри: ждём ответ на POST задания
+            p.locator("#sfc-ok").click()
+            p.wait_for_function("() => !document.querySelector('#safe-confirm-modal')", timeout=8000)
+            if late:
+                _until(p, lambda: fake.held, "запрос /connection/prepare от Publish")
+                assert len(fake.held) == 1 and json.loads(fake.held[0].request.post_data)["account"] == "Demo"
+                assert fake.jobs == [], "задание ушло раньше ответа prepare"
+                fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
+        assert len(fake.jobs) == 1 and _names(fake.jobs[0]) == ["Twin", "Twin copy 1"], [_names(b) for b in fake.jobs]
         # Обе карточки помнят, под каким именем ушли в Publish (у этих имён теперь квитанции).
         assert p.evaluate("Array.from(document.querySelectorAll('form.open-account-form .cb-sent-as')).map(i => i.value)")             == ["Twin", "Twin copy 1"]
         assert not _real(errors), errors
