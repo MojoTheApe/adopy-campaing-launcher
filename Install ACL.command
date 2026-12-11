@@ -98,9 +98,13 @@ else
     CHECKOUT="$TARGET"
     REMOTE="$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null)"
     OURS=0
+    # GitHub names ignore letter case, so compare in lower case (tr: bash 3.2
+    # on macOS has no ${VAR,,}).
+    REMOTE_LC="$(printf '%s' "$REMOTE" | tr '[:upper:]' '[:lower:]')"
     for NAME in $REPO_NAME $PREVIOUS_REPO_NAMES; do
-        case "$REMOTE" in
-            "https://github.com/${NAME}"|"https://github.com/${NAME}.git"|"git@github.com:${NAME}"|"git@github.com:${NAME}.git") OURS=1 ;;
+        NAME_LC="$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]')"
+        case "$REMOTE_LC" in
+            "https://github.com/${NAME_LC}"|"https://github.com/${NAME_LC}.git"|"git@github.com:${NAME_LC}"|"git@github.com:${NAME_LC}.git") OURS=1 ;;
         esac
     done
     [ "$OURS" = "1" ] || fail "This folder has a different Git origin; refusing to update it."

@@ -211,17 +211,17 @@ try {
     # ACL-3191 (G4): after a transfer the run lookup is answered with a 301. PowerShell
     # 5.1 drops the token when it follows one itself, so the installer follows it with
     # the token, and only within the API host. A local stub plays the API.
-    function Start-AclApiStub([string]$Redirect) {
+    function Start-AclApiStub([string]$Redirect, [int]$Requests = 2) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $listener.Start()
         $port = $listener.LocalEndpoint.Port
         $runJson = (New-FakeRun @{ repository = [pscustomobject]@{ id = 1346243985; full_name = 'NewOrgExample/adopy-campaing-launcher' } }) | ConvertTo-Json -Compress -Depth 4
         $shell = [PowerShell]::Create()
         $null = $shell.AddScript({
-            param($listener, $port, $runJson, $redirect)
+            param($listener, $port, $runJson, $redirect, $requests)
             $seen = @()
             $listener.Server.ReceiveTimeout = 15000
-            for ($i = 0; $i -lt 2; $i++) {
+            for ($i = 0; $i -lt $requests; $i++) {
                 $wait = $listener.BeginAcceptTcpClient($null, $null)
                 if (!$wait.AsyncWaitHandle.WaitOne(15000)) { break }
                 $client = $listener.EndAcceptTcpClient($wait)
@@ -239,12 +239,12 @@ try {
                 } else {
                     $resp = "HTTP/1.1 401 Unauthorized`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
                 }
-                $bytes = [Text.Encoding]::ASCII.GetBytes($resp)
+                $bytes = [Text.Encoding]::UTF8.GetBytes($resp)
                 $stream.Write($bytes, 0, $bytes.Length); $stream.Flush(); $client.Close()
             }
             $listener.Stop()
             $seen
-        }).AddArgument($listener).AddArgument($port).AddArgument($runJson).AddArgument($Redirect)
+        }).AddArgument($listener).AddArgument($port).AddArgument($runJson).AddArgument($Redirect).AddArgument($Requests)
         return @{ Port = $port; Shell = $shell; Async = $shell.BeginInvoke() }
     }
     function Stop-AclApiStub($Stub) {
@@ -259,7 +259,7 @@ try {
     } finally { $seen = Stop-AclApiStub $stub }
     Assert ($seen.Count -eq 2 -and $seen[0] -like 'GET /repos/*/actions/runs/123 * auth=True' -and $seen[1] -like 'GET /repositories/1346243985/actions/runs/123 * auth=True') "stub saw: $($seen -join ' / ')"
     # A redirect to another host is not followed: the token never leaves the API host.
-    $stub = Start-AclApiStub 'http://localhost:{port}/repositories/1346243985/actions/runs/123'
+    $stub = Start-AclApiStub 'http://localhost:{port}/repositories/1346243985/actions/runs/123' 1
     try {
         & { ${function:Invoke-AclGitHubApi} = $realApi
             function Get-AclApiBase { "http://127.0.0.1:$($stub.Port)" }
@@ -267,6 +267,32 @@ try {
             Assert ($release.Unverified -match 'HTTP 301') "A redirect off the API host must stay unverified: $($release.Unverified)" }
     } finally { $seen = Stop-AclApiStub $stub }
     Assert ($seen.Count -eq 1) "the token must not follow a redirect to another host: $($seen -join ' / ')"
+    # ACL-3191 F1: the host is compared ordinally on its parsed parts. A culture-aware
+    # string comparison ignores U+0640, so this IDN host (api.xn--github-roi.com) once
+    # compared equal to api.github.com and would have received the token.
+    $tatweel = [string][char]0x0640
+    $apiUri = [Uri]'https://api.github.com'
+    Assert ((([Uri]::new($apiUri, "https://api.git${tatweel}hub.com/x")).GetLeftPart('Authority') -ne $apiUri.GetLeftPart('Authority')) -eq $false) 'premise: a culture-aware -ne misses U+0640'
+    foreach ($case in @(
+            @{ Location = "https://api.git${tatweel}hub.com/x"; Same = $false },
+            @{ Location = 'https://user@api.github.com/x'; Same = $false },
+            @{ Location = 'https://api.github.com:8443/x'; Same = $false },
+            @{ Location = 'http://api.github.com/x'; Same = $false },
+            @{ Location = 'https://api.github.com.example.com/x'; Same = $false },
+            @{ Location = 'https://API.GitHub.com/repositories/1/actions/runs/2'; Same = $true },
+            @{ Location = '/repositories/1/actions/runs/2'; Same = $true })) {
+        $next = [Uri]::new($apiUri, $case.Location)
+        Assert ((Test-AclApiHost $next $apiUri) -eq $case.Same) "API host rule: $($case.Location)"
+    }
+    # The same kind of Location from a stub: never followed, the release stays unverified.
+    $stub = Start-AclApiStub "http://127.0.0.1${tatweel}:{port}/repositories/1346243985/actions/runs/123" 1
+    try {
+        & { ${function:Invoke-AclGitHubApi} = $realApi
+            function Get-AclApiBase { "http://127.0.0.1:$($stub.Port)" }
+            $release = Get-AclRelease $git $temp $true 3>$null
+            Assert ($release.Sha -eq $sha -and $release.Unverified) "A look-alike API host must stay unverified: $($release.Unverified)" }
+    } finally { $seen = Stop-AclApiStub $stub }
+    Assert ($seen.Count -eq 1) "the token must not follow a look-alike API host: $($seen -join ' / ')"
 
     # Nothing to verify with: warn falls back to the tag text, enforce refuses.
     $unverifiable = @(

@@ -235,8 +235,13 @@ def _api_get(path: str, token: str) -> Any:
                 body = response.read(1 << 20)
         except urllib.error.HTTPError as exc:
             final = exc.geturl() or url
-            if final == url or not _same_origin(final):
+            if final == url:
                 raise
+            exc.close()
+            if not _same_origin(final):
+                # Another host's status says nothing about our run: unverified,
+                # as in the installer, never a hard rejection.
+                raise urllib.error.URLError("redirected off the GitHub API host") from None
             url = final  # redirected within the API host: ask again with the token
             continue
         if not _same_origin(final):

@@ -180,6 +180,15 @@ function Get-AclGitHubToken([string]$Git, [string]$Target) {
     return ''
 }
 
+function Test-AclApiHost([Uri]$Next, [Uri]$Api) {
+    # ACL-3191: ordinal comparison of the parsed parts. PowerShell -eq/-ne on
+    # strings is culture-aware and ignores characters such as U+0640, so
+    # "api.git<U+0640>hub.com" would compare equal to a foreign IDN host.
+    return ([string]::Equals($Next.Scheme, $Api.Scheme, [StringComparison]::Ordinal) -and
+        [string]::Equals($Next.IdnHost, $Api.IdnHost, [StringComparison]::OrdinalIgnoreCase) -and
+        $Next.Port -eq $Api.Port -and [string]::IsNullOrEmpty($Next.UserInfo))
+}
+
 function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
     # @{ Code = HTTP status (0 = unreachable); Body = parsed JSON on 200 }.
     # Only the status leaves this function: never the request or its token.
@@ -187,7 +196,8 @@ function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
     # PowerShell 5.1 drops the Authorization header when it follows one. Redirects
     # are therefore followed here, only within the API host, with the token.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $api = ([Uri](Get-AclApiBase)).GetLeftPart('Authority')
+    $apiUri = [Uri](Get-AclApiBase)
+    $api = $apiUri.GetLeftPart('Authority')
     $uri = "$api/repos/$(Get-AclRepoName)$Path"
     for ($hop = 0; $hop -lt 4; $hop++) {
         $response = $null
@@ -207,7 +217,7 @@ function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
                 $location = [string]$response.Headers['Location']
                 if (!$location) { return @{ Code = $code; Body = $null } }
                 $next = [Uri]::new([Uri]$uri, $location)
-                if ($next.GetLeftPart('Authority') -ne $api) { return @{ Code = $code; Body = $null } }
+                if (!(Test-AclApiHost $next $apiUri)) { return @{ Code = $code; Body = $null } }
                 $uri = $next.AbsoluteUri
                 continue
             }

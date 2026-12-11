@@ -477,6 +477,20 @@ def test_install_command_origin_accepts_current_and_previous_names(remote):
 
 
 @needs_bash
+@pytest.mark.parametrize("remote", ["https://github.com/{}", "https://github.com/{}.git",
+                                    "git@github.com:{}", "git@github.com:{}.git"])
+def test_install_command_origin_ignores_letter_case(remote):
+    # ACL-3191 (N1 of the ACL-3176 review): GitHub treats names case-insensitively,
+    # and the move runbook says the .command does too.
+    assert _command_origin_ok(remote.format(TODAY["SOURCE"].upper()))
+    assert _command_origin_ok(remote.format(TODAY["SOURCE"].lower()))
+    assert _command_origin_ok(remote.format(PREVIOUS.swapcase()), previous=PREVIOUS)
+    assert _command_origin_ok(remote.upper().format(TODAY["SOURCE"]))
+    assert not _command_origin_ok(remote.format(TODAY["SOURCE"].upper() + "-FORK"), previous=PREVIOUS)
+    assert not _command_origin_ok(remote.format(PREVIOUS.upper()))
+
+
+@needs_bash
 @pytest.mark.parametrize("previous,expected", [
     ("", f"({TODAY['SOURCE']})"),
     (PREVIOUS, f"({TODAY['SOURCE']}|{PREVIOUS})"),

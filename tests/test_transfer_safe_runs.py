@@ -67,7 +67,10 @@ def test_install_bat_follows_api_redirects_itself_within_the_api_host():
     api = _bat_function("Invoke-AclGitHubApi")
     assert "AllowAutoRedirect = $false" in api
     assert "Invoke-RestMethod" not in api
-    assert "GetLeftPart('Authority') -ne $api" in api
+    assert "Test-AclApiHost $next $apiUri" in api
+    assert "-ne $api" not in api  # culture-aware string comparison (ACL-3191 F1)
+    host = _bat_function("Test-AclApiHost")
+    assert "IdnHost" in host and "OrdinalIgnoreCase" in host and "UserInfo" in host and "Port" in host
 
 
 def test_the_gate_link_pattern_takes_any_owner_but_only_our_repository_name():
@@ -137,6 +140,65 @@ def test_the_gate_follows_a_redirect_off_the_api_host_never(monkeypatch):
     assert _Api.seen[0] == (f"127.0.0.1/repos/{gate.RELEASE_REPO}/actions/runs/123", "Bearer test-token")
     off_host = [(where, auth) for where, auth in _Api.seen if not where.startswith("127.0.0.1/")]
     assert off_host and all(auth == "" for _, auth in off_host), _Api.seen
+
+
+def _serve(handler: type[http.server.BaseHTTPRequestHandler]) -> http.server.HTTPServer:
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.mark.parametrize("foreign_status", [200, 404])
+def test_an_answer_from_another_host_is_never_used(monkeypatch, foreign_status):
+    """F2: the API redirects the run lookup to another host (another port here).
+
+    A 200 there carries a perfect run and checks no token; a 404 there would turn
+    into "not a real run" because the API itself shows the repository. Either way
+    the other host's answer is not ours: unverified, and it never sees the token.
+    """
+    sha = "d" * 40
+    run = {"id": 123, "repository": {"id": github_repos.SOURCE_ID, "full_name": ORG_SOURCE},
+           "path": gate.CI_WORKFLOW_PATH, "head_sha": sha, "head_branch": "main",
+           "event": "push", "status": "completed", "conclusion": "success"}
+    seen: list[tuple[str, str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 — http.server API
+            port = self.server.server_port
+            seen.append((str(port), self.path, self.headers.get("Authorization", "")))
+            if port == foreign.server_port:
+                status, payload = foreign_status, (run if foreign_status == 200 else {"message": "Not Found"})
+            elif self.path.endswith("/actions/runs/123"):
+                self.send_response(301)
+                self.send_header("Location", f"http://127.0.0.1:{foreign.server_port}/runs/123")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            else:  # the repository itself is visible to this token on the API host
+                status, payload = 200, {"id": github_repos.SOURCE_ID, "full_name": ORG_SOURCE}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    api, foreign = _serve(Handler), _serve(Handler)
+    try:
+        monkeypatch.setattr(gate, "API", f"http://127.0.0.1:{api.server_port}")
+        verdict, why = gate.verify_ci_run("123", sha, fetch_run=lambda run_id: gate.fetch_run(run_id, "test-token"))
+    finally:
+        for server in (api, foreign):
+            server.shutdown()
+            server.server_close()
+    assert verdict == gate.UNVERIFIED, why
+    assert "URLError" in why, why  # only the exception name leaves the gate
+    on_foreign = [entry for entry in seen if entry[0] == str(foreign.server_port)]
+    assert on_foreign and all(auth == "" for _, _, auth in on_foreign), seen
+    assert seen[0] == (str(api.server_port), f"/repos/{gate.RELEASE_REPO}/actions/runs/123", "Bearer test-token")
 
 
 def test_the_gate_verifies_a_run_behind_the_transfer_redirect_with_its_token(monkeypatch):
