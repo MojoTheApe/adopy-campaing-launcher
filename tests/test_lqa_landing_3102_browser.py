@@ -210,7 +210,7 @@ def test_old_record_is_not_polled():
 
 def test_running_steps_tick_while_an_earlier_ready_row_waits_for_its_landing():
     sync_api = pytest.importorskip("playwright.sync_api")
-    earlier = _done(rid="11111111-2222-4333-8444-555555555555", state="not_ready")
+    earlier = _done(rid="550e8400-e29b-41d4-a716-446655440000", state="not_ready")
     earlier["created_at"] = _at(-600)
     fake = LandingPanel([_run(), earlier])
     with sync_api.sync_playwright() as pw:
@@ -229,7 +229,7 @@ def test_running_steps_tick_while_an_earlier_ready_row_waits_for_its_landing():
 
 def test_newer_failed_request_keeps_the_earlier_ready_one_in_warn_mode():
     sync_api = pytest.importorskip("playwright.sync_api")
-    earlier = _done(rid="11111111-2222-4333-8444-555555555555", state="not_ready")
+    earlier = _done(rid="550e8400-e29b-41d4-a716-446655440000", state="not_ready")
     earlier["created_at"] = _at(-600)
     fake = LandingPanel([_run(status="failed", error="Copy failed."), earlier])
     with sync_api.sync_playwright() as pw:
