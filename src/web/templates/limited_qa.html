@@ -27,6 +27,10 @@
     .request-progress { display:flex; flex-direction:column; gap:2px; margin-top:8px; font-size:13px; } .request-progress[hidden] { display:none; }
     .cb-lqa-step-mark { display:inline-block; width:18px; } .cb-lqa-step[data-state=todo] { color:var(--muted); } .cb-lqa-step[data-state=attention] { color:var(--red); }
     .cb-lqa-step-note, .cb-lqa-step-detail { color:var(--muted); } .cb-lqa-step-detail { padding-left:18px; }
+    /* ACL-3148: the "Show" filter and each request's tracking link. */
+    .request-filter { margin:0 0 12px; } .request-filter[hidden] { display:none; } .request-filter label { margin:0 0 6px; }
+    .request-filter .help { margin:6px 0 0; } .request-filter .help button { margin:0 0 0 8px; padding:4px 8px; font-size:13px; }
+    .request[hidden] { display:none; } .request .tracking { display:block; margin-top:6px; }
     .dev { display:inline-block; margin-left:8px; color:var(--amber); font-size:12px; letter-spacing:.06em; }
   </style>
 </head>
@@ -60,6 +64,11 @@
       </section>
       <section class="card">
         <h2>Requests</h2>
+        <div id="request-filter-box" class="request-filter" hidden>
+          <label for="request-filter">Show</label>
+          <select id="request-filter" aria-describedby="request-filter-note"></select>
+          <p class="help" id="request-filter-note" aria-live="polite"></p>
+        </div>
         <div id="request-list" aria-live="polite"><p class="empty">Loading…</p></div>
       </section>
     </div>

@@ -34,11 +34,12 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts._console import use_utf8  # noqa: E402
+from src import github_repos  # noqa: E402
 
 use_utf8()
 
 _MANIFEST = _ROOT / "docs" / "RELEASES.md"
-_REPO = "MojoTheApe/adopy-campaing-launcher"
+_REPO = github_repos.SOURCE
 
 
 def _git(*args: str) -> str:

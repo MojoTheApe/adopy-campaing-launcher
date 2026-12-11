@@ -26,6 +26,11 @@ from pathlib import Path
 from urllib.parse import quote
 from typing import Iterable
 
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from src import github_repos  # noqa: E402  (ACL-3138: repo names in one place)
+
 BOARD_ENV = "ACL_BOARD_PATH"
 OUT_ENV = "ACL_BOARD_HTML"
 
@@ -505,7 +510,7 @@ def _bump_updated(text: str, when: str) -> str:
 #: Где искать ветку на GitHub. Рабочий репозиторий, тот, куда получают доступ
 #: разработчики; переопределяется переменной окружения.
 REPO_URL = os.environ.get(
-    "ACL_REPO_URL", "https://github.com/MojoTheApe/adopy-campaing-launcher"
+    "ACL_REPO_URL", "https://github.com/" + github_repos.SOURCE
 ).rstrip("/")
 
 #: строка журнала: «- 2026-09-08 · `e85e4ee` · `feature/…` · `acl-703b` — …»

@@ -120,7 +120,22 @@ function Invoke-AclGit([string]$Git, [string]$Target, [string[]]$GitArgs) {
     return ($output -join "`n").Trim()
 }
 
+# The project's repository; keep equal to SOURCE in src/github_repos.py (a test
+# compares them). Get-AclAcceptedRepos adds its previous names (PREVIOUS_SOURCES
+# there), so a clone made before a rename still updates and release tags made
+# before it still link valid CI runs.
 function Get-AclRepoName { 'MojoTheApe/adopy-campaing-launcher' }
+function Get-AclAcceptedRepos { @((Get-AclRepoName)) }
+
+# True when an existing install's origin is this project under an accepted name.
+function Test-AclOrigin([string]$Remote) {
+    foreach ($name in (Get-AclAcceptedRepos)) {
+        $quoted = [regex]::Escape($name)
+        if ($Remote -match "^https://github\.com/$quoted(?:\.git)?/?$" -or
+            $Remote -match "^git@github\.com:$quoted(?:\.git)?$") { return $true }
+    }
+    return $false
+}
 
 function Get-AclGitHubToken([string]$Git, [string]$Target) {
     # Same sources as scripts/acl_update_gate.py. The clone's stored Git
@@ -226,7 +241,7 @@ function Get-AclRelease([string]$Git, [string]$Target, [bool]$FreshInstall) {
     }
     $enforce = $AclGateEnforce -or (([string]$env:ACL_UPDATE_GATE).Trim() -eq 'enforce')
     $problems = @()
-    $runLink = 'https://github\.com/' + [regex]::Escape((Get-AclRepoName)) + '/actions/runs/(\d+)\b'
+    $runLink = 'https://github\.com/(?:' + ((Get-AclAcceptedRepos | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')/actions/runs/(\d+)\b'
     $tags = (Invoke-AclGit $Git $Target @('tag', '--merged', $mainSha, '--list', 'acl-release-*', '--sort=-*committerdate')) -split "`n"
     foreach ($tag in $tags) {
         $tag = $tag.Trim()
@@ -258,7 +273,7 @@ function Get-AclRelease([string]$Git, [string]$Target, [bool]$FreshInstall) {
 }
 
 function Install-Acl {
-    $repo = 'https://github.com/MojoTheApe/adopy-campaing-launcher.git'
+    $repo = 'https://github.com/' + (Get-AclRepoName) + '.git'
     $target = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ACL'
     Write-Host "Adopy Campaign Manager - installing into $target"
     Assert-AclStopped
@@ -276,8 +291,7 @@ function Install-Acl {
             if ($LASTEXITCODE -ne 0) { throw 'Download failed. Check GitHub access and connection.' }
         } else {
             $remote = Invoke-AclGit $tools.Git $checkout @('remote', 'get-url', 'origin')
-            if ($remote -notmatch '^https://github\.com/MojoTheApe/adopy-campaing-launcher(?:\.git)?/?$' -and
-                $remote -notmatch '^git@github\.com:MojoTheApe/adopy-campaing-launcher(?:\.git)?$') {
+            if (!(Test-AclOrigin $remote)) {
                 throw 'This folder has a different Git origin; refusing to update it.'
             }
         }

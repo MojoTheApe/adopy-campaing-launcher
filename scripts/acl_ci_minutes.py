@@ -8,6 +8,8 @@ import hashlib
 import importlib.util
 
 ROOT = Path(__file__).resolve().parents[1]
+# Standalone adapter (privacy boundary: runs without src/ or the private engine),
+# so the name stays a literal; tests/test_github_repos.py keeps it equal to github_repos.SOURCE.
 DEFAULT_REPO = "MojoTheApe/adopy-campaing-launcher"
 OVERHEAD = {"Classify and check project tooling", "ACL verification", "Process instructions",
             "Verify build inputs", "descriptor", "tracker-link", "Installer verification"}

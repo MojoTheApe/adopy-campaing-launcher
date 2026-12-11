@@ -13,8 +13,16 @@
 # Settings -> Privacy & Security -> Open Anyway.
 # Safe to run again: an existing installation is updated, never re-downloaded.
 
+# The project's repository; keep equal to SOURCE in src/github_repos.py and the
+# space-separated previous names to PREVIOUS_SOURCES there (a test compares
+# them). An origin or a release tag under a previous name stays valid.
 REPO_NAME="MojoTheApe/adopy-campaing-launcher"
+PREVIOUS_REPO_NAMES=""
 REPO_URL="https://github.com/${REPO_NAME}.git"
+# ERE alternation of the accepted names, dots escaped, for release-tag CI links.
+ACCEPTED_REPOS_RE="$(printf '%s|' $REPO_NAME $PREVIOUS_REPO_NAMES)"
+ACCEPTED_REPOS_RE="(${ACCEPTED_REPOS_RE%|})"
+ACCEPTED_REPOS_RE="${ACCEPTED_REPOS_RE//./\\.}"
 TARGET="$HOME/Documents/ACL"
 
 fail() {
@@ -89,10 +97,13 @@ if [ "$FRESH" = "1" ]; then
 else
     CHECKOUT="$TARGET"
     REMOTE="$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null)"
-    case "$REMOTE" in
-        https://github.com/${REPO_NAME}|https://github.com/${REPO_NAME}.git|git@github.com:${REPO_NAME}|git@github.com:${REPO_NAME}.git) ;;
-        *) fail "This folder has a different Git origin; refusing to update it." ;;
-    esac
+    OURS=0
+    for NAME in $REPO_NAME $PREVIOUS_REPO_NAMES; do
+        case "$REMOTE" in
+            "https://github.com/${NAME}"|"https://github.com/${NAME}.git"|"git@github.com:${NAME}"|"git@github.com:${NAME}.git") OURS=1 ;;
+        esac
+    done
+    [ "$OURS" = "1" ] || fail "This folder has a different Git origin; refusing to update it."
     if [ -n "$(git -C "$CHECKOUT" status --porcelain --untracked-files=no)" ]; then
         fail "Tracked local changes present. Save/review them before updating ACL."
     fi
@@ -115,7 +126,7 @@ case "$MAIN_SHA" in
     *) fail "Cannot resolve the production release." ;;
 esac
 
-# pick_release <checkout> <main sha> <repo name>: prints "<tag> <commit>" for the
+# pick_release <checkout> <main sha> <repo name or (name|name) ERE>: prints "<tag> <commit>" for the
 # newest valid release tag merged into the main sha; prints nothing and returns 1
 # when none qualifies. Invalid tags are skipped, never fall back past main.
 pick_release() {
@@ -134,7 +145,7 @@ pick_release() {
     return 1
 }
 
-PICKED="$(pick_release "$CHECKOUT" "$MAIN_SHA" "$REPO_NAME")" \
+PICKED="$(pick_release "$CHECKOUT" "$MAIN_SHA" "$ACCEPTED_REPOS_RE")" \
     || fail "Production has no annotated ACL release tag with a successful CI run. Nothing will be installed from an unverified commit."
 RELEASE_TAG="${PICKED%% *}"
 SHA="${PICKED##* }"
