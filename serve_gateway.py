@@ -4,7 +4,7 @@
     python serve_gateway.py                     # настройки из %LOCALAPPDATA%\\ACL-Web\\gateway\\gateway.json
     python serve_gateway.py --web-root D:\\acl-web
 
-Слушает только loopback. Сотрудник приходит через туннель с JWT Access, шлюз запускает ему
+Слушает только loopback (в режиме узла ACL-3184 — `bind_host` из gateway.json, адрес локальной сети). Сотрудник приходит через туннель с JWT Access, шлюз запускает ему
 отдельный процесс ACL со своей папкой и портом и пересылает туда запросы. Координатор мест
 профилей — на `127.0.0.1:<slot_port>` (9450), туннель туда не ведёт.
 Обычный ACL владельца (`%LOCALAPPDATA%\\ACL`, порты 8765 и 9090–9109) не трогается.
@@ -108,6 +108,7 @@ def build(web_root: Path, *, host: str = "127.0.0.1"):
     from src.web_gateway.children import Children
     from src.web_gateway.config import load_config
     from src.web_gateway.hub_identity import HubSessions
+    from src.web_gateway.nodes import NodeHealth, NodeMap
     from src.web_gateway.slots import SlotCoordinator
     from src.web_gateway.slots_server import check_loopback_host, create_slots_app
     from src.web_gateway.trust import JwksCache
@@ -127,8 +128,17 @@ def build(web_root: Path, *, host: str = "127.0.0.1"):
                                   warm_idle_close_s=cfg.warm_idle_close_min * 60.0,
                                   kept_idle_close_s=cfg.kept_idle_close_min * 60.0)
     children = Children(cfg, slot_url=f"http://127.0.0.1:{cfg.slot_port}", slot_token=slot_token)
+    node_map = health = None
+    if not cfg.is_node:
+        # ACL-3184: a node never reads nodes.json; without the file (or with only this computer) the
+        # primary routes exactly as before.
+        node_map = NodeMap.load(cfg.nodes_path, cfg.node_id, users_dir=cfg.users_dir)
+        if node_map.multi:
+            health = NodeHealth(node_map, local_free=coordinator.free_slots)
+        else:
+            node_map = None
     app = create_app(cfg, jwks=JwksCache(cfg.team_domain), hub=HubSessions(cfg.hub_url), children=children,
-                     version=_version())
+                     version=_version(), node_map=node_map, health=health, coordinator=coordinator)
     return cfg, app, coordinator, create_slots_app(coordinator, slot_token), children
 
 
@@ -160,10 +170,23 @@ def slots_alive_check(server: Any) -> "Any":
     return alive
 
 
+def bind_host(cfg: Any, cli_host: str) -> str:
+    """ACL-3184 M6: a node binds `bind_host` from gateway.json (checked there); the primary binds the
+    loopback `--host` (a non-loopback `--host` was already refused by `build`)."""
+    return cfg.bind_host if cfg.is_node else cli_host
+
+
+def uvicorn_extra(cfg: Any) -> dict[str, Any]:
+    """A node: proxy_headers=False, so the client address is the real peer (checked against allowed_peers)
+    and never an X-Forwarded-For value. The primary keeps uvicorn's defaults."""
+    return {"proxy_headers": False} if cfg.is_node else {}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="ACL web gateway (Cloudflare Access, one ACL per employee).")
     parser.add_argument("--web-root", default="", help="Web data folder (default: %%LOCALAPPDATA%%\\ACL-Web)")
-    parser.add_argument("--host", default="127.0.0.1", help="Loopback address only")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="Loopback address only (node mode binds bind_host from gateway.json)")
     args = parser.parse_args(argv)
     web_root = Path(args.web_root) if args.web_root else _default_web_root()
     pin_gateway_config_dir(web_root)
@@ -188,10 +211,14 @@ def main(argv: list[str] | None = None) -> int:
         log.error("[gateway] slot coordinator could not listen on 127.0.0.1:%s; not starting", cfg.slot_port)
         return 1
     app.state.slots_alive = slots_alive_check(slots_server)
-    log.info("[gateway] http://127.0.0.1:%s/  slots 127.0.0.1:%s  ceiling %s", cfg.gateway_port, cfg.slot_port,
-             cfg.slot_ceiling)
+    if app.state.node_health is not None:
+        app.state.node_health.start(stop)
+    host = bind_host(cfg, args.host)
+    log.info("[gateway] %s mode, http://%s:%s/  slots 127.0.0.1:%s  ceiling %s", cfg.mode, host,
+             cfg.gateway_port, cfg.slot_port, cfg.slot_ceiling)
     try:
-        uvicorn.run(app, host=args.host, port=cfg.gateway_port, log_level="info", log_config=None)
+        uvicorn.run(app, host=host, port=cfg.gateway_port, log_level="info", log_config=None,
+                    **uvicorn_extra(cfg))
     finally:
         stop.set()
         slots_server.should_exit = True
