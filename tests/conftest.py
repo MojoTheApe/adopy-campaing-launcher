@@ -121,6 +121,30 @@ def _machine_config_off_the_live_folder(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _rules_triggers_not_inherited(monkeypatch):
+    # ACL-3167: the dashboard startup subscribes the real rules engine to every saved inventory
+    # snapshot and new workbook (`rules_runtime.install()`), process-wide and for good. A later
+    # test in the same xdist worker that saved a snapshot then queued a real evaluation into its
+    # own store (ACL-1822 rules page on Linux CI). Each test starts unsubscribed; install()
+    # inside a test still works and is undone afterwards. The engine singleton is per test too:
+    # its store follows ACL_CONFIG_DIR, so a job left in its queue would write into the next
+    # test's folder. A real engine the test created is stopped here. A module- or session-scoped
+    # server started with lifespan on would subscribe outside this reset; none exists today.
+    from src.analysis_agent import campaign_inventory
+    from src.analysis_agent.rules.engine import RulesEngine
+    from src.web import cache, rules_runtime
+
+    monkeypatch.setattr(campaign_inventory, "_RESULT_LISTENERS", [])
+    monkeypatch.setattr(cache, "_BUILD_LISTENERS", [])
+    monkeypatch.setattr(rules_runtime, "_INSTALLED", False)
+    monkeypatch.setattr(rules_runtime, "_ENGINE", None)
+    yield
+    created = rules_runtime._ENGINE
+    if isinstance(created, RulesEngine):
+        created.stop()
+
+
+@pytest.fixture(autouse=True)
 def _profile_leases_off_the_live_folder(tmp_path_factory, monkeypatch):
     from src.fb_ads_rpa import profile_lease
 
