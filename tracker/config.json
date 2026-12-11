@@ -3,6 +3,7 @@
   "project": {
     "name": "ACL",
     "repository": "MojoTheApe/adopy-campaing-launcher",
+    "repository_id": 1346243985,
     "base_branch": "main",
     "id_prefix": "ACL",
     "id_offset": 1000,
