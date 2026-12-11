@@ -1,0 +1,285 @@
+"""ACL-3173 Task 4: «Открыть у себя» (take_over) and «Вернуть на сервер» (return_hold), fakes only."""
+from __future__ import annotations
+
+from datetime import timedelta
+from types import SimpleNamespace
+import json
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from src.fb_ads_rpa import profile_lease
+from src.web import buyer_holds as bh
+from src.web import publish_jobs as pj
+
+PID = "11111111-2222-4333-8444-555555555555"
+BUYER = "buyer@example.com"
+OTHER = "other@example.com"
+
+
+class Coordinator:
+    def __init__(self, calls):
+        self.calls = calls
+        self.status = {"running": 0, "waiting": 0, "warm": 1}
+        self.drop_ok = True
+
+    def profile_status(self, pid):
+        self.calls.append(("status", pid))
+        return self.status
+
+    def drop_profile(self, pid, reason="taken"):
+        self.calls.append(("drop", pid, reason))
+        if self.drop_ok is None:
+            raise OSError("down")
+        return self.drop_ok
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    calls: list = []
+    coord = Coordinator(calls)
+    state = SimpleNamespace(calls=calls, coord=coord, stop="closed", gone=True, stop_error=None)
+    entry = SimpleNamespace(profile_id=PID, folder_id="folder-1", multilogin_instance="A")
+    monkeypatch.setattr(pj, "_take_entry", lambda label: entry if label == "Acc" else None)
+    monkeypatch.setattr(pj, "_coordinator", lambda: coord)
+    monkeypatch.setattr(pj, "profile_key_for", lambda label: PID if label == "Acc" else "x")
+
+    def stop(label):
+        calls.append(("stop", label))
+        assert profile_lease.profile_lock(PID).held_by_current_thread()
+        assert bh.get(PID) is None                                   # no hold before the stop returned
+        if state.stop_error:
+            raise state.stop_error
+        return state.stop
+
+    monkeypatch.setattr("src.fb_ads_rpa.rpa_publisher.close_account_profile", stop)
+    monkeypatch.setattr(pj, "_profile_gone_on_server", lambda e: calls.append(("probe",)) or state.gone)
+    monkeypatch.setattr("src.fb_api.stop_log.record_stop", lambda key: calls.append(("record_stop", key)))
+    real_put = bh.put
+    monkeypatch.setattr(bh, "put", lambda h: calls.append(("put", h.by_email)) or real_put(h))
+    real_audit = bh.audit
+    monkeypatch.setattr(bh, "audit", lambda event, **kw: calls.append(("audit", event)) or real_audit(event, **kw))
+    monkeypatch.delenv("ACL_MULTI_NODE", raising=False)
+    saved = dict(pj._jobs)
+    yield state
+    pj._jobs.clear()
+    pj._jobs.update(saved)
+
+
+def take(**kw):
+    return pj.take_over(kw.pop("account", "Acc"), email=kw.pop("email", BUYER), role=kw.pop("role", "buyer"), **kw)
+
+
+def names(calls):
+    return [c[0] for c in calls]
+
+
+def test_take_stops_then_holds_then_drops_slot_then_audits(rig):
+    status, body = take()
+    assert status == 200 and body["held"] is True
+    assert names(rig.calls) == ["status", "stop", "record_stop", "probe", "put", "drop", "audit"]
+    assert body["profile"] == {"account": "Acc", "profile_id": PID, "folder_id": "folder-1", "workspace": "A"}
+    assert body["hold"]["by"] == "buyer" and BUYER not in json.dumps(body)
+    assert bh.get(PID).by_email == BUYER
+
+
+@pytest.mark.parametrize("error", [RuntimeError("mlx down"), TimeoutError("slow")])
+def test_stop_exception_no_hold_plain_error(rig, error):
+    rig.stop_error = error
+    status, body = take()
+    assert (status, body["code"]) == (502, "stop_failed") and body["error"] == pj.TAKE_STOP_FAILED
+    assert bh.get(PID) is None and "put" not in names(rig.calls) and "record_stop" in names(rig.calls)
+
+
+def test_stop_still_running_no_hold(rig):
+    rig.stop = "still_running"
+    status, body = take()
+    assert status == 502 and body["error"] == pj.TAKE_STILL_RUNNING and bh.get(PID) is None
+
+
+def test_stop_closed_but_launcher_does_not_say_stopped_no_hold(rig):
+    rig.gone = False
+    status, body = take()
+    assert status == 502 and bh.get(PID) is None and "put" not in names(rig.calls)
+
+
+def test_lease_busy_409_no_stop(rig):
+    got, done = threading.Event(), threading.Event()
+
+    def hold_lease():
+        with profile_lease.profile_lock(PID):
+            got.set()
+            done.wait(5)
+
+    t = threading.Thread(target=hold_lease)
+    t.start()
+    got.wait(5)
+    try:
+        status, body = take()
+    finally:
+        done.set()
+        t.join(5)
+    assert (status, body["code"]) == (409, "busy") and rig.calls == []
+
+
+def test_active_job_here_409_no_stop(rig):
+    pj._jobs["running-1"] = {"account_label": "Acc", "status": "running"}
+    status, body = take()
+    assert (status, body["code"]) == (409, "busy") and "stop" not in names(rig.calls)
+
+
+@pytest.mark.parametrize("st,suffix", [({"running": 1, "waiting": 0, "warm": 0}, ""),
+                                       ({"running": 0, "waiting": 2, "warm": 0}, " (2 waiting)")])
+def test_running_or_waiting_elsewhere_409_no_stop(rig, st, suffix):
+    rig.coord.status = st
+    status, body = take()
+    assert status == 409 and body["error"] == pj.TAKE_BUSY + suffix and "stop" not in names(rig.calls)
+
+
+@pytest.mark.parametrize("st", [None, {"running": 0}])
+def test_coordinator_down_503_no_stop(rig, monkeypatch, st):
+    rig.coord.status = st
+    status, body = take()
+    assert (status, body["code"]) == (503, "queue_down") and "stop" not in names(rig.calls)
+    monkeypatch.setattr(pj, "_coordinator", lambda: None)
+    assert take()[0] == 503
+
+
+def test_second_press_same_user_idempotent_no_second_stop(rig):
+    first = take()[1]
+    rig.calls.clear()
+    status, body = take(email=BUYER.upper())
+    assert status == 200 and body["hold"]["taken_at"] == first["hold"]["taken_at"] and rig.calls == []
+
+
+def test_double_click_concurrent_one_stop(rig):
+    barrier = threading.Barrier(2)
+    out = []
+
+    def press():
+        barrier.wait(5)
+        out.append(take())
+
+    threads = [threading.Thread(target=press) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert names(rig.calls).count("stop") == 1 and names(rig.calls).count("put") == 1
+    codes = sorted(s for s, _ in out)
+    assert codes in ([200, 200], [200, 409])
+
+
+def test_other_user_holds_409(rig):
+    take(email=OTHER)
+    rig.calls.clear()
+    status, body = take()
+    assert status == 409 and body["error"].startswith("Already with buyer other until ") and rig.calls == []
+
+
+def test_not_my_account_403_for_everyone(rig):
+    for role in ("buyer", "admin"):
+        status, body = take(account="Nope", role=role)
+        assert (status, body["code"]) == (403, "forbidden") and body["error"] == pj.TAKE_NOT_MINE
+    assert take(email="")[0] == 403 and rig.calls == []
+
+
+def test_two_servers_refused(rig, monkeypatch):
+    monkeypatch.setenv("ACL_MULTI_NODE", "1")
+    status, body = take()
+    assert (status, body["code"]) == (409, "multi_node") and body["error"] == pj.TAKE_MULTI_NODE
+    assert rig.calls == []
+
+
+def test_hold_write_fails_after_stop_500_no_hold(rig, monkeypatch):
+    def boom(hold):
+        rig.calls.append(("put",))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bh, "put", boom)
+    status, body = take()
+    assert (status, body["code"]) == (500, "save_failed") and body["error"] == pj.TAKE_SAVE_FAILED
+    assert bh.get(PID) is None and "drop" not in names(rig.calls)
+
+
+@pytest.mark.parametrize("drop", [False, None])
+def test_coordinator_drop_failure_still_holds(rig, drop):
+    rig.coord.drop_ok = drop
+    assert take()[0] == 200 and bh.get(PID) is not None
+
+
+def test_kept_problem_window_marker_copied_and_job_closed(rig, monkeypatch):
+    released = []
+    monkeypatch.setattr(pj._slots, "release", lambda job_id: released.append(job_id))
+    pj._jobs["kept-1"] = {"account_label": "Acc", "status": "done", "kept_kind": "problem", "profile_closed": False,
+                          "profile_problem": {"kind": "checkpoint", "reason": "Meta asked to confirm",
+                                              "next": "Confirm in the window"},
+                          "step": "Ad set 2", "done": 1, "total": 3, "errors": [], "creative_notices": []}
+    status, body = take(job_id="kept-1")
+    problem = body["hold"]["problem"]
+    assert status == 200 and problem["problem_reason"] == "Meta asked to confirm" and problem["done"] == 1
+    assert problem["kind"] == "problem" and problem["total"] == 3 and problem["step"] == "Ad set 2"
+    assert pj._jobs["kept-1"]["profile_closed"] is True and released == ["kept-1"]
+    assert bh.get(PID).job_id == "kept-1"
+
+
+def test_marker_survives_child_restart(rig, tmp_path):
+    take()
+    code = ("import json,sys; from pathlib import Path; from src.fb_ads_rpa import profile_lease as pl; "
+            "pl._lease_root=lambda: Path(sys.argv[1]); from src.web import buyer_holds as bh; "
+            "h=bh.get(sys.argv[2]); print(json.dumps(h.public()))")
+    out = subprocess.run([sys.executable, "-c", code, str(profile_lease._lease_root()), PID],
+                         capture_output=True, text=True, timeout=60, cwd=".")
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout)["by"] == "buyer"
+
+
+def test_return_by_holder_clears_and_audits(rig):
+    take()
+    status, body = pj.return_hold(PID, email=BUYER)
+    assert status == 200 and body["held"] is False and bh.get(PID) is None
+    assert [r["event"] for r in bh.audit_lines()] == ["take", "return"]
+
+
+def test_return_when_not_held_idempotent(rig):
+    assert pj.return_hold(PID, email=BUYER) == (200, {"ok": True, "held": False})
+
+
+def test_return_by_other_buyer_403_admin_ok(rig):
+    take()
+    status, body = pj.return_hold(PID, email=OTHER, role="buyer")
+    assert (status, body["code"]) == (403, "forbidden") and bh.get(PID) is not None
+    assert pj.return_hold(PID, email=OTHER, role="admin")[0] == 200 and bh.get(PID) is None
+
+
+def test_admin_return_any_and_damaged_hold(rig):
+    bh.root().mkdir(parents=True, exist_ok=True)
+    bh._path(PID).write_text("{broken", encoding="utf-8")
+    assert pj.return_hold(PID, email=BUYER, role="buyer")[0] == 403
+    assert pj.return_hold(PID, email="admin@example.com", role="admin", any_holder=True)[0] == 200
+    assert not bh._path(PID).exists()
+
+
+def test_after_return_or_expiry_next_job_opens_normally(rig, monkeypatch):
+    take()
+    with pytest.raises(bh.ProfileHeld):
+        with profile_lease.profile_lock(PID):
+            pass
+    pj.return_hold(PID, email=BUYER)
+    with profile_lease.profile_lock(PID):
+        pass
+    take()
+    later = bh.now() + timedelta(hours=9)
+    monkeypatch.setattr(bh, "now", lambda: later)
+    with profile_lease.profile_lock(PID):
+        pass
+
+
+def test_mark_taken_sets_notice_once_per_job(rig):
+    pj._jobs["k"] = {"account_label": "Acc", "status": "done", "kept_kind": "review", "profile_closed": False,
+                     "errors": [], "creative_notices": []}
+    pj._mark_taken("k")
+    assert pj._jobs["k"]["profile_closed"] is True
+    pj._mark_taken("missing")
