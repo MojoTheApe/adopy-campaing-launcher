@@ -75,6 +75,26 @@ def _norm(profile: str) -> str:
     return str(profile or "").strip().lower()
 
 
+#: ACL-3173: how long a dropped ("gone") lease id is remembered, so a lost heartbeat reply or a late
+#: reattach of it is answered "gone" and never brought back.
+GONE_KEEP_S = 600.0
+
+
+def _profile_held(profile_id: str) -> bool:
+    """ACL-3173: the profile is with a buyer on their own PC (same machine, same OS user)."""
+    from src.web import buyer_holds
+
+    return buyer_holds.held_profile_id(profile_id) is not None
+
+
+def _holds_of(holder: str) -> int:
+    """ACL-3173: how many accounts this employee has taken to their own PC from this machine."""
+    from src.web import buyer_holds
+    from src.web_gateway.children import holder_of
+
+    return sum(1 for hold in buyer_holds.active() if not hold.damaged and holder_of(hold.by_email) == holder)
+
+
 class SlotCoordinator:
     """Места профилей на всю машину. Потокобезопасен; сеть — в `slots_server`."""
 
@@ -93,6 +113,8 @@ class SlotCoordinator:
         reattach_grace_s: float = REATTACH_GRACE_S,
         warm_idle_close_s: float = WARM_IDLE_CLOSE_S,
         kept_idle_close_s: float = KEPT_IDLE_CLOSE_S,
+        is_held: Callable[[str], bool] = _profile_held,
+        holds_of: Callable[[str], int] = _holds_of,
     ) -> None:
         self.ceiling = max(1, int(ceiling))
         self.per_holder_max = (max(1, int(per_holder_max)) if per_holder_max
@@ -112,6 +134,12 @@ class SlotCoordinator:
         self._grace_until = clock() + float(reattach_grace_s)
         self._measured: tuple[float, int | None] = (-1e18, None)
         self._last_decision: dict[str, Any] = {}
+        self._is_held = is_held
+        self._holds_of = holds_of
+        #: ACL-3173 B3: lease id → (reason, when) of leases dropped because the profile went to a buyer.
+        self._gone: dict[str, tuple[str, float]] = {}
+        #: ACL-3173 M5: a waiter refused for good (held profile): its next poll gets this answer once.
+        self._final: dict[str, dict[str, Any]] = {}
 
     # ── подсчёты (под замком) ─────────────────────────────────────────
 
@@ -242,6 +270,12 @@ class SlotCoordinator:
             head = None
             for jid in self._order():
                 w = self._waiters[jid]
+                if self._held(w["profile_id"]):
+                    # ACL-3173 M5: refused for good, never parked at the head of the queue.
+                    self._waiters.pop(jid)
+                    self._final[jid] = {"granted": False, "reason": "held", "final": True}
+                    held.pop(jid, None)
+                    continue
                 if _norm(w["profile_id"]) in busy:
                     held[jid] = {"reason": "profile"}
                     continue
@@ -282,6 +316,19 @@ class SlotCoordinator:
             entry["position"] = pos
         return held
 
+    def _held(self, profile_id: str) -> bool:
+        try:
+            return bool(self._is_held(str(profile_id or "")))
+        except Exception:
+            # Fail closed for this profile only: a broken hold check never starts it.
+            log.exception("Could not check the buyer hold of a profile; treating it as held")
+            return True
+
+    def _prune_gone(self) -> None:
+        now = self._clock()
+        for lid in [lid for lid, (_, at) in self._gone.items() if now - at >= GONE_KEEP_S]:
+            del self._gone[lid]
+
     def _decide(self, reuse: dict[str, Any] | None) -> dict[str, Any]:
         slots = self._slots_used(except_lease=reuse["lease_id"] if reuse and reuse["kind"] == KEPT_REVIEW else "")
         if slots >= self.ceiling:
@@ -305,7 +352,13 @@ class SlotCoordinator:
         if not holder or not job_id:
             return {"granted": False, "reason": "bad_request"}
         with self._lock:
+            final = self._final.pop(job_id, None)
+            if final is not None:
+                return dict(final)
             lease = self._by_job(job_id)
+            if lease is None and self._held(str(profile_id or "")):
+                self._waiters.pop(job_id, None)
+                return {"granted": False, "reason": "held", "final": True}
             if lease is None:
                 now = self._clock()
                 w = self._waiters.get(job_id)
@@ -332,6 +385,10 @@ class SlotCoordinator:
             self._cool()
             lease = self._leases.get(str(lease_id or ""))
             if lease is None:
+                self._prune_gone()
+                gone = self._gone.get(str(lease_id or ""))
+                if gone is not None:
+                    return {"ok": False, "gone": gone[0]}
                 return {"ok": False, "unknown": True}
             lease["last_hb"] = self._clock()
             ans: dict[str, Any] = {"ok": True}
@@ -380,6 +437,13 @@ class SlotCoordinator:
             return {"ok": False, "reason": "bad_request"}
         with self._lock:
             now = self._clock()
+            self._prune_gone()
+            if lease_id in self._gone:
+                # ACL-3173 B3: dropped because the profile went to a buyer; never brought back.
+                return {"ok": False, "gone": self._gone[lease_id][0]}
+            if lease_id not in self._leases and self._held(str(profile_id or job_id)):
+                log.warning("Refused a reattach of a profile that is with a buyer (holder %s)", holder)
+                return {"ok": False, "refused": "held", "close": REATTACH_REFUSED}
             if lease_id not in self._leases and now >= self._grace_until:
                 # ACL-3199 N1: после льготного окна место могло уйти другому заданию. Возврат, который
                 # не помещается, отклоняется — ребёнок закрывает окно (или останавливает задание).
@@ -407,6 +471,33 @@ class SlotCoordinator:
             return "ceiling"
         return ""
 
+    def drop_profile(self, profile_id: str, reason: str = "taken") -> dict[str, Any]:
+        """ACL-3173: the profile went to a buyer's own PC (already stopped): forget its warm windows now.
+
+        They leave the lease table at once (so no count, the Multilogin limit or a warm reuse sees them)
+        and are remembered as "gone" so the owning child forgets them instead of reattaching.
+        """
+        with self._lock:
+            now = self._clock()
+            self._prune_gone()
+            dropped = [lid for lid, lease in self._leases.items()
+                       if lease["state"] == WARM and _norm(lease["profile_id"]) == _norm(profile_id)]
+            for lid in dropped:
+                self._leases.pop(lid)
+                self._gone[lid] = (str(reason or "taken"), now)
+            self._evaluate()
+            return {"dropped": len(dropped)}
+
+    def profile_status(self, profile_id: str) -> dict[str, int]:
+        """ACL-3173: what this machine does with one profile right now (any child)."""
+        with self._lock:
+            self._expire()
+            mine = [lease for lease in self._leases.values() if _norm(lease["profile_id"]) == _norm(profile_id)]
+            return {"running": sum(1 for lease in mine if lease["state"] == RUNNING),
+                    "warm": sum(1 for lease in mine if lease["state"] == WARM),
+                    "waiting": sum(1 for w in self._waiters.values()
+                                   if _norm(w["profile_id"]) == _norm(profile_id))}
+
     def free_slots(self) -> int:
         """ACL-3184: free profile slots of this machine right now (a review window counts as used)."""
         with self._lock:
@@ -416,7 +507,8 @@ class SlotCoordinator:
     def holder_busy(self, holder: str) -> dict[str, Any]:
         """ACL-3184: is this employee doing something on this machine (an admin move must wait)?
 
-        Running lease, a waiting request, or a kept REVIEW/PROBLEM (or held) window. ACL-3173 adds holds.
+        Running lease, a waiting request, a kept REVIEW/PROBLEM (or held) window, or (ACL-3173) an
+        account this employee has taken to their own PC from this machine.
         """
         with self._lock:
             self._expire()
@@ -425,7 +517,13 @@ class SlotCoordinator:
             kept = sum(1 for lease in mine if lease["state"] == WARM
                        and (lease["kind"] in (KEPT_REVIEW, KEPT_PROBLEM) or lease.get("held")))
             waiting = sum(1 for w in self._waiters.values() if w.get("holder") == holder)
-            return {"busy": bool(running or kept or waiting), "running": running, "waiting": waiting, "kept": kept}
+        try:
+            holds = int(self._holds_of(holder))
+        except Exception:
+            log.exception("Could not count the buyer holds of an employee; treating them as busy")
+            holds = 1
+        return {"busy": bool(running or kept or waiting or holds), "running": running, "waiting": waiting,
+                "kept": kept, "holds": holds}
 
     def tick(self) -> None:
         """Раз в несколько секунд: просрочки, остывание, выдача ждущим."""

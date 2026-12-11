@@ -140,7 +140,7 @@ def test_node_holder_status_needs_admin_jwt_and_peer(node):
     assert node.call("GET", path, headers=jwt_headers(token())).status_code == 403        # buyer
     assert node.call("GET", path, ip=OTHER_IP, headers=jwt_headers(token(ADMIN))).status_code == 403
     res = node.call("GET", path, headers=jwt_headers(token(ADMIN)))
-    assert res.status_code == 200 and res.json() == {"busy": False, "running": 0, "waiting": 0, "kept": 0}
+    assert res.status_code == 200 and res.json() == {"busy": False, "running": 0, "waiting": 0, "kept": 0, "holds": 0}
     node.coord.acquire(holder="a" * 16, job_id="j", profile_id="p")
     assert node.call("GET", path, headers=jwt_headers(token(ADMIN))).json()["busy"] is True
 

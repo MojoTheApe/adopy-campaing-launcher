@@ -731,6 +731,7 @@ class ProfileSlots:
         evictor: Callable[[str, str, str, float], bool] | None = None,
         remote: "RemoteSlots | None" = None,
         canceller: Callable[[str, str], Any] | None = None,
+        on_gone: Callable[[str, str], Any] | None = None,
     ) -> None:
         # ACL-2113: `evictor(job_id, label, profile, idle_s)` закрывает простаивающее «удобное»
         # окно (MLX stop, ждёт выхода процесса) и отвечает, закрыто ли. Вызывается
@@ -741,6 +742,9 @@ class ProfileSlots:
         self._remote = remote
         if remote is not None:
             remote.on_close = self._remote_close
+            remote.on_gone = self._remote_gone
+        #: ACL-3173: `on_gone(job_id, reason)` — a kept window of this job was closed for a buyer take.
+        self._on_gone = on_gone
         #: ACL-3199 N1: остановить идущее задание, место которого координатор не принял обратно.
         self._canceller = canceller
         self._memory = memory
@@ -1264,6 +1268,22 @@ class ProfileSlots:
         verdict["fallback"] = DESKTOP_FALLBACK
         return verdict
 
+    def _remote_gone(self, lease_id: str, reason: str) -> None:
+        """ACL-3173: the coordinator dropped a kept window's lease (taken to a buyer's PC, already closed)."""
+        with self._cond:
+            job_id = next((j for j, r in self._running.items() if r.get("lease_id") == lease_id), None)
+            entry = self._running.get(job_id) if job_id else None
+            if entry is not None and entry.get("kept"):
+                del self._running[job_id]
+            elif entry is not None:
+                entry["lease_id"] = None   # a running job is never dropped; keep it, the slot is not ours
+            self._cond.notify_all()
+        if job_id and self._on_gone is not None:
+            try:
+                self._on_gone(job_id, reason)
+            except Exception:
+                log.exception("Could not mark job %s as closed after its window was taken", job_id)
+
     def _remote_close(self, lease_id: str, reason: str) -> None:
         """Координатор просит закрыть оставленное окно (остыло / нужно место). Идущее задание не трогаем."""
         with self._cond:
@@ -1457,6 +1477,8 @@ class RemoteSlots:
         self._lock = threading.Lock()
         self._leases: dict[str, dict[str, Any]] = {}
         self.on_close: Callable[[str, str], None] | None = None
+        #: ACL-3173: the coordinator dropped this lease (the profile went to a buyer's own PC; it is closed).
+        self.on_gone: Callable[[str, str], None] | None = None
         #: Закрытие окна идёт вне цикла heartbeat: медленный стоп MLX не должен задержать продление
         #: остальных мест дольше LEASE_TTL координатора (тогда их место ушло бы другому, а reattach
         #: вернул бы его сверх потолка). Тесты подменяют на синхронный вызов.
@@ -1544,6 +1566,15 @@ class RemoteSlots:
         if ans is None:
             # Отказ (401 за старый токен, 400, 500) — не «недоступен»: откат десктопа только на сбой связи.
             return {"allow": False, "reason": SERVER_QUEUE_DOWN, "unreachable": self.last_unreachable}
+        if ans.get("reason") == "held" and ans.get("final"):
+            # ACL-3173 M5: the account is with a buyer on their own PC; the job ends with that text.
+            from src.fb_ads_rpa.profile_lease import ProfileLeaseError
+            from src.web import buyer_holds
+
+            hold = buyer_holds.held_profile_id(profile)
+            if hold is not None:
+                raise buyer_holds.ProfileHeld(hold)
+            raise ProfileLeaseError("This account is with a buyer on their own PC; the server will not open it.")
         if ans.get("granted") is True and ans.get("lease_id"):
             with self._lock:
                 self._leases[str(ans["lease_id"])] = {"job_id": job_id, "profile_id": profile, "account": account,
@@ -1585,6 +1616,18 @@ class RemoteSlots:
     def touch(self, lease_id: str) -> None:
         self._call("/slots/touch", {"lease_id": lease_id})
 
+    def profile_status(self, profile_id: str) -> dict[str, int] | None:
+        """ACL-3173: running/waiting/warm of one profile on the whole machine; None — not answered."""
+        ans = self._call("/slots/profile", {"profile_id": profile_id})
+        if ans is None or not all(isinstance(ans.get(k), int) for k in ("running", "waiting", "warm")):
+            return None
+        return {k: int(ans[k]) for k in ("running", "waiting", "warm")}
+
+    def drop_profile(self, profile_id: str, reason: str = "taken") -> bool:
+        """ACL-3173: the profile went to a buyer's PC (already stopped): drop its warm windows everywhere."""
+        ans = self._call("/slots/drop-profile", {"profile_id": profile_id, "reason": reason})
+        return ans is not None and isinstance(ans.get("dropped"), int)
+
     def heartbeat_once(self) -> None:
         with self._lock:
             leases = dict(self._leases)
@@ -1592,9 +1635,15 @@ class RemoteSlots:
             ans = self._call("/slots/heartbeat", {"lease_id": lease_id})
             if ans is None:
                 continue          # координатор лежит: место держим, при возврате придёт reattach
+            if ans.get("gone"):
+                self._gone(lease_id, str(ans["gone"]))
+                continue
             if ans.get("unknown"):
                 # Координатор перезапущен: вернуть место, как оно есть.
                 back = self._call("/slots/reattach", {"lease_id": lease_id, "holder": self.holder, **meta})
+                if back is not None and back.get("gone"):
+                    self._gone(lease_id, str(back["gone"]))       # ACL-3173 B3: never brought back
+                    continue
                 if back is not None and back.get("refused"):
                     # ACL-3199 N1: место ушло другому — не держим его и закрываем окно/задание.
                     log.warning("Slot coordinator refused to take back a slot (%s); closing it", back["refused"])
@@ -1604,6 +1653,15 @@ class RemoteSlots:
                 continue
             if ans.get("close") and self.on_close is not None:
                 self._close_in_background(lease_id, str(ans["close"]))
+
+    def _gone(self, lease_id: str, reason: str) -> None:
+        """ACL-3173: the coordinator dropped this lease; stop holding it and tell the queue (no reattach)."""
+        self.forget(lease_id)
+        if self.on_gone is not None:
+            try:
+                self.on_gone(lease_id, reason)
+            except Exception:
+                log.exception("Could not mark a dropped slot as closed")
 
     def _close_in_background(self, lease_id: str, reason: str) -> None:
         with self._lock:

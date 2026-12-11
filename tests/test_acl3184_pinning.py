@@ -248,7 +248,7 @@ def test_free_slots_counts_review_window_as_used():
 def test_holder_busy_by_window_kind(kind, busy):
     c = coordinator()
     g = c.acquire(holder="h1", job_id="j1", profile_id="p1")
-    assert c.holder_busy("h1") == {"busy": True, "running": 1, "waiting": 0, "kept": 0}
+    assert c.holder_busy("h1") == {"busy": True, "running": 1, "waiting": 0, "kept": 0, "holds": 0}
     c.warm(g["lease_id"], kind=kind)
     assert c.holder_busy("h1")["busy"] is busy
     assert c.holder_busy("other")["busy"] is False
@@ -263,7 +263,7 @@ def test_holder_busy_counts_a_held_convenience_window_and_a_waiting_request():
     c2.acquire(holder="h1", job_id="j1", profile_id="p1")
     assert c2.acquire(holder="h2", job_id="j2", profile_id="p2")["granted"] is False   # ceiling 1: waits
     c = c2
-    assert c.holder_busy("h2") == {"busy": True, "running": 0, "waiting": 1, "kept": 0}
+    assert c.holder_busy("h2") == {"busy": True, "running": 0, "waiting": 1, "kept": 0, "holds": 0}
 
 
 def test_nodes_are_polled_in_parallel_so_a_hanging_node_never_downs_another(tmp_path):

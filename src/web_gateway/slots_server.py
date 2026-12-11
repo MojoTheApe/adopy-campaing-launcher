@@ -99,6 +99,22 @@ def create_slots_app(coordinator: SlotCoordinator, token: str) -> FastAPI:
         # N1: отказ позднему возврату — ответ по делу (200 с `refused`), а не ошибка запроса.
         return JSONResponse(ans, status_code=200 if ans.get("ok") or ans.get("refused") else 400)
 
+    @app.post("/slots/drop-profile")
+    async def drop_profile(request: Request):
+        b = await body(request)
+        pid = str(b.get("profile_id") or "")
+        if not pid:
+            return JSONResponse({"error": "profile_id required"}, status_code=400)
+        return coordinator.drop_profile(pid, str(b.get("reason") or "taken"))
+
+    @app.post("/slots/profile")
+    async def profile_status(request: Request):
+        # ACL-3173 m3: the child has only a POST client.
+        pid = str((await body(request)).get("profile_id") or "")
+        if not pid:
+            return JSONResponse({"error": "profile_id required"}, status_code=400)
+        return coordinator.profile_status(pid)
+
     @app.get("/slots")
     async def status():
         return coordinator.snapshot()
