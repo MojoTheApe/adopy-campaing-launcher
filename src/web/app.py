@@ -36,6 +36,7 @@ from fastapi.templating import Jinja2Templates
 
 from src.web import account_notes as _account_notes
 from src.web import builder_drafts as _builder_drafts
+from src.web import buyer_holds as _buyer_holds
 from src.web import limited_qa as _limited_qa
 from src.keitaro import client as _keitaro
 
@@ -8320,6 +8321,9 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
     except _pr.ReviewStale as exc:
         return JSONResponse({"error": _pr.stale_text(exc.changed), "code": exc.code, "changed": exc.changed},
                             status_code=409)
+    except _buyer_holds.ProfileHeld as exc:
+        # ACL-3173: the account is with a buyer on their own PC; not "busy", nothing to retry.
+        return JSONResponse({"error": str(exc), "code": "held"}, status_code=409)
     except DuplicateJobError as exc:
         # ACL-1603: у аккаунта уже есть идущее или ждущее задание — второго нет.
         return JSONResponse({"error": str(exc), "duplicate": True, "account": exc.account_label,

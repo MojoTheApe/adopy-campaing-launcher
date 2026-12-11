@@ -73,7 +73,7 @@ def test_put_and_delete_need_the_profile_lease(clock):
     take()
     with pytest.raises(RuntimeError):
         bh.delete(PID)
-    with profile_lease.profile_lock(PID):
+    with bh.bypass(), profile_lease.profile_lock(PID):          # held: only the take/return path gets in
         assert bh.delete(PID) is True and bh.delete(PID) is False
 
 
@@ -210,7 +210,7 @@ def test_skip_recorded_and_counted_audit_only(clock):
 
 def test_skip_never_recreates_returned_hold(clock):
     hold = take()
-    with profile_lease.profile_lock(PID):
+    with bh.bypass(), profile_lease.profile_lock(PID):
         bh.delete(PID)
     bh.record_skip(hold, "late read")                                   # a skip racing the return
     assert bh.get(PID) is None and not bh._path(PID).exists()

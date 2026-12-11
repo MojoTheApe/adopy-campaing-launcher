@@ -591,7 +591,9 @@ def _warm_session(account: str, act: str, key: str, profile_id: str, commands: b
         hold = profile_lock(profile_id).holding(timeout=READ_WAIT_SECONDS)
         hold.__enter__()
     except ProfileLeaseError as exc:
-        raise ApiReadError(str(exc), code="profile_lease") from exc
+        from src.web.buyer_holds import ProfileHeld
+
+        raise ApiReadError(str(exc), code="held" if isinstance(exc, ProfileHeld) else "profile_lease") from exc
     try:
         extra = {"photo": True} if photo else {}        # ACL-2533: only when set, so older call shapes stay valid
         if preview:

@@ -1259,7 +1259,7 @@ class WarmRegistry:
                     return _result(False,"Stopped before reopening the profile.","cancelled")
                 return self.open_one(label,entry,job_id=job_id,cancelled=cancelled)
         except ProfileLeaseError as exc:
-            return _result(False,f"{exc} Nothing was changed.","profile_lease")
+            return _result(False,f"{exc} Nothing was changed.",_lease_code(exc))
 
     def _foreign_owner_live(self, profile_id: str) -> bool:
         """ACL-3108: is the neighbour dashboard that keeps `profile_id` still alive?
@@ -1314,7 +1314,7 @@ class WarmRegistry:
         try:
             return self._adopt_locked(label, pid, port)
         except ProfileLeaseError as exc:
-            return _result(False, f"{exc} Nothing was changed.", "profile_lease")
+            return _result(False, f"{exc} Nothing was changed.", _lease_code(exc))
 
     def _adopt_locked(self, label: str, pid: str, port: int) -> dict:
         from src.fb_ads_rpa.operations import profile_lock
@@ -2405,7 +2405,7 @@ def try_lease(pid: str, *, busy_message: str, busy_code: str):
         else:
             refusal = _result(False, busy_message, busy_code)
     except ProfileLeaseError as exc:
-        refusal = _result(False, f"{exc} Nothing was changed.", "profile_lease")
+        refusal = _result(False, f"{exc} Nothing was changed.", _lease_code(exc))
     if refusal is not None:
         _lease_refused(refusal["code"])
         yield refusal
@@ -2428,6 +2428,13 @@ def _lease_refused(code: str, path: str = "") -> None:
 
 _CLOSE_BUSY = "Not closed: another ACM operation is using this profile. Try again when it ends. Nothing was changed."
 _OPEN_BUSY = "Not started: another ACM operation is using the {label} profile. Nothing was started."
+
+
+def _lease_code(exc: BaseException) -> str:
+    """ACL-3173: an account with a buyer is "held" (no retry), any other lease refusal "profile_lease"."""
+    from src.web.buyer_holds import ProfileHeld
+
+    return "held" if isinstance(exc, ProfileHeld) else "profile_lease"
 
 
 def _result(ok: bool, message: str, code: str, **extra: Any) -> dict:
