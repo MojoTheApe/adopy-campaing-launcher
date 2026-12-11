@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sys
@@ -50,10 +51,17 @@ def cpu(request):
     return request.param
 
 
-def _throttle(p, cpu):
-    """Замедлить CPU страницы с этого места: окно закрывается сразу, а POST задания уходит позже."""
-    if cpu > 1:
-        p.context.new_cdp_session(p).send("Emulation.setCPUThrottlingRate", {"rate": cpu})
+@contextlib.contextmanager
+def _slow_cpu(p, cpu):
+    """Замедлить CPU страницы на время шага (Confirm и ответ задания), потом вернуть обычную скорость."""
+    cdp = p.context.new_cdp_session(p) if cpu > 1 else None
+    if cdp:
+        cdp.send("Emulation.setCPUThrottlingRate", {"rate": cpu})
+    try:
+        yield
+    finally:
+        if cdp:
+            cdp.send("Emulation.setCPUThrottlingRate", {"rate": 1})
 
 
 def _until(p, cond, what, timeout_s=8.0):
@@ -98,15 +106,18 @@ def test_ready_and_not_ready_are_listed_apart_and_the_button_counts_only_ready(b
         assert p.locator("#sfc-ok").is_enabled()
         # Один шаг: без второго подтверждения.
         # ACL-3224: окно закрывается сразу, а POST задания уходит после ответа /connection/prepare.
-        _throttle(p, cpu)
         held = _hold_prepare(p) if late else []
-        with p.expect_response(_job_posted, timeout=30000):
+        with _slow_cpu(p, cpu), p.expect_response(_job_posted, timeout=30000):
             p.locator("#sfc-ok").click()
             p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
             if late:  # окно уже закрыто, задание ещё не ушло - порядок медленного раннера CI
-                _until(p, lambda: held, "запрос /connection/prepare от Publish")
-                assert len(held) == 1 and fake.jobs == [], "задание ушло раньше ответа prepare"
-                held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
+                try:
+                    _until(p, lambda: held, "запрос /connection/prepare от Publish", timeout_s=15.0)
+                    assert len(held) == 1 and json.loads(held[0].request.post_data)["account"] == "Demo"
+                    assert fake.jobs == [], "задание ушло раньше ответа prepare"
+                finally:  # отпустить и при падении: иначе ошибку закроет таймаут ожидания ответа
+                    while held:
+                        held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
         assert len(fake.jobs) == 1
         sent = _jobs_names(fake)
         assert sorted(sent) == sorted([names[0], names[2]]), sent   # не готовое не уходит, и крестик не нужен
@@ -134,8 +145,7 @@ def test_x_takes_the_campaign_out_keeps_the_popup_and_the_draft_survives_reload(
         assert p.evaluate("() => [...document.querySelectorAll('.cb-slot')].map(s => !!s._cbdPick)") == [True, False, True]
         assert p.evaluate("() => document.querySelectorAll('form.open-account-form .cb-slot').length") == 3
         # Подтверждение после удаления из списка не считается «изменённым».
-        _throttle(p, cpu)
-        with p.expect_response(_job_posted, timeout=30000):
+        with _slow_cpu(p, cpu), p.expect_response(_job_posted, timeout=30000):
             p.locator("#sfc-ok").click()
             p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
         assert len(fake.jobs) == 1 and bad[0] not in _jobs_names(fake)
@@ -160,8 +170,7 @@ def test_x_works_when_nothing_was_ticked_publish_all(browser, cpu):
         p.locator("#safe-confirm-modal .rv-blocked [data-rv-drop]").click()
         assert p.locator("#sfc-ok").inner_text() == "Publish 2 ready"
         assert "Campaigns changed since this review" not in _body(p)
-        _throttle(p, cpu)
-        with p.expect_response(_job_posted, timeout=30000):
+        with _slow_cpu(p, cpu), p.expect_response(_job_posted, timeout=30000):
             p.locator("#sfc-ok").click()
             p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
         assert len(fake.jobs) == 1
