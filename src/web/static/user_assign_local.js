@@ -56,6 +56,8 @@
     var slot = line.querySelector('.ual-ready'); if (!slot) return;
     if (!d || !d.ok) { slot.innerHTML = mark(false, (d && d.error) || 'Could not check this account.'); return; }
     var rd = d.readiness || {}, p = d.profile || {}, a = d.ad_account || {}, parts = [];
+    /* ACL-3062: то же имя под другим префиксом правила уже было в карте — строка одна, готовится она */
+    if (d.same_as) parts.push('<span class="amap-note">Same account as ' + esc(d.same_as) + '</span>');
     if (rd.profile) parts.push(mark(true, 'Profile ✓'));
     else if (p.state === 'several') {
       parts.push(mark(false, 'Profile: ' + (p.error || 'several match')) + ' <select class="ual-pick" data-kind="profile_id">'
