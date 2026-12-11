@@ -52,8 +52,9 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   follows a redirect, and uses `acm-prod:<request_id>` as the idempotency key. Its `requester_id`
   comes from the machine file `limited_qa_prod_requesters.json`
   (`{"version": 1, "requesters": [{"name": "<CM as in the stats>", "requester_id": "<PROD value>"}]}`,
-  installed by the owner, never in git); a missing or invalid list keeps PROD off, and an unlisted
-  manager is refused before any call. PROD rows in the shared history carry `environment` and
+  installed by the owner, never in git; at most 64 KiB and 100 rows, ids of up to 100 characters
+  `[A-Za-z0-9._@:-]` that are not another row's name); a missing or invalid list keeps PROD off, and an
+  unlisted manager is refused before any call. PROD rows in the shared history carry `environment` and
   `requester_name` (the Keitaro manager and buyer filter use the name); DEV rows are unchanged. A
   row of the other environment is never polled, resent (409) or a duplicate/busy original; one
   left unfinished is shown as finished without a result, with why (the stored row is unchanged). A token echoed by the automation is replaced by

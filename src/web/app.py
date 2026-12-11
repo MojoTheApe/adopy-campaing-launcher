@@ -1696,8 +1696,13 @@ def _limited_qa_public(record: dict) -> dict:
     return {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
 
 
+#: ACL-3189 review F6: the configuration a submit/resend already checked; the client sends with
+#: exactly that one, so a list or token that changes in between cannot turn a refusal into "unknown".
+_LQA_CONFIG: contextvars.ContextVar = contextvars.ContextVar("lqa_config", default=None)
+
+
 def _limited_qa_client() -> _limited_qa.LimitedQaClient:
-    return _limited_qa.LimitedQaClient(_limited_qa.load_config())
+    return _limited_qa.LimitedQaClient(_LQA_CONFIG.get() or _limited_qa.load_config())
 
 
 def _limited_qa_known_cms() -> list[str]:
@@ -1896,9 +1901,11 @@ async def _limited_qa_answer(record: dict) -> dict:
 
 @app.post("/api/limited-qa/requests")
 async def limited_qa_submit(request: Request) -> JSONResponse:
+    config_token = None
     try:
         raw = await request.json()
         config = _limited_qa.load_config()  # fail closed before reading the stats
+        config_token = _LQA_CONFIG.set(config)
         try:
             known = await asyncio.to_thread(_limited_qa_known_cms)
         except Exception:  # noqa: BLE001
@@ -1978,6 +1985,9 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             if exc.ambiguous:
                 return JSONResponse(_limited_qa_public(record), status_code=202)
         return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+    finally:
+        if config_token is not None:
+            _LQA_CONFIG.reset(config_token)
 
 
 @app.get("/api/limited-qa/requests/{request_id}")
@@ -2102,28 +2112,33 @@ async def keitaro_tracking_link(request: Request) -> JSONResponse:
         return _keitaro_error(exc)
 
 
-def _lqa_same_environment(local: dict) -> str:
-    """ACL-3189 (R3): the configured environment, or 409 for a request sent to the other one
+def _lqa_same_environment(local: dict) -> _limited_qa.LimitedQaConfig:
+    """ACL-3189 (R3): the configuration, or 409 for a request sent to the other environment
     (its stored idempotency key and requester belong there)."""
-    environment = _limited_qa.load_config().environment
+    config = _limited_qa.load_config()
     sent_to = _limited_qa.row_environment(local)
-    if sent_to != environment:
+    if sent_to != config.environment:
         raise _limited_qa.LimitedQaOtherEnvironmentError(
             f"This request was sent to the {_limited_qa.environment_title(sent_to)} automation and cannot be "
-            f"resent to {_limited_qa.environment_title(environment)}.")
-    return environment
+            f"resent to {_limited_qa.environment_title(config.environment)}.")
+    return config
 
 
 async def _limited_qa_resend(local: dict) -> dict:
     """Send an ``unknown`` request again with its own request ID and idempotency key."""
-    environment = _lqa_same_environment(local)
+    config = _lqa_same_environment(local)
     payload = _limited_qa.normalize_submission(
         local.get("payload") or local,
         request_id=local["request_id"],
         idempotency_key=local.get("idempotency_key"),
-        environment=environment,
+        environment=config.environment,
     )
-    upstream = await _in_pool(_LQA_SUBMIT_POOL, _limited_qa_client().submit, payload)
+    config_token = _LQA_CONFIG.set(config)
+    try:
+        client = _limited_qa_client()
+    finally:
+        _LQA_CONFIG.reset(config_token)
+    upstream = await _in_pool(_LQA_SUBMIT_POOL, client.submit, payload)
     record = _limited_qa.merge_status(local, upstream)
     record["payload"] = payload
     record["idempotency_key"] = payload["idempotency_key"]

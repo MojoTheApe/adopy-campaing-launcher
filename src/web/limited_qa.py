@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 import os
 import re
 import threading
+import traceback
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -131,7 +132,11 @@ _ENVS = {
 
 
 def _env_of(name: Any) -> _Env:
-    return _ENVS.get(str(name or "dev"), _ENVS["dev"])
+    """ACL-3189 review F2: an unknown name is an error, never DEV (DEV follows redirects with its header)."""
+    env = _ENVS.get(name) if isinstance(name, str) else None
+    if env is None:
+        raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev or prod.")
+    return env
 
 
 @dataclass(frozen=True)
@@ -217,8 +222,11 @@ def automation_name() -> str:
     """How user texts name the configured automation; "The automation" when none is configured."""
     try:
         return load_config().env.automation
-    except LimitedQaConfigError:
+    except Exception:  # noqa: BLE001 — review F4: it only names the automation inside an error text
         return "The automation"
+
+
+_AVAILABILITY_WARNED: set[type] = set()
 
 
 def availability() -> dict[str, Any]:
@@ -227,7 +235,11 @@ def availability() -> dict[str, Any]:
         config = load_config()
     except Exception as exc:  # noqa: BLE001
         if not isinstance(exc, LimitedQaConfigError):
-            _LOG.warning("Limited_QA: the configuration could not be read (%s)", type(exc).__name__)
+            if type(exc) not in _AVAILABILITY_WARNED:  # review F3: once per kind, with where it failed
+                _AVAILABILITY_WARNED.add(type(exc))
+                # the frames only: an exception message may quote a token
+                _LOG.warning("Limited_QA: the configuration could not be read (%s)\n%s", type(exc).__name__,
+                             "".join(traceback.format_tb(exc.__traceback__)).rstrip())
             exc = LimitedQaConfigError("LP duplication is disabled: its configuration could not be read.")
         environment = os.environ.get("ACL_LIMITED_QA_ENV", "").strip().lower()
         return {"enabled": False, "environment": environment if environment in _ENVS else "",
@@ -348,7 +360,8 @@ def n8n_account_name(account: Any) -> str | None:
 # ``limited_qa_prod_requesters.json`` next to the other machine settings:
 # ``{"version": 1, "requesters": [{"name": "<CM name as in the stats>", "requester_id": "<PROD value>"}]}``.
 # It is read only when the file changes (path, mtime, size); a missing or invalid list keeps PROD off.
-_PROD_REQUESTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$")
+# At most 100 characters: the limit every stored requester value is checked against on Retry (review F1).
+_PROD_REQUESTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,99}$")
 _PROD_REQUESTERS_MAX = 100
 _PROD_LIST_MAX_BYTES = 64 * 1024
 _PROD_LIST_INVALID = "LP duplication is disabled: the PROD Campaign Manager list is missing or invalid."
@@ -386,6 +399,10 @@ def _parse_prod_requesters(raw: bytes) -> dict[str, str]:
         if rid in table.values():
             raise ValueError(f"row {index + 1} repeats a requester_id")
         table[name] = rid
+    names = {name.casefold() for name in table}
+    for index, rid in enumerate(table.values()):
+        if rid.casefold() in names:  # a stored id is matched before a name: it must not be one
+            raise ValueError(f"row {index + 1} has a requester_id that is another row's name")
     return table
 
 
@@ -396,16 +413,21 @@ def prod_requesters() -> dict[str, str]:
     A problem is logged once per file state, naming the file and the problem, never its content."""
     global _prod_requesters_cache, _prod_requesters_warned
     path = Path(get_limited_qa_prod_requesters_path())
+    problem = ""
     try:
         st = path.stat()
         state: tuple = (str(path), st.st_mtime_ns, st.st_size)
-    except OSError:
-        state = (str(path), None, None)
+    except FileNotFoundError:
+        state, problem = (str(path), None, None), "it is missing"
+    except (OSError, ValueError) as exc:  # review F4/F5: access denied or an odd path is not "missing"
+        state, problem = (str(path), None, type(exc).__name__), f"it cannot be read ({type(exc).__name__})"
     with _PROD_LOCK:
         cached = _prod_requesters_cache
         if cached is None or cached[0] != state:
-            if state[1] is None:
-                result: dict[str, str] | str = "it is missing"
+            if problem:
+                result: dict[str, str] | str = problem
+            elif state[2] > _PROD_LIST_MAX_BYTES:  # review F5: never read a huge file on the sidebar path
+                result = f"it is larger than {_PROD_LIST_MAX_BYTES // 1024} KiB"
             else:
                 try:
                     result = _parse_prod_requesters(path.read_bytes())

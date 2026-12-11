@@ -44,7 +44,9 @@ def write_mapping(value=MAPPING, raw: bytes | None = None) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _no_mapping_left():
+def _no_mapping_left(monkeypatch):
+    monkeypatch.setattr(limited_qa, "_prod_requesters_cache", None)
+    monkeypatch.setattr(limited_qa, "_prod_requesters_warned", None)
     yield
     _mapping_path().unlink(missing_ok=True)
     web_app._lqa_status_cache.clear()
@@ -99,10 +101,13 @@ def session_with(adapter: CaptureAdapter) -> requests.Session:
     return session
 
 
+_RealClient = limited_qa.LimitedQaClient
+
+
 def use_session(monkeypatch, adapter: CaptureAdapter) -> TestClient:
+    """The app's own client factory runs (review F6); only the transport is the capturing adapter."""
     session = session_with(adapter)
-    monkeypatch.setattr(web_app, "_limited_qa_client",
-                        lambda: limited_qa.LimitedQaClient(limited_qa.load_config(), session))
+    monkeypatch.setattr(limited_qa, "LimitedQaClient", lambda config, _session=None: _RealClient(config, session))
     monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: KNOWN)
     return TestClient(web_app.app, base_url="http://127.0.0.1:9090")
 
@@ -805,3 +810,216 @@ def test_keitaro_routes_work_while_prod_lp_duplication_is_off(monkeypatch):
 def test_keitaro_panel_defaults_to_the_cm_name_of_a_prod_row():
     js = (Path(web_app.__file__).parent / "static" / "account_keitaro_link.js").read_text(encoding="utf-8")
     assert js.count(".requester_name || ") == 2
+
+
+# ── Round 2 (review R1210N) ────────────────────────────────────────────────────────────────────
+
+LONG_ID = "x" * 100  # the longest requester_id a PROD list may hold
+LONG_MAPPING = {"version": 1, "requesters": [{"name": CM_A, "requester_id": LONG_ID},
+                                             {"name": CM_B, "requester_id": CM_B_ID}]}
+
+
+def test_f1_a_101_character_id_keeps_prod_off(monkeypatch, caplog):
+    enable_prod(monkeypatch, mapping={"version": 1, "requesters": [{"name": CM_A, "requester_id": "x" * 101}]})
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        assert limited_qa.availability()["enabled"] is False
+    assert "row 1 has no valid requester_id" in caplog.text
+
+
+def test_f1_the_longest_id_survives_submit_retry_and_a_repeated_press(monkeypatch):
+    """A5 for a valid list: an ambiguous submit is resent by Retry and by a repeated press, same IDs."""
+    enable_prod(monkeypatch, mapping=LONG_MAPPING)
+    adapter = CaptureAdapter([requests.ReadTimeout("slow"), requests.ReadTimeout("slow"),
+                              (202, {"status": "running"})])
+    client = use_session(monkeypatch, adapter)
+    first = client.post("/api/limited-qa/requests", json=submission(requester_id=CM_A, facebook_account="Doc533"))
+    assert first.status_code == 202 and first.json()["status"] == "unknown"
+    rid = first.json()["request_id"]
+    pressed = client.post("/api/limited-qa/requests", json=submission(requester_id=CM_A, facebook_account="Doc533"))
+    assert pressed.status_code == 200 and pressed.json()["duplicate_of_existing"] is True
+    assert pressed.json()["request_id"] == rid and pressed.json()["status"] == "unknown"
+    assert "resend_error" in pressed.json()
+    retried = client.post(f"/api/limited-qa/requests/{rid}/retry", json={})
+    assert retried.status_code == 202 and retried.json()["status"] == "running"
+    bodies = [json.loads(r.body) for r in adapter.seen]
+    assert len(bodies) == 3 and bodies[0] == bodies[1] == bodies[2]
+    assert bodies[0]["requester_id"] == LONG_ID and bodies[0]["idempotency_key"] == "acm-prod:" + rid
+
+
+@pytest.mark.parametrize("length", [99, 100, 101, 128, 129])
+def test_f1_every_id_the_list_accepts_is_accepted_again_on_retry(monkeypatch, length):
+    """The parser and the Retry check agree on the length: no list makes an unknown request unresendable."""
+    rid = "x" * length
+    try:
+        table = limited_qa._parse_prod_requesters(json.dumps(
+            {"version": 1, "requesters": [{"name": CM_A, "requester_id": rid}]}).encode())
+    except ValueError:
+        assert length > 100
+        return
+    enable_prod(monkeypatch, mapping={"version": 1, "requesters": [{"name": CM_A, "requester_id": rid}]})
+    assert table == {CM_A: rid}
+    stored = {**submission(), "requester_id": rid}
+    assert limited_qa.normalize_submission(stored, request_id=RID, environment="prod")["requester_id"] == rid
+
+
+def test_nit_an_id_that_is_another_rows_name_keeps_prod_off(monkeypatch):
+    enable_prod(monkeypatch, mapping={"version": 1, "requesters": [
+        {"name": "alpha", "requester_id": "beta"}, {"name": "Beta", "requester_id": "gamma"}]})
+    assert limited_qa.availability()["enabled"] is False
+
+
+@pytest.mark.parametrize("name", ["PROD", "Dev", "", None, "staging"])
+def test_f2_an_unknown_environment_name_is_an_error_not_dev(name):
+    config = limited_qa.LimitedQaConfig(name, PROD_URL, PROD_TOKEN)
+    with pytest.raises(limited_qa.LimitedQaConfigError, match="must be dev or prod"):
+        config.env
+    with pytest.raises(limited_qa.LimitedQaConfigError):
+        limited_qa.environment_title(name)
+
+
+@pytest.mark.parametrize("error, reason", [(ValueError("embedded null"), "cannot be read (ValueError)"),
+                                           (PermissionError("denied"), "cannot be read (PermissionError)"),
+                                           (FileNotFoundError("gone"), "is missing")],
+                         ids=["value-error", "permission", "missing"])
+def test_f4_f5_a_list_that_cannot_be_stat_keeps_prod_off_with_the_real_reason(monkeypatch, caplog, error, reason):
+    enable_prod(monkeypatch)
+    real_stat = Path.stat
+    target = _mapping_path()
+
+    def stat(self, *args, **kwargs):
+        if self == target:
+            raise error
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        with pytest.raises(limited_qa.LimitedQaConfigError, match="missing or invalid"):
+            limited_qa.prod_requesters()
+        assert limited_qa.availability()["enabled"] is False
+    assert reason in caplog.text
+    assert limited_qa.automation_name() == "The automation"
+
+
+def test_f4_automation_name_never_raises(monkeypatch):
+    def broken():
+        raise RuntimeError("odd")
+
+    monkeypatch.setattr(limited_qa, "load_config", broken)
+    assert limited_qa.automation_name() == "The automation"
+
+
+def test_f5_an_oversized_list_is_never_read(monkeypatch, caplog):
+    enable_prod(monkeypatch, mapping=None)
+    write_mapping(raw=b"{" + b" " * (64 * 1024) + b"}")
+    real_read = Path.read_bytes
+    target = _mapping_path()
+    reads = []
+    monkeypatch.setattr(Path, "read_bytes",
+                        lambda self: reads.append(self) if self == target else real_read(self))
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        assert limited_qa.availability()["enabled"] is False
+    assert reads == [] and "larger than 64 KiB" in caplog.text
+
+
+def test_f3_an_unexpected_configuration_error_is_logged_once_with_its_traceback(monkeypatch, caplog):
+    monkeypatch.setattr(limited_qa, "_AVAILABILITY_WARNED", set())
+    secret = PROD_TOKEN
+
+    def broken():
+        raise RuntimeError(f"boom {secret}")
+
+    monkeypatch.setattr(limited_qa, "load_config", broken)
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        for _ in range(3):
+            assert limited_qa.availability()["enabled"] is False
+    records = [r for r in caplog.records if "could not be read" in r.getMessage()]
+    assert len(records) == 1 and "in broken" in records[0].getMessage()  # where it failed
+    assert PROD_TOKEN not in caplog.text  # never the message: it may quote a token
+
+
+def test_f6_submit_sends_with_the_configuration_it_checked(monkeypatch):
+    """The list turning invalid after validation must not turn the answer into "unknown"."""
+    enable_prod(monkeypatch)
+    adapter = CaptureAdapter([(202, {"status": "running"})])
+    client = use_session(monkeypatch, adapter)
+    real_load = limited_qa.load_config
+    calls = []
+
+    def load_once():
+        calls.append(1)
+        if len(calls) > 1:
+            raise limited_qa.LimitedQaConfigError(limited_qa._PROD_LIST_INVALID)
+        return real_load()
+
+    monkeypatch.setattr(limited_qa, "load_config", load_once)
+    response = client.post("/api/limited-qa/requests", json=submission(requester_id=CM_A))
+    assert response.status_code == 202 and response.json()["status"] == "running"
+    assert len(adapter.seen) == 1 and adapter.seen[0].url == PROD_URL
+    assert web_app._LQA_CONFIG.get() is None  # not left behind for the next request
+
+
+def test_prod_repeated_press_continues_the_original_without_a_second_post(monkeypatch):
+    enable_prod(monkeypatch)
+    adapter = CaptureAdapter([(202, {"status": "running"})])
+    client = use_session(monkeypatch, adapter)
+    first = client.post("/api/limited-qa/requests", json=submission(requester_id=CM_A, facebook_account="Doc533"))
+    assert first.status_code == 202
+    again = client.post("/api/limited-qa/requests", json=submission(requester_id=CM_A, facebook_account="Doc533"))
+    assert again.status_code == 200 and again.json()["duplicate_of_existing"] is True
+    assert again.json()["request_id"] == first.json()["request_id"]
+    assert len(adapter.seen) == 1
+
+
+def test_prod_another_request_waits_while_the_account_has_one_running(monkeypatch):
+    enable_prod(monkeypatch)
+    adapter = CaptureAdapter([(202, {"status": "running"})])
+    client = use_session(monkeypatch, adapter)
+    assert client.post("/api/limited-qa/requests",
+                       json=submission(requester_id=CM_A, facebook_account="Doc533")).status_code == 202
+    other = client.post("/api/limited-qa/requests", json=submission(
+        requester_id=CM_A, facebook_account="Doc533", source_urls=["https://source.example/other"]))
+    assert other.status_code == 409 and other.json()["busy"] is True
+    assert len(adapter.seen) == 1
+
+
+def _prod_unknown_row(monkeypatch) -> tuple[TestClient, CaptureAdapter, str]:
+    enable_prod(monkeypatch)
+    adapter = CaptureAdapter([requests.ReadTimeout("slow")])
+    client = use_session(monkeypatch, adapter)
+    first = client.post("/api/limited-qa/requests", json=submission(requester_id=CM_A))
+    assert first.status_code == 202 and first.json()["status"] == "unknown"
+    return client, adapter, first.json()["request_id"]
+
+
+def test_retry_after_the_cm_left_the_prod_list_is_refused_before_any_call(monkeypatch):
+    client, adapter, rid = _prod_unknown_row(monkeypatch)
+    write_mapping({"version": 1, "requesters": [{"name": CM_B, "requester_id": CM_B_ID}]})
+    retried = client.post(f"/api/limited-qa/requests/{rid}/retry", json={})
+    assert retried.status_code == 400 and "not set up" in retried.json()["error"]
+    assert len(adapter.seen) == 1 and limited_qa.get_request(rid)["status"] == "unknown"
+
+
+def test_retry_after_the_prod_list_became_invalid_is_503_before_any_call(monkeypatch):
+    client, adapter, rid = _prod_unknown_row(monkeypatch)
+    write_mapping(raw=b"{broken")
+    retried = client.post(f"/api/limited-qa/requests/{rid}/retry", json={})
+    assert retried.status_code == 503 and retried.json()["error"] == limited_qa._PROD_LIST_INVALID
+    assert len(adapter.seen) == 1 and limited_qa.get_request(rid)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("status", ["accepted", "paused"])
+@pytest.mark.parametrize("sent_to, now", [("dev", "prod"), ("prod", "dev")])
+def test_other_environment_view_for_accepted_and_paused(monkeypatch, status, sent_to, now):
+    setup = {"dev": enable, "prod": enable_prod}
+    setup[sent_to](monkeypatch)
+    row = limited_qa.normalize_submission(submission(requester_id=CM_A if sent_to == "prod" else CM),
+                                          environment=sent_to)
+    extra = {"environment": "prod"} if sent_to == "prod" else {}
+    limited_qa.save_request({**row, **extra, "payload": dict(row), "status": status,
+                             "created_at": "2026-12-10T09:00:00+00:00", "sent_at": "2026-12-10T09:00:01+00:00"})
+    setup[now](monkeypatch)
+    write_mapping()
+    adapter = CaptureAdapter()
+    body = use_session(monkeypatch, adapter).get(f"/api/limited-qa/requests/{row['request_id']}").json()
+    assert (body["status"], body["terminal"], body["other_environment"]) == ("failed", True, True)
+    assert adapter.seen == [] and limited_qa.get_request(row["request_id"])["status"] == status
