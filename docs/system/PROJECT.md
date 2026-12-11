@@ -74,6 +74,21 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   per request (concurrent polls share one call) in its own two-thread pool, and history
   reads run in the separate `_LQA_POOL`, never in the event loop or the shared
   `asyncio.to_thread` pool.
+  ACL-3102: a `succeeded`/`mixed` request is shown as ready only after its landing really opens.
+  `src/web/landing_check.py` checks the first 10 `result_urls` (20 s budget, no body read, no proxy):
+  only http(s) URLs on the request's own domain that resolve to public addresses, every redirect hop
+  checked again (at most 3). The first request carries a unique `acl_check` query (its own CDN cache
+  key); a plain request is sent only after the origin answered 2xx, so a 404 is never cached for
+  visitors. States: `ok`, `not_ready` (HTTP code or redirect host), `cdn_stale` (origin 2xx, visitors
+  get a cached error), `error` (could not check), `skipped` (unsafe or outside the domain). The status
+  route of a finished request no longer asks n8n and writes nothing; it starts a due check in its own
+  two-thread pool and answers at once (`checking`), and the check saves only `landing_check`.
+  Automatic re-checks at most once per 30 s for 30 min after ACL first saw the request ready
+  (`ready_seen_at`; pre-upgrade rows up to 7 days old once), then only "Check again"
+  (`POST /api/limited-qa/requests/{id}/landing-check`, same 30 s limit). The browser words come from
+  `static/lqa_landing.js` (without it the pages work as before). The Keitaro block stays available;
+  for a confirmed non-2xx it warns and reads "Create tracking link anyway". `ACL_LQA_LANDING_CHECK=0`
+  turns the check off (tests default to off).
   ACL-3177: the Keitaro link is its own block of the Landings row (`static/account_keitaro_link.js`,
   `[data-keitaro-open]`), gated only by Keitaro's config (`keitaro_enabled()`; the routes answer 503 "Keitaro is
   not configured on this machine."), never by LP duplication. URLs: a ready Generate record's `result_urls`
