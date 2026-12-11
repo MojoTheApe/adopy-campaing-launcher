@@ -687,12 +687,16 @@ def test_release_keeps_installer_logs_after_failure():
 
 # --- ACL-3194: full history without old file contents ------------------------------------------------
 
-@pytest.mark.parametrize("name,count", [("ci.yml", 5), ("windows-installer.yml", 3)])
-def test_every_full_history_checkout_is_blobless(name, count):
+@pytest.mark.parametrize("name,minimum", [("ci.yml", 5), ("windows-installer.yml", 3)])
+def test_every_full_history_checkout_is_blobless(name, minimum):
     # fetch-depth 0 keeps commits and tags (flow_version, merge-base); blob:none skips old file
     # contents, which git fetches on demand. It saves 1-2 min of checkout per job (ACL-3194).
-    checkouts = [step for job in workflow(name)["jobs"].values() for step in job.get("steps", [])
+    # Every checkout in these workflows needs history, so a shallow one is a regression too.
+    checkouts = [(job_id, step) for job_id, job in workflow(name)["jobs"].items()
+                 for step in job.get("steps", [])
                  if str(step.get("uses", "")).startswith("actions/checkout@")]
-    full = [step for step in checkouts if (step.get("with") or {}).get("fetch-depth") == 0]
-    assert len(full) == count, f"{name}: {len(full)} full-history checkouts"
-    assert all(step["with"].get("filter") == "blob:none" for step in full), name
+    assert len(checkouts) >= minimum, f"{name}: only {len(checkouts)} checkouts found"
+    for job_id, step in checkouts:
+        options = step.get("with") or {}
+        assert options.get("fetch-depth") == 0, f"{name}:{job_id} checkout lost full history"
+        assert options.get("filter") == "blob:none", f"{name}:{job_id} checkout is not blobless"
