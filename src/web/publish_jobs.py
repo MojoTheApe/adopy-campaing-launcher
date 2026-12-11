@@ -51,7 +51,8 @@ _active_publishers: dict[str, RpaPublisher] = {}
 # ACL-3098: в ребёнке веб-режима (ACL_SLOT_COORDINATOR_URL) место выдаёт машинный координатор шлюза.
 _slots = ProfileSlots(
     evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s),
-    remote=remote_slots_from_env())
+    remote=remote_slots_from_env(),
+    canceller=lambda job_id: cancel_job(job_id))
 # ACL-1399: ключ отправки со страницы → задание. Publish, чей ответ потерялся
 # (сервер был занят, «Failed to fetch»), страница повторяет с тем же ключом —
 # и получает то же задание, а не второе на тот же аккаунт.

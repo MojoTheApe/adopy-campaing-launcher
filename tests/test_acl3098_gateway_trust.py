@@ -104,7 +104,13 @@ class FakeChildren:
         self.calls.append((email, key, fresh))
         return Child(email=email, config_dir=Path("unused"), port=CHILD_PORT, secret=CHILD_SECRET)
 
-    def mark_unreachable(self, email):
+    def get(self, email):
+        return None                     # ни одного живого: запрос идёт через пул запусков (N4)
+
+    def mark_unreachable(self, email, *, connect_failed=True):
+        pass
+
+    def mark_reachable(self, email):
         pass
 
 
@@ -230,7 +236,7 @@ def test_unreachable_child_is_502_and_marked_for_restart(tmp_path):
             super().__init__()
             self.unreachable = []
 
-        def mark_unreachable(self, email):
+        def mark_unreachable(self, email, *, connect_failed=True):
             self.unreachable.append(email)
 
     kids = Kids()

@@ -139,6 +139,7 @@ def start_slots_server(server: Any, *, timeout_s: float = 15.0) -> bool:
     мест тому, кто сидит на порту, или вечно ждали бы «очередь сервера» при зелёном /health.
     """
     thread = threading.Thread(target=server.run, name="acl-slots", daemon=True)
+    server.acl_thread = thread
     thread.start()
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -149,6 +150,14 @@ def start_slots_server(server: Any, *, timeout_s: float = 15.0) -> bool:
         time.sleep(0.05)
     server.should_exit = True
     return False
+
+
+def slots_alive_check(server: Any) -> "Any":
+    """ACL-3199 N3: жив ли координатор мест после старта (поток идёт и сервер не останавливается)."""
+    def alive() -> bool:
+        thread = getattr(server, "acl_thread", None)
+        return bool(thread is not None and thread.is_alive() and not getattr(server, "should_exit", False))
+    return alive
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -178,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         stop.set()
         log.error("[gateway] slot coordinator could not listen on 127.0.0.1:%s; not starting", cfg.slot_port)
         return 1
+    app.state.slots_alive = slots_alive_check(slots_server)
     log.info("[gateway] http://127.0.0.1:%s/  slots 127.0.0.1:%s  ceiling %s", cfg.gateway_port, cfg.slot_port,
              cfg.slot_ceiling)
     try:

@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 
 LEEWAY_S = 60
 JWKS_TTL_S = 3600.0
+#: ACL-3199 N6: после стольких секунд без удачного обновления кэш ключей не используется (503).
+JWKS_MAX_AGE_S = 24 * 3600.0
 JWKS_REFETCH_MIN_S = 30.0
 JWT_HEADER = "cf-access-jwt-assertion"
 JWT_COOKIE = "CF_Authorization"
@@ -121,6 +123,12 @@ class JwksCache:
                 except Exception as exc:
                     log.warning("Access keys could not be fetched: %s", type(exc).__name__)
                     self._failed_at = now
+            if self._keys and self._at is not None and now - self._at > JWKS_MAX_AGE_S:
+                # ACL-3199 N6: ключи, которые сутки не удаётся обновить, больше не доверяем — отозванный
+                # ключ не должен жить вечно, пока Access недоступен.
+                log.error("Access keys are older than %s h and could not be refreshed; refusing sign-ins",
+                          int(JWKS_MAX_AGE_S // 3600))
+                self._keys = {}
             if not self._keys:
                 raise AccessError(503, "Sign-in check is unavailable, try in a minute")
             return self._keys.get(kid)

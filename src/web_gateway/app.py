@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import html
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 import httpx
@@ -28,6 +29,8 @@ from src.web_gateway.trust import AccessError, JwksCache, csrf_ok, jwt_from_requ
 
 log = logging.getLogger(__name__)
 
+#: ACL-3199 N4: сколько запусков сотрудников идёт разом (остальные ждут в своей очереди).
+SPAWN_WORKERS = 4
 ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -61,14 +64,17 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
                version: str = "", client_factory: Callable[[], httpx.AsyncClient] = proxy.new_client,
                now: Callable[[], float] | None = None) -> FastAPI:
     state: dict[str, Any] = {}
+    spawn_pool = ThreadPoolExecutor(max_workers=SPAWN_WORKERS, thread_name_prefix="acl-spawn")
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
+        spawn_pool.shutdown(wait=False, cancel_futures=True)
         if state.get("client") is not None:
             await state["client"].aclose()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.spawn_pool = spawn_pool
 
     def client() -> httpx.AsyncClient:
         if state.get("client") is None:
@@ -77,6 +83,12 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
 
     @app.get("/health", include_in_schema=False)
     async def health() -> Response:
+        # ACL-3199 N3: координатор мест (свой поток на 9450) умер — шлюз не «зелёный»: дети ждали бы
+        # «очередь сервера» вечно, а снаружи всё выглядело бы исправным.
+        slots_alive = getattr(app.state, "slots_alive", None)
+        if slots_alive is not None and not slots_alive():
+            return secure_headers(JSONResponse({"app": "ACL-Web", "ok": False, "version": version,
+                                                "error": "slot coordinator is not running"}, status_code=503))
         return secure_headers(JSONResponse({"app": "ACL-Web", "ok": True, "version": version}))
 
     @app.api_route("/{path:path}", methods=ALL_METHODS, include_in_schema=False)
@@ -96,15 +108,26 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
                               "Tell the admin.")
         try:
             hub_ident, fresh = await asyncio.to_thread(hub.resolve, token, ident.email, ident.exp)
-            child = await asyncio.to_thread(children.ensure, ident.email, hub_ident.key, fresh)
+            running = children.get(ident.email)
+            if running is not None and running.alive():
+                child = await asyncio.to_thread(children.ensure, ident.email, hub_ident.key, fresh)
+            else:
+                # ACL-3199 N4: запуск (до 120 с) — в своём ограниченном пуле: после рестарта шлюза
+                # массовые запуски не забивают общий пул, и запросы к живым детям и проверки JWT не ждут.
+                child = await asyncio.get_running_loop().run_in_executor(
+                    spawn_pool, children.ensure, ident.email, hub_ident.key, fresh)
         except AccessError as exc:
             return error(exc.status, exc.message)
         try:
-            return await proxy.forward(client(), request, port=child.port, secret=child.secret,
-                                       email=ident.email, role=hub_ident.role)
+            response = await proxy.forward(client(), request, port=child.port, secret=child.secret,
+                                           email=ident.email, role=hub_ident.role)
+            children.mark_reachable(ident.email)
+            return response
         except httpx.TransportError as exc:
             log.warning("Workspace proxy failed: %s", type(exc).__name__)
-            children.mark_unreachable(ident.email)
+            # В потоке: замок ребёнка может держать его запуск (до 120 с) — цикл событий не ждёт.
+            await asyncio.to_thread(children.mark_unreachable, ident.email, connect_failed=isinstance(
+                exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)))
             return error(502, "Your workspace is not reachable right now, reload the page in a moment.")
 
     return app

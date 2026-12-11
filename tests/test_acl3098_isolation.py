@@ -72,7 +72,13 @@ class Children:
         self.calls.append((email, key, fresh))
         return Child(email=email, config_dir=Path("unused"), port=PORTS[email], secret="s-" + email)
 
-    def mark_unreachable(self, email):
+    def get(self, email):
+        return None
+
+    def mark_unreachable(self, email, *, connect_failed=True):
+        pass
+
+    def mark_reachable(self, email):
         pass
 
 

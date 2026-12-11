@@ -138,7 +138,7 @@ def test_every_fixed_test_or_script_port_in_child_range_is_denied():
         for path in (ROOT / folder).rglob("*"):
             if path.suffix not in (".py", ".ps1", ".js", ".cjs") or not path.is_file():  # linux-ok: a file name as data
                 continue
-            if path.name.startswith(("test_acl3098_", "test_acl3183_")):
+            if path.name.startswith(("test_acl3098_", "test_acl3183_", "test_acl3199_")):
                 continue    # эти тесты сами задают диапазон ребёнка
             for m in re.finditer(r"\b(\d{4})\b", path.read_text(encoding="utf-8", errors="ignore")):
                 port = int(m.group(1))

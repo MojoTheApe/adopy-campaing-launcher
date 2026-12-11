@@ -111,7 +111,24 @@ class WebChildGuard:
         self._secret = secret.encode("utf-8")
         self._user = str(user or "").strip().lower().encode("utf-8")
 
+    def _gateway_and_user_ok(self, scope: Scope) -> str:
+        """Пусто — запрос от шлюза для своего сотрудника; иначе причина отказа."""
+        got = _header(scope, GATEWAY_HEADER).encode("utf-8")
+        if not self._secret or not hmac.compare_digest(got, self._secret):
+            return "gateway required"
+        user = _header(scope, USER_HEADER).strip().lower().encode("utf-8")
+        if not self._user or not hmac.compare_digest(user, self._user):
+            return "wrong user for this workspace"
+        return ""
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            # ACL-3199 N7: у дашборда нет websocket-маршрутов, но без секрета соединение не открывается.
+            if self._gateway_and_user_ok(scope):
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await self.app(scope, receive, send)
+            return
         if scope["type"] != "http" or scope.get("path") in OPEN_PATHS:
             await self.app(scope, receive, send)
             return

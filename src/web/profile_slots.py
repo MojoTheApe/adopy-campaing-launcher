@@ -730,6 +730,7 @@ class ProfileSlots:
         open_probe: OpenProfileProbe | None = None,
         evictor: Callable[[str, str, str, float], bool] | None = None,
         remote: "RemoteSlots | None" = None,
+        canceller: Callable[[str], Any] | None = None,
     ) -> None:
         # ACL-2113: `evictor(job_id, label, profile, idle_s)` закрывает простаивающее «удобное»
         # окно (MLX stop, ждёт выхода процесса) и отвечает, закрыто ли. Вызывается
@@ -740,6 +741,8 @@ class ProfileSlots:
         self._remote = remote
         if remote is not None:
             remote.on_close = self._remote_close
+        #: ACL-3199 N1: остановить идущее задание, место которого координатор не принял обратно.
+        self._canceller = canceller
         self._memory = memory
         # Замер идущих профилей (ACL-1424): готовый ответ будит ожидающих.
         self._usage = usage if usage is not None else ProfileUsage()
@@ -1266,6 +1269,21 @@ class ProfileSlots:
         with self._cond:
             job_id = next((j for j, r in self._running.items() if r.get("lease_id") == lease_id), None)
             entry = self._running.get(job_id) if job_id else None
+            refused_running = (reason == REATTACH_REFUSED and entry is not None and not entry.get("kept"))
+            if refused_running:
+                entry["lease_id"] = None      # место не наше: release по концу задания координатору не шлём
+            elif entry is not None and (not entry.get("kept") or entry.get("closing")):
+                return
+        if refused_running:
+            log.error("Job %s lost its profile slot while the slot coordinator restarted; stopping it", job_id)
+            if self._canceller is not None:
+                try:
+                    self._canceller(job_id)
+                except Exception:
+                    log.exception("Could not stop job %s after its slot was refused", job_id)
+            return
+        with self._cond:
+            entry = self._running.get(job_id) if job_id else None
             if entry is not None and (not entry.get("kept") or entry.get("closing")):
                 return
             if entry is not None:
@@ -1393,6 +1411,8 @@ REMOTE_TIMEOUT_S = 3.0
 REMOTE_HEARTBEAT_S = 15.0
 SERVER_QUEUE = "server_queue"
 SERVER_QUEUE_DOWN = "server_queue_unavailable"
+#: ACL-3199 N1: координатор не принял позднее возвращение места (`src/web_gateway/slots.py`).
+REATTACH_REFUSED = "reattach_refused"
 
 
 class RemoteSlots:
@@ -1526,7 +1546,14 @@ class RemoteSlots:
                 "position": position, "ahead": max(0, position - 1), "closing": ans.get("closing")}
 
     def cancel(self, job_id: str) -> None:
-        """Ожидание снято (отмена, разовый запрос): координатор забывает запрос."""
+        """Ожидание снято (отмена, разовый запрос): координатор забывает запрос.
+
+        ACL-3199 N8: если место успели выдать, а задание его так и не приняло (сбой между выдачей и
+        записью), оно забывается и здесь — иначе heartbeat продлевал бы его, а после перезапуска
+        координатора вернул бы место, которого никто не держит."""
+        with self._lock:
+            for lease_id in [lid for lid, meta in self._leases.items() if meta.get("job_id") == job_id]:
+                del self._leases[lease_id]
         self._call("/slots/release", {"job_id": job_id})
 
     def release(self, lease_id: str) -> None:
@@ -1558,7 +1585,13 @@ class RemoteSlots:
                 continue          # координатор лежит: место держим, при возврате придёт reattach
             if ans.get("unknown"):
                 # Координатор перезапущен: вернуть место, как оно есть.
-                self._call("/slots/reattach", {"lease_id": lease_id, "holder": self.holder, **meta})
+                back = self._call("/slots/reattach", {"lease_id": lease_id, "holder": self.holder, **meta})
+                if back is not None and back.get("refused"):
+                    # ACL-3199 N1: место ушло другому — не держим его и закрываем окно/задание.
+                    log.warning("Slot coordinator refused to take back a slot (%s); closing it", back["refused"])
+                    self.forget(lease_id)
+                    if self.on_close is not None:
+                        self._close_in_background(lease_id, REATTACH_REFUSED)
                 continue
             if ans.get("close") and self.on_close is not None:
                 self._close_in_background(lease_id, str(ans["close"]))

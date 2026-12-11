@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from starlette.background import BackgroundTask
@@ -44,11 +44,22 @@ def _local_location(value: str, port: int) -> str:
     return value
 
 
+def child_path(request: Request) -> str:
+    """ACL-3199 N5: путь как пришёл (`raw_path`), не декодированный: `%3F`, `%23`, `%2F` внутри сегмента
+    доходят до ребёнка, а не режут путь. Без `raw_path` — заново закодированный `url.path`."""
+    raw = request.scope.get("raw_path")
+    if isinstance(raw, (bytes, bytearray)):
+        text = bytes(raw).decode("latin-1")
+        if text.startswith("/") and not any(ch in text for ch in "?# \r\n"):
+            return text
+    return quote(request.url.path, safe="/:@!$&'()*+,;=-._~")
+
+
 async def forward(client: httpx.AsyncClient, request: Request, *, port: int, secret: str, email: str,
                   role: str) -> StreamingResponse:
     """Переслать запрос ребёнку. httpx.TransportError — наверх (шлюз ответит 502)."""
     query = request.url.query
-    url = f"http://127.0.0.1:{port}{request.url.path}" + (f"?{query}" if query else "")
+    url = f"http://127.0.0.1:{port}{child_path(request)}" + (f"?{query}" if query else "")
     method = request.method.upper()
     body: Any = request.stream() if method not in ("GET", "HEAD", "OPTIONS") else None
     upstream = client.build_request(method, url, headers=child_headers(request, port=port, secret=secret,
