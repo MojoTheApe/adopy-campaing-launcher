@@ -65,6 +65,8 @@ os.environ["BI_MYSQL_PASSWORD"] = ""
 # token, no PROD URL, and no environment chosen. Tests that need one set it via monkeypatch.
 for _name in ("ACM_PROD_TOKEN", "ACM_PROD_LIMITED_QA_URL", "ACL_LIMITED_QA_ENV"):
     os.environ[_name] = ""
+# ACL-3102 (B1): the landing check is off in every test; only its own modules turn it on.
+os.environ["ACL_LQA_LANDING_CHECK"] = "0"
 
 # Тесты не спрашивают MLX API про прокси профиля (ACL-1138).
 #
