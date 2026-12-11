@@ -252,7 +252,9 @@ def test_tag_path_refuses_a_main_run_without_one_job_of_the_layout(promotion, mi
 
 
 @pytest.mark.parametrize("job,conclusion", [("windows tests (3.13)", "failure"), ("windows tests (3.13)", "skipped"),
-                                            ("linux tests (3.13, 2)", "cancelled")])
+                                            ("linux tests (3.13, 2)", "cancelled"),
+                                            ("linux tests (3.11, 5)", "cancelled"),
+                                            ("linux tests (3.13, 6)", "failure")])
 def test_tag_path_refuses_a_failed_or_skipped_linux_or_windows_job(promotion, job, conclusion):
     for row in promotion["jobs"]["jobs"]:
         if row["name"] == job:

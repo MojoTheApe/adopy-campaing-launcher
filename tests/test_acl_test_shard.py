@@ -119,7 +119,6 @@ def test_the_browser_files_are_spread_evenly_over_the_linux_shards():
     assert max(counts) - min(counts) <= 3, counts
 
 
-
 def test_the_production_linux_shard_count_splits_evenly():
     # ACL-3097: the shard count ci.yml really runs, not a sample count.
     parts = shard.shards(len(reuse.CI_LINUX_SHARDS), "linux")
@@ -129,6 +128,7 @@ def test_the_production_linux_shard_count_splits_evenly():
     assert max(browser) - min(browser) <= 1, browser
     loads = [sum(shard.cost(p) for p in part) for part in parts]
     assert max(loads) - min(loads) <= max(shard.cost(p) for part in parts for p in part), loads
+
 
 def test_costly_nonbrowser_addition_preserves_browser_balance(tmp_path, monkeypatch):
     # The cost-only greedy rule gives [5, 5, 5] before the addition and

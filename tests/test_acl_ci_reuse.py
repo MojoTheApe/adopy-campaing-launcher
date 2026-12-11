@@ -183,6 +183,15 @@ def test_untrustworthy_candidate_run_is_refused(promotion, field, value):
     assert decide(promotion, api)["windows"] is True
 
 
+def test_the_scope_job_list_is_the_full_layout():
+    # ACL-3097: scope builds its own list (required_jobs); it must hold every shard, not only REQUIRED_JOBS.
+    assert reuse.required_jobs("ci.yml") == set(reuse.REQUIRED_JOBS["ci.yml"]) - {"ACL verification"}
+    for p in reuse.CI_LINUX_PYTHONS:
+        assert reuse.required_jobs("ci.yml", (p,), windows=False) == {
+            reuse.ci_linux_job(p, s) for s in reuse.CI_LINUX_SHARDS}
+        assert reuse.ci_linux_job(p, 6) in reuse.required_jobs("ci.yml", (p,), windows=False)
+
+
 @pytest.mark.parametrize("mutate", [
     lambda jobs: jobs.pop(1),                                             # a shard is missing
     lambda jobs: jobs[1].update(conclusion="skipped"),                    # the run itself reused
@@ -190,7 +199,7 @@ def test_untrustworthy_candidate_run_is_refused(promotion, field, value):
     lambda jobs: jobs[3].update(conclusion="failure"),
     lambda jobs: jobs[4].update(status="in_progress", conclusion=None),
     lambda jobs: jobs[4].update(status="queued"),                         # R15: success but not completed
-    lambda jobs: jobs[-1].update(conclusion="skipped"),                   # ACL verification
+    lambda jobs: next(j for j in jobs if j["name"] == "ACL verification").update(conclusion="skipped"),
     lambda jobs: jobs[1].update(run_id=1),                                # a job of another run
     lambda jobs: jobs.append(dict(jobs[1], conclusion="failure")),        # duplicate name failed
     # ACL-1582: the Windows job of the new layout is required like any shard.
@@ -199,6 +208,10 @@ def test_untrustworthy_candidate_run_is_refused(promotion, field, value):
     lambda jobs: next(j for j in jobs if j["name"] == "windows tests (3.13)").update(conclusion="failure"),
     # A green job of the old layout next to the new ones makes the run doubtful.
     lambda jobs: jobs.append(dict(jobs[1], name="test (3.13, 1)")),
+    # ACL-3097: a green run of the three-shard layout (shards 4-6 never ran) is not full.
+    lambda jobs: [jobs.remove(j) for j in list(jobs) if j["name"] in {
+        f"linux tests ({p}, {s})" for p in ("3.11", "3.13") for s in (4, 5, 6)}],
+    lambda jobs: next(j for j in jobs if j["name"] == "linux tests (3.13, 6)").update(conclusion="cancelled"),
 ])
 def test_partial_cancelled_or_failed_matrix_is_refused(promotion, mutate):
     api, push = green_api(promotion["stage"])

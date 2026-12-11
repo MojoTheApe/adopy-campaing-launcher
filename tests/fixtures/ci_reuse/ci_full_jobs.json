@@ -59,22 +59,6 @@
         },
         {
             "conclusion": "success",
-            "id": 111425320443,
-            "name": "windows tests (3.13)",
-            "run_attempt": 1,
-            "run_id": 37197547291,
-            "status": "completed"
-        },
-        {
-            "conclusion": "success",
-            "id": 111425320444,
-            "name": "ACL verification",
-            "run_attempt": 1,
-            "run_id": 37197547291,
-            "status": "completed"
-        },
-        {
-            "conclusion": "success",
             "id": 111425320545,
             "name": "linux tests (3.11, 4)",
             "run_attempt": 1,
@@ -117,6 +101,22 @@
             "conclusion": "success",
             "id": 111425320550,
             "name": "linux tests (3.13, 6)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320443,
+            "name": "windows tests (3.13)",
+            "run_attempt": 1,
+            "run_id": 37197547291,
+            "status": "completed"
+        },
+        {
+            "conclusion": "success",
+            "id": 111425320444,
+            "name": "ACL verification",
             "run_attempt": 1,
             "run_id": 37197547291,
             "status": "completed"

@@ -355,10 +355,11 @@ def test_a_failed_windows_job_in_the_pr_run_is_not_covered(chain):
     assert result["windows"] is True and result["linux"] is True and result["reuse"] == "no-proven-full-run"
 
 
-def test_a_skipped_job_of_a_green_run_is_never_covered(chain):
+@pytest.mark.parametrize("shard", [2, reuse.CI_LINUX_SHARDS[-1]])      # ACL-3097: the last shard too
+def test_a_skipped_job_of_a_green_run_is_never_covered(chain, shard):
     api = pr_run_api(chain)
     for j in api.jobs[100]:
-        if j["name"] == "linux tests (3.13, 2)":
+        if j["name"] == f"linux tests (3.13, {shard})":
             j["conclusion"] = "skipped"
     result = decide(chain, api, chain["s"], "push", "refs/heads/stage", stage_event(chain))
     assert result["windows"] is False and result["linux"] is True        # only the missing shard's version reruns
@@ -403,6 +404,7 @@ def test_the_release_gate_refuses_when_python_3_11_never_ran(chain):
 
 def test_the_release_gate_refuses_when_the_main_run_ran_only_some_3_11_shards(chain):
     assert gate(chain, main_push_api(chain, PY311_JOBS[:2])) is None
+    assert gate(chain, main_push_api(chain, PY311_JOBS[:-1])) is None     # ACL-3097: all but the last shard
 
 
 def test_the_release_gate_refuses_without_windows(chain):
