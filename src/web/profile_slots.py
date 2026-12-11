@@ -1238,8 +1238,20 @@ class ProfileSlots:
         self._cond.release()
         try:
             verdict = remote.acquire(job_id, w["profile"], w["profile"])
+            fallback = verdict.get("reason") == SERVER_QUEUE_DOWN and remote.local_fallback_allowed()
         finally:
             self._cond.acquire()
+        if fallback:
+            return self._desktop_fallback_verdict(job_id, ahead)
+        return verdict
+
+    def _desktop_fallback_verdict(self, job_id: str, ahead: int) -> dict[str, Any]:
+        """G-C: шлюза нет — своё решение по памяти, но не больше DESKTOP_FALLBACK_MAX профилей."""
+        if len(self._running) >= DESKTOP_FALLBACK_MAX:
+            return {"allow": False, "reason": "ceiling", "ceiling": DESKTOP_FALLBACK_MAX, "ahead": ahead,
+                    "fallback": DESKTOP_FALLBACK}
+        verdict = self._verdict(job_id)
+        verdict["fallback"] = DESKTOP_FALLBACK
         return verdict
 
     def _remote_close(self, lease_id: str, reason: str) -> None:
@@ -1361,6 +1373,15 @@ class ProfileSlots:
 # ── ACL-3098: веб-режим — места профилей у машинного координатора ──────────
 SLOT_URL_ENV = "ACL_SLOT_COORDINATOR_URL"
 SLOT_TOKEN_ENV = "ACL_SLOT_TOKEN"
+#: ACL-3183 G-C: десктоп входит в машинный пул только по явной настройке — URL координатора и файл
+#: токена, который шлюз переписывает при каждом старте (`<web-root>\gateway\slot_token`).
+SLOT_TOKEN_FILE_ENV = "ACL_SLOT_TOKEN_FILE"
+GATEWAY_URL_ENV = "ACL_GATEWAY_URL"
+DEFAULT_GATEWAY_URL = "http://127.0.0.1:9400"
+DESKTOP_HOLDER = "desktop"
+#: Координатор и шлюз оба лежат — десктоп решает сам, но не больше стольких профилей разом.
+DESKTOP_FALLBACK_MAX = 2
+DESKTOP_FALLBACK = "desktop_fallback"
 REMOTE_TIMEOUT_S = 3.0
 REMOTE_HEARTBEAT_S = 15.0
 SERVER_QUEUE = "server_queue"
@@ -1381,10 +1402,16 @@ class RemoteSlots:
 
     def __init__(self, url: str, token: str, holder: str, *,
                  post: Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]]] | None = None,
-                 heartbeat_s: float = REMOTE_HEARTBEAT_S, start_thread: bool = True) -> None:
+                 heartbeat_s: float = REMOTE_HEARTBEAT_S, start_thread: bool = True,
+                 token_file: "str | os.PathLike[str] | None" = None,
+                 gateway_alive: Callable[[], bool] | None = None) -> None:
         self.url = str(url or "").rstrip("/")
         self.token = str(token or "")
         self.holder = str(holder or "")
+        #: ACL-3183 G-C: у десктопа токен в файле (шлюз меняет его при каждом старте) — читаем на запрос.
+        self.token_file = token_file
+        #: Только у десктопа: проверка «шлюз жив». У ребёнка веб-режима None — отката нет никогда.
+        self.gateway_alive = gateway_alive
         self._post = post if post is not None else self._http_post
         self._heartbeat_s = float(heartbeat_s)
         self._lock = threading.Lock()
@@ -1406,7 +1433,8 @@ class RemoteSlots:
         import urllib.request
 
         req = urllib.request.Request(f"{self.url}{path}", data=json.dumps(body).encode("utf-8"), method="POST",
-                                     headers={"content-type": "application/json", "x-acl-slot-token": self.token})
+                                     headers={"content-type": "application/json",
+                                              "x-acl-slot-token": self.current_token()})
         try:
             with urllib.request.urlopen(req, timeout=REMOTE_TIMEOUT_S) as res:  # noqa: S310 - loopback coordinator
                 return res.status, json.loads(res.read().decode("utf-8") or "{}")
@@ -1415,6 +1443,26 @@ class RemoteSlots:
                 return err.code, json.loads(err.read().decode("utf-8") or "{}")
             except Exception:
                 return err.code, {}
+
+    def current_token(self) -> str:
+        if self.token_file is None:
+            return self.token
+        try:
+            from pathlib import Path
+
+            return Path(self.token_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def local_fallback_allowed(self) -> bool:
+        """G-C: десктоп решает сам, только когда координатор недоступен И шлюз не отвечает на /health.
+        Ребёнок веб-режима — никогда (у него нет `gateway_alive`)."""
+        if self.gateway_alive is None:
+            return False
+        try:
+            return not self.gateway_alive()
+        except Exception:
+            return False
 
     def _call(self, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
         try:
@@ -1520,8 +1568,8 @@ def remote_slots_from_env(*, start_thread: bool = True) -> RemoteSlots | None:
     url = (os.environ.get(SLOT_URL_ENV) or "").strip()
     token = os.environ.pop(SLOT_TOKEN_ENV, "")
     user = (os.environ.get("ACL_WEB_USER") or "").strip().lower()
-    if not url and not user:
-        return None
+    if not user:
+        return _desktop_remote_from_env(url, start_thread=start_thread)
     import hashlib
 
     holder = hashlib.sha256(user.encode("utf-8")).hexdigest()[:16] if user else "anonymous"
@@ -1531,6 +1579,30 @@ def remote_slots_from_env(*, start_thread: bool = True) -> RemoteSlots | None:
         log.error("Web workspace started without its slot coordinator; profiles will not start")
         return RemoteSlots("", "", holder, post=_coordinator_missing, start_thread=False)
     return RemoteSlots(url, token, holder, start_thread=start_thread)
+
+
+def _desktop_remote_from_env(url: str, *, start_thread: bool) -> RemoteSlots | None:
+    """ACL-3183 G-C: десктоп в машинном пуле — только при обеих настройках; иначе всё как было (None)."""
+    token_file = (os.environ.get(SLOT_TOKEN_FILE_ENV) or "").strip()
+    if not url and not token_file:
+        return None
+    if not url or not token_file:
+        log.warning("Desktop slot pool needs both %s and %s; using this computer's own slots",
+                    SLOT_URL_ENV, SLOT_TOKEN_FILE_ENV)
+        return None
+    gateway = (os.environ.get(GATEWAY_URL_ENV) or DEFAULT_GATEWAY_URL).strip().rstrip("/")
+    return RemoteSlots(url, "", DESKTOP_HOLDER, token_file=token_file,
+                       gateway_alive=lambda: _gateway_health_ok(gateway), start_thread=start_thread)
+
+
+def _gateway_health_ok(gateway_url: str) -> bool:
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{gateway_url}/health", timeout=REMOTE_TIMEOUT_S) as res:  # noqa: S310
+            return res.status == 200
+    except Exception:
+        return False
 
 
 def _coordinator_missing(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:

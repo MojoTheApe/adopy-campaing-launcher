@@ -10,6 +10,13 @@
 * `x-acl-web-user` (ставит шлюз, ему верим только после секрета) должен совпасть с `ACL_WEB_USER`,
   с которым шлюз запустил процесс: защита от ошибки маршрутизации в шлюзе;
 * секрет сразу убирается из окружения, чтобы Playwright, git и помощники Multilogin его не унаследовали.
+
+ACL-3183 (PR2) — после секрета и почты:
+* `WEB_REFUSED` — действия над общим ПК или общей установкой (обновление, вход Google с браузером на
+  ПК): 409 для всех, админа тоже; обновлять веб-установку — на сервере;
+* `ADMIN_ONLY` — настройки машины и команды (пути, лимиты, токены библиотеки и Multilogin, назначения
+  аккаунтов): 403, если роль из `x-acl-web-role` не `admin`. Роли верим только после секрета: заголовок
+  ставит шлюз по ответу хаба, входящие `x-acl-*` шлюз снимает.
 """
 from __future__ import annotations
 
@@ -31,6 +38,33 @@ GATEWAY_HEADER = b"x-acl-gateway"
 USER_HEADER = b"x-acl-web-user"
 ROLE_HEADER = b"x-acl-web-role"
 OPEN_PATHS = frozenset({"/health"})
+ADMIN_ROLE = "admin"
+ANY_METHOD = frozenset({"*"})
+POST = frozenset({"POST"})
+#: Путь → методы. Отказ всем в веб-режиме (409): обновление тянет git/установщик общей установки,
+#: вход Google открывает браузер на сервере, где его никто не увидит.
+WEB_REFUSED: dict[str, frozenset[str]] = {
+    "/acl/update/check": ANY_METHOD,
+    "/acl/update/apply": ANY_METHOD,
+    "/api/connections/sign-in": ANY_METHOD,
+}
+#: Путь → методы, доступные только роли admin (403 остальным).
+ADMIN_ONLY: dict[str, frozenset[str]] = {
+    "/api/machine-paths": POST,
+    "/api/run-limits": POST,
+    "/api/team-library/connect": POST,
+    "/api/team-library/disconnect": POST,
+    "/multilogin-save-token": POST,
+    "/multilogin-signin": POST,
+    "/multilogin-logout": POST,
+    "/multilogin-slots-repair": POST,
+    "/api/user-assign/preview": POST,
+    "/api/user-assign/buyer-email": POST,
+    "/api/user-assign/send": POST,
+    "/api/user-assign/remove": POST,
+}
+WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
+ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."
 
 
 def web_user() -> str:
@@ -46,6 +80,20 @@ def user_namespace(email: str | None = None) -> str:
     """Короткий отпечаток сотрудника: имена папок и ключи без самой почты."""
     value = (web_user() if email is None else str(email or "").strip().lower())
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16] if value else ""
+
+
+def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
+    methods = table.get(path)
+    return methods is not None and ("*" in methods or method.upper() in methods)
+
+
+def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
+    """ACL-3183: (код, текст) отказа ребёнка веб-режима или None. Роль пустая или чужая — не админ."""
+    if _matches(WEB_REFUSED, path, method):
+        return 409, WEB_REFUSED_MESSAGE
+    if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
+        return 403, ADMIN_ONLY_MESSAGE
+    return None
 
 
 def _header(scope: Scope, name: bytes) -> str:
@@ -75,7 +123,18 @@ class WebChildGuard:
         if not self._user or not hmac.compare_digest(user, self._user):
             await self._deny(scope, receive, send, "wrong user for this workspace")
             return
+        refusal = web_refusal(scope.get("path") or "", scope.get("method") or "", _header(scope, ROLE_HEADER))
+        if refusal is not None:
+            await self._refuse(scope, receive, send, *refusal)
+            return
         await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _refuse(scope: Scope, receive: Receive, send: Send, status: int, message: str) -> None:
+        from src.web.app import _secure_headers
+
+        await _secure_headers(JSONResponse({"ok": False, "error": message}, status_code=status))(
+            scope, receive, send)
 
     @staticmethod
     async def _deny(scope: Scope, receive: Receive, send: Send, why: str) -> None:
