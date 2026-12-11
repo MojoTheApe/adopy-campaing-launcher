@@ -14,7 +14,10 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_acl2353_review_browser import (  # noqa: E402,F401
@@ -41,6 +44,38 @@ def _setup(browser, count=3, bad_idx=(1,), tick=False):
     return p, fake, errors, ctx, names, bad
 
 
+@pytest.fixture(params=[1, 4], ids=["cpu1", "slow-cpu4"])
+def cpu(request):
+    """ACL-3224: тот же сценарий на CPU, замедленном в 4 раза (медленный раннер CI)."""
+    return request.param
+
+
+def _throttle(p, cpu):
+    """Замедлить CPU страницы с этого места: окно закрывается сразу, а POST задания уходит позже."""
+    if cpu > 1:
+        p.context.new_cdp_session(p).send("Emulation.setCPUThrottlingRate", {"rate": cpu})
+
+
+def _until(p, cond, what, timeout_s=8.0):
+    """Ждать условия на стороне Python: события подмены разбираются, пока страница ждёт."""
+    deadline = time.monotonic() + timeout_s
+    while not cond():
+        assert time.monotonic() < deadline, "не дождались: " + what
+        p.wait_for_timeout(20)
+
+
+def _job_posted(resp):
+    """Ответ на POST /publish-jobs: подмена уже записала тело задания в fake.jobs."""
+    return resp.request.method == "POST" and resp.url.split("?")[0].endswith("/publish-jobs")
+
+
+def _hold_prepare(p):
+    """ACL-3224: держать ответ /connection/prepare (маршрут поверх подмены), пока тест его не отпустит."""
+    held = []
+    p.route("**/connection/prepare", lambda r: held.append(r))
+    return held
+
+
 def _jobs_names(fake):
     out = []
     for body in fake.jobs:
@@ -48,7 +83,8 @@ def _jobs_names(fake):
     return out
 
 
-def test_ready_and_not_ready_are_listed_apart_and_the_button_counts_only_ready(browser):
+@pytest.mark.parametrize("late", [False, True], ids=["post-at-once", "post-after-close"])
+def test_ready_and_not_ready_are_listed_apart_and_the_button_counts_only_ready(browser, late, cpu):
     p, fake, errors, ctx, names, bad = _setup(browser)
     try:
         _publish(p)
@@ -61,9 +97,16 @@ def test_ready_and_not_ready_are_listed_apart_and_the_button_counts_only_ready(b
         assert p.locator("#sfc-ok").inner_text() == "Publish 2 ready"
         assert p.locator("#sfc-ok").is_enabled()
         # Один шаг: без второго подтверждения.
-        p.locator("#sfc-ok").click()
-        p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
-        p.wait_for_timeout(300)
+        # ACL-3224: окно закрывается сразу, а POST задания уходит после ответа /connection/prepare.
+        _throttle(p, cpu)
+        held = _hold_prepare(p) if late else []
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("#sfc-ok").click()
+            p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
+            if late:  # окно уже закрыто, задание ещё не ушло - порядок медленного раннера CI
+                _until(p, lambda: held, "запрос /connection/prepare от Publish")
+                assert len(held) == 1 and fake.jobs == [], "задание ушло раньше ответа prepare"
+                held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
         assert len(fake.jobs) == 1
         sent = _jobs_names(fake)
         assert sorted(sent) == sorted([names[0], names[2]]), sent   # не готовое не уходит, и крестик не нужен
@@ -72,7 +115,7 @@ def test_ready_and_not_ready_are_listed_apart_and_the_button_counts_only_ready(b
         ctx.close()
 
 
-def test_x_takes_the_campaign_out_keeps_the_popup_and_the_draft_survives_reload(browser):
+def test_x_takes_the_campaign_out_keeps_the_popup_and_the_draft_survives_reload(browser, cpu):
     p, fake, errors, ctx, names, bad = _setup(browser, tick=True)
     try:
         p.evaluate("() => { window.__same_page = 'yes'; }")
@@ -91,9 +134,10 @@ def test_x_takes_the_campaign_out_keeps_the_popup_and_the_draft_survives_reload(
         assert p.evaluate("() => [...document.querySelectorAll('.cb-slot')].map(s => !!s._cbdPick)") == [True, False, True]
         assert p.evaluate("() => document.querySelectorAll('form.open-account-form .cb-slot').length") == 3
         # Подтверждение после удаления из списка не считается «изменённым».
-        p.locator("#sfc-ok").click()
-        p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
-        p.wait_for_timeout(300)
+        _throttle(p, cpu)
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("#sfc-ok").click()
+            p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
         assert len(fake.jobs) == 1 and bad[0] not in _jobs_names(fake)
         assert sorted(_jobs_names(fake)) == sorted([names[0], names[2]])
         # Черновик жив после перезагрузки.
@@ -108,7 +152,7 @@ def test_x_takes_the_campaign_out_keeps_the_popup_and_the_draft_survives_reload(
         ctx.close()
 
 
-def test_x_works_when_nothing_was_ticked_publish_all(browser):
+def test_x_works_when_nothing_was_ticked_publish_all(browser, cpu):
     p, fake, errors, ctx, names, bad = _setup(browser)
     try:
         _publish(p)
@@ -116,9 +160,11 @@ def test_x_works_when_nothing_was_ticked_publish_all(browser):
         p.locator("#safe-confirm-modal .rv-blocked [data-rv-drop]").click()
         assert p.locator("#sfc-ok").inner_text() == "Publish 2 ready"
         assert "Campaigns changed since this review" not in _body(p)
-        p.locator("#sfc-ok").click()
-        p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
-        p.wait_for_timeout(300)
+        _throttle(p, cpu)
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("#sfc-ok").click()
+            p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
+        assert len(fake.jobs) == 1
         assert sorted(_jobs_names(fake)) == sorted([names[0], names[2]])
     finally:
         ctx.close()
