@@ -65,6 +65,16 @@ def _lease_root() -> Path:
     return Path.home() / ".acl-profile-leases"
 
 
+def _check_buyer_hold(key: str) -> None:
+    """ACL-3173: raise `buyer_holds.ProfileHeld` (a ProfileLeaseError) for a held profile.
+
+    No holds folder (the desktop, and a server with no holds) costs one failed file open.
+    """
+    from src.web import buyer_holds
+
+    buyer_holds.check(key, threading.current_thread().name)
+
+
 def _lock_path(key: str) -> Path:
     digest = hashlib.sha256(key.encode("ascii")).hexdigest()
     return _lease_root() / (digest + ".lock")
@@ -119,6 +129,9 @@ class ProfileLease:
                     else:
                         try:
                             check_cancel()
+                            # ACL-3173: an account taken to a buyer's own PC refuses every server
+                            # operation, checked once on the outer acquisition (never mid-job).
+                            _check_buyer_hold(self.key)
                         except BaseException:
                             hold.__exit__(None, None, None)
                             raise
