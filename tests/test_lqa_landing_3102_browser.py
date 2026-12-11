@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 
 from src.web import app as web_app
 from tests.test_keitaro_link_3045 import (
-    LISTEN, Panel, RESULT, T0, _at, _panel_page, _run, _settle, _until)
+    LINK, LISTEN, Panel, RESULT, T0, _at, _panel_page, _run, _settle, _until)
+from tests.test_acl3177_keitaro_link_browser import Fake as KeitaroFake
+from tests.test_acl3177_keitaro_link_browser import _body, _create, _open_kt
 from tests.test_limited_qa import enable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,11 +52,14 @@ class LandingPanel(Panel):
     def __init__(self, rows):
         super().__init__(rows)
         self.manual = []
+        self.on_manual = None  # called with the request id before the manual route answers
 
     def route(self, r):
         if r.request.url.endswith("/landing-check") and r.request.method == "POST":
             rid = r.request.url.rsplit("/", 2)[1]
             self.manual.append(rid)
+            if self.on_manual:
+                self.on_manual(rid)
             row = next(row for row in self.rows if row["request_id"] == rid)
             return r.fulfill(content_type="application/json", body=json.dumps(row))
         return super().route(r)
@@ -81,7 +86,11 @@ def _open(sync_api, pw, fake, scripts=PROD):
      "Not checked: the link is outside the account domain.", "Create tracking link", False),
     (dict(state="not_ready", http_status=302, reason="redirect_elsewhere", host="other-site.test"),
      "page redirects to other-site.test yet", "Create tracking link anyway", True),
-], ids=["not-ready", "ok", "error", "cdn-stale", "skipped", "redirect"])
+    (dict(state="checking", http_status=None), "Created · checking that the page opens…", "Create tracking link", False),
+    (dict(state="not_checked", http_status=None, auto=False), "The page was not checked.", "Create tracking link", False),
+    (dict(state="not_ready", http_status=None, reason="ssl"), "not reachable (no valid HTTPS certificate)",
+     "Create tracking link anyway", True),
+], ids=["not-ready", "ok", "error", "cdn-stale", "skipped", "redirect", "checking", "not-checked", "ssl"])
 def test_panel_and_keitaro_texts(check, line, go, warned):
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = LandingPanel([_done(**check)])
@@ -94,7 +103,7 @@ def test_panel_and_keitaro_texts(check, line, go, warned):
         assert page.evaluate(f"!!{WARN}") is warned
         if warned:
             warning = page.evaluate(f"{WARN}.textContent")
-            assert "404" in warning or "redirects to other-site.test" in warning
+            assert "404" in warning or "redirects to other-site.test" in warning or "HTTPS" in warning
         assert page.get_by_role("button", name="Create landing pages").is_enabled()
         assert not errors, errors
         browser.close()
@@ -109,8 +118,9 @@ def test_markup_in_host_renders_as_text():
         browser, page, errors = _open(sync_api, pw, fake)
         _settle(page, f"!!{LANDING}")
         assert page.evaluate("document.querySelectorAll('[data-lqa-result] img, [data-keitaro] img').length") == 0
-        assert "redirects" not in page.evaluate(f"{LANDING}.textContent") or "<img" not in page.evaluate(
-            f"{LANDING}.textContent")
+        # neither the host nor the reason passes its rule: the line falls back to the HTTP code
+        line = page.evaluate(f"{LANDING}.textContent")
+        assert "not reachable (HTTP 302)" in line and "<img" not in line
         assert page.evaluate("window.__x === undefined")
         assert not errors, errors
         browser.close()
@@ -185,10 +195,20 @@ def test_after_the_window_no_poll_and_check_again_calls_the_manual_route_once():
         page.clock.run_for(120000)
         page.wait_for_timeout(100)
         assert (fake.count(), fake.lists) == (0, lists)  # outside the window nothing polls
+        fake.on_manual = lambda rid: fake.rows.__setitem__(0, _done(state="checking", http_status=None, auto=False))
         page.get_by_role("button", name="Check again").click()
         _until(page, lambda: len(fake.manual) >= 1)
-        page.wait_for_timeout(100)
+        _settle(page, f"{LANDING} && {LANDING}.textContent.startsWith('Created · checking')")
+        page.wait_for_timeout(200)
         assert fake.manual == [fake.rows[0]["request_id"]]
+        # the running check is polled until its result arrives
+        fake.rows = [_done(state="ok", http_status=200, auto=False)]
+        page.clock.run_for(30000)
+        _settle(page, f"{LANDING} && {LANDING}.textContent.startsWith('Done · page opens')")
+        lists = fake.lists
+        page.clock.run_for(120000)
+        page.wait_for_timeout(100)
+        assert fake.lists == lists
         assert not errors, errors
         browser.close()
 
@@ -421,3 +441,58 @@ def test_panel_uses_text_only_for_the_module_text():
         assert page.evaluate("document.querySelectorAll('[data-x]').length") == 0
         assert not errors, errors
         browser.close()
+
+
+def test_create_tracking_link_anyway_really_creates_the_link():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    ready = _done(state="not_ready")
+    fake = KeitaroFake([ready])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_body())
+        _open_kt(page)
+        _settle(page, f"{GO} === 'Create tracking link anyway'")
+        _create(page)
+        page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
+        assert [(b["source"], b.get("request_id")) for b in fake.links] == [("generated", ready["request_id"])]
+        assert not errors, errors
+        browser.close()
+
+
+def test_failed_refresh_of_a_finished_row_is_said():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = LandingPanel([_done(state="not_ready")])
+    fake.fail.add(fake.rows[0]["request_id"])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _open(sync_api, pw, fake)
+        _settle(page, f"{LANDING} && {LANDING}.textContent.includes('could not refresh the page check')")
+        assert not errors, errors
+        browser.close()
+
+
+def test_limited_qa_page_active_row_keeps_its_pace_next_to_a_landing_row(monkeypatch):
+    landing_row = _done(rid="550e8400-e29b-41d4-a716-446655440000", state="not_ready")
+    landing_row["created_at"] = _at(-600)
+    rows = [_run(), landing_row]
+    page, state, errors, close = _lqa_page(monkeypatch, lambda: rows)
+    try:
+        _wait(page, lambda: len(state["calls"]) >= 2)
+        page.wait_for_timeout(200)
+        running = rows[0]["request_id"]
+        page.clock.run_for(16000)  # one active-row period (15 s, phase aligned), well under 30 s
+        _wait(page, lambda: state["calls"].count(running) >= 2)
+        assert not errors, errors
+    finally:
+        close()
+
+
+def test_limited_qa_page_landing_rows_never_push_out_active_rows(monkeypatch):
+    landing_rows = [_done(rid=f"550e8400-e29b-41d4-a716-4466554400{i:02d}", state="not_ready") for i in range(12)]
+    rows = landing_rows + [_run()]
+    page, state, errors, close = _lqa_page(monkeypatch, lambda: rows)
+    try:
+        _wait(page, lambda: len(state["calls"]) >= 10)
+        page.wait_for_timeout(200)
+        assert rows[-1]["request_id"] in state["calls"] and len(state["calls"]) == 10
+        assert not errors, errors
+    finally:
+        close()

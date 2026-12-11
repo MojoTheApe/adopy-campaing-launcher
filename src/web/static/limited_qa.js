@@ -160,7 +160,7 @@
       // While the steps are drawn they carry the Jira link; the header keeps the key and status.
       var steps = withProgress && isActive(row);
       var jira = text(row.jira_issue_key) ? '<small data-jira>' + jiraHtml(row, !steps) + '</small>' : '<small>Waiting for internal task</small>';
-      var said = landingCall('text', row);
+      var said = landingCall('text', statusErrors[row.request_id] ? Object.assign({}, row, {status_error: statusErrors[row.request_id]}) : row);
       var landingLine = said && typeof said.text === 'string'
         ? '<p class="' + (said.bad ? 'error' : 'landing') + '" data-landing="' + esc(row.request_id) + '">' + esc(said.text) +
           (said.checkAgain ? ' <button type="button" data-check-again="' + esc(row.request_id) + '">Check again</button>' : '') + '</p>'
@@ -425,6 +425,7 @@
     if (!button) return;
     button.disabled = true;
     requestJson('/api/limited-qa/requests/' + encodeURIComponent(button.dataset.checkAgain) + '/landing-check', {method: 'POST'})
+      .catch(function (exc) { error.textContent = exc.message; })
       .then(loadRows).then(schedule)
       .catch(function (exc) { error.textContent = exc.message; button.disabled = false; });
   });

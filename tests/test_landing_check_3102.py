@@ -117,6 +117,13 @@ def test_404_is_not_ready_and_no_second_request():
     assert len(session.calls) == 1  # a plain GET now would put the 404 into the CDN cache
 
 
+@pytest.mark.parametrize("status", [403, 410, 500, 503, 304, 199])
+def test_any_non_2xx_origin_answer_sends_no_plain_request(status):
+    result, session = check([FakeResponse(status)])
+    assert (result["state"], result["http_status"]) == ("not_ready", status)
+    assert len(session.calls) == 1 and "acl_check" in _query(session.calls[0]["url"])
+
+
 def test_first_request_has_cache_buster_second_has_none():
     _, session = check([FakeResponse(200), FakeResponse(200)])
     first, second = session.calls
@@ -154,6 +161,11 @@ def test_cdn_headers_are_validated(headers, cdn):
 def test_timeout_is_error():
     result, _ = check([requests.ReadTimeout("slow")])
     assert (result["state"], result["reason"]) == ("error", "timeout")
+
+
+def test_tls_failure_is_not_ready_ssl():
+    result, _ = check([requests.exceptions.SSLError("bad certificate")])
+    assert (result["state"], result["reason"]) == ("not_ready", "ssl")
 
 
 def test_network_error_is_error():

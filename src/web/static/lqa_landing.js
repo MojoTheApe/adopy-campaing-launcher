@@ -37,6 +37,7 @@
     if (r.reason === 'redirect_elsewhere' && host(r)) return 'redirects to ' + host(r);
     if (r.reason === 'redirect_elsewhere' || r.reason === 'redirect_unsafe') return 'redirects to another site';
     if (r.reason === 'too_many_redirects') return 'redirects too many times';
+    if (r.reason === 'ssl') return 'not reachable (no valid HTTPS certificate)';
     return 'not reachable' + (code(r) ? ' (' + code(r) + ')' : '');
   }
 
@@ -75,6 +76,8 @@
         out = {text: 'The page was not checked.', bad: false};
     }
     out.checkAgain = !auto && c.state !== 'ok' && c.state !== 'checking';
+    // the last status read of this finished request failed: the text above may be out of date
+    if (typeof rec.status_error === 'string' && rec.status_error) out.text += ' (could not refresh the page check)';
     return out;
   }
 

@@ -1693,7 +1693,12 @@ app.mount("/static", SafeStaticFiles(directory=str(_STATIC_DIR)), name="static")
 def _limited_qa_public(record: dict) -> dict:
     """Browser-safe view: no webhook token, idempotency key, or replay payload."""
     hidden = {"payload", "idempotency_key", "token"}
-    record = _lqa_landing_view(record)
+    try:
+        record = _lqa_landing_view(record)
+    except Exception:  # noqa: BLE001 — ACL-3102: a bad stored check never breaks the list, status or Keitaro routes
+        _lqa_log.exception("Limited_QA %s: the landing check could not be shown", record.get("request_id"))
+        record = {**record, "landing_check": {"state": "error", "checked_at": None, "attempts": 0, "auto": False,
+                                             "next_at": None, "results": []}}
     # ACL-3100: the Jira link is checked again on the way out (rows saved before the check).
     return {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
 
@@ -1708,8 +1713,13 @@ def _limited_qa_public(record: dict) -> dict:
 _LQA_LANDING_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-lqa-landing")
 _LQA_LANDING_LOCK = threading.Lock()
 _lqa_landing_inflight: dict[str, Any] = {}
+_lqa_landing_started: dict[str, datetime] = {}
 _lqa_landing_last: dict[str, datetime] = {}
-_LQA_LANDING_REASONS = frozenset({"unsafe_url", "outside_domain", "dns", "timeout", "network", "internal",
+#: a result the history could not take (disk, lock): shown from memory until a newer one is saved
+_lqa_landing_unsaved: dict[str, dict] = {}
+#: a check still running this long after it started is shown as timed out (its thread cannot be stopped)
+_LQA_LANDING_STALE_S = _landing_check.BUDGET_S + 15
+_LQA_LANDING_REASONS = frozenset({"unsafe_url", "outside_domain", "dns", "timeout", "network", "internal", "ssl",
                                   "redirect_elsewhere", "redirect_unsafe", "too_many_redirects", "bad_redirect"})
 
 
@@ -1734,7 +1744,7 @@ def _lqa_landing_result(value: Any) -> dict | None:
         "url": value.get("url") if isinstance(value.get("url"), str) and len(value["url"]) <= 2048 else None,
         "state": value["state"],
         "http_status": status if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else None,
-        "reason": value.get("reason") if value.get("reason") in _LQA_LANDING_REASONS else None,
+        "reason": value["reason"] if isinstance(value.get("reason"), str) and value["reason"] in _LQA_LANDING_REASONS else None,
         "location_host": host if isinstance(host, str) and _landing_check._HOST_RE.fullmatch(host) else None,
         "cdn": {"cache_status": cache_status if isinstance(cache_status, str)
                 and _landing_check._CACHE_STATUS_RE.fullmatch(cache_status) else None,
@@ -1744,14 +1754,25 @@ def _lqa_landing_result(value: Any) -> dict | None:
 
 def _lqa_landing_view(record: dict) -> dict:
     """The public ``landing_check`` of a finished request: what was found, and whether the page should poll."""
-    if not _lqa_landing_on() or not _landing_check.ready(record):
+    if not _lqa_landing_on():
+        return {key: value for key, value in record.items() if key != "landing_check"}
+    if not _landing_check.ready(record):
         return record
     rid = record.get("request_id")
     now = _lqa_now()
     stored = record.get("landing_check") if isinstance(record.get("landing_check"), dict) else {}
+    unsaved = _lqa_landing_unsaved.get(rid)
+    if unsaved and str(unsaved.get("checked_at") or "") > str(stored.get("checked_at") or ""):
+        stored = unsaved
+        record = {**record, "landing_check": unsaved}
     state = stored.get("state")
     auto = _landing_check.auto(record, now)
-    if rid in _lqa_landing_inflight:
+    started = _lqa_landing_started.get(rid)
+    if rid in _lqa_landing_inflight and started and (now - started).total_seconds() > _LQA_LANDING_STALE_S:
+        # the thread is stuck past its budget: say so instead of "checking" forever (B3: no second check meanwhile)
+        state, auto = "error", False
+        stored = {**stored, "results": [{"url": None, "state": "error", "reason": "timeout"}]}
+    elif rid in _lqa_landing_inflight:
         state = "checking"
     elif not stored:
         state = "checking" if auto else "not_checked"
@@ -1779,17 +1800,34 @@ def _lqa_landing_run(rid: str, urls: list, domain: Any) -> None:
         check = {"state": "error", "reason": "internal", "results": []}
     check["checked_at"] = _lqa_now().isoformat()
     _lqa_log.info("Limited_QA %s: landing check %s %s", rid, check["state"],
-                  [r.get("http_status") for r in check["results"]])
+                  [(r.get("http_status"), r.get("reason")) for r in check["results"]])
     try:
-        _limited_qa.save_landing_check(rid, check)
-    except Exception:  # noqa: BLE001 — the in-memory throttle still holds; the next poll may retry
+        saved = _limited_qa.save_landing_check(rid, check)
+    except Exception:  # noqa: BLE001 — the in-memory throttle still holds; the result is shown from memory
         _lqa_log.exception("Limited_QA %s: the landing check could not be saved", rid)
+        _lqa_landing_unsaved[rid] = check
+        return
+    if saved is None:
+        _lqa_log.warning("Limited_QA %s: the landing check was not saved (the request left the history)", rid)
+        return
+    _lqa_landing_unsaved.pop(rid, None)
 
 
 def _lqa_landing_done(rid: str, future: Any) -> None:
     with _LQA_LANDING_LOCK:
         if _lqa_landing_inflight.get(rid) is future:
             del _lqa_landing_inflight[rid]
+            _lqa_landing_started.pop(rid, None)
+    if not future.cancelled() and future.exception() is not None:
+        _lqa_log.error("Limited_QA %s: the landing check thread failed", rid, exc_info=future.exception())
+
+
+def _lqa_landing_start_safely(record: dict) -> None:
+    """The status route's call: a failure to start a check is logged and never fails the route."""
+    try:
+        _lqa_landing_start(record)
+    except Exception:  # noqa: BLE001 — e.g. the pool is shut down; the request is still shown
+        _lqa_log.exception("Limited_QA %s: the landing check could not be started", record.get("request_id"))
 
 
 def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
@@ -1803,10 +1841,11 @@ def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
             return True
         if not _landing_check.due(record, now, manual=manual, last_attempt=_lqa_landing_last.get(rid)):
             return False
-        _lqa_landing_last[rid] = now
         future = _LQA_LANDING_POOL.submit(_lqa_landing_run, rid, list(record["result_urls"]),
                                           record.get("target_domain"))
+        _lqa_landing_last[rid] = now  # only a check that really started counts for the 30 s limit
         _lqa_landing_inflight[rid] = future
+        _lqa_landing_started[rid] = now
     future.add_done_callback(functools.partial(_lqa_landing_done, rid))
     return True
 
@@ -2118,7 +2157,7 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         if local.get("status") in _limited_qa._TERMINAL:
             # ACL-3102 (B7, R7): a finished request never changes back; n8n is not asked and nothing is
             # written here — only a due landing check is started (it saves its own result).
-            _lqa_landing_start(local)
+            _lqa_landing_start_safely(local)
             return JSONResponse(_limited_qa_public(_lqa_with_estimate(local, rows)))
         upstream = await _lqa_status_upstream(local["request_id"])
         record = _limited_qa.merge_status(local, upstream)
@@ -2126,7 +2165,7 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         if _lqa_landing_on() and _landing_check.ready(record) and not record.get("ready_seen_at"):
             record["ready_seen_at"] = _lqa_now().isoformat()  # ACL-3102 (B5): ACL's own clock for the window
         await _in_lqa_pool(_limited_qa.save_request, record)
-        _lqa_landing_start(record)
+        _lqa_landing_start_safely(record)
         return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows)))
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -2197,8 +2236,25 @@ async def limited_qa_landing_check(request_id: str) -> JSONResponse:
     if not _landing_check.ready(local):
         return JSONResponse({"error": "Only a finished request with landing pages can be checked."},
                             status_code=409)
-    _lqa_landing_start(local, manual=True)
-    return JSONResponse(_limited_qa_public(local))
+    try:
+        environment = _limited_qa.load_config().environment
+    except _limited_qa.LimitedQaConfigError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    if _limited_qa.row_environment(local) != environment:
+        # ACL-3189 (R3): a request of the other environment is shown as stored; it is not checked here.
+        return JSONResponse({"error": "This request was sent to the other automation; it is not checked here."},
+                            status_code=409)
+    try:
+        running = _lqa_landing_start(local, manual=True)
+    except Exception:  # noqa: BLE001 — logged; the buyer is told, nothing else breaks
+        _lqa_log.exception("Limited_QA %s: the landing check could not be started", local.get("request_id"))
+        return JSONResponse({"error": "The page could not be checked now. Try again later."}, status_code=503)
+    view = _limited_qa_public(local)
+    if not running:
+        # throttled (at most one check per 30 s): say when, instead of a silent no-op
+        return JSONResponse({**view, "error": "The page was checked less than 30 s ago. Check again in a moment.",
+                             "throttled": True}, status_code=429)
+    return JSONResponse(view)
 
 
 @app.post("/api/limited-qa/requests/{request_id}/tracking-link")

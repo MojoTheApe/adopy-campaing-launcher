@@ -45,6 +45,8 @@ def _landing(monkeypatch):
     monkeypatch.setattr(web_app, "_lqa_now", lambda: clock["now"])
     web_app._lqa_landing_inflight.clear()
     web_app._lqa_landing_last.clear()
+    web_app._lqa_landing_started.clear()
+    web_app._lqa_landing_unsaved.clear()
     web_app._lqa_status_cache.clear()
     web_app._lqa_status_inflight.clear()
     yield clock
@@ -52,6 +54,8 @@ def _landing(monkeypatch):
         future.result(timeout=10)
     web_app._lqa_landing_inflight.clear()
     web_app._lqa_landing_last.clear()
+    web_app._lqa_landing_started.clear()
+    web_app._lqa_landing_unsaved.clear()
 
 
 class N8nMustNotBeCalled:
@@ -136,9 +140,21 @@ def test_check_disabled_by_default_in_tests(monkeypatch, checks):
 
 def test_conftest_turns_the_check_off():
     import os
+    import re
     assert os.environ.get("ACL_LQA_LANDING_CHECK") == "1"  # this module turned it on
     from tests import conftest
-    assert "ACL_LQA_LANDING_CHECK" in Path(conftest.__file__).read_text(encoding="utf-8")
+    source = Path(conftest.__file__).read_text(encoding="utf-8")
+    assert re.search(r'^os\.environ\["ACL_LQA_LANDING_CHECK"\] = "0"$', source, re.M)
+
+
+def test_check_is_on_by_default_in_the_app(monkeypatch, checks):
+    monkeypatch.delenv("ACL_LQA_LANDING_CHECK")
+    assert web_app._lqa_landing_on() is True
+    record = finished()
+    body = api().get(f"/api/limited-qa/requests/{record['request_id']}").json()
+    assert body["landing_check"]["state"] == "checking"
+    wait_idle(record["request_id"])
+    assert len(checks.calls) == 1
 
 
 # ── B7 / R7: a finished request never asks n8n; the read is read-only ─────────────────────────
@@ -393,7 +409,9 @@ def test_manual_check_after_window(checks, _landing):
 def test_manual_check_throttled(checks, _landing):
     record = finished(landing_check={"state": "not_ready", "checked_at": T0.isoformat(), "results": []})
     _landing["now"] = T0 + timedelta(seconds=10)
-    body = api().post(f"/api/limited-qa/requests/{record['request_id']}/landing-check").json()
+    response = api().post(f"/api/limited-qa/requests/{record['request_id']}/landing-check")
+    body = response.json()
+    assert response.status_code == 429 and body["throttled"] is True and "30 s" in body["error"]
     assert checks.calls == [] and body["landing_check"]["state"] == "not_ready"
     assert body["landing_check"]["next_at"] == (T0 + timedelta(seconds=30)).isoformat()
 
@@ -439,10 +457,127 @@ def test_list_route_makes_no_network_call(checks):
     assert checks.calls == [] and web_app._lqa_landing_inflight == {}
 
 
-def test_tracking_link_rule_ignores_the_landing_check():
-    """Q2-A: the server keeps the n8n-ready rule; a 404 check never refuses a Keitaro link."""
-    record = finished(landing_check={"state": "not_ready", "checked_at": T0.isoformat(), "results": []})
-    source = Path(limited_qa.__file__).read_text(encoding="utf-8")
-    body = source[source.index("def create_tracking_link"):source.index("def _save_link")]
-    assert "landing_check" not in body
+def test_tracking_link_is_created_although_the_landing_does_not_open(monkeypatch):
+    """Q2-A: the server keeps the n8n-ready rule; a 404 check never refuses a Keitaro link (route level)."""
+    from src.keitaro import client as keitaro
+    from tests.test_keitaro_link_3045 import LINK
+    record = finished(facebook_account="Demo Account",
+                      landing_check={"state": "not_ready", "checked_at": T0.isoformat(), "results": []})
+    calls = []
+    monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: calls.append(a) or dict(LINK))
+    monkeypatch.setattr(keitaro, "manager", lambda who: {"id": "1005", "initials": "XX", "name": "Manager A"})
+    monkeypatch.setattr(keitaro, "offer_name", lambda *a: "Campaign name")
+    response = api().post(f"/api/limited-qa/requests/{record['request_id']}/tracking-link",
+                          json={"brand": "Asset", "domain_id": "230"})
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1 and response.json()["keitaro"]["campaign_id"] == LINK["campaign_id"]
     assert lc.ready(record) is True
+
+
+def test_manual_check_refuses_the_other_environment(checks):
+    record = finished(environment="prod")
+    response = api().post(f"/api/limited-qa/requests/{record['request_id']}/landing-check")
+    assert response.status_code == 409 and checks.calls == []
+
+
+def test_manual_check_when_switched_off(monkeypatch, checks):
+    monkeypatch.setenv("ACL_LQA_LANDING_CHECK", "0")
+    record = finished()
+    response = api().post(f"/api/limited-qa/requests/{record['request_id']}/landing-check")
+    assert response.status_code == 409 and checks.calls == []
+
+
+# ── review fixes: isolation and honest states ─────────────────────────────────────────────────
+
+
+BAD_CHECK = {"state": "not_ready", "checked_at": "9999-12-31T23:59:59+00:00", "attempts": "x",
+             "results": [{"url": LANDING, "state": "not_ready", "reason": ["x"], "http_status": True,
+                          "cdn": {"age": {"a": 1}}}]}
+
+
+def test_bad_stored_check_never_breaks_the_list_status_or_tracking_link(monkeypatch, checks, caplog):
+    from src.keitaro import client as keitaro
+    from tests.test_keitaro_link_3045 import LINK
+    record = finished(facebook_account="Demo Account", landing_check=BAD_CHECK)
+    rid = record["request_id"]
+    listed = api().get("/api/limited-qa/requests")
+    assert listed.status_code == 200
+    row = next(r for r in listed.json()["requests"] if r["request_id"] == rid)
+    assert row["landing_check"]["state"] == "error"
+    assert api().get(f"/api/limited-qa/requests/{rid}").status_code == 200
+    monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: dict(LINK))
+    monkeypatch.setattr(keitaro, "manager", lambda who: {"id": "1005", "initials": "XX", "name": "Manager A"})
+    monkeypatch.setattr(keitaro, "offer_name", lambda *a: "Campaign name")
+    made = api().post(f"/api/limited-qa/requests/{rid}/tracking-link", json={"brand": "Asset", "domain_id": "230"})
+    assert made.status_code == 200 and made.json()["keitaro"]["campaign_id"] == LINK["campaign_id"]
+    assert "could not be shown" in caplog.text
+
+
+def test_unhashable_reason_is_dropped_not_raised():
+    view = web_app._lqa_landing_result({"url": LANDING, "state": "error", "reason": {"a": 1}})
+    assert view["reason"] is None and view["state"] == "error"
+
+
+def test_status_route_survives_a_pool_that_cannot_start(monkeypatch, checks, caplog):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(web_app._LQA_LANDING_POOL, "submit", refuse)
+    record = finished()
+    assert api().get(f"/api/limited-qa/requests/{record['request_id']}").status_code == 200
+    assert "could not be started" in caplog.text
+    response = api().post(f"/api/limited-qa/requests/{record['request_id']}/landing-check")
+    assert response.status_code == 503
+
+
+def test_a_stuck_check_is_shown_as_timed_out_not_checking(checks, _landing):
+    checks.gate = threading.Event()
+    record = finished()
+    rid = record["request_id"]
+    api().get(f"/api/limited-qa/requests/{rid}")
+    assert checks.started.wait(5)
+    _landing["now"] = T0 + timedelta(seconds=web_app._LQA_LANDING_STALE_S - 1)
+    assert api().get(f"/api/limited-qa/requests/{rid}").json()["landing_check"]["state"] == "checking"
+    _landing["now"] = T0 + timedelta(seconds=web_app._LQA_LANDING_STALE_S + 1)
+    view = api().get(f"/api/limited-qa/requests/{rid}").json()["landing_check"]
+    assert (view["state"], view["auto"], view["results"][0]["reason"]) == ("error", False, "timeout")
+    assert len(checks.calls) == 1  # no second check while the thread still runs
+    checks.gate.set()
+    wait_idle(rid)
+
+
+def test_a_result_that_could_not_be_saved_is_shown_from_memory(monkeypatch, checks, _landing):
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(limited_qa, "save_landing_check", broken)
+    record = finished()
+    api().get(f"/api/limited-qa/requests/{record['request_id']}")
+    wait_idle(record["request_id"])
+    view = api().get(f"/api/limited-qa/requests/{record['request_id']}").json()["landing_check"]
+    assert view["state"] == "not_ready" and view["results"][0]["http_status"] == 404
+
+
+def test_switch_off_strips_a_stored_check(monkeypatch, checks):
+    record = finished(landing_check={"state": "not_ready", "checked_at": T0.isoformat(), "results": []})
+    monkeypatch.setenv("ACL_LQA_LANDING_CHECK", "0")
+    body = api().get(f"/api/limited-qa/requests/{record['request_id']}").json()
+    assert "landing_check" not in body
+
+
+def test_thread_failure_outside_the_check_is_logged(monkeypatch, checks, caplog):
+    def boom(*args, **kwargs):
+        raise RuntimeError("bug after the check")
+
+    monkeypatch.setattr(web_app, "_lqa_now", boom)
+    future = web_app._LQA_LANDING_POOL.submit(web_app._lqa_landing_run, "550e8400-e29b-41d4-a716-446655440000",
+                                              [LANDING], DOMAIN)
+    web_app._lqa_landing_inflight["550e8400-e29b-41d4-a716-446655440000"] = future
+    future.add_done_callback(lambda f: web_app._lqa_landing_done("550e8400-e29b-41d4-a716-446655440000", f))
+    with pytest.raises(RuntimeError):
+        future.result(timeout=10)
+    for _ in range(100):
+        if "thread failed" in caplog.text:
+            break
+        time.sleep(0.01)
+    assert "thread failed" in caplog.text

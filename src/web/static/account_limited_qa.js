@@ -191,7 +191,7 @@
       btn.disabled = true;
       fetch('/api/limited-qa/requests/' + encodeURIComponent(id) + '/landing-check', {method: 'POST'})
         .then(readJson)
-        .then(function (x) { if (!x[0]) say(x[1].error || 'The page could not be checked.', true); })
+        .then(function (x) { if (!x[0]) say(x[1].error || 'The page could not be checked.', !x[1].throttled); })
         .catch(function (e) { console.warn('ACL-3102: Check again failed', e); say('The page could not be checked.', true); })
         .then(function () { if (!panel.hidden) refresh(); });
     }

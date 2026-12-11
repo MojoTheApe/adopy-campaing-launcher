@@ -186,7 +186,11 @@ def check_landing(url: Any, target_domain: Any, *, session: Any, resolve: Resolv
         return _check_one(url, domain, session, resolve or _default_resolve, budget)
     except requests.Timeout:
         return _result(url, "error", reason="timeout")
-    except requests.RequestException:
+    except requests.exceptions.SSLError:
+        # visitors cannot open it either (a new subdomain without a valid certificate yet)
+        return _result(url, "not_ready", reason="ssl")
+    except requests.RequestException as exc:
+        _LOG.info("ACL-3102: landing check network error (%s)", type(exc).__name__)
         return _result(url, "error", reason="network")
     except Exception as exc:  # noqa: BLE001 — a check must never break the page that asked for it
         _LOG.warning("ACL-3102: landing check failed unexpectedly (%s)", type(exc).__name__, exc_info=True)
