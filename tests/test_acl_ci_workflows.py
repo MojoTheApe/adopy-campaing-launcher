@@ -683,3 +683,16 @@ def test_release_keeps_installer_logs_after_failure():
     assert keep["if"] == "always()"
     assert "packaging/windows/.artifacts/installer-test-logs/" in keep["with"]["path"]
     assert keep["with"]["name"] == "acl-release-logs-${{ github.run_number }}"
+
+
+# --- ACL-3194: full history without old file contents ------------------------------------------------
+
+@pytest.mark.parametrize("name,count", [("ci.yml", 5), ("windows-installer.yml", 3)])
+def test_every_full_history_checkout_is_blobless(name, count):
+    # fetch-depth 0 keeps commits and tags (flow_version, merge-base); blob:none skips old file
+    # contents, which git fetches on demand. It saves 1-2 min of checkout per job (ACL-3194).
+    checkouts = [step for job in workflow(name)["jobs"].values() for step in job.get("steps", [])
+                 if str(step.get("uses", "")).startswith("actions/checkout@")]
+    full = [step for step in checkouts if (step.get("with") or {}).get("fetch-depth") == 0]
+    assert len(full) == count, f"{name}: {len(full)} full-history checkouts"
+    assert all(step["with"].get("filter") == "blob:none" for step in full), name
