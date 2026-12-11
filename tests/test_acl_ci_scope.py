@@ -12,6 +12,7 @@ from scripts.acl_ci_scope import changed_paths, classify, select
 def test_pure_markdown_prs_stay_docs_only(paths):
     result = classify(paths, "pull_request")
     assert result["windows"] is False and result["linux"] is False
+    assert result["reason"] == "documentation-only"
 
 
 # ACL-3209: tests read the tracker config (repository id, master adoption), so it is not documentation.
@@ -22,6 +23,44 @@ def test_pure_markdown_prs_stay_docs_only(paths):
 def test_a_tracker_config_change_runs_the_tests(paths, base):
     result = classify(paths, "pull_request", base)
     assert result["linux"] is True and result["windows"] is True
+
+
+@pytest.mark.parametrize("paths", [["tracker/config.json"], ["tracker/engine.json"],
+                                   ["tracker/engine.json", "docs/note.md"]])
+def test_a_tracker_config_push_to_stage_runs_the_tests(paths):
+    result = classify(paths, "push", branch="stage")
+    assert result["linux"] is True and result["windows"] is True
+
+
+@pytest.mark.parametrize("name", ["tracker/config.json", "tracker/engine.json"])
+def test_a_real_tracker_config_diff_runs_the_tests_and_markdown_stays_light(tmp_path, name):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+    git("init", "-q")
+    git("config", "user.name", "CI fixture")
+    git("config", "user.email", "ci@example.invalid")
+    (tmp_path / "tracker").mkdir()
+    for f in ("tracker/config.json", "tracker/engine.json"):
+        (tmp_path / f).write_text('{"project": {"id_prefix": "ACL"}}\n')
+    (tmp_path / "README.md").write_text("x\n")
+    git("add", "."); git("commit", "-qm", "initial")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / name).write_text('{"project": {"id_prefix": "ACL", "repository": "o/r"}}\n')
+    git("commit", "-qam", "config only")
+    head = git("rev-parse", "HEAD")
+    (tmp_path / "README.md").write_text("y\n")
+    git("commit", "-qam", "docs")
+    docs = git("rev-parse", "HEAD")
+
+    def pr(b, h):
+        return {"pull_request": {"base": {"sha": b, "ref": "stage"}, "head": {"sha": h}}}
+    for result in (select(tmp_path, "pull_request", pr(base, head)),
+                   select(tmp_path, "push", {"before": base, "after": head}, ref="refs/heads/stage")):
+        assert result["linux"] is True and result["windows"] is True
+        assert result["reason"] == "product-build-or-unknown-change"
+    for result in (select(tmp_path, "pull_request", pr(head, docs)),
+                   select(tmp_path, "push", {"before": head, "after": docs}, ref="refs/heads/stage")):
+        assert result["linux"] is False and result["reason"] == "documentation-only"
 
 
 @pytest.mark.parametrize("paths", [
