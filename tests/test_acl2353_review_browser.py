@@ -145,7 +145,13 @@ def _ready(p, count=1):
         set(s.querySelector('input[type="hidden"][name$="_ad_0_copy"]'), 'Text A');
       });
     }""")
-    p.wait_for_timeout(700)
+    _checked(p)
+
+
+def _checked(p, timeout=15000):
+    """ACL-3218: ждать конца фоновой проверки карточек (её /preview-publish уже в fake.previews), а не паузу."""
+    p.wait_for_function("""() => [...document.querySelectorAll('form.open-account-form .cb-slot')]
+      .every(s => (s._drawerResult || {}).state !== 'wait')""", timeout=timeout)
 
 
 def _publish(p):
@@ -353,14 +359,21 @@ def test_confirm_sends_the_snapshot_and_a_later_edit_does_not_change_it(browser,
         _settle(p)
         assert len(fake.previews) == before + 1, "одно превью на аккаунт при открытии"
         _throttle(p, cpu)
+        fake.hold_prepare = True  # задание ждёт prepare: правка ниже точно раньше POST
         with p.expect_response(_job_posted, timeout=30000):
             p.locator("#sfc-ok").click()
-            assert len(fake.previews) == before + 1, "после Confirm второго превью нет"
             # Правка сразу после Confirm: бюджет уже в форме, снимок ушёл раньше.
             p.evaluate("""() => { const i = document.querySelector('form.open-account-form [name$="_budget"]');
               i.value = '999'; i.dispatchEvent(new Event('input', {bubbles: true})); }""")
             p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
-        assert len(fake.jobs) == 1 and len(fake.previews) == before + 1
+            _until(p, lambda: fake.held, "запрос /connection/prepare от Publish")
+            assert fake.jobs == []
+            fake.hold_prepare = False
+            fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
+        assert len(fake.jobs) == 1
+        # После Confirm превью снимка нет; позже приходит только фоновая проверка правленой карточки (999).
+        assert all(re.search(r'name="camp_0_budget"\r\n\r\n999\r\n', b) for b in fake.previews[before + 1:]), \
+            "после Confirm второго превью нет"
         assert re.search(r'name="camp_0_budget"\r\n\r\n20\r\n', fake.jobs[0]), "в задание ушёл бюджет из ревью"
         assert "999" not in fake.jobs[0]
         assert 'name="user_confirmed"' in fake.jobs[0] and 'name="request_id"' in fake.jobs[0]
@@ -527,7 +540,7 @@ def _ready_form(p, idx):
         set(s.querySelector('input[type="hidden"][name$="_ad_0_copy"]'), 'Text A');
       });
     }""", idx)
-    p.wait_for_timeout(500)
+    _checked(p)
 
 
 def _close_popup(p):
@@ -594,10 +607,16 @@ def test_two_accounts_an_edit_of_the_second_right_after_confirm_reaches_neither_
         _publish(p)
         _settle(p)
         _throttle(p, cpu)
+        fake.hold_prepare = True  # задания ждут prepare: правка ниже точно раньше обоих POST
         p.locator("#sfc-ok").click()
         p.evaluate("""() => { const i = document.querySelectorAll('form.open-account-form')[1].querySelector('[name$="_budget"]');
           i.value = '999'; i.dispatchEvent(new Event('input', {bubbles: true})); }""")
         p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
+        _until(p, lambda: fake.held, "запрос /connection/prepare от Publish")
+        assert fake.jobs == []
+        fake.hold_prepare = False
+        while fake.held:
+            fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
         # Два POST (по одному на аккаунт) уходят после закрытия окна: ждём оба в подмене.
         _until(p, lambda: len(fake.jobs) >= 2, "два задания", timeout_s=30.0)
         assert len(fake.jobs) == 2, "one job per account"
