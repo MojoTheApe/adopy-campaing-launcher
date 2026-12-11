@@ -258,6 +258,11 @@ seen["poller"] = 0
 def start(self, stop, interval_s=5.0):
     seen["poller"] += 1
 nodes.NodeHealth.start = start
+from src.web_gateway import slots_server
+seen["sweeper"] = 0
+def sweeper(stop, *a, **k):
+    seen["sweeper"] += 1
+slots_server.start_hold_sweeper = sweeper
 code = serve_gateway.main(["--web-root", os.environ["WEB_ROOT"]])
 Path(os.environ["RESULT_FILE"]).write_text(json.dumps({"code": code, **seen}), encoding="utf-8")
 """

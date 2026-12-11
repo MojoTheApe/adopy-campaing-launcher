@@ -74,6 +74,26 @@ today. Each employee's process reads its own `users\<hash>\.env` first, then thi
 One team set of credentials is the default; per-person separation is the Hub assignments plus the
 per-employee folders.
 
+`ACL_HOLD_HOURS=8` (1–72; other values → 8) — how long an account taken with «Открыть у себя» stays
+with the buyer before it returns to the server by itself. See "Account on the buyer's own PC" below.
+
+## Account on the buyer's own PC (ACL-3173)
+
+«Открыть у себя» on an account (Home, the Pre-flight check header, a kept review/problem window)
+closes its Multilogin profile on the server and holds it for that buyer: no publish, read, warm-up,
+command or start opens it on this machine — the owner's desktop ACL on the same PC included — until
+the buyer presses «Вернуть на сервер» or `ACL_HOLD_HOURS` pass. The buyer opens the same profile in
+their own Multilogin (same team account) with the profile ID and folder ID shown after the take.
+
+* The take is refused while a run, a read or a queued job uses the profile, while the server queue
+  does not answer, and when Multilogin does not confirm the profile stopped. Nothing changes then.
+* Holds are files in `%USERPROFILE%\.acl-profile-leases\holds\` (same user, same machine as the
+  profile leases), with `audit.jsonl` (take, return, expire, every refused server operation).
+* Only the buyer who took an account, or a Hub admin, returns it. Admins list and return any hold
+  with `GET /api/buyer-holds/all` and `POST /api/buyer-holds/return-any`.
+* With several computers (`nodes.json` lists more than one, or this is a node) the take is refused:
+  holds across computers are a separate task.
+
 ## Cloudflare Access settings (owner)
 
 1. Zero Trust → Networks → Tunnels: create a tunnel, install `cloudflared` as a Windows service with

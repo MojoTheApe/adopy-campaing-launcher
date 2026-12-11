@@ -63,6 +63,9 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     "/api/user-assign/buyer-email": POST,
     "/api/user-assign/send": POST,
     "/api/user-assign/remove": POST,
+    # ACL-3173: returning any buyer's hold. (Listing them, GET /api/buyer-holds/all, checks the role
+    # itself: this table closes changes only, reading stays open by its rule.)
+    "/api/buyer-holds/return-any": POST,
 }
 WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
 ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."

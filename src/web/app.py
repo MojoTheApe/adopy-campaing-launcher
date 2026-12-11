@@ -2186,6 +2186,11 @@ async def local_dashboard_boundary(request: Request, call_next):
 from src.web import web_child as _web_child  # noqa: E402
 
 _web_child.install(app)
+from src.web import buyer_hold_api as _buyer_hold_api  # noqa: E402  ACL-3173
+
+# Plain routes on the app (not an included router), like every other dashboard route: the route
+# checks of ACL-3183 and the guard list read `app.routes` directly.
+app.router.routes.extend(_buyer_hold_api.router.routes)
 
 
 @app.get("/favicon.ico", include_in_schema=False)

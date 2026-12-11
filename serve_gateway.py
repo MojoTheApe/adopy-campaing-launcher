@@ -196,13 +196,14 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    from src.web_gateway.slots_server import start_ticker
+    from src.web_gateway.slots_server import start_hold_sweeper, start_ticker
 
     log = logging.getLogger("acl.gateway")
 
     cfg, app, coordinator, slots_app, children = build(web_root, host=args.host)
     stop = threading.Event()
     start_ticker(coordinator, stop)
+    start_hold_sweeper(stop)                     # ACL-3173 D8: expired buyer holds, every 60 s
     # log_config=None: uvicorn не настраивает свои обработчики на stderr, его логи идут в gateway.log.
     slots_server = uvicorn.Server(uvicorn.Config(slots_app, host="127.0.0.1", port=cfg.slot_port,
                                                  log_level="warning", log_config=None))

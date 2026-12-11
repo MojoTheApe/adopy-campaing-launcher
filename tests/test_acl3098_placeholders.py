@@ -27,6 +27,12 @@ NEW_FILES = [
     # ACL-3184: multi-node
     *sorted((ROOT / "tests").glob("test_acl3184_*.py")),
     ROOT / "docs" / "system" / "changelog.d" / "ACL-3184.md",
+    # ACL-3173: buyer holds
+    ROOT / "src" / "web" / "buyer_holds.py",
+    ROOT / "src" / "web" / "buyer_hold_api.py",
+    ROOT / "src" / "web" / "templates" / "_buyer_hold.html",
+    *sorted((ROOT / "tests").glob("test_acl3173_*.py")),
+    ROOT / "docs" / "system" / "changelog.d" / "ACL-3173.md",
 ]
 #: Уже существующие файлы, которые меняет ACL-3098: проверяются целиком.
 TOUCHED_FILES = [ROOT / rel for rel in (

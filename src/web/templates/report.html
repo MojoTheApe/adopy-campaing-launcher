@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>{% include "_web_storage.html" %}
+<head>{% include "_web_storage.html" %}{% if web_storage_ns is defined and web_storage_ns() %}{% include "_buyer_hold.html" %}{% endif %}
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="/favicon.ico?v=acm" sizes="32x32">
@@ -10965,7 +10965,10 @@ window.cbTree = (function () {
         + (hit.cached ? ' (saved result, not edited since)' : '') + '. Publish checks the account status and Pages again before it creates anything.';
       label = 'Check again';
     }
+    /* ACL-3173: the selected account's «Открыть у себя» next to "Check with Meta" (web mode only). */
+    var bhAcc = window.aclBuyerHold && form ? ((form.querySelector('[name="account_label"]') || {}).value || '').trim() : '';
     return '<div class="cbd-pf-meta' + cls + '"><span class="cbd-pf-when" aria-live="polite">' + text + '</span>'
+      + (bhAcc ? window.aclBuyerHold.slotHtml(bhAcc) : '')
       + '<button type="button" class="cbd-pf-check" data-act="pf-check"' + (busy ? ' disabled' : '')
       + ' title="Opens the account\'s Multilogin profile and reads the ad account through the Graph API; nothing is created">'
       + (busy ? '<span class="cbd-pf-spin" aria-hidden="true"></span>Checking… <span class="cbd-pf-elapsed">'
@@ -14304,6 +14307,8 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
       var om = el('small', 'aov-open-msg'); om.setAttribute('role', 'status'); om.setAttribute('aria-live', 'polite');
       wrap.appendChild(om);
     }
+    /* ACL-3173: «Открыть у себя» / «Вернуть на сервер» (web mode only; aclBuyerHold is absent on the desktop). */
+    if (d.profile && window.aclBuyerHold) wrap.appendChild(window.aclBuyerHold.slot(d.name));
     p.appendChild(wrap);
     if (d.profile && window.aclWarmHome) window.aclWarmHome.paint();
     var go = el('button', 'aov-btn', 'Open in Manage →');
@@ -15988,6 +15993,7 @@ function amapCampaignTree(grid, accounts) {
     var readBtn = btn('amap-btn hc-rc', 'Retry'); readBtn.hidden = true;
     act.appendChild(readBtn);
     if (warmOwn) { openBtn = btn('amap-btn hc-ro', 'Open profile'); openBtn.hidden = true; act.appendChild(openBtn); }
+    if (window.aclBuyerHold && a) act.appendChild(window.aclBuyerHold.slot(a));   /* ACL-3173, web mode only */
     var child = document.createElement('tr');
     child.className = 'hc-acct-child'; child.hidden = true;
     var td = document.createElement('td');
@@ -26027,8 +26033,11 @@ function cbApiReadbackHtml(r) {
 // профиль уже закрыт (`job.profile_closed`).
 function cbCloseProfileHtml(job) {
   if (!job || job.profile_closed) return '';
+  /* ACL-3173: a kept review/problem window can be taken to the buyer's own PC; its problem travels with it. */
+  var bh = window.aclBuyerHold && (job.kept_kind === 'review' || job.kept_kind === 'problem') && job.account_label
+    ? window.aclBuyerHold.slotHtml(job.account_label, job.job_id || '') : '';
   return '<div class="cb-close-profile">'
-    + '<button type="button" class="cb-close-profile-btn">Close profile</button>'
+    + '<button type="button" class="cb-close-profile-btn">Close profile</button>' + bh
     + '<span class="cb-close-profile-msg">closes the Multilogin window of this account to free memory (also a window opened by hand)</span>'
     + '</div>';
 }

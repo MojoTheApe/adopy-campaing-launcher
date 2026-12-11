@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 
 TOKEN_HEADER = "x-acl-slot-token"
 TICK_S = 5.0
+#: ACL-3173 D8: how often expired buyer holds are tidied up (correctness never waits for this).
+HOLD_SWEEP_S = 60.0
 
 
 def check_loopback_host(host: str) -> None:
@@ -120,6 +122,30 @@ def create_slots_app(coordinator: SlotCoordinator, token: str) -> FastAPI:
         return coordinator.snapshot()
 
     return app
+
+
+def start_hold_sweeper(stop: threading.Event, every_s: float = HOLD_SWEEP_S, *,
+                       sweep: Any = None) -> threading.Thread:
+    """ACL-3173 D8: every `every_s`, delete expired buyer holds (under their lease) and audit `expire`.
+
+    Only the gateway sweeps; children never do. An error in one round is logged and the next one runs.
+    """
+    if sweep is None:
+        from src.web import buyer_holds
+
+        sweep = buyer_holds.sweep
+
+    def run() -> None:
+        while not stop.wait(every_s):
+            try:
+                for hold in sweep() or ():
+                    log.info("A buyer hold expired (account %s)", getattr(hold, "account", "?"))
+            except Exception:
+                log.exception("buyer hold sweep failed")
+
+    th = threading.Thread(target=run, name="acl-hold-sweep", daemon=True)
+    th.start()
+    return th
 
 
 def start_ticker(coordinator: SlotCoordinator, stop: threading.Event, tick_s: float = TICK_S) -> threading.Thread:
