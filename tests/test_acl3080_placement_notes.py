@@ -45,12 +45,15 @@ def test_instant_form_one_placement_group_publishes_the_first_texts_with_a_note(
     assert any("only Feed or only Stories / Reels placements are selected" in w for w in out.warnings), out.warnings
 
 
-def test_instant_form_one_group_with_a_vertical_file_is_still_refused(tmp_path):
-    """With a vertical file nothing changes (ACL-3047 owns that case)."""
+def test_instant_form_one_group_with_a_vertical_file_publishes_the_first_texts(tmp_path):
+    """ACL-3047 (was: refused): the unused Stories / Reels file is dropped, then the first texts go with a note."""
     d = _draft(tmp_path, texts=1, vertical=True)
     d.ad_sets[0].placements = FEED_ONLY
-    with pytest.raises(cr.PlanError, match="select both Feed and Stories / Reels placements"):
-        cr.plan_from_draft(d)
+    plan = cr.plan_from_draft(d)
+    ad = plan.ad_sets[0].ads[0]
+    assert ad.vertical_path == "" and len(ad.bodies) == 1
+    assert cr.MSG_PAIR_FEED_ONLY.format(i=1) in plan.warnings
+    assert cr.MSG_ONE_GROUP_FIRST_TEXTS.format(i=1) in plan.warnings
 
 
 # ───────────────────────── page and server: texts_stories_first ─────────────────────────

@@ -872,7 +872,9 @@ def _near(ratio: float, target: float) -> bool:
 def pair_problems(index: int, kind: str, main: bytes, vertical: bytes) -> list[str]:
     """Основной файл 1:1 или 4:5, Stories / Reels 9:16 или 1:1 — проверка ДО любой загрузки (ACL-1774, ACL-2084).
 
-    Не прочитали размер — тоже отказ: пару, которую нельзя проверить, Meta обрежет молча.
+    ACL-3047 (правило владельца: публикация важнее блокировки): это заметки на объявлении, не отказ. Meta не
+    требует соотношений у размеченных файлов ленты - другие соотношения она обрезает или дополняет по площадке.
+    Нечитаемый размер - тоже заметка. Картинка с видео в паре - по-прежнему ошибка (`plan_from_draft`).
     """
     out: list[str] = []
     m, v = media_size(kind, main), media_size(kind, vertical)
@@ -979,9 +981,55 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
         plan_ad.vertical_kind = _kind_of(vertical, "")
         if not plan_ad.path:
             problems.append(f"Ad {i}: a Stories / Reels file needs the main file too")
-        elif plan_ad.vertical_kind != plan_ad.kind:
-            problems.append(f"Ad {i}: the main file is {plan_ad.kind} and the Stories / Reels file is "
-                            f"{plan_ad.vertical_kind}; use two images or two videos")
+        # ACL-3047: картинка + видео проверяется в `plan_from_draft` ПОСЛЕ `_drop_unused_pair_file` - пара, второй
+        # файл которой не используется площадками, публикуется одним файлом.
+
+
+def _pair_kind_problem(plan_ad: AdPlan) -> str:
+    """Картинка с видео в паре: наша лента с правилами берёт один вид файлов (ACL-1774) - ошибка."""
+    if plan_ad.path and plan_ad.vertical_path and plan_ad.vertical_kind != plan_ad.kind:
+        return (f"Ad {plan_ad.index}: the main file is {plan_ad.kind} and the Stories / Reels file is "
+                f"{plan_ad.vertical_kind}; use two images or two videos")
+    return ""
+
+
+#: ACL-3047 (Q1-A, решение владельца по умолчанию): Advantage+ площадки сами выбирают места - вертикальный файл
+#: не используется, основной идёт везде.
+MSG_PAIR_ADVANTAGE = ("Ad {i}: Advantage+ placements choose positions themselves, so the Stories / Reels file is not "
+                      "used; the main file runs everywhere (Meta crops it for Stories and Reels). Choose Manual "
+                      "placements to use both files")
+MSG_PAIR_FEED_ONLY = "Ad {i}: only Feed placements are selected, so the Stories / Reels file is not used"
+MSG_PAIR_STORIES_ONLY = ("Ad {i}: only Stories / Reels placements are selected, so the Stories / Reels file runs as "
+                         "the only file and the main file is not used")
+
+
+def _drop_unused_pair_file(ad: AdPlan, placements: dict | None, warnings: list[str]) -> bool:
+    """ACL-3047: пара файлов, а площадки берут только один - лишний файл снимается с заметкой (публикация важнее отказа).
+
+    Advantage+ (пустой таргетинг площадок): вертикальный файл снимается, основной идёт везде (Q1-A).
+    Ручные площадки одной группы: второе правило было бы пустым `{}`, Meta отказывает ленте с одним правилом -
+    только Feed: снимается вертикальный; только Stories / Reels: вертикальный становится единственным файлом.
+    Объявление после этого - обычное однофайловое (`vertical_path == vertical_kind == ""`). True, если изменено.
+    `placements=None` - прежний полный ручной список: обе группы, оба файла.
+    """
+    if not ad.vertical_path or not ad.path:
+        return False
+    i = ad.index
+    if not placement_targeting(placements):
+        ad.vertical_path = ad.vertical_kind = ""
+        warnings.append(MSG_PAIR_ADVANTAGE.format(i=i))
+        return True
+    main_pos, vert_pos = CampaignCreator.rule_positions(placements)
+    if not main_pos:
+        ad.path, ad.kind = ad.vertical_path, ad.vertical_kind
+        ad.vertical_path = ad.vertical_kind = ""
+        warnings.append(MSG_PAIR_STORIES_ONLY.format(i=i))
+        return True
+    if not vert_pos:
+        ad.vertical_path = ad.vertical_kind = ""
+        warnings.append(MSG_PAIR_FEED_ONLY.format(i=i))
+        return True
+    return False
 
 
 def _plan_one_file_labelled(plan_set: AdSetPlan, warnings: list[str]) -> None:
@@ -1261,31 +1309,30 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
             _plan_texts_and_vertical(plan_set.ads[-1], ad, plan_set, problems, warnings)
             planned_ad = plan_set.ads[-1]
             planned_ad.placements = plan_set.placements
+            # ACL-3047: лишний файл пары снимается ДО всех решений по площадкам и набору (Instant Form одной группы,
+            # `_plan_one_file_labelled`, Dynamic Creative) - набор строится под то, что реально уйдёт.
+            dropped = _drop_unused_pair_file(planned_ad, plan_set.placements, warnings)
+            kind_problem = _pair_kind_problem(planned_ad)
+            if kind_problem:
+                problems.append(kind_problem)
             if plan_set.placements is not None:
                 targets = placement_targeting(plan_set.placements)
                 has_vertical = not targets or any(
                     x in targets.get("facebook_positions", []) for x in VERTICAL_FACEBOOK) or any(
                     x in targets.get("instagram_positions", []) for x in VERTICAL_INSTAGRAM)
-                if has_vertical and not planned_ad.vertical_path:
+                # Снятый файл назван своей заметкой (Advantage+ сама про обрезку; Stories-only - единственный файл
+                # и есть вертикальный): «обрежет основной файл» рядом была бы лишней или ложной.
+                if has_vertical and not planned_ad.vertical_path and not dropped:
                     warnings.append(f"Ad {i}: no separate vertical Stories / Reels file; Meta will crop the main file")
-                if planned_ad.vertical_path:
-                    main_pos, vert_pos = CampaignCreator.rule_positions(plan_set.placements)
-                    if not targets:
-                        problems.append(f"Ad {i}: Advantage+ placements with two files is not supported; use one file or Manual placements")
-                    elif not main_pos or not vert_pos:
-                        # Один тип площадок не требует непроверенных правил для пустой второй группы.
-                        problems.append(f"Ad {i}: the current app mapping for a two-file pair needs both Feed and Stories / Reels placements; clear the unused file and use the required file as main")
             if (plan_set.instant and planned_ad.uses_feed and plan_set.placements is not None
                     and plan_set.placements.get("mode") == "manual"):
                 # The main rule is an empty catch-all now: test the real placement groups.
                 feed_pos, vert_pos = CampaignCreator.rule_positions(plan_set.placements)
-                if (not feed_pos or not vert_pos) and not planned_ad.vertical_path:
+                if not feed_pos or not vert_pos:
                     # ACL-3080 Q4: one placement group shows one text anyway; publish the first texts with a note.
+                    # ACL-3047: a two-file pair here has already lost its unused file (one file left).
                     _first_texts_only(planned_ad)
                     warnings.append(MSG_ONE_GROUP_FIRST_TEXTS.format(i=i))
-                elif not feed_pos or not vert_pos:
-                    problems.append(f"Ad {i}: several texts on an Instant Form use two placement rules (Feed and "
-                                    "Stories / Reels); select both Feed and Stories / Reels placements, or use one text")
             template_id = (str(getattr(ad, "lead_form_template", "") or "").strip() if plan_set.instant else "")
             if template_id and plan_set.ads[-1].form_id:
                 problems.append(f"Ad {i}: choose either an existing form or a template, not both")
@@ -5815,9 +5862,10 @@ class CampaignCreator:
                         out.warnings.append(f"Ad {ad.index}: the same file was selected as main and Stories / Reels; "
                                             "it will be used once as the main file.")
                         continue
-                    bad = pair_problems(ad.index, ad.kind, data, vdata)
-                    if bad:
-                        raise PlanError("; ".join(bad))
+                    # ACL-3047: соотношения и нечитаемый размер - заметки, пара публикуется (Meta обрежет/дополнит).
+                    for note in pair_problems(ad.index, ad.kind, data, vdata):
+                        if note not in out.warnings:
+                            out.warnings.append(note)
                     files[ad.vertical_path] = vdata
         self._step(out, "preflight: creatives read")
         # ACL-1891: куски большого видео должны влезть в бюджет вызовов - иначе отказ до записи.
