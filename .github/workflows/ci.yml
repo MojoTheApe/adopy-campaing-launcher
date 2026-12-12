@@ -62,6 +62,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # ACL-3194: history and tags, no old file contents (fetched on demand).
+          filter: blob:none
       # windows/linux=false also when this exact tree already passed these jobs in earlier
       # runs (PR -> stage -> main, ACL-1565/1649); release tags and manual runs always run
       # in full. Explicit v2: one-task approval sources retain affected checks;
@@ -94,6 +96,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # ACL-3194: history and tags, no old file contents (fetched on demand).
+          filter: blob:none
       - name: Check process policy and repository instruction links
         run: python3 scripts/acl_process_instructions.py
       - name: Require the tooling and secret checks
@@ -141,6 +145,8 @@ jobs:
           # flow_version reads the tag distance and the commit, so the shallow
           # clone Actions makes by default would give it nothing to describe.
           fetch-depth: 0
+          # ACL-3194: history and tags, no old file contents (fetched on demand).
+          filter: blob:none
 
       - uses: actions/setup-python@v5
         with:
@@ -226,6 +232,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # ACL-3194: history and tags, no old file contents (fetched on demand).
+          filter: blob:none
 
       - name: Verify Windows acceptance host
         id: verify-windows-host
@@ -382,6 +390,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # ACL-3194: history and tags, no old file contents (fetched on demand).
+          filter: blob:none
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
