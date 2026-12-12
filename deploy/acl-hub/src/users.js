@@ -273,6 +273,27 @@ function validRows(rows) {
   return { rows: out };
 }
 
+// ACL-3247 (O1): аккаунты из names, активные у кого-то кроме email. Имя держателя (now_at) — только если actor
+// может им управлять (canManage), иначе ни имени, ни почты: чужой байер не раскрывается.
+const ACTIVE_ELSEWHERE = "SELECT 1 FROM account_assignments WHERE removed_at IS NULL AND user_email <> ? "
+  + "AND account_name IN (SELECT value FROM json_each(?))";
+async function takenElsewhere(env, actor, email, names) {
+  const { results } = await env.DB.prepare(
+    "SELECT a.account_name, a.user_email, u.name FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
+    + "WHERE a.removed_at IS NULL AND a.user_email <> ? AND a.account_name IN (SELECT value FROM json_each(?)) "
+    + "ORDER BY a.account_name COLLATE NOCASE, a.assigned_at DESC").bind(email, JSON.stringify(names)).all();
+  const first = new Map();
+  for (const r of results) if (!first.has(r.account_name.toLowerCase())) first.set(r.account_name.toLowerCase(), r);
+  const out = [];
+  for (const r of first.values()) {
+    const item = { account_name: r.account_name };
+    if (await canManage(env, actor, r.user_email)) item.now_at = r.name || r.user_email;
+    out.push(item);
+  }
+  return out;
+}
+const takenReply = (taken) => json({ error: "taken", ...(taken[0] || {}), taken }, 409);
+
 // POST /api/assignments {user_email, rows}. Неизвестного юзера создаём покупателем (buyer): админ может
 // назначить аккаунты раньше, чем человек первый раз войдёт.
 // ACL-2919: необязательное user_name попадает в users.name только пока имя пусто (имя из Google не перезаписывается);
@@ -285,6 +306,11 @@ async function assign(env, admin, body) {
   if (rawName !== undefined && rawName !== null && (!name || name.length > 120)) return json({ error: "bad user_name" }, 400);
   const v = validRows(body.rows);
   if (v.error) return json({ error: v.error }, 400);
+  // O1: аккаунт уже активен у другого байера — 409 taken, ничего не пишем; переносить — через /transfer.
+  const list = v.rows.map((r) => r.account_name);
+  const names = JSON.stringify(list);
+  const taken = await takenElsewhere(env, admin, email, list);
+  if (taken.length) return takenReply(taken);
   const existing = await env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email).first();
   if (!existing && !allowedDomains(env).includes(domainOf(email))) return json({ error: "domain not allowed" }, 400);
   const nowIso = new Date().toISOString();
@@ -296,16 +322,20 @@ async function assign(env, admin, body) {
     stmts.push(env.DB.prepare(
       "INSERT INTO account_assignments (user_email, account_name, ad_account_id, page_id, page_name, country, "
       + "multilogin_instance, folder_id, profile_id, assigned_by, assigned_at, removed_at) "
-      + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+      // То же условие O1 внутри batch: если параллельный запрос успел занять любой из аккаунтов, ни одна строка не пишется.
+      + `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (${ACTIVE_ELSEWHERE}) `
       + "ON CONFLICT (user_email, account_name) DO UPDATE SET ad_account_id = excluded.ad_account_id, "
       + "page_id = excluded.page_id, page_name = excluded.page_name, country = excluded.country, "
       + "multilogin_instance = excluded.multilogin_instance, folder_id = excluded.folder_id, "
       + "profile_id = excluded.profile_id, assigned_by = excluded.assigned_by, "
       + "assigned_at = excluded.assigned_at, removed_at = NULL",
     ).bind(email, r.account_name, r.ad_account_id, r.page_id, r.page_name, r.country, r.multilogin_instance,
-      r.folder_id, r.profile_id, admin.by, nowIso));
+      r.folder_id, r.profile_id, admin.by, nowIso, email, names));
   }
-  await env.DB.batch(stmts);
+  const res = await env.DB.batch(stmts);
+  if (res.slice(-v.rows.length).some((r) => !r.meta.changes)) {
+    return takenReply(await takenElsewhere(env, admin, email, list));
+  }
   return json({ ok: true, assigned: v.rows.length, created: !existing });
 }
 
