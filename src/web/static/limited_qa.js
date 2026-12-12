@@ -161,9 +161,17 @@
       var steps = withProgress && isActive(row);
       var jira = text(row.jira_issue_key) ? '<small data-jira>' + jiraHtml(row, !steps) + '</small>' : '<small>Waiting for internal task</small>';
       var said = landingCall('text', statusErrors[row.request_id] ? Object.assign({}, row, {status_error: statusErrors[row.request_id]}) : row);
+      // review S1: "Check again" waits out the 30 s limit, and its answer stays on this line (checkNotes),
+      // never in the submit error box
+      var wait = said && said.checkAgain ? landingCall('waitMs', row) : 0;
+      if (wait > 0) holdCheckAgain(row.request_id, wait);
+      var note = said && said.checkAgain ? checkNotes[row.request_id] : null;
       var landingLine = said && typeof said.text === 'string'
         ? '<p class="' + (said.bad ? 'error' : 'landing') + '" data-landing="' + esc(row.request_id) + '">' + esc(said.text) +
-          (said.checkAgain ? ' <button type="button" data-check-again="' + esc(row.request_id) + '">Check again</button>' : '') + '</p>'
+          (said.checkAgain ? ' <button type="button" data-check-again="' + esc(row.request_id) + '"' +
+            (wait > 0 ? ' disabled title="The page was checked less than 30 s ago."' : '') + '>Check again</button>' : '') +
+          (note ? ' <span class="' + (note.bad ? 'error' : 'landing') + '" data-check-note="' + esc(row.request_id) + '">' +
+            esc(note.text) + '</span>' : '') + '</p>'
         : '';
       var retry = row.status === 'unknown' ? '<button type="button" data-retry="' + esc(row.request_id) + '">Retry safely</button>' : '';
       // ACL-3100: n8n's reason per source and overall; a failure without one says where to look.
@@ -420,14 +428,35 @@
   });
 
   // ACL-3102: "Check again" after the automatic window; the next read shows "checking", then the result.
+  var checkNotes = {};
+  var checkHolds = {};
+  function holdCheckAgain(id, wait) {
+    if (checkHolds[id]) return;
+    checkHolds[id] = setTimeout(function () {
+      delete checkHolds[id];
+      list.querySelectorAll('[data-check-again]').forEach(function (b) {
+        if (b.dataset.checkAgain === id) { b.disabled = false; b.removeAttribute('title'); }
+      });
+    }, wait);
+  }
   list.addEventListener('click', function (event) {
     var button = event.target.closest('[data-check-again]');
     if (!button) return;
+    var id = button.dataset.checkAgain;
     button.disabled = true;
-    requestJson('/api/limited-qa/requests/' + encodeURIComponent(button.dataset.checkAgain) + '/landing-check', {method: 'POST'})
-      .catch(function (exc) { error.textContent = exc.message; })
+    delete checkNotes[id];
+    fetch('/api/limited-qa/requests/' + encodeURIComponent(id) + '/landing-check', {method: 'POST'})
+      .then(function (response) {
+        if (response.ok) return null;
+        return response.json().catch(function () { return {}; }).then(function (body) {
+          checkNotes[id] = {text: (body && body.error) || 'The page could not be checked.', bad: !(body && body.throttled)};
+        });
+      }, function (exc) {
+        console.warn('ACL-3102: Check again failed', exc);
+        checkNotes[id] = {text: 'The page could not be checked.', bad: true};
+      })
       .then(loadRows).then(schedule)
-      .catch(function (exc) { error.textContent = exc.message; button.disabled = false; });
+      .catch(function (exc) { console.warn('ACL-3102: the list could not be read after Check again', exc); });
   });
 
   list.addEventListener('click', function (event) {

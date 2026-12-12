@@ -581,3 +581,59 @@ def test_thread_failure_outside_the_check_is_logged(monkeypatch, checks, caplog)
             break
         time.sleep(0.01)
     assert "thread failed" in caplog.text
+
+
+# ── review R1211I: F1 (a request of the other environment) and S2 (a stored ok) ─────────────────
+
+
+@pytest.mark.parametrize("changes", [
+    {},  # ready a minute ago: inside the 30 min window
+    {"ready_seen_at": None, "completed_at": (T0 - timedelta(days=3)).isoformat()},  # pre-upgrade row, 7 day window
+    {"landing_check": {"state": "not_ready", "checked_at": T0.isoformat(), "results": []}},  # checked in DEV
+], ids=["in-window", "pre-upgrade", "stored-check"])
+def test_other_environment_request_has_no_landing_check(checks, _landing, changes):
+    """F1: the status route never checks a request of the other environment, so neither route may show it
+    as "checking"/auto (both pages would poll it every 30 s for up to 7 days) or offer "Check again"."""
+    record = finished(environment="prod", **changes)  # the app runs DEV (enable); the row was sent to PROD
+    rid = record["request_id"]
+    for minutes in (0, 10, 25):
+        _landing["now"] = T0 + timedelta(minutes=minutes)
+        body = api().get(f"/api/limited-qa/requests/{rid}").json()
+        assert body["request_id"] == rid and "landing_check" not in body, body.get("landing_check")
+        listed = [r for r in api().get("/api/limited-qa/requests").json()["requests"] if r["request_id"] == rid]
+        assert len(listed) == 1 and "landing_check" not in listed[0]
+    assert checks.calls == [] and web_app._lqa_landing_inflight == {}
+
+
+def test_same_environment_request_keeps_its_landing_check(checks, _landing):
+    """F1 control: the row of this environment is still checked and shown."""
+    record = finished(environment="dev")
+    body = api().get(f"/api/limited-qa/requests/{record['request_id']}").json()
+    assert body["landing_check"]["auto"] is True and body["landing_check"]["state"] == "checking"
+    wait_idle(record["request_id"])
+    assert len(checks.calls) == 1
+
+
+def test_unreadable_configuration_shows_no_landing_check(monkeypatch, checks):
+    """F1: with the configuration unreadable nothing is checked, so nothing says "checking"."""
+    from tests.test_limited_qa import clear
+
+    record = finished(landing_check={"state": "not_ready", "checked_at": T0.isoformat(), "results": []})
+    clear(monkeypatch)
+    assert limited_qa.availability()["enabled"] is False
+    view = web_app._limited_qa_public(record)
+    assert "landing_check" not in view and view["request_id"] == record["request_id"]
+    assert checks.calls == []
+
+
+def test_manual_check_of_an_ok_request_answers_the_current_view(checks, _landing):
+    """S2: a stale page that still shows "not ready" asks again after the check found ok: 200 with the ok
+    view, not a 429 "checked less than 30 s ago" (true or not)."""
+    record = finished(landing_check={"state": "ok", "checked_at": (T0 - timedelta(minutes=20)).isoformat(),
+                                     "results": []})
+    _landing["now"] = T0 + timedelta(minutes=40)
+    response = api().post(f"/api/limited-qa/requests/{record['request_id']}/landing-check")
+    body = response.json()
+    assert response.status_code == 200, body
+    assert body["landing_check"]["state"] == "ok" and "error" not in body and "throttled" not in body
+    assert checks.calls == []

@@ -88,6 +88,14 @@
     return c.state === 'checking' || c.auto === true;
   }
 
+  // Review S1: how long "Check again" would still be refused (at most one check per 30 s), from the server's
+  // next_at; 0 when it can be pressed now.
+  function waitMs(rec, nowMs) {
+    var c = check(rec);
+    var next = c && typeof c.next_at === 'string' ? Date.parse(c.next_at) : NaN;
+    return isNaN(next) ? 0 : Math.max(0, next - nowMs);
+  }
+
   // [Q2-A] The Keitaro block warns ("anyway") only for a confirmed non-2xx; anything else is today's button.
   function keitaroMode(rec) {
     var s = state(rec);
@@ -95,6 +103,6 @@
   }
 
   window.aclLqaLanding = {
-    LANDING_POLL_MS: LANDING_POLL_MS, state: state, text: text, needsPoll: needsPoll, keitaroMode: keitaroMode
+    LANDING_POLL_MS: LANDING_POLL_MS, state: state, text: text, needsPoll: needsPoll, keitaroMode: keitaroMode, waitMs: waitMs
   };
 }());
