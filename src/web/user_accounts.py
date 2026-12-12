@@ -517,7 +517,7 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
                 hdrs = {}  # без ETag: следующая синхронизация заберёт свежий список
 
     result = merge_into_map([a for a in data["accounts"] if isinstance(a, dict)], state["names"],
-                            sync_hidden=state["sync_hidden"], keep=flushed["left"])
+                            sync_hidden=state["sync_hidden"], keep=flushed["queued"])
     _save_state(result["names"], str(hdrs.get("etag") or ""), sync_hidden=result["sync_hidden"])
     out = {"ok": True, "status": "updated", "changed": result["changed"],
            "hidden": len(result["hidden"]), "shown": len(result["shown"]), **_flush_out(flushed)}
@@ -533,8 +533,12 @@ def _flush_step(http: Http, key: str) -> dict:
     try:
         return flush_pending(http, key)
     except Exception:  # noqa: BLE001 - очередь остаётся в файле, следующая синхронизация повторит
-        log.info("Hub add: sending queued accounts failed.")
-        return {"sent": 0, "left": [r["account_name"] for r in load_pending(_email_of(key))], "taken": []}
+        log.warning("Hub add: sending queued accounts failed.", exc_info=True)
+        try:
+            left = [r["account_name"] for r in load_pending(_email_of(key))]
+        except Exception:  # noqa: BLE001
+            left = []
+        return {"queued": left, "sent": 0, "left": left, "taken": [], "refused": 0}
 
 
 def _flush_out(flushed: dict) -> dict:
@@ -545,6 +549,8 @@ def _flush_out(flushed: dict) -> dict:
         out["pending_left"] = len(flushed["left"])
     if flushed.get("taken"):
         out["pending_taken"] = flushed["taken"]
+    if flushed.get("refused"):
+        out["pending_refused"] = flushed["refused"]
     return out
 
 
@@ -657,13 +663,25 @@ def _seed(http: Http, key: str) -> "int | None":
 
 
 # -- ACL-3245: «Add accounts to my map» пишет и в хаб -----------------------
+#
+# Файл hub_pending_adds.json в папке настроек машины:
+#   by_email:  {почта: [строки]} — добавлены здесь, хаб их ещё не принял ("" — добавлены до входа в хаб);
+#   attention: {почта: [{account_name, by_name?, reason}]} — досылка дала окончательный ответ, который юзер
+#              ещё не видел (аккаунт у другого байера, хаб отказал). Блок Add показывает их один раз.
 
 #: Поля, которые знает локальный Add и принимает хаб. proxy_*, tracking_link и прочие локальные колонки не уходят.
 ADD_FIELDS = ("account_name", "ad_account_id", "country")
 _PENDING_FILE = "hub_pending_adds.json"
 _pending_lock = threading.Lock()
-#: Ответы хаба, после которых строку можно слать снова: сеть, перегрузка, ключ просрочен (синхронизация его обновит).
-_RETRY_STATUSES = (0, 401, 408, 429)
+#: Ответы хаба, после которых строку стоит слать снова: сеть, перегрузка, ключ просрочен (синхронизация его
+#: обновит), адреса ещё нет на хабе (хаб не обновлён).
+_RETRY_STATUSES = (0, 401, 404, 405, 408, 429)
+#: Очередь строк, добавленных, пока на машине не было ключа юзера: её шлёт первый вошедший юзер.
+UNSIGNED = ""
+
+
+class PendingSaveError(Exception):
+    """Очередь на хаб не записалась на диск."""
 
 
 def _add_row(row: dict) -> dict:
@@ -675,61 +693,118 @@ def _add_row(row: dict) -> dict:
     return out
 
 
-def _load_pending_all() -> dict:
-    data = _load_json(_local(_PENDING_FILE)).get("by_email")
-    if not isinstance(data, dict):
+def _read_pending_file() -> dict:
+    """Содержимое файла очереди. Битый файл не затирается молча: он сохраняется рядом как .bad."""
+    path = _local(_PENDING_FILE)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    try:
+        path.replace(path.with_suffix(".bad"))
+        log.warning("Hub add: the queue file was unreadable; it was kept as %s.", path.with_suffix(".bad").name)
+    except OSError:
+        log.warning("Hub add: the queue file is unreadable and could not be set aside.")
+    return {}
+
+
+def _rows_by_owner(data: dict, field: str) -> dict:
+    block = data.get(field)
+    if not isinstance(block, dict):
         return {}
     return {str(e): [r for r in rows if isinstance(r, dict) and str(r.get("account_name") or "").strip()]
-            for e, rows in data.items() if isinstance(rows, list)}
+            for e, rows in block.items() if isinstance(rows, list)}
+
+
+def _write_pending_file(by_email: dict, attention: dict) -> None:
+    try:
+        _write_json(_local(_PENDING_FILE), {"by_email": {e: r for e, r in by_email.items() if r},
+                                            "attention": {e: r for e, r in attention.items() if r}})
+    except OSError as exc:
+        raise PendingSaveError(str(exc)) from exc
 
 
 def load_pending(email: str) -> list[dict]:
-    """Строки, добавленные на этой машине этим юзером, которых хаб ещё не принял."""
-    return _load_pending_all().get((email or "").lower(), [])
+    """Строки, которых хаб ещё не принял: добавленные этим юзером и добавленные до входа (UNSIGNED)."""
+    everything = _rows_by_owner(_read_pending_file(), "by_email")
+    email = (email or "").lower()
+    rows = {_name_key(r["account_name"]): r for r in everything.get(UNSIGNED, [])}
+    if email:
+        rows.update({_name_key(r["account_name"]): r for r in everything.get(email, [])})
+    return list(rows.values())
 
 
 def queue_pending(email: str, rows: list[dict]) -> None:
-    """Добавить строки в очередь юзера; одно имя (без учёта регистра) — одна строка, последняя выигрывает."""
+    """Добавить строки в очередь юзера (пустая почта — до входа); одно имя (без учёта регистра) — одна строка.
+
+    Бросает PendingSaveError, если файл не записался: тогда строку нельзя называть отложенной."""
     email = (email or "").lower()
-    if not email or not rows:
+    if not rows:
         return
     with _pending_lock:
-        everything = _load_pending_all()
-        mine = {_name_key(r["account_name"]): r for r in everything.get(email, [])}
+        data = _read_pending_file()
+        by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
+        mine = {_name_key(r["account_name"]): r for r in by_email.get(email, [])}
         for row in rows:
             clean = _add_row(row)
             key = _name_key(clean["account_name"])
             if key:
                 mine[key] = {**mine.get(key, {}), **clean, "account_name": mine.get(key, clean)["account_name"]}
-        everything[email] = list(mine.values())
-        _write_json(_local(_PENDING_FILE), {"by_email": everything})
+        by_email[email] = list(mine.values())
+        _write_pending_file(by_email, attention)
 
 
-def _drop_pending(email: str, names: Iterable[str]) -> None:
+def remember_for_hub(answer: dict, rows: list[dict]) -> None:
+    """Отложить строки, которые хаб не принял сейчас (нет ключа или хаб не ответил), до следующей синхронизации."""
+    queue_pending(UNSIGNED if answer.get("status") == "no_key" else answer.get("email", UNSIGNED), rows)
+
+
+def _settle(email: str, names: Iterable[str], notes: list[dict]) -> None:
+    """Убрать строки из очереди (свои и «до входа») и записать окончательные ответы, которые юзер должен увидеть."""
     drop = {_name_key(n) for n in names}
-    if not drop:
-        return
     with _pending_lock:
-        everything = _load_pending_all()
-        left = [r for r in everything.get(email, []) if _name_key(r["account_name"]) not in drop]
-        if left:
-            everything[email] = left
-        else:
-            everything.pop(email, None)
-        _write_json(_local(_PENDING_FILE), {"by_email": everything})
+        data = _read_pending_file()
+        by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
+        for owner in {email, UNSIGNED}:
+            by_email[owner] = [r for r in by_email.get(owner, []) if _name_key(r["account_name"]) not in drop]
+        if notes:
+            seen = {_name_key(n["account_name"]) for n in notes}
+            attention[email] = [n for n in attention.get(email, []) if _name_key(n["account_name"]) not in seen] + notes
+        _write_pending_file(by_email, attention)
+
+
+def take_attention(email: str) -> list[dict]:
+    """Окончательные ответы досылки для этого юзера, ещё не показанные; после чтения список пуст. Не бросает."""
+    email = (email or "").lower()
+    if not email:
+        return []
+    with _pending_lock:
+        data = _read_pending_file()
+        attention = _rows_by_owner(data, "attention")
+        notes = attention.pop(email, [])
+        if notes:
+            try:
+                _write_pending_file(_rows_by_owner(data, "by_email"), attention)
+            except PendingSaveError:
+                log.warning("Hub add: could not clear the shown notes; they will be shown again.")
+        return notes
 
 
 def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
     """POST /v1/my-accounts/add {rows} ключом юзера. Не бросает.
 
-    {'status': 'no_key'} — ключа нет, хаб не вызывался (машина ведёт себя как раньше).
+    {'status': 'no_key'} — ключа нет (или он не нашего вида), хаб не вызывался.
     {'status': 'ok', 'email', 'results': {ключ имени: {'status', 'by_name'?}}} — хаб ответил по строкам.
     {'status': 'offline', 'email', 'error'} — хаб не ответил или ответил временной ошибкой: строки стоит отложить.
     {'status': 'refused', 'email', 'error'} — хаб отказал по существу (4xx): откладывать бесполезно."""
     key = load_key()
-    if not key:
+    email = _email_of(key) if key else ""
+    if not email:
         return {"status": "no_key"}
-    email = _email_of(key)
     http = http or _urllib_http
     body = json.dumps({"rows": [_add_row(r) for r in rows]}).encode("utf-8")
     try:
@@ -749,40 +824,53 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
         return {"status": "ok", "email": email, "results": out}
     if status >= 500 or status in _RETRY_STATUSES or status == 200:
         log.info("Hub add: hub answered %s.", status)
-        return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}" if status else
-                "the hub did not answer"}
+        return {"status": "offline", "email": email,
+                "error": f"the hub answered HTTP {status}" if status else "the hub did not answer"}
     error = str(data.get("error") or "") if isinstance(data, dict) else ""
     log.info("Hub add: hub refused (%s).", status)
     return {"status": "refused", "email": email, "error": error or f"HTTP {status}"}
 
 
 def flush_pending(http: Http, key: str) -> dict:
-    """Дослать очередь юзера одним вызовом. Принятые и чужие (taken) строки уходят из очереди, остальные ждут.
+    """Дослать очередь юзера одним вызовом. Не бросает.
 
-    {'sent': n, 'left': [имена], 'taken': [{'account_name', 'by_name'}]}. Не бросает."""
+    added / already_mine — из очереди. taken и отказ хаба — из очереди в список «внимание» (юзер увидит).
+    retry, строки нет в ответе, хаб не ответил — остаются в очереди.
+    {'queued': имена в очереди до отправки, 'sent', 'left': имена, 'taken': [...], 'refused': n}."""
     email = _email_of(key)
+    empty = {"queued": [], "sent": 0, "left": [], "taken": [], "refused": 0}
+    if not email:
+        return empty
     rows = load_pending(email)
     if not rows:
-        return {"sent": 0, "left": [], "taken": []}
+        return empty
+    queued = [r["account_name"] for r in rows]
     answer = add_to_hub(rows, http)
-    if answer["status"] == "refused":
-        # Хаб отказал по существу: повтор ничего не изменит. Строки остаются на карте машины.
-        log.info("Hub add: %s queued accounts were refused and leave the queue.", len(rows))
-        _drop_pending(email, [r["account_name"] for r in rows])
-        return {"sent": 0, "left": [], "taken": [], "refused": len(rows)}
-    if answer["status"] != "ok":
-        return {"sent": 0, "left": [r["account_name"] for r in rows], "taken": []}
-    done, taken, left = [], [], []
+    if answer["status"] == "no_key":
+        return {**empty, "queued": queued, "left": queued}
+    if answer["status"] == "offline":
+        return {**empty, "queued": queued, "left": queued}
+    done, notes, left, taken = [], [], [], []
     for r in rows:
-        res = answer["results"].get(_name_key(r["account_name"])) or {}
-        if res.get("status") in ("added", "already_mine"):
-            done.append(r["account_name"])
-        elif res.get("status") == "taken":
-            done.append(r["account_name"])
-            taken.append({"account_name": r["account_name"], "by_name": res.get("by_name")})
+        name = r["account_name"]
+        res = {"status": "refused"} if answer["status"] == "refused" else (
+            answer["results"].get(_name_key(name)) or {"status": "retry"})
+        status = res.get("status")
+        if status in ("added", "already_mine"):
+            done.append(name)
+        elif status == "taken":
+            done.append(name)
+            item = {"account_name": name, "by_name": res.get("by_name")}
+            taken.append(item)
+            notes.append({**item, "reason": "taken"})
+        elif status == "retry":
+            left.append(name)
         else:
-            left.append(r["account_name"])
-    _drop_pending(email, done)
-    if taken:
-        log.info("Hub add: %s queued accounts are held by another buyer.", len(taken))
-    return {"sent": len(done), "left": left, "taken": taken}
+            done.append(name)
+            notes.append({"account_name": name, "reason": "refused",
+                          "error": answer.get("error") or f"the hub answered {status!r}"})
+    _settle(email, done, notes)
+    if notes:
+        log.info("Hub add: %s queued accounts got a final answer the buyer will see.", len(notes))
+    return {"queued": queued, "sent": len(done) - len(notes), "left": left, "taken": taken,
+            "refused": sum(1 for n in notes if n["reason"] == "refused")}

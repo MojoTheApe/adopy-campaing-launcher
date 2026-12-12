@@ -35,7 +35,8 @@
       else if (r.state === 'add') {
         extra = r.note ? esc(r.note) : '';
         if (r.added && r.hub === 'pending') extra += (extra ? ' · ' : '') + 'Not in the hub yet';
-        else if (r.added && r.hub === 'refused') extra += (extra ? ' · ' : '') + 'Not in the hub: only on this computer';
+        else if (r.added && (r.hub === 'refused' || r.hub === 'not_queued'))
+          extra += (extra ? ' · ' : '') + 'Not in the hub: only on this computer';
       }
       else if (r.state === 'taken') extra = esc(r.error || 'Already at another buyer');
       else if (r.error) extra = esc(r.error);
@@ -157,6 +158,10 @@
     }
     var text = ($('ual-text') || {}).value || '';
     var mine = ++ualSeq;
+    // Пока идёт один запрос, второй не начинается: иначе ответ Add (с «Already at …») перекрыл бы Check.
+    var both = [$('ual-check'), $('ual-add')].filter(Boolean);
+    if (both.some(function (b) { return b.disabled; })) return;
+    both.forEach(function (b) { b.disabled = true; });
     btn.disabled = true;
     try {
       if (btn.id === 'ual-check') {
@@ -180,7 +185,17 @@
         if ((s.added || []).length) await refreshMap();
         await prepareAll();
       }
-    } finally { btn.disabled = false; }
+    } finally { btn.disabled = false; both.forEach(function (b) { b.disabled = false; }); }
   });
+
+  /* ACL-3245: что хаб окончательно ответил на строки, досланные синхронизацией, — один раз, при загрузке блока. */
+  async function showHubNotes() {
+    if (!$('ual-msg')) return;
+    var d;
+    try { d = await post('/api/user-assign/local-hub-notes', {}); } catch (e) { return; }
+    if (d && d.ok && (d.notes || []).length) msg(d.notes.join(' '), true);
+  }
+  window.ualShowHubNotes = showHubNotes;
+  showHubNotes();
 
 })();

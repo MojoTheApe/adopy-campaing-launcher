@@ -55,7 +55,7 @@ class FakeHub:
                     results.append({"account_name": row["account_name"], "status": "retry"})
                 elif k in self.taken:
                     results.append({"account_name": row["account_name"], "status": "taken", "by_name": self.taken[k]})
-                elif k in self.mine:
+                elif k in self.mine and not self.mine[k].get("removed_at"):
                     results.append({"account_name": row["account_name"], "status": "already_mine"})
                 else:
                     self.mine[k] = {**row, "removed_at": None}
@@ -64,7 +64,10 @@ class FakeHub:
         if path == "/v1/my-accounts":
             accounts = [{"ad_account_id": "", "page_id": "", "page_name": "", "country": "", "multilogin_instance": "",
                          "folder_id": "", "profile_id": "", **r} for r in self.mine.values()]
-            return 200, {"etag": f'"{len(accounts)}"'}, {"accounts": accounts}
+            etag = '"' + str(abs(hash(json.dumps(accounts, sort_keys=True)))) + '"'
+            if headers.get("If-None-Match") == etag:
+                return 304, {"etag": etag}, None
+            return 200, {"etag": etag}, {"accounts": accounts}
         return 404, {}, {"error": "not found"}
 
 
@@ -114,11 +117,17 @@ def _sync(hub):
     return uacc.sync(http=hub, token_provider=lambda: GOOGLE)
 
 
-def _pending(local):
+def _pending(local, owner=EMAIL):
     p = local / "hub_pending_adds.json"
     if not p.is_file():
         return []
-    return [r["account_name"] for r in json.loads(p.read_text(encoding="utf-8")).get("by_email", {}).get(EMAIL, [])]
+    return [r["account_name"] for r in json.loads(p.read_text(encoding="utf-8")).get("by_email", {}).get(owner, [])]
+
+
+def _notes():
+    from src.web import app as app_mod
+
+    return _post(app_mod.api_user_assign_local_hub_notes, {})[1]["notes"]
 
 
 # ── Add: одна отправка в хаб, ровно с добавляемыми строками ──────────────────
@@ -192,7 +201,7 @@ def test_nothing_new_means_no_hub_call(env):
 
 # ── хаб недоступен: добавляем локально, говорим прямо, строки ждут ───────────
 
-@pytest.mark.parametrize("mode", ["down", "500", "503", "401", "429"])
+@pytest.mark.parametrize("mode", ["down", "500", "503", "401", "404", "429"])
 def test_hub_down_adds_locally_marks_rows_and_queues_them(env, mode):
     hub, local = env
     hub.mode = mode
@@ -202,6 +211,8 @@ def test_hub_down_adds_locally_marks_rows_and_queues_them(env, mode):
     assert set(_rows(local)) == {"Alpha 1", "Gamma 9", "Delta 4"}
     assert data["hub"] == "pending"
     assert "not in the hub yet" in data["hub_message"]
+    reason = "did not answer" if mode == "down" else f"HTTP {mode}"
+    assert reason in data["hub_message"]
     assert all(r["hub"] == "pending" for r in data["results"])
     assert _pending(local) == ["Gamma 9", "Delta 4"]
 
@@ -263,14 +274,34 @@ def test_local_write_failure_does_not_queue_the_row(env, monkeypatch):
 
 # ── без ключа юзера — ровно как сегодня ─────────────────────────────────────
 
-def test_no_user_key_behaves_exactly_as_today(env):
+def test_no_user_key_adds_locally_as_today_and_queues_until_sign_in(env):
     hub, local = env
     uacc._forget_key()
     status, data = _add("Gamma 9, PE")
     assert status == 200 and data["added"] == ["Gamma 9"]
-    assert hub.calls == []
-    assert "hub" not in data and "hub_message" not in data
-    assert all("hub" not in r for r in data["results"])
+    assert _rows(local)["Gamma 9"]["country"] == "Peru"               # запись в карту — как раньше
+    assert hub.calls == []                                            # без ключа хаб не вызывается
+    assert data["hub"] == "pending" and data["results"][0]["hub"] == "pending"
+    assert "not signed in to the hub" in data["hub_message"] and "after you sign in" in data["hub_message"]
+    assert _pending(local, owner="") == ["Gamma 9"]
+    assert _pending(local) == []
+
+
+def test_rows_queued_before_sign_in_are_sent_by_the_first_signed_in_sync(env):
+    hub, local = env
+    uacc._forget_key()
+    _add("Gamma 9, PE")
+    uacc._save_key(KEY)
+    _sync(hub)
+    assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"}]]
+    assert _pending(local, owner="") == [] and _pending(local) == []
+
+
+def test_no_key_and_nothing_new_answers_exactly_as_today(env):
+    hub, local = env
+    uacc._forget_key()
+    _status, data = _add("Alpha 1, PE")
+    assert set(data) == {"ok", "added", "results"}
     assert not (local / "hub_pending_adds.json").exists()
 
 
@@ -283,7 +314,7 @@ def test_next_sync_sends_pending_once_and_success_clears_it(env):
     hub.mode = "ok"
     hub.calls.clear()
     out = _sync(hub)
-    assert out["ok"]
+    assert out["ok"] and out["pending_sent"] == 2 and "pending_left" not in out
     assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"},
                            {"account_name": "Delta 4", "country": "Peru"}]]
     assert _pending(local) == []
@@ -307,7 +338,10 @@ def test_sync_keeps_pending_rows_while_the_hub_is_down(env):
     hub.mode = "down"
     _add("Gamma 9, PE")
     _sync(hub)
-    _sync(hub)
+    hub.mode = "ok"
+    real = hub.__call__
+    out = _sync(lambda m, u, h, b: (503, {}, None) if u.endswith("/v1/my-accounts/add") else real(m, u, h, b))
+    assert out["pending_left"] == 1
     assert "Gamma 9" in _rows(local)
     assert _pending(local) == ["Gamma 9"]
 
@@ -337,7 +371,7 @@ def test_sync_does_not_hide_a_pending_row_the_hub_still_lists_as_removed(env, mo
     assert _pending(local) == ["Gamma 9"]
 
 
-def test_pending_row_that_turns_out_taken_leaves_the_queue_and_is_reported(env):
+def test_pending_row_that_turns_out_taken_leaves_the_queue_and_the_buyer_is_told_once(env):
     hub, local = env
     hub.mode = "down"
     _add("Gamma 9, PE")
@@ -347,6 +381,158 @@ def test_pending_row_that_turns_out_taken_leaves_the_queue_and_is_reported(env):
     assert _pending(local) == []
     assert out["pending_taken"] == [{"account_name": "Gamma 9", "by_name": "Buyer Two"}]
     assert "Gamma 9" in _rows(local)                        # строку с карты молча не удаляем
+    notes = _notes()
+    assert len(notes) == 1 and "Gamma 9 is already at Buyer Two" in notes[0] and "remove it" in notes[0]
+    assert _notes() == []                                   # показываем один раз
+
+
+def test_hub_refusing_queued_rows_on_sync_tells_the_buyer_instead_of_dropping_silently(env):
+    hub, local = env
+    hub.mode = "down"
+    _add("Gamma 9, PE")
+    hub.mode = "ok"
+    real = hub.__call__
+    out = _sync(lambda m, u, h, bd: (400, {}, {"error": "hub says no"}) if u.endswith("/v1/my-accounts/add")
+                else real(m, u, h, bd))
+    assert out["pending_refused"] == 1
+    assert _pending(local) == []
+    notes = _notes()
+    assert len(notes) == 1 and "refused Gamma 9" in notes[0] and "hub says no" in notes[0]
+
+
+def test_unknown_row_status_on_sync_is_a_refusal_not_an_endless_retry(env):
+    hub, local = env
+    hub.mode = "down"
+    _add("Gamma 9, PE")
+    hub.mode = "ok"
+    real = hub.__call__
+    _sync(lambda m, u, h, bd: (200, {}, {"ok": True, "results": [{"account_name": "Gamma 9", "status": "invalid"}]})
+          if u.endswith("/v1/my-accounts/add") else real(m, u, h, bd))
+    assert _pending(local) == []
+    assert "refused Gamma 9" in _notes()[0]
+
+
+def test_hub_without_the_add_endpoint_keeps_rows_queued(env):
+    hub, local = env
+    hub.mode = "down"
+    _add("Gamma 9, PE")
+    hub.mode = "ok"
+    real = hub.__call__
+
+    def no_endpoint(m, u, h, b):
+        return (404, {}, {"error": "not found"}) if u.endswith("/v1/my-accounts/add") else real(m, u, h, b)
+
+    _sync(no_endpoint)
+    assert _pending(local) == ["Gamma 9"] and _notes() == []
+
+
+def test_a_row_sent_successfully_on_sync_is_not_hidden_by_the_list_read_before_the_send(env):
+    """Список с хаба читается до досылки: снятие в нём не прячет строку, которую досылка только что вернула."""
+    hub, local = env
+    hub.mine[_key("Gamma 9")] = {"account_name": "Gamma 9"}
+    _sync(hub)
+    hub.mine[_key("Gamma 9")]["removed_at"] = "2026-12-01T00:00:00Z"
+    uacc.queue_pending(EMAIL, [{"account_name": "Gamma 9", "country": "Peru"}])
+    real = hub.__call__
+
+    def revive_on_add(m, u, h, b):
+        if u.endswith("/v1/my-accounts/add"):
+            hub.calls.append((m, "/v1/my-accounts/add", json.loads(b), dict(h)))
+            return 200, {}, {"ok": True, "results": [{"account_name": "Gamma 9", "status": "added"}]}
+        return real(m, u, h, b)
+
+    _sync(revive_on_add)
+    assert hidden_accounts._key("Gamma 9") not in hidden_accounts.load()
+    assert _pending(local) == []
+
+
+def test_queue_that_cannot_be_saved_is_said_plainly(env, monkeypatch):
+    hub, local = env
+    hub.mode = "down"
+
+    def disk_full(*_a):
+        raise uacc.PendingSaveError("disk full")
+
+    monkeypatch.setattr(uacc, "queue_pending", disk_full)
+    _status, data = _add("Gamma 9, PE")
+    assert data["added"] == ["Gamma 9"]
+    assert data["hub"] == "not_queued" and data["results"][0]["hub"] == "not_queued"
+    assert "could not save them to send later (disk full)" in data["hub_message"]
+    assert "refused" not in data["hub_message"]
+
+
+def test_broken_queue_file_is_set_aside_not_overwritten_silently(env):
+    hub, local = env
+    (local / "hub_pending_adds.json").write_text("{not json", encoding="utf-8")
+    hub.mode = "down"
+    _add("Gamma 9, PE")
+    assert (local / "hub_pending_adds.bad").read_text(encoding="utf-8") == "{not json"
+    assert _pending(local) == ["Gamma 9"]
+
+
+# ── одиночное подключение аккаунта (/account-map-patch) ─────────────────────
+
+def _patch(body):
+    from src.web import app as app_mod
+
+    return _post(app_mod.account_map_patch, body)
+
+
+def test_single_connect_of_a_new_account_sends_the_same_hub_call(env):
+    hub, local = env
+    status, data = _patch({"account_name": "Omega 5", "ad_account_id": "act_55555555555555", "country": "PE",
+                           "profile_id": "p-5"})
+    assert status == 200 and data["ok"] and data["hub"] == "sent"
+    assert hub.adds() == [[{"account_name": "Omega 5", "ad_account_id": "act_55555555555555", "country": "PE"}]]
+
+
+def test_editing_an_existing_row_sends_nothing_to_the_hub(env):
+    hub, local = env
+    status, data = _patch({"account_name": "Alpha 1", "profile_id": "p-new"})
+    assert status == 200 and data["ok"]
+    assert hub.calls == [] and "hub" not in data
+
+
+def test_bulk_add_sends_one_hub_call_not_one_per_row_from_the_map_write(env):
+    hub, local = env
+    _add("Gamma 9, PE\nDelta 4, PE")
+    assert len(hub.adds()) == 1
+
+
+def test_single_connect_while_the_hub_is_down_queues_the_row(env):
+    hub, local = env
+    hub.mode = "down"
+    _status, data = _patch({"account_name": "Omega 5", "country": "PE"})
+    assert data["ok"] and data["hub"] == "pending" and "next sync" in data["hub_message"]
+    assert _pending(local) == ["Omega 5"]
+
+
+def test_single_connect_of_a_taken_account_saves_and_says_who_holds_it(env):
+    hub, local = env
+    hub.taken[_key("Omega 5")] = "Buyer Two"
+    _status, data = _patch({"account_name": "Omega 5", "country": "PE"})
+    assert data["ok"] and data["hub"] == "taken" and "Already at Buyer Two" in data["hub_message"]
+    assert "Omega 5" in _rows(local) and _pending(local) == []
+
+
+def test_single_connect_without_a_key_queues_until_sign_in(env):
+    hub, local = env
+    uacc._forget_key()
+    _status, data = _patch({"account_name": "Omega 5", "country": "PE"})
+    assert data["ok"] and data["hub"] == "pending" and "after you sign in" in data["hub_message"]
+    assert hub.calls == [] and _pending(local, owner="") == ["Omega 5"]
+
+
+def test_single_connect_hub_crash_never_fails_the_save(env, monkeypatch):
+    hub, local = env
+
+    def boom(*_a, **_k):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(uacc, "add_to_hub", boom)
+    status, data = _patch({"account_name": "Omega 5", "country": "PE"})
+    assert status == 200 and data["ok"] and data["hub"] == "not_queued"
+    assert "Omega 5" in _rows(local)
 
 
 def test_pending_belongs_to_the_buyer_who_added_it(env):
@@ -357,28 +543,32 @@ def test_pending_belongs_to_the_buyer_who_added_it(env):
     assert uacc.load_pending(EMAIL)[0]["account_name"] == "Gamma 9"
 
 
-def test_repeated_add_while_pending_queues_the_row_once(env):
+def test_repeated_add_while_pending_queues_the_row_once_with_the_newest_fields(env):
     hub, local = env
     hub.mode = "down"
     _add("Gamma 9, PE")
-    uacc.queue_pending(EMAIL, [{"account_name": "gamma 9", "country": "Peru"}])
-    assert _pending(local) == ["Gamma 9"]
+    uacc.queue_pending(EMAIL, [{"account_name": "gamma 9", "country": "Peru", "ad_account_id": "act_9"}])
+    assert uacc.load_pending(EMAIL) == [{"account_name": "Gamma 9", "country": "Peru", "ad_account_id": "act_9"}]
 
 
-def test_pending_file_never_carries_local_only_fields(env):
+def test_queue_and_hub_body_never_carry_local_only_fields(env):
     hub, local = env
-    hub.mode = "down"
-    _add("Gamma 9, PE, act_44444444444444")
+    row = {"account_name": "X 1", "country": "Peru", "proxy_host": "h", "proxy_pass": "pw", "tracking_link": "t",
+           "profile_id": "p"}
+    uacc.queue_pending(EMAIL, [row])
     raw = (local / "hub_pending_adds.json").read_text(encoding="utf-8")
-    assert "proxy" not in raw and "tracking" not in raw and KEY not in raw
+    assert "proxy" not in raw and "tracking" not in raw and "profile" not in raw and KEY not in raw
+    uacc.add_to_hub([row])
+    assert hub.adds() == [[{"account_name": "X 1", "country": "Peru"}]]
 
 
-def test_broken_pending_file_is_treated_as_empty(env):
+def test_broken_pending_file_is_treated_as_empty_and_kept_aside(env):
     hub, local = env
     (local / "hub_pending_adds.json").write_text("{not json", encoding="utf-8")
     assert uacc.load_pending(EMAIL) == []
     out = _sync(hub)
     assert out["ok"]
+    assert (local / "hub_pending_adds.bad").is_file()
 
 
 # ── повторное нажатие: второй Add ничего не шлёт ────────────────────────────
@@ -415,3 +605,55 @@ def test_page_shows_taken_not_in_hub_and_ignores_a_stale_answer():
     out = subprocess.run([node, str(root / "user_assign_local_hub_harness.cjs"), str(js)],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and "ok" in out.stdout, out.stdout + out.stderr
+
+
+def test_route_own_guard_queues_rows_when_the_hub_step_itself_crashes(env, monkeypatch):
+    hub, local = env
+
+    def boom(*_a, **_k):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(uacc, "add_to_hub", boom)
+    status, data = _add("Gamma 9, PE")
+    assert status == 200 and data["ok"] and data["added"] == ["Gamma 9"]
+    assert data["hub"] == "pending" and _pending(local) == ["Gamma 9"]
+
+
+def test_queue_is_sent_on_a_not_modified_sync_too(env):
+    hub, local = env
+    _sync(hub)                                              # сохранён ETag: дальше хаб отвечает 304
+    hub.mode = "down"
+    _add("Gamma 9, PE")
+    hub.mode = "ok"
+    hub.calls.clear()
+    out = _sync(lambda m, u, h, b: (304, {"etag": h.get("If-None-Match", "")}, None)
+                if u.endswith("/v1/my-accounts") else hub(m, u, h, b))
+    assert out["status"] == "not_modified" and out["pending_sent"] == 1
+    assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"}]]
+    assert _pending(local) == []
+
+
+def test_a_crash_inside_the_flush_keeps_the_queue_and_protects_the_rows(env, monkeypatch):
+    hub, local = env
+    hub.mine[_key("Gamma 9")] = {"account_name": "Gamma 9"}
+    _sync(hub)
+    hub.mine[_key("Gamma 9")]["removed_at"] = "2026-12-01T00:00:00Z"
+    uacc.queue_pending(EMAIL, [{"account_name": "Gamma 9", "country": "Peru"}])
+
+    def boom(*_a):
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(uacc, "flush_pending", boom)
+    out = _sync(hub)
+    assert out["ok"] and out["pending_left"] == 1
+    assert _pending(local) == ["Gamma 9"]
+    assert hidden_accounts._key("Gamma 9") not in hidden_accounts.load()
+
+
+def test_a_key_without_an_email_queues_as_unsigned_instead_of_promising_a_send(env):
+    hub, local = env
+    uacc._save_key("not-a-user-key")
+    _status, data = _add("Gamma 9, PE")
+    assert hub.adds() == []
+    assert data["hub"] == "pending" and "after you sign in" in data["hub_message"]
+    assert _pending(local, owner="") == ["Gamma 9"]

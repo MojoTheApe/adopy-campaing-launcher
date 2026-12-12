@@ -62,6 +62,15 @@ const press = (id) => listeners.click({ target: { closest: () => ({ id, disabled
   assert.equal(els['ual-msg'].textContent, 'Added 1 to the map.');
   assert(!els['ual-msg'].className.includes('bad'));
 
+  // 2b. refused: the row says it is on this computer only, and the message is a problem
+  answer = async () => ({ ok: true, added: ['Delta 4'], hub: 'refused',
+    hub_message: '1 added to this computer only: the hub refused them (bad row).',
+    results: [{ input: 'Delta 4, PE', state: 'add', account_name: 'Delta 4', country: 'Peru', added: true, hub: 'refused' }] });
+  await press('ual-add');
+  assert(els['ual-results'].innerHTML.includes('Not in the hub: only on this computer'));
+  assert(els['ual-msg'].textContent.includes('the hub refused them'));
+  assert(els['ual-msg'].className.includes('bad'));
+
   // 3. no key: answer has no hub fields -> exactly the old text
   answer = async () => ({ ok: true, added: ['Delta 4'],
     results: [{ input: 'Delta 4, PE', state: 'add', account_name: 'Delta 4', country: 'Peru', added: true }] });
@@ -89,5 +98,44 @@ const press = (id) => listeners.click({ target: { closest: () => ({ id, disabled
   assert.equal(mapReads, readsBefore + 1, 'stale Add still refreshes the Home map once');
   assert(els['ual-results'].innerHTML.includes('New 2'), 'stale Add answer ignored: ' + els['ual-results'].innerHTML);
   assert(!els['ual-results'].innerHTML.includes('Old 1'));
+
+  // 4b. stale Check: a slow Check overtaken by an Add must not repaint the Add results
+  let releaseCheck;
+  const slowCheck = new Promise((r) => { releaseCheck = r; });
+  answer = async (url) => {
+    if (url === '/api/user-assign/local-preview') {
+      await slowCheck; return { ok: true, results: [{ input: 'Stale 3', state: 'add', account_name: 'Stale 3' }] };
+    }
+    return { ok: true, added: ['Fresh 4'], results: [{ input: 'Fresh 4, PE', state: 'add', account_name: 'Fresh 4',
+      country: 'Peru', added: true }] };
+  };
+  const checkRun = press('ual-check');
+  await press('ual-add');
+  releaseCheck(); await checkRun;
+  assert(els['ual-results'].innerHTML.includes('Fresh 4') && !els['ual-results'].innerHTML.includes('Stale 3'));
+
+  // 5. on the page both buttons are locked while one request runs, so Check cannot overtake Add
+  mk('ual-check'); mk('ual-add');
+  let release2;
+  const slow2 = new Promise((r) => { release2 = r; });
+  let checks = 0;
+  answer = async (url) => {
+    if (url === '/api/user-assign/local-preview') { checks += 1; return { ok: true, results: [] }; }
+    await slow2; return { ok: true, added: [], results: [] };
+  };
+  const run2 = listeners.click({ target: { closest: () => els['ual-add'] } });
+  assert.equal(els['ual-check'].disabled, true, 'Check locked during Add');
+  await listeners.click({ target: { closest: () => els['ual-check'] } });
+  assert.equal(checks, 0, 'no Check request while Add runs');
+  release2(); await run2;
+  assert.equal(els['ual-check'].disabled, false); assert.equal(els['ual-add'].disabled, false);
+
+  // 6. hub notes from a sync are shown once when the block loads
+  answer = async (url) => (url === '/api/user-assign/local-hub-notes'
+    ? { ok: true, notes: ['Gamma 9 is already at Buyer Two in the hub.'] } : { ok: true, results: [] });
+  els['ual-msg'].textContent = '';
+  await ctx.ualShowHubNotes();
+  assert(els['ual-msg'].textContent.includes('already at Buyer Two'));
+  assert(els['ual-msg'].className.includes('bad'));
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });

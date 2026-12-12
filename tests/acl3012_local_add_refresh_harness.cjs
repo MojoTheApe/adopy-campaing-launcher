@@ -21,6 +21,8 @@ const ctx = {
     querySelectorAll: () => [],   // ACL-3031: no result line here is an element, so no readiness requests
   },
   fetch: async (url, opt) => {
+    // ACL-3245: the block asks once for hub notes when it loads; not part of the Add flow checked here
+    if (url === '/api/user-assign/local-hub-notes') return { ok: true, json: async () => ({ ok: true, notes: [] }) };
     calls.push(url.split('?')[0]); urls.push(url);
     if (url === '/api/user-assign/local-add') {
       return { ok: true, json: async () => ({ ok: true, added: ['Gamma 9'], results: [{ input: 'Gamma 9, PE', state: 'add', country: 'Peru', account_name: 'Gamma 9', added: true }] }) };
