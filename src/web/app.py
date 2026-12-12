@@ -2280,6 +2280,13 @@ async def local_dashboard_boundary(request: Request, call_next):
     return _secure_headers(response, keep_cache_control=keep)
 
 
+# ACL-3098: ребёнок веб-режима (шлюз запустил его с ACL_WEB_CHILD_SECRET) — охрана снаружи
+# local_dashboard_boundary. Без этой переменной ничего не добавляется.
+from src.web import web_child as _web_child  # noqa: E402
+
+_web_child.install(app)
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon() -> FileResponse:
     if _FAVICON_ICO.is_file():
