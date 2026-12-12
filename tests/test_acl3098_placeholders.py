@@ -22,9 +22,11 @@ NEW_FILES = [
     *sorted((ROOT / "deploy" / "acl-web").glob("*")),
     ROOT / "deploy" / "acl-hub" / "src" / "cf_access.js",
     ROOT / "packaging" / "windows" / "acl_web_task.ps1",  # linux-ok: a file name as data
-    ROOT / "docs" / "system" / "changelog.d" / "ACL-3098.md",
     *sorted(p for p in (ROOT / "tests").glob("test_acl3098_*.py") if p.name != Path(__file__).name),
 ]
+#: Записи changelog по номеру задачи, а не по имени фрагмента: свёртка батча удаляет
+#: `changelog.d/ACL-NNNN.md` и переносит текст в `docs/system/CHANGELOG.md` (ACL-3098 E1, F1).
+CHANGELOG_TASKS = ("ACL-3098",)
 #: Уже существующие файлы, которые меняет ACL-3098: проверяются целиком.
 TOUCHED_FILES = [ROOT / rel for rel in (
     "config/paths.py", "serve.py", "src/analysis_agent/account_refresh.py", "src/web/app.py",
@@ -59,7 +61,33 @@ def _deny_words() -> list[str]:
 LOOKALIKE_MARK = "placeholder-lookalike:"
 
 
+def changelog_entry(task: str, root: Path = ROOT) -> tuple[Path, list[tuple[int, str]]]:
+    """Текст записи задачи: фрагмент, пока он есть, иначе её раздел в CHANGELOG.md после свёртки.
+
+    Нет ни того, ни другого — ошибка: проверка не должна молча пропасть."""
+    fragment = root / "docs" / "system" / "changelog.d" / f"{task}.md"
+    if fragment.is_file():
+        return fragment, list(enumerate(fragment.read_text(encoding="utf-8").splitlines(), 1))
+    folded = root / "docs" / "system" / "CHANGELOG.md"
+    lines = folded.read_text(encoding="utf-8").splitlines() if folded.is_file() else []
+    section, inside = [], False
+    for n, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            inside = line.startswith(f"## {task} ") or line.rstrip() == f"## {task}"
+        if inside:
+            section.append((n, line))
+    assert section, f"no changelog entry for {task}: neither {fragment.name} nor a '## {task}' section"
+    return folded, section
+
+
 def _lines():
+    for task in CHANGELOG_TASKS:
+        path, numbered = changelog_entry(task)
+        prev = ""
+        for n, line in numbered:
+            if LOOKALIKE_MARK not in prev:
+                yield path, n, line
+            prev = line
     for path in [*NEW_FILES, *TOUCHED_FILES]:
         assert path.is_file(), path
         prev = ""
@@ -122,3 +150,40 @@ def test_pc_name_pattern_is_structural():
     assert PC_NAME.search("host DESKTOP-ABC1234 here")
     assert PC_NAME.search("laptop-x1y2z3w")
     assert not PC_NAME.search("desktop-only mode")
+
+
+# ── E1 F1: после свёртки батча фрагмента нет, проверяется раздел в CHANGELOG.md ──
+
+def _tree(tmp_path: Path, fragment: str | None, changelog: str | None) -> Path:
+    (tmp_path / "docs" / "system" / "changelog.d").mkdir(parents=True)
+    if fragment is not None:
+        (tmp_path / "docs" / "system" / "changelog.d" / "ACL-3098.md").write_text(fragment, encoding="utf-8")
+    if changelog is not None:
+        (tmp_path / "docs" / "system" / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+    return tmp_path
+
+
+def test_the_fragment_is_read_while_it_exists(tmp_path):
+    root = _tree(tmp_path, "## ACL-3098 — gateway\nbody\n", "# System history\n")
+    path, lines = changelog_entry("ACL-3098", root)
+    assert path.name == "ACL-3098.md" and [t for _, t in lines] == ["## ACL-3098 — gateway", "body"]
+
+
+def test_after_the_fold_only_the_task_section_is_read(tmp_path):
+    folded = ("# System history\n\n## ACL-3183 — other\nnot ours\n\n## ACL-3098 — gateway\nline a\nline b\n\n"
+              "## ACL-30981 — a longer id\nnot ours either\n")
+    path, lines = changelog_entry("ACL-3098", _tree(tmp_path, None, folded))
+    assert path.name == "CHANGELOG.md"
+    assert [t for _, t in lines] == ["## ACL-3098 — gateway", "line a", "line b", ""]
+    assert lines[0][0] == 6                          # real line numbers in CHANGELOG.md
+
+
+def test_a_lost_entry_fails_instead_of_skipping_the_check(tmp_path):
+    with pytest.raises(AssertionError, match="no changelog entry for ACL-3098"):
+        changelog_entry("ACL-3098", _tree(tmp_path, None, "# System history\n"))
+
+
+def test_no_check_names_a_changelog_fragment_the_fold_will_delete():
+    """Свёртка удаляет все фрагменты: путь к фрагменту в списках файлов сломает main после неё."""
+    for path in [*NEW_FILES, *TOUCHED_FILES, *TOUCHED]:
+        assert path.parent.name != "changelog.d", path
