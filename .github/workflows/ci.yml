@@ -113,7 +113,8 @@ jobs:
     # passed on this exact tree. Any other answer (or a failed scope) runs them.
     if: ${{ always() && !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.linux != 'false') }}
     runs-on: ubuntu-latest
-    # ACL-1710: шард 1 обычно 20-22 мин, самый долгий зелёный был 29.2; потолок 32.
+    # ACL-1710: потолок 32 мин ловит зависший apt/Chromium. ACL-3097: на 2 vCPU
+    # (приватный репозиторий) три шарда шли 25-33 мин; шесть укладываются в ~15-19.
     timeout-minutes: 32
 
     env:
@@ -133,7 +134,9 @@ jobs:
         python-version: ${{ fromJSON(needs.scope.outputs.python || '["3.11", "3.13"]') }}
         # ACL-1397: shards by scripts/acl_test_shard.py; with --platform linux
         # together they are exactly the files without the windows_only marker.
-        shard: [1, 2, 3]
+        # ACL-3097: must equal scripts/acl_ci_reuse.py CI_LINUX_SHARDS and the
+        # count in the test step below (tests/test_ci_layout.py checks both).
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@v4
@@ -193,10 +196,10 @@ jobs:
 
       # `loadfile` keeps each test file on one worker: 80+ files launch their
       # own Chromium in a module fixture. See docs/repository/WORKFLOW.md.
-      - name: Tests (Linux shard ${{ matrix.shard }} of 3)
+      - name: Tests (Linux shard ${{ matrix.shard }} of 6)
         run: |
           echo "CPUs on this runner: $(nproc)"
-          list=$(python scripts/acl_test_shard.py --platform linux ${{ matrix.shard }} 3)
+          list=$(python scripts/acl_test_shard.py --platform linux ${{ matrix.shard }} 6)
           mapfile -t files <<< "$list"
           if [ -z "$list" ] || [ "${#files[@]}" -eq 0 ]; then echo "no test files for shard ${{ matrix.shard }}"; exit 1; fi
           echo "${#files[@]} test files in this shard"

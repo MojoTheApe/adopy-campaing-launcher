@@ -243,6 +243,7 @@ def test_tag_path_accepts_a_main_run_with_every_linux_and_windows_job(promotion)
 
 
 @pytest.mark.parametrize("missing", ["windows tests (3.13)", "linux tests (3.11, 2)", "linux tests (3.13, 1)",
+                                     "linux tests (3.11, 4)", "linux tests (3.13, 6)",
                                      "ACL verification"])
 def test_tag_path_refuses_a_main_run_without_one_job_of_the_layout(promotion, missing):
     promotion["jobs"]["jobs"] = [j for j in promotion["jobs"]["jobs"] if j["name"] != missing]
@@ -251,7 +252,9 @@ def test_tag_path_refuses_a_main_run_without_one_job_of_the_layout(promotion, mi
 
 
 @pytest.mark.parametrize("job,conclusion", [("windows tests (3.13)", "failure"), ("windows tests (3.13)", "skipped"),
-                                            ("linux tests (3.13, 2)", "cancelled")])
+                                            ("linux tests (3.13, 2)", "cancelled"),
+                                            ("linux tests (3.11, 5)", "cancelled"),
+                                            ("linux tests (3.13, 6)", "failure")])
 def test_tag_path_refuses_a_failed_or_skipped_linux_or_windows_job(promotion, job, conclusion):
     for row in promotion["jobs"]["jobs"]:
         if row["name"] == job:
