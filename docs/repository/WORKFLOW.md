@@ -439,8 +439,9 @@ file alone before suspecting the code, and lower `-n`.
 
 Required admission names: `descriptor`, `tracker-link`, `ACL verification`,
 `Installer verification`. Aggregates require all applicable underlying jobs; a
-metadata-only PR may skip the Linux and Windows test jobs only through the existing
-closed classification.
+documentation-only PR (Markdown only) may skip the Linux and Windows test jobs only
+through the existing closed classification; `tracker/config.json` and
+`tracker/engine.json` are not documentation, tests read them (ACL-3209).
 Combined batch, actual stage, promotion/main and manual contexts require complete
 applicable checks. A push or PR may reuse successful applicable jobs of the exact
 same Git tree (ACL-1565/1649, `scripts/acl_ci_reuse.py`); the run summary links
