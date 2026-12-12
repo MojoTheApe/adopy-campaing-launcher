@@ -153,18 +153,9 @@ def test_a_vertical_file_with_one_text_has_one_body_and_labelled_rules(tmp_path)
     assert {i["adlabels"][0]["name"] for i in fs["images"]} == {"acl_main", "acl_vertical"}
 
 
-@pytest.mark.parametrize("main,vertical,message", [
-    ((1080, 1920), (1080, 1920), "the main file must be 1:1 or 4:5"),
-    ((1920, 1080), (1080, 1920), "the main file must be 1:1 or 4:5"),
-    ((1080, 1080), (1080, 1350), "or 1:1 (for example 1080x1080)"),
-    ((1080, 1350), (1200, 628), "must be 9:16"),
-])
-def test_a_wrong_aspect_ratio_is_refused_before_any_upload(tmp_path, main, vertical, message):
-    meta = FakeMeta()
-    d = _ad_with(tmp_path, main=main, vertical=vertical)
-    out, _ = _run(meta, d)
-    assert message in out.error, out.error
-    assert meta.posts == []
+# ACL-3047: a wrong aspect ratio and an unreadable size are notes now, not refusals
+# (tests/test_acl3047_pair_notes.py: test_wrong_ratio_publishes_with_a_note,
+# test_unreadable_vertical_size_publishes_with_a_note, test_audit_ratio_row_is_a_warning).
 
 
 def test_the_ratios_1_1_4_5_and_9_16_pass_with_a_small_tolerance(tmp_path):
@@ -172,14 +163,6 @@ def test_the_ratios_1_1_4_5_and_9_16_pass_with_a_small_tolerance(tmp_path):
         meta = FakeMeta()
         out, _ = _run(meta, _ad_with(tmp_path, main=main, vertical=(1080, 1920)))
         assert out.error == "", (main, out.error)
-
-
-def test_an_unreadable_size_is_refused_not_guessed(tmp_path):
-    d = _ad_with(tmp_path)
-    Path(d.ad_sets[0].ads[0].vertical_path).write_bytes(b"not an image at all")
-    meta = FakeMeta()
-    out, _ = _run(meta, d)
-    assert "cannot be read" in out.error and meta.posts == []
 
 
 def test_a_vertical_file_without_a_main_file_and_a_kind_mismatch_are_plan_errors(tmp_path):
@@ -521,16 +504,6 @@ def test_the_page_gives_the_same_verdicts_for_the_new_rules():
     js = json.loads(r.stdout)
     for name, inp in fixtures.items():
         assert js[name] == pf.evaluate_client(inp), name
-
-
-def test_the_server_names_a_wrong_ratio_in_the_audit(tmp_path):
-    from tests.test_acl1819_preflight import _audit
-
-    out = _audit(FakeMeta(), _ad_with(tmp_path, main=(1080, 1080), vertical=(1080, 1350)))
-    row = {v["rule"]: v for v in out.audit}["vertical_ratio"]
-    assert row["status"] == "error" and "9:16" in row["detail"]
-    ok = _audit(FakeMeta(), _ad_with(tmp_path))
-    assert {v["rule"]: v for v in ok.audit}["vertical_ratio"]["status"] == "ok"
 
 
 # ───────────────────────── форма → слоты → RPA ─────────────────────────
