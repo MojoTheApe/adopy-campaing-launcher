@@ -1,5 +1,39 @@
 # System history
 
+## ACL-3205 — Release badge git never asks for a GitHub login — 2026-12-11
+
+Every git call of the dashboard's release badge and Update check now runs with
+`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no `GIT_ASKPASS`/`SSH_ASKPASS` and an empty
+`core.askPass`, the same as the update gate. Once the repository is private, a PC without a
+stored GitHub credential gets a quick failed fetch and the usual "release unknown" badge
+instead of a login window or a hang.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2205).
+
+## ACL-3200 — A copy's number drops on the first edit after a reload too — 2026-12-11
+
+After a page reload, changing a copied campaign's targeting (or another name parameter) left
+"copy N" on the name until something else happened to rename the card first. The Builder now
+remembers each restored copy's name parameters while it lays out the draft, so the first edit
+drops the number at once. This race also made a Builder rail test fail on main CI at random;
+the date in the name was not the cause. New tests pin the page clock and time zone (noon,
+midnight, month and year boundaries) and cover the lazy-country path.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2200).
+
+## ACL-3189 — LP duplication can run against the PROD automation — 2026-12-10
+
+LP duplication (Limited_QA) now has an explicit environment: `ACL_LIMITED_QA_ENV=dev` or `prod`; anything else keeps
+it off. DEV works exactly as before, byte for byte. PROD calls only `https://maragents.cloud/webhook/acm-prod-limited-qa`
+and its `-status` path, sends only the `X-ACM-PROD-Token` header, never follows a redirect, uses `acm-prod:<request ID>`
+as the idempotency key, and reads only its own variables (`ACM_PROD_TOKEN`, optional `ACM_PROD_LIMITED_QA_URL` that
+must equal the fixed URL), so the DEV token never goes to PROD. `ACM_PROD_TOKEN` is DPAPI-protected at rest like the
+other machine secrets, and a token echoed in an automation answer is hidden before it is shown, saved or logged. The
+`requester_id` comes from the machine's PROD Campaign Manager list (`limited_qa_prod_requesters.json`, installed by the
+owner, never in the repo); without a valid list PROD stays off, and an unlisted manager is refused before any call.
+History stays one file: PROD rows are tagged, and a DEV request is never polled, resent or counted as a duplicate in
+PROD. The `DEV` badge shows only in DEV. Release turns nothing on: every machine stays as configured until the
+owner switches it (ACL-3190).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2189).
+
 ## ACL-3177 — the Keitaro link no longer depends on LP duplication — 2026-12-10
 
 The account's Landings row has its own "Keitaro link" button. It works whenever Keitaro is configured on this
