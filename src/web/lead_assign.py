@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 
 HUB_DOWN = "The hub is not answering. Try again in a moment."
 SIGNED_OUT = "This computer is signed out of the hub. Sign in again to change accounts."
+OWNER_REFUSED = "The hub refused the owner key. Check ACL_HUB_OWNER_KEY on this computer."
+TAKEN_RACE = "The hub refused these accounts again: someone changed them just now. Check and send again."
 FORBIDDEN = "Only a team lead or an admin can change other people's accounts."
 
 #: (method, url, headers, body) -> (status, headers, data); the same shape as user_accounts._urllib_http.
@@ -74,7 +76,7 @@ def _hub_problem(status: int, data: "dict | None", who: str = "") -> tuple[int, 
     """Common hub refusals → an answer for the page. 403 not_on_your_list keeps its own reason (the page re-reads)."""
     err = str((data or {}).get("error") or "")
     if status == 401:
-        return _fail("signed_out", SIGNED_OUT)
+        return _fail("signed_out", OWNER_REFUSED if credentials()[1] == "owner" else SIGNED_OUT)
     if status == 403 and err == "not_on_your_list":
         return _fail("not_on_your_list", f"{who or 'This buyer'} is no longer on your list.")
     if status == 403:
@@ -95,7 +97,7 @@ def _targets(http: Http, key: str, mode: str) -> tuple[str, str, "list[dict] | N
             out += [{"email": str(r["email"]), "name": _name(r)} for r in rows
                     if not r.get("disabled") and r.get("manageable", True) and str(r["email"]) != me]
             return "team_lead", me, out, None
-        if status != 403:
+        if status not in (403, 404, 405):      # 404/405: a hub without lead lists yet — an admin still works
             return "", "", None, _hub_problem(status, watch)
     status, data = _call(http, "GET", "/api/users", key)
     if status == 403:
@@ -133,7 +135,7 @@ def read_accounts(email: str, http: "Http | None" = None) -> tuple[int, dict]:
     if not key:
         return _fail("signed_out", SIGNED_OUT)
     status, data = _call(http or _transport(), "GET", "/api/assignments?user_email=" + quote(email, safe="@"), key)
-    if status == 404:
+    if status == 404 and str((data or {}).get("error") or "") == "unknown user":
         return _fail("unknown_user", f"{email} is not on the hub yet.")
     if status != 200 or data is None:
         return _hub_problem(status, data, email)
@@ -239,8 +241,10 @@ def send(body: dict, resolver: Callable[[str], list[dict]], http: "Http | None" 
         if targets is None:
             _r, _m, targets, _e = _targets(http, key, mode)
             targets = targets or []
-        taken = {str(t.get("account_name") or "").casefold(): t for t in (data or {}).get("taken") or []
-                 if isinstance(t, dict)}
+        listed = [t for t in (data or {}).get("taken") or [] if isinstance(t, dict)]
+        if not listed and (data or {}).get("account_name"):          # an older reply: only the first account
+            listed = [{"account_name": data["account_name"], "now_at": data.get("now_at")}]
+        taken = {str(t.get("account_name") or "").casefold(): t for t in listed}
         for r in pending:
             hit = taken.get(r["row"]["account_name"].casefold())
             if hit is None:
@@ -248,9 +252,14 @@ def send(body: dict, resolver: Callable[[str], list[dict]], http: "Http | None" 
             now_at = str(hit.get("now_at") or "")
             holder = _holder_email(now_at, targets)
             r.update(state="taken", now_at=now_at, from_email=holder)
+        before = len(pending)
         pending = [r for r in pending if r.get("state") != "taken"]
-        if not pending or attempt == 2:
+        if not pending:
             break
+        if attempt == 2 or len(pending) == before:
+            # Refused again (a race), or the reply named none of our rows: say so, never «Assigned 0» as a success.
+            return 200, {"ok": False, "reason": "taken_race", "message": TAKEN_RACE, "results": results,
+                         "assigned": sent, "changed": [target] if sent else []}
     return 200, {"ok": True, "results": results, "assigned": sent, "user_email": target,
                  "changed": [target] if sent else []}
 

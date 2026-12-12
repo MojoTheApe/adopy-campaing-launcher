@@ -39,6 +39,7 @@ class FakeHub:
         self.disabled = {GONE}
         self.watch = {LEAD: [X, Y, GONE]}
         self.active = {"ACC1": X, "ACCZ": Z}       # account → holder
+        self.removed = {"OLD1": X}                 # soft-removed rows the hub still lists (removed_at set)
         self.calls: list[tuple] = []
         self.down = False
 
@@ -85,7 +86,9 @@ class FakeHub:
                 return 403, {}, {"error": "not_on_your_list"}
             return 200, {}, {"user_email": who, "name": NAMES.get(who), "accounts": [
                 {"account_name": a, "country": "Germany", "removed_at": None}
-                for a, h in sorted(self.active.items()) if h == who]}
+                for a, h in sorted(self.active.items()) if h == who] + [
+                {"account_name": a, "country": "Germany", "removed_at": "2026-12-01T00:00:00Z"}
+                for a, h in sorted(self.removed.items()) if h == who]}
         if u.path == "/api/assignments" and method == "POST":
             who = data["user_email"]
             if not self.can(actor, role, who):
@@ -201,6 +204,9 @@ def test_owner_key_machine_keeps_the_aclr2900_block_and_routes(monkeypatch):
     from src.web import app as web
 
     paths = {r.path for r in web.app.routes}
+    tpl = (ROOT_DIR / "src" / "web" / "templates" / "_account_map.html").read_text(encoding="utf-8")
+    assert '{% if user_assign_enabled is defined and user_assign_enabled() %}{% include "_user_assign.html" %}{% endif %}' in tpl
+    assert '{% if user_assign_enabled is defined and not user_assign_enabled() %}{% include "_user_assign_local.html" %}' in tpl
     for p in ("/api/user-assign/send", "/api/user-assign/remove", "/api/user-assign/accounts",
               "/api/lead-assign/state", "/api/lead-assign/accounts", "/api/lead-assign/{action}"):
         assert p in paths
@@ -347,7 +353,10 @@ def test_app_routes_proxy_to_the_module(monkeypatch):
             return self._d
 
     def run(coro):
-        res = asyncio.run(coro)
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(1) as pool:                        # a browser test may own this thread's loop
+            res = pool.submit(asyncio.run, coro).result()
         return res.status_code, json.loads(res.body)
 
     assert run(web.api_lead_assign_state())[1]["role"] == "team_lead"
@@ -383,7 +392,7 @@ def _block_html() -> str:
     return env.get_template("_lead_assign.html").render()
 
 
-def _open(browser, hub, width=1280):
+def _open(browser, hub, width=1280, abort=()):
     page_html = ("<!doctype html><html><head><meta charset='utf-8'>"
                  "<meta name='viewport' content='width=device-width, initial-scale=1'></head><body>"
                  + _block_html() +
@@ -401,6 +410,8 @@ def _open(browser, hub, width=1280):
         seen.append((r.request.method, u.path, r.request.post_data))
         if u.path == "/":
             return r.fulfill(body=page_html, content_type="text/html")
+        if u.path in abort:
+            return r.abort()
         if u.path == "/static/lead_assign.js":
             return r.fulfill(path=str(ROOT_DIR / "src" / "web" / "static" / "lead_assign.js"),
                              content_type="application/javascript")
@@ -549,5 +560,163 @@ def test_page_fits_desktop_and_phone(browser, monkeypatch, width, tmp_path):
         assert over <= 0, f"horizontal overflow {over}px at {width}"
         p.locator("#la-root").screenshot(path=str(tmp_path / f"lead-assign-{width}.png"))
         assert errors == []
+    finally:
+        ctx.close()
+
+
+def test_page_owner_key_open_without_country_lists_anyone_and_transfers_once(browser, monkeypatch):
+    """The admin table's «Открыть» on an owner-key machine: any person, «To…» lists everyone else, one T9 call."""
+    monkeypatch.setenv("ACL_HUB_OWNER_KEY", OWNER_KEY)
+    hub = FakeHub()
+    ctx, p, errors, _seen = _open(browser, hub)
+    try:
+        p.locator("#la-root").wait_for()
+        assert p.locator("#la-title").text_content() == "Accounts of a person"
+        _assign_open(p, {"buyer_email": Z})
+        row = p.locator("[data-la-account='ACCZ']")
+        row.wait_for()
+        row.locator("[data-la-transfer]").click()
+        opts = row.locator("[data-la-move-to] option").evaluate_all("os => os.map(o => o.value)")
+        assert set(opts) == {"", LEAD, X, Y, ADMIN}
+        row.locator("[data-la-move-to]").select_option(X)
+        p.wait_for_function("document.getElementById('la-msg').textContent.indexOf('Moved ACCZ') === 0")
+        assert [c[1] for c in hub.writes()] == ["/api/assignments/transfer"] and hub.active["ACCZ"] == X
+        assert _events(p, "acl:assignments-changed") == [{"buyer_emails": [Z, X]}]
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+def test_page_transfer_409_moved_stays_on_the_account_row(browser, monkeypatch):
+    hub = as_user(monkeypatch, LEAD)
+    ctx, p, errors, _seen = _open(browser, hub)
+    try:
+        p.locator("#la-root").wait_for()
+        _assign_open(p, {"buyer_email": X})
+        row = p.locator("[data-la-account='ACC1']")
+        row.wait_for()
+        hub.active["ACC1"] = Z                                   # another lead moved it meanwhile
+        row.locator("[data-la-transfer]").click()
+        row.locator("[data-la-move-to]").select_option(Y)
+        p.wait_for_function("document.querySelector(\"[data-la-account='ACC1'] .la-err\")")
+        assert row.locator(".la-err").text_content() == "ACC1: already moved to another buyer."
+        assert row.locator("button, select").count() == 0          # the row stays, without actions
+        assert _events(p, "acl:assignments-changed") == []
+        assert [c[1] for c in hub.writes()] == ["/api/assignments/transfer"] and hub.active["ACC1"] == Z
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+def test_accounts_list_only_active_rows(monkeypatch):
+    hub = as_user(monkeypatch, LEAD)
+    status, d = la.read_accounts(X, http=hub)
+    assert [a["account_name"] for a in d["accounts"]] == ["ACC1"]        # OLD1 has removed_at
+
+
+class RefusingHub(FakeHub):
+    """Answers every assign with 409 taken naming nothing the request sent (a reply the module cannot place)."""
+
+    def __call__(self, method, url, headers, body):
+        if method == "POST" and urlparse(url).path == "/api/assignments":
+            self.calls.append((method, "/api/assignments", json.loads(body)))
+            return 409, {}, {"error": "taken", "taken": []}
+        return super().__call__(method, url, headers, body)
+
+
+def test_unplaceable_409_is_not_a_quiet_success(monkeypatch):
+    monkeypatch.setattr(la.user_accounts, "load_key", lambda: key_for(LEAD))
+    hub = RefusingHub()
+    status, d = la.send({"target": Y, "text": "ACC2"}, resolver, http=hub)
+    assert d["ok"] is False and d["reason"] == "taken_race" and d["changed"] == []
+    assert len(hub.writes()) == 1                                  # nothing to learn from it: no second call
+
+
+def test_old_taken_reply_without_a_list_still_marks_the_row(monkeypatch):
+    class OldHub(FakeHub):
+        def __call__(self, method, url, headers, body):
+            status, h, data = super().__call__(method, url, headers, body)
+            if status == 409 and data.get("error") == "taken":
+                data = {k: v for k, v in data.items() if k != "taken"}
+            return status, h, data
+
+    monkeypatch.setattr(la.user_accounts, "load_key", lambda: key_for(LEAD))
+    hub = OldHub()
+    status, d = la.send({"target": Y, "text": "ACC1\nACC2"}, resolver, http=hub)
+    rows = {r["account_name"]: r for r in d["results"]}
+    assert rows["ACC1"]["state"] == "taken" and rows["ACC1"]["from_email"] == X and d["assigned"] == ["ACC2"]
+
+
+def test_admin_user_key_works_on_a_hub_without_lead_lists(monkeypatch):
+    class NoWatchHub(FakeHub):
+        def __call__(self, method, url, headers, body):
+            if urlparse(url).path == "/v1/my-watch":
+                self.calls.append((method, "/v1/my-watch", None))
+                return 404, {}, {"error": "not found"}
+            return super().__call__(method, url, headers, body)
+
+    monkeypatch.setattr(la.user_accounts, "load_key", lambda: key_for(ADMIN))
+    status, d = la.read_state(http=NoWatchHub())
+    assert d["ok"] and d["role"] == "admin"
+
+
+def test_owner_key_refused_says_so(monkeypatch):
+    monkeypatch.setenv("ACL_HUB_OWNER_KEY", "wrong_" + "k" * 20)
+    status, d = la.read_state(http=FakeHub())
+    assert d["reason"] == "signed_out" and d["message"] == la.OWNER_REFUSED
+
+
+def test_app_route_bug_is_logged_500_not_bare(monkeypatch, caplog):
+    import asyncio
+
+    from src.web import app as web
+
+    monkeypatch.setattr(la.user_accounts, "load_key", lambda: key_for(LEAD))
+
+    def boom(*a, **k):
+        raise KeyError("row")
+
+    monkeypatch.setattr(la, "send", boom)
+
+    class Body:
+        async def json(self):
+            return {"target": Y, "text": "ACC2"}
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(1) as pool:                            # a browser test may own this thread's loop
+        res = pool.submit(asyncio.run, web.api_lead_assign_write("send", Body())).result()
+    assert res.status_code == 500 and json.loads(res.body)["reason"] == "internal"
+    assert "ACL-3251: lead assign send failed" in caplog.text
+
+
+def test_page_assign_open_when_the_hub_is_down_says_why(browser, monkeypatch):
+    hub = as_user(monkeypatch, LEAD)
+    hub.down = True
+    ctx, p, errors, _seen = _open(browser, hub)
+    try:
+        p.wait_for_function("window.__aclLeadAssign && window.__aclLeadAssign.state.loaded")
+        assert p.locator("#la-root").is_hidden()
+        _assign_open(p, {"buyer_email": X, "country": "DE"})
+        p.wait_for_function("!document.getElementById('la-root').hidden")
+        assert p.locator("#la-msg").text_content() == la.HUB_DOWN
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+def test_page_dashboard_not_answering_shows_a_message_and_frees_the_button(browser, monkeypatch):
+    hub = as_user(monkeypatch, LEAD)
+    ctx, p, errors, _seen = _open(browser, hub, abort=("/api/lead-assign/remove",))
+    try:
+        p.locator("#la-root").wait_for()
+        _assign_open(p, {"buyer_email": X})
+        row = p.locator("[data-la-account='ACC1']")
+        row.wait_for()
+        row.locator("[data-la-remove]").click()
+        p.wait_for_function("document.querySelector(\"[data-la-account='ACC1'] .la-err\")")
+        assert row.locator(".la-err").text_content() == "Could not reach this dashboard."
+        assert row.locator("[data-la-remove]").is_enabled()
+        assert hub.active["ACC1"] == X and _events(p, "acl:assignments-changed") == [] and errors == []
     finally:
         ctx.close()

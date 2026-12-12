@@ -29,10 +29,15 @@
   function fire(name, detail) {
     try { document.dispatchEvent(new CustomEvent(name, { detail: detail })); } catch (e) { /* old engine */ }
   }
+  /* Never throws: a dashboard that does not answer is an ordinary {ok:false} with a message, so every caller shows
+     it and re-enables its button through the same path. */
   async function call(method, url, body) {
     var opt = { method: method, credentials: 'same-origin', headers: {} };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-    var r = await fetch(url, opt), d = null;
+    var r, d = null;
+    try { r = await fetch(url, opt); } catch (e) {
+      return { status: 0, data: { ok: false, reason: 'dashboard', message: 'Could not reach this dashboard.' } };
+    }
     try { d = await r.json(); } catch (e) { /* not JSON */ }
     return { status: r.status, data: d || { ok: false, message: 'Unexpected answer (HTTP ' + r.status + ').' } };
   }
@@ -45,9 +50,9 @@
     if (list.length) fire('acl:assignments-changed', { buyer_emails: list });
   }
   /* The hub refused a person who is not (any more) on the lead's list: say so, let T8 re-read, re-read ours once. */
-  function offList(d, email) {
+  function offList(d, email, also) {
     msg(d.message || ((email || 'This buyer') + ' is no longer on your list.'), true);
-    fire('acl:not-on-your-list', { buyer_email: email || '' });
+    fire('acl:not-on-your-list', { buyer_email: email || '', buyer_emails: [email].concat(also || []).filter(Boolean) });
     readState(true);
   }
 
@@ -82,9 +87,9 @@
           }).join('') + '</select>' : '';
         return '<div class="la-row" data-la-account="' + esc(a.account_name) + '"><span class="la-name">'
           + esc(a.account_name) + (a.country ? ' <small>' + esc(a.country) + '</small>' : '') + '</span>'
-          + (moveTo.length ? '<button type="button" class="amap-btn" data-la-transfer="' + esc(a.account_name) + '">Передать…</button>' : '')
-          + pick
-          + '<button type="button" class="amap-btn danger" data-la-remove="' + esc(a.account_name) + '">Remove</button>'
+          + (moveTo.length && !a.gone ? '<button type="button" class="amap-btn" data-la-transfer="' + esc(a.account_name) + '">Передать…</button>' : '')
+          + (a.gone ? '' : pick)
+          + (a.gone ? '' : '<button type="button" class="amap-btn danger" data-la-remove="' + esc(a.account_name) + '">Remove</button>')
           + (a.error ? '<span class="la-err">' + esc(a.error) + '</span>' : '') + '</div>';
       }).join('');
   }
@@ -123,19 +128,18 @@
 
   /* One read of the person list. `quiet` keeps the current message (used after a not_on_your_list). */
   async function readState(quiet) {
-    var res;
-    try { res = await call('GET', '/api/lead-assign/state'); }
-    catch (e) { res = { status: 0, data: { ok: false, message: 'Could not reach this dashboard.' } }; }
+    var res = await call('GET', '/api/lead-assign/state');
     var d = res.data, root = $('la-root');
     S.loaded = true;
+    S.failed = !d.ok && res.status !== 403 && d.reason !== 'signed_out';
     if (res.status === 403 || d.role === 'buyer') {
       if (root && root.parentNode) root.parentNode.removeChild(root);
       return;
     }
     if (!d.ok) {
-      if (d.reason === 'signed_out' && !S.role) return;     // never signed in here: stay hidden
+      if (d.reason === 'signed_out' && !S.role) return d;   // never signed in here: stay hidden
       if (!quiet) msg(d.message || 'Could not read the list.', true);
-      return;
+      return d;
     }
     S.role = d.role; S.me = d.me || ''; S.targets = d.targets || [];
     if (root) root.hidden = false;
@@ -144,6 +148,7 @@
     if (note) note.textContent = d.role === 'team_lead' ? 'you and ' + Math.max(0, S.targets.length - 1) + ' on your list'
       : 'anyone in the company';
     drawTargets(); drawAccounts();
+    return d;
   }
 
   async function sendLines() {
@@ -161,20 +166,19 @@
       if (d.reason === 'not_on_your_list') { offList(d, who); return; }
       if (!d.ok) { msg(d.message || 'Could not assign.', true); return; }
       var taken = (d.results || []).filter(function (r) { return r.state === 'taken'; }).length;
-      msg('Assigned ' + (d.assigned || []).length + ' to ' + nameOf(who) + '.'
-        + (taken ? ' ' + taken + ' already at another person — see the rows.' : ''), !!taken && !(d.assigned || []).length);
+      var n = (d.assigned || []).length;
+      msg('Assigned ' + n + ' to ' + nameOf(who) + '.'
+        + (taken ? ' ' + taken + ' already at another person — see the rows.' : ''), !n);
       changed(d.changed);
       if ((d.assigned || []).length) readAccounts();
-    } catch (e) {
-      msg('Could not reach this dashboard.', true);
     } finally { if (btn) btn.disabled = false; }
   }
 
   async function transfer(name, from, to, onRow) {
     var res = await call('POST', '/api/lead-assign/transfer', { account_name: name, from_email: from, to_email: to });
     var d = res.data;
-    if (d.reason === 'not_on_your_list') { offList(d, to); return false; }
-    if (!d.ok) { onRow(d.message || 'Could not move the account.'); return false; }
+    if (d.reason === 'not_on_your_list') { offList(d, to, [from]); return false; }
+    if (!d.ok) { onRow(d.message || 'Could not move the account.'); return d.reason === 'moved' ? 'moved' : false; }
     msg('Moved ' + name + ' from ' + nameOf(from) + ' to ' + nameOf(to) + '.');
     changed(d.changed);
     return true;
@@ -211,13 +215,17 @@
       S.busy = true; el.disabled = true;
       try {
         var ok = await transfer(r.account_name, r.from_email, S.target, function (text) { r.error = text; });
-        if (ok) { r.moved = true; r.error = ''; readAccounts(); }
+        if (ok === true) { r.moved = true; r.error = ''; readAccounts(); }
         drawResults(S.results);
       } finally { S.busy = false; }
     }
   }
-  function rowError(name, text) {
-    (S.accounts || []).forEach(function (a) { if (a.account_name === name) a.error = text; });
+  function rowError(name, text, gone) {
+    (S.accounts || []).forEach(function (a) {
+      if (a.account_name !== name) return;
+      if (text !== null) a.error = text;
+      if (gone) { a.gone = true; a.moving = false; }
+    });
     drawAccounts();
   }
 
@@ -229,12 +237,15 @@
       return;
     }
     var name = t.getAttribute && t.getAttribute('data-la-move-to');
-    if (name && t.value) {
+    if (name && t.value && !S.busy) {
       var to = t.value, from = S.target;
       S.busy = true; t.disabled = true;
       try {
         var ok = await transfer(name, from, to, function (text) { rowError(name, text); });
-        if (ok) readAccounts();
+        if (ok === true) readAccounts();
+        // 409 moved: the account already left this person. The row stays with the reason and without buttons
+        // (nothing else changes); the next read of this person drops it.
+        else if (ok === 'moved') rowError(name, null, true);
       } finally { S.busy = false; }
     }
   }
@@ -245,8 +256,14 @@
     var det = (ev && ev.detail) || {};
     var email = String(det.buyer_email || '').trim().toLowerCase();
     if (!email) return;
-    if (!S.loaded || !S.role) await readState();
+    var d = (!S.loaded || !S.role) ? await readState() : null;
     var root = $('la-root');
+    if (root && root.hidden && S.failed) {
+      // The hub or the dashboard did not answer: whoever asked to open us must see why, not a dead click.
+      root.hidden = false; root.open = true;
+      msg((d && d.message) || 'Could not read the list.', true);
+      return;
+    }
     if (!root || root.hidden) return;              // a buyer, or signed out: nothing to open
     S.target = email; S.lock = { email: email, country: String(det.country || '').trim() };
     root.open = true;
@@ -263,7 +280,7 @@
     if (ev.target && ev.target.id === 'la-root' && ev.target.open && S.role) readState(true);
   }, true);
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && S.role) readState(true);
+    if (document.visibilityState === 'visible' && (S.role || S.failed)) readState(true);
   });
 
   window.__aclLeadAssign = { state: S, read: readState };

@@ -5259,14 +5259,17 @@ async def api_lead_assign_write(action: str, request: Request) -> JSONResponse:
     body = await _lead_assign_body(request)
     if body is None:
         return JSONResponse({"ok": False, "reason": "bad_request", "message": "Invalid JSON body"}, status_code=400)
-    if action == "send":
-        status, data = await asyncio.to_thread(lead_assign.send, body, _user_assign_resolve)
-    elif action == "remove":
-        status, data = await asyncio.to_thread(lead_assign.remove, body)
-    elif action == "transfer":
-        status, data = await asyncio.to_thread(lead_assign.transfer, body)
-    else:
+    handlers = {"send": lambda: lead_assign.send(body, _user_assign_resolve),
+                "remove": lambda: lead_assign.remove(body), "transfer": lambda: lead_assign.transfer(body)}
+    if action not in handlers:
         return JSONResponse({"ok": False, "reason": "not_found", "message": "Unknown action"}, status_code=404)
+    try:
+        status, data = await asyncio.to_thread(handlers[action])
+    except Exception:  # noqa: BLE001 - a bug here must be logged and said, not a bare 500
+        logging.getLogger(__name__).exception("ACL-3251: lead assign %s failed", action)
+        return JSONResponse({"ok": False, "reason": "internal",
+                             "message": "Something went wrong on this computer; nothing more was sent."},
+                            status_code=500)
     return JSONResponse(data, status_code=status)
 
 
