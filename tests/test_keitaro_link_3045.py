@@ -102,8 +102,9 @@ def test_endpoints_report_errors_and_stay_closed_outside_dev(config, monkeypatch
     reply = client.post(url, json={"brand": "Ecopetrol", "domain_id": 230})
     assert reply.status_code == 200 and reply.json()["keitaro"]["tracking_url"] == LINK["tracking_url"]
     assert client.post(url, json=[1]).status_code == 400
+    # ACL-3177 (R2): the stored record is enough; LP duplication switched off no longer closes Keitaro
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
-    assert client.post(url, json={"brand": "x", "domain_id": 230}).status_code == 503
+    assert client.post(url, json={"brand": "x", "domain_id": 230}).status_code == 200
 
 
 def test_account_domain_is_remembered_as_a_root_domain(config):
@@ -116,7 +117,8 @@ TEMPLATE = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
 ROW = TEMPLATE[TEMPLATE.index("<div class=\"cb-preflight-row cb-landings\""):TEMPLATE.index("{# Account config row #}")]
 ROW = (ROW.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile")
        .replace("{{ (pf.domain or '') | e }}", "root.example")
-       .replace("{{ '1' if limited_qa_enabled() else '' }}", "1"))
+       .replace("{{ '1' if limited_qa_enabled() else '' }}", "1")
+       .replace("{{ '1' if keitaro_enabled() else '' }}", "1"))
 CSS = "\n".join(line for line in TEMPLATE.splitlines() if line.lstrip().startswith(".cb-lqa"))
 
 
@@ -132,9 +134,9 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         body = {}
         if url.endswith("/api/buyers"):
             body = {"buyers": ["Dan Dicker", "Udi Levin"], "default": "Dan Dicker"}
-        elif url.endswith("/tracking-link"):
+        elif url.endswith("/api/keitaro/tracking-link"):  # ACL-3177: the standalone Keitaro link
             linked.append(json.loads(r.request.post_data))
-            body = {**state["rows"][0], "keitaro": {**LINK, "name": "Campaign name"}}
+            body = {**LINK, "name": "Campaign name", "existing": False, "note": ""}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
             sent.append(json.loads(r.request.post_data))
             state["rows"] = [record]
@@ -164,7 +166,10 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         page.goto("http://acl.test/")
         page.set_content(f"<style>{CSS}</style><div>{ROW}</div>")
         page.add_script_tag(content=(ROOT / "src/web/static/account_limited_qa.js").read_text(encoding="utf-8"))
-        assert not page.locator("[data-keitaro]").is_visible()
+        page.add_script_tag(content=(ROOT / "src/web/static/account_keitaro_link.js").read_text(encoding="utf-8"))
+        # ACL-3177: the Keitaro link is usable before any LP duplication request, in its own closed panel
+        assert page.locator("[data-keitaro]").is_hidden()
+        assert page.get_by_role("button", name="Keitaro link").is_enabled()
         page.get_by_role("button", name="Generate").click()
         page.wait_for_function("document.querySelector('[data-lqa-urls]').value === 'https://lp.example/a'")
         page.wait_for_function("document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'")
@@ -173,16 +178,22 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
         assert sent == [{"source_urls": ["https://lp.example/a"], "target_domain": "root.example",
                          "country": "Chile", "facebook_account": "Demo", "requester_id": "Dan Dicker"}]
-        # повторное открытие читает статус по id: лендинги готовы, появляется блок Keitaro
+        # reopening reads the status by id: the landings are ready and go to the Keitaro link block
         page.click("[data-lqa-close]")
         page.get_by_role("button", name="Generate").click()
-        page.locator("[data-keitaro]").wait_for()
+        page.wait_for_function("document.querySelector('[data-lqa-result]').innerText.startsWith('Done')")
+        page.get_by_role("button", name="Keitaro link").click()
+        page.wait_for_function("document.querySelector('[data-keitaro-urls]').value === 'https://root.example/a'")
+        assert page.locator("[data-keitaro-source]").inner_text() == "From LP duplication request " + RID
         page.wait_for_function("document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
-        assert page.locator("[data-keitaro-brand]").input_value() == "Ecopetrol"
+        page.wait_for_function("document.querySelector('[data-keitaro-brand]').value === 'Ecopetrol'")
         page.fill("[data-keitaro-domain]", "t.example")
         page.click("[data-keitaro-go]")
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert linked == [{"brand": "Ecopetrol", "domain_id": "230"}]
+        # the managers list failed here (no route): the record's requester is the fallback (ACL-3111 B4)
+        assert linked == [{"account": "Demo", "country": "Chile", "landing_urls": ["https://root.example/a"],
+                           "brand": "Ecopetrol", "domain_id": "230", "requester_id": "Dan Dicker",
+                           "source": "generated", "request_id": RID}]
         assert not errors, errors
         browser.close()
 
@@ -204,9 +215,9 @@ def test_generate_panel_smooth_path_acl3073():
         body = {}
         if url.endswith("/api/buyers"):
             body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
-        elif url.endswith("/tracking-link"):
-            state["linked"].append(url)
-            body = {**done, "keitaro": {**LINK, "name": "Campaign name"}}
+        elif url.endswith("/api/keitaro/tracking-link"):  # ACL-3177
+            state["linked"].append(json.loads(r.request.post_data))
+            body = {**LINK, "name": "Campaign name", "existing": False, "note": ""}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
             state["posts"].append(json.loads(r.request.post_data))
             body = {**done, "duplicate_of_existing": True}
@@ -232,6 +243,7 @@ def test_generate_panel_smooth_path_acl3073():
         page.goto("http://acl.test/")
         page.set_content(f"<style>{CSS}</style><div id='builder'></div>")
         page.add_script_tag(content=(ROOT / "src/web/static/account_limited_qa.js").read_text(encoding="utf-8"))
+        page.add_script_tag(content=(ROOT / "src/web/static/account_keitaro_link.js").read_text(encoding="utf-8"))
         # (1) блок появился после загрузки (ленивый билдер): Generate включается по acl:builder-hydrated, один раз
         page.evaluate("(row) => { document.getElementById('builder').innerHTML = row;"
                       " document.dispatchEvent(new Event('acl:builder-hydrated'));"
@@ -241,14 +253,17 @@ def test_generate_panel_smooth_path_acl3073():
         generate.click()
         assert page.locator("[data-lqa]").is_visible()  # один обработчик: панель открылась, а не открылась и закрылась
         # (3) новый запрос упал, старый готов: видны отказ и готовая копия, Keitaro — для старого запроса
-        page.locator("[data-keitaro]").wait_for()
+        page.wait_for_function("document.querySelector('[data-lqa-result]').innerText.includes('Failed')")
         result = page.locator("[data-lqa-result]").inner_text()
         assert "Failed" in result and "https://root.example/a" in result
+        # ACL-3177: the Keitaro link of a hydrated block works too (R5), with the older ready landings (R6)
+        page.get_by_role("button", name="Keitaro link").click()
+        page.wait_for_function("document.querySelector('[data-keitaro-urls]').value === 'https://root.example/a'")
         page.wait_for_function("document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
         page.fill("[data-keitaro-domain]", "t.example")
         page.click("[data-keitaro-go]")
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert state["linked"] == [f"http://acl.test/api/limited-qa/requests/{old}/tracking-link"]
+        assert [(b["source"], b["request_id"]) for b in state["linked"]] == [("generated", old)]
         # (2) повторное нажатие: без ошибки, продолжаем с оригиналом
         page.click("[data-lqa-go]")
         page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent"
@@ -380,6 +395,7 @@ def _panel_page(sync_api, pw, route, scripts=("account_limited_qa.js",), clock_t
     page.route("**/*", route)
     page.goto("http://acl.test/")
     page.set_content(f"<style>{CSS}</style>" + (body if body is not None else f"<div>{ROW}</div>"))
+    page.add_script_tag(content=LISTEN)
     for name in scripts:
         if name.endswith(".js"):
             page.add_script_tag(content=(ROOT / "src/web/static" / name).read_text(encoding="utf-8"))
@@ -470,7 +486,11 @@ def test_newer_running_request_keeps_the_button_waiting_and_failures_are_shown_a
 
 T0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
 EST = {"samples": 3, "low_s": 90, "high_s": 150, "median_s": 119}
-PROD = ("account_landings.js", "lqa_progress.js", "account_limited_qa.js")
+PROD = ("account_landings.js", "lqa_progress.js", "account_limited_qa.js", "account_keitaro_link.js")
+# ACL-3177: the Generate panel only offers ready landings to the Keitaro link block (acl:lqa-ready)
+ANNOUNCED = "(window.__lqaReady || [])"
+LISTEN = ("document.addEventListener('acl:lqa-ready', function (e) {"
+          " (window.__lqaReady = window.__lqaReady || []).push(e.detail.record.request_id); });")
 
 
 def _at(seconds):
@@ -508,6 +528,8 @@ class Panel:
         body = {}
         if url.endswith("/api/buyers"):
             body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+        elif url.endswith("/api/keitaro/tracking-link"):  # ACL-3177
+            body = {**LINK, "name": "Campaign name", "existing": False, "note": ""}
         elif url.endswith("/tracking-link"):
             body = {**self.rows[0], "keitaro": {**LINK, "name": "Campaign name"}}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
@@ -585,7 +607,8 @@ def test_generate_panel_shows_steps_then_result_acl3081():
         page.clock.run_for(6200)
         _settle(page, f"{RESULT}.startsWith('Done')")
         assert _steps_text(page) == ""
-        assert page.locator("[data-keitaro]").is_visible()
+        assert RID in page.evaluate(ANNOUNCED)  # ACL-3177: the ready landings go to the Keitaro link block
+        assert page.locator("[data-keitaro]").is_hidden()  # ... which Generate never opens or hides
         assert page.get_by_role("link", name="https://root.example/a").is_visible()
         assert page.locator("[data-lqa-go]").is_enabled()
         assert not errors, errors
@@ -696,7 +719,7 @@ def test_late_stale_status_does_not_undo_done_acl3081():
         page.wait_for_timeout(100)
         assert page.evaluate(RESULT).startswith("Done")
         assert page.locator("[data-lqa-go]").is_enabled()
-        assert page.locator("[data-keitaro]").is_visible()
+        assert RID in page.evaluate(ANNOUNCED)
         assert _steps_text(page) == ""
         assert not errors, errors
         browser.close()
@@ -778,7 +801,7 @@ def test_generate_works_without_progress_module_acl3081():
         assert fake.count() == 1                    # a plain 15 s rhythm without the module
         page.clock.run_for(200)
         _settle(page, f"{RESULT}.startsWith('Done')")
-        assert page.locator("[data-keitaro]").is_visible() and page.locator("[data-lqa-go]").is_enabled()
+        assert RID in page.evaluate(ANNOUNCED) and page.locator("[data-lqa-go]").is_enabled()
         assert not errors, errors
         browser.close()
 
@@ -792,7 +815,8 @@ def test_generate_survives_a_broken_progress_module_acl3081():
     fake = Panel([_run()])
     with sync_api.sync_playwright() as pw:
         browser, page, errors = _panel_page(sync_api, pw, fake.route, clock_time=T0,
-                                            scripts=("account_landings.js", BROKEN_MODULE, "account_limited_qa.js"))
+                                            scripts=("account_landings.js", BROKEN_MODULE, "account_limited_qa.js",
+                                                     "account_keitaro_link.js"))
         page.get_by_role("button", name="Generate").click()
         _settle(page, f"{RESULT}.startsWith('In progress · root.example · Chile')")
         assert _steps_text(page) == ""
@@ -801,8 +825,11 @@ def test_generate_survives_a_broken_progress_module_acl3081():
         fake.status[RID] = fake.rows[0]
         page.clock.run_for(15100)                   # falls back to 15 s
         _settle(page, f"{RESULT}.startsWith('Done')")
-        assert page.locator("[data-keitaro]").is_visible() and page.locator("[data-lqa-go]").is_enabled()
-        page.wait_for_function("document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
+        assert RID in page.evaluate(ANNOUNCED) and page.locator("[data-lqa-go]").is_enabled()
+        # ACL-3177: a broken progress module touches neither the offer nor the Keitaro link
+        page.get_by_role("button", name="Keitaro link").click()
+        _settle(page, "document.querySelector('[data-keitaro-urls]').value === 'https://root.example/a'")
+        _settle(page, "document.querySelectorAll('[data-keitaro-domains] option').length === 1")  # ACL-3111
         page.fill("[data-keitaro-domain]", "t.example")
         page.click("[data-keitaro-go]")
         _settle(page, "document.querySelector('[data-keitaro-result] a') !== null")
@@ -964,6 +991,6 @@ def test_finished_duplicate_answer_is_not_undone_by_a_late_list_acl3081():
         assert page.evaluate(RESULT).startswith("Done")
         assert fake.count() == 0
         assert page.locator("[data-lqa-go]").is_enabled()
-        assert page.locator("[data-keitaro]").is_visible()
+        assert RID in page.evaluate(ANNOUNCED)
         assert not errors, errors
         browser.close()

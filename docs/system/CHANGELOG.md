@@ -1,5 +1,72 @@
 # System history
 
+## ACL-3205 — Release badge git never asks for a GitHub login — 2026-12-11
+
+Every git call of the dashboard's release badge and Update check now runs with
+`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no `GIT_ASKPASS`/`SSH_ASKPASS` and an empty
+`core.askPass`, the same as the update gate. Once the repository is private, a PC without a
+stored GitHub credential gets a quick failed fetch and the usual "release unknown" badge
+instead of a login window or a hang.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2205).
+
+## ACL-3200 — A copy's number drops on the first edit after a reload too — 2026-12-11
+
+After a page reload, changing a copied campaign's targeting (or another name parameter) left
+"copy N" on the name until something else happened to rename the card first. The Builder now
+remembers each restored copy's name parameters while it lays out the draft, so the first edit
+drops the number at once. This race also made a Builder rail test fail on main CI at random;
+the date in the name was not the cause. New tests pin the page clock and time zone (noon,
+midnight, month and year boundaries) and cover the lazy-country path.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2200).
+
+## ACL-3189 — LP duplication can run against the PROD automation — 2026-12-10
+
+LP duplication (Limited_QA) now has an explicit environment: `ACL_LIMITED_QA_ENV=dev` or `prod`; anything else keeps
+it off. DEV works exactly as before, byte for byte. PROD calls only `https://maragents.cloud/webhook/acm-prod-limited-qa`
+and its `-status` path, sends only the `X-ACM-PROD-Token` header, never follows a redirect, uses `acm-prod:<request ID>`
+as the idempotency key, and reads only its own variables (`ACM_PROD_TOKEN`, optional `ACM_PROD_LIMITED_QA_URL` that
+must equal the fixed URL), so the DEV token never goes to PROD. `ACM_PROD_TOKEN` is DPAPI-protected at rest like the
+other machine secrets, and a token echoed in an automation answer is hidden before it is shown, saved or logged. The
+`requester_id` comes from the machine's PROD Campaign Manager list (`limited_qa_prod_requesters.json`, installed by the
+owner, never in the repo); without a valid list PROD stays off, and an unlisted manager is refused before any call.
+History stays one file: PROD rows are tagged, and a DEV request is never polled, resent or counted as a duplicate in
+PROD. The `DEV` badge shows only in DEV. Release turns nothing on: every machine stays as configured until the
+owner switches it (ACL-3190).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2189).
+
+## ACL-3177 — the Keitaro link no longer depends on LP duplication — 2026-12-10
+
+The account's Landings row has its own "Keitaro link" button. It works whenever Keitaro is configured on this
+machine, whatever state LP duplication (the n8n DEV automation) is in: not configured, unconfirmed, failed or
+unreachable. The landing URLs come from the newest ready LP duplication request of the account, or the buyer
+types 1–10 URLs by hand. A later LP duplication result never replaces typed URLs; a "Use the URLs of …" button
+offers them instead. Pressing again with the same account, country, landings, manager and tracking domain returns
+the link already made instead of a second Keitaro campaign, also after a restart or from a second ACL process;
+"Create a new link" makes another one on purpose. A new link fills the row's Tracking link field only when it is
+empty (Save stays the buyer's); otherwise "Use this link" offers it. An unconfirmed LP duplication now says
+whether the automation did not answer in time or could not be reached, shows the full request ID, and logs the
+error class. The Keitaro routes and LP duplication sends run in their own thread pools.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2177).
+
+## ACL-3167 — Rules tests no longer inherit an earlier app start's trigger subscriptions — 2026-12-10
+
+Tests only, no product change. The dashboard startup subscribes the rules engine to every saved inventory
+snapshot and new workbook for the whole process. On Linux CI a test that started the app earlier in the
+same worker made the ACL-1822 rules page run a real evaluation ("statistics are not available"), so the
+seeded suggestion lost its Apply button. Every test now starts without those subscriptions.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2167).
+
+## ACL-3160 — Hub reports as tables with FTD from BI, /mtd and /alltime — 2026-12-10
+
+The hub's morning digest now goes at 09:20 Israel time (was 07:00) as a monospace table: each operator (who launched) with the buyers whose accounts they launched on nested underneath, each with campaigns, ok, failed and FTD, and a total row. The buyer of an account is its BI owner (`CM_ID`); the operator row is the sum of its buyers. Jobs, active hours and problem runs fold into an expandable «Подробнее» under the table. FTD are BI deposits on the campaigns the manager launched through ACM, matched by account and ad set. Deposits without an ad set count by account and are marked `*`.
+
+BI usually loads yesterday only in the evening. In that case the digest shows FTD for the last day BI has loaded, with its date. When yesterday loads, one short «💰 FTD · <day>» table follows, never more than once a day. The hub waits up to 7 days for a day, for example over a weekend. If BI never loads it, the bot says so once. If BI can't be read, the digest still goes and says `FTD: unavailable`. The digest has no month total.
+
+/today and /yesterday use the same table. The new menu commands /mtd (month to date) and /alltime show it with FTD; /alltime says from which date BI data exists in the hub. The hub sets the bot's command menu itself, with every command the bot answers. The owner can send a test copy of the digest now with `POST /api/digest-preview`.
+
+BI data arrives by push: `scripts/acl_hub_bi_push.py` (or n8n with the same SQL) reads BI read-only and POSTs FTD counts to the new `POST /v1/bi-ftd` (secret `BI_PUSH_KEY`). The window goes as several small pushes that fit the D1 limits of any Workers plan. The hub keeps no BI credentials. The new D1 migration is `0010_bi_ftd`.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2160).
+
 ## ACL-3138 — Repository names live in one place — 2026-12-10
 
 No visible change for installs. The GitHub repository names (source, releases, team library) now come from one
