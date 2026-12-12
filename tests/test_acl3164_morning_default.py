@@ -63,3 +63,17 @@ def test_gsheet_rows_are_asked_for_without_a_cm_filter(monkeypatch):
 def test_the_header_says_the_cm_is_not_set():
     md = morning_markdown.render_morning_report_md({"date": "2026-12-12", "my_cm": "", "countries": []})
     assert "- **CM:** not set" in md
+
+
+@pytest.mark.parametrize("my_cm, env, warned", [(None, None, True), ("  ", None, True),
+                                                 ("Alex Alpha", None, False), (None, "Blake Bravo", False)])
+def test_the_not_set_warning_appears_only_without_a_cm(monkeypatch, my_cm, env, warned):
+    """Review T2: the changelog promises this warning when no CM is set, and only then."""
+    if env is None:
+        monkeypatch.delenv("MY_CM_NAME", raising=False)
+    else:
+        monkeypatch.setenv("MY_CM_NAME", env)
+    monkeypatch.setattr(morning_service, "build_morning_report", lambda *a, **k: {"countries": []})
+    _report, _df, warnings = morning_service.load_morning_report(my_cm=my_cm, enriched_df=DF, skip_gsheet=True)
+    hits = [w for w in warnings if w.startswith("Your CM name is not set")]
+    assert len(hits) == (1 if warned else 0)

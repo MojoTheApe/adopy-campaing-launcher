@@ -6,11 +6,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-
-from tests.conftest import GENERIC_CM_NAMES, write_cm_map
-
-# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
-pytestmark = pytest.mark.usefixtures("generic_cm_map")
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +15,10 @@ from src.keitaro import client as keitaro  # noqa: E402
 from src.web import account_landings  # noqa: E402
 from src.web import app as web_app  # noqa: E402
 from src.web import limited_qa  # noqa: E402
+from tests.conftest import GENERIC_CM_NAMES, write_cm_map  # noqa: E402
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 
 RID = str(uuid.uuid4())
 LINK = {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "AbCd1234",

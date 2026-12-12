@@ -6,6 +6,8 @@ import json
 import socket
 import uuid
 
+from pathlib import Path
+
 import pytest
 import requests
 from fastapi.testclient import TestClient
@@ -190,6 +192,23 @@ def test_unsaved_link_of_other_manager_is_refused(config, calls):
     saved = _client().post(url, json={"brand": "Ecopetrol", "domain_id": 230, "requester_id": "1005"})
     assert saved.status_code == 200 and saved.json()["keitaro"]["name"] == "Unsaved"
     assert made == [] and RID not in limited_qa._KEITARO_UNSAVED
+
+
+@pytest.mark.parametrize("with_map", [True, False])
+def test_unsaved_link_of_another_manager_without_a_stored_name_is_named_from_the_map(config, calls, with_map):
+    """Review T1 (§7a.3): with no stored ``manager`` the message names the map name, else the code."""
+    from config import paths
+
+    made, _raw = calls
+    _record()
+    if not with_map:
+        Path(paths.get_bi_cm_map_path()).unlink()
+    limited_qa._KEITARO_UNSAVED[RID] = {**LINK, "name": "Unsaved", "requester_id": "1005"}
+    with pytest.raises(keitaro.ValidationError, match="already created") as raised:
+        limited_qa.create_tracking_link(RID, "Ecopetrol", "230", "1101")
+    expected = GENERIC_CM_NAMES["1005"] if with_map else "1005"
+    assert f"for {expected}. Choose {expected} to save it." in str(raised.value)
+    assert made == []
 
 
 def test_unsaved_link_without_requester_belongs_to_the_record(config, calls):
