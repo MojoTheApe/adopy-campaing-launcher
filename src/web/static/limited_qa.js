@@ -171,7 +171,7 @@
       return '<article class="request" data-id="' + esc(row.request_id) + '">' +
         '<div class="request-head"><span class="badge ' + esc(row.status) + '">' + esc(statusLabel(row.status)) + '</span>' + jira + '</div>' +
         (withProgress && isActive(row) ? '<div class="request-progress" data-progress="' + esc(row.request_id) + '" hidden></div>' : '') +
-        '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_id ? ' · ' + esc(row.requester_id) : '') + '</small>' +
+        '<small>' + esc((row.source_urls || []).length) + ' LP(s) → ' + esc(row.target_domain) + ' · ' + esc(row.country) + (row.requester_name || row.requester_id ? ' · ' + esc(row.requester_name || row.requester_id) : '') + '</small>' +
         tracking + output + err + retry + '</article>';
     }).join('');
     if (withProgress) { paintProgress(); linkUnpainted(); syncTick(); }

@@ -289,7 +289,7 @@
       autoUrls = (rec.result_urls || []).join('\n');
       ktUrls.value = autoUrls;
       setHint();
-      loadManagers(rec.request_id, rec.requester_id);
+      loadManagers(rec.request_id, rec.requester_name || rec.requester_id);  // ACL-3189 (R6)
       if (managersSettled && !domainsFor) loadDomains(ktCode());  // a failed list load is asked again
       if (rec.keitaro && text(rec.keitaro.tracking_url)) {
         showRecordLink(rec);
@@ -352,7 +352,7 @@
       kt.hidden = false;
       setHint();
       readAsset();
-      if (record && !managersFor) loadManagers(record.request_id, record.requester_id);
+      if (record && !managersFor) loadManagers(record.request_id, record.requester_name || record.requester_id);  // ACL-3189 (R6)
       if (managersSettled && !domainsFor) loadDomains(ktCode());
       // The managers are asked once the source is known: a ready request's requester, or typed URLs.
       readRecords().then(function () {

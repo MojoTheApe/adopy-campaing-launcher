@@ -19814,11 +19814,15 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
      номер не снимает; у своего имени key не меняется от параметров). Параметр поменяли - номер
      снимается, если новое имя ни с кем в форме не совпадает (иначе это снова двойник и номер нужен)
      и если под этим именем карточка ещё не уходила в Publish (ACL-3131: там её квитанция). Пока
-     черновик раскладывается, номер не трогается. JS-свойство `_cbNumKey` не сохраняется. */
+     черновик раскладывается, номер не трогается. JS-свойство `_cbNumKey` не сохраняется.
+     ACL-3200: пока черновик раскладывается, key только запоминается, без сверки. Последний вызов
+     идёт из writeSlot, когда все поля на месте, и оставляет key сохранённой копии. Раньше здесь
+     был null: после перезагрузки первая правка параметра сама становилась точкой отсчёта, и номер
+     не снимался, если до неё ничто не позвало cbUpdateName (гонка с синхронизацией черновиков). */
   function cbCopyNumberFollows(slot, form, key, own) {
     var cn = cbCopyN(slot);
     if (!cn) { slot._cbNumKey = null; return; }
-    if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = null; return; }
+    if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = { n: cn, key: key }; return; }
     if (!slot._cbNumKey || slot._cbNumKey.n !== cn) { slot._cbNumKey = { n: cn, key: key }; return; }
     if (slot._cbNumKey.key === key) return;
     var sent = typeof cbSentAs === 'function' ? cbSentAs(slot) : String((slot.querySelector('.cb-sent-as') || {}).value || '').trim();
