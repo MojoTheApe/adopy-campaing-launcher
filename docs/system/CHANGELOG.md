@@ -1,5 +1,69 @@
 # System history
 
+## ACL-3247 — Hub: atomic account transfer and no double assignment — 2026-12-12
+
+New `POST /api/assignments/transfer {account_name, from_email, to_email}` for admins and team
+leads (a lead needs both buyers on his list). One D1 batch copies the row to the new buyer and
+soft-removes it at the old one, both only while the account is still active there. If another
+transfer was faster, nothing is written and the reply is `409 moved` with the current holder.
+`POST /api/assignments` now refuses an account that is active at another user, for admins too:
+`409 taken`, with the holder's name only when the caller may manage that buyer.
+Not deployed: hub deploy is an owner step.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2247).
+
+## ACL-3218 — Review browser tests wait for the job instead of sleeping — 2026-12-11
+
+Six ACL-2353 review browser tests slept a fixed time after Confirm or Retry and then
+checked the posted job, but the job is posted only after the window closes (after the
+connection preparation), so a slow CI runner could see no job yet. They now wait for
+the job's answer, the fake's state or the queue line it produces; three more tests, the
+review-settle helper and the card-fill helpers (which now wait for the card check) lost
+their fixed sleeps the same way. An edit made right after Confirm is now made while the
+job is provably still waiting. Every fixed test also
+runs on a 4× slowed CPU, and the blocker test has a variant that answers the
+preparation only after the window has closed. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2218).
+
+## ACL-3047 — Two-file pairs publish with a note — 2026-12-11
+
+A main file that is not 1:1 / 4:5, a Stories / Reels file that is not 9:16 / 1:1, or a pair whose size cannot be
+read no longer blocks: the pair publishes and the ad gets a note (Check plan row `vertical_ratio` is a warning).
+With Advantage+ placements, or Manual placements of only one group (only Feed or only Stories / Reels), the file
+that has no placement is dropped with a note on that ad and the ad publishes as a one-file ad; with only Stories /
+Reels placements the Stories / Reels file runs as the only file. An image paired with a video stays an error when
+both files are used. The Check plan page uses the file that is really sent, so the page and server agree.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2047).
+
+## ACL-3162 — BI manager map leaves the repo and the installer — 2026-12-10
+
+The BI manager map (CM code -> name) now lives only in the machine ACL folder. The repo
+keeps a generic `config/bi_cm_map.example.json`, the installer no longer ships the map,
+and a test keeps real maps out of tracked config. Existing installs copy their map once
+from an older version folder, the old checkout file or git history; new computers get it
+from `BI_CM_<code>` rows of the team connection file, which never wipe a good map. A
+missing or broken map works like an empty one, and Connections shows the manager count.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2162).
+
+## ACL-3098 — Web mode, part 1: gateway with Cloudflare Access, one ACL per employee, shared profile slots — 2026-12-10
+
+New `serve_gateway.py` runs Campaign Manager as a web application on one shared PC, behind Cloudflare
+Tunnel and Access. It listens on `127.0.0.1:9400` only and trusts nothing but the signed Access JWT
+(RS256 against the team keys, issuer, audience, expiry and the email domain): no JWT gets 401, a bad one
+403, unavailable keys 503; identity headers are ignored and stripped. ACL Hub verifies the same JWT on
+`POST /v1/session {cf_access_jwt}` and returns the employee's key, so each employee sees only their Hub
+assignments. Every employee gets their own ACL process with its own settings folder
+(`%LOCALAPPDATA%\ACL-Web\users\<hash>`), port and per-start secret; the gateway never uses the owner's
+`%LOCALAPPDATA%\ACL`, 8765 or 9090–9109. One machine-wide coordinator on `127.0.0.1:9450` decides how
+many Multilogin profiles run at once, with a fair queue across employees and a configurable server ceiling;
+a crashed process frees its slots, and the employee processes stop together with the gateway. Finished
+profiles close after 15 idle minutes (windows left for review or with a problem after 60); memory pressure
+closes the coldest finished profile first and never a review, problem or held window. If the coordinator
+cannot start, the gateway does not start either. The gateway logs to `<web-root>\gateway\logs\gateway.log`
+and each employee process to `logs\workspace.log` in its own folder (no tokens in either). Without the web-mode settings the desktop app
+behaves exactly as before. Autostart: `packaging\windows\acl_web_task.ps1`; setup notes in
+`deploy/acl-web/README.md`. Admin routes and the owner rollout are separate tasks (ACL-3183, ACL-3168).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2098).
+
 ## ACL-3242 — Hub: team lead role and per-lead buyer lists — 2026-12-12
 
 The hub gets a third role, `team_lead`, and a personal list of watched buyers per lead
