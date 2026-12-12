@@ -314,10 +314,10 @@
         "level": "adset",
         "sel": "[name$=\"_language\"]"
       },
-      "hint": "Meta found no exact match for the language: pick it from the list or clear the field",
+      "hint": "Meta has no match for the language: the ad set runs without it; pick the language from the list to restrict the audience",
       "id": "language_resolves",
       "label": "Language found in Meta targeting",
-      "severity": "error",
+      "severity": "warning",
       "side": "server",
       "topic": "audience",
       "unit": "campaign"

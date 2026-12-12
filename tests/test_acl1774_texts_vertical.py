@@ -620,14 +620,16 @@ def test_equal_bodies_keep_different_library_headlines_for_the_api(enrich_texts)
     assert [v["body"] for v in ad.text_variants] == ["Texto  uno línea\ndos"]
 
 
-def test_a_sparse_fifth_text_error_keeps_its_actual_field_number(enrich_texts):
+def test_a_sparse_fifth_text_warning_keeps_its_actual_field_number(enrich_texts):
     from src.web import app as web
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
     fields = _fields(camp_0_ad_0_copy="Text6", camp_0_ad_0_copy5="Gone")
     country, account, slots = web._parse_build_upload_form(fields)
     [draft] = slots_to_campaign_drafts(slots, account_label=account, country=country)
     enriched = enrich_texts(draft.ad_sets[0].ads[0])
-    assert any(e.startswith("Primary text 5 'Gone'") for e in enriched.errors), enriched.errors
+    # ACL-3048: a missing text 2-5 is skipped with a warning (was an error); the field number stays right.
+    assert any("primary text 5 'Gone' is not in the text library" in w for w in enriched.warnings), enriched.warnings
+    assert not [e for e in enriched.errors if "Gone" in e], enriched.errors
 
 
 def test_reused_pair_cannot_pass_readback_without_its_media_labels(tmp_path):
