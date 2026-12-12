@@ -1,5 +1,67 @@
 # System history
 
+## ACL-3225 — A second tracking link for the same account in another country — 2026-12-12
+
+One account can now have its own landing pages and Keitaro tracking link in each country. A finished or
+running LP duplication request in one country no longer blocks or replaces the Generate and Keitaro blocks of
+the account in another country: each country block shows only its own request and link, and lists the other
+countries' links read-only. Save keeps the tracking link for the country of the block; the account's earlier
+link still works for countries without their own and is marked "shared by countries". The upload workbook,
+the plan check and publishing use the link of each campaign's country. When Keitaro refuses "Create a new
+link" because the campaign name is already used, ACL says so clearly and keeps the existing link.
+If the per-country links of an account in the account map cannot be read, or name one country twice with different links, the builder says so on the block and uses the account link; nothing overwrites that cell until it is fixed.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2225).
+
+## ACL-3211 — Launchers and installers never ask for a GitHub login when fetching — 2026-12-11
+
+The update fetch in `start_dashboard.bat` / `start_dashboard.sh`, the fetch in
+`enable_stable_updates.bat` and the release fetch that updates an existing Mac install in
+`Install ACL.command` now run with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no inherited
+askpass, an empty `core.askPass` and ssh in `BatchMode` (an own `GIT_SSH_COMMAND` or
+`core.sshCommand` is kept; a bare `GIT_SSH` such as plink is left alone), the same as the update
+gate and the release badge (ACL-3205). Once the repository is private, a PC without a stored
+GitHub login gets a plain "could not reach GitHub" and the dashboard starts on the current
+version, instead of a login window or a hang. A fresh Mac install may still ask to sign in for
+its first download, as before. A machine on the previous release still updates to this one:
+the update replaces `start_dashboard.bat` while it runs and cmd goes on reading at the old byte
+offset, so every byte up to the points where it goes on stays where it was in the last release
+(the `.sh` fetch moved to `scripts/acl_launcher_git_fetch.sh` for the same reason). A test compares
+those offsets with the last release tag and runs the released launcher through a real update to
+this branch.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2211).
+
+## ACL-3204 — LP duplication in DEV no longer follows redirects — 2026-12-11
+
+The DEV client of LP duplication (Limited_QA) now refuses HTTP redirects exactly as the PROD client does
+(ACL-3189). Before, a redirect from the DEV automation was followed, and the HTTP library sent the DEV token
+header to whatever host the redirect named. Now a redirect on submit keeps the request as `unknown` ("answered
+with a redirect; it may or may not have the request. Retry uses the same request ID."), and a redirect on a
+status read answers "redirect, which is not followed". Normal DEV requests and answers are unchanged byte for
+byte.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2204).
+
+## ACL-3102 — LP duplication shows a landing as ready only when it opens — 2026-12-11
+
+When the automation reports landing pages as created, ACL now checks that each page really opens before it
+shows the request as done. The Generate panel and the LP duplication page say "Done · page opens (HTTP 200)",
+or what is wrong: the page is not reachable yet (with the HTTP code, re-checked every 30 s for 30 minutes),
+it redirects to another site, visitors still get an old cached error from the CDN, or the page could not be
+checked. After 30 minutes a "Check again" button checks it on request. The check never puts an error page
+into the CDN cache and only requests pages on the account's own domain. The Keitaro tracking link can still be
+created; while the page does not open, the button reads "Create tracking link anyway" and shows why.
+A request sent to the other automation (DEV or PROD) is not checked and shows no page check, so it never stays at "checking". "Check again" can be pressed once the last check is 30 s old, and its answer appears under the button, not in place of the Generate message or the form error.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2102).
+
+## ACL-3097 — Six Linux CI shards for two-CPU runners — 2026-12-11
+
+On the private repository the hosted Linux runners have two CPUs, and with three shards a Linux
+test job took 25-33 minutes against its 32-minute limit, so a full CI run could stop every batch.
+CI now runs six Linux shards per Python (`linux tests (<py>, 1..6)`), about 15-19 minutes each;
+the 32-minute limit and the hang guard stay. The shard count lives in one place
+(`CI_LINUX_SHARDS` in `scripts/acl_ci_reuse.py`); the reuse proof and the release gate need all
+twelve Linux jobs, and the tests tie the `ci.yml` matrix to that constant.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2097).
+
 ## ACL-3247 — Hub: atomic account transfer and no double assignment — 2026-12-12
 
 New `POST /api/assignments/transfer {account_name, from_email, to_email}` for admins and team
