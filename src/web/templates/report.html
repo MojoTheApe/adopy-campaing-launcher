@@ -5805,7 +5805,8 @@ function dashRefreshUpdateCheck() {
       <div class="cb-preflight-row cb-landings" data-landings-account="{{ acc_label | e }}"
            data-landings-country="{{ c.country | e }}" data-landings-domain="{{ (pf.domain or '') | e }}"
            data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
-           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}">
+           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}"
+           data-keitaro-enabled="{{ '1' if keitaro_enabled() else '' }}">
         <span class="cb-preflight-label">Landings</span>
         <div class="cb-preflight-val cb-landings-val">
           <div data-landings-list></div>
@@ -5813,6 +5814,9 @@ function dashRefreshUpdateCheck() {
             <button type="button" class="cb-field-save-btn" data-landings-open>Pick landing</button>
             <button type="button" class="cb-field-save-btn cb-landing-secondary" data-lqa-open disabled
                     title="Available when LP duplication is configured on this machine">Generate</button>
+            {# ACL-3177: the Keitaro link has its own button; LP duplication can never hide or disable it #}
+            <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-open disabled
+                    title="Available when Keitaro is configured on this machine">Keitaro link</button>
             <span class="cb-field-status" data-landings-status></span>
           </div>
           {# ACL-3045: Limited_QA copies on the account's root domain, then the Keitaro tracking link #}
@@ -5836,29 +5840,39 @@ function dashRefreshUpdateCheck() {
               <span class="cb-field-status" data-lqa-msg></span>
             </div>
             <div class="cb-lqa-result" data-lqa-result></div>
-            <div class="cb-lqa" data-keitaro hidden>
-              <div class="cb-lqa-field">
-                <label>Asset (as named in JCloud)</label>
-                <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
-              </div>
-              <div class="cb-lqa-field">
-                <label>Campaign Manager</label>
-                <select class="cb-input" data-keitaro-manager><option value="">Choose…</option></select>
-              </div>
-              <div class="cb-lqa-field">
-                <label>Tracking domain</label>
-                {# ACL-3111 [Q8-A]: typed, pasted or picked; the script gives each block its own datalist id #}
-                <input type="text" class="cb-input cb-input-url" data-keitaro-domain placeholder="Type or choose…"
-                       autocomplete="off" spellcheck="false">
-                <datalist data-keitaro-domains></datalist>
-                <span class="cb-field-status" data-keitaro-domain-note></span>
-              </div>
-              <div class="cb-landings-actions">
-                <button type="button" class="cb-field-save-btn" data-keitaro-go>Create tracking link</button>
-                <span class="cb-field-status" data-keitaro-msg></span>
-              </div>
-              <div class="cb-lqa-result" data-keitaro-result></div>
+          </div>
+          {# ACL-3177: Keitaro offers + campaign from a ready LP duplication request's landings or from typed URLs #}
+          <div class="cb-lqa" data-keitaro hidden>
+            <div class="cb-lqa-field">
+              <label>Landing URLs (one per line, up to 10)</label>
+              <textarea class="cb-input" rows="3" data-keitaro-urls placeholder="https://…"
+                        spellcheck="false"></textarea>
+              <span class="cb-field-status" data-keitaro-source></span>
+              <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-use hidden></button>
             </div>
+            <div class="cb-lqa-field">
+              <label>Asset (as named in JCloud)</label>
+              <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
+            </div>
+            <div class="cb-lqa-field">
+              <label>Campaign Manager</label>
+              <select class="cb-input" data-keitaro-manager><option value="">Choose…</option></select>
+            </div>
+            <div class="cb-lqa-field">
+              <label>Tracking domain</label>
+              {# ACL-3111 [Q8-A]: typed, pasted or picked; the script gives each block its own datalist id #}
+              <input type="text" class="cb-input cb-input-url" data-keitaro-domain placeholder="Type or choose…"
+                     autocomplete="off" spellcheck="false">
+              <datalist data-keitaro-domains></datalist>
+              <span class="cb-field-status" data-keitaro-domain-note></span>
+            </div>
+            <div class="cb-landings-actions">
+              <button type="button" class="cb-field-save-btn" data-keitaro-go>Create tracking link</button>
+              <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-new hidden>Create a new link</button>
+              <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-close>Close</button>
+              <span class="cb-field-status" data-keitaro-msg></span>
+            </div>
+            <div class="cb-lqa-result" data-keitaro-result></div>
           </div>
           <div data-landings-search hidden>
             <div class="cb-landing-search-row">
@@ -19328,11 +19342,15 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
      номер не снимает; у своего имени key не меняется от параметров). Параметр поменяли - номер
      снимается, если новое имя ни с кем в форме не совпадает (иначе это снова двойник и номер нужен)
      и если под этим именем карточка ещё не уходила в Publish (ACL-3131: там её квитанция). Пока
-     черновик раскладывается, номер не трогается. JS-свойство `_cbNumKey` не сохраняется. */
+     черновик раскладывается, номер не трогается. JS-свойство `_cbNumKey` не сохраняется.
+     ACL-3200: пока черновик раскладывается, key только запоминается, без сверки. Последний вызов
+     идёт из writeSlot, когда все поля на месте, и оставляет key сохранённой копии. Раньше здесь
+     был null: после перезагрузки первая правка параметра сама становилась точкой отсчёта, и номер
+     не снимался, если до неё ничто не позвало cbUpdateName (гонка с синхронизацией черновиков). */
   function cbCopyNumberFollows(slot, form, key, own) {
     var cn = cbCopyN(slot);
     if (!cn) { slot._cbNumKey = null; return; }
-    if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = null; return; }
+    if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = { n: cn, key: key }; return; }
     if (!slot._cbNumKey || slot._cbNumKey.n !== cn) { slot._cbNumKey = { n: cn, key: key }; return; }
     if (slot._cbNumKey.key === key) return;
     var sent = typeof cbSentAs === 'function' ? cbSentAs(slot) : String((slot.querySelector('.cb-sent-as') || {}).value || '').trim();
@@ -29133,6 +29151,7 @@ window.cwWorkbench = (function () {
 <script src="/static/account_landings.js"></script>
 <script src="/static/lqa_progress.js"></script>
 <script src="/static/account_limited_qa.js"></script>
+<script src="/static/account_keitaro_link.js"></script>
 <script src="/static/warm_sessions.js"></script>
 <script src="/static/warm_auto.js"></script>
 <script src="/static/recent_runs.js"></script>

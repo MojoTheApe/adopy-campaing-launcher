@@ -38,6 +38,7 @@ from src.web import account_notes as _account_notes
 from src.web import builder_drafts as _builder_drafts
 from src.web import limited_qa as _limited_qa
 from src.keitaro import client as _keitaro
+from src.web import keitaro_links as _keitaro_links
 
 # Make project root importable when invoked via `uvicorn src.web.app:app`
 _PROJ_ROOT = Path(__file__).resolve().parents[2]
@@ -1634,8 +1635,10 @@ templates.env.globals["compare_state"] = period_compare.state_for
 # status are hidden for now. True brings them back (template: _account_map_country.html).
 SHOW_COPY_FOR_GROUP = False
 templates.env.globals["SHOW_COPY_FOR_GROUP"] = SHOW_COPY_FOR_GROUP
-# ACL-3019: the sidebar shows LP duplication only while its DEV config is complete.
+# ACL-3019: the sidebar shows LP duplication only while its config (DEV or PROD, ACL-3189) is complete.
 templates.env.globals["limited_qa_enabled"] = lambda: _limited_qa.availability()["enabled"]
+# ACL-3177: the Keitaro link block follows Keitaro's own config, never LP duplication's.
+templates.env.globals["keitaro_enabled"] = lambda: _keitaro.is_configured()
 templates.env.globals["METRIC_HEADERS"] = metric_columns.METRIC_HEADERS
 templates.env.globals["HOME_ACCOUNT_HEADERS"] = metric_columns.HOME_ACCOUNT_HEADERS
 templates.env.filters["urlencode"] = lambda s: _url_quote(str(s), safe="")
@@ -1693,8 +1696,13 @@ def _limited_qa_public(record: dict) -> dict:
     return {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
 
 
+#: ACL-3189 review F6: the configuration a submit/resend already checked; the client sends with
+#: exactly that one, so a list or token that changes in between cannot turn a refusal into "unknown".
+_LQA_CONFIG: contextvars.ContextVar = contextvars.ContextVar("lqa_config", default=None)
+
+
 def _limited_qa_client() -> _limited_qa.LimitedQaClient:
-    return _limited_qa.LimitedQaClient(_limited_qa.load_config())
+    return _limited_qa.LimitedQaClient(_LQA_CONFIG.get() or _limited_qa.load_config())
 
 
 def _limited_qa_known_cms() -> list[str]:
@@ -1715,6 +1723,11 @@ def _limited_qa_known_cms() -> list[str]:
 # ``LimitedQaUpstreamError`` is reused. The n8n contract asks for 15–30 s between polls.
 _LQA_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="acl-lqa")
 _LQA_UPSTREAM_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-lqa-n8n")
+# ACL-3177 (A1): an n8n intake POST may hang for ~38 s. Sends and resends get their own two threads, so a
+# hung intake holds neither the shared asyncio.to_thread pool nor the status reads; the Keitaro routes and
+# the link store run in their own pool too (R7).
+_LQA_SUBMIT_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-lqa-send")
+_KT_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-keitaro")
 _LQA_STATUS_TTL_S = 10.0
 _LQA_STATUS_KEEP_S = 60.0
 _lqa_status_cache: dict[str, tuple[float, Any]] = {}
@@ -1733,6 +1746,12 @@ async def _in_lqa_pool(fn, /, *args):
     loop = asyncio.get_running_loop()
     ctx = contextvars.copy_context()
     return await loop.run_in_executor(_LQA_POOL, functools.partial(ctx.run, fn, *args))
+
+
+async def _in_pool(pool, fn, /, *args):
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(pool, functools.partial(ctx.run, fn, *args))
 
 
 def _lqa_forget_status(request_id: str) -> None:
@@ -1775,11 +1794,14 @@ async def _lqa_read_status(rid: str, key: tuple[int, str]) -> dict:
             value = await loop.run_in_executor(
                 _LQA_UPSTREAM_POOL, lambda: _limited_qa_client().status(rid))
         except _limited_qa.LimitedQaUpstreamError as exc:
-            _lqa_log.warning("Limited_QA status of %s could not be read from the automation: %s", rid, exc)
+            cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "answer"
+            _lqa_log.warning("Limited_QA status of %s could not be read from the automation (%s): %s",
+                             rid, cause, exc)  # ACL-3177 (R9): the class, never the URL or the token
             remember(exc)
             raise
         if not isinstance(value, dict):
-            exc = _limited_qa.LimitedQaUpstreamError("The DEV automation returned an unreadable status.")
+            exc = _limited_qa.LimitedQaUpstreamError(
+                f"{_limited_qa.automation_name()} returned an unreadable status.")
             _lqa_log.warning("Limited_QA status of %s is not a JSON object: %r", rid, type(value).__name__)
             remember(exc)
             raise exc
@@ -1836,7 +1858,23 @@ async def limited_qa_requests() -> JSONResponse:
         return JSONResponse({"error": state["reason"]}, status_code=503)
     # ACL-3148: buyer_code/buyer_name for the "Show" filter, mapped in the pool (code_for reads a file)
     rows = await _in_lqa_pool(lambda: _limited_qa.with_buyers(_limited_qa.list_requests()))
-    return JSONResponse({"requests": [_limited_qa_public(_lqa_with_estimate(row, rows)) for row in rows]})
+    return JSONResponse({"requests": [
+        _limited_qa_public(_lqa_with_estimate(_lqa_other_env_view(row, state["environment"]), rows))
+        for row in rows]})
+
+
+def _lqa_other_env_view(record: dict, environment: str) -> dict:
+    """ACL-3189 (R3, M17): a request sent to the other environment is never polled or resent. A finished one
+    is shown as stored; one left unfinished (in progress or unconfirmed) is shown as finished without a
+    result, with why, so neither page spins or offers a Retry that cannot work. Pressing "Create landing
+    pages" again sends a new request to this environment. The stored row is not changed."""
+    sent_to = _limited_qa.row_environment(record)
+    if sent_to == environment or record.get("status") not in ("accepted", "running", "paused", "unknown"):
+        return record
+    return {**record, "status": "failed", "terminal": True, "other_environment": True,
+            "error": (f"This request was sent to the {_limited_qa.environment_title(sent_to)} automation; "
+                      "its status is no longer checked here. Create the landing pages again to send a new "
+                      "request.")}
 
 
 def _lqa_with_estimate(record: dict, rows: Any) -> dict:
@@ -1863,14 +1901,16 @@ async def _limited_qa_answer(record: dict) -> dict:
 
 @app.post("/api/limited-qa/requests")
 async def limited_qa_submit(request: Request) -> JSONResponse:
+    config_token = None
     try:
         raw = await request.json()
-        _limited_qa.load_config()  # fail closed before reading the stats
+        config = _limited_qa.load_config()  # fail closed before reading the stats
+        config_token = _LQA_CONFIG.set(config)
         try:
             known = await asyncio.to_thread(_limited_qa_known_cms)
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "Campaign Managers are not loaded yet. Try again in a moment."}, status_code=503)
-        label = _limited_qa.normalize_submission(raw, known_requesters=known)
+        label = _limited_qa.normalize_submission(raw, known_requesters=known, environment=config.environment)
         # ACL-3100: n8n gets the BI account name; the record keeps the dashboard label (busy
         # guard, the panel's own requests, Keitaro). ``payload`` is exactly what was sent, and
         # Retry resends it unchanged.
@@ -1890,8 +1930,13 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             "updated_at": now,
             "completed_at": None,
         }
+        if config.environment != "dev":
+            # ACL-3189: PROD rows are tagged (DEV rows stay as they were) and keep the CM name, because
+            # the Keitaro manager is found by name when a PROD requester_id is not a known form (R6).
+            record["environment"] = config.environment
+            record["requester_name"] = _limited_qa.requester_name(label["requester_id"], config.environment)
         # ACL-3073: a repeated press continues the original request instead of sending a copy.
-        original, duplicate = await asyncio.to_thread(_limited_qa.reserve_submission, record)
+        original, duplicate = await _in_lqa_pool(_limited_qa.reserve_submission, record)
         if duplicate:
             resend_error = None
             if original.get("status") == "unknown":
@@ -1904,7 +1949,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
                 body["resend_error"] = resend_error
             return JSONResponse(body)
         try:
-            upstream = await asyncio.to_thread(_limited_qa_client().submit, payload)
+            upstream = await _in_pool(_LQA_SUBMIT_POOL, _limited_qa_client().submit, payload)
         except _limited_qa.LimitedQaUpstreamError:
             raise
         except BaseException as exc:
@@ -1925,6 +1970,8 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         return JSONResponse(await _limited_qa_answer(record), status_code=202)
     except _limited_qa.LimitedQaBusyError as exc:
         return JSONResponse({"error": str(exc), "busy": True}, status_code=409)
+    except _limited_qa.LimitedQaOtherEnvironmentError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
@@ -1938,6 +1985,9 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             if exc.ambiguous:
                 return JSONResponse(_limited_qa_public(record), status_code=202)
         return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+    finally:
+        if config_token is not None:
+            _LQA_CONFIG.reset(config_token)
 
 
 @app.get("/api/limited-qa/requests/{request_id}")
@@ -1946,6 +1996,10 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         local, rows = await _in_lqa_pool(_limited_qa.request_and_history, request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
+        environment = _limited_qa.load_config().environment
+        if _limited_qa.row_environment(local) != environment:
+            # ACL-3189 (R3): the other environment does not know this ID; no upstream call.
+            return JSONResponse(_limited_qa_public(_lqa_other_env_view(local, environment)))
         upstream = await _lqa_status_upstream(local["request_id"])
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
@@ -1979,11 +2033,12 @@ async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse
 
     ACL-3111 [Q8-A]: ``all=1`` lists every active non-admin domain, the manager's team first."""
     try:
-        _limited_qa.load_config()
+        # ACL-3177 (R2): gated only by Keitaro's own config (NotConfigured -> 503 naming Keitaro)
         if all == "1":
-            domains = await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id, scope="all")
+            domains = await _in_pool(_KT_POOL, functools.partial(_keitaro.list_tracking_domains, scope="all"),
+                                     requester_id)
         else:
-            domains = await asyncio.to_thread(_keitaro.list_tracking_domains, requester_id)
+            domains = await _in_pool(_KT_POOL, _keitaro.list_tracking_domains, requester_id)
         return JSONResponse({"domains": domains})
     except _KEITARO_ERRORS as exc:
         return _keitaro_error(exc)
@@ -2015,23 +2070,75 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
     if not isinstance(data, dict):
         return JSONResponse({"error": "A JSON request is required."}, status_code=400)
     try:
-        _limited_qa.load_config()
-        record = await asyncio.to_thread(
-            _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"),
+        # ACL-3177 (R2): the stored record is enough; LP duplication need not be configured any more
+        record = await _in_pool(
+            _KT_POOL, _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"),
             data.get("requester_id"))
     except _KEITARO_ERRORS as exc:
         return _keitaro_error(exc)
     return JSONResponse(_limited_qa_public(record))
 
 
+def _keitaro_link_and_record(data: dict) -> dict:
+    """ACL-3177: one link core for typed URLs and a Generate record's landings."""
+    created = _keitaro_links.create_link(data)
+    if created.get("source") == "generated" and created.get("request_id"):
+        try:
+            _limited_qa.attach_link(created["request_id"], created)
+        except Exception as exc:  # noqa: BLE001 — the link store has it; the record copy is display only
+            _lqa_log.warning("ACL-3177: the link was not copied to request %s (%s)",
+                             created["request_id"], type(exc).__name__)
+    return created
+
+
+@app.post("/api/keitaro/tracking-link")
+async def keitaro_tracking_link(request: Request) -> JSONResponse:
+    """ACL-3177: a Keitaro tracking link from typed landing URLs or a ready Generate record's URLs.
+
+    Never needs LP duplication: works when it is not configured, unconfirmed, failed or n8n is down."""
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "A JSON request is required."}, status_code=400)
+    try:
+        return JSONResponse(await _in_pool(_KT_POOL, _keitaro_link_and_record, data))
+    except _keitaro_links.LinkMaybeExists as exc:
+        return JSONResponse({"error": str(exc), "can_force": True}, status_code=409)
+    except _keitaro_links.LinkBusy as exc:
+        return JSONResponse({"error": str(exc), "busy": True}, status_code=409)
+    except _KEITARO_ERRORS as exc:
+        return _keitaro_error(exc)
+
+
+def _lqa_same_environment(local: dict) -> _limited_qa.LimitedQaConfig:
+    """ACL-3189 (R3): the configuration, or 409 for a request sent to the other environment
+    (its stored idempotency key and requester belong there)."""
+    config = _limited_qa.load_config()
+    sent_to = _limited_qa.row_environment(local)
+    if sent_to != config.environment:
+        raise _limited_qa.LimitedQaOtherEnvironmentError(
+            f"This request was sent to the {_limited_qa.environment_title(sent_to)} automation and cannot be "
+            f"resent to {_limited_qa.environment_title(config.environment)}.")
+    return config
+
+
 async def _limited_qa_resend(local: dict) -> dict:
     """Send an ``unknown`` request again with its own request ID and idempotency key."""
+    config = _lqa_same_environment(local)
     payload = _limited_qa.normalize_submission(
         local.get("payload") or local,
         request_id=local["request_id"],
         idempotency_key=local.get("idempotency_key"),
+        environment=config.environment,
     )
-    upstream = await asyncio.to_thread(_limited_qa_client().submit, payload)
+    config_token = _LQA_CONFIG.set(config)
+    try:
+        client = _limited_qa_client()
+    finally:
+        _LQA_CONFIG.reset(config_token)
+    upstream = await _in_pool(_LQA_SUBMIT_POOL, client.submit, payload)
     record = _limited_qa.merge_status(local, upstream)
     record["payload"] = payload
     record["idempotency_key"] = payload["idempotency_key"]
@@ -2047,10 +2154,13 @@ async def limited_qa_retry(request_id: str) -> JSONResponse:
         local = _limited_qa.get_request(request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
+        _lqa_same_environment(local)
         if local.get("status") != "unknown":
             return JSONResponse({"error": "Only an unknown request can be retried."}, status_code=409)
         record = await _limited_qa_resend(local)
         return JSONResponse(await _limited_qa_answer(record), status_code=202)
+    except _limited_qa.LimitedQaOtherEnvironmentError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
