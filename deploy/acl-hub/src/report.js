@@ -28,17 +28,23 @@ function median(values) {
 export async function summary(env, url) {
   const w = dayWindow(url);
   if (!w) return json({ error: "bad day or tz" }, 400);
+  return json({ day: w.day, tz: w.tz, buyers: await buyersBetween(env, w.from, w.to) });
+}
+
+// Байеры за окно [from, to) (ISO). activity: false — без событий (первое/последнее действие, часы):
+// для отчётов за месяц и за всё время, где часы активности не имеют смысла, а события — самая большая таблица.
+export async function buyersBetween(env, from, to, { activity = true } = {}) {
   const db = env.DB;
   const all = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
   const runs = await all(
-    "SELECT manager, job_id, outcome, duration_s, issues FROM runs WHERE finished_at >= ? AND finished_at < ?", w.from, w.to);
+    "SELECT manager, job_id, outcome, duration_s, issues FROM runs WHERE finished_at >= ? AND finished_at < ?", from, to);
   // Задания дня: созданные в окне плюс те, чьи кампании закончились в окне (у старых сборок нет job.created).
   const jobs = await all(
-    "SELECT manager, job_id FROM jobs WHERE created_at >= ? AND created_at < ?", w.from, w.to);
+    "SELECT manager, job_id FROM jobs WHERE created_at >= ? AND created_at < ?", from, to);
   // Активность — по событиям без сырых шагов (их на порядок больше, а границы дня они не меняют).
-  const act = await all(
+  const act = activity ? await all(
     "SELECT manager, min(ts) AS first_at, max(ts) AS last_at, group_concat(DISTINCT machine) AS machines "
-    + "FROM events WHERE ts >= ? AND ts < ? AND type NOT LIKE 'raw.%' GROUP BY manager", w.from, w.to);
+    + "FROM events WHERE ts >= ? AND ts < ? AND type NOT LIKE 'raw.%' GROUP BY manager", from, to) : [];
   const versions = await all("SELECT manager, flow_version FROM machines ORDER BY last_event_at");
 
   const by = new Map();
@@ -68,7 +74,7 @@ export async function summary(env, url) {
     const { _d, _j, ...rest } = b;
     return { ...rest, jobs: _j.size, median_s: median(_d), version: latest.get(b.manager) ?? null };
   }).sort((a, b) => b.campaigns - a.campaigns || a.manager.localeCompare(b.manager));
-  return json({ day: w.day, tz: w.tz, buyers });
+  return buyers;
 }
 
 // Короткий английский текст события для ленты.
