@@ -2875,6 +2875,10 @@ def _render_report(
     draft_status = _load_draft_status()
     # Один раз: карту читают и шаблон, и боковой список стран.
     _account_map_view = _build_account_map_view(report, _df, date_from, date_to, span)
+    # ACL-3248: снимки своих назначенных аккаунтов на хаб — в фоне, страница их не ждёт; без ключа ничего.
+    from src.web import account_snapshot
+
+    account_snapshot.schedule(_account_map_view, _df)
 
     # {country_slug: {account_alias: account_label}} — lets client JS resolve the
     # "Account Alias" strings shown in Combos/CM-drill rows to the accordion key
