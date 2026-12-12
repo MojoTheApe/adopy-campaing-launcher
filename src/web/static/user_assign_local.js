@@ -1,12 +1,15 @@
 /* ACL-3012: «Add accounts to my map» (машины без ключа владельца хаба). Check и Add говорят только с
-   /api/user-assign/local-*: аккаунты попадают в карту этой машины и в страну на Home, хаб не вызывается.
+   /api/user-assign/local-*: аккаунты попадают в карту этой машины и в страну на Home.
+   ACL-3245: сервер шлёт новые строки в хаб ключом юзера. Занятые другим байером не добавляются («Already at …»),
+   не дошедшие до хаба помечены «Not in the hub yet». Ответ, который обогнало более позднее нажатие, не рисуется.
    Разметка — _user_assign_local.html; обработчики делегированы на document (карта может перерисоваться). */
 (function () {
   'use strict';
   var STATES = {
     found: 'Already in the map', add: 'Will be added', not_found: 'Not found', ambiguous: 'Several match',
-    duplicate: 'Duplicate line', clash: 'Ad account clash'
+    duplicate: 'Duplicate line', clash: 'Ad account clash', taken: 'Not added:'
   };
+  var ualSeq = 0;
   function $(id) { return document.getElementById(id); }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -29,7 +32,12 @@
       var extra = '';
       if (r.state === 'ambiguous') extra = esc((r.candidates || []).join(', '));
       else if (r.state === 'duplicate') extra = esc(r.account_name) + ' is already in this list';
-      else if (r.state === 'add') extra = r.note ? esc(r.note) : '';
+      else if (r.state === 'add') {
+        extra = r.note ? esc(r.note) : '';
+        if (r.added && r.hub === 'pending') extra += (extra ? ' · ' : '') + 'Not in the hub yet';
+        else if (r.added && r.hub === 'refused') extra += (extra ? ' · ' : '') + 'Not in the hub: only on this computer';
+      }
+      else if (r.state === 'taken') extra = esc(r.error || 'Already at another buyer');
       else if (r.error) extra = esc(r.error);
       var label = r.state === 'add' ? (r.added ? 'Added to ' : 'Will be added to ') + (r.country || '')
         : r.state === 'not_found' ? 'Not found:' : (STATES[r.state] || r.state);
@@ -148,19 +156,27 @@
       return;
     }
     var text = ($('ual-text') || {}).value || '';
+    var mine = ++ualSeq;
     btn.disabled = true;
     try {
       if (btn.id === 'ual-check') {
         msg('Checking…');
         var d = await post('/api/user-assign/local-preview', { text: text });
+        if (mine !== ualSeq) return;
         if (!d.ok) { msg(d.error || 'Could not check the lines.', true); return; }
         msg(''); render(d.results);
       } else {
         msg('Adding…');
         var s = await post('/api/user-assign/local-add', { text: text });
+        if (mine !== ualSeq) {
+          // Более позднее нажатие уже рисует блок; добавленное всё равно должно появиться на карте Home.
+          if (s.ok && (s.added || []).length) await refreshMap();
+          return;
+        }
         if (!s.ok) { if (s.results) render(s.results); msg(s.error || 'Could not add.', true); return; }
         render(s.results);
-        msg('Added ' + (s.added || []).length + ' to the map.');
+        msg('Added ' + (s.added || []).length + ' to the map.' + (s.hub_message ? ' ' + s.hub_message : ''),
+          !!s.hub_message);
         if ((s.added || []).length) await refreshMap();
         await prepareAll();
       }
