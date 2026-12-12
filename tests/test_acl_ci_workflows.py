@@ -14,6 +14,8 @@ import re
 import pytest
 import yaml
 
+from scripts import acl_ci_reuse as reuse
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -172,7 +174,9 @@ def test_scope_publishes_the_python_list_and_the_matrix_uses_it():
     assert test["name"] == "linux tests (${{ matrix.python-version }}, ${{ matrix.shard }})"
     assert list(test["strategy"]["matrix"]) == ["python-version", "shard"]
     assert test["strategy"]["matrix"]["python-version"].startswith("${{ fromJSON(needs.scope.outputs.python")
-    assert test["strategy"]["matrix"]["shard"] == [1, 2, 3]
+    # ACL-3097: шардов шесть (2 vCPU у приватного репозитория); число задано одним местом.
+    assert test["strategy"]["matrix"]["shard"] == list(reuse.CI_LINUX_SHARDS)
+    assert reuse.CI_LINUX_SHARDS == (1, 2, 3, 4, 5, 6)
     assert test["strategy"]["fail-fast"] is False
     assert ci["jobs"]["test-windows"]["strategy"]["matrix"]["python-version"] == ["3.13"]
 
