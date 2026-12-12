@@ -777,10 +777,19 @@ def _safe_record(record: dict[str, Any]) -> dict[str, Any]:
 
 def _store_unlocked(rows: list[dict[str, Any]], safe: dict[str, Any]) -> None:
     rid = safe["request_id"]
+    stored = next((row for row in rows if row.get("request_id") == rid), None) or {}
     # ACL-3045: опрос статуса мог прочитать запись до того, как к ней приписали ссылку Keitaro.
-    linked = next((row.get("keitaro") for row in rows if row.get("request_id") == rid), None)
+    linked = stored.get("keitaro")
     if linked and not safe.get("keitaro"):
         safe["keitaro"] = linked
+    # ACL-3102 (B6): a save from an older copy keeps the newer landing check and the "ready" time.
+    check = stored.get("landing_check")
+    incoming = safe.get("landing_check")
+    if isinstance(check, dict) and (not isinstance(incoming, dict) or
+                                    str(incoming.get("checked_at") or "") < str(check.get("checked_at") or "")):
+        safe["landing_check"] = check
+    if stored.get("ready_seen_at") and not safe.get("ready_seen_at"):
+        safe["ready_seen_at"] = stored["ready_seen_at"]
     rows = [row for row in rows if row.get("request_id") != rid]
     rows.append(safe)
     rows = sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
@@ -792,6 +801,27 @@ def save_request(record: dict[str, Any]) -> dict[str, Any]:
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         _store_unlocked(_load_unlocked(), safe)
     return safe
+
+
+def save_landing_check(request_id: str, check: dict[str, Any]) -> dict[str, Any] | None:
+    """ACL-3102 (R4): set only ``landing_check`` on the latest stored row (never an older copy of it).
+
+    Returns the stored check, or ``None`` when the request is no longer in the history."""
+    rid = str(request_id or "").lower()
+    if not _UUID_RE.fullmatch(rid):
+        raise LimitedQaValidationError("Request ID is invalid.")
+    with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
+        rows = _load_unlocked()
+        row = next((r for r in rows if r.get("request_id") == rid), None)
+        if row is None:
+            return None
+        previous = row.get("landing_check") if isinstance(row.get("landing_check"), dict) else {}
+        attempts = previous.get("attempts")
+        stored = {**check,
+                  "first_checked_at": previous.get("first_checked_at") or check.get("checked_at"),
+                  "attempts": (attempts if isinstance(attempts, int) and attempts >= 0 else 0) + 1}
+        _store_unlocked(rows, _safe_record({**row, "landing_check": stored}))
+    return stored
 
 
 def row_environment(row: Any) -> str:

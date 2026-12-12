@@ -87,6 +87,26 @@
     var ktDomains = [];       // [{id, name, group, own}] of the manager in domainsFor
     var domainsReady = false;
 
+    // ACL-3102 [Q2-A]: a ready request whose landing answered non-2xx keeps this block, with a warning and
+    // "Create tracking link anyway"; any other state, or lqa_landing.js missing or throwing, is today's button.
+    var GO_TEXT = ktGo.textContent;
+    var ktWarn = null;
+    function paintLanding() {
+      var L = window.aclLqaLanding || null, mode = 'normal', said = null;
+      try {
+        if (L && record) { mode = L.keitaroMode(record); said = mode === 'warn' ? L.text(record) : null; }
+      } catch (e) { console.warn('ACL-3102: lqa_landing failed in the Keitaro block', e); mode = 'normal'; said = null; }
+      var warn = mode === 'warn';
+      ktGo.textContent = warn ? 'Create tracking link anyway' : GO_TEXT;
+      if (!warn) { if (ktWarn) { ktWarn.remove(); ktWarn = null; } return; }
+      if (!ktWarn) {
+        ktWarn = el('div', 'cb-lqa-bad');
+        ktWarn.setAttribute('data-keitaro-landing-warn', '');
+        ktSource.parentNode.insertBefore(ktWarn, ktSource.nextSibling);
+      }
+      ktWarn.textContent = said && typeof said.text === 'string' ? said.text : 'The landing page does not open yet.';
+    }
+
     function ktSay(t, bad) { ktMsg.textContent = t || ''; ktMsg.classList.toggle('cb-lqa-bad', !!bad); }
     function ktSayList(t, bad) { ktSay([ktProblem, t].filter(Boolean).join(' '), bad || !!ktProblem); }
     function ktCode() { return ktManager.value || (managersOk ? '' : ktFallback); }
@@ -283,6 +303,7 @@
       ktSource.classList.remove('cb-lqa-bad');
       ktUse.hidden = !offered;
       if (offered) ktUse.textContent = 'Use the URLs of LP duplication request ' + offered.request_id;
+      paintLanding();
     }
     function useRecord(rec) {
       record = rec; offered = null;
@@ -306,6 +327,7 @@
         // the same request again (a poll, reopening): its own link, as the server keeps it, is repainted
         if (!typed && !ktUrls.disabled) {
           record = rec;
+          paintLanding();
           if (rec.keitaro && text(rec.keitaro.tracking_url) && (!shown || shown.url === text(rec.keitaro.tracking_url))) {
             var inputsNow = shown && shown.inputs;
             showRecordLink(rec);
