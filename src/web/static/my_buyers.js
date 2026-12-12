@@ -284,8 +284,8 @@
     root.open = S.open;
     var t = $('mb-title'); if (t) t.textContent = d.role === 'admin' ? 'Люди и байеры' : 'Мои байеры';
     var n = $('mb-note');
-    if (n) n.textContent = d.role === 'admin' ? 'roles, who watches whom, accounts'
-      : ((d.watch || []).length + ' on your list');
+    if (n) n.textContent = d.role === 'admin' ? 'роли, кто кого видит, аккаунты'
+      : ('в списке: ' + (d.watch || []).length);
     var focus = document.activeElement && document.activeElement.id === 'mb-search';
     body.innerHTML = d.role === 'admin' ? renderAdmin() : renderLead();
     if (focus && $('mb-search')) {

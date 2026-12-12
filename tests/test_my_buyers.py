@@ -515,7 +515,7 @@ def test_browser_admin_people_table(browser, monkeypatch, width):
         expect(lead.locator(".mb-av")).to_have_text("L")
         expect(lead.locator("select")).to_have_value("team_lead")
         expect(lead.locator("[data-mb-chip]")).to_have_count(3)
-        expect(lead.locator('[data-mb-chip="gone@example.com"]')).to_have_class(re.compile(r"\bmb-gone\b"))
+        expect(lead.locator('[data-mb-chip="gone@example.com"]')).to_have_class(re.compile(r"(^|\s)mb-gone(\s|$)"))
         expect(lead.locator('[data-mb-chip="gone@example.com"]')).to_contain_text("removed from the company")
         expect(lead.locator("[data-mb-add]")).to_have_text("+ байер")
         expect(lead.locator("[data-mb-accounts]")).to_have_text("3")
@@ -604,7 +604,7 @@ def test_browser_lead_picker_and_disabled_buyer(browser, monkeypatch):
         expect(p.locator("#mb-title")).to_have_text("Мои байеры")
         expect(p.locator("#mb-save")).to_be_disabled()
         gone = p.locator('[data-mb-email="gone@example.com"]')
-        expect(gone).to_have_class(re.compile(r"\bmb-gone\b"))
+        expect(gone).to_have_class(re.compile(r"(^|\s)mb-gone(\s|$)"))
         expect(gone).to_contain_text("removed from the company")
         gone.locator("[data-mb-remove]").click()
         p.locator("#mb-search").fill("gen")
@@ -776,3 +776,19 @@ def test_browser_first_load_hub_down_shows_why_for_a_known_lead(browser, monkeyp
         assert not errors, errors
     finally:
         ctx.close()
+
+
+def test_a_write_403_drops_the_cached_role_and_the_next_call_asks_the_hub_again(monkeypatch):
+    hub = as_user(monkeypatch, "lead1@example.com")
+    mb.read_state(http=hub)                                   # cached: team_lead
+    assert mb._cached(key_for("lead1@example.com")) == "team_lead"
+    hub.users["lead1@example.com"]["role"] = "admin"          # promoted while the page is open
+    status, _ = mb.write_watch({"add": ["gena@example.com"]}, http=hub)
+    assert status == 403                                      # the stale route (/v1/my-watch) is refused
+    assert mb._cached(key_for("lead1@example.com")) == ""     # …and the stale role is gone
+    hub.calls.clear()
+    status, data = mb.write_watch({"lead_email": "lead2@example.com", "add": ["anna@example.com"]}, http=hub)
+    assert status == 200 and data["ok"]                       # the next write probes and takes the admin route
+    assert [(c[0], c[1]) for c in hub.calls] == [("GET", "/v1/company-buyers"), ("GET", "/v1/my-watch"),
+                                                 ("POST", "/api/watch")]
+    assert "anna@example.com" in hub.watch["lead2@example.com"]

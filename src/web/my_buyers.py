@@ -261,7 +261,7 @@ def write_watch(body, http=None) -> tuple[int, dict]:
     errors = [{"email": str(e.get("email") or ""), "error": str(e.get("error") or ""),
                "message": ROW_ERRORS.get(str(e.get("error") or ""), "The hub refused this row.")}
               for e in data.get("errors") or [] if isinstance(e, dict)]
-    return 200, {"ok": True, "added": int(data.get("added") or 0), "removed": int(data.get("removed") or 0),
+    return 200, {"ok": True, "added": _int(data.get("added")), "removed": _int(data.get("removed")),
                  "errors": errors}
 
 
