@@ -2,7 +2,8 @@
 //
 // POST /v1/my-snapshots {rows: [{account_name, day, state, state_reason, spend, leads, ftd, currency}]}
 // Ключ юзера (не токен /v1/batch: тот означает машину, а не человека). Строка пишется, только если аккаунт
-// сейчас активно назначен владельцу ключа; иначе она пропускается как not_yours. Роль не даёт исключений:
+// сейчас активно назначен владельцу ключа, а строку этого дня не записал другой, всё ещё активный владелец;
+// иначе она пропускается как not_yours. Роль не даёт исключений:
 // админ и тимлид пишут только за свои аккаунты. Плохая строка — invalid, остальные всё равно пишутся.
 // Ответ: {written, skipped: [{account_name, reason: "not_yours" | "invalid"}]}.
 import { json } from "./respond.js";
@@ -70,26 +71,31 @@ export async function handleMySnapshots(request, env) {
 
   const now = Date.now();
   const skipped = [];
-  // Одна строка на аккаунт и день: повтор в той же пачке заменяет прежний (последний выигрывает).
-  const byKey = new Map();
+  // Каждая строка считается: written + skipped = числу присланных. Повтор аккаунта и дня в той же пачке
+  // пишется по порядку, последний выигрывает.
+  const rows = [];
   for (const r of body.rows) {
     const v = validRow(r, now);
-    if (!v) { skipped.push({ account_name: skippedName(r), reason: "invalid" }); continue; }
-    byKey.set(`${v.name.toLowerCase()}\n${v.day}`, v);
+    if (v) rows.push(v);
+    else skipped.push({ account_name: skippedName(r), reason: "invalid" });
   }
-  const rows = [...byKey.values()];
   let written = 0;
   if (rows.length) {
     const nowIso = new Date(now).toISOString();
     // Проверка владельца внутри самой вставки: снятие или передача аккаунта между проверкой и записью
     // не дают записать чужой аккаунт. Имя берётся из назначения, чтобы регистр был один.
+    // Хаб пока допускает активное назначение одного аккаунта двоим (сид ACL-2901, назначение без снятия),
+    // поэтому строку дня заменяет только тот, кто её записал, или новый владелец, когда прежний уже снят.
     const res = await env.DB.batch(rows.map((v) => env.DB.prepare(
       "INSERT INTO account_snapshots (account_name, day, state, state_reason, spend, leads, ftd, currency, user_email, at) "
       + "SELECT a.account_name, ?, ?, ?, ?, ?, ?, ?, a.user_email, ? FROM account_assignments a "
       + "WHERE a.user_email = ? AND a.account_name = ? AND a.removed_at IS NULL "
       + "ON CONFLICT (account_name, day) DO UPDATE SET account_name = excluded.account_name, state = excluded.state, "
       + "state_reason = excluded.state_reason, spend = excluded.spend, leads = excluded.leads, ftd = excluded.ftd, "
-      + "currency = excluded.currency, user_email = excluded.user_email, at = excluded.at",
+      + "currency = excluded.currency, user_email = excluded.user_email, at = excluded.at "
+      + "WHERE account_snapshots.user_email = excluded.user_email OR NOT EXISTS (SELECT 1 FROM account_assignments p "
+      + "WHERE p.user_email = account_snapshots.user_email AND p.account_name = account_snapshots.account_name "
+      + "AND p.removed_at IS NULL)",
     ).bind(v.day, v.state, v.reason, v.spend, v.leads, v.ftd, v.currency, nowIso, user.email, v.name)));
     res.forEach((r, i) => {
       if (r.meta.changes > 0) written += 1;

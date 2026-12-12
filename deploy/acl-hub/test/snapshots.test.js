@@ -89,6 +89,29 @@ test("after a transfer A -> B only B can write; B's write replaces A's row for t
   assert.equal(rows[0].user_email, B);
 });
 
+test("two active assignees (seed or double assignment): the second cannot overwrite the first one's row", async () => {
+  const env = await makeEnv();
+  const keyA = await keyFor(env, A);
+  assert.deepEqual(await (await post(env, keyA, { rows: [row("UA-1", { spend: 1 })] })).json(), { written: 1, skipped: [] });
+  // Новый юзер сидит себе UA-1, пока UA-1 всё ещё активно назначен A.
+  const C = "buyer.three@example.com";
+  await env.DB.prepare("INSERT INTO users (email, role, created_at) VALUES (?, 'buyer', 'x')").bind(C).run();
+  const keyC = await keyFor(env, C);
+  const seed = await worker.fetch(new Request("https://hub/v1/my-accounts/seed", { method: "POST",
+    headers: { Authorization: `Bearer ${keyC}` }, body: JSON.stringify({ rows: [{ account_name: "UA-1" }] }) }), env);
+  assert.equal(seed.status, 200);
+  const before = await stored(env);
+  assert.deepEqual(await (await post(env, keyC, { rows: [row("ua-1", { state: "dead", spend: 0 })] })).json(),
+    { written: 0, skipped: [{ account_name: "ua-1", reason: "not_yours" }] });
+  assert.deepEqual(await stored(env), before);
+  // A по-прежнему обновляет свою строку; на новый день C может записать свою, но не перетереть её потом A.
+  assert.deepEqual(await (await post(env, keyA, { rows: [row("UA-1", { spend: 3 })] })).json(), { written: 1, skipped: [] });
+  assert.equal((await stored(env))[0].spend, 3);
+  assert.deepEqual(await (await post(env, keyC, { rows: [row("UA-1", { day: dayOf(-1), spend: 8 })] })).json(), { written: 1, skipped: [] });
+  assert.deepEqual(await (await post(env, keyA, { rows: [row("UA-1", { day: dayOf(-1), spend: 9 })] })).json(),
+    { written: 0, skipped: [{ account_name: "UA-1", reason: "not_yours" }] });
+});
+
 test("a removed assignment with no new assignee is not_yours", async () => {
   const env = await makeEnv();
   await assignTo(env, A, "UA-1", "2026-01-01T00:00:00Z");
@@ -215,10 +238,10 @@ test("a second write for the same account and day replaces the first", async () 
   assert.deepEqual([rows[0].account_name, rows[0].spend, rows[0].state], ["UA-1", 9, "dead"]);
 });
 
-test("the same account and day twice in one call: the last row wins and counts once", async () => {
+test("the same account and day twice in one call: the last row wins, every row is counted", async () => {
   const env = await makeEnv();
   const res = await post(env, await keyFor(env, A), { rows: [row("UA-1", { spend: 1 }), row("ua-1", { spend: 5 })] });
-  assert.deepEqual(await res.json(), { written: 1, skipped: [] });
+  assert.deepEqual(await res.json(), { written: 2, skipped: [] });
   assert.deepEqual((await stored(env)).map((r) => r.spend), [5]);
 });
 
@@ -249,4 +272,69 @@ test("scheduled handler prunes snapshots even when the bot is not configured", a
     .bind(A).run();
   await worker.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, env, {});
   assert.deepEqual(await stored(env), []);
+});
+
+const adminCall = (env, path, body) => worker.fetch(new Request(`https://hub${path}`, {
+  method: "POST", headers: { Authorization: `Bearer ${env.OWNER_KEY}` }, body: JSON.stringify(body) }), env);
+
+test("transfer through the admin API (assign to B, remove from A): A is not_yours, B replaces the row", async () => {
+  const env = await makeEnv();
+  const keyA = await keyFor(env, A);
+  const keyB = await keyFor(env, B);
+  await post(env, keyA, { rows: [row("UA-1", { spend: 1 })] });
+  assert.equal((await adminCall(env, "/api/assignments", { user_email: B, rows: [{ account_name: "UA-1" }] })).status, 200);
+  assert.equal((await adminCall(env, "/api/assignments/remove", { user_email: A, account_names: ["UA-1"] })).status, 200);
+  assert.deepEqual(await (await post(env, keyA, { rows: [row("UA-1", { spend: 50 })] })).json(),
+    { written: 0, skipped: [{ account_name: "UA-1", reason: "not_yours" }] });
+  assert.deepEqual(await (await post(env, keyB, { rows: [row("UA-1", { spend: 2 })] })).json(), { written: 1, skipped: [] });
+  assert.deepEqual((await stored(env)).map((r) => [r.spend, r.user_email]), [[2, B]]);
+});
+
+test("admin assigns to B without removing from A: B cannot replace A's row until A is removed", async () => {
+  const env = await makeEnv();
+  const keyA = await keyFor(env, A);
+  const keyB = await keyFor(env, B);
+  await post(env, keyA, { rows: [row("UA-1", { spend: 1 })] });
+  await adminCall(env, "/api/assignments", { user_email: B, rows: [{ account_name: "UA-1" }] });
+  assert.deepEqual(await (await post(env, keyB, { rows: [row("UA-1", { spend: 2 })] })).json(),
+    { written: 0, skipped: [{ account_name: "UA-1", reason: "not_yours" }] });
+  await adminCall(env, "/api/assignments/remove", { user_email: A, account_names: ["UA-1"] });
+  assert.deepEqual(await (await post(env, keyB, { rows: [row("UA-1", { spend: 2 })] })).json(), { written: 1, skipped: [] });
+});
+
+test("written + skipped covers every row; not_yours keeps its own name in a mixed call", async () => {
+  const env = await makeEnv();
+  const res = await post(env, await keyFor(env, A), { rows: [
+    row("UA-1", { state: "bad" }), row("UA-1"), row("ua-1"), row("UA-2"), row("UA-3")] });
+  assert.deepEqual(await res.json(), { written: 3, skipped: [
+    { account_name: "UA-1", reason: "invalid" }, { account_name: "UA-2", reason: "not_yours" }] });
+});
+
+test("names are trimmed; invalid rows report the sent name, or null when there is none", async () => {
+  const env = await makeEnv();
+  const res = await post(env, await keyFor(env, A), { rows: [row("  UA-1 "), row("UA-9", { spend: -1 }), null] });
+  assert.deepEqual(await res.json(), { written: 1, skipped: [
+    { account_name: "UA-9", reason: "invalid" }, { account_name: null, reason: "invalid" }] });
+  assert.deepEqual((await stored(env)).map((r) => r.account_name), ["UA-1"]);
+});
+
+test("a failing prune does not stop the rest of the scheduled run", async () => {
+  const env = await makeEnv();
+  const real = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    if (/DELETE FROM account_snapshots/.test(sql)) throw new Error("no such table: account_snapshots");
+    return real(sql);
+  };
+  let botChecked = false;
+  Object.defineProperty(env, "TG_BOT_TOKEN", { get() { botChecked = true; return undefined; } });
+  const errors = [];
+  const origError = console.error;
+  console.error = (m) => errors.push(String(m));
+  try {
+    await worker.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, env, {});
+  } finally {
+    console.error = origError;
+  }
+  assert.ok(botChecked, "runScheduled did not run after the prune failed");
+  assert.ok(errors.some((m) => m.includes("snapshots prune")), errors.join("|"));
 });
