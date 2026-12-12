@@ -54,10 +54,15 @@ def test_configuration_fails_closed_outside_dev(monkeypatch):
     clear(monkeypatch)
     assert limited_qa.availability()["enabled"] is False
 
-    monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
+    monkeypatch.setenv("ACL_LIMITED_QA_ENV", "staging")
     monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", DEV_URL)
     monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", DEV_TOKEN)
-    with pytest.raises(limited_qa.LimitedQaConfigError, match="must be dev"):
+    with pytest.raises(limited_qa.LimitedQaConfigError, match="must be dev or prod"):
+        limited_qa.load_config()
+
+    # ACL-3189: PROD never falls back to the DEV variables (the DEV token never goes to PROD).
+    monkeypatch.setenv("ACL_LIMITED_QA_ENV", "prod")
+    with pytest.raises(limited_qa.LimitedQaConfigError, match="PROD integration token is missing"):
         limited_qa.load_config()
 
 
