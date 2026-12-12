@@ -82,6 +82,17 @@ def test_backup_written_once_and_never_overwritten(cfg):
     assert [r["account_name"] for r in read_map(cfg)] == ["Alpha 1", "Beta 2", "KLD_BFM_901", "KLD_BFM_902"]
 
 
+def test_backup_is_written_atomically(cfg, monkeypatch):
+    from config import paths
+
+    write_map(cfg, TWINS)
+    seen = []
+    real = paths._atomic_write
+    monkeypatch.setattr(paths, "_atomic_write", lambda p, data: (seen.append(str(p)), real(p, data))[1])
+    ac.run_once()
+    assert any(s.endswith("ad_account_map.before-acl3062.csv") for s in seen), seen
+
+
 def test_second_run_changes_nothing(cfg):
     write_map(cfg, TWINS)
     (cfg / "account_notes.json").write_text(json.dumps({"notes": {"FacebookMKTOBFM901": "n"}, "countries": {}}),

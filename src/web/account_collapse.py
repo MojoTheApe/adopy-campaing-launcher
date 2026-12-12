@@ -18,7 +18,6 @@ import json
 from contextlib import ExitStack, nullcontext
 import logging
 import re
-import shutil
 import time
 from pathlib import Path
 
@@ -680,9 +679,11 @@ def _save_journal(journal: dict) -> None:
 def _backup_map(path: Path) -> None:
     from config.paths import get_account_map_backup_path
 
+    from config.paths import _atomic_write
+
     backup = Path(get_account_map_backup_path())
-    if not backup.exists():
-        shutil.copy2(path, backup)
+    if not backup.exists():  # written whole or not at all: a crash never leaves a half copy that blocks the next
+        _atomic_write(backup, path.read_bytes())
 
 
 def _rewrite_map(path: Path, moving: list[dict]) -> list[dict]:
