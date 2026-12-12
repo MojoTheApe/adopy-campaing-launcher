@@ -54,6 +54,32 @@ class LinkMaybeExists(keitaro.ValidationError):
     """An old pending row: Keitaro may already have the campaign. "Create a new link" goes on."""
 
 
+class LinkNameTaken(keitaro.ValidationError):
+    """ACL-3225 (D6): Keitaro refused the campaign or offer name as already used; the saved link is kept."""
+
+
+_NAME_TAKEN_WORDS = ("exist", "taken", "unique", "duplicate", "already")
+
+
+def _name_taken(exc: BaseException) -> bool:
+    text = str(exc).casefold()
+    return "name" in text and any(word in text for word in _NAME_TAKEN_WORDS)
+
+
+def _refusal(exc: BaseException, name: str, force: bool) -> BaseException:
+    """ACL-3225 (D6): the error the buyer sees for a Keitaro refusal; other error types are passed on as they are."""
+    if not isinstance(exc, keitaro.KeitaroError) or isinstance(exc, keitaro.NotConfigured):
+        return exc
+    if _name_taken(exc):
+        kept = " Your existing link is kept." if force else ""
+        return LinkNameTaken(
+            f"Keitaro already has a campaign or offer named «{name}».{kept} Change the asset, or rename or remove "
+            "the old campaign in Keitaro, then press 'Create a new link' again.")
+    if force:
+        return keitaro.KeitaroError(f"{exc} Your existing link is kept.")
+    return exc
+
+
 def _pause(seconds: float) -> None:
     time.sleep(seconds)
 
@@ -279,9 +305,12 @@ def create_link(data: Any) -> dict[str, Any]:
             try:
                 link = keitaro.create_tracking_link(req["requester_id"], req["region"], row["name"], req["urls"],
                                                     req["account"], req["domain_id"])
-            except BaseException:
+            except BaseException as exc:
                 _drop_pending(row["id"])
-                raise
+                shown = _refusal(exc, row["name"], req["force"])
+                if shown is exc:
+                    raise
+                raise shown from exc
         return public(_finish(row, link))
     finally:
         with _LOCK:

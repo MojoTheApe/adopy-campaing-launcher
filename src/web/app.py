@@ -1700,7 +1700,10 @@ def _limited_qa_public(record: dict) -> dict:
         record = {**record, "landing_check": {"state": "error", "checked_at": None, "attempts": 0, "auto": False,
                                              "next_at": None, "results": []}}
     # ACL-3100: the Jira link is checked again on the way out (rows saved before the check).
-    return {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
+    public = {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
+    # ACL-3225: the browser compares this string, never country names
+    public["country_key"] = _limited_qa.country_key(record.get("country"))
+    return public
 
 
 # ── ACL-3102: does the landing n8n reports as done really open? ──
@@ -2301,6 +2304,9 @@ async def keitaro_tracking_link(request: Request) -> JSONResponse:
         return JSONResponse({"error": "A JSON request is required."}, status_code=400)
     try:
         return JSONResponse(await _in_pool(_KT_POOL, _keitaro_link_and_record, data))
+    except _keitaro_links.LinkNameTaken as exc:
+        # ACL-3225 (D6): the saved link is kept; the buyer changes the asset or the old campaign
+        return JSONResponse({"error": str(exc), "name_taken": True}, status_code=409)
     except _keitaro_links.LinkMaybeExists as exc:
         return JSONResponse({"error": str(exc), "can_force": True}, status_code=409)
     except _keitaro_links.LinkBusy as exc:

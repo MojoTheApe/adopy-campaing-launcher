@@ -31,7 +31,7 @@ import requests
 
 from config.paths import (_atomic_write, get_limited_qa_prod_requesters_path, get_local_config_dir,
                           machine_file_lock)
-from src.analysis_agent import account_names
+from src.analysis_agent import account_names, country_names
 from src.keitaro import client as keitaro
 
 
@@ -838,22 +838,42 @@ def _account_key(value: Any) -> str:
     return " ".join(str(value or "").split()).lower()
 
 
+# ACL-3225: the Keitaro aliases (``keitaro.geo_for``) that the shared country table does not know.
+_COUNTRY_ALIASES = {"uae": "AE", "ksa": "SA"}
+
+
+def country_key(value: Any) -> str:
+    """ACL-3225: the one country comparison: a code for a known name or code, the casefolded text otherwise.
+
+    "Mexico", " mexico ", "MX" → "MX"; an unknown name → itself casefolded; nothing → "". Never raises."""
+    try:
+        text = " ".join(str(value or "").split())
+        if not text:
+            return ""
+        alias = _COUNTRY_ALIASES.get(text.casefold())
+        return alias or country_names.country_key(text)
+    except Exception:  # noqa: BLE001 — a comparison key must never break a request
+        return str(value or "").strip().casefold()
+
+
 def _same_copy(row: dict[str, Any], record: dict[str, Any]) -> bool:
     return (str(row.get("target_domain") or "") == str(record.get("target_domain") or "")
             and sorted(row.get("source_urls") or []) == sorted(record.get("source_urls") or []))
 
 
 def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """ACL-3073: save a new request unless the account already has this one.
+    """ACL-3073: save a new request unless the account already has this one in this country.
 
-    A repeated press (same account, domain and sources) returns the original
+    ACL-3225: the key is account + country, so requests of other countries of the account run in parallel.
+    A repeated press (same account, country, domain and sources) returns the original
     request — running, unknown or done — with ``True`` and nothing is sent again;
     only a failed original may be sent anew. Another request while the account's
-    newest request is still running is refused. Check and save share one lock, so two
+    newest request in this country is still running is refused. Check and save share one lock, so two
     quick presses cannot both get through.
     """
     safe = _safe_record(record)
     account = _account_key(safe.get("facebook_account"))
+    country = country_key(safe.get("country"))
     environment = row_environment(safe)
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
@@ -864,6 +884,7 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         same_account = sorted(
             (_expire_unsent(row) for row in rows
              if account and _account_key(row.get("facebook_account")) == account
+             and country_key(row.get("country")) == country
              and row_environment(row) == environment),
             key=lambda row: str(row.get("created_at") or ""), reverse=True)
         original = next((row for row in same_account
@@ -876,7 +897,7 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         # ``unknown`` request (no answer from the automation) does not hold the account
         # either: it may stay so for days and has its own Retry.
         if same_account and str(same_account[0].get("status") or "") in _ACTIVE:
-            raise LimitedQaBusyError("A request for this account is in progress. Wait until it finishes.")
+            raise LimitedQaBusyError("A request for this account and country is in progress. Wait until it finishes.")
         _store_unlocked(rows, safe)
     return safe, False
 
