@@ -355,7 +355,13 @@ export async function handleUserApi(request, env, url) {
       const target = String((method === "GET" ? url.searchParams.get("user_email") : body?.user_email) ?? "")
         .trim().toLowerCase();
       if (!target.includes("@")) return json({ error: "user_email required" }, 400);
-      if (!(await canManage(env, actor, target))) return json({ error: "not_on_your_list" }, 403);
+      // Сбой D1 в проверке — не «плохой запрос»: 503 и строка в лог (кто и на кого), чтобы отличать от 400.
+      let allowed = false;
+      try { allowed = await canManage(env, actor, target); } catch (err) {
+        console.error(`canManage ${actor.email} -> ${target}: ${err?.message || err}`);
+        return json({ error: "unavailable" }, 503);
+      }
+      if (!allowed) return json({ error: "not_on_your_list" }, 403);
     }
     if (method === "GET") {
       return url.pathname === "/api/assignments" ? await listAssignments(env, url)

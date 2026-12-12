@@ -27,13 +27,17 @@ function validWatchBody(body) {
   return { add: a, remove: r };
 }
 
-// Активный список тимлида: [{email, name, disabled}] по email; отключённые остаются в списке с disabled: true.
+// Активный список тимлида: [{email, name, disabled, manageable}] по email; отключённые остаются с disabled: true.
+// manageable — то же условие, что в canManage (не отключён и роль buyer/team_lead): строка, которая всегда даст
+// 403 not_on_your_list (например, байера сделали админом), видна в списке и её можно убрать.
 async function readList(env, leadEmail) {
   const { results } = await env.DB.prepare(
-    "SELECT w.buyer_email AS email, u.name AS name, COALESCE(u.disabled, 0) AS disabled FROM lead_watch w "
+    "SELECT w.buyer_email AS email, u.name AS name, COALESCE(u.disabled, 0) AS disabled, "
+    + "(u.disabled = 0 AND u.role IN ('buyer', 'team_lead')) AS manageable FROM lead_watch w "
     + "LEFT JOIN users u ON u.email = w.buyer_email "
     + "WHERE w.lead_email = ? AND w.removed_at IS NULL ORDER BY w.buyer_email").bind(leadEmail).all();
-  return results.map((r) => ({ email: r.email, name: r.name ?? null, disabled: Boolean(r.disabled) }));
+  return results.map((r) => ({ email: r.email, name: r.name ?? null, disabled: Boolean(r.disabled),
+    manageable: Boolean(r.manageable) }));
 }
 
 async function listResponse(request, env, leadEmail, extra = {}) {
@@ -78,8 +82,16 @@ async function readBody(request) {
   try { return { body: await request.json() }; } catch (_) { return { error: "bad json" }; }
 }
 
+// Сбой D1 в обработчике: JSON 503 и строка в лог с операцией и тем, кто звал, а не страница ошибки Cloudflare.
+const guarded = (op, fn) => async (request, env, url) => {
+  try { return await fn(request, env, url); } catch (err) {
+    console.error(`${op} ${request.method}: ${err?.message || err}`);
+    return json({ error: "unavailable" }, 503);
+  }
+};
+
 // GET/POST /v1/my-watch — только тимлид и только свой список (lead_email в запросе не читается).
-export async function handleMyWatch(request, env) {
+export const handleMyWatch = guarded("my-watch", async (request, env) => {
   const user = await userFromRequest(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
   if (user.role !== "team_lead") return json({ error: "forbidden" }, 403);
@@ -89,10 +101,10 @@ export async function handleMyWatch(request, env) {
   const v = validWatchBody(body);
   if (v.error) return json({ error: v.error }, 400);
   return writeList(env, user.email, user.email, v);
-}
+});
 
 // GET /v1/company-buyers — тимлид или админ (и владелец): активные байеры и тимлиды, [{email, name}].
-export async function handleCompanyBuyers(request, env) {
+export const handleCompanyBuyers = guarded("company-buyers", async (request, env) => {
   const actor = await actorFrom(request, env);
   if (!actor) return json({ error: "unauthorized" }, 401);
   if (actor.role !== "admin" && actor.role !== "team_lead") return json({ error: "forbidden" }, 403);
@@ -100,10 +112,12 @@ export async function handleCompanyBuyers(request, env) {
     "SELECT email, name FROM users WHERE disabled = 0 AND role IN ('buyer', 'team_lead') "
     + "ORDER BY COALESCE(name, email) COLLATE NOCASE, email").all();
   return json({ buyers: results.map((r) => ({ email: r.email, name: r.name ?? null })) });
-}
+});
 
 // GET/POST /api/watch?lead_email= — админ или владелец, список любого тимлида; added_by = кто правит.
-export async function handleAdminWatch(request, env, url) {
+// Добавлять можно только тимлиду; прочитать и убрать — у любого существующего юзера, чтобы список
+// разжалованного тимлида можно было увидеть и очистить, а не получить его назад молча при новом повышении.
+export const handleAdminWatch = guarded("watch", async (request, env, url) => {
   const actor = await actorFrom(request, env);
   if (!actor) return json({ error: "unauthorized" }, 401);
   if (actor.role !== "admin") return json({ error: "forbidden" }, 403);
@@ -111,11 +125,11 @@ export async function handleAdminWatch(request, env, url) {
   if (!lead.includes("@")) return json({ error: "lead_email required" }, 400);
   const u = await env.DB.prepare("SELECT role FROM users WHERE email = ?").bind(lead).first();
   if (!u) return json({ error: "unknown user" }, 404);
-  if (u.role !== "team_lead") return json({ error: "not a team lead" }, 400);
-  if (request.method === "GET") return listResponse(request, env, lead, { lead_email: lead });
+  if (request.method === "GET") return listResponse(request, env, lead, { lead_email: lead, role: u.role });
   const { body, error } = await readBody(request);
   if (error) return json({ error }, 400);
   const v = validWatchBody(body);
   if (v.error) return json({ error: v.error }, 400);
+  if (v.add.length && u.role !== "team_lead") return json({ error: "not a team lead" }, 400);
   return writeList(env, lead, actor.by, v);
-}
+});

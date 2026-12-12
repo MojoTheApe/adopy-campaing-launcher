@@ -70,8 +70,8 @@ test("my-watch: lead adds buyers, reads them with ETag; re-add keeps one active 
   const read = await call(env, "GET", "/v1/my-watch", keys[LEAD_A]);
   assert.equal(read.status, 200);
   const body = await read.json();
-  assert.deepEqual(body.buyers, [{ email: BUYER_X, name: "Buyer X", disabled: false },
-    { email: BUYER_Y, name: "buyer y", disabled: false }]);
+  assert.deepEqual(body.buyers, [{ email: BUYER_X, name: "Buyer X", disabled: false, manageable: true },
+    { email: BUYER_Y, name: "buyer y", disabled: false, manageable: true }]);
   const etag = read.headers.get("etag");
   assert.ok(etag);
   assert.equal((await call(env, "GET", "/v1/my-watch", keys[LEAD_A], undefined, { "If-None-Match": etag })).status, 304);
@@ -181,7 +181,7 @@ test("admin edits any lead's list via /api/watch; added_by is the admin; lead ca
   assert.deepEqual((await watchRows(env, LEAD_A)).map((r) => r.buyer_email), [BUYER_Y]);
 });
 
-test("/api/watch: lead_email must be an existing team lead", async () => {
+test("/api/watch: lead_email must exist; only a team lead's list can grow", async () => {
   const { env, keys } = await company();
   assert.equal((await call(env, "GET", "/api/watch", keys[ADMIN])).status, 400);
   assert.equal((await call(env, "GET", "/api/watch?lead_email=nobody%40example.com", keys[ADMIN])).status, 404);
@@ -251,7 +251,7 @@ test("disabled buyer: gone from company-buyers, disabled:true in my-watch, canMa
   const company2 = await (await call(env, "GET", "/v1/company-buyers", keys[LEAD_A])).json();
   assert.ok(!company2.buyers.some((b) => b.email === BUYER_X));
   const mine = await (await call(env, "GET", "/v1/my-watch", keys[LEAD_A])).json();
-  assert.deepEqual(mine.buyers, [{ email: BUYER_X, name: "Buyer X", disabled: true }]);
+  assert.deepEqual(mine.buyers, [{ email: BUYER_X, name: "Buyer X", disabled: true, manageable: false }]);
   for (const [m, p, b] of [["GET", `/api/assignments?user_email=${encodeURIComponent(BUYER_X)}`],
     ["POST", "/api/assignments", { user_email: BUYER_X, rows: [ROW("X2")] }],
     ["POST", "/api/assignments/remove", { user_email: BUYER_X, account_names: ["X1"] }]]) {
@@ -309,4 +309,98 @@ test("role: admin user and owner key can set team_lead; lead and buyer cannot", 
   assert.equal((await env.DB.prepare("SELECT role FROM users WHERE email = ?").bind(BUYER_Y).first()).role, "team_lead");
   assert.equal((await call(env, "POST", "/api/users/role", OWNER, { email: BUYER_Y, role: "buyer" })).status, 200);
   assert.equal((await call(env, "POST", "/api/users/role", keys[ADMIN], { email: BUYER_Y, role: "vp" })).status, 400);
+});
+
+test("lead target comes only from body.user_email: a listed query param cannot unlock another buyer", async () => {
+  const { env, keys } = await company();
+  await call(env, "POST", "/v1/my-watch", keys[LEAD_A], { add: [BUYER_X] });
+  await call(env, "POST", "/api/assignments", OWNER, { user_email: BUYER_Y, rows: [ROW("Y0")] });
+  const q = `?user_email=${encodeURIComponent(BUYER_X)}`;
+  for (const [p, b] of [["/api/assignments", { user_email: BUYER_Y, rows: [ROW("Y1")] }],
+    ["/api/assignments/remove", { user_email: BUYER_Y, account_names: ["Y0"] }]]) {
+    const res = await call(env, "POST", p + q, keys[LEAD_A], b);
+    assert.equal(res.status, 403, p);
+    assert.deepEqual(await res.json(), { error: "not_on_your_list" });
+  }
+  const rows = (await env.DB.prepare("SELECT account_name, removed_at FROM account_assignments WHERE user_email = ?")
+    .bind(BUYER_Y).all()).results;
+  assert.deepEqual(rows, [{ account_name: "Y0", removed_at: null }]);
+});
+
+test("a demoted lead loses lead rights with the same key; a disabled lead gets 401", async () => {
+  const { env, keys } = await company();
+  await call(env, "POST", "/v1/my-watch", keys[LEAD_A], { add: [BUYER_X] });
+  const path = `/api/assignments?user_email=${encodeURIComponent(BUYER_X)}`;
+  assert.equal((await call(env, "GET", path, keys[LEAD_A])).status, 200);
+  assert.equal((await call(env, "POST", "/api/users/role", keys[ADMIN], { email: LEAD_A, role: "buyer" })).status, 200);
+  const res = await call(env, "GET", path, keys[LEAD_A]);
+  assert.equal(res.status, 403);
+  assert.deepEqual(await res.json(), { error: "forbidden" });
+  assert.equal((await call(env, "GET", "/v1/my-watch", keys[LEAD_A])).status, 403);
+  await env.DB.prepare("UPDATE users SET role = 'team_lead', disabled = 1 WHERE email = ?").bind(LEAD_A).run();
+  assert.equal((await call(env, "GET", path, keys[LEAD_A])).status, 401);
+  assert.equal((await call(env, "GET", "/v1/my-watch", keys[LEAD_A])).status, 401);
+});
+
+test("a lead watching another lead manages that lead's accounts; the other lead's list is untouched", async () => {
+  const { env, keys } = await company();
+  await call(env, "POST", "/v1/my-watch", keys[LEAD_B], { add: [BUYER_Y] });
+  await call(env, "POST", "/v1/my-watch", keys[LEAD_A], { add: [LEAD_B] });
+  assert.equal((await call(env, "POST", "/api/assignments", keys[LEAD_A], { user_email: LEAD_B, rows: [ROW("B1")] })).status, 200);
+  assert.equal((await env.DB.prepare("SELECT assigned_by FROM account_assignments WHERE account_name = 'B1'").first())
+    .assigned_by, LEAD_A);
+  assert.deepEqual((await (await call(env, "GET", "/v1/my-watch", keys[LEAD_B])).json()).buyers.map((b) => b.email), [BUYER_Y]);
+  // Список B не даёт A доступа к байерам B.
+  assert.equal((await call(env, "GET", `/api/assignments?user_email=${encodeURIComponent(BUYER_Y)}`, keys[LEAD_A])).status, 403);
+});
+
+test("a watched buyer promoted to admin shows manageable:false, so a re-read explains the 403", async () => {
+  const { env, keys } = await company();
+  await call(env, "POST", "/v1/my-watch", keys[LEAD_A], { add: [BUYER_X] });
+  await call(env, "POST", "/api/users/role", keys[ADMIN], { email: BUYER_X, role: "admin" });
+  const res = await call(env, "GET", `/api/assignments?user_email=${encodeURIComponent(BUYER_X)}`, keys[LEAD_A]);
+  assert.equal(res.status, 403);
+  const mine = await (await call(env, "GET", "/v1/my-watch", keys[LEAD_A])).json();
+  assert.deepEqual(mine.buyers, [{ email: BUYER_X, name: "Buyer X", disabled: false, manageable: false }]);
+});
+
+test("admin sees and clears a demoted lead's list; adding to it is refused", async () => {
+  const { env, keys } = await company();
+  await call(env, "POST", "/v1/my-watch", keys[LEAD_A], { add: [BUYER_X] });
+  await call(env, "POST", "/api/users/role", keys[ADMIN], { email: LEAD_A, role: "buyer" });
+  const W = `/api/watch?lead_email=${encodeURIComponent(LEAD_A)}`;
+  const read = await (await call(env, "GET", W, keys[ADMIN])).json();
+  assert.equal(read.role, "buyer");
+  assert.deepEqual(read.buyers.map((b) => b.email), [BUYER_X]);
+  assert.equal((await call(env, "POST", W, keys[ADMIN], { add: [BUYER_Y] })).status, 400);
+  const rm = await call(env, "POST", W, keys[ADMIN], { remove: [BUYER_X] });
+  assert.equal((await rm.json()).removed, 1);
+  // Повышен снова — старый список не возвращается сам.
+  await call(env, "POST", "/api/users/role", keys[ADMIN], { email: LEAD_A, role: "team_lead" });
+  assert.equal((await call(env, "GET", `/api/assignments?user_email=${encodeURIComponent(BUYER_X)}`, keys[LEAD_A])).status, 403);
+});
+
+test("a D1 failure on lead routes is a logged JSON 503, not 400 or a thrown error", async () => {
+  const { env, keys } = await company();
+  await env.DB.exec("DROP TABLE lead_watch");                // как будто Worker выкатили раньше миграции 0010
+  const logged = []; const realErr = console.error;
+  console.error = (...a) => logged.push(a.join(" "));
+  try {
+    for (const [m, p, k, b] of [
+      ["GET", `/api/assignments?user_email=${encodeURIComponent(BUYER_X)}`, keys[LEAD_A]],
+      ["POST", "/api/assignments", keys[LEAD_A], { user_email: BUYER_X, rows: [ROW("X1")] }],
+      ["GET", "/v1/my-watch", keys[LEAD_A]],
+      ["POST", "/v1/my-watch", keys[LEAD_A], { add: [BUYER_X] }],
+      ["GET", `/api/watch?lead_email=${encodeURIComponent(LEAD_A)}`, keys[ADMIN]],
+    ]) {
+      const res = await call(env, m, p, k, b);
+      assert.equal(res.status, 503, `${m} ${p}`);
+      assert.deepEqual(await res.json(), { error: "unavailable" });
+    }
+  } finally { console.error = realErr; }
+  assert.equal(logged.length, 5);
+  assert.ok(logged[0].includes(LEAD_A) && logged[0].includes(BUYER_X));
+  // Админ на /api/assignments таблицу lead_watch не трогает и работает как раньше.
+  assert.equal((await call(env, "POST", "/api/assignments", keys[ADMIN], { user_email: BUYER_X, rows: [ROW("X1")] })).status, 200);
+  assert.equal((await call(env, "GET", "/v1/company-buyers", keys[LEAD_A])).status, 200);
 });
