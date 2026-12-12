@@ -84,7 +84,7 @@ _ACCOUNT_STATUSES_LEGEND = (
 # ── Section renderers ─────────────────────────────────────────────────────────
 
 def _render_cm_comparison(rows: List[Dict[str, Any]], my_cm: str) -> str:
-    lines = ["### 1. Evgeni vs Team", ""]
+    lines = [f"### 1. {my_cm.strip() or 'My accounts'} vs Team", ""]
     if not rows:
         lines.append("_No CM data for this country._")
         return "\n".join(lines)

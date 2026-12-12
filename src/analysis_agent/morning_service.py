@@ -165,7 +165,7 @@ NOT_CONNECTED_NOTE = "BI is not connected on this computer — showing saved day
 
 
 def _resolve_my_cm(my_cm: Optional[str]) -> str:
-    return (my_cm or "").strip() or os.environ.get("MY_CM_NAME", "Evgeni Sedin").strip()
+    return (my_cm or "").strip() or os.environ.get("MY_CM_NAME", "").strip()  # ACL-3164: no fixed person
 
 
 def _load_enriched_df(*, progress: Callable[[str], None] | None = None) -> pd.DataFrame:
