@@ -63,8 +63,8 @@ def _make_fake_row(slot: dict[str, Any], account_label: str, country: str, ref: 
     # Look up creative filename from ref
     creative_filename = lookup_creative_file(ref, creative_type, creative_id)
 
-    # Look up link + pixel from Accounts sheet
-    account_info = get_account_info(ref, account_label)
+    # Look up link + pixel (ACL-3225: the link of this country)
+    account_info = get_account_info(ref, account_label, country=country or None)
     link = str(account_info.get("link") or "")
     pixel = str(account_info.get("pixel") or "")
 

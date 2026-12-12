@@ -306,7 +306,8 @@ def test_generate_reports_a_keitaro_refusal_and_can_be_retried(config, monkeypat
     monkeypatch.setattr(k, "create_tracking_link", create)
     _record()
     first = _post(RID)
-    assert first.status_code == 502 and "name already exists" in first.json()["error"]
+    # ACL-3225 (D6): a used name is said plainly (400) and the request can still be retried
+    assert first.status_code == 400 and "already has a campaign or offer named" in first.json()["error"]
     assert not limited_qa.get_request(RID).get("keitaro") and RID not in limited_qa._KEITARO_BUSY
     second = _post(RID)
     assert second.status_code == 200 and second.json()["keitaro"]["campaign_id"] == 2

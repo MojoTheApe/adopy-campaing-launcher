@@ -36,6 +36,7 @@ from fastapi.templating import Jinja2Templates
 
 from src.web import account_notes as _account_notes
 from src.web import builder_drafts as _builder_drafts
+from src.web import landing_check as _landing_check
 from src.web import limited_qa as _limited_qa
 from src.keitaro import client as _keitaro
 from src.web import keitaro_links as _keitaro_links
@@ -121,11 +122,18 @@ _ref_full_cache: dict | None = None
 _ref_full_mtime: float = -1.0
 
 
-def _save_link_to_machine_map(account_name: str, link: str) -> bool:
+class CountryLinksUnreadable(ValueError):
+    """ACL-3225: the row's tracking_links cell is not a JSON object; a save never overwrites it."""
+
+
+def _save_link_to_machine_map(account_name: str, link: str, country: str | None = None) -> bool:
     """Store the tracking link locally; False means the account is not mapped.
 
     Rewrites the whole CSV rather than patching a line: the file is a dozen
     rows, and a half-written map is worse than a slow one.
+
+    ACL-3225: with ``country`` only that country's entry of the ``tracking_links`` cell is set;
+    the account link (``tracking_link``) stays as it is and is still read for other countries.
     """
     import csv as _csv
 
@@ -157,6 +165,20 @@ def _save_link_to_machine_map(account_name: str, link: str) -> bool:
     if len(candidates) != 1:
         raise ValueError("Account name is ambiguous; use the complete account name")
     hit = candidates[0]
+    key = _limited_qa.country_key(country) if country else ""
+    if key:
+        from src.meta_campaign_agent.ad_account_map import parse_tracking_links
+
+        links = parse_tracking_links(hit.get("tracking_links"))
+        if links is None:
+            raise CountryLinksUnreadable(
+                "The country links of this account could not be read; fix tracking_links in the account map.")
+        links[key] = (link or "").strip()
+        hit["tracking_links"] = json.dumps(links, ensure_ascii=False, sort_keys=True)
+        if "tracking_links" not in fieldnames:
+            fieldnames.append("tracking_links")
+        write_csv_atomic(map_path, fieldnames, rows)
+        return True
     hit["tracking_link"] = (link or "").strip()
     hit["tracking_link_set"] = "1"
     if "tracking_link_set" not in fieldnames:
@@ -1320,9 +1342,20 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             prefill["ad_account_id"] = excel_act_id
 
         domain, domain_source = _account_domain_source(label, info, targets)
+        # ACL-3225: the map row's own link per country ({country_key: url}); the template picks its block's one.
+        links = dict(getattr(entry, "tracking_links", None) or {}) if entry else {}
+        links_status = {key: classify_link(url) for key, url in links.items()}
+        # D7 (§7a.12): the account-level state counts a country link, or an account saved only per
+        # country would show "Needs setup" for good.
+        account_link_status = link_status
+        if link_status != "tracking" and "tracking" in links_status.values():
+            link_status = "tracking"
         result[label] = {
             "link": link,
             "link_status": link_status,
+            "account_link_status": account_link_status,  # the legacy link's own status (a block falls back to it)
+            "links": links,
+            "links_status": links_status,
             "missing_map_fields": missing,
             "has_map_entry": entry is not None,
             "prefill": prefill,
@@ -1665,6 +1698,8 @@ def _geo_language(country_name: str) -> str:
 
 
 templates.env.filters["geo_language"] = _geo_language
+# ACL-3225: the country key of a builder block (the browser compares it, never country names)
+templates.env.filters["country_key"] = _limited_qa.country_key
 
 # Drill fragment column counts per section — keep in sync with report.html
 # table headers. The detail <td colspan> must match the parent table's
@@ -1692,8 +1727,164 @@ app.mount("/static", SafeStaticFiles(directory=str(_STATIC_DIR)), name="static")
 def _limited_qa_public(record: dict) -> dict:
     """Browser-safe view: no webhook token, idempotency key, or replay payload."""
     hidden = {"payload", "idempotency_key", "token"}
+    try:
+        record = _lqa_landing_view(record)
+    except Exception:  # noqa: BLE001 — ACL-3102: a bad stored check never breaks the list, status or Keitaro routes
+        _lqa_log.exception("Limited_QA %s: the landing check could not be shown", record.get("request_id"))
+        record = {**record, "landing_check": {"state": "error", "checked_at": None, "attempts": 0, "auto": False,
+                                             "next_at": None, "results": []}}
     # ACL-3100: the Jira link is checked again on the way out (rows saved before the check).
-    return {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
+    public = {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
+    # ACL-3225: the browser compares this string, never country names
+    public["country_key"] = _limited_qa.country_key(record.get("country"))
+    return public
+
+
+# ── ACL-3102: does the landing n8n reports as done really open? ──
+#
+# Checked only for finished (succeeded/mixed) requests with result URLs, in its own two-thread pool, never
+# in the event loop: the status route starts a check when one is due and answers at once ("checking"); the
+# next poll reads the saved result. One check per request at a time, at most one start per 30 s (kept in
+# memory too, so a failed save keeps the throttle), automatic for 30 min after ACL first saw the request
+# ready, then only from "Check again". ``ACL_LQA_LANDING_CHECK=0`` turns it off (tests default to off).
+_LQA_LANDING_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-lqa-landing")
+_LQA_LANDING_LOCK = threading.Lock()
+_lqa_landing_inflight: dict[str, Any] = {}
+_lqa_landing_started: dict[str, datetime] = {}
+_lqa_landing_last: dict[str, datetime] = {}
+#: a result the history could not take (disk, lock): shown from memory until a newer one is saved
+_lqa_landing_unsaved: dict[str, dict] = {}
+#: a check still running this long after it started is shown as timed out (its thread cannot be stopped)
+_LQA_LANDING_STALE_S = _landing_check.BUDGET_S + 15
+_LQA_LANDING_REASONS = frozenset({"unsafe_url", "outside_domain", "dns", "timeout", "network", "internal", "ssl",
+                                  "redirect_elsewhere", "redirect_unsafe", "too_many_redirects", "bad_redirect"})
+
+
+def _lqa_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _lqa_landing_on() -> bool:
+    return os.environ.get("ACL_LQA_LANDING_CHECK", "1").strip() != "0"
+
+
+def _lqa_landing_result(value: Any) -> dict | None:
+    """One stored per-URL result, re-checked on the way out (the history file is not trusted)."""
+    if not isinstance(value, dict) or value.get("state") not in _landing_check.STATES:
+        return None
+    status = value.get("http_status")
+    host = value.get("location_host")
+    cdn = value.get("cdn") if isinstance(value.get("cdn"), dict) else {}
+    cache_status = cdn.get("cache_status")
+    age = cdn.get("age")
+    return {
+        "url": value.get("url") if isinstance(value.get("url"), str) and len(value["url"]) <= 2048 else None,
+        "state": value["state"],
+        "http_status": status if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else None,
+        "reason": value["reason"] if isinstance(value.get("reason"), str) and value["reason"] in _LQA_LANDING_REASONS else None,
+        "location_host": host if isinstance(host, str) and _landing_check._HOST_RE.fullmatch(host) else None,
+        "cdn": {"cache_status": cache_status if isinstance(cache_status, str)
+                and _landing_check._CACHE_STATUS_RE.fullmatch(cache_status) else None,
+                "age": age if isinstance(age, int) and not isinstance(age, bool) and 0 <= age <= 10 ** 7 else None},
+    }
+
+
+def _lqa_landing_view(record: dict) -> dict:
+    """The public ``landing_check`` of a finished request: what was found, and whether the page should poll."""
+    if not _lqa_landing_on():
+        return {key: value for key, value in record.items() if key != "landing_check"}
+    if not _landing_check.ready(record):
+        return record
+    rid = record.get("request_id")
+    now = _lqa_now()
+    stored = record.get("landing_check") if isinstance(record.get("landing_check"), dict) else {}
+    unsaved = _lqa_landing_unsaved.get(rid)
+    if unsaved and str(unsaved.get("checked_at") or "") > str(stored.get("checked_at") or ""):
+        stored = unsaved
+        record = {**record, "landing_check": unsaved}
+    state = stored.get("state")
+    auto = _landing_check.auto(record, now)
+    started = _lqa_landing_started.get(rid)
+    if rid in _lqa_landing_inflight and started and (now - started).total_seconds() > _LQA_LANDING_STALE_S:
+        # the thread is stuck past its budget: say so instead of "checking" forever (B3: no second check meanwhile)
+        state, auto = "error", False
+        stored = {**stored, "results": [{"url": None, "state": "error", "reason": "timeout"}]}
+    elif rid in _lqa_landing_inflight:
+        state = "checking"
+    elif not stored:
+        state = "checking" if auto else "not_checked"
+    elif state not in _landing_check.STATES:
+        state = "error"
+    attempts = stored.get("attempts")
+    results = stored.get("results") if isinstance(stored.get("results"), list) else []
+    view = {
+        "state": state,
+        "checked_at": stored.get("checked_at") if isinstance(stored.get("checked_at"), str) else None,
+        "attempts": attempts if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts >= 0 else 0,
+        "results": [r for r in (_lqa_landing_result(item) for item in results[:_landing_check.MAX_URLS]) if r],
+        "auto": auto,
+        "next_at": _landing_check.next_at(record, now, last_attempt=_lqa_landing_last.get(rid)),
+    }
+    return {**record, "landing_check": view}
+
+
+def _lqa_landing_run(rid: str, urls: list, domain: Any) -> None:
+    try:
+        results = _landing_check.check_urls(urls, domain)
+        check = {"state": _landing_check.aggregate(results), "results": results}
+    except Exception:  # noqa: BLE001 — check_urls never raises; a bug here must not break anything else
+        _lqa_log.exception("Limited_QA %s: landing check failed", rid)
+        check = {"state": "error", "reason": "internal", "results": []}
+    check["checked_at"] = _lqa_now().isoformat()
+    _lqa_log.info("Limited_QA %s: landing check %s %s", rid, check["state"],
+                  [(r.get("http_status"), r.get("reason")) for r in check["results"]])
+    try:
+        saved = _limited_qa.save_landing_check(rid, check)
+    except Exception:  # noqa: BLE001 — the in-memory throttle still holds; the result is shown from memory
+        _lqa_log.exception("Limited_QA %s: the landing check could not be saved", rid)
+        _lqa_landing_unsaved[rid] = check
+        return
+    if saved is None:
+        _lqa_log.warning("Limited_QA %s: the landing check was not saved (the request left the history)", rid)
+        return
+    _lqa_landing_unsaved.pop(rid, None)
+
+
+def _lqa_landing_done(rid: str, future: Any) -> None:
+    with _LQA_LANDING_LOCK:
+        if _lqa_landing_inflight.get(rid) is future:
+            del _lqa_landing_inflight[rid]
+            _lqa_landing_started.pop(rid, None)
+    if not future.cancelled() and future.exception() is not None:
+        _lqa_log.error("Limited_QA %s: the landing check thread failed", rid, exc_info=future.exception())
+
+
+def _lqa_landing_start_safely(record: dict) -> None:
+    """The status route's call: a failure to start a check is logged and never fails the route."""
+    try:
+        _lqa_landing_start(record)
+    except Exception:  # noqa: BLE001 — e.g. the pool is shut down; the request is still shown
+        _lqa_log.exception("Limited_QA %s: the landing check could not be started", record.get("request_id"))
+
+
+def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
+    """Start a check when one is due; never waits for it. True when one is running for this request."""
+    if not _lqa_landing_on() or not _landing_check.ready(record):
+        return False
+    rid = record["request_id"]
+    now = _lqa_now()
+    with _LQA_LANDING_LOCK:
+        if rid in _lqa_landing_inflight:
+            return True
+        if not _landing_check.due(record, now, manual=manual, last_attempt=_lqa_landing_last.get(rid)):
+            return False
+        future = _LQA_LANDING_POOL.submit(_lqa_landing_run, rid, list(record["result_urls"]),
+                                          record.get("target_domain"))
+        _lqa_landing_last[rid] = now  # only a check that really started counts for the 30 s limit
+        _lqa_landing_inflight[rid] = future
+        _lqa_landing_started[rid] = now
+    future.add_done_callback(functools.partial(_lqa_landing_done, rid))
+    return True
 
 
 #: ACL-3189 review F6: the configuration a submit/resend already checked; the client sends with
@@ -2000,10 +2191,18 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         if _limited_qa.row_environment(local) != environment:
             # ACL-3189 (R3): the other environment does not know this ID; no upstream call.
             return JSONResponse(_limited_qa_public(_lqa_other_env_view(local, environment)))
+        if local.get("status") in _limited_qa._TERMINAL:
+            # ACL-3102 (B7, R7): a finished request never changes back; n8n is not asked and nothing is
+            # written here — only a due landing check is started (it saves its own result).
+            _lqa_landing_start_safely(local)
+            return JSONResponse(_limited_qa_public(_lqa_with_estimate(local, rows)))
         upstream = await _lqa_status_upstream(local["request_id"])
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
+        if _lqa_landing_on() and _landing_check.ready(record) and not record.get("ready_seen_at"):
+            record["ready_seen_at"] = _lqa_now().isoformat()  # ACL-3102 (B5): ACL's own clock for the window
         await _in_lqa_pool(_limited_qa.save_request, record)
+        _lqa_landing_start_safely(record)
         return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows)))
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -2060,6 +2259,41 @@ def keitaro_managers(requester_id: str = "") -> JSONResponse:
                          "requester": _keitaro.code_for(requester_id)})
 
 
+@app.post("/api/limited-qa/requests/{request_id}/landing-check")
+async def limited_qa_landing_check(request_id: str) -> JSONResponse:
+    """ACL-3102: "Check again" — a manual landing check, still at most one per 30 s."""
+    try:
+        local = await _in_lqa_pool(_limited_qa.get_request, request_id)
+    except _limited_qa.LimitedQaValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if local is None:
+        return JSONResponse({"error": "Request not found."}, status_code=404)
+    if not _lqa_landing_on():
+        return JSONResponse({"error": "The landing check is turned off on this machine."}, status_code=409)
+    if not _landing_check.ready(local):
+        return JSONResponse({"error": "Only a finished request with landing pages can be checked."},
+                            status_code=409)
+    try:
+        environment = _limited_qa.load_config().environment
+    except _limited_qa.LimitedQaConfigError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    if _limited_qa.row_environment(local) != environment:
+        # ACL-3189 (R3): a request of the other environment is shown as stored; it is not checked here.
+        return JSONResponse({"error": "This request was sent to the other automation; it is not checked here."},
+                            status_code=409)
+    try:
+        running = _lqa_landing_start(local, manual=True)
+    except Exception:  # noqa: BLE001 — logged; the buyer is told, nothing else breaks
+        _lqa_log.exception("Limited_QA %s: the landing check could not be started", local.get("request_id"))
+        return JSONResponse({"error": "The page could not be checked now. Try again later."}, status_code=503)
+    view = _limited_qa_public(local)
+    if not running:
+        # throttled (at most one check per 30 s): say when, instead of a silent no-op
+        return JSONResponse({**view, "error": "The page was checked less than 30 s ago. Check again in a moment.",
+                             "throttled": True}, status_code=429)
+    return JSONResponse(view)
+
+
 @app.post("/api/limited-qa/requests/{request_id}/tracking-link")
 async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONResponse:
     """ACL-3045: Keitaro offers and campaign for the created landing pages."""
@@ -2104,6 +2338,9 @@ async def keitaro_tracking_link(request: Request) -> JSONResponse:
         return JSONResponse({"error": "A JSON request is required."}, status_code=400)
     try:
         return JSONResponse(await _in_pool(_KT_POOL, _keitaro_link_and_record, data))
+    except _keitaro_links.LinkNameTaken as exc:
+        # ACL-3225 (D6): the saved link is kept; the buyer changes the asset or the old campaign
+        return JSONResponse({"error": str(exc), "name_taken": True}, status_code=409)
     except _keitaro_links.LinkMaybeExists as exc:
         return JSONResponse({"error": str(exc), "can_force": True}, status_code=409)
     except _keitaro_links.LinkBusy as exc:
@@ -7459,7 +7696,10 @@ async def account_map_remove(request: Request) -> JSONResponse:
 async def account_link_patch(request: Request) -> JSONResponse:
     """Save a local link, with an Excel fallback for workbook-only accounts.
 
-    Body JSON: {account_name: str, link: str}
+    Body JSON: {account_name: str, link: str, country?: str}
+
+    ACL-3225: with ``country`` the machine map keeps the link for that country only; a workbook-only
+    account has one Link column, so its link stays shared by all countries (``per_country: false``).
     """
     try:
         data = await request.json()
@@ -7472,15 +7712,24 @@ async def account_link_patch(request: Request) -> JSONResponse:
     link = _fq.with_fb_query((data.get("link") or "").strip())
     if not account_name:
         return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
+    country = data.get("country") if isinstance(data.get("country"), str) else None
+    key = _limited_qa.country_key(country) if country else ""
+    shared_note = ("This account is only in Upload FB.xlsx: its link is shared by all countries. "
+                   "Connect the account in Accounts to keep a link per country.")
 
     # Local settings win on reads, so Save must write that same source first.
     try:
-        saved = _save_link_to_machine_map(account_name, link)
+        saved = _save_link_to_machine_map(account_name, link, country=country)
+    except CountryLinksUnreadable as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Could not save the link on this machine: {exc}"}, status_code=409)
     if saved:
-        return JSONResponse({"ok": True, "account": account_name, "link": link,
-                             "link_status": classify_link(link), "stored_in": "machine"})
+        answer = {"ok": True, "account": account_name, "link": link,
+                  "link_status": classify_link(link), "stored_in": "machine"}
+        if key:
+            answer.update({"country_key": key, "per_country": True})
+        return JSONResponse(answer)
 
     try:
         matched = _write_link_to_excel(account_name, link)
@@ -7507,7 +7756,9 @@ async def account_link_patch(request: Request) -> JSONResponse:
         # truth wherever it HAS a row, and an account connected on the
         # dashboard stops depending on someone editing a spreadsheet by hand.
         try:
-            saved = _save_link_to_machine_map(account_name, link)
+            saved = _save_link_to_machine_map(account_name, link, country=country)
+        except CountryLinksUnreadable as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
         except Exception as exc:
             return JSONResponse(
                 {"ok": False, "error": f"Could not save the link on this machine: {exc}"},
@@ -7535,7 +7786,10 @@ async def account_link_patch(request: Request) -> JSONResponse:
         )
 
     status = classify_link(link)
-    return JSONResponse({"ok": True, "account": matched, "link": link, "link_status": status})
+    answer = {"ok": True, "account": matched, "link": link, "link_status": status}
+    if key:
+        answer.update({"country_key": key, "per_country": False, "note": shared_note})
+    return JSONResponse(answer)
 
 
 @app.post("/rpa-takeover")

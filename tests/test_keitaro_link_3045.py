@@ -115,7 +115,7 @@ def test_account_domain_is_remembered_as_a_root_domain(config):
 
 TEMPLATE = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
 ROW = TEMPLATE[TEMPLATE.index("<div class=\"cb-preflight-row cb-landings\""):TEMPLATE.index("{# Account config row #}")]
-ROW = (ROW.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile")
+ROW = (ROW.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile").replace("{{ ck | e }}", "")
        .replace("{{ (pf.domain or '') | e }}", "root.example")
        .replace("{{ '1' if limited_qa_enabled() else '' }}", "1")
        .replace("{{ '1' if keitaro_enabled() else '' }}", "1"))
@@ -314,7 +314,7 @@ def test_generate_button_waits_while_the_account_request_runs_acl3073():
         page.add_script_tag(content=(ROOT / "src/web/static/account_limited_qa.js").read_text(encoding="utf-8"))
         page.get_by_role("button", name="Generate").click()
         page.wait_for_function("document.querySelector('[data-lqa-go]').disabled")
-        assert page.locator("[data-lqa-msg]").inner_text() == "A request for this account is in progress."
+        assert page.locator("[data-lqa-msg]").inner_text() == "A request for this account and country is in progress."
         assert state["posts"] == 0
         # запрос закончился: повторное открытие снова разрешает отправку
         state["status"] = "succeeded"

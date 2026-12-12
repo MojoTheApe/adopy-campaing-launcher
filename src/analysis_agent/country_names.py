@@ -44,3 +44,21 @@ def country_key(name: str) -> str:
     """Compare known names and codes without guessing unknown countries."""
     value = str(name or "").strip().casefold()
     return COUNTRY_CODES.get(value, value.upper() if value.upper() in COUNTRY_CODES.values() else value)
+
+
+# ACL-3225: the Keitaro aliases (``keitaro.geo_for``) that the table above does not know.
+_LINK_ALIASES = {"uae": "AE", "ksa": "SA"}
+
+
+def link_country_key(value: object) -> str:
+    """ACL-3225: the key of a country for per-country requests and tracking links.
+
+    A code for a known name or code ("Mexico", " mexico ", "MX" → "MX"; "UAE" → "AE"), the casefolded
+    text for an unknown one, "" for nothing. Never raises."""
+    try:
+        text = " ".join(str(value or "").split())
+        if not text:
+            return ""
+        return _LINK_ALIASES.get(text.casefold()) or country_key(text)
+    except Exception:  # noqa: BLE001 — a comparison key must never break a request
+        return str(value or "").strip().casefold()

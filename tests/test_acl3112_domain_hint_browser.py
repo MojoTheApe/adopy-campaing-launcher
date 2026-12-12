@@ -38,7 +38,7 @@ def _no_network(monkeypatch):
 def _row(domain="", source=""):
     """The real Landings row of report.html with this account's domain and its source (B12)."""
     row = TEMPLATE[TEMPLATE.index("<div class=\"cb-preflight-row cb-landings\""):TEMPLATE.index("{# Account config row #}")]
-    out = (row.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile")
+    out = (row.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile").replace("{{ ck | e }}", "")
            .replace("{{ (pf.domain or '') | e }}", domain)
            .replace("{{ (pf.domain_source or '') | e }}", source)
            .replace("{{ '1' if limited_qa_enabled() else '' }}", "1"))

@@ -54,7 +54,7 @@ def _no_network(monkeypatch):
 
 
 def _row(account, country_name):
-    return (_ROW.replace("{{ acc_label | e }}", account).replace("{{ c.country | e }}", country_name)
+    return (_ROW.replace("{{ acc_label | e }}", account).replace("{{ c.country | e }}", country_name).replace("{{ ck | e }}", "")
             .replace("{{ (pf.domain or '') | e }}", "root.example")
             .replace("{{ '1' if limited_qa_enabled() else '' }}", "1"))
 

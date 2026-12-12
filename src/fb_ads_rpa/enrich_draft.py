@@ -170,6 +170,16 @@ def enrich_campaign_drafts(
     account_map = load_ad_account_map(map_path)
     entry = resolve_account_entry(account_map, account_label)
     account_info = get_account_info(ref, account_label, account_map=account_map)
+    country_infos: dict[str, dict] = {}
+
+    def _link_info(country: Any) -> dict:
+        """ACL-3225: the account's link for this draft's country (its own, or the account link)."""
+        key = str(country or "").strip()
+        if not key:
+            return account_info
+        if key not in country_infos:
+            country_infos[key] = get_account_info(ref, account_label, account_map=account_map, country=key)
+        return country_infos[key]
 
     # A publish must see changes made since the builder opened, even inside
     # the per-ad read throttle. Refresh each needed registry once per batch.
@@ -212,7 +222,7 @@ def enrich_campaign_drafts(
         draft.link = str(draft.link or "").strip()
         if not draft.link and not getattr(draft, "link_provided", False):
             # ACL-3124: the workbook may hold a bare Keitaro link; the RPA backend publishes draft.link as it is.
-            workbook_link = str(account_info.get("link") or "").strip()
+            workbook_link = str(_link_info(getattr(draft, "country", None)).get("link") or "").strip()
             draft.link = with_fb_query(workbook_link)
             if draft.link != workbook_link and ADDED_NOTE not in draft.warnings:
                 draft.warnings.append(ADDED_NOTE)   # Check plan says so (review R1209D F1)
