@@ -70,14 +70,24 @@ def _literal(source: str, name: str):
     return None
 
 
-def _table_before_removal(repo: Path, needle: str, path: str, name: str):
-    """The ``name`` literal in the parent of the newest commit (of a few) that changed ``needle`` and had it."""
+def _table_before_removal(repo: Path, needle: str, path: str, name: str, has_names):
+    """The ``name`` literal in the parent of the newest commit (of a few) that changed ``needle`` and whose
+    table still held names (``has_names``). A later commit that only adds or drops another ``needle``
+    elsewhere in the file has a parent without names and is passed over, not taken (review item 1)."""
     for commit in _commits_touching(repo, needle, path):
         source = _git(repo, "show", f"{commit}^:{path}")
         value = _literal(source, name) if source else None
-        if value:
+        if value and has_names(value):
             return value
     return None
+
+
+def _managers_have_names(value) -> bool:
+    return isinstance(value, dict) and any(isinstance(r, dict) and r.get("name") for r in value.values())
+
+
+def _requesters_have_names(value) -> bool:
+    return isinstance(value, dict) and bool(value)
 
 
 def history_names(repo: Path) -> set[str]:
@@ -90,10 +100,11 @@ def history_names(repo: Path) -> set[str]:
     raw = paths._bi_cm_map_git_source(repo)  # ACL-3162: the map before git deleted it
     for name in (paths.parse_bi_cm_map(raw) or {}).values() if raw else ():
         found.add(name)
-    managers = _table_before_removal(repo, '"name": ', _MANAGERS_FILE, "MANAGERS")
+    managers = _table_before_removal(repo, '"name": ', _MANAGERS_FILE, "MANAGERS", _managers_have_names)
     if isinstance(managers, dict):
         found.update(str(row["name"]) for row in managers.values() if isinstance(row, dict) and row.get("name"))
-    requesters = _table_before_removal(repo, "REQUESTER_IDS = {", _REQUESTERS_FILE, "REQUESTER_IDS")
+    requesters = _table_before_removal(repo, "REQUESTER_IDS = {", _REQUESTERS_FILE, "REQUESTER_IDS",
+                                       _requesters_have_names)
     if isinstance(requesters, dict):
         found.update(str(k) for k in requesters)
         found.update(str(v) for v in requesters.values())
@@ -236,6 +247,11 @@ def test_history_finds_each_removed_table_in_separate_commits(tmp_path):
     _commit(repo, {_REQUESTERS_FILE: "def dev_requesters():\n    return {}\n"}, "T2")
     _commit(repo, {_MANAGERS_FILE: 'MANAGERS: dict = {\n    "9002": {"initials": "ZZ"},\n}\n'
                                    'PARAMS = {"a": {"name": "utm_medium"}}\n'}, "later edit")
+    assert history_names(repo) == FAKE
+    # a later commit adds another "name": key elsewhere: the removal commit must still be found
+    _commit(repo, {_MANAGERS_FILE: 'MANAGERS: dict = {\n    "9002": {"initials": "ZZ"},\n}\n'
+                                   'PARAMS = {"a": {"name": "utm_medium"}}\nROWS = [{"name": 1}]\n'}, "new rows")
+    _commit(repo, {_REQUESTERS_FILE: "def dev_requesters():\n    return {}\nREQUESTER_IDS = {}\n"}, "empty table")
     assert history_names(repo) == FAKE
 
 

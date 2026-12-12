@@ -169,6 +169,7 @@ def _dev_requesters_cache_per_test(monkeypatch):
     monkeypatch.setattr(limited_qa, "_dev_requesters_cache", None)
     monkeypatch.setattr(limited_qa, "_dev_requesters_warned", None)
     monkeypatch.setattr(limited_qa, "_dev_skipped_logged", None)
+    monkeypatch.setattr(limited_qa, "_dev_map_failed", set())
 
 
 @pytest.fixture

@@ -58,3 +58,8 @@ def test_gsheet_rows_are_asked_for_without_a_cm_filter(monkeypatch):
     with pytest.raises(LookupError) as raised:
         morning_service.load_morning_report(my_cm=None, enriched_df=DF)
     assert asked and asked[0] == "" and raised.value.args[0] == ""
+
+
+def test_the_header_says_the_cm_is_not_set():
+    md = morning_markdown.render_morning_report_md({"date": "2026-12-12", "my_cm": "", "countries": []})
+    assert "- **CM:** not set" in md

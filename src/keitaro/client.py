@@ -107,15 +107,17 @@ def _cm_names() -> dict[str, str]:
 
         codes = cm_map.load_cm_map() or {}
         return {str(code): str(name) for code, name in codes.items()}
-    except Exception as exc:  # noqa: BLE001
-        if not _CM_MAP_FAILED:
+    except Exception as exc:  # noqa: BLE001 — file problems are handled (and logged) by load_cm_map
+        if type(exc).__name__ not in _CM_MAP_FAILED:  # once per kind of fault, with its frames
             _CM_MAP_FAILED.append(type(exc).__name__)
-            _log.warning("ACL-3164: the BI manager map could not be read (%s); Keitaro managers show codes",
-                         type(exc).__name__)
+            _log.warning("ACL-3164: the BI manager map could not be read (%s); manager names and "
+                         "name-to-code matching are off", type(exc).__name__, exc_info=True)
         return {}
 
 
 _CM_MAP_FAILED: list[str] = []
+_NO_MAP_NAME = ("Choose the Campaign Manager: names cannot be matched to a Keitaro manager "
+                "without the BI manager map on this computer.")
 
 
 def manager_name(code: Any) -> str:
@@ -133,6 +135,10 @@ def _code_for_name(name: str) -> str:
 def manager(requester_id: Any) -> dict[str, Any]:
     key = str(requester_id if requester_id is not None else "").strip()
     if key and key not in MANAGERS:
+        names = _cm_names()
+        if not names:  # review F2: "no Keitaro setup" would blame the manager, not the missing map
+            _log.warning("ACL-3164: a Keitaro manager was asked by name without a BI manager map")
+            raise ValidationError(_NO_MAP_NAME)
         key = _code_for_name(key)
     if key not in MANAGERS:
         raise ValidationError("This Campaign Manager has no Keitaro setup.")

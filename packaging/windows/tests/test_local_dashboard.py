@@ -690,7 +690,7 @@ class StickyPortTests(_SharedMachine):
     def test_the_wizard_names_the_port_the_launcher_will_take_and_claims_nothing(self):
         import setup_wizard
 
-        local_dashboard.choose_port(self.alex)  # первый порт закреплён за Даном
+        local_dashboard.choose_port(self.alex)  # первый порт закреплён за Алексом
         checks = {c.label: c for c in setup_wizard.system_readiness(self.lee)}
 
         check = checks["Local dashboard port"]
@@ -702,7 +702,7 @@ class StickyPortTests(_SharedMachine):
 
     def test_the_launcher_starts_my_dashboard_on_my_port(self):
         """Сквозная проверка: лаунчер Ли, первый порт закреплён за спящим
-        Даном — Ли встаёт на второй, и завтра снова на второй."""
+        Алексом — Ли встаёт на второй, и завтра снова на второй."""
         local_dashboard.choose_port(self.alex)
         ports = []
         for _ in range(2):

@@ -4588,7 +4588,7 @@
   <div class="buyer-pick">
     <label for="buyer-select">Logged as</label>
     <select id="buyer-select" title="Whose view to show: accounts, optimization, team comparison">
-      <option value="{{ report.my_cm }}">{{ report.my_cm }}</option>
+      <option value="{{ report.my_cm }}">{{ report.my_cm or "(not set)" }}</option>
     </select>
     <span id="buyer-msg"></span>
   </div>

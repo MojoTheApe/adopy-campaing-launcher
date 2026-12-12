@@ -109,7 +109,9 @@ def test_team_lead_is_an_agreement_and_says_so(monkeypatch):
 def test_the_panel_title_names_whose_goals_they_are():
     from pathlib import Path
     page = (Path(__file__).resolve().parent.parent / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
-    assert "Kai — Goals Progress" not in page, "имя владельца снова вписано в заголовок"
+    # ACL-3164: both titles are built from GOALS_WHO (the logged-in CM), never from a written-in name
+    assert "(GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'Goals Progress" in page
+    assert "(GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'My Goals</div>'" in page
     assert "{{ (gv.cm or '') | e | tojson }}" in page
 
 

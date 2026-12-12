@@ -17,6 +17,7 @@ from tests.conftest import GENERIC_CM_NAMES, write_cm_map
 from tests.test_limited_qa import enable
 
 NOT_SET_UP = "This Campaign Manager is not set up for LP duplication yet."
+NO_LIST = "LP duplication has no Campaign Manager list on this computer"
 
 
 def _dev_file(value=None, raw: bytes | None = None) -> Path:
@@ -64,7 +65,8 @@ def test_no_map_and_no_file_is_an_empty_list_and_dev_stays_on(monkeypatch):
     assert limited_qa.dev_requesters() == {}
     assert limited_qa.load_config().environment == "dev"
     assert limited_qa.availability()["enabled"] is True
-    with pytest.raises(limited_qa.LimitedQaValidationError, match=NOT_SET_UP):
+    # review F1: the message names the missing list of this computer, not the chosen CM
+    with pytest.raises(limited_qa.LimitedQaValidationError, match=NO_LIST):
         limited_qa.normalize_submission(_submission("Alex Alpha"), known_requesters=["Alex Alpha"])
 
 
@@ -149,3 +151,82 @@ def test_buyer_names_come_from_the_map_once_per_call(monkeypatch, generic_cm_map
 def test_buyer_names_are_empty_without_a_map():
     out = limited_qa.with_buyers([{"request_id": "r1", "keitaro": {"requester_id": "1005"}}])
     assert (out[0]["buyer_code"], out[0]["buyer_name"]) == ("1005", "")
+
+
+def test_dev_file_changes_are_picked_up_without_a_restart(monkeypatch, caplog, generic_cm_map):
+    """valid -> changed -> invalid -> deleted: each state is read once; invalid logs once; deleted = the map."""
+    enable(monkeypatch)
+    path = _dev_file({"version": 1, "requesters": [{"name": "Kim Lima", "requester_id": "kim.lima.dev"}]})
+    assert limited_qa.dev_requesters() == {"Kim Lima": "kim.lima.dev"}
+    import os
+    path.write_text(json.dumps({"version": 1, "requesters": [{"name": "Kim Lima", "requester_id": "kim.lima.de2"}]}),
+                    encoding="utf-8")
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    assert limited_qa.dev_requesters() == {"Kim Lima": "kim.lima.de2"}
+    path.write_bytes(b"{broken")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        for _ in range(3):
+            assert limited_qa.availability()["enabled"] is False
+    assert caplog.text.count("DEV Campaign Manager list") == 1
+    path.unlink()
+    assert limited_qa.dev_requesters()["Alex Alpha"] == "alex.alpha"
+    assert limited_qa.availability()["enabled"] is True
+
+
+def test_a_broken_map_loader_is_logged_once_per_kind(monkeypatch, caplog, generic_cm_map):
+    from src.analysis_agent import cm_map
+
+    monkeypatch.setattr(cm_map, "load_cm_map", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        for _ in range(3):
+            assert limited_qa.dev_requesters() == {}
+    assert caplog.text.count("could not be read for the DEV list (RuntimeError)") == 1
+
+
+def test_a_fixed_dev_file_turns_dev_back_on_without_a_restart(monkeypatch, generic_cm_map):
+    import os
+    enable(monkeypatch)
+    path = _dev_file(raw=b"{broken")
+    with pytest.raises(limited_qa.LimitedQaConfigError):
+        limited_qa.load_config()
+    st = path.stat()
+    _dev_file({"version": 1, "requesters": [{"name": "Kim Lima", "requester_id": "kim.lima.dev"}]})
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    assert limited_qa.load_config().environment == "dev"
+    assert limited_qa.availability()["enabled"] is True
+
+
+def test_an_invalid_dev_file_never_turns_prod_off(monkeypatch):
+    from tests.test_limited_qa_prod_3189 import enable_prod, write_mapping
+
+    enable_prod(monkeypatch)
+    monkeypatch.setattr(limited_qa, "_prod_requesters_cache", None)
+    write_mapping()
+    _dev_file(raw=b"{not json")
+    assert limited_qa.load_config().environment == "prod"
+    assert limited_qa.availability()["enabled"] is True
+
+
+def test_an_unreadable_dev_file_turns_dev_off_not_missing(monkeypatch, caplog, generic_cm_map):
+    target = Path(paths.get_limited_qa_dev_requesters_path())
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if Path(self) == target:
+            raise PermissionError(13, "denied")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    with caplog.at_level(logging.WARNING, logger=limited_qa.__name__):
+        with pytest.raises(limited_qa.LimitedQaConfigError, match="DEV Campaign Manager list is invalid"):
+            limited_qa.dev_requesters()
+    assert "cannot be read (PermissionError)" in caplog.text
+
+
+def test_the_returned_list_is_a_copy(generic_cm_map):
+    _dev_file({"version": 1, "requesters": [{"name": "Kim Lima", "requester_id": "kim.lima.dev"}]})
+    table = limited_qa.dev_requesters()
+    table["X Y"] = "x.y"
+    assert "X Y" not in limited_qa.dev_requesters()

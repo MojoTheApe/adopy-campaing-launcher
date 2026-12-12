@@ -96,3 +96,33 @@ def test_offer_name_is_the_same_with_and_without_the_map(code, expected):
     without = keitaro.offer_name(code, region, "Acct", "ES", "Brand", "CO")
     write_cm_map(GENERIC_CM_NAMES)
     assert keitaro.offer_name(code, region, "Acct", "ES", "Brand", "CO") == without == expected
+
+
+def test_a_name_without_a_map_says_the_map_is_missing():
+    """review F2: without a map a name cannot be matched; the message says so instead of "no Keitaro setup"."""
+    with pytest.raises(keitaro.ValidationError, match="without the BI manager map"):
+        keitaro.manager("Alex Alpha")
+    assert keitaro.manager("1005")["id"] == "1005"  # a code still works
+    with pytest.raises(keitaro.ValidationError, match="no Keitaro setup"):
+        keitaro.manager("")
+
+
+def test_with_a_map_an_unknown_name_has_no_keitaro_setup(generic_cm_map):
+    with pytest.raises(keitaro.ValidationError, match="no Keitaro setup"):
+        keitaro.manager("Nobody Here")
+
+
+def test_codes_without_a_name_come_after_named_ones():
+    write_cm_map({"1107": "Blake Bravo", "1005": "Alex Alpha"})
+    rows = keitaro.managers()
+    assert [r["id"] for r in rows][:2] == ["1005", "1107"]
+    rest = [r["id"] for r in rows][2:]
+    assert rest == sorted(rest) and all(r["name"] == "" for r in rows[2:])
+
+
+def test_map_names_are_matched_with_spaces_normalised():
+    write_cm_map({"1005": "Alex  Alpha "})
+    assert keitaro.code_for("Alex Alpha") == "1005"
+    assert keitaro.code_for("alex.alpha") == "1005"
+    assert keitaro.manager_name(" 1005 ").split() == ["Alex", "Alpha"]
+    assert keitaro.manager_name(None) == ""

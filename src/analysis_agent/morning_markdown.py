@@ -508,7 +508,7 @@ def render_morning_report_md(report: Dict[str, Any]) -> str:
     parts = [
         f"# Morning Report — {date_s}",
         "",
-        f"- **CM:** {my_cm}",
+        f"- **CM:** {my_cm or 'not set'}",
         f"- **Source:** `{source}`",
         f"- **Trend window:** {trend_days} days",
         f"- **Qualifying combos:** {total_combos}",

@@ -438,7 +438,11 @@ def prod_requesters() -> dict[str, str]:
 # turns DEV off like PROD. Without it the list is derived from the machine's BI manager map (ACL-3162):
 # a two-word ASCII name "First Last" -> "first.last", the rule every DEV backend id followed. Other
 # names are skipped (they need the file). No map and no file: an empty list ("not set up").
-_DEV_LIST_INVALID = "LP duplication is disabled: the DEV Campaign Manager list is invalid."
+_DEV_LIST_INVALID = ("LP duplication is disabled: the DEV Campaign Manager list is invalid "
+                     "(limited_qa_dev_requesters.json).")
+_NO_REQUESTER_LIST = ("LP duplication has no Campaign Manager list on this computer: the BI manager map "
+                      "or limited_qa_dev_requesters.json is missing.")
+_dev_map_failed: set[str] = set()
 _DEV_NAME_RE = re.compile(r"^[A-Za-z]+ [A-Za-z]+$")
 _dev_requesters_cache: tuple[tuple, dict[str, str] | str] | None = None
 _dev_requesters_warned: tuple | None = None
@@ -494,7 +498,10 @@ def _dev_requesters_from_map() -> dict[str, str]:
 
         names = [" ".join(str(n).split()) for n in (cm_map.load_cm_map() or {}).values()]
     except Exception as exc:  # noqa: BLE001 — no map means no DEV list, never a broken page
-        _LOG.warning("ACL-3164: the BI manager map could not be read for the DEV list (%s)", type(exc).__name__)
+        if type(exc).__name__ not in _dev_map_failed:  # once per kind of fault, with its frames
+            _dev_map_failed.add(type(exc).__name__)
+            _LOG.warning("ACL-3164: the BI manager map could not be read for the DEV list (%s)",
+                         type(exc).__name__, exc_info=True)
         return {}
     table = {name: ".".join(name.split()).casefold() for name in names if _DEV_NAME_RE.fullmatch(name)}
     skipped = len(set(names)) - len(table)
@@ -547,6 +554,9 @@ def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> st
 def _backend_requester_id(requester: str, table: dict[str, str] | None = None) -> str:
     """Manager name from the stats -> backend value; a stored value of the same list passes unchanged."""
     table = dev_requesters() if table is None else table
+    if not table:  # review F1: an empty list is a setup problem of this computer, not of the chosen CM
+        _LOG.warning("ACL-3164: LP duplication has no Campaign Manager list (no DEV file, no usable BI map)")
+        raise LimitedQaValidationError(_NO_REQUESTER_LIST)
     if requester in table.values():
         return requester
     wanted = requester.casefold()
@@ -1102,7 +1112,7 @@ def with_buyers(rows: Any) -> Any:
             if key not in seen:
                 seen[key] = buyer_code(row)
             code = seen[key]
-            name = names.get(code, "") if code else ''  # ACL-3164: from the BI map, read once per call
+            name = names.get(code, "") if code else ""  # ACL-3164: from the BI map, read once per call
         except Exception as exc:  # noqa: BLE001 — the list must still load (R4)
             _warn_buyer("ACL-3148: the buyer of request %s could not be read", row.get("request_id"), exc)
             code = name = ""
