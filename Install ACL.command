@@ -109,8 +109,31 @@ else
     fi
 fi
 
-git -C "$CHECKOUT" fetch --quiet origin main:refs/remotes/origin/main --tags \
-    || fail "Could not fetch the production release from GitHub."
+# The project repository is private. Updating an existing install, the release
+# fetch must fail at once, never open a login window or wait on the console
+# (ACL-3211, same rules as the launchers and scripts/acl_update_gate.py). The
+# subshell keeps these settings off the rest of the installer:
+# GIT_TERMINAL_PROMPT=0 closes the console prompt, GCM_INTERACTIVE keeps Git
+# Credential Manager to stored logins, the askpass programs are dropped and
+# core.askPass emptied, and ssh runs in BatchMode. The user's own ssh command is
+# kept, picked the way git picks it (GIT_SSH_COMMAND, then core.sshCommand); a
+# bare GIT_SSH (plink) is left alone. Right after a fresh clone the fetch stays
+# as it was: the person is installing and may sign in, as for the clone itself.
+git_no_prompt() (
+    unset GIT_ASKPASS SSH_ASKPASS
+    export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
+    ssh_cmd="${GIT_SSH_COMMAND:-$(git -C "$CHECKOUT" config --get core.sshCommand 2>/dev/null)}"
+    if [ -n "$ssh_cmd" ]; then
+        export GIT_SSH_COMMAND="$ssh_cmd -o BatchMode=yes"
+    elif [ -z "${GIT_SSH:-}" ]; then
+        export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+    fi
+    git -c core.askPass= "$@"
+)
+
+FETCH_GIT=git_no_prompt
+[ "$FRESH" = "1" ] && FETCH_GIT=git
+"$FETCH_GIT" -C "$CHECKOUT" fetch --quiet origin main:refs/remotes/origin/main --tags     || fail "Could not fetch the production release from GitHub. You need access to ${REPO_NAME}: sign in with the company GitHub account ('brew install gh' then 'gh auth login'), and check your connection."
 
 # ----------------------------------------------------------------- Release
 # Install the NEWEST valid release reachable from origin/main. Main may be ahead

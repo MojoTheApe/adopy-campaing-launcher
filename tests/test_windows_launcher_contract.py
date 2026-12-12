@@ -34,7 +34,7 @@ def test_launcher_never_kills_an_unknown_port_owner() -> None:
 def test_auto_update_uses_only_the_promoted_channel_and_gate() -> None:
     launcher = _text("start_dashboard.bat")
 
-    assert "git fetch --quiet origin main --tags" in launcher
+    assert "git -c core.askPass= fetch --quiet origin main --tags" in launcher
     assert "scripts\\acl_update_gate.py --candidate origin/main" in launcher
     assert "@{u}" not in launcher
     assert "git pull" not in launcher
