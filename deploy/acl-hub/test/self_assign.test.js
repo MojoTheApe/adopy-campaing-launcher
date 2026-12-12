@@ -1,0 +1,231 @@
+// ACL-3243: байер сам добавляет себе аккаунты в хаб (POST /v1/my-accounts/add), с проверкой «уже у другого».
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { FakeD1 } from "./fake-d1.js";
+import { makeUserKey } from "../src/users.js";
+import { SELF_ADD_MAX_ROWS, selfAddStatements } from "../src/self_assign.js";
+import worker from "../src/index.js";
+
+const MIGRATIONS = new URL("../migrations/", import.meta.url);
+const OWNER = ["owner", "key", "y".repeat(20)].join("_");
+const SECRET = ["user", "secret", "z".repeat(20)].join("_");
+const ME = "buyer.one@example.com";
+const OTHER = "buyer.two@example.com";
+const now = () => Math.floor(Date.now() / 1000);
+
+const makeEnv = () => ({ DB: new FakeD1().applyMigrations(MIGRATIONS), OWNER_KEY: OWNER, USER_KEY_SECRET: SECRET,
+  ALLOWED_EMAIL_DOMAINS: "example.com" });
+const addUser = (env, email, name = null, disabled = 0) => env.DB.prepare(
+  "INSERT INTO users (email, name, role, created_at, disabled) VALUES (?, ?, 'buyer', 'x', ?)")
+  .bind(email, name, disabled).run();
+const keyFor = async (env, email) => (await makeUserKey(env, email, now())).key;
+const assignRow = (env, email, name, { by = "owner", removed = null } = {}) => env.DB.prepare(
+  "INSERT INTO account_assignments (user_email, account_name, assigned_by, assigned_at, removed_at) "
+  + "VALUES (?, ?, ?, '2026-01-01T00:00:00Z', ?)").bind(email, name, by, removed).run();
+const add = (env, key, body, raw) => worker.fetch(new Request("https://hub/v1/my-accounts/add", { method: "POST",
+  headers: key ? { Authorization: `Bearer ${key}` } : {},
+  body: raw !== undefined ? raw : JSON.stringify(body) }), env);
+const rowsOf = async (env, email) => (await env.DB.prepare(
+  "SELECT * FROM account_assignments WHERE user_email = ? ORDER BY account_name").bind(email).all()).results;
+const allRows = async (env) => (await env.DB.prepare(
+  "SELECT user_email, account_name, removed_at FROM account_assignments ORDER BY user_email, account_name").all()).results;
+const ROW = (name, extra = {}) => ({ account_name: name, ad_account_id: `act_${name}`, country: "BR", ...extra });
+
+async function setup() {
+  const env = makeEnv();
+  await addUser(env, ME, "Buyer One");
+  await addUser(env, OTHER, "Buyer Two");
+  return { env, key: await keyFor(env, ME) };
+}
+
+test("added, already_mine and taken in one request; D1 rows match", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "Acc Mine");
+  await assignRow(env, OTHER, "Acc Taken");
+  const res = await add(env, key, { rows: [ROW("Acc New"), ROW("Acc Mine"), ROW("Acc Taken")] });
+  assert.equal(res.status, 200);
+  const out = await res.json();
+  assert.deepEqual(out.results, [
+    { account_name: "Acc New", status: "added" },
+    { account_name: "Acc Mine", status: "already_mine" },
+    { account_name: "Acc Taken", status: "taken", by_name: "Buyer Two" },
+  ]);
+  assert.deepEqual({ added: out.added, already_mine: out.already_mine, taken: out.taken },
+    { added: 1, already_mine: 1, taken: 1 });
+  const mine = await rowsOf(env, ME);
+  assert.deepEqual(mine.map((r) => r.account_name), ["Acc Mine", "Acc New"]);
+  const fresh = mine.find((r) => r.account_name === "Acc New");
+  assert.equal(fresh.assigned_by, ME);
+  assert.equal(fresh.ad_account_id, "act_Acc New");
+  assert.equal(fresh.country, "BR");
+  assert.equal(fresh.removed_at, null);
+  assert.ok(!Number.isNaN(Date.parse(fresh.assigned_at)));
+  // already_mine не перезаписывает строку, назначенную админом.
+  assert.equal(mine.find((r) => r.account_name === "Acc Mine").assigned_by, "owner");
+  // taken: у другого байера строка как была, у меня её нет.
+  assert.deepEqual((await rowsOf(env, OTHER)).map((r) => [r.account_name, r.removed_at]), [["Acc Taken", null]]);
+});
+
+test("taken is case-insensitive; a removed row elsewhere does not block", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "Acc Taken");
+  await assignRow(env, OTHER, "Acc Freed", { removed: "2026-02-01T00:00:00Z" });
+  const out = await (await add(env, key, { rows: [ROW("acc TAKEN"), ROW("Acc Freed")] })).json();
+  assert.deepEqual(out.results, [
+    { account_name: "acc TAKEN", status: "taken", by_name: "Buyer Two" },
+    { account_name: "Acc Freed", status: "added" },
+  ]);
+  assert.deepEqual(await allRows(env), [
+    { user_email: ME, account_name: "Acc Freed", removed_at: null },
+    { user_email: OTHER, account_name: "Acc Freed", removed_at: "2026-02-01T00:00:00Z" },
+    { user_email: OTHER, account_name: "Acc Taken", removed_at: null },
+  ]);
+});
+
+test("already_mine is case-insensitive and does not create a second row", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "Acc Mine");
+  const out = await (await add(env, key, { rows: [ROW("ACC mine")] })).json();
+  assert.deepEqual(out.results, [{ account_name: "ACC mine", status: "already_mine" }]);
+  assert.equal((await rowsOf(env, ME)).length, 1);
+});
+
+test("my own removed row comes back as added, by me, with the new fields", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "Acc Back", { removed: "2026-02-01T00:00:00Z" });
+  const out = await (await add(env, key, { rows: [ROW("Acc Back", { page_id: "p9" })] })).json();
+  assert.deepEqual(out.results, [{ account_name: "Acc Back", status: "added" }]);
+  const [row] = await rowsOf(env, ME);
+  assert.equal(row.removed_at, null);
+  assert.equal(row.assigned_by, ME);
+  assert.equal(row.page_id, "p9");
+});
+
+test("taken by a buyer without a name: by_name is null, never the email", async () => {
+  const { env, key } = await setup();
+  await addUser(env, "nameless@example.com", null);
+  await assignRow(env, "nameless@example.com", "Acc X");
+  const out = await (await add(env, key, { rows: [ROW("Acc X")] })).json();
+  assert.deepEqual(out.results, [{ account_name: "Acc X", status: "taken", by_name: null }]);
+});
+
+test("taken reply carries no email anywhere", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "Acc Taken");
+  const text = await (await add(env, key, { rows: [ROW("Acc Taken")] })).text();
+  const taken = JSON.parse(text).results[0];
+  assert.deepEqual(Object.keys(taken).sort(), ["account_name", "by_name", "status"]);
+  assert.ok(!text.includes(OTHER));
+  assert.ok(!/@/.test(text));
+});
+
+test("the same name twice in one request is added once and reported once", async () => {
+  const { env, key } = await setup();
+  const out = await (await add(env, key, { rows: [ROW("Acc Dup"), ROW("acc dup")] })).json();
+  assert.deepEqual(out.results, [{ account_name: "Acc Dup", status: "added" }]);
+  assert.equal((await rowsOf(env, ME)).length, 1);
+});
+
+test("no key, bad key, expired key or disabled user -> 401, nothing written", async () => {
+  const { env } = await setup();
+  await addUser(env, "gone@example.com", "Gone", 1);
+  const goneKey = await keyFor(env, "gone@example.com");
+  const expired = (await makeUserKey(env, ME, now() - 31 * 86400)).key;
+  for (const k of [null, "nonsense", OWNER, expired, goneKey]) {
+    const res = await add(env, k, { rows: [ROW("Acc New")] });
+    assert.equal(res.status, 401, String(k));
+    assert.deepEqual(await res.json(), { error: "unauthorized" });
+  }
+  assert.deepEqual(await allRows(env), []);
+});
+
+test("bad body or bad rows -> 400, nothing written", async () => {
+  const { env, key } = await setup();
+  const bad = [
+    [undefined, "{not json"],
+    [{}],
+    [{ rows: [] }],
+    [{ rows: "x" }],
+    [{ rows: [ROW("Acc A"), { ad_account_id: "act_1" }] }],
+    [{ rows: [ROW("Acc A"), ROW("Acc B", { proxy_host: "h" })] }],
+    [{ rows: [ROW("Acc A"), ROW("Acc B", { tracking_link: "https://t.example.com" })] }],
+    [{ rows: [ROW("Acc A"), ["x"]] }],
+    [{ rows: [ROW("Acc A"), { account_name: "   " }] }],
+    [{ rows: Array.from({ length: SELF_ADD_MAX_ROWS + 1 }, (_, i) => ROW(`Acc ${i}`)) }],
+  ];
+  for (const [body, raw] of bad) {
+    const res = await add(env, key, body, raw);
+    assert.equal(res.status, 400, JSON.stringify(body ?? raw).slice(0, 80));
+    assert.ok((await res.json()).error);
+  }
+  assert.deepEqual(await allRows(env), []);
+});
+
+test("exactly SELF_ADD_MAX_ROWS rows are accepted", async () => {
+  const { env, key } = await setup();
+  const res = await add(env, key, { rows: Array.from({ length: SELF_ADD_MAX_ROWS }, (_, i) => ROW(`Acc ${i}`)) });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).added, SELF_ADD_MAX_ROWS);
+});
+
+test("other users' routes are untouched: GET only on add path is 404, my-accounts shows the new row", async () => {
+  const { env, key } = await setup();
+  const get = await worker.fetch(new Request("https://hub/v1/my-accounts/add",
+    { headers: { Authorization: `Bearer ${key}` } }), env);
+  assert.equal(get.status, 404);
+  await add(env, key, { rows: [ROW("Acc New")] });
+  const mine = await (await worker.fetch(new Request("https://hub/v1/my-accounts",
+    { headers: { Authorization: `Bearer ${key}` } }), env)).json();
+  assert.deepEqual(mine.accounts.map((a) => [a.account_name, a.assigned_by]), [["Acc New", ME]]);
+});
+
+test("race: another buyer takes the account between check and write -> taken, no second active row", async () => {
+  const { env } = await setup();
+  const rows = [{ account_name: "Acc Race", ad_account_id: null, page_id: null, page_name: null, country: null,
+    multilogin_instance: null, folder_id: null, profile_id: null }];
+  // Проверка прошла (аккаунт свободен), затем другой байер успел его взять, затем идёт запись.
+  const stmts = selfAddStatements(env, ME, rows, "2026-03-01T00:00:00Z");
+  await assignRow(env, OTHER, "acc race");
+  const res = await env.DB.batch(stmts);
+  assert.equal(res[0].meta.changes, 0);
+  assert.deepEqual((await allRows(env)).filter((r) => r.removed_at === null).map((r) => r.user_email), [OTHER]);
+});
+
+test("race end to end: lost write is reported as taken, not added", async () => {
+  const { env, key } = await setup();
+  const realBatch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => { await assignRow(env, OTHER, "Acc Race"); return realBatch(stmts); };
+  const out = await (await add(env, key, { rows: [ROW("Acc Race")] })).json();
+  assert.deepEqual(out.results, [{ account_name: "Acc Race", status: "taken", by_name: "Buyer Two" }]);
+  assert.equal(out.added, 0);
+  assert.equal(out.taken, 1);
+  assert.deepEqual(await rowsOf(env, ME), []);
+});
+
+test("D1 failure in the batch -> 500 without partial rows", async () => {
+  const { env, key } = await setup();
+  env.DB.batch = async () => { throw new Error("D1 down"); };
+  const res = await add(env, key, { rows: [ROW("Acc New")] });
+  assert.equal(res.status, 500);
+  assert.deepEqual(await res.json(), { error: "write failed" });
+  assert.deepEqual(await allRows(env), []);
+});
+
+test("race: the account became mine between check and write -> already_mine, row not overwritten", async () => {
+  const { env, key } = await setup();
+  const realBatch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => { await assignRow(env, ME, "Acc Race", { by: "owner" }); return realBatch(stmts); };
+  const out = await (await add(env, key, { rows: [ROW("Acc Race")] })).json();
+  assert.deepEqual(out.results, [{ account_name: "Acc Race", status: "already_mine" }]);
+  const [row] = await rowsOf(env, ME);
+  assert.equal(row.assigned_by, "owner");
+  assert.equal(row.ad_account_id, null);
+});
+
+test("write reports no change and nobody holds the account -> retry, never added", async () => {
+  const { env, key } = await setup();
+  env.DB.batch = async (stmts) => stmts.map(() => ({ success: true, meta: { changes: 0 } }));
+  const out = await (await add(env, key, { rows: [ROW("Acc Ghost")] })).json();
+  assert.deepEqual(out.results, [{ account_name: "Acc Ghost", status: "retry" }]);
+  assert.deepEqual([out.added, out.retry], [0, 1]);
+});

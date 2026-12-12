@@ -243,7 +243,7 @@ async function listAssignments(env, url) {
 const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 
 // Проверка строк назначения: возвращает { rows } или { error }.
-function validRows(rows) {
+export function validRows(rows) {
   if (!Array.isArray(rows) || !rows.length) return { error: "rows required" };
   const out = [];
   for (const r of rows) {
