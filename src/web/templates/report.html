@@ -21894,7 +21894,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     .then(function(d) {
       btn.disabled = false;
       if (d.ok) {
-        if (badge) { badge.textContent = '✓ Saved tracking link'; badge.className = 'cb-pf-ok cb-link-status-badge'; }
+        if (badge && ck && d.per_country === false) {
+          /* a workbook-only account: the link was saved for every country, say so where it is seen (review F4) */
+          badge.textContent = '⚠ Saved for all countries: ' + (d.note || 'the account has one shared link.');
+          badge.className = 'cb-pf-warn cb-link-status-badge';
+        } else if (badge) { badge.textContent = '✓ Saved tracking link'; badge.className = 'cb-pf-ok cb-link-status-badge'; }
         input.classList.remove('cb-pf-missing');
         /* ACL-3124: the server stores a Keitaro link with the Facebook query - show what was stored. */
         var stored = d.link || link;
@@ -21906,12 +21910,13 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
           pfSaved.links_status = pfSaved.links_status || {};
           pfSaved.links[ck] = stored;
           pfSaved.links_status[ck] = d.link_status;
+          if (d.link_status === 'tracking') pfSaved.link_status = 'tracking';  // aggregate, as the server (D7)
         } else {
           pfSaved.link = stored;
           pfSaved.link_status = d.link_status;
           if ('account_link_status' in pfSaved) pfSaved.account_link_status = d.link_status;
         }
-        if (d.note && badge) { badge.title = d.note; }
+
         if (stored !== input.value) {
           input.value = stored;
           if (input.dispatchEvent && typeof Event === 'function') input.dispatchEvent(new Event('input', { bubbles: true }));

@@ -217,14 +217,20 @@ def test_public_rows_carry_country_key(api):
     assert client.get(f"/api/limited-qa/requests/{a['request_id']}").json()["country_key"] == "MX"
 
 
-def test_stale_status_answer_does_not_cross_countries(api):
+def test_stale_status_answer_of_a_does_not_busy_country_b(api):
+    """A slow poll of A saves A as running after it finished: only A's country is busy again."""
     stub, client = api
     a = client.post("/api/limited-qa/requests", json=_body("Mexico")).json()
     stale = limited_qa.get_request(a["request_id"])
-    b = client.post("/api/limited-qa/requests", json=_body("Germany")).json()
-    limited_qa.save_request(limited_qa.merge_status(stale, {"status": "running"}))  # a slow poll of A saves late
-    rows = {r["request_id"]: limited_qa.country_key(r["country"]) for r in limited_qa.list_requests()}
-    assert rows == {a["request_id"]: "MX", b["request_id"]: "DE"}
+    stub.answers[a["request_id"]] = {"request_id": a["request_id"], "status": "succeeded",
+                                     "result_urls": ["https://one.example/a"]}
+    assert client.get(f"/api/limited-qa/requests/{a['request_id']}").json()["status"] == "succeeded"
+    limited_qa.save_request({**stale, "status": "running"})  # the late answer lands
+    b = client.post("/api/limited-qa/requests", json=_body("Germany", ["https://source.example/b"]))
+    assert b.status_code == 202 and b.json()["country_key"] == "DE"
+    again_a = client.post("/api/limited-qa/requests", json=_body("Mexico", ["https://source.example/c"]))
+    assert again_a.status_code == 409 and again_a.json()["busy"] is True
+    assert len(stub.submissions) == 2
 
 
 # ── T3: a Keitaro link per country, and the duplicate-name refusal ────────────────────────────
@@ -284,7 +290,6 @@ def test_generate_route_for_country_b_never_returns_country_a_link(kt):
                          json={"brand": "AssetOne", "domain_id": "230", "requester_id": "1005"})
     assert first.status_code == second.status_code == 200
     assert second.json()["keitaro"]["campaign_id"] != first.json()["keitaro"]["campaign_id"]
-    assert second.json()["keitaro"]["campaign_id"] == 2
 
 
 def test_new_link_same_account_and_country_creates_another(kt):
@@ -341,6 +346,32 @@ def test_name_refusal_on_the_generate_route_is_400(kt):
     refused = client.post(f"/api/limited-qa/requests/{a['request_id']}/tracking-link",
                           json={"brand": "AssetOne", "domain_id": "230", "requester_id": "1005"})
     assert refused.status_code == 400 and "already has a campaign or offer named" in refused.json()["error"]
+    assert "keitaro" not in limited_qa.get_request(a["request_id"])
+    assert not [r for r in keitaro_links._read_rows() if r.get("status") == "pending"]
+
+
+@pytest.mark.parametrize("text", [
+    "Keitaro refused the request (HTTP 422): Name has already been taken",
+    "Keitaro refused the request (HTTP 422): name: This value is already used.",
+    "Keitaro refused the request (HTTP 400): Campaign with this name already exists",
+    "Keitaro refused the request (HTTP 422): name must be unique",
+    "Keitaro refused the request (HTTP 409): Duplicate name",
+])
+def test_used_name_texts_are_name_taken(text):
+    shown = keitaro_links._refusal(keitaro.KeitaroError(text), "Camp", force=True)
+    assert isinstance(shown, keitaro_links.LinkNameTaken)
+
+
+@pytest.mark.parametrize("text", [
+    "Keitaro refused the request (HTTP 422): Domain name does not exist",
+    "Keitaro refused the request (HTTP 422): Offer name is invalid",
+    "Keitaro refused the request (HTTP 404): Group name not found",
+    "Keitaro refused the request (HTTP 500): internal error",
+    "Keitaro refused the request (HTTP 422): campaign already exists for this alias",
+])
+def test_other_refusals_are_not_name_taken(text):
+    shown = keitaro_links._refusal(keitaro.KeitaroError(text), "Camp", force=False)
+    assert not isinstance(shown, keitaro_links.LinkNameTaken) and str(shown) == text
 
 
 @pytest.mark.parametrize("error, status", [
@@ -361,3 +392,22 @@ def test_repeat_press_country_b_returns_saved_b_link(kt):
     b = client.post("/api/keitaro/tracking-link", json=_link_body(country="Germany")).json()
     again = client.post("/api/keitaro/tracking-link", json=_link_body(country="Germany")).json()
     assert again["existing"] is True and again["tracking_url"] == b["tracking_url"] and len(kt.calls) == 2
+
+
+def test_name_refusal_keeps_the_rollback_leftovers_in_the_text(caplog):
+    text = ("Keitaro refused the request (HTTP 422): Name has already been taken. Could not remove: offer 123. "
+            "Remove them in Keitaro.")
+    with caplog.at_level("WARNING"):
+        shown = keitaro_links._refusal(keitaro.KeitaroError(text), "Camp", force=False)
+    assert isinstance(shown, keitaro_links.LinkNameTaken)
+    assert "offer 123" in str(shown) and "'Create tracking link'" in str(shown)
+    assert "already been taken" in caplog.text
+
+
+def test_map_keys_are_read_as_country_keys():
+    from src.meta_campaign_agent.ad_account_map import parse_tracking_links
+
+    assert parse_tracking_links('{"mx": "https://a.example/1", "Germany": "https://b.example/2"}') == {
+        "MX": "https://a.example/1", "DE": "https://b.example/2"}
+    assert parse_tracking_links('{"MX": "https://a.example/1", "Mexico": "https://c.example/3"}') == {
+        "MX": "https://a.example/1"}

@@ -98,10 +98,11 @@ def test_parse_tracking_links(cell, parsed):
 
 
 def test_entry_stays_hashable_and_equal_by_legacy_fields(mapped):
+    before = load_ad_account_map(mapped)["Acct One"]
     web_app._save_link_to_machine_map("Acct One", MX_LINK, country="MX")
     entry = load_ad_account_map(mapped)["Acct One"]
-    hash(entry)
-    assert entry.tracking_links == {"MX": MX_LINK}
+    assert entry.tracking_links == {"MX": MX_LINK} and before.tracking_links == {}
+    assert entry == before and hash(entry) == hash(before)
 
 
 # ── readers ───────────────────────────────────────────────────────────────────────────────────
@@ -210,6 +211,24 @@ def test_link_patch_unreadable_cell_is_409(tmp_path, monkeypatch):
     answer = _client().post("/account-link-patch", json={"account_name": "Acct One", "link": MX_LINK, "country": "MX"})
     assert answer.status_code == 409 and "could not be read" in answer.json()["error"]
     assert _rows(path)[0]["tracking_links"] == "[1]"
+
+
+def test_link_patch_map_fallback_unreadable_cell_is_409(tmp_path, monkeypatch):
+    path = _map(tmp_path, [{"account_name": "Acct One", "ad_account_id": "act_1", "tracking_links": "[1]"}],
+                FIELDS + ["tracking_links"])
+    calls = []
+    real = web_app._save_link_to_machine_map
+
+    def first_false(name, link, country=None):
+        calls.append(country)
+        return False if len(calls) == 1 else real(name, link, country=country)
+
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    monkeypatch.setattr(web_app, "_save_link_to_machine_map", first_false)
+    monkeypatch.setattr(web_app, "_write_link_to_excel", lambda name, link: None)
+    monkeypatch.setattr(web_app, "get_upload_fb_excel_path", lambda: str(path))  # an existing file
+    answer = _client().post("/account-link-patch", json={"account_name": "Acct One", "link": MX_LINK, "country": "MX"})
+    assert answer.status_code == 409 and "could not be read" in answer.json()["error"] and len(calls) == 2
 
 
 def test_link_patch_workbook_only_account_says_the_link_is_shared(mapped, monkeypatch):

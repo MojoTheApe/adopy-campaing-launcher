@@ -7757,6 +7757,8 @@ async def account_link_patch(request: Request) -> JSONResponse:
         # dashboard stops depending on someone editing a spreadsheet by hand.
         try:
             saved = _save_link_to_machine_map(account_name, link, country=country)
+        except CountryLinksUnreadable as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
         except Exception as exc:
             return JSONResponse(
                 {"ok": False, "error": f"Could not save the link on this machine: {exc}"},

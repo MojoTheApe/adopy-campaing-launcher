@@ -59,7 +59,29 @@ def parse_tracking_links(cell) -> dict | None:
         return None
     if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
         return None
-    return {k: v.strip() for k, v in value.items()}
+    from src.analysis_agent.country_names import link_country_key
+
+    # keys are read as country keys, so a hand-edited {"mx": …} or {"Mexico": …} is still found (review F5)
+    out: dict = {}
+    for k, v in value.items():
+        key = link_country_key(k)
+        if not key:
+            continue
+        if key in out and out[key] != v.strip():
+            _LOG.warning("ACL-3225: two tracking_links entries name country %s; the first is used", key)
+            continue
+        out.setdefault(key, v.strip())
+    return out
+
+
+def own_country_link(entry, country) -> str | None:
+    """ACL-3225: the row's own link for ``country`` (``""`` = cleared on purpose), or None when it has none."""
+    links = (getattr(entry, "tracking_links", None) or {}) if entry is not None else {}
+    if not (country and links):
+        return None
+    from src.analysis_agent.country_names import link_country_key
+
+    return links.get(link_country_key(country))
 
 
 def link_for_country(entry, country) -> str | None:
@@ -67,14 +89,8 @@ def link_for_country(entry, country) -> str | None:
     otherwise the account's legacy ``tracking_link``, exactly as it was read before."""
     if entry is None:
         return None
-    links = getattr(entry, "tracking_links", None) or {}
-    if country and links:
-        from src.analysis_agent.country_names import link_country_key as country_key
-
-        key = country_key(country)
-        if key in links:
-            return links[key]
-    return getattr(entry, "tracking_link", None)
+    own = own_country_link(entry, country)
+    return own if own is not None else getattr(entry, "tracking_link", None)
 
 
 def _rule_split(name: str):

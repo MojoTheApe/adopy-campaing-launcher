@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -58,12 +59,15 @@ class LinkNameTaken(keitaro.ValidationError):
     """ACL-3225 (D6): Keitaro refused the campaign or offer name as already used; the saved link is kept."""
 
 
-_NAME_TAKEN_WORDS = ("exist", "taken", "unique", "duplicate", "already")
+# "name" followed by a used-name word; a missing, invalid or not-found name is another error.
+_NAME_TAKEN_RE = re.compile(r"\bname\b.*\b(already|taken|duplicated?|exists?|unique)\b"
+                            r"|\b(duplicated?|already used)\b.*\bname\b", re.S)
+_NOT_TAKEN_RE = re.compile(r"\b(not exists?|does not exist|doesn't exist|invalid|not found|no such)\b")
 
 
 def _name_taken(exc: BaseException) -> bool:
     text = str(exc).casefold()
-    return "name" in text and any(word in text for word in _NAME_TAKEN_WORDS)
+    return bool(_NAME_TAKEN_RE.search(text)) and not _NOT_TAKEN_RE.search(text)
 
 
 def _refusal(exc: BaseException, name: str, force: bool) -> BaseException:
@@ -71,10 +75,15 @@ def _refusal(exc: BaseException, name: str, force: bool) -> BaseException:
     if not isinstance(exc, keitaro.KeitaroError) or isinstance(exc, keitaro.NotConfigured):
         return exc
     if _name_taken(exc):
+        # the original refusal goes to the log: the buyer gets the plain text (review F2)
+        _LOG.warning("ACL-3225: Keitaro refused the name %s: %s", name, str(exc)[:300])
         kept = " Your existing link is kept." if force else ""
-        return LinkNameTaken(
-            f"Keitaro already has a campaign or offer named «{name}».{kept} Change the asset, or rename or remove "
-            "the old campaign in Keitaro, then press 'Create a new link' again.")
+        button = "Create a new link" if force else "Create tracking link"
+        text = (f"Keitaro already has a campaign or offer named «{name}».{kept} Change the asset, or rename or remove "
+                f"the old campaign in Keitaro, then press '{button}' again.")
+        if "could not remove" in str(exc).casefold():
+            text += f" Keitaro also said: {exc}"  # rolled-back offers left in Keitaro are named (review F1)
+        return LinkNameTaken(text)
     if force:
         return keitaro.KeitaroError(f"{exc} Your existing link is kept.")
     return exc

@@ -46,6 +46,9 @@ class Page:
     def __init__(self, rows, lqa="1", preflight=None):
         self.rows = list(rows)
         self.posts = []
+        self.list_reads = 0
+        self.link_posts = []
+        self.mark = 0
         self.lqa = lqa
         self.preflight = preflight or {}
 
@@ -63,12 +66,19 @@ class Page:
             self.rows.insert(0, rec)
             return r.fulfill(status=202, content_type="application/json", body=json.dumps(rec))
         elif url.endswith("/api/limited-qa/requests"):
+            self.list_reads += 1
             body = {"requests": self.rows}
         elif "/api/limited-qa/requests/" in url:
             rid = url.rsplit("/", 1)[1]
             body = next((x for x in self.rows if x["request_id"] == rid), {"error": "unknown"})
+        elif url.endswith("/api/keitaro/tracking-link"):
+            self.link_posts.append(json.loads(r.request.post_data))
+            return r.fulfill(status=409, content_type="application/json", body=json.dumps(
+                {"error": "Keitaro already has a campaign or offer named «Campaign DE». Your existing link is kept.",
+                 "name_taken": True}))
         elif "/api/keitaro/managers" in url:
-            body = {"managers": [{"id": "1005", "name": "Dan Dicker"}], "default": "1005"}
+            body = {"managers": [{"id": "1005", "name": "Dan Dicker", "team": "Team"}], "logged_as": "1005",
+                    "requester": "1005"}
         elif "/api/keitaro/domains" in url:
             body = {"domains": [{"id": 230, "name": "t.example"}]}
         elif url.endswith("/api/account-landings"):
@@ -109,16 +119,24 @@ class Page:
         self.page.wait_for_function(f"(() => {{ const b = document.querySelector('#{key.lower()}'); return {expr}; }})()")
 
     def open_generate(self, key):
+        self.mark = self.list_reads
         self.block(key).get_by_role("button", name="Generate").click()
         self.wait(key, "b.querySelector('[data-lqa-manager]').value === 'Dan Dicker'")
 
     def open_keitaro(self, key):
+        self.mark = self.list_reads
         self.block(key).get_by_role("button", name="Keitaro link").click()
         self.wait(key, "!b.querySelector('[data-keitaro]').hidden")
 
 
 def _settle(p):
-    p.page.wait_for_timeout(300)
+    """Wait until the block read the request list after the last open, then let it paint."""
+    for _ in range(100):
+        if p.list_reads > p.mark:
+            break
+        p.page.wait_for_timeout(50)
+    assert p.list_reads > p.mark, "the request list was never read"
+    p.page.wait_for_timeout(200)
 
 
 def test_country_b_block_is_not_locked_by_country_a_finished_request():
@@ -223,3 +241,18 @@ def test_ready_event_of_another_country_is_not_offered():
         _settle(p)
         assert p.js("DE", "b.querySelector('[data-keitaro-urls]').value") == ""
         assert p.js("DE", "b.querySelector('[data-keitaro-result]').innerText") == ""
+
+
+def test_name_refusal_on_new_link_keeps_the_shown_link():
+    with Page([_rec(B_ID, "Germany", "DE", link=B_LINK)]) as p:
+        p.open_keitaro("DE")
+        p.wait("DE", f"b.querySelector('[data-keitaro-result]').innerText.includes({json.dumps(B_LINK)})")
+        p.wait("DE", "!b.querySelector('[data-keitaro-new]').hidden")
+        p.wait("DE", "b.querySelectorAll('[data-keitaro-domains] option').length === 1")
+        p.block("DE").locator("[data-keitaro-domain]").fill("t.example")
+        p.page.on("dialog", lambda d: d.accept())
+        p.block("DE").locator("[data-keitaro-new]").click()
+        p.wait("DE", "b.querySelector('[data-keitaro-msg]').textContent.includes('existing link is kept')")
+        assert p.link_posts and p.link_posts[0].get("force") is True and p.link_posts[0]["country"] == "Germany"
+        assert B_LINK in p.js("DE", "b.querySelector('[data-keitaro-result]').innerText")
+        assert not p.errors, p.errors

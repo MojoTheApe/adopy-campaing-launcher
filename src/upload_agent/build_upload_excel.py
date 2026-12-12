@@ -337,15 +337,13 @@ def _account_info_from_machine_map(account_name: str, *, account_map: dict | Non
         return empty
     if entry is None:
         return empty
-    links = getattr(entry, "tracking_links", None) or {}
-    if country and links:
-        from src.analysis_agent.country_names import link_country_key as country_key
+    from src.meta_campaign_agent.ad_account_map import own_country_link
 
-        key = country_key(country)
-        if key in links:
-            # ACL-3225: the country's own link, even a deliberately cleared one, never falls back
-            return {"pixel": getattr(entry, "pixel_id", None), "domain": getattr(entry, "domain", None),
-                    "link": links[key] or None, "_link_set": True}
+    own = own_country_link(entry, country)
+    if own is not None:
+        # ACL-3225: the country's own link, even a deliberately cleared one, never falls back
+        return {"pixel": getattr(entry, "pixel_id", None), "domain": getattr(entry, "domain", None),
+                "link": own or None, "_link_set": True}
     return {
         "pixel": getattr(entry, "pixel_id", None),
         "domain": getattr(entry, "domain", None),
