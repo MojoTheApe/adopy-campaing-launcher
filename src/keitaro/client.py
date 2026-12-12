@@ -5,13 +5,11 @@
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
 import secrets
 import string
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -97,16 +95,18 @@ CAMPAIGN_PARAMETERS: dict[str, dict[str, str]] = {
 }
 
 _CODE_RE = re.compile(r"^[A-Za-z]{2,3}$")
-_BI_CM_MAP = Path(__file__).resolve().parents[2] / "config" / "bi_cm_map.json"
 
 
 def _code_for_name(name: str) -> str:
-    """Имя из статистики (колонка CM) или requester_id backend (`evgeni.sedin`) -> код M:
-    сперва карта BI, затем таблица выше."""
+    """Имя из статистики (колонка CM) или requester_id backend (`first.last`) -> код M:
+    сперва карта BI (локальный файл машины, ACL-3162), затем таблица выше.
+    Сломанная или отсутствующая карта = только таблица."""
     wanted = " ".join(name.replace(".", " ").split()).casefold()
     try:
-        codes = json.loads(_BI_CM_MAP.read_text(encoding="utf-8")).get("codes") or {}
-    except (OSError, ValueError, AttributeError):
+        from src.analysis_agent import cm_map
+
+        codes = cm_map.load_cm_map() or {}
+    except Exception:  # noqa: BLE001 - карта не должна ломать Generate link
         codes = {}
     pairs = list(codes.items()) + [(code, m["name"]) for code, m in MANAGERS.items()]
     return next((str(code) for code, known in pairs if str(known).casefold() == wanted), "")

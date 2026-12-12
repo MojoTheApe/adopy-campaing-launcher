@@ -193,7 +193,8 @@ test("assignments: a failing row rolls back the whole batch", async () => {
   await env.DB.exec("CREATE TRIGGER boom BEFORE INSERT ON account_assignments WHEN NEW.account_name = 'BAD' "
     + "BEGIN SELECT RAISE(ABORT, 'boom'); END");
   const res = await call(env, "POST", "/api/assignments", OWNER, { user_email: "a@example.com", rows: [ROW("A1"), ROW("BAD")] });
-  assert.equal(res.status, 400);
+  assert.equal(res.status, 503);   // ACL-3247: сбой D1 — 503 unavailable со строкой в лог, не 400
+  assert.deepEqual(await res.json(), { error: "unavailable" });
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM account_assignments").first()).n, 0);
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM users").first()).n, 0);
 });
