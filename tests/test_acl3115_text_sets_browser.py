@@ -88,6 +88,26 @@ SET_A = {"name": "Spring set", "bodies": ["Spring body one", "Spring body two"],
          "descriptions": ["Spring desc"], "added_by": "Synthetic buyer", "added_at": "x"}
 
 
+AD_COPY = [{"ad_title": "Promo lib", "headline": "Library headline", "body": "Library body",
+            "description": "Library description", "asset": "", "language": ""}]
+
+
+def _serve_ad_copy(p):
+    """The ad-text library (`/api/ad-copy`) answers one record; the page reloads it now."""
+    p.route("**/api/ad-copy*", lambda r: r.fulfill(json={"rows": AD_COPY}))
+    with p.expect_response("**/api/ad-copy*"):
+        p.evaluate("document.dispatchEvent(new CustomEvent('acl:adtextschange'))")
+
+
+def _pick_library(row, title):
+    box = row.locator(".cb-adtitle-search")
+    box.click()
+    box.fill(title[:5])
+    opt = row.locator(f".cb-adtitle-sel-wrap .cb-sel-opt[data-val='{title}']")
+    opt.wait_for(state="visible")
+    opt.evaluate("e => e.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true}))")
+
+
 def _typed_row(p, n=0):
     _open_first(p, "ad")
     _backend(p, "api")
@@ -283,6 +303,7 @@ def test_search_filters_by_name_and_first_text(page):
 def test_sets_endpoint_down_keeps_library_search_and_type_mode_working(page):
     srv = FakeSets(page)
     srv.get_status = 500
+    _serve_ad_copy(page)
     row = _typed_row(page)
     dd = _open_list(row)
     _until(page, lambda: "Text sets are down for a test." in dd.inner_text())
@@ -291,8 +312,11 @@ def test_sets_endpoint_down_keeps_library_search_and_type_mode_working(page):
     assert _values(row, "body") == ["Still typing"]
     row.locator(".cb-tset-save").click()
     _until(page, lambda: _line(row).inner_text().startswith("Saved for the team"))
+    # R7: the Primary text 1 library search still lists /api/ad-copy records after the sets answered 500.
     row.locator(".cb-text-mode [data-mode='library']").click()
-    assert row.locator(".cb-adtitle-search").is_visible()
+    _pick_library(row, "Promo lib")
+    assert row.locator("input[name$='_ad_0_copy']").input_value() == "Promo lib"
+    assert srv.gets >= 1 and srv.get_status == 500
 
 
 def test_offline_team_library_warning_line_in_the_list(page):
@@ -327,7 +351,7 @@ def test_set_list_is_fully_visible_in_the_drawer(page):
       return r.height > 0 && r.bottom <= innerHeight + 1 ? out : ['viewport'];
     }""")
     assert clipped == [], clipped
-    last.dispatch_event("mousedown")
+    last.click()                                       # a real click: hit-testing reaches the last set
     assert _values(row, "body") == ["Body 11"]
 
 
@@ -380,6 +404,28 @@ def test_save_on_ad_2_saves_ad_1_headlines(page):
     _until(page, lambda: len(srv.posts) == 1)
     assert srv.posts[0]["bodies"] == ["Ad 2 body"]
     assert srv.posts[0]["headlines"] == ["Ad 1 head"] and srv.posts[0]["descriptions"] == ["Ad 1 desc"]
+
+
+def test_save_on_ad_2_after_a_library_ad_1_saves_the_library_headline(page):
+    """Q2a/D6: Ad 1 in Library mode gives its record's headline and description to Ad 2's saved set."""
+    srv = FakeSets(page)
+    _open_first(page, "ad")
+    _backend(page, "api")
+    _serve_ad_copy(page)
+    one = _row(page)
+    _pick_library(one, "Promo lib")
+    _slot(page).locator(".cb-add-btn-sm").click()
+    _backend(page, "api")
+    two = _row(page, 1)
+    _type_mode(two)
+    _backend(page, "api")
+    assert two.get_attribute("data-typed-shared") == "1"
+    _fill(two, "body", 1, "Ad 2 body")
+    two.locator(".cb-tset-save").click()
+    _until(page, lambda: len(srv.posts) == 1)
+    assert srv.posts[0]["bodies"] == ["Ad 2 body"]
+    assert srv.posts[0]["headlines"] == ["Library headline"]
+    assert srv.posts[0]["descriptions"] == ["Library description"]
 
 
 def test_result_after_the_ad_was_removed_does_not_throw(page):
