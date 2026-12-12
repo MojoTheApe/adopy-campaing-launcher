@@ -278,3 +278,18 @@ def test_line_numbers_match_the_engine_post_main_criteria():
     sample = '\n'.join(['# T', '- [ ] a', '  * [ ] b', '+ [ ] c', '- [x] d', '```', '- [ ] e', '```',
                         '~~~', '- [ ] f', '```', '- [ ] g', '~~~', '- [ ] h'])
     assert [(r['line'], r['criterion']) for r in namespace['criteria'](sample)] == acl_owner_lines.criteria(sample)
+
+
+@pytest.mark.parametrize('line,family', [
+    ('- [ ] DEV run per the protocol, result recorded', 'dev-prod-run'),
+    ('- [ ] Owner confirms the new screen', 'owner-actor'),
+])
+@pytest.mark.parametrize('marker', ['(agent-provable)', '(Agent-Provable)', '(AGENT-PROVABLE)'])
+def test_marker_lets_an_otherwise_refused_line_through(line, family, marker):
+    # T1 (R1211H): the same line without the marker is refused, so the marker is what passes it.
+    plain = FakeApi(prs={2400: 'Tracker issues: ACL-3400\n'}, issues={2400: body(line)})
+    with pytest.raises(ValueError, match=family):
+        acl_owner_lines.preflight(['record-review', '--pr', '2400'], request=plain)
+    marked = FakeApi(prs={2400: 'Tracker issues: ACL-3400\n'}, issues={2400: body(f'{line} {marker}')})
+    assert acl_owner_lines.preflight(['record-review', '--pr', '2400'], request=marked) == []
+    assert acl_owner_lines.owner_only_lines(body(f'{line} {marker}')) == []
