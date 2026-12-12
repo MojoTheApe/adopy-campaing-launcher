@@ -175,6 +175,12 @@ def main() -> None:
         help=f"Preferred port (default: {_DEFAULT_PORT}; auto-picks next free)",
     )
     parser.add_argument(
+        "--port-scan",
+        type=int,
+        default=20,
+        help="How many ports from --port to try (default: 20; 1 pins the port, used by the web gateway)",
+    )
+    parser.add_argument(
         "--reload",
         action="store_true",
         help="Auto-reload on code change (dev; can fail on Windows if port busy)",
@@ -190,7 +196,7 @@ def main() -> None:
 
     _configure_logging()
 
-    port = _pick_port(args.host, args.port)
+    port = _pick_port(args.host, args.port, scan=max(1, args.port_scan))
     url = f"http://{args.host}:{port}/"
 
     print(f"[serve] Dashboard URL: {url}", file=sys.stderr)
