@@ -517,10 +517,10 @@ def test_browser_admin_people_table(browser, monkeypatch, width):
         expect(lead.locator("[data-mb-chip]")).to_have_count(3)
         expect(lead.locator('[data-mb-chip="gone@example.com"]')).to_have_class(re.compile(r"(^|\s)mb-gone(\s|$)"))
         expect(lead.locator('[data-mb-chip="gone@example.com"]')).to_contain_text("removed from the company")
-        expect(lead.locator("[data-mb-add]")).to_have_text("+ байер")
+        expect(lead.locator("[data-mb-add]")).to_have_text("+ buyer")
         expect(lead.locator("[data-mb-accounts]")).to_have_text("3")
-        expect(lead.locator("[data-mb-open]")).to_have_text("Открыть")
-        expect(_row(p, "vika@example.com")).to_contain_text("в списке у: Lena Lead, Oleg Lead")
+        expect(lead.locator("[data-mb-open]")).to_have_text("Open")
+        expect(_row(p, "vika@example.com")).to_contain_text("watched by: Lena Lead, Oleg Lead")
         expect(_row(p, "vika@example.com").locator("select")).to_have_value("buyer")
         expect(_row(p, "admin@example.com").locator("select")).to_have_count(0)
         # the same person keeps the same colour after a re-read
@@ -548,7 +548,7 @@ def test_browser_admin_chips_add_remove_and_row_error(browser, monkeypatch):
         _row(p, "lead1@example.com").locator('[data-mb-unwatch="vika@example.com"]').click()
         expect(_row(p, "lead1@example.com").locator("[data-mb-chip]")).to_have_count(2)
         assert "vika@example.com" not in hub.watch["lead1@example.com"]
-        expect(_row(p, "vika@example.com")).to_contain_text("в списке у: Oleg Lead")
+        expect(_row(p, "vika@example.com")).to_contain_text("watched by: Oleg Lead")
         # «+ байер» adds one
         _row(p, "lead2@example.com").locator("[data-mb-add]").click()
         p.locator("#mb-add-pick").select_option("gena@example.com")
@@ -580,9 +580,9 @@ def test_browser_admin_role_switches_chips_and_watched_by(browser, monkeypatch):
         _row(p, "gena@example.com").locator("select").select_option("team_lead")
         expect(_row(p, "gena@example.com").locator("[data-mb-add]")).to_be_visible()
         assert hub.users["gena@example.com"]["role"] == "team_lead"
-        expect(_row(p, "gena@example.com")).not_to_contain_text("в списке у")
+        expect(_row(p, "gena@example.com")).not_to_contain_text("watched by")
         _row(p, "gena@example.com").locator("select").select_option("buyer")
-        expect(_row(p, "gena@example.com")).to_contain_text("в списке у: никого")
+        expect(_row(p, "gena@example.com")).to_contain_text("watched by: nobody")
         assert hub.users["gena@example.com"]["role"] == "buyer"
         # a refused change stays on the row and the select shows the role the hub still has
         hub.status["POST /api/users/role"] = 503
@@ -601,7 +601,7 @@ def test_browser_lead_picker_and_disabled_buyer(browser, monkeypatch):
     ctx, p, errors, _seen = _open(browser, hub, width=390, theme="dark")
     try:
         p.locator("#mb-root > summary").click()
-        expect(p.locator("#mb-title")).to_have_text("Мои байеры")
+        expect(p.locator("#mb-title")).to_have_text("My buyers")
         expect(p.locator("#mb-save")).to_be_disabled()
         gone = p.locator('[data-mb-email="gone@example.com"]')
         expect(gone).to_have_class(re.compile(r"(^|\s)mb-gone(\s|$)"))
@@ -792,3 +792,39 @@ def test_a_write_403_drops_the_cached_role_and_the_next_call_asks_the_hub_again(
     assert [(c[0], c[1]) for c in hub.calls] == [("GET", "/v1/company-buyers"), ("GET", "/v1/my-watch"),
                                                  ("POST", "/api/watch")]
     assert "anna@example.com" in hub.watch["lead2@example.com"]
+
+
+def test_browser_opening_and_acting_at_once_keeps_the_block_open(browser, monkeypatch):
+    """Review R1212B F4: the toggle event that records «open» comes after the click; a redraw in between used to
+    close the block again. Open and change a role in the same script turn, with no wait."""
+    from playwright.sync_api import expect
+
+    hub = as_user(monkeypatch, "admin@example.com")
+    ctx, p, errors, _seen = _open(browser, hub)
+    try:
+        expect(p.locator("#mb-root")).to_be_visible()
+        expect(p.locator('[data-mb-role="gena@example.com"]')).to_have_count(1)
+        still_open = p.evaluate("""() => {
+            const root = document.getElementById('mb-root');
+            root.querySelector('summary').click();                       // opens now; «toggle» fires later
+            const sel = document.querySelector('[data-mb-role="gena@example.com"]');
+            sel.value = 'team_lead';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));    // adminRole → draw() in this same turn
+            return root.open;
+        }""")
+        assert still_open is True
+        expect(_row(p, "gena@example.com").locator("[data-mb-add]")).to_be_visible()
+        expect(p.locator("#mb-root")).to_have_attribute("open", "")
+        # closing and acting at once keeps it closed
+        closed = p.evaluate("""() => {
+            const root = document.getElementById('mb-root');
+            root.querySelector('summary').click();
+            window.__aclMyBuyers.reread();
+            return root.open;
+        }""")
+        assert closed is False
+        p.wait_for_timeout(300)
+        assert p.evaluate("document.getElementById('mb-root').open") is False
+        assert not errors, errors
+    finally:
+        ctx.close()

@@ -10,7 +10,7 @@
   if (window.__aclMyBuyers) return;
 
   var COLORS = ['#202a39', '#be185d', '#7c3aed', '#b45309', '#0e7490', '#4d7c0f', '#334155', '#245ace'];
-  var ROLE_LABEL = { team_lead: 'Тимлид', buyer: 'Байер', admin: 'Админ' };
+  var ROLE_LABEL = { team_lead: 'Team lead', buyer: 'Buyer', admin: 'Admin' };
   var GONE = 'removed from the company';
   var NOT_BUYER = 'no longer a buyer';
 
@@ -115,13 +115,13 @@
   }
   function renderLead() {
     var d = diff(S.data.watch, S.picked), changes = d.add.length + d.remove.length;
-    var html = '<div class="mb-tools"><input type="search" id="mb-search" aria-label="Найти байера" ' +
-      'placeholder="Найти байера" value="' + esc(S.search) + '">' +
+    var html = '<div class="mb-tools"><input type="search" id="mb-search" aria-label="Find a buyer" ' +
+      'placeholder="Find a buyer" value="' + esc(S.search) + '">' +
       '<button type="button" class="mb-btn" id="mb-save"' + (changes && !S.busy ? '' : ' disabled') + '>Save' +
       (changes ? ' (' + changes + ')' : '') + '</button></div>';
     var rows = leadRows();
-    html += '<div class="mb-box mb-lead"><div class="mb-hd"><span></span><span>Байер</span><span></span></div>';
-    if (!rows.length) html += '<div class="mb-r"><span></span><span class="mb-in">Никого не найдено.</span><span></span></div>';
+    html += '<div class="mb-box mb-lead"><div class="mb-hd"><span></span><span>Buyer</span><span></span></div>';
+    if (!rows.length) html += '<div class="mb-r"><span></span><span class="mb-in">Nobody found.</span><span></span></div>';
     rows.forEach(function (r) {
       var on = ticked(r.email), err = S.rowErr[r.email.toLowerCase()];
       html += '<div class="mb-r' + (r.gone ? ' mb-gone' : '') + '" data-mb-email="' + esc(r.email) + '">';
@@ -172,22 +172,22 @@
   /* --- admin --- */
   function renderAdmin() {
     var people = S.data.people || [];
-    var html = '<div class="mb-box mb-admin"><div class="mb-hd"><span>Человек</span><span>Роль</span>' +
-      '<span>Видит байеров</span><span>Аккаунты</span><span></span></div>';
+    var html = '<div class="mb-box mb-admin"><div class="mb-hd"><span>Person</span><span>Role</span>' +
+      '<span>Sees buyers</span><span>Accounts</span><span></span></div>';
     people.forEach(function (p) {
       var err = S.rowErr[p.email.toLowerCase()];
       html += '<div class="mb-r" data-mb-person="' + esc(p.email) + '">' + who(p.name, p.email);
       if (p.role === 'team_lead' || p.role === 'buyer') {
-        html += '<select class="mb-sel" data-mb-role="' + esc(p.email) + '" aria-label="Роль: ' + esc(p.name) + '"' +
+        html += '<select class="mb-sel" data-mb-role="' + esc(p.email) + '" aria-label="Role: ' + esc(p.name) + '"' +
           (S.busy ? ' disabled' : '') + '>' +
-          '<option value="team_lead"' + (p.role === 'team_lead' ? ' selected' : '') + '>Тимлид</option>' +
-          '<option value="buyer"' + (p.role === 'buyer' ? ' selected' : '') + '>Байер</option></select>';
+          '<option value="team_lead"' + (p.role === 'team_lead' ? ' selected' : '') + '>Team lead</option>' +
+          '<option value="buyer"' + (p.role === 'buyer' ? ' selected' : '') + '>Buyer</option></select>';
       } else {
         html += '<span class="mb-in">' + esc(ROLE_LABEL[p.role] || p.role) + '</span>';
       }
       html += '<span class="mb-cell-watch">' + watchCell(p) + '</span>';
       html += '<span data-mb-accounts>' + esc(p.accounts) + '</span>';
-      html += '<button type="button" class="mb-btn" data-mb-open="' + esc(p.email) + '">Открыть</button>';
+      html += '<button type="button" class="mb-btn" data-mb-open="' + esc(p.email) + '">Open</button>';
       if (err) html += '<span class="mb-err">' + esc(err) + '</span>';
       html += '</div>';
     });
@@ -203,7 +203,7 @@
           (gone ? ' title="' + esc(gone) + '"' : '') + '>' + esc(w.name || w.email) +
           (gone ? ' · ' + esc(gone) : '') +
           '<button type="button" data-mb-unwatch="' + esc(w.email) + '" data-mb-lead="' + esc(p.email) + '"' +
-          (S.busy ? ' disabled' : '') + ' aria-label="' + (gone ? 'Remove ' : 'Убрать ') + esc(w.name || w.email) +
+          (S.busy ? ' disabled' : '') + ' aria-label="' + 'Remove ' + esc(w.name || w.email) +
           '">✕</button></span>';
       });
       if (S.adding === p.email) {
@@ -212,22 +212,22 @@
         var opts = (S.data.candidates || []).filter(function (c) {
           return !on[c.email.toLowerCase()] && c.email.toLowerCase() !== p.email.toLowerCase();
         });
-        html += '<select class="mb-sel" id="mb-add-pick" aria-label="Байер для ' + esc(p.name) + '">' +
+        html += '<select class="mb-sel" id="mb-add-pick" aria-label="Buyer for ' + esc(p.name) + '">' +
           opts.map(function (c) {
             return '<option value="' + esc(c.email) + '">' + esc(c.name) + ' · ' + esc(c.email) + '</option>';
           }).join('') + '</select>' +
           '<button type="button" class="mb-btn" data-mb-add-go="' + esc(p.email) + '"' +
-          (opts.length && !S.busy ? '' : ' disabled') + '>Добавить</button>' +
-          '<button type="button" class="mb-x" data-mb-add-cancel>Отмена</button>';
+          (opts.length && !S.busy ? '' : ' disabled') + '>Add</button>' +
+          '<button type="button" class="mb-x" data-mb-add-cancel>Cancel</button>';
       } else {
         html += '<button type="button" class="mb-add" data-mb-add="' + esc(p.email) + '"' +
-          (S.busy ? ' disabled' : '') + '>+ байер</button>';
+          (S.busy ? ' disabled' : '') + '>+ buyer</button>';
       }
       return html + '</span>';
     }
     if (p.role === 'buyer') {
-      return '<span class="mb-in">в списке у: ' + (p.watched_by && p.watched_by.length
-        ? esc(p.watched_by.join(', ')) : 'никого') + '</span>';
+      return '<span class="mb-in">watched by: ' + (p.watched_by && p.watched_by.length
+        ? esc(p.watched_by.join(', ')) : 'nobody') + '</span>';
     }
     return '';
   }
@@ -277,15 +277,19 @@
   function draw() {
     var root = $('mb-root'), body = $('mb-body');
     if (!root || !body) return;
+    // The person's open/closed choice lives on the element and changes at once on a click; the toggle event that
+    // copies it into S.open comes later. Take it from the element, so a redraw right after opening keeps it open.
+    // A new, never drawn element (the map was replaced) gets the remembered state instead.
+    if (root.__mbDrawn) S.open = !!root.open;
     root.__mbDrawn = true;
     var d = S.data;
     if (!d || !d.ok) { root.hidden = true; return; }
     root.hidden = false;
     root.open = S.open;
-    var t = $('mb-title'); if (t) t.textContent = d.role === 'admin' ? 'Люди и байеры' : 'Мои байеры';
+    var t = $('mb-title'); if (t) t.textContent = d.role === 'admin' ? 'People and buyers' : 'My buyers';
     var n = $('mb-note');
-    if (n) n.textContent = d.role === 'admin' ? 'роли, кто кого видит, аккаунты'
-      : ('в списке: ' + (d.watch || []).length);
+    if (n) n.textContent = d.role === 'admin' ? 'roles, who sees whom, accounts'
+      : ((d.watch || []).length + ' on your list');
     var focus = document.activeElement && document.activeElement.id === 'mb-search';
     body.innerHTML = d.role === 'admin' ? renderAdmin() : renderLead();
     if (focus && $('mb-search')) {

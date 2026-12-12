@@ -4,7 +4,7 @@
    lead or the admin (a buyer gets 403 and the block is removed). Data comes from the hub through the dashboard;
    nothing here writes to this machine's account map. #}
 <details class="amap-assign mb-root" id="mb-root" hidden>
-  <summary><h3 style="display:inline" id="mb-title">Мои байеры</h3>
+  <summary><h3 style="display:inline" id="mb-title">My buyers</h3>
     <span class="amap-note" id="mb-note"></span></summary>
   <div class="mb-body" id="mb-body"></div>
   <span class="amap-msg" id="mb-msg" role="status"></span>
@@ -38,7 +38,7 @@
     .mb-admin .mb-hd{display:none}
     .mb-admin .mb-r{grid-template-columns:minmax(0,1fr) auto}
     .mb-admin .mb-r>.mb-cell-watch{grid-column:1/-1}
-    .mb-admin [data-mb-accounts]::after{content:" аккаунтов";color:var(--muted,#606c80)}
+    .mb-admin [data-mb-accounts]::after{content:" accounts";color:var(--muted,#606c80)}
   }
 </style>
 <script src="/static/my_buyers.js" defer></script>
