@@ -12,7 +12,7 @@ import { BOT_COMMANDS } from "../src/telegram.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
-const YOTAM = JSON.parse(readFileSync(new URL("./fixtures-yotam-h23.json", import.meta.url), "utf8"));
+const BUYER_EVENTS = JSON.parse(readFileSync(new URL("./fixtures-buyer-h23.json", import.meta.url), "utf8"));
 const BOT = "123456:" + "B".repeat(35);
 const HOOK = "hook_" + "s".repeat(30);
 const KEY = "bipush_" + "k".repeat(30);
@@ -341,8 +341,8 @@ test("6: Telegram 500 at 09:20 retries at 09:25 with the same key", async () => 
 test("8: a BI read failure never blocks the digest, a stuck-job alert or /yesterday; the follow-up comes when BI is back", async () => {
   const env = makeEnv();
   await december(env);
-  const started = YOTAM.find((e) => e.type === "job.started");   // задание идёт час без конца → алерт в том же тике
-  await ingestEvents(env, [{ ...YOTAM[0], ts: "2026-12-10T06:19:00.000+00:00" }, { ...started, ts: "2026-12-10T06:20:00.000+00:00" }], { batchId: "s" });
+  const started = BUYER_EVENTS.find((e) => e.type === "job.started");   // задание идёт час без конца → алерт в том же тике
+  await ingestEvents(env, [{ ...BUYER_EVENTS[0], ts: "2026-12-10T06:19:00.000+00:00" }, { ...started, ts: "2026-12-10T06:20:00.000+00:00" }], { batchId: "s" });
   await env.DB.exec("DROP TABLE bi_ftd; DROP TABLE bi_loads; DROP TABLE bi_accounts; DROP TABLE bi_cm");
   const errors = [];
   const realError = console.error;
@@ -409,9 +409,9 @@ test("/today is a table without FTD; /yesterday is the digest table; the buyer c
   assert.match(texts()[1], /FTD: в BI ещё нет данных/);
   // карточка /buyer строится из dayText — байт в байт как до ACL-3160 (снято на origin/main c8b2ee5c6)
   const env2 = makeEnv();
-  await ingestEvents(env2, YOTAM, { batchId: "b" });
+  await ingestEvents(env2, BUYER_EVENTS, { batchId: "b" });
   assert.equal((await dayText(env2, "2026-11-16", "Today")).join("\n"),
-    `<b>Today · 16 Nov</b>\n${YOTAM[0].manager}: 2 campaigns · 0 ok · 1 failed · 1 not started · 1 job(s) · active 0.4 h`);
+    `<b>Today · 16 Nov</b>\n${BUYER_EVENTS[0].manager}: 2 campaigns · 0 ok · 1 failed · 1 not started · 1 job(s) · active 0.4 h`);
 });
 
 test("/mtd: the month to date, FTD through the last BI day; equals the sum of the digest days", async () => {

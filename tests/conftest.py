@@ -365,18 +365,18 @@ def enriched_df() -> pd.DataFrame:
         return today - timedelta(days=days_ago)
 
     rows = [
-        # ── Mexico — Evgeni Sedin — trader_pro — all device — interest=trading ──
+        # ── Mexico — Kai Kilo — trader_pro — all device — interest=trading ──
         # 3 ads, 2 of them with 1 deposit each (Strong combo: 2+ deposits)
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 100, 1, 50.0, 80.0, d(0)),
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 90, 1, 45.0, 70.0, d(1)),
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 80, 0, 40.0, 0.0, d(2)),
 
-        # ── Mexico — Evgeni Sedin — trader_pro — ios device — interest=trading ──
+        # ── Mexico — Kai Kilo — trader_pro — ios device — interest=trading ──
         # 1 ad, 1 deposit, high CR (Interesting combo: 1 deposit + CR > 5%)
-        _row("Mexico", "MX-acc-2", "Evgeni Sedin", "trader_pro", "ios", "trading",
+        _row("Mexico", "MX-acc-2", "Kai Kilo", "trader_pro", "ios", "trading",
              "35+", "iOS exclusive offer", 10, 1, 30.0, 60.0, d(0)),
 
         # ── Mexico — Other CM — crypto_invest — all device — interest=crypto ──
@@ -395,11 +395,11 @@ def enriched_df() -> pd.DataFrame:
         _row("Mexico", "MX-acc-4", None, "trader_pro", "all", None,
              "25", "Generic offer", 30, 0, 15.0, 0.0, d(5)),
 
-        # ── Brazil — Evgeni Sedin — trader_pro — all device — interest=trading ──
+        # ── Brazil — Kai Kilo — trader_pro — all device — interest=trading ──
         # 2 ads, 1 deposit each (2 deposits → Strong)
-        _row("Brazil", "BR-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Brazil", "BR-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Brazilian special", 70, 1, 35.0, 50.0, d(0)),
-        _row("Brazil", "BR-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Brazil", "BR-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Brazilian special", 60, 1, 30.0, 45.0, d(2)),
 
         # ── Brazil — Other CM — crypto_invest — ios device — interest=crypto ──

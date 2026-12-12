@@ -285,7 +285,7 @@ def _udd(pid=PID):
 
 def test_local_debug_port_matches_short_8_3_user_data_dir(monkeypatch):
     long_dir = r"C:\Users\evgenisedin\mlx\profiles\ws\folder" + "\\" + PID  # linux-ok: fake Windows path passed as data, the code under test only string-compares it
-    short = r"C:\Users\EVGENI~1\mlx\profiles\WS~1\FOLDER~1" + "\\" + PID  # linux-ok: fake Windows 8.3 path passed as data, the code under test only string-compares it
+    short = r"C:\Users\KAI~1\mlx\profiles\WS~1\FOLDER~1" + "\\" + PID  # linux-ok: fake Windows 8.3 path passed as data, the code under test only string-compares it
     monkeypatch.setattr(prof.os.path, "realpath", lambda p: p)          # realpath не помог
     monkeypatch.setattr(prof, "_long_path", lambda p: long_dir if "~" in p else p)
     procs = [_Proc(MIMIC, ["chrome.exe", f"--user-data-dir={short}", "--remote-debugging-port=63405"])]

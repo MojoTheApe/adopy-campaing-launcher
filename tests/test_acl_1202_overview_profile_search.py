@@ -74,12 +74,12 @@ def test_overview_rows_carry_the_account_key(monkeypatch, tmp_path):
     monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(map_csv))
     monkeypatch.setattr(links, "get_ad_account_map_path", lambda: str(map_csv))
     monkeypatch.setattr(links, "get_local_config_dir", lambda: str(tmp_path))
-    monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "Evgeni Sedin")
+    monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "Kai Kilo")
     monkeypatch.setattr(
         "src.analysis_agent.gsheet_accounts.fetch_account_rows",
         lambda *a, **k: [{"account_label": "FacebookDQ501 SV", "account_status": "Active"}])
     monkeypatch.setattr("src.fb_ads_rpa.mlx_profiles.open_profiles_detailed", lambda: [])
-    df = pd.DataFrame([{"Account Alias": "FacebookDQ501 SV", "CM": "Evgeni Sedin", "Country": "Saudi Arabia"}])
+    df = pd.DataFrame([{"Account Alias": "FacebookDQ501 SV", "CM": "Kai Kilo", "Country": "Saudi Arabia"}])
     monkeypatch.setattr(web_app, "get_cached_report", lambda *a, **k: ({}, df, []))
     d = _call("GET", "/api/accounts-overview").json()
     row = {a["label"]: a for a in d["accounts"]}["FacebookDQ501 SV"]

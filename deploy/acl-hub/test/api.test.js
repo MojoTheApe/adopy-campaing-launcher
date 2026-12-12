@@ -7,11 +7,11 @@ import { ingestEvents } from "../src/ingest.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
-const YOTAM = JSON.parse(readFileSync(new URL("./fixtures-yotam-h23.json", import.meta.url), "utf8"));
+const BUYER_EVENTS = JSON.parse(readFileSync(new URL("./fixtures-buyer-h23.json", import.meta.url), "utf8"));
 const OWNER = ["owner", "key", "y".repeat(20)].join("_");
 const LIB = ["lib", "token", "x".repeat(20)].join("_");
 
-async function makeEnv(events = YOTAM) {
+async function makeEnv(events = BUYER_EVENTS) {
   const env = { DB: new FakeD1().applyMigrations(MIGRATIONS), OWNER_KEY: OWNER };
   await ingestEvents(env, events, { batchId: "b" });
   return env;
@@ -29,20 +29,20 @@ test("requires owner key", async () => {
 });
 
 test("events paging", async () => {
-  const env = await makeEnv(YOTAM.slice(0, 3));
+  const env = await makeEnv(BUYER_EVENTS.slice(0, 3));
   const first = await get(env, "/api/events?limit=2");
   assert.equal(first.status, 200);
   assert.match(first.headers.get("content-type"), /x-ndjson/);
   const page = await lines(first);
   assert.equal(page.length, 2);
-  assert.equal(page[0].event_id, YOTAM[0].event_id);
-  assert.deepEqual(page[0].payload, YOTAM[0].payload);
-  assert.equal(page[0].machine, "Yotam Balteriski");
+  assert.equal(page[0].event_id, BUYER_EVENTS[0].event_id);
+  assert.deepEqual(page[0].payload, BUYER_EVENTS[0].payload);
+  assert.equal(page[0].machine, "Blake Bravo");
   const after = first.headers.get("X-Next-After");
   const second = await get(env, `/api/events?after=${after}&limit=2`);
   const rest = await lines(second);
   assert.equal(rest.length, 1);
-  assert.equal(rest[0].event_id, YOTAM[2].event_id);
+  assert.equal(rest[0].event_id, BUYER_EVENTS[2].event_id);
   const empty = await get(env, `/api/events?after=${second.headers.get("X-Next-After")}`);
   assert.equal((await lines(empty)).length, 0);
   assert.equal(empty.headers.get("X-Next-After"), second.headers.get("X-Next-After"));
@@ -53,10 +53,10 @@ test("runs filter by manager and outcome", async () => {
   const all = await (await get(env, "/api/runs")).json();
   assert.equal(all.runs.length, 2);
   assert.ok(all.runs[0].finished_at >= all.runs[1].finished_at);
-  const failed = await (await get(env, "/api/runs?outcome=failed&manager=Yotam%20Balteriski")).json();
+  const failed = await (await get(env, "/api/runs?outcome=failed&manager=Blake%20Bravo")).json();
   assert.equal(failed.runs.length, 1);
   assert.equal(failed.runs[0].stop_kind, "checkpoint");
-  const none = await (await get(env, "/api/runs?manager=Gil%20Zangi")).json();
+  const none = await (await get(env, "/api/runs?manager=Emery%20Echo")).json();
   assert.equal(none.runs.length, 0);
   const window = await (await get(env, "/api/runs?from=2026-11-17T00:00:00Z")).json();
   assert.equal(window.runs.length, 0);
@@ -70,7 +70,7 @@ test("jobs by period", async () => {
 });
 
 test("machines parse profile", async () => {
-  const profile = { ...YOTAM[1], event_id: "p:1", type: "machine.profile", job_id: null, payload: { ram_gb: 16, cores_logical: 8 } };
+  const profile = { ...BUYER_EVENTS[1], event_id: "p:1", type: "machine.profile", job_id: null, payload: { ram_gb: 16, cores_logical: 8 } };
   const env = await makeEnv([profile]);
   const { machines } = await (await get(env, "/api/machines")).json();
   assert.equal(machines.length, 1);

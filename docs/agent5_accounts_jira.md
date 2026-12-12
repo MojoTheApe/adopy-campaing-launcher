@@ -72,7 +72,7 @@
 | **Team**      | Media |
 | **Brand**     | Algobi или Suxxess FX (по коду страны CO) |
 | **Assignee**  | Automatic (если есть в проекте) |
-| **Reporter**  | Evgeni Sedin (или текущий пользователь по API) |
+| **Reporter**  | владелец задачи (или текущий пользователь по API) |
 | **Labels**    | **Limited_QA** (всегда) |
 | **Team (migrated)** | **Media** (всегда; id поля подставляется по API или через JIRA_TEAM_FIELD_ID) |
 
@@ -100,7 +100,7 @@ Jira Cloud использует авторизацию по **email + API token*
 4. Сохранить токен в переменной окружения:
    - **Имя переменной:** `JIRA_API_TOKEN`  
    - **Значение:** вставленный токен (без кавычек в значении).
-5. Для Basic Auth также нужен email учётной записи Atlassian. Задайте переменную **`JIRA_EMAIL`** (тот же email, которым вы входите в Jira). Пример: `JIRA_EMAIL=evgeni.s@adopy.com` (подставьте свой рабочий email).
+5. Для Basic Auth также нужен email учётной записи Atlassian. Задайте переменную **`JIRA_EMAIL`** (тот же email, которым вы входите в Jira). Пример: `JIRA_EMAIL=owner.s@adopy.com` (подставьте свой рабочий email).
 
 В коде скрипт читает `JIRA_API_TOKEN` и `JIRA_EMAIL` только из окружения и не записывает их в репозиторий и логи.
 

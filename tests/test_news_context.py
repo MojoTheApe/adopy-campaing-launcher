@@ -314,7 +314,7 @@ def test_render_news_context_before_country_metrics() -> None:
     report = {
         "date": "2026-05-12",
         "source_excel": "fixture.xlsx",
-        "my_cm": "Evgeni Sedin",
+        "my_cm": "Kai Kilo",
         "trend_days": 7,
         "total_combos": 0,
         "has_gsheet": False,
@@ -349,7 +349,7 @@ def test_render_news_context_before_country_metrics() -> None:
 
     md = render_morning_report_md(report)
 
-    assert md.index("### 0. News Context") < md.index("### 1. Evgeni vs Team")
+    assert md.index("### 0. News Context") < md.index("### 1. Kai Kilo vs Team")
     assert "**Trolley** _(theme: Day + Trading)_" in md
     assert "- Query basis: top combos — Day (7 dep), Trading (4 dep)" in md
     assert "- Signal: market move" in md
@@ -371,7 +371,7 @@ def test_load_morning_report_attaches_news_context_only_when_enabled(
                 "# Leads": 1,
                 "# FTDs": 0,
                 "$ Spend": 10,
-                "CM": "Evgeni Sedin",
+                "CM": "Kai Kilo",
                 "Ad Asset": "Amazon",
                 "$ Net": 0,
             }

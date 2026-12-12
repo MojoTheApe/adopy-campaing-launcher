@@ -105,10 +105,14 @@ def guard_names(repo: Path = ROOT) -> set[str]:
     return {n for n in env if len(n) >= 5} | history_names(repo)
 
 
+#: Between the parts of a name: spaces, ``.``, ``_``, or a URL-encoded space (``%20``, ``+``).
+NAME_SEP = r"(?:[\s._+]|%20)+"
+
+
 def name_pattern(names: set[str]) -> re.Pattern | None:
-    """Each name as whole words, case-insensitive, with any run of spaces, ``.`` or ``_`` between parts."""
-    parts = sorted({tuple(p for p in re.split(r"[\s._]+", n) if p) for n in names}, key=len, reverse=True)
-    alternatives = [r"[\s._]+".join(re.escape(p) for p in words) for words in parts if words]
+    """Each name as whole words, case-insensitive, with any run of :data:`NAME_SEP` between parts."""
+    parts = sorted({tuple(p for p in re.split(NAME_SEP, n) if p) for n in names}, key=len, reverse=True)
+    alternatives = [NAME_SEP.join(re.escape(p) for p in words) for words in parts if words]
     if not alternatives:
         return None
     return re.compile(r"(?<![\w])(?:" + "|".join(alternatives) + r")(?![\w])", re.IGNORECASE)
@@ -238,11 +242,13 @@ def test_history_finds_each_removed_table_in_separate_commits(tmp_path):
 def test_a_planted_name_fails_the_scan_with_a_masked_line(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     _commit(repo, {"src/a.py": "x = 1\nowner = 'zed  ZULU'  # planted\n", "src/b.py": "who = 'zed_zulu'\n",
+                   "src/d.js": "get('/api?manager=Zed%20Zulu&x=1')\n",
                    "analysis_agent/old.md": "Zed Zulu\n", "src/c.py": "zedzulu = 'Zed Zuluvian'\n"}, "plant")
     monkeypatch.setenv("ACL_NAME_GUARD_LIST", "Zed Zulu\n\n")
     pattern = name_pattern(guard_names(repo))
     hits = scan(repo, pattern)
-    assert hits == ["src/a.py:2: owner = '<NAME>'  # planted", "src/b.py:1: who = '<NAME>'"]
+    assert hits == ["src/a.py:2: owner = '<NAME>'  # planted", "src/b.py:1: who = '<NAME>'",
+                    "src/d.js:1: get('/api?manager=<NAME>&x=1')"]
     assert all("zed" not in h.lower() and "zulu" not in h.lower() for h in hits)
 
 
