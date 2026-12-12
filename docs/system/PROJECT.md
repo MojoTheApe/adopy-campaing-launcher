@@ -58,6 +58,18 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   per request (concurrent polls share one call) in its own two-thread pool, and history
   reads run in the separate `_LQA_POOL`, never in the event loop or the shared
   `asyncio.to_thread` pool.
+  ACL-3177: the Keitaro link is its own block of the Landings row (`static/account_keitaro_link.js`,
+  `[data-keitaro-open]`), gated only by Keitaro's config (`keitaro_enabled()`; the routes answer 503 "Keitaro is
+  not configured on this machine."), never by LP duplication. URLs: a ready Generate record's `result_urls`
+  (offered by the Generate panel through the `acl:lqa-ready` event, or read from the list on opening) or 1–10
+  typed by hand; typed URLs are never replaced without "Use". `POST /api/keitaro/tracking-link` and the
+  Generate route share one core, `src/web/keitaro_links.py`, with one store `keitaro_links.json` (machine lock
+  `keitaro_links.lock`) and one dedup key (account key, country, sorted URLs, manager, domain): the same key
+  returns the saved link, a `pending` row is written before every Keitaro call (a pending row older than
+  2 min answers 409 `can_force` "may already exist"), `force` makes another link, and a name already used gets
+  ` #2`, ` #3`. The Generate record keeps a display copy (`keitaro`). Keitaro routes run in `_KT_POOL`, n8n
+  sends/resends in `_LQA_SUBMIT_POOL` (two threads each). A failed n8n send says "did not answer within 35 s"
+  (timeout) or "could not be reached" (connection) and logs the request id and the exception class only.
   ACL-3124: a Keitaro link (`https://tkr.<domain>/<alias>`) always carries the Facebook macro query
   (`src/keitaro/fb_query.py`, the non-empty `CAMPAIGN_PARAMETERS` in order, braces not encoded): Generate
   returns it, Save link stores it, publish adds the missing pairs to the website link (Instant Form and other
