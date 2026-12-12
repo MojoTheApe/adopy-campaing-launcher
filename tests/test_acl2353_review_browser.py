@@ -49,6 +49,50 @@ def _names(post: str) -> list[str]:
     return re.findall(r'name="camp_\d+_name"\r\n\r\n(.*?)\r\n', post or "")
 
 
+def _fields(post: str) -> dict[str, list[str]]:
+    """Поля multipart-тела по имени (значения списком). Граница - первая строка тела, а не поиск по тексту:
+    ACL-3261, случайная граница может содержать любые цифры."""
+    post = post or ""
+    sep = post.split("\r\n", 1)[0]
+    out: dict[str, list[str]] = {}
+    if not sep.startswith("--"):
+        return out
+    for part in post.split(sep)[1:]:
+        if part.startswith("--"):
+            break
+        head, _, value = part.partition("\r\n\r\n")
+        m = re.search(r'name="([^"]*)"', head)
+        if m:
+            out.setdefault(m.group(1), []).append(value[:-2] if value.endswith("\r\n") else value)
+    return out
+
+
+def _budgets(post: str) -> list[str]:
+    """Значения всех полей бюджета кампаний (camp_N_budget) в теле запроса."""
+    return [v for name, vals in _fields(post).items() if re.fullmatch(r"camp_\d+_budget", name) for v in vals]
+
+
+def _budget_edit_leaked(post: str, value: str = "999") -> bool:
+    """Ушла ли правка бюджета `value` в тело запроса: смотрим поля бюджета, а не сырой текст."""
+    return value in _budgets(post)
+
+
+def _multipart(boundary: str, fields: list[tuple[str, str]]) -> str:
+    """Тело multipart/form-data с заданной границей, как его собирает браузер."""
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}\r\n' for n, v in fields]
+    return "".join(parts) + f"--{boundary}--\r\n"
+
+
+def test_budget_check_ignores_999_in_the_boundary_and_other_fields():
+    # ACL-3261: случайная граница multipart (и request_id) может содержать «999» - проверка смотрит в поле бюджета.
+    boundary = "----WebKitFormBoundary999xYz"
+    clean = _multipart(boundary, [("camp_0_name", "A"), ("camp_0_budget", "20"), ("request_id", "r-9990")])
+    assert "999" in clean and not _budget_edit_leaked(clean)
+    leaked = _multipart(boundary, [("camp_0_name", "A"), ("camp_0_budget", "999")])
+    assert _budget_edit_leaked(leaked)
+    assert _budget_edit_leaked(_multipart("plain", [("camp_1_budget", "999")]))
+
+
 def _open(browser, backend="api", theme="light", size=(1366, 768), fake=None):
     fake = fake or Fake()
     ctx = browser.new_context(color_scheme=theme, viewport={"width": size[0], "height": size[1]})
@@ -372,11 +416,12 @@ def test_confirm_sends_the_snapshot_and_a_later_edit_does_not_change_it(browser,
             fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
         assert len(fake.jobs) == 1
         # После Confirm превью снимка нет; позже приходит только фоновая проверка правленой карточки (999).
-        assert all(re.search(r'name="camp_0_budget"\r\n\r\n999\r\n', b) for b in fake.previews[before + 1:]), \
+        assert all(_fields(b).get("camp_0_budget") == ["999"] for b in fake.previews[before + 1:]), \
             "после Confirm второго превью нет"
-        assert re.search(r'name="camp_0_budget"\r\n\r\n20\r\n', fake.jobs[0]), "в задание ушёл бюджет из ревью"
-        assert "999" not in fake.jobs[0]
-        assert 'name="user_confirmed"' in fake.jobs[0] and 'name="request_id"' in fake.jobs[0]
+        job = _fields(fake.jobs[0])
+        assert job["camp_0_budget"] == ["20"], "в задание ушёл бюджет из ревью"
+        assert not _budget_edit_leaked(fake.jobs[0])
+        assert "user_confirmed" in job and "request_id" in job
     finally:
         ctx.close()
 
@@ -400,7 +445,7 @@ def test_a_form_change_while_the_popup_is_open_blocks_confirm_until_reviewed_aga
         _throttle(p, cpu)
         with p.expect_response(_job_posted, timeout=30000):
             p.locator("#sfc-ok").click()
-        assert len(fake.jobs) == 1 and re.search(r'name="camp_0_budget"\r\n\r\n77\r\n', fake.jobs[0])
+        assert len(fake.jobs) == 1 and _fields(fake.jobs[0])["camp_0_budget"] == ["77"]
     finally:
         ctx.close()
 
@@ -490,7 +535,7 @@ def test_server_busy_retry_sends_the_same_frozen_body(browser, cpu):
         assert len(fake.jobs) == 2
         rid = [re.search(r'name="request_id"\r\n\r\n(.*?)\r\n', j).group(1) for j in fake.jobs]
         assert rid[0] == rid[1] and fake.jobs[0].count("review_json") == fake.jobs[1].count("review_json") == 1
-        assert re.search(r'name="camp_0_budget"\r\n\r\n20\r\n', fake.jobs[1])
+        assert _fields(fake.jobs[1])["camp_0_budget"] == ["20"]
     finally:
         ctx.close()
 
@@ -621,7 +666,7 @@ def test_two_accounts_an_edit_of_the_second_right_after_confirm_reaches_neither_
         _until(p, lambda: len(fake.jobs) >= 2, "два задания", timeout_s=30.0)
         assert len(fake.jobs) == 2, "one job per account"
         for body in fake.jobs:
-            assert re.search(r'name="camp_0_budget"\r\n\r\n20\r\n', body) and "999" not in body
+            assert _fields(body)["camp_0_budget"] == ["20"] and not _budget_edit_leaked(body), _budgets(body)
             assert body.count("review_json") == 1
         assert not _real(errors), errors
     finally:
