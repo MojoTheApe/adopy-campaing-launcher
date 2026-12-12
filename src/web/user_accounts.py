@@ -109,6 +109,24 @@ def _save_key(key: str) -> None:
     token_vault.write_secret_text(path, json.dumps({"key": key}))
 
 
+def save_key_for(config_dir: "str | os.PathLike", key: str) -> Path:
+    """ACL-3098: ключ юзера в папку настроек ребёнка веб-режима (тот же файл, что `_save_key`).
+
+    Пишет шлюз: перед первым запуском ребёнка и при каждом свежем ключе от хаба. Только в
+    `config_dir`; общий замок токенов — в папке настроек самого шлюза (`ACL_CONFIG_DIR` шлюза).
+    """
+    from config import token_vault
+
+    path = Path(config_dir) / _KEY_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token_vault.write_secret_text(path, json.dumps({"key": str(key)}))
+    return path
+
+
+def _web_child() -> bool:
+    return bool((os.environ.get("ACL_WEB_USER") or "").strip())
+
+
 def _forget_key() -> None:
     try:
         _local(_KEY_FILE).unlink()
@@ -452,6 +470,9 @@ def sync(http: Http | None = None, token_provider: Callable[[], str] | None = No
 
 
 def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
+    if _web_child():
+        # ACL-3098 B2: в веб-режиме Google на этом ПК нет — ключ кладёт шлюз после проверки Access.
+        return _sync_with_key(http, load_key(), web=True, token_provider=token_provider)
     scope = token_status()
     if scope == "old_scopes":
         # Ревью ACL-2899: предложение войти заново — ровно один раз на машину, флаг в server_accounts.json
@@ -465,8 +486,12 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
         return {"ok": True, "status": "not_signed_in", "changed": False}
 
     key = load_key() or open_session(http, token_provider)
+    return _sync_with_key(http, key, web=False, token_provider=token_provider)
+
+
+def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[[], str]) -> dict:
     if not key:
-        return {"ok": True, "status": "no_session", "changed": False}
+        return {"ok": True, "status": "web_key_expired" if web else "no_session", "changed": False}
 
     state = load_state()
     for attempt in (0, 1):
@@ -475,6 +500,9 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
         except Exception:  # noqa: BLE001
             log.info("User accounts: hub is unreachable.")
             return {"ok": True, "status": "offline", "changed": False}
+        if status == 401 and web:
+            # Ключ просрочен: новый выдаст шлюз на следующем проверенном запросе. Google тут не открываем.
+            return {"ok": True, "status": "web_key_expired", "changed": False}
         if status == 401 and attempt == 0:
             _forget_key()  # ключ просрочен или юзер отключён: один новый вход и повтор
             key = open_session(http, token_provider)
@@ -496,7 +524,7 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
 
     seeded = 0
     email = _email_of(key)
-    if not data["accounts"] and email and email not in state["seeded_for"]:
+    if not web and not data["accounts"] and email and email not in state["seeded_for"]:
         # ACL-2901: у юзера на хабе пусто — один раз переносим текущую карту машины.
         outcome = _seed(http, key)
         if outcome is None:
