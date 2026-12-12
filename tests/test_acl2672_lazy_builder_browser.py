@@ -55,7 +55,7 @@ def _two_countries():
 class Profile:
     """Один профиль Chrome: свой localStorage, общий «сервер» (builder_drafts)."""
 
-    def __init__(self, browser, rep, *, eager=(), panel="ok"):
+    def __init__(self, browser, rep, *, eager=(), panel="ok", tz=None, clock=None):
         self.rep = rep
         self.html = _render(rep, lazy=True, eager=eager)
         self.panel = panel                  # 'ok' | 'fail' | {cid: 'fail'}
@@ -64,7 +64,10 @@ class Profile:
         self.keep_posts: list[dict] = []
         self.jobs_posts: list[dict] = []
         self.errors: list[str] = []
-        self.ctx = browser.new_context()
+        # ACL-3200: часовой пояс и стартовое время страницы (часы дальше идут сами).
+        self.ctx = browser.new_context(timezone_id=tz) if tz else browser.new_context()
+        if clock is not None:
+            self.ctx.clock.set_system_time(clock)
         self.page = self.ctx.new_page()
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.on("dialog", lambda d: d.accept())
