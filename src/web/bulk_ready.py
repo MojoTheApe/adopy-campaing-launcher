@@ -216,6 +216,10 @@ async def heal_rule_profiles(rows: list[Mapping[str, Any]], steps: Steps) -> dic
     pending = [str(r.get("account_name") or "").strip() for r in rows
                if not str(r.get("profile_id") or "").strip() and rule_split(str(r.get("account_name") or ""))]
     pending = [n for n in pending if n]
+    # ACL-3062: a row with a rule-equal twin in the map is not healed: the start-up join handles the pair, and a
+    # pair it left as it is must not get a second profile ("half healed").
+    keys = [rule_split(str(r.get("account_name") or "")) for r in rows]
+    pending = [n for n in pending if sum(1 for k in keys if k and k == rule_split(n)) < 2]
     if not pending:
         return {}
     taken = {str(r.get("profile_id") or "").strip() for r in rows} - {""}

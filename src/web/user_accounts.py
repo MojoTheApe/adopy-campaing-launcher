@@ -214,6 +214,17 @@ def _name_key(name: str) -> str:
     return " ".join(str(name or "").split()).casefold()
 
 
+def _rule_split(name: str):
+    from src.analysis_agent.account_names import rule_split
+
+    return rule_split(name)
+
+
+def _ident(field: str, value) -> str:
+    text = str(value or "").strip()
+    return text.lower().removeprefix("act_") if field == "ad_account_id" else text
+
+
 def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Path | None = None,
                    sync_hidden: list[str] | None = None) -> dict:
     """Слить строки сервера в локальную карту и скрыть/вернуть снятые.
@@ -240,7 +251,22 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
     by_name = {}
     for row in rows:
         by_name.setdefault(_name_key(row.get("account_name")), row)
+    # ACL-3062: the hub may call an account by its other name under an explicit rule (`FacebookMKTOBFM…` for
+    # `KLD_BFM_…`). It is the same row, never a second one.
+    from src.meta_campaign_agent.ad_account_map import map_name_for
+
+    row_names = [str(r.get("account_name") or "").strip() for r in rows]
+
+    def _resolve(name: str):
+        """(row, via_rule): the row of ``name`` — its own, else the single rule-equal one."""
+        own = by_name.get(_name_key(name))
+        if own is not None:
+            return own, False
+        alias = map_name_for(row_names, name)
+        return (by_name.get(_name_key(alias)), True) if alias else (None, False)
+
     known = {_name_key(n) for n in state_names}
+    known |= {_name_key(r.get("account_name")) for n in state_names for r in [_resolve(n)[0]] if r is not None}
     names = {_name_key(n): n for n in state_names}
     changed = False
     to_hide: list[str] = []
@@ -252,11 +278,20 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
         if not key:
             continue
         removed = bool(acc.get("removed_at"))
-        row = by_name.get(key)
+        row, via_rule = _resolve(name)
         if removed:
             # Скрываем только то, что пришло с сервера: ручной аккаунт с тем же именем не наш
-            if row is not None and key in known:
+            if row is not None and (key in known or _name_key(row.get("account_name")) in known):
                 to_hide.append(row.get("account_name") or name)
+            continue
+        if row is None and _rule_split(name) and any(_rule_split(n) == _rule_split(name) for n in row_names):
+            log.warning("ACL-3062: hub account %s matches more than one map row; it was not added", name)
+            continue
+        if via_rule and any(
+                str(acc.get(f) or "").strip() and str(row.get(f) or "").strip()
+                and _ident(f, acc.get(f)) != _ident(f, row.get(f)) for f in ("ad_account_id", "profile_id")):
+            log.warning("ACL-3062: hub account %s names another ad account or profile than map row %s; "
+                        "the row was not changed", name, row.get("account_name"))
             continue
         if row is None:
             row = {c: "" for c in columns}
