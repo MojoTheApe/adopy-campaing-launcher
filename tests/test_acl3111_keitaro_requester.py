@@ -1,11 +1,10 @@
 """ACL-3111: the Keitaro step has its own Campaign Manager; 1106 has no Keitaro setup (no network).
 
-Real names stay out of this file: managers are codes, the 1106 name is read from the BI map at run time.
+Real names stay out of this file: managers are codes, the 1106 name is read from the Limited QA table at run time (ACL-3162).
 """
 import json
 import socket
 import uuid
-from pathlib import Path
 
 import pytest
 import requests
@@ -15,12 +14,13 @@ from src.keitaro import client as keitaro
 from src.web import app as web_app
 from src.web import limited_qa
 
-ROOT = Path(__file__).resolve().parents[1]
 RID = str(uuid.uuid4())
 LINK = {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "AbCd1234",
         "tracking_url": "https://t.example/AbCd1234"}
-# 1106 as the stats and n8n know it, without writing the name here
-NAME_1106 = json.loads((ROOT / "config" / "bi_cm_map.json").read_text(encoding="utf-8"))["codes"]["1106"]
+# A requester n8n knows but Keitaro does not (like 1106), without writing the name here.
+# ACL-3162: the BI map is no longer in the repo; the name comes from the Limited QA table.
+_KEITARO_NAMES = {m["name"] for m in keitaro.MANAGERS.values()}
+NAME_1106 = [name for name in limited_qa.REQUESTER_IDS if name not in _KEITARO_NAMES][1]
 BACKEND_1106 = limited_qa.REQUESTER_IDS[NAME_1106]
 BACKEND_1005 = limited_qa.REQUESTER_IDS[keitaro.MANAGERS["1005"]["name"]]
 
@@ -40,6 +40,13 @@ def _no_network(monkeypatch):
         raise AssertionError(f"ACL-3111 tests must not resolve {host}")
 
     monkeypatch.setattr(socket, "getaddrinfo", dns)
+
+
+@pytest.fixture(autouse=True)
+def _local_bi_map(monkeypatch, tmp_path):
+    """ACL-3162: the stats name resolves through the machine's BI map, as on a buyer PC."""
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "bi_cm_map.json").write_text(json.dumps({"codes": {"1106": NAME_1106}}), encoding="utf-8")
 
 
 @pytest.fixture

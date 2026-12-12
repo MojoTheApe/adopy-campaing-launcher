@@ -12,26 +12,30 @@ ACL-103 / ACL-3094. BI отдаёт строки статистики с код�
   экран входа (адрес и логин в репо не храним);
 - ``BI_MYSQL_PORT`` / ``BI_MYSQL_DATABASE`` / ``BI_MYSQL_TABLE`` — по
   умолчанию 3306 / BI_Export / UF.Export;
-- ``BI_STATS_ALL_CMS=1`` — оставить менеджеров вне config/bi_cm_map.json.
+- ``BI_STATS_ALL_CMS=1`` — оставить менеджеров вне карты менеджеров BI.
+
+Карта ``CM_ID`` → имя менеджера лежит только в папке машины
+(``bi_cm_map.json``, см. ``src/analysis_agent/cm_map.py``, ACL-3162): имён
+сотрудников нет ни в репо, ни в установщике.
 
 Доступ только на чтение: сессия открывается ``READ ONLY``, запросы — SELECT.
 """
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
-from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
+
+# ACL-3162: one loader for BI and Keitaro (pandas-free); callers use the module attribute.
+from src.analysis_agent.cm_map import load_cm_map  # noqa: F401
 
 DEFAULT_PORT = 3306
 DEFAULT_DATABASE = "BI_Export"
 DEFAULT_TABLE = "UF.Export"
 
-CM_MAP_PATH = Path(__file__).resolve().parents[2] / "config" / "bi_cm_map.json"
 
 # BI-колонка → колонка книги.
 COLUMN_MAP = {
@@ -98,17 +102,6 @@ def _connect(cfg: Dict[str, Any]):
     with conn.cursor() as cur:
         cur.execute("SET SESSION TRANSACTION READ ONLY")
     return conn
-
-
-def load_cm_map(path: Optional[Path] = None) -> Dict[str, str]:
-    """CM_ID → имя менеджера из config/bi_cm_map.json (ключи строками)."""
-    path = path or CM_MAP_PATH
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    codes = data.get("codes", data) if isinstance(data, dict) else {}
-    return {str(k).strip(): str(v).strip() for k, v in codes.items() if str(v).strip()}
 
 
 def fetch_raw(cfg: Optional[Dict[str, Any]] = None) -> pd.DataFrame:

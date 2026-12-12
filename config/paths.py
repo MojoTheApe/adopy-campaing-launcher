@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -671,6 +672,160 @@ def migrate_legacy_account_map() -> str:
     except Exception as exc:  # never block start-up over a convenience move
         return f"could not copy the account map to {local}: {exc}"
     return f"validated account map copied out of the checkout to {local}"
+
+
+BI_CM_MAP_NAME = "bi_cm_map.json"
+#: ACL-3162: where the map lived before; read only as a one-time migration source.
+BI_CM_MAP_LEGACY = str(PROJECT_ROOT / "config" / BI_CM_MAP_NAME)
+_BI_CM_MAP_GIT_PATH = "config/" + BI_CM_MAP_NAME
+_BI_CM_MAP_GIT_TIMEOUT = 10
+
+
+def get_bi_cm_map_path() -> str:
+    """ACL-3162: BI manager map (CM_ID -> name), machine-local only.
+
+    Employee names are not shipped in the repo or the installer. The file is
+    written by the one-time migration (``migrate_legacy_bi_cm_map``) and by the
+    team connection sheet refresh; the repo's ``bi_cm_map.example.json`` is never
+    read as data.
+    """
+    return os.path.join(get_local_config_dir(), BI_CM_MAP_NAME)
+
+
+def parse_bi_cm_map(data: bytes | str) -> dict[str, str] | None:
+    """Codes -> names of a map file, or None when it is not a usable real map.
+
+    None for bad JSON, a non-object, an example-marked file (``"_example": true``)
+    or a map with no non-empty name.
+    """
+    try:
+        if isinstance(data, bytes):
+            data = data.decode("utf-8-sig")
+        parsed = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("_example"):
+        return None
+    codes = parsed.get("codes", parsed)
+    if not isinstance(codes, dict):
+        return None
+    out = {
+        str(k).strip(): v.strip()
+        for k, v in codes.items()
+        if not str(k).startswith("_") and str(k).strip() and isinstance(v, str) and v.strip()
+    }
+    return out or None
+
+
+def _bi_cm_map_git_source(repo: str | Path, *, run=None) -> bytes | None:
+    """The map as it was before git deleted it (source installs only), or None.
+
+    A source install's update merges the deletion of the tracked file before the
+    new code's migration runs, so the checkout file is gone by then. History is
+    read with ``git show <deleting commit>^:config/bi_cm_map.json``; the bytes go
+    straight into the migration (no temp file). Any failure means "no source".
+    """
+    repo = Path(repo)
+    if not (repo / ".git").exists():
+        return None
+    run = run or subprocess.run
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        found = run(["git", "-C", str(repo), "log", "-1", "--diff-filter=D", "--format=%H", "--", _BI_CM_MAP_GIT_PATH],
+                    capture_output=True, timeout=_BI_CM_MAP_GIT_TIMEOUT, creationflags=flags)
+        commit = (found.stdout or b"").decode("ascii", "replace").strip() if found.returncode == 0 else ""
+        if not re.fullmatch(r"[0-9a-fA-F]{4,64}", commit):
+            return None
+        shown = run(["git", "-C", str(repo), "show", f"{commit}^:{_BI_CM_MAP_GIT_PATH}"],
+                    capture_output=True, timeout=_BI_CM_MAP_GIT_TIMEOUT, creationflags=flags)
+        return shown.stdout if shown.returncode == 0 and shown.stdout else None
+    except Exception:
+        return None
+
+
+def _version_sort_key(folder: Path) -> tuple:
+    parts = re.findall(r"\d+", folder.name)
+    if parts:
+        return (1, tuple(int(p) for p in parts), 0.0, folder.name)
+    try:
+        mtime = folder.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (0, (), mtime, folder.name)
+
+
+def _bi_cm_map_version_sources(executable: str, frozen: bool) -> list[Path]:
+    """Packaged builds: the map of older version folders, newest first, running one excluded.
+
+    Layout ``.../Programs/ACL/versions/<v>/ACL.exe``; old folders stay after an
+    update and still hold the map the older builds shipped.
+    """
+    if not frozen:
+        return []
+    try:
+        running = Path(executable).resolve().parent
+        versions = running.parent
+        if versions.name.lower() != "versions":
+            return []
+        folders = [f for f in versions.iterdir() if f.is_dir() and f.resolve() != running]
+    except OSError:
+        return []
+    folders.sort(key=_version_sort_key, reverse=True)
+    return [f / "_internal" / "config" / BI_CM_MAP_NAME for f in folders]
+
+
+def _bi_cm_map_sources_default() -> list:
+    frozen = bool(getattr(sys, "frozen", False))
+    sources: list = [Path(BI_CM_MAP_LEGACY)]
+    if frozen:
+        sources += _bi_cm_map_version_sources(sys.executable, True)
+    else:
+        # Lazy: git runs only when the checkout file is not a valid source.
+        sources.append(lambda: _bi_cm_map_git_source(PROJECT_ROOT))
+    return sources
+
+
+def _bi_cm_map_sources() -> list:
+    """Migration sources in order (Path, bytes, or a callable returning bytes/None). Tests replace this with ``[]``."""
+    return _bi_cm_map_sources_default()
+
+
+def migrate_legacy_bi_cm_map(sources: list | None = None) -> str:
+    """ACL-3162: copy the BI manager map into the machine folder, once.
+
+    Shaped like ``migrate_legacy_account_map``: nothing happens when the machine
+    file exists (valid or not); it is never overwritten or merged. The first
+    valid source wins (an example-marked or broken one is skipped); the source
+    is left in place. Never raises: start-up must not depend on it. Returns a
+    note without any names, or "" when there was nothing to do.
+    """
+    try:
+        local = Path(get_bi_cm_map_path())
+        if local.exists():
+            try:
+                valid = parse_bi_cm_map(local.read_bytes()) is not None
+            except OSError:
+                valid = False
+            return "" if valid else "machine BI manager map (bi_cm_map.json) needs attention; left untouched"
+        for source in (_bi_cm_map_sources() if sources is None else sources):
+            if callable(source):
+                source = source()
+                if not source:
+                    continue
+            if isinstance(source, (bytes, bytearray)):
+                data, origin = bytes(source), "git history"
+            else:
+                try:
+                    data, origin = Path(source).read_bytes(), "an older install"
+                except OSError:
+                    continue
+            if parse_bi_cm_map(data) is None:
+                continue
+            _atomic_write(local, data)
+            return f"BI manager map (bi_cm_map.json) copied to the machine folder from {origin}"
+        return ""
+    except Exception as exc:  # never block start-up over a convenience copy
+        return f"could not copy the BI manager map (bi_cm_map.json): {type(exc).__name__}"
 
 
 _ENV_KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
