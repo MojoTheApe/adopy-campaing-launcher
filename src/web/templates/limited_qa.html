@@ -35,7 +35,7 @@
   </style>
 </head>
 <body data-enabled="{{ 'true' if integration.enabled else 'false' }}">
-  <header><img src="/static/logo.svg" alt=""><strong>Adopy Campaign Manager <span class="dev">DEV</span></strong><a href="/">Back to dashboard</a></header>
+  <header><img src="/static/logo.svg" alt=""><strong>Adopy Campaign Manager{% if integration.environment == "dev" %} <span class="dev">DEV</span>{% endif %}</strong><a href="/">Back to dashboard</a></header>
   <main>
     <h1>Duplicate landing pages</h1>
     <p>Create unchanged copies on a root domain and follow the result here. Jira stays behind the scenes.</p>
