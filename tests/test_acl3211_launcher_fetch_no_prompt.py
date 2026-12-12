@@ -6,6 +6,8 @@
 ответа в консоли — и дашборд не запустился бы. Те же правила, что у
 scripts/acl_update_gate.py и src/web/acl_update.py (ACL-3205).
 
+В start_dashboard.sh fetch вынесен в scripts/acl_launcher_git_fetch.sh: строка
+вызова той же длины, что и прежний `git fetch` (см. test_acl3211_launcher_offsets.py).
 Настоящий кусок скрипта запускается в bash отдельно: с поддельным git, который
 записывает окружение и аргументы, и с настоящим git против локального сервера,
 всегда требующего вход. Общие помощники — tests/acl3211_launcher_harness.py;
@@ -22,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from tests.acl3211_launcher_harness import (
-    FAKE_GIT_PY, SSH_CASES, STARTED, assert_no_prompt_env, assert_no_prompt_fetch, base_env, fetches,
+    FAKE_GIT_PY, HELPER, HELPER_CALL, ROOT, SSH_CASES, STARTED, assert_no_prompt_env, assert_no_prompt_fetch, base_env, fetches,
     launcher_text, private_github, prompting_env,  # noqa: F401 — private_github: фикстура
 )
 
@@ -67,6 +69,10 @@ def _run(script, cwd, env):
 def _launcher(tmp_path, tail=""):
     """Блок обновлений start_dashboard.sh с местом вызова, затем «старт дашборда»."""
     text = launcher_text("start_dashboard.sh")
+    # Помощник лежит в scripts/ checkout'а; обвязка работает в другой папке,
+    # поэтому вызов ведёт на настоящий файл по полному пути.
+    assert text.count(HELPER_CALL) == 1
+    text = text.replace(HELPER_CALL, f"sh '{(ROOT / HELPER).as_posix()}'")
     start = text.index("# ---------------------------------------------------------------- Updates")
     end = text.index("\nif lsof -nP")
     config = tmp_path / "config"

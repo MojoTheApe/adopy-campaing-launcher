@@ -12,6 +12,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 STARTED = "HARNESS: dashboard starts on the current version"
+HELPER = "scripts/acl_launcher_git_fetch.sh"
+HELPER_CALL = "sh " + HELPER
+BAT_LABEL = ":git_fetch_origin_main_noprompt"
 PROJECT_URL = "https://github.com/MojoTheApe/adopy-campaing-launcher.git"
 LOGGED = ("GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH_COMMAND", "GIT_SSH")
 

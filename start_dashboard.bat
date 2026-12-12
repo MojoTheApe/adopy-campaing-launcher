@@ -239,7 +239,7 @@ for /f "delims=" %%h in ('git rev-parse HEAD 2^>nul') do set "HEAD_BEFORE=%%h"
 
 REM fetch, not pull: this downloads without touching the working tree, which is
 REM what makes "check before activating" possible at all.
-call :git_fetch_no_prompt
+call :git_fetch_origin_main_noprompt
 if errorlevel 1 (
     echo   could not reach GitHub - continuing with the installed version.
     exit /b 0
@@ -333,7 +333,11 @@ REM programs are dropped and core.askPass emptied, and ssh runs in BatchMode.
 REM The user's own ssh command is kept, picked the way git picks it
 REM (GIT_SSH_COMMAND, then core.sshCommand); a bare GIT_SSH (plink) is left
 REM alone. Delayed expansion keeps & | < > in an ssh command from being parsed.
-:git_fetch_no_prompt
+REM The call to this label is exactly as long as the plain fetch line it
+REM replaced: start_dashboard.bat is rewritten by the update while it runs and
+REM cmd goes on reading at the old byte offset, so every byte before the
+REM merge must keep its position (tests/test_acl3211_launcher_offsets.py).
+:git_fetch_origin_main_noprompt
 setlocal
 set "GIT_ASKPASS="
 set "SSH_ASKPASS="

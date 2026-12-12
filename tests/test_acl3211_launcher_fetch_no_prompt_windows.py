@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.acl3211_launcher_harness import (
-    FAKE_GIT_PY, ROOT, SSH_CASES, STARTED, assert_no_prompt_fetch, base_env, fetches, launcher_text,
+    BAT_LABEL, FAKE_GIT_PY, ROOT, SSH_CASES, STARTED, assert_no_prompt_fetch, base_env, fetches, launcher_text,
     private_github, prompting_env,  # noqa: F401 — private_github: фикстура
 )
 
@@ -164,7 +164,7 @@ def _enable_stable(folder, gate_dir=None, leak=False):
     """
     text = (ROOT / "enable_stable_updates.bat").read_bytes().decode("utf-8")
     if leak:
-        call = "call :git_fetch_no_prompt\r\n"
+        call = "call " + BAT_LABEL + "\r\n"
         assert call in text, "fetch должен идти через подпрограмму"
         text = text.replace(call, call + _LEAK)
     script = folder / "enable_stable_updates.bat"

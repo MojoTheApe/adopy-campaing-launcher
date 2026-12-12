@@ -10,7 +10,7 @@ if not exist "%PY%" (
     exit /b 1
 )
 
-call :git_fetch_no_prompt
+call :git_fetch_origin_main_noprompt
 if errorlevel 1 (
     echo ERROR: could not fetch the promoted channel origin/main.
     pause
@@ -43,7 +43,7 @@ REM programs are dropped and core.askPass emptied, and ssh runs in BatchMode.
 REM The user's own ssh command is kept, picked the way git picks it
 REM (GIT_SSH_COMMAND, then core.sshCommand); a bare GIT_SSH (plink) is left
 REM alone. Delayed expansion keeps & | < > in an ssh command from being parsed.
-:git_fetch_no_prompt
+:git_fetch_origin_main_noprompt
 setlocal
 set "GIT_ASKPASS="
 set "SSH_ASKPASS="

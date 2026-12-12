@@ -100,35 +100,13 @@ fi
 # deleted BEFORE the update runs so a failing candidate is not retried forever).
 # The order inside run_update is the point: new code is downloaded but NOT
 # activated until its dependencies are installed and it is shown to start.
-# The project repository is private: on a machine without a stored GitHub login
-# the fetch is refused. It must fail at once, never open a login window or wait
-# on the console (ACL-3211, same rules as scripts/acl_update_gate.py and the
-# dashboard's release badge). The subshell keeps these settings off the rest of
-# the launcher: GIT_TERMINAL_PROMPT=0 closes the console prompt, GCM_INTERACTIVE
-# keeps Git Credential Manager to stored logins, the askpass programs are
-# dropped and core.askPass emptied, and ssh runs in BatchMode. The user's own
-# ssh command is kept, picked the way git picks it (GIT_SSH_COMMAND, then
-# core.sshCommand); a bare GIT_SSH (plink) is left alone, since setting
-# GIT_SSH_COMMAND would replace it.
-git_fetch_no_prompt() (
-    unset GIT_ASKPASS SSH_ASKPASS
-    export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
-    ssh_cmd="${GIT_SSH_COMMAND:-$(git config --get core.sshCommand 2>/dev/null)}"
-    if [ -n "$ssh_cmd" ]; then
-        export GIT_SSH_COMMAND="$ssh_cmd -o BatchMode=yes"
-    elif [ -z "${GIT_SSH:-}" ]; then
-        export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
-    fi
-    git -c core.askPass= fetch --quiet origin main --tags
-)
-
 run_update() {
     echo "Checking for updates..."
     local head_before head_after
     head_before="$(git rev-parse HEAD 2>/dev/null)"
 
     # fetch, not pull: downloads without touching the working tree.
-    if ! git_fetch_no_prompt; then
+    if ! sh scripts/acl_launcher_git_fetch.sh; then
         echo "  could not reach GitHub - continuing with the installed version."
         return 0
     fi
