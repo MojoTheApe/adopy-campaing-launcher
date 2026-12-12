@@ -135,6 +135,10 @@ class MultiloginLauncher:
         return None
 
     def start_profile(self, folder_id: str | None, profile_id: str, *, headless: bool = False) -> StartedProfile:
+        # ACL-3173 layer 2: a profile with a buyer is never started, even by a path without a lease.
+        from src.web import buyer_holds
+
+        buyer_holds.check_profile_id(profile_id, "multilogin start")
         headless_str = 'true' if headless else 'false'
         resolved_folder = (folder_id or "").strip() or None
 

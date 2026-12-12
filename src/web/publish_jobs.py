@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from collections.abc import Callable
 from typing import Any
 
 from config.paths import get_draft_status_path
@@ -31,7 +32,7 @@ from src.fb_ads_rpa.rpa_publisher import RpaPublisher, profile_key_for
 from src.fb_ads_rpa.operations import publish_lease
 from src.fb_ads_rpa.profile_lease import ProfileLeaseError
 from src.web.keep_awake import keep_display_awake
-from src.web.profile_slots import KEPT_CONVENIENCE, KEPT_PROBLEM, KEPT_REVIEW, ProfileSlots
+from src.web.profile_slots import KEPT_CONVENIENCE, KEPT_PROBLEM, KEPT_REVIEW, ProfileSlots, remote_slots_from_env
 from src.web import draft_status
 from src.fb_api import telemetry as _tm
 from src.analysis_agent.account_refresh_state import target_activity
@@ -48,8 +49,17 @@ _active_publishers: dict[str, RpaPublisher] = {}
 # Сколько профилей публикуют разом — по свободной памяти машины (ACL-1321).
 # Задания сверх решения ждут в «queued» в порядке отправки; см. profile_slots.
 # ACL-2113: окна, оставленные «для удобства», уступают место простоем (`_evict_kept_window`).
-_slots = ProfileSlots(
-    evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s))
+# ACL-3098: в ребёнке веб-режима (ACL_SLOT_COORDINATOR_URL) место выдаёт машинный координатор шлюза.
+def _make_slots(remote: "Any" = None) -> ProfileSlots:
+    """Очередь профилей этого процесса (фабрика — чтобы тесты проверяли настоящую проводку)."""
+    return ProfileSlots(
+        evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s),
+        remote=remote,
+        canceller=lambda job_id, why="ceiling": stop_job_and_close_profile(job_id, why),
+        on_gone=lambda job_id, why="taken": _mark_taken(job_id))
+
+
+_slots = _make_slots(remote_slots_from_env())
 # ACL-1399: ключ отправки со страницы → задание. Publish, чей ответ потерялся
 # (сервер был занят, «Failed to fetch»), страница повторяет с тем же ключом —
 # и получает то же задание, а не второе на тот же аккаунт.
@@ -283,6 +293,42 @@ def create_job(
     except Exception:
         pass
     return job_id
+
+
+def stop_job_and_close_profile(job_id: str, why: str = "ceiling", *, wait_s: float | None = None,
+                               poll_s: float = 1.0,
+                               run: "Callable[[Callable[[], None]], None] | None" = None) -> None:
+    """ACL-3199 N1: место задания координатор не принял обратно — задание останавливается, а когда его
+    поток вышел, профиль закрывается (обычная отмена окно оставляет). Закрытие — в своём потоке.
+
+    `why == "profile_busy"`: тот же профиль уже ведёт другой сотрудник — окно не закрываем, иначе
+    оборвали бы его работу; только останавливаем своё задание."""
+    stopped = cancel_job(job_id)
+    if not stopped.get("ok"):
+        logging.getLogger(__name__).error(
+            "Slot of %s was refused but it could not be stopped (%s); it runs outside the machine slot count",
+            job_id, stopped.get("error"))
+        return
+    if why == "profile_busy":
+        return
+    deadline = time.monotonic() + (CANCEL_DEADLINE_S + 30.0 if wait_s is None else wait_s)
+
+    def close_when_done() -> None:
+        while time.monotonic() < deadline:
+            with _jobs_lock:
+                job = _jobs.get(job_id)
+                active = job is not None and job.get("status") in _ACTIVE_STATUSES
+            if not active:
+                break
+            time.sleep(poll_s)
+        res = close_profile(job_id)
+        if not res.get("ok"):
+            logging.getLogger(__name__).error(
+                "Could not close the profile of job %s after its slot was refused: %s", job_id,
+                      res.get("code") or res.get("error"))
+
+    (run or (lambda fn: threading.Thread(target=fn, daemon=True, name=f"slot-refused-{job_id[:8]}").start()))(
+        close_when_done)
 
 
 def cancel_job(job_id: str) -> dict[str, Any]:
@@ -2438,8 +2484,15 @@ def _stop_idle_profile(account_label: str, profile: str, *, busy_msg: str,
     """
     from src.fb_ads_rpa import rpa_publisher as _rp
 
+    from src.web.buyer_holds import ProfileHeld
+
     lease = _publish_serial(profile)
-    if not lease.acquire(blocking=False):
+    try:
+        got = lease.acquire(blocking=False)
+    except ProfileHeld:
+        # ACL-3173: the account is with a buyer — its profile was closed on the server by the take.
+        return {"ok": True, "held": True}
+    if not got:
         return {"ok": False, "code": "busy", "error": busy_msg}
     try:
         try:
@@ -2622,6 +2675,17 @@ def start_job(
                 _request_locks.pop(request_id, None)
 
 
+def _refuse_held_account(account_label: str) -> None:
+    """ACL-3173: a publish of an account that is with a buyer is refused before any job exists."""
+    from src.web import buyer_holds
+
+    try:
+        profile = profile_key_for(account_label)
+    except ProfileLeaseError:
+        return                               # an unresolved label is refused later, as before
+    buyer_holds.check(profile, "publish start")
+
+
 def _start_job(
     account_label: str,
     country: str,
@@ -2643,6 +2707,7 @@ def _start_job(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
     hand_off = True
+    _refuse_held_account(account_label)
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
 
     # ACL-2353: из ревью число и имена кампаний берутся из замороженных черновиков (часть уже могла быть отказана).
@@ -2690,3 +2755,228 @@ def _start_job(
         _fatal(job_id, "Build worker could not start; no campaigns were sent.")
         raise
     return job_id
+
+
+# ── ACL-3173: «Открыть у себя» / «Вернуть на сервер» (an account taken to the buyer's own PC) ──
+
+TAKEN_NOTICE = "Closed on the server — taken to the buyer's own PC."
+TAKE_BUSY = "A run is using this account — wait until it finishes or stop it, then try again."
+TAKE_QUEUE_DOWN = "The server queue is not answering, try again in a minute."
+TAKE_NOT_MINE = "Only the account's buyer or an admin can do this."
+TAKE_STOP_FAILED = ("Multilogin could not close the profile on the server. Nothing was changed — "
+                    "try again, or tell the admin.")
+TAKE_STILL_RUNNING = ("The profile is still running on the server. Nothing was changed — "
+                      "try again, or tell the admin.")
+TAKE_SAVE_FAILED = "The profile was closed on the server, but the hold could not be saved. Try again."
+TAKE_MULTI_NODE = "Taking an account to your PC is not available yet with two servers. Tell the admin."
+TAKE_DOLPHIN = "Taking an account to your PC works with Multilogin profiles only."
+RETURN_NOT_YOURS = "Only the buyer who took this account, or an admin, can return it."
+
+
+def _mark_taken(job_id: str) -> None:
+    """A kept window of this job was closed because the account went to the buyer's own PC."""
+    with _jobs_lock:
+        if job_id not in _jobs or _abandoned(job_id):
+            return
+        _jobs[job_id]["profile_closed"] = True
+    _append_creative_notice(job_id, TAKEN_NOTICE)       # the notice is added once (take or the coordinator's "gone")
+
+
+def _take_entry(account_label: str) -> Any:
+    from src.fb_ads_rpa.rpa_publisher import _resolve_account
+
+    try:
+        return _resolve_account(account_label)
+    except Exception:
+        return None
+
+
+def _coordinator() -> Any:
+    """The machine slot coordinator client of this child (None outside web mode)."""
+    return getattr(_slots, "_remote", None)
+
+
+def _profile_gone_on_server(entry: Any) -> bool:
+    """ACL-3173 M1: Multilogin itself says the profile is stopped (any other answer = not proven)."""
+    from src.fb_api import warm as _warm
+
+    try:
+        return _warm._default_lock_state(str(entry.profile_id), str(entry.multilogin_instance or "A")) == "stopped"
+    except Exception:
+        log_take.exception("Could not ask Multilogin whether the profile stopped")
+        return False
+
+
+import logging as _logging  # noqa: E402
+
+log_take = _logging.getLogger(__name__ + ".take")
+
+
+def _kept_job_of(account_label: str, profile: str, job_id: str = "") -> str:
+    """A finished job of this account whose window is still kept open here (its problem travels)."""
+    with _jobs_lock:
+        candidates = [(jid, j) for jid, j in _jobs.items()
+                      if (not job_id or jid == job_id) and j.get("kept_kind") and not j.get("profile_closed")
+                      and j.get("status") not in _ACTIVE_STATUSES]
+    for jid, j in reversed(candidates):
+        if _same_profile(str(j.get("account_label") or ""), profile):
+            return jid
+    return ""
+
+
+def _problem_of(job_id: str) -> dict | None:
+    """What the buyer needs to finish by hand: the kept problem plus the job's last step and counts."""
+    if not job_id:
+        return None
+    with _jobs_lock:
+        job = dict(_jobs.get(job_id) or {})
+    if not job:
+        return None
+    problem = dict(job.get("profile_problem") or {})
+    out: dict[str, Any] = {"kind": str(job.get("kept_kind") or ""), "job_id": job_id}
+    for key in ("kind", "reason", "next"):
+        if problem.get(key):
+            out["problem_" + key] = str(problem[key])
+    for key in ("step", "done", "total", "failed"):
+        if job.get(key) not in (None, ""):
+            out[key] = job.get(key)
+    return out
+
+
+def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "") -> tuple[int, dict]:
+    """«Открыть у себя»: stop the profile on the server, then hold it for this buyer (ACL-3173 D3/B3).
+
+    Order, all under the profile lease taken without waiting: checks → strict stop (MLX says
+    "closed" AND the launcher says "stopped") → write the hold → drop the coordinator's warm windows →
+    close the kept job here → audit. A hold never exists for a profile that may still run here.
+    """
+    from src.fb_ads_rpa import rpa_publisher as _rp
+    from src.fb_ads_rpa.profile_lease import physical_profile_key, profile_lock
+    from src.fb_api import stop_log as _stop_log
+    from src.web import buyer_holds
+
+    label, email = str(account_label or "").strip(), str(email or "").strip().lower()
+    if not email:
+        return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
+    if os.environ.get("ACL_MULTI_NODE", "").strip() == "1":
+        return 409, {"ok": False, "code": "multi_node", "error": TAKE_MULTI_NODE}
+    entry = _take_entry(label)
+    pid = str(getattr(entry, "profile_id", "") or "").strip() if entry is not None else ""
+    if not pid:
+        # M2: only accounts in the caller's own (Hub-assigned) map, admins included.
+        return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
+    try:
+        profile = profile_key_for(label)
+    except ProfileLeaseError:
+        return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
+    if profile.startswith("dolphin:"):
+        return 409, {"ok": False, "code": "unsupported", "error": TAKE_DOLPHIN}
+    profile_view = {"account": label, "profile_id": pid, "folder_id": str(entry.folder_id or ""),
+                    "workspace": str(entry.multilogin_instance or "")}
+    lease = profile_lock(profile)
+    with buyer_holds.bypass():
+        if not lease.acquire(blocking=False):
+            return 409, {"ok": False, "code": "busy", "error": TAKE_BUSY}
+    try:
+        existing = buyer_holds.get(profile)
+        if existing is not None:
+            if not existing.damaged and existing.by_email == email:
+                return 200, {"ok": True, "held": True, "hold": existing.public(), "profile": profile_view}
+            if existing.damaged:
+                return 409, {"ok": False, "code": "held", "error": existing.message()}
+            return 409, {"ok": False, "code": "held",
+                         "error": f"Already with buyer {existing.name} until {existing.until()}."}
+        with _jobs_lock:
+            others = [(str(j.get("account_label") or ""), j.get("status")) for j in _jobs.values()]
+        if any(status in _ACTIVE_STATUSES and _same_profile(other, profile) for other, status in others):
+            return 409, {"ok": False, "code": "busy", "error": TAKE_BUSY}
+        coordinator = _coordinator()
+        status = coordinator.profile_status(pid) if coordinator is not None else None
+        if not isinstance(status, dict) or not all(isinstance(status.get(k), int) for k in ("running", "waiting")):
+            # Fail closed: without the queue's answer nothing proves no other job will start it.
+            return 503, {"ok": False, "code": "queue_down", "error": TAKE_QUEUE_DOWN}
+        if int(status.get("running") or 0) or int(status.get("waiting") or 0):
+            waiting = int(status.get("waiting") or 0)
+            text = TAKE_BUSY + (f" ({waiting} waiting)" if waiting else "")
+            return 409, {"ok": False, "code": "busy", "error": text}
+        try:
+            stopped = _rp.close_account_profile(label)
+        except Exception as exc:
+            from src.fb_ads_rpa.run_telemetry import scrub
+
+            log_take.warning("Take-over stop of %s failed: %s", label, scrub(str(exc))[:200])
+            return 502, {"ok": False, "code": "stop_failed", "error": TAKE_STOP_FAILED}
+        finally:
+            try:
+                _stop_log.record_stop(profile)
+            except Exception:
+                log_take.exception("Could not record the stop of %s", label)
+        if stopped != "closed" or not _profile_gone_on_server(entry):
+            return 502, {"ok": False, "code": "stop_failed", "error": TAKE_STILL_RUNNING}
+        kept = _kept_job_of(label, profile, job_id)
+        hold = buyer_holds.new_hold(profile_key=profile, account=label, email=email, role=str(role or ""),
+                                    node_id=os.environ.get("ACL_NODE_ID", ""), problem=_problem_of(kept),
+                                    job_id=kept, profile=profile_view)
+        try:
+            buyer_holds.put(hold)
+        except Exception:
+            log_take.exception("Could not save the buyer hold of %s", label)
+            return 500, {"ok": False, "code": "save_failed", "error": TAKE_SAVE_FAILED}
+        try:
+            if not coordinator.drop_profile(pid, "taken"):
+                log_take.warning("The slot coordinator did not confirm dropping the windows of %s", label)
+        except Exception:
+            log_take.exception("Could not tell the slot coordinator that %s was taken", label)
+        with _jobs_lock:
+            kept_here = [(jid, str(j.get("account_label") or "")) for jid, j in _jobs.items()
+                         if j.get("kept_kind") and not j.get("profile_closed")]
+        for jid in {kept} | {jid for jid, other in kept_here if _same_profile(other, profile)}:
+            if jid:
+                _slots.release(jid)
+                _mark_taken(jid)
+        buyer_holds.audit("take", hold=hold, role=str(role or ""), job_id=kept)
+        return 200, {"ok": True, "held": True, "hold": hold.public(), "profile": profile_view}
+    finally:
+        lease.release()
+
+
+def return_hold(profile_key: str, *, email: str, role: str = "", any_holder: bool = False) -> tuple[int, dict]:
+    """«Вернуть на сервер» (ACL-3173 D4). Nothing is reopened: the next job opens the profile normally.
+
+    `any_holder` — the admin's return-any; otherwise only the buyer who took it (Q1) or role admin.
+    """
+    from src.fb_ads_rpa.profile_lease import profile_lock
+    from src.web import buyer_holds
+
+    email = str(email or "").strip().lower()
+    hold = buyer_holds.get(profile_key)
+    if hold is None:
+        return 200, {"ok": True, "held": False}
+    is_admin = str(role or "").strip().lower() == "admin"
+    if not (any_holder and is_admin) and not is_admin and (hold.damaged or hold.by_email != email):
+        return 403, {"ok": False, "code": "forbidden", "error": RETURN_NOT_YOURS}
+    lease = profile_lock(profile_key)
+    with buyer_holds.bypass():
+        if not lease.acquire(blocking=False):
+            return 409, {"ok": False, "code": "busy", "error": TAKE_BUSY}
+    try:
+        again = buyer_holds.get(profile_key)
+        if again is None:
+            return 200, {"ok": True, "held": False}
+        buyer_holds.delete(profile_key)
+        buyer_holds.audit("return", hold=again, returned_by=email, role=str(role or ""))
+        return 200, {"ok": True, "held": False}
+    finally:
+        lease.release()
+
+
+def account_profile_key(account_label: str) -> str:
+    """The physical profile key of an account in this child's map ("" when it is not there)."""
+    from src.fb_ads_rpa.profile_lease import physical_profile_key
+
+    entry = _take_entry(account_label)
+    pid = str(getattr(entry, "profile_id", "") or "").strip() if entry is not None else ""
+    try:
+        return physical_profile_key(pid) if pid else ""
+    except ProfileLeaseError:
+        return ""
