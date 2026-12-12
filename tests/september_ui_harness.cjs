@@ -103,5 +103,77 @@ async function tracking() {
   assert.equal(context.cbTrackingWarning(form),null,'The stored link looks unsaved');
 }
 
-(async()=>{ await library(); await tracking(); console.log('Library races, deletion, load errors and tracking save/confirmation passed.'); })()
+// ACL-3225: one account, two country blocks; Save keeps the link of its own country only.
+function countryHarness(preflight, answer) {
+  const state = {sent: null};
+  const context = {ACCOUNT_PREFLIGHT: {Demo: preflight},
+    fetch: async (url, opts) => { state.sent = JSON.parse(opts.body);
+      return {ok: true, json: async () => answer(state.sent)}; }};
+  context.window = context;
+  vm.createContext(context);
+  vm.runInContext(between('window.cbTrackingWarning =', 'function _doCbPublish'), context);
+  vm.runInContext(between('  window.cbSaveTrackingLink =', '  // ── Save individual account map field'), context);
+  const makeForm = (country, key, typed) => {
+    const badge = {};
+    const input = {value: typed, classList: {add() {}, remove() {}}};
+    const row = {querySelector: sel => sel.includes('tracking_link') ? input : badge};
+    const form = {dataset: {country, countryKey: key}, querySelector(sel) {
+      if (sel.includes('tracking_link')) return input;
+      if (sel.includes('account_label')) return {value: 'Demo'};
+      return null;
+    }, querySelectorAll() { return []; }};
+    const button = {closest: sel => sel.includes('form') ? form : row};
+    return {form, input, badge, button};
+  };
+  return {context, state, makeForm};
+}
+
+async function countryLinks() {
+  const perCountry = sent => ({ok: true, link: sent.link, link_status: 'tracking', per_country: true});
+  const h = countryHarness({link: 'https://legacy.example/l', link_status: 'tracking',
+    account_link_status: 'tracking', links: {MX: 'https://mx.example/l'}, links_status: {MX: 'tracking'}},
+    perCountry);
+  const mx = h.makeForm('Mexico', 'MX', 'https://mx.example/l');
+  const de = h.makeForm('Germany', 'DE', 'https://de.example/l');
+  const fr = h.makeForm('France', 'FR', 'https://legacy.example/l');
+  const warn = f => h.context.cbTrackingWarning(f.form);
+  assert.equal(warn(mx), null, 'MX own saved link looks unsaved');
+  assert(warn(de).text.includes('not saved'), 'DE typed link is not flagged');
+  assert(warn(fr).text.includes("account's shared link"), 'FR shared link not flagged');
+  h.context.cbSaveTrackingLink(de.button, 'Demo');
+  await flush();
+  assert.equal(h.state.sent.country, 'Germany', 'Save did not send the block country');
+  const pf = h.context.ACCOUNT_PREFLIGHT.Demo;
+  assert.equal(pf.links.DE, 'https://de.example/l');
+  assert.equal(pf.links.MX, 'https://mx.example/l', 'Save of DE changed MX');
+  assert.equal(pf.link, 'https://legacy.example/l', 'Save of DE changed the account link');
+  assert.equal(warn(de), null, 'DE saved but still unsaved');
+  assert.equal(warn(mx), null, 'MX warning changed after DE save');
+  mx.input.value = 'https://mx.example/other';
+  assert(warn(mx).text.includes('not saved'), 'MX typed != saved not flagged');
+  mx.input.value = 'https://mx.example/l';
+  pf.links_status.MX = 'jira';
+  assert(warn(mx).text.includes('Jira'), 'The country link jira status is not said');
+
+  // a workbook-only account: one link for every country, said on the badge
+  const w = countryHarness({link: 'https://legacy.example/l', link_status: 'tracking', links: {}},
+    sent => ({ok: true, link: sent.link, link_status: 'tracking', per_country: false, note: 'shared by all countries'}));
+  const wfr = w.makeForm('France', 'FR', 'https://book.example/l');
+  w.context.cbSaveTrackingLink(wfr.button, 'Demo');
+  await flush();
+  assert.equal(w.context.ACCOUNT_PREFLIGHT.Demo.link, 'https://book.example/l');
+  assert.equal(w.context.ACCOUNT_PREFLIGHT.Demo.links.FR, undefined, 'A workbook save wrote a country link');
+  assert(wfr.badge.textContent.includes('Saved for all countries') && wfr.badge.textContent.includes('shared by all countries'));
+  assert(wfr.badge.className.includes('cb-pf-warn'));
+
+  // an account with no account link: a country save makes the account state "tracking" (D7)
+  const e = countryHarness({link: '', link_status: 'empty', account_link_status: 'empty', links: {}}, perCountry);
+  const ede = e.makeForm('Germany', 'DE', 'https://de.example/l');
+  e.context.cbSaveTrackingLink(ede.button, 'Demo');
+  await flush();
+  assert.equal(e.context.ACCOUNT_PREFLIGHT.Demo.link_status, 'tracking', 'A country save left the account unset');
+  assert.equal(e.context.ACCOUNT_PREFLIGHT.Demo.account_link_status, 'empty');
+}
+
+(async()=>{ await library(); await tracking(); await countryLinks(); console.log('Library races, deletion, load errors and tracking save/confirmation passed.'); })()
   .catch(error=>{console.error(error);process.exitCode=1;});
