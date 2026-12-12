@@ -1,0 +1,47 @@
+{# ACL-3251 (T4 of ACL-3163): a team lead adds, removes and transfers accounts for the buyers on his list (an admin or
+   the owner key: for anyone). The block starts hidden: /static/lead_assign.js asks /api/lead-assign/state and shows it
+   only for a team lead or an admin; a buyer gets 403 and the block is removed. Data goes through the dashboard to the
+   hub; nothing here writes to this machine's account map. Other blocks open it with the DOM event
+   `acl:assign-open {buyer_email, country?}`; after a change it fires `acl:assignments-changed {buyer_emails}`. #}
+<details class="amap-assign la-root" id="la-root" hidden>
+  <summary><h3 style="display:inline" id="la-title">Accounts of my buyers</h3>
+    <span class="amap-note" id="la-note"></span></summary>
+  <div class="la-body">
+    <div class="la-tools">
+      <label class="amap-note" for="la-target">Person</label>
+      <select id="la-target" class="la-sel"></select>
+      <span class="la-lock" id="la-lock" hidden></span>
+      <button type="button" class="amap-btn" id="la-unlock" hidden>Any person</button>
+    </div>
+    <span class="amap-msg" id="la-msg" role="status"></span>
+    <div id="la-list" class="la-list"></div>
+    <div class="la-add">
+      <textarea id="la-text" rows="5" spellcheck="false"
+        placeholder="One per line: account name, ad account number, act_123… or an Ads Manager link. Not in the map yet? Write: account name, PE"></textarea>
+      <span class="la-btns">
+        <button type="button" class="amap-btn" id="la-send">Assign</button>
+        <span class="amap-note" id="la-country"></span>
+      </span>
+    </div>
+    <div id="la-results" class="la-results"></div>
+  </div>
+</details>
+<style>
+  .la-root .la-body{display:flex;flex-direction:column;gap:var(--space-sm,8px);margin-top:var(--space-sm,8px)}
+  .la-tools,.la-add{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .la-add{align-items:flex-start}
+  .la-add textarea{font:inherit;font-size:13px;flex:1 1 320px;min-width:0;max-width:100%;box-sizing:border-box;border:1px solid var(--border-strong,#7c899d);border-radius:6px;padding:6px 8px;background:var(--bg-elev,#fff);color:var(--text,#202a39)}
+  .la-btns{display:flex;flex-direction:column;gap:6px}
+  .la-sel{font:inherit;font-size:13px;border:1px solid var(--border-strong,#7c899d);border-radius:6px;padding:4px 8px;max-width:100%;background:var(--bg-elev,#fff);color:var(--text,#202a39)}
+  .la-lock{font-size:12px;border-radius:999px;padding:2px 8px;background:var(--accent-soft,#edf3ff);color:var(--accent,#245ace)}
+  .la-list,.la-results{display:flex;flex-direction:column;border:1px solid var(--border,#dfe3ea);border-radius:8px;overflow:hidden}
+  .la-list:empty,.la-results:empty{display:none}
+  .la-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 12px;border-top:1px solid var(--border,#eef0f4);font-size:13px;color:var(--text,#202a39)}
+  .la-row:first-child{border-top:0}
+  .la-row .la-name{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+  .la-row small{font-size:11px;color:var(--muted,#606c80)}
+  .la-row .la-err{flex-basis:100%;font-size:12px;color:var(--bad,#b42318)}
+  .la-row .la-ok{color:var(--good,#067647)}
+  .la-head{background:var(--bg-subtle,#f7f8fa);font-size:12px;color:var(--muted,#606c80);font-weight:600}
+</style>
+<script src="/static/lead_assign.js" defer></script>
