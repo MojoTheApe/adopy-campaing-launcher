@@ -1309,6 +1309,15 @@ def get_hidden_accounts_path() -> str:
     return os.path.join(get_local_config_dir(), "hidden_accounts.json")
 
 
+def get_limited_qa_prod_requesters_path() -> str:
+    """ACL-3189: the PROD Campaign Manager list for LP duplication — only on THIS machine.
+
+    Maps each CM name (as the stats show it) to the ``requester_id`` the PROD
+    backend accepts. The owner installs it; it is never in git or the installer.
+    """
+    return os.path.join(get_local_config_dir(), "limited_qa_prod_requesters.json")
+
+
 def get_account_notes_path() -> str:
     """Заметки менеджера к аккаунтам (ACL-1620) — только на ЭТОЙ машине.
 

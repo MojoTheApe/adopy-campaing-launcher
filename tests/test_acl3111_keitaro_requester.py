@@ -133,7 +133,8 @@ def test_tracking_link_without_requester_uses_record(config, calls):
     made, _raw = calls
     for who in (None, ""):
         rid = str(uuid.uuid4())
-        _record(request_id=rid)
+        # ACL-3177 (A4): each record has its own landings; the same landings would return the first link
+        _record(request_id=rid, result_urls=[f"https://domain.example/{rid}"])
         done = limited_qa.create_tracking_link(rid, "Ecopetrol", "230", who)
         assert done["keitaro"]["requester_id"] == "1005"
         assert done["keitaro"]["manager"] == keitaro.MANAGERS["1005"]["name"]
