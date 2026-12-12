@@ -68,6 +68,48 @@
     ktDomain.setAttribute('list', ktList.id);
     var account = root.getAttribute('data-landings-account') || '';
     var country = root.getAttribute('data-landings-country') || '';
+    // ACL-3225: this block's requests and link are of its own country; the others are listed read-only.
+    var countryKey = root.getAttribute('data-landings-country-key') || '';
+    function sameAccount(r) { return accountKey(r.facebook_account) === accountKey(account); }
+    function ownCountry(r) { return !countryKey || String(r.country_key || '') === countryKey; }
+    function mineOf(rows) { return rows.filter(function (r) { return sameAccount(r) && ownCountry(r); }); }
+    var ktOthers = document.createElement('div');
+    ktOthers.className = 'cb-lqa-note';
+    ktOthers.setAttribute('data-keitaro-others', '');
+    ktOthers.hidden = true;
+    ktOut.parentNode.insertBefore(ktOthers, ktOut.nextSibling);
+    // "Other countries of this account": the map's country links and other countries' ready links.
+    // Text and links only: no button, never the URL box, the result or the Create buttons.
+    function paintOthers(rows) {
+      var seen = {}, items = [];
+      var pf = (window.ACCOUNT_PREFLIGHT && window.ACCOUNT_PREFLIGHT[account]) || {};
+      var links = pf.links || {};
+      Object.keys(links).sort().forEach(function (k) {
+        if (k === countryKey || !text(links[k]) || seen[text(links[k])]) return;
+        seen[text(links[k])] = true; items.push([k, text(links[k])]);
+      });
+      (rows || []).forEach(function (r) {
+        if (!sameAccount(r) || ownCountry(r) || !isReady(r) || !r.keitaro) return;
+        var url = text(r.keitaro.tracking_url);
+        if (!url || seen[url]) return;
+        seen[url] = true; items.push([text(r.country) || String(r.country_key || ''), url]);
+      });
+      ktOthers.replaceChildren();
+      ktOthers.hidden = !items.length;
+      if (!items.length) return;
+      ktOthers.appendChild(el('div', null, 'Other countries of this account:'));
+      items.forEach(function (it) {
+        var line = el('div', null, it[0] + ' · ');
+        var a = el('a', null, it[1]);
+        a.setAttribute('data-keitaro-other-country', it[0]);
+        if (/^https?:\/\//i.test(it[1])) { a.href = it[1]; a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+        line.appendChild(a);
+        ktOthers.appendChild(line);
+      });
+    }
+    function paintOthersSafely(rows) {
+      try { paintOthers(rows); } catch (e) { ktOthers.hidden = true; console.warn('ACL-3225: other countries list failed', e); }
+    }
 
     // The landing URLs: a ready LP duplication record (until the buyer edits them) or typed by hand.
     var record = null;        // the LP duplication record whose URLs are in the box
@@ -321,7 +363,7 @@
     }
     // A ready LP duplication record of this account (from the list, or announced by the Generate panel).
     function offer(rec) {
-      if (!isReady(rec) || accountKey(rec.facebook_account) !== accountKey(account)) return;
+      if (!isReady(rec) || !sameAccount(rec) || !ownCountry(rec)) return;
       var typed = ktUrls.value !== '' && ktUrls.value !== autoUrls;
       if (record && record.request_id === rec.request_id) {
         // the same request again (a poll, reopening): its own link, as the server keeps it, is repainted
@@ -344,16 +386,18 @@
       useRecord(rec);
     }
     function readRecords() {
-      if (root.getAttribute('data-lqa-enabled') !== '1') return Promise.resolve();
+      if (root.getAttribute('data-lqa-enabled') !== '1') { paintOthersSafely([]); return Promise.resolve(); }
       return fetch('/api/limited-qa/requests').then(readJson).then(function (x) {
         if (!x[0]) {
+          paintOthersSafely([]);
           ktSource.textContent = 'LP duplication requests could not be read; type the landing URLs.';
           ktSource.classList.add('cb-lqa-bad');
           return;
         }
         // newest first: the newest ready request of this account, even when a newer one failed (R6)
-        var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
+        var mine = mineOf(x[1].requests || []);
         var ready = mine.filter(isReady)[0];
+        paintOthersSafely(x[1].requests || []);
         if (ready) offer(ready);
       }).catch(function (e) {
         console.warn('ACL-3177: LP duplication list for the Keitaro link failed', e);

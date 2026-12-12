@@ -6,7 +6,7 @@
   var TERMINAL = ['succeeded', 'mixed', 'failed'];
   // ACL-3073: these hold the account; an unknown request has its own Retry and does not.
   var ACTIVE = ['accepted', 'running', 'paused'];
-  var BUSY_TEXT = 'A request for this account is in progress.';
+  var BUSY_TEXT = 'A request for this account and country is in progress.';  // ACL-3225 (D5)
   var LABEL = {accepted: 'Starting', running: 'In progress', paused: 'Needs operator action',
                succeeded: 'Done', mixed: 'Partly done', failed: 'Failed', unknown: 'Needs attention (see LP duplication)'};
   // ACL-3081: steps and timer come from lqa_progress.js (loaded before this file); without it, or
@@ -91,6 +91,14 @@
     openBtn.title = "Create landing pages on this account's domain from the source landings";
     var account = root.getAttribute('data-landings-account') || '';
     var country = root.getAttribute('data-landings-country') || '';
+    // ACL-3225: requests are per account + country; the server gives each row its country_key.
+    var countryKey = root.getAttribute('data-landings-country-key') || '';
+    function mineOf(rows) {
+      return rows.filter(function (r) {
+        return accountKey(r.facebook_account) === accountKey(account) &&
+          (!countryKey || String(r.country_key || '') === countryKey);
+      });
+    }
     var urls = panel.querySelector('[data-lqa-urls]');
     var domain = panel.querySelector('[data-lqa-domain]');
     var domainNote = panel.querySelector('[data-lqa-domain-note]');
@@ -222,11 +230,11 @@
       stepsBox = null;
       if (rec) showRequest(rec, true);
       if (isActive(newest)) {
-        out.appendChild(el('div', null, 'Newer request for this account:'));
+        out.appendChild(el('div', null, 'Newer request for this country:'));
         showRequest(newest);
       }
       if (done && (!rec || done.request_id !== rec.request_id)) {
-        out.appendChild(el('div', null, 'Earlier request for this account:'));
+        out.appendChild(el('div', null, 'Earlier request for this country:'));
         showRequest(done);
       }
       setBusy();
@@ -288,7 +296,7 @@
           scheduleShown(); return;
         }
         // Сервер отдаёт новые сверху.
-        var mine = (x[1].requests || []).filter(function (r) { return accountKey(r.facebook_account) === accountKey(account); });
+        var mine = mineOf(x[1].requests || []);
         var focused = focusId ? mine.filter(function (r) { return r.request_id === focusId; })[0] : null;
         var rec = focused || mine[0] || null;
         var done = (isReady(focused) ? focused : mine.filter(isReady)[0]) || null;

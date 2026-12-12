@@ -255,7 +255,7 @@ def test_newer_failed_request_keeps_the_earlier_ready_one_in_warn_mode():
     with sync_api.sync_playwright() as pw:
         browser, page, errors = _open(sync_api, pw, fake)
         _settle(page, f"{GO} === 'Create tracking link anyway'")
-        assert "Earlier request for this account:" in page.evaluate(RESULT)
+        assert "Earlier request for this country:" in page.evaluate(RESULT)
         assert not errors, errors
         browser.close()
 
