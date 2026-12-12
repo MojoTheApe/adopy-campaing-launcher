@@ -27,14 +27,26 @@ export function selfAddStatements(env, email, rows, nowIso) {
     r.folder_id, r.profile_id, email, nowIso, r.account_name, email));
 }
 
-// Кто держит аккаунт сейчас: { mine } или { other_name } или null. Почта другого юзера наружу не уходит.
-async function holderOf(env, email, name) {
-  const row = await env.DB.prepare(
-    "SELECT a.user_email, u.name FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
-    + "WHERE a.account_name = ? COLLATE NOCASE AND a.removed_at IS NULL "
-    + "ORDER BY (a.user_email = ?) DESC, a.assigned_at LIMIT 1").bind(name, email).first();
-  if (!row) return null;
-  return row.user_email === email ? { mine: true } : { other_name: row.name || null };
+// Ключ сравнения имён: без учёта регистра, в том числе для кириллицы (NOCASE в SQLite сворачивает только ASCII).
+const keyOf = (name) => name.toLowerCase();
+
+// Кто держит аккаунты сейчас: Map ключ → { mine } или { other_name }. Один запрос на весь вызов.
+// Если аккаунт активен и у другого юзера, и у самого юзера (админ мог назначить двоим) — это taken.
+// Почта другого юзера наружу не уходит.
+async function holdersOf(env, email, names) {
+  const wanted = new Set(names.map(keyOf));
+  const { results } = await env.DB.prepare(
+    "SELECT a.account_name, a.user_email, u.name FROM account_assignments a "
+    + "LEFT JOIN users u ON u.email = a.user_email WHERE a.removed_at IS NULL ORDER BY a.assigned_at").all();
+  const out = new Map();
+  for (const r of results) {
+    const k = keyOf(String(r.account_name));
+    if (!wanted.has(k)) continue;
+    const prev = out.get(k);
+    if (r.user_email === email) { if (!prev) out.set(k, { mine: true }); }
+    else if (!prev || prev.mine) out.set(k, { other_name: r.name || null });
+  }
+  return out;
 }
 
 const verdict = (name, holder) => (holder.mine ? { account_name: name, status: "already_mine" }
@@ -51,15 +63,22 @@ export async function handleSelfAdd(request, env) {
   // Одно имя дважды (без учёта регистра) — одна строка и один ответ, по первому вхождению.
   const seen = new Set();
   const rows = v.rows.filter((r) => {
-    const k = r.account_name.toLowerCase();
+    const k = keyOf(r.account_name);
     if (seen.has(k)) return false;
     seen.add(k);
     return true;
   });
+  let holders;
+  try {
+    holders = await holdersOf(env, user.email, rows.map((r) => r.account_name));
+  } catch (err) {
+    console.error(`self-add: cannot read assignments: ${err?.message || err}`);
+    return json({ error: "read failed" }, 500);
+  }
   const results = [];
   const toWrite = [];
   for (const r of rows) {
-    const holder = await holderOf(env, user.email, r.account_name);
+    const holder = holders.get(keyOf(r.account_name));
     if (holder) results.push(verdict(r.account_name, holder));
     else { results.push(null); toWrite.push({ row: r, at: results.length - 1 }); }
   }
@@ -67,15 +86,28 @@ export async function handleSelfAdd(request, env) {
     let res;
     try {
       res = await env.DB.batch(selfAddStatements(env, user.email, toWrite.map((w) => w.row), new Date().toISOString()));
-    } catch (_) {
+    } catch (err) {
+      console.error(`self-add: batch of ${toWrite.length} rows failed: ${err?.message || err}`);
       return json({ error: "write failed" }, 500);
     }
-    for (let i = 0; i < toWrite.length; i += 1) {
-      const { row, at } = toWrite[i];
-      if (res[i]?.meta?.changes) { results[at] = { account_name: row.account_name, status: "added" }; continue; }
+    const lost = toWrite.filter((w, i) => {
+      if (!res[i]?.meta?.changes) return true;
+      results[w.at] = { account_name: w.row.account_name, status: "added" };
+      return false;
+    });
+    if (lost.length) {
       // Строка не записалась: аккаунт успели взять между проверкой и записью. Говорим, у кого он теперь.
-      const holder = await holderOf(env, user.email, row.account_name);
-      results[at] = holder ? verdict(row.account_name, holder) : { account_name: row.account_name, status: "retry" };
+      // Записанные строки уже в базе: ошибка этого чтения не должна превратить ответ в «ничего не вышло».
+      let now = new Map();
+      try {
+        now = await holdersOf(env, user.email, lost.map((w) => w.row.account_name));
+      } catch (err) {
+        console.error(`self-add: cannot re-read ${lost.length} lost rows: ${err?.message || err}`);
+      }
+      for (const { row, at } of lost) {
+        const holder = now.get(keyOf(row.account_name));
+        results[at] = holder ? verdict(row.account_name, holder) : { account_name: row.account_name, status: "retry" };
+      }
     }
   }
   const count = (s) => results.filter((r) => r.status === s).length;
