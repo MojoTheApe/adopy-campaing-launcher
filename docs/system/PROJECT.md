@@ -45,6 +45,8 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
   may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
   is still required. The sidebar link appears only while the integration is enabled.
+  ACL-3204: DEV, like PROD, never follows a redirect (a 3xx on submit keeps the request `unknown`
+  for Retry with the same IDs; on a status read it is a 502), so its token never leaves the DEV host.
   ACL-3189: `ACL_LIMITED_QA_ENV` is `dev` or `prod` (anything else: off). Each environment reads
   only its own variables. PROD calls only `https://maragents.cloud/webhook/acm-prod-limited-qa` and
   its `-status` path (`ACM_PROD_LIMITED_QA_URL`, if set, must equal it), sends only
@@ -72,6 +74,21 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   per request (concurrent polls share one call) in its own two-thread pool, and history
   reads run in the separate `_LQA_POOL`, never in the event loop or the shared
   `asyncio.to_thread` pool.
+  ACL-3102: a `succeeded`/`mixed` request is shown as ready only after its landing really opens.
+  `src/web/landing_check.py` checks the first 10 `result_urls` (20 s budget, no body read, no proxy):
+  only http(s) URLs on the request's own domain that resolve to public addresses, every redirect hop
+  checked again (at most 3). The first request carries a unique `acl_check` query (its own CDN cache
+  key); a plain request is sent only after the origin answered 2xx, so a 404 is never cached for
+  visitors. States: `ok`, `not_ready` (HTTP code or redirect host), `cdn_stale` (origin 2xx, visitors
+  get a cached error), `error` (could not check), `skipped` (unsafe or outside the domain). The status
+  route of a finished request no longer asks n8n and writes nothing; it starts a due check in its own
+  two-thread pool and answers at once (`checking`), and the check saves only `landing_check`.
+  Automatic re-checks at most once per 30 s for 30 min after ACL first saw the request ready
+  (`ready_seen_at`; pre-upgrade rows up to 7 days old once), then only "Check again"
+  (`POST /api/limited-qa/requests/{id}/landing-check`, same 30 s limit). The browser words come from
+  `static/lqa_landing.js` (without it the pages work as before). The Keitaro block stays available;
+  for a confirmed non-2xx it warns and reads "Create tracking link anyway". `ACL_LQA_LANDING_CHECK=0`
+  turns the check off (tests default to off).
   ACL-3177: the Keitaro link is its own block of the Landings row (`static/account_keitaro_link.js`,
   `[data-keitaro-open]`), gated only by Keitaro's config (`keitaro_enabled()`; the routes answer 503 "Keitaro is
   not configured on this machine."), never by LP duplication. URLs: a ready Generate record's `result_urls`
@@ -89,6 +106,22 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   returns it, Save link stores it, publish adds the missing pairs to the website link (Instant Form and other
   links untouched), the `link_tracking` rule blocks a Keitaro link whose `adset_id`/`ad_id` are not the macros,
   and the first start repairs bare links in the account map and the Generate records (`.acl3124-*.bak` first).
+  ACL-3225: one account works per country. Requests, reuse and the busy lock are keyed by account + country
+  (`limited_qa.country_key` = `country_names.link_country_key`: a code for a known name or code, `UAE`→`AE`,
+  `KSA`→`SA`, else the casefolded text); public rows carry `country_key`, and each builder country block
+  (`data-country-key`, `data-landings-country-key`) shows only its own requests and Keitaro link; the other
+  countries' links are listed read-only ("Other countries of this account", from the map's country links and
+  other countries' ready records, also with LP duplication off). A block without a key keeps the old
+  account-wide behaviour. The machine map keeps a link per country in the `tracking_links` column (a JSON object
+  `{country_key: url}`; the `tracking_link` column stays the account link). Save sends the block's country and
+  sets only that entry; a workbook-only account has one Link column, so its link stays shared
+  (`per_country: false` with a note). Readers (`get_account_info(country=)`, Excel build per row,
+  `validate_plan_rows`, the dashboard publisher, drafts) use the country's own link, an empty one included,
+  else the account link as before; the builder marks such an account link "shared by countries" when the
+  account has other country links. An unreadable `tracking_links` cell is ignored on reads (warning) and is
+  never overwritten (409). The preflight `link_status` is aggregate (a country link counts); the account
+  state on the dashboard stays per account. "Create a new link" that Keitaro refuses as a used name answers
+  409 `name_taken` (Generate route 400) and keeps the saved link.
   ACL-3100: the body sent to n8n carries `facebook_account` as the BI account name
   (`limited_qa.n8n_account_name` = `keitaro.alias_for` without "Facebook", so n8n, Keitaro and
   BI name one account the same: `KLD_BFM_080 Chile` / `KLD_BFM_ 080` → `MKTOBFM080`,
