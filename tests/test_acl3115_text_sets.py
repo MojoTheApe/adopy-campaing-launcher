@@ -473,6 +473,16 @@ def test_damaged_local_sets_file_does_not_block_connect(fake_lib, monkeypatch, m
     assert tlc.state()["connected"] is True
 
 
+def test_an_earlier_damaged_sets_error_does_not_leak_into_the_next_connect(fake_lib, monkeypatch):
+    """A sets-file error from an earlier Connect must not mark a later, clean Connect as failed."""
+    tlc._snapshot_errors["ad_text_sets"] = tlc._SETS_UNREADABLE          # left over from an earlier call
+    local = {"targets": {"version": 1, "targets": {}, "deleted": {}, "renamed": {}},
+             "ad_texts": {"version": 1, "texts": {}, "deleted": {}}}
+    monkeypatch.setattr(tlc, "_local_snapshots", lambda *a: dict(local))
+    out = tlc.connect(TOKEN)
+    assert out["ok"] and out["seeded"] and out["seed_error"] == ""
+
+
 def test_summary_strings_with_and_without_sets():
     old = "Connected. 1 target and 2 ad texts added to the team library."
     assert tlc.summary({"targets": 1, "ad_texts": 2}) == old

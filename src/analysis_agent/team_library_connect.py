@@ -180,7 +180,9 @@ def connect(token: str, *, repo: str | None = None, kinds: tuple | None = None) 
         repo = current_repo()
     # Снимок местных целей и текстов — до сохранения токена: с токеном любое открытие
     # раздела подтягивает общую копию поверх местной.
+    _snapshot_errors.clear()       # ACL-3115: an earlier call's sets error never leaks into this one
     local = dict(_local_snapshots(tuple(kinds)) if kinds else _local_snapshots())
+    sets_error = _snapshot_errors.get("ad_text_sets", "")
     for kind, pending in list(_pending.items()):
         if kind not in local:
             continue  # вид, который этот вызов не переносит (кнопка не трогает формы), остаётся как есть
@@ -207,7 +209,7 @@ def connect(token: str, *, repo: str | None = None, kinds: tuple | None = None) 
         raise ConnectError("The token is valid, but it could not be saved in this machine's settings.") from None
     tl.use_backend(None)
     added, error = _seed_counts(local)
-    error = (error or _snapshot_errors.get("ad_text_sets", "")).replace(token, "[redacted]")
+    error = (error or sets_error).replace(token, "[redacted]")
     # ACL-3115: «нет своих наборов» (0 без записи) - не успешная запись; иначе токен
     # только на чтение остался бы на машине.
     wrote = {k for k in added if k != "ad_text_sets" or (local.get(k) or {}).get("sets")}
