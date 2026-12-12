@@ -1,0 +1,371 @@
+/* ACL-3246 (T8 of ACL-3163): «Мои байеры».
+   Team lead: search the company buyers, tick who to watch, Save sends only the difference (add / remove).
+   Admin: one row per person (variant 1 «Таблица людей»): role Тимлид / Байер, the lead's buyers as chips with ✕ and
+   «+ байер», «в списке у: …» for a buyer, account count, «Открыть» (fires acl:assign-open; T4 handles it later).
+   Everything goes through /api/my-buyers/* on this dashboard; the hub key stays on the server.
+   The list is re-read when the page opens, when the tab comes back, and once after another block reports a 403
+   not_on_your_list (event acl:not-on-your-list). No timers. After a saved change it fires acl:watch-changed. */
+(function () {
+  'use strict';
+  if (window.__aclMyBuyers) return;
+
+  var COLORS = ['#202a39', '#be185d', '#7c3aed', '#b45309', '#0e7490', '#4d7c0f', '#334155', '#245ace'];
+  var ROLE_LABEL = { team_lead: 'Тимлид', buyer: 'Байер', admin: 'Админ' };
+  var GONE = 'removed from the company';
+  var NOT_BUYER = 'no longer a buyer';
+
+  var S = {
+    data: null,        // last good answer of /api/my-buyers/state
+    reading: false,    // a read is running: another trigger does not start a second one
+    picked: {},        // lead: email -> true/false the user set and has not saved yet
+    rowErr: {},        // email -> text shown on that row
+    adding: '',        // admin: the lead whose «+ байер» picker is open
+    search: '',
+    busy: false,
+    open: false,
+    msg: '', bad: false
+  };
+
+  /* --- pure helpers (also used by tests/my_buyers_harness.cjs) --- */
+  function colorFor(email) {
+    var s = String(email || '').toLowerCase(), h = 0;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return COLORS[h % COLORS.length];
+  }
+  function initial(name, email) {
+    var s = String(name || '').trim() || String(email || '').trim();
+    return s ? s.charAt(0).toUpperCase() : '?';
+  }
+  function filterCompany(list, q) {
+    var needle = String(q || '').trim().toLowerCase();
+    if (!needle) return list.slice();
+    return list.filter(function (b) {
+      return String(b.name || '').toLowerCase().indexOf(needle) >= 0 ||
+        String(b.email || '').toLowerCase().indexOf(needle) >= 0;
+    });
+  }
+  /* watch: the saved list [{email}], picked: {email: bool}. Only real changes are sent. */
+  function diff(watch, picked) {
+    var on = {};
+    (watch || []).forEach(function (w) { on[String(w.email).toLowerCase()] = true; });
+    var add = [], remove = [];
+    Object.keys(picked || {}).sort().forEach(function (e) {
+      var k = e.toLowerCase();
+      if (picked[e] && !on[k]) add.push(k);
+      if (!picked[e] && on[k]) remove.push(k);
+    });
+    return { add: add, remove: remove };
+  }
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function avatar(name, email) {
+    return '<span class="mb-av" aria-hidden="true" style="background:' + colorFor(email) + '">' +
+      esc(initial(name, email)) + '</span>';
+  }
+  function who(name, email) {
+    return '<span class="mb-who">' + avatar(name, email) + '<span>' + esc(name || email) +
+      '<small>' + esc(email) + '</small></span></span>';
+  }
+  function msg(text, bad) {
+    S.msg = text || ''; S.bad = !!bad;
+    var m = $('mb-msg'); if (!m) return;
+    m.textContent = S.msg; m.className = 'amap-msg' + (S.bad ? ' bad' : '');
+  }
+  function fire(name, detail) {
+    try { document.dispatchEvent(new CustomEvent(name, { detail: detail })); } catch (e) { /* old engine */ }
+  }
+
+  async function call(method, url, body) {
+    var opt = { method: method, credentials: 'same-origin', headers: {} };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    var r = await fetch(url, opt), d = null;
+    try { d = await r.json(); } catch (e) { d = null; }
+    return { status: r.status, data: d || {} };
+  }
+
+  /* --- lead --- */
+  function onList(email) {
+    var w = ((S.data || {}).watch || []);
+    for (var i = 0; i < w.length; i++) if (String(w[i].email).toLowerCase() === email.toLowerCase()) return true;
+    return false;
+  }
+  function ticked(email) {
+    return Object.prototype.hasOwnProperty.call(S.picked, email) ? S.picked[email] : onList(email);
+  }
+  function leadRows() {
+    var d = S.data, seen = {}, rows = [];
+    filterCompany(d.company || [], S.search).forEach(function (b) {
+      seen[b.email.toLowerCase()] = true; rows.push({ email: b.email, name: b.name, gone: '' });
+    });
+    (d.watch || []).forEach(function (w) {
+      if (seen[w.email.toLowerCase()]) return;
+      if (filterCompany([w], S.search).length === 0) return;
+      // on the list but not pickable: removed from the company, or no longer a buyer
+      rows.push({ email: w.email, name: w.name, gone: w.disabled ? GONE : NOT_BUYER });
+    });
+    return rows;
+  }
+  function renderLead() {
+    var d = diff(S.data.watch, S.picked), changes = d.add.length + d.remove.length;
+    var html = '<div class="mb-tools"><input type="search" id="mb-search" aria-label="Найти байера" ' +
+      'placeholder="Найти байера" value="' + esc(S.search) + '">' +
+      '<button type="button" class="mb-btn" id="mb-save"' + (changes && !S.busy ? '' : ' disabled') + '>Save' +
+      (changes ? ' (' + changes + ')' : '') + '</button></div>';
+    var rows = leadRows();
+    html += '<div class="mb-box mb-lead"><div class="mb-hd"><span></span><span>Байер</span><span></span></div>';
+    if (!rows.length) html += '<div class="mb-r"><span></span><span class="mb-in">Никого не найдено.</span><span></span></div>';
+    rows.forEach(function (r) {
+      var on = ticked(r.email), err = S.rowErr[r.email.toLowerCase()];
+      html += '<div class="mb-r' + (r.gone ? ' mb-gone' : '') + '" data-mb-email="' + esc(r.email) + '">';
+      if (r.gone) {
+        html += '<span></span>' + who(r.name, r.email).replace('</small>', '</small><small class="mb-gone-note">' +
+          esc(r.gone) + '</small>') +
+          (on ? '<button type="button" class="mb-btn" data-mb-remove="' + esc(r.email) + '">Remove</button>'
+              : '<span class="mb-in">will be removed on Save</span>');
+      } else {
+        html += '<input type="checkbox" data-mb-pick="' + esc(r.email) + '"' + (on ? ' checked' : '') +
+          ' aria-label="' + esc(r.name || r.email) + '">' + who(r.name, r.email) + '<span></span>';
+      }
+      if (err) html += '<span class="mb-err">' + esc(err) + '</span>';
+      html += '</div>';
+    });
+    html += '</div>';
+    return html;
+  }
+
+  async function saveLead() {
+    var d = diff(S.data.watch, S.picked);
+    if (!d.add.length && !d.remove.length || S.busy) return;
+    S.busy = true; draw(); msg('Saving…');
+    var res;
+    try { res = await call('POST', '/api/my-buyers/watch', d); }
+    catch (e) { S.busy = false; draw(); msg('Could not reach this dashboard. Nothing was saved.', true); return; }
+    S.busy = false;
+    if (!res.data.ok) {
+      draw(); msg(res.data.error || 'Not saved.', true);
+      if (res.status === 403) await load();
+      return;
+    }
+    S.rowErr = {};
+    (res.data.errors || []).forEach(function (e) { S.rowErr[String(e.email).toLowerCase()] = e.message || e.error; });
+    var failed = Object.keys(S.rowErr);
+    // saved rows leave «picked»; a refused row keeps the user's tick so the error sits next to what was asked
+    var keep = {};
+    Object.keys(S.picked).forEach(function (e) { if (S.rowErr[e.toLowerCase()]) keep[e] = S.picked[e]; });
+    S.picked = keep;
+    if (res.data.added || res.data.removed) fire('acl:watch-changed', { lead_email: (S.data || {}).me || '' });
+    await load();
+    msg(failed.length ? 'Saved. ' + failed.length + ' not saved: see the row.' : 'Saved.', !!failed.length);
+  }
+
+  /* --- admin --- */
+  function renderAdmin() {
+    var people = S.data.people || [];
+    var html = '<div class="mb-box mb-admin"><div class="mb-hd"><span>Человек</span><span>Роль</span>' +
+      '<span>Видит байеров</span><span>Аккаунты</span><span></span></div>';
+    people.forEach(function (p) {
+      var err = S.rowErr[p.email.toLowerCase()];
+      html += '<div class="mb-r" data-mb-person="' + esc(p.email) + '">' + who(p.name, p.email);
+      if (p.role === 'team_lead' || p.role === 'buyer') {
+        html += '<select class="mb-sel" data-mb-role="' + esc(p.email) + '" aria-label="Роль: ' + esc(p.name) + '"' +
+          (S.busy ? ' disabled' : '') + '>' +
+          '<option value="team_lead"' + (p.role === 'team_lead' ? ' selected' : '') + '>Тимлид</option>' +
+          '<option value="buyer"' + (p.role === 'buyer' ? ' selected' : '') + '>Байер</option></select>';
+      } else {
+        html += '<span class="mb-in">' + esc(ROLE_LABEL[p.role] || p.role) + '</span>';
+      }
+      html += '<span class="mb-cell-watch">' + watchCell(p) + '</span>';
+      html += '<span data-mb-accounts>' + esc(p.accounts) + '</span>';
+      html += '<button type="button" class="mb-btn" data-mb-open="' + esc(p.email) + '">Открыть</button>';
+      if (err) html += '<span class="mb-err">' + esc(err) + '</span>';
+      html += '</div>';
+    });
+    return html + '</div>';
+  }
+  function watchCell(p) {
+    if (p.role === 'team_lead') {
+      if (p.watch_error) return '<span class="mb-in">' + esc(p.watch_error) + '</span>';
+      var html = '<span class="mb-chips">';
+      (p.watch || []).forEach(function (w) {
+        var gone = w.disabled ? GONE : (w.manageable === false ? NOT_BUYER : '');
+        html += '<span class="mb-chip' + (gone ? ' mb-gone' : '') + '" data-mb-chip="' + esc(w.email) + '"' +
+          (gone ? ' title="' + esc(gone) + '"' : '') + '>' + esc(w.name || w.email) +
+          (gone ? ' · ' + esc(gone) : '') +
+          '<button type="button" data-mb-unwatch="' + esc(w.email) + '" data-mb-lead="' + esc(p.email) + '"' +
+          (S.busy ? ' disabled' : '') + ' aria-label="' + (gone ? 'Remove ' : 'Убрать ') + esc(w.name || w.email) +
+          '">✕</button></span>';
+      });
+      if (S.adding === p.email) {
+        var on = {};
+        (p.watch || []).forEach(function (w) { on[w.email.toLowerCase()] = true; });
+        var opts = (S.data.candidates || []).filter(function (c) {
+          return !on[c.email.toLowerCase()] && c.email.toLowerCase() !== p.email.toLowerCase();
+        });
+        html += '<select class="mb-sel" id="mb-add-pick" aria-label="Байер для ' + esc(p.name) + '">' +
+          opts.map(function (c) {
+            return '<option value="' + esc(c.email) + '">' + esc(c.name) + ' · ' + esc(c.email) + '</option>';
+          }).join('') + '</select>' +
+          '<button type="button" class="mb-btn" data-mb-add-go="' + esc(p.email) + '"' +
+          (opts.length && !S.busy ? '' : ' disabled') + '>Добавить</button>' +
+          '<button type="button" class="mb-x" data-mb-add-cancel>Отмена</button>';
+      } else {
+        html += '<button type="button" class="mb-add" data-mb-add="' + esc(p.email) + '"' +
+          (S.busy ? ' disabled' : '') + '>+ байер</button>';
+      }
+      return html + '</span>';
+    }
+    if (p.role === 'buyer') {
+      return '<span class="mb-in">в списке у: ' + (p.watched_by && p.watched_by.length
+        ? esc(p.watched_by.join(', ')) : 'никого') + '</span>';
+    }
+    return '';
+  }
+
+  async function adminWatch(lead, change) {
+    if (S.busy) return;
+    S.busy = true; delete S.rowErr[lead.toLowerCase()]; draw(); msg('Saving…');
+    var res;
+    try { res = await call('POST', '/api/my-buyers/watch', Object.assign({ lead_email: lead }, change)); }
+    catch (e) { S.busy = false; S.rowErr[lead.toLowerCase()] = 'Could not reach this dashboard. Nothing changed.'; draw(); msg(''); return; }
+    S.busy = false;
+    if (!res.data.ok) {
+      S.rowErr[lead.toLowerCase()] = res.data.error || 'Not saved.';
+      draw(); msg('');
+      if (res.status === 403) await load();
+      return;
+    }
+    var errs = (res.data.errors || []).map(function (e) { return (e.email ? e.email + ': ' : '') + (e.message || e.error); });
+    if (errs.length) S.rowErr[lead.toLowerCase()] = errs.join(' ');
+    S.adding = '';
+    if (res.data.added || res.data.removed) fire('acl:watch-changed', { lead_email: lead });
+    await load();
+    msg(errs.length ? '' : 'Saved.');
+  }
+
+  async function adminRole(email, role) {
+    if (S.busy) return;
+    S.busy = true; delete S.rowErr[email.toLowerCase()]; draw(); msg('Saving…');
+    var res;
+    try { res = await call('POST', '/api/my-buyers/role', { email: email, role: role }); }
+    catch (e) { res = { status: 0, data: { ok: false, error: 'Could not reach this dashboard. Nothing changed.' } }; }
+    S.busy = false;
+    if (!res.data.ok) {
+      S.rowErr[email.toLowerCase()] = res.data.error || 'Role not changed.';
+      draw(); msg('');             // the select goes back to the role the hub still has
+      if (res.status === 403) await load();
+      return;
+    }
+    fire('acl:watch-changed', { lead_email: email });
+    await load();
+    msg('Saved.');
+  }
+
+  /* --- drawing and reading --- */
+  function draw() {
+    var root = $('mb-root'), body = $('mb-body');
+    if (!root || !body) return;
+    root.__mbDrawn = true;
+    var d = S.data;
+    if (!d || !d.ok) { root.hidden = true; return; }
+    root.hidden = false;
+    root.open = S.open;
+    var t = $('mb-title'); if (t) t.textContent = d.role === 'admin' ? 'Люди и байеры' : 'Мои байеры';
+    var n = $('mb-note');
+    if (n) n.textContent = d.role === 'admin' ? 'roles, who watches whom, accounts'
+      : ((d.watch || []).length + ' on your list');
+    var focus = document.activeElement && document.activeElement.id === 'mb-search';
+    body.innerHTML = d.role === 'admin' ? renderAdmin() : renderLead();
+    if (focus && $('mb-search')) {
+      var s = $('mb-search'); s.focus();
+      try { s.setSelectionRange(s.value.length, s.value.length); } catch (e) { /* type=search */ }
+    }
+    msg(S.msg, S.bad);
+  }
+
+  async function load() {
+    if (S.reading) return;
+    S.reading = true;
+    try {
+      var res;
+      try { res = await call('GET', '/api/my-buyers/state'); }
+      catch (e) { res = { status: 0, data: { ok: false, reason: 'hub_down', message: 'Could not reach this dashboard.' } }; }
+      var d = res.data || {};
+      if (res.status === 403 || d.role === 'buyer') {
+        S.data = null;
+        var root = $('mb-root'); if (root && root.parentNode) root.parentNode.removeChild(root);
+        return;
+      }
+      if (d.ok) { S.data = d; draw(); return; }
+      if (d.reason === 'signed_out') { S.data = null; draw(); return; }
+      // hub down: keep what was shown (if anything) and say why it is not fresh
+      if (S.data) { draw(); msg(d.message || 'The hub is not answering.', true); }
+    } finally {
+      S.reading = false;
+    }
+  }
+
+  function onClick(ev) {
+    var t = ev.target;
+    if (!t || !t.closest || !t.closest('#mb-root')) return;
+    var el;
+    if ((el = t.closest('#mb-save'))) { saveLead(); return; }
+    if ((el = t.closest('[data-mb-remove]'))) { S.picked[el.getAttribute('data-mb-remove')] = false; draw(); return; }
+    if ((el = t.closest('[data-mb-unwatch]'))) {
+      adminWatch(el.getAttribute('data-mb-lead'), { remove: [el.getAttribute('data-mb-unwatch')] }); return;
+    }
+    if ((el = t.closest('[data-mb-add]'))) { S.adding = el.getAttribute('data-mb-add'); draw(); return; }
+    if ((el = t.closest('[data-mb-add-cancel]'))) { S.adding = ''; draw(); return; }
+    if ((el = t.closest('[data-mb-add-go]'))) {
+      var pick = $('mb-add-pick');
+      if (pick && pick.value) adminWatch(el.getAttribute('data-mb-add-go'), { add: [pick.value] });
+      return;
+    }
+    if ((el = t.closest('[data-mb-open]'))) { fire('acl:assign-open', { buyer_email: el.getAttribute('data-mb-open') }); }
+  }
+  function onChange(ev) {
+    var t = ev.target;
+    if (!t || !t.closest || !t.closest('#mb-root')) return;
+    if (t.hasAttribute('data-mb-pick')) {
+      var e = t.getAttribute('data-mb-pick');
+      if (t.checked === onList(e)) delete S.picked[e]; else S.picked[e] = t.checked;
+      delete S.rowErr[e.toLowerCase()];
+      draw();
+    } else if (t.hasAttribute('data-mb-role')) {
+      adminRole(t.getAttribute('data-mb-role'), t.value);
+    }
+  }
+  function onInput(ev) {
+    var t = ev.target;
+    if (t && t.id === 'mb-search') { S.search = t.value; draw(); }
+  }
+
+  document.addEventListener('click', onClick);
+  document.addEventListener('change', onChange);
+  document.addEventListener('input', onInput);
+  document.addEventListener('toggle', function (ev) {
+    if (ev.target && ev.target.id === 'mb-root') S.open = ev.target.open;
+  }, true);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') load();
+  });
+  // another block (T4/T7) got 403 not_on_your_list: the list here is stale, read it again once
+  document.addEventListener('acl:not-on-your-list', function () { load(); });
+  // the account map can be replaced (#amap-slot): the new empty block is drawn again from what is known
+  if (typeof MutationObserver === 'function' && document.body) {
+    new MutationObserver(function () {
+      var root = $('mb-root');
+      if (root && !root.__mbDrawn) draw();
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
+  window.__aclMyBuyers = {
+    colorFor: colorFor, initial: initial, filterCompany: filterCompany, diff: diff,
+    reread: load, state: S
+  };
+  if ($('mb-root')) load();
+})();
