@@ -506,7 +506,7 @@ def test_limited_qa_page_landing_rows_never_push_out_active_rows(monkeypatch):
 # ── review R1211I: F1 (no landing check for another environment) and S1 ("Check again" answers) ─────
 
 THROTTLED = (429, {"error": "The page was checked less than 30 s ago. Check again in a moment.", "throttled": True})
-BUSY_TEXT = "A request for this account is in progress."
+BUSY_TEXT = "A request for this account and country is in progress."  # ACL-3225 (D5): per country
 NOTE = "document.querySelector('[data-lqa-check-note]')"
 AGAIN = "document.querySelector('[data-lqa-check-again]')"
 
