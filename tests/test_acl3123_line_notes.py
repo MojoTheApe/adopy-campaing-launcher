@@ -40,6 +40,8 @@ def test_detail_names_the_line_numbers():
     inp = _ads({"bodies": ["a", "y" * 126, "c", "y" * 200]}, {"body": "y" * 130})
     v = _verdict(inp, "primary_len")
     assert (v["detail"], v["ads"]) == ("Ad 1: primary text 2, 4; Ad 2", [1, 2])
+    v = _verdict(_ads({"bodies": ["y" * 126, "b", "y" * 126]}, {"body": "y" * 126}), "primary_len")
+    assert (v["detail"], v["ads"]) == ("Ad 1: primary text 1, 3; Ad 2", [1, 2])
     v = _verdict(_ads({"headlines": ["H", "x" * 41, "x" * 50]}), "headline_len")
     assert (v["detail"], v["ads"]) == ("Ad 1: headline 2, 3", [1])
 

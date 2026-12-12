@@ -8498,7 +8498,8 @@ window.cbPreflight = (function () {
     var bad = [];
     numbered(inp).forEach(function (x) {
       var long = [];
-      (linesOf(x.ad, x.st) || []).forEach(function (line, i) { if (line.length > limit) long.push(i + 1); });
+      /* Символы, а не единицы UTF-16 (эмодзи = 1), как len() в Python. */
+      (linesOf(x.ad, x.st) || []).forEach(function (line, i) { if (Array.from(line).length > limit) long.push(i + 1); });
       if (long.length) bad.push({ n: x.n, long: long });
     });
     if (!bad.length) return v(rule, 'ok', '', []);

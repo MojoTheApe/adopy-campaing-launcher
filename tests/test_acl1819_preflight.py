@@ -350,6 +350,13 @@ CLIENT_CASES.update({
                                             "primary_len", "warning", [2]),
     "primary_two_ads_line1_keep_old_detail": (
         _with(ads=[{**a, "body": "y" * 126} for a in _ok_input()["ads"]]), "primary_len", "warning", [1, 2]),
+    # Mixed detail on the page too: line 1 and line 3 of Ad 1, line 1 alone of Ad 2.
+    "primary_mixed_lines_1_and_3_and_ad_2": (
+        _with(ads=[{**_ok_input()["ads"][0], "bodies": ["y" * 126, "b", "y" * 126]},
+                   {**_ok_input()["ads"][1], "body": "y" * 126}]), "primary_len", "warning", [1, 2]),
+    # Length counts characters, not UTF-16 units: 124 letters + 1 emoji is 125 on both sides.
+    "primary_line2_emoji_125_ok": (_with(ads=_ad(0, bodies=["a", "y" * 124 + "\U0001F600"])),
+                                   "primary_len", "ok", []),
     "headline_line2_41_warns": (_with(ads=_ad(0, headlines=["H", "x" * 41])), "headline_len", "warning", [1]),
     "headline_lines_all_short_ok": (_with(ads=_ad(0, headlines=["H", "x" * 40])), "headline_len", "ok", []),
     # BC-13: Ad 2 inherits Ad 1's typed headlines and is not marked; only Ad 1 is.
