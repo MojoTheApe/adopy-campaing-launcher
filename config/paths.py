@@ -317,9 +317,21 @@ def get_obsidian_dashboard_dir() -> Path | None:
 OBSIDIAN_MISSING_WARNING = "Obsidian vault not found; set ACL_OBSIDIAN_DIR"
 
 
+WEB_USER_ENV = "ACL_WEB_USER"
+SHARED_ENV_ENV = "ACL_SHARED_ENV"
+
+
+def is_web_child() -> bool:
+    """ACL-3098: процесс — ребёнок веб-шлюза одного сотрудника (шлюз задал ACL_WEB_USER)."""
+    return bool((os.environ.get(WEB_USER_ENV) or "").strip())
+
+
 def get_runtime_workspace() -> Path:
     """Writable runtime data survives replacement of a frozen installation."""
     import sys
+    if is_web_child():
+        # ACL-3098 M7: телеметрия, снимки и ранги вариаций — свои у каждого сотрудника.
+        return Path(get_local_config_dir()) / "runtime"
     if getattr(sys, "frozen", False):
         return Path(get_local_config_dir()) / "workspace"
     return PROJECT_ROOT
@@ -616,10 +628,13 @@ def get_ad_account_map_path() -> str:
     the file is meant to be created there, so callers' "not found" errors point
     a new install at the right place instead of back into git.
     """
+    local = os.path.join(get_local_config_dir(), "ad_account_map.csv")
+    if is_web_child():
+        # ACL-3098: карта сотрудника — только в его папке; ни общий путь из .env, ни карта checkout.
+        return local
     explicit = os.environ.get("META_AD_ACCOUNT_MAP_PATH", "").strip()
     if explicit:
         return explicit
-    local = os.path.join(get_local_config_dir(), "ad_account_map.csv")
     if os.path.exists(local):
         return local
     if os.path.exists(AD_ACCOUNT_MAP_DEFAULT):
@@ -1050,6 +1065,11 @@ def get_env_files() -> list[str]:
     checkout silently fill keys that an operator deliberately removed locally.
     """
     local = get_machine_env_path()
+    if is_web_child():
+        # ACL-3098 B3: свой `.env` сотрудника, затем общий файл команды (ACL_SHARED_ENV). `.env`
+        # checkout в веб-режиме не читается никогда. load_dotenv не перезаписывает — первый выигрывает.
+        shared = (os.environ.get(SHARED_ENV_ENV) or "").strip()
+        return [f for f in (local, shared) if f and os.path.isfile(f)]
     if os.path.exists(local):
         return [local]
     files = []
