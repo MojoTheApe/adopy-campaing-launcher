@@ -15,6 +15,8 @@ from urllib.parse import parse_qs
 
 import pytest
 
+from src.analysis_agent import country_names
+
 sync_api = pytest.importorskip("playwright.sync_api")
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +57,7 @@ def _no_network(monkeypatch):
 
 def _row(account, country_name):
     return (_ROW.replace("{{ acc_label | e }}", account).replace("{{ c.country | e }}", country_name)
+            .replace("{{ ck | e }}", country_names.link_country_key(country_name))  # ACL-3225 T1
             .replace("{{ (pf.domain or '') | e }}", "root.example")
             .replace("{{ '1' if limited_qa_enabled() else '' }}", "1"))
 
