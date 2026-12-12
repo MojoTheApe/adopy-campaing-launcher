@@ -4900,7 +4900,11 @@ async def api_user_assign_preview(request: Request) -> JSONResponse:
 
 
 class _JsonBody:
-    """Тело запроса для вызова обработчика напрямую (ACL-2945): только `await request.json()`."""
+    """Тело запроса для вызова обработчика напрямую (ACL-2945): только `await request.json()`.
+
+    ACL-3245: такие вызовы (Add, синхронизация готовности) в хаб из account_map_patch не шлют — Add шлёт сам."""
+
+    hub_sync = False
 
     def __init__(self, data: dict):
         self._data = data
@@ -5012,17 +5016,135 @@ async def api_user_assign_local_preview(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "results": results})
 
 
+def _local_add_hub_rows(results: list[dict]) -> list[dict]:
+    """ACL-3245: строки для хаба — ровно добавляемые аккаунты: имя, страна и кабинет, если он указан."""
+    rows = []
+    for r in results:
+        if r.get("state") != "add":
+            continue
+        row = {"account_name": r["account_name"], "country": r.get("country", "")}
+        if (r.get("row") or {}).get("ad_account_id"):
+            row["ad_account_id"] = r["row"]["ad_account_id"]
+        rows.append(row)
+    return rows
+
+
+def _local_add_apply_hub(results: list[dict], answer: dict) -> None:
+    """ACL-3245: ответ хаба на строки Add. taken — не в карту, «Already at <имя>»; остальное — в карту как раньше,
+    с пометкой hub: sent | pending | refused. Нет ключа или хаб не ответил — pending (строки ждут в очереди)."""
+    from src.web.user_accounts import _name_key
+
+    status = answer.get("status")
+    for r in results:
+        if r.get("state") != "add":
+            continue
+        if status != "ok":
+            r["hub"] = "refused" if status == "refused" else "pending"
+            continue
+        res = answer["results"].get(_name_key(r["account_name"])) or {}
+        if res.get("status") == "taken":
+            by_name = str(res.get("by_name") or "").strip()
+            r.update(state="taken", by_name=by_name or None, row=None,
+                     error=f"Already at {by_name or 'another buyer'}")
+        elif res.get("status") in ("added", "already_mine"):
+            r["hub"] = "sent"
+        else:
+            r["hub"] = "pending"        # retry или строки нет в ответе: дошлём при следующей синхронизации
+
+
+def _local_add_hub_summary(results: list[dict], answer: dict) -> dict:
+    """Итог для страницы: hub = sent | pending | refused | none и одна фраза, если что-то не дошло."""
+    added = [r for r in results if r.get("added")]
+    pending = [r for r in added if r.get("hub") == "pending"]
+    refused = [r for r in added if r.get("hub") == "refused"]
+    lost = [r for r in added if r.get("hub") == "not_queued"]
+    if lost:
+        return {"hub": "not_queued", "hub_message": f"{len(lost)} added to this computer only: the hub did not take "
+                f"them and ACL could not save them to send later ({answer.get('queue_error') or 'disk error'}). "
+                "Add them again when this is fixed."}
+    if refused:
+        return {"hub": "refused", "hub_message": f"{len(refused)} added to this computer only: the hub refused them "
+                f"({answer.get('error') or 'no reason given'})."}
+    if pending:
+        n = len(pending)
+        it = "it" if n == 1 else "them"
+        if answer.get("status") == "no_key":
+            why, when = "you are not signed in to the hub on this computer", f"ACL sends {it} after you sign in."
+        else:
+            why = answer.get("error") or "the hub did not confirm them"
+            when = f"ACL sends {it} again on the next sync."
+        return {"hub": "pending",
+                "hub_message": f"{n} {'account is' if n == 1 else 'accounts are'} not in the hub yet: {why}. {when}"}
+    return {"hub": "sent" if any(r.get("hub") == "sent" for r in added) else "none"}
+
+
 @app.post("/api/user-assign/local-add")
 async def api_user_assign_local_add(request: Request) -> JSONResponse:
     """ACL-3012: Add в блоке «Add accounts to my map»: строки разбираются заново на сервере, новые аккаунты
-    пишутся в карту этой машины и в страну на Home. В хаб ничего не уходит."""
+    пишутся в карту этой машины и в страну на Home.
+
+    ACL-3245: если на машине есть ключ юзера хаба, новые строки сначала уходят в хаб одним вызовом
+    (POST /v1/my-accounts/add). Занятые другим байером в карту не пишутся. Хаб не ответил — строки пишутся
+    в карту и ждут в очереди до следующей синхронизации. Без ключа запись в карту как раньше, а строки
+    ждут в очереди до входа в хаб."""
+    from src.web import user_accounts as _uacc
+
     try:
         data = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
     results = await _in_report_pool(_user_assign_resolve, str(data.get("text") or ""), True)
+    hub_rows = _local_add_hub_rows(results)
+    answer = {"status": "no_key"}
+    if hub_rows:
+        try:
+            answer = await _in_report_pool(_uacc.add_to_hub, hub_rows)
+        except Exception:  # noqa: BLE001 — сбой хаба не роняет Add: строки пишем и откладываем
+            logging.getLogger(__name__).warning("Local add: hub step failed.", exc_info=True)
+            email = _uacc._email_of(_uacc.load_key())
+            answer = ({"status": "offline", "email": email, "error": "the hub did not answer"} if email
+                      else {"status": "no_key"})
+    _local_add_apply_hub(results, answer)
     added = await _user_assign_add_to_map(results)
-    return JSONResponse({"ok": True, "added": added, "results": results})
+    out = {"ok": True, "added": added, "results": results}
+    if not hub_rows:
+        return JSONResponse(out)
+    waiting = [r for r in hub_rows if any(x.get("hub") == "pending" and x.get("added")
+                                          and x["account_name"] == r["account_name"] for x in results)]
+    if waiting:
+        try:
+            await _in_report_pool(_uacc.remember_for_hub, answer, waiting)
+        except Exception as exc:  # noqa: BLE001 — очередь не записалась: говорим прямо, строки уже в карте
+            logging.getLogger(__name__).warning("Local add: could not save the hub queue.", exc_info=True)
+            for r in results:
+                if r.get("hub") == "pending":
+                    r["hub"] = "not_queued"
+            answer = {**answer, "queue_error": str(exc) or type(exc).__name__}
+    out.update(_local_add_hub_summary(results, answer))
+    return JSONResponse(out)
+
+
+@app.post("/api/user-assign/local-hub-notes")
+async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # noqa: ARG001
+    """ACL-3245: окончательные ответы хаба на строки, досланные синхронизацией (аккаунт у другого байера, хаб отказал).
+
+    Блок «Add accounts to my map» спрашивает их при загрузке и показывает один раз; после ответа список пуст."""
+    from src.web import user_accounts as _uacc
+
+    try:
+        notes = await _in_report_pool(_uacc.take_attention, _uacc._email_of(_uacc.load_key()))
+    except Exception:  # noqa: BLE001 — заметки не главное: страница работает и без них
+        logging.getLogger(__name__).warning("Local add: could not read hub notes.", exc_info=True)
+        notes = []
+    lines = []
+    for n in notes:
+        if n.get("reason") == "taken":
+            lines.append(f"{n['account_name']} is already at {n.get('by_name') or 'another buyer'} in the hub. "
+                         "It stays on this computer; remove it if it is not yours.")
+        else:
+            lines.append(f"The hub refused {n['account_name']} ({n.get('error') or 'no reason given'}). "
+                         "It is on this computer only.")
+    return JSONResponse({"ok": True, "notes": lines})
 
 
 def _bulk_ready_row(name: str) -> "dict | None":
@@ -5941,7 +6063,38 @@ async def account_map_patch(request: Request) -> JSONResponse:
     answer = {"ok": True, "saved": new_row["account_name"]}
     if alias_warning:
         answer["warning"] = alias_warning
+    if existing_idx is None and getattr(request, "hub_sync", True):
+        answer.update(await _hub_after_new_row(new_row))      # ACL-3245: новое подключение — и в хаб
     return JSONResponse(answer)
+
+
+async def _hub_after_new_row(row: dict) -> dict:
+    """ACL-3245: одиночное подключение аккаунта создало строку карты — тот же вызов хаба, что у Add.
+
+    Строка уже на машине; хаб не ответил или ключа нет — она ждёт в очереди. Занята другим байером — говорим, но
+    строку не убираем: её только что создал сам юзер. Ничего здесь не роняет сохранение."""
+    from src.web import user_accounts as _uacc
+
+    hub_row = {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
+    try:
+        answer = await _in_report_pool(_uacc.add_to_hub, [hub_row])
+        if answer["status"] == "ok":
+            res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
+            if res.get("status") == "taken":
+                return {"hub": "taken", "hub_message": f"Already at {res.get('by_name') or 'another buyer'} in the hub: "
+                        "it was added to this computer only."}
+            if res.get("status") in ("added", "already_mine"):
+                return {"hub": "sent"}
+        if answer["status"] == "refused":
+            return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "
+                    "it is on this computer only."}
+        await _in_report_pool(_uacc.remember_for_hub, answer, [hub_row])
+        when = "after you sign in to the hub" if answer["status"] == "no_key" else "on the next sync"
+        return {"hub": "pending", "hub_message": f"Not in the hub yet: ACL sends it {when}."}
+    except Exception:  # noqa: BLE001 — сохранение уже прошло; строку отложить не вышло — говорим прямо
+        logging.getLogger(__name__).warning("Account connect: hub step failed.", exc_info=True)
+        return {"hub": "not_queued", "hub_message": "Saved on this computer only: ACL could not send it to the hub "
+                "or keep it for later. Add it again with «Add accounts to my map»."}
 
 
 
