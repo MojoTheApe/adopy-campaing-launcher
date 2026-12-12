@@ -106,6 +106,22 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   returns it, Save link stores it, publish adds the missing pairs to the website link (Instant Form and other
   links untouched), the `link_tracking` rule blocks a Keitaro link whose `adset_id`/`ad_id` are not the macros,
   and the first start repairs bare links in the account map and the Generate records (`.acl3124-*.bak` first).
+  ACL-3225: one account works per country. Requests, reuse and the busy lock are keyed by account + country
+  (`limited_qa.country_key` = `country_names.link_country_key`: a code for a known name or code, `UAE`→`AE`,
+  `KSA`→`SA`, else the casefolded text); public rows carry `country_key`, and each builder country block
+  (`data-country-key`, `data-landings-country-key`) shows only its own requests and Keitaro link; the other
+  countries' links are listed read-only ("Other countries of this account", from the map's country links and
+  other countries' ready records, also with LP duplication off). A block without a key keeps the old
+  account-wide behaviour. The machine map keeps a link per country in the `tracking_links` column (a JSON object
+  `{country_key: url}`; the `tracking_link` column stays the account link). Save sends the block's country and
+  sets only that entry; a workbook-only account has one Link column, so its link stays shared
+  (`per_country: false` with a note). Readers (`get_account_info(country=)`, Excel build per row,
+  `validate_plan_rows`, the dashboard publisher, drafts) use the country's own link, an empty one included,
+  else the account link as before; the builder marks such an account link "shared by countries" when the
+  account has other country links. An unreadable `tracking_links` cell is ignored on reads (warning) and is
+  never overwritten (409). The preflight `link_status` is aggregate (a country link counts); the account
+  state on the dashboard stays per account. "Create a new link" that Keitaro refuses as a used name answers
+  409 `name_taken` (Generate route 400) and keeps the saved link.
   ACL-3100: the body sent to n8n carries `facebook_account` as the BI account name
   (`limited_qa.n8n_account_name` = `keitaro.alias_for` without "Facebook", so n8n, Keitaro and
   BI name one account the same: `KLD_BFM_080 Chile` / `KLD_BFM_ 080` → `MKTOBFM080`,
