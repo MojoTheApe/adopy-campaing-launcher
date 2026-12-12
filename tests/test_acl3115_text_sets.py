@@ -18,7 +18,7 @@ from src.analysis_agent import team_library_connect as tlc
 from src.analysis_agent import team_library_seed as seed
 from src.fb_api import form_templates as ft
 
-TOKEN = "ghp_SETSSETSSETSSETS1234567890abcdef"
+TOKEN = "ghp_" + "SETS" * 4 + "1234567890abcdef"   # synthetic, never a real token
 
 
 @pytest.fixture(autouse=True)
@@ -197,6 +197,18 @@ def test_missing_remote_sets_file_is_an_empty_library(team):
     assert list(remote_sets(team)["sets"]) == ["Promo"]
 
 
+def test_a_damaged_local_file_is_kept_aside_before_the_team_copy_replaces_it(team, machine):
+    (machine / "ad_text_sets.pre-team-library.json").write_text("{}", encoding="utf-8")   # an older backup
+    (machine / "ad_text_sets.json").write_text("{broken", encoding="utf-8")
+    team.files["ad_text_sets.json"] = (tl._dump({"version": 1, "sets": {}, "deleted": {}}), "s0")
+    assert sets.pull(force=True)["ok"] is True
+    kept = list(machine.glob("ad_text_sets.damaged-*.json"))
+    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == "{broken"
+    assert sets.list_sets() == []
+    sets.pull(force=True)                              # a readable file is not copied again
+    assert len(list(machine.glob("ad_text_sets.damaged-*.json"))) == 1
+
+
 BAD = {"version": 1, "sets": {"Bad": {"name": "Bad", "bodies": "not a list", "headlines": [], "descriptions": []}},
        "deleted": {}}
 
@@ -351,6 +363,20 @@ def test_offline_team_library_refuses_with_nothing_saved(machine):
     assert (machine / "ad_text_sets.json").read_text(encoding="utf-8") == local
 
 
+def test_offline_team_library_remove_and_restore_say_what_did_not_happen(machine):
+    tl.use_backend(None)
+    sets.add("Before", ["b"], [], [])
+    sets.add("Gone", ["g"], [], [])
+    sets.remove("Gone")
+    tl.use_backend(Down())
+    with pytest.raises(sets.TextSetError, match="timed out.*Nothing was removed") as e:
+        sets.remove("Before")
+    assert "saved" not in str(e.value)
+    with pytest.raises(sets.TextSetError, match="timed out.*The set is still removed") as e:
+        sets.restore("Gone")
+    assert "saved" not in str(e.value)
+
+
 # ── connecting the library ─────────────────────────────────────────────────
 @pytest.fixture
 def fake_lib(monkeypatch):
@@ -414,8 +440,25 @@ def test_failed_sets_seed_is_retried_from_pending(fake_lib, monkeypatch):
     assert out["seed_error"] and "ad_text_sets" not in out["added"]
     assert list(tlc._pending) == ["ad_text_sets"]
     monkeypatch.setattr(seed, "seed", real_seed)
+    tlc._pending.clear()                               # a dashboard restart: only the pending file is left
     assert tlc.retry_pending() == {"ad_text_sets": 1}
     assert list(remote_sets(fake_lib)["sets"]) == ["Mine"] and not tlc._pending
+
+
+def test_a_read_only_token_is_still_rolled_back_when_there_are_no_local_sets(fake_lib, monkeypatch, machine):
+    """No local sets is not a successful write: a token that cannot save anything is not kept."""
+    _offline(monkeypatch)
+    tr.add("Invest", "Finance")
+    monkeypatch.setattr(tl, "backend", lambda: fake_lib)
+
+    def read_only(kind, **kw):
+        raise tl.LibraryError("Could not save to the team library: the library token is missing access.")
+
+    monkeypatch.setattr(seed, "seed", read_only)
+    with pytest.raises(tlc.ConnectError, match="accepted for reading"):
+        tlc.connect(TOKEN)
+    assert TOKEN not in (machine.parent / ".env").read_text(encoding="utf-8")
+    assert tlc.state()["connected"] is False
 
 
 def test_damaged_local_sets_file_does_not_block_connect(fake_lib, monkeypatch, machine):

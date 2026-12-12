@@ -19,8 +19,10 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -175,17 +177,36 @@ def _public(rec: dict) -> dict:
             for k in ("name", *_LISTS, "added_by", "added_at")}
 
 
+def _keep_damaged(path: Path) -> None:
+    """An unreadable local file is copied aside before the team copy replaces it (never lost silently)."""
+    try:
+        _load_raw()
+        return
+    except TextSetError:
+        pass
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target, n = path.with_name(f"{path.stem}.damaged-{stamp}.json"), 1
+    while target.exists():
+        n += 1
+        target = path.with_name(f"{path.stem}.damaged-{stamp}-{n}.json")
+    shutil.copyfile(path, target)
+
+
 def _apply_library(lib: dict) -> None:
     """A fresh team library version becomes this machine's read copy, unknown fields included."""
     with _transaction():
-        team_library.preserve_local_copy(_store())
+        path = _store()
+        if path.exists():
+            _keep_damaged(path)
+        team_library.preserve_local_copy(path)
         _save_raw(lib)
 
 
 team_library.on_update(KIND, _apply_library, lambda: _load_raw().get("library_synced_at", ""))
 
 
-def _mutate(change, message: str):
+def _mutate(change, message: str, what: str = "saved", nothing: str = "Nothing was saved."):
+    """Apply `change`; a failure says what did not happen (`what`, `nothing`), never a bare 500."""
     if team_library.configured():
         try:
             return team_library.transact(KIND, change, message)[1]
@@ -194,16 +215,16 @@ def _mutate(change, message: str):
         except team_library.WriteUncertain as exc:
             raise TextSetError(str(exc)) from exc
         except team_library.LibraryError as exc:
-            raise TextSetError(f"{exc} Nothing was saved.") from exc
+            raise TextSetError(f"{exc} {nothing}") from exc
         except ValueError as exc:  # validate() after the change: never a bare 500
-            raise TextSetError(f"The text set could not be saved: {exc}. Nothing was saved.") from exc
+            raise TextSetError(f"The text set could not be {what}: {exc}. {nothing}") from exc
     with _transaction():
         data = _load_raw()
         result = change(data)
         try:
             team_library.validate(KIND, data)
         except ValueError as exc:
-            raise TextSetError(f"The text set could not be saved: {exc}. Nothing was saved.") from exc
+            raise TextSetError(f"The text set could not be {what}: {exc}. {nothing}") from exc
         _save_raw(data)
         return result
 
@@ -245,7 +266,7 @@ def remove(name: str) -> None:
         _forget_deleted(data, key)
         data["deleted"][key] = {"data": data[KEY].pop(key), "deleted_by": team_library.author(),
                                 "deleted_at": team_library.now()}
-    _mutate(change, f"Remove text set {name}")
+    _mutate(change, f"Remove text set {name}", "removed", "Nothing was removed.")
 
 
 def restore(name: str) -> dict:
@@ -261,7 +282,7 @@ def restore(name: str) -> dict:
         was.update(name=name, updated_at=team_library.now(), updated_by=team_library.author())
         data[KEY][name] = was
         return _public(was)
-    return _mutate(change, f"Restore text set {name}")
+    return _mutate(change, f"Restore text set {name}", "restored", "The set is still removed.")
 
 
 def snapshot() -> dict:

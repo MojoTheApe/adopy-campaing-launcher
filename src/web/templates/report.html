@@ -22191,7 +22191,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     }
     if (!bodies.length && !heads.length) { tsetLine(row, 'Type a primary text or a headline first.'); return; }
     var nameEl = row.querySelector('.cb-typed-name');
-    var name = window.cbPreflight.typedName(nameEl ? nameEl.value : '', bodies, typedValues(row, 'head'));
+    var own = nameEl ? nameEl.value.trim() : '';
+    var name = window.cbPreflight && window.cbPreflight.typedName
+      ? window.cbPreflight.typedName(own, bodies, typedValues(row, 'head')) : (own || bodies[0] || heads[0]);
     btn.disabled = true;
     tsetLine(row, 'Saving…');
     tsetPost({ action: 'add', name: name, bodies: bodies, headlines: heads, descriptions: descs })
@@ -22214,7 +22216,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       .finally(function () { btn.disabled = false; });
   };
 
+  var TSET_REMOVING = {};               /* имя набора -> запрос удаления в пути: второй «×» не шлёт второй */
   function tsetRemove(row, set) {
+    var key = tsetFold(set.name);
+    if (TSET_REMOVING[key]) return;
+    TSET_REMOVING[key] = true;
     tsetLine(row, 'Removing “' + set.name + '”…');
     tsetPost({ action: 'delete', name: set.name }).then(function (x) {
       var bad = tsetTransportError(x, 'Nothing was removed.');
@@ -22227,7 +22233,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       document.dispatchEvent(new CustomEvent('acl:adtextsetschange', { detail: { removed: set.name } }));
       tsetLine(row, 'Removed “' + set.name + '” ' + (x.d.scope === 'local' ? 'from this computer.' : 'for the team.'),
         set.name);
-    });
+    }).finally(function () { delete TSET_REMOVING[key]; });
   }
 
   function tsetRestore(btn) {

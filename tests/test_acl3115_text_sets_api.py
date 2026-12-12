@@ -179,6 +179,19 @@ def test_post_unexpected_error_is_500_without_internals(client, monkeypatch, cap
     assert "Body 1" not in caplog.text
 
 
+@pytest.mark.parametrize("action, fn, text", [
+    ("delete", "remove", "Could not remove the text set. It is still in the library."),
+    ("restore", "restore", "Could not restore the text set. It is still removed."),
+])
+def test_unexpected_remove_or_restore_error_does_not_talk_about_saving(client, monkeypatch, action, fn, text):
+    def boom(*a):
+        raise RuntimeError("secret internals")
+
+    monkeypatch.setattr(sets, fn, boom)
+    r = client.post("/api/ad-text-sets", json={"action": action, "name": "Promo"})
+    assert r.status_code == 500 and r.json() == {"ok": False, "error": text}
+
+
 def test_post_delete_and_restore(client):
     client.post("/api/ad-text-sets", json=SET)
     r = client.post("/api/ad-text-sets", json={"action": "delete", "name": "Promo"})

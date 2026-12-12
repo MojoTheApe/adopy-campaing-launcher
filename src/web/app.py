@@ -5509,7 +5509,10 @@ def _edit_text_set(data) -> JSONResponse:
     except Exception:
         # The request body is not logged: it holds the buyer's ad texts.
         _text_sets_log.exception("ACL-3115: saving a text set failed (action %s)", action)
-        return JSONResponse({"ok": False, "error": "Could not save the text set. Try again."}, status_code=500)
+        error = {"delete": "Could not remove the text set. It is still in the library.",
+                 "restore": "Could not restore the text set. It is still removed."}.get(
+            action, "Could not save the text set. Try again.")
+        return JSONResponse({"ok": False, "error": error}, status_code=500)
 
 
 @app.post("/api/ad-text-sets")

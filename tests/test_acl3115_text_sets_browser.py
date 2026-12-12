@@ -153,7 +153,11 @@ def test_save_typed_set_and_pick_it_in_another_ad(page):
 def test_picking_a_named_set_keeps_its_name_as_typed(page):
     FakeSets(page, [SET_A])
     row = _typed_row(page)
+    page.evaluate("""() => { window.__inputs = [];
+      document.addEventListener('input', e => { if (e.target.name) window.__inputs.push(e.target.name); }); }""")
     _pick(row, "Spring set")
+    # One bubbling input from the card: cbKeep saves the draft, preview and Check plan refresh.
+    assert page.evaluate("window.__inputs") == ["camp_0_ad_0_tbody1"]
     assert _values(row, "body") == SET_A["bodies"] and _values(row, "head") == SET_A["headlines"]
     assert _values(row, "desc") == SET_A["descriptions"]
     assert row.locator(".cb-typed-name").input_value() == "Spring set"
@@ -392,6 +396,8 @@ def test_result_after_the_ad_was_removed_does_not_throw(page):
                              rows[1].remove(); }""")
     srv.release()
     page.wait_for_timeout(300)        # the fixture fails the test on any page error
+    assert _line(row).inner_text() == ""                       # the answer did not land on Ad 1
+    assert row.locator(".cb-tset-save").is_enabled()
 
 
 def test_new_controls_add_nothing_to_the_form_or_the_draft(page):
@@ -451,6 +457,41 @@ def test_remove_and_undo_in_the_picker(page):
     assert [s["name"] for s in srv.sets] == ["Spring set"]
     dd = _open_list(row)
     _until(page, lambda: dd.locator("[data-tset-i]").count() == 1)
+
+
+def test_team_shared_text_is_shown_as_text_never_as_html(page):
+    evil = '<img src=x onerror="window.__x=1">"'
+    lib = {"connected": True, "ok": False, "error": "<b>down</b>", "synced_at": "<i>then</i>"}
+    srv = FakeSets(page, [{**SET_A, "name": evil, "bodies": ["<b>bold</b> body"]}], library=lib)
+    row = _typed_row(page)
+    dd = _open_list(row)
+    _until(page, lambda: dd.locator("[data-tset-i]").count() == 1)
+    assert evil in dd.inner_text() and "<b>bold</b> body" in dd.inner_text()
+    assert "Team library not refreshed: <b>down</b>. Showing the copy from <i>then</i>." in dd.inner_text()
+    assert dd.locator("img, b, i").count() == 0
+    assert dd.locator("[data-tset-del]").get_attribute("aria-label") == "Remove set " + evil
+    dd.locator("[data-tset-del]").dispatch_event("mousedown")
+    _until(page, lambda: _line(row).locator(".cb-tset-undo").count() == 1)
+    _line(row).locator(".cb-tset-undo").click()
+    _until(page, lambda: srv.posts[-1] == {"action": "restore", "name": evil})
+    assert page.evaluate("window.__x") is None
+
+
+def test_a_second_cross_while_removing_sends_one_request_and_keeps_undo(page):
+    srv = FakeSets(page, [SET_A])
+    row = _typed_row(page)
+    dd = _open_list(row)
+    _until(page, lambda: dd.locator("[data-tset-del]").count() == 1)
+    srv.hold_post = True
+    dd.locator("[data-tset-del]").dispatch_event("mousedown")
+    _until(page, lambda: len(srv.held) == 1)
+    dd.locator("[data-tset-del]").dispatch_event("mousedown")
+    page.wait_for_timeout(150)
+    assert len(srv.posts) == 1
+    srv.hold_post = False
+    srv.release()
+    _until(page, lambda: _line(row).locator(".cb-tset-undo").count() == 1)
+    assert _line(row).inner_text().startswith("Removed “Spring set” for the team.")
 
 
 def test_rpa_backend_hides_the_set_controls(page):

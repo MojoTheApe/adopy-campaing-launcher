@@ -208,7 +208,10 @@ def connect(token: str, *, repo: str | None = None, kinds: tuple | None = None) 
     tl.use_backend(None)
     added, error = _seed_counts(local)
     error = (error or _snapshot_errors.get("ad_text_sets", "")).replace(token, "[redacted]")
-    if error and not added:
+    # ACL-3115: «нет своих наборов» (0 без записи) - не успешная запись; иначе токен
+    # только на чтение остался бы на машине.
+    wrote = {k for k in added if k != "ad_text_sets" or (local.get(k) or {}).get("sets")}
+    if error and not wrote:
         # Токен читает, но писать им нельзя (у fine-grained токена права на чтение
         # видны как права пользователя): не оставляем машину с токеном, которым
         # не сохранить ни одной правки.
