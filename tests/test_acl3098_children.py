@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -17,6 +20,8 @@ from config.paths import config_identity
 from src.web_gateway import children as ch
 from src.web_gateway.config import DENY_PORTS, ConfigError, GatewayConfig, check_web_root, load_config
 from src.web_gateway.trust import AccessError
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -250,15 +255,49 @@ def test_spawn_command_pins_the_port_in_both_modes(tmp_path):
                                            "127.0.0.1", "--port", "9405"]
 
 
-def test_serve_pick_port_with_scan_one_never_drifts():
-    import serve
+#: `serve.py` runs `load_env()` on import: it changes `os.environ` and the config dir of the
+#: process. Imported in the test worker, it broke the next load_env tests (ACL-1358) — R1211G F2.
+#: So `serve` is imported only in a child process, with its own config dir.
+_PICK_PORT_CHILD = (
+    "import sys; sys.path.insert(0, sys.argv[1]); import serve\n"
+    "try:\n"
+    "    serve._pick_port('127.0.0.1', int(sys.argv[2]), scan=1)\n"
+    "except SystemExit:\n"
+    "    print('refused')\n"
+    "else:\n"
+    "    print('drifted')\n"
+)
 
+
+def test_serve_pick_port_with_scan_one_never_drifts(tmp_path):
+    env = {**os.environ, "ACL_CONFIG_DIR": str(tmp_path / "cfg"), "PYTHONUTF8": "1"}
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen(1)
         busy = sock.getsockname()[1]
-        with pytest.raises(SystemExit):
-            serve._pick_port("127.0.0.1", busy, scan=1)
+        out = subprocess.run([sys.executable, "-c", _PICK_PORT_CHILD, str(REPO_ROOT), str(busy)],
+                             capture_output=True, text=True, timeout=120, env=env, cwd=str(REPO_ROOT))
+    assert out.stdout.strip().splitlines()[-1:] == ["refused"], out.stdout + out.stderr
+
+
+def test_the_pick_port_check_leaves_no_state_in_the_test_process(tmp_path):
+    """Guard for F2: the check above must not import `serve` here or change the environment."""
+    had_serve = "serve" in sys.modules
+    before = dict(os.environ)
+    test_serve_pick_port_with_scan_one_never_drifts(tmp_path)
+    assert dict(os.environ) == before
+    assert ("serve" in sys.modules) == had_serve
+
+
+def test_no_web_test_imports_serve_in_process():
+    """`import serve` runs load_env(): web-mode tests start it in a child process only."""
+    offenders = []
+    for path in sorted(Path(__file__).parent.glob("test_acl3*.py")):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0].strip()
+            if code in ("import serve", "from serve import _pick_port") or code.startswith("from serve import "):
+                offenders.append(f"{path.name}:{n}")
+    assert offenders == []
 
 
 # ── web root и настройки ─────────────────────────────────────────────────
