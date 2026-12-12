@@ -1,5 +1,51 @@
 # System history
 
+## ACL-3242 — Hub: team lead role and per-lead buyer lists — 2026-12-12
+
+The hub gets a third role, `team_lead`, and a personal list of watched buyers per lead
+(migration `0011_lead_watch.sql`, soft remove). New endpoints: `/v1/my-watch`,
+`/v1/company-buyers` and the admin `/api/watch?lead_email=`. A lead may read, assign and
+remove accounts only for himself and for active buyers on his list; any other target gets
+`403 not_on_your_list`. One exported check, `canManage`, decides this for every lead-facing
+route. Admins may now set roles too. Not deployed: hub deploy is an owner step.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2242).
+
+## ACL-3209 — CI runs the tests when only the tracker config changes — 2026-12-11
+
+`scripts/acl_ci_scope.py` no longer treats `tracker/config.json` and `tracker/engine.json` as documentation:
+tests read them (repository id, master adoption), so a PR that changes only them runs the full test shards.
+Pure Markdown changes keep the docs-only fast path.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2209).
+
+## ACL-3207 — The LP duplication polling test no longer fails on slow CI runners — 2026-12-11
+
+The once-a-minute polling test of the LP duplication page (and its two sibling clock tests) moved the
+page's fake clock before the page had armed its next status poll. On a slow runner the page armed it a
+moment later, past the moved clock, so the poll came a whole period late and the test failed. The tests now
+wait until the next poll is armed before they move the clock, and the polling test also runs with Chromium
+slowed down 4×, the timing that reproduced the hosted Linux failures. The page itself was right: in real
+time the poll fires on schedule. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2207).
+
+## ACL-3194 — Blobless CI checkouts to cut Actions minutes — 2026-12-11
+
+Every full-history `actions/checkout` in `ci.yml` and `windows-installer.yml` now adds `filter: blob:none`:
+commits and tags stay (flow_version, merge-base, scope diff), old file contents are fetched only when
+read. A clone of the repository drops from about 59 s / 916 MB to 7 s / 26 MB, which saves one to two
+minutes on each of the jobs of every PR run (about 8-13% of the measured 14-day CI minutes). Jobs, check
+names and gates are unchanged; release and delivery workflows are not touched.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2194).
+
+## ACL-3178 — Remove several campaigns and accounts from the Builder at once — 2026-12-10
+
+Tick campaigns in the Builder rail (the same ticks as for publishing) and press «Remove selected (N)». A
+confirmation lists the campaigns by name and skips the cards of an account that is being built now, with the
+reason. When every campaign of an account is ticked, a second question can also remove the account itself from
+this country's Builder; «Hidden in builder: N · show» under the rail brings it back, and linking the account to
+the country again («+ Account», the account map) shows it too. For 10 seconds «Undo» restores everything. The
+account map, the Accounts tab, statistics and Meta are never changed; campaigns already created in Meta stay
+there. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2178).
+
 ## ACL-3205 — Release badge git never asks for a GitHub login — 2026-12-11
 
 Every git call of the dashboard's release badge and Update check now runs with
