@@ -17550,7 +17550,8 @@ async function amapMlLogout(btn) {
    отключает лишний слот и говорит об этом. Дальше — обычная проверка. */
 function amapMlRepair() {
   return fetch('/multilogin-slots-repair', {method: 'POST', credentials: 'same-origin'})
-    .then(function (r) { return r.json().catch(function () { return null; }); })
+    /* ACL-3183: в веб-режиме чинит только админ; сотруднику 403 — без предупреждения на каждой загрузке */
+    .then(function (r) { return r.status === 403 ? null : r.json().catch(function () { return null; }); })
     .then(function (j) {
       if (!j) return;
       if (j.ok !== false && !j.deferred && !j.repaired && AMAP_ML_NOTE && AMAP_ML_NOTE_WARN) {
