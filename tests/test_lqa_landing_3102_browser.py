@@ -305,11 +305,14 @@ def _lqa_page(monkeypatch, rows_fn, module="real"):
             if name.endswith(".js"):
                 return r.fulfill(content_type="text/javascript", body=(static / name).read_text(encoding="utf-8"))
             return r.fulfill(body="")
-        body = {}
+        body, status = {}, 200
         if url.endswith("/landing-check") and method == "POST":
             rid = url.rsplit("/", 2)[1]
             state["manual"].append(rid)
             body = next(row for row in rows_fn() if row["request_id"] == rid)
+            if state.get("manual_answer"):
+                status, extra = state["manual_answer"]
+                body = {**body, **extra}
         elif url.endswith("/api/buyers"):
             body = {"buyers": ["Manager A"], "default": "Manager A"}
         elif url.endswith("/api/limited-qa/requests"):
@@ -318,7 +321,7 @@ def _lqa_page(monkeypatch, rows_fn, module="real"):
             rid = url.rsplit("/", 1)[1]
             state["calls"].append(rid)
             body = next(row for row in rows_fn() if row["request_id"] == rid)
-        r.fulfill(content_type="application/json", body=json.dumps(body))
+        r.fulfill(status=status, content_type="application/json", body=json.dumps(body))
 
     pw = sync_api.sync_playwright().start()
     try:
@@ -384,6 +387,8 @@ def test_limited_qa_page_check_again(monkeypatch):
         _wait(page, lambda: page.evaluate("!!document.querySelector('[data-check-again]')"))
         assert "Ask the landing team to clear the cache." in page.evaluate(
             "document.querySelector('[data-landing]').textContent")
+        page.clock.run_for(25000)  # review S1: the button waits out next_at (checked 5 s before T0)
+        _wait(page, lambda: page.evaluate("!document.querySelector('[data-check-again]').disabled"))
         page.click("[data-check-again]")
         _wait(page, lambda: len(state["manual"]) == 1)
         assert state["calls"] == []
@@ -493,6 +498,115 @@ def test_limited_qa_page_landing_rows_never_push_out_active_rows(monkeypatch):
         _wait(page, lambda: len(state["calls"]) >= 10)
         page.wait_for_timeout(200)
         assert rows[-1]["request_id"] in state["calls"] and len(state["calls"]) == 10
+        assert not errors, errors
+    finally:
+        close()
+
+
+# ── review R1211I: F1 (no landing check for another environment) and S1 ("Check again" answers) ─────
+
+THROTTLED = (429, {"error": "The page was checked less than 30 s ago. Check again in a moment.", "throttled": True})
+BUSY_TEXT = "A request for this account is in progress."
+NOTE = "document.querySelector('[data-lqa-check-note]')"
+AGAIN = "document.querySelector('[data-lqa-check-again]')"
+
+
+class ThrottlingPanel(LandingPanel):
+    """The manual route answers ``answer`` (status, extra body) instead of 200."""
+
+    def __init__(self, rows, answer):
+        super().__init__(rows)
+        self.answer = answer
+
+    def route(self, r):
+        if r.request.url.endswith("/landing-check") and r.request.method == "POST":
+            rid = r.request.url.rsplit("/", 2)[1]
+            self.manual.append(rid)
+            row = next(row for row in self.rows if row["request_id"] == rid)
+            status, extra = self.answer
+            return r.fulfill(status=status, content_type="application/json", body=json.dumps({**row, **extra}))
+        return super().route(r)
+
+
+def test_finished_request_without_landing_check_is_not_polled_on_either_page(monkeypatch):
+    """F1: the server sends no landing_check for a request of the other environment; neither page shows a
+    landing line, offers "Check again" or polls it."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    row = _run(status="succeeded", result_urls=[LP])  # no landing_check, as the server sends it now
+    fake = LandingPanel([row])
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _open(sync_api, pw, fake)
+        _settle(page, f"{RESULT}.includes('{LP}')")
+        page.clock.run_for(120000)
+        page.wait_for_timeout(100)
+        assert fake.count() == 0 and page.evaluate(f"!{LANDING} && !{AGAIN}")
+        assert not errors, errors
+        browser.close()
+    page, state, errors, close = _lqa_page(monkeypatch, lambda: [row])
+    try:
+        _wait(page, lambda: LP in page.evaluate("document.querySelector('#request-list').textContent"))
+        page.clock.run_for(120000)
+        page.wait_for_timeout(100)
+        assert state["calls"] == [] and page.evaluate(
+            "!document.querySelector('[data-landing]') && !document.querySelector('[data-check-again]')")
+        assert not errors, errors
+    finally:
+        close()
+
+
+def test_panel_check_again_throttled_keeps_busy_text_and_answers_on_the_landing_line():
+    """S1: a 429 from "Check again" on a busy account: the Generate message keeps BUSY_TEXT; the answer is
+    shown under the button of that request."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    earlier = _done(rid="550e8400-e29b-41d4-a716-446655440000", state="not_ready", auto=False)
+    earlier["created_at"] = _at(-600)
+    earlier["landing_check"]["next_at"] = _at(-1)  # the button may be pressed; the server still says 429 (race)
+    fake = ThrottlingPanel([_run(), earlier], THROTTLED)
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _open(sync_api, pw, fake)
+        _settle(page, f"!!{AGAIN}")
+        assert page.locator("[data-lqa-msg]").inner_text() == BUSY_TEXT
+        page.locator("[data-lqa-check-again]").click()
+        _settle(page, f"!!{NOTE}")
+        assert "checked less than 30 s ago" in page.evaluate(f"{NOTE}.textContent")
+        assert page.evaluate(f"{NOTE}.getAttribute('data-lqa-check-note')") == earlier["request_id"]
+        assert page.locator("[data-lqa-msg]").inner_text() == BUSY_TEXT
+        assert fake.manual == [earlier["request_id"]]
+        assert not errors, errors
+        browser.close()
+
+
+def test_panel_check_again_waits_until_next_at():
+    """S1: "Check again" is not pressable inside the 30 s limit, so it cannot earn a 429."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = LandingPanel([_done(state="not_ready", auto=False)])  # checked 5 s ago: next_at in 25 s
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _open(sync_api, pw, fake)
+        _settle(page, f"!!{AGAIN}")
+        assert page.evaluate(f"{AGAIN}.disabled") is True
+        page.clock.run_for(25000)
+        _settle(page, f"!{AGAIN}.disabled")
+        assert fake.manual == []
+        assert not errors, errors
+        browser.close()
+
+
+def test_limited_qa_page_check_again_answers_on_the_row_not_in_the_form_error(monkeypatch):
+    """S1 on /limited-qa: the 429 text stays on the row; the submit error box stays empty; the button waits
+    for next_at first."""
+    row = _done(state="not_ready", auto=False)
+    page, state, errors, close = _lqa_page(monkeypatch, lambda: [row])
+    state["manual_answer"] = THROTTLED
+    try:
+        _wait(page, lambda: page.evaluate("!!document.querySelector('[data-check-again]')"))
+        assert page.evaluate("document.querySelector('[data-check-again]').disabled") is True
+        page.clock.run_for(25000)
+        _wait(page, lambda: page.evaluate("!document.querySelector('[data-check-again]').disabled"))
+        page.click("[data-check-again]")
+        _wait(page, lambda: page.evaluate("!!document.querySelector('[data-check-note]')"))
+        assert "checked less than 30 s ago" in page.evaluate("document.querySelector('[data-check-note]').textContent")
+        assert page.evaluate("document.getElementById('form-error').textContent") == ""
+        assert state["manual"] == [row["request_id"]]
         assert not errors, errors
     finally:
         close()

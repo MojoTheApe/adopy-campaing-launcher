@@ -157,7 +157,15 @@
           again.type = 'button';
           again.setAttribute('data-lqa-check-again', rec.request_id);
           again.addEventListener('click', function () { checkAgain(rec.request_id, again); });
+          holdUntilAllowed(again, landingCall('waitMs', rec));
           out.appendChild(again);
+          // review S1: the answer to "Check again" stays on this landing line, never in the Generate message
+          var note = checkNotes[rec.request_id];
+          if (note) {
+            var noteLine = el('div', note.bad ? 'cb-lqa-bad' : null, note.text);
+            noteLine.setAttribute('data-lqa-check-note', rec.request_id);
+            out.appendChild(noteLine);
+          }
         }
       }
       (rec.result_urls || []).forEach(function (u) {
@@ -187,12 +195,23 @@
     }
 
     // ACL-3102: "Check again" after the automatic window; the answer says "checking", the poll reads the result.
+    // Review S1: its errors go to checkNotes (shown under the button), never to msg — msg carries BUSY_TEXT.
+    var checkNotes = {};
+    function holdUntilAllowed(btn, wait) {
+      if (!(wait > 0)) return;
+      btn.disabled = true;
+      btn.title = 'The page was checked less than 30 s ago.';
+      setTimeout(function () { btn.disabled = false; btn.title = ''; }, wait);
+    }
     function checkAgain(id, btn) {
       btn.disabled = true;
+      delete checkNotes[id];
       fetch('/api/limited-qa/requests/' + encodeURIComponent(id) + '/landing-check', {method: 'POST'})
         .then(readJson)
-        .then(function (x) { if (!x[0]) say(x[1].error || 'The page could not be checked.', !x[1].throttled); })
-        .catch(function (e) { console.warn('ACL-3102: Check again failed', e); say('The page could not be checked.', true); })
+        .then(function (x) {
+          if (!x[0]) checkNotes[id] = {text: x[1].error || 'The page could not be checked.', bad: !x[1].throttled};
+        })
+        .catch(function (e) { console.warn('ACL-3102: Check again failed', e); checkNotes[id] = {text: 'The page could not be checked.', bad: true}; })
         .then(function () { if (!panel.hidden) refresh(); });
     }
 

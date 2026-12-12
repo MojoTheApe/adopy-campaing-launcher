@@ -1690,11 +1690,25 @@ app.add_middleware(RequestBodyLimit, default_max_body=DEFAULT_MAX_BODY, route_ma
 app.mount("/static", SafeStaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
-def _limited_qa_public(record: dict) -> dict:
-    """Browser-safe view: no webhook token, idempotency key, or replay payload."""
+#: ``_limited_qa_public``'s default: the configured environment is read on the way out.
+_LQA_ENV_UNREAD = object()
+
+
+def _lqa_check_environment() -> str | None:
+    """ACL-3102 review F1: the environment whose requests this machine checks; None when LP duplication is off."""
+    state = _limited_qa.availability()
+    return state["environment"] if state["enabled"] else None
+
+
+def _limited_qa_public(record: dict, environment: Any = _LQA_ENV_UNREAD) -> dict:
+    """Browser-safe view: no webhook token, idempotency key, or replay payload.
+
+    ``environment`` is the configured one (None: unreadable config), when the caller already read it."""
     hidden = {"payload", "idempotency_key", "token"}
     try:
-        record = _lqa_landing_view(record)
+        if environment is _LQA_ENV_UNREAD:
+            environment = _lqa_check_environment()
+        record = _lqa_landing_view(record, environment)
     except Exception:  # noqa: BLE001 — ACL-3102: a bad stored check never breaks the list, status or Keitaro routes
         _lqa_log.exception("Limited_QA %s: the landing check could not be shown", record.get("request_id"))
         record = {**record, "landing_check": {"state": "error", "checked_at": None, "attempts": 0, "auto": False,
@@ -1752,9 +1766,13 @@ def _lqa_landing_result(value: Any) -> dict | None:
     }
 
 
-def _lqa_landing_view(record: dict) -> dict:
-    """The public ``landing_check`` of a finished request: what was found, and whether the page should poll."""
-    if not _lqa_landing_on():
+def _lqa_landing_view(record: dict, environment: str | None) -> dict:
+    """The public ``landing_check`` of a finished request: what was found, and whether the page should poll.
+
+    ACL-3102 review F1: a request of the other environment (or any request while the configuration cannot be
+    read) is never checked here — the status route returns before a check starts — so it carries no
+    ``landing_check`` at all: no "checking", no 30 s polling, no "Check again" that would be refused."""
+    if not _lqa_landing_on() or environment is None or _limited_qa.row_environment(record) != environment:
         return {key: value for key, value in record.items() if key != "landing_check"}
     if not _landing_check.ready(record):
         return record
@@ -2013,7 +2031,8 @@ async def limited_qa_requests() -> JSONResponse:
     # ACL-3148: buyer_code/buyer_name for the "Show" filter, mapped in the pool (code_for reads a file)
     rows = await _in_lqa_pool(lambda: _limited_qa.with_buyers(_limited_qa.list_requests()))
     return JSONResponse({"requests": [
-        _limited_qa_public(_lqa_with_estimate(_lqa_other_env_view(row, state["environment"]), rows))
+        _limited_qa_public(_lqa_with_estimate(_lqa_other_env_view(row, state["environment"]), rows),
+                           state["environment"])
         for row in rows]})
 
 
@@ -2153,12 +2172,12 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         environment = _limited_qa.load_config().environment
         if _limited_qa.row_environment(local) != environment:
             # ACL-3189 (R3): the other environment does not know this ID; no upstream call.
-            return JSONResponse(_limited_qa_public(_lqa_other_env_view(local, environment)))
+            return JSONResponse(_limited_qa_public(_lqa_other_env_view(local, environment), environment))
         if local.get("status") in _limited_qa._TERMINAL:
             # ACL-3102 (B7, R7): a finished request never changes back; n8n is not asked and nothing is
             # written here — only a due landing check is started (it saves its own result).
             _lqa_landing_start_safely(local)
-            return JSONResponse(_limited_qa_public(_lqa_with_estimate(local, rows)))
+            return JSONResponse(_limited_qa_public(_lqa_with_estimate(local, rows), environment))
         upstream = await _lqa_status_upstream(local["request_id"])
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
@@ -2166,7 +2185,7 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
             record["ready_seen_at"] = _lqa_now().isoformat()  # ACL-3102 (B5): ACL's own clock for the window
         await _in_lqa_pool(_limited_qa.save_request, record)
         _lqa_landing_start_safely(record)
-        return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows)))
+        return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows), environment))
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
@@ -2249,7 +2268,10 @@ async def limited_qa_landing_check(request_id: str) -> JSONResponse:
     except Exception:  # noqa: BLE001 — logged; the buyer is told, nothing else breaks
         _lqa_log.exception("Limited_QA %s: the landing check could not be started", local.get("request_id"))
         return JSONResponse({"error": "The page could not be checked now. Try again later."}, status_code=503)
-    view = _limited_qa_public(local)
+    view = _limited_qa_public(local, environment)
+    if not running and (view.get("landing_check") or {}).get("state") == "ok":
+        # review S2: a stale page asked about a request already found ok — nothing to check, nothing refused
+        return JSONResponse(view)
     if not running:
         # throttled (at most one check per 30 s): say when, instead of a silent no-op
         return JSONResponse({**view, "error": "The page was checked less than 30 s ago. Check again in a moment.",
