@@ -246,3 +246,50 @@ def test_account_map_patch_keeps_the_country_links(mapped, monkeypatch, tmp_path
     row = _rows(mapped)[0]
     assert row["profile_id"] == "p1b" and json.loads(row["tracking_links"]) == {"MX": MX_LINK}
     assert row["tracking_link"] == LEGACY
+
+
+def test_hub_merge_keeps_tracking_links_column(mapped, monkeypatch, tmp_path):
+    from src.web import user_accounts
+
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    web_app._save_link_to_machine_map("Acct One", MX_LINK, country="MX")
+    out = user_accounts.merge_into_map([{"account_name": "Acct One", "page_id": "pg9"}], ["Acct One"],
+                                       map_path=mapped)
+    assert out["changed"] is True
+    row = _rows(mapped)[0]
+    assert row["page_id"] == "pg9" and json.loads(row["tracking_links"]) == {"MX": MX_LINK}
+
+
+def test_repair_leaves_a_broken_tracking_links_cell(tmp_path):
+    from src.web import tracking_link_repair as repair
+
+    path = _map(tmp_path, [{"account_name": "Acct One", "ad_account_id": "act_1", "tracking_links": "{broken"}],
+                FIELDS + ["tracking_links"])
+    assert repair.repair_account_map(path, datetime(2026, 12, 12)) == 0
+    assert _rows(path)[0]["tracking_links"] == "{broken"
+
+
+def test_validation_accepts_account_with_only_country_links(tmp_path, monkeypatch):
+    from src.campaign_bridge import validation
+
+    path = _map(tmp_path, [{"account_name": "Acct Two", "ad_account_id": "act_2", "profile_id": "p2",
+                            "pixel_id": "px2"}])
+    monkeypatch.setenv("META_AD_ACCOUNT_MAP_PATH", str(path))
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    monkeypatch.setattr(validation, "resolve_account_sheet_name", lambda ref, label: label)
+    web_app._save_link_to_machine_map("Acct Two", DE_LINK, country="DE")
+    de = validation.validate_plan_rows({}, [], account_label="Acct Two", country="Germany")
+    fr = validation.validate_plan_rows({}, [], account_label="Acct Two", country="France")
+    assert not any("link" in e.lower() for e in de)
+    assert any("link" in e.lower() for e in fr)
+
+
+def test_dashboard_state_ok_with_only_country_links(tmp_path, monkeypatch):
+    path = _map(tmp_path, [{"account_name": "Acct Two", "ad_account_id": "act_2", "profile_id": "p2"}])
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    monkeypatch.setattr(web_app, "_get_upload_ref_cached", lambda: {})
+    before = web_app._build_account_preflight(["Acct Two"])["Acct Two"]["link_status"]
+    web_app._save_link_to_machine_map("Acct Two", "https://tkr.example/AbCd12" + Q, country="DE")
+    pf = web_app._build_account_preflight(["Acct Two"])["Acct Two"]
+    assert before != "tracking" and pf["links_status"]["DE"] == "tracking"
+    assert pf["link_status"] == "tracking" and pf["account_link_status"] == before

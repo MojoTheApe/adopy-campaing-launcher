@@ -5739,6 +5739,7 @@ function dashRefreshUpdateCheck() {
   <form class="open-account-form" method="post" action="/build-upload"
         data-open-form
         data-country="{{ c.country }}"
+        data-country-key="{{ c.country | country_key }}"
         data-asset="{{ default_asset }}"
         {#- Умолчание языка нужно и той карточке, которую строит JavaScript по
             «+ Add Campaign». Считает его всё тот же серверный фильтр: правило
@@ -5752,7 +5753,20 @@ function dashRefreshUpdateCheck() {
         держало аккаунт в состоянии «needs setup» навсегда: заполнить его было
         негде, кроме как здесь, и оно ничего не решало. Красная надпись при
         полностью рабочем аккаунте — это не предупреждение, а шум. -#}
-    {% set pf_ok = pf.link_status == 'tracking' and not pf.missing_map_fields %}
+    {#- ACL-3225: the link of THIS country block — its own map link when saved, else the account
+        link. When the account keeps links for other countries, that account link is marked
+        "shared" (§7a.11): it still builds, but it was not saved for this country. -#}
+    {% set ck = c.country | country_key %}
+    {% set pfl = pf.links or {} %}
+    {% set pfls = pf.links_status or {} %}
+    {% if ck and ck in pfl %}
+      {% set blk_link = pfl[ck] %}{% set blk_status = pfls[ck] if ck in pfls else 'missing' %}
+    {% elif pfl and (pf.account_link_status or pf.link_status) == 'tracking' %}
+      {% set blk_link = pf.link %}{% set blk_status = 'shared' %}
+    {% else %}
+      {% set blk_link = pf.link %}{% set blk_status = pf.account_link_status or pf.link_status %}
+    {% endif %}
+    {% set pf_ok = blk_status in ('tracking', 'shared') and not pf.missing_map_fields %}
     {#- Чего именно не хватает — словами, в самом заголовке. Красный значок без
         продолжения это тупик: человек видит «не работает» и не знает, что
         нажать. На вкладке Accounts это давно так («needs setup» там называет
@@ -5760,7 +5774,7 @@ function dashRefreshUpdateCheck() {
     {#- `or []` не для красоты: `pf` доходит сюда и без этого поля, и тогда
         `not pf.missing_map_fields` выше — просто ложь, а сложение списка с
         несуществующим атрибутом роняет отрисовку всей страницы. -#}
-    {% set pf_missing = (['tracking link'] if pf.link_status != 'tracking' else []) + (pf.missing_map_fields or []) %}
+    {% set pf_missing = (['tracking link'] if blk_status not in ('tracking', 'shared') else []) + (pf.missing_map_fields or []) %}
     {#- Свёрнут ВСЕГДА, в том числе когда не настроен. Раньше блок раскрывался
         именно у ненастроенного аккаунта — то есть занимал всю панель ровно
         тогда, когда человеку и так труднее всего: строка ссылки, поле
@@ -5785,16 +5799,18 @@ function dashRefreshUpdateCheck() {
       <div class="cb-preflight-row">
         <span class="cb-preflight-label">Tracking link</span>
         <div class="cb-preflight-val">
-          {% if pf.link_status == 'tracking' %}
+          {% if blk_status == 'tracking' %}
             <span class="cb-pf-ok cb-link-status-badge">✓ Saved tracking link</span>
-          {% elif pf.link_status == 'jira' %}
+          {% elif blk_status == 'shared' %}
+            <span class="cb-pf-warn cb-link-status-badge" data-link-shared>⚠ Account link (shared by countries, not saved for this country)</span>
+          {% elif blk_status == 'jira' %}
             <span class="cb-pf-warn cb-link-status-badge">⚠ Jira URL — replace</span>
           {% else %}
             <span class="cb-pf-err cb-link-status-badge">Missing</span>
           {% endif %}
           <input type="url" name="tracking_link"
-                 class="cb-input cb-input-url {% if pf.link_status != 'tracking' %}cb-pf-missing{% endif %}"
-                 value="{{ pf.link }}"
+                 class="cb-input cb-input-url {% if blk_status not in ('tracking', 'shared') %}cb-pf-missing{% endif %}"
+                 value="{{ blk_link or '' }}"
                  placeholder="https://keitaro.example.com/…">
           <button type="button" class="cb-field-save-btn"
                   onclick="cbSaveTrackingLink(this, {{ acc_label | tojson | forceescape }})">Save</button>
@@ -5803,7 +5819,8 @@ function dashRefreshUpdateCheck() {
 
       {# Landings row (ACL-2852): pick up to 3 landings from JCloudFront for this account #}
       <div class="cb-preflight-row cb-landings" data-landings-account="{{ acc_label | e }}"
-           data-landings-country="{{ c.country | e }}" data-landings-domain="{{ (pf.domain or '') | e }}"
+           data-landings-country="{{ c.country | e }}" data-landings-country-key="{{ ck | e }}"
+           data-landings-domain="{{ (pf.domain or '') | e }}"
            data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
            data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}"
            data-keitaro-enabled="{{ '1' if keitaro_enabled() else '' }}">
@@ -21860,11 +21877,18 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var link = input.value.trim();
     if (!link) { if (badge) { badge.textContent = 'Enter a URL first'; badge.style.color = 'var(--bad)'; } return; }
 
+    /* ACL-3225: the link is saved for the country of this builder block. No country key (an old
+       page or a test fake without dataset): exactly the old account-wide save. */
+    var form = btn.closest ? btn.closest('form[data-open-form]') : null;
+    var ck = (form && form.dataset && form.dataset.countryKey) || '';
+    var body = { account_name: accountName, link: link };
+    if (ck) body.country = form.dataset.country || ck;
+
     btn.disabled = true;
     fetch('/account-link-patch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_name: accountName, link: link }),
+      body: JSON.stringify(body),
     })
     .then(function(r) { return r.json(); })
     .then(function(d) {
@@ -21875,8 +21899,19 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         /* ACL-3124: the server stores a Keitaro link with the Facebook query - show what was stored. */
         var stored = d.link || link;
         window.ACCOUNT_PREFLIGHT[accountName] = window.ACCOUNT_PREFLIGHT[accountName] || {};
-        window.ACCOUNT_PREFLIGHT[accountName].link = stored;
-        window.ACCOUNT_PREFLIGHT[accountName].link_status = d.link_status;
+        var pfSaved = window.ACCOUNT_PREFLIGHT[accountName];
+        if (ck && d.per_country !== false) {
+          /* only this country: the account link and the other countries stay as they are */
+          pfSaved.links = pfSaved.links || {};
+          pfSaved.links_status = pfSaved.links_status || {};
+          pfSaved.links[ck] = stored;
+          pfSaved.links_status[ck] = d.link_status;
+        } else {
+          pfSaved.link = stored;
+          pfSaved.link_status = d.link_status;
+          if ('account_link_status' in pfSaved) pfSaved.account_link_status = d.link_status;
+        }
+        if (d.note && badge) { badge.title = d.note; }
         if (stored !== input.value) {
           input.value = stored;
           if (input.dispatchEvent && typeof Event === 'function') input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -24759,18 +24794,30 @@ window.cbTrackingWarning = function(form) {
   var typed = (input.value || '').trim();
   var acc = ((form.querySelector('[name="account_label"]') || {}).value || '').trim();
   var pf = (typeof ACCOUNT_PREFLIGHT !== 'undefined' && ACCOUNT_PREFLIGHT[acc]) || {};
-  var saved = (pf.link || '').trim();
+  /* ACL-3225: the saved link of this block's country, else the account link. */
+  var ck = (form.dataset && form.dataset.countryKey) || '';
+  var links = pf.links || {};
+  var own = !!ck && Object.prototype.hasOwnProperty.call(links, ck);
+  var saved = ((own ? links[ck] : pf.link) || '').trim();
+  var hasLinks = Object.keys(links).length > 0;
+  /* without country links this is exactly the old check of pf.link_status */
+  var status = own ? ((pf.links_status || {})[ck] || '')
+    : (hasLinks ? (pf.account_link_status || pf.link_status) : pf.link_status);
 
   if (!typed) return { field: input, text: 'No tracking link. The campaign will build, but clicks will not be counted.' };
   if (typed !== saved) {
     return { field: input, text: 'The link is not saved for future builds — press Save. This build will use: '
       + typed + '.' };
   }
-  if (pf.link_status === 'jira') {
+  if (status === 'jira') {
     return { field: input, text: 'This is a Jira task link, not a tracker. Clicks on it are not counted.' };
   }
-  if (pf.link_status !== 'tracking') {
+  if (status !== 'tracking') {
     return { field: input, text: 'This does not look like a tracking link. Check it before building.' };
+  }
+  if (ck && !own && hasLinks) {
+    return { field: input, text: "This is the account's shared link, not saved for this country. "
+      + 'Press Save to keep it for this country.' };
   }
   return null;
 };

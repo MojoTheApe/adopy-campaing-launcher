@@ -1698,6 +1698,8 @@ def _geo_language(country_name: str) -> str:
 
 
 templates.env.filters["geo_language"] = _geo_language
+# ACL-3225: the country key of a builder block (the browser compares it, never country names)
+templates.env.filters["country_key"] = _limited_qa.country_key
 
 # Drill fragment column counts per section — keep in sync with report.html
 # table headers. The detail <td colspan> must match the parent table's
