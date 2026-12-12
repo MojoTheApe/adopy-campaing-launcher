@@ -4,7 +4,7 @@ import { json } from "./respond.js";
 import { bearer, isOwner, sameSecret, sha256hex } from "./auth.js";
 
 export const USER_TTL_S = 30 * 86400;
-export const ROLES = ["admin", "buyer"];
+export const ROLES = ["admin", "team_lead", "buyer"];
 // Поля строки назначения, которые можно писать. Всё остальное (в т.ч. proxy_*, tracking_link) — 400.
 export const ROW_FIELDS = ["account_name", "ad_account_id", "page_id", "page_name", "country",
   "multilogin_instance", "folder_id", "profile_id"];
@@ -34,11 +34,29 @@ export async function userFromRequest(request, env, { allowDisabled = false } = 
   return user && (allowDisabled || !user.disabled) ? user : null;
 }
 
-// Админ = владелец (OWNER_KEY / cookie) или юзер с ролью admin. { by } — кто назначает.
-async function adminFrom(request, env) {
-  if (await isOwner(request, env)) return { by: "owner" };
+// Кто зовёт: владелец (OWNER_KEY / cookie) — как админ; иначе юзер по ключу. { email, role, by } или null.
+// by — что пишется в assigned_by / added_by.
+export async function actorFrom(request, env) {
+  if (await isOwner(request, env)) return { email: "owner", role: "admin", by: "owner" };
   const user = await userFromRequest(request, env);
-  return user && user.role === "admin" ? { by: user.email } : null;
+  return user ? { email: user.email, role: user.role, by: user.email } : null;
+}
+
+// ACL-3242: единственная проверка «может ли actor читать и менять аккаунты targetEmail».
+// admin — любого; team_lead — себя или активного (не отключённого) байера/тимлида из своего активного списка;
+// buyer — только себя (там, где есть самообслуживание). Всё остальное — нет.
+export async function canManage(env, actor, targetEmail) {
+  const target = String(targetEmail ?? "").trim().toLowerCase();
+  if (!actor || !target.includes("@")) return false;
+  if (actor.role === "admin") return true;
+  if (actor.role !== "team_lead" && actor.role !== "buyer") return false;
+  if (target === String(actor.email).toLowerCase()) return true;
+  if (actor.role !== "team_lead") return false;
+  const row = await env.DB.prepare(
+    "SELECT 1 AS ok FROM lead_watch w JOIN users u ON u.email = w.buyer_email "
+    + "WHERE w.lead_email = ? AND w.buyer_email = ? AND w.removed_at IS NULL "
+    + "AND u.disabled = 0 AND u.role IN ('buyer', 'team_lead')").bind(actor.email, target).first();
+  return Boolean(row);
 }
 
 const domainOf = (email) => email.slice(email.lastIndexOf("@") + 1).toLowerCase();
@@ -305,38 +323,45 @@ async function removeAssignments(env, body) {
   return json({ ok: true, removed: res.reduce((s, r) => s + r.meta.changes, 0) });
 }
 
-// POST /api/users/role {email, role}: только OWNER_KEY (так задаётся первый админ).
+// POST /api/users/role {email, role}: OWNER_KEY (так задаётся первый админ) или админ (ACL-3242).
 async function setRole(env, body) {
   const email = String(body?.email || "").trim().toLowerCase();
-  if (!email.includes("@") || !ROLES.includes(body?.role)) return json({ error: "email and role (admin|buyer) required" }, 400);
+  if (!email.includes("@") || !ROLES.includes(body?.role)) {
+    return json({ error: `email and role (${ROLES.join("|")}) required` }, 400);
+  }
   const r = await env.DB.prepare("UPDATE users SET role = ? WHERE email = ?").bind(body.role, email).run();
   if (!r.meta.changes) return json({ error: "unknown user" }, 404);
   return json({ ok: true });
 }
 
 // Маршруты /api/users*, /api/assignments*. null — путь не наш.
+// admin — админ или владелец. manage (ACL-3242) — ещё и тимлид, но только для цели, которую пропускает canManage;
+// чужая цель — 403 not_on_your_list (приложение по нему перечитывает список). Байер — 403 forbidden.
 export async function handleUserApi(request, env, url) {
   const method = request.method;
-  const need = { "GET /api/users": "admin", "GET /api/assignments": "admin", "POST /api/assignments": "admin",
-    "POST /api/assignments/remove": "admin", "POST /api/users/role": "owner" }[`${method} ${url.pathname}`];
+  const need = { "GET /api/users": "admin", "GET /api/assignments": "manage", "POST /api/assignments": "manage",
+    "POST /api/assignments/remove": "manage", "POST /api/users/role": "admin" }[`${method} ${url.pathname}`];
   if (!need) return null;
-  let admin = null;
-  const denied = async (hasKey) => (hasKey ? json({ error: "forbidden" }, 403) : json({ error: "unauthorized" }, 401));
-  if (need === "owner") {
-    const b = bearer(request);
-    if (!(await sameSecret(b, env.OWNER_KEY || ""))) return denied(Boolean(await userFromRequest(request, env)));
-  } else {
-    admin = await adminFrom(request, env);
-    if (!admin) return denied(Boolean(await userFromRequest(request, env)));
-  }
+  const actor = await actorFrom(request, env);
+  if (!actor) return json({ error: "unauthorized" }, 401);
+  const lead = need === "manage" && actor.role === "team_lead";
+  if (actor.role !== "admin" && !lead) return json({ error: "forbidden" }, 403);
   try {
+    let body = null;
+    if (method === "POST") {
+      try { body = await request.json(); } catch (_) { return json({ error: "bad json" }, 400); }
+    }
+    if (lead) {
+      const target = String((method === "GET" ? url.searchParams.get("user_email") : body?.user_email) ?? "")
+        .trim().toLowerCase();
+      if (!target.includes("@")) return json({ error: "user_email required" }, 400);
+      if (!(await canManage(env, actor, target))) return json({ error: "not_on_your_list" }, 403);
+    }
     if (method === "GET") {
       return url.pathname === "/api/assignments" ? await listAssignments(env, url)
         : await listUsers(env, url.searchParams.get("name"));
     }
-    let body = null;
-    try { body = await request.json(); } catch (_) { return json({ error: "bad json" }, 400); }
-    if (url.pathname === "/api/assignments") return await assign(env, admin, body);
+    if (url.pathname === "/api/assignments") return await assign(env, actor, body);
     if (url.pathname === "/api/assignments/remove") return await removeAssignments(env, body);
     return await setRole(env, body);
   } catch (_) {

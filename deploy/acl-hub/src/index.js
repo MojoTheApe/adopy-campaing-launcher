@@ -4,7 +4,8 @@
 // POST /v1/backfill — владелец переносит историю (OWNER_KEY).
 // GET  /api/*       — владелец читает события и выводы (OWNER_KEY).
 //
-// POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), GET/POST /v1/my-settings (ACL-3040), GET /v1/library-access (ACL-2914) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898).
+// POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), GET/POST /v1/my-settings (ACL-3040), GET /v1/library-access (ACL-2914) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898), /api/assignments* ещё и тимлид для байеров из своего списка (ACL-3242).
+// GET/POST /v1/my-watch, GET /v1/company-buyers — тимлид; GET/POST /api/watch?lead_email= — админ (ACL-3242).
 // POST /tg/webhook — команды Telegram-бота (секрет webhook).
 // POST /api/refresh — владелец: забрать новые пачки из старого журнала acl-event-log.
 //
@@ -20,6 +21,7 @@ import { handleWebhook } from "./bot.js";
 import { runScheduled } from "./alerts.js";
 import { handleLibraryAccess, handleMyAccounts, handleMySettings, handleMySettingsWrite, handleSeed, handleSession, handleUserApi } from "./users.js";
 import { handleRefresh } from "./legacy.js";
+import { handleAdminWatch, handleCompanyBuyers, handleMyWatch } from "./watch.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
   headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY",
@@ -56,6 +58,9 @@ export default {
     if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
+    if ((method === "GET" || method === "POST") && url.pathname === "/v1/my-watch") return handleMyWatch(request, env);
+    if (method === "GET" && url.pathname === "/v1/company-buyers") return handleCompanyBuyers(request, env);
+    if ((method === "GET" || method === "POST") && url.pathname === "/api/watch") return handleAdminWatch(request, env, url);
     if (url.pathname.startsWith("/api/")) {
       const res = await handleUserApi(request, env, url);
       if (res) return res;
