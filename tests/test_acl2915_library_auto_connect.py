@@ -300,7 +300,7 @@ def test_failed_auto_connect_does_not_change_the_button_path(fake_lib, machine, 
     run(Hub({"repo": REPO, "token": "ghp_" + "z" * 30 + "BAD"}))      # check() отвергает токен
     assert stored_token(machine) == ""
     out = tlc.connect(OWN_TOKEN)                                      # кнопка
-    assert out["ok"] and set(out["added"]) == {"targets", "ad_texts"}
+    assert out["ok"] and set(out["added"]) == {"targets", "ad_texts", "ad_text_sets"}  # ACL-3115
     forms = tl._parse("form_templates", fake_lib.get(tl.FILES["form_templates"][0]))
     assert forms["templates"] == {}                                   # формы кнопкой не перенесены
     assert "Local only" in tl._parse("targets", fake_lib.get(tl.FILES["targets"][0]))["targets"]

@@ -47,7 +47,7 @@ def test_cli_form_seed_adds_missing_preserves_team_and_deleted_and_is_idempotent
     assert len(fake_lib.commits) == commits_before
 
 
-def test_dashboard_connect_keeps_its_targets_and_ad_texts_scope_when_cli_gains_forms(fake_lib, monkeypatch):
+def test_dashboard_connect_keeps_its_targets_texts_and_text_sets_scope_when_cli_gains_forms(fake_lib, monkeypatch):
     reads = []
 
     def forms_snapshot():
@@ -63,7 +63,7 @@ def test_dashboard_connect_keeps_its_targets_and_ad_texts_scope_when_cli_gains_f
     result = connect.connect(TOKEN)
 
     assert result["seeded"] is True
-    assert result["added"] == {"targets": 0, "ad_texts": 0}
+    assert result["added"] == {"targets": 0, "ad_texts": 0, "ad_text_sets": 0}  # ACL-3115
     assert fake_lib.calls["check"] == [("MojoTheApe/acl-lib", "main")]
     assert reads == []
     assert fake_lib.get("form_templates.json").text is None

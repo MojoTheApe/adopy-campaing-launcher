@@ -1350,23 +1350,35 @@ def _sync_team_library_in_background(*kinds: str) -> None:
     """
     from src.analysis_agent import team_library as tl
 
-    def wrapper(kind: str):
-        def run() -> None:
-            # Импорт реестра подписывает его копию на свежие данные (on_update).
-            if kind == "targets":
-                from src.analysis_agent import targeting_registry as reg
-            elif kind == "ad_texts":
-                from src.analysis_agent import ad_text_registry as reg
-            else:
-                from src.fb_api import form_templates as reg
-            reg.pull(force=True)
-        return run
-
-    for kind in kinds or ("targets", "ad_texts", "form_templates"):
+    for kind in kinds or _LIBRARY_SYNC_KINDS:
         try:
-            tl.pull_in_background(kind, wrapper(kind))
+            tl.pull_in_background(kind, _library_puller(kind))
         except Exception:
             pass
+
+
+#: Kinds refreshed on page load. ACL-3115: saved text sets are read only when the picker opens.
+_LIBRARY_SYNC_KINDS = ("targets", "ad_texts", "form_templates")
+
+
+def _library_puller(kind: str):
+    """The registry's own pull for `kind`; an unknown kind fails at once (ACL-3115),
+    never silently falling through to another registry."""
+    if kind not in ("targets", "ad_texts", "form_templates", "ad_text_sets"):
+        raise ValueError(f"unknown team library kind: {kind!r}")
+
+    def run() -> None:
+        # Импорт реестра подписывает его копию на свежие данные (on_update).
+        if kind == "targets":
+            from src.analysis_agent import targeting_registry as reg
+        elif kind == "ad_texts":
+            from src.analysis_agent import ad_text_registry as reg
+        elif kind == "ad_text_sets":
+            from src.analysis_agent import ad_text_sets as reg
+        else:
+            from src.fb_api import form_templates as reg
+        reg.pull(force=True)
+    return run
 
 
 def _load_sheet_targets() -> list[dict]:
