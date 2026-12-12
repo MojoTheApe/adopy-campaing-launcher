@@ -343,6 +343,19 @@ CLIENT_CASES.update({
     "mixed_destinations_forms_only_for_forms": (
         _multi(_set("A"), _set("B", destination="instant_form", ads=_ad(0, form_id="7"))),
         "form_chosen", "error", [4]),
+    # ACL-3123: the 125/40 note looks at every text line, not only line 1.
+    "primary_line3_126_warns": (_with(ads=_ad(0, bodies=["a", "b", "y" * 126])), "primary_len", "warning", [1]),
+    "primary_lines_all_short_ok": (_with(ads=_ad(0, bodies=["a", "b", "y" * 125])), "primary_len", "ok", []),
+    "primary_line1_only_keeps_old_detail": (_with(ads=_ad(1, body="y" * 126, bodies=["y" * 126, "b"])),
+                                            "primary_len", "warning", [2]),
+    "primary_two_ads_line1_keep_old_detail": (
+        _with(ads=[{**a, "body": "y" * 126} for a in _ok_input()["ads"]]), "primary_len", "warning", [1, 2]),
+    "headline_line2_41_warns": (_with(ads=_ad(0, headlines=["H", "x" * 41])), "headline_len", "warning", [1]),
+    "headline_lines_all_short_ok": (_with(ads=_ad(0, headlines=["H", "x" * 40])), "headline_len", "ok", []),
+    # BC-13: Ad 2 inherits Ad 1's typed headlines and is not marked; only Ad 1 is.
+    "headline_line2_shared_skipped": (
+        _with(ads=[{**_ok_input()["ads"][0], "typed": True, "headlines": ["H", "x" * 41]}, _ok_input()["ads"][1]]),
+        "headline_len", "warning", [1]),
 })
 
 
