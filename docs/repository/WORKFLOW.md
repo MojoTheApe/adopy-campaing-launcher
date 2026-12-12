@@ -379,6 +379,8 @@ shards took 25-33 minutes against the 32-minute limit, so there are six
 (ACL-3097, about 15-19 minutes each). The count lives in one place,
 `CI_LINUX_SHARDS` in `scripts/acl_ci_reuse.py`; `ci.yml` spells the matrix
 out and `tests/test_ci_layout.py` keeps the two equal.
+The Linux job limit stays 32 minutes; the shard-1 timing quoted with it below
+(20-22 min, longest 29.2) is from the three-shard layout on four CPUs.
 
 The job names are fixed with `name:` because `scripts/acl_ci_reuse.py`
 (`REQUIRED_JOBS`) and the release gate (`scripts/acl_publish_release.py`) look
@@ -402,7 +404,7 @@ a combined candidate. Release/manual rules stay in force.
 A new push to a PR branch cancels that PR's superseded CI and installer runs;
 stage/main/master pushes and manual runs retain their own run identities.
 The installer build/install job stops at 20 minutes.
-The Chromium install step (Linux and Windows) runs through `scripts/ci_retry.sh`: 3 attempts, each cut at 300 s (Linux) or 180 s (Windows), apt sources switched off the stalling Azure mirror, apt locks cleaned between attempts, the browser download cached by Playwright version, and a hard step limit (16 min Linux, 12 min Windows). The Linux test job stops at 32 minutes (each of the six shards takes about 15-19 min on the two-CPU runners, ACL-3097), the Windows one at 30 (ACL-1710: an `apt-get update` hang used to burn 35 minutes per job).
+The Chromium install step (Linux and Windows) runs through `scripts/ci_retry.sh`: 3 attempts, each cut at 300 s (Linux) or 180 s (Windows), apt sources switched off the stalling Azure mirror, apt locks cleaned between attempts, the browser download cached by Playwright version, and a hard step limit (16 min Linux, 12 min Windows). The Linux test job stops at 32 minutes (shard 1 normally takes 20-22 min, the longest green run was 29.2), the Windows one at 30 (ACL-1710: an `apt-get update` hang used to burn 35 minutes per job).
 `--dist loadfile` keeps every test file on one worker: more than 80 files start
 their own Chromium in a module fixture, and spreading one file over all workers
 starts that browser once per worker (on the owner's laptop the test-by-test
