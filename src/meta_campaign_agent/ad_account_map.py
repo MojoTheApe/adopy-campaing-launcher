@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+import json
+import logging
+from dataclasses import dataclass, field
 from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,40 @@ class AccountMapEntry:
     domain: str | None = None
     # Distinguishes a deliberately cleared local link from an unconfigured one.
     tracking_link_set: bool = False
+    # ACL-3225: a tracking link per country of the account ({country_key: url}, the local
+    # ``tracking_links`` column). A country without its own entry reads ``tracking_link`` as before.
+    tracking_links: dict = field(default_factory=dict, hash=False, compare=False)
+
+
+def parse_tracking_links(cell) -> dict | None:
+    """ACL-3225: the ``tracking_links`` cell as ``{country_key: url}``; ``{}`` when empty, ``None`` when unreadable."""
+    text = (cell or "").strip() if isinstance(cell, str) or cell is None else None
+    if text is None:
+        return None
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        return None
+    return {k: v.strip() for k, v in value.items()}
+
+
+def link_for_country(entry, country) -> str | None:
+    """ACL-3225 (D3): the country's own link when the row has one (``""`` = cleared on purpose),
+    otherwise the account's legacy ``tracking_link``, exactly as it was read before."""
+    if entry is None:
+        return None
+    links = getattr(entry, "tracking_links", None) or {}
+    if country and links:
+        from src.analysis_agent.country_names import link_country_key as country_key
+
+        key = country_key(country)
+        if key in links:
+            return links[key]
+    return getattr(entry, "tracking_link", None)
 
 
 def _rule_split(name: str):
@@ -165,6 +203,10 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
             ml_instance = (row.get("multilogin_instance") or row.get("ml_instance") or "A").strip().upper()
             link_set = (row.get("tracking_link_set") or "").strip().lower() in {"1", "true"}
             tracking_link = (row.get("tracking_link") if link_set else row.get("tracking_link") or row.get("link")) or ""
+            links = parse_tracking_links(row.get("tracking_links"))
+            if links is None:
+                _LOG.warning("ACL-3225: the tracking_links cell of %s is not a JSON object; it is ignored", name)
+                links = {}
             out[name] = AccountMapEntry(
                 ad_account_id=act,
                 page_id=page_id,
@@ -182,6 +224,7 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
                 pixel_id=(row.get("pixel_id") or row.get("pixel") or "").strip() or None,
                 domain=(row.get("domain") or "").strip() or None,
                 tracking_link_set=link_set,
+                tracking_links=links,
             )
     return out
 

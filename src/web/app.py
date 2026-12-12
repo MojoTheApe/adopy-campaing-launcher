@@ -122,11 +122,18 @@ _ref_full_cache: dict | None = None
 _ref_full_mtime: float = -1.0
 
 
-def _save_link_to_machine_map(account_name: str, link: str) -> bool:
+class CountryLinksUnreadable(ValueError):
+    """ACL-3225: the row's tracking_links cell is not a JSON object; a save never overwrites it."""
+
+
+def _save_link_to_machine_map(account_name: str, link: str, country: str | None = None) -> bool:
     """Store the tracking link locally; False means the account is not mapped.
 
     Rewrites the whole CSV rather than patching a line: the file is a dozen
     rows, and a half-written map is worse than a slow one.
+
+    ACL-3225: with ``country`` only that country's entry of the ``tracking_links`` cell is set;
+    the account link (``tracking_link``) stays as it is and is still read for other countries.
     """
     import csv as _csv
 
@@ -158,6 +165,20 @@ def _save_link_to_machine_map(account_name: str, link: str) -> bool:
     if len(candidates) != 1:
         raise ValueError("Account name is ambiguous; use the complete account name")
     hit = candidates[0]
+    key = _limited_qa.country_key(country) if country else ""
+    if key:
+        from src.meta_campaign_agent.ad_account_map import parse_tracking_links
+
+        links = parse_tracking_links(hit.get("tracking_links"))
+        if links is None:
+            raise CountryLinksUnreadable(
+                "The country links of this account could not be read; fix tracking_links in the account map.")
+        links[key] = (link or "").strip()
+        hit["tracking_links"] = json.dumps(links, ensure_ascii=False, sort_keys=True)
+        if "tracking_links" not in fieldnames:
+            fieldnames.append("tracking_links")
+        write_csv_atomic(map_path, fieldnames, rows)
+        return True
     hit["tracking_link"] = (link or "").strip()
     hit["tracking_link_set"] = "1"
     if "tracking_link_set" not in fieldnames:
@@ -1321,9 +1342,20 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             prefill["ad_account_id"] = excel_act_id
 
         domain, domain_source = _account_domain_source(label, info, targets)
+        # ACL-3225: the map row's own link per country ({country_key: url}); the template picks its block's one.
+        links = dict(getattr(entry, "tracking_links", None) or {}) if entry else {}
+        links_status = {key: classify_link(url) for key, url in links.items()}
+        # D7 (§7a.12): the account-level state counts a country link, or an account saved only per
+        # country would show "Needs setup" for good.
+        account_link_status = link_status
+        if link_status != "tracking" and "tracking" in links_status.values():
+            link_status = "tracking"
         result[label] = {
             "link": link,
             "link_status": link_status,
+            "account_link_status": account_link_status,  # the legacy link's own status (a block falls back to it)
+            "links": links,
+            "links_status": links_status,
             "missing_map_fields": missing,
             "has_map_entry": entry is not None,
             "prefill": prefill,
@@ -7662,7 +7694,10 @@ async def account_map_remove(request: Request) -> JSONResponse:
 async def account_link_patch(request: Request) -> JSONResponse:
     """Save a local link, with an Excel fallback for workbook-only accounts.
 
-    Body JSON: {account_name: str, link: str}
+    Body JSON: {account_name: str, link: str, country?: str}
+
+    ACL-3225: with ``country`` the machine map keeps the link for that country only; a workbook-only
+    account has one Link column, so its link stays shared by all countries (``per_country: false``).
     """
     try:
         data = await request.json()
@@ -7675,15 +7710,24 @@ async def account_link_patch(request: Request) -> JSONResponse:
     link = _fq.with_fb_query((data.get("link") or "").strip())
     if not account_name:
         return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
+    country = data.get("country") if isinstance(data.get("country"), str) else None
+    key = _limited_qa.country_key(country) if country else ""
+    shared_note = ("This account is only in Upload FB.xlsx: its link is shared by all countries. "
+                   "Connect the account in Accounts to keep a link per country.")
 
     # Local settings win on reads, so Save must write that same source first.
     try:
-        saved = _save_link_to_machine_map(account_name, link)
+        saved = _save_link_to_machine_map(account_name, link, country=country)
+    except CountryLinksUnreadable as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Could not save the link on this machine: {exc}"}, status_code=409)
     if saved:
-        return JSONResponse({"ok": True, "account": account_name, "link": link,
-                             "link_status": classify_link(link), "stored_in": "machine"})
+        answer = {"ok": True, "account": account_name, "link": link,
+                  "link_status": classify_link(link), "stored_in": "machine"}
+        if key:
+            answer.update({"country_key": key, "per_country": True})
+        return JSONResponse(answer)
 
     try:
         matched = _write_link_to_excel(account_name, link)
@@ -7710,7 +7754,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
         # truth wherever it HAS a row, and an account connected on the
         # dashboard stops depending on someone editing a spreadsheet by hand.
         try:
-            saved = _save_link_to_machine_map(account_name, link)
+            saved = _save_link_to_machine_map(account_name, link, country=country)
         except Exception as exc:
             return JSONResponse(
                 {"ok": False, "error": f"Could not save the link on this machine: {exc}"},
@@ -7738,7 +7782,10 @@ async def account_link_patch(request: Request) -> JSONResponse:
         )
 
     status = classify_link(link)
-    return JSONResponse({"ok": True, "account": matched, "link": link, "link_status": status})
+    answer = {"ok": True, "account": matched, "link": link, "link_status": status}
+    if key:
+        answer.update({"country_key": key, "per_country": False, "note": shared_note})
+    return JSONResponse(answer)
 
 
 @app.post("/rpa-takeover")

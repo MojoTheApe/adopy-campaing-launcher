@@ -263,7 +263,8 @@ def load_reference_data(excel_path: str):
     return data
 
 
-def get_account_info(ref: dict, account_name: str, *, account_map: dict | None = None) -> dict[str, Any]:
+def get_account_info(ref: dict, account_name: str, *, account_map: dict | None = None,
+                     country: str | None = None) -> dict[str, Any]:
     """Трекинговая ссылка, пиксель и домен аккаунта. Имя может быть частичным.
 
     **Сперва машинная карта, потом книга.** Порядок был обратным, и это
@@ -274,11 +275,14 @@ def get_account_info(ref: dict, account_name: str, *, account_map: dict | None =
 
     Книга осталась запасным ходом: там, где карта пуста, она по-прежнему
     отвечает, и ни один аккаунт, настроенный только в ней, не потеряется.
+
+    ACL-3225: with ``country`` the map row's own link of that country wins (an empty one too);
+    a country without its own link reads the account link as before.
     """
     name = (account_name or "").strip()
     if not name:
         return {"pixel": None, "domain": None, "link": None}
-    from_map = _account_info_from_machine_map(name, account_map=account_map)
+    from_map = _account_info_from_machine_map(name, account_map=account_map, country=country)
     link_set = from_map.pop("_link_set", False)
     info = dict(_account_info_from_workbook(ref, name))
     for field in ("link", "pixel", "domain"):
@@ -315,7 +319,8 @@ def _account_info_from_workbook(ref: dict, name: str) -> dict[str, Any]:
     return {"pixel": None, "domain": None, "link": None}
 
 
-def _account_info_from_machine_map(account_name: str, *, account_map: dict | None = None) -> dict[str, Any]:
+def _account_info_from_machine_map(account_name: str, *, account_map: dict | None = None,
+                                   country: str | None = None) -> dict[str, Any]:
     """Tracking link / pixel / domain from the machine's own account map."""
     empty = {"pixel": None, "domain": None, "link": None}
     try:
@@ -332,6 +337,15 @@ def _account_info_from_machine_map(account_name: str, *, account_map: dict | Non
         return empty
     if entry is None:
         return empty
+    links = getattr(entry, "tracking_links", None) or {}
+    if country and links:
+        from src.analysis_agent.country_names import link_country_key as country_key
+
+        key = country_key(country)
+        if key in links:
+            # ACL-3225: the country's own link, even a deliberately cleared one, never falls back
+            return {"pixel": getattr(entry, "pixel_id", None), "domain": getattr(entry, "domain", None),
+                    "link": links[key] or None, "_link_set": True}
     return {
         "pixel": getattr(entry, "pixel_id", None),
         "domain": getattr(entry, "domain", None),
@@ -539,10 +553,13 @@ def build_sheets(ref: dict, plan_by_account: dict[str, list[dict]]) -> dict[str,
         header_names = [COL_PIXEL, COL_CAMPAIGN_NAME_COUNTRY, COL_ASSET, COL_OS, COL_CREATIVE, COL_TARGETING, COL_AGE, COL_CREATIVE_NUMBER, COL_DATE, COL_COPY, COL_CAMPAIGN_NAME, COL_LINK, COL_COUNTRIES, COL_AGE_MIN, COL_AGE_MAX, COL_LOCALES]
     result = {}
     for account, combos in plan_by_account.items():
-        account_info = get_account_info(ref, account)
+        infos: dict[str, dict] = {}  # ACL-3225: the link is read per country of the row
         rows = []
         for combo in combos:
-            row = build_row(combo, account_info, ref, header_names)
+            country = (combo.get(PLAN_COUNTRY) or "").strip()
+            if country not in infos:
+                infos[country] = get_account_info(ref, account, country=country or None)
+            row = build_row(combo, infos[country], ref, header_names)
             rows.append(row)
         result[account] = rows
     return result

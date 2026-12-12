@@ -838,22 +838,8 @@ def _account_key(value: Any) -> str:
     return " ".join(str(value or "").split()).lower()
 
 
-# ACL-3225: the Keitaro aliases (``keitaro.geo_for``) that the shared country table does not know.
-_COUNTRY_ALIASES = {"uae": "AE", "ksa": "SA"}
-
-
-def country_key(value: Any) -> str:
-    """ACL-3225: the one country comparison: a code for a known name or code, the casefolded text otherwise.
-
-    "Mexico", " mexico ", "MX" → "MX"; an unknown name → itself casefolded; nothing → "". Never raises."""
-    try:
-        text = " ".join(str(value or "").split())
-        if not text:
-            return ""
-        alias = _COUNTRY_ALIASES.get(text.casefold())
-        return alias or country_names.country_key(text)
-    except Exception:  # noqa: BLE001 — a comparison key must never break a request
-        return str(value or "").strip().casefold()
+# ACL-3225: one country comparison for requests, Keitaro links and the account map.
+country_key = country_names.link_country_key
 
 
 def _same_copy(row: dict[str, Any], record: dict[str, Any]) -> bool:
