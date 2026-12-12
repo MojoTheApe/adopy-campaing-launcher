@@ -509,6 +509,10 @@ def test_page_open_without_country_lists_accounts_with_remove_and_transfer(brows
         row = p.locator("[data-la-account='ACC1']")
         row.wait_for()
         assert row.locator("[data-la-remove]").count() == 1
+        # ACL-1462: screens are in English; the template guard does not read this script, so check the rendered row.
+        assert row.locator("[data-la-transfer]").text_content() == "Transfer…"
+        assert row.locator("[data-la-remove]").text_content() == "Remove"
+        assert not re.search("[\u0400-\u04FF]", p.locator("#la-root").inner_text())
         row.locator("[data-la-transfer]").click()
         row.locator("[data-la-move-to]").select_option(Y)
         p.wait_for_function("document.getElementById('la-msg').textContent.indexOf('Moved ACC1') === 0")
@@ -565,7 +569,7 @@ def test_page_fits_desktop_and_phone(browser, monkeypatch, width, tmp_path):
 
 
 def test_page_owner_key_open_without_country_lists_anyone_and_transfers_once(browser, monkeypatch):
-    """The admin table's «Открыть» on an owner-key machine: any person, «To…» lists everyone else, one T9 call."""
+    """The admin table's «Open» on an owner-key machine: any person, «To…» lists everyone else, one T9 call."""
     monkeypatch.setenv("ACL_HUB_OWNER_KEY", OWNER_KEY)
     hub = FakeHub()
     ctx, p, errors, _seen = _open(browser, hub)

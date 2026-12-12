@@ -3,7 +3,7 @@
 The owner's «Assign accounts to…» block (ACL-2900) needs the hub owner key and is left as it is. This module is
 the same work for a machine without that key: it uses the person's own user key (from the secret store, see
 user_accounts), and the hub decides with canManage (ACL-3242) what that person may touch. On a machine with the
-owner key the same routes use the owner key, so the admin table's «Открыть» works there too.
+owner key the same routes use the owner key, so the admin table's «Open» works there too.
 
 - team lead: targets = himself + the active buyers on his list (GET /v1/my-watch);
 - admin (user key) or the owner key: targets = every active person (GET /api/users);

@@ -5,7 +5,7 @@
    Events:
    - in:  acl:assign-open {buyer_email, country?} — open the block for that person, target locked. With a country
           (T7's «Add accounts» placeholder) lines without their own country go to it; without one (the admin
-          table's «Открыть») it shows that person's accounts with Remove and «Передать…».
+          table's «Open») it shows that person's accounts with Remove and «Transfer…».
    - out: acl:assignments-changed {buyer_emails} after any successful add, remove or transfer (T7 re-reads).
    - out: acl:not-on-your-list {buyer_email} when the hub says a person is no longer on the lead's list (T8 re-reads
           its list); this block re-reads its own person list once. Nothing is retried.
@@ -87,7 +87,7 @@
           }).join('') + '</select>' : '';
         return '<div class="la-row" data-la-account="' + esc(a.account_name) + '"><span class="la-name">'
           + esc(a.account_name) + (a.country ? ' <small>' + esc(a.country) + '</small>' : '') + '</span>'
-          + (moveTo.length && !a.gone ? '<button type="button" class="amap-btn" data-la-transfer="' + esc(a.account_name) + '">Передать…</button>' : '')
+          + (moveTo.length && !a.gone ? '<button type="button" class="amap-btn" data-la-transfer="' + esc(a.account_name) + '">Transfer…</button>' : '')
           + (a.gone ? '' : pick)
           + (a.gone ? '' : '<button type="button" class="amap-btn danger" data-la-remove="' + esc(a.account_name) + '">Remove</button>')
           + (a.error ? '<span class="la-err">' + esc(a.error) + '</span>' : '') + '</div>';
