@@ -100,13 +100,13 @@ test("second transfer from the old owner is 409 moved with now_at, and D1 is unc
   assert.deepEqual(await allRows(env), before);
 });
 
-test("moved: now_at is hidden when the lead cannot manage the holder, null when the account is nowhere", async () => {
+test("moved: now_at is null both for a holder off the lead list and for an account held by nobody", async () => {
   const { env, keys } = await company();
   await call(env, "POST", TRANSFER, OWNER, { account_name: "ACC1", from_email: X, to_email: Z });
   const hidden = await call(env, "POST", TRANSFER, keys[LEAD], { account_name: "ACC1", from_email: X, to_email: Y });
   assert.equal(hidden.status, 409);
   const body = await hidden.json();
-  assert.deepEqual(body, { error: "moved" });
+  assert.deepEqual(body, { error: "moved", now_at: null });
   assert.ok(!JSON.stringify(body).includes(Z));
   const none = await call(env, "POST", TRANSFER, keys[LEAD], { account_name: "NOPE", from_email: X, to_email: Y });
   assert.equal(none.status, 409);
@@ -170,7 +170,7 @@ test("transfer: a failing statement in the batch leaves both rows unchanged (log
   assert.deepEqual(await active(env, "ACC1"), [X]);
 });
 
-test("race: two transfers of one account at once — exactly one wins, the other is 409 moved", async () => {
+test("two transfers of one account sent together — exactly one wins, the other is 409 moved", async () => {
   // Оба запроса проходят проверки прав раньше, чем любой из них пишет: решает только условие внутри batch.
   for (const toB of [Z, Y]) {
     const { env, keys } = await company();
@@ -253,4 +253,94 @@ test("O1: a taken account for a new user does not create the user either", async
     { user_email: "fresh@example.com", user_name: "Fresh", rows: [ROW("ACC1")] });
   assert.equal(res.status, 409);
   assert.equal(await env.DB.prepare("SELECT email FROM users WHERE email = 'fresh@example.com'").first(), null);
+});
+
+test("race, forced interleave: a transfer that lands between our checks and our batch makes us 409 moved", async () => {
+  const { env, keys } = await company();
+  // Запрос A (тимлид, X→Y) уже прошёл все проверки; прямо перед его batch админ успевает передать X→Z.
+  const realBatch = env.DB.batch.bind(env.DB);
+  let other;
+  env.DB.batch = async (stmts) => {
+    env.DB.batch = realBatch;
+    other = await call(env, "POST", TRANSFER, keys[ADMIN], { account_name: "ACC1", from_email: X, to_email: Z });
+    return realBatch(stmts);
+  };
+  const a = await call(env, "POST", TRANSFER, keys[LEAD], { account_name: "ACC1", from_email: X, to_email: Y });
+  assert.equal(other.status, 200);
+  assert.equal(a.status, 409);
+  assert.deepEqual(await a.json(), { error: "moved", now_at: null });   // Z не в списке тимлида — имени нет
+  assert.deepEqual(await active(env, "ACC1"), [Z]);
+  assert.equal((await allRows(env)).filter((r) => r.user_email === Y).length, 0, "no row written for Y");
+});
+
+test("O1: several taken accounts with mixed visibility — names only where the lead may manage", async () => {
+  const { env, keys } = await company();
+  await call(env, "POST", "/api/assignments", OWNER, { user_email: Z, rows: [ROW("ACCZ")] });
+  const res = await call(env, "POST", "/api/assignments", keys[LEAD], { user_email: Y, rows: [ROW("ACCZ"), ROW("ACC1")] });
+  assert.equal(res.status, 409);
+  const body = await res.json();
+  assert.deepEqual(body, { error: "taken", account_name: "ACC1", now_at: "Buyer X",
+    taken: [{ account_name: "ACC1", now_at: "Buyer X" }, { account_name: "ACCZ" }] });
+  assert.ok(!JSON.stringify(body).includes(Z) && !JSON.stringify(body).includes("Buyer Z"));
+});
+
+test("O1 batch guard ignores letter case: another writer's 'late' blocks our 'LATE'", async () => {
+  const { env, keys } = await company();
+  const realBatch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => {
+    env.DB.batch = realBatch;
+    await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("late")] });
+    return realBatch(stmts);
+  };
+  const res = await call(env, "POST", "/api/assignments", keys[LEAD], { user_email: Y, rows: [ROW("LATE")] });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).now_at, "Buyer X");
+  assert.deepEqual(await active(env, "late"), [X]);
+});
+
+test("O1 batch guard: a lost race creates no new user and no name either", async () => {
+  const { env } = await company();
+  const realBatch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => {
+    env.DB.batch = realBatch;
+    await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("LATE")] });
+    return realBatch(stmts);
+  };
+  const res = await call(env, "POST", "/api/assignments", OWNER,
+    { user_email: "fresh@example.com", user_name: "Fresh", rows: [ROW("LATE")] });
+  assert.equal(res.status, 409);
+  assert.equal(await env.DB.prepare("SELECT email FROM users WHERE email = 'fresh@example.com'").first(), null);
+});
+
+test("O1 batch guard: holder gone again before the re-read — still 409 taken with the request's names", async () => {
+  const { env, keys } = await company();
+  const realBatch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => {
+    env.DB.batch = realBatch;
+    await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("BLIP")] });
+    try { return await realBatch(stmts); } finally {
+      await call(env, "POST", "/api/assignments/remove", OWNER, { user_email: X, account_names: ["BLIP"] });
+    }
+  };
+  const res = await call(env, "POST", "/api/assignments", keys[LEAD], { user_email: Y, rows: [ROW("BLIP")] });
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { error: "taken", account_name: "BLIP", taken: [{ account_name: "BLIP" }] });
+  assert.deepEqual(await active(env, "BLIP"), []);
+});
+
+test("assign: a D1 failure in the taken check is a logged 503, not 400", async () => {
+  const { env, keys } = await company();
+  const realPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => { if (sql.includes("json_each")) throw new Error("D1 down"); return realPrepare(sql); };
+  const logs = [];
+  const orig = console.error;
+  console.error = (...a) => logs.push(a.join(" "));
+  let res;
+  try {
+    res = await call(env, "POST", "/api/assignments", keys[LEAD], { user_email: Y, rows: [ROW("N1")] });
+  } finally { console.error = orig; env.DB.prepare = realPrepare; }
+  assert.deepEqual([res.status, await res.json()], [503, { error: "unavailable" }]);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /assign buyer\.y@example\.com by lead\.a@example\.com: D1 down/);
+  assert.deepEqual(await active(env, "N1"), []);
 });

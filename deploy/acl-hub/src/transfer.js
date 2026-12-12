@@ -7,14 +7,14 @@ import { json } from "./respond.js";
 
 const email = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 
-// now_at — имя (или почта) того, у кого аккаунт сейчас; только если actor может им управлять, иначе поля нет.
+// now_at — имя (или почта) того, у кого аккаунт сейчас, только если actor может им управлять. Иначе null —
+// и когда аккаунт ни у кого, и когда он у чужого байера: тимлид не узнаёт даже, занят ли он.
 async function movedReply(env, actor, name) {
   const holder = await env.DB.prepare(
     "SELECT a.user_email, u.name FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
     + "WHERE a.account_name = ? AND a.removed_at IS NULL ORDER BY a.assigned_at DESC LIMIT 1").bind(name).first();
-  if (!holder) return json({ error: "moved", now_at: null }, 409);
-  if (!(await canManage(env, actor, holder.user_email))) return json({ error: "moved" }, 409);
-  return json({ error: "moved", now_at: holder.name || holder.user_email }, 409);
+  const shown = holder && (await canManage(env, actor, holder.user_email));
+  return json({ error: "moved", now_at: shown ? holder.name || holder.user_email : null }, 409);
 }
 
 export async function handleTransfer(request, env) {
