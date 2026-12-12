@@ -22,6 +22,7 @@ import { handleWebhook } from "./bot.js";
 import { digestPreview, runScheduled } from "./alerts.js";
 import { handleLibraryAccess, handleMyAccounts, handleMySettings, handleMySettingsWrite, handleSeed, handleSession, handleUserApi } from "./users.js";
 import { handleRefresh } from "./legacy.js";
+import { handleSelfAdd } from "./self_assign.js";
 import { handleBiPush } from "./bi.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
@@ -62,6 +63,7 @@ export default {
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);
+    if (method === "POST" && url.pathname === "/v1/my-accounts/add") return handleSelfAdd(request, env);
     if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
