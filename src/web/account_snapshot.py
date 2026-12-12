@@ -8,7 +8,9 @@
 - Нет ключа — ничего не происходит, Home как раньше.
 - Уходят только изменённые строки; последние принятые значения — в файле машины `account_snapshots_sent.json`.
 - `not_yours` за этот день больше не отправляется (на следующий день — одна новая попытка); хаб
-  не отвечает — ничего не запоминаем, изменённые строки уйдут со следующей сборкой Home.
+  не отвечает — изменённые строки уйдут со следующей сборкой Home.
+- Состояние снимка — по числам самого дня, а не по периоду на экране; день без чисел не затирает
+  уже отправленные числа этого дня.
 - В запросе только ALLOWED_FIELDS: ни прокси, ни трекинг-ссылок, ни ключей.
 """
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from datetime import date, timedelta
 from typing import Iterable
 
@@ -55,8 +58,28 @@ def items_from_view(view: dict) -> list[dict]:
             st = r.get("state") if isinstance(r.get("state"), dict) else {}
             out.append({"account": name, "alias": str(r.get("workbook_alias") or ""),
                         "country": str(mc.get("country") or ""), "state": str(st.get("key") or "unknown"),
-                        "reason": str(st.get("short_reason") or "")})
+                        "reason": str(st.get("short_reason") or ""),
+                        # Состояние на Home считается и по спенду выбранного периода. В снимок идёт состояние
+                        # по числам самого дня: иначе смена периода на экране меняла бы его у тимлида.
+                        "row": {k: r.get(k) for k in _STATE_INPUTS}})
     return out
+
+
+#: Поля строки карты, из которых account_state выводит состояние (без чисел периода).
+_STATE_INPUTS = ("account", "status", "hold", "act_id", "profile_id", "has_profile", "in_workbook")
+
+
+def _day_state(it: dict, num: dict | None, day: date) -> tuple[str, str | None]:
+    """(state, reason) аккаунта по его строке карты и числам этого дня; без строки — то, что дала карта."""
+    if not isinstance(it.get("row"), dict):
+        state = it.get("state") if it.get("state") in STATES else "unknown"
+        return state, (it.get("reason") or "")[:REASON_MAX] or None
+    from src.web import account_state as astate
+
+    got = astate.account_state({**it["row"], "spend": (num or {}).get("spend") or 0, "has_data": num is not None},
+                               day)
+    state = got.get("key") if got.get("key") in STATES else "unknown"
+    return state, str(got.get("short_reason") or "")[:REASON_MAX] or None
 
 
 def _day_frame(df, day: str):
@@ -82,14 +105,14 @@ def build_rows(items: Iterable[dict], df, today: date) -> list[dict]:
     days = [today.isoformat(), (today - timedelta(days=1)).isoformat()]
     frames = {d: _day_frame(df, d) for d in days}
     rows: dict[str, dict] = {}
+    src: dict[str, dict] = {}
     for it in items:
         name = it["account"][:NAME_MAX]
-        state = it["state"] if it["state"] in STATES else "unknown"
-        reason = (it.get("reason") or "")[:REASON_MAX] or None
         for d in days:
-            row = rows.setdefault(_key(name, d), {
-                "account_name": name, "day": d, "state": state, "state_reason": reason,
-                "spend": None, "leads": None, "ftd": None, "currency": None})
+            k = _key(name, d)
+            src.setdefault(k, it)
+            row = rows.setdefault(k, {"account_name": name, "day": d, "spend": None, "leads": None, "ftd": None,
+                                      "currency": None})
             num = _numbers(frames[d], it.get("country") or "", it.get("alias") or it["account"])
             if num is None:
                 continue
@@ -97,7 +120,12 @@ def build_rows(items: Iterable[dict], df, today: date) -> list[dict]:
             row["leads"] = (row["leads"] or 0) + int(num.get("leads") or 0)
             row["ftd"] = (row["ftd"] or 0) + int(num.get("deposits") or 0)
             row["currency"] = CURRENCY
-    return [{k: r[k] for k in ALLOWED_FIELDS} for r in rows.values()]
+    out = []
+    for k, row in rows.items():
+        num = None if row["spend"] is None else {"spend": row["spend"]}
+        row["state"], row["state_reason"] = _day_state(src[k], num, date.fromisoformat(row["day"]))
+        out.append({f: row[f] for f in ALLOWED_FIELDS})
+    return out
 
 
 # -- файл «уже отправлено» ----------------------------------------------------------
@@ -105,12 +133,16 @@ def build_rows(items: Iterable[dict], df, today: date) -> list[dict]:
 def _load_sent(email: str, days: set[str]) -> dict:
     data = ua._load_json(ua._local(SENT_FILE))
     if data.get("email") != email:
-        return {"email": email, "sent": {}, "skip": []}
-    keep = lambda k: k.rsplit("|", 1)[-1] in days  # noqa: E731
+        return {"email": email, "sent": {}, "skip": [], "inactive": {}}
+    keep = lambda k: isinstance(k, str) and k.rsplit("|", 1)[-1] in days  # noqa: E731
     sent = data.get("sent") if isinstance(data.get("sent"), dict) else {}
     skip = data.get("skip") if isinstance(data.get("skip"), list) else []
-    return {"email": email, "sent": {k: v for k, v in sent.items() if keep(k)},
-            "skip": [k for k in skip if isinstance(k, str) and keep(k)]}
+    inactive = data.get("inactive") if isinstance(data.get("inactive"), dict) else {}
+    return {"email": email, "sent": {k: v for k, v in sent.items() if keep(k) and isinstance(v, dict)},
+            "skip": [k for k in skip if keep(k)],
+            # Не назначен на хабе по последнему списку: ключ -> ETag синхронизации, при котором это узнали.
+            # Новая синхронизация (другой ETag) снимает пропуск: аккаунт могли назначить днём.
+            "inactive": {k: v for k, v in inactive.items() if keep(k)}}
 
 
 def _save_sent(state: dict) -> None:
@@ -121,15 +153,28 @@ def _save_sent(state: dict) -> None:
 
 # -- отправка ----------------------------------------------------------------------
 
+def _refused(status) -> None:
+    if status in (401, 403):
+        log.warning("Account snapshots: the hub refused your sign-in (status %s); sign in to the hub again.", status)
+    else:
+        log.warning("Account snapshots were not accepted (hub status %s); will retry on the next Home build.", status)
+
+
 def _active_names(http, key: str) -> set[str] | None:
     """Ключи имён, активно назначенных юзеру на хабе; None — хаб не ответил."""
     status, _h, data = ua._get_my_accounts(http, key, "")
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
-        log.info("Account snapshots: hub did not return your accounts (status %s); will retry on the next Home build.",
-                 status)
+        _refused(status)
         return None
     return {str(a.get("account_name") or "").casefold() for a in data["accounts"]
             if isinstance(a, dict) and not a.get("removed_at")}
+
+
+def _keep_numbers(row: dict, old: dict | None) -> dict:
+    """Нет чисел за день сейчас, а раньше они ушли — оставить отправленные: пустое не затирает хаб."""
+    if row["spend"] is None and old and old.get("spend") is not None:
+        return {**row, **{k: old.get(k) for k in ("spend", "leads", "ftd", "currency")}}
+    return row
 
 
 def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict:
@@ -142,24 +187,28 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
     days = {today.isoformat(), (today - timedelta(days=1)).isoformat()}
     state = _load_sent(ua._email_of(key), days)
     synced = ua.load_state()
+    etag = synced["etag"]
     # Сначала дёшево, по файлу синхронизации: аккаунты, добавленные только на этой машине, не идут дальше.
     known = {n.casefold() for n in synced["names"]} - {n.casefold() for n in synced["sync_hidden"]}
-    skip = set(state["skip"])
-    rows = [r for r in build_rows([i for i in items if i["account"].casefold() in known], df, today)
-            if _key(r["account_name"], r["day"]) not in skip
-            and state["sent"].get(_key(r["account_name"], r["day"])) != r]
+    skip = set(state["skip"]) | {k for k, v in state["inactive"].items() if v == etag}
+    rows = []
+    for r in build_rows([i for i in items if i["account"].casefold() in known], df, today):
+        k = _key(r["account_name"], r["day"])
+        r = _keep_numbers(r, state["sent"].get(k))
+        if k not in skip and state["sent"].get(k) != r:
+            rows.append(r)
     if not rows:
         return {"status": "unchanged"}
+    written = not_yours = invalid = 0
     try:
         active = _active_names(http, key)
         if active is None:
             return {"status": "failed"}
-        # Снятые на хабе (в файле синхронизации их имя остаётся) за этот день больше не проверяем.
+        # Снятые на хабе (в файле синхронизации их имя остаётся) до следующей синхронизации не проверяем.
         for r in rows:
             if r["account_name"].casefold() not in active:
-                state["skip"].append(_key(r["account_name"], r["day"]))
+                state["inactive"][_key(r["account_name"], r["day"])] = etag
         rows = [r for r in rows if r["account_name"].casefold() in active]
-        written = not_yours = invalid = 0
         for i in range(0, len(rows), MAX_ROWS):
             chunk = rows[i:i + MAX_ROWS]
             status, _h, data = http("POST", ua.hub_url() + "/v1/my-snapshots",
@@ -167,10 +216,9 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
                                      "User-Agent": "acl-dashboard"},
                                     json.dumps({"rows": chunk}).encode("utf-8"))
             if status != 200 or not isinstance(data, dict):
-                log.info("Account snapshots were not accepted (hub status %s); will retry on the next Home build.",
-                         status)
-                _save_sent(state)
+                _refused(status)
                 return {"status": "failed", "written": written}
+            # Хаб называет пропущенную строку только по имени: оба дня аккаунта получают одну причину.
             reasons = {}
             for s in data.get("skipped") or []:
                 if isinstance(s, dict) and isinstance(s.get("account_name"), str):
@@ -186,18 +234,30 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
                     # Записанная и отвергнутая как invalid — до изменения значений не повторяем.
                     state["sent"][k] = r
                     invalid += why == "invalid"
-            written += int(data.get("written") or 0)
-        _save_sent(state)
-        if not_yours:
-            log.info("Account snapshots: %d row(s) not_yours (not assigned to you on the hub); not retried today.",
-                     not_yours)
-        if invalid:
-            log.info("Account snapshots: %d row(s) rejected by the hub as invalid.", invalid)
-        return {"status": "sent", "written": written, "not_yours": not_yours, "invalid": invalid}
-    except Exception as exc:  # noqa: BLE001 - нет сети или хаб лежит: Home не страдает
+            got = data.get("written")
+            got = got if isinstance(got, int) and not isinstance(got, bool) else -1
+            if got != len(chunk) - sum(1 for r in chunk if r["account_name"].casefold() in reasons):
+                log.warning("Account snapshots: the hub wrote %s of %d row(s) with %d skipped.",
+                            data.get("written"), len(chunk), len(data.get("skipped") or []))
+            written += max(got, 0)
+    except OSError as exc:  # нет сети, хаб лежит, тайм-аут: Home не страдает, изменения уйдут позже
         log.info("Account snapshots: hub is unreachable (%s); will retry on the next Home build.",
                  type(exc).__name__)
-        return {"status": "failed"}
+        return {"status": "failed", "written": written}
+    finally:
+        # И при обрыве посередине: принятые чанки и пропуски не отправляются повторно.
+        _save_sent(state)
+    if not_yours:
+        log.info("Account snapshots: %d row(s) not_yours (not assigned to you on the hub); not retried today.",
+                 not_yours)
+    if invalid:
+        log.warning("Account snapshots: %d row(s) rejected by the hub as invalid.", invalid)
+    return {"status": "sent", "written": written, "not_yours": not_yours, "invalid": invalid}
+
+
+_started: list[float] = [0.0]
+#: Отправка дольше этого — подозрение на зависший запрос; новые сборки Home тем временем её пропускают.
+STUCK_S = 600
 
 
 def _run(items: list[dict], df) -> None:
@@ -215,8 +275,12 @@ def schedule(view: dict, df) -> bool:
         if not ua.load_key():
             return False
         if not _run_lock.acquire(blocking=False):
+            if time.monotonic() - _started[0] > STUCK_S:
+                log.warning("Account snapshots: the previous send has run for more than %d s; skipping this one.",
+                            STUCK_S)
             return False
         try:
+            _started[0] = time.monotonic()
             items = items_from_view(view)
             threading.Thread(target=_run, args=(items, df), name="acl-account-snapshots", daemon=True).start()
         except Exception:
