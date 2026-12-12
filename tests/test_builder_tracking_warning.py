@@ -45,7 +45,7 @@ def test_the_three_cases_are_told_apart():
 def test_an_unsaved_link_is_the_most_deceptive_case():
     """Форма определяет текущую сборку; Save нужен для следующих."""
     js = _js()
-    block = js[js.index("typed !== saved"): js.index("link_status === 'jira'")]
+    block = js[js.index("typed !== saved"): js.index("status === 'jira'")]
     assert "This build will use" in block
     assert "+ typed" in block
 
