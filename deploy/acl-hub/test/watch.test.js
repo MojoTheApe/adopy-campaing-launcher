@@ -46,11 +46,11 @@ async function company() {
 const watchRows = (env, lead) => env.DB.prepare(
   "SELECT * FROM lead_watch WHERE lead_email = ? ORDER BY buyer_email").bind(lead).all().then((r) => r.results);
 
-test("migration 0010 adds lead_watch on top of 0001-0009 and roles include team_lead", async () => {
+test("migration 0011 adds lead_watch on top of 0001-0010 and roles include team_lead", async () => {
   const db = new FakeD1();
   const dir = fileURLToPath(MIGRATIONS);
-  for (const n of readdirSync(dir).filter((f) => /^000\d_/.test(f)).sort()) db.raw.exec(readFileSync(dir + n, "utf8"));
-  db.raw.exec(readFileSync(dir + "0010_lead_watch.sql", "utf8"));
+  for (const n of readdirSync(dir).filter((f) => /^00(0\d|10)_.*\.sql$/.test(f)).sort()) db.raw.exec(readFileSync(dir + n, "utf8"));
+  db.raw.exec(readFileSync(dir + "0011_lead_watch.sql", "utf8"));
   const cols = (await db.prepare("PRAGMA table_info(lead_watch)").all()).results.map((c) => c.name);
   assert.deepEqual(cols, ["lead_email", "buyer_email", "added_by", "added_at", "removed_at"]);
   const pk = (await db.prepare("PRAGMA table_info(lead_watch)").all()).results.filter((c) => c.pk).map((c) => c.name);
@@ -382,7 +382,7 @@ test("admin sees and clears a demoted lead's list; adding to it is refused", asy
 
 test("a D1 failure on lead routes is a logged JSON 503, not 400 or a thrown error", async () => {
   const { env, keys } = await company();
-  await env.DB.exec("DROP TABLE lead_watch");                // как будто Worker выкатили раньше миграции 0010
+  await env.DB.exec("DROP TABLE lead_watch");                // как будто Worker выкатили раньше миграции 0011
   const logged = []; const realErr = console.error;
   console.error = (...a) => logged.push(a.join(" "));
   try {
