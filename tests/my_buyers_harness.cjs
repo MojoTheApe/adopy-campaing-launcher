@@ -8,7 +8,8 @@ const mk = (id, extra) => (els[id] = Object.assign({ id, innerHTML: '', textCont
   open: false, parentNode: { removeChild: (el) => { delete els[el.id]; } } }, extra));
 mk('mb-root'); mk('mb-body'); mk('mb-msg'); mk('mb-title'); mk('mb-note');
 const listeners = {};
-let state = null, calls = [], saved = null;
+let state = null, calls = [], saved = null, savedStatus = 200;
+const store = {};
 const company = [
   { email: 'anna@example.com', name: 'Anna Buyer' },
   { email: 'vika@example.com', name: 'Vika Buyer' },
@@ -16,6 +17,8 @@ const company = [
 ];
 const ctx = {
   JSON, Promise, setTimeout, Object, String, Array,
+  localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; } },
   CustomEvent: function (name, init) { this.type = name; this.detail = init && init.detail; },
   document: {
     body: null, activeElement: null, visibilityState: 'visible',
@@ -26,7 +29,7 @@ const ctx = {
   fetch: async (url, opt) => {
     calls.push([opt.method, url, opt.body ? JSON.parse(opt.body) : null]);
     if (url === '/api/my-buyers/state') return { status: state.status || 200, json: async () => state.body };
-    if (url === '/api/my-buyers/watch') return { status: 200, json: async () => saved };
+    if (url === '/api/my-buyers/watch') return { status: savedStatus, json: async () => saved };
     throw new Error('unexpected ' + url);
   },
 };
@@ -103,19 +106,77 @@ const saveBtn = () => Object.assign({}, inRoot, { closest: (sel) => (sel === '#m
   assert.match(html, /data-mb-email="gena@example.com"[\s\S]*?No such person in the hub\./, 'error on its row');
   assert.match(html, /data-mb-pick="gena@example.com" checked/, 'the refused tick stays visible');
   assert.match(html, /data-mb-pick="vika@example.com" checked/, 'the saved row is saved');
-  assert.match(els['mb-msg'].textContent, /1 not saved/);
+  assert.equal(els['mb-msg'].textContent, 'Saved. Not saved: gena@example.com (see the row).');
   assert.equal(fired.length, 1, 'acl:watch-changed once');
 
-  // 6. a stale list elsewhere (403 not_on_your_list) → exactly one re-read, even if reported twice at once
+  // 6. a stale list elsewhere (403 not_on_your_list) → one re-read
+  calls = [];
+  ctx.document.dispatchEvent(new ctx.CustomEvent('acl:not-on-your-list'));
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(calls.map((c) => c[1]), ['/api/my-buyers/state'], 'one event, one read');
+  //    reported three times during one read → that read plus exactly one follow-up, so a change made meanwhile shows
   calls = [];
   ctx.document.dispatchEvent(new ctx.CustomEvent('acl:not-on-your-list'));
   ctx.document.dispatchEvent(new ctx.CustomEvent('acl:not-on-your-list'));
-  for (let i = 0; i < 4; i++) await tick();
-  assert.deepEqual(calls.map((c) => c[1]), ['/api/my-buyers/state']);
+  ctx.document.dispatchEvent(new ctx.CustomEvent('acl:not-on-your-list'));
+  for (let i = 0; i < 10; i++) await tick();
+  assert.deepEqual(calls.map((c) => c[1]), ['/api/my-buyers/state', '/api/my-buyers/state']);
 
-  // 7. a buyer: 403 → the block is removed
+  // 7. a save that fails keeps the ticks and says so; a double click sends once
+  ev('change', checkbox('gena@example.com', false));      // clear the refused tick from step 5
+  ev('change', checkbox('anna@example.com', false));
+  assert.match(els['mb-body'].innerHTML, /id="mb-save">Save \(1\)</);
+  calls = []; savedStatus = 502; saved = { ok: false, error: 'The hub did not save it (status 503). Nothing changed; try again.' };
+  ev('click', saveBtn()); ev('click', saveBtn());
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(calls.map((c) => c[1]), ['/api/my-buyers/watch'], 'one POST for a double click, no re-read');
+  assert.match(els['mb-body'].innerHTML, /id="mb-save">Save \(1\)</, 'ticks kept after a failed save');
+  assert.match(els['mb-msg'].textContent, /did not save/); assert.match(els['mb-msg'].className, /bad/);
+  //    403 (list changed on the hub): one re-read, message kept, ticks kept
+  calls = []; savedStatus = 403; saved = { ok: false, error: 'forbidden' };
+  ev('click', saveBtn());
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(calls.map((c) => c[1]), ['/api/my-buyers/watch', '/api/my-buyers/state']);
+  assert.equal(els['mb-msg'].textContent, 'forbidden');
+  assert.match(els['mb-body'].innerHTML, /id="mb-save">Save \(1\)</);
+  //    saved, but the re-read finds the hub down: no plain «Saved.» over the old list
+  savedStatus = 200; saved = { ok: true, added: 0, removed: 1, errors: [] };
+  const goodState = state;
+  state = { body: { ok: false, reason: 'hub_down', message: 'The hub is not answering, so the list is not shown.' } };
+  ev('click', saveBtn());
+  for (let i = 0; i < 8; i++) await tick();
+  assert.match(els['mb-msg'].textContent, /^Saved, but the list could not be read again: The hub is not answering/);
+  assert.match(els['mb-msg'].className, /bad/);
+  assert.equal(els['mb-root'].hidden, false, 'the old list stays on screen');
+
+  // 8. hub down on a later read: old list kept with the reason; the next good read clears the reason
+  await api.reread();
+  assert.match(els['mb-msg'].textContent, /^The hub is not answering/);
+  assert.match(els['mb-body'].innerHTML, /anna@example.com/);
+  state = goodState;
+  await api.reread();
+  assert.equal(els['mb-msg'].textContent, '', 'problem line cleared by fresh data');
+  //    signed out while the page is open: the block stays and says so
+  state = { body: { ok: false, reason: 'signed_out', message: 'This computer is signed out of the hub. Sign in again.' } };
+  await api.reread();
+  assert.equal(els['mb-root'].hidden, false); assert.match(els['mb-msg'].textContent, /signed out/);
+  //    the dashboard itself fails (500 without a reason): said as a dashboard error, not «hub down»
+  state = { status: 500, body: {} };
+  await api.reread();
+  assert.match(els['mb-msg'].textContent, /^Dashboard error/);
+  state = goodState; await api.reread();
+
+  // 9. a list row that is no longer a buyer (not disabled, not manageable): greyed with Remove
+  state = { body: Object.assign({}, goodState.body, { watch: goodState.body.watch.concat(
+    [{ email: 'boss@example.com', name: 'Now Admin', disabled: false, manageable: false }]) }) };
+  await api.reread();
+  assert.match(els['mb-body'].innerHTML, /data-mb-email="boss@example.com"[\s\S]*?no longer a buyer[\s\S]*?data-mb-remove="boss@example.com"/);
+
+  // 10. a buyer: 403 → the block is removed and the remembered role is forgotten
+  assert.equal(store['acl.mybuyers.role'], 'team_lead');
   state = { status: 403, body: { ok: false, role: 'buyer', error: 'forbidden' } };
   await api.reread();
   assert.equal(els['mb-root'], undefined, 'block removed for a buyer');
+  assert.equal(store['acl.mybuyers.role'], undefined);
   console.log('ok');
 })().catch((e) => { console.error(e); process.exit(1); });

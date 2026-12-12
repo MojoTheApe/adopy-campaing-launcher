@@ -23,6 +23,9 @@
     search: '',
     busy: false,
     open: false,
+    current: null,     // the running read (a promise); a trigger during it asks for one more read
+    again: false,
+    loaded: false,     // a read has run in this page
     msg: '', bad: false
   };
 
@@ -147,8 +150,9 @@
     catch (e) { S.busy = false; draw(); msg('Could not reach this dashboard. Nothing was saved.', true); return; }
     S.busy = false;
     if (!res.data.ok) {
-      draw(); msg(res.data.error || 'Not saved.', true);
+      // the user's ticks stay: nothing was saved
       if (res.status === 403) await load();
+      draw(); msg(res.data.error || 'Not saved.', true);
       return;
     }
     S.rowErr = {};
@@ -159,8 +163,10 @@
     Object.keys(S.picked).forEach(function (e) { if (S.rowErr[e.toLowerCase()]) keep[e] = S.picked[e]; });
     S.picked = keep;
     if (res.data.added || res.data.removed) fire('acl:watch-changed', { lead_email: (S.data || {}).me || '' });
-    await load();
-    msg(failed.length ? 'Saved. ' + failed.length + ' not saved: see the row.' : 'Saved.', !!failed.length);
+    if (failed.length) S.search = '';                 // a refused row must be on screen, not filtered away
+    var fresh = await load();
+    if (!fresh) { msg('Saved, but the list could not be read again: ' + (S.msg || 'the hub did not answer.'), true); return; }
+    msg(failed.length ? 'Saved. Not saved: ' + failed.join(', ') + ' (see the row).' : 'Saved.', !!failed.length);
   }
 
   /* --- admin --- */
@@ -234,16 +240,17 @@
     catch (e) { S.busy = false; S.rowErr[lead.toLowerCase()] = 'Could not reach this dashboard. Nothing changed.'; draw(); msg(''); return; }
     S.busy = false;
     if (!res.data.ok) {
+      if (res.status === 403) await load();
       S.rowErr[lead.toLowerCase()] = res.data.error || 'Not saved.';
       draw(); msg('');
-      if (res.status === 403) await load();
       return;
     }
     var errs = (res.data.errors || []).map(function (e) { return (e.email ? e.email + ': ' : '') + (e.message || e.error); });
     if (errs.length) S.rowErr[lead.toLowerCase()] = errs.join(' ');
     S.adding = '';
     if (res.data.added || res.data.removed) fire('acl:watch-changed', { lead_email: lead });
-    await load();
+    var fresh = await load();
+    if (!fresh) { msg('Saved, but the list could not be read again: ' + (S.msg || 'the hub did not answer.'), true); return; }
     msg(errs.length ? '' : 'Saved.');
   }
 
@@ -255,13 +262,14 @@
     catch (e) { res = { status: 0, data: { ok: false, error: 'Could not reach this dashboard. Nothing changed.' } }; }
     S.busy = false;
     if (!res.data.ok) {
+      if (res.status === 403) await load();
       S.rowErr[email.toLowerCase()] = res.data.error || 'Role not changed.';
       draw(); msg('');             // the select goes back to the role the hub still has
-      if (res.status === 403) await load();
       return;
     }
     fire('acl:watch-changed', { lead_email: email });
-    await load();
+    var fresh = await load();
+    if (!fresh) { msg('Saved, but the list could not be read again: ' + (S.msg || 'the hub did not answer.'), true); return; }
     msg('Saved.');
   }
 
@@ -287,26 +295,61 @@
     msg(S.msg, S.bad);
   }
 
-  async function load() {
-    if (S.reading) return;
-    S.reading = true;
+  /* The last role this computer saw, so that a lead or admin whose first read finds the hub down still sees why the
+     list is missing. A buyer never gets the block, so nothing is shown to them. */
+  function lastRole(v) {
     try {
-      var res;
-      try { res = await call('GET', '/api/my-buyers/state'); }
-      catch (e) { res = { status: 0, data: { ok: false, reason: 'hub_down', message: 'Could not reach this dashboard.' } }; }
-      var d = res.data || {};
-      if (res.status === 403 || d.role === 'buyer') {
-        S.data = null;
-        var root = $('mb-root'); if (root && root.parentNode) root.parentNode.removeChild(root);
-        return;
-      }
-      if (d.ok) { S.data = d; draw(); return; }
-      if (d.reason === 'signed_out') { S.data = null; draw(); return; }
-      // hub down: keep what was shown (if anything) and say why it is not fresh
-      if (S.data) { draw(); msg(d.message || 'The hub is not answering.', true); }
-    } finally {
-      S.reading = false;
+      if (v === undefined) return window.localStorage.getItem('acl.mybuyers.role') || '';
+      if (v) window.localStorage.setItem('acl.mybuyers.role', v); else window.localStorage.removeItem('acl.mybuyers.role');
+    } catch (e) { /* storage off */ }
+    return '';
+  }
+  function problem(text) {
+    // keep what was shown (if anything) and say why it is not fresh
+    if (S.data) { draw(); msg(text, true); return; }
+    var r = lastRole();
+    if (r !== 'team_lead' && r !== 'admin') return;       // nothing known: stay hidden
+    var root = $('mb-root'), body = $('mb-body');
+    if (!root || !body) return;
+    root.__mbDrawn = true; root.hidden = false;
+    body.innerHTML = ''; msg(text, true);
+  }
+  /* One read. true when the list on screen is now fresh. */
+  async function readOnce() {
+    var res;
+    try { res = await call('GET', '/api/my-buyers/state'); }
+    catch (e) { res = { status: 0, data: { ok: false, reason: 'dashboard', message: 'Could not reach this dashboard.' } }; }
+    var d = res.data || {};
+    S.loaded = true;
+    if (res.status === 403 || d.role === 'buyer') {
+      S.data = null; lastRole('');
+      var root = $('mb-root'); if (root && root.parentNode) root.parentNode.removeChild(root);
+      return false;
     }
+    if (d.ok) {
+      S.data = d; lastRole(d.role);
+      if (S.bad) { S.msg = ''; S.bad = false; }        // an old problem line goes with fresh data
+      draw();
+      return true;
+    }
+    if (d.reason === 'signed_out' && !d.message) { S.data = null; draw(); return false; }   // never signed in here
+    if (!d.reason && res.status >= 500) { problem('Dashboard error: the list could not be read (status ' + res.status + ').'); return false; }
+    problem(d.message || 'The hub is not answering.');
+    return false;
+  }
+  /* Reads are coalesced: a trigger while a read runs asks for exactly one more read after it, so a change made
+     meanwhile is not missed; any number of triggers during one read give one follow-up, not one each. */
+  function load() {
+    if (S.current) { S.again = true; return S.current; }
+    S.reading = true;
+    S.current = (async function () {
+      var fresh = false;
+      try {
+        do { S.again = false; fresh = await readOnce(); } while (S.again);
+      } finally { S.current = null; S.reading = false; }
+      return fresh;
+    })();
+    return S.current;
   }
 
   function onClick(ev) {
@@ -359,7 +402,7 @@
   if (typeof MutationObserver === 'function' && document.body) {
     new MutationObserver(function () {
       var root = $('mb-root');
-      if (root && !root.__mbDrawn) draw();
+      if (root && !root.__mbDrawn) { if (S.loaded) draw(); else load(); }   // first shown after a comparison
     }).observe(document.body, { childList: true, subtree: true });
   }
 

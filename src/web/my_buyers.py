@@ -16,6 +16,7 @@ elsewhere): there are no timers here.
 from __future__ import annotations
 
 import hashlib
+from http.client import HTTPException
 import json
 import logging
 import threading
@@ -28,6 +29,8 @@ log = logging.getLogger(__name__)
 LIST_MAX_ROWS = 500          # the hub's WATCH_MAX_ROWS
 EDITABLE_ROLES = ("team_lead", "buyer")
 HUB_DOWN = "The hub is not answering, so the list is not shown. It loads again when the page opens or the tab comes back."
+HUB_OLD = "The hub does not have this list yet (it needs an update). Nothing here can change until then."
+SIGNED_OUT = "This computer is signed out of the hub. Sign in again to see and change the list."
 
 #: Hub per-row codes (watch.js writeList) → the line shown on that row.
 ROW_ERRORS = {
@@ -73,10 +76,12 @@ def _call(http, method: str, path: str, key: str, body: "dict | None" = None) ->
     if body is not None:
         headers["Content-Type"] = "application/json"
         raw = json.dumps(body).encode("utf-8")
+    url = user_accounts.hub_url() + path      # a broken hub address is a bug to see, not «hub down»
     try:
-        status, _h, data = http(method, user_accounts.hub_url() + path, headers, raw)
-    except Exception as exc:  # noqa: BLE001 - no network, DNS, timeout
-        log.warning("My buyers: hub did not answer %s %s (%s).", method, path.split("?")[0], type(exc).__name__)
+        status, _h, data = http(method, url, headers, raw)
+    except (OSError, HTTPException) as exc:   # no network, DNS, timeout, connection reset
+        # str(exc) carries the reason (URLError, timeout); the key is only in a header, never in it.
+        log.warning("My buyers: hub did not answer %s %s: %s", method, path.split("?")[0], exc)
         return 0, None
     if status >= 500 or status in (0, 404, 405):
         log.warning("My buyers: hub answered %s to %s %s.", status, method, path.split("?")[0])
@@ -93,15 +98,28 @@ def _watch_rows(data: "dict | None") -> list[dict]:
              "manageable": bool(r.get("manageable", True))} for r in rows if isinstance(r, dict) and r.get("email")]
 
 
+def _int(value) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _down(status: int) -> tuple[int, dict]:
+    if status in (404, 405):
+        return 200, {"ok": False, "reason": "hub_old", "status": status, "message": HUB_OLD}
     return 200, {"ok": False, "reason": "hub_down", "status": status, "message": HUB_DOWN}
+
+
+def _signed_out() -> tuple[int, dict]:
+    return 200, {"ok": False, "reason": "signed_out", "message": SIGNED_OUT}
 
 
 def _probe(http, key: str) -> tuple[str, "tuple[int, dict] | None", dict]:
     """(role, early answer or None, data). Reads company-buyers and, for a lead or admin, my-watch."""
     status, company = _call(http, "GET", "/v1/company-buyers", key)
     if status == 401:
-        return "", (200, {"ok": False, "reason": "signed_out"}), {}
+        return "", _signed_out(), {}
     if status == 403:
         _remember(key, "buyer")
         return "buyer", (403, {"ok": False, "role": "buyer", "error": "forbidden"}), {}
@@ -115,7 +133,7 @@ def _probe(http, key: str) -> tuple[str, "tuple[int, dict] | None", dict]:
         _remember(key, "admin")
         return "admin", None, {"company": company}
     if status == 401:
-        return "", (200, {"ok": False, "reason": "signed_out"}), {}
+        return "", _signed_out(), {}
     return "", _down(status), {}
 
 
@@ -124,6 +142,8 @@ def _admin_state(http, key: str) -> tuple[int, dict]:
     if status == 403:
         forget_role()
         return 403, {"ok": False, "error": "forbidden"}
+    if status == 401:
+        return _signed_out()
     if status != 200 or data is None:
         return _down(status)
     users = [u for u in data.get("users") or [] if isinstance(u, dict) and u.get("email")]
@@ -133,7 +153,7 @@ def _admin_state(http, key: str) -> tuple[int, dict]:
         if u.get("disabled"):
             continue
         people.append({"email": str(u["email"]), "name": _name(u), "role": str(u.get("role") or ""),
-                       "accounts": int(u.get("active_accounts") or 0), "watch": None, "watch_error": "",
+                       "accounts": _int(u.get("active_accounts")), "watch": None, "watch_error": "",
                        "watched_by": []})
     by_email = {p["email"]: p for p in people}
     for p in people:
@@ -172,11 +192,18 @@ def read_state(http=None) -> tuple[int, dict]:
     return 200, {"ok": True, "role": "team_lead", "me": me, "company": company, "watch": _watch_rows(data["watch"])}
 
 
-def _role_for_write(http, key: str) -> str:
+def _role_for_write(http, key: str) -> "tuple[str, tuple[int, dict] | None]":
+    """(role, None) or ("", answer) when the hub could not tell: signed out → 401, down → 502 (never «forbidden»)."""
     role = _cached(key)
-    if not role:
-        role, _early, _data = _probe(http, key)
-    return role
+    if role:
+        return role, None
+    role, early, _data = _probe(http, key)
+    if role:
+        return role, None
+    reason = (early or (200, {}))[1].get("reason")
+    if reason == "signed_out":
+        return "", (401, {"ok": False, "error": SIGNED_OUT})
+    return "", (502, {"ok": False, "error": (early or (200, {}))[1].get("message") or HUB_DOWN})
 
 
 def _email_list(value) -> "list[str] | None":
@@ -188,6 +215,8 @@ def _email_list(value) -> "list[str] | None":
 
 
 def _hub_failure(status: int, data: "dict | None") -> tuple[int, dict]:
+    if status == 401:
+        return 401, {"ok": False, "error": SIGNED_OUT}
     if status == 403:
         forget_role()
         return 403, {"ok": False, "error": str((data or {}).get("error") or "forbidden")}
@@ -212,7 +241,9 @@ def write_watch(body, http=None) -> tuple[int, dict]:
     key = user_accounts.load_key()
     if not key:
         return 403, {"ok": False, "error": "not signed in to the hub"}
-    role = _role_for_write(http, key)
+    role, early = _role_for_write(http, key)
+    if early:
+        return early
     lead = str(body.get("lead_email") or "").strip().lower()
     payload = {"add": add, "remove": remove}
     if role == "team_lead":
@@ -244,7 +275,12 @@ def set_role(body, http=None) -> tuple[int, dict]:
     if "@" not in email or role not in EDITABLE_ROLES:
         return 400, {"ok": False, "error": "email and role (team_lead or buyer) required"}
     key = user_accounts.load_key()
-    if not key or _role_for_write(http, key) != "admin":
+    if not key:
+        return 403, {"ok": False, "error": "forbidden"}
+    actor_role, early = _role_for_write(http, key)
+    if early:
+        return early
+    if actor_role != "admin":
         return 403, {"ok": False, "error": "forbidden"}
     status, data = _call(http, "POST", "/api/users/role", key, {"email": email, "role": role})
     if status != 200:

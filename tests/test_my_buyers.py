@@ -649,3 +649,130 @@ def test_home_map_includes_the_block_except_in_a_period_comparison():
     assert plain.index('id="ual-root"') < plain.index('id="mb-root"') < plain.index('id="amap-cm"')
     in_compare = tpl.render(amap=amap, compare=compare, mlx={})
     assert "mb-root" not in in_compare and "my_buyers.js" not in in_compare
+
+
+# -- review fixes: failures said for what they are --------------------------
+
+def _run(coro):
+    """The routes are coroutines; a browser fixture alive in this module owns a loop, so run them in a thread."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(1) as ex:
+        return ex.submit(asyncio.run, coro).result()
+
+
+def test_app_routes_answer_403_to_a_buyer(monkeypatch):
+    from src.web import app as web
+
+    hub = as_user(monkeypatch, "anna@example.com")
+    monkeypatch.setattr(mb, "_transport", lambda: hub)
+
+    class Body:
+        def __init__(self, data):
+            self._d = data
+
+        async def json(self):
+            return self._d
+
+    assert _run(web.api_my_buyers_state()).status_code == 403
+    assert _run(web.api_my_buyers_watch(Body({"add": ["vika@example.com"]}))).status_code == 403
+    assert _run(web.api_my_buyers_role(Body({"email": "vika@example.com", "role": "team_lead"}))).status_code == 403
+    assert hub.posts() == []
+
+
+@pytest.mark.parametrize("write", ["watch", "role"])
+def test_write_with_no_cached_role_and_hub_down_is_not_forbidden(monkeypatch, write):
+    hub = as_user(monkeypatch, "admin@example.com")
+    hub.down = True                                      # dashboard restarted, hub unreachable
+    if write == "watch":
+        status, data = mb.write_watch({"lead_email": "lead1@example.com", "add": ["gena@example.com"]}, http=hub)
+    else:
+        status, data = mb.set_role({"email": "anna@example.com", "role": "team_lead"}, http=hub)
+    assert status == 502 and data["ok"] is False and "not answering" in data["error"]
+    assert "forbidden" not in data["error"]
+
+
+def test_signed_out_key_on_writes_and_admin_read(monkeypatch):
+    hub = as_user(monkeypatch, "admin@example.com")
+    mb.read_state(http=hub)
+    hub.me = "other@example.com"                         # the hub no longer accepts this key
+    status, data = mb.write_watch({"lead_email": "lead1@example.com", "add": ["gena@example.com"]}, http=hub)
+    assert status == 401 and "signed out" in data["error"]
+    mb.forget_role()
+    status, data = mb.set_role({"email": "anna@example.com", "role": "team_lead"}, http=hub)
+    assert status == 401 and "signed out" in data["error"]
+    # admin read: /api/users answers 401 after the probe passed
+    hub2 = as_user(monkeypatch, "admin@example.com")
+    real = hub2.__call__
+    monkeypatch.setattr(mb, "_transport", lambda: (lambda m, u, h, b: (401, {}, None) if "/api/users" in u
+                                                   else real(m, u, h, b)))
+    mb.forget_role()
+    status, data = mb.read_state()
+    assert (status, data["reason"]) == (200, "signed_out") and "Sign in again" in data["message"]
+
+
+@pytest.mark.parametrize("hub_status,expect", [(500, (200, "hub_down")), (403, (403, None))])
+def test_admin_users_read_failures(monkeypatch, hub_status, expect):
+    hub = as_user(monkeypatch, "admin@example.com")
+    hub.status["GET /api/users"] = hub_status
+    status, data = mb.read_state(http=hub)
+    assert status == expect[0]
+    if expect[1]:
+        assert data["reason"] == expect[1] and data["message"]
+    else:
+        assert data["ok"] is False and mb._cached(key_for("admin@example.com")) == ""     # role dropped
+
+
+def test_hub_without_the_watch_route_is_named(monkeypatch):
+    hub = as_user(monkeypatch, "lead1@example.com")
+    hub.status["GET /v1/my-watch"] = 404
+    status, data = mb.read_state(http=hub)
+    assert (status, data["reason"]) == (200, "hub_old") and "update" in data["message"]
+
+
+def test_odd_account_count_does_not_break_the_table(monkeypatch):
+    hub = as_user(monkeypatch, "admin@example.com")
+    hub.users["anna@example.com"]["accounts"] = "many"
+    status, data = mb.read_state(http=hub)
+    assert status == 200 and {p["email"]: p["accounts"] for p in data["people"]}["anna@example.com"] == 0
+
+
+def test_lead_email_is_url_encoded(monkeypatch):
+    hub = as_user(monkeypatch, "admin@example.com")
+    hub.users["a&b#c@example.com"] = {"name": "Odd Lead", "role": "team_lead", "disabled": 0, "accounts": 0}
+    mb.read_state(http=hub)
+    assert any(c[1] == "/api/watch" and c[2].get("lead_email") == ["a&b#c@example.com"] for c in hub.calls)
+    status, _ = mb.write_watch({"lead_email": "a&b#c@example.com", "add": ["anna@example.com"]}, http=hub)
+    assert status == 200 and "anna@example.com" in hub.watch["a&b#c@example.com"]
+
+
+def test_a_broken_hub_address_is_not_called_hub_down(monkeypatch):
+    hub = as_user(monkeypatch, "lead1@example.com")
+
+    def broken():
+        raise RuntimeError("hub address setting is broken")
+
+    monkeypatch.setattr(mb.user_accounts, "hub_url", broken)
+    with pytest.raises(RuntimeError):
+        mb.read_state(http=hub)
+
+
+def test_browser_first_load_hub_down_shows_why_for_a_known_lead(browser, monkeypatch):
+    from playwright.sync_api import expect
+
+    hub = as_user(monkeypatch, "lead1@example.com")
+    ctx, p, errors, _seen = _open(browser, hub)
+    try:
+        expect(p.locator("#mb-root")).to_be_visible()             # a good read: this computer saw a lead
+        hub.down = True
+        p.reload()
+        expect(p.locator("#mb-root")).to_be_visible()
+        expect(p.locator("#mb-msg")).to_contain_text("The hub is not answering")
+        # a computer that never saw a lead or admin keeps the block hidden
+        p.evaluate("localStorage.clear()")
+        p.reload()
+        expect(p.locator("#mb-root")).to_be_hidden()
+        assert not errors, errors
+    finally:
+        ctx.close()
