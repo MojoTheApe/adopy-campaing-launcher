@@ -1,5 +1,115 @@
 # System history
 
+## ACL-3247 — Hub: atomic account transfer and no double assignment — 2026-12-12
+
+New `POST /api/assignments/transfer {account_name, from_email, to_email}` for admins and team
+leads (a lead needs both buyers on his list). One D1 batch copies the row to the new buyer and
+soft-removes it at the old one, both only while the account is still active there. If another
+transfer was faster, nothing is written and the reply is `409 moved` with the current holder.
+`POST /api/assignments` now refuses an account that is active at another user, for admins too:
+`409 taken`, with the holder's name only when the caller may manage that buyer.
+Not deployed: hub deploy is an owner step.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2247).
+
+## ACL-3218 — Review browser tests wait for the job instead of sleeping — 2026-12-11
+
+Six ACL-2353 review browser tests slept a fixed time after Confirm or Retry and then
+checked the posted job, but the job is posted only after the window closes (after the
+connection preparation), so a slow CI runner could see no job yet. They now wait for
+the job's answer, the fake's state or the queue line it produces; three more tests, the
+review-settle helper and the card-fill helpers (which now wait for the card check) lost
+their fixed sleeps the same way. An edit made right after Confirm is now made while the
+job is provably still waiting. Every fixed test also
+runs on a 4× slowed CPU, and the blocker test has a variant that answers the
+preparation only after the window has closed. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2218).
+
+## ACL-3047 — Two-file pairs publish with a note — 2026-12-11
+
+A main file that is not 1:1 / 4:5, a Stories / Reels file that is not 9:16 / 1:1, or a pair whose size cannot be
+read no longer blocks: the pair publishes and the ad gets a note (Check plan row `vertical_ratio` is a warning).
+With Advantage+ placements, or Manual placements of only one group (only Feed or only Stories / Reels), the file
+that has no placement is dropped with a note on that ad and the ad publishes as a one-file ad; with only Stories /
+Reels placements the Stories / Reels file runs as the only file. An image paired with a video stays an error when
+both files are used. The Check plan page uses the file that is really sent, so the page and server agree.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2047).
+
+## ACL-3162 — BI manager map leaves the repo and the installer — 2026-12-10
+
+The BI manager map (CM code -> name) now lives only in the machine ACL folder. The repo
+keeps a generic `config/bi_cm_map.example.json`, the installer no longer ships the map,
+and a test keeps real maps out of tracked config. Existing installs copy their map once
+from an older version folder, the old checkout file or git history; new computers get it
+from `BI_CM_<code>` rows of the team connection file, which never wipe a good map. A
+missing or broken map works like an empty one, and Connections shows the manager count.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2162).
+
+## ACL-3098 — Web mode, part 1: gateway with Cloudflare Access, one ACL per employee, shared profile slots — 2026-12-10
+
+New `serve_gateway.py` runs Campaign Manager as a web application on one shared PC, behind Cloudflare
+Tunnel and Access. It listens on `127.0.0.1:9400` only and trusts nothing but the signed Access JWT
+(RS256 against the team keys, issuer, audience, expiry and the email domain): no JWT gets 401, a bad one
+403, unavailable keys 503; identity headers are ignored and stripped. ACL Hub verifies the same JWT on
+`POST /v1/session {cf_access_jwt}` and returns the employee's key, so each employee sees only their Hub
+assignments. Every employee gets their own ACL process with its own settings folder
+(`%LOCALAPPDATA%\ACL-Web\users\<hash>`), port and per-start secret; the gateway never uses the owner's
+`%LOCALAPPDATA%\ACL`, 8765 or 9090–9109. One machine-wide coordinator on `127.0.0.1:9450` decides how
+many Multilogin profiles run at once, with a fair queue across employees and a configurable server ceiling;
+a crashed process frees its slots, and the employee processes stop together with the gateway. Finished
+profiles close after 15 idle minutes (windows left for review or with a problem after 60); memory pressure
+closes the coldest finished profile first and never a review, problem or held window. If the coordinator
+cannot start, the gateway does not start either. The gateway logs to `<web-root>\gateway\logs\gateway.log`
+and each employee process to `logs\workspace.log` in its own folder (no tokens in either). Without the web-mode settings the desktop app
+behaves exactly as before. Autostart: `packaging\windows\acl_web_task.ps1`; setup notes in
+`deploy/acl-web/README.md`. Admin routes and the owner rollout are separate tasks (ACL-3183, ACL-3168).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2098).
+
+## ACL-3242 — Hub: team lead role and per-lead buyer lists — 2026-12-12
+
+The hub gets a third role, `team_lead`, and a personal list of watched buyers per lead
+(migration `0011_lead_watch.sql`, soft remove). New endpoints: `/v1/my-watch`,
+`/v1/company-buyers` and the admin `/api/watch?lead_email=`. A lead may read, assign and
+remove accounts only for himself and for active buyers on his list; any other target gets
+`403 not_on_your_list`. One exported check, `canManage`, decides this for every lead-facing
+route. Admins may now set roles too. Not deployed: hub deploy is an owner step.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2242).
+
+## ACL-3209 — CI runs the tests when only the tracker config changes — 2026-12-11
+
+`scripts/acl_ci_scope.py` no longer treats `tracker/config.json` and `tracker/engine.json` as documentation:
+tests read them (repository id, master adoption), so a PR that changes only them runs the full test shards.
+Pure Markdown changes keep the docs-only fast path.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2209).
+
+## ACL-3207 — The LP duplication polling test no longer fails on slow CI runners — 2026-12-11
+
+The once-a-minute polling test of the LP duplication page (and its two sibling clock tests) moved the
+page's fake clock before the page had armed its next status poll. On a slow runner the page armed it a
+moment later, past the moved clock, so the poll came a whole period late and the test failed. The tests now
+wait until the next poll is armed before they move the clock, and the polling test also runs with Chromium
+slowed down 4×, the timing that reproduced the hosted Linux failures. The page itself was right: in real
+time the poll fires on schedule. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2207).
+
+## ACL-3194 — Blobless CI checkouts to cut Actions minutes — 2026-12-11
+
+Every full-history `actions/checkout` in `ci.yml` and `windows-installer.yml` now adds `filter: blob:none`:
+commits and tags stay (flow_version, merge-base, scope diff), old file contents are fetched only when
+read. A clone of the repository drops from about 59 s / 916 MB to 7 s / 26 MB, which saves one to two
+minutes on each of the jobs of every PR run (about 8-13% of the measured 14-day CI minutes). Jobs, check
+names and gates are unchanged; release and delivery workflows are not touched.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2194).
+
+## ACL-3178 — Remove several campaigns and accounts from the Builder at once — 2026-12-10
+
+Tick campaigns in the Builder rail (the same ticks as for publishing) and press «Remove selected (N)». A
+confirmation lists the campaigns by name and skips the cards of an account that is being built now, with the
+reason. When every campaign of an account is ticked, a second question can also remove the account itself from
+this country's Builder; «Hidden in builder: N · show» under the rail brings it back, and linking the account to
+the country again («+ Account», the account map) shows it too. For 10 seconds «Undo» restores everything. The
+account map, the Accounts tab, statistics and Meta are never changed; campaigns already created in Meta stay
+there. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2178).
+
 ## ACL-3205 — Release badge git never asks for a GitHub login — 2026-12-11
 
 Every git call of the dashboard's release badge and Update check now runs with
