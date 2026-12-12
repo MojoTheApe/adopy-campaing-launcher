@@ -354,7 +354,7 @@ CI (`.github/workflows/ci.yml`, ACL-1582) splits the suite by platform:
 
 | Job name (exact) | Runner | Python | Files |
 |---|---|---|---|
-| `linux tests (<py>, <k>)` | ubuntu-latest | 3.11 and 3.13 on pushes and manual runs, 3.13 on most PRs (below); shards k = 1..3 | every `tests/test_*.py` without the `windows_only` marker: `python scripts/acl_test_shard.py --platform linux <k> 3` |
+| `linux tests (<py>, <k>)` | ubuntu-latest | 3.11 and 3.13 on pushes and manual runs, 3.13 on most PRs (below); shards k = 1..6 | every `tests/test_*.py` without the `windows_only` marker: `python scripts/acl_test_shard.py --platform linux <k> 6` |
 | `windows tests (<py>)` | windows-2022; actual Server 2022/build 20348 checked before tests | 3.13 | the complete `windows_only` + Windows smoke selection (`--platform windows 1 1`), after secret scan and startup smoke; checked each-once phases: general files in parallel, then ACL-1309, ACL-2063 and lock stress separately below |
 | `ACL verification` | ubuntu-latest | - | aggregates `scope`, both Linux and Windows test jobs |
 
@@ -374,7 +374,13 @@ that hides the Windows behaviour. `python scripts/acl_test_platform.py report`
 prints the split and every reason. Without `--platform`, `acl_test_shard.py`
 shards all files as before; the shards together are exactly the platform's
 selection (`tests/test_acl_test_shard.py`). The hosted runners of this private
-repository have two CPUs, so xdist alone did not shorten CI.
+repository have two CPUs, so xdist alone did not shorten CI. On them three
+shards took 25-33 minutes against the 32-minute limit, so there are six
+(ACL-3097, about 15-19 minutes each). The count lives in one place,
+`CI_LINUX_SHARDS` in `scripts/acl_ci_reuse.py`; `ci.yml` spells the matrix
+out and `tests/test_ci_layout.py` keeps the two equal.
+The Linux job limit stays 32 minutes; the shard-1 timing quoted with it below
+(20-22 min, longest 29.2) is from the three-shard layout on four CPUs.
 
 The job names are fixed with `name:` because `scripts/acl_ci_reuse.py`
 (`REQUIRED_JOBS`) and the release gate (`scripts/acl_publish_release.py`) look

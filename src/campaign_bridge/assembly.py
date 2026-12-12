@@ -48,7 +48,7 @@ def assemble_from_form_slots(
         for s in slots
     ]
 
-    errors = validate_plan_rows(ref, plan_rows, account_label=account_label)
+    errors = validate_plan_rows(ref, plan_rows, account_label=account_label, country=country)
     if errors:
         return errors, None, None
 
@@ -162,7 +162,7 @@ def assemble_account_upload(
         return None, errors, None, None
 
     ref = load_reference_data(excel_path)
-    errors.extend(validate_plan_rows(ref, plan_rows, account_label=account_label))
+    errors.extend(validate_plan_rows(ref, plan_rows, account_label=account_label, country=country))
     if errors:
         return None, errors, None, None
 
