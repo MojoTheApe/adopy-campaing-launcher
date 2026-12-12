@@ -16,12 +16,14 @@ counts only, never links or account names. A failure here never stops the dashbo
 from __future__ import annotations
 
 import csv
+import json
 import logging
 from datetime import datetime
 from pathlib import Path
 
 from config.paths import get_ad_account_map_path, write_csv_atomic
 from src.keitaro import fb_query as _fq
+from src.meta_campaign_agent.ad_account_map import parse_tracking_links
 
 _log = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +76,13 @@ def repair_account_map(path: Path, now: datetime) -> int:
         return 0
     changed = 0
     for row in rows:
+        # ACL-3225: the per-country links (a JSON object) get the same query; an unreadable cell is left alone
+        links = parse_tracking_links(row.get("tracking_links"))
+        if links:
+            fixed_links = {k: _fq.with_fb_query(v) if v else v for k, v in links.items()}
+            if fixed_links != links:
+                row["tracking_links"] = json.dumps(fixed_links, ensure_ascii=False, sort_keys=True)
+                changed += sum(fixed_links[k] != links[k] for k in links)
         for col in _LINK_COLUMNS:
             value = row.get(col)
             if not isinstance(value, str):
