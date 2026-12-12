@@ -14,7 +14,7 @@ const listeners = {};
 let answer = null;          // function(url, body) -> Promise<object>
 let mapReads = 0;
 const ctx = {
-  JSON, Promise, setTimeout, window: {}, amapPeriod: () => ({}), location: { reload() {} },
+  JSON, Promise, setTimeout, URLSearchParams, window: {}, amapPeriod: () => ({}), location: { reload() {} },
   document: {
     getElementById: id => els[id] || null,
     addEventListener: (t, f) => { listeners[t] = f; },
@@ -137,5 +137,16 @@ const press = (id) => listeners.click({ target: { closest: () => ({ id, disabled
   await ctx.ualShowHubNotes();
   assert(els['ual-msg'].textContent.includes('already at Buyer Two'));
   assert(els['ual-msg'].className.includes('bad'));
+  // 7. a period comparison is view-only: taking the notes is a write, so it is not asked for there
+  let noteAsks = 0;
+  answer = async (url) => { if (url === '/api/user-assign/local-hub-notes') noteAsks += 1; return { ok: true, notes: ['x'] }; };
+  ctx.location.search = '?compare=prev';
+  els['ual-msg'].textContent = '';
+  await ctx.ualShowHubNotes();
+  assert.equal(noteAsks, 0, 'notes taken in a comparison view');
+  assert.equal(els['ual-msg'].textContent, '');
+  ctx.location.search = '';
+  await ctx.ualShowHubNotes();
+  assert.equal(noteAsks, 1, 'ordinary view takes the notes');
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });

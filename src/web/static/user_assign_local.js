@@ -189,8 +189,13 @@
   });
 
   /* ACL-3245: что хаб окончательно ответил на строки, досланные синхронизацией, — один раз, при загрузке блока. */
+  // A period comparison (compare= in the address) is view-only. Taking the notes removes them,
+  // so it is a write: skip it there, as user_accounts_sync.js skips sync. The notes wait for an ordinary load.
+  function readOnlyView() {
+    try { return new URLSearchParams(location.search).has('compare'); } catch (e) { return false; }
+  }
   async function showHubNotes() {
-    if (!$('ual-msg')) return;
+    if (!$('ual-msg') || readOnlyView()) return;
     var d;
     try { d = await post('/api/user-assign/local-hub-notes', {}); } catch (e) { return; }
     if (d && d.ok && (d.notes || []).length) msg(d.notes.join(' '), true);

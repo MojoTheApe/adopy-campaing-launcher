@@ -84,7 +84,7 @@ def env(tmp_path, monkeypatch):
     local.mkdir()
     map_path = local / "map.csv"
     map_path.write_text("account_name,ad_account_id,page_id,multilogin_instance,folder_id,profile_id,country\n"
-                        "Alpha 1,act_11111111111111,77,A,f-1,p-1,Peru\n", encoding="utf-8")
+                        "Alpha 1,act_111111,77,A,f-1,p-1,Peru\n", encoding="utf-8")
     monkeypatch.setattr(paths, "get_local_config_dir", lambda: str(local))
     monkeypatch.setattr(paths, "get_ad_account_map_path", lambda: str(map_path))
     monkeypatch.setattr(paths, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
@@ -134,12 +134,12 @@ def _notes():
 
 def test_add_sends_one_hub_call_with_exactly_the_new_rows_and_writes_them_locally(env):
     hub, local = env
-    status, data = _add("Alpha 1, PE\nGamma 9, PE\nDelta 4, PE, act_44444444444444\nNope, ZZ")
+    status, data = _add("Alpha 1, PE\nGamma 9, PE\nDelta 4, PE, act_444444\nNope, ZZ")
     assert status == 200 and data["ok"]
     assert data["added"] == ["Gamma 9", "Delta 4"]
     assert hub.adds() == [[
         {"account_name": "Gamma 9", "country": "Peru"},
-        {"account_name": "Delta 4", "ad_account_id": "act_44444444444444", "country": "Peru"},
+        {"account_name": "Delta 4", "ad_account_id": "act_444444", "country": "Peru"},
     ]]
     add_call = [c for c in hub.calls if c[1] == "/v1/my-accounts/add"][0]
     assert add_call[0] == "POST" and add_call[3]["Authorization"] == f"Bearer {KEY}"
@@ -480,10 +480,10 @@ def _patch(body):
 
 def test_single_connect_of_a_new_account_sends_the_same_hub_call(env):
     hub, local = env
-    status, data = _patch({"account_name": "Omega 5", "ad_account_id": "act_55555555555555", "country": "PE",
+    status, data = _patch({"account_name": "Omega 5", "ad_account_id": "act_555555", "country": "PE",
                            "profile_id": "p-5"})
     assert status == 200 and data["ok"] and data["hub"] == "sent"
-    assert hub.adds() == [[{"account_name": "Omega 5", "ad_account_id": "act_55555555555555", "country": "PE"}]]
+    assert hub.adds() == [[{"account_name": "Omega 5", "ad_account_id": "act_555555", "country": "PE"}]]
 
 
 def test_editing_an_existing_row_sends_nothing_to_the_hub(env):
