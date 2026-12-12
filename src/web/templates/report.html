@@ -3681,6 +3681,18 @@
       font-size: 12px; line-height: 1.5;
     }
     .cbd-publication-reason { color: var(--muted); }
+    /* ACL-3178: remove ticked campaigns (and whole ticked accounts) from the builder. */
+    .cbd-remove { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); margin: 0 0 var(--space-xs); }
+    .cbd-remove [hidden] { display: none; }
+    .cbd-remove-selected {
+      box-sizing: border-box; min-height: 32px; padding: 4px 12px; max-width: 100%;
+      background: var(--bg-elev); color: var(--danger); border: 1px solid var(--danger);
+      border-radius: 6px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .cbd-remove-selected:disabled { opacity: 0.55; cursor: default; }
+    .cbd-remove-msg { flex-basis: 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
+    .cbd-hidden-note { font-size: 12px; color: var(--muted); }
+    .cbd-hidden-note button { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
     .cbd-root .cbd-foot .cbd-publish-all:disabled {
       background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
       border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
@@ -5612,7 +5624,7 @@ function dashRefreshUpdateCheck() {
     остаются только строки аккаунтов (без форм); тело приходит с /builder-panel
     и ставится на место, а черновики в cbKeep при этом никуда не уходят. -#}
 {%- set lazy_here = (lazy_builders | default(false)) and (cid not in (eager_builder_ids | default([]))) and not ((upload_errors | default({})).get(c.country)) -%}
-<details class="manage-builder" id="manage-builder-{{ cid }}"{% if lazy_here and has_open %} data-lazy-builder="{{ cid }}"{% endif %}>
+<details class="manage-builder" id="manage-builder-{{ cid }}" data-country-name="{{ c.country }}"{% if lazy_here and has_open %} data-lazy-builder="{{ cid }}"{% endif %}>
   {#- Билдер — не панель, а страница: свои слоты, аккордеон аккаунтов,
       предпросмотр и публикация. Свёрнут, иначе у Manage не видно дна;
       раскрытое состояние запоминается, как у стран на карте. -#}
@@ -9777,6 +9789,37 @@ window.cbMetaCaps = (function () {
  * подключения. Страница знает, какие аккаунты к какой стране привязаны,
  * — её и спрашиваем.
  */
+/* ACL-3178: «hidden in builder» на сервере — отдельно от дерева: дерево само на сервер не ходит
+   (test_the_builder_tree), оно зовёт этот модуль, как amapSend для «+ Country». */
+window.cbBuilderHidden = (function () {
+  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
+  function within(url, opts, ms) {
+    var ctl = ms && typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+    return fetch(url, Object.assign({}, opts || {}, ctl ? { signal: ctl.signal } : {})).then(function (r) {
+      clearTimeout(timer);
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
+        return d;
+      });
+    }, function (err) {
+      clearTimeout(timer);
+      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
+    });
+  }
+  return {
+    list: function (country) {
+      return within('/api/builder-hidden?country=' + encodeURIComponent(country));
+    },
+    send: function (action, country, accounts, ms) {
+      return within('/api/builder-hidden', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: action, country: country, accounts: accounts })
+      }, ms);
+    }
+  };
+})();
+
 window.cbTree = (function () {
   var OPEN_KEY = 'acl.builder.open-campaign';
 
@@ -10107,6 +10150,7 @@ window.cbTree = (function () {
     if (planBtn) { planBtn.textContent = planLabel(t); planBtn.disabled = !!window.CB_PLAN_STARTED; }
     refreshAccountStates();
     refreshAudit();
+    refreshRemove();
   }
 
   /* Значок аккаунта (идёт ли сборка, настроен ли) обновляется на месте, как и
@@ -10160,6 +10204,425 @@ window.cbTree = (function () {
     out.all = t.every;
     return out;
   }
+
+  /* ── ACL-3178: «Remove selected (N)» — убрать отмеченное из билдера ─────
+     Те же галочки, что у публикации: отмеченные карточки уходят из билдера
+     тем же путём, что «×» (cbRemoveSlot → надгробие cbKeep), а аккаунт,
+     отмеченный целиком, по второму вопросу уходит из билдера этой страны
+     (список «hidden in builder» на сервере: книга статистики иначе вернула бы
+     его). Meta, карта аккаунтов и вкладка Accounts не трогаются никогда.
+     Карточки аккаунта, который сейчас собирается, пропускаются с причиной.
+     Undo 10 с возвращает карточки под НОВЫМ id: старый id лежит надгробием. */
+  var REMOVE_UNDO_MS = 10000, HIDE_WAIT_MS = 15000;
+  var SKIP_BUSY = 'being built now — wait for the run or press Stop';
+  var removing = false, removeEntry = null, removeToastEl = null, removeToastTimer = 0;
+  var hiddenState = { country: '', name: '', accounts: [] }, hiddenSeq = 0;
+
+  /* Аккаунт отмечен целиком: все его кампании отмечены. Аккаунт без кампаний
+     в рейле не рисуется (см. paint), поэтому отметить его здесь нечем. */
+  function accPicked(a) {
+    return !!(a && a.campaigns.length && a.campaigns.every(function (c) { return picked(c.slot); }));
+  }
+
+  /* Настоящее имя страны (как в форме, `name=country`), а не cid рейла. */
+  function realCountryName(cid, form) {
+    var input = form && form.querySelector('input[name="country"]');
+    if (input && input.value) return input.value;
+    /* ACL-3178: блок билдера страны несёт её имя; панель workbench есть не всегда. */
+    var block = cid ? document.getElementById('manage-builder-' + cid) : null;
+    if (block && block.dataset.countryName) return block.dataset.countryName;
+    var panel = cid ? document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"][data-cw-country]') : null;
+    return panel ? (panel.dataset.cwCountry || '') : '';
+  }
+
+  function deletePlan(tree) {
+    var plan = { camps: [], accounts: [], skipped: [], published: 0 };
+    (tree || realTree()).forEach(function (g) {
+      g.accounts.forEach(function (a) {
+        var on = a.campaigns.filter(function (c) { return picked(c.slot); });
+        if (!on.length) return;
+        if (tickLocked(a)) {
+          on.forEach(function (c) { plan.skipped.push({ name: c.name || 'Untitled campaign', why: SKIP_BUSY }); });
+          return;
+        }
+        on.forEach(function (c) {
+          var dot = window.cbBuild && c.slot ? window.cbBuild.dot(c.slot, c.name) : null;
+          if (dot && dot.state === 'build-ok') plan.published += 1;
+          plan.camps.push({ id: c.id, slot: c.slot, form: a.form, account: a.account, name: c.name });
+        });
+        if (accPicked(a)) {
+          plan.accounts.push({ row: a.row, form: a.form, cid: g.country, account: a.account,
+                               country: realCountryName(g.country, a.form) });
+        }
+      });
+    });
+    return plan;
+  }
+
+  function removeLabel(n) { return 'Remove selected (' + n + ')'; }
+
+  function refreshRemove() {
+    var btn = foot.querySelector('.cbd-remove-selected');
+    if (btn) {
+      var plan = deletePlan();
+      var n = plan.camps.length;
+      btn.hidden = !n && !plan.skipped.length;
+      btn.textContent = removeLabel(n);
+      btn.disabled = removing || !n;
+      btn.title = !n && plan.skipped.length
+        ? 'The selected campaigns are ' + SKIP_BUSY
+        : 'Remove the selected campaigns from the builder. Nothing is changed in Meta.';
+    }
+    paintHidden();
+  }
+
+  function removeMsg(text) {
+    var msg = foot.querySelector('.cbd-remove-msg');
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+  }
+
+  function namesText(list) {
+    var names = list.map(function (c) { return c.name ? '“' + c.name + '”' : 'Untitled campaign'; });
+    var shown = names.slice(0, 8);
+    if (names.length > 8) shown.push('and ' + (names.length - 8) + ' more');
+    return shown.join('\n');
+  }
+
+  function removeSelected() {
+    if (removing) return;
+    var plan = deletePlan();
+    if (!plan.camps.length) {
+      if (plan.skipped.length) say('The selected campaigns are ' + SKIP_BUSY + '.');
+      return;
+    }
+    removing = true;
+    refreshRemove();
+    var n = plan.camps.length;
+    var bodyText = namesText(plan.camps);
+    if (plan.skipped.length) {
+      bodyText += '\n\nSkipped:\n' + plan.skipped.map(function (s) { return '“' + s.name + '” — ' + s.why; }).join('\n');
+    }
+    if (plan.published) {
+      bodyText += '\n\n' + plan.published + (plan.published === 1 ? ' campaign is' : ' campaigns are')
+        + ' already created in Meta: it stays there; edit it in Meta.';
+    }
+    bodyText += '\n\nNothing is changed in Meta.';
+    var withAccounts = false;
+    window.aclConfirm(bodyText, {
+      title: 'Remove ' + n + (n === 1 ? ' campaign' : ' campaigns') + ' from the builder?',
+      okLabel: 'Remove', danger: true
+    }).then(function (yes) {
+      if (!yes) return false;
+      if (!plan.accounts.length) return true;
+      var k = plan.accounts.length;
+      return window.aclConfirm(plan.accounts.map(function (a) { return a.account; }).join('\n')
+        + '\n\nStatistics, the account map and Meta are not changed. «show» under the builder brings '
+        + (k === 1 ? 'it' : 'them') + ' back.', {
+        title: 'Also remove ' + (k === 1 ? 'this account' : 'these ' + k + ' accounts') + ' from the builder?',
+        okLabel: 'Remove ' + (k === 1 ? 'account' : 'accounts'), cancelLabel: 'Campaigns only'
+      }).then(function (alsoAccounts) { withAccounts = !!alsoAccounts; return true; });
+    }).then(function (go) {
+      if (go) applyRemoval(plan, withAccounts);
+    }).catch(function (err) {
+      removeMsg('Could not remove the selected campaigns: ' + ((err && err.message) || err));
+    }).then(function () {
+      removing = false;
+      refreshRemove();
+    });
+  }
+
+  function applyRemoval(plan, withAccounts) {
+    /* За время вопросов дерево могли перерисовать и запустить сборку: берём только то,
+       что ещё на странице и не заперто сейчас. */
+    var camps = plan.camps.filter(function (c) {
+      return c.slot && c.slot.isConnected && c.form && !tickLocked({ form: c.form });
+    });
+    var accounts = withAccounts ? plan.accounts.filter(function (a) {
+      return a.row && a.row.isConnected && a.country && !tickLocked({ form: a.form });
+    }) : [];
+    if (!camps.length && !accounts.length) { say('Nothing was removed: the selection changed.'); return; }
+    var hiddenForms = accounts.map(function (a) { return a.form; });
+    var openHit = openId ? findCampaign(openId) : null;
+    if ((openHit && camps.some(function (c) { return c.slot === openHit.camp.slot; }))
+        || (BORROWED && hiddenForms.indexOf(BORROWED.form) !== -1)) closeCampaign();
+    /* targets — всё, что просили спрятать (Undo снимает их с сервера, даже если ответ
+       ещё не пришёл); accounts — строки, которые на самом деле сняты со страницы. */
+    var entry = { camps: [], accounts: [], targets: accounts.map(function (a) {
+      return { country: a.country, account: a.account };
+    }), hidePromise: Promise.resolve(true), used: false };
+    var failed = 0;
+    camps.forEach(function (c) {
+      var form = c.slot.closest('form') || c.form;
+      var where = { slot: c.slot, form: form, parent: c.slot.parentNode, next: c.slot.nextElementSibling,
+                    account: c.account };
+      try {
+        window.cbRemoveSlot(c.slot);
+      } catch (err) {
+        /* одна карточка не ушла — остальные уходят, и Undo знает ровно ушедшие */
+        if (window.console) console.error('ACL-3178: could not remove a campaign', err);
+        failed += 1;
+        if (c.slot.isConnected) return;
+      }
+      c.slot._cbdPick = false;
+      entry.camps.push(where);
+    });
+    removeMsg(failed ? failed + (failed === 1 ? ' campaign' : ' campaigns') + ' could not be removed.' : '');
+    keepTicks();
+    paint();
+    var nc = entry.camps.length, na = accounts.length;
+    var head = 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder';
+    removeToast(head, entry, { notes: na ? ['Hiding ' + na + (na === 1 ? ' account' : ' accounts') + '…'] : [] });
+    if (na) {
+      entry.hidePromise = hideAccounts(accounts, entry).then(function (ok) {
+        /* Тост говорит то, что сервер сделал, а не то, что просили. */
+        var done = entry.accounts.length;
+        setToastNotes(entry, done ? [done + (done === 1 ? ' account' : ' accounts') + ' removed from the builder.'] : [],
+                      ok ? [] : ['Could not hide ' + (na - done === 1 ? 'an account' : (na - done) + ' accounts')
+                                  + ' in the builder — see the message under the rail.']);
+        return ok;
+      });
+    }
+  }
+
+  /* Заметки текущего тоста этого удаления; таймер Undo не продлевается. */
+  function setToastNotes(entry, notes, warns) {
+    if (!removeToastEl || removeToastEl.hidden || removeEntry !== entry) return;
+    Array.prototype.forEach.call(removeToastEl.querySelectorAll('.cbm-toast-note'), function (n) { n.remove(); });
+    var btns = removeToastEl.querySelector('.cbm-toast-btns');
+    notes.concat(warns).forEach(function (text) {
+      var d = document.createElement('div');
+      d.className = 'cbm-toast-note';
+      d.textContent = text;
+      removeToastEl.insertBefore(d, btns);
+    });
+    removeToastEl.classList.toggle('cbm-warn', warns.length > 0);
+  }
+
+  /* Один запрос на страну. Ответ не пришёл или ошибка — аккаунт остаётся на месте,
+     причина видна внизу рейла; кампании уже убраны, публикация не задета. */
+  function hideAccounts(accounts, entry) {
+    var byCountry = {};
+    accounts.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
+    return Promise.all(Object.keys(byCountry).map(function (country) {
+      var list = byCountry[country];
+      return window.cbBuilderHidden.send('hide', country, list.map(function (a) { return a.account; }), HIDE_WAIT_MS)
+      .then(function () {
+        if (entry.used) return true;   /* Undo нажали раньше ответа: строки не снимаем */
+        list.forEach(function (a) {
+          entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
+                                country: a.country, account: a.account });
+          a.row.remove();
+        });
+        return true;
+      }, function (err) {
+        removeMsg('Could not hide the account in the builder: ' + ((err && err.message) || err)
+          + '. Its campaigns were removed; the account stays.');
+        return false;
+      });
+    })).then(function (all) {
+      paint();
+      loadHidden();
+      return all.every(Boolean);
+    });
+  }
+
+  function hideRemoveToast() {
+    clearTimeout(removeToastTimer);
+    if (removeToastEl) removeToastEl.hidden = true;
+  }
+
+  function removeToast(text, entry, o) {
+    o = o || {};
+    removeEntry = entry || null;
+    if (!removeToastEl) {
+      removeToastEl = document.createElement('div');
+      removeToastEl.className = 'amap-note-toast cbm-toast cbd-remove-toast';
+      removeToastEl.setAttribute('role', 'status');
+      document.body.appendChild(removeToastEl);
+    }
+    removeToastEl.textContent = '';
+    removeToastEl.hidden = false;
+    removeToastEl.classList.toggle('cbm-warn', !!o.warn);
+    var msg = document.createElement('span');
+    msg.className = 'cbm-toast-msg';
+    msg.textContent = text;
+    removeToastEl.appendChild(msg);
+    (o.notes || []).forEach(function (n) {
+      var d = document.createElement('div');
+      d.className = 'cbm-toast-note';
+      d.textContent = n;
+      removeToastEl.appendChild(d);
+    });
+    var row = document.createElement('div');
+    row.className = 'cbm-toast-btns';
+    if (entry) {
+      var u = document.createElement('button');
+      u.type = 'button'; u.className = 'cbm-undo'; u.textContent = 'Undo';
+      u.addEventListener('click', function () { undoRemoval(entry); });
+      row.appendChild(u);
+    }
+    var x = document.createElement('button');
+    x.type = 'button'; x.className = 'cbm-dismiss'; x.textContent = 'Dismiss';
+    x.addEventListener('click', hideRemoveToast);
+    row.appendChild(x);
+    removeToastEl.appendChild(row);
+    clearTimeout(removeToastTimer);
+    removeToastTimer = setTimeout(function () {
+      if (removeEntry === entry) removeEntry = null;   /* 10 с прошли — отмены больше нет */
+      hideRemoveToast();
+    }, o.warn ? 20000 : REMOVE_UNDO_MS);
+  }
+
+  function postUnhide(country, accounts) {
+    return window.cbBuilderHidden.send('unhide', country, accounts, HIDE_WAIT_MS);
+  }
+
+  function undoRemoval(entry) {
+    if (!entry || entry.used) return Promise.resolve(false);
+    if (removeEntry !== entry) {
+      removeToast('Undo is no longer available.', null, { warn: true });
+      return Promise.resolve(false);
+    }
+    /* Аккаунт стал собираться — ничего не возвращаем наполовину. */
+    var busy = entry.camps.some(function (c) { return c.form && tickLocked({ form: c.form }); });
+    if (busy) {
+      removeToast('Cannot undo: an account of these campaigns is being built now. Wait for the run or press Stop.',
+                  null, { warn: true });
+      removeEntry = null;
+      return Promise.resolve(false);
+    }
+    entry.used = true;
+    removeEntry = null;
+    hideRemoveToast();
+    /* Карточки — сразу: они от сервера не зависят. Аккаунты — после ответа на hide
+       (иначе unhide мог бы обогнать hide), но не дольше HIDE_WAIT_MS на каждый шаг. */
+    var notes = [], lost = [], forms = [];
+    entry.camps.forEach(function (c) {
+      if (!c.form || !c.form.isConnected) { lost.push(c); return; }
+      restoreCard(c, forms);
+    });
+    if (forms.length) settleForms(forms, entry, notes);
+    var back = entry.camps.length - lost.length;
+    var campText = 'Restored ' + back + (back === 1 ? ' campaign' : ' campaigns');
+    if (!entry.targets.length) {
+      if (lost.length) notes.push(lost.length + (lost.length === 1 ? ' campaign' : ' campaigns')
+        + ' could not be restored: the account was reloaded meanwhile.');
+      removeToast(campText, null, { warn: notes.length > 0, notes: notes });
+      return Promise.resolve(true);
+    }
+    removeToast(campText, null, { notes: ['Bringing the accounts back…'] });
+    var waitHide = Promise.race([
+      entry.hidePromise.then(function () { return null; }, function () { return null; }),
+      new Promise(function (res) { setTimeout(res, HIDE_WAIT_MS); })
+    ]);
+    return waitHide.then(function () {
+      var byCountry = {};
+      entry.targets.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
+      return Promise.all(Object.keys(byCountry).map(function (country) {
+        var names = byCountry[country].map(function (a) { return a.account; });
+        return postUnhide(country, names).then(function () { return names; }, function (err) {
+          if (window.console) console.warn('ACL-3178: unhide failed', err);
+          notes.push('Could not bring ' + names.join(', ') + ' back in the builder: ' + ((err && err.message) || err)
+            + ' — use «show» under the builder.');
+          return [];
+        });
+      }));
+    }).then(function (shownLists) {
+      var shown = [].concat.apply([], shownLists), stale = [];
+      entry.accounts.forEach(function (a) {
+        if (a.row.isConnected) return;
+        if (a.parent && a.parent.isConnected) {
+          a.parent.insertBefore(a.row, a.next && a.next.parentNode === a.parent ? a.next : null);
+        } else stale.push(a.account);
+      });
+      /* Карточки спрятанных аккаунтов возвращаются вместе со строкой. */
+      var late = [];
+      lost.forEach(function (c) {
+        if (c.form && c.form.isConnected) restoreCard(c, late); else notes.push('“' + (c.account || '') + '”: a campaign could not be restored — the account was reloaded meanwhile.');
+      });
+      if (late.length) settleForms(late, entry, notes);
+      if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
+      loadHidden();
+      var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
+      removeToast('Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
+        + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
+        null, { warn: notes.length > 0, notes: notes });
+      return true;
+    });
+  }
+
+  function restoreCard(c, forms) {
+    delete c.slot.dataset.cbdId;   /* новый id: старый лежит надгробием */
+    c.slot._cbdPick = false;
+    var parent = c.parent && c.form.contains(c.parent) ? c.parent : c.form;
+    parent.insertBefore(c.slot, c.next && c.next.parentNode === parent ? c.next : null);
+    if (forms.indexOf(c.form) === -1) forms.push(c.form);
+  }
+
+  function settleForms(forms, entry, notes) {
+    forms.forEach(function (form) {
+      var parts = window.cbMoveParts || {};
+      if (parts.renumber) parts.renumber(form);
+      if (window.cbUpdateCount) window.cbUpdateCount(form);
+      entry.camps.forEach(function (c) { if (c.form === form) slotId(c.slot); });
+    });
+    try {
+      if (window.cbKeep) window.cbKeep.save();
+    } catch (err) {
+      if (window.console) console.error('ACL-3178: restored campaigns were not saved', err);
+      notes.push('Restored here, but the drafts could not be saved: a reload may lose them.');
+    }
+    paint();
+  }
+
+  /* «Hidden in builder: N · show» для страны, выбранной внизу рейла. */
+  function hiddenCountry() {
+    var sel = foot.querySelector('.cbd-pick-country');
+    var cid = (sel && sel.value) || currentCountry();
+    return { cid: cid, name: realCountryName(cid, null) };
+  }
+
+  function loadHidden() {
+    var where = hiddenCountry();
+    var seq = ++hiddenSeq;
+    if (!where.name || !window.cbBuilderHidden) { hiddenState = { country: where.cid, name: '', accounts: [] }; paintHidden(); return Promise.resolve(); }
+    return window.cbBuilderHidden.list(where.name).then(function (d) {
+      if (seq !== hiddenSeq) return;
+      hiddenState = { country: where.cid, name: where.name, accounts: d.accounts || [] };
+      paintHidden();
+    }, function (err) {
+      /* счётчик не важнее билдера: без ответа его нет, но и чужой страны он не показывает */
+      if (window.console) console.warn('ACL-3178: hidden list unavailable', err);
+      if (seq !== hiddenSeq) return;
+      hiddenState = { country: where.cid, name: where.name, accounts: [] };
+      paintHidden();
+    });
+  }
+
+  function paintHidden() {
+    var note = foot.querySelector('.cbd-hidden-note');
+    if (!note) return;
+    var n = hiddenState.accounts.length;
+    note.hidden = !n;
+    var count = note.querySelector('.cbd-hidden-count');
+    if (count) count.textContent = 'Hidden in builder: ' + n;
+    note.title = n ? hiddenState.accounts.join(', ') : '';
+  }
+
+  function showHidden() {
+    if (!hiddenState.name || !hiddenState.accounts.length) return;
+    postUnhide(hiddenState.name, hiddenState.accounts).then(function () {
+      location.reload();
+    }, function (err) {
+      removeMsg('Could not bring the hidden accounts back: ' + ((err && err.message) || err));
+    });
+  }
+
+  window.cbdBulkRemove = { plan: deletePlan, undo: function () { return undoRemoval(removeEntry); },
+                           loadHidden: loadHidden };
+  setTimeout(loadHidden, 0);
 
   /* ── отрисовка ────────────────────────────────────────────────────── */
 
@@ -10563,6 +11026,11 @@ window.cbTree = (function () {
             : '')
           + '<div class="cbd-queue" hidden></div>'
         : '')
+      /* ACL-3178: outside the publication block, so it is there whatever is selected; text comes from refreshRemove. */
+      + '<div class="cbd-remove"><button type="button" class="cbd-remove-selected" data-act="remove-selected" hidden></button>'
+      + '<span class="cbd-hidden-note" hidden><span class="cbd-hidden-count"></span> · '
+      + '<button type="button" data-act="hidden-show">show</button></span>'
+      + '<p class="cbd-remove-msg" role="status" hidden></p></div>'
       + '<div class="cbd-foot-add"><div class="cbd-pick">'
       + '<div class="cbd-pick-wrap"><img class="cflag" alt="" hidden>'
       + '<select class="cbd-pick-country" aria-label="Country">'
@@ -11740,6 +12208,10 @@ window.cbTree = (function () {
           window.cbRemoveSlot(still.camp.slot);
           paint();
         });
+    } else if (act === 'remove-selected') {
+      removeSelected();
+    } else if (act === 'hidden-show') {
+      showHidden();
     } else if (act === 'add-here') {
       var trustedHere = e.isTrusted;
       whenBuilt(hit.dataset.country, function () {
@@ -11799,7 +12271,7 @@ window.cbTree = (function () {
   });
 
   foot.addEventListener('change', function (e) {
-    if (e.target.classList.contains('cbd-pick-country')) paintAccounts();
+    if (e.target.classList.contains('cbd-pick-country')) { paintAccounts(); loadHidden(); }
   });
 
   /* ACL-2658: галочка аккаунта — отметить все его кампании (кроме собираемых сейчас) или снять
@@ -11839,7 +12311,7 @@ window.cbTree = (function () {
     var sel = foot.querySelector('.cbd-pick-country');
     if (!id || !sel) return;
     for (var i = 0; i < sel.options.length; i += 1) {
-      if (sel.options[i].value === id) { sel.value = id; paintAccounts(); return; }
+      if (sel.options[i].value === id) { sel.value = id; paintAccounts(); loadHidden(); return; }
     }
   });
 
