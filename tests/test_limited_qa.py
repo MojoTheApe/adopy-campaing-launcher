@@ -339,7 +339,7 @@ def test_another_request_waits_while_the_account_has_one_running(monkeypatch):
     other = client.post("/api/limited-qa/requests", json=submission(
         facebook_account="Doc659", source_urls=["https://source.example/other"]))
     assert other.status_code == 409
-    assert other.json() == {"error": "A request for this account is in progress. Wait until it finishes.",
+    assert other.json() == {"error": "A request for this account and country is in progress. Wait until it finishes.",
                             "busy": True}
     assert stub.submissions == []
     # другой аккаунт не ждёт
