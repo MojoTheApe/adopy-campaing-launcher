@@ -12,6 +12,8 @@ from datetime import datetime
 import pytest
 from fastapi.testclient import TestClient
 
+from src.meta_campaign_agent import ad_account_map
+
 from src.meta_campaign_agent.ad_account_map import (link_for_country, load_ad_account_map,
                                                     parse_tracking_links)
 from src.upload_agent import build_upload_excel as bue
@@ -77,6 +79,7 @@ def test_save_without_country_is_the_old_save(mapped):
 
 
 def test_unreadable_country_cell_is_never_overwritten(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(ad_account_map, "_UNREADABLE_LOGGED", set())
     path = _map(tmp_path, [{"account_name": "Acct One", "ad_account_id": "act_1", "tracking_link": LEGACY,
                             "tracking_links": "{broken"}], FIELDS + ["tracking_links"])
     monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
@@ -85,8 +88,8 @@ def test_unreadable_country_cell_is_never_overwritten(tmp_path, monkeypatch, cap
     assert _rows(path)[0]["tracking_links"] == "{broken"
     with caplog.at_level(logging.WARNING):
         entry = load_ad_account_map(path)["Acct One"]
-    assert entry.tracking_links == {} and entry.tracking_link == LEGACY
-    assert "not a JSON object" in caplog.text and "{broken" not in caplog.text
+    assert entry.tracking_links == {} and entry.tracking_link == LEGACY and entry.tracking_links_unreadable
+    assert "cannot be read" in caplog.text and "{broken" not in caplog.text
 
 
 @pytest.mark.parametrize("cell, parsed", [
@@ -312,3 +315,60 @@ def test_dashboard_state_ok_with_only_country_links(tmp_path, monkeypatch):
     pf = web_app._build_account_preflight(["Acct Two"])["Acct Two"]
     assert before != "tracking" and pf["links_status"]["DE"] == "tracking"
     assert pf["link_status"] == "tracking" and pf["account_link_status"] == before
+
+
+# ── review R1211I: S1 (an unreadable cell is said) and S2 (one country named twice) ─────────────
+
+TWICE = json.dumps({"mx": MX_LINK, "Mexico": DE_LINK})
+
+
+def _cell_map(tmp_path, monkeypatch, cell):
+    path = _map(tmp_path, [{"account_name": "Acct One", "ad_account_id": "act_1", "profile_id": "p1",
+                            "pixel_id": "px1", "tracking_link": LEGACY, "tracking_links": cell}],
+                FIELDS + ["tracking_links"])
+    monkeypatch.setenv("META_AD_ACCOUNT_MAP_PATH", str(path))
+    monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(path))
+    monkeypatch.setattr(web_app, "_get_upload_ref_cached", lambda: {})
+    monkeypatch.setattr(ad_account_map, "_UNREADABLE_LOGGED", set())
+    return path
+
+
+def test_one_country_named_twice_is_unreadable_and_never_rewritten(tmp_path, monkeypatch):
+    """S2: {"mx": A, "Mexico": B} kept only A and the next write dropped B for good. Now the cell is
+    unreadable: the save answers 409 and the repair leaves it alone, so both links stay in the file."""
+    from src.web import tracking_link_repair as repair
+
+    path = _cell_map(tmp_path, monkeypatch, TWICE)
+    assert parse_tracking_links(TWICE) is None
+    answer = _client().post("/account-link-patch", json={"account_name": "Acct One", "link": MX_LINK,
+                                                         "country": "Germany"})
+    assert answer.status_code == 409 and "could not be read" in answer.json()["error"]
+    assert repair.repair_account_map(path, datetime(2026, 12, 12)) == 0
+    assert _rows(path)[0]["tracking_links"] == TWICE
+    entry = load_ad_account_map(path)["Acct One"]
+    assert entry.tracking_links == {} and entry.tracking_links_unreadable is True
+
+
+def test_same_link_named_twice_is_still_read(tmp_path, monkeypatch):
+    """S2 control: two names of one country with the same link lose nothing; the cell is read."""
+    cell = json.dumps({"mx": MX_LINK, "Mexico": MX_LINK})
+    path = _cell_map(tmp_path, monkeypatch, cell)
+    entry = load_ad_account_map(path)["Acct One"]
+    assert entry.tracking_links == {"MX": MX_LINK} and entry.tracking_links_unreadable is False
+
+
+def test_unreadable_cell_is_flagged_to_the_preflight_and_logged_once(tmp_path, monkeypatch, caplog):
+    """S1: the block learns the cell cannot be read (links_unreadable); the warning is logged once per
+    account per process, not on every map load."""
+    _cell_map(tmp_path, monkeypatch, "{broken")
+    with caplog.at_level(logging.WARNING, logger=ad_account_map.__name__):
+        first = web_app._build_account_preflight(["Acct One"])["Acct One"]
+        second = web_app._build_account_preflight(["Acct One"])["Acct One"]
+    assert first["links_unreadable"] is True and second["links_unreadable"] is True
+    assert first["links"] == {} and first["link"] == LEGACY
+    assert caplog.text.count("tracking_links cell of Acct One cannot be read") == 1
+
+
+def test_readable_cell_is_not_flagged(mapped):
+    pf = web_app._build_account_preflight(["Acct One", "Acct Two"])
+    assert pf["Acct One"]["links_unreadable"] is False and pf["Acct Two"]["links_unreadable"] is False

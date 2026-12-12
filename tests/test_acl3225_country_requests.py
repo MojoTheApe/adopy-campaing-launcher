@@ -409,5 +409,7 @@ def test_map_keys_are_read_as_country_keys():
 
     assert parse_tracking_links('{"mx": "https://a.example/1", "Germany": "https://b.example/2"}') == {
         "MX": "https://a.example/1", "DE": "https://b.example/2"}
-    assert parse_tracking_links('{"MX": "https://a.example/1", "Mexico": "https://c.example/3"}') == {
+    # review S2: one country named twice with different links is unreadable (a rewrite would lose one)
+    assert parse_tracking_links('{"MX": "https://a.example/1", "Mexico": "https://c.example/3"}') is None
+    assert parse_tracking_links('{"MX": "https://a.example/1", "Mexico": " https://a.example/1"}') == {
         "MX": "https://a.example/1"}

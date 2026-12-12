@@ -1356,6 +1356,8 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             "account_link_status": account_link_status,  # the legacy link's own status (a block falls back to it)
             "links": links,
             "links_status": links_status,
+            # review S1: the per-country cell exists but cannot be read; the block warns (it uses the account link)
+            "links_unreadable": bool(getattr(entry, "tracking_links_unreadable", False)) if entry else False,
             "missing_map_fields": missing,
             "has_map_entry": entry is not None,
             "prefill": prefill,

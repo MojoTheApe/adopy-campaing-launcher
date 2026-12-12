@@ -5808,6 +5808,9 @@ function dashRefreshUpdateCheck() {
           {% else %}
             <span class="cb-pf-err cb-link-status-badge">Missing</span>
           {% endif %}
+          {% if pf.links_unreadable %}
+            <span class="cb-pf-warn" data-links-unreadable>⚠ The per-country links in the account map cannot be read; this country uses the account link. Fix the tracking_links cell.</span>
+          {% endif %}
           <input type="url" name="tracking_link"
                  class="cb-input cb-input-url {% if blk_status not in ('tracking', 'shared') %}cb-pf-missing{% endif %}"
                  value="{{ blk_link or '' }}"

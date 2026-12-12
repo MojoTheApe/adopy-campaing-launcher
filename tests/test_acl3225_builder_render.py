@@ -86,3 +86,18 @@ def test_cleared_country_link_is_missing_not_the_account_link():
 def test_missing_preflight_does_not_break_the_page():
     blocks = _blocks(_render({}))
     assert [b["key"] for b in blocks] == ["MX", "DE"] and all(b["value"] == "" for b in blocks)
+
+
+def test_unreadable_country_links_are_said_on_every_block():
+    """Review S1: with the tracking_links cell unreadable every block uses the account link; it says so
+    instead of a plain "✓ Saved tracking link"."""
+    html = _render({**PF, "links": {}, "links_status": {}, "links_unreadable": True})
+    forms = re.findall(r'<form class="open-account-form".*?</form>', html, re.S)
+    assert len(forms) == 2
+    assert all("data-links-unreadable" in f and "cannot be read" in f for f in forms)
+    assert [(b["key"], b["value"]) for b in _blocks(html)] == [("MX", LEGACY), ("DE", LEGACY)]
+
+
+def test_readable_country_links_show_no_unreadable_warning():
+    assert "data-links-unreadable" not in _render({**PF, "links": {"MX": LA}, "links_status": {"MX": "tracking"},
+                                                   "links_unreadable": False})

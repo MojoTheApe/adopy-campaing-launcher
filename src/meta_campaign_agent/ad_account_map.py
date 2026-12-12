@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _LOG = logging.getLogger(__name__)
+#: ACL-3225 review S1: accounts whose unreadable tracking_links cell was already logged (once per process)
+_UNREADABLE_LOGGED: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -44,10 +46,16 @@ class AccountMapEntry:
     # ACL-3225: a tracking link per country of the account ({country_key: url}, the local
     # ``tracking_links`` column). A country without its own entry reads ``tracking_link`` as before.
     tracking_links: dict = field(default_factory=dict, hash=False, compare=False)
+    # ACL-3225 review S1: the cell was there but could not be read, so every country falls back to
+    # ``tracking_link``; the builder block says so instead of "✓ Saved tracking link".
+    tracking_links_unreadable: bool = field(default=False, hash=False, compare=False)
 
 
 def parse_tracking_links(cell) -> dict | None:
-    """ACL-3225: the ``tracking_links`` cell as ``{country_key: url}``; ``{}`` when empty, ``None`` when unreadable."""
+    """ACL-3225: the ``tracking_links`` cell as ``{country_key: url}``; ``{}`` when empty, ``None`` when unreadable.
+
+    Review S2: two entries that name one country with different links are unreadable too — keeping one
+    would let the next rewrite (a save, the link repair) drop the other for good."""
     text = (cell or "").strip() if isinstance(cell, str) or cell is None else None
     if text is None:
         return None
@@ -68,8 +76,9 @@ def parse_tracking_links(cell) -> dict | None:
         if not key:
             continue
         if key in out and out[key] != v.strip():
-            _LOG.warning("ACL-3225: two tracking_links entries name country %s; the first is used", key)
-            continue
+            _LOG.warning("ACL-3225: two tracking_links entries name country %s with different links; the cell "
+                         "is treated as unreadable", key)
+            return None
         out.setdefault(key, v.strip())
     return out
 
@@ -220,8 +229,12 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
             link_set = (row.get("tracking_link_set") or "").strip().lower() in {"1", "true"}
             tracking_link = (row.get("tracking_link") if link_set else row.get("tracking_link") or row.get("link")) or ""
             links = parse_tracking_links(row.get("tracking_links"))
-            if links is None:
-                _LOG.warning("ACL-3225: the tracking_links cell of %s is not a JSON object; it is ignored", name)
+            links_unreadable = links is None
+            if links_unreadable:
+                if name not in _UNREADABLE_LOGGED:
+                    _UNREADABLE_LOGGED.add(name)
+                    _LOG.warning("ACL-3225: the tracking_links cell of %s cannot be read; every country uses the "
+                                 "account link until it is fixed", name)
                 links = {}
             out[name] = AccountMapEntry(
                 ad_account_id=act,
@@ -241,6 +254,7 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
                 domain=(row.get("domain") or "").strip() or None,
                 tracking_link_set=link_set,
                 tracking_links=links,
+                tracking_links_unreadable=links_unreadable,
             )
     return out
 
