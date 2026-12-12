@@ -125,12 +125,17 @@ def _machine_config_off_the_live_folder(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _bi_cm_map_migration_sources_off(monkeypatch):
+def _bi_cm_map_migration_sources_off():
     # ACL-3162 (R9): the map migration's default sources are the checkout file, git history and the
     # real Programs\ACL version folders. Tests never read them; migration tests pass their own sources.
+    # A private patch, like `_account_refresh_off_the_live_machine`: the shared monkeypatch here moved
+    # its undo after the RPA reset below, and a patched missing TLS field then aborted the undo of
+    # every other mock (Linux shard 1, telemetry and lease tests).
     from config import paths
 
-    monkeypatch.setattr(paths, "_bi_cm_map_sources", lambda: [])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(paths, "_bi_cm_map_sources", lambda: [])
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -187,7 +187,7 @@
 `DATE × ACCOUNT_ALIAS × ADSET_NAME × AD_TITLE`, шлёт в `POST /v1/outcomes`
 (ключ `OWNER_KEY`). Связь с прогонами: `runs.account` + имена адсетов/объявлений
 из `publish.spec` + дата (id кампании в BI нет — так решено в аудите 01.11).
-Байер ↔ `CM_ID` — через `config/bi_cm_map.json`.
+Байер ↔ `CM_ID` — через карту менеджеров `bi_cm_map.json` в папке конфигурации машины (ACL-3162; в репозитории только `config/bi_cm_map.example.json`).
 
 ### 4.8 Диагностика, советы, лучшие практики
 

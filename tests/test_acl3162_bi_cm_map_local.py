@@ -267,6 +267,48 @@ def test_migration_skips_example_invalid_and_empty_sources(tmp_path):
     assert json.loads(_local().read_text(encoding="utf-8"))["codes"] == OTHER
 
 
+def test_migration_copies_from_the_lazy_git_history_source(tmp_path):
+    # The update path of a source install: the map only exists in git history, reached through a
+    # callable source that is called only when the earlier sources gave nothing.
+    calls: list[str] = []
+    data = json.dumps({"codes": FAKE}).encode("utf-8")
+
+    def from_history():
+        calls.append("git")
+        return data
+
+    note = paths.migrate_legacy_bi_cm_map([tmp_path / "missing.json", from_history])
+    assert calls == ["git"]
+    assert "git history" in note and "Example Manager" not in note
+    assert _local().read_bytes() == data
+
+
+def test_migration_skips_an_empty_lazy_source_and_uses_the_next(tmp_path):
+    calls: list[str] = []
+    good = _write_map(tmp_path / "good.json", OTHER)
+
+    def nothing(value):
+        def source():
+            calls.append(repr(value))
+            return value
+        return source
+
+    note = paths.migrate_legacy_bi_cm_map([nothing(None), nothing(b""), good])
+    assert calls == ["None", "b''"]
+    assert "an older install" in note
+    assert json.loads(_local().read_text(encoding="utf-8"))["codes"] == OTHER
+
+
+def test_migration_does_not_call_the_lazy_source_when_a_file_is_found(tmp_path):
+    first = _write_map(tmp_path / "a.json", FAKE)
+
+    def must_not_run():
+        raise AssertionError("git history read although the checkout file was there")
+
+    assert paths.migrate_legacy_bi_cm_map([first, must_not_run])
+    assert _local().read_bytes() == first.read_bytes()
+
+
 def _versions(tmp_path: Path, folders: dict) -> Path:
     root = tmp_path / "Programs" / "ACL" / "versions"
     for name, codes in folders.items():
