@@ -69,10 +69,10 @@ def put_raw(backend, templates=None, deleted=None):
 
 def test_a_template_saved_on_one_machine_reaches_the_other(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
-    assert lib_data(backend)["templates"][saved["id"]]["added_by"] == "Anna"
-    assert backend.commits and backend.commits[-1].endswith("— Anna")
+    assert lib_data(backend)["templates"][saved["id"]]["added_by"] == "Lee"
+    assert backend.commits and backend.commits[-1].endswith("— Lee")
     on("Boris")
     assert ft.load() == []                 # ACL-2668: чтение по копии, без сети
     ft.pull(force=True)                    # событие: страница / выбор / вкладка Forms
@@ -82,21 +82,21 @@ def test_a_template_saved_on_one_machine_reaches_the_other(team):
 
 def test_the_author_and_time_are_kept_outside_the_template_content(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     assert "added_by" not in saved and "updated_at" not in saved
     on("Boris")
     other = ft.save({**editable(saved["id"]), "headline": "Changed"})
     [row] = ft.listing()["rows"]
     assert row["author"] == "Boris" and row["changed_at"]
-    assert row["added_by"] == "Anna" and row["updated_by"] == "Boris"
+    assert row["added_by"] == "Lee" and row["updated_by"] == "Boris"
     # имя формы на Странице зависит от содержания, а не от того, кто и когда правил
     assert ft.form_name(other) == ft.form_name(ft.get(saved["id"]))
 
 
 def test_an_edit_replaces_by_id_and_a_duplicate_name_is_refused(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     first = ft.save(TEMPLATE)
     second = ft.save({**TEMPLATE, "name": "Other"})
     with pytest.raises(ft.TemplateError, match="already exists"):
@@ -108,7 +108,7 @@ def test_an_edit_replaces_by_id_and_a_duplicate_name_is_refused(team):
 
 def test_delete_is_soft_and_restore_brings_it_back(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     on("Boris")
     assert ft.delete(saved["id"]) is True and ft.delete(saved["id"]) is False
@@ -117,7 +117,7 @@ def test_delete_is_soft_and_restore_brings_it_back(team):
     assert gone["id"] == saved["id"] and gone["name"] == "Demo form"
     assert gone["deleted_by"] == "Boris" and gone["deleted_at"]
     assert lib_data(backend)["deleted"][saved["id"]]["data"]["name"] == "Demo form"
-    on("Anna")
+    on("Lee")
     ft.restore(saved["id"])
     assert ft.get(saved["id"]) == saved and ft.recently_deleted() == []
     with pytest.raises(ft.TemplateError, match="not in Recently deleted"):
@@ -126,7 +126,7 @@ def test_delete_is_soft_and_restore_brings_it_back(team):
 
 def test_restore_is_refused_while_the_name_is_taken(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     ft.delete(saved["id"])
     ft.save(TEMPLATE)
@@ -136,7 +136,7 @@ def test_restore_is_refused_while_the_name_is_taken(team):
 
 def test_an_edit_of_a_template_deleted_elsewhere_does_not_resurrect_it(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     ft.delete(saved["id"])
     with pytest.raises(ft.TemplateError, match="Recently deleted"):
@@ -146,7 +146,7 @@ def test_an_edit_of_a_template_deleted_elsewhere_does_not_resurrect_it(team):
 
 def test_a_sha_conflict_is_retried_on_the_fresh_file(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     other = {**TEMPLATE, "name": "Written meanwhile"}
     real_put = backend.put
     state = {"raced": False}
@@ -170,7 +170,7 @@ def test_a_sha_conflict_is_retried_on_the_fresh_file(team):
 
 def test_no_connection_saves_nothing_and_says_so(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
 
     def down(*_a, **_k):
         raise tl.LibraryError("GitHub is unreachable. Try again when the connection is restored.")
@@ -185,7 +185,7 @@ def test_no_connection_saves_nothing_and_says_so(team):
 
 def test_an_invalid_library_entry_is_listed_flagged_and_kept(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     put_raw(backend, {BROKEN["id"]: BROKEN})
     rows = ft.listing(force=True)["rows"]
     [row] = rows
@@ -196,7 +196,7 @@ def test_an_invalid_library_entry_is_listed_flagged_and_kept(team):
 
 def test_the_next_write_does_not_erase_or_rewrite_an_invalid_entry(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     odd = {**BROKEN, "future_field": {"keep": "me"}}
     put_raw(backend, {BROKEN["id"]: odd})
     saved = ft.save(TEMPLATE)
@@ -211,7 +211,7 @@ def test_the_next_write_does_not_erase_or_rewrite_an_invalid_entry(team):
 
 def test_an_invalid_entry_can_be_fixed_deleted_and_restored(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     put_raw(backend, {BROKEN["id"]: BROKEN})
     ft.delete(BROKEN["id"])
     assert BROKEN["id"] not in lib_data(backend)["templates"]
@@ -227,7 +227,7 @@ def test_an_invalid_entry_can_be_fixed_deleted_and_restored(team):
 
 def test_a_rubbish_record_does_not_make_the_whole_file_damaged(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     put_raw(backend, {"zzzz": {"name": 7}, "cccccccccccc": BROKEN})
     ft.save(TEMPLATE)
     raw = lib_data(backend)["templates"]
@@ -259,7 +259,7 @@ def test_a_local_invalid_row_survives_a_local_write(local):
 
 def test_duplicate_makes_a_copy_with_a_free_name(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     one = ft.duplicate(saved["id"])
     two = ft.duplicate(saved["id"])
@@ -284,7 +284,7 @@ def _local_file(tmp_path, rows):
 
 def test_local_templates_are_offered_and_uploaded_once_without_duplicates(team, tmp_path):
     backend, on = team
-    on("Anna")
+    on("Lee")
     same = ft.save(TEMPLATE)                                     # уже в библиотеке
     conflict = ft.validate({**TEMPLATE, "id": "111111111111", "headline": "Different content"})[0]
     new_a = ft.validate({**TEMPLATE, "id": "222222222222", "name": "Local A"})[0]
@@ -312,12 +312,12 @@ def test_local_templates_are_offered_and_uploaded_once_without_duplicates(team, 
     assert ft.migrate_local()["uploaded"] == 0
     [local_b] = [t for t in ft.load() if t["name"] == "Local B"]
     assert local_b["id"] != same["id"] and local_b["headline"] == TEMPLATE["headline"]
-    assert lib_data(backend)["templates"][local_b["id"]]["added_by"] == "Anna"
+    assert lib_data(backend)["templates"][local_b["id"]]["added_by"] == "Lee"
 
 
 def test_a_name_taken_with_different_content_is_skipped_and_named(team, tmp_path):
     _, on = team
-    on("Anna")
+    on("Lee")
     ft.save(TEMPLATE)
     other = ft.validate({**TEMPLATE, "id": "444444444444", "headline": "Different content"})[0]
     _local_file(tmp_path, [other])
@@ -335,7 +335,7 @@ def test_migration_is_not_offered_without_a_library(local):
 
 def test_the_local_file_is_never_the_source_of_publishing_once_the_library_is_on(team, tmp_path):
     _, on = team
-    on("Anna")
+    on("Lee")
     local_tpl = ft.validate({**TEMPLATE, "id": "666666666666"})[0]
     _local_file(tmp_path, [local_tpl])
     assert ft.get("666666666666") is None and ft.load() == []
@@ -356,7 +356,7 @@ class _Req:
 def test_endpoints_cover_list_save_duplicate_delete_restore_and_migrate(team, tmp_path):
     from src.web import app as web
     _, on = team
-    on("Anna")
+    on("Lee")
     saved = json.loads(asyncio.run(web.api_form_templates_save(_Req(TEMPLATE))).body)["template"]
     listed = json.loads(web.api_form_templates_list(force=True).body)
     assert [t["id"] for t in listed["templates"]] == [saved["id"]]          # форма ответа билдера прежняя
@@ -377,7 +377,7 @@ def test_endpoints_cover_list_save_duplicate_delete_restore_and_migrate(team, tm
 def test_an_unreachable_library_is_a_503_with_the_reason(team):
     from src.web import app as web
     backend, on = team
-    on("Anna")
+    on("Lee")
 
     def down(*_a, **_k):
         raise tl.LibraryError("GitHub is unreachable. Try again when the connection is restored.")
@@ -397,9 +397,9 @@ def unseeded(tmp_path, monkeypatch):
         backend.files[tl.FILES[kind][0]] = (tl._dump(tl.empty(kind)), f"seed-{kind}")
     tl.use_backend(backend)
     monkeypatch.setattr(tl, "_status", {})
-    d = tmp_path / "Anna"
+    d = tmp_path / "Lee"
     d.mkdir()
-    (d / "selected_cm.txt").write_text("Anna", encoding="utf-8")
+    (d / "selected_cm.txt").write_text("Lee", encoding="utf-8")
     monkeypatch.setenv("ACL_CONFIG_DIR", str(d))
     yield backend
     tl.use_backend(None)
@@ -432,7 +432,7 @@ def test_the_seed_script_knows_the_forms_kind():
 
 def test_migration_does_not_resurrect_a_template_deleted_in_the_library(team, tmp_path):
     _, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     ft.delete(saved["id"])
     _local_file(tmp_path, [ft.validate({**TEMPLATE, "id": "888888888888"})[0]])
@@ -445,14 +445,14 @@ def test_migration_does_not_resurrect_a_template_deleted_in_the_library(team, tm
 def test_a_missing_template_error_points_at_the_upload(team, tmp_path):
     from src.fb_api import creator
     _, on = team
-    on("Anna")
+    on("Lee")
     src = open(creator.__file__, encoding="utf-8").read()
     assert "If it was saved on this computer before the library was connected, upload it from the Forms tab" in src
 
 
 def test_mixed_case_ids_still_load_and_stay_editable(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     rec = {**TEMPLATE, "id": "AbCdEf012345"}
     put_raw(backend, {"AbCdEf012345": rec})
     [row] = ft.listing(force=True)["rows"]
@@ -466,7 +466,7 @@ def test_mixed_case_ids_still_load_and_stay_editable(team):
 
 def test_a_key_both_active_and_deleted_does_not_block_the_team(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     put_raw(backend, {BROKEN["id"]: {**BROKEN, "privacy_url": "https://example.com/p"}},
             {BROKEN["id"]: {"data": BROKEN, "deleted_by": "x", "deleted_at": "t"}})
     ft.pull(force=True)
@@ -477,7 +477,7 @@ def test_a_key_both_active_and_deleted_does_not_block_the_team(team):
 
 def test_editing_keeps_fields_the_editor_does_not_know(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     data = lib_data(backend)
     data["templates"][saved["id"]]["future_field"] = {"keep": 1}
@@ -503,7 +503,7 @@ def test_local_rows_without_an_id_count_for_the_duplicate_name_check(local):
 def test_a_library_entry_with_a_legacy_locale_is_usable_and_stays_editable(team):
     # ACL-2053 + ACL-2054: язык вне закрытого списка у сохранённой записи не делает её битой.
     backend, on = team
-    on("Anna")
+    on("Lee")
     rec = {**TEMPLATE, "id": "bbbbbbbbbbbb", "locale": "ES_MX"}
     put_raw(backend, {"bbbbbbbbbbbb": rec})
     [row] = ft.listing(force=True)["rows"]
@@ -524,25 +524,25 @@ def editable(template_id):
 
 def test_stale_edit_before_first_server_read_is_refused(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
-    anna = editable(saved["id"])
+    lee = editable(saved["id"])
     on("Boris")
     boris = editable(saved["id"])
     ft.save({**boris, "intro": "Boris's newer introduction"})
     commits = list(backend.commits)
-    on("Anna")
+    on("Lee")
     with pytest.raises(ft.TemplateError, match="changed.*Nothing was saved"):
-        ft.save({**anna, "headline": "Anna's stale headline"})
+        ft.save({**lee, "headline": "Lee's stale headline"})
     assert lib_data(backend)["templates"][saved["id"]]["intro"] == "Boris's newer introduction"
     assert backend.commits == commits
 
 
 def test_same_template_sha_race_is_refused_without_overwriting(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
-    anna = editable(saved["id"])
+    lee = editable(saved["id"])
     real_put = backend.put
     raced = False
 
@@ -557,7 +557,7 @@ def test_same_template_sha_race_is_refused_without_overwriting(team):
 
     backend.put = racing_put
     with pytest.raises(ft.TemplateError, match="changed.*Nothing was saved"):
-        ft.save({**anna, "headline": "Anna's headline"})
+        ft.save({**lee, "headline": "Lee's headline"})
     current = lib_data(backend)["templates"][saved["id"]]
     assert raced and current["intro"] == "Boris changed this during save"
     assert current["headline"] == TEMPLATE["headline"]
@@ -566,9 +566,9 @@ def test_same_template_sha_race_is_refused_without_overwriting(team):
 
 def test_unrelated_template_sha_race_still_retries_an_edit(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
-    anna = editable(saved["id"])
+    lee = editable(saved["id"])
     real_put = backend.put
     raced = False
 
@@ -582,15 +582,15 @@ def test_unrelated_template_sha_race_still_retries_an_edit(team):
         return real_put(path, text, sha, message)
 
     backend.put = racing_put
-    ft.save({**anna, "headline": "Anna's headline"})
+    ft.save({**lee, "headline": "Lee's headline"})
     current = lib_data(backend)["templates"]
-    assert raced and current[saved["id"]]["headline"] == "Anna's headline"
+    assert raced and current[saved["id"]]["headline"] == "Lee's headline"
     assert current["bbbbbbbbbbbb"]["name"] == "Boris's form"
 
 
 def test_edit_without_editor_revision_is_refused(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     commits = list(backend.commits)
     with pytest.raises(ft.TemplateError, match="Reopen.*Nothing was saved"):
@@ -610,7 +610,7 @@ def test_local_fallback_refuses_a_stale_editor_too(local):
 def test_endpoint_uses_editor_revision_and_preserves_publishing_content(team):
     from src.web import app as web
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = ft.save(TEMPLATE)
     listing = json.loads(web.api_form_templates_list(force=True).body)
     [row] = listing["rows"]

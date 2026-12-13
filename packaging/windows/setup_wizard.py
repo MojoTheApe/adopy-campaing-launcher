@@ -259,7 +259,7 @@ def open_setup_guide(opener: Callable[[str], bool] = webbrowser.open) -> str:
     """Open the setup guide; return a message for the status line when it cannot be opened."""
     path = setup_guide_path()
     if not path.is_file():
-        return "The setup guide is missing from this installation. Ask Evgeni for the guide link."
+        return "The setup guide is missing from this installation. Ask your team lead for the guide link."
     try:
         if opener(path.as_uri()):
             return ""

@@ -110,7 +110,7 @@ def test_campaign_creative_type_is_mix_when_images_and_videos_are_selected() -> 
 
 def test_parse_reads_column_k() -> None:
     raw = [
-        ["Evgeni", "GT", "Facebook_x GT", "100", "", "", "", "", "Trl", "expand", "A + T + C; A2 + T2 + C2"],
+        ["Kai", "GT", "Facebook_x GT", "100", "", "", "", "", "Trl", "expand", "A + T + C; A2 + T2 + C2"],
     ]
     rows = parse_account_rows(raw)
     assert len(rows) == 1
@@ -142,6 +142,6 @@ def test_apply_cm_filter_status_v2_keeps_all_rows() -> None:
     rows = [
         {"cm": "", "account_status": "Active", "country_code": "MX", "account_label": "FacebookElf162 MX"},
     ]
-    out = _apply_cm_filter(rows, "Evgeni Sedin", "status_v2")
+    out = _apply_cm_filter(rows, "Kai Kilo", "status_v2")
     assert len(out) == 1
-    assert out[0]["cm"] == "Evgeni Sedin"
+    assert out[0]["cm"] == "Kai Kilo"

@@ -70,7 +70,7 @@ _EXTRA_SCRUB = (
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<email>"),
     (re.compile(r"\bact_\d+\b"), "act_<hidden>"),
     # ACL-1554: имя пользователя в пути (`C:\Users\ivan.petrov\…`, короткое
-    # 8.3 `EVGENI~1`, UNC `\\srv\Users\…`, `/Users/…`, `/home/…`) — по нему
+    # 8.3 `USERNA~1`, UNC `\\srv\Users\…`, `/Users/…`, `/home/…`) — по нему
     # опознаётся человек. Имя берётся до следующего разделителя пути, а не до
     # пробела: локальная учётка Windows часто «Имя Фамилия» (ревью PR #556,
     # F1). Сам путь остаётся: «AppData\Local\ACL\…» полезен для разбора.

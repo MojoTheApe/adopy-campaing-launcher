@@ -194,23 +194,23 @@ def test_archive_keeps_cm_id_rows_without_map(monkeypatch):
     assert sorted(rows["CM"]) == ["Example Manager A", "Example Manager B"]
 
 
-def test_keitaro_code_for_without_map_falls_back_to_managers(monkeypatch):
+def test_keitaro_code_for_reads_names_only_from_the_map(monkeypatch):
+    """ACL-3164: ``MANAGERS`` holds no names, so without a map a name gives no Keitaro code."""
     code = next(iter(keitaro.MANAGERS))
-    name = keitaro.MANAGERS[code]["name"]
     assert not _local().exists()
-    assert keitaro.code_for(name) == code
+    assert keitaro.code_for("Example Manager C") == ""
+    assert keitaro.code_for(code) == code  # a code still resolves without a map
     _write_map(_local(), FAKE)
     assert keitaro.code_for("Example Manager A") == ""  # a BI-only code has no Keitaro setup
     # The map comes first: a map name that points at a Keitaro code resolves to it.
     _write_map(_local(), {code: "Example Manager C"})
     assert keitaro.code_for("Example Manager C") == code
-    assert keitaro.code_for(name) == code
 
     def broken(path=None):
         raise RuntimeError("loader failed")
 
     monkeypatch.setattr(cm_map, "load_cm_map", broken)
-    assert keitaro.code_for(name) == code
+    assert keitaro.code_for(code) == code
     assert keitaro.code_for("Example Manager C") == ""
 
 
