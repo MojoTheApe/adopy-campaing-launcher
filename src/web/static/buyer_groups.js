@@ -423,11 +423,11 @@
        machine without a key and an unknown role keep today's Home exactly. */
     var down = !!(d && d.ok === false && d.reason !== 'signed_out' && (d.lead === true || S.hadGroups));
     if (quiet) { quiet.hidden = !down; quiet.textContent = down ? (d.message || UNAVAILABLE) : ''; }
+    var buyers = (d && d.buyers || []).filter(function (b) { return b && b.email; });
+    if (d && d.ok && d.role === 'team_lead' && Array.isArray(d.buyers)) prune(buyers);
     if (d && d.ok && d.groups) {
-      var buyers = (d.buyers || []).filter(function (b) { return b && b.email; });
       var countries = d.countries || {};
       var own = ownSums();
-      prune(buyers);
       Object.keys(S.msg).forEach(function (e) { if (!buyers.some(function (b) { return b.email === e; })) delete S.msg[e]; });
       var ex = document.getElementById('aov-expanded'), co = document.getElementById('aov-compact');
       var seen = {};

@@ -431,10 +431,13 @@ def test_buyer_and_empty_list_leave_the_account_map_as_today(env, page, who):
         today = page(js=False, storage={"acl.aov.view": view})
         assert today.pg.evaluate("typeof window.aclBuyerGroups") == "undefined"
         expected = _aov_html(today)
-        p = page(storage={"acl.aov.view": view})
+        saved = {EX_KEY: json.dumps({"UA|" + X: 1}), CO_KEY: json.dumps({"UA|" + X: 1})}
+        p = page(storage={"acl.aov.view": view, **saved})
         p.ready()
         assert _aov_html(p) == expected
         assert p.pg.locator("#bg-quiet").is_hidden()
+        for key, value in saved.items():
+            assert json.loads(p.storage(key)) == (json.loads(value) if who == "buyer" else {})
     if who == "buyer":
         assert "/v1/team/overview" not in hub.paths()
 
@@ -542,8 +545,11 @@ def test_hub_down_keeps_own_rows_and_shows_one_quiet_line(env, page):
     hub = env["login"]()
     mb._remember(key_for("lead@example.com"), "team_lead")          # a known lead (the role was read earlier)
     hub.down = True
-    p = page()
+    saved = {EX_KEY: json.dumps({"UA|" + X: 1}), CO_KEY: json.dumps({"UA|" + X: 1})}
+    p = page(storage=saved)
     p.ready()
+    for key, value in saved.items():
+        assert p.storage(key) == value
     assert p.pg.locator("#aov-expanded tr.aov-row").count() == 10
     expect(p.pg.locator("#bg-quiet")).to_be_visible()
     expect(p.pg.locator("#bg-quiet")).to_have_text("Buyers' accounts unavailable.")
@@ -703,10 +709,13 @@ def test_homes_that_must_look_as_today_never_show_the_quiet_line(env, page, monk
         hub.down = True                                                 # after a restart: no role cached yet
     today = page(js=False)
     expected = _aov_html(today)
-    p = page()
+    saved = {EX_KEY: json.dumps({"UA|" + X: 1}), CO_KEY: json.dumps({"UA|" + X: 1})}
+    p = page(storage=saved)
     p.ready()
     assert p.pg.locator("#bg-quiet").is_hidden()
     assert _aov_html(p) == expected
+    for key, value in saved.items():
+        assert p.storage(key) == value
 
 
 def test_search_hides_groups_without_a_hit(env, page):
@@ -729,11 +738,17 @@ def test_emptying_the_list_puts_todays_account_map_back(env, page):
 
     hub = env["login"]()
     for view in ("expanded", "compact"):
-        today = page(js=False, storage={"acl.aov.view": view})
+        legacy = {"acl.amap.open": json.dumps({"UA": 1}), "acl.aov.open": json.dumps({"PL": 1})}
+        storage = {"acl.aov.view": view, **legacy,
+                   EX_KEY: json.dumps({"UA|" + X: 1, "UA|me": 1}),
+                   CO_KEY: json.dumps({"UA|" + X: 1})}
+        today = page(js=False, storage=storage)
         expected = squash(_aov_html(today))
-        p = page(storage={"acl.aov.view": view})
+        p = page(storage=storage)
         p.ready()
         assert p.pg.locator("[data-bg-key]").count() > 0
+        for key in (EX_KEY, CO_KEY):
+            assert json.loads(p.storage(key))["UA|" + X] == 1
         saved = hub.overview
         hub.overview = {"range": saved["range"], "buyers": [], "countries": {}}
         p.pg.evaluate("document.dispatchEvent(new CustomEvent('acl:watch-changed', {detail: {}}))")
@@ -741,4 +756,8 @@ def test_emptying_the_list_puts_todays_account_map_back(env, page):
         p.pg.wait_for_function("document.querySelectorAll('[data-bg-key]').length === 0")
         assert squash(_aov_html(p)) == expected
         assert p.pg.locator("#aov-expanded tr.aov-row").count() == 10
+        assert json.loads(p.storage(EX_KEY)) == {"UA|me": 1}
+        assert json.loads(p.storage(CO_KEY)) == {}
+        for key, value in legacy.items():
+            assert p.storage(key) == value
         hub.overview = saved
