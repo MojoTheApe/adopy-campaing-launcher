@@ -235,3 +235,11 @@ def test_settings_push_remove_names_the_hubs_row(cfg):
     user_settings.sync(http, "key", "user@example.com")
     assert posted == [{"hidden": [], "links": [
         {"account_name": DROP, "kind": "country", "value": "Kuwait", "removed": True}]}]
+
+
+def test_hub_removed_account_kept_under_its_other_name_is_not_hidden(cfg):
+    from src.web import user_accounts
+
+    write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
+    out = user_accounts.merge_into_map([{"account_name": KEEP, "removed_at": "2026-12-10"}], [DROP], keep=[DROP])
+    assert out["hidden"] == [], "the buyer keeps the account under its workbook name"

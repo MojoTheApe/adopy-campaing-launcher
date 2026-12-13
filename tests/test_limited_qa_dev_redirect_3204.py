@@ -13,6 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
+
+# ACL-3164: the DEV Campaign Manager list comes from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 import requests
 from fastapi.testclient import TestClient
 from requests.adapters import HTTPAdapter

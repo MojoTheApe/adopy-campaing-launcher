@@ -26,7 +26,7 @@ from pathlib import Path
 # приходит только из BI и локального архива (bi_archive), книги больше нет.
 #
 # Defaults are built from the CURRENT user's Desktop, not a literal
-# C:\Users\EvgeniSedin\... — on this machine they resolve to exactly the same
+# C:\Users\<owner>\... — on this machine they resolve to exactly the same
 # paths as before, but on a media buyer's machine running ACL they point at
 # that buyer's own Desktop instead of at a stranger's, which cannot exist. A
 # missing file is then an honest "your file isn't there" rather than a
@@ -54,7 +54,7 @@ def get_creatives_root() -> str:
 def get_local_config_dir() -> str:
     """Per-machine config that must NEVER travel with the code.
 
-    ACL is moving from "one repo on Evgeni's machine" to a launcher installed
+    ACL is moving from "one repo on the owner's machine" to a launcher installed
     on every media buyer's computer, updated from the shared work repo. That
     only works if the repo carries code and the machine carries its own
     accounts: ten buyers have ten different account maps, and a file living in
@@ -1347,6 +1347,14 @@ def get_limited_qa_prod_requesters_path() -> str:
     backend accepts. The owner installs it; it is never in git or the installer.
     """
     return os.path.join(get_local_config_dir(), "limited_qa_prod_requesters.json")
+
+
+def get_limited_qa_dev_requesters_path() -> str:
+    """ACL-3164: an optional DEV Campaign Manager list for LP duplication — only on THIS machine.
+
+    Same schema as the PROD list. Without it the DEV list is derived from the BI manager map.
+    """
+    return os.path.join(get_local_config_dir(), "limited_qa_dev_requesters.json")
 
 
 def get_builder_hidden_path() -> str:

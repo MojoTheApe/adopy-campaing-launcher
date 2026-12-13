@@ -140,6 +140,46 @@ def _bi_cm_map_migration_sources_off():
         yield
 
 
+#: ACL-3164: generic stand-ins for the people of the Keitaro table (codes as in ``keitaro.MANAGERS``, plus 1106
+#: which has a BI code but no Keitaro setup). Tests never use real names; the names reach the app only from
+#: the machine's BI manager map, which ``generic_cm_map`` writes into the per-test config folder.
+GENERIC_CM_NAMES = {
+    "1005": "Alex Alpha", "1107": "Blake Bravo", "1108": "Casey Charlie", "1109": "Drew Delta",
+    "1003": "Emery Echo", "4006": "Finley Foxtrot", "1101": "Gray Golf", "2101": "Harper Hotel",
+    "2102": "Indy India", "1104": "Jordan Juliet", "1106": "Kai Kilo",
+}
+
+
+def write_cm_map(codes: dict) -> dict:
+    """ACL-3164: write ``codes`` as this test's machine BI manager map; returns them."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from config import paths
+
+    target = _Path(paths.get_bi_cm_map_path())
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(_json.dumps({"_comment": "test", "codes": codes}), encoding="utf-8")
+    return dict(codes)
+
+
+@pytest.fixture(autouse=True)
+def _dev_requesters_cache_per_test(monkeypatch):
+    """ACL-3164: the DEV Campaign Manager list cache and its log marks start empty in every test."""
+    from src.web import limited_qa
+
+    monkeypatch.setattr(limited_qa, "_dev_requesters_cache", None)
+    monkeypatch.setattr(limited_qa, "_dev_requesters_warned", None)
+    monkeypatch.setattr(limited_qa, "_dev_skipped_logged", None)
+    monkeypatch.setattr(limited_qa, "_dev_map_failed", set())
+
+
+@pytest.fixture
+def generic_cm_map():
+    """ACL-3164: the machine BI manager map with ``GENERIC_CM_NAMES`` (per-test config folder)."""
+    return write_cm_map(GENERIC_CM_NAMES)
+
+
 @pytest.fixture(autouse=True)
 def _rules_triggers_not_inherited(monkeypatch):
     # ACL-3167: the dashboard startup subscribes the real rules engine to every saved inventory
@@ -328,18 +368,18 @@ def enriched_df() -> pd.DataFrame:
         return today - timedelta(days=days_ago)
 
     rows = [
-        # ── Mexico — Evgeni Sedin — trader_pro — all device — interest=trading ──
+        # ── Mexico — Kai Kilo — trader_pro — all device — interest=trading ──
         # 3 ads, 2 of them with 1 deposit each (Strong combo: 2+ deposits)
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 100, 1, 50.0, 80.0, d(0)),
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 90, 1, 45.0, 70.0, d(1)),
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 80, 0, 40.0, 0.0, d(2)),
 
-        # ── Mexico — Evgeni Sedin — trader_pro — ios device — interest=trading ──
+        # ── Mexico — Kai Kilo — trader_pro — ios device — interest=trading ──
         # 1 ad, 1 deposit, high CR (Interesting combo: 1 deposit + CR > 5%)
-        _row("Mexico", "MX-acc-2", "Evgeni Sedin", "trader_pro", "ios", "trading",
+        _row("Mexico", "MX-acc-2", "Kai Kilo", "trader_pro", "ios", "trading",
              "35+", "iOS exclusive offer", 10, 1, 30.0, 60.0, d(0)),
 
         # ── Mexico — Other CM — crypto_invest — all device — interest=crypto ──
@@ -358,11 +398,11 @@ def enriched_df() -> pd.DataFrame:
         _row("Mexico", "MX-acc-4", None, "trader_pro", "all", None,
              "25", "Generic offer", 30, 0, 15.0, 0.0, d(5)),
 
-        # ── Brazil — Evgeni Sedin — trader_pro — all device — interest=trading ──
+        # ── Brazil — Kai Kilo — trader_pro — all device — interest=trading ──
         # 2 ads, 1 deposit each (2 deposits → Strong)
-        _row("Brazil", "BR-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Brazil", "BR-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Brazilian special", 70, 1, 35.0, 50.0, d(0)),
-        _row("Brazil", "BR-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Brazil", "BR-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Brazilian special", 60, 1, 30.0, 45.0, d(2)),
 
         # ── Brazil — Other CM — crypto_invest — ios device — interest=crypto ──

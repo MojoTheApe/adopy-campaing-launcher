@@ -165,7 +165,7 @@ NOT_CONNECTED_NOTE = "BI is not connected on this computer — showing saved day
 
 
 def _resolve_my_cm(my_cm: Optional[str]) -> str:
-    return (my_cm or "").strip() or os.environ.get("MY_CM_NAME", "Evgeni Sedin").strip()
+    return (my_cm or "").strip() or os.environ.get("MY_CM_NAME", "").strip()  # ACL-3164: no fixed person
 
 
 def _load_enriched_df(*, progress: Callable[[str], None] | None = None) -> pd.DataFrame:
@@ -316,6 +316,9 @@ def load_morning_report(
             raise StatsNotConnected()
 
     resolved_cm = _resolve_my_cm(my_cm)
+    if not resolved_cm:  # ACL-3164: no fixed person; say so instead of showing a silent zero row
+        warnings.append("Your CM name is not set (Logged as / MY_CM_NAME): section 1 highlights nobody "
+                        "and sections 6-9 list every CM's accounts.")
 
     account_rows: List[Dict[str, Any]] = []
     fallback_mode = False
