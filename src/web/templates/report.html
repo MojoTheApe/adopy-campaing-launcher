@@ -14804,6 +14804,8 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
         'Showing ' + rowsShown + ' ' + NAMES[st.filter] + ' account' + (rowsShown === 1 ? '' : 's') +
         ' in ' + countriesShown + ' countr' + (countriesShown === 1 ? 'y' : 'ies');
     }
+    /* ACL-3252: buyer groups open while a search or filter matches inside them (buyer_groups.js). */
+    if (window.aclBuyerGroups) window.aclBuyerGroups.afterApply(st);
     mountTrees();
     return { rows: rowsShown, countries: countriesShown };
   }
@@ -14850,27 +14852,34 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
     p.appendChild(dl);
     var why = d.why || (d.key === 'active' ? 'Spending in the selected period.' : '');
     p.appendChild(el('div', 'why', 'What happened: ' + (why || '—') + (d.read ? ' · read ' + d.read : '')));
-    /* ACL-2557/2560: действия аккаунта стопкой — Open profile (если есть профиль), Take out of <country>. Поведение — warm_sessions.js */
-    var wrap = el('span', 'aov-acts aov-open-wrap');
-    if (d.profile) {
-      var ob = el('button', 'aov-btn aov-open', 'Open profile');
-      ob.type = 'button'; ob.hidden = true; ob.setAttribute('data-aov-open', d.name);
-      wrap.appendChild(ob);
+    /* ACL-3252: a watched buyer's tile is read-only: Open only, no own-account actions (buyer_groups.js). */
+    var focusTo;
+    if (d.bgBuyer && window.aclBuyerGroups) {
+      focusTo = window.aclBuyerGroups.popActions(p, tile);
+    } else {
+      /* ACL-2557/2560: действия аккаунта стопкой — Open profile (если есть профиль), Take out of <country>. Поведение — warm_sessions.js */
+      var wrap = el('span', 'aov-acts aov-open-wrap');
+      if (d.profile) {
+        var ob = el('button', 'aov-btn aov-open', 'Open profile');
+        ob.type = 'button'; ob.hidden = true; ob.setAttribute('data-aov-open', d.name);
+        wrap.appendChild(ob);
+      }
+      var tb = el('button', 'aov-btn danger aov-takeout', 'Take out of ' + d.country);
+      tb.type = 'button'; tb.setAttribute('data-aov-takeout', d.name); tb.setAttribute('data-aov-ckey', d.ckey || d.country);
+      tb.setAttribute('data-aov-cname', d.country);
+      tb.title = 'Take this account out of ' + d.country + '. It stays in ACL and moves to Available accounts.';
+      wrap.appendChild(tb);
+      if (d.profile) {
+        var om = el('small', 'aov-open-msg'); om.setAttribute('role', 'status'); om.setAttribute('aria-live', 'polite');
+        wrap.appendChild(om);
+      }
+      p.appendChild(wrap);
+      if (d.profile && window.aclWarmHome) window.aclWarmHome.paint();
+      var go = el('button', 'aov-btn', 'Open in Manage →');
+      go.type = 'button'; go.setAttribute('data-aov-go', d.slug);
+      p.appendChild(go);
+      focusTo = go;
     }
-    var tb = el('button', 'aov-btn danger aov-takeout', 'Take out of ' + d.country);
-    tb.type = 'button'; tb.setAttribute('data-aov-takeout', d.name); tb.setAttribute('data-aov-ckey', d.ckey || d.country);
-    tb.setAttribute('data-aov-cname', d.country);
-    tb.title = 'Take this account out of ' + d.country + '. It stays in ACL and moves to Available accounts.';
-    wrap.appendChild(tb);
-    if (d.profile) {
-      var om = el('small', 'aov-open-msg'); om.setAttribute('role', 'status'); om.setAttribute('aria-live', 'polite');
-      wrap.appendChild(om);
-    }
-    p.appendChild(wrap);
-    if (d.profile && window.aclWarmHome) window.aclWarmHome.paint();
-    var go = el('button', 'aov-btn', 'Open in Manage →');
-    go.type = 'button'; go.setAttribute('data-aov-go', d.slug);
-    p.appendChild(go);
     p.hidden = false;
     tile.setAttribute('aria-expanded', 'true');
     st.popFor = tile;
@@ -14882,7 +14891,7 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
       if (top + h > window.innerHeight - 8) top = Math.max(8, rc.top - h - 6);
       p.style.left = left + 'px'; p.style.top = top + 'px';
     }
-    go.focus();
+    if (focusTo && !focusTo.disabled) focusTo.focus();
   }
 
   function goManage(slug) {
