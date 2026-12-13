@@ -16,6 +16,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG_PATTERN = "acl-release-*"
+# Вызов помощника появился в start_dashboard.sh с ACL-3211; выпуски до него — база сравнения.
+HELPER = "scripts/acl_launcher_git_fetch.sh"
 # Конец работы запуска в симуляции: порт «занят» — дашборд не стартует, скрипт выходит.
 PORT_BUSY = "ERROR: port 9090 is used by another application."
 UPDATED = "updated and smoke-verified; awaiting dashboard health confirmation."
@@ -28,20 +30,55 @@ def _git(*args: str, cwd: Path = ROOT, env: dict[str, str] | None = None) -> str
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 
+def _release_tags() -> list[str]:
+    """Теги выпусков в истории этой ветки, от нового к старому."""
+    return _git("tag", "--merged", "HEAD", "-l", TAG_PATTERN, "--sort=-creatordate").splitlines()
+
+
+def _no_release(message: str) -> None:
+    """В CI отсутствие выпуска — ошибка, а не пропуск: иначе проверка прошла бы, ничего не проверив."""
+    if os.environ.get("CI"):
+        pytest.fail(message)
+    pytest.skip(message)
+
+
 def release_tag() -> str:
     """Последний тег выпуска, входящий в историю этой ветки.
 
-    В CI его отсутствие — ошибка, а не пропуск: иначе проверка прошла бы, ничего не
-    проверив. Тег печатается, чтобы в выводе было видно, с чем сравнивали.
+    Тег печатается, чтобы в выводе было видно, с чем сравнивали.
     """
-    tags = _git("tag", "--merged", "HEAD", "-l", TAG_PATTERN, "--sort=-creatordate").splitlines()
+    tags = _release_tags()
     if not tags:
-        message = f"no {TAG_PATTERN} tag is reachable from HEAD: fetch tags (fetch-depth: 0) to compare launchers"
-        if os.environ.get("CI"):
-            pytest.fail(message)
-        pytest.skip(message)
+        _no_release(f"no {TAG_PATTERN} tag is reachable from HEAD: fetch tags (fetch-depth: 0) to compare launchers")
     print(f"ACL-3211 launcher contract: comparing with release tag {tags[0]}")
     return tags[0]
+
+
+def pick_pre_helper(tags: list[str], launcher_of) -> str | None:
+    """Первый (самый новый) тег, чей start_dashboard.sh ещё не вызывает помощника.
+
+    Выпуски после ACL-3211 все его вызывают, поэтому выбор не зависит от того, сколько
+    их вышло: новый тег с помощником лишь пропускается.
+    """
+    for tag in tags:
+        if HELPER.encode() not in launcher_of(tag):
+            return tag
+    return None
+
+
+def pre_helper_release_tag() -> str:
+    """Последний выпуск без помощника (до ACL-3211): с ним и сравнивают обновление «на ходу».
+
+    Машины на таком выпуске обновляются старым запускателем, который помощника не знает;
+    последний выпуск после ACL-3211 уже совпадает с веткой, и сравнение с ним ничего не
+    доказывает.
+    """
+    tag = pick_pre_helper(_release_tags(), lambda t: released("start_dashboard.sh", t))
+    if tag is None:
+        _no_release(f"no {TAG_PATTERN} tag without {HELPER} is reachable from HEAD: fetch tags "
+                    "(fetch-depth: 0) to compare with a pre-ACL-3211 launcher")
+    print(f"ACL-3211 launcher contract: comparing with pre-helper release tag {tag}")
+    return tag
 
 
 def released(name: str, tag: str) -> bytes:
@@ -49,6 +86,20 @@ def released(name: str, tag: str) -> bytes:
     data = subprocess.run(["git", "show", f"{tag}:{name}"], cwd=ROOT, capture_output=True,
                           check=True).stdout
     return crlf(data) if name.endswith(".bat") else data
+
+
+def released_launcher(name: str, tag: str) -> dict[str, bytes]:
+    """Запускатель выпуска вместе с помощником, если он в этом выпуске уже есть.
+
+    Так «установленный» коммит симуляции совпадает с машиной на этом выпуске: запускатель
+    после ACL-3211 вызывает помощника ещё до обновления.
+    """
+    files = {name: released(name, tag)}
+    has_helper = subprocess.run(["git", "cat-file", "-e", f"{tag}:{HELPER}"], cwd=ROOT,
+                                capture_output=True).returncode == 0
+    if has_helper:
+        files[HELPER] = released(HELPER, tag)
+    return files
 
 
 def current(name: str) -> bytes:
