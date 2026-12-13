@@ -20,7 +20,7 @@ import pytest
 
 from tests.acl3211_launcher_harness import base_env
 from tests.acl3211_launcher_swap import (
-    PORT_BUSY, UPDATED, crlf, current, make_update, normalized, release_tag, released,
+    PORT_BUSY, UPDATED, crlf, current, make_update, normalized, pre_helper_release_tag, released,
 )
 
 # ACL-1582: файл идёт только в Windows-задание CI; причина — в маркере.
@@ -52,7 +52,8 @@ def _exe(scripts, folder: Path, name: str, module: str) -> Path:
 
 @pytest.fixture(scope="module")
 def tag():
-    return release_tag()
+    """Выпуск до ACL-3211: обновление его запускателя «на ходу» — то, что проверяется."""
+    return pre_helper_release_tag()
 
 
 @pytest.fixture

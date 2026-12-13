@@ -25,20 +25,28 @@ import pytest
 
 from tests.acl3211_launcher_harness import base_env
 from tests.acl3211_launcher_swap import (
-    PORT_BUSY, UPDATED, continuation_points, current, make_update, normalized, release_tag, released,
+    HELPER, PORT_BUSY, UPDATED, continuation_points, current, make_update, normalized, pick_pre_helper,
+    pre_helper_release_tag, release_tag, released,
 )
 
 LAUNCHERS = ("start_dashboard.bat", "start_dashboard.sh")  # linux-ok: read as bytes, never run here
-HELPER = "scripts/acl_launcher_git_fetch.sh"
 
 
 @pytest.fixture(scope="module")
 def tag():
-    return release_tag()
+    """Выпуск до ACL-3211: его запускатель обновляется до ветки, не зная помощника."""
+    return pre_helper_release_tag()
+
+
+@pytest.fixture(scope="module", params=("latest", "pre-helper"))
+def baseline(request):
+    """Байты до точек продолжения должны совпадать и с последним выпуском, и с выпуском до 3211."""
+    return release_tag() if request.param == "latest" else pre_helper_release_tag()
 
 
 @pytest.mark.parametrize("name", LAUNCHERS)
-def test_continuation_points_stay_on_the_released_bytes(tag, name):
+def test_continuation_points_stay_on_the_released_bytes(baseline, name):
+    tag = baseline
     old, new = released(name, tag), current(name)
     old_points, new_points = continuation_points(name, old), continuation_points(name, new)
 
@@ -130,6 +138,29 @@ def test_this_branchs_sh_launcher_runs_the_update_with_its_helper(tmp_path):
     run = _simulate_sh(tmp_path, files, {**files, "README.txt": b"next\n"})
     assert run["updated"] == "True", run
     assert UPDATED in run["stdout"] and PORT_BUSY in run["stdout"], run
+
+
+def test_the_baseline_is_the_newest_release_without_the_helper(tag):
+    """База — самый новый выпуск без помощника, а не просто последний тег."""
+    assert HELPER.encode() not in released("start_dashboard.sh", tag)
+    tags = subprocess.run(["git", "tag", "--merged", "HEAD", "-l", "acl-release-*", "--sort=-creatordate"],
+                          cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True,
+                          check=True).stdout.split()
+    for newer in tags[:tags.index(tag)]:
+        assert HELPER.encode() in released("start_dashboard.sh", newer), newer
+
+
+def test_a_later_release_with_the_helper_does_not_move_the_baseline():
+    """Выбор не зависит от последнего тега: новые выпуски с помощником лишь пропускаются."""
+    with_helper = b"if ! sh " + HELPER.encode() + b"; then\n"
+    without = b"git fetch --quiet origin main --tags\n"
+    launchers = {"r5": with_helper, "r4": with_helper, "r3": without, "r2": without}
+    pick = lambda tags: pick_pre_helper(tags, launchers.__getitem__)  # noqa: E731
+
+    assert pick(["r4", "r3", "r2"]) == "r3"
+    assert pick(["r5", "r4", "r3", "r2"]) == "r3"
+    assert pick(["r3", "r2"]) == "r3"
+    assert pick(["r5", "r4"]) is None
 
 
 def test_the_helper_is_called_only_by_this_branchs_launcher(tag):
