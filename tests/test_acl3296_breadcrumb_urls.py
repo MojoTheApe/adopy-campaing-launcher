@@ -282,7 +282,7 @@ def test_other_text_fields_of_an_http_breadcrumb_lose_urls():
 
 
 def test_paths_and_ratios_in_ordinary_text_survive():
-    text = r"Saved C:\Users\sample\file.txt and C:/Users/sample/x.json, 3/4 done, text/html, src/acl_sentry.py"
+    text = r"Saved C:\Users\sample\file.txt and C:/Users/sample/x.json, 3/4 done, text/html, src/acl_sentry.py"  # linux-ok: Windows paths as sample text, never touched on disk
     for category in ("src.web.sample", "urllib3.connectionpool"):
         crumb = acl_sentry._before_breadcrumb({"type": "log", "category": category, "message": text}, {})
         assert crumb["message"] == text, (category, crumb["message"])
