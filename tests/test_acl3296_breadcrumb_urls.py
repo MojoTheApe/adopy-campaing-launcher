@@ -286,3 +286,28 @@ def test_paths_and_ratios_in_ordinary_text_survive():
     for category in ("src.web.sample", "urllib3.connectionpool"):
         crumb = acl_sentry._before_breadcrumb({"type": "log", "category": category, "message": text}, {})
         assert crumb["message"] == text, (category, crumb["message"])
+
+
+@pytest.mark.parametrize("url, expected", [
+    # A long first segment is hidden even when it is a plain word.
+    ("https://api.example.test/abcdefghijklmnopqrstuvwxyz/x", "https://api.example.test/<hidden>"),
+    # A port that is not a number makes the whole address unreadable: hidden.
+    ("https://h.example.test:abc/x", "<hidden>"),
+    # The whole loopback range is internal.
+    ("http://127.0.0.2:9000/a", "http://127.0.0.2:9000/<hidden>"),
+    ("http://[::ffff:127.0.0.1]:9000/a", "http://[::ffff:127.0.0.1]:9000/<hidden>"),
+])
+def test_more_redacted_url_shapes(url, expected):
+    assert acl_sentry.redact_url(url) == expected
+
+
+@pytest.mark.parametrize("message, gone", [
+    ("GET host.example.test:8443/v1/act_9?t=1 failed", ("act_9", "t=1")),
+    ("GET 10.0.0.5/v1/act_9?x=1 failed", ("act_9", "x=1")),
+    ("GET [::1]:8080/a/b?x=1 failed", ("/b", "x=1")),
+])
+def test_an_http_logger_message_loses_paths_after_a_port_or_an_ip_host(message, gone):
+    crumb = acl_sentry._before_breadcrumb({"type": "log", "category": "urllib3.connectionpool", "message": message}, {})
+    for piece in gone:
+        assert piece not in crumb["message"], (piece, crumb["message"])
+    assert crumb["message"].endswith(" failed")

@@ -148,8 +148,10 @@ _HIDDEN_KEYS = ("http.query", "http.fragment", "url.query", "url.fragment")
 _URL_IN_TEXT = re.compile(r"(?:\b[a-z][a-z0-9+.-]*:|(?<![\w:/]))//[^\s\"'<>]+(?:<hidden>)?", re.I)
 #: `url: /path?query` in any log line (a requests/urllib3 error names the request this way), also quoted.
 _URL_LABEL = re.compile(r"(\burl[:=]\s*[\"']?)(/[^\s\"'<>]*(?:<hidden>)?)", re.I)
-#: A scheme-less `host.tld/path?query` in an HTTP client's own log line.
-_HOST_PATH_IN_TEXT = re.compile(r"(?<![\w@./:-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/[^\s\"'<>]*(?:<hidden>)?")
+#: A scheme-less `host.tld[:port]/path?query` (or an IPv4 / bracketed IPv6 host) in an HTTP client's own log line.
+_HOST_PATH_IN_TEXT = re.compile(
+    r"(?<![\w@./:\[-])(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\])"
+    r"(?::\d{1,5})?/[^\s\"'<>]*(?:<hidden>)?")
 #: Punctuation that ends a sentence, not an address: kept outside the redacted part.
 _TRAILING = ".,;:!?)]}"
 #: A bare relative request path in an HTTP client's own log line (`Retrying ... /v19.0/x/ads?y`).
