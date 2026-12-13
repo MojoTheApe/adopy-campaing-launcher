@@ -1,5 +1,53 @@
 # System history
 
+## ACL-3261 — Review browser tests read the budget field instead of searching the raw body — 2026-12-12
+
+Two ACL-2353 review browser tests checked that an edited budget of 999 did not reach the
+job by looking for "999" anywhere in the raw multipart body, so a random boundary (or a
+request id) that happened to contain 999 failed them by chance. The tests now parse the
+form fields and check the budget fields; a test with a fixed boundary containing 999
+proves the check no longer depends on luck. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2261).
+
+## ACL-3123 — Check plan notes a long primary text or headline on every line — 2026-12-12
+
+The grey "Meta may cut the text" notes (primary text over 125 characters, headline over 40) used to look only
+at line 1 of an ad. They now check every line that goes to Meta, in Type mode and for library texts 2–5, and
+name the line: "Ad 1: primary text 2, 4; Ad 2". A long line 1 alone keeps the old "Ad 1, 2" wording. Ads 2+
+that take Ad 1's headlines are still not marked. The notes stay grey and never block Publish; Python and the
+page give the same verdict. A test now covers a description over 255 characters on line 3 (a plan problem).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2123).
+
+## ACL-3115 — Type mode saves its texts to the library and picks saved text sets — 2026-12-12
+
+An ad card in Type mode has **Save to library** under the Text name and a **From library** search above the
+primary texts. A saved set keeps the name and up to 5 primary texts, headlines and descriptions; picking one
+fills the card (on Ad 2+ only the primary texts and the name, since headlines come from Ad 1). Sets live in
+`ad_text_sets.json`: in the team library when it is connected, otherwise on this computer, and Connect, the
+CLI seed and the background sync now carry them too. A set can be removed from the list with «×» and brought
+back with Undo. A damaged sets file or an unreachable sets endpoint only affects this list; library texts,
+Type fields and publishing keep working. The new controls send nothing with the form and add nothing to drafts.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2115).
+
+## ACL-3048 — Language and targeting label are dropped with a note — 2026-12-12
+
+A language Meta has no match for (chosen or filled from the country) no longer stops the plan: the ad set runs
+without it and gets a note; a name equal after case and spacing is taken with a note (Check plan row
+`language_resolves` is a warning). A targeting label the library cannot use (renamed, removed, not in the copy)
+drops that ad set's detailed targeting with a note, and a saved text 2–5 missing from the library is skipped with a
+note; text 1 stays required. An unreadable library, an ambiguous text title or a failed team sync still stop the
+plan, and live bulk edits still refuse an unknown language.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2048).
+
+## ACL-3224 — Publish-ready-only tests wait for the job instead of sleeping — 2026-12-11
+
+Three publish-ready-only browser tests slept a fixed time after Confirm and then checked
+the posted job, but the job is posted only after the window closes (after the connection
+preparation), so a slow CI runner could see no job yet. They now wait for the job
+request's answer. Every fixed test also runs on a 4× slowed CPU, and the first one has a
+variant that answers the preparation only after the window has closed. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2224).
+
 ## ACL-3286 — Tracker refuses review while an owner-only acceptance line is still in the Issue — 2026-12-12
 
 A batch member's line that only the owner can satisfy («DEV run per the protocol, result
