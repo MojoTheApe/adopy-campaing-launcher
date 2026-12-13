@@ -9,6 +9,7 @@ DSN — `example.invalid`, а транспорт не умеет ничего, �
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -397,7 +398,10 @@ def test_before_send_hides_ad_account_numbers_in_breadcrumbs_and_text():
     blob = json.dumps(event, ensure_ascii=False)
     for number in ("123456789", "1234567890123456", "987654321"):
         assert number not in blob, number
-    assert blob.count("act_<hidden>") == 3, blob
+    # No raw account id anywhere. The Graph URL in the HTTP breadcrumb may already be cut by ACL-3296
+    # (`/v19.0/<hidden>`), so only the text the URL filter leaves alone must show the scrubber's own mark.
+    assert not re.search("act_[0-9]", blob, re.I), blob
+    assert "failed on act_<hidden>" in blob and "GET /v19.0/act_<hidden>/insights" in blob, blob
 
 
 # A Facebook login redirect carries the Ads Manager address percent-encoded in `next=` (made-up numbers).
