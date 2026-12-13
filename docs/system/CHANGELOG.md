@@ -1,5 +1,25 @@
 # System history
 
+## ACL-3270 — Match Cyrillic account names regardless of letter case — 2026-12-13
+
+Admin and team-lead assignment now check active holders using JavaScript lowercase matching, as self-add already
+does, so a Cyrillic name in a different case is refused with 409 taken before any batch writes. Transfer resolves
+the stored account spelling first, preserving its attributes and conditional transaction. A moved response also
+finds Cyrillic names regardless of case and retains the existing holder-visibility checks.
+
+The existing SQL batch guards remain. This change does not add a normalized database key or change the existing
+self-add concurrency boundary for simultaneous new Unicode case variants.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2270).
+
+## ACL-3264 — Report database failures from the user API as unavailable — 2026-12-13
+
+The user API now logs unexpected database failures and answers 503 unavailable instead of misreporting them as
+bad input. Assignment removal keeps its existing logged 503 and transaction rollback. Malformed JSON and invalid
+assignment, removal or role bodies still answer 400 without being logged as database failures.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2264).
+
 ## ACL-3280 — Refresh buyer account counts after assignment changes — 2026-12-13
 
 After adding, removing or transferring an account in Accounts of my buyers, the affected account counts refresh
