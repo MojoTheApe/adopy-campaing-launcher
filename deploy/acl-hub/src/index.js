@@ -7,6 +7,7 @@
 // POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), GET/POST /v1/my-settings (ACL-3040), GET /v1/library-access (ACL-2914) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898), /api/assignments* ещё и тимлид для байеров из своего списка (ACL-3242).
 // GET/POST /v1/my-watch, GET /v1/company-buyers — тимлид; GET/POST /api/watch?lead_email= — админ (ACL-3242).
 // POST /api/assignments/transfer — админ или тимлид: передача аккаунта одним batch, 409 moved (ACL-3247).
+// GET /api/assignment-log — история назначений, передач и списков: админ всё, тимлид своё и своих байеров (ACL-3249).
 // POST /tg/webhook — команды Telegram-бота (секрет webhook).
 // POST /v1/bi-ftd — задание BI кладёт FTD по дням (BI_PUSH_KEY, ACL-3160).
 // POST /api/digest-preview — владелец: дайджест за вчера сейчас, с пометкой [preview], без дневной отметки (ACL-3160).
@@ -28,6 +29,7 @@ import { handleSelfAdd } from "./self_assign.js";
 import { handleBiPush } from "./bi.js";
 import { handleAdminWatch, handleCompanyBuyers, handleMyWatch } from "./watch.js";
 import { handleTransfer } from "./transfer.js";
+import { handleAssignmentLog } from "./assignment_log.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
   headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY",
@@ -75,6 +77,7 @@ export default {
     if (method === "GET" && url.pathname === "/v1/company-buyers") return handleCompanyBuyers(request, env);
     if ((method === "GET" || method === "POST") && url.pathname === "/api/watch") return handleAdminWatch(request, env, url);
     if (method === "POST" && url.pathname === "/api/assignments/transfer") return handleTransfer(request, env);
+    if (method === "GET" && url.pathname === "/api/assignment-log") return handleAssignmentLog(request, env, url);
     if (url.pathname.startsWith("/api/")) {
       const res = await handleUserApi(request, env, url);
       if (res) return res;

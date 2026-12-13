@@ -10,7 +10,26 @@ test("migration creates all tables", async () => {
   const db = new FakeD1(); db.applyMigrations(MIGRATIONS);
   const { results } = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
   const names = results.map((r) => r.name).filter((n) => !n.startsWith("sqlite_"));
-  assert.deepEqual(names, ["account_assignments", "alert_log", "bi_accounts", "bi_cm", "bi_ftd", "bi_loads", "bot_state", "events", "failure_hints", "jobs", "lead_watch", "legacy_segments", "machines", "mutes", "runs", "task_requests", "tokens", "user_hidden", "user_links", "users"]);
+  assert.deepEqual(names, ["account_assignments", "alert_log", "assignment_log", "bi_accounts", "bi_cm", "bi_ftd", "bi_loads", "bot_state", "events", "failure_hints", "jobs", "lead_watch", "legacy_segments", "machines", "mutes", "runs", "task_requests", "tokens", "user_hidden", "user_links", "users"]);
+});
+
+// ACL-3249: журнал назначений — колонки, допустимые действия и индексы для фильтров чтения.
+test("assignment_log: columns, allowed actions, indexes", async () => {
+  const db = new FakeD1(); db.applyMigrations(MIGRATIONS);
+  const cols = (await db.prepare("SELECT name, \"notnull\" AS nn FROM pragma_table_info('assignment_log') ORDER BY cid").all())
+    .results.map((c) => `${c.name}${c.nn ? "!" : ""}`);
+  assert.deepEqual(cols, ["id", "at!", "actor_email!", "action!", "user_email!", "account_name", "lead_email", "extra"]);
+  const ins = (action) => db.prepare("INSERT INTO assignment_log (at, actor_email, action, user_email) VALUES ('t', 'a', ?, 'u')")
+    .bind(action).run();
+  for (const a of ["add", "remove", "self_add", "transfer", "watch_add", "watch_remove"]) await ins(a);
+  await assert.rejects(ins("delete"), /CHECK/);
+  const idx = (await db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='assignment_log' ORDER BY name")
+    .all()).results.map((r) => r.name);
+  assert.deepEqual(idx, ["idx_assignment_log_account", "idx_assignment_log_from", "idx_assignment_log_lead",
+    "idx_assignment_log_user"]);
+  // имя аккаунта без учёта регистра, как в account_assignments
+  await db.prepare("INSERT INTO assignment_log (at, actor_email, action, user_email, account_name) VALUES ('t', 'a', 'add', 'u', 'Acc9')").run();
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM assignment_log WHERE account_name = 'acc9'").first()).n, 1);
 });
 
 test("batch rolls back on error", async () => {
