@@ -1385,23 +1385,35 @@ def _sync_team_library_in_background(*kinds: str) -> None:
     """
     from src.analysis_agent import team_library as tl
 
-    def wrapper(kind: str):
-        def run() -> None:
-            # Импорт реестра подписывает его копию на свежие данные (on_update).
-            if kind == "targets":
-                from src.analysis_agent import targeting_registry as reg
-            elif kind == "ad_texts":
-                from src.analysis_agent import ad_text_registry as reg
-            else:
-                from src.fb_api import form_templates as reg
-            reg.pull(force=True)
-        return run
-
-    for kind in kinds or ("targets", "ad_texts", "form_templates"):
+    for kind in kinds or _LIBRARY_SYNC_KINDS:
         try:
-            tl.pull_in_background(kind, wrapper(kind))
+            tl.pull_in_background(kind, _library_puller(kind))
         except Exception:
             pass
+
+
+#: Kinds refreshed on page load. ACL-3115: saved text sets are read only when the picker opens.
+_LIBRARY_SYNC_KINDS = ("targets", "ad_texts", "form_templates")
+
+
+def _library_puller(kind: str):
+    """The registry's own pull for `kind`; an unknown kind fails at once (ACL-3115),
+    never silently falling through to another registry."""
+    if kind not in ("targets", "ad_texts", "form_templates", "ad_text_sets"):
+        raise ValueError(f"unknown team library kind: {kind!r}")
+
+    def run() -> None:
+        # Импорт реестра подписывает его копию на свежие данные (on_update).
+        if kind == "targets":
+            from src.analysis_agent import targeting_registry as reg
+        elif kind == "ad_texts":
+            from src.analysis_agent import ad_text_registry as reg
+        elif kind == "ad_text_sets":
+            from src.analysis_agent import ad_text_sets as reg
+        else:
+            from src.fb_api import form_templates as reg
+        reg.pull(force=True)
+    return run
 
 
 def _load_sheet_targets() -> list[dict]:
@@ -5936,6 +5948,65 @@ async def api_edit_ad_text(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
     return await run_in_threadpool(_edit_ad_text, data)
+
+
+# ── ACL-3115: saved Type text sets ─────────────────────────────────────────
+_TEXT_SET_SHAPE_ERROR = "Expected an object with a name and three lists of text"
+_text_sets_log = logging.getLogger("acl.text_sets")
+
+
+@app.get("/api/ad-text-sets")
+def api_ad_text_sets() -> JSONResponse:
+    """Refresh the read copy from the team library (errors go to `library`), then list the sets."""
+    from src.analysis_agent import ad_text_sets as ts
+    try:
+        library = ts.pull(force=True)
+        return JSONResponse({"ok": True, "sets": ts.list_sets(), "library": library, "scope": ts.scope()})
+    except ts.TextSetError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=503)
+    except Exception:
+        _text_sets_log.exception("ACL-3115: listing text sets failed")
+        return JSONResponse({"ok": False, "error": "Could not load the text sets. Try again."}, status_code=500)
+
+
+def _edit_text_set(data) -> JSONResponse:
+    from src.analysis_agent import ad_text_sets as ts
+
+    def is_texts(v):
+        return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+    action = data.get("action") if isinstance(data, dict) else None
+    if action not in ("add", "delete", "restore") or not isinstance(data.get("name"), str) or (
+            action == "add" and not all(is_texts(data.get(k)) for k in ("bodies", "headlines", "descriptions"))):
+        return JSONResponse({"ok": False, "error": _TEXT_SET_SHAPE_ERROR}, status_code=400)
+    name = data["name"]
+    try:
+        if action == "delete":
+            ts.remove(name)
+            return JSONResponse({"ok": True, "removed": name, "scope": ts.scope()})
+        if action == "restore":
+            return JSONResponse({"ok": True, "set": ts.restore(name), "already": False, "scope": ts.scope()})
+        saved, already = ts.add(name, data["bodies"], data["headlines"], data["descriptions"])
+        return JSONResponse({"ok": True, "set": saved, "already": already, "scope": ts.scope()})
+    except ts.TextSetError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except Exception:
+        # The request body is not logged: it holds the buyer's ad texts.
+        _text_sets_log.exception("ACL-3115: saving a text set failed (action %s)", action)
+        error = {"delete": "Could not remove the text set. It is still in the library.",
+                 "restore": "Could not restore the text set. It is still removed."}.get(
+            action, "Could not save the text set. Try again.")
+        return JSONResponse({"ok": False, "error": error}, status_code=500)
+
+
+@app.post("/api/ad-text-sets")
+async def api_edit_ad_text_set(request: Request) -> JSONResponse:
+    from starlette.concurrency import run_in_threadpool
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    return await run_in_threadpool(_edit_text_set, data)
 
 
 @app.get("/api/parse-adset")
