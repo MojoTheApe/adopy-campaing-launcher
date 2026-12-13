@@ -1,5 +1,125 @@
 # System history
 
+## ACL-3251 — Team lead adds, removes and transfers accounts for his buyers — 2026-12-12
+
+A new Home block, «Accounts of my buyers», lets a team lead work with the accounts of the
+buyers on his list (and his own) with his own sign-in, no owner key needed. He can paste
+accounts to assign, remove them, and move an account from one of his buyers to another in one
+step («Transfer…»). An account that is already at another person stays on its row as «at
+<name>» with «Move here», or «at another buyer» when that person is not on his list. An admin
+sees the same block for anyone. Other blocks can open it for one person
+(`acl:assign-open`), and it announces changes (`acl:assignments-changed`). A buyer does not see
+the block. The owner's «Assign accounts to…» block is unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2251).
+
+## ACL-3246 — «My buyers»: a team lead picks their buyers, the admin sees a people table — 2026-12-12
+
+Home has a new collapsible block under the account map, next to «Add accounts to my map». It shows only for a
+team lead or the admin; a buyer does not get it. Everything goes to the hub through the dashboard, and the hub key
+stays on this computer.
+- **Team lead.** «My buyers» lists the company's buyers with a search and a tick per person. Save sends only what
+  changed (who was added, who was removed). If the hub refuses one person, the reason stays on that person's row
+  and the others are saved.
+- **Admin.** The block («People and buyers») is a table with one row per person:
+  - avatar and colour, name and email;
+  - the role, Team lead or Buyer, changed from a dropdown;
+  - for a team lead, the buyers they watch as chips: ✕ removes one, «+ buyer» adds one;
+  - for a buyer, «watched by: …», the leads who watch them;
+  - the number of accounts;
+  - «Open», which hands the person to the account block (it does nothing until that block learns it);
+  - an error stays on its own row.
+- **Removed people.** A buyer removed from the company stays on a lead's list greyed, marked «removed from the
+  company», with a Remove action.
+- **Freshness.** The list is read again when the page opens, when the tab comes back, and once when another block
+  reports a stale list. There are no timers. If the hub does not answer, the block says so.
+- **In a period comparison** the block is not shown: that view only looks.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2246).
+
+## ACL-3245 — «Add accounts to my map» and a new single account also go to the hub — 2026-12-12
+
+Add in «Add accounts to my map» now sends the new accounts to the hub in one call, through the endpoint from
+ACL-3243. The hub stays the main list of who holds which account. The local add itself works as before.
+- **Held by another buyer.** If another buyer already holds an account, it is not added to this computer. Its line
+  says «Already at <name>», or «Already at another buyer» when the hub has no name for that buyer.
+- **Accepted by the hub.** If the hub accepts an account, or the buyer already holds it there, it is added to the map
+  and to its country on Home as before. The readiness check after Add runs as before.
+- **Hub did not answer.** If the hub does not answer (no network, a server error, the endpoint not deployed yet), the
+  accounts are still added to this computer. Their line says «Not in the hub yet», and the message under the block
+  says why.
+- **Not signed in.** If the buyer is not signed in to the hub on this computer, the accounts are added and marked the
+  same way. The message says they go to the hub after sign-in.
+- **The waiting queue.** ACL keeps the waiting accounts in a small queue on this computer
+  (`hub_pending_adds.json`, with names, countries and ad account ids only). It sends them once on the next sync, when
+  the dashboard opens or the tab comes back; there are no timers. While accounts wait, a removal the hub remembers
+  does not hide them.
+- **Final answers at sync.** If a sync's answer is final (another buyer holds the account, or the hub refuses it), the
+  account leaves the queue and stays on this computer. The block says so once, the next time it loads (not in a
+  period comparison, which only views; the notice waits for an ordinary load). If the queue
+  cannot be saved, the message says that the accounts are on this computer only.
+- **A new account added on its own.** When one account is connected and that creates a new row in the map, ACL sends
+  the same hub call. If another buyer holds that account, the answer says so; the account is still saved on this
+  computer. Editing an existing row sends nothing to the hub. A bulk Add sends one call, not one per row.
+- **Check.** Check still looks only at this computer. The hub has no read-only check yet, so «Already at …» shows
+  on Add.
+- **Repeated presses.** A second Add of the same lines sends nothing. Check and Add cannot run at the same time, and
+  an answer that a later press overtook no longer repaints the block.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2245).
+
+## ACL-3243 — Hub: a buyer adds accounts to himself, with an «already at another buyer» check — 2026-12-12
+
+The hub has a new endpoint for buyers, `POST /v1/my-accounts/add {rows}`, which takes the buyer's own user key.
+It writes the rows to the buyer's assignments in the hub, so the hub stays the main list of who holds which account.
+Each row gets its own answer:
+- `added`: the account was written, with `assigned_by` set to the buyer. A row the buyer had removed earlier comes back.
+- `already_mine`: the buyer already holds it. The row is not changed.
+- `taken`: another buyer holds it. Names are compared without case, Cyrillic included. The answer carries only that
+  buyer's name (`by_name`, empty if he has none), never the email. A row another buyer removed earlier does not block.
+  An account the admin gave to both buyers is `taken` too, so the buyer learns of the clash.
+- `retry`: nothing was written for this row and the hub could not say who holds it now (two writes at once, or the
+  check after the write failed). Sending the row again gives a clear answer.
+Good rows are written even when other rows are taken. If two buyers add the same account at the same moment,
+only one gets it, and the other is told who holds it.
+A missing, expired or disabled key gets 401. A bad row or more than 500 rows gets 400, and nothing is written.
+No app change yet: the app starts calling this endpoint in ACL-3245. The new hub code goes live only when the owner deploys the hub.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2243).
+
+## ACL-3164 — Employee names out of shipped code, tests and docs — 2026-12-12
+
+The repository no longer holds the names of real people. Names now come only from the
+local BI manager map (`bi_cm_map.json`, ACL-3162) on each machine.
+
+- **Keitaro table.** `MANAGERS` in `src/keitaro/client.py` keeps only the Keitaro setup for each
+  manager code: initials, groups, team and networks. The initials stay, so campaign names are
+  unchanged. The manager's name is read from the map. Without a map, the "Keitaro manager"
+  list shows codes only, and a name that is not in the map gives no manager code.
+- **DEV Campaign Managers for LP duplication.** The fixed DEV `requester_id` table is gone.
+  An optional `limited_qa_dev_requesters.json` in the machine config folder takes priority; it
+  uses the same format as the PROD list. If that file is invalid, DEV is turned off with
+  "the DEV Campaign Manager list is invalid". A missing file never turns DEV off. Without the
+  file, the list is built from the map: a two-word name `First Last` becomes `first.last`, and
+  other names need the file. A map name that is not on the list gives "not set up". With no
+  map and no file, the error names the missing list of this computer. As with PROD, an invalid
+  file also stops status checks and retries of DEV requests until it is fixed.
+- **Keitaro without a map.** A Campaign Manager chosen by name, not by code, says that the map
+  is missing instead of "no Keitaro setup". A manager code works without the map.
+- **Morning report.** With no `my_cm` and no `MY_CM_NAME`, no row is highlighted, and section 1
+  is titled "My accounts vs Team". GSheet rows are then fetched without a CM filter, so
+  sections 6–9 list the accounts of every CM. The report warns that the CM name is not set, the header reads
+  "CM: not set", and "Logged as" shows "(not set)".
+- **Texts.** The setup wizard asks you to contact "your team lead". The goals panel shows the
+  name of the person who is logged in, or no name.
+- **Guard.** `tests/test_acl3164_no_real_names.py` builds its name list at run time from git
+  history and from the optional `ACL_NAME_GUARD_LIST`, then scans every tracked file. A failure
+  lists `path:line` with every name masked. If no names are found (for example, in a shallow
+  clone), the scan is skipped and the structural checks still run.
+  Docs-only PRs skip the test jobs, so the guard does not run on them; the next PR that runs
+  the tests catches a name such a PR added.
+- Tests, hub tests and docs use made-up names. The hub fixture is now
+  `deploy/acl-hub/test/fixtures-buyer-h23.json`. The old reports in `analysis_agent/` are
+  left for ACL-3138.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2164).
+
 ## ACL-3225 — A second tracking link for the same account in another country — 2026-12-12
 
 One account can now have its own landing pages and Keitaro tracking link in each country. A finished or
