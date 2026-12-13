@@ -229,8 +229,9 @@ RULES: list[dict[str, Any]] = [
        sel="", level="campaign"),
     _r("country_resolves", "Country found in Meta targeting", ERROR, "server",
        "Meta found no exact match for the country: check its name or ISO code"),
-    _r("language_resolves", "Language found in Meta targeting", ERROR, "server",
-       "Meta found no exact match for the language: pick it from the list or clear the field",
+    _r("language_resolves", "Language found in Meta targeting", WARNING, "server",
+       "Meta has no match for the language: the ad set runs without it; "
+       "pick the language from the list to restrict the audience",
        sel='[name$="_language"]', level="adset"),
     _r("interests_resolve", "Detailed targeting found in Meta", ERROR, "server",
        "Meta found no exact match for some terms: pick one of the candidates or fix the term in the library",
@@ -962,13 +963,17 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
     guarded("country_resolves", lambda: (resolver.country(plan.country), put("country_resolves", OK)))
 
     def languages() -> None:
-        resolver.locale(plan.language)
-        for s in plan.ad_sets:          # ACL-1767: дополнительные языки - тоже только точные совпадения
-            if s.language:              # ACL-1768: свой язык набора
-                resolver.locale(s.language)
-            for extra in s.languages:
-                resolver.locale(extra)
-        put("language_resolves", OK)
+        # ACL-3048: язык без совпадения снимается с заметкой о наборе (как в targeting_for) - warning;
+        # нормализованно равное имя берётся само - ok со строкой info. Язык кампании проверяется
+        # по каждому набору, чтобы заметка называла набор. Ошибка Graph - unknown (guarded).
+        for s in plan.ad_sets:
+            resolver.locale(s.language or plan.language, s.name, drop=True)   # ACL-1768: свой язык набора
+            for extra in s.languages:   # ACL-1767: дополнительные языки
+                resolver.locale(extra, s.name, drop=True)
+        nf = getattr(resolver, "language_notes_list", None)
+        notes = list(nf()) if nf else []
+        removed = any("removed language '" in n for n in notes)
+        put("language_resolves", WARNING if removed else OK, "; ".join(notes))
     guarded("language_resolves", languages)
 
     def interests() -> None:

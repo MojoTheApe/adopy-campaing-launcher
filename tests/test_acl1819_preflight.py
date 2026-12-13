@@ -594,7 +594,7 @@ def test_country_language_and_interests_need_exact_matches(tmp_path):
     d = _draft(tmp_path, ads=1)
     got = _by(_audit(AuditMeta(geo=False), d))
     assert got["country_resolves"]["status"] == "error" and "not found" in got["country_resolves"]["detail"]
-    assert _by(_audit(AuditMeta(locale=False), d))["language_resolves"]["status"] == "error"
+    assert _by(_audit(AuditMeta(locale=False), d))["language_resolves"]["status"] == "warning"   # ACL-3048
     got = _by(_audit(AuditMeta(bad_interests=True), d))
     # ACL-2925: a term Meta does not know is removed from the request, not an error
     assert got["interests_resolve"]["status"] == "ok" and "Removed '" in got["interests_resolve"]["detail"]
