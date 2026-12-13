@@ -79,8 +79,8 @@ def browser():
 class Page:
     """One Home page: request log, held overview answers, captured events."""
 
-    def __init__(self, browser, env, width=1280, storage=None, js=True, hold=False):
-        self.env, self.held, self.reqs, self.opens = env, [], [], []
+    def __init__(self, browser, env, width=1280, storage=None, js=True, hold=False, lead_assign=None):
+        self.env, self.held, self.reqs, self.opens, self.la_sent = env, [], [], [], []
         self.ctx = browser.new_context(viewport={"width": width, "height": 1000})
         self.pg = self.ctx.new_page()
         self.errors, self.console = [], []
@@ -102,6 +102,11 @@ class Page:
                       lambda r: r.fulfill(status=200, content_type="text/javascript", body=body))
         self.pg.route("http://acl.test/api/buyer-groups/**", self._api)
         self.pg.route("http://acl.test/mlx-profile-open", self._open)
+        if lead_assign is not None:              # T4's real block script, with its dashboard routes stubbed
+            la_js = (ROOT / "src" / "web" / "static" / "lead_assign.js").read_text(encoding="utf-8")
+            self.pg.route("http://acl.test/static/lead_assign.js",
+                          lambda r: r.fulfill(status=200, content_type="text/javascript", body=la_js))
+            self.pg.route("http://acl.test/api/lead-assign/**", lambda r: lead_assign(self, r))
         self.open_answer = (200, {"ok": True, "message": "Opened."})
         self.pg.goto("http://acl.test/")
 
@@ -605,3 +610,60 @@ def test_the_local_map_is_byte_identical_after_render_expand_search_and_open(env
     expect(p.group("expanded", "UA", X).locator(".bg-open-msg").first).to_have_text("Opened.")
     assert snap() == before
     assert {path for path, _q in p.reqs} <= {"/api/buyer-groups/overview", "/api/buyer-groups/campaigns"}
+
+
+def _lead_assign_api(hub):
+    """Answers of T4's dashboard routes in the shapes lead_assign.js reads (src/web/lead_assign.py)."""
+    def answer(page, route):
+        u = urlparse(route.request.url)
+        if u.path.endswith("/state"):
+            body = {"ok": True, "role": "team_lead", "me": "lead@example.com", "owner": False,
+                    "targets": [{"email": "lead@example.com", "name": "Lena Lead", "self": True},
+                                {"email": W, "name": "Walt Buyer"}, {"email": X, "name": "Xena Buyer"},
+                                {"email": Y, "name": "Yuri Buyer"}]}
+        elif u.path.endswith("/accounts"):
+            body = {"ok": True, "accounts": []}
+        elif u.path.endswith("/send"):
+            sent = json.loads(route.request.post_data or "{}")
+            page.la_sent.append(sent)
+            row = acc("Facebook_XD1", spend=5, leads=1, act="act_231", profile="prof-xd1")
+            hub.overview["countries"]["DE"] = {
+                "totals": {"accounts": 1, "active": 1, "issue": 0, "dead": 0, "spend": 5, "leads": 1},
+                "buyers": [{"buyer_email": X, "counters": {"accounts": 1, "active": 1, "issue": 0, "dead": 0, "new": 0,
+                                                           "unknown": 0, "spend": 5, "leads": 1, "ftd": 0},
+                            "accounts": [row]}]}
+            body = {"ok": True, "assigned": ["Facebook_XD1"], "changed": [X],
+                    "results": [{"line": sent.get("text", ""), "state": "assigned", "account": "Facebook_XD1"}]}
+        else:
+            body = {"ok": False}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    return answer
+
+
+def test_placeholder_opens_t4s_add_flow_with_the_buyer_locked_and_the_country_prefilled(env, page):
+    """Issue line «With T4 present, the add flow opens with X locked and DE prefilled», end to end: T4's real
+    lead_assign.js on the same Home, the click on T7's placeholder, T4's form, its send and the re-read it causes."""
+    hub = env["login"]()
+    p = page(lead_assign=_lead_assign_api(hub))
+    p.ready()
+    p.pg.wait_for_function("window.__aclLeadAssign && window.__aclLeadAssign.state.role === 'team_lead'")
+    p.toggle("expanded", "DE", X)
+    p.group("expanded", "DE", X).locator("[data-bg-add]").click()
+    root = p.pg.locator("#la-root")
+    expect(root).to_have_attribute("open", "")
+    expect(p.pg.locator("#la-lock")).to_have_text("Fixed: Xena Buyer")
+    assert p.pg.locator("#la-target").input_value() == X
+    assert p.pg.locator("#la-target").is_disabled()
+    expect(p.pg.locator("#la-country")).to_have_text("Lines without a country go to DE.")
+    # the prefill is what is sent: a line without its own country goes to DE
+    before = p.count("overview")
+    p.pg.fill("#la-text", "Facebook_XD1")
+    p.pg.click("#la-send")
+    expect(p.pg.locator("#la-msg")).to_contain_text("Assigned 1 to Xena Buyer")
+    assert p.la_sent == [{"target": X, "text": "Facebook_XD1", "country": "DE"}]
+    # T4 fires acl:assignments-changed → one overview re-read → the placeholder becomes the new row
+    p.pg.wait_for_function(f"!document.querySelector('#aov-expanded [data-bg-key=\"DE|{X}\"] [data-bg-add]')")
+    p.ready()
+    assert p.count("overview") == before + 1
+    assert names_in(p.group("expanded", "DE", X), "tr.aov-row .aov-nm") == ["Facebook_XD1"]
+    assert not p.errors
