@@ -37,10 +37,15 @@ HIDDEN = [
      ("5678901", "6789012", "7890123", "8901234", "901234567"), ()),
     # Six digits is already an account number; the key may be upper case.
     ("page_id=123456 PAGE_ID=7654321", ("123456", "7654321"), ("page_id=<hidden>", "PAGE_ID=<hidden>")),
+    # Encoded and escaped JSON, lists, plural keys (review of the first round).
+    ("ad_account_id%22%3A%221234567 %7B%22page_id%22%3A2345678", ("1234567", "2345678"), ()),
+    ('{\\"account_id\\":\\"3456789\\"}', ("3456789",), ()),
+    ("account_id=4567890,5678901 account_ids=6789012, 7890123", ("4567890", "5678901", "6789012", "7890123"), ()),
     # R4 (FU2): the word "account" right before a 6–9 digit number.
     ("Account 1234567 is blocked; ad account 23456789 too", ("1234567", "23456789"), ("Account <hidden>",)),
     ("Ad account ID: 345678901, account number 4567890, account no. 5678901, account #6789012",
      ("345678901", "4567890", "5678901", "6789012"), ()),
+    ("q=account%201234567&r=account+2345678 account id=3456789", ("1234567", "2345678", "3456789"), ()),
 ]
 
 KEPT = [
@@ -48,12 +53,14 @@ KEPT = [
     "550e8400e29b41d4a716446655440000",     # dash-less event id
     "111111_2222222222_3333333333_n",       # picture file name
     "camp_0_adset_1_pixel camp_12_ad_3_creative_type",  # form keys with small indexes
-    "account 2 of 5, accounts: 3, 7 accounts 1234567 bytes",  # counts, plural, not an account number
+    "account 2 of 5, accounts: 3, 7 accounts 1234567 rows",  # counts, plural, not an account number
     "page 1234567 and pixel fired",         # prose without an id key or glue
     "campaign_12345 adset_99",              # short indexes under 6 digits
     "xpage_1234567 myaccount_id=1234567",   # a longer word is not the id key
     "xaccount 1234567",                     # nor is a longer word ending in "account"
     "page_id=12345 campaign_id: 99",        # values under 6 digits are indexes, not ids
+    "account: 120000 ms timeout, campaign_id=250000 bytes",  # a number with a unit is a measurement
+    "campaign_20261213 adset_20261231_v2",  # a date stamp in a name, not an id
 ]
 
 
@@ -87,3 +94,12 @@ def test_before_send_hides_each_targeted_id_form_everywhere(text, hidden, kept):
 def test_before_send_keeps_allowed_ids(text):
     event = acl_sentry._before_send({"message": text, "extra": {"note": text}}, {})
     assert event["message"] == text and event["extra"]["note"] == text, event
+
+
+def test_a_long_run_of_spaces_after_account_is_scrubbed_in_linear_time():
+    import time
+
+    text = "account" + " " * 100_000 + "x"
+    started = time.perf_counter()
+    assert rt.scrub(text) == text
+    assert time.perf_counter() - started < 2.0
