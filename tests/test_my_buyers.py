@@ -99,6 +99,13 @@ class FakeHub:
             if method == "GET":
                 return 200, {"etag": '"w"'}, {"buyers": self._list(me)}
             return self._write(me, data)
+        if path == "/api/assignments" and method == "GET":
+            email = parse_qs(u.query)["user_email"][0]
+            if role != "admin" and (email not in self.watch.get(me, set()) or self.users[email]["disabled"]):
+                return 403, {}, {"error": "not_on_your_list"}
+            return 200, {}, {"user_email": email, "accounts": [
+                {"account_name": "ACC" + str(i), "country": "Germany", "removed_at": None}
+                for i in range(self.users[email]["accounts"])]}
         if role != "admin":
             return 403, {}, {"error": "forbidden"}
         if path == "/api/users" and method == "GET":
@@ -460,13 +467,16 @@ def _block_html() -> str:
     return env.get_template("_my_buyers.html").render()
 
 
-def _open(browser, hub, width=1280, theme="light"):
+def _open(browser, hub, width=1280, theme="light", assignments=False):
     """Page with the block, its script and /api/my-buyers/* answered by the real module over `hub`."""
     page_html = ("<!doctype html><html><head><meta charset='utf-8'></head><body>"
                  "<div id='amap-slot'>" + _block_html() + "</div>"
                  "<script>window.__ev=[];['acl:assign-open','acl:watch-changed'].forEach(function(n){"
                  "document.addEventListener(n,function(e){window.__ev.push([n,e.detail]);});});</script>"
                  "</body></html>")
+    if assignments:
+        from tests.test_lead_assign import _block_html as assignment_block
+        page_html = page_html.replace("</body>", assignment_block() + "</body>")
     ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme)
     ctx.set_default_timeout(8000)
     p = ctx.new_page()
@@ -478,6 +488,19 @@ def _open(browser, hub, width=1280, theme="light"):
         seen.append((r.request.method, u.path))
         if u.path == "/":
             return r.fulfill(body=page_html, content_type="text/html")
+        if assignments and u.path == "/static/lead_assign.js":
+            return r.fulfill(path=str(ROOT_DIR / "src/web/static/lead_assign.js"), content_type="application/javascript")
+        if u.path.startswith("/api/lead-assign/"):
+            from src.web import lead_assign as la
+            if u.path.endswith("/state"):
+                status, data = la.read_state(http=hub)
+            elif u.path.endswith("/accounts"):
+                status, data = la.read_accounts(parse_qs(u.query)["user_email"][0], http=hub)
+            elif u.path.endswith("/transfer"):
+                status, data = la.transfer(json.loads(r.request.post_data), http=hub)
+            else:
+                return r.fulfill(status=404, body="")
+            return r.fulfill(status=status, json=data)
         if u.path == "/static/my_buyers.js":
             return r.fulfill(path=str(ROOT_DIR / "src" / "web" / "static" / "my_buyers.js"),
                              content_type="application/javascript")
@@ -826,5 +849,89 @@ def test_browser_opening_and_acting_at_once_keeps_the_block_open(browser, monkey
         p.wait_for_timeout(300)
         assert p.evaluate("document.getElementById('mb-root').open") is False
         assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("actor", ["admin@example.com", "lead1@example.com"])
+def test_assignment_transfer_refreshes_only_affected_buyer_counts(browser, monkeypatch, actor):
+    from playwright.sync_api import expect
+
+    class AssignmentHub(FakeHub):
+        def __call__(self, method, url, headers, body):
+            u = urlparse(url)
+            if u.path == "/api/assignments/transfer":
+                data = json.loads(body)
+                self.users[data["from_email"]]["accounts"] -= 1
+                self.users[data["to_email"]]["accounts"] += 1
+                self.calls.append((method, u.path, {}, data))
+                return 200, {}, {"ok": True}
+            return super().__call__(method, url, headers, body)
+
+    hub = AssignmentHub(actor)
+    monkeypatch.setattr(mb.user_accounts, "load_key", lambda: key_for(actor))
+    monkeypatch.delenv("ACL_HUB_OWNER_KEY", raising=False)
+    ctx, p, errors, seen = _open(browser, hub, assignments=True)
+    try:
+        p.locator("#mb-root > summary").click()
+        row_attr = "data-mb-person" if actor.startswith("admin") else "data-mb-email"
+        row = lambda email: p.locator(f'[{row_attr}="{email}"]')
+        expect(row("anna@example.com").locator("[data-mb-accounts]")).to_have_text("4")
+        expect(row("vika@example.com").locator("[data-mb-accounts]")).to_have_text("2")
+        if actor.startswith("lead"):
+            p.locator('[data-mb-pick="gena@example.com"]').check()
+        p.evaluate("window.untouched=document.querySelector('[" + row_attr + "=\"gena@example.com\"]')")
+        p.evaluate("document.dispatchEvent(new CustomEvent('acl:assign-open',{detail:{buyer_email:'anna@example.com'}}))")
+        account = p.locator('[data-la-account="ACC0"]')
+        account.locator('[data-la-transfer]').click()
+        before = len(hub.calls)
+        account.locator('[data-la-move-to]').select_option("vika@example.com")
+        expect(row("anna@example.com").locator("[data-mb-accounts]")).to_have_text("3")
+        expect(row("vika@example.com").locator("[data-mb-accounts]")).to_have_text("3")
+        p.wait_for_timeout(100)
+        assert p.evaluate("window.untouched === document.querySelector('[" + row_attr + "=\"gena@example.com\"]')")
+        reads = [c[2]["user_email"][0] for c in hub.calls[before:] if c[0] == "GET" and c[1] == "/api/assignments"]
+        # T4 also refreshes its selected source after the transfer; T8 reads A and B once each.
+        assert reads.count("anna@example.com") == 2 and reads.count("vika@example.com") == 1
+        assert set(reads) == {"anna@example.com", "vika@example.com"}
+        assert not [c for c in seen if c == ("GET", "/api/my-buyers/state")][1:]
+        assert p.evaluate("window.__ev.filter(e=>e[0]==='acl:watch-changed').length") == 0
+        if actor.startswith("lead"):
+            expect(p.locator('[data-mb-pick="gena@example.com"]')).to_be_checked()
+        # Duplicate buyer names and events arriving during reads coalesce to one follow-up per buyer.
+        held = []
+        p.route("**/api/lead-assign/accounts?*", lambda r: held.append(r))
+        detail = {"buyer_emails": ["anna@example.com", "anna@example.com", "vika@example.com", "unknown@example.com"]}
+        if actor.startswith("lead"):
+            detail["buyer_emails"].append("gena@example.com")  # ticked but not saved: never read its accounts
+        fire = "d=>document.dispatchEvent(new CustomEvent('acl:assignments-changed',{detail:d}))"
+        p.evaluate(fire, detail)
+        p.wait_for_timeout(100)
+        assert len(held) == 2
+        p.evaluate(fire, detail)
+        p.evaluate(fire, detail)
+        for r in list(held):
+            r.fulfill(json={"ok": True, "accounts": [{}, {}, {}]})
+        p.wait_for_timeout(100)
+        assert len(held) == 4
+        for r in held[2:]:
+            r.fulfill(json={"ok": True, "accounts": [{}, {}, {}, {}, {}]})
+        expect(row("anna@example.com").locator("[data-mb-accounts]")).to_have_text("5")
+        expect(row("vika@example.com").locator("[data-mb-accounts]")).to_have_text("5")
+        p.wait_for_function("Object.keys(window.__aclMyBuyers.state.pendingCounts).length === 0")
+        assert sorted(parse_qs(urlparse(r.request.url).query)["user_email"][0] for r in held) == [
+            "anna@example.com", "anna@example.com", "vika@example.com", "vika@example.com"]
+        # A refused scoped read retains the old count and never starts a list/event loop.
+        held.clear()
+        p.evaluate(fire, {"buyer_emails": ["anna@example.com"]})
+        p.wait_for_timeout(100)
+        assert len(held) == 1
+        held[0].fulfill(status=403, json={"ok": False, "reason": "not_on_your_list"})
+        p.wait_for_function("Object.keys(window.__aclMyBuyers.state.pendingCounts).length === 0")
+        expect(row("anna@example.com").locator("[data-mb-accounts]")).to_have_text("5")
+        assert len(held) == 1
+        assert len([c for c in seen if c == ("GET", "/api/my-buyers/state")]) == 1
+        assert p.evaluate("window.__ev.filter(e=>e[0]==='acl:watch-changed').length") == 0
+        assert not errors
     finally:
         ctx.close()
