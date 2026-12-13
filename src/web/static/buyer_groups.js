@@ -29,7 +29,8 @@
   var GLYPH = { active: '●', issue: '▲', dead: '✕', new: '✦', unknown: '?' };
   var LABEL = { active: 'Active', issue: 'Issue', dead: 'Dead', new: 'New', unknown: 'Unknown' };
   var COLORS = ['#3b6fd8', '#2f9e6e', '#c2552d', '#8a4fd0', '#b07d10', '#1f8fa3', '#c2407a', '#5f6b7a'];
-  var S = { data: null, seq: 0, pending: 0, loaded: false, period: '', aov: null, camps: {}, campOpen: {}, msg: {} };
+  var S = { data: null, seq: 0, pending: 0, loaded: false, period: '', aov: null, camps: {}, campOpen: {}, msg: {},
+            hadGroups: false };
 
   /* ── helpers ── */
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -99,11 +100,13 @@
     S.pending++;
     var q = p.from ? '?from=' + encodeURIComponent(p.from) + '&to=' + encodeURIComponent(p.to) : '';
     return getJson('/api/buyer-groups/overview' + q).then(function (res) {
-      return res.status === 200 ? res.data : { ok: false, reason: 'error', message: UNAVAILABLE };
+      return res.status === 200 ? res.data : { ok: false, reason: 'error', message: UNAVAILABLE, lead: false };
     }, function () {
-      return { ok: false, reason: 'hub_down', message: UNAVAILABLE };
+      return { ok: false, reason: 'hub_down', message: UNAVAILABLE, lead: false };
     }).then(function (d) {
       if (seq !== S.seq) return;                      // an older answer: a newer read is already on its way
+      if (d && d.ok) S.hadGroups = !!d.groups;
+      if (d && d.reason === 'signed_out') S.hadGroups = false;
       S.data = d;
       S.loaded = true;
       S.period = p.from + '|' + p.to;
@@ -416,7 +419,9 @@
     if (!aov) return;
     unrender();
     var d = S.data, quiet = document.getElementById('bg-quiet');
-    var down = !!(d && d.ok === false);
+    /* The quiet line is for a known team lead only (the server knows the role, or this page had groups). A buyer, a
+       machine without a key and an unknown role keep today's Home exactly. */
+    var down = !!(d && d.ok === false && d.reason !== 'signed_out' && (d.lead === true || S.hadGroups));
     if (quiet) { quiet.hidden = !down; quiet.textContent = down ? (d.message || UNAVAILABLE) : ''; }
     if (d && d.ok && d.groups) {
       var buyers = (d.buyers || []).filter(function (b) { return b && b.email; });

@@ -94,6 +94,12 @@ class Page:
             init.append(f"localStorage.setItem({json.dumps(k)}, {json.dumps(v)});")
         self.pg.add_init_script("\n".join(init))
         html = site.page_html(env["amap"])
+        if not js:
+            # conftest's autouse _static_scripts_come_from_disk serves /static/*.js from disk before any route stub,
+            # so «today's Home» is built from HTML without the script tag at all.
+            tag = '<script src="/static/buyer_groups.js" defer></script>'
+            assert tag in html
+            html = html.replace(tag, "")
         body = JS.read_text(encoding="utf-8") if js and JS.exists() else ""
         self.pg.route("http://acl.test/**", lambda r: r.fulfill(status=200, content_type="text/html", body=html))
         self.pg.route("http://acl.test/static/**", lambda r: r.fulfill(status=404, body=""))
@@ -423,6 +429,7 @@ def test_buyer_and_empty_list_leave_the_account_map_as_today(env, page, who):
         hub.overview = {"range": {"from": "2026-12-01", "to": "2026-12-12"}, "buyers": [], "countries": {}}
     for view in ("expanded", "compact"):
         today = page(js=False, storage={"acl.aov.view": view})
+        assert today.pg.evaluate("typeof window.aclBuyerGroups") == "undefined"
         expected = _aov_html(today)
         p = page(storage={"acl.aov.view": view})
         p.ready()
@@ -533,10 +540,12 @@ def test_open_from_a_compact_buyer_tile_popover(env, page):
 
 def test_hub_down_keeps_own_rows_and_shows_one_quiet_line(env, page):
     hub = env["login"]()
+    mb._remember(key_for("lead@example.com"), "team_lead")          # a known lead (the role was read earlier)
     hub.down = True
     p = page()
     p.ready()
     assert p.pg.locator("#aov-expanded tr.aov-row").count() == 10
+    expect(p.pg.locator("#bg-quiet")).to_be_visible()
     expect(p.pg.locator("#bg-quiet")).to_have_text("Buyers' accounts unavailable.")
     assert p.pg.locator("[data-bg-key]").count() == 0
     assert not p.errors and not [c for c in p.console if "buyer" in c.lower()]
@@ -667,3 +676,69 @@ def test_placeholder_opens_t4s_add_flow_with_the_buyer_locked_and_the_country_pr
     assert p.count("overview") == before + 1
     assert names_in(p.group("expanded", "DE", X), "tr.aov-row .aov-nm") == ["Facebook_XD1"]
     assert not p.errors
+
+
+# ── review R1212B round 2 ────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_lead_whose_hub_goes_down_after_groups_sees_the_quiet_line(env, page):
+    hub = env["login"]()
+    p = page()
+    p.ready()
+    mb.forget_role()                                                    # e.g. the dashboard restarted meanwhile
+    hub.down = True
+    p.pg.evaluate("document.dispatchEvent(new CustomEvent('acl:watch-changed', {detail: {}}))")
+    p.ready()
+    expect(p.pg.locator("#bg-quiet")).to_be_visible()
+    assert p.pg.locator("[data-bg-key]").count() == 0
+    assert p.pg.locator("#aov-expanded tr.aov-row").count() == 10
+
+
+@pytest.mark.parametrize("case", ["signed_out", "buyer_hub_down_role_unknown"])
+def test_homes_that_must_look_as_today_never_show_the_quiet_line(env, page, monkeypatch, case):
+    if case == "signed_out":
+        env["login"]()
+        monkeypatch.setattr(mb.user_accounts, "load_key", lambda: "")
+    else:
+        hub = env["login"](X, "buyer")
+        hub.down = True                                                 # after a restart: no role cached yet
+    today = page(js=False)
+    expected = _aov_html(today)
+    p = page()
+    p.ready()
+    assert p.pg.locator("#bg-quiet").is_hidden()
+    assert _aov_html(p) == expected
+
+
+def test_search_hides_groups_without_a_hit(env, page):
+    env["login"]()
+    p = page()
+    p.ready()
+    p.pg.fill("#amap-search-all", "facebook_x1")
+    p.pg.wait_for_timeout(200)
+    assert p.group("expanded", "UA", X).is_visible()
+    assert p.group("expanded", "UA", W).is_hidden()
+    assert p.group("expanded", "UA", Y).is_hidden()
+    assert p.group("expanded", "UA", "me").is_hidden()
+
+
+def test_emptying_the_list_puts_todays_account_map_back(env, page):
+    import re
+
+    def squash(html):
+        return re.sub(r">\s+<", "><", html)
+
+    hub = env["login"]()
+    for view in ("expanded", "compact"):
+        today = page(js=False, storage={"acl.aov.view": view})
+        expected = squash(_aov_html(today))
+        p = page(storage={"acl.aov.view": view})
+        p.ready()
+        assert p.pg.locator("[data-bg-key]").count() > 0
+        saved = hub.overview
+        hub.overview = {"range": saved["range"], "buyers": [], "countries": {}}
+        p.pg.evaluate("document.dispatchEvent(new CustomEvent('acl:watch-changed', {detail: {}}))")
+        p.ready()
+        p.pg.wait_for_function("document.querySelectorAll('[data-bg-key]').length === 0")
+        assert squash(_aov_html(p)) == expected
+        assert p.pg.locator("#aov-expanded tr.aov-row").count() == 10
+        hub.overview = saved

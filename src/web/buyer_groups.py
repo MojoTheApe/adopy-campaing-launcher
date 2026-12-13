@@ -32,8 +32,12 @@ CAMPAIGN_KEYS = ("account_name", "campaign", "campaign_id", "outcome", "finished
                  "n_ads")
 
 
-def _unavailable(reason: str, status: int = 0) -> tuple[int, dict]:
-    out = {"ok": False, "reason": reason, "message": UNAVAILABLE}
+def _unavailable(reason: str, status: int = 0, lead: bool = False) -> tuple[int, dict]:
+    """ok False. `lead` says the caller is known to be a team lead: only then does the page show the quiet line;
+    a buyer, a machine without a key and an unknown role (e.g. after a restart with the hub down) see today's Home."""
+    if reason == "signed_out":
+        return 200, {"ok": False, "reason": "signed_out", "lead": False}
+    out = {"ok": False, "reason": reason, "message": UNAVAILABLE, "lead": bool(lead)}
     if status:
         out["status"] = status
     return 200, out
@@ -91,7 +95,7 @@ def _role(http, key: str) -> "tuple[str, tuple[int, dict] | None]":
     role, early, _data = my_buyers._probe(http, key)
     if early and role != "buyer":
         status, data = early
-        return "", _unavailable(data.get("reason") or "hub_down", data.get("status") or 0)
+        return "", _unavailable(data.get("reason") or "hub_down", data.get("status") or 0, lead=False)
     return role, None
 
 
@@ -118,9 +122,9 @@ def read_overview(date_from: str, date_to: str, http=None) -> tuple[int, dict]:
     if status == 401:
         return _unavailable("signed_out")
     if status in (404, 405):
-        return _unavailable("hub_old", status)
+        return _unavailable("hub_old", status, lead=True)
     if status != 200 or data is None:
-        return _unavailable("hub_down", status)
+        return _unavailable("hub_down", status, lead=True)
     body = _clean(data)
     return 200, {"ok": True, "groups": bool(body["buyers"]), "role": "team_lead",
                  "me": user_accounts._email_of(key), **body}

@@ -184,7 +184,7 @@ def test_a_lead_with_an_empty_list_gets_no_groups(monkeypatch):
 def test_no_key_means_signed_out_and_no_call(monkeypatch):
     hub = as_user(monkeypatch)
     monkeypatch.setattr(mb.user_accounts, "load_key", lambda: "")
-    assert bg.read_overview("", "") == (200, {"ok": False, "reason": "signed_out", "message": bg.UNAVAILABLE})
+    assert bg.read_overview("", "") == (200, {"ok": False, "reason": "signed_out", "lead": False})
     assert hub.calls == []
 
 
@@ -313,3 +313,27 @@ def test_route_bad_period_is_400_and_campaigns_403_passes(monkeypatch):
     assert _run(web.api_buyer_groups_overview(Req(**{"from": "2026-12-09"}))).status_code == 400
     hub.status["GET /v1/team/campaigns"] = 403
     assert _run(web.api_buyer_groups_campaigns(Req(user_email="xena@example.com"))).status_code == 403
+
+
+# ── review R1212B round 2: the quiet line is for a known team lead only ─────────────────────────────────────
+
+def test_hub_down_with_an_unknown_role_is_not_a_lead(monkeypatch):
+    hub = as_user(monkeypatch, "xena@example.com", role="buyer")
+    hub.down = True
+    status, data = bg.read_overview("", "")
+    assert status == 200 and data["ok"] is False and data["lead"] is False
+
+
+def test_hub_down_for_a_known_lead_says_so(monkeypatch):
+    hub = as_user(monkeypatch)
+    mb._remember(key_for(LEAD), "team_lead")
+    hub.down = True
+    status, data = bg.read_overview("", "")
+    assert data["ok"] is False and data["lead"] is True and data["message"] == bg.UNAVAILABLE
+
+
+def test_a_401_is_signed_out_and_never_a_lead(monkeypatch):
+    hub = as_user(monkeypatch)
+    mb._remember(key_for(LEAD), "team_lead")
+    hub.status["GET /v1/team/overview"] = 401
+    assert bg.read_overview("", "")[1]["lead"] is False
