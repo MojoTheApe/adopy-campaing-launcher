@@ -141,6 +141,8 @@
     {% endif %}
 
     {% include "_account_map_available.html" %}
+    {#- ACL-3251: a team lead's (or admin's) accounts for other people; the script hides it for a buyer. -#}
+    {% if not compare %}{% include "_lead_assign.html" %}{% endif %}
 
     {#- ACL-1656: Campaign managers — внизу Home, свёрнуто. Строка страны —
         сумма всех менеджеров, под ней менеджеры; текущий подсвечен. Строки
