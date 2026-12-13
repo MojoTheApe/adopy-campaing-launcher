@@ -1,5 +1,103 @@
 # System history
 
+## ACL-3294 — Two CI flakes, and the Sentry scrubber now hides act_ account numbers — 2026-12-13
+
+`test_acl3131_identical_campaigns_browser`: the name edits schedule the drawer's background check 350 ms
+later, and the test waited only 300 ms before applying its own plan. When the fake server's answer, which
+carries no plan, arrived between that apply and the read, it overwrote both verdicts with «Invalid check
+response». The test now cancels the pending check (and ignores one already in flight) before applying its
+plan. A variant with a check that is certainly pending proves the race is closed.
+
+`test_run_summary_reaches_sentry`: breadcrumbs survive on the process's Sentry scopes, and the fixture's
+teardown keeps a client without an address. A later Limited_QA test's fake webhook requests (a made-up path
+that contains «123456789») therefore rode on this file's next event. The fixture now clears breadcrumbs
+before and after each test, and a test with a leftover breadcrumb proves it never reaches the event.
+
+**Product fix — the scrubber could leak.** The shared scrubber behind Sentry's `before_send` (and the
+telemetry sheet) hid `act=` and bare runs of 10+ digits. Several forms of an ad account number got through
+unchanged:
+- `act_<number>` glued to `_` or `/`, as in a Graph URL in an HTTP breadcrumb or in a log line;
+- percent-encoded forms, as in the Ads Manager address that Facebook's login and checkpoint redirects
+  carry in `next=`: `%2Fact_<n>`, `act%3D<n>`, `act%5F<n>`, and the double-encoded `%252Fact_<n>`;
+- a long number right after a percent escape, such as `id%3D<id>`.
+
+Now `act_<number>` in any of these forms becomes `act_<hidden>` (upper case and short numbers included),
+`act%3D<number>` becomes `act%3D<hidden>`, and a run of 10+ digits right after a percent escape becomes
+`<digits>`. A long number glued to a letter or `_` stays as before: report ids and picture file names are
+needed for debugging.
+Tests prove each form, including a login-redirect URL in a breadcrumb and in the message. HTTP breadcrumb
+URLs (paths and the DEV webhook path) are handled separately in ACL-3296.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2294).
+
+## ACL-3249 — Hub keeps a history of assignments, transfers and watch lists — 2026-12-13
+
+The hub now records who added, removed or self-added an account, who moved it from one buyer to
+another, and who changed a team lead's buyer list. Each entry is written in the same database
+step as the change itself, so a change that fails leaves no entry, and an entry is never written
+for a change that did not happen. `GET /api/assignment-log` reads the history: an admin sees all
+of it; a team lead sees entries about himself and the buyers currently on his list (emails of
+people outside that circle, such as the other side of a transfer or another lead, stay hidden); a buyer gets 403. New migration
+`0013_assignment_log.sql` (0012 is taken by ACL-3244); applying it is an owner step and must come
+before the deploy: without the table every assignment and watch-list write answers 503.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2249).
+
+## ACL-3062 — One account, one map row: join rows equal by a name rule — 2026-12-12
+
+A bulk-added account could sit in the machine map twice, under its workbook name (`FacebookMKTOBFM…`) and under its Multilogin name (`KLD_BFM_…`), and then showed twice on Accounts and Home.
+
+At dashboard start, ACL now joins such a pair into one row and moves the pair's notes, links, drafts, statuses, readings and hub-sync names to the kept name. It keeps the row that has the Multilogin profile, or else the `KLD_` name. The first join saves a copy of the map, and a journal lets the next start finish a join that was interrupted. A pair that disagrees is left as it is and written to the log; this covers a different ad account, profile, buyer, note, draft, domain or a rule that names the old label.
+
+Hub sync, settings pull, bulk-add readiness and the profile heal no longer create or fill a second row. The Accounts tab lists a sheet label and its rule-equal row once.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2062).
+
+## ACL-3261 — Review browser tests read the budget field instead of searching the raw body — 2026-12-12
+
+Two ACL-2353 review browser tests checked that an edited budget of 999 did not reach the
+job by looking for "999" anywhere in the raw multipart body, so a random boundary (or a
+request id) that happened to contain 999 failed them by chance. The tests now parse the
+form fields and check the budget fields; a test with a fixed boundary containing 999
+proves the check no longer depends on luck. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2261).
+
+## ACL-3123 — Check plan notes a long primary text or headline on every line — 2026-12-12
+
+The grey "Meta may cut the text" notes (primary text over 125 characters, headline over 40) used to look only
+at line 1 of an ad. They now check every line that goes to Meta, in Type mode and for library texts 2–5, and
+name the line: "Ad 1: primary text 2, 4; Ad 2". A long line 1 alone keeps the old "Ad 1, 2" wording. Ads 2+
+that take Ad 1's headlines are still not marked. The notes stay grey and never block Publish; Python and the
+page give the same verdict. A test now covers a description over 255 characters on line 3 (a plan problem).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2123).
+
+## ACL-3115 — Type mode saves its texts to the library and picks saved text sets — 2026-12-12
+
+An ad card in Type mode has **Save to library** under the Text name and a **From library** search above the
+primary texts. A saved set keeps the name and up to 5 primary texts, headlines and descriptions; picking one
+fills the card (on Ad 2+ only the primary texts and the name, since headlines come from Ad 1). Sets live in
+`ad_text_sets.json`: in the team library when it is connected, otherwise on this computer, and Connect, the
+CLI seed and the background sync now carry them too. A set can be removed from the list with «×» and brought
+back with Undo. A damaged sets file or an unreachable sets endpoint only affects this list; library texts,
+Type fields and publishing keep working. The new controls send nothing with the form and add nothing to drafts.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2115).
+
+## ACL-3048 — Language and targeting label are dropped with a note — 2026-12-12
+
+A language Meta has no match for (chosen or filled from the country) no longer stops the plan: the ad set runs
+without it and gets a note; a name equal after case and spacing is taken with a note (Check plan row
+`language_resolves` is a warning). A targeting label the library cannot use (renamed, removed, not in the copy)
+drops that ad set's detailed targeting with a note, and a saved text 2–5 missing from the library is skipped with a
+note; text 1 stays required. An unreadable library, an ambiguous text title or a failed team sync still stop the
+plan, and live bulk edits still refuse an unknown language.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2048).
+
+## ACL-3224 — Publish-ready-only tests wait for the job instead of sleeping — 2026-12-11
+
+Three publish-ready-only browser tests slept a fixed time after Confirm and then checked
+the posted job, but the job is posted only after the window closes (after the connection
+preparation), so a slow CI runner could see no job yet. They now wait for the job
+request's answer. Every fixed test also runs on a 4× slowed CPU, and the first one has a
+variant that answers the preparation only after the window has closed. Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2224).
+
 ## ACL-3286 — Tracker refuses review while an owner-only acceptance line is still in the Issue — 2026-12-12
 
 A batch member's line that only the owner can satisfy («DEV run per the protocol, result

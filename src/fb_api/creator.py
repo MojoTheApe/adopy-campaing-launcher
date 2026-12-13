@@ -1694,6 +1694,13 @@ class TargetingUnresolved(PlanError):
         super().__init__(". ".join(msg))
 
 
+#: ACL-3048: язык, которого Meta не нашла, снимается; набор идёт без ограничения по языку.
+MSG_LANGUAGE_REMOVED = ("Ad set {set!r}: removed language '{lang}': Meta has no match on this account, "
+                        "so the ad set runs without this language restriction")
+#: ACL-3048: имя совпало после нормализации (регистр, пробелы, разделители) - взято само.
+MSG_LANGUAGE_USED = "Ad set {set!r}: used '{name}' for language '{lang}'"
+
+
 class TargetingResolver:
     """Гео, языки, интересы → id Meta. Кэш на задание; только чтения."""
 
@@ -1716,6 +1723,22 @@ class TargetingResolver:
         #: ACL-1907: группа «X (All)» -> локали, на которые её раскрывает Meta (из того же поиска
         #: adlocale, без зашитых id). Пусто = состав неизвестен, сверка остаётся строгой.
         self.locale_groups: dict[int, dict[int, str]] = {}
+        #: ACL-3048: заметки о языках (снят / взят по нормализованному имени), по одной на набор;
+        #: отдельно от `targeting_notes()`, чтобы не попадать в строку детального таргетинга.
+        self.language_notes: list[str] = []
+        #: Языки, которых Meta не нашла в этой кампании: второй набор не ищет их снова.
+        self._locale_miss: set[str] = set()
+
+    def _language_note(self, line: str) -> None:
+        if line not in self.language_notes:
+            self.language_notes.append(line)
+
+    def language_notes_list(self) -> list[str]:
+        return list(self.language_notes)
+
+    def dropped_languages(self) -> set[str]:
+        """ACL-3048: языки этой кампании, которые Meta не нашла и которые сняты с запроса."""
+        return set(self._locale_miss)
 
     def country(self, value: str) -> str:
         key = (value or "").strip()
@@ -1772,12 +1795,21 @@ class TargetingResolver:
         st["targeting_reads"] = self.terms.reads
         return st
 
-    def locale(self, language: str) -> int | None:
+    def locale(self, language: str, label: str = "", *, drop: bool = False) -> int | None:
+        """Язык -> id локали Meta. Строго по умолчанию: нет совпадения - `PlanError` (живая правка,
+        bulk_edit, не должна молча расширять аудиторию). ACL-3048: `drop=True` (план публикации и аудит)
+        - нормализованно равное имя берётся с заметкой, неизвестный язык снимается с заметкой о наборе
+        `label` и даёт `None`. Ошибка Graph - не «нет совпадения»: бросается в обоих режимах."""
         lang = (language or "").strip()
         if not lang:
             return None
         if lang in self._locale:
+            if drop:
+                self._note_loose_name(lang, label)
             return self._locale[lang]
+        if drop and lang in self._locale_miss:
+            self._language_note(MSG_LANGUAGE_REMOVED.format(set=label, lang=lang))
+            return None
         wkey = self._facts.term_key("locale", _tr.norm(lang))
         warm = self._facts.get_term(wkey)
         if warm and re.fullmatch(r"[0-9]+", str(warm.get("id") or "")):
@@ -1790,6 +1822,8 @@ class TargetingResolver:
                 # группа «X (All)» без известных членов тоже группа: без пометки сравнение станет нестрогим
                 self.locale_groups[self._locale[lang]] = {int(k): str(v) for k, v in groups.items()
                                                           if re.fullmatch(r"[0-9]+", str(k))}
+            if drop:
+                self._note_loose_name(lang, label)
             return self._locale[lang]
         rows = _tr.named_search("adlocale", lambda: self.client.get_all(
             "/search", {"type": "adlocale", "q": lang, "limit": 25}, max_pages=1))
@@ -1798,7 +1832,18 @@ class TargetingResolver:
             pick = next((r for r in rows if str(r.get("name") or "").casefold() == want.casefold()), None)
             if pick:
                 break
+        if not pick and drop:
+            # ACL-3048 (как ACL-2925): берётся только имя, равное после norm() - никогда «похожее».
+            for want in (f"{lang} (All)", lang):
+                pick = next((r for r in rows if _tr.norm(str(r.get("name") or "")) == _tr.norm(want)), None)
+                if pick:
+                    break
         if not pick:
+            if drop:
+                # Промах не кэшируется: следующий прогон ищет снова (исправленное имя, новое знание Meta).
+                self._locale_miss.add(lang)
+                self._language_note(MSG_LANGUAGE_REMOVED.format(set=label, lang=lang))
+                return None
             raise PlanError(f"Audience language {lang!r} was not found by Meta targeting search", key="targeting_term")
         self._locale[lang] = int(pick["key"])
         self.locale_names[lang] = str(pick.get("name") or lang)
@@ -1815,7 +1860,15 @@ class TargetingResolver:
                                     "groups": {str(k): v for k, v in
                                                self.locale_groups.get(self._locale[lang], {}).items()}})
         self._touched.add(wkey)
+        if drop:
+            self._note_loose_name(lang, label)
         return self._locale[lang]
+
+    def _note_loose_name(self, lang: str, label: str) -> None:
+        """ACL-3048: имя Meta совпало только после нормализации - сказать, что взято (на каждый набор)."""
+        name = self.locale_names.get(lang, "")
+        if name and name.casefold() not in (f"{lang} (All)".casefold(), lang.casefold()):
+            self._language_note(MSG_LANGUAGE_USED.format(set=label, name=name, lang=lang))
 
     def interests(self, groups: list[list[str]], label: str = "") -> list[dict]:
         """Группы имён → `flexible_spec` (interests/behaviors/work_*/education_* с id).
@@ -1861,6 +1914,8 @@ class TargetingResolver:
     def reset_targeting_notes(self) -> None:
         """ACL-2932: заметки таргетинга принадлежат одной кампании, а не всему прогону на аккаунте."""
         self.terms.reset_notes()
+        self.language_notes = []
+        self._locale_miss = set()
 
     def targeting_warnings(self) -> list[str]:
         """ACL-1920: необязательные поиски, в которых Meta отказала (имя поиска в тексте)."""
@@ -1882,11 +1937,12 @@ def targeting_for(plan: CampaignPlan, ad_set: AdSetPlan, resolver: TargetingReso
         # Возраст и интересы — как в билдере; Meta не расширяет аудиторию сама.
         "targeting_automation": {"advantage_audience": 0},
     }
-    loc = resolver.locale(ad_set.language or plan.language)
+    # ACL-3048: язык без совпадения в Meta снимается с заметкой о наборе - набор идёт без него.
+    loc = resolver.locale(ad_set.language or plan.language, ad_set.name, drop=True)
     locales = [loc] if loc is not None else []
     for extra in ad_set.languages:
-        # Язык кампании остаётся первым; дополнительные - только точные совпадения /search.
-        got = resolver.locale(extra)
+        # Язык кампании остаётся первым; дополнительные - точные (или нормализованно равные) совпадения.
+        got = resolver.locale(extra, ad_set.name, drop=True)
         if got is not None and got not in locales:
             locales.append(got)
     if locales:
@@ -6419,14 +6475,22 @@ class CampaignCreator:
 
     def _note_targeting_warnings(self, out: Outcome) -> None:
         """ACL-1920: отказ Meta в необязательном поиске - предупреждение, а не ошибка (без дублей)."""
-        fn = getattr(self.resolver, "targeting_warnings", None)
-        try:
-            notes = getattr(self.resolver, "targeting_notes", None)
-            for w in (fn() if fn else []) + (notes() if notes else []):
+        # ACL-3048: каждый источник читается отдельно и сбой пишется в лог - при Publish это единственный
+        # путь заметки о снятом языке к человеку (аудит идёт только в Check plan).
+        for attr in ("language_notes_list", "targeting_warnings", "targeting_notes"):
+            fn = getattr(self.resolver, attr, None)
+            if not fn:
+                continue
+            try:
+                lines = list(fn())
+            except Exception:  # noqa: BLE001 — предупреждения вспомогательные, план от них не зависит
+                import logging
+
+                logging.getLogger(__name__).exception("targeting notes %s failed", attr)
+                continue
+            for w in lines:
                 if w not in out.warnings:
                     out.warnings.append(w)
-        except Exception:  # noqa: BLE001 — предупреждения вспомогательные
-            pass
 
     def _targeting_report(self) -> list:
         fn = getattr(self.resolver, "targeting_report", None)
@@ -6463,7 +6527,9 @@ class CampaignCreator:
             row["gender"] = GENDER_LABELS[ad_set.gender]
         if ad_set.languages:
             names = self.resolver.locale_names
-            row["languages_picked"] = [names.get(x, x) for x in [ad_set.language or plan.language, *ad_set.languages] if x]
+            # ACL-3048: снятый язык (Meta его не нашла) в списке не показывается - его нет в запросе.
+            row["languages_picked"] = [names[x] for x in [ad_set.language or plan.language, *ad_set.languages]
+                                       if x and x in names]
         if ad_set.device:
             row["devices"] = f"{ad_set.device} only"
         if ad_set.os_min:
@@ -6502,10 +6568,15 @@ class CampaignCreator:
         for ad_set, t in zip(plan.ad_sets, targetings):
             interests = [[i.get("name") or i.get("id") for bucket in g.values() if isinstance(bucket, list)
                           for i in bucket] for g in (t.get("flexible_spec") or [])]
+            # ACL-3048: снятый язык (Meta его не нашла) в сводке не показывается - его нет в запросе.
+            lang = ad_set.language or plan.language
+            dropped = getattr(self.resolver, "dropped_languages", None)
+            if lang and dropped and lang in dropped():
+                lang = ""
             sets.append({
                 "name": ad_set.name, "status": CHILD_STATUS,
                 "countries": list((t.get("geo_locations") or {}).get("countries") or []),
-                "language": ad_set.language or plan.language, "locales": list(t.get("locales") or []),
+                "language": lang, "locales": list(t.get("locales") or []),
                 "age": f"{ad_set.age_min}-{ad_set.age_max}",
                 "interests": interests,
                 "os": ad_set.os or "All",

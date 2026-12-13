@@ -521,6 +521,13 @@ the visual Ads Manager presentation check remains pending):
   A Website ad set with 2+ ads no longer refuses an ad with several texts and one file: it goes as the
   placement-labelled feed with one file carrying both labels (live acceptance pending); a single ad stays
   Dynamic Creative. Manual placements of one group publish the first texts with a note.
+- ACL-3115: Type mode saves text sets (name + up to 5 primary texts, headlines and descriptions) with
+  **Save to library** and picks them with **From library** (`analysis_agent/ad_text_sets.py`,
+  `/api/ad-text-sets`). Sets are the team-library kind `ad_text_sets` (`ad_text_sets.json`, key `sets`,
+  own lock and file); without a connected library they stay in `<config>/ad_text_sets.json` and Connect
+  adds them. Same name + same texts is "already saved"; a taken name or the same texts under another name
+  are refused. Removed sets go to `deleted` and can be restored. Ad 2+ picks only primary texts and the name
+  and saves Ad 1's headlines (ACL-2406). The controls have no `name`: nothing reaches the form or drafts.
 
 
 ## ACL-1891 — Videos over 200 MB upload in chunks ([issue](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/891), 2026-10-14)

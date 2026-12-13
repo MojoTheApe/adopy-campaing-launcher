@@ -16,6 +16,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_acl3085_rail_duplicate_browser import (  # noqa: E402,F401
     FORM_JS, REPORT, _card_dup, _names, _ok_all, _seed, _settle, browser, page,
@@ -56,6 +58,13 @@ def _edit(p, n, field, value, account="Demo"):
     p.evaluate("""([n, field, value]) => { const s = """ + _form(account) + """.querySelectorAll('.cb-slot')[n];
       const el = s.querySelector('[name$="_' + field + '"]'); el.value = value; cbUpdateName(s); }""", [n, field, value])
     _settle(p)
+
+
+def _stop_background_check(p, account="Demo"):
+    """ACL-3294: the name edits scheduled a background check (cbDrawerScheduleCheck, 350 ms); the fake server
+    answers it without a plan. Cancel the timer and bump the version so an in-flight answer is ignored, as the
+    page does for a superseded check, before a test applies its own plan."""
+    p.evaluate("() => { const f = " + _form(account) + "; clearTimeout(f._drawerTimer); f._drawerCheck = (f._drawerCheck || 0) + 1; }")
 
 
 # ── F1: правка полей не нумерует, номер двойника снимается ─────────────────
@@ -312,16 +321,27 @@ def test_a_published_twin_keeps_its_number_when_a_field_changes_and_is_set_back(
     assert _send(page) == [base, base + " copy 1"]
 
 
-def test_the_drawer_check_gives_each_twin_its_own_verdict(page):
+@pytest.mark.parametrize("late", [False, True], ids=["read-at-once", "read-after-background-check"])
+def test_the_drawer_check_gives_each_twin_its_own_verdict(page, late):
     # R2-F2: фоновая проверка идёт без номеров, сервер публикует повтор как «Twin copy 1» - строка плана
     # «Twin copy 1» принадлежит нижней карточке: её ошибка - у неё, верхняя чистая.
     _seed(page, count=2)
     _own(page, 0, "Twin")
     _own(page, 1, "Twin")
+    if late:
+        # Make the race certain instead of timing-dependent: a background check is pending right now
+        # (as after any edit), so without _stop_background_check its plan-less answer lands below.
+        page.evaluate("() => cbDrawerScheduleCheck(" + _form() + ")")
+        assert page.evaluate("Array.from(" + _form() + ".querySelectorAll('.cb-slot')).every(s => s._drawerResult.state === 'wait')")
+    _stop_background_check(page)
     page.evaluate("""() => cbDrawerApplyPlan(""" + _form() + """, [
       {'Campaign Name': 'Twin', errors: [], warnings: []},
       {'Campaign Name': 'Twin copy 1', errors: ['Ad 1: creative file is missing'],
        warnings: ["Campaign 'Twin' appears twice in this form; the second is published as 'Twin copy 1'."]}], '')""")
+    if late:
+        # ACL-3294: the background check scheduled by the name edits (350 ms after the last one) answers
+        # here; the fake server has no plan, so it used to overwrite the verdicts with "Invalid check response".
+        page.wait_for_timeout(1000)
     got = page.evaluate("Array.from(" + _form() + ".querySelectorAll('.cb-slot')).map(s => [s._drawerResult.state, s._drawerResult.why])")
     assert got[0][0] == "ok", got
     assert got[1][0] == "bad" and "creative file is missing" in got[1][1], got
