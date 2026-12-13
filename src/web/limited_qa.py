@@ -29,8 +29,8 @@ from urllib.parse import urlsplit
 
 import requests
 
-from config.paths import (_atomic_write, get_limited_qa_prod_requesters_path, get_local_config_dir,
-                          machine_file_lock)
+from config.paths import (_atomic_write, get_limited_qa_dev_requesters_path, get_limited_qa_prod_requesters_path,
+                          get_local_config_dir, machine_file_lock)
 from src.analysis_agent import account_names, country_names
 from src.keitaro import client as keitaro
 
@@ -49,23 +49,6 @@ _SECOND_LEVEL_CCTLD = frozenset({
     "id", "ind", "mil", "ne", "net", "nom", "or", "org",
 })
 _STORE_LOCK = threading.RLock()
-# ACL-3056: the exact ``requester_id`` values the DEV backend accepts (its table,
-# 2026-12-03).  ACM shows the manager's name and sends the value; no Jira IDs.
-REQUESTER_IDS = {
-    "Anna Shkvarets": "anna.shkvarets",
-    "Dan Dicker": "dan.dicker",
-    "Daniel Tyukavkin": "daniel.tyukavkin",
-    "Dudi Rali": "dudi.rali",
-    "Evgeni Sedin": "evgeni.sedin",
-    "Gil Zangi": "gil.zangi",
-    "Julia Orlitsa": "julia.orlitsa",
-    "Karin Shwartz": "karin.shwartz",
-    "Sara Salmo": "sara.salmo",
-    "Udi Levin": "udi.levin",
-    "Yinon Avraham": "yinon.avraham",
-    "Yotam Balteriski": "yotam.balteriski",
-    "Yulia Bondar": "yulia.bondar",
-}
 _KEITARO_BUSY: set[str] = set()
 # Кампания создана, а запись не сохранилась: повторный клик досохраняет её, а не создаёт вторую.
 _KEITARO_UNSAVED: dict[str, dict[str, Any]] = {}
@@ -214,6 +197,8 @@ def load_config() -> LimitedQaConfig:
         raise LimitedQaConfigError("LP duplication is disabled: the PROD integration token is invalid.")
     if env.name == "prod":
         prod_requesters()  # no Campaign Manager list on this machine -> PROD stays off (Q2)
+    else:
+        _dev_requesters_file()  # ACL-3164 (§7a.7): an invalid DEV list turns DEV off; a missing one does not
     return LimitedQaConfig(environment=env.name, intake_url=intake_url, token=token)
 
 
@@ -446,8 +431,96 @@ def prod_requesters() -> dict[str, str]:
         return dict(result)
 
 
+# ── ACL-3164: the DEV Campaign Manager list (no names in the repo) ──
+#
+# ``limited_qa_dev_requesters.json`` (same schema as the PROD file) wins when present; an invalid one
+# turns DEV off like PROD. Without it the list is derived from the machine's BI manager map (ACL-3162):
+# a two-word ASCII name "First Last" -> "first.last", the rule every DEV backend id followed. Other
+# names are skipped (they need the file). No map and no file: an empty list ("not set up").
+_DEV_LIST_INVALID = ("LP duplication is disabled: the DEV Campaign Manager list is invalid "
+                     "(limited_qa_dev_requesters.json).")
+_NO_REQUESTER_LIST = ("LP duplication has no Campaign Manager list on this computer: the BI manager map "
+                      "or limited_qa_dev_requesters.json is missing.")
+_dev_map_failed: set[str] = set()
+_DEV_NAME_RE = re.compile(r"^[A-Za-z]+ [A-Za-z]+$")
+_dev_requesters_cache: tuple[tuple, dict[str, str] | str] | None = None
+_dev_requesters_warned: tuple | None = None
+_dev_skipped_logged: int | None = None
+_DEV_LOCK = threading.Lock()
+
+
+def _dev_requesters_file() -> dict[str, str] | None:
+    """The machine DEV list, ``None`` when there is no file, ``LimitedQaConfigError`` when it is invalid.
+
+    Read only when the file changes; a problem is logged once per file state, never with a value."""
+    global _dev_requesters_cache, _dev_requesters_warned
+    path = Path(get_limited_qa_dev_requesters_path())
+    try:
+        st = path.stat()
+        state: tuple = (str(path), st.st_mtime_ns, st.st_size)
+        problem = ""
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:  # access denied or an odd path is not "missing"
+        state, problem = (str(path), None, type(exc).__name__), f"it cannot be read ({type(exc).__name__})"
+    with _DEV_LOCK:
+        cached = _dev_requesters_cache
+        if cached is None or cached[0] != state:
+            if problem:
+                result: dict[str, str] | str = problem
+            elif state[2] > _PROD_LIST_MAX_BYTES:
+                result = f"it is larger than {_PROD_LIST_MAX_BYTES // 1024} KiB"
+            else:
+                try:
+                    result = _parse_prod_requesters(path.read_bytes())  # §7a.1: the PROD parser, unchanged
+                except OSError as exc:
+                    result = f"it cannot be read ({type(exc).__name__})"
+                except ValueError as exc:
+                    result = str(exc)
+                except Exception as exc:  # noqa: BLE001 — a broken list only keeps DEV off
+                    result = f"it cannot be read ({type(exc).__name__})"
+            _dev_requesters_cache = cached = (state, result)
+        result = cached[1]
+        if isinstance(result, str):
+            if _dev_requesters_warned != state:
+                _dev_requesters_warned = state
+                _LOG.warning("ACL-3164: the DEV Campaign Manager list %s is not usable: %s", path, result)
+            raise LimitedQaConfigError(_DEV_LIST_INVALID)
+        return dict(result)
+
+
+def _dev_requesters_from_map() -> dict[str, str]:
+    """Name -> "first.last" for the two-word ASCII names of the BI map; ``{}`` without a map. Never raises."""
+    global _dev_skipped_logged
+    try:
+        from src.analysis_agent import cm_map
+
+        names = [" ".join(str(n).split()) for n in (cm_map.load_cm_map() or {}).values()]
+    except Exception as exc:  # noqa: BLE001 — no map means no DEV list, never a broken page
+        if type(exc).__name__ not in _dev_map_failed:  # once per kind of fault, with its frames
+            _dev_map_failed.add(type(exc).__name__)
+            _LOG.warning("ACL-3164: the BI manager map could not be read for the DEV list (%s)",
+                         type(exc).__name__, exc_info=True)
+        return {}
+    table = {name: ".".join(name.split()).casefold() for name in names if _DEV_NAME_RE.fullmatch(name)}
+    skipped = len(set(names)) - len(table)
+    if skipped and _dev_skipped_logged != skipped:
+        _dev_skipped_logged = skipped
+        _LOG.info("ACL-3164: %d BI map names are not in the DEV list (not two plain words); "
+                  "limited_qa_dev_requesters.json can add them", skipped)
+    return table
+
+
+def dev_requesters() -> dict[str, str]:
+    """ACL-3164: the DEV Campaign Manager list: the machine file, else derived from the BI map, else ``{}``.
+
+    ``LimitedQaConfigError`` only for a DEV file that is present but invalid."""
+    from_file = _dev_requesters_file()
+    return from_file if from_file is not None else _dev_requesters_from_map()
+
+
 def _requester_table(environment: str) -> dict[str, str]:
-    return prod_requesters() if environment == "prod" else REQUESTER_IDS
+    return prod_requesters() if environment == "prod" else dev_requesters()
 
 
 def requester_name(requester_id: Any, environment: str) -> str | None:
@@ -479,7 +552,10 @@ def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> st
 
 def _backend_requester_id(requester: str, table: dict[str, str] | None = None) -> str:
     """Manager name from the stats -> backend value; a stored value of the same list passes unchanged."""
-    table = REQUESTER_IDS if table is None else table
+    table = dev_requesters() if table is None else table
+    if not table:  # review F1: an empty list is a setup problem of this computer, not of the chosen CM
+        _LOG.warning("ACL-3164: LP duplication has no Campaign Manager list (no DEV file, no usable BI map)")
+        raise LimitedQaValidationError(_NO_REQUESTER_LIST)
     if requester in table.values():
         return requester
     wanted = requester.casefold()
@@ -1064,6 +1140,7 @@ def with_buyers(rows: Any) -> Any:
         return rows
     seen: dict[str, str] = {}
     out: list[Any] = []
+    names = keitaro._cm_names()  # never raises; {} without a map
     for row in rows:
         if not isinstance(row, dict):
             out.append(row)
@@ -1075,7 +1152,7 @@ def with_buyers(rows: Any) -> Any:
             if key not in seen:
                 seen[key] = buyer_code(row)
             code = seen[key]
-            name = str((keitaro.MANAGERS.get(code) or {}).get("name") or "") if code else ""
+            name = names.get(code, "") if code else ""  # ACL-3164: from the BI map, read once per call
         except Exception as exc:  # noqa: BLE001 — the list must still load (R4)
             _warn_buyer("ACL-3148: the buyer of request %s could not be read", row.get("request_id"), exc)
             code = name = ""
@@ -1181,8 +1258,7 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_
                     f"Campaign {link.get('campaign_id')} was already created in Keitaro ({link.get('tracking_url')}) "
                     "but its manager is unknown. Save it in Keitaro by hand or restart ACL.")
             if owner != m["id"]:
-                known = keitaro.MANAGERS.get(owner) or {}
-                shown = str(link.get("manager") or known.get("name") or owner or "another manager")
+                shown = str(link.get("manager") or keitaro.manager_name(owner) or owner or "another manager")
                 raise keitaro.ValidationError(
                     f"A tracking link was already created in Keitaro for {shown}. Choose {shown} to save it.")
         else:

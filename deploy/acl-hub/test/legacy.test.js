@@ -9,7 +9,7 @@ import { PAGE_HTML } from "../src/ui.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
-const YOTAM = JSON.parse(readFileSync(new URL("./fixtures-yotam-h23.json", import.meta.url), "utf8"));
+const BUYER_EVENTS = JSON.parse(readFileSync(new URL("./fixtures-buyer-h23.json", import.meta.url), "utf8"));
 const OWNER = "owner_" + "k".repeat(30);
 const READ = "read_" + "r".repeat(30);
 const BASE = "https://old-log.example";
@@ -38,11 +38,11 @@ const refresh = (env, key = OWNER) => worker.fetch(new Request("https://hub/api/
 
 test("new batches are ingested once, with the read key and own User-Agent", async () => {
   const env = makeEnv();
-  store.set("v1/m1/a", pack(YOTAM.slice(0, 40)));
-  store.set("v1/m1/b", pack(YOTAM.slice(40)));
+  store.set("v1/m1/a", pack(BUYER_EVENTS.slice(0, 40)));
+  store.set("v1/m1/b", pack(BUYER_EVENTS.slice(40)));
   const first = await pullLegacy(env);
   assert.equal(first.segments, 2);
-  assert.equal(first.accepted, YOTAM.length);
+  assert.equal(first.accepted, BUYER_EVENTS.length);
   assert.ok(calls.every((c) => c.auth === `Bearer ${READ}` && c.ua));
   const runs = await env.DB.prepare("SELECT count(*) AS n FROM runs").first();
   assert.ok(runs.n > 0);
@@ -54,7 +54,7 @@ test("new batches are ingested once, with the read key and own User-Agent", asyn
 
 test("one press fetches at most MAX_FETCH batches and reports the rest", async () => {
   const env = makeEnv();
-  for (let i = 0; i < MAX_FETCH + 5; i++) store.set(`v1/m/${String(i).padStart(3, "0")}`, pack([YOTAM[i]]));
+  for (let i = 0; i < MAX_FETCH + 5; i++) store.set(`v1/m/${String(i).padStart(3, "0")}`, pack([BUYER_EVENTS[i]]));
   const r = await pullLegacy(env);
   assert.equal(r.segments, MAX_FETCH);
   assert.equal(r.remaining, 5);
@@ -68,7 +68,7 @@ test("an unreadable batch is retried on the next press", async () => {
   store.set("v1/m/bad", new TextEncoder().encode("not gzip"));
   const r = await pullLegacy(env);
   assert.equal(r.failed_segments, 1);
-  store.set("v1/m/bad", pack([YOTAM[0]]));
+  store.set("v1/m/bad", pack([BUYER_EVENTS[0]]));
   const r2 = await pullLegacy(env);
   assert.equal(r2.segments, 1);
 });
@@ -80,7 +80,7 @@ test("refresh route: owner only, configured, old log down is 502", async () => {
   listStatus = 500;
   assert.equal((await refresh(env)).status, 502);
   listStatus = 200;
-  store.set("v1/m/a", pack(YOTAM.slice(0, 3)));
+  store.set("v1/m/a", pack(BUYER_EVENTS.slice(0, 3)));
   const body = await (await refresh(env)).json();
   assert.equal(body.ok, true);
   assert.equal(body.accepted, 3);
@@ -110,7 +110,7 @@ test("route: missing or empty key is 401, before any call to the old log", async
 
 test("route: more than 30 new batches, first press takes 30 and reports the rest", async () => {
   const env = makeEnv();
-  for (let i = 0; i < MAX_FETCH + 4; i++) store.set(`v1/m/${String(i).padStart(3, "0")}`, pack([YOTAM[i]]));
+  for (let i = 0; i < MAX_FETCH + 4; i++) store.set(`v1/m/${String(i).padStart(3, "0")}`, pack([BUYER_EVENTS[i]]));
   const body = await (await refresh(env)).json();
   assert.equal(body.segments, MAX_FETCH);
   assert.equal(body.remaining, 4);
@@ -118,7 +118,7 @@ test("route: more than 30 new batches, first press takes 30 and reports the rest
 
 test("route: batches already taken are not ingested again", async () => {
   const env = makeEnv();
-  store.set("v1/m/a", pack(YOTAM.slice(0, 5)));
+  store.set("v1/m/a", pack(BUYER_EVENTS.slice(0, 5)));
   await refresh(env);
   const before = await env.DB.prepare("SELECT count(*) AS n FROM events").first();
   const body = await (await refresh(env)).json();
@@ -171,7 +171,7 @@ test("a batch with no events is marked taken and not fetched again", async () =>
 
 test("a batch with garbage lines is taken, garbage counted as rejected not crashing", async () => {
   const env = makeEnv();
-  store.set("v1/m/odd", gzipSync("not json\n{}\n" + JSON.stringify(YOTAM[0])));
+  store.set("v1/m/odd", gzipSync("not json\n{}\n" + JSON.stringify(BUYER_EVENTS[0])));
   const r = await pullLegacy(env);
   assert.equal(r.segments, 1);
   assert.ok(r.accepted >= 1);
@@ -179,8 +179,8 @@ test("a batch with garbage lines is taken, garbage counted as rejected not crash
 
 test("one object missing (404) does not stop the other batches", async () => {
   const env = makeEnv();
-  store.set("v1/m/a", pack([YOTAM[0]]));
-  store.set("v1/m/b", pack([YOTAM[1]]));
+  store.set("v1/m/a", pack([BUYER_EVENTS[0]]));
+  store.set("v1/m/b", pack([BUYER_EVENTS[1]]));
   const realList = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     const u = new URL(url);
@@ -201,7 +201,7 @@ test("list pages are followed via cursor, trailing slash in the address is ignor
         ? new Response(JSON.stringify({ keys: ["v1/m/b"], cursor: null }))
         : new Response(JSON.stringify({ keys: ["v1/m/a"], cursor: "c1" }));
     }
-    return new Response(pack([YOTAM[0]]));
+    return new Response(pack([BUYER_EVENTS[0]]));
   };
   const r = await pullLegacy(env);
   assert.equal(r.segments, 2);
@@ -209,6 +209,6 @@ test("list pages are followed via cursor, trailing slash in the address is ignor
 
 test("key with special characters is URL-encoded when fetched", async () => {
   const env = makeEnv();
-  store.set("v1/m x/a&b", pack([YOTAM[0]]));
+  store.set("v1/m x/a&b", pack([BUYER_EVENTS[0]]));
   assert.equal((await pullLegacy(env)).segments, 1);
 });

@@ -182,7 +182,7 @@ fi
 # so nothing is checked out or moved and the user gets a plain message.
 for mac_script in install_acl.sh start_dashboard.sh scripts/install_dashboard_shortcut.sh; do
     git -C "$CHECKOUT" cat-file -e "$SHA:$mac_script" 2>/dev/null \
-        || fail "The current production release does not support macOS yet (missing $mac_script). Nothing was installed. Ask Evgeni for a Mac-ready release."
+        || fail "The current production release does not support macOS yet (missing $mac_script). Nothing was installed. Ask your team lead for a Mac-ready release."
 done
 
 echo "Installing release $RELEASE_TAG ($SHA)"

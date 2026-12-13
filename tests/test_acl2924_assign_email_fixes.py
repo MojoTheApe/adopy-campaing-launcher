@@ -24,22 +24,22 @@ def _set_email(buyer, email):
 # ── одноимённые юзеры ────────────────────────────────────────────────────
 
 def test_same_name_users_ask_for_the_email_and_the_typed_one_is_used_and_remembered(hub):
-    hub.users["twin@adopy.test"] = "Dan Dicker"
-    status, data = _send("Dan Dicker", "Beta 2")
+    hub.users["twin@adopy.test"] = "Alex Alpha"
+    status, data = _send("Alex Alpha", "Beta 2")
     assert data["ok"] is False and data["need_email"] is True and "Several hub users" in data["error"]
     assert not [c for c in hub.calls if c[0] == "POST"]               # ничего не отправлено
-    status, data = _send("Dan Dicker", "Beta 2", email="dan@adopy.test")
-    assert data["ok"] and data["user_email"] == "dan@adopy.test"      # набранная почта использована
+    status, data = _send("Alex Alpha", "Beta 2", email="alex@adopy.test")
+    assert data["ok"] and data["user_email"] == "alex@adopy.test"      # набранная почта использована
     (post,) = [c for c in hub.calls if c[0] == "POST"]
-    assert post[3]["user_email"] == "dan@adopy.test"
-    status, data = _accounts("Dan Dicker")                            # и запомнена: дальше без вопросов
-    assert data["ok"] and data["user_email"] == "dan@adopy.test"
-    assert _send("Dan Dicker", "Alpha 1")[1]["ok"]
+    assert post[3]["user_email"] == "alex@adopy.test"
+    status, data = _accounts("Alex Alpha")                            # и запомнена: дальше без вопросов
+    assert data["ok"] and data["user_email"] == "alex@adopy.test"
+    assert _send("Alex Alpha", "Alpha 1")[1]["ok"]
 
 
 def test_same_name_remove_asks_for_the_email_too(hub):
-    hub.users["twin@adopy.test"] = "Dan Dicker"
-    status, data = _remove("Dan Dicker", ["Alpha 1"])
+    hub.users["twin@adopy.test"] = "Alex Alpha"
+    status, data = _remove("Alex Alpha", ["Alpha 1"])
     assert data["ok"] is False and data["need_email"] is True
     assert not [c for c in hub.calls if c[1] == "/api/assignments/remove"]
 
@@ -47,34 +47,34 @@ def test_same_name_remove_asks_for_the_email_too(hub):
 # ── замена запомненной почты на месте ────────────────────────────────────
 
 def test_a_remembered_email_can_be_replaced_and_the_new_one_is_used_next_time(hub):
-    assert _set_email("Dan Dicker", "dan.typo@adopy.test")[1] == {
-        "ok": True, "buyer": "Dan Dicker", "user_email": "dan.typo@adopy.test"}
-    status, data = _accounts("Dan Dicker")                            # опечатка закрепилась: юзера в хабе нет
-    assert data["ok"] and data["user_email"] == "dan.typo@adopy.test" and data["accounts"] == [] and data["new_user"] is True
-    assert _set_email("Dan Dicker", "DAN@adopy.test")[1]["ok"]        # исправили
-    status, data = _accounts("Dan Dicker")
-    assert data["user_email"] == "dan@adopy.test" and [a["account_name"] for a in data["accounts"]] == ["Alpha 1", "Old One"]
-    assert _send("Dan Dicker", "Beta 2")[1]["user_email"] == "dan@adopy.test"
-    assert not [c for c in hub.calls if c[1] == "/api/assignments" and c[0] == "POST" and c[3]["user_email"] == "dan.typo@adopy.test"]
+    assert _set_email("Alex Alpha", "alex.typo@adopy.test")[1] == {
+        "ok": True, "buyer": "Alex Alpha", "user_email": "alex.typo@adopy.test"}
+    status, data = _accounts("Alex Alpha")                            # опечатка закрепилась: юзера в хабе нет
+    assert data["ok"] and data["user_email"] == "alex.typo@adopy.test" and data["accounts"] == [] and data["new_user"] is True
+    assert _set_email("Alex Alpha", "ALEX@adopy.test")[1]["ok"]        # исправили
+    status, data = _accounts("Alex Alpha")
+    assert data["user_email"] == "alex@adopy.test" and [a["account_name"] for a in data["accounts"]] == ["Alpha 1", "Old One"]
+    assert _send("Alex Alpha", "Beta 2")[1]["user_email"] == "alex@adopy.test"
+    assert not [c for c in hub.calls if c[1] == "/api/assignments" and c[0] == "POST" and c[3]["user_email"] == "alex.typo@adopy.test"]
 
 
 def test_replacing_the_email_does_not_touch_other_buyers(hub):
-    _set_email("Dan Dicker", "dan.other@adopy.test")
-    status, data = _accounts("Gil Zangi")
-    assert data["user_email"] == "gil@adopy.test"
+    _set_email("Alex Alpha", "alex.other@adopy.test")
+    status, data = _accounts("Emery Echo")
+    assert data["user_email"] == "emery@adopy.test"
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "no-at-sign", "two words@x.co"])
 def test_buyer_email_endpoint_refuses_a_bad_email(hub, bad):
-    status, data = _set_email("Dan Dicker", bad)
+    status, data = _set_email("Alex Alpha", bad)
     assert status == 400 and data["ok"] is False
-    status, data = _accounts("Dan Dicker")                            # прежнее не испорчено
-    assert data["user_email"] == "dan@adopy.test"
+    status, data = _accounts("Alex Alpha")                            # прежнее не испорчено
+    assert data["user_email"] == "alex@adopy.test"
 
 
 def test_buyer_email_endpoint_needs_a_buyer_and_never_calls_the_hub(hub):
     assert _set_email("", "x@adopy.test")[0] == 400
-    assert _set_email("Dan Dicker", "x@adopy.test")[1]["ok"]
+    assert _set_email("Alex Alpha", "x@adopy.test")[1]["ok"]
     assert hub.calls == []                                            # правка почты — только на этой машине
 
 
@@ -115,16 +115,16 @@ def test_template_shows_the_email_in_place_without_a_new_button():
 def test_an_older_hub_ignoring_the_name_filter_never_maps_to_another_user(hub):
     from src.web import user_assign as ua
 
-    everyone = [{"email": "gil@adopy.test", "name": "Gil Zangi"}, {"email": "other@adopy.test", "name": "Someone Else"}]
+    everyone = [{"email": "emery@adopy.test", "name": "Emery Echo"}, {"email": "other@adopy.test", "name": "Someone Else"}]
 
     class OldHub:                                                      # отдаёт всех, ?name= не понимает
         def users(self, name=""):
             return everyone
 
-    with pytest.raises(ua.NeedEmail):                                  # Dan в списке нет: не берём чужого
-        ua.find_user_email(OldHub(), "Dan Dicker")
-    assert ua.find_user_email(OldHub(), "gil  zangi") == "gil@adopy.test"
-    everyone.append({"email": "gil2@adopy.test", "name": "GIL ZANGI"})
+    with pytest.raises(ua.NeedEmail):                                  # Alex в списке нет: не берём чужого
+        ua.find_user_email(OldHub(), "Alex Alpha")
+    assert ua.find_user_email(OldHub(), "emery  echo") == "emery@adopy.test"
+    everyone.append({"email": "emery2@adopy.test", "name": "EMERY ECHO"})
     with pytest.raises(ua.NeedEmail) as e:                             # двое с точным именем — по-прежнему спрашиваем
-        ua.find_user_email(OldHub(), "Gil Zangi")
+        ua.find_user_email(OldHub(), "Emery Echo")
     assert e.value.ambiguous

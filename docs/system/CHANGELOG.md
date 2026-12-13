@@ -556,8 +556,8 @@ the automation never confirmed (the app stopped mid-send) no longer holds the ac
 resent by pressing again. Requests from the LP duplication page without an account are always
 sent. When a
 later request fails, the finished copy above it keeps its links and the Keitaro step. For
-Dudi Rali (Lions) the tracking link no longer stops at "No Keitaro traffic source matches the
-manager's network": Keitaro names his source Facebook-Dudi, so it is now set explicitly.
+a Lions manager the tracking link no longer stops at "No Keitaro traffic source matches the
+manager's network": Keitaro names his source Facebook-Gray, so it is now set explicitly.
 [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2073).
 
 ## ACL-3068 — Facebook security-notice tab no longer stops Check plan — 2026-12-03
@@ -569,17 +569,17 @@ page is no longer a stop; other `/hacked-protection`, `/checkpoint`, two-factor 
 login pages still are. A hold already written for it ends on the next Open, Check or Publish.
 [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2068).
 
-## ACL-3065 — Lions and Pumas managers and Daniel Tyukavkin in "Logged as" — 2026-12-03
+## ACL-3065 — Lions and Pumas managers and one more CM in "Logged as" — 2026-12-03
 
 BI rows with `CM_ID` 1101, 1104, 1109, 2101 and 2102 were dropped because
 `config/bi_cm_map.json` had no entry for them, so these buyers were missing from the
-selector. Added Dudi Rali, Sara Salmo, Daniel Tyukavkin, Julia Orlitsa and Karin Shwartz
+selector. Added five Campaign Managers
 from the Keitaro manager table (same codes as BI `CM_ID`); other names are unchanged.
 [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2065).
 
 ## ACL-3056 — Limited_QA sends the backend's requester_id values — 2026-12-03
 
-The DEV backend identifies the Campaign Manager by values such as `dan.dicker`, not
+The DEV backend identifies the Campaign Manager by values such as `first.last`, not
 by the name shown in the stats. ACM keeps the same selector and now sends the
 backend value; a manager without one is refused before any upstream call.
 A DEV token stored DPAPI-protected in the machine settings is now decrypted;
@@ -4451,8 +4451,8 @@ duplicate jobs.
 Owner's decision (05.10): any manager may connect any account for themselves.
 
 - `/api/accounts-overview` no longer skips an account that is in this machine's account
-  map because the stats workbook names another CM (FacebookDoc30 / "Dan Dicker" under
-  buyer "Evgeni Sedin"). The row carries `owner_hint` ("owner in stats: Dan Dicker"),
+  map because the stats workbook names another CM (FacebookDoc30 / "Alex Alpha" under
+  buyer "Blake Bravo"). The row carries `owner_hint` ("owner in stats: Alex Alpha"),
   shown under the account name in Accounts. Home and the Builder already take their
   accounts from the map and the country links, so they keep showing it.
 - Suggestions for connecting now list every account (stats aliases of all managers and
@@ -5330,7 +5330,7 @@ click while the profile is still being read does not start a second open
 
 ## A new campaign manager no longer sees the owner's goals — ACL-1452
 
-2026-09-30 a test installation opened as Dan showed "Evgeni — Goals Progress" with
+2026-09-30 a test installation opened as Alex showed another person's name in "— Goals Progress" with
 the owner's seven countries and targets. The panel title had the owner's name written
 into the page, and a person without saved goals was given the owner's old template
 numbers as a start.

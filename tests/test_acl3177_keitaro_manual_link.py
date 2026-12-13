@@ -12,6 +12,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
+from tests.conftest import GENERIC_CM_NAMES, write_cm_map
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 import requests
 from fastapi.testclient import TestClient
 
@@ -44,6 +49,7 @@ def _no_network(monkeypatch):
 @pytest.fixture
 def cfg(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    write_cm_map(GENERIC_CM_NAMES)  # ACL-3164: the map lives in the per-test config folder
     for name in ("ACL_LIMITED_QA_ENV", "ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL",
                  "ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN"):
         monkeypatch.delenv(name, raising=False)
@@ -262,7 +268,7 @@ def test_name_used_by_an_older_generate_record_is_not_reused(cfg, kt):
     base = "Facebook_DD_LATAM - Global - FacebookDemo - All Brands - ES - AssetOne - CL - All"
     limited_qa.save_request({"request_id": RID, "status": "succeeded", "result_urls": ["https://x.root.example/a"],
                              "target_domain": "root.example", "country": "Chile", "facebook_account": "Demo",
-                             "requester_id": "Dan Dicker", "keitaro": {"name": base, "campaign_id": 9}})
+                             "requester_id": "Alex Alpha", "keitaro": {"name": base, "campaign_id": 9}})
     keitaro_links.create_link(_body())
     assert kt.calls[0][2] == base + " #2"
 
@@ -271,7 +277,7 @@ def test_name_used_by_an_older_generate_record_is_not_reused(cfg, kt):
 
 def _ready_record(**changes):
     row = {"request_id": RID, "status": "succeeded", "result_urls": list(URLS), "target_domain": "root.example",
-           "country": "Chile", "facebook_account": "Demo", "requester_id": "Dan Dicker",
+           "country": "Chile", "facebook_account": "Demo", "requester_id": "Alex Alpha",
            "created_at": "2026-12-10T10:00:00+00:00"}
     row.update(changes)
     return limited_qa.save_request(row)
@@ -407,7 +413,7 @@ def test_keitaro_domains_answer_while_n8n_post_hangs(cfg, monkeypatch):
         raise requests.ReadTimeout("late")
 
     monkeypatch.setattr(limited_qa.LimitedQaClient, "submit", hang)
-    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Dan Dicker"])
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Alex Alpha"])
     kt_threads = []
     monkeypatch.setattr(keitaro, "list_tracking_domains",
                         lambda rid, scope="team": kt_threads.append(threading.current_thread().name) or [])
@@ -416,7 +422,7 @@ def test_keitaro_domains_answer_while_n8n_post_hangs(cfg, monkeypatch):
     try:
         for i in range(6):
             body = {"source_urls": [f"https://src.example/{i}"], "target_domain": f"root{i}.example",
-                    "country": "Chile", "facebook_account": f"Demo{i}", "requester_id": "Dan Dicker"}
+                    "country": "Chile", "facebook_account": f"Demo{i}", "requester_id": "Alex Alpha"}
             t = threading.Thread(target=lambda b=body: posts.append(client.post("/api/limited-qa/requests", json=b)))
             t.start()
         for _ in range(1000):
@@ -457,11 +463,11 @@ def test_late_n8n_answer_goes_unknown_running_succeeded_then_links(cfg, kt, monk
 
     monkeypatch.setattr(limited_qa.LimitedQaClient, "submit", late)
     monkeypatch.setattr(limited_qa.LimitedQaClient, "status", lambda self, rid: dict(answers.pop(0)))
-    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Dan Dicker"])
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Alex Alpha"])
     client = _client()
     sent = client.post("/api/limited-qa/requests", json={
         "source_urls": ["https://src.example/a"], "target_domain": "root.example", "country": "Chile",
-        "facebook_account": "Demo", "requester_id": "Dan Dicker"})
+        "facebook_account": "Demo", "requester_id": "Alex Alpha"})
     assert sent.status_code == 202 and sent.json()["status"] == "unknown"
     assert "did not answer within 35 s" in sent.json()["error"]
     rid = sent.json()["request_id"]
