@@ -346,3 +346,105 @@ test("a D1 failure is a JSON 503, not a crash", async () => {
   } finally { console.error = orig; }
   assert.ok(lead && errors.some((m) => m.includes("team/overview") && m.includes("D1 down")), errors.join("\n"));
 });
+
+test("state from a snapshot before the range start: the old state with zero numbers in the range", async () => {
+  const { env, keys } = await company();
+  await assign(env, X, "UA-e", "UA");
+  await snap(env, "UA-e", dayOf(-5), "dead", 999, 9, 1);
+  const body = await getJson(env, `/v1/team/overview?from=${dayOf(-1)}&to=${TODAY}`, keys[LEAD]);
+  const x = buyerIn(body, "UA", X);
+  assert.deepEqual([x.accounts[0].state, x.accounts[0].snapshot_at, x.accounts[0].spend], ["dead", `${dayOf(-5)}T10:00:00Z`, 0]);
+  assert.deepEqual([x.counters.dead, x.counters.unknown, x.counters.spend], [1, 0, 0]);
+});
+
+test("the same country from the assignment and links counts the account once; names and links compare without case", async () => {
+  const { env, keys } = await company();
+  await assign(env, X, "X-1", "UA");
+  await link(env, X, "X-1", "ua");
+  await link(env, X, "X-1", " UA ");
+  await snap(env, "x-1", TODAY, "active", 100, 1, 0);   // the snapshot is written in another case
+  const body = await getJson(env, "/v1/team/overview", keys[LEAD]);
+  assert.deepEqual(Object.keys(body.countries), ["UA"]);
+  const x = buyerIn(body, "UA", X);
+  assert.deepEqual(x.accounts.map((a) => [a.account_name, a.state, a.spend]), [["X-1", "active", 100]]);
+  assert.deepEqual([x.counters.accounts, x.counters.spend, body.countries.UA.totals.accounts], [1, 100, 1]);
+});
+
+test("another user hiding the same account name hides nothing for X", async () => {
+  const { env, keys } = await company();
+  await assign(env, X, "X-1", "UA");
+  await hide(env, Y, "X-1", 1);
+  await run(env, "r1", "X-1", "Camp", new Date(Date.now() - DAY_MS).toISOString());
+  const body = await getJson(env, "/v1/team/overview", keys[LEAD]);
+  assert.deepEqual(buyerIn(body, "UA", X).accounts.map((a) => a.account_name), ["X-1"]);
+  const camps = await getJson(env, `/v1/team/campaigns?user_email=${X}`, keys[LEAD]);
+  assert.deepEqual(camps.campaigns.map((c) => c.campaign), ["Camp"]);
+});
+
+test("watched set: an admin on the list is left out, a watched team lead is shown", async () => {
+  const { env, keys } = await company();
+  await watch(env, LEAD, ADMIN);
+  await watch(env, LEAD, OTHER_LEAD);
+  await assign(env, ADMIN, "Boss-1", "UA");
+  await assign(env, OTHER_LEAD, "LeadB-1", "UA");
+  const body = await getJson(env, "/v1/team/overview", keys[LEAD]);
+  assert.ok(!body.buyers.some((b) => b.email === ADMIN));
+  assert.ok(!JSON.stringify(body).includes("Boss-1"));
+  assert.ok(body.buyers.some((b) => b.email === OTHER_LEAD));
+  assert.ok(buyerIn(body, "UA", OTHER_LEAD));
+});
+
+test("campaigns skip runs with no campaign and flag a cut at 500", async () => {
+  const { env, keys } = await company();
+  await assign(env, X, "Acc-One", "UA");
+  const t = (m) => new Date(Date.now() - m * 60000).toISOString();
+  await env.DB.prepare("INSERT INTO runs (run_id, account, campaign, finished_at, outcome) VALUES ('n1', 'Acc-One', NULL, ?, 'failed')")
+    .bind(t(1)).run();
+  let body = await getJson(env, `/v1/team/campaigns?user_email=${X}`, keys[LEAD]);
+  assert.deepEqual([body.campaigns.length, body.truncated], [0, false]);
+  for (let i = 0; i < 501; i += 1) await run(env, `m${i}`, "Acc-One", `Camp ${i}`, t(i + 2));
+  body = await getJson(env, `/v1/team/campaigns?user_email=${X}`, keys[LEAD]);
+  assert.deepEqual([body.campaigns.length, body.truncated], [500, true]);
+  assert.equal(body.campaigns[0].campaign, "Camp 0");
+});
+
+test("order: countries by code with \"--\" last; buyers inside a country in name order, not insert order", async () => {
+  const { env, keys } = await company();
+  await assign(env, Y, "Y-DE", "DE");
+  await assign(env, X, "X-none", null);
+  await assign(env, X, "X-AT", "AT");
+  await assign(env, Y, "Y-UA", "UA");
+  await assign(env, X, "X-UA", "UA");
+  const body = await getJson(env, "/v1/team/overview", keys[LEAD]);
+  assert.deepEqual(Object.keys(body.countries), ["AT", "DE", "UA", "--"]);
+  assert.deepEqual(body.countries.UA.buyers.map((b) => b.buyer_email), [X, Y]);
+});
+
+test("single-buyer accounts: ETag 304 until a new snapshot; a bad range is 400", async () => {
+  const { env, keys } = await company();
+  await assign(env, X, "X-1", "UA");
+  const path = `/v1/team/accounts?user_email=${X}`;
+  const res = await call(env, path, keys[LEAD]);
+  const etag = res.headers.get("etag");
+  assert.match(etag, /^"[0-9a-f]{32}"$/);
+  assert.equal(res.headers.get("cache-control"), "private, no-cache");
+  assert.equal((await call(env, path, keys[LEAD], { "If-None-Match": etag })).status, 304);
+  await snap(env, "X-1", TODAY, "active", 3, 1, 0);
+  assert.equal((await call(env, path, keys[LEAD], { "If-None-Match": etag })).status, 200);
+  assert.equal((await call(env, `${path}&from=${TODAY}`, keys[LEAD])).status, 400);
+});
+
+test("an unexpected snapshot state counts as unknown; a buyer with no name falls back to the email", async () => {
+  const { env, keys } = await company();
+  await env.DB.prepare("UPDATE users SET name = '  ' WHERE email = ?").bind(X).run();
+  await env.DB.prepare("UPDATE users SET name = NULL WHERE email = ?").bind(Y).run();
+  await assign(env, X, "X-1", "UA");
+  await snap(env, "X-1", TODAY, "blocked", 5, 1, 0);
+  const body = await getJson(env, "/v1/team/overview", keys[LEAD]);
+  const x = buyerIn(body, "UA", X);
+  assert.deepEqual([x.counters.accounts, x.counters.unknown, x.counters.spend], [1, 1, 5]);
+  assert.ok(!JSON.stringify(body).includes("NaN"));
+  const card = (e) => body.buyers.find((b) => b.email === e);
+  assert.deepEqual([card(X).name, card(X).initial], [X, "B"]);
+  assert.deepEqual([card(Y).name, card(Y).initial], [Y, "B"]);
+});

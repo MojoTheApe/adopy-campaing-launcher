@@ -29,7 +29,8 @@ function validDay(s) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
 
-// Период Home: оба конца или ни одного (тогда сегодня). { from, to } или { error }.
+// Период Home: оба конца или ни одного (тогда сегодня по UTC). ACL шлёт свой период Home в своих днях: снимки
+// пишутся по местному дню машины, и UTC-«сегодня» в часы после местной полуночи ещё вчерашнее. { from, to } или { error }.
 export function parseRange(url, nowMs = Date.now()) {
   const from = url.searchParams.get("from");
   const to = url.searchParams.get("to");
@@ -181,7 +182,7 @@ async function withEtag(request, obj) {
   const body = JSON.stringify(obj);
   const etag = `"${(await sha256hex(body)).slice(0, 32)}"`;
   if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers: { etag } });
-  return new Response(body, { headers: { "content-type": "application/json", etag } });
+  return new Response(body, { headers: { "content-type": "application/json", "cache-control": "private, no-cache", etag } });
 }
 
 // GET /v1/team/overview — тимлид: свой список (lead_email в запросе не читается); админ: ?lead_email= обязателен.
@@ -232,12 +233,13 @@ export const handleTeamCampaigns = guarded("team/campaigns", async (request, env
     + "ORDER BY r.finished_at DESC, r.run_id").bind(t.user.email, since).all();
   const seen = new Set();
   const campaigns = [];
+  let truncated = false;
   for (const r of results) {
     const k = `${lower(r.account_name)}\n${r.campaign}`;
     if (seen.has(k)) continue;
+    if (campaigns.length >= CAMPAIGNS_MAX) { truncated = true; break; }
     seen.add(k);
     campaigns.push(r);
-    if (campaigns.length >= CAMPAIGNS_MAX) break;
   }
-  return json({ user_email: t.user.email, days, campaigns });
+  return json({ user_email: t.user.email, days, truncated, campaigns });
 });
