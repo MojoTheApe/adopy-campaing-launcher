@@ -15,6 +15,7 @@
   var NOT_BUYER = 'no longer a buyer';
 
   var S = {
+    counts: {}, pendingCounts: {}, againCounts: {},
     data: null,        // last good answer of /api/my-buyers/state
     reading: false,    // a read is running: another trigger does not start a second one
     picked: {},        // lead: email -> true/false the user set and has not saved yet
@@ -120,7 +121,7 @@
       '<button type="button" class="mb-btn" id="mb-save"' + (changes && !S.busy ? '' : ' disabled') + '>Save' +
       (changes ? ' (' + changes + ')' : '') + '</button></div>';
     var rows = leadRows();
-    html += '<div class="mb-box mb-lead"><div class="mb-hd"><span></span><span>Buyer</span><span></span></div>';
+    html += '<div class="mb-box mb-lead"><div class="mb-hd"><span></span><span>Buyer</span><span>Accounts</span></div>';
     if (!rows.length) html += '<div class="mb-r"><span></span><span class="mb-in">Nobody found.</span><span></span></div>';
     rows.forEach(function (r) {
       var on = ticked(r.email), err = S.rowErr[r.email.toLowerCase()];
@@ -132,7 +133,8 @@
               : '<span class="mb-in">will be removed on Save</span>');
       } else {
         html += '<input type="checkbox" data-mb-pick="' + esc(r.email) + '"' + (on ? ' checked' : '') +
-          ' aria-label="' + esc(r.name || r.email) + '">' + who(r.name, r.email) + '<span></span>';
+          ' aria-label="' + esc(r.name || r.email) + '">' + who(r.name, r.email) + (countable(r.email) ? '<span data-mb-accounts>' +
+          esc(S.counts[r.email.toLowerCase()] == null ? '—' : S.counts[r.email.toLowerCase()]) + '</span>' : '<span></span>');
       }
       if (err) html += '<span class="mb-err">' + esc(err) + '</span>';
       html += '</div>';
@@ -273,6 +275,58 @@
     msg('Saved.');
   }
 
+  /* Assignment events name the affected people. Read each once through T4's existing canManage-checked route;
+     never reload the picker or emit watch-changed for a count update. */
+  function countable(email) {
+    var d = S.data;
+    if (!d || !d.ok) return false;
+    var rows = d.role === 'admin' ? d.people : d.role === 'team_lead' ? d.watch : [];
+    return (rows || []).some(function (p) {
+      return String(p.email).toLowerCase() === email.toLowerCase() && !p.disabled && p.manageable !== false;
+    });
+  }
+  function paintCount(email, count) {
+    S.counts[email] = count;
+    ((S.data || {}).people || []).forEach(function (p) {
+      if (String(p.email).toLowerCase() === email) p.accounts = count;
+    });
+    var body = $('mb-body');
+    if (!body) return;
+    Array.prototype.forEach.call(body.querySelectorAll('[data-mb-person], [data-mb-email]'), function (row) {
+      var who = row.getAttribute('data-mb-person') || row.getAttribute('data-mb-email');
+      if (String(who).toLowerCase() !== email) return;
+      var cell = row.querySelector('[data-mb-accounts]');
+      if (cell) cell.textContent = count;
+    });
+  }
+  async function refreshCount(email) {
+    if (!countable(email)) return;
+    if (S.pendingCounts[email]) { S.againCounts[email] = true; return; }
+    S.pendingCounts[email] = true;
+    try {
+      do {
+        S.againCounts[email] = false;
+        var data = S.data, res;
+        try { res = await call('GET', '/api/lead-assign/accounts?user_email=' + encodeURIComponent(email)); }
+        catch (e) { res = { data: {} }; }
+        if (!countable(email)) break;
+        if (data !== S.data) continue;
+        if (res.data.ok && Array.isArray(res.data.accounts)) paintCount(email, res.data.accounts.length);
+        else msg('Could not refresh account counts. Open the accounts to try again.', true);
+      } while (S.againCounts[email]);
+    } finally { delete S.pendingCounts[email]; delete S.againCounts[email]; }
+  }
+  function refreshCounts(emails) {
+    var seen = {};
+    (Array.isArray(emails) ? emails : []).forEach(function (email) {
+      if (typeof email !== 'string') return;
+      email = email.trim().toLowerCase();
+      if (!email || seen[email]) return;
+      seen[email] = true;
+      refreshCount(email);
+    });
+  }
+
   /* --- drawing and reading --- */
   function draw() {
     var root = $('mb-root'), body = $('mb-body');
@@ -331,9 +385,10 @@
       return false;
     }
     if (d.ok) {
-      S.data = d; lastRole(d.role);
+      S.data = d; S.counts = {}; lastRole(d.role);
       if (S.bad) { S.msg = ''; S.bad = false; }        // an old problem line goes with fresh data
       draw();
+      if (d.role === 'team_lead') refreshCounts((d.watch || []).map(function (p) { return p.email; }));
       return true;
     }
     if (d.reason === 'signed_out' && !d.message) { S.data = null; draw(); return false; }   // never signed in here
@@ -402,6 +457,9 @@
   });
   // another block (T4/T7) got 403 not_on_your_list: the list here is stale, read it again once
   document.addEventListener('acl:not-on-your-list', function () { load(); });
+  document.addEventListener('acl:assignments-changed', function (ev) {
+    refreshCounts((ev.detail || {}).buyer_emails);
+  });
   // the account map can be replaced (#amap-slot): the new empty block is drawn again from what is known
   if (typeof MutationObserver === 'function' && document.body) {
     new MutationObserver(function () {

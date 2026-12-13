@@ -1,5 +1,17 @@
 # System history
 
+## ACL-3280 — Refresh buyer account counts after assignment changes — 2026-12-13
+
+After adding, removing or transferring an account in Accounts of my buyers, the affected account counts refresh
+in the admin people table and My buyers without reloading the page. My buyers shows counts only for saved,
+manageable watched buyers. Existing scoped assignment reads retain the hub's access checks.
+
+One assignment event starts one deduplicated refresh cycle: one HTTP read per affected buyer (A and B means two
+reads), with no unrelated buyer read or watch-change event. Repeated events during a read coalesce to one follow-up.
+Picker selections, unrelated rows and the previous count on a failed read are preserved.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2280).
+
 ## ACL-3252 — Home: a team lead sees each watched buyer's accounts under every country, in Expanded and Compact — 2026-12-13
 
 On a team lead's Home, every country now shows the lead's own accounts first and then one collapsible group per watched
