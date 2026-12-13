@@ -5609,6 +5609,53 @@ async def api_user_assign_remove(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "removed": names})
 
 
+# ACL-3251 (T4): a team lead (or an admin) adds, removes and transfers accounts for the people he may manage, with
+# his own user key (the owner key when this machine has it). The hub's canManage decides; a buyer gets 403.
+async def _lead_assign_body(request: Request) -> "dict | None":
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - not JSON
+        return None
+    return body if isinstance(body, dict) else None
+
+
+@app.get("/api/lead-assign/state")
+async def api_lead_assign_state() -> JSONResponse:
+    from src.web import lead_assign
+
+    status, data = await asyncio.to_thread(lead_assign.read_state)
+    return JSONResponse(data, status_code=status)
+
+
+@app.get("/api/lead-assign/accounts")
+async def api_lead_assign_accounts(user_email: str = "") -> JSONResponse:
+    from src.web import lead_assign
+
+    status, data = await asyncio.to_thread(lead_assign.read_accounts, user_email)
+    return JSONResponse(data, status_code=status)
+
+
+@app.post("/api/lead-assign/{action}")
+async def api_lead_assign_write(action: str, request: Request) -> JSONResponse:
+    from src.web import lead_assign
+
+    body = await _lead_assign_body(request)
+    if body is None:
+        return JSONResponse({"ok": False, "reason": "bad_request", "message": "Invalid JSON body"}, status_code=400)
+    handlers = {"send": lambda: lead_assign.send(body, _user_assign_resolve),
+                "remove": lambda: lead_assign.remove(body), "transfer": lambda: lead_assign.transfer(body)}
+    if action not in handlers:
+        return JSONResponse({"ok": False, "reason": "not_found", "message": "Unknown action"}, status_code=404)
+    try:
+        status, data = await asyncio.to_thread(handlers[action])
+    except Exception:  # noqa: BLE001 - a bug here must be logged and said, not a bare 500
+        logging.getLogger(__name__).exception("ACL-3251: lead assign %s failed", action)
+        return JSONResponse({"ok": False, "reason": "internal",
+                             "message": "Something went wrong on this computer; nothing more was sent."},
+                            status_code=500)
+    return JSONResponse(data, status_code=status)
+
+
 @app.get("/api/team-library")
 def api_team_library_state() -> JSONResponse:
     """Подключена ли общая библиотека на этой машине (ACL-2038). Токен не отдаётся."""
