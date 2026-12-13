@@ -643,6 +643,17 @@ def get_ad_account_map_path() -> str:
     return local
 
 
+def get_account_collapse_journal_path() -> str:
+    """ACL-3062: journal of map rows joined under an explicit name rule (resumable after a crash)."""
+    return os.path.join(get_local_config_dir(), "account_collapse.json")
+
+
+def get_account_map_backup_path() -> str:
+    """ACL-3062: copy of the account map taken once, before the first join of rule-equal rows."""
+    return os.path.join(os.path.dirname(get_ad_account_map_path()) or get_local_config_dir(),
+                        "ad_account_map.before-acl3062.csv")
+
+
 def migrate_legacy_account_map() -> str:
     """Move an older install's account map out of the checkout, once.
 

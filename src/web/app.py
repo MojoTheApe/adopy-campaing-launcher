@@ -100,7 +100,8 @@ from config.paths import (
     write_csv_atomic,
 )
 from src.campaign_bridge.link_validation import classify_link
-from src.meta_campaign_agent.ad_account_map import alias_conflict, load_ad_account_map, resolve_account_entry
+from src.meta_campaign_agent.ad_account_map import (alias_conflict, load_ad_account_map, map_name_for,
+                                                 resolve_account_entry)
 from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alias
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
@@ -2814,6 +2815,15 @@ async def _warm_on_startup() -> None:
         tracking_link_repair.run_once()
     except Exception:  # noqa: BLE001 - the repair must never stop the dashboard
         logging.getLogger(__name__).warning("ACL-3124: saved tracking links were not repaired", exc_info=True)
+    # ACL-3062: one account, one map row - join rows equal by a name rule before anything reads the map
+    # (the refresh queue and the profile heal below). Synchronous like the repair above: it ends before the
+    # first request, and it only touches a few small machine files.
+    try:
+        from src.web import account_collapse
+
+        account_collapse.run_once()
+    except Exception:  # noqa: BLE001 - the join must never stop the dashboard; it is retried next start
+        logging.getLogger(__name__).warning("ACL-3062: rule-equal map rows were not joined", exc_info=True)
     _warm_control_paths()
     # ACL-1816: подписки Rules на новую книгу и на чтение описи (только с бэкендом api)
     try:
@@ -4994,6 +5004,7 @@ def api_accounts_overview() -> JSONResponse:
 
     accounts = []
     other_owner_labels: list[str] = []
+    represented: set[str] = set()
     for row in sheet_rows:
         label = (row.get("account_label") or row.get("alias") or "").strip()
         entry = resolve_account_entry(account_map, label) if label else None
@@ -5031,13 +5042,17 @@ def api_accounts_overview() -> JSONResponse:
             "missing": missing,
             "connected": not missing,
         })
+        # ACL-3062: the map row this sheet label stands for (own name or the rule-equal one, never a substring
+        # guess) is already on screen: `FacebookMKTOBFM901` and its row `KLD_BFM_901` are one account.
+        if entry is not None:
+            represented.add(map_name_for(account_map, label))
     # Accounts this machine knows but the sheet does not. Someone added them
     # here on purpose — leaving them out would make them impossible to see,
     # edit or disconnect from the only screen that manages the map.
     listed = {a["label"] for a in accounts}
     for label, entry in account_map.items():
         label = (label or "").strip()
-        if not label or label in listed:
+        if not label or label in listed or label in represented:
             continue
         if not _ab.is_visible(label, selected_cm, _tags):
             continue
@@ -5481,10 +5496,15 @@ def _bulk_ready_row(name: str) -> "dict | None":
     if not path.is_file():
         return None
     with open(path, encoding="utf-8-sig", newline="") as f:
-        for row in _csv.DictReader(f):
-            if (row.get("account_name") or "").strip().lower() == name.strip().lower():
-                return row
-    return None
+        rows = list(_csv.DictReader(f))
+    for row in rows:
+        if (row.get("account_name") or "").strip().lower() == name.strip().lower():
+            return row
+    # ACL-3062: a workbook name reads the single row of the same account under a name rule, never a new row
+    from src.meta_campaign_agent.ad_account_map import map_name_for
+
+    alias = map_name_for([(r.get("account_name") or "").strip() for r in rows], name)
+    return next((r for r in rows if alias and (r.get("account_name") or "").strip() == alias), None)
 
 
 def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
@@ -6506,13 +6526,20 @@ async def account_map_patch(request: Request) -> JSONResponse:
                 hit = _rs(account_name)
                 same = {(r.get("account_name") or "").strip(): (r.get("ad_account_id") or "").strip()
                         for r in rows if hit and _rs((r.get("account_name") or "").strip()) == hit}
+                listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(same.items()))
                 if len({a for a in same.values() if a}) >= 2:
-                    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(same.items()))
                     return JSONResponse(
                         {"ok": False, "conflict": True,
                          "error": (f"{account_name.split()[0]} is one account with the map rows {listed}, which "
                                    "have different ad accounts, so ACL cannot tell which row to save. Keep one ad "
                                    "account in these rows first.")},
+                        status_code=409)
+                if len(same) >= 2:
+                    # ACL-3062: a pair the start-up join left as it is; a third row would split it further.
+                    return JSONResponse(
+                        {"ok": False, "conflict": True,
+                         "error": (f"{account_name.split()[0]} is one account with the map rows {listed}, so ACL "
+                                   "cannot tell which row to save. Save it under one of these names.")},
                         status_code=409)
 
         new_row: dict = {f: "" for f in fieldnames}
