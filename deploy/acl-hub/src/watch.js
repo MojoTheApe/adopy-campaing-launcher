@@ -5,6 +5,7 @@
 import { json } from "./respond.js";
 import { sha256hex } from "./auth.js";
 import { actorFrom, userFromRequest } from "./users.js";
+import { logWatch } from "./assignment_log.js";
 
 export const WATCH_MAX_ROWS = 500;
 const WATCHABLE = ["buyer", "team_lead"];
@@ -62,7 +63,8 @@ async function writeList(env, leadEmail, by, v) {
   }
   const nowIso = new Date().toISOString();
   // Повторное добавление активной строки ничего не меняет (added_by/added_at первого добавления остаются).
-  const stmts = [
+  // ACL-3249: перед каждой записью — строка журнала watch_add / watch_remove (только если что-то изменится).
+  const writes = [
     ...toAdd.map((email) => env.DB.prepare(
       "INSERT INTO lead_watch (lead_email, buyer_email, added_by, added_at, removed_at) VALUES (?, ?, ?, ?, NULL) "
       + "ON CONFLICT (lead_email, buyer_email) DO UPDATE SET added_by = excluded.added_by, "
@@ -73,7 +75,10 @@ async function writeList(env, leadEmail, by, v) {
       "UPDATE lead_watch SET removed_at = ? WHERE lead_email = ? AND buyer_email = ? AND removed_at IS NULL",
     ).bind(nowIso, leadEmail, email)),
   ];
-  const res = stmts.length ? await env.DB.batch(stmts) : [];
+  const logs = [...toAdd.map((email) => logWatch(env, nowIso, by, leadEmail, email, true)),
+    ...v.remove.map((email) => logWatch(env, nowIso, by, leadEmail, email, false))];
+  const res = writes.length
+    ? (await env.DB.batch(writes.flatMap((w, i) => [logs[i], w]))).filter((_, i) => i % 2 === 1) : [];
   const changed = (from, to) => res.slice(from, to).reduce((s, r) => s + r.meta.changes, 0);
   return json({ ok: true, added: changed(0, toAdd.length), removed: changed(toAdd.length, res.length), errors });
 }

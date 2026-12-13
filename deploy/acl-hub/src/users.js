@@ -3,6 +3,7 @@
 import { json } from "./respond.js";
 import { bearer, isOwner, sameSecret, sha256hex } from "./auth.js";
 import { verifyAccessJwt } from "./cf_access.js";
+import { logAdd, logRemove } from "./assignment_log.js";
 
 export const USER_TTL_S = 30 * 86400;
 export const ROLES = ["admin", "team_lead", "buyer"];
@@ -345,6 +346,8 @@ async function assign(env, admin, body) {
       stmts.push(env.DB.prepare("UPDATE users SET name = ? WHERE email = ? AND (name IS NULL OR name = '')").bind(name, email));
     }
     for (const r of v.rows) {
+      // ACL-3249: строка журнала перед записью — только если у юзера эта строка ещё не активна.
+      stmts.push(logAdd(env, nowIso, admin.by, email, r.account_name));
       stmts.push(env.DB.prepare(
         "INSERT INTO account_assignments (user_email, account_name, ad_account_id, page_id, page_name, country, "
         + "multilogin_instance, folder_id, profile_id, assigned_by, assigned_at, removed_at) "
@@ -374,17 +377,26 @@ async function assign(env, admin, body) {
 }
 
 // POST /api/assignments/remove {user_email, account_names}: мягкое снятие, строки не удаляются.
-async function removeAssignments(env, body) {
+// ACL-3249: перед каждым снятием — строка журнала remove (только если строка активна), в том же batch.
+async function removeAssignments(env, actor, body) {
   const email = String(body?.user_email || "").trim().toLowerCase();
   const names = body?.account_names;
   if (!email || !Array.isArray(names) || !names.length || names.some((n) => !str(n))) {
     return json({ error: "user_email and account_names required" }, 400);
   }
   const nowIso = new Date().toISOString();
-  const res = await env.DB.batch(names.map((n) => env.DB.prepare(
-    "UPDATE account_assignments SET removed_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
-    .bind(nowIso, email, n.trim())));
-  return json({ ok: true, removed: res.reduce((s, r) => s + r.meta.changes, 0) });
+  let res;
+  try {
+    res = await env.DB.batch(names.flatMap((n) => [logRemove(env, nowIso, actor.by, email, n.trim()),
+      env.DB.prepare(
+        "UPDATE account_assignments SET removed_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
+        .bind(nowIso, email, n.trim())]));
+  } catch (err) {
+    // Сбой D1 — не «плохой запрос»: 503 и строка в лог, как у assign (раньше общий catch отвечал 400).
+    console.error(`remove ${email} by ${actor.by}: ${err?.message || err}`);
+    return json({ error: "unavailable" }, 503);
+  }
+  return json({ ok: true, removed: res.reduce((s, r, i) => s + (i % 2 ? r.meta.changes : 0), 0) });
 }
 
 // POST /api/users/role {email, role}: OWNER_KEY (так задаётся первый админ) или админ (ACL-3242).
@@ -432,7 +444,7 @@ export async function handleUserApi(request, env, url) {
         : await listUsers(env, url.searchParams.get("name"));
     }
     if (url.pathname === "/api/assignments") return await assign(env, actor, body);
-    if (url.pathname === "/api/assignments/remove") return await removeAssignments(env, body);
+    if (url.pathname === "/api/assignments/remove") return await removeAssignments(env, actor, body);
     return await setRole(env, body);
   } catch (_) {
     return json({ error: "bad request" }, 400);

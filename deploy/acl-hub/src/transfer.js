@@ -4,6 +4,7 @@
 // только если canManage(from) и canManage(to); байер — 403.
 import { actorFrom, canManage } from "./users.js";
 import { json } from "./respond.js";
+import { logTransfer } from "./assignment_log.js";
 
 const email = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 
@@ -39,6 +40,8 @@ export async function handleTransfer(request, env) {
     if (user.disabled) return json({ error: "user disabled" }, 400);
     const nowIso = new Date().toISOString();
     const res = await env.DB.batch([
+      // 0) ACL-3249: строка журнала transfer — только пока аккаунт активен у from (откат batch убирает и её);
+      logTransfer(env, nowIso, actor.by, from, to, name),
       // 1) копия строки from у to (поля профиля, act_, страны), только пока у from она активна;
       env.DB.prepare(
         "INSERT INTO account_assignments (user_email, account_name, ad_account_id, page_id, page_name, country, "
@@ -56,7 +59,7 @@ export async function handleTransfer(request, env) {
         "UPDATE account_assignments SET removed_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
         .bind(nowIso, from, name),
     ]);
-    if (!res[1].meta.changes) return await movedReply(env, actor, name);
+    if (!res[2].meta.changes) return await movedReply(env, actor, name);
     const row = await env.DB.prepare(
       "SELECT account_name FROM account_assignments WHERE user_email = ? AND account_name = ?").bind(to, name).first();
     return json({ ok: true, account_name: row?.account_name ?? name, from_email: from, to_email: to });

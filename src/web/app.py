@@ -100,7 +100,8 @@ from config.paths import (
     write_csv_atomic,
 )
 from src.campaign_bridge.link_validation import classify_link
-from src.meta_campaign_agent.ad_account_map import alias_conflict, load_ad_account_map, resolve_account_entry
+from src.meta_campaign_agent.ad_account_map import (alias_conflict, load_ad_account_map, map_name_for,
+                                                 resolve_account_entry)
 from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alias
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
@@ -1385,23 +1386,35 @@ def _sync_team_library_in_background(*kinds: str) -> None:
     """
     from src.analysis_agent import team_library as tl
 
-    def wrapper(kind: str):
-        def run() -> None:
-            # Импорт реестра подписывает его копию на свежие данные (on_update).
-            if kind == "targets":
-                from src.analysis_agent import targeting_registry as reg
-            elif kind == "ad_texts":
-                from src.analysis_agent import ad_text_registry as reg
-            else:
-                from src.fb_api import form_templates as reg
-            reg.pull(force=True)
-        return run
-
-    for kind in kinds or ("targets", "ad_texts", "form_templates"):
+    for kind in kinds or _LIBRARY_SYNC_KINDS:
         try:
-            tl.pull_in_background(kind, wrapper(kind))
+            tl.pull_in_background(kind, _library_puller(kind))
         except Exception:
             pass
+
+
+#: Kinds refreshed on page load. ACL-3115: saved text sets are read only when the picker opens.
+_LIBRARY_SYNC_KINDS = ("targets", "ad_texts", "form_templates")
+
+
+def _library_puller(kind: str):
+    """The registry's own pull for `kind`; an unknown kind fails at once (ACL-3115),
+    never silently falling through to another registry."""
+    if kind not in ("targets", "ad_texts", "form_templates", "ad_text_sets"):
+        raise ValueError(f"unknown team library kind: {kind!r}")
+
+    def run() -> None:
+        # Импорт реестра подписывает его копию на свежие данные (on_update).
+        if kind == "targets":
+            from src.analysis_agent import targeting_registry as reg
+        elif kind == "ad_texts":
+            from src.analysis_agent import ad_text_registry as reg
+        elif kind == "ad_text_sets":
+            from src.analysis_agent import ad_text_sets as reg
+        else:
+            from src.fb_api import form_templates as reg
+        reg.pull(force=True)
+    return run
 
 
 def _load_sheet_targets() -> list[dict]:
@@ -2802,6 +2815,15 @@ async def _warm_on_startup() -> None:
         tracking_link_repair.run_once()
     except Exception:  # noqa: BLE001 - the repair must never stop the dashboard
         logging.getLogger(__name__).warning("ACL-3124: saved tracking links were not repaired", exc_info=True)
+    # ACL-3062: one account, one map row - join rows equal by a name rule before anything reads the map
+    # (the refresh queue and the profile heal below). Synchronous like the repair above: it ends before the
+    # first request, and it only touches a few small machine files.
+    try:
+        from src.web import account_collapse
+
+        account_collapse.run_once()
+    except Exception:  # noqa: BLE001 - the join must never stop the dashboard; it is retried next start
+        logging.getLogger(__name__).warning("ACL-3062: rule-equal map rows were not joined", exc_info=True)
     _warm_control_paths()
     # ACL-1816: подписки Rules на новую книгу и на чтение описи (только с бэкендом api)
     try:
@@ -4982,6 +5004,7 @@ def api_accounts_overview() -> JSONResponse:
 
     accounts = []
     other_owner_labels: list[str] = []
+    represented: set[str] = set()
     for row in sheet_rows:
         label = (row.get("account_label") or row.get("alias") or "").strip()
         entry = resolve_account_entry(account_map, label) if label else None
@@ -5019,13 +5042,17 @@ def api_accounts_overview() -> JSONResponse:
             "missing": missing,
             "connected": not missing,
         })
+        # ACL-3062: the map row this sheet label stands for (own name or the rule-equal one, never a substring
+        # guess) is already on screen: `FacebookMKTOBFM901` and its row `KLD_BFM_901` are one account.
+        if entry is not None:
+            represented.add(map_name_for(account_map, label))
     # Accounts this machine knows but the sheet does not. Someone added them
     # here on purpose — leaving them out would make them impossible to see,
     # edit or disconnect from the only screen that manages the map.
     listed = {a["label"] for a in accounts}
     for label, entry in account_map.items():
         label = (label or "").strip()
-        if not label or label in listed:
+        if not label or label in listed or label in represented:
             continue
         if not _ab.is_visible(label, selected_cm, _tags):
             continue
@@ -5469,10 +5496,15 @@ def _bulk_ready_row(name: str) -> "dict | None":
     if not path.is_file():
         return None
     with open(path, encoding="utf-8-sig", newline="") as f:
-        for row in _csv.DictReader(f):
-            if (row.get("account_name") or "").strip().lower() == name.strip().lower():
-                return row
-    return None
+        rows = list(_csv.DictReader(f))
+    for row in rows:
+        if (row.get("account_name") or "").strip().lower() == name.strip().lower():
+            return row
+    # ACL-3062: a workbook name reads the single row of the same account under a name rule, never a new row
+    from src.meta_campaign_agent.ad_account_map import map_name_for
+
+    alias = map_name_for([(r.get("account_name") or "").strip() for r in rows], name)
+    return next((r for r in rows if alias and (r.get("account_name") or "").strip() == alias), None)
 
 
 def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
@@ -5936,6 +5968,65 @@ async def api_edit_ad_text(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
     return await run_in_threadpool(_edit_ad_text, data)
+
+
+# ── ACL-3115: saved Type text sets ─────────────────────────────────────────
+_TEXT_SET_SHAPE_ERROR = "Expected an object with a name and three lists of text"
+_text_sets_log = logging.getLogger("acl.text_sets")
+
+
+@app.get("/api/ad-text-sets")
+def api_ad_text_sets() -> JSONResponse:
+    """Refresh the read copy from the team library (errors go to `library`), then list the sets."""
+    from src.analysis_agent import ad_text_sets as ts
+    try:
+        library = ts.pull(force=True)
+        return JSONResponse({"ok": True, "sets": ts.list_sets(), "library": library, "scope": ts.scope()})
+    except ts.TextSetError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=503)
+    except Exception:
+        _text_sets_log.exception("ACL-3115: listing text sets failed")
+        return JSONResponse({"ok": False, "error": "Could not load the text sets. Try again."}, status_code=500)
+
+
+def _edit_text_set(data) -> JSONResponse:
+    from src.analysis_agent import ad_text_sets as ts
+
+    def is_texts(v):
+        return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+    action = data.get("action") if isinstance(data, dict) else None
+    if action not in ("add", "delete", "restore") or not isinstance(data.get("name"), str) or (
+            action == "add" and not all(is_texts(data.get(k)) for k in ("bodies", "headlines", "descriptions"))):
+        return JSONResponse({"ok": False, "error": _TEXT_SET_SHAPE_ERROR}, status_code=400)
+    name = data["name"]
+    try:
+        if action == "delete":
+            ts.remove(name)
+            return JSONResponse({"ok": True, "removed": name, "scope": ts.scope()})
+        if action == "restore":
+            return JSONResponse({"ok": True, "set": ts.restore(name), "already": False, "scope": ts.scope()})
+        saved, already = ts.add(name, data["bodies"], data["headlines"], data["descriptions"])
+        return JSONResponse({"ok": True, "set": saved, "already": already, "scope": ts.scope()})
+    except ts.TextSetError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except Exception:
+        # The request body is not logged: it holds the buyer's ad texts.
+        _text_sets_log.exception("ACL-3115: saving a text set failed (action %s)", action)
+        error = {"delete": "Could not remove the text set. It is still in the library.",
+                 "restore": "Could not restore the text set. It is still removed."}.get(
+            action, "Could not save the text set. Try again.")
+        return JSONResponse({"ok": False, "error": error}, status_code=500)
+
+
+@app.post("/api/ad-text-sets")
+async def api_edit_ad_text_set(request: Request) -> JSONResponse:
+    from starlette.concurrency import run_in_threadpool
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    return await run_in_threadpool(_edit_text_set, data)
 
 
 @app.get("/api/parse-adset")
@@ -6435,13 +6526,20 @@ async def account_map_patch(request: Request) -> JSONResponse:
                 hit = _rs(account_name)
                 same = {(r.get("account_name") or "").strip(): (r.get("ad_account_id") or "").strip()
                         for r in rows if hit and _rs((r.get("account_name") or "").strip()) == hit}
+                listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(same.items()))
                 if len({a for a in same.values() if a}) >= 2:
-                    listed = ", ".join(f"{n} {a or '(none)'}" for n, a in sorted(same.items()))
                     return JSONResponse(
                         {"ok": False, "conflict": True,
                          "error": (f"{account_name.split()[0]} is one account with the map rows {listed}, which "
                                    "have different ad accounts, so ACL cannot tell which row to save. Keep one ad "
                                    "account in these rows first.")},
+                        status_code=409)
+                if len(same) >= 2:
+                    # ACL-3062: a pair the start-up join left as it is; a third row would split it further.
+                    return JSONResponse(
+                        {"ok": False, "conflict": True,
+                         "error": (f"{account_name.split()[0]} is one account with the map rows {listed}, so ACL "
+                                   "cannot tell which row to save. Save it under one of these names.")},
                         status_code=409)
 
         new_row: dict = {f: "" for f in fieldnames}

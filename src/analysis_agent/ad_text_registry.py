@@ -37,6 +37,10 @@ class AdTextError(RuntimeError):
     """Человеку есть что поправить: пустое поле, повтор, занятое имя."""
 
 
+class AdTextMissing(AdTextError):
+    """ACL-3048: библиотека прочитана, но записи с таким названием нет (не неоднозначность и не сбой чтения)."""
+
+
 @dataclass
 class AdText:
     name: str                 # колонка «Ad Title» — как текст называют между собой
