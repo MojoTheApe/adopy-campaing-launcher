@@ -300,10 +300,15 @@ export function validRows(rows) {
 async function takenElsewhere(env, actor, email, names) {
   const { results } = await env.DB.prepare(
     "SELECT a.account_name, a.user_email, u.name FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
-    + "WHERE a.removed_at IS NULL AND a.user_email <> ? AND a.account_name IN (SELECT value FROM json_each(?)) "
-    + "ORDER BY a.account_name COLLATE NOCASE, a.assigned_at DESC").bind(email, JSON.stringify(names)).all();
+    + "WHERE a.removed_at IS NULL AND a.user_email <> ? "
+    + "ORDER BY a.account_name COLLATE NOCASE, a.assigned_at DESC").bind(email).all();
+  // SQLite NOCASE folds ASCII only; match Unicode names in code, as self-add does.
+  const wanted = new Set(names.map(n => n.toLowerCase()));
   const first = new Map();
-  for (const r of results) if (!first.has(r.account_name.toLowerCase())) first.set(r.account_name.toLowerCase(), r);
+  for (const r of results) {
+    const key = r.account_name.toLowerCase();
+    if (wanted.has(key) && !first.has(key)) first.set(key, r);
+  }
   const may = new Map();
   const out = [];
   for (const r of first.values()) {
@@ -339,6 +344,8 @@ async function assign(env, admin, body) {
   try {
     const existing = await env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email).first();
     if (!existing && !allowedDomains(env).includes(domainOf(email))) return json({ error: "domain not allowed" }, 400);
+    const taken = await takenElsewhere(env, admin, email, list);
+    if (taken.length) return takenReply(taken);
     const nowIso = new Date().toISOString();
     const stmts = [env.DB.prepare(TAKEN_GUARD).bind(email, JSON.stringify(list)),
       env.DB.prepare("INSERT OR IGNORE INTO users (email, name, created_at) VALUES (?, ?, ?)").bind(email, name, nowIso)];
@@ -446,7 +453,8 @@ export async function handleUserApi(request, env, url) {
     if (url.pathname === "/api/assignments") return await assign(env, actor, body);
     if (url.pathname === "/api/assignments/remove") return await removeAssignments(env, actor, body);
     return await setRole(env, body);
-  } catch (_) {
-    return json({ error: "bad request" }, 400);
+  } catch (err) {
+    console.error(`user API ${method} ${url.pathname} by ${actor.by}: ${err?.message || err}`);
+    return json({ error: "unavailable" }, 503);
   }
 }
