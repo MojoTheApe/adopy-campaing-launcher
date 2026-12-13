@@ -33,7 +33,7 @@ def _isolated(monkeypatch, tmp_path):
 def _workbook(rows: list[tuple[str, str, float]]) -> pd.DataFrame:
     """(alias, date, spend) → книга с теми колонками, что читает фильтр."""
     return pd.DataFrame(
-        [{"Account Alias": a, "Date": d, "$ Spend": s, "CM": "Evgeni Sedin",
+        [{"Account Alias": a, "Date": d, "$ Spend": s, "CM": "Kai Kilo",
           "Country Final": "Mexico"} for a, d, s in rows]
     )
 
