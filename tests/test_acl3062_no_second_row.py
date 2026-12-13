@@ -243,3 +243,12 @@ def test_hub_removed_account_kept_under_its_other_name_is_not_hidden(cfg):
     write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
     out = user_accounts.merge_into_map([{"account_name": KEEP, "removed_at": "2026-12-10"}], [DROP], keep=[DROP])
     assert out["hidden"] == [], "the buyer keeps the account under its workbook name"
+
+
+def test_hub_removed_under_the_other_name_while_the_map_name_is_kept_is_not_hidden(cfg):
+    """The buyer re-added the map name; the hub lists the account as removed under its workbook name."""
+    from src.web import user_accounts
+
+    write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
+    out = user_accounts.merge_into_map([{"account_name": DROP, "removed_at": "2026-12-10"}], [DROP], keep=[KEEP])
+    assert out["hidden"] == [], "kept under the map row's own name"
