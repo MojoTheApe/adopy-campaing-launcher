@@ -1,5 +1,65 @@
 # System history
 
+## ACL-3286 — Tracker refuses review while an owner-only acceptance line is still in the Issue — 2026-12-12
+
+A batch member's line that only the owner can satisfy («DEV run per the protocol, result
+recorded») passed source review, froze in the batch and then blocked post-merge acceptance
+of the whole batch. The ACL tracker entry point now refuses source and integration
+`record-review` and `batch review-acquire` while a linked Issue still has an unchecked
+owner-only line (DEV/PROD run, deploy, live Publish, D1 migration, Cloudflare/Access/GitHub
+settings, the owner as actor), naming each line and asking to split it into a follow-up
+Issue first. `check-pr` and the prepare/plan commands warn early. A line marked
+`(agent-provable)` passes; no GitHub role is involved.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2286).
+
+## ACL-3251 — Team lead adds, removes and transfers accounts for his buyers — 2026-12-12
+
+A new Home block, «Accounts of my buyers», lets a team lead work with the accounts of the
+buyers on his list (and his own) with his own sign-in, no owner key needed. He can paste
+accounts to assign, remove them, and move an account from one of his buyers to another in one
+step («Transfer…»). An account that is already at another person stays on its row as «at
+<name>» with «Move here», or «at another buyer» when that person is not on his list. An admin
+sees the same block for anyone. Other blocks can open it for one person
+(`acl:assign-open`), and it announces changes (`acl:assignments-changed`). A buyer does not see
+the block. The owner's «Assign accounts to…» block is unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2251).
+
+## ACL-3248 — ACL sends the state and numbers of your own accounts to the hub — 2026-12-12
+
+When Home is built and you are signed in to the hub, ACL sends the state and the spend, leads and FTD of your
+accounts for today and yesterday to the hub, so a team lead can later see them. Only accounts assigned to you on
+the hub are sent, whatever your role; accounts added only on this machine or assigned to someone else are not.
+Only rows that changed since the last accepted send go out, at most 500 per call, with no timers. Home never
+waits for it: sending runs in the background, and if the hub is down nothing is lost, the changed rows go out
+with the next Home build. A row the hub answers as not yours is not sent again that day. The state sent is worked out from that
+day's own numbers, so switching the period on Home does not change it, and a day whose numbers are missing on
+one build does not wipe numbers already sent. Without a hub sign-in
+nothing is sent and Home works as before. No proxy, tracking link or key is ever in the request.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2248).
+
+## ACL-3244 — The hub stores daily account snapshots, only from the account's assignee — 2026-12-12
+
+The hub has a new endpoint, `POST /v1/my-snapshots`, for the state, spend, leads and FTD of accounts per day. It
+takes the user key, up to 500 rows per call. A row is stored only when the account is actively assigned to the
+user who sends it; any other row comes back as `not_yours`, so a buyer cannot change another buyer's numbers, and
+after a transfer only the new assignee can write. If an account is still active at two people, only the one
+who wrote a day's row can change it until the other is removed. Admins and team leads get no exemption. A bad row (unknown
+state, a negative number, a day in the future or older than 7 days, an unknown field such as proxy or tracking
+data) comes back as `invalid`, and the other rows are still stored. One row is kept per account and day, the
+latest write wins, and rows older than 120 days are removed by the hub's scheduled run. Nothing reads these rows
+yet, and the app does not send them yet: both come in later tasks. Migration 0012 must be applied when the hub is
+deployed. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2244).
+
+## ACL-3174 — Twin-cards test waits for the publish job instead of racing it — 2026-12-11
+
+The ACL-2353 twin-cards browser test checked the posted job right after the review
+window closed, but the job is posted later (after the connection preparation), so a
+slow CI runner sometimes saw no job yet. The test now waits for the job request's
+answer. A variant that answers the connection preparation only after the window has
+closed reproduces the CI order every run; a 4× slowed CPU variant adds timing stress.
+Test-only change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2174).
+
 ## ACL-3290 — Launcher offset tests: newest release for offsets, pre-helper release for 3211 checks — 2026-12-13
 
 Since the E5 release, the latest release tag already contains the ACL-3211 launcher and
