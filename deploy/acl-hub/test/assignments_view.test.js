@@ -8,13 +8,13 @@ import worker from "../src/index.js";
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const OWNER = ["owner", "key", "y".repeat(20)].join("_");
 const SECRET = ["user", "secret", "z".repeat(20)].join("_");
-const BUYER = "dan.dicker@example.com";
+const BUYER = "alex.alpha@example.com";
 const ADMIN = "boss@example.com";
 
 const makeEnv = async () => {
   const env = { DB: new FakeD1().applyMigrations(MIGRATIONS), OWNER_KEY: OWNER, USER_KEY_SECRET: SECRET,
     ALLOWED_EMAIL_DOMAINS: "example.com" };
-  await env.DB.prepare("INSERT INTO users (email, name, role, created_at) VALUES (?, ?, 'buyer', 'x')").bind(BUYER, "Dan Dicker").run();
+  await env.DB.prepare("INSERT INTO users (email, name, role, created_at) VALUES (?, ?, 'buyer', 'x')").bind(BUYER, "Alex Alpha").run();
   await env.DB.prepare("INSERT INTO users (email, name, role, created_at) VALUES (?, ?, 'admin', 'x')").bind(ADMIN, "The Boss").run();
   return env;
 };
@@ -33,7 +33,7 @@ test("assignments list: admin gets active and removed rows of one user, no proxy
   assert.equal(res.status, 200);
   const out = await res.json();
   assert.equal(out.user_email, BUYER);
-  assert.equal(out.name, "Dan Dicker");
+  assert.equal(out.name, "Alex Alpha");
   assert.deepEqual(out.accounts.map((a) => [a.account_name, a.removed_at === null]), [["A1", true], ["B2", false]]);
   for (const a of out.accounts) assert.ok(!Object.keys(a).some((k) => /proxy|tracking/.test(k)));
   assert.equal(out.accounts[1].profile_id, "p1");
@@ -67,35 +67,35 @@ test("assignments list: buyers and anonymous get nothing", async () => {
 test("users: name filter is exact and case-insensitive", async () => {
   const env = await makeEnv();
   const find = async (q) => (await (await call(env, "GET", `/api/users${q}`, OWNER)).json()).users.map((u) => u.email);
-  assert.deepEqual(await find("?name=dan%20dicker"), [BUYER]);
-  assert.deepEqual(await find("?name=DAN%20DICKER"), [BUYER]);
-  assert.deepEqual(await find("?name=Dan"), []);              // не подстрока
+  assert.deepEqual(await find("?name=alex%20alpha"), [BUYER]);
+  assert.deepEqual(await find("?name=ALEX%20ALPHA"), [BUYER]);
+  assert.deepEqual(await find("?name=Alex"), []);              // не подстрока
   assert.deepEqual(await find("?name=Nobody"), []);
   assert.deepEqual((await find("")).sort(), [ADMIN, BUYER].sort());   // без фильтра — все
-  assert.equal((await call(env, "GET", "/api/users?name=Dan", await keyFor(env, BUYER))).status, 403);
+  assert.equal((await call(env, "GET", "/api/users?name=Alex", await keyFor(env, BUYER))).status, 403);
 });
 
 test("assign: user_name is stored for a new user, created from email + name", async () => {
   const env = await makeEnv();
   const res = await call(env, "POST", "/api/assignments", OWNER,
-    { user_email: "Yinon.Avraham@example.com", user_name: "  Yinon Avraham ", rows: [ROW("E75")] });
+    { user_email: "Finley.Foxtrot@example.com", user_name: "  Finley Foxtrot ", rows: [ROW("E75")] });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true, assigned: 1, created: true });
-  assert.equal(await nameOf(env, "yinon.avraham@example.com"), "Yinon Avraham");
-  const found = await (await call(env, "GET", "/api/users?name=yinon%20avraham", OWNER)).json();
-  assert.deepEqual(found.users.map((u) => u.email), ["yinon.avraham@example.com"]);
+  assert.equal(await nameOf(env, "finley.foxtrot@example.com"), "Finley Foxtrot");
+  const found = await (await call(env, "GET", "/api/users?name=finley%20foxtrot", OWNER)).json();
+  assert.deepEqual(found.users.map((u) => u.email), ["finley.foxtrot@example.com"]);
 });
 
 test("assign: user_name never overwrites an existing name; fills an empty one", async () => {
   const env = await makeEnv();
   await call(env, "POST", "/api/assignments", OWNER, { user_email: BUYER, user_name: "Other Name", rows: [ROW("A1")] });
-  assert.equal(await nameOf(env, BUYER), "Dan Dicker");       // имя из Google осталось
+  assert.equal(await nameOf(env, BUYER), "Alex Alpha");       // имя из Google осталось
   await env.DB.prepare("UPDATE users SET name = NULL WHERE email = ?").bind(BUYER).run();
-  const res = await call(env, "POST", "/api/assignments", OWNER, { user_email: BUYER, user_name: "Dan D", rows: [ROW("A2")] });
+  const res = await call(env, "POST", "/api/assignments", OWNER, { user_email: BUYER, user_name: "Alex D", rows: [ROW("A2")] });
   assert.deepEqual(await res.json(), { ok: true, assigned: 1, created: false });
-  assert.equal(await nameOf(env, BUYER), "Dan D");
+  assert.equal(await nameOf(env, BUYER), "Alex D");
   await call(env, "POST", "/api/assignments", OWNER, { user_email: BUYER, rows: [ROW("A3")] });   // без user_name имя не трогаем
-  assert.equal(await nameOf(env, BUYER), "Dan D");
+  assert.equal(await nameOf(env, BUYER), "Alex D");
 });
 
 test("assign: a new user on a foreign domain is refused and nothing is written", async () => {

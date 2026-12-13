@@ -193,17 +193,20 @@ test("assignments: a failing row rolls back the whole batch", async () => {
   await env.DB.exec("CREATE TRIGGER boom BEFORE INSERT ON account_assignments WHEN NEW.account_name = 'BAD' "
     + "BEGIN SELECT RAISE(ABORT, 'boom'); END");
   const res = await call(env, "POST", "/api/assignments", OWNER, { user_email: "a@example.com", rows: [ROW("A1"), ROW("BAD")] });
-  assert.equal(res.status, 400);
+  assert.equal(res.status, 503);   // ACL-3247: сбой D1 — 503 unavailable со строкой в лог, не 400
+  assert.deepEqual(await res.json(), { error: "unavailable" });
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM account_assignments").first()).n, 0);
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM users").first()).n, 0);
 });
 
-test("role: owner key only, sets first admin", async () => {
+test("role: owner key sets first admin; admin user may set roles too (ACL-3242), buyer may not", async () => {
   const env = makeEnv();
-  await addUser(env, "a@example.com"); await addUser(env, "boss@example.com", "admin");
+  await addUser(env, "a@example.com"); await addUser(env, "boss@example.com", "admin"); await addUser(env, "b@example.com");
   const body = { email: "a@example.com", role: "admin" };
   assert.equal((await call(env, "POST", "/api/users/role", "", body)).status, 401);
-  assert.equal((await call(env, "POST", "/api/users/role", await keyFor(env, "boss@example.com"), body)).status, 403);
+  assert.equal((await call(env, "POST", "/api/users/role", await keyFor(env, "b@example.com"), body)).status, 403);
+  assert.equal((await call(env, "POST", "/api/users/role", await keyFor(env, "boss@example.com"),
+    { email: "b@example.com", role: "team_lead" })).status, 200);
   assert.equal((await call(env, "POST", "/api/users/role", OWNER, { email: "a@example.com", role: "root" })).status, 400);
   assert.equal((await call(env, "POST", "/api/users/role", OWNER, { email: "nobody@example.com", role: "admin" })).status, 404);
   assert.equal((await call(env, "POST", "/api/users/role", OWNER, body)).status, 200);

@@ -277,29 +277,36 @@ test("scheduled handler prunes snapshots even when the bot is not configured", a
 const adminCall = (env, path, body) => worker.fetch(new Request(`https://hub${path}`, {
   method: "POST", headers: { Authorization: `Bearer ${env.OWNER_KEY}` }, body: JSON.stringify(body) }), env);
 
-test("transfer through the admin API (assign to B, remove from A): A is not_yours, B replaces the row", async () => {
+test("transfer through the admin API (/api/assignments/transfer A→B): A is not_yours, B replaces the row", async () => {
   const env = await makeEnv();
   const keyA = await keyFor(env, A);
   const keyB = await keyFor(env, B);
   await post(env, keyA, { rows: [row("UA-1", { spend: 1 })] });
-  assert.equal((await adminCall(env, "/api/assignments", { user_email: B, rows: [{ account_name: "UA-1" }] })).status, 200);
-  assert.equal((await adminCall(env, "/api/assignments/remove", { user_email: A, account_names: ["UA-1"] })).status, 200);
+  assert.equal((await adminCall(env, "/api/assignments/transfer", { account_name: "UA-1", from_email: A, to_email: B })).status, 200);
   assert.deepEqual(await (await post(env, keyA, { rows: [row("UA-1", { spend: 50 })] })).json(),
     { written: 0, skipped: [{ account_name: "UA-1", reason: "not_yours" }] });
   assert.deepEqual(await (await post(env, keyB, { rows: [row("UA-1", { spend: 2 })] })).json(), { written: 1, skipped: [] });
   assert.deepEqual((await stored(env)).map((r) => [r.spend, r.user_email]), [[2, B]]);
 });
 
-test("admin assigns to B without removing from A: B cannot replace A's row until A is removed", async () => {
+// ACL-3247 O1: the admin API now refuses to assign an account still active at another buyer (409 taken), so the
+// double assignment that used to come from "assign to B without removing from A" is made with direct DB rows here
+// (the seed route can still produce it). No-clobber must hold: B cannot replace A's row until A is removed.
+test("double active assignment (direct DB rows; admin API is 409 taken): B cannot replace A's row until A is removed", async () => {
   const env = await makeEnv();
   const keyA = await keyFor(env, A);
   const keyB = await keyFor(env, B);
   await post(env, keyA, { rows: [row("UA-1", { spend: 1 })] });
-  await adminCall(env, "/api/assignments", { user_email: B, rows: [{ account_name: "UA-1" }] });
+  const refused = await adminCall(env, "/api/assignments", { user_email: B, rows: [{ account_name: "UA-1" }] });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).error, "taken");
+  await assignTo(env, B, "UA-1");
   assert.deepEqual(await (await post(env, keyB, { rows: [row("UA-1", { spend: 2 })] })).json(),
     { written: 0, skipped: [{ account_name: "UA-1", reason: "not_yours" }] });
-  await adminCall(env, "/api/assignments/remove", { user_email: A, account_names: ["UA-1"] });
+  assert.deepEqual((await stored(env)).map((r) => [r.spend, r.user_email]), [[1, A]]);
+  await assignTo(env, A, "UA-1", "2026-01-01T00:00:00Z");
   assert.deepEqual(await (await post(env, keyB, { rows: [row("UA-1", { spend: 2 })] })).json(), { written: 1, skipped: [] });
+  assert.deepEqual((await stored(env)).map((r) => [r.spend, r.user_email]), [[2, B]]);
 });
 
 test("written + skipped covers every row; not_yours keeps its own name in a mixed call", async () => {

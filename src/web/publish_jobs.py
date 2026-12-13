@@ -31,7 +31,7 @@ from src.fb_ads_rpa.rpa_publisher import RpaPublisher, profile_key_for
 from src.fb_ads_rpa.operations import publish_lease
 from src.fb_ads_rpa.profile_lease import ProfileLeaseError
 from src.web.keep_awake import keep_display_awake
-from src.web.profile_slots import KEPT_CONVENIENCE, KEPT_PROBLEM, KEPT_REVIEW, ProfileSlots
+from src.web.profile_slots import KEPT_CONVENIENCE, KEPT_PROBLEM, KEPT_REVIEW, ProfileSlots, remote_slots_from_env
 from src.web import draft_status
 from src.fb_api import telemetry as _tm
 from src.analysis_agent.account_refresh_state import target_activity
@@ -48,8 +48,10 @@ _active_publishers: dict[str, RpaPublisher] = {}
 # Сколько профилей публикуют разом — по свободной памяти машины (ACL-1321).
 # Задания сверх решения ждут в «queued» в порядке отправки; см. profile_slots.
 # ACL-2113: окна, оставленные «для удобства», уступают место простоем (`_evict_kept_window`).
+# ACL-3098: в ребёнке веб-режима (ACL_SLOT_COORDINATOR_URL) место выдаёт машинный координатор шлюза.
 _slots = ProfileSlots(
-    evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s))
+    evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s),
+    remote=remote_slots_from_env())
 # ACL-1399: ключ отправки со страницы → задание. Publish, чей ответ потерялся
 # (сервер был занят, «Failed to fetch»), страница повторяет с тем же ключом —
 # и получает то же задание, а не второе на тот же аккаунт.

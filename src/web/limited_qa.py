@@ -29,9 +29,9 @@ from urllib.parse import urlsplit
 
 import requests
 
-from config.paths import (_atomic_write, get_limited_qa_prod_requesters_path, get_local_config_dir,
-                          machine_file_lock)
-from src.analysis_agent import account_names
+from config.paths import (_atomic_write, get_limited_qa_dev_requesters_path, get_limited_qa_prod_requesters_path,
+                          get_local_config_dir, machine_file_lock)
+from src.analysis_agent import account_names, country_names
 from src.keitaro import client as keitaro
 
 
@@ -49,23 +49,6 @@ _SECOND_LEVEL_CCTLD = frozenset({
     "id", "ind", "mil", "ne", "net", "nom", "or", "org",
 })
 _STORE_LOCK = threading.RLock()
-# ACL-3056: the exact ``requester_id`` values the DEV backend accepts (its table,
-# 2026-12-03).  ACM shows the manager's name and sends the value; no Jira IDs.
-REQUESTER_IDS = {
-    "Anna Shkvarets": "anna.shkvarets",
-    "Dan Dicker": "dan.dicker",
-    "Daniel Tyukavkin": "daniel.tyukavkin",
-    "Dudi Rali": "dudi.rali",
-    "Evgeni Sedin": "evgeni.sedin",
-    "Gil Zangi": "gil.zangi",
-    "Julia Orlitsa": "julia.orlitsa",
-    "Karin Shwartz": "karin.shwartz",
-    "Sara Salmo": "sara.salmo",
-    "Udi Levin": "udi.levin",
-    "Yinon Avraham": "yinon.avraham",
-    "Yotam Balteriski": "yotam.balteriski",
-    "Yulia Bondar": "yulia.bondar",
-}
 _KEITARO_BUSY: set[str] = set()
 # Кампания создана, а запись не сохранилась: повторный клик досохраняет её, а не создаёт вторую.
 _KEITARO_UNSAVED: dict[str, dict[str, Any]] = {}
@@ -119,20 +102,19 @@ class _Env:
     token_header: str
     extra_headers: tuple[tuple[str, str], ...]
     idem_prefix: str
-    follow_redirects: bool     # PROD never follows a redirect: requests keeps custom headers across hosts
 
 
 _ENVS = {
     "dev": _Env("dev", "DEV", "The DEV automation", "n8n DEV", ("ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL"),
                 ("ACL_LIMITED_QA_TOKEN", "ACM_DEV_TOKEN"), "X-ACM-DEV-Token",
-                (("X-ACM-DEV-Environment", "dev"),), DEV_IDEMPOTENCY_PREFIX, True),
+                (("X-ACM-DEV-Environment", "dev"),), DEV_IDEMPOTENCY_PREFIX),
     "prod": _Env("prod", "PROD", "The LP duplication automation (n8n)", "n8n", ("ACM_PROD_LIMITED_QA_URL",),
-                 ("ACM_PROD_TOKEN",), "X-ACM-PROD-Token", (), PROD_IDEMPOTENCY_PREFIX, False),
+                 ("ACM_PROD_TOKEN",), "X-ACM-PROD-Token", (), PROD_IDEMPOTENCY_PREFIX),
 }
 
 
 def _env_of(name: Any) -> _Env:
-    """ACL-3189 review F2: an unknown name is an error, never DEV (DEV follows redirects with its header)."""
+    """ACL-3189 review F2: an unknown name is an error, never silently DEV."""
     env = _ENVS.get(name) if isinstance(name, str) else None
     if env is None:
         raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev or prod.")
@@ -215,6 +197,8 @@ def load_config() -> LimitedQaConfig:
         raise LimitedQaConfigError("LP duplication is disabled: the PROD integration token is invalid.")
     if env.name == "prod":
         prod_requesters()  # no Campaign Manager list on this machine -> PROD stays off (Q2)
+    else:
+        _dev_requesters_file()  # ACL-3164 (§7a.7): an invalid DEV list turns DEV off; a missing one does not
     return LimitedQaConfig(environment=env.name, intake_url=intake_url, token=token)
 
 
@@ -447,8 +431,96 @@ def prod_requesters() -> dict[str, str]:
         return dict(result)
 
 
+# ── ACL-3164: the DEV Campaign Manager list (no names in the repo) ──
+#
+# ``limited_qa_dev_requesters.json`` (same schema as the PROD file) wins when present; an invalid one
+# turns DEV off like PROD. Without it the list is derived from the machine's BI manager map (ACL-3162):
+# a two-word ASCII name "First Last" -> "first.last", the rule every DEV backend id followed. Other
+# names are skipped (they need the file). No map and no file: an empty list ("not set up").
+_DEV_LIST_INVALID = ("LP duplication is disabled: the DEV Campaign Manager list is invalid "
+                     "(limited_qa_dev_requesters.json).")
+_NO_REQUESTER_LIST = ("LP duplication has no Campaign Manager list on this computer: the BI manager map "
+                      "or limited_qa_dev_requesters.json is missing.")
+_dev_map_failed: set[str] = set()
+_DEV_NAME_RE = re.compile(r"^[A-Za-z]+ [A-Za-z]+$")
+_dev_requesters_cache: tuple[tuple, dict[str, str] | str] | None = None
+_dev_requesters_warned: tuple | None = None
+_dev_skipped_logged: int | None = None
+_DEV_LOCK = threading.Lock()
+
+
+def _dev_requesters_file() -> dict[str, str] | None:
+    """The machine DEV list, ``None`` when there is no file, ``LimitedQaConfigError`` when it is invalid.
+
+    Read only when the file changes; a problem is logged once per file state, never with a value."""
+    global _dev_requesters_cache, _dev_requesters_warned
+    path = Path(get_limited_qa_dev_requesters_path())
+    try:
+        st = path.stat()
+        state: tuple = (str(path), st.st_mtime_ns, st.st_size)
+        problem = ""
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:  # access denied or an odd path is not "missing"
+        state, problem = (str(path), None, type(exc).__name__), f"it cannot be read ({type(exc).__name__})"
+    with _DEV_LOCK:
+        cached = _dev_requesters_cache
+        if cached is None or cached[0] != state:
+            if problem:
+                result: dict[str, str] | str = problem
+            elif state[2] > _PROD_LIST_MAX_BYTES:
+                result = f"it is larger than {_PROD_LIST_MAX_BYTES // 1024} KiB"
+            else:
+                try:
+                    result = _parse_prod_requesters(path.read_bytes())  # §7a.1: the PROD parser, unchanged
+                except OSError as exc:
+                    result = f"it cannot be read ({type(exc).__name__})"
+                except ValueError as exc:
+                    result = str(exc)
+                except Exception as exc:  # noqa: BLE001 — a broken list only keeps DEV off
+                    result = f"it cannot be read ({type(exc).__name__})"
+            _dev_requesters_cache = cached = (state, result)
+        result = cached[1]
+        if isinstance(result, str):
+            if _dev_requesters_warned != state:
+                _dev_requesters_warned = state
+                _LOG.warning("ACL-3164: the DEV Campaign Manager list %s is not usable: %s", path, result)
+            raise LimitedQaConfigError(_DEV_LIST_INVALID)
+        return dict(result)
+
+
+def _dev_requesters_from_map() -> dict[str, str]:
+    """Name -> "first.last" for the two-word ASCII names of the BI map; ``{}`` without a map. Never raises."""
+    global _dev_skipped_logged
+    try:
+        from src.analysis_agent import cm_map
+
+        names = [" ".join(str(n).split()) for n in (cm_map.load_cm_map() or {}).values()]
+    except Exception as exc:  # noqa: BLE001 — no map means no DEV list, never a broken page
+        if type(exc).__name__ not in _dev_map_failed:  # once per kind of fault, with its frames
+            _dev_map_failed.add(type(exc).__name__)
+            _LOG.warning("ACL-3164: the BI manager map could not be read for the DEV list (%s)",
+                         type(exc).__name__, exc_info=True)
+        return {}
+    table = {name: ".".join(name.split()).casefold() for name in names if _DEV_NAME_RE.fullmatch(name)}
+    skipped = len(set(names)) - len(table)
+    if skipped and _dev_skipped_logged != skipped:
+        _dev_skipped_logged = skipped
+        _LOG.info("ACL-3164: %d BI map names are not in the DEV list (not two plain words); "
+                  "limited_qa_dev_requesters.json can add them", skipped)
+    return table
+
+
+def dev_requesters() -> dict[str, str]:
+    """ACL-3164: the DEV Campaign Manager list: the machine file, else derived from the BI map, else ``{}``.
+
+    ``LimitedQaConfigError`` only for a DEV file that is present but invalid."""
+    from_file = _dev_requesters_file()
+    return from_file if from_file is not None else _dev_requesters_from_map()
+
+
 def _requester_table(environment: str) -> dict[str, str]:
-    return prod_requesters() if environment == "prod" else REQUESTER_IDS
+    return prod_requesters() if environment == "prod" else dev_requesters()
 
 
 def requester_name(requester_id: Any, environment: str) -> str | None:
@@ -480,7 +552,10 @@ def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> st
 
 def _backend_requester_id(requester: str, table: dict[str, str] | None = None) -> str:
     """Manager name from the stats -> backend value; a stored value of the same list passes unchanged."""
-    table = REQUESTER_IDS if table is None else table
+    table = dev_requesters() if table is None else table
+    if not table:  # review F1: an empty list is a setup problem of this computer, not of the chosen CM
+        _LOG.warning("ACL-3164: LP duplication has no Campaign Manager list (no DEV file, no usable BI map)")
+        raise LimitedQaValidationError(_NO_REQUESTER_LIST)
     if requester in table.values():
         return requester
     wanted = requester.casefold()
@@ -542,8 +617,9 @@ def _headers(config: LimitedQaConfig) -> dict[str, str]:
 
 
 def _request_options(config: LimitedQaConfig) -> dict[str, Any]:
-    """ACL-3189 (M1): PROD never follows a redirect; DEV calls keep today's arguments exactly."""
-    return {} if config.env.follow_redirects else {"allow_redirects": False}
+    """ACL-3189 (M1), ACL-3204: no environment follows a redirect — requests would send the token header
+    to whatever host the redirect names."""
+    return {"allow_redirects": False}
 
 
 def _scrub(value: Any, token: str) -> Any:
@@ -562,7 +638,7 @@ def _scrub(value: Any, token: str) -> Any:
 def _json_response(response: requests.Response, config: LimitedQaConfig | None = None) -> dict[str, Any]:
     automation = config.env.automation if config is not None else "The DEV automation"
     token = config.token if config is not None else ""
-    if 300 <= int(response.status_code or 0) < 400 and config is not None and not config.env.follow_redirects:
+    if 300 <= int(response.status_code or 0) < 400:
         raise LimitedQaUpstreamError(f"{automation} answered with a redirect, which is not followed.",
                                      status_code=502)
     try:
@@ -618,8 +694,11 @@ class LimitedQaClient:
                          self.config.env.label, type(exc).__name__)
             raise LimitedQaUpstreamError(submit_failure_text(exc, self.config), ambiguous=True,
                                          status_code=502) from exc
-        if 300 <= int(response.status_code or 0) < 400 and not self.config.env.follow_redirects:
-            # ACL-3189 (M1): a redirected intake may or may not have the request; Retry keeps the IDs
+        if 300 <= int(response.status_code or 0) < 400:
+            # ACL-3189 (M1), ACL-3204: a redirected intake may or may not have the request; Retry keeps the IDs.
+            # Logged without its Location (where it points is not ours to record).
+            _LOG.warning("Limited_QA %s: the %s intake answered with a redirect (HTTP %s), not followed",
+                         payload.get("request_id"), self.config.env.label, response.status_code)
             raise LimitedQaUpstreamError(
                 f"{_submit_name(self.config)} answered with a redirect; it may or may not have the request. "
                 f"{_SAME_ID}", ambiguous=True, status_code=502)
@@ -774,10 +853,19 @@ def _safe_record(record: dict[str, Any]) -> dict[str, Any]:
 
 def _store_unlocked(rows: list[dict[str, Any]], safe: dict[str, Any]) -> None:
     rid = safe["request_id"]
+    stored = next((row for row in rows if row.get("request_id") == rid), None) or {}
     # ACL-3045: опрос статуса мог прочитать запись до того, как к ней приписали ссылку Keitaro.
-    linked = next((row.get("keitaro") for row in rows if row.get("request_id") == rid), None)
+    linked = stored.get("keitaro")
     if linked and not safe.get("keitaro"):
         safe["keitaro"] = linked
+    # ACL-3102 (B6): a save from an older copy keeps the newer landing check and the "ready" time.
+    check = stored.get("landing_check")
+    incoming = safe.get("landing_check")
+    if isinstance(check, dict) and (not isinstance(incoming, dict) or
+                                    str(incoming.get("checked_at") or "") < str(check.get("checked_at") or "")):
+        safe["landing_check"] = check
+    if stored.get("ready_seen_at") and not safe.get("ready_seen_at"):
+        safe["ready_seen_at"] = stored["ready_seen_at"]
     rows = [row for row in rows if row.get("request_id") != rid]
     rows.append(safe)
     rows = sorted(rows, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:100]
@@ -789,6 +877,27 @@ def save_request(record: dict[str, Any]) -> dict[str, Any]:
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         _store_unlocked(_load_unlocked(), safe)
     return safe
+
+
+def save_landing_check(request_id: str, check: dict[str, Any]) -> dict[str, Any] | None:
+    """ACL-3102 (R4): set only ``landing_check`` on the latest stored row (never an older copy of it).
+
+    Returns the stored check, or ``None`` when the request is no longer in the history."""
+    rid = str(request_id or "").lower()
+    if not _UUID_RE.fullmatch(rid):
+        raise LimitedQaValidationError("Request ID is invalid.")
+    with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
+        rows = _load_unlocked()
+        row = next((r for r in rows if r.get("request_id") == rid), None)
+        if row is None:
+            return None
+        previous = row.get("landing_check") if isinstance(row.get("landing_check"), dict) else {}
+        attempts = previous.get("attempts")
+        stored = {**check,
+                  "first_checked_at": previous.get("first_checked_at") or check.get("checked_at"),
+                  "attempts": (attempts if isinstance(attempts, int) and attempts >= 0 else 0) + 1}
+        _store_unlocked(rows, _safe_record({**row, "landing_check": stored}))
+    return stored
 
 
 def row_environment(row: Any) -> str:
@@ -805,22 +914,28 @@ def _account_key(value: Any) -> str:
     return " ".join(str(value or "").split()).lower()
 
 
+# ACL-3225: one country comparison for requests, Keitaro links and the account map.
+country_key = country_names.link_country_key
+
+
 def _same_copy(row: dict[str, Any], record: dict[str, Any]) -> bool:
     return (str(row.get("target_domain") or "") == str(record.get("target_domain") or "")
             and sorted(row.get("source_urls") or []) == sorted(record.get("source_urls") or []))
 
 
 def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """ACL-3073: save a new request unless the account already has this one.
+    """ACL-3073: save a new request unless the account already has this one in this country.
 
-    A repeated press (same account, domain and sources) returns the original
+    ACL-3225: the key is account + country, so requests of other countries of the account run in parallel.
+    A repeated press (same account, country, domain and sources) returns the original
     request — running, unknown or done — with ``True`` and nothing is sent again;
     only a failed original may be sent anew. Another request while the account's
-    newest request is still running is refused. Check and save share one lock, so two
+    newest request in this country is still running is refused. Check and save share one lock, so two
     quick presses cannot both get through.
     """
     safe = _safe_record(record)
     account = _account_key(safe.get("facebook_account"))
+    country = country_key(safe.get("country"))
     environment = row_environment(safe)
     with _STORE_LOCK, machine_file_lock(Path(get_local_config_dir()) / _LOCK_NAME):
         rows = _load_unlocked()
@@ -831,6 +946,7 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         same_account = sorted(
             (_expire_unsent(row) for row in rows
              if account and _account_key(row.get("facebook_account")) == account
+             and country_key(row.get("country")) == country
              and row_environment(row) == environment),
             key=lambda row: str(row.get("created_at") or ""), reverse=True)
         original = next((row for row in same_account
@@ -843,7 +959,7 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         # ``unknown`` request (no answer from the automation) does not hold the account
         # either: it may stay so for days and has its own Retry.
         if same_account and str(same_account[0].get("status") or "") in _ACTIVE:
-            raise LimitedQaBusyError("A request for this account is in progress. Wait until it finishes.")
+            raise LimitedQaBusyError("A request for this account and country is in progress. Wait until it finishes.")
         _store_unlocked(rows, safe)
     return safe, False
 
@@ -1024,6 +1140,7 @@ def with_buyers(rows: Any) -> Any:
         return rows
     seen: dict[str, str] = {}
     out: list[Any] = []
+    names = keitaro._cm_names()  # never raises; {} without a map
     for row in rows:
         if not isinstance(row, dict):
             out.append(row)
@@ -1035,7 +1152,7 @@ def with_buyers(rows: Any) -> Any:
             if key not in seen:
                 seen[key] = buyer_code(row)
             code = seen[key]
-            name = str((keitaro.MANAGERS.get(code) or {}).get("name") or "") if code else ""
+            name = names.get(code, "") if code else ""  # ACL-3164: from the BI map, read once per call
         except Exception as exc:  # noqa: BLE001 — the list must still load (R4)
             _warn_buyer("ACL-3148: the buyer of request %s could not be read", row.get("request_id"), exc)
             code = name = ""
@@ -1141,8 +1258,7 @@ def create_tracking_link(request_id: str, asset: Any, domain_id: Any, requester_
                     f"Campaign {link.get('campaign_id')} was already created in Keitaro ({link.get('tracking_url')}) "
                     "but its manager is unknown. Save it in Keitaro by hand or restart ACL.")
             if owner != m["id"]:
-                known = keitaro.MANAGERS.get(owner) or {}
-                shown = str(link.get("manager") or known.get("name") or owner or "another manager")
+                shown = str(link.get("manager") or keitaro.manager_name(owner) or owner or "another manager")
                 raise keitaro.ValidationError(
                     f"A tracking link was already created in Keitaro for {shown}. Choose {shown} to save it.")
         else:

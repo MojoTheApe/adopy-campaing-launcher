@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -52,6 +53,40 @@ class LinkBusy(keitaro.ValidationError):
 
 class LinkMaybeExists(keitaro.ValidationError):
     """An old pending row: Keitaro may already have the campaign. "Create a new link" goes on."""
+
+
+class LinkNameTaken(keitaro.ValidationError):
+    """ACL-3225 (D6): Keitaro refused the campaign or offer name as already used; the saved link is kept."""
+
+
+# "name" followed by a used-name word; a missing, invalid or not-found name is another error.
+_NAME_TAKEN_RE = re.compile(r"\bname\b.*\b(already|taken|duplicated?|exists?|unique)\b"
+                            r"|\b(duplicated?|already used)\b.*\bname\b", re.S)
+_NOT_TAKEN_RE = re.compile(r"\b(not exists?|does not exist|doesn't exist|invalid|not found|no such)\b")
+
+
+def _name_taken(exc: BaseException) -> bool:
+    text = str(exc).casefold()
+    return bool(_NAME_TAKEN_RE.search(text)) and not _NOT_TAKEN_RE.search(text)
+
+
+def _refusal(exc: BaseException, name: str, force: bool) -> BaseException:
+    """ACL-3225 (D6): the error the buyer sees for a Keitaro refusal; other error types are passed on as they are."""
+    if not isinstance(exc, keitaro.KeitaroError) or isinstance(exc, keitaro.NotConfigured):
+        return exc
+    if _name_taken(exc):
+        # the original refusal goes to the log: the buyer gets the plain text (review F2)
+        _LOG.warning("ACL-3225: Keitaro refused the name %s: %s", name, str(exc)[:300])
+        kept = " Your existing link is kept." if force else ""
+        button = "Create a new link" if force else "Create tracking link"
+        text = (f"Keitaro already has a campaign or offer named «{name}».{kept} Change the asset, or rename or remove "
+                f"the old campaign in Keitaro, then press '{button}' again.")
+        if "could not remove" in str(exc).casefold():
+            text += f" Keitaro also said: {exc}"  # rolled-back offers left in Keitaro are named (review F1)
+        return LinkNameTaken(text)
+    if force:
+        return keitaro.KeitaroError(f"{exc} Your existing link is kept.")
+    return exc
 
 
 def _pause(seconds: float) -> None:
@@ -279,9 +314,12 @@ def create_link(data: Any) -> dict[str, Any]:
             try:
                 link = keitaro.create_tracking_link(req["requester_id"], req["region"], row["name"], req["urls"],
                                                     req["account"], req["domain_id"])
-            except BaseException:
+            except BaseException as exc:
                 _drop_pending(row["id"])
-                raise
+                shown = _refusal(exc, row["name"], req["force"])
+                if shown is exc:
+                    raise
+                raise shown from exc
         return public(_finish(row, link))
     finally:
         with _LOCK:

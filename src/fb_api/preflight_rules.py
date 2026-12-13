@@ -258,9 +258,9 @@ RULES: list[dict[str, Any]] = [
     _r("vertical_needs_main", "Main file next to the Stories / Reels file", ERROR, "client",
        "choose the main (1:1 or 4:5) file too, or clear the Stories / Reels file",
        sel=".cb-creative-search", level="ad", unit="ad"),
-    _r("vertical_ratio", "Aspect ratios: main 1:1 or 4:5, Stories / Reels 9:16 or 1:1", ERROR, "server",
-       "with a Stories / Reels file the main file must be 1:1 or 4:5, the Stories / Reels one 9:16 or 1:1, both images "
-       "or both videos, and the size must be readable (JPG/PNG, MP4/MOV)",
+    _r("vertical_ratio", "Aspect ratios: main 1:1 or 4:5, Stories / Reels 9:16 or 1:1", WARNING, "server",
+       "other ratios publish; Meta crops or pads them per placement. Use a 1:1 or 4:5 main file and a 9:16 or 1:1 "
+       "Stories / Reels file, both images or both videos (an image with a video is an error)",
        sel=".cb-vertical-search", level="ad", unit="ad"),
     _r("texts_limit", "Up to 5 texts per field", ERROR, "client",
        "an ad takes up to 5 primary texts, 5 headlines and 5 descriptions: remove the extra ones",
@@ -366,6 +366,8 @@ def load_json() -> dict[str, Any]:
 #             "vertical_file": str, ACL-3080: "typed": bool (тексты набраны в карточке, режим Type)}],
 #    ACL-3080 (необязательный, набор): "placement_one_group": bool - ручные площадки только Feed или только
 #    Stories / Reels (у ленты не будет второго правила).
+#    ACL-3047 (необязательный, набор): "placement_auto": bool - площадки Advantage+ (`mode == "advantage_plus"`;
+#    пусто = прежний полный ручной список, не auto). С auto или одной группой вертикальный файл не уходит.
 #    ACL-1767 (необязательные): "os": "All"|"iOS"|"Android", "device": ""|"mobile"|"desktop",
 #    "os_min": str, "start_time": "YYYY-MM-DDTHH:MM", "now": "YYYY-MM-DDTHH:MM" (часы страницы)}
 #    ACL-1443 (необязательные, уровень кампании): "budget_type": "daily"|"lifetime" (нет = daily),
@@ -376,6 +378,15 @@ def _multi_text(a: dict) -> bool:
     return any(len(_distinct(a.get(k))) > 1 for k in ("bodies", "headlines", "descriptions"))
 
 
+def _vertical_used(a: dict, st: dict) -> bool:
+    """ACL-3047: вертикальный файл реально уходит в Meta (`creator._drop_unused_pair_file`).
+
+    С площадками Advantage+ или ручными одной группы лишний файл пары снимается - объявление однофайловое.
+    `vertical_needs_main` читает сырое поле: вертикальный файл без основного - по-прежнему ошибка.
+    """
+    return bool(_s(a.get("vertical_file"))) and not st.get("placement_auto") and not st.get("placement_one_group")
+
+
 def _feed_missing_text(a: dict, st: dict) -> bool:
     """Instant Form: несколько текстов с вертикальным файлом, а заголовка нет (уходит один пустой заголовок).
 
@@ -383,7 +394,7 @@ def _feed_missing_text(a: dict, st: dict) -> bool:
     с одним пустым заголовком с обеими метками, как Ads Manager (HAR ACL-2584). Instant Form - прежнее предупреждение.
     ACL-2474: без основного текста, но с заголовком Meta принимает (живой прогон 08.11) - это предупреждение `primary_text`.
     """
-    if _dest_of(st) != "instant_form" or not (_multi_text(a) and _s(a.get("vertical_file"))):
+    if _dest_of(st) != "instant_form" or not (_multi_text(a) and _vertical_used(a, st)):
         return False
     has_title = bool(_s(a.get("headline"))) or bool(_distinct(a.get("headlines")))
     return not has_title
@@ -398,7 +409,7 @@ def _stories_first(a: dict, st: dict) -> bool:
     """
     if not _multi_text(a):
         return False
-    return bool(_s(a.get("vertical_file"))) or _dest_of(st) == "instant_form" or len(st.get("ads") or []) > 1
+    return _vertical_used(a, st) or _dest_of(st) == "instant_form" or len(st.get("ads") or []) > 1
 
 
 def _feed_texts_verdict(inp: dict) -> dict[str, Any]:
@@ -998,6 +1009,7 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
     readable: list[int] = []
     problems: dict[str, list[tuple[int, str]]] = {"media_readable": [], "media_limits": []}
     ratio_bad: list[tuple[int, str]] = []
+    kind_bad: list[tuple[int, str]] = []        # ACL-3047: картинка + видео - ошибка, соотношения - предупреждение
     vertical_bad: list[int] = []
     vertical_unknown: list[int] = []
     long_video: list[int] = []
@@ -1034,7 +1046,7 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
                 if vdata and len(vdata) > vlimit:
                     problems["media_limits"].append((ad.index, f"Ad {ad.index}: Stories / Reels file is larger than {vlimit // (1024 * 1024)} MB"))
                 if vdata and ad.vertical_kind != ad.kind:
-                    ratio_bad.append((ad.index, f"Ad {ad.index}: the main file is {ad.kind} and the Stories / Reels file is {ad.vertical_kind}"))
+                    kind_bad.append((ad.index, f"Ad {ad.index}: the main file is {ad.kind} and the Stories / Reels file is {ad.vertical_kind}"))
                 elif vdata:
                     ratio_bad += [(ad.index, m) for m in cr.pair_problems(ad.index, ad.kind, data, vdata)]
             if ad.kind == "video":
@@ -1056,8 +1068,11 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
                     vertical_bad.append(ad.index)
             else:
                 vertical_unknown.append(ad.index)
-    if ratio_bad:
-        put("vertical_ratio", ERROR, "; ".join(m for _, m in ratio_bad), sorted({i for i, _ in ratio_bad}))
+    if kind_bad:
+        put("vertical_ratio", ERROR, "; ".join(m for _, m in kind_bad), sorted({i for i, _ in kind_bad}))
+    elif ratio_bad:
+        # ACL-3047: соотношения и нечитаемый размер - предупреждение, пара публикуется (заметка на объявлении).
+        put("vertical_ratio", WARNING, "; ".join(m for _, m in ratio_bad), sorted({i for i, _ in ratio_bad}))
     else:
         put("vertical_ratio", OK)
     for rid in ("media_readable", "media_limits"):

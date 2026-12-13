@@ -11,14 +11,19 @@ from fastapi.testclient import TestClient
 
 from src.web import app as web_app
 from src.web import limited_qa
+from tests.conftest import GENERIC_CM_NAMES
 
 
 DEV_URL = "https://n8n.maragents.cloud/webhook/acm-dev-0123456789abcdef"
 DEV_TOKEN = "t" * 48
 
 
-CM = "Dan Dicker"
-CM_ID = "dan.dicker"  # what the DEV backend accepts (ACL-3056)
+# ACL-3164: the DEV Campaign Manager list comes from the BI manager map; every test here has the
+# generic map of tests/conftest.py, so "Alex Alpha" is sent as "alex.alpha".
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
+
+CM = "Alex Alpha"
+CM_ID = "alex.alpha"  # what the DEV backend accepts (ACL-3056)
 KNOWN_CMS = [CM, "Other Manager"]
 _ALL_ENV = (
     "ACL_LIMITED_QA_ENV", "ACL_LIMITED_QA_INTAKE_URL", "ACL_LIMITED_QA_TOKEN",
@@ -245,14 +250,15 @@ def test_requester_is_required_and_must_be_a_known_cm():
         limited_qa.normalize_submission(submission(requester_id="  "), known_requesters=KNOWN_CMS)
     with pytest.raises(limited_qa.LimitedQaValidationError, match="from the list"):
         limited_qa.normalize_submission(submission(requester_id="Someone Else"), known_requesters=KNOWN_CMS)
-    value = limited_qa.normalize_submission(submission(requester_id=" Dan  Dicker "), known_requesters=KNOWN_CMS)
+    value = limited_qa.normalize_submission(submission(requester_id=" Alex  Alpha "), known_requesters=KNOWN_CMS)
     assert value["requester_id"] == CM_ID
     with pytest.raises(limited_qa.LimitedQaValidationError, match="not set up"):
         limited_qa.normalize_submission(submission(requester_id="Other Manager"), known_requesters=KNOWN_CMS)
 
 
-@pytest.mark.parametrize("name, value", sorted(limited_qa.REQUESTER_IDS.items()))
+@pytest.mark.parametrize("name, value", sorted((n, ".".join(n.split()).lower()) for n in GENERIC_CM_NAMES.values()))
 def test_every_manager_is_sent_as_the_backend_value(name, value):
+    """ACL-3164: the DEV value of every map name is ``first.last`` (the list is built from the BI map)."""
     assert limited_qa.normalize_submission(submission(requester_id=name))["requester_id"] == value
     assert limited_qa.normalize_submission(submission(requester_id=value))["requester_id"] == value
 
@@ -339,7 +345,7 @@ def test_another_request_waits_while_the_account_has_one_running(monkeypatch):
     other = client.post("/api/limited-qa/requests", json=submission(
         facebook_account="Doc659", source_urls=["https://source.example/other"]))
     assert other.status_code == 409
-    assert other.json() == {"error": "A request for this account is in progress. Wait until it finishes.",
+    assert other.json() == {"error": "A request for this account and country is in progress. Wait until it finishes.",
                             "busy": True}
     assert stub.submissions == []
     # другой аккаунт не ждёт
@@ -620,6 +626,7 @@ def test_standalone_page_shows_progress_and_polls_every_15s_acl3081(monkeypatch)
         page = browser.new_page()
         page.clock.install(time=t0 - timedelta(seconds=1))
         page.clock.pause_at(t0)
+        page.add_init_script(_ARMED_TIMERS_JS)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.route("**/*", route)
@@ -633,12 +640,14 @@ def test_standalone_page_shows_progress_and_polls_every_15s_acl3081(monkeypatch)
         assert "0:48 elapsed" in page.locator("[data-progress]").inner_text()
         _until_calls(page, state, 1)
         assert state["calls"] == [rid]                             # on load (:00)
+        _until_armed(page, 1)  # ACL-3207: the next poll is armed before the clock moves
         page.clock.run_for(5800)
         page.wait_for_timeout(100)
         assert state["calls"] == [rid]
         page.clock.run_for(300)                                    # :07
         _until_calls(page, state, 2)
         assert len(state["calls"]) == 2
+        _until_armed(page, 2)
         page.clock.run_for(14800)
         page.wait_for_timeout(100)
         assert len(state["calls"]) == 2
@@ -653,7 +662,22 @@ def test_standalone_page_shows_progress_and_polls_every_15s_acl3081(monkeypatch)
         browser.close()
 
 
-def _standalone(monkeypatch, rows_fn, *, module="real", t0=None):
+#: ACL-3207: records each timer of a second or more the page arms (its next status poll), with the page time
+#: it was armed at. Added after ``clock.install`` so it wraps the fake ``setTimeout``. A test must wait for
+#: the next poll to be armed before it moves the page clock: the page arms it only after the status read,
+#: the list read and their rendering, which on a slow runner finish after the test's next step. Moving the
+#: clock before that moves it past no timer, and the poll then fires a whole period late.
+_ARMED_TIMERS_JS = """(() => {
+  const fake = window.setTimeout;
+  window.__lqaArmed = [];
+  window.setTimeout = function (fn, ms, ...rest) {
+    if (ms >= 1000) window.__lqaArmed.push({ms: ms, at: Date.now()});
+    return fake.call(this, fn, ms, ...rest);
+  };
+})();"""
+
+
+def _standalone(monkeypatch, rows_fn, *, module="real", t0=None, cpu_slowdown=1):
     """The real /limited-qa HTML and scripts with fake APIs; the page clock stands still at t0."""
     sync_api = pytest.importorskip("playwright.sync_api")
     enable(monkeypatch)
@@ -701,9 +725,12 @@ def _standalone(monkeypatch, rows_fn, *, module="real", t0=None):
         pw.stop()
         pytest.skip(f"no browser: {exc}")
     page = browser.new_page()
+    if cpu_slowdown > 1:  # ACL-3207: hosted Linux runners run the page this much slower
+        page.context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": cpu_slowdown})
     from datetime import timedelta
     page.clock.install(time=t0 - timedelta(seconds=1))
     page.clock.pause_at(t0)
+    page.add_init_script(_ARMED_TIMERS_JS)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.route("**/*", route)
@@ -722,6 +749,16 @@ def _wait(page, js):
             return
         page.wait_for_timeout(20)
     raise AssertionError(f"not reached: {js}")
+
+
+def _until_armed(page, n):
+    """ACL-3207: wait until the page has armed its n-th poll timer; returns the armed timers."""
+    for _ in range(250):
+        armed = page.evaluate("window.__lqaArmed || []")
+        if len(armed) >= n:
+            return armed
+        page.wait_for_timeout(20)
+    raise AssertionError(f"poll timers armed: {len(armed)}, expected {n}")
 
 
 def _until_calls(page, state, n):
@@ -752,8 +789,8 @@ def test_standalone_page_works_without_or_with_broken_progress_module_acl3081(mo
         _wait(page, "document.querySelector('.badge') && document.querySelector('.badge').textContent === 'Running'")
         assert page.evaluate("!!window.aclLqaProgress") is (module == "broken")
         assert page.evaluate("[...document.querySelectorAll('[data-progress]')].every(n => n.hidden)")
-        _wait(page, "true")
-        page.wait_for_timeout(100)
+        _until_calls(page, state, 1)
+        _until_armed(page, 1)  # ACL-3207: the next poll is armed before the clock moves
         assert state["calls"] == [rows[0]["request_id"]]
         page.clock.run_for(14900)
         page.wait_for_timeout(100)
@@ -770,21 +807,26 @@ def test_standalone_page_works_without_or_with_broken_progress_module_acl3081(mo
         close()
 
 
-def test_standalone_page_polls_unknown_once_a_minute_and_shows_failed_reads_acl3081(monkeypatch):
+@pytest.mark.parametrize("cpu_slowdown", [1, 4], ids=["normal", "slow-cpu"])  # ACL-3207: hosted Linux timing
+def test_standalone_page_polls_unknown_once_a_minute_and_shows_failed_reads_acl3081(monkeypatch, cpu_slowdown):
     t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    t0_ms = int(t0.timestamp() * 1000)
     rows = [_page_rows(t0, status="unknown", jira_issue_key=None, estimate=None)]
-    page, state, errors, close = _standalone(monkeypatch, lambda: rows, t0=t0)
+    page, state, errors, close = _standalone(monkeypatch, lambda: rows, t0=t0, cpu_slowdown=cpu_slowdown)
     try:
         _wait(page, "document.querySelector('.badge') && document.querySelector('.badge').textContent === 'Needs attention'")
         assert page.evaluate("document.querySelectorAll('[data-progress]').length") == 0
         _until_calls(page, state, 1)
         assert len(state["calls"]) == 1
+        assert _until_armed(page, 1) == [{"ms": 60000, "at": t0_ms}]  # the next read in a minute
         page.clock.run_for(59000)
         page.wait_for_timeout(100)
         assert len(state["calls"]) == 1
         page.clock.run_for(1500)
         _until_calls(page, state, 2)
         assert len(state["calls"]) == 2
+        second = _until_armed(page, 2)[1]  # armed once that read and the list read are done (60-60.5 s)
+        assert second["ms"] == 60000 and t0_ms + 60000 <= second["at"] <= t0_ms + 60500
         # a running request whose status read fails says so instead of a timer
         rows[0] = _page_rows(t0)
         state["fail"].add(rows[0]["request_id"])

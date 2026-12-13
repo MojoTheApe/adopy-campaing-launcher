@@ -36,6 +36,7 @@ from fastapi.templating import Jinja2Templates
 
 from src.web import account_notes as _account_notes
 from src.web import builder_drafts as _builder_drafts
+from src.web import landing_check as _landing_check
 from src.web import limited_qa as _limited_qa
 from src.keitaro import client as _keitaro
 from src.web import keitaro_links as _keitaro_links
@@ -121,11 +122,18 @@ _ref_full_cache: dict | None = None
 _ref_full_mtime: float = -1.0
 
 
-def _save_link_to_machine_map(account_name: str, link: str) -> bool:
+class CountryLinksUnreadable(ValueError):
+    """ACL-3225: the row's tracking_links cell is not a JSON object; a save never overwrites it."""
+
+
+def _save_link_to_machine_map(account_name: str, link: str, country: str | None = None) -> bool:
     """Store the tracking link locally; False means the account is not mapped.
 
     Rewrites the whole CSV rather than patching a line: the file is a dozen
     rows, and a half-written map is worse than a slow one.
+
+    ACL-3225: with ``country`` only that country's entry of the ``tracking_links`` cell is set;
+    the account link (``tracking_link``) stays as it is and is still read for other countries.
     """
     import csv as _csv
 
@@ -157,6 +165,20 @@ def _save_link_to_machine_map(account_name: str, link: str) -> bool:
     if len(candidates) != 1:
         raise ValueError("Account name is ambiguous; use the complete account name")
     hit = candidates[0]
+    key = _limited_qa.country_key(country) if country else ""
+    if key:
+        from src.meta_campaign_agent.ad_account_map import parse_tracking_links
+
+        links = parse_tracking_links(hit.get("tracking_links"))
+        if links is None:
+            raise CountryLinksUnreadable(
+                "The country links of this account could not be read; fix tracking_links in the account map.")
+        links[key] = (link or "").strip()
+        hit["tracking_links"] = json.dumps(links, ensure_ascii=False, sort_keys=True)
+        if "tracking_links" not in fieldnames:
+            fieldnames.append("tracking_links")
+        write_csv_atomic(map_path, fieldnames, rows)
+        return True
     hit["tracking_link"] = (link or "").strip()
     hit["tracking_link_set"] = "1"
     if "tracking_link_set" not in fieldnames:
@@ -275,7 +297,7 @@ def _my_goal_countries(report: dict | None, cm: str | None = None) -> list[str]:
 
     Где у него есть хоть что-то в книге (спенд, лиды, депозиты), плюс страны,
     к которым он сам привязал аккаунты на карте этой машины. Чужие страны
-    сюда не попадают: 30.09 у Дана стояли цели владельца (ACL-1452).
+    сюда не попадают: 30.09 у байера стояли цели владельца (ACL-1452).
 
     `report` должен быть полным (за всю книгу), а не отчётом за период:
     панель и сохранение берут страны из одного источника, иначе первая
@@ -1320,9 +1342,22 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             prefill["ad_account_id"] = excel_act_id
 
         domain, domain_source = _account_domain_source(label, info, targets)
+        # ACL-3225: the map row's own link per country ({country_key: url}); the template picks its block's one.
+        links = dict(getattr(entry, "tracking_links", None) or {}) if entry else {}
+        links_status = {key: classify_link(url) for key, url in links.items()}
+        # D7 (§7a.12): the account-level state counts a country link, or an account saved only per
+        # country would show "Needs setup" for good.
+        account_link_status = link_status
+        if link_status != "tracking" and "tracking" in links_status.values():
+            link_status = "tracking"
         result[label] = {
             "link": link,
             "link_status": link_status,
+            "account_link_status": account_link_status,  # the legacy link's own status (a block falls back to it)
+            "links": links,
+            "links_status": links_status,
+            # review S1: the per-country cell exists but cannot be read; the block warns (it uses the account link)
+            "links_unreadable": bool(getattr(entry, "tracking_links_unreadable", False)) if entry else False,
             "missing_map_fields": missing,
             "has_map_entry": entry is not None,
             "prefill": prefill,
@@ -1486,6 +1521,38 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
                 r for r in rows
                 if not isinstance(r, dict)
                 or _ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)]
+
+
+def _drop_builder_hidden_rows(report: dict) -> int:
+    """ACL-3178: accounts the buyer removed from the Builder of a country leave its `open_recs`.
+
+    Only the Builder list: the country overview (`account_rows`), the account map and
+    the Accounts tab keep the account. Called after `_add_linked_accounts_to_builder`
+    on both Builder render paths (page and `/builder-panel`), on the report copy.
+    An unreadable list hides nothing."""
+    from src.web import builder_hidden
+    from src.web.buyer import get_selected_cm
+
+    try:
+        hidden = builder_hidden.load(get_selected_cm())
+        if not hidden:
+            return 0
+        filtered = []
+        for country in report.get("countries", []):
+            name = (country.get("country") or "").strip()
+            recs = country.get("open_recs")
+            if not name or not isinstance(recs, dict):
+                continue
+            filtered.append((country, {k: v for k, v in recs.items()
+                                       if not builder_hidden.is_hidden(None, name, k, hidden)}))
+    except Exception:  # noqa: BLE001 - a broken view setting must not take the Builder down
+        logging.getLogger(__name__).exception("ACL-3178: builder hidden list not applied; showing every account")
+        return 0
+    dropped = 0
+    for country, keep in filtered:
+        dropped += len(country["open_recs"]) - len(keep)
+        country["open_recs"] = keep
+    return dropped
 
 
 def _builder_dedupe_key(label) -> str:
@@ -1665,6 +1732,8 @@ def _geo_language(country_name: str) -> str:
 
 
 templates.env.filters["geo_language"] = _geo_language
+# ACL-3225: the country key of a builder block (the browser compares it, never country names)
+templates.env.filters["country_key"] = _limited_qa.country_key
 
 # Drill fragment column counts per section — keep in sync with report.html
 # table headers. The detail <td colspan> must match the parent table's
@@ -1689,11 +1758,185 @@ app.add_middleware(RequestBodyLimit, default_max_body=DEFAULT_MAX_BODY, route_ma
 app.mount("/static", SafeStaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
-def _limited_qa_public(record: dict) -> dict:
-    """Browser-safe view: no webhook token, idempotency key, or replay payload."""
+#: ``_limited_qa_public``'s default: the configured environment is read on the way out.
+_LQA_ENV_UNREAD = object()
+
+
+def _lqa_check_environment() -> str | None:
+    """ACL-3102 review F1: the environment whose requests this machine checks; None when LP duplication is off."""
+    state = _limited_qa.availability()
+    return state["environment"] if state["enabled"] else None
+
+
+def _limited_qa_public(record: dict, environment: Any = _LQA_ENV_UNREAD) -> dict:
+    """Browser-safe view: no webhook token, idempotency key, or replay payload.
+
+    ``environment`` is the configured one (None: unreadable config), when the caller already read it."""
     hidden = {"payload", "idempotency_key", "token"}
+    try:
+        if environment is _LQA_ENV_UNREAD:
+            environment = _lqa_check_environment()
+        record = _lqa_landing_view(record, environment)
+    except Exception:  # noqa: BLE001 — ACL-3102: a bad stored check never breaks the list, status or Keitaro routes
+        _lqa_log.exception("Limited_QA %s: the landing check could not be shown", record.get("request_id"))
+        record = {**record, "landing_check": {"state": "error", "checked_at": None, "attempts": 0, "auto": False,
+                                             "next_at": None, "results": []}}
     # ACL-3100: the Jira link is checked again on the way out (rows saved before the check).
-    return {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
+    public = {key: value for key, value in _limited_qa.public_jira(record).items() if key not in hidden}
+    # ACL-3225: the browser compares this string, never country names
+    public["country_key"] = _limited_qa.country_key(record.get("country"))
+    return public
+
+
+# ── ACL-3102: does the landing n8n reports as done really open? ──
+#
+# Checked only for finished (succeeded/mixed) requests with result URLs, in its own two-thread pool, never
+# in the event loop: the status route starts a check when one is due and answers at once ("checking"); the
+# next poll reads the saved result. One check per request at a time, at most one start per 30 s (kept in
+# memory too, so a failed save keeps the throttle), automatic for 30 min after ACL first saw the request
+# ready, then only from "Check again". ``ACL_LQA_LANDING_CHECK=0`` turns it off (tests default to off).
+_LQA_LANDING_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acl-lqa-landing")
+_LQA_LANDING_LOCK = threading.Lock()
+_lqa_landing_inflight: dict[str, Any] = {}
+_lqa_landing_started: dict[str, datetime] = {}
+_lqa_landing_last: dict[str, datetime] = {}
+#: a result the history could not take (disk, lock): shown from memory until a newer one is saved
+_lqa_landing_unsaved: dict[str, dict] = {}
+#: a check still running this long after it started is shown as timed out (its thread cannot be stopped)
+_LQA_LANDING_STALE_S = _landing_check.BUDGET_S + 15
+_LQA_LANDING_REASONS = frozenset({"unsafe_url", "outside_domain", "dns", "timeout", "network", "internal", "ssl",
+                                  "redirect_elsewhere", "redirect_unsafe", "too_many_redirects", "bad_redirect"})
+
+
+def _lqa_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _lqa_landing_on() -> bool:
+    return os.environ.get("ACL_LQA_LANDING_CHECK", "1").strip() != "0"
+
+
+def _lqa_landing_result(value: Any) -> dict | None:
+    """One stored per-URL result, re-checked on the way out (the history file is not trusted)."""
+    if not isinstance(value, dict) or value.get("state") not in _landing_check.STATES:
+        return None
+    status = value.get("http_status")
+    host = value.get("location_host")
+    cdn = value.get("cdn") if isinstance(value.get("cdn"), dict) else {}
+    cache_status = cdn.get("cache_status")
+    age = cdn.get("age")
+    return {
+        "url": value.get("url") if isinstance(value.get("url"), str) and len(value["url"]) <= 2048 else None,
+        "state": value["state"],
+        "http_status": status if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else None,
+        "reason": value["reason"] if isinstance(value.get("reason"), str) and value["reason"] in _LQA_LANDING_REASONS else None,
+        "location_host": host if isinstance(host, str) and _landing_check._HOST_RE.fullmatch(host) else None,
+        "cdn": {"cache_status": cache_status if isinstance(cache_status, str)
+                and _landing_check._CACHE_STATUS_RE.fullmatch(cache_status) else None,
+                "age": age if isinstance(age, int) and not isinstance(age, bool) and 0 <= age <= 10 ** 7 else None},
+    }
+
+
+def _lqa_landing_view(record: dict, environment: str | None) -> dict:
+    """The public ``landing_check`` of a finished request: what was found, and whether the page should poll.
+
+    ACL-3102 review F1: a request of the other environment (or any request while the configuration cannot be
+    read) is never checked here — the status route returns before a check starts — so it carries no
+    ``landing_check`` at all: no "checking", no 30 s polling, no "Check again" that would be refused."""
+    if not _lqa_landing_on() or environment is None or _limited_qa.row_environment(record) != environment:
+        return {key: value for key, value in record.items() if key != "landing_check"}
+    if not _landing_check.ready(record):
+        return record
+    rid = record.get("request_id")
+    now = _lqa_now()
+    stored = record.get("landing_check") if isinstance(record.get("landing_check"), dict) else {}
+    unsaved = _lqa_landing_unsaved.get(rid)
+    if unsaved and str(unsaved.get("checked_at") or "") > str(stored.get("checked_at") or ""):
+        stored = unsaved
+        record = {**record, "landing_check": unsaved}
+    state = stored.get("state")
+    auto = _landing_check.auto(record, now)
+    started = _lqa_landing_started.get(rid)
+    if rid in _lqa_landing_inflight and started and (now - started).total_seconds() > _LQA_LANDING_STALE_S:
+        # the thread is stuck past its budget: say so instead of "checking" forever (B3: no second check meanwhile)
+        state, auto = "error", False
+        stored = {**stored, "results": [{"url": None, "state": "error", "reason": "timeout"}]}
+    elif rid in _lqa_landing_inflight:
+        state = "checking"
+    elif not stored:
+        state = "checking" if auto else "not_checked"
+    elif state not in _landing_check.STATES:
+        state = "error"
+    attempts = stored.get("attempts")
+    results = stored.get("results") if isinstance(stored.get("results"), list) else []
+    view = {
+        "state": state,
+        "checked_at": stored.get("checked_at") if isinstance(stored.get("checked_at"), str) else None,
+        "attempts": attempts if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts >= 0 else 0,
+        "results": [r for r in (_lqa_landing_result(item) for item in results[:_landing_check.MAX_URLS]) if r],
+        "auto": auto,
+        "next_at": _landing_check.next_at(record, now, last_attempt=_lqa_landing_last.get(rid)),
+    }
+    return {**record, "landing_check": view}
+
+
+def _lqa_landing_run(rid: str, urls: list, domain: Any) -> None:
+    try:
+        results = _landing_check.check_urls(urls, domain)
+        check = {"state": _landing_check.aggregate(results), "results": results}
+    except Exception:  # noqa: BLE001 — check_urls never raises; a bug here must not break anything else
+        _lqa_log.exception("Limited_QA %s: landing check failed", rid)
+        check = {"state": "error", "reason": "internal", "results": []}
+    check["checked_at"] = _lqa_now().isoformat()
+    _lqa_log.info("Limited_QA %s: landing check %s %s", rid, check["state"],
+                  [(r.get("http_status"), r.get("reason")) for r in check["results"]])
+    try:
+        saved = _limited_qa.save_landing_check(rid, check)
+    except Exception:  # noqa: BLE001 — the in-memory throttle still holds; the result is shown from memory
+        _lqa_log.exception("Limited_QA %s: the landing check could not be saved", rid)
+        _lqa_landing_unsaved[rid] = check
+        return
+    if saved is None:
+        _lqa_log.warning("Limited_QA %s: the landing check was not saved (the request left the history)", rid)
+        return
+    _lqa_landing_unsaved.pop(rid, None)
+
+
+def _lqa_landing_done(rid: str, future: Any) -> None:
+    with _LQA_LANDING_LOCK:
+        if _lqa_landing_inflight.get(rid) is future:
+            del _lqa_landing_inflight[rid]
+            _lqa_landing_started.pop(rid, None)
+    if not future.cancelled() and future.exception() is not None:
+        _lqa_log.error("Limited_QA %s: the landing check thread failed", rid, exc_info=future.exception())
+
+
+def _lqa_landing_start_safely(record: dict) -> None:
+    """The status route's call: a failure to start a check is logged and never fails the route."""
+    try:
+        _lqa_landing_start(record)
+    except Exception:  # noqa: BLE001 — e.g. the pool is shut down; the request is still shown
+        _lqa_log.exception("Limited_QA %s: the landing check could not be started", record.get("request_id"))
+
+
+def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
+    """Start a check when one is due; never waits for it. True when one is running for this request."""
+    if not _lqa_landing_on() or not _landing_check.ready(record):
+        return False
+    rid = record["request_id"]
+    now = _lqa_now()
+    with _LQA_LANDING_LOCK:
+        if rid in _lqa_landing_inflight:
+            return True
+        if not _landing_check.due(record, now, manual=manual, last_attempt=_lqa_landing_last.get(rid)):
+            return False
+        future = _LQA_LANDING_POOL.submit(_lqa_landing_run, rid, list(record["result_urls"]),
+                                          record.get("target_domain"))
+        _lqa_landing_last[rid] = now  # only a check that really started counts for the 30 s limit
+        _lqa_landing_inflight[rid] = future
+        _lqa_landing_started[rid] = now
+    future.add_done_callback(functools.partial(_lqa_landing_done, rid))
+    return True
 
 
 #: ACL-3189 review F6: the configuration a submit/resend already checked; the client sends with
@@ -1859,7 +2102,8 @@ async def limited_qa_requests() -> JSONResponse:
     # ACL-3148: buyer_code/buyer_name for the "Show" filter, mapped in the pool (code_for reads a file)
     rows = await _in_lqa_pool(lambda: _limited_qa.with_buyers(_limited_qa.list_requests()))
     return JSONResponse({"requests": [
-        _limited_qa_public(_lqa_with_estimate(_lqa_other_env_view(row, state["environment"]), rows))
+        _limited_qa_public(_lqa_with_estimate(_lqa_other_env_view(row, state["environment"]), rows),
+                           state["environment"])
         for row in rows]})
 
 
@@ -1999,12 +2243,20 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         environment = _limited_qa.load_config().environment
         if _limited_qa.row_environment(local) != environment:
             # ACL-3189 (R3): the other environment does not know this ID; no upstream call.
-            return JSONResponse(_limited_qa_public(_lqa_other_env_view(local, environment)))
+            return JSONResponse(_limited_qa_public(_lqa_other_env_view(local, environment), environment))
+        if local.get("status") in _limited_qa._TERMINAL:
+            # ACL-3102 (B7, R7): a finished request never changes back; n8n is not asked and nothing is
+            # written here — only a due landing check is started (it saves its own result).
+            _lqa_landing_start_safely(local)
+            return JSONResponse(_limited_qa_public(_lqa_with_estimate(local, rows), environment))
         upstream = await _lqa_status_upstream(local["request_id"])
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
+        if _lqa_landing_on() and _landing_check.ready(record) and not record.get("ready_seen_at"):
+            record["ready_seen_at"] = _lqa_now().isoformat()  # ACL-3102 (B5): ACL's own clock for the window
         await _in_lqa_pool(_limited_qa.save_request, record)
-        return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows)))
+        _lqa_landing_start_safely(record)
+        return JSONResponse(_limited_qa_public(_lqa_with_estimate(record, rows), environment))
     except _limited_qa.LimitedQaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except _limited_qa.LimitedQaConfigError as exc:
@@ -2060,6 +2312,44 @@ def keitaro_managers(requester_id: str = "") -> JSONResponse:
                          "requester": _keitaro.code_for(requester_id)})
 
 
+@app.post("/api/limited-qa/requests/{request_id}/landing-check")
+async def limited_qa_landing_check(request_id: str) -> JSONResponse:
+    """ACL-3102: "Check again" — a manual landing check, still at most one per 30 s."""
+    try:
+        local = await _in_lqa_pool(_limited_qa.get_request, request_id)
+    except _limited_qa.LimitedQaValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if local is None:
+        return JSONResponse({"error": "Request not found."}, status_code=404)
+    if not _lqa_landing_on():
+        return JSONResponse({"error": "The landing check is turned off on this machine."}, status_code=409)
+    if not _landing_check.ready(local):
+        return JSONResponse({"error": "Only a finished request with landing pages can be checked."},
+                            status_code=409)
+    try:
+        environment = _limited_qa.load_config().environment
+    except _limited_qa.LimitedQaConfigError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    if _limited_qa.row_environment(local) != environment:
+        # ACL-3189 (R3): a request of the other environment is shown as stored; it is not checked here.
+        return JSONResponse({"error": "This request was sent to the other automation; it is not checked here."},
+                            status_code=409)
+    try:
+        running = _lqa_landing_start(local, manual=True)
+    except Exception:  # noqa: BLE001 — logged; the buyer is told, nothing else breaks
+        _lqa_log.exception("Limited_QA %s: the landing check could not be started", local.get("request_id"))
+        return JSONResponse({"error": "The page could not be checked now. Try again later."}, status_code=503)
+    view = _limited_qa_public(local, environment)
+    if not running and (view.get("landing_check") or {}).get("state") == "ok":
+        # review S2: a stale page asked about a request already found ok — nothing to check, nothing refused
+        return JSONResponse(view)
+    if not running:
+        # throttled (at most one check per 30 s): say when, instead of a silent no-op
+        return JSONResponse({**view, "error": "The page was checked less than 30 s ago. Check again in a moment.",
+                             "throttled": True}, status_code=429)
+    return JSONResponse(view)
+
+
 @app.post("/api/limited-qa/requests/{request_id}/tracking-link")
 async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONResponse:
     """ACL-3045: Keitaro offers and campaign for the created landing pages."""
@@ -2104,6 +2394,9 @@ async def keitaro_tracking_link(request: Request) -> JSONResponse:
         return JSONResponse({"error": "A JSON request is required."}, status_code=400)
     try:
         return JSONResponse(await _in_pool(_KT_POOL, _keitaro_link_and_record, data))
+    except _keitaro_links.LinkNameTaken as exc:
+        # ACL-3225 (D6): the saved link is kept; the buyer changes the asset or the old campaign
+        return JSONResponse({"error": str(exc), "name_taken": True}, status_code=409)
     except _keitaro_links.LinkMaybeExists as exc:
         return JSONResponse({"error": str(exc), "can_force": True}, status_code=409)
     except _keitaro_links.LinkBusy as exc:
@@ -2278,6 +2571,13 @@ async def local_dashboard_boundary(request: Request, call_next):
         and response.status_code in (200, 206, 304)
     )
     return _secure_headers(response, keep_cache_control=keep)
+
+
+# ACL-3098: ребёнок веб-режима (шлюз запустил его с ACL_WEB_CHILD_SECRET) — охрана снаружи
+# local_dashboard_boundary. Без этой переменной ничего не добавляется.
+from src.web import web_child as _web_child  # noqa: E402
+
+_web_child.install(app)
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -2918,6 +3218,7 @@ def _render_report(
     # готовности, и строку в билдере, а не одно из двух.
     _add_linked_accounts_to_builder(report)
     _drop_other_buyers_builder_rows(report)
+    _drop_builder_hidden_rows(report)
     _enrich_country_overview(report)
     period_cmp, compare_note = _build_compare(
         base_report, _df, date_from, date_to, span.strip(),
@@ -3701,6 +4002,12 @@ def _store_settings_key() -> dict:
         hidden = sorted(hidden_accounts.load()) + sorted(account_links.hidden_keys())
     except Exception:  # noqa: BLE001 - unreadable list: the digest below still changes
         hidden = ["unreadable"]
+    try:
+        from src.web import builder_hidden
+
+        hidden.append("builder:" + builder_hidden.stamp())
+    except Exception:  # noqa: BLE001
+        hidden.append("builder:unreadable")
     try:
         account_map = _file_stamp(get_ad_account_map_path())
     except Exception:  # noqa: BLE001
@@ -4900,7 +5207,11 @@ async def api_user_assign_preview(request: Request) -> JSONResponse:
 
 
 class _JsonBody:
-    """Тело запроса для вызова обработчика напрямую (ACL-2945): только `await request.json()`."""
+    """Тело запроса для вызова обработчика напрямую (ACL-2945): только `await request.json()`.
+
+    ACL-3245: такие вызовы (Add, синхронизация готовности) в хаб из account_map_patch не шлют — Add шлёт сам."""
+
+    hub_sync = False
 
     def __init__(self, data: dict):
         self._data = data
@@ -5012,17 +5323,135 @@ async def api_user_assign_local_preview(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "results": results})
 
 
+def _local_add_hub_rows(results: list[dict]) -> list[dict]:
+    """ACL-3245: строки для хаба — ровно добавляемые аккаунты: имя, страна и кабинет, если он указан."""
+    rows = []
+    for r in results:
+        if r.get("state") != "add":
+            continue
+        row = {"account_name": r["account_name"], "country": r.get("country", "")}
+        if (r.get("row") or {}).get("ad_account_id"):
+            row["ad_account_id"] = r["row"]["ad_account_id"]
+        rows.append(row)
+    return rows
+
+
+def _local_add_apply_hub(results: list[dict], answer: dict) -> None:
+    """ACL-3245: ответ хаба на строки Add. taken — не в карту, «Already at <имя>»; остальное — в карту как раньше,
+    с пометкой hub: sent | pending | refused. Нет ключа или хаб не ответил — pending (строки ждут в очереди)."""
+    from src.web.user_accounts import _name_key
+
+    status = answer.get("status")
+    for r in results:
+        if r.get("state") != "add":
+            continue
+        if status != "ok":
+            r["hub"] = "refused" if status == "refused" else "pending"
+            continue
+        res = answer["results"].get(_name_key(r["account_name"])) or {}
+        if res.get("status") == "taken":
+            by_name = str(res.get("by_name") or "").strip()
+            r.update(state="taken", by_name=by_name or None, row=None,
+                     error=f"Already at {by_name or 'another buyer'}")
+        elif res.get("status") in ("added", "already_mine"):
+            r["hub"] = "sent"
+        else:
+            r["hub"] = "pending"        # retry или строки нет в ответе: дошлём при следующей синхронизации
+
+
+def _local_add_hub_summary(results: list[dict], answer: dict) -> dict:
+    """Итог для страницы: hub = sent | pending | refused | none и одна фраза, если что-то не дошло."""
+    added = [r for r in results if r.get("added")]
+    pending = [r for r in added if r.get("hub") == "pending"]
+    refused = [r for r in added if r.get("hub") == "refused"]
+    lost = [r for r in added if r.get("hub") == "not_queued"]
+    if lost:
+        return {"hub": "not_queued", "hub_message": f"{len(lost)} added to this computer only: the hub did not take "
+                f"them and ACL could not save them to send later ({answer.get('queue_error') or 'disk error'}). "
+                "Add them again when this is fixed."}
+    if refused:
+        return {"hub": "refused", "hub_message": f"{len(refused)} added to this computer only: the hub refused them "
+                f"({answer.get('error') or 'no reason given'})."}
+    if pending:
+        n = len(pending)
+        it = "it" if n == 1 else "them"
+        if answer.get("status") == "no_key":
+            why, when = "you are not signed in to the hub on this computer", f"ACL sends {it} after you sign in."
+        else:
+            why = answer.get("error") or "the hub did not confirm them"
+            when = f"ACL sends {it} again on the next sync."
+        return {"hub": "pending",
+                "hub_message": f"{n} {'account is' if n == 1 else 'accounts are'} not in the hub yet: {why}. {when}"}
+    return {"hub": "sent" if any(r.get("hub") == "sent" for r in added) else "none"}
+
+
 @app.post("/api/user-assign/local-add")
 async def api_user_assign_local_add(request: Request) -> JSONResponse:
     """ACL-3012: Add в блоке «Add accounts to my map»: строки разбираются заново на сервере, новые аккаунты
-    пишутся в карту этой машины и в страну на Home. В хаб ничего не уходит."""
+    пишутся в карту этой машины и в страну на Home.
+
+    ACL-3245: если на машине есть ключ юзера хаба, новые строки сначала уходят в хаб одним вызовом
+    (POST /v1/my-accounts/add). Занятые другим байером в карту не пишутся. Хаб не ответил — строки пишутся
+    в карту и ждут в очереди до следующей синхронизации. Без ключа запись в карту как раньше, а строки
+    ждут в очереди до входа в хаб."""
+    from src.web import user_accounts as _uacc
+
     try:
         data = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
     results = await _in_report_pool(_user_assign_resolve, str(data.get("text") or ""), True)
+    hub_rows = _local_add_hub_rows(results)
+    answer = {"status": "no_key"}
+    if hub_rows:
+        try:
+            answer = await _in_report_pool(_uacc.add_to_hub, hub_rows)
+        except Exception:  # noqa: BLE001 — сбой хаба не роняет Add: строки пишем и откладываем
+            logging.getLogger(__name__).warning("Local add: hub step failed.", exc_info=True)
+            email = _uacc._email_of(_uacc.load_key())
+            answer = ({"status": "offline", "email": email, "error": "the hub did not answer"} if email
+                      else {"status": "no_key"})
+    _local_add_apply_hub(results, answer)
     added = await _user_assign_add_to_map(results)
-    return JSONResponse({"ok": True, "added": added, "results": results})
+    out = {"ok": True, "added": added, "results": results}
+    if not hub_rows:
+        return JSONResponse(out)
+    waiting = [r for r in hub_rows if any(x.get("hub") == "pending" and x.get("added")
+                                          and x["account_name"] == r["account_name"] for x in results)]
+    if waiting:
+        try:
+            await _in_report_pool(_uacc.remember_for_hub, answer, waiting)
+        except Exception as exc:  # noqa: BLE001 — очередь не записалась: говорим прямо, строки уже в карте
+            logging.getLogger(__name__).warning("Local add: could not save the hub queue.", exc_info=True)
+            for r in results:
+                if r.get("hub") == "pending":
+                    r["hub"] = "not_queued"
+            answer = {**answer, "queue_error": str(exc) or type(exc).__name__}
+    out.update(_local_add_hub_summary(results, answer))
+    return JSONResponse(out)
+
+
+@app.post("/api/user-assign/local-hub-notes")
+async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # noqa: ARG001
+    """ACL-3245: окончательные ответы хаба на строки, досланные синхронизацией (аккаунт у другого байера, хаб отказал).
+
+    Блок «Add accounts to my map» спрашивает их при загрузке и показывает один раз; после ответа список пуст."""
+    from src.web import user_accounts as _uacc
+
+    try:
+        notes = await _in_report_pool(_uacc.take_attention, _uacc._email_of(_uacc.load_key()))
+    except Exception:  # noqa: BLE001 — заметки не главное: страница работает и без них
+        logging.getLogger(__name__).warning("Local add: could not read hub notes.", exc_info=True)
+        notes = []
+    lines = []
+    for n in notes:
+        if n.get("reason") == "taken":
+            lines.append(f"{n['account_name']} is already at {n.get('by_name') or 'another buyer'} in the hub. "
+                         "It stays on this computer; remove it if it is not yours.")
+        else:
+            lines.append(f"The hub refused {n['account_name']} ({n.get('error') or 'no reason given'}). "
+                         "It is on this computer only.")
+    return JSONResponse({"ok": True, "notes": lines})
 
 
 def _bulk_ready_row(name: str) -> "dict | None":
@@ -5274,6 +5703,46 @@ async def api_user_accounts_sync() -> JSONResponse:
     from src.web import user_accounts
 
     return JSONResponse(await asyncio.to_thread(user_accounts.sync))
+
+
+# ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user
+# key from the secret store; the key never reaches the page. A buyer gets 403 on every route.
+@app.get("/api/my-buyers/state")
+async def api_my_buyers_state() -> JSONResponse:
+    from src.web import my_buyers
+
+    status, data = await asyncio.to_thread(my_buyers.read_state)
+    return JSONResponse(data, status_code=status)
+
+
+async def _my_buyers_body(request: Request) -> "dict | None":
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - not JSON
+        return None
+    return body if isinstance(body, dict) else None
+
+
+@app.post("/api/my-buyers/watch")
+async def api_my_buyers_watch(request: Request) -> JSONResponse:
+    from src.web import my_buyers
+
+    body = await _my_buyers_body(request)
+    if body is None:
+        return JSONResponse({"ok": False, "error": "bad json"}, status_code=400)
+    status, data = await asyncio.to_thread(my_buyers.write_watch, body)
+    return JSONResponse(data, status_code=status)
+
+
+@app.post("/api/my-buyers/role")
+async def api_my_buyers_role(request: Request) -> JSONResponse:
+    from src.web import my_buyers
+
+    body = await _my_buyers_body(request)
+    if body is None:
+        return JSONResponse({"ok": False, "error": "bad json"}, status_code=400)
+    status, data = await asyncio.to_thread(my_buyers.set_role, body)
+    return JSONResponse(data, status_code=status)
 
 
 @app.post("/api/connections/check")
@@ -5785,6 +6254,66 @@ async def api_accounts_hidden(request: Request) -> JSONResponse:
 
 
 
+_BUILDER_HIDDEN_MAX = 200
+
+
+@app.get("/api/builder-hidden")
+async def api_builder_hidden_list(country: str = "") -> JSONResponse:
+    """ACL-3178: accounts this buyer removed from the Builder of `country` (the real
+    country name or its code), for the «Hidden in builder: N · show» counter."""
+    from src.web import builder_hidden
+    from src.web.buyer import get_selected_cm
+
+    country = country.strip()
+    if not country:
+        return JSONResponse({"ok": False, "error": "country is required"}, status_code=400)
+    try:
+        labels = await _in_report_pool(builder_hidden.labels_in, get_selected_cm(), country)
+    except OSError:
+        return JSONResponse({"ok": False, "error": "Could not read the builder's hidden accounts."},
+                            status_code=500)
+    return JSONResponse({"ok": True, "country": country, "accounts": labels})
+
+
+@app.post("/api/builder-hidden")
+async def api_builder_hidden_edit(request: Request) -> JSONResponse:
+    """ACL-3178: remove accounts from the Builder of one country, or bring them back.
+
+    Body: {action: "hide"|"unhide", country: str, accounts: [str, ...]}.
+    A Builder view setting of this buyer on this machine. It never touches the
+    account map, account links, the Accounts tab, the workbook or Meta."""
+    from src.web import builder_hidden
+    from src.web.buyer import get_selected_cm
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Expected JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
+    action = body.get("action")
+    country = body.get("country")
+    accounts = body.get("accounts")
+    if action not in ("hide", "unhide"):
+        return JSONResponse({"ok": False, "error": "action must be hide or unhide"}, status_code=400)
+    if not isinstance(country, str) or not country.strip():
+        return JSONResponse({"ok": False, "error": "country is required"}, status_code=400)
+    if (not isinstance(accounts, list) or not accounts
+            or not all(isinstance(a, str) and a.strip() for a in accounts)):
+        return JSONResponse({"ok": False, "error": "accounts must be a non-empty list of names"},
+                            status_code=400)
+    if len(accounts) > _BUILDER_HIDDEN_MAX:
+        return JSONResponse({"ok": False, "error": f"At most {_BUILDER_HIDDEN_MAX} accounts at a time"},
+                            status_code=400)
+    fn = builder_hidden.hide if action == "hide" else builder_hidden.unhide
+    try:
+        changed = await _in_report_pool(fn, get_selected_cm(), country.strip(), accounts)
+    except (OSError, TimeoutError) as exc:
+        return JSONResponse({"ok": False, "error": f"Could not save the builder's hidden accounts: {exc}"},
+                            status_code=500)
+    return JSONResponse({"ok": True, "action": action, "changed": changed})
+
+
 @app.post("/account-map-patch")
 async def account_map_patch(request: Request) -> JSONResponse:
     """Upsert a row in config/ad_account_map.csv with the provided account fields.
@@ -5941,7 +6470,38 @@ async def account_map_patch(request: Request) -> JSONResponse:
     answer = {"ok": True, "saved": new_row["account_name"]}
     if alias_warning:
         answer["warning"] = alias_warning
+    if existing_idx is None and getattr(request, "hub_sync", True):
+        answer.update(await _hub_after_new_row(new_row))      # ACL-3245: новое подключение — и в хаб
     return JSONResponse(answer)
+
+
+async def _hub_after_new_row(row: dict) -> dict:
+    """ACL-3245: одиночное подключение аккаунта создало строку карты — тот же вызов хаба, что у Add.
+
+    Строка уже на машине; хаб не ответил или ключа нет — она ждёт в очереди. Занята другим байером — говорим, но
+    строку не убираем: её только что создал сам юзер. Ничего здесь не роняет сохранение."""
+    from src.web import user_accounts as _uacc
+
+    hub_row = {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
+    try:
+        answer = await _in_report_pool(_uacc.add_to_hub, [hub_row])
+        if answer["status"] == "ok":
+            res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
+            if res.get("status") == "taken":
+                return {"hub": "taken", "hub_message": f"Already at {res.get('by_name') or 'another buyer'} in the hub: "
+                        "it was added to this computer only."}
+            if res.get("status") in ("added", "already_mine"):
+                return {"hub": "sent"}
+        if answer["status"] == "refused":
+            return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "
+                    "it is on this computer only."}
+        await _in_report_pool(_uacc.remember_for_hub, answer, [hub_row])
+        when = "after you sign in to the hub" if answer["status"] == "no_key" else "on the next sync"
+        return {"hub": "pending", "hub_message": f"Not in the hub yet: ACL sends it {when}."}
+    except Exception:  # noqa: BLE001 — сохранение уже прошло; строку отложить не вышло — говорим прямо
+        logging.getLogger(__name__).warning("Account connect: hub step failed.", exc_info=True)
+        return {"hub": "not_queued", "hub_message": "Saved on this computer only: ACL could not send it to the hub "
+                "or keep it for later. Add it again with «Add accounts to my map»."}
 
 
 
@@ -6956,6 +7516,7 @@ def builder_panel_fragment(
     report = deepcopy(report)
     _add_linked_accounts_to_builder(report)
     _drop_other_buyers_builder_rows(report)
+    _drop_builder_hidden_rows(report)
     _enrich_country_overview(report)
     want = country.strip()
     found = next((c for c in report.get("countries", []) if _anchor_slug(c.get("country", "")) == want), None)
@@ -7214,7 +7775,21 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if not account:
                 return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
             added = account_links.link(account, kind, value, buyer=get_selected_cm())
-            return JSONResponse({"ok": True, "changed": added})
+            shown = []
+            if kind == "country":
+                # ACL-3178: linking an account to a country again («+ Account», the
+                # account map) brings it back into that country's Builder too.
+                from src.web import builder_hidden
+
+                try:
+                    shown = await _in_report_pool(builder_hidden.unhide, get_selected_cm(), value, [account])
+                except (OSError, TimeoutError) as exc:
+                    # The link itself is saved: say so, and name the Builder step that failed.
+                    logging.getLogger(__name__).warning("ACL-3178: unhide after link failed", exc_info=True)
+                    return JSONResponse({"ok": True, "changed": bool(added),
+                                         "warning": f"Linked, but it is still hidden in the builder: {exc}. "
+                                                    f"Use «show» under the builder."})
+            return JSONResponse({"ok": True, "changed": bool(added or shown)})
 
         if action in ("unlink", "close"):
             spending = await _in_report_pool(
@@ -7459,7 +8034,10 @@ async def account_map_remove(request: Request) -> JSONResponse:
 async def account_link_patch(request: Request) -> JSONResponse:
     """Save a local link, with an Excel fallback for workbook-only accounts.
 
-    Body JSON: {account_name: str, link: str}
+    Body JSON: {account_name: str, link: str, country?: str}
+
+    ACL-3225: with ``country`` the machine map keeps the link for that country only; a workbook-only
+    account has one Link column, so its link stays shared by all countries (``per_country: false``).
     """
     try:
         data = await request.json()
@@ -7472,15 +8050,24 @@ async def account_link_patch(request: Request) -> JSONResponse:
     link = _fq.with_fb_query((data.get("link") or "").strip())
     if not account_name:
         return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
+    country = data.get("country") if isinstance(data.get("country"), str) else None
+    key = _limited_qa.country_key(country) if country else ""
+    shared_note = ("This account is only in Upload FB.xlsx: its link is shared by all countries. "
+                   "Connect the account in Accounts to keep a link per country.")
 
     # Local settings win on reads, so Save must write that same source first.
     try:
-        saved = _save_link_to_machine_map(account_name, link)
+        saved = _save_link_to_machine_map(account_name, link, country=country)
+    except CountryLinksUnreadable as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Could not save the link on this machine: {exc}"}, status_code=409)
     if saved:
-        return JSONResponse({"ok": True, "account": account_name, "link": link,
-                             "link_status": classify_link(link), "stored_in": "machine"})
+        answer = {"ok": True, "account": account_name, "link": link,
+                  "link_status": classify_link(link), "stored_in": "machine"}
+        if key:
+            answer.update({"country_key": key, "per_country": True})
+        return JSONResponse(answer)
 
     try:
         matched = _write_link_to_excel(account_name, link)
@@ -7507,7 +8094,9 @@ async def account_link_patch(request: Request) -> JSONResponse:
         # truth wherever it HAS a row, and an account connected on the
         # dashboard stops depending on someone editing a spreadsheet by hand.
         try:
-            saved = _save_link_to_machine_map(account_name, link)
+            saved = _save_link_to_machine_map(account_name, link, country=country)
+        except CountryLinksUnreadable as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
         except Exception as exc:
             return JSONResponse(
                 {"ok": False, "error": f"Could not save the link on this machine: {exc}"},
@@ -7535,7 +8124,10 @@ async def account_link_patch(request: Request) -> JSONResponse:
         )
 
     status = classify_link(link)
-    return JSONResponse({"ok": True, "account": matched, "link": link, "link_status": status})
+    answer = {"ok": True, "account": matched, "link": link, "link_status": status}
+    if key:
+        answer.update({"country_key": key, "per_country": False, "note": shared_note})
+    return JSONResponse(answer)
 
 
 @app.post("/rpa-takeover")

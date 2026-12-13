@@ -25,10 +25,10 @@ from src.analysis_agent.section_filters import (
 # ── filter_cm_rows ─────────────────────────────────────────────────────────────
 
 def test_filter_cm_rows_returns_country_cm_match(enriched_df: pd.DataFrame) -> None:
-    rows = filter_cm_rows(enriched_df, "Mexico", "Evgeni Sedin")
+    rows = filter_cm_rows(enriched_df, "Mexico", "Kai Kilo")
     assert len(rows) == 4  # 3 trader_pro all + 1 trader_pro ios
     assert (rows["Country Final"] == "Mexico").all()
-    assert (rows["CM"] == "Evgeni Sedin").all()
+    assert (rows["CM"] == "Kai Kilo").all()
 
 
 def test_filter_cm_rows_unknown_cm_empty(enriched_df: pd.DataFrame) -> None:
@@ -37,7 +37,7 @@ def test_filter_cm_rows_unknown_cm_empty(enriched_df: pd.DataFrame) -> None:
 
 
 def test_filter_cm_rows_unknown_country_empty(enriched_df: pd.DataFrame) -> None:
-    rows = filter_cm_rows(enriched_df, "Atlantis", "Evgeni Sedin")
+    rows = filter_cm_rows(enriched_df, "Atlantis", "Kai Kilo")
     assert len(rows) == 0
 
 
@@ -50,9 +50,9 @@ def test_filter_cm_rows_nan_cm_via_sentinel(enriched_df: pd.DataFrame) -> None:
 def test_filter_cm_rows_matches_aggregator_total(enriched_df: pd.DataFrame) -> None:
     """Sum of $ Spend across filtered rows equals what build_cm_comparison aggregates."""
     from src.analysis_agent.morning_report import build_cm_comparison
-    aggs = build_cm_comparison(enriched_df, "Mexico", "Evgeni Sedin")
-    me = next(a for a in aggs if a["cm"] == "Evgeni Sedin")
-    rows = filter_cm_rows(enriched_df, "Mexico", "Evgeni Sedin")
+    aggs = build_cm_comparison(enriched_df, "Mexico", "Kai Kilo")
+    me = next(a for a in aggs if a["cm"] == "Kai Kilo")
+    rows = filter_cm_rows(enriched_df, "Mexico", "Kai Kilo")
     assert rows["$ Spend"].sum() == pytest.approx(me["spend"])
     assert int(rows["# FTDs"].sum()) == me["deposits"]
 
@@ -118,7 +118,7 @@ def test_filter_combo_rows_text_segment_disambiguates(
 
 def test_filter_targeting_rows_by_interest(enriched_df: pd.DataFrame) -> None:
     rows = filter_targeting_rows(enriched_df, "Mexico", "Trading")
-    # Mexico/Trading: 3 (Evgeni/trader_pro/all) + 1 (Evgeni/trader_pro/ios) = 4
+    # Mexico/Trading: 3 (Kai/trader_pro/all) + 1 (Kai/trader_pro/ios) = 4
     assert len(rows) == 4
     assert rows["Interest"].map(interest_bucket_key).eq("Trading").all()
 
@@ -212,7 +212,7 @@ def test_targeting_normalization_applies_to_every_country(
     for country in countries:
         aggs = build_targeting_breakdown(enriched_df, country)
         section = build_country_section(
-            enriched_df, combos, country, [], my_cm="Evgeni Sedin", trend_days=7,
+            enriched_df, combos, country, [], my_cm="Kai Kilo", trend_days=7,
         )
         assert section["targeting"] == [r for r in aggs if r["deposits"] > 0]
         assert all(r["deposits"] > 0 for r in section["targeting"])
