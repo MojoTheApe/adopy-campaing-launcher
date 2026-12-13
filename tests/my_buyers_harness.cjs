@@ -5,7 +5,7 @@ const code = fs.readFileSync(process.argv[2], 'utf8');
 
 const els = {};
 const mk = (id, extra) => (els[id] = Object.assign({ id, innerHTML: '', textContent: '', className: '', hidden: true,
-  open: false, parentNode: { removeChild: (el) => { delete els[el.id]; } } }, extra));
+  open: false, querySelectorAll: () => [], parentNode: { removeChild: (el) => { delete els[el.id]; } } }, extra));
 mk('mb-root'); mk('mb-body'); mk('mb-msg'); mk('mb-title'); mk('mb-note');
 const listeners = {};
 let state = null, calls = [], saved = null, savedStatus = 200;
@@ -27,6 +27,7 @@ const ctx = {
     dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((f) => f(ev)); },
   },
   fetch: async (url, opt) => {
+    if (url.startsWith('/api/lead-assign/accounts?')) return { status: 200, json: async () => ({ok: true, accounts: []}) };
     calls.push([opt.method, url, opt.body ? JSON.parse(opt.body) : null]);
     if (url === '/api/my-buyers/state') return { status: state.status || 200, json: async () => state.body };
     if (url === '/api/my-buyers/watch') return { status: savedStatus, json: async () => saved };
