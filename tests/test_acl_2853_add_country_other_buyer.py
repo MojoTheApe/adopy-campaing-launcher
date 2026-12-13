@@ -30,9 +30,9 @@ def env(monkeypatch, tmp_path):
         w = csv.DictWriter(f, fieldnames=HEAD)
         w.writeheader()
         w.writerows([
-            {"account_name": "DanAcc", "buyer": "Dan Dicker"},
-            {"account_name": "DanAcc2", "buyer": "Dan Dicker"},
-            {"account_name": "GilAcc", "buyer": "Gil Zangi"},
+            {"account_name": "DanAcc", "buyer": "Alex Alpha"},
+            {"account_name": "DanAcc2", "buyer": "Alex Alpha"},
+            {"account_name": "GilAcc", "buyer": "Emery Echo"},
         ])
     return map_path
 
@@ -61,7 +61,7 @@ def _countries():
 
 def test_other_buyers_country_is_hidden_then_added_for_me(env):
     links.link("DanAcc", "country", "Kuwait")
-    _select("Gil Zangi")
+    _select("Emery Echo")
     assert "Kuwait" not in _countries()
 
     assert _post({"action": "add", "kind": "country", "value": "Kuwait"}) == {"ok": True, "changed": True}
@@ -73,7 +73,7 @@ def test_other_buyers_country_is_hidden_then_added_for_me(env):
 
 def test_code_and_name_are_one_country(env):
     links.link("DanAcc", "country", "KW")
-    _select("Gil Zangi")
+    _select("Emery Echo")
     assert _post({"action": "add", "kind": "country", "value": "Kuwait"})["changed"] is True
     assert "Kuwait" in _countries() or "KW" in _countries()
     # и наоборот: хранится имя, добавляют код
@@ -85,19 +85,19 @@ def test_code_and_name_are_one_country(env):
 def test_buyer_b_map_is_unchanged_and_nothing_is_moved(env):
     links.link("DanAcc", "country", "Kuwait")
     links.link("DanAcc2", "country", "Kuwait")
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     before = _countries()
-    _select("Gil Zangi")
+    _select("Emery Echo")
     _post({"action": "add", "kind": "country", "value": "Kuwait"})
     pairs = links.all_pairs("country")
     assert ("DanAcc", "Kuwait") in pairs and ("DanAcc2", "Kuwait") in pairs
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     assert _countries() == before
 
 
 def test_closing_my_empty_country_does_not_free_other_buyers_accounts(env):
     links.link("DanAcc", "country", "Kuwait")
-    _select("Gil Zangi")
+    _select("Emery Echo")
     _post({"action": "add", "kind": "country", "value": "Kuwait"})
     out = _post({"action": "close", "kind": "country", "value": "Kuwait"})
     assert out["freed"] == []
@@ -106,7 +106,7 @@ def test_closing_my_empty_country_does_not_free_other_buyers_accounts(env):
 
 
 def test_a_press_that_changes_nothing_gives_a_reason(env):
-    _select("Gil Zangi")
+    _select("Emery Echo")
     links.link("GilAcc", "country", "Peru")
     out = _post({"action": "add", "kind": "country", "value": "Peru"})
     assert out["ok"] and out["changed"] is False
@@ -119,9 +119,9 @@ def test_a_press_that_changes_nothing_gives_a_reason(env):
 
 def test_another_buyer_linking_an_account_keeps_my_empty_country(env):
     links.link("DanAcc", "country", "Kuwait")
-    _select("Gil Zangi")
+    _select("Emery Echo")
     _post({"action": "add", "kind": "country", "value": "Kuwait"})
-    _post_link = links.link("DanAcc2", "country", "Kuwait", buyer="Dan Dicker")
+    _post_link = links.link("DanAcc2", "country", "Kuwait", buyer="Alex Alpha")
     assert _post_link
     assert "Kuwait" in _countries()
 
@@ -141,30 +141,30 @@ def test_template_shows_reason_instead_of_reloading():
 # ── Round 2 ───────────────────────────────────────────────────────────
 def test_code_name_add_leaves_other_buyers_map_exactly_as_it_was(env):
     links.link("DanAcc", "country", "KW")
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     assert _countries() == {"KW": ["DanAcc"]} or _countries() == {"Kuwait": ["DanAcc"]}
     before = _countries()
-    _select("Gil Zangi")
+    _select("Emery Echo")
     assert _post({"action": "add", "kind": "country", "value": "Kuwait"})["changed"] is True
     assert "Kuwait" in _countries()
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     assert _countries() == before
 
 
 def test_brand_new_country_of_a_stays_off_b_and_b_cannot_close_it(env):
-    _select("Gil Zangi")
+    _select("Emery Echo")
     _post({"action": "add", "kind": "country", "value": "Brazil"})
     assert "Brazil" in _countries()
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     assert "Brazil" not in _countries()
     out = _post({"action": "close", "kind": "country", "value": "Brazil", "confirm": True})
     assert out["changed"] is False and out["reason"]
-    _select("Gil Zangi")
+    _select("Emery Echo")
     assert "Brazil" in _countries()
 
 
 def test_close_removes_my_placeholder(env):
-    _select("Gil Zangi")
+    _select("Emery Echo")
     _post({"action": "add", "kind": "country", "value": "Brazil"})
     out = _post({"action": "close", "kind": "country", "value": "Brazil", "confirm": True})
     assert out["changed"] is True
@@ -173,7 +173,7 @@ def test_close_removes_my_placeholder(env):
 
 def test_close_untagged_empty_country_as_on_main(env):
     links.add_value("country", "Peru")
-    _select("Gil Zangi")
+    _select("Emery Echo")
     assert "Peru" in _countries()
     assert _post({"action": "close", "kind": "country", "value": "Peru", "confirm": True})["changed"] is True
     assert links.load() == []
@@ -188,7 +188,7 @@ def test_similar_prefix_countries_are_not_the_same():
 
 def test_adding_ukraine_when_uae_exists_adds_it(env):
     links.link("GilAcc", "country", "UAE")
-    _select("Gil Zangi")
+    _select("Emery Echo")
     assert _post({"action": "add", "kind": "country", "value": "Ukraine"})["changed"] is True
 
 

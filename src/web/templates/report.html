@@ -4588,7 +4588,7 @@
   <div class="buyer-pick">
     <label for="buyer-select">Logged as</label>
     <select id="buyer-select" title="Whose view to show: accounts, optimization, team comparison">
-      <option value="{{ report.my_cm }}">{{ report.my_cm }}</option>
+      <option value="{{ report.my_cm }}">{{ report.my_cm or "(not set)" }}</option>
     </select>
     <span id="buyer-msg"></span>
   </div>
@@ -6356,7 +6356,7 @@ function dashRefreshUpdateCheck() {
   }
 
   var h = '<div class="goals-panel">';
-  /* Имя — того, чьи цели на экране. Было вписано «Evgeni» у всех (ACL-1452).
+  /* Имя — того, чьи цели на экране. Раньше было вписано одно имя у всех (ACL-1452).
      Экранировано для HTML до того, как стать строкой JS: имя приходит из
      настроек, а не из кода (урок S01). */
   var GOALS_WHO = {{ (gv.cm or '') | e | tojson }};
@@ -6459,7 +6459,7 @@ function dashRefreshUpdateCheck() {
       return '<div class="gcs-ftd-bar-wrap"><div class="gcs-ftd-bar-fill" style="transform:scaleX(' + (pct / 100).toFixed(3) + ');background:' + pctColor(pct) + '"></div></div>';
     }
     slot.innerHTML = '<div class="goals-country-section">'
-      + '<div class="goals-country-section-title">Evgeni — My Goals</div>'
+      + '<div class="goals-country-section-title">' + (GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'My Goals</div>'
       + '<div class="goals-country-metrics">'
       + metricBox('FTDs', '<span style="color:' + ftdClr + '">' + a.dep + (g && g.ftd ? ' / ' + g.ftd : '') + '</span>', g && g.ftd ? g.ftd + ' total' : null, ftdPct !== null ? ftdPct >= 80 : null, g && g.ftd ? ftdBar(a.dep, g.ftd) + '<div class="gcs-metric-pct" style="color:' + ftdClr + '">' + (ftdPct||0) + '%</div>' : '')
       + metricBox('CPA', fmtCpa(a.spend, a.dep), g ? '≤$' + g.cpa : null, cpaOk, null)
