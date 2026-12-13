@@ -62,8 +62,16 @@ class FakeTransport(Transport):
         return None
 
 
+def _clear_breadcrumbs():
+    """ACL-3294: breadcrumbs live on the process scopes and survive `init`; an earlier test's HTTP requests
+    (a Limited_QA fake webhook whose made-up path holds 123456789) used to ride on this file's events."""
+    for scope in (sentry_sdk.get_isolation_scope(), sentry_sdk.get_current_scope(), sentry_sdk.get_global_scope()):
+        scope.clear_breadcrumbs()
+
+
 @pytest.fixture
 def sentry(monkeypatch):
+    _clear_breadcrumbs()
     transport = FakeTransport()
     real_init = sentry_sdk.init
 
@@ -93,6 +101,7 @@ def sentry(monkeypatch):
     # подписал бы события следующих файлов.
     for key in ("machine", "machine_id"):
         sentry_sdk.get_global_scope().remove_tag(key)
+    _clear_breadcrumbs()
 
 
 def _steps(run_id: str, *, simple: bool = False) -> None:
@@ -154,6 +163,24 @@ def test_the_single_screen_editor_is_named(sentry):
     _steps("run00000002", simple=True)
     run_summary.report_finished(campaign=CAMPAIGN, account=ACCOUNT, ads=1, background=False)
     assert _only(sentry)["tags"]["editor"] == "single-screen"
+
+
+@pytest.fixture
+def leftover_breadcrumb():
+    """ACL-3294: what an earlier test on the same worker leaves behind. The `sentry` teardown keeps a
+    client without an address, so the stdlib integration records every later HTTP request (a Limited_QA
+    fake webhook in CI) as a breadcrumb on the process scopes."""
+    real = sentry_sdk.init
+    real(dsn="")
+    sentry_sdk.add_breadcrumb(category="httplib", message="POST http://127.0.0.1:1/webhook/acm-dev-leftover0000")
+    yield
+    _clear_breadcrumbs()
+
+
+def test_an_earlier_tests_breadcrumbs_never_reach_the_event(leftover_breadcrumb, sentry):
+    _steps("run00000009")
+    run_summary.report_finished(campaign=CAMPAIGN, account=ACCOUNT, ads=1, background=False)
+    assert "leftover0000" not in json.dumps(_only(sentry), ensure_ascii=False)
 
 
 # ── имена едут, номера и адреса — нет ──────────────────────────────────────
@@ -354,3 +381,20 @@ def test_a_stop_while_connecting_the_profile_is_summarised(sentry, monkeypatch):
     ctx = _only(sentry)["contexts"]["run_summary"]
     assert ctx["result"] == "stopped" and ctx["steps"] == [] and ctx["editor"] == "unknown"
     assert ctx["run_id"] == ""
+
+
+def test_before_send_hides_ad_account_numbers_in_breadcrumbs_and_text():
+    # ACL-3294: the shared scrubber hid `act=` and bare 10+ digit runs, but not `act_<number>` glued to a word
+    # character: a Graph URL in an HTTP breadcrumb or a log line reached Sentry with the account number.
+    event = acl_sentry._before_send({
+        "message": "failed on act_123456789",
+        "breadcrumbs": {"values": [
+            {"type": "http", "category": "httplib",
+             "data": {"url": "https://graph.example.invalid/v19.0/act_1234567890123456/campaigns", "http.query": "fields=id"}},
+            {"category": "log", "message": "GET /v19.0/act_987654321/insights"},
+        ]},
+    }, {})
+    blob = json.dumps(event, ensure_ascii=False)
+    for number in ("123456789", "1234567890123456", "987654321"):
+        assert number not in blob, number
+    assert blob.count("act_<hidden>") == 3, blob

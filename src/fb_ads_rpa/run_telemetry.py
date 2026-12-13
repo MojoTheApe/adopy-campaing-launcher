@@ -231,6 +231,9 @@ _SCRUB = (
     # `/`, `:` и `@` в пароле допустимы; схемы, пути и ratio отличаем отдельно.
     (re.compile(r"[^\s\\\"'<>]+"), _scrub_proxy),
     (re.compile(r"(act=)(?:act_)?\d{6,}"), r"\1<hidden>"),
+    # ACL-3294: `act_<номер>` приклеен к `_`, и `\b\d{10,}\b` его не видит - номер кабинета в адресе Graph
+    # (breadcrumb HTTP-запроса) или в строке лога уходил в Sentry как есть. Тот же вид, что у run_summary.
+    (re.compile(r"(?<![A-Za-z0-9])act_\d+", re.I), "act_<hidden>"),
     (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<uuid>"),
     (re.compile(r"\b\d{10,}\b"), "<digits>"),
 )
