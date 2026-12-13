@@ -78,6 +78,37 @@ test("assign logs one add per row that becomes active; re-assigning an active ro
   assert.deepEqual(await log(env), [L("owner", "add", X, "ACC4")]);
 });
 
+test("the same account twice in one assign logs one add", async () => {
+  const { env } = await company();
+  assert.equal((await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("ACC1"), ROW("acc1")] })).status, 200);
+  assert.deepEqual(await log(env), [L("owner", "add", X, "ACC1")]);
+});
+
+test("the log keeps the account name as stored, not as the request spelled it", async () => {
+  const { env, keys } = await company();
+  await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("Acc1")] });
+  await call(env, "POST", "/api/assignments/remove", OWNER, { user_email: X, account_names: ["ACC1"] });
+  await clearLog(env);
+  await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("ACC1")] });
+  await call(env, "POST", "/api/assignments/remove", OWNER, { user_email: X, account_names: ["acc1"] });
+  await call(env, "POST", "/v1/my-accounts/add", keys[X], { rows: [ROW("aCC1")] });
+  assert.deepEqual((await log(env)).map((r) => [r.action, r.account_name]),
+    [["add", "Acc1"], ["remove", "Acc1"], ["self_add", "Acc1"]]);
+});
+
+test("without migration 0013 every write path is a 5xx and writes nothing (apply 0013 before deploy)", async () => {
+  const { env, keys } = await seeded();
+  env.DB.raw.exec("DROP TABLE assignment_log");
+  const before = [await assignments(env), await watches(env)];
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    // 503 unavailable; self-add — свой давний 500 write failed
+    for (const [name, , run] of PATHS) assert.ok((await run(env, keys)).status >= 500, name);
+  } finally { console.error = orig; }
+  assert.deepEqual([await assignments(env), await watches(env)], before);
+});
+
 test("assign refused with 409 taken writes no log row", async () => {
   const { env, keys } = await company();
   await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("ACC1")] });
@@ -203,7 +234,7 @@ for (const [name, table, run, boomName] of PATHS) {
 // ── чтение ─────────────────────────────────────────────────────────────────
 
 // История: X и Y (байеры LEAD), Z (байер OTHER_LEAD), GONE (в списке LEAD, отключён), передача X → Z админом,
-// записи чужого списка о Z и о Y, LEAD убирает W из своего списка. 12 строк.
+// записи чужого списка о Z и о Y, у W аккаунт WACC, потом LEAD убирает W из своего списка. 13 строк.
 async function history() {
   const c = await company();
   const { env, keys } = c;
@@ -215,6 +246,7 @@ async function history() {
   await ok(call(env, "POST", "/api/assignments", OWNER, { user_email: Z, rows: [ROW("ZACC")] }));
   await ok(call(env, "POST", "/api/assignments", OWNER, { user_email: LEAD, rows: [ROW("LACC")] }));
   await ok(call(env, "POST", "/api/assignments", OWNER, { user_email: GONE, rows: [ROW("GACC")] }));
+  await ok(call(env, "POST", "/api/assignments", OWNER, { user_email: W, rows: [ROW("WACC")] }));
   await ok(call(env, "POST", "/api/assignments/transfer", keys[ADMIN], { account_name: "ACC2", from_email: X, to_email: Z }));
   await ok(call(env, "POST", `/api/watch?lead_email=${OTHER_LEAD}`, OWNER, { remove: [Z] }));
   await ok(call(env, "POST", `/api/watch?lead_email=${OTHER_LEAD}`, OWNER, { add: [Z] }));
@@ -233,7 +265,7 @@ test("admin and owner key read everything, newest first, with filters and limit"
   const { env, keys } = await history();
   const all = await read(env, OWNER);
   assert.equal(all.status, 200);
-  assert.equal(all.body.rows.length, 12);
+  assert.equal(all.body.rows.length, 13);
   assert.deepEqual(brief(all.body.rows).slice(0, 2), [["watch_remove", W, LEAD], ["watch_remove", Y, OTHER_LEAD]]);
   assert.ok(all.body.rows[0].id > all.body.rows[1].id && all.body.rows[0].at);
   assert.deepEqual((await read(env, keys[ADMIN])).body, all.body);
@@ -254,17 +286,23 @@ test("a lead reads only rows about himself and his current active buyers; others
   const { env, keys } = await history();
   const { status, body } = await read(env, keys[LEAD]);
   assert.equal(status, 200);
-  // нет ничего о Z (ни add ZACC, ни строк чужого списка о Z) и об отключённом GONE (add GACC)
+  // нет ничего о Z (ни add ZACC, ни строк чужого списка о Z), об отключённом GONE (add GACC)
+  // и о W, которого он убрал из списка (add WACC) — кроме строки о самом снятии из его списка
   assert.deepEqual(brief(body.rows), [
     ["watch_remove", W, LEAD],             // о его собственном списке (W уже не в нём)
-    ["watch_remove", Y, OTHER_LEAD],        // о его байере Y (в чужом списке)
-    ["watch_add", Y, OTHER_LEAD],
+    ["watch_remove", Y, null],              // о его байере Y в чужом списке: чей список — скрыто
+    ["watch_add", Y, null],
     ["transfer", null, "ACC2"],             // ОТ его байера X к чужому Z: почта Z скрыта
     ["add", LEAD, "LACC"],
     ["add", Y, "ACC3"], ["add", X, "ACC2"], ["add", X, "ACC1"],
   ]);
   const tr = body.rows.find((r) => r.action === "transfer");
   assert.deepEqual(tr.extra, { from_email: X });
+  // строки чужого списка о его байере Y: чужой тимлид (lead_email, actor_email) скрыт; 'owner' и админы видны
+  const yRows = body.rows.filter((r) => r.user_email === Y && r.action.startsWith("watch"));
+  assert.deepEqual(yRows.map((r) => [r.action, r.actor_email, r.lead_email]),
+    [["watch_remove", "owner", null], ["watch_add", null, null]]);
+  assert.equal(tr.actor_email, ADMIN);
   // OTHER_LEAD видит ту же передачу со стороны Z: from (X) скрыт
   const other = (await read(env, keys[OTHER_LEAD], "?account_name=ACC2")).body.rows;
   assert.deepEqual(other.map((r) => [r.action, r.user_email, r.extra]), [["transfer", Z, { from_email: null }]]);
@@ -272,14 +310,22 @@ test("a lead reads only rows about himself and his current active buyers; others
 
 test("a lead's explicit filter on someone outside his list is 403 not_on_your_list", async () => {
   const { env, keys } = await history();
-  for (const q of [`?user_email=${Z}`, `?user_email=${GONE}`, `?lead_email=${OTHER_LEAD}`]) {
+  for (const q of [`?user_email=${Z}`, `?user_email=${GONE}`, `?user_email=${W}`, `?lead_email=${OTHER_LEAD}`]) {
     assert.deepEqual(await read(env, keys[LEAD], q), { status: 403, body: { error: "not_on_your_list" } }, q);
   }
   assert.deepEqual(brief((await read(env, keys[LEAD], `?user_email=${Y}`)).body.rows),
-    [["watch_remove", Y, OTHER_LEAD], ["watch_add", Y, OTHER_LEAD], ["add", Y, "ACC3"]]);
+    [["watch_remove", Y, null], ["watch_add", Y, null], ["add", Y, "ACC3"]]);
   assert.equal((await read(env, keys[LEAD], `?lead_email=${LEAD}`)).body.rows.length, 1);
   // account_name чужого аккаунта — пусто, не 403 (тимлид не узнаёт, что аккаунт вообще есть)
   assert.deepEqual(await read(env, keys[LEAD], "?account_name=ZACC"), { status: 200, body: { rows: [] } });
+});
+
+test("a buyer on the lead's list who is no longer a buyer (made admin) is hidden from the lead", async () => {
+  const { env, keys } = await history();
+  await env.DB.prepare("UPDATE users SET role = 'admin' WHERE email = ?").bind(X).run();
+  const seen = brief((await read(env, keys[LEAD])).body.rows);
+  assert.ok(!seen.some((r) => r[1] === X), "no rows about X");
+  assert.deepEqual(await read(env, keys[LEAD], `?user_email=${X}`), { status: 403, body: { error: "not_on_your_list" } });
 });
 
 test("a buyer gets 403, no key 401, bad limit or email 400", async () => {

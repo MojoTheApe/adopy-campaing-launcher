@@ -16,9 +16,12 @@ export const LOG_MAX_LIMIT = 500;
 const INSERT = "INSERT INTO assignment_log (at, actor_email, action, user_email, account_name, lead_email, extra) ";
 
 // Строка журнала, если выполняется условие `where` (SQL без слова WHERE) с аргументами whereArgs.
+// Имя аккаунта — как оно уже записано у этого юзера (upsert его не меняет), иначе как в запросе.
 export function logIf(env, row, where, whereArgs = []) {
-  return env.DB.prepare(`${INSERT}SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${where}`).bind(
-    row.at, row.actor, row.action, row.user, row.account ?? null, row.lead ?? null,
+  return env.DB.prepare(`${INSERT}SELECT ?, ?, ?, ?, `
+    + "COALESCE((SELECT account_name FROM account_assignments WHERE user_email = ? AND account_name = ?), ?), ?, ? "
+    + `WHERE ${where}`).bind(
+    row.at, row.actor, row.action, row.user, row.user, row.account ?? null, row.account ?? null, row.lead ?? null,
     row.extra === undefined || row.extra === null ? null : JSON.stringify(row.extra), ...whereArgs);
 }
 
@@ -64,19 +67,31 @@ const norm = (v) => String(v ?? "").trim().toLowerCase();
 function shape(r) {
   let extra = null;
   if (r.extra !== null && r.extra !== undefined) {
-    try { extra = JSON.parse(r.extra); } catch (_) { extra = null; }
+    try { extra = JSON.parse(r.extra); } catch (err) {
+      console.error(`assignment-log row ${r.id}: bad extra: ${err?.message || err}`);
+    }
   }
   return { id: r.id, at: r.at, actor_email: r.actor_email, action: r.action, user_email: r.user_email,
     account_name: r.account_name, lead_email: r.lead_email, extra };
 }
 
-// Тимлиду не раскрываем, у кого аккаунт, если это не его байер (как now_at в transfer.js): чужая почта → null.
-function maskFor(row, seen) {
+// Тимлиду не раскрываем чужих людей (как now_at в transfer.js): почта не из его круга → null. Его круг — он сам,
+// его активные байеры, админы и 'owner'. Касается другой стороны передачи, того, кто сделал (actor_email),
+// и чужого тимлида в строках списков (lead_email).
+function maskFor(row, seen, admins) {
+  const known = (e) => seen.has(norm(e)) || admins.has(norm(e)) || e === "owner";
   if (row.action === "transfer") {
     if (!seen.has(norm(row.user_email))) row.user_email = null;
     if (row.extra && !seen.has(norm(row.extra.from_email))) row.extra = { ...row.extra, from_email: null };
   }
+  if (!known(row.actor_email)) row.actor_email = null;
+  if (row.lead_email !== null && !seen.has(norm(row.lead_email))) row.lead_email = null;
   return row;
+}
+
+async function adminEmails(env) {
+  const { results } = await env.DB.prepare("SELECT email FROM users WHERE role = 'admin'").all();
+  return new Set(results.map((r) => norm(r.email)));
 }
 
 export async function handleAssignmentLog(request, env, url) {
@@ -119,7 +134,9 @@ export async function handleAssignmentLog(request, env, url) {
       "SELECT id, at, actor_email, action, user_email, account_name, lead_email, extra FROM assignment_log "
       + (where.length ? `WHERE ${where.join(" AND ")} ` : "") + "ORDER BY id DESC LIMIT ?").bind(...args, limit).all();
     const rows = results.map(shape);
-    return json({ rows: seen ? rows.map((r) => maskFor(r, seen)) : rows });
+    if (!seen) return json({ rows });
+    const admins = await adminEmails(env);
+    return json({ rows: rows.map((r) => maskFor(r, seen, admins)) });
   } catch (err) {
     console.error(`assignment-log read by ${actor.by}: ${err?.message || err}`);
     return json({ error: "unavailable" }, 503);
