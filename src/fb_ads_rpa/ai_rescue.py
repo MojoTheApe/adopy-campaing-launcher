@@ -206,7 +206,7 @@ _ACCOUNT_TAIL_RE = re.compile(r"[^|]{0,60}?\s[-–—]\s*\d{3,}")
 #: Метка аккаунта в любом регистре: Facebook_9403A, FacebookDoc120, UL921, «Account 1234».
 _ACCOUNT_RE = re.compile(r"\b(?:facebook|fb|account|acct)[A-Za-z_\s-]{0,20}\d+[A-Za-z]?\b|\b[A-Z]{2,3}\d{3,}[A-Za-z]?\b", re.I)
 _PIXEL_RE = re.compile(r"\bpixel\s+\S+", re.I)
-#: «Evgeni's account», «Evgeni's page».
+#: «Example Buyer's account», «Example Buyer's page».
 _POSSESSIVE_RE = re.compile(r"\b[\w.-]+['’]s (?:account|profile|page|business)\b", re.I)
 #: Любой токен с цифрой: B96, Story14, Doc120, Investment_35_06.10, 06.10.
 _DIGIT_TOKEN_RE = re.compile(r"[A-Za-z0-9_.+\-]*\d[A-Za-z0-9_.+\-]*")

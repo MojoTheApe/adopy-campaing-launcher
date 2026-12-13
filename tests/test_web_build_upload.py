@@ -38,7 +38,7 @@ def _render_html(report: dict) -> str:
 def _minimal_report() -> dict:
     return {
         "date": "2026-06-08",
-        "my_cm": "Evgeni Sedin",
+        "my_cm": "Kai Kilo",
         "source_excel": "test.xlsx",
         "trend_days": 7,
         "total_combos": 1,

@@ -32,7 +32,7 @@ def test_kuwait_section_gets_accounts_when_sheet_uses_full_country_name() -> Non
                 "# Leads": 10,
                 "# FTDs": 1,
                 "$ Spend": 50.0,
-                "CM": "Evgeni Sedin",
+                "CM": "Kai Kilo",
                 "Ad Asset": "Amazon",
                 "$ Net": 0,
             },
@@ -44,7 +44,7 @@ def test_kuwait_section_gets_accounts_when_sheet_uses_full_country_name() -> Non
                 "# Leads": 5,
                 "# FTDs": 0,
                 "$ Spend": 40.0,
-                "CM": "Evgeni Sedin",
+                "CM": "Kai Kilo",
                 "Ad Asset": "Amazon",
                 "$ Net": 0,
             },
@@ -55,7 +55,7 @@ def test_kuwait_section_gets_accounts_when_sheet_uses_full_country_name() -> Non
 
     account_rows = [
         {
-            "cm": "Evgeni Sedin",
+            "cm": "Kai Kilo",
             "country_code": "Kuwait",
             "account_label": "FacebookKW1 KW",
             "alias": "FacebookKW1",
@@ -68,7 +68,7 @@ def test_kuwait_section_gets_accounts_when_sheet_uses_full_country_name() -> Non
             "is_ready": True,
         },
         {
-            "cm": "Evgeni Sedin",
+            "cm": "Kai Kilo",
             "country_code": "Kuwait",
             "account_label": "FacebookKW2 KW",
             "alias": "FacebookKW2",
@@ -85,7 +85,7 @@ def test_kuwait_section_gets_accounts_when_sheet_uses_full_country_name() -> Non
     report = build_morning_report(
         df=df,
         account_rows=account_rows,
-        my_cm="Evgeni Sedin",
+        my_cm="Kai Kilo",
         country_filter="Kuwait",
     )
 

@@ -10,9 +10,9 @@ import { PAGE_HTML } from "../src/ui.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
-const YOTAM = JSON.parse(readFileSync(new URL("./fixtures-yotam-h23.json", import.meta.url), "utf8"));
+const BUYER_EVENTS = JSON.parse(readFileSync(new URL("./fixtures-buyer-h23.json", import.meta.url), "utf8"));
 const OWNER = "owner_" + "k".repeat(30);
-const result = YOTAM.find((e) => e.type === "publish.result" && e.campaign.endsWith("_45_16.11"));
+const result = BUYER_EVENTS.find((e) => e.type === "publish.result" && e.campaign.endsWith("_45_16.11"));
 const MISMATCH = "readback mismatch: ad 1 (2421 2 - ES Pro Meli) main_file — expected '<digits>', got '<digits>'";
 
 function okWith(blocking, id = "w:1", campaign = "C_warn") {
@@ -50,7 +50,7 @@ test("live shows a yellow line for published with problems", async () => {
 test("summary and /today count published with problems", async () => {
   const env = await makeEnv([okWith([MISMATCH]), okWith([], "w:2", "C_clean")]);
   const { buyers } = await get(env, "/api/summary?day=2026-11-16&tz=120");
-  const y = buyers.find((b) => b.manager === "Yotam Balteriski");
+  const y = buyers.find((b) => b.manager === "Blake Bravo");
   assert.equal(y.ok, 2);
   assert.equal(y.issues, 1);
   const lines = await dayText(env, "2026-11-16", "Today");
