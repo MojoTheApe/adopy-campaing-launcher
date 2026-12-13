@@ -21,8 +21,8 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def test_a_new_manager_starts_with_their_own_countries_at_ten():
-    """30.09 установка «от имени Дана» показала цели владельца (ACL-1452)."""
-    got = goals.for_cm("Dan", ["Chile", "Kuwait", "Atlantis"])
+    """30.09 установка «от имени Алекса» показала цели владельца (ACL-1452)."""
+    got = goals.for_cm("Alex", ["Chile", "Kuwait", "Atlantis"])
     assert [(g["country"], g["code"], g["market"], g["ftd"]) for g in got] == [
         ("Kuwait", "KW", "GCC", 10), ("Chile", "CL", "Latam", 10), ("Atlantis", "", "Other", 10)]
     assert all(g["cpa"] is None and g["cr"] is None and g["leads_per_day"] is None for g in got)
@@ -30,55 +30,55 @@ def test_a_new_manager_starts_with_their_own_countries_at_ten():
 
 
 def test_a_new_manager_without_countries_starts_empty():
-    assert goals.for_cm("Dan") == []
-    assert goals.for_cm("Dan", []) == []
+    assert goals.for_cm("Alex") == []
+    assert goals.for_cm("Alex", []) == []
 
 
 def test_nobody_inherits_the_owners_numbers():
-    got = goals.for_cm("Dan", ["Kuwait", "Mexico"])
+    got = goals.for_cm("Alex", ["Kuwait", "Mexico"])
     assert {g["ftd"] for g in got} == {10}
     assert not hasattr(goals, "DEFAULT_GOALS"), "чьи-то цели снова вшиты как старт"
 
 
 def test_stored_goals_are_returned_as_stored():
-    goals.save("Evgeni Sedin", [{"country": "Kuwait", "code": "KW", "market": "GCC", "ftd": 15, "cpa": 3000}])
-    got = goals.for_cm("Evgeni Sedin", ["Chile", "Mexico"])
+    goals.save("Kai Kilo", [{"country": "Kuwait", "code": "KW", "market": "GCC", "ftd": 15, "cpa": 3000}])
+    got = goals.for_cm("Kai Kilo", ["Chile", "Mexico"])
     assert [(g["country"], g["ftd"], g["cpa"]) for g in got] == [("Kuwait", 15, 3000.0)]
 
 
 def test_the_first_edit_keeps_the_starting_countries():
     """Человек видел свои страны по 10 — правка одной не стирает остальные."""
-    goals.upsert("Dan", {"country": "Chile", "ftd": 25}, ["Chile", "Peru"])
-    got = {g["country"]: g["ftd"] for g in goals.for_cm("Dan")}
+    goals.upsert("Alex", {"country": "Chile", "ftd": 25}, ["Chile", "Peru"])
+    got = {g["country"]: g["ftd"] for g in goals.for_cm("Alex")}
     assert got == {"Chile": 25, "Peru": 10}
 
 
 def test_each_manager_keeps_their_own():
-    goals.upsert("Evgeni", {"country": "Peru", "code": "PE", "market": "Latam", "ftd": 10})
+    goals.upsert("Kai", {"country": "Peru", "code": "PE", "market": "Latam", "ftd": 10})
 
-    assert [g["country"] for g in goals.for_cm("Evgeni")].count("Peru") == 1
-    assert goals.for_cm("Yotam") == [], "untouched, no countries known, nothing inherited"
+    assert [g["country"] for g in goals.for_cm("Kai")].count("Peru") == 1
+    assert goals.for_cm("Blake") == [], "untouched, no countries known, nothing inherited"
 
 
 def test_editing_a_country_replaces_it_rather_than_adding_a_second():
-    goals.upsert("Evgeni", {"country": "Kuwait", "code": "KW", "market": "GCC", "ftd": 25})
+    goals.upsert("Kai", {"country": "Kuwait", "code": "KW", "market": "GCC", "ftd": 25})
 
-    kuwait = [g for g in goals.for_cm("Evgeni") if g["country"] == "Kuwait"]
+    kuwait = [g for g in goals.for_cm("Kai") if g["country"] == "Kuwait"]
     assert len(kuwait) == 1
     assert kuwait[0]["ftd"] == 25
 
 
 def test_deleting_a_country_stops_the_target_and_nothing_else():
-    goals.delete("Evgeni", "Mexico", ["Chile", "Mexico"])
+    goals.delete("Kai", "Mexico", ["Chile", "Mexico"])
 
-    countries = [g["country"] for g in goals.for_cm("Evgeni")]
+    countries = [g["country"] for g in goals.for_cm("Kai")]
     assert "Mexico" not in countries
     assert "Chile" in countries
 
 
 def test_the_same_country_twice_is_refused_rather_than_stored():
     with pytest.raises(ValueError, match="listed twice"):
-        goals.save("Evgeni", [
+        goals.save("Kai", [
             {"country": "Chile", "ftd": 10},
             {"country": "chile", "ftd": 20},
         ])
@@ -86,11 +86,11 @@ def test_the_same_country_twice_is_refused_rather_than_stored():
 
 def test_a_goal_needs_a_country_and_numbers_that_are_numbers():
     with pytest.raises(ValueError, match="country is required"):
-        goals.upsert("Evgeni", {"country": "  ", "ftd": 5})
+        goals.upsert("Kai", {"country": "  ", "ftd": 5})
     with pytest.raises(ValueError, match="must be a number"):
-        goals.upsert("Evgeni", {"country": "Peru", "ftd": "many"})
+        goals.upsert("Kai", {"country": "Peru", "ftd": "many"})
     with pytest.raises(ValueError, match="cannot be negative"):
-        goals.upsert("Evgeni", {"country": "Peru", "ftd": -3})
+        goals.upsert("Kai", {"country": "Peru", "ftd": -3})
 
 
 def test_team_lead_is_an_agreement_and_says_so(monkeypatch):
@@ -109,13 +109,15 @@ def test_team_lead_is_an_agreement_and_says_so(monkeypatch):
 def test_the_panel_title_names_whose_goals_they_are():
     from pathlib import Path
     page = (Path(__file__).resolve().parent.parent / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
-    assert "Evgeni — Goals Progress" not in page, "имя владельца снова вписано в заголовок"
+    # ACL-3164: both titles are built from GOALS_WHO (the logged-in CM), never from a written-in name
+    assert "(GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'Goals Progress" in page
+    assert "(GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'My Goals</div>'" in page
     assert "{{ (gv.cm or '') | e | tojson }}" in page
 
 
 def test_the_persons_countries_come_from_their_numbers_and_their_map(monkeypatch):
     from src.web import account_links, app as web
-    monkeypatch.setenv("MY_CM_NAME", "Dan")
+    monkeypatch.setenv("MY_CM_NAME", "Alex")
     monkeypatch.setattr(account_links, "all_values", lambda kind: ["Peru", "Empty"])
     monkeypatch.setattr(account_links, "accounts_for", lambda kind, v: ["Acc"] if v == "Peru" else [])
     report = {"countries": [
@@ -150,7 +152,7 @@ def _js_title(cm):
 
 def test_the_rendered_title_names_the_manager_or_nobody():
     """Отрисованный заголовок, а не только исходник шаблона (ревью #453, п.4)."""
-    assert ">Dan — Goals Progress" in _js_title("Dan")
+    assert ">Alex — Goals Progress" in _js_title("Alex")
     assert ">Goals Progress · FTDs" in _js_title(""), "без имени — без тире и без чужого имени"
     tricky = _js_title('O"Neil</script><b>')
     assert 'O"Neil' not in tricky and "<b>" not in tricky, "имя вставлено без экранирования"
@@ -171,14 +173,14 @@ def test_the_panel_and_the_save_seed_from_the_same_countries(monkeypatch, tmp_pa
     """Панель за период и POST /goals берут одни и те же страны (ревью #453, п.1)."""
     from src.web import account_links, app as web
 
-    monkeypatch.setenv("MY_CM_NAME", "Dan")
+    monkeypatch.setenv("MY_CM_NAME", "Alex")
     monkeypatch.setattr(account_links, "all_values", lambda kind: [])
-    full = {"my_cm": "Dan", "countries": [
+    full = {"my_cm": "Alex", "countries": [
         {"country": "Chile", "my_totals": {"spend": 5.0}},
         {"country": "Mexico", "my_totals": {"spend": 5.0}},
         {"country": "Peru", "my_totals": {"leads": 2}},       # только в старых днях книги
     ]}
-    period = {"my_cm": "Dan", "countries": [
+    period = {"my_cm": "Alex", "countries": [
         {"country": "Chile", "my_totals": {"spend": 1.0}},
         {"country": "Mexico", "my_totals": {}},              # в этот день ничего
         {"country": "Peru", "my_totals": {}},
@@ -191,14 +193,14 @@ def test_the_panel_and_the_save_seed_from_the_same_countries(monkeypatch, tmp_pa
     shown = sorted(r["country"] for r in view["rows"])
     assert shown == ["Chile", "Mexico", "Peru"], "панель за период сузила стартовые страны"
 
-    r = _post_goals(web, {"cm": "Dan", "goal": {"country": "Chile", "ftd": 25}})
+    r = _post_goals(web, {"cm": "Alex", "goal": {"country": "Chile", "ftd": 25}})
     assert r.status_code == 200, r.body
-    saved = {g["country"]: g["ftd"] for g in goals.for_cm("Dan")}
+    saved = {g["country"]: g["ftd"] for g in goals.for_cm("Alex")}
     assert saved == {"Chile": 25, "Mexico": 10, "Peru": 10}, "сохранено не то, что было на экране"
-    assert calls == [{"my_cm": "Dan"}]
+    assert calls == [{"my_cm": "Alex"}]
 
     # цели уже свои — отчёт для стартового списка больше не собирается
-    _post_goals(web, {"cm": "Dan", "goal": {"country": "Peru", "ftd": 3}})
+    _post_goals(web, {"cm": "Alex", "goal": {"country": "Peru", "ftd": 3}})
     assert len(calls) == 1, "сохранение пересобирает книгу, хотя стартовый список не нужен"
 
 
@@ -210,42 +212,42 @@ def test_a_lead_editing_someone_else_does_not_give_them_this_machines_map(monkey
     monkeypatch.setattr(account_links, "all_values", lambda kind: ["Kuwait"])
     monkeypatch.setattr(account_links, "accounts_for", lambda kind, v: ["Acc"])
     lead_report = {"my_cm": "Lead", "countries": [{"country": "Chile", "my_totals": {"spend": 1.0}}]}
-    assert web._my_goal_countries(lead_report, "Dan") == [], "страны тимлида ушли в цели Дана"
-    dan_report = {"my_cm": "Dan", "countries": [{"country": "Peru", "my_totals": {"spend": 1.0}}]}
-    assert web._my_goal_countries(dan_report, "Dan") == ["Peru"]
+    assert web._my_goal_countries(lead_report, "Alex") == [], "страны тимлида ушли в цели Алекса"
+    alex_report = {"my_cm": "Alex", "countries": [{"country": "Peru", "my_totals": {"spend": 1.0}}]}
+    assert web._my_goal_countries(alex_report, "Alex") == ["Peru"]
     assert web._my_goal_countries(lead_report) == ["Chile", "Kuwait"]
 
 def test_asset_goals_survive_a_save():
-    got = goals.save("Dan", [{"country": "Peru", "cpa": 55, "assets": {"1121": {"cpa": "30"}, "": {"cpa": 1}, "x": {}}}])
+    got = goals.save("Alex", [{"country": "Peru", "cpa": 55, "assets": {"1121": {"cpa": "30"}, "": {"cpa": 1}, "x": {}}}])
     assert got[0]["assets"] == {"1121": {"cpa": 30.0, "cr": None}}
-    assert goals.for_cm("Dan")[0]["assets"] == {"1121": {"cpa": 30.0, "cr": None}}
-    assert "assets" not in goals.save("Dan", [{"country": "Peru", "cpa": 55}])[0]
+    assert goals.for_cm("Alex")[0]["assets"] == {"1121": {"cpa": 30.0, "cr": None}}
+    assert "assets" not in goals.save("Alex", [{"country": "Peru", "cpa": 55}])[0]
 
 
 def test_upsert_keeps_asset_goals_when_the_edit_has_none():
     """ACL-1816: правка CPA страны из формы не стирает цели по Ad Asset (ревью T1)."""
-    goals.save("Dan", [{"country": "Peru", "cpa": 55, "assets": {"1121": {"cpa": "30"}}}])
-    got = goals.upsert("Dan", {"country": "Peru", "cpa": 60})
+    goals.save("Alex", [{"country": "Peru", "cpa": 55, "assets": {"1121": {"cpa": "30"}}}])
+    got = goals.upsert("Alex", {"country": "Peru", "cpa": 60})
     assert got[0]["cpa"] == 60.0
     assert got[0]["assets"] == {"1121": {"cpa": 30.0, "cr": None}}
-    assert goals.for_cm("Dan")[0]["assets"] == {"1121": {"cpa": 30.0, "cr": None}}
+    assert goals.for_cm("Alex")[0]["assets"] == {"1121": {"cpa": 30.0, "cr": None}}
     # то же при `assets: None`; новые assets заменяют, пустой словарь очищает явно
-    assert goals.upsert("Dan", {"country": "Peru", "cpa": 61, "assets": None})[0]["assets"]
-    assert goals.upsert("Dan", {"country": "Peru", "assets": {"2": {"cpa": 9}}})[0]["assets"] == {
+    assert goals.upsert("Alex", {"country": "Peru", "cpa": 61, "assets": None})[0]["assets"]
+    assert goals.upsert("Alex", {"country": "Peru", "assets": {"2": {"cpa": 9}}})[0]["assets"] == {
         "2": {"cpa": 9.0, "cr": None}}
-    assert "assets" not in goals.upsert("Dan", {"country": "Peru", "assets": {}})[0]
+    assert "assets" not in goals.upsert("Alex", {"country": "Peru", "assets": {}})[0]
 
 
 def test_upsert_of_a_new_country_does_not_invent_assets():
-    goals.save("Dan", [{"country": "Peru", "cpa": 55, "assets": {"1121": {"cpa": 30}}}])
-    got = {g["country"]: g for g in goals.upsert("Dan", {"country": "Chile", "cpa": 40})}
+    goals.save("Alex", [{"country": "Peru", "cpa": 55, "assets": {"1121": {"cpa": 30}}}])
+    got = {g["country"]: g for g in goals.upsert("Alex", {"country": "Chile", "cpa": 40})}
     assert "assets" not in got["Chile"] and got["Peru"]["assets"]
 
 
 # ── ACL-602: the lead sees everyone's goals, a buyer only their own ──────
 # Эндпоинты зовутся напрямую: TestClient в этой сборке несовместим с httpx.
 
-def _call(monkeypatch, fn, me="Dan", **kw):
+def _call(monkeypatch, fn, me="Alex", **kw):
     import asyncio, json
     from src.web import app as web
     monkeypatch.setenv("MY_CM_NAME", me)
@@ -255,10 +257,10 @@ def _call(monkeypatch, fn, me="Dan", **kw):
 
 
 def test_overview_lists_every_stored_manager():
-    goals.save("Dan", [{"country": "Chile", "ftd": 5}, {"country": "Peru", "ftd": 7}])
+    goals.save("Blake", [{"country": "Chile", "ftd": 5}, {"country": "Peru", "ftd": 7}])
     goals.save("Ana", [{"country": "Kuwait", "ftd": 3}])
     got = goals.overview()
-    assert [m["cm"] for m in got] == ["Ana", "Dan"]
+    assert [m["cm"] for m in got] == ["Ana", "Blake"]
     assert got[1]["countries"] == 2 and got[1]["ftd_total"] == 12
 
 

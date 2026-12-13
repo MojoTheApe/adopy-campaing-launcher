@@ -32,7 +32,7 @@ def _row(country, key, lqa="1"):
 
 def _rec(rid, country, key, status="succeeded", link=None, created="2026-12-12T08:00:00+00:00"):
     rec = {"request_id": rid, "status": status, "target_domain": "root.example", "country": country,
-           "country_key": key, "facebook_account": "Demo", "requester_id": "Dan Dicker", "jira_issue_key": "MAR-1",
+           "country_key": key, "facebook_account": "Demo", "requester_id": "Alex Alpha", "jira_issue_key": "MAR-1",
            "result_urls": ["https://root.example/" + key.lower()] if status == "succeeded" else [],
            "result_items": [], "created_at": created}
     if link:
@@ -58,7 +58,7 @@ class Page:
         if url == "http://acl.test/":
             return r.fulfill(content_type="text/html", body="<html></html>")
         if url.endswith("/api/buyers"):
-            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+            body = {"buyers": ["Alex Alpha"], "default": "Alex Alpha"}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
             sent = json.loads(r.request.post_data)
             self.posts.append(sent)
@@ -77,7 +77,7 @@ class Page:
                 {"error": "Keitaro already has a campaign or offer named «Campaign DE». Your existing link is kept.",
                  "name_taken": True}))
         elif "/api/keitaro/managers" in url:
-            body = {"managers": [{"id": "1005", "name": "Dan Dicker", "team": "Team"}], "logged_as": "1005",
+            body = {"managers": [{"id": "1005", "name": "Alex Alpha", "team": "Team"}], "logged_as": "1005",
                     "requester": "1005"}
         elif "/api/keitaro/domains" in url:
             body = {"domains": [{"id": 230, "name": "t.example"}]}
@@ -121,7 +121,7 @@ class Page:
     def open_generate(self, key):
         self.mark = self.list_reads
         self.block(key).get_by_role("button", name="Generate").click()
-        self.wait(key, "b.querySelector('[data-lqa-manager]').value === 'Dan Dicker'")
+        self.wait(key, "b.querySelector('[data-lqa-manager]').value === 'Alex Alpha'")
 
     def open_keitaro(self, key):
         self.mark = self.list_reads

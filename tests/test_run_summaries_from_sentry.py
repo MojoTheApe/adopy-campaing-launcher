@@ -17,13 +17,13 @@ sys.path.insert(0, str(ROOT))
 from scripts import run_summaries  # noqa: E402
 
 ROWS = [
-    {"timestamp": "2026-10-01T10:00:00+00:00", "machine": "Dan", "machine_id": "a1b2c3d4e5f6", "manager": "Dan", "result": "clean",
+    {"timestamp": "2026-10-01T10:00:00+00:00", "machine": "Alex", "machine_id": "a1b2c3d4e5f6", "manager": "Alex", "result": "clean",
      "release": "v99+1@aaa", "account": "FacebookDoc19", "campaign": "GT_a", "editor": "classic"},
-    {"timestamp": "2026-10-01T11:00:00+00:00", "machine": "Dan", "tags[machine_id]": "a1b2c3d4e5f6",
-     "manager": "Dan",
+    {"timestamp": "2026-10-01T11:00:00+00:00", "machine": "Alex", "tags[machine_id]": "a1b2c3d4e5f6",
+     "manager": "Alex",
      "result": "do-not-publish", "release": "v99+2@bbb", "account": "FacebookDoc19",
      "campaign": "GT_b", "editor": "single-screen"},
-    {"timestamp": "2026-10-01T09:00:00+00:00", "tags[machine]": "LAPTOP-UA006", "manager": "Yotam",
+    {"timestamp": "2026-10-01T09:00:00+00:00", "tags[machine]": "LAPTOP-UA006", "manager": "Blake",
      "result": "stopped", "release": "v99+1@aaa", "account": "Facebook_9943", "campaign": "CL_c",
      "editor": "unknown"},
 ]
@@ -41,12 +41,12 @@ def test_machines_are_listed_with_their_label_and_results(monkeypatch):
     seen: list = []
     digest = run_summaries.machines_from_sentry(period="24h", fetch=_fetch(seen))
     assert digest["events"] == 3
-    dan, other = digest["machines"]
-    assert dan["machine"] == "Dan" and dan["manager"] == "Dan" and dan["runs"] == 2
-    assert dan["machine_id"] == "a1b2c3d4e5f6"
-    assert dan["clean"] == 1 and dan["do-not-publish"] == 1
-    assert dan["release"] == "v99+2@bbb" and dan["last_campaign"] == "GT_b"
-    assert other["machine"] == "LAPTOP-UA006" and other["manager"] == "Yotam" and other["stopped"] == 1
+    alex, other = digest["machines"]
+    assert alex["machine"] == "Alex" and alex["manager"] == "Alex" and alex["runs"] == 2
+    assert alex["machine_id"] == "a1b2c3d4e5f6"
+    assert alex["clean"] == 1 and alex["do-not-publish"] == 1
+    assert alex["release"] == "v99+2@bbb" and alex["last_campaign"] == "GT_b"
+    assert other["machine"] == "LAPTOP-UA006" and other["manager"] == "Blake" and other["stopped"] == 1
     url, headers = seen[0]
     query = parse_qs(urlsplit(url).query)
     assert query["query"] == ["kind:run_summary"] and query["statsPeriod"] == ["24h"]
@@ -60,7 +60,7 @@ def test_the_script_prints_both_machines(monkeypatch):
     out = io.StringIO()
     assert run_summaries.main(["--from-sentry"], fetch=_fetch([]), out=out) == 0
     text = out.getvalue()
-    assert "Dan" in text and "LAPTOP-UA006" in text and "Yotam" in text
+    assert "Alex" in text and "LAPTOP-UA006" in text and "Blake" in text
 
 
 def test_no_token_is_a_skip_not_a_failure(monkeypatch):
@@ -73,16 +73,16 @@ def test_no_token_is_a_skip_not_a_failure(monkeypatch):
 def test_two_computers_of_one_manager_are_two_rows():
     """Ревью PR #450, MEDIUM: ярлык `machine` = имя менеджера; ключ — `machine_id`."""
     events = [
-        {"timestamp": "2026-10-01T10:00:00+00:00", "machine": "Dan", "machine_id": "aaaaaa111111",
-         "manager": "Dan", "result": "clean"},
-        {"timestamp": "2026-10-01T11:00:00+00:00", "machine": "Dan", "machine_id": "bbbbbb222222",
-         "manager": "Dan", "result": "stopped"},
+        {"timestamp": "2026-10-01T10:00:00+00:00", "machine": "Alex", "machine_id": "aaaaaa111111",
+         "manager": "Alex", "result": "clean"},
+        {"timestamp": "2026-10-01T11:00:00+00:00", "machine": "Alex", "machine_id": "bbbbbb222222",
+         "manager": "Alex", "result": "stopped"},
         # Ярлык переименовали — та же машина, та же строка, показан новый ярлык.
-        {"timestamp": "2026-10-01T12:00:00+00:00", "machine": "Dan (office)", "machine_id": "aaaaaa111111",
-         "manager": "Dan", "result": "warnings"},
+        {"timestamp": "2026-10-01T12:00:00+00:00", "machine": "Alex (office)", "machine_id": "aaaaaa111111",
+         "manager": "Alex", "result": "warnings"},
     ]
     rows = run_summaries.machines(events)
     assert [(r["machine_id"], r["machine"], r["runs"]) for r in rows] == [
-        ("aaaaaa111111", "Dan (office)", 2), ("bbbbbb222222", "Dan", 1)]
+        ("aaaaaa111111", "Alex (office)", 2), ("bbbbbb222222", "Alex", 1)]
     text = run_summaries.to_text({"period": "7d", "events": 3, "machines": rows})
     assert "aaaaaa111111" in text and "bbbbbb222222" in text

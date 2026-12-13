@@ -14,7 +14,7 @@ About 15 minutes. Windows: see
 
 ---
 
-## Step 0 — Ask Evgeni for these first
+## Step 0 — Ask your team lead for these first
 
 Same list as Windows. They are deliberately not in GitHub.
 
@@ -30,7 +30,7 @@ Get the token and the OAuth file through the password manager — never by chat 
 
 ## Step 1 — Run one file
 
-Ask Evgeni for **`Install ACL.command`** and run it from Terminal (the main way):
+Ask your team lead for **`Install ACL.command`** and run it from Terminal (the main way):
 
 ```bash
 bash "$HOME/Downloads/Install ACL.command"
@@ -146,7 +146,7 @@ Nothing updates on its own.
 | `python3: command not found` / too old | `brew install python@3.12`, open a new Terminal window |
 | Doctor: Multilogin profiles missing | Open each profile once in Multilogin for Mac. If its folder is not `~/mlx`, set `MLX_HOME` in `.env` |
 | Port 9090 is busy | Close the other ACL window (`lsof -nP -iTCP:9090 -sTCP:LISTEN` shows what holds it) |
-| Dashboard closes immediately | Run `.venv/bin/python serve.py` in `~/Documents/ACL`, send the last lines to Evgeni |
+| Dashboard closes immediately | Run `.venv/bin/python serve.py` in `~/Documents/ACL`, send the last lines to your team lead |
 
 ## Known limits (macOS)
 
@@ -154,5 +154,5 @@ Nothing updates on its own.
   (verified in the acceptance run). Window titles are read only on Windows, so the picker may
   show ids instead of names.
 - **Opening profiles on Mac** is verified only after the Mac acceptance run.
-- **Not verified on a real Mac yet.** The first install on a Mac is a test run: have Evgeni watching,
+- **Not verified on a real Mac yet.** The first install on a Mac is a test run: have your team lead watching,
   and send the whole Terminal output if anything fails.

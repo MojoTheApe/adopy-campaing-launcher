@@ -4,7 +4,7 @@ Environment variables (from .env):
     GSHEET_ACCOUNTS_ID      — Google Sheet ID from the spreadsheet URL
     GSHEET_ACCOUNTS_SHEET   — Tab name, or "auto_last" for the **rightmost** tab
                              (by `SheetProperties.index`, i.e. left-to-right order in the UI)
-    MY_CM_NAME              — Your CM name as it appears in column A (default: Evgeni Sedin)
+    MY_CM_NAME              — Your CM name as it appears in column A (default: empty = all CMs)
     GSHEET_OAUTH_CLIENT     — Optional override for the machine-local OAuth client JSON
     GSHEET_OAUTH_TOKEN      — Optional override for the machine-local saved OAuth token
     GOOGLE_CREDENTIALS_JSON — Path to service-account JSON (fallback if OAuth client not found)

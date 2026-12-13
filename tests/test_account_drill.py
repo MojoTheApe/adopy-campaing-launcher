@@ -26,7 +26,7 @@ def _frame(ftds: list[int]) -> pd.DataFrame:
         "# FTDs": ftds,
         "# Leads": [10] * n,
         "$ Spend": [100.0 + i for i in range(n)],
-        "CM": ["Evgeni"] * n,
+        "CM": ["Kai"] * n,
         "Ad Asset": ["asset"] * n,
         "Date": ["2026-09-05"] * n,
     })
@@ -45,7 +45,7 @@ def test_the_manager_comparison_still_asks_for_deposits():
     """Правило не отменено — оно осталось там, где и было верным."""
     rows = md.get_underlying_rows(
         _frame([0, 2, 0]), section="cm_comparison",
-        country="Colombia", cm="Evgeni",
+        country="Colombia", cm="Kai",
     )
     assert len(rows) == 1, "сравнение менеджеров перестало отбирать по депозитам"
 
