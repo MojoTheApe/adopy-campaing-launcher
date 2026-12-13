@@ -76,14 +76,14 @@ class LauncherTests(unittest.TestCase):
                 mock.patch.object(launcher, "_MUTEX_HANDLE", None), \
                 mock.patch.object(launcher, "_CONFIG_LOCK", None), \
                 mock.patch.object(launcher.local_dashboard, "find_own", return_value=None):
-            for person in ("anna", "dan"):
+            for person in ("lee", "alex"):
                 with mock.patch.object(launcher, "_local_acl_dir", return_value=Path(tmp) / person):
                     self.assertTrue(launcher._acquire_server_mutex(), person)
                     # Retain two real, separate OS file locks like two processes.
                     held.append(launcher._CONFIG_LOCK)
                     launcher._CONFIG_LOCK = None
                     launcher._MUTEX_HANDLE = None
-            with mock.patch.object(launcher, "_local_acl_dir", return_value=Path(tmp) / "anna"):
+            with mock.patch.object(launcher, "_local_acl_dir", return_value=Path(tmp) / "lee"):
                 self.assertFalse(launcher._acquire_server_mutex())
         self.assertIn(launcher.SERVER_MUTEX_NAME, existing)
         self.assertEqual(existing, {launcher.SERVER_MUTEX_NAME})

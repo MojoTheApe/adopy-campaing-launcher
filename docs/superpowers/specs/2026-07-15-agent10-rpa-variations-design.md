@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-15  
 **Status:** Draft (awaiting review)  
-**Owner:** Evgeni Sedin  
+**Owner:** product owner  
 **Approach:** Catalog + ranked strategy store (hybrid learning)  
 **Related:** `docs/agent10-fb-ads-rpa.md`, `src/fb_ads_rpa/` (flow v29)
 
