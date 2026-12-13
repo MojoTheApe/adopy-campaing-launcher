@@ -27,6 +27,12 @@ class TargetingError(RuntimeError):
     """Invalid input or a registry that cannot safely be read/written."""
 
 
+class TargetingLabelUnavailable(TargetingError):
+    """ACL-3048: the library was read fine, but this label is renamed, removed or not in the team copy.
+
+    Only this case may drop a set's detailed targeting with a note; an unreadable registry stays an error."""
+
+
 @dataclass
 class Target:
     name: str
@@ -313,10 +319,10 @@ def resolve_interests(name: str) -> str:
         data = _load_raw()
     renamed = {normalise_one(k): v for k, v in data["renamed"].items()}
     if normalise_one(name) in renamed:
-        raise TargetingError(f"The target “{name}” was renamed to “{renamed[normalise_one(name)]}”. Choose it in the builder.")
+        raise TargetingLabelUnavailable(f"The target “{name}” was renamed to “{renamed[normalise_one(name)]}”. Choose it in the builder.")
     if normalise_one(name) in {normalise_one(n) for n in data["deleted"]} or normalise_one(name) in data["hidden"]:
-        raise TargetingError(f"The target “{name}” was removed from the library. Restore it in Targeting or choose another target.")
+        raise TargetingLabelUnavailable(f"The target “{name}” was removed from the library. Restore it in Targeting or choose another target.")
     if team_library.configured():
-        raise TargetingError(f"The target “{name}” is not available in the team library copy. "
+        raise TargetingLabelUnavailable(f"The target “{name}” is not available in the team library copy. "
                              "Refresh Targeting and choose an available target before publishing.")
     return ""
