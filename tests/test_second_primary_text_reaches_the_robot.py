@@ -80,10 +80,10 @@ def enrich(monkeypatch, tmp_path):
                         lambda *a: SimpleNamespace(ad_account_id="act_test", page_id="page", profile_id="profile"))
 
     def lookup(name):
-        from src.analysis_agent.ad_text_registry import AdTextError
+        from src.analysis_agent.ad_text_registry import AdTextMissing
 
-        if name not in LIBRARY:
-            raise AdTextError(f"{name!r} is not in the ad text library")
+        if name not in LIBRARY:     # ACL-3048: the real lookup raises AdTextMissing for "no such entry"
+            raise AdTextMissing(f"{name!r} is not in the ad text library")
         return LIBRARY[name]
 
     monkeypatch.setattr(en, "lookup_ad_copy_by_title", lookup)
@@ -109,9 +109,12 @@ def test_enrich_takes_the_body_of_the_second_entry(enrich):
     assert not [e for e in d.errors if "text" in e.lower()], d.errors
 
 
-def test_an_unknown_second_entry_is_an_error_before_the_browser(enrich):
+def test_an_unknown_second_entry_is_skipped_with_a_warning(enrich):
+    # ACL-3048: was an error; a saved text 2 missing from the library is now skipped with a note.
     d = enrich(AdDraft(copy_name="Text6", copy2_name="Gone"))
-    assert any(e.startswith("Primary text 2 'Gone'") for e in d.errors), d.errors
+    assert not [e for e in d.errors if "Gone" in e], d.errors
+    assert d.ad_sets[0].ads[0].ad_body2 == ""
+    assert any("primary text 2 'Gone' is not in the text library" in w for w in d.warnings), d.warnings
 
 
 def test_an_empty_or_repeated_second_text_is_dropped_with_a_warning(enrich):
