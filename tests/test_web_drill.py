@@ -51,7 +51,7 @@ def _render_html(report: dict, fb_backend: str = "rpa") -> str:
 
 _MOCK_REPORT = {
     "date": "2026-06-08",
-    "my_cm": "Evgeni Sedin",
+    "my_cm": "Kai Kilo",
     "source_excel": "test.xlsx",
     "trend_days": 7,
     "total_combos": 1,
@@ -60,7 +60,7 @@ _MOCK_REPORT = {
             "country": "Mexico",
             "cm_comparison": [
                 {
-                    "cm": "Evgeni Sedin",
+                    "cm": "Kai Kilo",
                     "deposits": 1,
                     "leads": 10,
                     "spend": 50.0,
@@ -71,7 +71,7 @@ _MOCK_REPORT = {
                     "aggregate_key": {
                         "section": "cm_comparison",
                         "country": "Mexico",
-                        "cm": "Evgeni Sedin",
+                        "cm": "Kai Kilo",
                     },
                 }
             ],
@@ -267,13 +267,13 @@ def test_optimization_drill_aggregate_keys_match_each_country(
     sections = [
         build_country_section(
             enriched_df, combos, country, accounts_rows,
-            my_cm="Evgeni Sedin", trend_days=7,
+            my_cm="Kai Kilo", trend_days=7,
         )
         for country in countries
     ]
     report = {
         "date": "2026-06-08",
-        "my_cm": "Evgeni Sedin",
+        "my_cm": "Kai Kilo",
         "source_excel": "fixtures/synthetic.xlsx",
         "trend_days": 7,
         "total_combos": len(combos),
@@ -306,7 +306,7 @@ def test_optimization_drill_aggregate_keys_match_each_country(
 def test_open_section_renders_account_adset_ad_titles() -> None:
     report = {
                 "date": "2026-06-08",
-                "my_cm": "Evgeni Sedin",
+                "my_cm": "Kai Kilo",
                 "source_excel": "test.xlsx",
                 "trend_days": 7,
                 "total_combos": 1,
@@ -378,13 +378,13 @@ def test_web_targeting_table_renders_per_country(
     sections = [
         build_country_section(
             enriched_df, combos, country, [],
-            my_cm="Evgeni Sedin", trend_days=7,
+            my_cm="Kai Kilo", trend_days=7,
         )
         for country in countries
     ]
     report = {
                 "date": "2026-06-08",
-                "my_cm": "Evgeni Sedin",
+                "my_cm": "Kai Kilo",
                 "source_excel": "test.xlsx",
                 "trend_days": 7,
                 "total_combos": len(combos),

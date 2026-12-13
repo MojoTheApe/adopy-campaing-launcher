@@ -73,7 +73,7 @@ def sentry(monkeypatch):
 
     monkeypatch.setenv("ACL_SENTRY_DSN", "https://public@o1.ingest.example.invalid/1")
     monkeypatch.setenv("ACL_SENTRY_RUN_SUMMARY", "1")
-    monkeypatch.setenv("ACL_MACHINE_LABEL", "Dan")
+    monkeypatch.setenv("ACL_MACHINE_LABEL", "Alex")
     monkeypatch.setattr(acl_sentry, "_started", False)
     monkeypatch.setattr(acl_sentry, "_machine_tags", {})
     monkeypatch.setattr(sentry_sdk, "init", init_with_fake_transport)
@@ -133,7 +133,7 @@ def test_each_result_kind_is_one_grouped_event(sentry, stopped_at, failures, res
     assert event["release"] == "v99+0@abc1234"
     tags = event["tags"]
     assert tags["result"] == result and tags["editor"] == "classic"
-    assert tags["manager"] == "Dan" and tags["machine"] == "Dan"
+    assert tags["manager"] == "Alex" and tags["machine"] == "Alex"
     ctx = event["contexts"]["run_summary"]
     assert ctx["ads"] == 3 and ctx["attempts"] == 2
     assert 41 <= ctx["duration_s"] <= 60
@@ -195,11 +195,11 @@ def test_every_event_carries_the_manager_label(sentry, monkeypatch):
     acl_sentry.report_step_failure("ad_copy", "copy_fields_not_revealed", kind="blocking")
     acl_sentry.report_problem("the page froze")
     assert len(sentry.events) == 2
-    assert all(e["tags"]["manager"] == "Dan" for e in sentry.events)
+    assert all(e["tags"]["manager"] == "Alex" for e in sentry.events)
     # Имя, исправленное в настройках, едет без перезапуска.
-    monkeypatch.setenv("ACL_MACHINE_LABEL", "Yotam")
+    monkeypatch.setenv("ACL_MACHINE_LABEL", "Blake")
     acl_sentry.report_problem("again")
-    assert sentry.events[-1]["tags"]["manager"] == "Yotam"
+    assert sentry.events[-1]["tags"]["manager"] == "Blake"
 
 
 def test_the_label_falls_back_to_the_dashboard_name(sentry, monkeypatch):
@@ -218,7 +218,7 @@ def test_every_summary_from_a_job_thread_carries_the_machine(sentry, monkeypatch
     тег пропадал, и `run_summaries.machines()` складывал всё в «unknown»."""
     from src.fb_ads_rpa import telemetry_sync
 
-    monkeypatch.setattr(telemetry_sync, "machine_identity", lambda: ("Dan", "a1b2c3d4e5f6"))
+    monkeypatch.setattr(telemetry_sync, "machine_identity", lambda: ("Alex", "a1b2c3d4e5f6"))
     # `init` не зовём заранее: его зовёт первый итог из своего потока — как на
     # машине байера, где до первой кампании Sentry никто не поднимал.
 
@@ -241,13 +241,13 @@ def test_every_summary_from_a_job_thread_carries_the_machine(sentry, monkeypatch
     summaries = [e for e in sentry.events if (e.get("tags") or {}).get("kind") == "run_summary"]
     assert len(summaries) == 2, sentry.events
     for event in summaries:
-        assert event["tags"]["machine"] == "Dan"
+        assert event["tags"]["machine"] == "Alex"
         assert event["tags"]["machine_id"] == "a1b2c3d4e5f6"
-        assert event["tags"]["manager"] == "Dan"
+        assert event["tags"]["manager"] == "Alex"
 
 
 def test_a_tag_already_on_the_event_is_not_overridden(monkeypatch):
-    monkeypatch.setattr(acl_sentry, "_machine_tags", {"machine": "Dan", "machine_id": "a1b2c3"})
+    monkeypatch.setattr(acl_sentry, "_machine_tags", {"machine": "Alex", "machine_id": "a1b2c3"})
     event = {"tags": {"machine": "Other"}}
     acl_sentry._tag_machine(event)
     assert event["tags"] == {"machine": "Other", "machine_id": "a1b2c3"}
@@ -256,7 +256,7 @@ def test_a_tag_already_on_the_event_is_not_overridden(monkeypatch):
     assert ["machine", "Other"] in listed["tags"] and ["machine_id", "a1b2c3"] in listed["tags"]
     bare: dict = {}
     acl_sentry._tag_machine(bare)
-    assert bare["tags"] == {"machine": "Dan", "machine_id": "a1b2c3"}
+    assert bare["tags"] == {"machine": "Alex", "machine_id": "a1b2c3"}
 
 
 # ── выключатель и сеть ─────────────────────────────────────────────────────
