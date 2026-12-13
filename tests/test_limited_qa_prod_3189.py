@@ -10,6 +10,9 @@ import logging
 from pathlib import Path
 
 import pytest
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 import requests
 from fastapi.testclient import TestClient
 from requests.adapters import BaseAdapter
@@ -232,7 +235,7 @@ def test_config_repr_never_shows_the_token(monkeypatch):
 _DEV_GOLDEN_BODY = (
     b'{"request_id": "550e8400-e29b-41d4-a716-446655440000", "idempotency_key": '
     b'"acm-dev:550e8400-e29b-41d4-a716-446655440000", "source_urls": ["https://source.example/landing"], '
-    b'"target_domain": "domain.com", "country": "Mexico", "facebook_account": null, "requester_id": "dan.dicker"}')
+    b'"target_domain": "domain.com", "country": "Mexico", "facebook_account": null, "requester_id": "alex.alpha"}')
 _DEV_GOLDEN_HEADERS = {
     "User-Agent": requests.utils.default_user_agent(), "Accept-Encoding": "gzip, deflate",
     "Accept": "application/json", "Connection": "keep-alive", "Content-Type": "application/json",
@@ -697,7 +700,8 @@ def test_sidebar_renders_when_the_prod_list_is_broken(monkeypatch):
 
 def test_prod_rows_get_a_buyer_and_keitaro_manager_by_name(monkeypatch):
     """R6: a PROD requester_id in a non-name form still finds the Keitaro manager via the CM name."""
-    monkeypatch.setitem(keitaro.MANAGERS, "TMB", {"name": CM_B, "team": "Test"})
+    monkeypatch.setitem(keitaro.MANAGERS, "TMB", {"team": "Test"})
+    monkeypatch.setattr(keitaro, "_cm_names", lambda: {"TMB": CM_B})  # ACL-3164: names come from the map
     real_code_for = keitaro.code_for
     monkeypatch.setattr(keitaro, "code_for", lambda value: "TMB" if value == CM_B else real_code_for(value))
     row = {"request_id": RID, "requester_id": CM_B_ID, "requester_name": CM_B, "environment": "prod"}
@@ -781,7 +785,8 @@ def test_prod_refuses_a_token_a_header_cannot_carry(monkeypatch, token):
 
 def test_an_unsaved_keitaro_link_of_a_prod_row_finds_its_manager_by_name(monkeypatch):
     """R6: the owner of a link Keitaro made but this machine could not save comes from requester_name."""
-    monkeypatch.setitem(keitaro.MANAGERS, "TMB", {"name": CM_B, "team": "Test"})
+    monkeypatch.setitem(keitaro.MANAGERS, "TMB", {"team": "Test"})
+    monkeypatch.setattr(keitaro, "_cm_names", lambda: {"TMB": CM_B})  # ACL-3164: names come from the map
     real_code_for = keitaro.code_for
     monkeypatch.setattr(keitaro, "code_for", lambda value: "TMB" if value == CM_B else real_code_for(value))
     monkeypatch.setattr(keitaro, "manager", lambda who: {"id": "TMB", "name": CM_B, "team": "Test"}

@@ -7,6 +7,9 @@ from __future__ import annotations
 import threading
 
 import pytest
+
+# ACL-3164: the DEV Campaign Manager list comes from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 from fastapi.testclient import TestClient
 
 from src.web import app as web_app

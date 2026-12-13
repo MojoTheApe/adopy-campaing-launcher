@@ -17,7 +17,7 @@ const context = {
      return saveOk ? {ok:true, json:async()=>({ok:true,profile:{name},scope:library.connected ? 'team' : 'local'})}
                    : {ok:false, json:async()=>({ok:false,error:'GitHub is unreachable: timed out Nothing was saved.'})};
    }
-   return {ok:true,json:async()=>({ok:true,library,profiles:[{name,interests:'Finance',narrow:'Owners',added_by:'Anna',added_at:'2026-09-18'},
+   return {ok:true,json:async()=>({ok:true,library,profiles:[{name,interests:'Finance',narrow:'Owners',added_by:'Lee',added_at:'2026-09-18'},
      {name:'Alias',interests:'Finance',narrow:'Owners'}],duplicates:{names:[name],sets:[[name,'Alias']]},
      deleted:[{name:'Gone <i>',deleted_by:'Boris',deleted_at:'2026-09-18 09:00:00 UTC',item:{interests:'Travel'}}]})};
  }
@@ -30,7 +30,7 @@ const click = (id, attrs={}) => listeners.click({target:{id,getAttribute(k){retu
  assert(get('tg-list').innerHTML.includes('&lt;script&gt;'));
  assert(get('tg-list').innerHTML.includes('Same name twice:'));
  assert(get('tg-list').innerHTML.includes('Same set of interests:'));
- assert(get('tg-list').innerHTML.includes('Anna'), 'who added is not shown');
+ assert(get('tg-list').innerHTML.includes('Lee'), 'who added is not shown');
  assert(get('tg-status').textContent.includes('refreshed'), get('tg-status').textContent);
  assert(get('tg-deleted').innerHTML.includes('Boris'), 'who deleted is not shown');
  assert(!get('tg-deleted').innerHTML.includes('Gone <i>'), 'deleted name leaked raw');

@@ -29,7 +29,7 @@ def test_the_two_values_are_labelled():
 
 
 def test_the_manager_is_not_part_of_the_product_name():
-    """Под логотипом стояло «CM Evgeni Sedin» — положение зрителя, а не свойство
+    """Под логотипом стояло «CM Kai Kilo» — положение зрителя, а не свойство
     продукта. Осталось отдельным элементом сбоку."""
     h = _header()
     brand = h[h.index('class="head-meta"'): h.index("</dl>", h.index('class="brand-meta"'))]
@@ -94,7 +94,7 @@ def _render_header(**ctx):
 
     t = TPL.read_text(encoding="utf-8")
     frag = t[t.index("{%- set rel = installed_release or {} %}"): t.index("</header>") + 9]
-    base = {"report": {"date": "2026-10-10", "source_excel": "x.xlsx", "my_cm": "Evgeni"},
+    base = {"report": {"date": "2026-10-10", "source_excel": "x.xlsx", "my_cm": "Kai"},
             "installed_release": {"short": "abc123"}, "built_at": "2026-10-10 20:29:11"}
     base.update(ctx)
     return templates.env.from_string(frag).render(**base)

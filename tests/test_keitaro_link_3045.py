@@ -15,6 +15,10 @@ from src.keitaro import client as keitaro  # noqa: E402
 from src.web import account_landings  # noqa: E402
 from src.web import app as web_app  # noqa: E402
 from src.web import limited_qa  # noqa: E402
+from tests.conftest import GENERIC_CM_NAMES, write_cm_map  # noqa: E402
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 
 RID = str(uuid.uuid4())
 LINK = {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "AbCd1234",
@@ -24,6 +28,7 @@ LINK = {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "AbCd1234",
 @pytest.fixture
 def config(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    write_cm_map(GENERIC_CM_NAMES)  # ACL-3164: the map lives in the per-test config folder
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "dev")
     monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", "https://n8n.maragents.cloud/webhook/acm-dev-0123456789abcdef")
     monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", "t" * 48)
@@ -32,14 +37,14 @@ def config(monkeypatch, tmp_path):
 def _record(**changes):
     row = {"request_id": RID, "status": "succeeded", "result_urls": ["https://domain.com/a", "https://domain.com/b"],
            "target_domain": "domain.com", "country": "Chile", "facebook_account": "Doc533",
-           "requester_id": "Dan Dicker", "created_at": "2026-12-02T10:00:00+00:00"}
+           "requester_id": "Alex Alpha", "created_at": "2026-12-02T10:00:00+00:00"}
     row.update(changes)
     return limited_qa.save_request(row)
 
 
 def test_stats_cm_names_resolve_to_the_keitaro_manager_code():
-    assert keitaro.manager("Dan Dicker")["id"] == "1005"
-    assert keitaro.manager("yotam balteriski")["id"] == "1107"  # написание из книги статистики
+    assert keitaro.manager("Alex Alpha")["id"] == "1005"
+    assert keitaro.manager("blake bravo")["id"] == "1107"  # написание из книги статистики
     assert keitaro.manager("1005")["id"] == "1005"
     with pytest.raises(keitaro.ValidationError, match="no Keitaro setup"):
         keitaro.manager("Somebody Else")
@@ -95,7 +100,7 @@ def test_endpoints_report_errors_and_stay_closed_outside_dev(config, monkeypatch
     monkeypatch.delenv(keitaro.URL_ENV, raising=False)
     monkeypatch.delenv(keitaro.KEY_ENV, raising=False)
     client = TestClient(web_app.app, base_url="http://127.0.0.1")
-    assert client.get("/api/keitaro/domains", params={"requester_id": "Dan Dicker"}).status_code == 503
+    assert client.get("/api/keitaro/domains", params={"requester_id": "Alex Alpha"}).status_code == 503
     monkeypatch.setattr(keitaro, "create_tracking_link", lambda *a: dict(LINK))
     _record()
     url = f"/api/limited-qa/requests/{RID}/tracking-link"
@@ -126,14 +131,14 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
     sync_api = pytest.importorskip("playwright.sync_api")
     sent, linked = [], []
     record = {"request_id": RID, "status": "running", "target_domain": "root.example", "country": "Chile", "country_key": "CL",
-              "facebook_account": "Demo", "requester_id": "Dan Dicker", "result_urls": []}
+              "facebook_account": "Demo", "requester_id": "Alex Alpha", "result_urls": []}
     state = {"rows": []}
 
     def route(r):
         url, method = r.request.url, r.request.method
         body = {}
         if url.endswith("/api/buyers"):
-            body = {"buyers": ["Dan Dicker", "Udi Levin"], "default": "Dan Dicker"}
+            body = {"buyers": ["Alex Alpha", "Casey Charlie"], "default": "Alex Alpha"}
         elif url.endswith("/api/keitaro/tracking-link"):  # ACL-3177: the standalone Keitaro link
             linked.append(json.loads(r.request.post_data))
             body = {**LINK, "name": "Campaign name", "existing": False, "note": ""}
@@ -172,12 +177,12 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         assert page.get_by_role("button", name="Keitaro link").is_enabled()
         page.get_by_role("button", name="Generate").click()
         page.wait_for_function("document.querySelector('[data-lqa-urls]').value === 'https://lp.example/a'")
-        page.wait_for_function("document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'")
+        page.wait_for_function("document.querySelector('[data-lqa-manager]').value === 'Alex Alpha'")
         assert page.locator("[data-lqa-domain]").input_value() == "root.example"
         page.click("[data-lqa-go]")
         page.wait_for_function("document.querySelector('[data-lqa-msg]').textContent === 'Request sent.'")
         assert sent == [{"source_urls": ["https://lp.example/a"], "target_domain": "root.example",
-                         "country": "Chile", "facebook_account": "Demo", "requester_id": "Dan Dicker"}]
+                         "country": "Chile", "facebook_account": "Demo", "requester_id": "Alex Alpha"}]
         # reopening reads the status by id: the landings are ready and go to the Keitaro link block
         page.click("[data-lqa-close]")
         page.get_by_role("button", name="Generate").click()
@@ -192,7 +197,7 @@ def test_generate_panel_sends_the_request_and_creates_the_tracking_link():
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         # the managers list failed here (no route): the record's requester is the fallback (ACL-3111 B4)
         assert linked == [{"account": "Demo", "country": "Chile", "landing_urls": ["https://root.example/a"],
-                           "brand": "Ecopetrol", "domain_id": "230", "requester_id": "Dan Dicker",
+                           "brand": "Ecopetrol", "domain_id": "230", "requester_id": "Alex Alpha",
                            "source": "generated", "request_id": RID}]
         assert not errors, errors
         browser.close()
@@ -203,7 +208,7 @@ def test_generate_panel_smooth_path_acl3073():
     sync_api = pytest.importorskip("playwright.sync_api")
     old, new = str(uuid.uuid4()), str(uuid.uuid4())
     base = {"target_domain": "root.example", "country": "Chile", "country_key": "CL", "facebook_account": "Demo",
-            "requester_id": "Dan Dicker", "result_items": []}
+            "requester_id": "Alex Alpha", "result_items": []}
     done = {**base, "request_id": old, "status": "succeeded", "jira_issue_key": "MAR-1",
             "result_urls": ["https://root.example/a"], "created_at": "2026-12-06T07:57:00+00:00"}
     failed = {**base, "request_id": new, "status": "failed", "jira_issue_key": "MAR-2",
@@ -214,7 +219,7 @@ def test_generate_panel_smooth_path_acl3073():
         url, method = r.request.url, r.request.method
         body = {}
         if url.endswith("/api/buyers"):
-            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+            body = {"buyers": ["Alex Alpha"], "default": "Alex Alpha"}
         elif url.endswith("/api/keitaro/tracking-link"):  # ACL-3177
             state["linked"].append(json.loads(r.request.post_data))
             body = {**LINK, "name": "Campaign name", "existing": False, "note": ""}
@@ -277,7 +282,7 @@ def test_generate_panel_smooth_path_acl3073():
 def test_generate_button_waits_while_the_account_request_runs_acl3073():
     sync_api = pytest.importorskip("playwright.sync_api")
     running = {"request_id": RID, "status": "running", "target_domain": "root.example", "country": "Chile", "country_key": "CL",
-               "facebook_account": "Demo", "requester_id": "Dan Dicker", "result_urls": [],
+               "facebook_account": "Demo", "requester_id": "Alex Alpha", "result_urls": [],
                "created_at": "2026-12-06T08:00:00+00:00"}
     state = {"status": "running", "posts": 0}
 
@@ -285,7 +290,7 @@ def test_generate_button_waits_while_the_account_request_runs_acl3073():
         url, method = r.request.url, r.request.method
         body = {}
         if url.endswith("/api/buyers"):
-            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+            body = {"buyers": ["Alex Alpha"], "default": "Alex Alpha"}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
             state["posts"] += 1
             body = running
@@ -331,7 +336,7 @@ def test_already_sent_keeps_the_panel_on_the_original_acl3073():
     sync_api = pytest.importorskip("playwright.sync_api")
     orig, newer = str(uuid.uuid4()), str(uuid.uuid4())
     base = {"target_domain": "root.example", "country": "Chile", "country_key": "CL", "facebook_account": "Demo",
-            "requester_id": "Dan Dicker", "result_items": [], "result_urls": []}
+            "requester_id": "Alex Alpha", "result_items": [], "result_urls": []}
     original = {**base, "request_id": orig, "status": "running", "jira_issue_key": "MAR-1",
                 "created_at": "2026-12-06T07:57:00+00:00"}
     failed = {**base, "request_id": newer, "status": "failed", "jira_issue_key": "MAR-2",
@@ -342,7 +347,7 @@ def test_already_sent_keeps_the_panel_on_the_original_acl3073():
         url, method = r.request.url, r.request.method
         body = {}
         if url.endswith("/api/buyers"):
-            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+            body = {"buyers": ["Alex Alpha"], "default": "Alex Alpha"}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
             body = {**original, "duplicate_of_existing": True}
         elif url.endswith("/api/limited-qa/requests"):
@@ -410,7 +415,7 @@ def test_newer_running_request_keeps_the_button_waiting_and_failures_are_shown_a
     sync_api = pytest.importorskip("playwright.sync_api")
     orig, newer = str(uuid.uuid4()), str(uuid.uuid4())
     base = {"target_domain": "root.example", "country": "Chile", "country_key": "CL", "facebook_account": "Demo",
-            "requester_id": "Dan Dicker", "result_items": [], "result_urls": []}
+            "requester_id": "Alex Alpha", "result_items": [], "result_urls": []}
     original = {**base, "request_id": orig, "status": "unknown", "jira_issue_key": "MAR-1",
                 "created_at": "2026-12-06T07:57:00+00:00"}
     running = {**base, "request_id": newer, "status": "running", "jira_issue_key": "MAR-2",
@@ -422,7 +427,7 @@ def test_newer_running_request_keeps_the_button_waiting_and_failures_are_shown_a
         url, method = r.request.url, r.request.method
         body, status = {}, 200
         if url.endswith("/api/buyers"):
-            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+            body = {"buyers": ["Alex Alpha"], "default": "Alex Alpha"}
         elif url.endswith("/api/limited-qa/requests") and method == "POST":
             state["posted"] = True
             body = {**original, "duplicate_of_existing": True, "resend_error": "The automation is not reachable."}
@@ -501,7 +506,7 @@ def _run(rid=RID, account="Demo", **changes):
     # ACL-3225 review T1 (§7a.1): the server sends country_key with every row and the template always sets
     # the block's key, so the fakes do both (an empty key is the no-key path production never takes).
     row = {"request_id": rid, "status": "running", "target_domain": "root.example", "country": "Chile",
-           "country_key": "CL", "facebook_account": account, "requester_id": "Dan Dicker", "result_urls": [], "result_items": [],
+           "country_key": "CL", "facebook_account": account, "requester_id": "Alex Alpha", "result_urls": [], "result_items": [],
            "created_at": _at(-47), "sent_at": _at(-45), "jira_issue_key": "MAR-1",
            "jira_issue_url": "https://mar.example/browse/MAR-1", "jira_status": "In Progress",
            "dispatch_state": "dispatched", "estimate": EST}
@@ -529,7 +534,7 @@ class Panel:
         url, method = r.request.url, r.request.method
         body = {}
         if url.endswith("/api/buyers"):
-            body = {"buyers": ["Dan Dicker"], "default": "Dan Dicker"}
+            body = {"buyers": ["Alex Alpha"], "default": "Alex Alpha"}
         elif url.endswith("/api/keitaro/tracking-link"):  # ACL-3177
             body = {**LINK, "name": "Campaign name", "existing": False, "note": ""}
         elif url.endswith("/tracking-link"):
@@ -869,7 +874,7 @@ def test_send_answer_is_not_overwritten_by_an_older_refresh_acl3081():
     with sync_api.sync_playwright() as pw:
         browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
         page.get_by_role("button", name="Generate").click()
-        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'"
+        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Alex Alpha'"
                       " && document.querySelector('[data-lqa-urls]').value !== ''")
         assert len(fake.held_lists) == 1
         fake.rows = [new, old]
@@ -979,7 +984,7 @@ def test_finished_duplicate_answer_is_not_undone_by_a_late_list_acl3081():
     with sync_api.sync_playwright() as pw:
         browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
         page.get_by_role("button", name="Generate").click()
-        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Dan Dicker'"
+        _settle(page, "document.querySelector('[data-lqa-manager]').value === 'Alex Alpha'"
                       " && document.querySelector('[data-lqa-urls]').value !== ''")
         _until(page, lambda: len(fake.held_lists) == 1)
         page.click("[data-lqa-go]")

@@ -6,6 +6,8 @@ import json
 import socket
 import uuid
 
+from pathlib import Path
+
 import pytest
 import requests
 from fastapi.testclient import TestClient
@@ -13,16 +15,18 @@ from fastapi.testclient import TestClient
 from src.keitaro import client as keitaro
 from src.web import app as web_app
 from src.web import limited_qa
+from tests.conftest import GENERIC_CM_NAMES
 
 RID = str(uuid.uuid4())
 LINK = {"offer_id": 1, "offer_ids": [1], "campaign_id": 2, "alias": "AbCd1234",
         "tracking_url": "https://t.example/AbCd1234"}
-# A requester n8n knows but Keitaro does not (like 1106), without writing the name here.
-# ACL-3162: the BI map is no longer in the repo; the name comes from the Limited QA table.
-_KEITARO_NAMES = {m["name"] for m in keitaro.MANAGERS.values()}
-NAME_1106 = [name for name in limited_qa.REQUESTER_IDS if name not in _KEITARO_NAMES][1]
-BACKEND_1106 = limited_qa.REQUESTER_IDS[NAME_1106]
-BACKEND_1005 = limited_qa.REQUESTER_IDS[keitaro.MANAGERS["1005"]["name"]]
+# A requester n8n knows but Keitaro does not (like 1106). ACL-3164: names come from the generic BI map
+# of tests/conftest.py, and the DEV values are derived from it ("First Last" -> "first.last").
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
+assert "1106" not in keitaro.MANAGERS
+NAME_1106 = GENERIC_CM_NAMES["1106"]
+BACKEND_1106 = ".".join(NAME_1106.split()).lower()
+BACKEND_1005 = ".".join(GENERIC_CM_NAMES["1005"].split()).lower()
 
 
 @pytest.fixture(autouse=True)
@@ -104,7 +108,7 @@ def test_managers_lists_table_without_1106_sorted():
 
 
 def test_code_for_accepts_code_name_backend_id_and_returns_empty_for_unknown():
-    name = keitaro.MANAGERS["1005"]["name"]
+    name = GENERIC_CM_NAMES["1005"]
     assert keitaro.code_for("1005") == "1005"
     assert keitaro.code_for(name) == "1005"
     assert keitaro.code_for(BACKEND_1005) == "1005"
@@ -123,7 +127,7 @@ def test_tracking_link_uses_chosen_requester_not_record(config, calls):
     assert made[0][2] == done["keitaro"]["name"]
     assert done["keitaro"]["name"].startswith(f"Facebook_{initials}_LATAM - Global - FacebookDoc533")
     assert done["keitaro"]["requester_id"] == "1101"
-    assert done["keitaro"]["manager"] == keitaro.MANAGERS["1101"]["name"]
+    assert done["keitaro"]["manager"] == GENERIC_CM_NAMES["1101"]
     assert done["requester_id"] == BACKEND_1005  # the n8n/Jira requester is never rewritten
     assert limited_qa.get_request(RID)["requester_id"] == BACKEND_1005
     assert raw == []
@@ -137,7 +141,7 @@ def test_tracking_link_without_requester_uses_record(config, calls):
         _record(request_id=rid, result_urls=[f"https://domain.example/{rid}"])
         done = limited_qa.create_tracking_link(rid, "Ecopetrol", "230", who)
         assert done["keitaro"]["requester_id"] == "1005"
-        assert done["keitaro"]["manager"] == keitaro.MANAGERS["1005"]["name"]
+        assert done["keitaro"]["manager"] == GENERIC_CM_NAMES["1005"]
     assert [m[0] for m in made] == ["1005", "1005"]
 
 
@@ -178,16 +182,33 @@ def test_unsaved_link_of_other_manager_is_refused(config, calls):
     made, _raw = calls
     _record()
     limited_qa._KEITARO_UNSAVED[RID] = {**LINK, "name": "Unsaved", "requester_id": "1005",
-                                        "manager": keitaro.MANAGERS["1005"]["name"]}
+                                        "manager": GENERIC_CM_NAMES["1005"]}
     url = f"/api/limited-qa/requests/{RID}/tracking-link"
     reply = _client().post(url, json={"brand": "Ecopetrol", "domain_id": 230, "requester_id": "1101"})
     assert reply.status_code == 400
-    assert keitaro.MANAGERS["1005"]["name"] in reply.json()["error"]
+    assert GENERIC_CM_NAMES["1005"] in reply.json()["error"]
     assert "already created" in reply.json()["error"]
     assert made == [] and not limited_qa.get_request(RID).get("keitaro")
     saved = _client().post(url, json={"brand": "Ecopetrol", "domain_id": 230, "requester_id": "1005"})
     assert saved.status_code == 200 and saved.json()["keitaro"]["name"] == "Unsaved"
     assert made == [] and RID not in limited_qa._KEITARO_UNSAVED
+
+
+@pytest.mark.parametrize("with_map", [True, False])
+def test_unsaved_link_of_another_manager_without_a_stored_name_is_named_from_the_map(config, calls, with_map):
+    """Review T1 (§7a.3): with no stored ``manager`` the message names the map name, else the code."""
+    from config import paths
+
+    made, _raw = calls
+    _record()
+    if not with_map:
+        Path(paths.get_bi_cm_map_path()).unlink()
+    limited_qa._KEITARO_UNSAVED[RID] = {**LINK, "name": "Unsaved", "requester_id": "1005"}
+    with pytest.raises(keitaro.ValidationError, match="already created") as raised:
+        limited_qa.create_tracking_link(RID, "Ecopetrol", "230", "1101")
+    expected = GENERIC_CM_NAMES["1005"] if with_map else "1005"
+    assert f"for {expected}. Choose {expected} to save it." in str(raised.value)
+    assert made == []
 
 
 def test_unsaved_link_without_requester_belongs_to_the_record(config, calls):
@@ -216,7 +237,7 @@ def test_failed_save_keeps_the_manager_on_the_unsaved_link(config, calls, monkey
     with pytest.raises(keitaro.KeitaroError, match="could not be saved"):
         limited_qa.create_tracking_link(RID, "Ecopetrol", "230", "1101")
     entry = limited_qa._KEITARO_UNSAVED[RID]
-    assert entry["requester_id"] == "1101" and entry["manager"] == keitaro.MANAGERS["1101"]["name"]
+    assert entry["requester_id"] == "1101" and entry["manager"] == GENERIC_CM_NAMES["1101"]
     monkeypatch.setattr(limited_qa, "save_request", real)
     with pytest.raises(keitaro.ValidationError, match="already created"):
         limited_qa.create_tracking_link(RID, "Ecopetrol", "230", "1005")
@@ -232,7 +253,7 @@ def test_managers_route_is_local_and_returns_logged_as_and_requester(monkeypatch
     monkeypatch.delenv(keitaro.KEY_ENV, raising=False)
     monkeypatch.setattr(limited_qa, "load_config", lambda: (_ for _ in ()).throw(AssertionError("no LQA config")))
     import src.web.buyer as buyer
-    monkeypatch.setattr(buyer, "get_selected_cm", lambda: keitaro.MANAGERS["1101"]["name"])
+    monkeypatch.setattr(buyer, "get_selected_cm", lambda: GENERIC_CM_NAMES["1101"])
     client = _client()
     body = client.get("/api/keitaro/managers", params={"requester_id": BACKEND_1005}).json()
     assert body["logged_as"] == "1101" and body["requester"] == "1005"
@@ -272,7 +293,7 @@ def test_tracking_link_route_passes_the_chosen_requester(config, calls):
     url = f"/api/limited-qa/requests/{RID}/tracking-link"
     reply = _client().post(url, json={"brand": "Ecopetrol", "domain_id": 230, "requester_id": "1101"})
     assert reply.status_code == 200
-    assert reply.json()["keitaro"]["manager"] == keitaro.MANAGERS["1101"]["name"]
+    assert reply.json()["keitaro"]["manager"] == GENERIC_CM_NAMES["1101"]
     assert reply.json()["keitaro"]["requester_id"] == "1101"
     assert [m[0] for m in made] == ["1101"]
 
@@ -291,7 +312,7 @@ def test_generate_with_1106_still_sends(monkeypatch, tmp_path):
         "/api/limited-qa/requests", json=submission(requester_id=NAME_1106))
     assert created.status_code == 202
     assert stub.submissions[0]["requester_id"] == BACKEND_1106
-    assert BACKEND_1106 in limited_qa.REQUESTER_IDS.values()
+    assert BACKEND_1106 in limited_qa.dev_requesters().values()
 
 
 def test_unsaved_link_without_any_known_manager_is_named_by_campaign(config, calls):

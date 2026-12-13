@@ -1,6 +1,6 @@
 # Morning Report — 2026-04-18
 
-- **CM:** Evgeni Sedin
+- **CM:** Kai Kilo
 - **Source:** `BI`
 - **Trend window:** 7 days
 - **Qualifying combos:** 4
@@ -12,12 +12,12 @@
 
 ## Country: Brazil
 
-### 1. Evgeni vs Team
+### 1. Kai Kilo vs Team
 
-| CM                 | Spend | Leads | Dep | CPL | CPA | CR   | ROI  |
-| ------------------ | ----- | ----- | --- | --- | --- | ---- | ---- |
-| Evgeni Sedin ← YOU | $65   | 130   | 2   | $1  | $33 | 1.5% | 1.46 |
-| Other CM           | $20   | 40    | 0   | $1  | —   | 0.0% | 0.00 |
+| CM             | Spend | Leads | Dep | CPL | CPA | CR   | ROI  |
+| -------------- | ----- | ----- | --- | --- | --- | ---- | ---- |
+| Kai Kilo ← YOU | $65   | 130   | 2   | $1  | $33 | 1.5% | 1.46 |
+| Other CM       | $20   | 40    | 0   | $1  | —   | 0.0% | 0.00 |
 
 | Asset (Offer) | Spend | Leads | Dep | CPL | CPA | CR   | ROI  |
 | ------------- | ----- | ----- | --- | --- | --- | ---- | ---- |
@@ -114,13 +114,13 @@ _Aligned with §2 Trend: **1** stable · **2** new trend + variations · **3** r
 
 ## Country: Mexico
 
-### 1. Evgeni vs Team
+### 1. Kai Kilo vs Team
 
-| CM                 | Spend | Leads | Dep | CPL | CPA | CR   | ROI  |
-| ------------------ | ----- | ----- | --- | --- | --- | ---- | ---- |
-| Evgeni Sedin ← YOU | $165  | 280   | 3   | $1  | $55 | 1.1% | 1.27 |
-| Other CM           | $250  | 500   | 3   | $1  | $84 | 0.6% | 0.92 |
-| nan                | $15   | 30    | 0   | $1  | —   | 0.0% | 0.00 |
+| CM             | Spend | Leads | Dep | CPL | CPA | CR   | ROI  |
+| -------------- | ----- | ----- | --- | --- | --- | ---- | ---- |
+| Kai Kilo ← YOU | $165  | 280   | 3   | $1  | $55 | 1.1% | 1.27 |
+| Other CM       | $250  | 500   | 3   | $1  | $84 | 0.6% | 0.92 |
+| nan            | $15   | 30    | 0   | $1  | —   | 0.0% | 0.00 |
 
 | Asset (Offer) | Spend | Leads | Dep | CPL | CPA | CR   | ROI  |
 | ------------- | ----- | ----- | --- | --- | --- | ---- | ---- |

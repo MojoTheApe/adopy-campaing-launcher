@@ -2,7 +2,7 @@
 
 **Date:** 2026-05-01
 **Status:** Draft for review
-**Owner:** Evgeni Sedin
+**Owner:** product owner
 
 ---
 
