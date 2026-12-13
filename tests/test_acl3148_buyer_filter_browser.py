@@ -9,6 +9,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 import requests
 from fastapi.testclient import TestClient
 

@@ -64,14 +64,14 @@ def _build_report_from_fixture(
     country_sections = [
         build_country_section(
             enriched_df, combos, c, accounts_rows,
-            my_cm="Evgeni Sedin", trend_days=7,
+            my_cm="Kai Kilo", trend_days=7,
         )
         for c in countries
     ]
     return {
         "date": "2026-04-18",  # frozen for snapshot stability
         "source_info": {"source": "BI"},
-        "my_cm": "Evgeni Sedin",
+        "my_cm": "Kai Kilo",
         "trend_days": 7,
         "countries": country_sections,
         "total_combos": len(combos),
@@ -101,7 +101,7 @@ def test_report_static_copy_is_english(
     report = _build_report_from_fixture(enriched_df, accounts_rows)
     md = render_morning_report_md(report)
 
-    assert "### 1. Evgeni vs Team" in md
+    assert "### 1. Kai Kilo vs Team" in md  # ACL-3164: the CM name, no fixed person
     assert "### 2. Trend (Recent Days)" in md
     assert "### 4. Creatives" in md
     assert "### 9. Optimization" in md

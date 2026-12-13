@@ -11,14 +11,19 @@ from fastapi.testclient import TestClient
 
 from src.web import app as web_app
 from src.web import limited_qa
+from tests.conftest import GENERIC_CM_NAMES
 
 
 DEV_URL = "https://n8n.maragents.cloud/webhook/acm-dev-0123456789abcdef"
 DEV_TOKEN = "t" * 48
 
 
-CM = "Dan Dicker"
-CM_ID = "dan.dicker"  # what the DEV backend accepts (ACL-3056)
+# ACL-3164: the DEV Campaign Manager list comes from the BI manager map; every test here has the
+# generic map of tests/conftest.py, so "Alex Alpha" is sent as "alex.alpha".
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
+
+CM = "Alex Alpha"
+CM_ID = "alex.alpha"  # what the DEV backend accepts (ACL-3056)
 KNOWN_CMS = [CM, "Other Manager"]
 _ALL_ENV = (
     "ACL_LIMITED_QA_ENV", "ACL_LIMITED_QA_INTAKE_URL", "ACL_LIMITED_QA_TOKEN",
@@ -245,14 +250,15 @@ def test_requester_is_required_and_must_be_a_known_cm():
         limited_qa.normalize_submission(submission(requester_id="  "), known_requesters=KNOWN_CMS)
     with pytest.raises(limited_qa.LimitedQaValidationError, match="from the list"):
         limited_qa.normalize_submission(submission(requester_id="Someone Else"), known_requesters=KNOWN_CMS)
-    value = limited_qa.normalize_submission(submission(requester_id=" Dan  Dicker "), known_requesters=KNOWN_CMS)
+    value = limited_qa.normalize_submission(submission(requester_id=" Alex  Alpha "), known_requesters=KNOWN_CMS)
     assert value["requester_id"] == CM_ID
     with pytest.raises(limited_qa.LimitedQaValidationError, match="not set up"):
         limited_qa.normalize_submission(submission(requester_id="Other Manager"), known_requesters=KNOWN_CMS)
 
 
-@pytest.mark.parametrize("name, value", sorted(limited_qa.REQUESTER_IDS.items()))
+@pytest.mark.parametrize("name, value", sorted((n, ".".join(n.split()).lower()) for n in GENERIC_CM_NAMES.values()))
 def test_every_manager_is_sent_as_the_backend_value(name, value):
+    """ACL-3164: the DEV value of every map name is ``first.last`` (the list is built from the BI map)."""
     assert limited_qa.normalize_submission(submission(requester_id=name))["requester_id"] == value
     assert limited_qa.normalize_submission(submission(requester_id=value))["requester_id"] == value
 
