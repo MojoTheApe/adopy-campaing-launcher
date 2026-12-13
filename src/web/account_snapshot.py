@@ -177,6 +177,29 @@ def _keep_numbers(row: dict, old: dict | None) -> dict:
     return row
 
 
+def _as_hub_item(it: dict, hub_names: list[str]) -> "dict | None":
+    """ACL-3062: the item under the name the hub knows. A joined account is one map row under its KLD_ name, the
+    hub may list it under its rule twin (`FacebookMKTOBFM…`); numbers are still read under the map row's names.
+    Two hub names equal to it by the rule — no guess: not sent, logged."""
+    from src.analysis_agent.account_names import rule_split
+    from src.meta_campaign_agent.ad_account_map import map_name_for
+
+    name = it["account"]
+    hub = map_name_for(hub_names, name)
+    if not hub:
+        hit = rule_split(name)
+        if hit and sum(1 for n in hub_names if rule_split(n) == hit) > 1:
+            log.warning("ACL-3062: account %s matches more than one hub account name; its snapshot was not sent",
+                        name)
+            return None
+        return it
+    if hub.casefold() == name.casefold():  # the same name: the map spelling is sent (ACL-3248)
+        return it
+    if not rule_split(hub) or rule_split(hub) != rule_split(name):
+        return it  # only the explicit name rule makes two names one account (not a shared first word)
+    return {**it, "account": hub, "alias": it.get("alias") or name}
+
+
 def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict:
     """Отправить изменённые строки. Синхронно; из сборки Home зовётся через schedule()."""
     key = ua.load_key()
@@ -192,7 +215,9 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
     known = {n.casefold() for n in synced["names"]} - {n.casefold() for n in synced["sync_hidden"]}
     skip = set(state["skip"]) | {k for k, v in state["inactive"].items() if v == etag}
     rows = []
-    for r in build_rows([i for i in items if i["account"].casefold() in known], df, today):
+    hub_names = [n for n in synced["names"] if n.casefold() in known]
+    for r in build_rows([i for i in (_as_hub_item(i, hub_names) for i in items) if i is not None
+                         and i["account"].casefold() in known], df, today):
         k = _key(r["account_name"], r["day"])
         r = _keep_numbers(r, state["sent"].get(k))
         if k not in skip and state["sent"].get(k) != r:
