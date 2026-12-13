@@ -5705,6 +5705,46 @@ async def api_user_accounts_sync() -> JSONResponse:
     return JSONResponse(await asyncio.to_thread(user_accounts.sync))
 
 
+# ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user
+# key from the secret store; the key never reaches the page. A buyer gets 403 on every route.
+@app.get("/api/my-buyers/state")
+async def api_my_buyers_state() -> JSONResponse:
+    from src.web import my_buyers
+
+    status, data = await asyncio.to_thread(my_buyers.read_state)
+    return JSONResponse(data, status_code=status)
+
+
+async def _my_buyers_body(request: Request) -> "dict | None":
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - not JSON
+        return None
+    return body if isinstance(body, dict) else None
+
+
+@app.post("/api/my-buyers/watch")
+async def api_my_buyers_watch(request: Request) -> JSONResponse:
+    from src.web import my_buyers
+
+    body = await _my_buyers_body(request)
+    if body is None:
+        return JSONResponse({"ok": False, "error": "bad json"}, status_code=400)
+    status, data = await asyncio.to_thread(my_buyers.write_watch, body)
+    return JSONResponse(data, status_code=status)
+
+
+@app.post("/api/my-buyers/role")
+async def api_my_buyers_role(request: Request) -> JSONResponse:
+    from src.web import my_buyers
+
+    body = await _my_buyers_body(request)
+    if body is None:
+        return JSONResponse({"ok": False, "error": "bad json"}, status_code=400)
+    status, data = await asyncio.to_thread(my_buyers.set_role, body)
+    return JSONResponse(data, status_code=status)
+
+
 @app.post("/api/connections/check")
 async def api_connections_check() -> JSONResponse:
     """One read per connection; a green or red line each."""
