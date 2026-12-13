@@ -453,7 +453,8 @@ export async function handleUserApi(request, env, url) {
     if (url.pathname === "/api/assignments") return await assign(env, actor, body);
     if (url.pathname === "/api/assignments/remove") return await removeAssignments(env, actor, body);
     return await setRole(env, body);
-  } catch (_) {
-    return json({ error: "bad request" }, 400);
+  } catch (err) {
+    console.error(`user API ${method} ${url.pathname} by ${actor.by}: ${err?.message || err}`);
+    return json({ error: "unavailable" }, 503);
   }
 }
