@@ -5,6 +5,7 @@
 // Частичный успех разрешён; плохие строки — 400 без записи.
 import { json } from "./respond.js";
 import { userFromRequest, validRows } from "./users.js";
+import { logSelfAdd } from "./assignment_log.js";
 
 export const SELF_ADD_MAX_ROWS = 500;
 
@@ -85,7 +86,12 @@ export async function handleSelfAdd(request, env) {
   if (toWrite.length) {
     let res;
     try {
-      res = await env.DB.batch(selfAddStatements(env, user.email, toWrite.map((w) => w.row), new Date().toISOString()));
+      // ACL-3249: перед каждой вставкой — строка журнала self_add с тем же условием, в том же batch.
+      const nowIso = new Date().toISOString();
+      const writes = selfAddStatements(env, user.email, toWrite.map((w) => w.row), nowIso);
+      const out = await env.DB.batch(toWrite.flatMap((w, i) => [logSelfAdd(env, nowIso, user.email, w.row.account_name),
+        writes[i]]));
+      res = out.filter((_, i) => i % 2 === 1);
     } catch (err) {
       console.error(`self-add: batch of ${toWrite.length} rows failed: ${err?.message || err}`);
       return json({ error: "write failed" }, 500);
