@@ -27,7 +27,7 @@ Investigate the Sentry alert described in the routine-fire-payload block. That b
 ## 1. Evidence (read-only)
 Use the Sentry MCP tools read-only (`get_sentry_resource`, `search_issues`, `search_events`, `find_projects`; org `adopy-7t`, region `https://de.sentry.io`). NEVER call `update_issue`, `analyze_issue_with_seer` or any other tool that changes Sentry. Read the issue and its latest event: tags (`step`, `reason`, `failure_kind`, `account` — a short label only, `machine`, `release`), contexts (`failure.why`, `diag`, `page_snapshot`) and, when present, the scrubbed page-section attachment `section_<step>.html`. What an event carries is described in `docs/system/SENTRY_TRIAGE.md` section 1.
 Optional: if `SENTRY_AUTH_TOKEN` is set in this environment and `de.sentry.io` is reachable, `python3 scripts/sentry_triage.py --since 24h --format both --attachments-dir /tmp/sentry_triage` gives the same digest plus the section files. Never pass `--apply` (the cursor is the laptop's).
-The machine label (`server_name` / `machine`, e.g. `DAN-LT25`) names the buyer's machine; the buyer is usually the first part (DAN → Dan). If you cannot tell, say "buyer unknown (machine <label>)".
+The machine label (`server_name` / `machine`, e.g. `ALEX-LT25`) names the buyer's machine; the buyer is usually the first part (ALEX → Alex). If you cannot tell, say "buyer unknown (machine <label>)".
 
 ## 2. Already known? Then comment and stop
 - `config/sentry_triage_map.json`: a row whose `step`/`reason` patterns match (ad2_/ad3_ fold to ad_) names the task that already covers this kind.
