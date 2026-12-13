@@ -398,3 +398,48 @@ def test_before_send_hides_ad_account_numbers_in_breadcrumbs_and_text():
     for number in ("123456789", "1234567890123456", "987654321"):
         assert number not in blob, number
     assert blob.count("act_<hidden>") == 3, blob
+
+
+# A Facebook login redirect carries the Ads Manager address percent-encoded in `next=` (made-up numbers).
+LOGIN_REDIRECT = ("https://www.facebook.com/login/?next=https%3A%2F%2Fadsmanager.facebook.com%2Fadsmanager%2Fmanage"
+                  "%2Fcampaigns%3Fact%3D1234567890123456%26nav_source%3Dx%2Fact_7654321%2F")
+
+
+def test_before_send_hides_percent_encoded_account_numbers():
+    # ACL-3294 review F1: `%2Fact_<n>`, `act%3D<n>` and `act%5F<n>` passed the scrubber unchanged.
+    event = acl_sentry._before_send({
+        "message": f"checkpoint redirect to {LOGIN_REDIRECT}",
+        "breadcrumbs": {"values": [
+            {"type": "http", "category": "httplib", "data": {"url": LOGIN_REDIRECT}},
+            {"category": "navigation", "data": {"from": "about:blank", "to": LOGIN_REDIRECT}},
+            {"category": "log", "message": "next=%2Fact%5F2345678%2Fads and url=%252Fact_3456789"},
+        ]},
+    }, {})
+    blob = json.dumps(event, ensure_ascii=False)
+    for number in ("1234567890123456", "7654321", "2345678", "3456789"):
+        assert number not in blob, number
+    assert "facebook.com" in blob  # the scrubber hides the numbers, not the whole address
+
+
+@pytest.mark.parametrize("text, hidden, kept", [
+    # `act_` glued to `_` is what the lookbehind is for (ad_act_…); a letter before it is not an account token.
+    ("ad_act_12345 id_act_123", ("12345", "123"), ("ad_act_<hidden>", "id_act_<hidden>")),
+    ("xact_123456 acts_1234567", (), ("xact_123456", "acts_1234567")),
+    # Upper case and short numbers are account numbers too.
+    ("ACT_99887766 and Act_12345", ("99887766", "12345"), ()),
+    ("act_12345", ("12345",), ("act_<hidden>",)),
+    # Percent-encoded forms of `/act_`, `act=` and `act_`, also double-encoded.
+    ("%2Fact_1234567%2F %2fact_7654321", ("1234567", "7654321"), ()),
+    ("act%3D1234567890123456 act%3d2345678", ("1234567890123456", "2345678"), ("act%3D<hidden>",)),
+    ("act%5F1234567 %252Fact_3456789", ("1234567", "3456789"), ()),
+    # A long number right after a percent escape, also double-encoded.
+    ("id%3D1234567890123 next%253D2345678901234", ("1234567890123", "2345678901234"), ("id%3D<digits>",)),
+    # Glued to a word, a long number stays: report ids and picture file names are read when debugging.
+    ("r11111111111111 111111_2222222222_3333333333_n", (), ("r11111111111111", "111111_2222222222_3333333333_n")),
+])
+def test_scrub_hides_account_number_shapes(text, hidden, kept):
+    out = rt.scrub(text)
+    for number in hidden:
+        assert number not in out, (number, out)
+    for piece in kept:
+        assert piece in out, (piece, out)
