@@ -1,5 +1,37 @@
 # System history
 
+## ACL-3296 — Sentry HTTP breadcrumbs keep method, host and status, never the path or query — 2026-12-13
+
+HTTP breadcrumbs (stdlib, urllib, requests, httpx) used to carry full request URLs into every Sentry
+event: a webhook path that works as a secret by obscurity, and identifiers in paths and query strings. A
+new `before_breadcrumb` in `src/acl_sentry.py` keeps the method, host, port, status and duration, cuts the
+path to its first segment when that is a plain word or an API version (`/v19.0/<hidden>`), and replaces
+the query and fragment (`http.*` and `url.*` keys) with `<hidden>`. Internal hosts keep only scheme, host
+and port: n8n (`maragents.cloud`), the hub (`workers.dev`), loopback, and any host this machine is
+configured to call (Limited_QA, hub, event log, telemetry, Jira, JCloud URLs). Log breadcrumbs of HTTP
+client loggers (`urllib3.connectionpool`, `httpx`) lose relative and scheme-less request paths too. Every
+breadcrumb message, and every text field of an HTTP breadcrumb, loses addresses of any scheme (`https`, `wss`,
+`ftp`, protocol-relative `//host`) and `url: /path` parts (quoted or not); punctuation after an address stays. `before_send` applies the same rule to breadcrumbs
+already on an event, and a breadcrumb or event that cannot be cleaned is dropped, not sent raw. The
+telemetry sheet records no request URLs, so it is unchanged. Tests make real requests with urllib,
+requests and httpx to a made-up webhook path with a query and prove the event keeps the host and status
+only. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2296).
+
+## ACL-3250 — The hub shows a team lead his buyers' accounts by country, with counters and campaigns — 2026-12-13
+
+The hub has three new read endpoints for team leads. `GET /v1/team/overview` returns, in one call, every buyer on
+the lead's list, and each buyer's accounts grouped by country. Each group has counters: number of accounts, how many
+are active, have an issue, are dead, new or unknown, plus spend, leads and FTD. The numbers come from the daily
+snapshots the buyers' ACL sends (ACL-3244/3248): summed over the requested period, today by default. The status is
+taken from the latest snapshot. An account with no snapshot shows as unknown with zeros. Accounts the buyer hid are
+left out. A buyer with no accounts in a country is not listed there, but still appears in the buyers list.
+`GET /v1/team/accounts` returns the same for one buyer. `GET /v1/team/campaigns` returns the latest run of each
+campaign on that buyer's accounts over the last 14 days (up to 90).
+A lead sees only buyers on his list who are not disabled, and gets 403 `not_on_your_list` for anyone else. An admin
+names the lead with `lead_email`. Buyers get 403. Proxy, tracking links and who sent a snapshot are never returned.
+Nothing in the app uses these endpoints yet; the Home view comes in a later task. No migration.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2250).
+
 ## ACL-3294 — Two CI flakes, and the Sentry scrubber now hides act_ account numbers — 2026-12-13
 
 `test_acl3131_identical_campaigns_browser`: the name edits schedule the drawer's background check 350 ms
