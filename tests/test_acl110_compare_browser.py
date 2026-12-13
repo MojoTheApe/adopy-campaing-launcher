@@ -85,6 +85,12 @@ def test_comparison_everywhere_is_readonly_and_both_modes_keep_primary_dates(bro
             assert req.method == 'POST'
             assert 'compare' not in parse_qs(urlparse(p.url).query), 'sync fired in a comparison view'
             return r.fulfill(json={'ok': True, 'status': 'not_modified', 'changed': False})
+        # ACL-3245: an ordinary load takes the hub notes for «Add accounts to my map» (a write: it
+        # removes them), so a comparison view must not ask; here it comes once the comparison is cleared.
+        if u.hostname == 'acl.test' and u.path == '/api/user-assign/local-hub-notes':
+            assert req.method == 'POST'
+            assert 'compare' not in parse_qs(urlparse(p.url).query), 'hub notes taken in a comparison view'
+            return r.fulfill(json={'ok': True, 'notes': []})
         assert req.method == 'GET', (req.method, u.path)
         if req.resource_type == 'document' or u.path == '/account-map':
             query = parse_qs(u.query)
@@ -212,7 +218,8 @@ def test_comparison_everywhere_is_readonly_and_both_modes_keep_primary_dates(bro
         assert all(method == 'GET' or (method, host, path) in
                    (('POST', 'acl.test', '/account-refresh/page-open'),
                     ('POST', 'acl.test', '/multilogin-slots-repair'),
-                    ('POST', 'acl.test', '/api/user-accounts/sync'))
+                    ('POST', 'acl.test', '/api/user-accounts/sync'),
+                    ('POST', 'acl.test', '/api/user-assign/local-hub-notes'))
                    for method, host, path in requests)
     finally:
         ctx.close()
