@@ -88,6 +88,20 @@ def released(name: str, tag: str) -> bytes:
     return crlf(data) if name.endswith(".bat") else data
 
 
+def released_launcher(name: str, tag: str) -> dict[str, bytes]:
+    """Запускатель выпуска вместе с помощником, если он в этом выпуске уже есть.
+
+    Так «установленный» коммит симуляции совпадает с машиной на этом выпуске: запускатель
+    после ACL-3211 вызывает помощника ещё до обновления.
+    """
+    files = {name: released(name, tag)}
+    has_helper = subprocess.run(["git", "cat-file", "-e", f"{tag}:{HELPER}"], cwd=ROOT,
+                                capture_output=True).returncode == 0
+    if has_helper:
+        files[HELPER] = released(HELPER, tag)
+    return files
+
+
 def current(name: str) -> bytes:
     data = (ROOT / name).read_bytes()
     return crlf(data) if name.endswith(".bat") else data

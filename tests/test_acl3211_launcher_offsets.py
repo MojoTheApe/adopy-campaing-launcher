@@ -26,27 +26,33 @@ import pytest
 from tests.acl3211_launcher_harness import base_env
 from tests.acl3211_launcher_swap import (
     HELPER, PORT_BUSY, UPDATED, continuation_points, current, make_update, normalized, pick_pre_helper,
-    pre_helper_release_tag, release_tag, released,
+    pre_helper_release_tag, release_tag, released, released_launcher,
 )
 
 LAUNCHERS = ("start_dashboard.bat", "start_dashboard.sh")  # linux-ok: read as bytes, never run here
 
 
 @pytest.fixture(scope="module")
+def newest():
+    """Последний выпуск — то, что сейчас запущено у машин: точки продолжения сверяются с ним."""
+    return release_tag()
+
+
+@pytest.fixture(scope="module")
 def tag():
-    """Выпуск до ACL-3211: его запускатель обновляется до ветки, не зная помощника."""
+    """Выпуск до ACL-3211: только для проверок самого 3211 (помощник, прежний fetch)."""
     return pre_helper_release_tag()
 
 
-@pytest.fixture(scope="module", params=("latest", "pre-helper"))
-def baseline(request):
-    """Байты до точек продолжения должны совпадать и с последним выпуском, и с выпуском до 3211."""
-    return release_tag() if request.param == "latest" else pre_helper_release_tag()
+@pytest.fixture(scope="module", params=("newest", "pre-helper"))
+def swap_base(request):
+    """Обновление «на ходу» проверяется и с последнего выпуска, и с выпуска до 3211."""
+    return release_tag() if request.param == "newest" else pre_helper_release_tag()
 
 
 @pytest.mark.parametrize("name", LAUNCHERS)
-def test_continuation_points_stay_on_the_released_bytes(baseline, name):
-    tag = baseline
+def test_continuation_points_stay_on_the_released_bytes(newest, name):
+    tag = newest
     old, new = released(name, tag), current(name)
     old_points, new_points = continuation_points(name, old), continuation_points(name, new)
 
@@ -119,12 +125,11 @@ def _simulate_sh(tmp_path: Path, old: dict[str, bytes], new: dict[str, bytes]) -
 
 
 @pytest.mark.skipif(not _BASH, reason="bash is required to run start_dashboard.sh")
-def test_the_released_sh_launcher_updates_to_this_branch_and_goes_on(tag, tmp_path):
-    old = released("start_dashboard.sh", tag)
-    installed = {"start_dashboard.sh": old}
+def test_the_released_sh_launcher_updates_to_this_branch_and_goes_on(swap_base, tmp_path):
+    installed = released_launcher("start_dashboard.sh", swap_base)
     swap = _simulate_sh(tmp_path / "swap", installed,
                         {"start_dashboard.sh": current("start_dashboard.sh"), HELPER: current(HELPER)})
-    control = _simulate_sh(tmp_path / "control", installed, {"start_dashboard.sh": old})
+    control = _simulate_sh(tmp_path / "control", installed, dict(installed))
 
     assert control["updated"] == "True" and UPDATED in control["stdout"], control
     assert PORT_BUSY in control["stdout"], control
