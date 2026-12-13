@@ -245,3 +245,44 @@ def test_a_failing_redaction_drops_the_breadcrumb_and_the_event(monkeypatch):
     assert acl_sentry._before_breadcrumb({"type": "http", "data": {"url": "https://x.example.test/a/b"}}, {}) is None
     event = {"breadcrumbs": {"values": [{"type": "http", "data": {"url": "https://x.example.test/a/b"}}]}}
     assert acl_sentry._before_send(event, {}) is None
+
+
+@pytest.mark.parametrize("message, gone, kept", [
+    # Any scheme, and protocol-relative addresses.
+    ("Failed GET wss://hub.example.test/ws/abc?token=1", ("abc", "token=1"), ("wss://hub.example.test/ws/<hidden>",)),
+    ("ftp://files.example.test/drop/case-77.zip", ("case-77",), ("ftp://files.example.test/drop/<hidden>",)),
+    ("fetch //cdn.example.test/files/case-31?y=2", ("case-31", "y=2"), ("fetch //cdn.example.test/files/<hidden>",)),
+    # A quoted label.
+    ('posted url="/webhook/abc" and url: "/hook/def?x=1"', ("webhook/abc", "hook/def", "x=1"), ()),
+    # Trailing punctuation stays outside the address, and a harmless first word is kept.
+    ("(see https://api.example.test/status) or https://api.example.test/v1/a.", (),
+     ("(see https://api.example.test/status)", "https://api.example.test/v1/<hidden>.")),
+])
+def test_any_breadcrumb_message_loses_url_paths(message, gone, kept):
+    crumb = acl_sentry._before_breadcrumb({"type": "log", "category": "src.web.sample", "message": message}, {})
+    for piece in gone:
+        assert piece not in crumb["message"], (piece, crumb["message"])
+    for piece in kept:
+        assert piece in crumb["message"], (piece, crumb["message"])
+
+
+def test_an_http_logger_message_loses_a_scheme_less_address():
+    crumb = acl_sentry._before_breadcrumb({"type": "log", "category": "urllib3.connectionpool",
+                                          "message": "GET graph.example.test/v1/act_9/ads?b=1 (/status) 3/4 done"}, {})
+    assert "act_9" not in crumb["message"] and "b=1" not in crumb["message"], crumb["message"]
+    assert "graph.example.test/v1/<hidden>" in crumb["message"] and "(/status)" in crumb["message"]
+    assert "3/4 done" in crumb["message"]
+
+
+def test_other_text_fields_of_an_http_breadcrumb_lose_urls():
+    crumb = acl_sentry._before_breadcrumb({"type": "http", "data": {
+        "url": "https://api.example.test/v1/a", "reason": "see https://h.example.test/x/y?z=1", "http.method": "GET"}}, {})
+    assert crumb["data"]["reason"] == "see https://h.example.test/x/<hidden>"
+    assert crumb["data"]["http.method"] == "GET"
+
+
+def test_paths_and_ratios_in_ordinary_text_survive():
+    text = r"Saved C:\Users\sample\file.txt and C:/Users/sample/x.json, 3/4 done, text/html, src/acl_sentry.py"
+    for category in ("src.web.sample", "urllib3.connectionpool"):
+        crumb = acl_sentry._before_breadcrumb({"type": "log", "category": category, "message": text}, {})
+        assert crumb["message"] == text, (category, crumb["message"])

@@ -144,9 +144,14 @@ _INTERNAL_URL_ENVS = (
 _HTTP_CATEGORY_PREFIXES = ("httplib", "urllib3", "requests", "httpx", "httpcore", "aiohttp")
 _URL_KEYS = ("url", "http.url", "url.full")
 _HIDDEN_KEYS = ("http.query", "http.fragment", "url.query", "url.fragment")
-_URL_IN_TEXT = re.compile(r"https?://[^\s\"'<>]+(?:<hidden>)?", re.I)
-#: `url: /path?query` in any log line (a requests/urllib3 error names the request this way).
-_URL_LABEL = re.compile(r"(\burl[:=]\s*)(/[^\s\"'<>]*(?:<hidden>)?)", re.I)
+#: An address with any scheme (`https://`, `wss://`, `ftp://`) or a protocol-relative one (`//host/...`).
+_URL_IN_TEXT = re.compile(r"(?:\b[a-z][a-z0-9+.-]*:|(?<![\w:/]))//[^\s\"'<>]+(?:<hidden>)?", re.I)
+#: `url: /path?query` in any log line (a requests/urllib3 error names the request this way), also quoted.
+_URL_LABEL = re.compile(r"(\burl[:=]\s*[\"']?)(/[^\s\"'<>]*(?:<hidden>)?)", re.I)
+#: A scheme-less `host.tld/path?query` in an HTTP client's own log line.
+_HOST_PATH_IN_TEXT = re.compile(r"(?<![\w@./:-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/[^\s\"'<>]*(?:<hidden>)?")
+#: Punctuation that ends a sentence, not an address: kept outside the redacted part.
+_TRAILING = ".,;:!?)]}"
 #: A bare relative request path in an HTTP client's own log line (`Retrying ... /v19.0/x/ads?y`).
 _PATH_IN_TEXT = re.compile(r"(?<![\w/:.~-])(?:/[A-Za-z0-9._~%!$&()*+,;=:@-]+)+(?:\?[^\s\"'<>]*)?")
 #: A first path segment that is kept: a plain lower-case word (`status`, `graph-api`) or a version (`v19.0`).
@@ -208,6 +213,9 @@ def _redact_relative(text: str) -> str:
 def redact_url(url: Any) -> str:
     """Scheme, host and port of a request URL; at most the first path segment, never the query."""
     text = str(url)
+    if text.startswith("//"):
+        redacted = redact_url("x:" + text)
+        return redacted[2:] if redacted.startswith("x://") else "<hidden>"
     if text.startswith("/"):
         return _redact_relative(text)
     # Split by hand: urlsplit refuses Sentry's own `[Filtered]:[Filtered]@host` userinfo.
@@ -235,11 +243,21 @@ def _is_http_crumb(crumb: dict) -> bool:
     return any(category == p or category.startswith(p + ".") for p in _HTTP_CATEGORY_PREFIXES)
 
 
+def _outside_tail(redact):
+    """Redact a matched address, keeping sentence punctuation after it (`(see https://h/x).`) in place."""
+    def apply(text: str) -> str:
+        core = text.rstrip(_TRAILING)
+        return redact(core) + text[len(core):] if core else text
+    return apply
+
+
 def _redact_text(text: str, http: bool) -> str:
-    text = _URL_IN_TEXT.sub(lambda m: redact_url(m.group(0)), text)
-    text = _URL_LABEL.sub(lambda m: m.group(1) + _redact_relative(m.group(2)), text)
+    text = _URL_IN_TEXT.sub(lambda m: _outside_tail(redact_url)(m.group(0)), text)
+    text = _URL_LABEL.sub(lambda m: m.group(1) + _outside_tail(_redact_relative)(m.group(2)), text)
     if http:
-        text = _PATH_IN_TEXT.sub(lambda m: _redact_relative(m.group(0)), text)
+        text = _HOST_PATH_IN_TEXT.sub(
+            lambda m: _outside_tail(lambda core: redact_url("http://" + core)[len("http://"):])(m.group(0)), text)
+        text = _PATH_IN_TEXT.sub(lambda m: _outside_tail(_redact_relative)(m.group(0)), text)
     return text
 
 
@@ -256,6 +274,9 @@ def _redact_http_crumb(crumb: dict) -> dict:
         for key in _HIDDEN_KEYS:
             if data.get(key):
                 data[key] = "<hidden>"
+        for key, value in data.items():
+            if key not in _URL_KEYS and key not in _HIDDEN_KEYS and isinstance(value, str):
+                data[key] = _redact_text(value, True)  # `reason` and the like may quote an address
     if isinstance(crumb.get("message"), str):
         crumb["message"] = _redact_text(crumb["message"], http)
     return crumb
