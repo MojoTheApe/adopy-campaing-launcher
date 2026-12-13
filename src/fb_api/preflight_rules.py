@@ -519,6 +519,31 @@ def _per_ad(rule: str, inp: dict, bad, status: str = ERROR, only_dest: str = "")
     return _v(rule, status if ads else OK, ("Ad " + ", ".join(map(str, ads))) if ads else "", ads)
 
 
+def _lines(a: dict[str, Any], many: str, one: str) -> list[str]:
+    """ACL-3123: the text lines that go to Meta (`bodies`/`headlines`); an input without a list uses `body`/`headline`."""
+    vals = a.get(many)
+    return [_s(x) for x in vals] if isinstance(vals, list) and vals else [_s(a.get(one))]
+
+
+def _per_ad_lines(rule: str, inp: dict, lines_of, limit: int, noun: str, status: str = WARNING) -> dict[str, Any]:
+    """ACL-3123: like `_per_ad`, but names the long lines: "Ad 1: primary text 2, 4; Ad 2".
+
+    Line 1 alone keeps the old detail ("Ad 1, 2"). Mirror of `perAdLines` on the page."""
+    bad: list[tuple[int, list[int]]] = []
+    for _si, n, st, ad in _numbered(inp):
+        lines = lines_of(ad, st)
+        long = [k for k, line in enumerate(lines or [], start=1) if len(line) > limit]
+        if long:
+            bad.append((n, long))
+    if not bad:
+        return _v(rule, OK)
+    ads = [n for n, _ in bad]
+    if all(long == [1] for _, long in bad):
+        return _v(rule, status, "Ad " + ", ".join(map(str, ads)), ads)
+    parts = [f"Ad {n}" if long == [1] else f"Ad {n}: {noun} " + ", ".join(map(str, long)) for n, long in bad]
+    return _v(rule, status, "; ".join(parts), ads)
+
+
 def _per_set(rule: str, inp: dict, check) -> dict[str, Any]:
     """Правило уровня набора: `check(набор)` -> код ошибки или пустая строка."""
     bad: list[tuple[int, str]] = []
@@ -612,13 +637,15 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
         elif rid == "headline":
             out.append(_per_ad(rid, inp, lambda a, st: not a.get("shared_headline") and not _s(a.get("headline")), WARNING))
         elif rid == "headline_len":
-            out.append(_per_ad(rid, inp, lambda a, st: not a.get("shared_headline") and len(_s(a.get("headline"))) > MAX_HEADLINE, WARNING))
+            out.append(_per_ad_lines(rid, inp, lambda a, st: [] if a.get("shared_headline") else _lines(
+                a, "headlines", "headline"), MAX_HEADLINE, "headline"))
         elif rid == "feed_texts":
             out.append(_feed_texts_verdict(inp))
         elif rid == "texts_stories_first":
             out.append(_per_ad(rid, inp, _stories_first, WARNING))
         elif rid == "primary_len":
-            out.append(_per_ad(rid, inp, lambda a, st: len(_s(a.get("body"))) > MAX_PRIMARY_VISIBLE, WARNING))
+            out.append(_per_ad_lines(rid, inp, lambda a, st: _lines(a, "bodies", "body"), MAX_PRIMARY_VISIBLE,
+                                     "primary text"))
         elif rid == "cta_allowed":
             objective = _s(inp.get("objective")).lower() or DEFAULT_OBJECTIVE
 

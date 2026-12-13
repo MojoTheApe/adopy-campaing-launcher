@@ -8523,6 +8523,31 @@ window.cbPreflight = (function () {
     return v(rule, ads.length ? (status || 'error') : 'ok', ads.length ? 'Ad ' + ads.join(', ') : '', ads);
   }
 
+  /* ACL-3123: строки текста, которые уходят в Meta; вход без списка - body/headline. Зеркало `_lines`. */
+  function textLines(a, many, one) {
+    var vals = a[many];
+    return Array.isArray(vals) && vals.length ? vals.map(s) : [s(a[one])];
+  }
+
+  /* ACL-3123: как perAd, но называет длинные строки: «Ad 1: primary text 2, 4; Ad 2».
+     Только строка 1 - прежний detail («Ad 1, 2»). Зеркало `_per_ad_lines`. */
+  function perAdLines(rule, inp, linesOf, limit, noun, status) {
+    var bad = [];
+    numbered(inp).forEach(function (x) {
+      var long = [];
+      /* Символы, а не единицы UTF-16 (эмодзи = 1), как len() в Python. */
+      (linesOf(x.ad, x.st) || []).forEach(function (line, i) { if (Array.from(line).length > limit) long.push(i + 1); });
+      if (long.length) bad.push({ n: x.n, long: long });
+    });
+    if (!bad.length) return v(rule, 'ok', '', []);
+    var ads = bad.map(function (b) { return b.n; });
+    var lineOne = function (b) { return b.long.length === 1 && b.long[0] === 1; };
+    if (bad.every(lineOne)) return v(rule, status || 'warning', 'Ad ' + ads.join(', '), ads);
+    return v(rule, status || 'warning', bad.map(function (b) {
+      return lineOne(b) ? 'Ad ' + b.n : 'Ad ' + b.n + ': ' + noun + ' ' + b.long.join(', ');
+    }).join('; '), ads);
+  }
+
   /* Правило уровня набора: check(набор) -> код ошибки или ''. */
   function perSet(rule, inp, check) {
     var bad = [];
@@ -8667,7 +8692,7 @@ window.cbPreflight = (function () {
       }));
       else if (id === 'primary_text') out.push(perAd(id, inp, function (a) { return !s(a.body); }, 'warning'));
       else if (id === 'headline') out.push(perAd(id, inp, function (a) { return !a.shared_headline && !s(a.headline); }, 'warning'));
-      else if (id === 'headline_len') out.push(perAd(id, inp, function (a) { return !a.shared_headline && s(a.headline).length > C.max_headline; }, 'warning'));
+      else if (id === 'headline_len') out.push(perAdLines(id, inp, function (a) { return a.shared_headline ? [] : textLines(a, 'headlines', 'headline'); }, C.max_headline, 'headline'));
       else if (id === 'feed_texts') {
         /* Зеркало preflight_rules._feed_texts_verdict. ACL-3047: только вертикальный файл, который реально уходит
            (verticalUsed: не Advantage+ и не ручные площадки одной группы). ACL-2584: Instant Form без заголовка с несколькими текстами и
@@ -8689,7 +8714,7 @@ window.cbPreflight = (function () {
         if (!['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; })) return false;
         return verticalUsed(a, st) || destOf(st) === 'instant_form' || (st.ads || []).length > 1;
       }, 'warning'));
-      else if (id === 'primary_len') out.push(perAd(id, inp, function (a) { return s(a.body).length > C.max_primary_visible; }, 'warning'));
+      else if (id === 'primary_len') out.push(perAdLines(id, inp, function (a) { return textLines(a, 'bodies', 'body'); }, C.max_primary_visible, 'primary text'));
       else if (id === 'cta_allowed') {
         var objective = s(inp.objective).toLowerCase() || C.default_objective;
         out.push(perAd(id, inp, function (a, st) {
