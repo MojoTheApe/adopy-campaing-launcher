@@ -6670,6 +6670,11 @@ window.cbSrv = (function () {
 
   function reconcile(name, doc) {
     var reg = regs[name];
+    // Archive revisions are independent of content timestamps. A client with
+    // a future clock can have the same saved_at before and after an archive.
+    if (name === 'keep' && doc && doc.data && doc.data.lifecycle) {
+      reg.apply(doc); afterApply(name, doc); return;
+    }
     var at = stamp(name);
     if (!at) {                       // черновик до ACL-1681: возраст — по содержимому
       var legacy = reg.legacyAt();
@@ -6736,6 +6741,17 @@ window.cbSrv = (function () {
       });
     },
     ready: function () { return ready; },
+    commit: function (name) {
+      if (!ready || !regs[name]) return Promise.reject(new Error('Wait for the draft server connection, then try again.'));
+      if (timers[name]) { clearTimeout(timers[name]); timers[name] = null; }
+      return post(name, true).then(function () {
+        if (dirty[name]) throw new Error('The draft could not be confirmed. Save it before changing the archive.');
+      });
+    },
+    apply: function (name, doc) {
+      if (!regs[name] || !doc) return;
+      regs[name].apply(doc); afterApply(name, doc);
+    },
     stamp: stamp
   };
 })();
@@ -7110,7 +7126,15 @@ window.cbKeep = (function () {
         if (typeof t === 'number' && isFinite(t)) removed[k] = t;
       });
     }
-    return { v: VERSION, forms: fresh, removed: removed };
+    var lifecycle = {};
+    Object.keys(parsed.lifecycle || {}).forEach(function (key) {
+      var item = parsed.lifecycle[key];
+      if (item && Number.isInteger(item.revision) && item.revision > 0 && ['active', 'archived'].indexOf(item.state) !== -1)
+        lifecycle[key] = { state: item.state, revision: item.revision };
+    });
+    var valid = { v: VERSION, forms: fresh, removed: removed };
+    if (Object.keys(lifecycle).length) valid.lifecycle = lifecycle;
+    return valid;
   }
 
   function write() {
@@ -7212,6 +7236,10 @@ window.cbKeep = (function () {
   }
 
   function writeSlot(slot, data) {
+    if (window.cbEditors && window.cbEditors.compact(slot)) {
+      window.cbEditors.mount(slot);
+      window.cbEditors.schedule();
+    }
     /* id кампании едет вместе с карточкой; в старом черновике его нет — появится при первом сохранении */
     if (typeof data.id === 'string' && data.id) slot.dataset.cbdId = data.id;
     /* ACL-1768: сначала наборы - поля и принадлежность объявлений ложатся по готовым разделам.
@@ -7300,6 +7328,7 @@ window.cbKeep = (function () {
       });
     }
     slot._cbdPick = data.picked === true;
+    if (window.cbEditors) window.cbEditors.restoreArchived(slot);
     /* ACL-3080: режим Type и строки после раскладки (и после ленивой сборки билдера). Text name
        автоматический, если пуст или совпадает с тем, что дали бы тексты. */
     slot.querySelectorAll('.cb-ad-row').forEach(function (row) {
@@ -7426,10 +7455,16 @@ window.cbKeep = (function () {
         else c.touched = now;
         if (c.touched > top) top = c.touched;
       });
+      var present = new Set(campaigns.map(function (c) { return c.id; }));
+      if (next[key]) next[key].campaigns.forEach(function (c) {
+        if (isArchived(key, c.id) && !present.has(c.id)) campaigns.push(c);
+      });
       var trackChanged = !old || old.tracking !== tracking;
       next[key] = { touched: trackChanged ? now : Math.max(top, old.touched || 0), campaigns: campaigns, tracking: tracking };
     });
+    var lifecycle = state.lifecycle;
     state = { v: VERSION, forms: next, removed: removed };
+    if (lifecycle) state.lifecycle = lifecycle;
     write();
   }
 
@@ -7449,6 +7484,46 @@ window.cbKeep = (function () {
     /* R11: надгробие формы целиком не пишем — оно стирало кампании, которых человек
        не видел; форма без кампаний и так уходит из слияния и из save() */
     saveSoon();
+  }
+
+  function isArchived(key, id, source) {
+    var item = ((source || state).lifecycle || {})[key + '#' + id];
+    return !!item && item.state === 'archived';
+  }
+  function archived() {
+    var out = [];
+    Object.keys(state.forms).forEach(function (key) {
+      state.forms[key].campaigns.forEach(function (c) {
+        if (isArchived(key, c.id)) out.push({ key: key, id: c.id, name: c.fields.name || c.fields.name_override || 'Untitled campaign' });
+      });
+    });
+    return out;
+  }
+  function transition(refs, target) {
+    function unfinishedForm() {
+      return target === 'archived' && refs.some(function (ref) {
+        var slot = window.cbKeep.resolve(ref);
+        return slot && Array.from(slot.querySelectorAll('.cb-form-create')).some(function (p) {
+          return !p.hidden || (p._cover && p._cover.pending());
+        });
+      });
+    }
+    var unfinished = 'Finish or cancel the unfinished Instant Form before archiving this campaign.';
+    if (unfinishedForm()) return Promise.reject(new Error(unfinished));
+    save();
+    return window.cbSrv.commit('keep').then(function () {
+      if (unfinishedForm()) throw new Error(unfinished);
+      var campaigns = refs.map(function (ref) {
+        var life = (state.lifecycle || {})[ref.key + '#' + ref.id];
+        return { key: ref.key, id: ref.id, revision: life ? life.revision : 0 };
+      });
+      return fetch('/api/builder-lifecycle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', campaigns: campaigns, state: target }) });
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || !j.ok || !j.doc) throw new Error((j && j.error) || 'Could not change archive state. Try again.');
+      window.cbSrv.apply('keep', j.doc);
+      if (window.cbTree) window.cbTree.paint();
+    });
   }
 
   /* Слияние двух документов `keep` (ACL-2669). То же правило, что у
@@ -7649,6 +7724,15 @@ window.cbKeep = (function () {
     });
     /* R21: надгробия не истекают никогда (любой срок воскрешает кампанию из копии вне слияния) */
     var merged = Object.assign({}, incoming);
+    var lifecycle = {};
+    [current.lifecycle, incoming.lifecycle].forEach(function (items) {
+      Object.keys(items || {}).forEach(function (key) {
+        var item = items[key];
+        if (item && Number.isInteger(item.revision) && item.revision > 0
+            && (!lifecycle[key] || item.revision >= lifecycle[key].revision)) lifecycle[key] = item;
+      });
+    });
+    if (Object.keys(lifecycle).length) merged.lifecycle = lifecycle;
     if ('forms' in current || 'forms' in incoming || Object.keys(forms).length) merged.forms = forms;
     if (Object.keys(removed).length) merged.removed = removed;
     var vs = [current.v, incoming.v].filter(numeric);
@@ -7673,8 +7757,10 @@ window.cbKeep = (function () {
         var link = form.querySelector('[name="tracking_link"]');
         if (link && typeof entry.tracking === 'string') link.value = entry.tracking;
         var already = form.querySelectorAll('.cb-slot').length;
+        var activeIndex = 0;
         entry.campaigns.forEach(function (data, i) {
-          if (i < already) return;
+          if (isArchived(key, data.id)) return;
+          if (activeIndex++ < already) return;
           window.cbAddSlot(form);
           var slots = form.querySelectorAll('.cb-slot');
           /* Старая запись без id: id по номеру карточки, одинаковый во всех вкладках.
@@ -7703,7 +7789,7 @@ window.cbKeep = (function () {
     var out = {};
     Object.keys(state.forms || {}).forEach(function (k) {
       var e = state.forms[k];
-      if (e && Array.isArray(e.campaigns) && e.campaigns.length) out[k.split('|')[0]] = true;
+      if (e && Array.isArray(e.campaigns) && e.campaigns.some(function (c) { return !isArchived(k, c.id); })) out[k.split('|')[0]] = true;
     });
     return Object.keys(out);
   }
@@ -7827,7 +7913,7 @@ window.cbKeep = (function () {
           });
         });
         var active = document.activeElement;
-        var changed = false;
+        var changed = canon(state.lifecycle || {}) !== canon(merged.lifecycle || {});
         restoring = true;
         try {
           forms().forEach(function (form) {
@@ -7844,6 +7930,13 @@ window.cbKeep = (function () {
               entry.campaigns.forEach(function (c) {
                 wanted[c.id] = true;
                 var slot = byId[c.id];
+                if (isArchived(key, c.id, merged)) {
+                  if (slot) {
+                    if (window.cbEditors) window.cbEditors.rememberArchived(slot);
+                    window.cbRemoveSlot(slot); changed = true;
+                  }
+                  return;
+                }
                 if (!slot) {
                   window.cbAddSlot(form);
                   var all = form.querySelectorAll('.cb-slot');
@@ -7896,7 +7989,14 @@ window.cbKeep = (function () {
     readSlot: readSlot,
     writeSlot: writeSlot,
     reference: reference,
+    resolve: function (ref) {
+      if (!ref) return null;
+      var form = forms().find(function (f) { return stamp(f) === ref.key; });
+      return form ? Array.from(form.querySelectorAll('.cb-slot')).find(function (s) { return s.dataset.cbdId === ref.id; }) || null : null;
+    },
     rememberSent: rememberSent,
+    archived: archived,
+    transition: transition,
     /* ACL-3150: карточки раскладываются из черновика - поля приходят по одному, это не правка. */
     isRestoring: function () { return restoring; },
     all: function () { return state.forms; },
@@ -10048,7 +10148,14 @@ window.cbTree = (function () {
     return out;
   }
 
+  var treeRead = null;
+  function withTreeRead(fn) {
+    if (treeRead) return fn();
+    treeRead = realTree();
+    try { return fn(); } finally { treeRead = null; }
+  }
   function realTree() {
+    if (treeRead) return treeRead;
     var out = [], byCountry = Object.create(null);
     document.querySelectorAll('.view-panel[data-country]').forEach(function (panel) {
       var id = panel.dataset.country;
@@ -10259,6 +10366,8 @@ window.cbTree = (function () {
      перерисовка сняла бы фокус с чекбокса, по которому ходят Tab/Space. */
   function refreshTicks() {
     var t = ticks();
+    var archive = foot.querySelector('[data-act="archive-selected"]');
+    if (archive) { archive.disabled = archivePending || !t.on.length; archive.textContent = 'Archive selected (' + t.on.length + ')'; }
     body.querySelectorAll('.cbd-camp[data-camp]').forEach(function (card) {
       var hit = t.where[card.dataset.camp];
       var input = card.querySelector('.cbd-tick-box');
@@ -11133,6 +11242,11 @@ window.cbTree = (function () {
   }
   /* } ACL-2509 pick-after-connect */
 
+  var archivePending = false;
+  function archiveMessage(text) {
+    var el = foot.querySelector('.cbd-archive-message');
+    if (el) el.textContent = text;
+  }
   function paintFoot() {
     if (footBusy()) { footPending = true; refreshTicks(); return; }
     footPending = false;
@@ -11166,6 +11280,15 @@ window.cbTree = (function () {
       + '<span class="cbd-hidden-note" hidden><span class="cbd-hidden-count"></span> · '
       + '<button type="button" data-act="hidden-show">show</button></span>'
       + '<p class="cbd-remove-msg" role="status" hidden></p></div>'
+      + '<div class="cbd-archive"><button type="button" class="cbd-add" data-act="archive-selected"'
+      + (t.on.length ? '' : ' disabled') + '>Archive selected (' + t.on.length + ')</button>'
+      + '<details><summary>Archive (' + window.cbKeep.archived().length + ')</summary>'
+      + '<p class="hint">Archived campaigns stay saved and are excluded from checks and publication.</p>'
+      + window.cbKeep.archived().map(function (c) {
+        return '<div>' + aclEscHtml(c.key.split('|').pop() + ' · ' + c.name)
+          + ' <button type="button" data-act="archive-restore" data-key="' + aclEscHtml(c.key)
+          + '" data-id="' + aclEscHtml(c.id) + '">Restore</button></div>';
+      }).join('') + '</details><p class="cbd-archive-message" role="status"></p></div>'
       + '<div class="cbd-foot-add"><div class="cbd-pick">'
       + '<div class="cbd-pick-wrap"><img class="cflag" alt="" hidden>'
       + '<select class="cbd-pick-country" aria-label="Country">'
@@ -11691,6 +11814,9 @@ window.cbTree = (function () {
 
   /* Значок «errors: N» у кампании в дереве и состояние Publish. */
   function refreshAudit() {
+    return withTreeRead(refreshAuditRead);
+  }
+  function refreshAuditRead() {
     // Only share results within this synchronous read pass. Keeping them across
     // edits/library updates would allow stale validation to enable Publish.
     var pass = new Map();
@@ -11828,6 +11954,9 @@ window.cbTree = (function () {
   }
 
   function paintEditor() {
+    return withTreeRead(paintEditorRead);
+  }
+  function paintEditorRead() {
     var found = (openId && BORROWED) ? findCampaign(openId) : null;
     if (!found) {
       if (host.parentNode === editor) editor.removeChild(host);
@@ -12204,6 +12333,7 @@ window.cbTree = (function () {
   function openCampaign(id) {
     var found = findCampaign(id);
     if (!found || !found.account.form) { rememberOpen(''); release(); paint(); return; }
+    if (window.cbEditors) window.cbEditors.select(found.camp.slot);
     rememberOpen(id);
     borrow(found.account.row, found.account.form, id);
     paint();
@@ -12217,6 +12347,7 @@ window.cbTree = (function () {
   }
 
   function closeCampaign() {
+    if (window.cbEditors) window.cbEditors.select(null);
     rememberOpen('');
     release();
     paint();
@@ -12365,6 +12496,17 @@ window.cbTree = (function () {
           window.cbRemoveSlot(still.camp.slot);
           paint();
         });
+    } else if (act === 'archive-selected' || act === 'archive-restore') {
+      var refs = act === 'archive-selected' ? ticks().on.map(window.cbKeep.reference)
+        : [{ key: hit.dataset.key, id: hit.dataset.id }];
+      if (!refs.length || archivePending) return;
+      archivePending = true;
+      hit.disabled = true;
+      archiveMessage('Saving…');
+      window.cbKeep.transition(refs, act === 'archive-selected' ? 'archived' : 'active')
+        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.'); },
+          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.'); })
+        .finally(function () { archivePending = false; hit.disabled = false; });
     } else if (act === 'remove-selected') {
       removeSelected();
     } else if (act === 'hidden-show') {
@@ -12842,9 +12984,56 @@ window.cbMove = (function () {
     return hit ? 'This copy is published as “' + hit.to + '”' : 'One of them is published as “… copy N”';
   }
 
+  function adRevision(row) {
+    return JSON.stringify(editableValues(row));
+  }
+  function editableValues(root) {
+    return Array.from(root.querySelectorAll('input,select,textarea')).filter(function (el) {
+      var panel = el.closest('.cb-form-create');
+      return !panel || panel._cover || !panel.hidden;
+    }).map(function (el) {
+      return [(el.name || el.className).replace(/^camp_\d+_(?:ad_\d+_)?/, ''), el.value, !!el.checked,
+        el.files ? Array.from(el.files).map(function (f) { return [f.name, f.size, f.lastModified]; }) : null];
+    });
+  }
+  function campaignRevision(slot) {
+    var data = window.cbKeep.readSlot(slot);
+    return JSON.stringify([data.fields, data.shown, data.hints, Array.from(slot.querySelectorAll('.cb-form-create'))
+      .filter(function (p) { return p._cover || !p.hidden; }).map(editableValues)]);
+  }
+  function copyUndo(ref, adId, revision) {
+    function target() {
+      var slot = window.cbKeep.resolve(ref);
+      if (!slot || formBusy(slot.closest('form'))) return null;
+      if (adId) {
+        var row = Array.from(slot.querySelectorAll('.cb-ad-row')).find(function (r) { return r.dataset.cbAdId === adId; });
+        return row && adRevision(row) === revision ? row : null;
+      }
+      return campaignRevision(slot) === revision ? slot : null;
+    }
+    function undo() {
+      var node = target(); if (!node) return false;
+      if (adId) { var slot = node.closest('.cb-slot'); node.remove(); refreshSlotAds(slot); }
+      else window.cbRemoveSlot(node);
+      repaintTree();
+      return true;
+    }
+    undo.canUndo = function () { return !!target(); };
+    return undo;
+  }
+  function finalizeCampaignUndo(res) {
+    res.undo = copyUndo(window.cbKeep.reference(res.slot), '', campaignRevision(res.slot));
+  }
+  function batchCopyUndo(undos) {
+    return function () {
+      if (!undos.every(function (u) { return u.canUndo(); })) return false;
+      return undos.slice().reverse().every(function (u) { return u(); });
+    };
+  }
   function doAd(plan) {
     var row = plan.row, k = plan.k, destSlot = plan.destSlot;
     var srcSlot = row.closest('.cb-slot');
+    if (window.cbEditors) { window.cbEditors.mount(srcSlot); window.cbEditors.mount(destSlot); window.cbEditors.schedule(); }
     var afterSrc = srcSlot === destSlot && rowSetOf(row) === k ? row : null;
     var container = destSlot.querySelector('.cb-ad-rows');
     container.insertAdjacentHTML('beforeend', P.buildAdRowHTML(destSlot.dataset.idx, adCount(destSlot), k));
@@ -12854,14 +13043,11 @@ window.cbMove = (function () {
     insertRow(destSlot, newRow, k, afterSrc);
     if (pageDiffers(srcSlot, destSlot)) { var fi = formIdInput(newRow); if (fi) fi.value = ''; }
     refreshSlotAds(destSlot);
+    newRow.dataset.cbAdId = 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+    var undo = copyUndo(window.cbKeep.reference(destSlot), newRow.dataset.cbAdId, adRevision(newRow));
     return { label: 'copied 1 ad', slot: destSlot, notes: [],
       text: 'Copied 1 ad to “' + niceName(destSlot) + '” · Ad set ' + (k + 1),
-      undo: function () {
-        if (!newRow.isConnected || !destSlot.isConnected || formBusy(destSlot.closest('form'))) return false;
-        newRow.remove();
-        refreshSlotAds(destSlot);
-        return true;
-      } };
+      undo: undo };
   }
 
   function doCamp(plan) {
@@ -12873,17 +13059,10 @@ window.cbMove = (function () {
     if (!copy) return null;
     if (cross) $all(copy, 'input[name$="_form_id"]').forEach(function (h) { h.value = ''; });
     settleHidden(copy);
+    var undo = copyUndo(window.cbKeep.reference(copy), '', campaignRevision(copy));
     return { label: 'copied campaign', slot: copy, notes: notes,
       text: 'Copied campaign “' + niceName(copy) + '” to ' + acctLabel(destForm),
-      canUndo: function () { return copy.isConnected && !formBusy(destForm); },
-      undo: function () {
-        if (!copy.isConnected || formBusy(destForm)) return false;
-        copy.remove();
-        P.renumber(destForm); window.cbUpdateCount(destForm);
-        if (window.cbKeep) window.cbKeep.markRemoved(destForm, copy);   // отмена копии — решение человека
-        repaintTree();
-        return true;
-      } };
+      undo: undo };
   }
 
   /* Единственный вход: и мышь, и меню приходят сюда (они лишь собирают план). */
@@ -12910,6 +13089,7 @@ window.cbMove = (function () {
         + '”. ' + twinNumbered(res.slot) + '.');
       warn = !twinNumbered.last;
     }
+    if (plan.kind === 'camp') finalizeCampaignUndo(res);
     var entry = push({ label: res.label, undo: res.undo });
     toast(res.text, { entry: entry, notes: res.notes, warn: warn });
     repaintTree();
@@ -13409,15 +13589,9 @@ window.cbMove = (function () {
     if (skipped.length) warn = true;
     if (!done.length) { toast('Nothing was copied.', { warn: true, notes: notes }); return; }
     var names = done.map(function (d) { return d.r.label; }).join(', ');
+    done.forEach(function (d) { finalizeCampaignUndo(d.res); });
     var entry = push({ label: 'copied campaign to ' + done.length + (done.length === 1 ? ' account' : ' accounts'),
-      undo: function () {
-        /* Всё или ничего: пока хоть одну копию нельзя снять (форма занята, копии уже нет), не снимается ни одна,
-           запись остаётся в стеке, а человек видит «Can't undo». */
-        if (!done.every(function (d) { return d.res.canUndo(); })) return false;
-        var ok = true;
-        done.slice().reverse().forEach(function (d) { if (!d.res.undo()) ok = false; });
-        return ok;
-      } });
+      undo: batchCopyUndo(done.map(function (d) { return d.res.undo; })) });
     toast('Copied “' + niceName(slot) + '” to ' + names + '. Run Preview and Check plan there before creating.', { entry: entry, notes: notes, warn: warn });
     repaintTree();
   }
@@ -20251,7 +20425,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
 
   function initAllSelects(root) {
     // Skip creative and targeting wrappers — they have their own JS handlers
-    (root || document).querySelectorAll('.cb-sel-wrap:not(.cb-creative-sel-wrap):not(.cb-targeting-wrap):not(.cb-adtitle-sel-wrap):not(.cb-text2-sel-wrap)').forEach(initCbSel);
+    (root || document).querySelectorAll('.cb-sel-wrap:not(.cb-creative-sel-wrap):not(.cb-targeting-wrap):not(.cb-adtitle-sel-wrap):not(.cb-text2-sel-wrap)').forEach(function (wrap) {
+      if (!wrap.closest('[data-cb-compact]')) initCbSel(wrap);
+    });
   }
 
   // ── Targeting code picker ─────────────────────────────────────────────
@@ -21498,7 +21674,15 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         }, 0);
       }, true);
     });
-    return { mark: mark, has: has, clear: clear };
+    function rebind(slot) {
+      Object.keys(groups).forEach(function (token) {
+        var g = groups[token];
+        g.nodes = g.nodes.filter(function (n) { return n.isConnected; });
+        if (!g.nodes.length) { delete groups[token]; return; }
+        if (g.nodes.some(function (n) { return n === slot || slot.contains(n); })) snap(token);
+      });
+    }
+    return { mark: mark, has: has, clear: clear, rebind: rebind };
   })();
 
   window.cbDuplicateAd = function(btn) {
@@ -21536,6 +21720,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var srcSlot = btn.classList && btn.classList.contains('cb-slot') ? btn : btn.closest('.cb-slot');
     var form = destForm || btn.closest('form');
     if (!srcSlot || !form) return null;
+    if (window.cbEditors) { window.cbEditors.mount(srcSlot); window.cbEditors.schedule(); }
     var idx = form.querySelectorAll('.cb-slot').length;
     var newSlot;
     var into = destForm ? destForm.querySelector('.cb-slots') : null;
@@ -21644,6 +21829,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
 
   /* ACL-1345: строительные детали для переноса карточек (блок «cbMove» ниже по странице). */
   window.cbMoveParts = {
+    buildBlankSlotHTML: buildBlankSlotHTML,
     buildAdRowHTML: buildAdRowHTML, copyAdRowValues: _copyAdRowValues, initAllSelects: initAllSelects,
     renumberAds: cbRenumberAds, updateAdCount: cbUpdateAdCount, updateAdLabels: cbUpdateAdLabels,
     renumber: cbRenumber
@@ -22539,6 +22725,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   window.cbRemoveSlot = function(btn) {
     var slot = btn.closest('.cb-slot');
     if (!slot) return;
+    if (window.cbEditors) window.cbEditors.park(slot);
     var form = slot.closest('form');
     slot.remove();
     if (form) { cbRenumber(form); cbUpdateCount(form); }
@@ -23258,7 +23445,7 @@ window.cbPreview = function(form, done, onlySlot) {
   var snapshot = JSON.stringify(Array.from(fd.entries()));
   function current() {
     return form._previewRequest === requestId && document.contains(form)
-      && JSON.stringify(Array.from(new FormData(form).entries())) === snapshot;
+      && JSON.stringify(Array.from(cbSnapshotFormData(form).entries())) === snapshot;
   }
   var requestData = fd;
   // Одна карточка (Publish у неё) или отмеченные (Publish selected, ACL-1360).
@@ -23547,7 +23734,7 @@ function cbDrawerCheck(form) {
     .then(function(r) { if (!r.ok) throw new Error('Check failed: HTTP '+r.status); return r.json(); })
     .then(function(data) {
       if (version !== form._drawerCheck || !document.contains(form)) return;
-      if (JSON.stringify(Array.from(new FormData(form).entries())) !== snapshot) { cbDrawerScheduleCheck(form); return; }
+      if (JSON.stringify(Array.from(cbSnapshotFormData(form).entries())) !== snapshot) { cbDrawerScheduleCheck(form); return; }
       cbDrawerApplyPlan(form, data && Array.isArray(data.plan) ? data.plan : [], data && data.error || (!data || !Array.isArray(data.plan) ? 'Invalid check response' : ''));
     })
     .catch(function(e) { if (version === form._drawerCheck) cbDrawerApplyPlan(form, [], e.message); });
@@ -23741,8 +23928,8 @@ function cbSkipByName(form, plan) {
  * сервер читает их подряд от нуля. Выбросив кампанию из середины, номера
  * надо сдвинуть, иначе на сервере останется дыра и он прочитает меньше,
  * чем отправлено. `camp_count` пересчитывается по оставшимся. */
-/* ACL-3314: identity behind camp_N, without retaining an editor. This metadata
-   belongs to the FormData snapshot and is not sent to the server. */
+/* ACL-3314: identity behind camp_N, without retaining an editor. The plain
+   references follow receipts; wire IDs also enforce the server archive fence. */
 /* ACL-3131: то же правило, что у сервера (build_draft.number_twin_names): повтор имени в снимке сервер
    публикует как «X copy N». По нему drawer сопоставляет строки плана карточкам, а cbMarkSent помечает
    ту карточку, что ушла под «X copy N», этим именем, а не сырым. */
@@ -23773,6 +23960,15 @@ function cbTagSentSlots(fd, form) {
     if (i >= 0 && window.cbKeep) by[i] = window.cbKeep.reference(slot);
   });
   fd._cbCampaigns = by;
+  if (typeof fd.set === 'function') {
+    fd.set('builder_buyer', (window.ACL_BUILDER_BUYER || {}).name || '');
+    by.forEach(function (ref, i) { if (ref) fd.set('camp_' + i + '_builder_id', ref.id); });
+  }
+}
+function cbSnapshotFormData(form) {
+  var fd = new FormData(form);
+  cbTagSentSlots(fd, form);
+  return fd;
 }
 
 function cbFormDataSkipping(form, skip, snapshot) {
@@ -23795,7 +23991,12 @@ function cbFormDataSkipping(form, skip, snapshot) {
   var src = snapshot && snapshot._cbCampaigns;
   if (!src) { var tmp = {}; try { if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); } src = tmp._cbCampaigns || []; }
   out._cbCampaigns = [];
-  Object.keys(renumber).forEach(function (old) { out._cbCampaigns[renumber[old]] = src[+old]; });
+  Object.keys(renumber).forEach(function (old) {
+    var ref = src[+old], index = renumber[old];
+    out._cbCampaigns[index] = ref;
+    if (ref) out.set('camp_' + index + '_builder_id', ref.id);
+  });
+  if (!out.has('builder_buyer')) out.set('builder_buyer', (window.ACL_BUILDER_BUYER || {}).name || '');
   return { body: out, kept: kept };
 }
 
@@ -30137,5 +30338,6 @@ window.cwWorkbench = (function () {
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
+{% include '_builder_editors.html' %}
 </body>
 </html>

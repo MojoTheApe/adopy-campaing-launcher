@@ -40,6 +40,99 @@ def test_daily_campaigns_do_not_materialize_hidden_hour_grids(ui):
     assert page.locator('.cb-sg-cell').count() == 0
 
 
+def test_only_one_complete_editor_and_projection_preserves_contract(ui):
+    page, _ = ui
+    populate(page)
+    page.wait_for_function("document.querySelectorAll('.cb-slot:not([data-cb-compact])').length <= 1")
+    result = page.evaluate('''() => {
+      const slot=document.querySelector('.cb-slot[data-cb-compact]'), form=slot.closest('form');
+      const before={draft:cbKeep.readSlot(slot), payload:Array.from(new FormData(form)), audit:cbAuditInput(slot)};
+      cbEditors.mount(slot);
+      const mounted={draft:cbKeep.readSlot(slot), payload:Array.from(new FormData(form)), audit:cbAuditInput(slot)};
+      cbEditors.park(slot);
+      const after={draft:cbKeep.readSlot(slot), payload:Array.from(new FormData(form)), audit:cbAuditInput(slot)};
+      return {before,mounted,after};
+    }''')
+    assert result['before'] == result['mounted'] == result['after']
+
+
+def test_multi_adset_typed_lifetime_projection_and_daily_stash(ui):
+    page, _ = ui
+    add(page, count=2)
+    result = page.evaluate('''() => {
+      window.ACL_FB_BACKEND='api';
+      const slot=document.querySelector('.cb-slot'); cbEditors.select(slot);
+      cbAddAdset(slot);
+      const fields=slot.querySelectorAll('[name]');
+      const put=(suffix,value)=>{const el=slot.querySelector('[name$="_'+suffix+'"]'); el.value=value;};
+      put('budget_type','lifetime'); put('budget','150');
+      put('schedule',JSON.stringify([{days:[1,2],start_minute:540,end_minute:1020}]));
+      put('schedule_hand','1'); slot.querySelector('.cb-sched-on').checked=true;
+      put('ad_0_text_mode','typed'); put('ad_0_tbody1','Typed body'); put('ad_0_thead1','Typed headline');
+      put('ad_0_tdesc1','Typed description'); put('ad_0_tname','Typed custom name');
+      slot.querySelector('.cb-name-override').value='Own name';
+      slot.querySelectorAll('.cb-targeting-hint').forEach((h,i)=>h.textContent='Target hint '+i);
+      cbApplyTextMode(slot.querySelector('.cb-ad-row')); cbLifetime.sync(slot); cbUpdateName(slot);
+      const form=slot.closest('form');
+      const snap=()=>({draft:cbKeep.readSlot(slot),payload:Array.from(new FormData(form)),audit:cbAuditInput(slot)});
+      const before=snap(); cbEditors.park(slot); const parked=snap(); cbEditors.mount(slot); const after=snap();
+      put('budget_type','daily'); cbLifetime.sync(slot);
+      const schedule=slot.querySelector('[name$="_schedule"]').value;
+      cbEditors.park(slot); cbEditors.mount(slot);
+      put('budget_type','lifetime'); cbLifetime.sync(slot);
+      return {before,parked,after,schedule,restored:slot.querySelector('[name$="_schedule"]').value,
+        enabled:slot.querySelector('.cb-sched-on').checked,
+        submitted:new FormData(form).get('camp_'+slot.dataset.idx+'_schedule')};
+    }''')
+    assert result['before'] == result['parked'] == result['after']
+    assert result['schedule'] == result['restored']
+    assert result['enabled']
+    assert result['submitted'] == result['schedule']
+
+
+def test_switching_editors_does_not_accumulate_detached_controls(ui):
+    page, _ = ui
+    add(page, count=3)
+    page.evaluate("cbTree.open(cbKeep.slotId(document.querySelector('.cb-slot')))")
+    session = page.context.new_cdp_session(page)
+
+    def retained():
+        page.wait_for_timeout(500)
+        session.send('HeapProfiler.collectGarbage')
+        return session.send('Memory.getDOMCounters')['nodes']
+
+    before = retained()
+    page.evaluate('''() => {
+      const ids=Array.from(document.querySelectorAll('.cb-slot')).map(s=>cbKeep.slotId(s));
+      for(let i=0;i<45;i++) cbTree.open(ids[i%ids.length]);
+    }''')
+    after = retained()
+    assert after < before + 500, f'Detached DOM grew across editor switches: {before} -> {after}'
+    assert page.locator('.cb-slot:not([data-cb-compact])').count() == 1
+
+
+def test_unfinished_form_and_local_cover_survive_switch(ui):
+    page, _ = ui
+    add(page, count=2)
+    result = page.evaluate('''() => {
+      const slots=Array.from(document.querySelectorAll('.cb-slot'));
+      cbTree.open(cbKeep.slotId(slots[0]));
+      const row=slots[0].querySelector('.cb-ad-row');
+      cbFormCreateOpen(row.querySelector('[onclick="cbFormCreateOpen(this)"]'));
+      const panel=row.querySelector('.cb-form-create');
+      panel.querySelector('.cb-fc-name').value='Unfinished template';
+      const file=panel.querySelector('input[type=file]'), dt=new DataTransfer();
+      dt.items.add(new File(['image data'],'cover.png',{type:'image/png'}));
+      file.files=dt.files; file.dispatchEvent(new Event('change',{bubbles:true}));
+      cbTree.open(cbKeep.slotId(slots[1])); cbTree.open(cbKeep.slotId(slots[0]));
+      const restored=slots[0].querySelector('.cb-form-create');
+      return {name:restored.querySelector('.cb-fc-name').value, file:restored.querySelector('input[type=file]').files[0].name,
+        pending:restored._cover.pending(), visible:!restored.hidden,
+        editors:document.querySelectorAll('.cb-slot:not([data-cb-compact])').length};
+    }''')
+    assert result == {'name': 'Unfinished template', 'file': 'cover.png', 'pending': True, 'visible': True, 'editors': 1}
+
+
 def test_publish_receipt_follows_campaign_id_after_editor_is_recreated(ui):
     page, _ = ui
     add(page)
@@ -120,6 +213,7 @@ def test_two_dirty_accounts_are_saved_and_later_edit_preserves_the_other(ui):
 def test_schedule_survives_unmounting_daily_and_remounting_lifetime(ui):
     page, _ = ui
     add(page)
+    page.locator('.cbd-camp-row').first.click()
     result = page.evaluate('''() => {
       window.ACL_FB_BACKEND='api';
       const slot=document.querySelector('.cb-slot');

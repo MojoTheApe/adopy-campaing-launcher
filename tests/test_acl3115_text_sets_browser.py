@@ -574,6 +574,7 @@ def test_pick_and_save_work_in_a_lazily_built_builder(browser, tmp_path, monkeyp
         p.evaluate("() => { window.ACL_FB_BACKEND = 'api'; }")
         assert p.evaluate("() => !!document.querySelector('[data-lazy-builder]')"), "the builder is lazy"
         _build(p, "mexico", "Demo", "Gold")
+        p.evaluate("cbEditors.select(document.querySelector('#manage-builder-mexico .cb-slot:last-child'))")
         row = p.locator("#manage-builder-mexico form.open-account-form .cb-slot:last-child .cb-ad-row").first
         row.evaluate("""r => { r.querySelector('.cb-text-mode-val').value = 'typed'; cbApplyTextMode(r);
                                cbSyncTypedRows(r, true); }""")

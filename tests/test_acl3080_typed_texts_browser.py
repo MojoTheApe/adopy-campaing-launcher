@@ -303,6 +303,7 @@ def _fill_typed_campaign(p):
 
 def _typed_state(p):
     return p.evaluate("""() => {
+      cbEditors.mount(document.querySelector('.cb-slot'));
       const row = document.querySelector('.cb-slot .cb-ad-row');
       return {mode: cbTextMode(row), dataMode: row.dataset.textMode, body: cbTypedValues(row, 'body'),
               head: cbTypedValues(row, 'head'), name: row.querySelector('.cb-typed-name').value,

@@ -2,8 +2,12 @@
 
 ## Current implementation
 
-The targeted optimization stage retains the existing draft format and DOM-backed
-editor. It is not the completed data-backed single-editor migration.
+The builder retains the existing draft format and now mounts one complete editor.
+Inactive campaigns have a compact projection of native controls, without the
+editor labels, dropdown options, previews, schedule grids or their listeners.
+This compatibility design preserves native successful-control/FormData semantics
+and existing audit contracts. It is not a pure record-only store: control and
+tree costs still grow with the active working set.
 
 - Audit badges build one campaign index per refresh instead of rebuilding the
   entire tree once per badge. Readiness indicators also index slots once.
@@ -23,8 +27,27 @@ editor. It is not the completed data-backed single-editor migration.
   of when the tree next paints.
 - Publication snapshots retain account/campaign IDs instead of DOM nodes.
   Receipts resolve the current editor or saved record by that identity; a
-  deleted ID cannot mark its replacement. This is a migration prerequisite,
-  not permission to unmount inactive sibling campaigns yet.
+  deleted ID cannot mark its replacement.
+- Switching editors recreates only the chosen editor. Schedule enablement, typed
+  text, unfinished searches, freshness and receipt-bound copy numbering survive.
+  An unfinished Instant Form retains its small live panel and local file picker.
+  Removed campaigns are compacted before the existing ten-second removal Undo.
+- Copy Undo retains IDs and content revisions, including unfinished search/form
+  input. It resolves current controls after remount; edited copies are preserved.
+  Multi-account Undo checks every target before removing any. Removal Undo keeps
+  compact controls for its short recovery window, not complete editors.
+- Archive/restore is explicit. Archived records remain in persisted drafts but
+  leave the tree, validation and publication working set. The archive list shows
+  account/name and Restore. An unfinished Instant Form blocks local archive until
+  the user finishes or cancels it. If another tab archives the campaign meanwhile,
+  this tab retains that small live form panel and file picker by campaign identity
+  and restores it when the campaign returns. Like other unfinished local file
+  selections, this in-memory recovery does not survive closing the tab.
+- Buyer-scoped lifecycle revisions are stored separately from ordinary content.
+  Stale or old-client-shaped saves cannot unarchive a campaign or erase that
+  authority with a tombstone. A shared admission lock orders archive against job
+  creation. Publication checks IDs, refuses archived records and refuses legacy
+  requests without complete identities for affected accounts, across buyer changes.
 
 ## Measured baseline and targeted-stage result
 
@@ -99,24 +122,51 @@ refresh: it read an unset ID immediately after adding a campaign. IDs are now
 assigned at creation and duplication. Do not replace this behavior regression
 with a fixed sleep.
 
-## Remaining accepted scope
+## Single-editor measurements and limits
 
-ACL-3314 remains incomplete until these are implemented and verified:
+Sequential offline Chromium runs, ten accounts, six input samples, one ad per
+campaign. Thirty editor switches, twenty animation-frame scroll steps, five
+campaign copies plus explicit save, and reload from the saved local draft follow.
+DOM counters include retained browser nodes after explicit CDP garbage collection;
+they are not heap-byte measurements. First-time initialization can add nodes.
 
-1. Data-backed campaigns and one active full editor. Keep one authoritative
-   draft model; move tree, selection and bulk commands off full form traversal.
-2. ID/revision-based copy/Undo and publication snapshots. Receipts now use IDs,
-   but ad-copy and bulk-remove Undo still retain DOM references; detaching
-   editors alone is unsafe. Record-only receipts also need the store migration
-   before unmounted siblings can safely coexist with mounted ones.
-3. Explicit working sets/archive with restoration, clear publication scope,
-   buyer isolation and concurrent-merge behavior. Archive is not deletion.
-4. Reproducible 100/200-campaign and multiple-ad stress measurements, including
-   restore, bulk copy, scrolling, retained memory and delayed work.
-5. Apply virtualization, asynchronous per-entity persistence, workers, media
-   thumbnails or module loading only to measured remaining bottlenecks.
-6. Full source review, required hosted coverage, admitted integration and
-   verified package delivery. These targeted measurements are not release proof.
+| Active campaigns | Elements | Input handler | Input through two frames | 30 switches | Copy five + save | Reload restore |
+|---|---:|---:|---:|---:|---:|---:|
+| 50 | 11,785 | 23–31 ms | 53–93 ms | 3.85 s | 0.76 s | 2.20 s |
+| 100 | 21,390 | 55–82 ms | 173–268 ms | 8.42 s | 1.90 s | 6.99 s |
+| 200 | 40,690 | 187–279 ms | 449–924 ms | 26.17 s | 5.07 s | 20.54 s |
+
+All cases have zero Daily hour cells and no browser exceptions. Retained nodes
+before/after thirty switches were 66,704/68,206, 127,554/130,248 and
+249,434/249,584 respectively. A separate warmed 45-switch regression checks
+bounded growth (<500 nodes) after collection. Twenty scroll frames took
+312/338/1,159 ms; at 200, background work still interrupts scrolling.
+
+With three ads per campaign, the 100-campaign run measured 33,206 elements,
+183–202 ms input handlers, 404–586 ms through two frames, 22.55 s for thirty
+switches, 4.63 s to copy five/save and 18.08 s to reload. Retained nodes were
+207,012/207,056. The initial 200-by-three run exceeded the probe's 30-second
+click timeout; this is a recorded stress failure, not responsive performance.
+
+Local validation includes 123 lifecycle/persistence/merge/reload checks; 63
+cross-account copy/drag/Undo checks after the final revision guard; archive
+reload/restore, stale-tab writes, failed requests, future clocks and both local
+and remote unfinished-form recovery; schedule, multiple-adset, receipt and
+warmed memory regressions. Existing browser fixtures now mount an editor before
+interacting with editor-only buttons. Secret scanner and startup import smoke pass.
+
+The reported 50-campaign case meets the proposed lab input target in these six
+samples and averages 128 ms per switch. This is not a field percentile guarantee.
+Large active sets still have long tasks; archive is the working-set control,
+not a claim that 200 active campaigns are now equally fast. Full record-only
+validation/persistence would be the next architectural change if large active
+sets must stay responsive. A virtual rail alone cannot remove hidden control,
+audit and serialization work. Workers cannot operate native controls; thumbnail
+or module-loading changes do not address the measured synthetic input workload.
+No speculative virtualization, worker or framework migration is included.
+
+Full source review, hosted coverage, admitted integration and package verification
+remain separate release gates. Local measurements are not release proof.
 
 When replacing FormData, preserve successful-control semantics: draft snapshots
 also store disabled and UI-only fields, which must not be blindly submitted.
@@ -125,7 +175,7 @@ busy-account locks and existing publication modes. No live ads are used as tests
 
 ## Archive compatibility finding
 
-An archive prototype was tested locally, then removed from the source after
+An earlier archive prototype was tested locally, then removed from the source after
 independent review found an unsafe merge contract. Putting `archived: true` on a
 v4 campaign and using its ordinary `touched` value is insufficient: a stale client
 can edit the same campaign later and send a newer record without that flag.
@@ -133,8 +183,8 @@ The existing `merge_keep` correctly chooses the newer content, but that also
 silently unarchives the campaign. Older clients additionally render archived
 records because their layout does not understand the flag.
 
-Archive/restore therefore needs separately versioned lifecycle intent, preserved
-independently of ordinary content edits, and an authoritative publication check
-that handles old clients. Required regressions include stale-client edits after
-archive, old-client-shaped saves, restore racing an edit, and publication from
-an already-open old dashboard. The removed prototype is not a shipped feature.
+The replacement uses separately versioned lifecycle intent and an authoritative
+publication check. Regressions cover stale-client edits, old-client-shaped saves,
+tombstones, optimistic revision conflicts, lost-response retry, restore/reload,
+partial or duplicate publication IDs, legacy buyer changes, busy admission races,
+and corrupt lifecycle data failing closed before any content write.

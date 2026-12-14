@@ -6356,7 +6356,30 @@ def api_builder_state_get(buyer: str | None = None) -> JSONResponse:
 
     ACL-2780: набор свой у каждого байера. `buyer` — тот, под кем открыта
     страница (вкладка могла остаться от прежнего байера); нет — выбранный сейчас."""
-    return JSONResponse({"ok": True, "docs": _builder_drafts.load(buyer)})
+    from src.web.builder_lifecycle import Conflict
+    try:
+        return JSONResponse({"ok": True, "docs": _builder_drafts.load(buyer)})
+    except Conflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+
+
+@app.post("/api/builder-lifecycle")
+async def api_builder_lifecycle(request: Request) -> JSONResponse:
+    from src.web import builder_lifecycle
+    from src.web.publish_jobs import publishing_busy
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Expected a JSON object.")
+        doc = await asyncio.to_thread(builder_lifecycle.change, body.get("buyer"),
+                                      body.get("campaigns"), body.get("state"), is_busy=publishing_busy)
+    except builder_lifecycle.Conflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError:
+        return JSONResponse({"ok": False, "error": "Could not save archive state. Try again."}, status_code=503)
+    return JSONResponse({"ok": True, "doc": doc})
 
 
 @app.post("/api/builder-state")
@@ -6366,6 +6389,7 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
     Body JSON: {name: keep|jobs|ui, saved_at: ms, data: {...}, base: ms|null}.
     Ответ: {ok, accepted, doc}; accepted=false — на сервере копия новее, она в doc.
     """
+    from src.web.builder_lifecycle import Conflict
     try:
         body = await request.json()
     except Exception:
@@ -6373,9 +6397,11 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
     if not isinstance(body, dict):
         return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
     try:
-        accepted, doc = _builder_drafts.save(body.get("name"), body.get("saved_at"),
-                                             body.get("data"), body.get("base"),
-                                             buyer=body.get("buyer") if isinstance(body.get("buyer"), str) else None)
+        accepted, doc = await asyncio.to_thread(_builder_drafts.save, body.get("name"), body.get("saved_at"),
+                                               body.get("data"), body.get("base"),
+                                               buyer=body.get("buyer") if isinstance(body.get("buyer"), str) else None)
+    except Conflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except OSError:
@@ -9122,7 +9148,8 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
     def launch() -> tuple[str, int, list[dict[str, Any]]]:
         # ACL-2562: lookup, review check, job start and review.confirmed are one step per request key, so two
         # near-simultaneous first sends with one key create one job and log once; the second is a resend.
-        with request_guard(request_id):
+        from src.web.builder_lifecycle import admission
+        with request_guard(request_id), admission():
             return _launch_locked()
 
     def _launch_locked() -> tuple[str, int, list[dict[str, Any]]]:
@@ -9136,6 +9163,8 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
         again = known_request_job(request_id)
         if again:
             return again, int((get_job(again) or {}).get("total") or len(slots)), job_review_refused(again)
+        from src.web.builder_lifecycle import check_publication
+        check_publication(form, account_label, country)
         if review is not None:
             # Один раз строим черновики и сверяем отпечатки; дальше задание работает с ЭТИМИ черновиками (D4, D5).
             from src.acl_event_log.events import review_refused_payload
@@ -9171,8 +9200,11 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
         job = get_job(job_id) or {}
         return job_id, int(job.get("total") or len(slots)), refused
 
+    from src.web.builder_lifecycle import Conflict as BuilderLifecycleConflict
     try:
         job_id, total, refused_rows = await asyncio.to_thread(launch)
+    except BuilderLifecycleConflict as exc:
+        return JSONResponse({"error": str(exc), "code": "builder_lifecycle_changed"}, status_code=409)
     except _pr.ReviewStale as exc:
         return JSONResponse({"error": _pr.stale_text(exc.changed), "code": exc.code, "changed": exc.changed},
                             status_code=409)
@@ -9180,7 +9212,7 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
         # ACL-1603: у аккаунта уже есть идущее или ждущее задание — второго нет.
         return JSONResponse({"error": str(exc), "duplicate": True, "account": exc.account_label,
                              "job_id": exc.job_id}, status_code=409)
-    except (RuntimeError, ValueError) as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=503)
     answer: dict[str, Any] = {"job_id": job_id, "total": total}
     if refused_rows:

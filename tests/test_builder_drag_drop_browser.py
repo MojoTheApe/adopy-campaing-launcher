@@ -57,6 +57,7 @@ def _seed(p, account=0, count=2, ads=1):
         """([account, ads]) => {
           const f = document.querySelectorAll('form.open-account-form')[account];
           f.querySelectorAll('.cb-slot').forEach((s, c) => {
+            cbEditors.mount(s);
             for (let i = 1; i < ads; i++) cbAddAd(s.querySelector('.cb-add-btn-sm'));
             s.querySelectorAll('.cb-ad-row').forEach((r, a) => {
               r.querySelector('input[name$="_creative_file"]').value = 'offline-' + (c * 10 + a) + '.png';
@@ -215,6 +216,35 @@ def test_undo_of_a_campaign_copy_repaints_the_tree(page):
     assert _snapshot(page)["slots"] == 2
     _toast(page).locator(".cbm-undo").click()
     assert _snapshot(page) == before
+
+
+@pytest.mark.parametrize('edited', [False, True, 'unfinished'])
+def test_campaign_copy_undo_resolves_remounted_identity_and_preserves_edits(page, edited):
+    _seed(page, account=0, count=1)
+    page.evaluate('''async () => {
+      const fs=document.querySelectorAll('form.open-account-form');
+      await cbMove.run({kind:'camp',slot:fs[0].querySelector('.cb-slot'),destForm:fs[1]});
+      const copy=fs[1].querySelector('.cb-slot');
+      cbEditors.park(copy); cbEditors.mount(copy);
+    }''')
+    if edited == 'unfinished':
+        page.evaluate('''() => {
+          const f=Array.from(document.querySelectorAll('form.open-account-form'))
+            .find(f=>f.querySelector('[name=account_label]').value==='Other');
+          const x=f.querySelector('.cb-sel-text'); x.value='Unfinished search';
+          x.dispatchEvent(new Event('input',{bubbles:true}));
+        }''')
+    elif edited:
+        page.evaluate('''() => {
+          const f=Array.from(document.querySelectorAll('form.open-account-form'))
+            .find(f=>f.querySelector('[name=account_label]').value==='Other');
+          const x=f.querySelector('[name$="_asset"]'); x.value='User changed copy';
+          x.dispatchEvent(new Event('input',{bubbles:true}));
+        }''')
+    _toast(page).locator('.cbm-undo').click()
+    assert _snapshot(page)['slots'] == (2 if edited else 1)
+    if edited is True:
+        assert page.evaluate("Array.from(document.querySelectorAll('[name$=\"_asset\"]')).some(x=>x.value==='User changed copy')")
 
 
 def test_stacked_drags_toast_undo_removes_only_its_own_copy(page):
