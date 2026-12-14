@@ -7352,7 +7352,7 @@ window.cbKeep = (function () {
 
   function has0(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function noTouched(c) { var d = Object.assign({}, c); delete d.touched; return d; }
-  function save() {
+  function save(changedForms) {
     if (restoring) return;          // раскладываем своё же — записывать нечего
     var now = Date.now();
     /* ACL-2669: начинаем с копии прежнего — формы, которых нет на странице, и
@@ -7365,6 +7365,7 @@ window.cbKeep = (function () {
       if (kept) next[k] = kept;
     });
     forms().forEach(function (form) {
+      if (changedForms && !changedForms.has(form)) return;
       var key = stamp(form);
       if (!key) return;
       var slots = form.querySelectorAll('.cb-slot');
@@ -7699,18 +7700,29 @@ window.cbKeep = (function () {
 
   window.addEventListener('pagehide', function () { save(); if (window.cbSrv) window.cbSrv.flush(); });
   var timer = null;
-  function saveSoon() {
+  var dirtyForms = new Set();
+  var saveAllPending = false;
+  function saveSoon(form) {
+    if (form && form.matches && form.matches('form.open-account-form')) dirtyForms.add(form);
+    else saveAllPending = true;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () { timer = null; save(); }, 400);
+    timer = setTimeout(function () {
+      timer = null;
+      var changed = saveAllPending ? null : dirtyForms;
+      dirtyForms = new Set(); saveAllPending = false;
+      save(changed);
+    }, 400);
   }
 
   /* Слушаем ввод на документе, а не на каждой форме: формы приезжают и
      уезжают — одна из них прямо сейчас гостит в ящике. */
   document.addEventListener('input', function (e) {
-    if (e.target.closest && e.target.closest('form.open-account-form')) saveSoon();
+    var form = e.target.closest && e.target.closest('form.open-account-form');
+    if (form) saveSoon(form);
   });
   document.addEventListener('change', function (e) {
-    if (e.target.closest && e.target.closest('form.open-account-form')) saveSoon();
+    var form = e.target.closest && e.target.closest('form.open-account-form');
+    if (form) saveSoon(form);
   });
 
   /* Ввод — не единственный способ изменить форму. Кампанию добавляют,
@@ -7720,10 +7732,10 @@ window.cbKeep = (function () {
   function watchStructure() {
     if (!window.MutationObserver) return;
     var mo = new MutationObserver(function (records) {
-      var structural = records.some(function (r) {
-        return r.type === 'childList' && Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some(function(n) { return n.classList && (n.classList.contains('cb-slot') || n.classList.contains('cb-ad-row')); });
+      records.forEach(function (r) {
+        var structural = r.type === 'childList' && Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some(function(n) { return n.classList && (n.classList.contains('cb-slot') || n.classList.contains('cb-ad-row')); });
+        if (structural) saveSoon(r.target.closest && r.target.closest('form.open-account-form'));
       });
-      if (structural) saveSoon();
     });
     forms().forEach(function (form) {
       if (form._cbdKeepWatched) return;
@@ -9199,6 +9211,8 @@ window.cbLifetime = (function () {
     return grid;
   }
   function readGrid(slot) {
+    // An unmounted grid is a view, not an empty schedule.
+    if (!slot.querySelector('.cb-sg-cell')) return windowsToGrid(parseWindows(slot));
     var grid = emptyGrid();
     slot.querySelectorAll('.cb-sg-cell.is-on').forEach(function (c) { grid[+c.dataset.d][+c.dataset.h] = true; });
     return grid;
@@ -9469,7 +9483,7 @@ window.cbLifetime = (function () {
       + '<input type="checkbox" class="cb-sched-on" hidden tabindex="-1" aria-hidden="true">'
       + '<div class="cb-lt-note">Ads run only in the highlighted hours, on every day from the first to the last day. Click or drag to switch hours off.</div>'
       + rangeHtml()
-      + gridHtml()
+      + '<div class="cb-sg" data-lazy-grid hidden></div>'
       + '<div class="cb-lt-note cb-sg-uneven" data-lt-uneven role="status" hidden></div>'
       + '<input type="hidden" name="camp_' + idx + '_schedule" value="" disabled>'
       + '<input type="hidden" name="camp_' + idx + '_schedule_hand" value="" disabled>'
@@ -9556,8 +9570,23 @@ window.cbLifetime = (function () {
     setDisabled(sch, !(on && sch && sch.value));
     var hand = fld(slot, 'schedule_hand');
     setDisabled(hand, !(life && hand && hand.value === '1'));
+    var lazyGrid = q(slot, '.cb-sg[data-lazy-grid]');
+    if (life && lazyGrid) {
+      var gridTemplate = document.createElement('template');
+      gridTemplate.innerHTML = gridHtml();
+      lazyGrid.replaceWith(gridTemplate.content);
+    } else if (!life && !lazyGrid) {
+      var oldGrid = q(slot, '.cb-sg');
+      if (oldGrid) {
+        var placeholder = document.createElement('div');
+        placeholder.className = 'cb-sg';
+        placeholder.setAttribute('data-lazy-grid', '');
+        placeholder.hidden = true;
+        oldGrid.replaceWith(placeholder);
+      }
+    }
     setHidden(q(slot, '.cb-sg'), !life);
-    paintGrid(slot);
+    if (life) paintGrid(slot);
     paintDates(slot);
     if (life) refreshTodayStart(slot);
     var f = builderAccountFacts(accountOf(slot));
@@ -11619,11 +11648,17 @@ window.cbTree = (function () {
 
   /* Значок «errors: N» у кампании в дереве и состояние Publish. */
   function refreshAudit() {
+    // One tree snapshot per refresh. Rebuilding it for every badge made typing
+    // quadratic in the number of campaigns (ACL-3314).
+    var byId = Object.create(null);
+    realTree().forEach(function (g) { g.accounts.forEach(function (a) {
+      a.campaigns.forEach(function (c) { byId[c.id] = c; });
+    }); });
     body.querySelectorAll('.cbd-camp[data-camp]').forEach(function (card) {
-      var hit = findCampaign(card.dataset.camp);
+      var hit = byId[card.dataset.camp];
       var el = card.querySelector('.cbd-pf-tree');
       if (!hit || !el) return;
-      var n = auditCounts(hit.camp.slot);
+      var n = auditCounts(hit.slot);
       var text = n.error ? 'errors: ' + n.error : '';
       if (el.textContent !== text) el.textContent = text;
       el.hidden = !n.error;
@@ -19157,8 +19192,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     });
   }
   // Имя остаётся в поле; рядом появляется надпись цветом ошибки темы.
-  function cbMarkMissingCreatives() {
-    document.querySelectorAll('.cb-ad-row').forEach(function(row) {
+  function cbMarkMissingCreatives(scope) {
+    (scope || document).querySelectorAll('.cb-ad-row').forEach(function(row) {
       var wrap = row.querySelector('.cb-creative-sel-wrap');
       if (!wrap) return;
       var missing = cbCreativeMissing(cbCreativeChosen(row));
@@ -19178,7 +19213,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   }
   // Строки с пропавшим файлом внутри scope (форма или карточка): [{slot, ad, file}].
   window.cbMissingCreatives = function(scope) {
-    cbMarkMissingCreatives();
+    cbMarkMissingCreatives(scope);
     var out = [];
     (scope || document).querySelectorAll('.cb-ad-row.cb-file-missing').forEach(function(row) {
       var slot = row.closest('.cb-slot');
@@ -19554,7 +19589,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   });
 
   function cbRenderPreviews(slot) {
-    cbMarkMissingCreatives();
+    cbMarkMissingCreatives(slot);
     var col = slot.querySelector('[data-preview-col]');
     if (!col) return;
     var cards = [];
@@ -21456,6 +21491,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     if (into) { into.insertAdjacentHTML('beforeend', buildBlankSlotHTML(idx)); newSlot = into.lastElementChild; }
     else { srcSlot.insertAdjacentHTML('afterend', buildBlankSlotHTML(idx)); newSlot = srcSlot.nextElementSibling; }
     if (!newSlot) return null;
+    if (window.cbKeep) window.cbKeep.slotId(newSlot);
     initAllSelects(newSlot);
 
     // ACL-1768: у копии столько же наборов, сколько у источника (разделы - до копирования полей).
@@ -22937,6 +22973,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     container.insertAdjacentHTML('beforeend', buildBlankSlotHTML(idx));
     var newSlot = container.querySelector('.cb-slot[data-idx="' + idx + '"]');
     if (newSlot) {
+      if (window.cbKeep) window.cbKeep.slotId(newSlot);
       initAllSelects(newSlot);
       var asset = form.dataset.asset || '';
       var assetInput = newSlot.querySelector('[name="camp_' + idx + '_asset"]');
@@ -23360,12 +23397,15 @@ window.cbPreflightDecision = function (queued, skipped, runAnyway) {
 };
 
 // The drawer checks real server diagnostics without opening a preview panel.
-function cbDrawerRefreshIndicators() {
+function cbDrawerRefreshIndicators(changedForm) {
   if (!window.cbTree) return;
+  var slotsById = Object.create(null);
+  document.querySelectorAll('.cb-slot').forEach(function(slot) { slotsById[slot.dataset.cbdId] = slot; });
   document.querySelectorAll('.cbd-camp[data-camp]').forEach(function(card) {
     var id = card.dataset.camp;
-    var slot = Array.from(document.querySelectorAll('.cb-slot')).find(function(s) { return s.dataset.cbdId === id; });
+    var slot = slotsById[id];
     if (!slot) return;
+    if (changedForm && slot.closest('form') !== changedForm) return;
     var name = (slot.querySelector('.cb-name-hidden') || {}).value || '';
     var form = slot.closest('form');
     var twin = Array.from(form.querySelectorAll('.cb-name-hidden')).filter(function(x) { return name && x.value === name; }).length > 1;
@@ -23376,7 +23416,7 @@ function cbDrawerRefreshIndicators() {
     if (indicator) { if (result.pct != null) indicator.setAttribute('data-pct', Math.floor(result.pct) + '%'); else indicator.removeAttribute('data-pct'); }
   });
   // Опрос задания сказал, что аккаунт кончил собираться, — галочки свободны (ACL-1360).
-  if (cbTree.refreshTicks) cbTree.refreshTicks();
+  if (!changedForm && cbTree.refreshTicks) cbTree.refreshTicks();
   // ACL-1769: на вкладке уровня редактора — «!», если в разделе ошибка.
   if (cbTree.refreshEditor) cbTree.refreshEditor();
 }
@@ -23467,7 +23507,7 @@ function cbDrawerScheduleCheck(form) {
   clearTimeout(form._drawerTimer);
   cbDrawerClearFields(form);
   form.querySelectorAll('.cb-slot').forEach(function(slot) { slot._drawerResult = {state:'wait',sign:'·',why:'Checking campaign'}; });
-  cbDrawerRefreshIndicators();
+  cbDrawerRefreshIndicators(form);
   form._drawerTimer = setTimeout(function() { cbDrawerCheck(form); }, 350);
 }
 ['input','change'].forEach(function(type) {
