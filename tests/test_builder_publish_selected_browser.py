@@ -398,8 +398,8 @@ def test_duplicates_are_unticked_and_the_tick_survives_reload(ui):
     want = camp_name(p, 0, 1)
     box(p, 0, 1).click()
     p.evaluate("""() => { const f=(""" + FORM_JS + """)('Demo');
-      cbDuplicateSlot(f.querySelectorAll('.cb-slot')[1].querySelector('.cb-dup-slot-btn'));
-      cbDuplicateSlot(f.querySelectorAll('.cb-slot')[0].querySelector('.cb-dup-slot-btn'));
+      cbDuplicateSlot(f.querySelectorAll('.cb-slot')[1]);
+      cbDuplicateSlot(f.querySelectorAll('.cb-slot')[0]);
       cbTree.paint(); }""")
     p.wait_for_function("document.querySelectorAll('.cbd-camp').length === 4")
     assert picks(p, 0) == [False, False, True, False]

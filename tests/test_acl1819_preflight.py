@@ -912,7 +912,7 @@ def test_the_publish_buttons_are_wrapped_by_the_gate_and_the_originals_are_untou
     # серверные проверки идут только по кнопке и перед Publish: ни таймера, ни события ввода
     run = page[page.index("window.cbPreflightRun = function"):page.index("window.cbPreflightRun = function") + 1200]
     assert "setTimeout" not in run and "setInterval" not in run and "addEventListener" not in run
-    block = page[page.index("/* ── Pre-flight audit (ACL-1819)"):page.index("  function paintEditor() {")]
+    block = page[page.index("/* ── Pre-flight audit (ACL-1819)"):page.index("  function paintEditor(")]
     block = re.sub(r"/\*.*?\*/", "", block, flags=re.S)       # в комментариях эти слова упомянуты
     assert "setInterval" not in block and "/publish-plan" not in block, "карточка сама в сеть не ходит"
     assert "setTimeout" not in block
