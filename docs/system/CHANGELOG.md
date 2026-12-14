@@ -1,5 +1,10 @@
 # System history
 
+## ACL-3318 — ACM Web Limited_QA through Cloudflare
+
+The web server uses the signed-in employee's Hub session and a server key. The Worker checks the
+selected buyer and sends only PROD requests. Employees need no local settings. [Operations](../runtime/LIMITED_QA_CENTRAL.md).
+
 ## ACL-3270 — Match Cyrillic account names regardless of letter case — 2026-12-13
 
 Admin and team-lead assignment now check active holders using JavaScript lowercase matching, as self-add already

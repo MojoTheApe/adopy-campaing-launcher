@@ -2161,13 +2161,14 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
     config_token = None
     try:
         raw = await request.json()
-        config = _limited_qa.load_config()  # fail closed before reading the stats
+        config = await asyncio.to_thread(_limited_qa.submission_config)  # fail closed before reading the stats
         config_token = _LQA_CONFIG.set(config)
         try:
             known = await asyncio.to_thread(_limited_qa_known_cms)
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "Campaign Managers are not loaded yet. Try again in a moment."}, status_code=503)
-        label = _limited_qa.normalize_submission(raw, known_requesters=known, environment=config.environment)
+        label = _limited_qa.normalize_submission(raw, known_requesters=known, environment=config.environment,
+                                                  requester_table=config.requesters)
         # ACL-3100: n8n gets the BI account name; the record keeps the dashboard label (busy
         # guard, the panel's own requests, Keitaro). ``payload`` is exactly what was sent, and
         # Retry resends it unchanged.
@@ -2191,7 +2192,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             # ACL-3189: PROD rows are tagged (DEV rows stay as they were) and keep the CM name, because
             # the Keitaro manager is found by name when a PROD requester_id is not a known form (R6).
             record["environment"] = config.environment
-            record["requester_name"] = _limited_qa.requester_name(label["requester_id"], config.environment)
+            record["requester_name"] = _limited_qa.requester_name(label["requester_id"], config.environment, config.requesters)
         # ACL-3073: a repeated press continues the original request instead of sending a copy.
         original, duplicate = await _in_lqa_pool(_limited_qa.reserve_submission, record)
         if duplicate:
@@ -2432,12 +2433,15 @@ def _lqa_same_environment(local: dict) -> _limited_qa.LimitedQaConfig:
 
 async def _limited_qa_resend(local: dict) -> dict:
     """Send an ``unknown`` request again with its own request ID and idempotency key."""
-    config = _lqa_same_environment(local)
+    config = await asyncio.to_thread(_limited_qa.with_buyers_config, _lqa_same_environment(local))
+    if config.relay_key and config.requesters.get(local.get("requester_name")) != local.get("requester_id"):
+        raise _limited_qa.LimitedQaValidationError("Buyer mapping changed. Check the original request.")
     payload = _limited_qa.normalize_submission(
         local.get("payload") or local,
         request_id=local["request_id"],
         idempotency_key=local.get("idempotency_key"),
         environment=config.environment,
+        requester_table=config.requesters,
     )
     config_token = _LQA_CONFIG.set(config)
     try:

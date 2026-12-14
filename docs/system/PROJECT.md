@@ -47,6 +47,8 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   is still required. The sidebar link appears only while the integration is enabled.
   ACL-3204: DEV, like PROD, never follows a redirect (a 3xx on submit keeps the request `unknown`
   for Retry with the same IDs; on a status read it is a 502), so its token never leaves the DEV host.
+  ACL-3318: ACM Web uses the [Cloudflare relay](../runtime/LIMITED_QA_CENTRAL.md) for PROD
+  submission and status. Only the Worker holds the Jcloud credential. Desktop setup follows below.
   ACL-3189: `ACL_LIMITED_QA_ENV` is `dev` or `prod` (anything else: off). Each environment reads
   only its own variables. PROD calls only `https://maragents.cloud/webhook/acm-prod-limited-qa` and
   its `-status` path (`ACM_PROD_LIMITED_QA_URL`, if set, must equal it), sends only

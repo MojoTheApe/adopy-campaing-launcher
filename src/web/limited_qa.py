@@ -22,7 +22,7 @@ import threading
 import traceback
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -126,6 +126,9 @@ class LimitedQaConfig:
     environment: str
     intake_url: str
     token: str = field(repr=False)
+    requesters: dict[str, str] | None = field(default=None, repr=False)
+
+    relay_key: str = field(default="", repr=False)
 
     @property
     def env(self) -> _Env:
@@ -170,7 +173,34 @@ def _env(*names: str) -> tuple[str, str]:
     return "", ""
 
 
+def with_buyers_config(config: LimitedQaConfig) -> LimitedQaConfig:
+    """Fetch the current buyer list only for web submissions, never on the event loop."""
+    if not config.relay_key:
+        return config
+    try:
+        response = requests.get(config.intake_url + "-buyers", headers=_headers(config),
+                                timeout=(3.05, 10), allow_redirects=False)
+        if response.status_code == 200:
+            return replace(config, requesters=_parse_prod_requesters(response.content))
+    except (requests.RequestException, ValueError):
+        pass
+    raise LimitedQaConfigError("LP duplication is unavailable. Check the web server configuration.")
+
+
+def submission_config() -> LimitedQaConfig:
+    return with_buyers_config(load_config())
+
+
 def load_config() -> LimitedQaConfig:
+    if os.environ.get("ACL_WEB_USER", "").strip():
+        from src.web import user_accounts
+
+        hub = user_accounts.hub_url()
+        key = user_accounts.load_key()
+        relay = os.environ.get("ACL_WEB_RELAY_KEY", "")
+        if not key or not re.fullmatch(r"https://[A-Za-z0-9.-]+", hub) or not re.fullmatch(r"[!-~]{32,256}", relay):
+            raise LimitedQaConfigError("LP duplication is unavailable on this web server.")
+        return LimitedQaConfig("prod", hub + "/v1/limited-qa", key, relay_key=relay)
     # ACL-3019: DEV machines were provisioned with ACM_LIMITED_QA_URL and
     # ACM_DEV_TOKEN; those names are accepted for the URL and token, but DEV
     # is never implied — ACL_LIMITED_QA_ENV=dev stays required (fail closed).
@@ -523,16 +553,16 @@ def _requester_table(environment: str) -> dict[str, str]:
     return prod_requesters() if environment == "prod" else dev_requesters()
 
 
-def requester_name(requester_id: Any, environment: str) -> str | None:
+def requester_name(requester_id: Any, environment: str, table: dict[str, str] | None = None) -> str | None:
     """ACL-3189 (R6): the CM name a requester_id stands for in that environment's list, or ``None``."""
     try:
-        table = _requester_table(environment)
+        table = _requester_table(environment) if table is None else table
     except LimitedQaConfigError:
         return None
     return next((name for name, rid in table.items() if rid == requester_id), None)
 
 
-def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> str:
+def _normalize_requester(value: Any, known: Any, environment: str = "dev", table: dict[str, str] | None = None) -> str:
     """ACL-3019: the Campaign Manager the backend maps to the Jira Reporter.
 
     ``known`` is the CM list ACM already shows (stats ``CM`` column).  ``None``
@@ -547,7 +577,9 @@ def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> st
         raise LimitedQaValidationError("Campaign Manager is invalid.")
     if known is not None and requester not in set(known):
         raise LimitedQaValidationError("Choose a Campaign Manager from the list.")
-    return _backend_requester_id(requester, _requester_table(environment))
+    if known is not None and table is not None and requester in table.values():
+        raise LimitedQaValidationError("Choose a configured Campaign Manager.")
+    return _backend_requester_id(requester, _requester_table(environment) if table is None else table)
 
 
 def _backend_requester_id(requester: str, table: dict[str, str] | None = None) -> str:
@@ -572,6 +604,7 @@ def normalize_submission(
     idempotency_key: str | None = None,
     known_requesters: Any = None,
     environment: str = "dev",
+    requester_table: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     env = _ENVS.get(environment)
     if env is None:
@@ -597,7 +630,7 @@ def normalize_submission(
         "target_domain": canonical_root_domain(data.get("target_domain")),
         "country": _normalize_country(data.get("country")),
         "facebook_account": _normalize_account(data.get("facebook_account")),
-        "requester_id": _normalize_requester(data.get("requester_id"), known_requesters, env.name),
+        "requester_id": _normalize_requester(data.get("requester_id"), known_requesters, env.name, requester_table),
     }
 
 
@@ -607,6 +640,9 @@ def _idempotency_key(env: _Env, rid: str) -> str:
 
 
 def _headers(config: LimitedQaConfig) -> dict[str, str]:
+    if config.relay_key:
+        return {"Authorization": "Bearer " + config.token, "X-ACL-Web-Relay": config.relay_key,
+                "Content-Type": "application/json"}
     env = config.env
     return {
         "Accept": "application/json",
@@ -648,6 +684,8 @@ def _json_response(response: requests.Response, config: LimitedQaConfig | None =
     if not isinstance(payload, dict):
         raise LimitedQaUpstreamError(f"{automation} returned an invalid response.", status_code=502)
     payload = _scrub(payload, token)
+    if config and config.relay_key:
+        payload = _scrub(payload, config.relay_key)
     if response.status_code >= 400:
         message = str(payload.get("error") or f"{automation} rejected the request.")[:500]
         raise LimitedQaUpstreamError(message, status_code=502)
@@ -683,7 +721,8 @@ class LimitedQaClient:
             response = self.session.post(
                 self.config.intake_url,
                 headers=_headers(self.config),
-                json=payload,
+                json=({**payload, "buyer": requester_name(payload["requester_id"], "prod", self.config.requesters)}
+                      if self.config.relay_key else payload),
                 timeout=(3.05, 35),
                 **_request_options(self.config),
             )
