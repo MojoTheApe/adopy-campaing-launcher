@@ -179,6 +179,14 @@ def _central_config() -> dict | None:
         raise LimitedQaConfigError(limited_qa_central.ERROR) from None
 
 
+def ensure_central_before_submit() -> None:
+    from src.web import limited_qa_central
+    try:
+        limited_qa_central.before_submit()
+    except ValueError:
+        raise LimitedQaConfigError(limited_qa_central.ERROR) from None
+
+
 def load_config() -> LimitedQaConfig:
     central = _central_config()
     if central is not None:

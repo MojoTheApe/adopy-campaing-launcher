@@ -188,3 +188,51 @@ def test_sync_api_returns_safe_availability_on_304(setup, monkeypatch):
     assert TOKEN not in response.text
     page = TestClient(web_app.app, base_url="http://127.0.0.1:9090").get("/limited-qa")
     assert "/static/user_accounts_sync.js" in page.text
+
+
+@pytest.mark.parametrize("upstream", ["prod", "offline", "malformed", "missing", "generic404"])
+def test_first_submit_checks_central_before_using_legacy_dev(setup, monkeypatch, upstream):
+    from fastapi.testclient import TestClient
+    from src.web import app as web_app
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Example Buyer"])
+    monkeypatch.setattr(qa, "dev_requesters", lambda: {"Example Buyer": "legacy-buyer"})
+    calls = []
+    def http(*args):
+        calls.append("central")
+        if upstream == "offline": raise OSError("offline")
+        if upstream == "missing": return 404, {}, {"error": "not configured"}
+        if upstream == "generic404": return 404, {}, {"error": "not found"}
+        return 200, {}, payload() if upstream == "prod" else {}
+    monkeypatch.setattr(central, "_http", http)
+    class Client:
+        def submit(self, value):
+            config = web_app._LQA_CONFIG.get()
+            calls.append((config.environment, value["idempotency_key"], value["requester_id"]))
+            return {"request_id": value["request_id"], "status": "accepted"}
+    monkeypatch.setattr(web_app, "_limited_qa_client", Client)
+    body = {"source_urls": ["https://source.example/landing"], "target_domain": "domain.com",
+            "country": "Mexico", "facebook_account": None, "requester_id": "Example Buyer"}
+    res = TestClient(web_app.app, base_url="http://127.0.0.1:9090").post("/api/limited-qa/requests", json=body)
+    assert calls[0] == "central"
+    if upstream in ("offline", "malformed", "generic404"):
+        assert res.status_code == 503
+        assert calls == ["central"]
+    else:
+        assert res.status_code == 202, res.text
+        expected = "prod" if upstream == "prod" else "dev"
+        assert calls[1][0] == expected
+        assert calls[1][1].startswith("acm-" + expected + ":")
+        assert calls[1][2] == ("buyer-123" if upstream == "prod" else "legacy-buyer")
+
+
+def test_first_retry_checks_central_and_never_replays_dev_into_prod(setup, monkeypatch):
+    import asyncio
+    from src.web import app as web_app
+    calls = []
+    def http(*args):
+        calls.append("central")
+        return 200, {}, payload()
+    monkeypatch.setattr(central, "_http", http)
+    with pytest.raises(qa.LimitedQaOtherEnvironmentError):
+        asyncio.run(web_app._limited_qa_resend({"environment": "dev", "request_id": "old-dev"}))
+    assert calls == ["central"]

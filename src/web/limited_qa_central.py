@@ -90,7 +90,7 @@ def _http(method, url, headers, body):
         return response.status_code, {}, data
 
 
-def sync(http, key: str) -> None:
+def sync(http, key: str) -> int | None:
     """Called with an existing Hub session, never returns secrets to the browser."""
     from src.web import user_accounts
 
@@ -105,7 +105,7 @@ def sync(http, key: str) -> None:
     except Exception:
         return  # last complete snapshot remains usable only until its expiry
     if status == 404 and not _path().exists():
-        return  # older Hub, not yet rolled out
+        return 404 if isinstance(data, dict) and data.get("error") == "not configured" else None
     try:
         value = validate(data) if status == 200 else {"version": 1, "environment": "prod", "enabled": False}
     except Exception:
@@ -118,3 +118,18 @@ def sync(http, key: str) -> None:
         _blocked.discard(str(_path()))
     except Exception:
         _blocked.add(str(_path()))  # refuse old DEV even if the new snapshot cannot be saved
+    return status
+
+
+def before_submit() -> None:
+    """First authenticated dispatch must resolve central setup before using legacy DEV."""
+    from src.web import user_accounts
+
+    if _path().exists():
+        return  # load_config checks the managed snapshot, including expiry and revocation
+    key = user_accounts.load_key()
+    if not key:
+        return  # legacy installations without a Hub session are not centrally provisioned
+    status = sync(None, key)
+    if not _path().exists() and status != 404:
+        raise ValueError(ERROR)

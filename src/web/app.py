@@ -2161,6 +2161,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
     config_token = None
     try:
         raw = await request.json()
+        await asyncio.to_thread(_limited_qa.ensure_central_before_submit)
         config = _limited_qa.load_config()  # fail closed before reading the stats
         config_token = _LQA_CONFIG.set(config)
         try:
@@ -2433,6 +2434,7 @@ def _lqa_same_environment(local: dict) -> _limited_qa.LimitedQaConfig:
 
 async def _limited_qa_resend(local: dict) -> dict:
     """Send an ``unknown`` request again with its own request ID and idempotency key."""
+    await asyncio.to_thread(_limited_qa.ensure_central_before_submit)
     config = _lqa_same_environment(local)
     payload = _limited_qa.normalize_submission(
         local.get("payload") or local,

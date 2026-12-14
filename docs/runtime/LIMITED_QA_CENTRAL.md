@@ -31,6 +31,12 @@ Release a package containing ACL-3318 and have employees update and use their
 existing Hub sign-in. Account sync on opening/revisiting the dashboard fetches
 PROD configuration, including when the accounts response is 304. No employee
 needs to copy a token, edit `.env`, or create a requester JSON file.
+Before the first submit or retry, a client with a Hub session and no central snapshot
+resolves central configuration in a worker thread. Only an explicit authenticated
+not-configured 404 permits legacy setup; network failure or a generic missing-route
+404 cannot authorize DEV dispatch. Deploy the Worker before updated clients.
+Existing managed snapshots remain subject to expiry/revocation checks below.
+Legacy installations without a Hub session retain local setup.
 Older packages do not acquire this feature merely because the Worker changed.
 
 One `limited_qa_central.json` snapshot in the user's ACL config folder contains
