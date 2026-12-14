@@ -1,5 +1,14 @@
 # System history
 
+## ACL-3324 — Live dashboard performance diagnostics — 2026-12-14
+
+Open Performance from the dashboard or Builder to see estimated JavaScript
+memory, page elements, responsiveness and draft counts. The panel plots the
+last ten minutes and can download local numeric samples. Closing the panel or
+hiding the tab stops collection.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2324).
+
 ## ACL-3314 — Lighter builder editor and recoverable campaign archive — 2026-12-14
 
 Campaign Builder mounts one complete editor and keeps inactive campaigns as
