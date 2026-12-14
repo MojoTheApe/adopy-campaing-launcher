@@ -467,6 +467,8 @@ def test_a_library_card_draft_is_unchanged_by_the_new_controls(page):
     FakeSets(page)
     _open_first(page, "ad")
     _backend(page, "api")
+    # add() assigns asset directly; finish its derived name before the baseline.
+    _slot(page).evaluate("s => cbUpdateName(s)")
     before = _slot(page).evaluate("s => cbKeep.readSlot(s)")
     _row(page).locator(".cb-tset-search").evaluate("e => e.dispatchEvent(new Event('input', {bubbles: true}))")
     assert _slot(page).evaluate("s => cbKeep.readSlot(s)") == before
