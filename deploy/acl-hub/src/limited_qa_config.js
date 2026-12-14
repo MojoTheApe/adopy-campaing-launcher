@@ -10,7 +10,7 @@ export function validRequesters(rows) {
   for (const row of rows) {
     if (!row || typeof row.name !== "string" || typeof row.requester_id !== "string") return false;
     const name = row.name.trim().replace(/\s+/gu, " ").toLowerCase();
-    if (!name || name.length > 100 || !/^[A-Za-z0-9._@:-]{1,100}$/.test(row.requester_id)
+    if (!name || name.length > 100 || !/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,99}$/.test(row.requester_id)
         || names.has(name) || ids.has(row.requester_id)) return false;
     names.add(name); ids.add(row.requester_id);
   }

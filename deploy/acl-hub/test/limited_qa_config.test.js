@@ -111,6 +111,7 @@ test("central config: absent rollout is 404; explicit false disables without tok
 
 test("central config: invalid mapping and invalid token never leak values", async () => {
   const invalid = [
+    { ACM_PROD_REQUESTERS: JSON.stringify({version: 1, requesters: [{name: "Buyer", requester_id: "_invalid"}]}) },
     { ACM_PROD_ENABLED: "yes" }, { ACM_PROD_TOKEN: "short" },
     { ACM_PROD_TOKEN: PROD_TOKEN + "\n" }, { ACM_PROD_REQUESTERS: "broken" },
     { ACM_PROD_REQUESTERS: JSON.stringify({version: 1, requesters: []}) },
