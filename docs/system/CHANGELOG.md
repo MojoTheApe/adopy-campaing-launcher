@@ -1,5 +1,27 @@
 # System history
 
+## ACL-3314 — Lighter builder editor and recoverable campaign archive — 2026-12-14
+
+Campaign Builder mounts one complete editor and keeps inactive campaigns as
+compact native controls. Input validation and autosave are scoped to the edited
+account; shared changes and publication still trigger fresh checks. Daily
+campaigns no longer allocate hidden schedule grids. Editor switching preserves
+schedules, typed text, copy numbering and unfinished local Instant Forms/files.
+
+An explicit archive removes campaigns from the active working and publication
+set without deleting their drafts. Buyer-scoped lifecycle revisions and a shared
+publication admission guard prevent stale tabs from silently restoring archived
+campaigns. Restore preserves identity and content. Copy Undo and publication
+receipts resolve campaign IDs instead of retaining complete editors; edited
+copies are protected from Undo.
+
+Offline measurements at ten accounts and fifty campaigns reduced DOM elements
+from 36,250 to 11,785 and input handlers from 241–442 ms to 23–28 ms. Larger active
+sets still have long tasks; use the archive to keep old campaigns out of current
+work. See `BUILDER_PERFORMANCE.md` for methods, stress results and limitations.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2314).
+
 ## ACL-3270 — Match Cyrillic account names regardless of letter case — 2026-12-13
 
 Admin and team-lead assignment now check active holders using JavaScript lowercase matching, as self-add already
