@@ -81,6 +81,18 @@ The identity-based receipt change passed 39 large-workspace and identical-name
 browser checks; the three receipt-specific cases then passed with additional
 coverage for an unmounted record and reservation of a deleted campaign's name.
 The editor-remount case was reproduced failing before the change.
+Another 33 selection, drawer and large-workspace checks passed after the receipt
+change. Hosted verification of `ff1cd6df5` passed Windows and four Linux shards,
+but failed two Linux shards. Two failures were test source-extraction markers
+that assumed the previous audit signature. A copy-number failure was reproduced
+deterministically by refreshing an edited name twice: the second refresh lost
+the old name's build receipt. The slot now remembers that receipt match for its
+current copy number. The event-log writer's extra-row failure did not reproduce
+in its isolated nine-test run; it is not claimed fixed by the builder changes.
+The follow-up run passed 190 copy/freshness/reload/audience/plan checks, then its
+event-log test failed because that local command explicitly disabled logging.
+The nine event-log tests passed separately with that switch removed. The local
+disabled-log failure differs from the hosted extra-row failure above.
 
 An intermediate selection test exposed an ID-assignment dependency on full tree
 refresh: it read an unset ID immediately after adding a campaign. IDs are now
@@ -110,3 +122,19 @@ When replacing FormData, preserve successful-control semantics: draft snapshots
 also store disabled and UI-only fields, which must not be blindly submitted.
 Keep multi-tab deletion tombstones, unsaved active input, selected/all distinction,
 busy-account locks and existing publication modes. No live ads are used as tests.
+
+## Archive compatibility finding
+
+An archive prototype was tested locally, then removed from the source after
+independent review found an unsafe merge contract. Putting `archived: true` on a
+v4 campaign and using its ordinary `touched` value is insufficient: a stale client
+can edit the same campaign later and send a newer record without that flag.
+The existing `merge_keep` correctly chooses the newer content, but that also
+silently unarchives the campaign. Older clients additionally render archived
+records because their layout does not understand the flag.
+
+Archive/restore therefore needs separately versioned lifecycle intent, preserved
+independently of ordinary content edits, and an authoritative publication check
+that handles old clients. Required regressions include stale-client edits after
+archive, old-client-shaped saves, restore racing an edit, and publication from
+an already-open old dashboard. The removed prototype is not a shipped feature.

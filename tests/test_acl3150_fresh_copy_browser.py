@@ -585,5 +585,8 @@ def test_build_receipt_keeps_number_on_targeting_change(page):
     copy_name = _names(page)[1]
     page.evaluate("(nm) => { window.cbBuild.dot = (slot, name) => name === nm; }", copy_name)
     _set_targeting(page, 1, "Zebra")
+    # A background preview/name refresh may run again before the assertion.
+    # Make that second pass deterministic instead of depending on CI timing.
+    page.evaluate("cbUpdateName(" + SLOTS + "[1])")
     assert _names(page)[1].endswith(" copy 1"), _names(page)
     assert page.evaluate(SLOTS + "[1].querySelector('.cb-sent-as').value") == ""

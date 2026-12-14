@@ -19990,12 +19990,17 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     if (!cn) { slot._cbNumKey = null; return; }
     if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = { n: cn, key: key }; return; }
     if (!slot._cbNumKey || slot._cbNumKey.n !== cn) { slot._cbNumKey = { n: cn, key: key }; return; }
-    if (slot._cbNumKey.key === key) return;
+    if (slot._cbNumKey.key === key || slot._cbNumKey.receipt) return;
     var sent = typeof cbSentAs === 'function' ? cbSentAs(slot) : String((slot.querySelector('.cb-sent-as') || {}).value || '').trim();
     if (sent) return;
     var now = String((slot.querySelector('.cb-name-hidden') || {}).value || '').trim();
     var dot = window.cbBuild && typeof window.cbBuild.dot === 'function' ? window.cbBuild.dot : null;
-    if (dot && ((now && dot(slot, now)) || dot(slot, own + ' copy ' + cn))) return;
+    if (dot && ((now && dot(slot, now)) || dot(slot, own + ' copy ' + cn))) {
+      // The next name refresh sees the edited name, not the receipt's name.
+      // Remember that this copy number was already used (ACL-3314).
+      slot._cbNumKey.receipt = true;
+      return;
+    }
     var twin = form && Array.prototype.some.call(form.querySelectorAll('.cb-slot'), function (x) {
       if (x === slot) return false;
       var nm = String((x.querySelector('.cb-name-hidden') || {}).value || '').trim();
