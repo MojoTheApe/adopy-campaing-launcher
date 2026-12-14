@@ -2161,8 +2161,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
     config_token = None
     try:
         raw = await request.json()
-        await asyncio.to_thread(_limited_qa.ensure_central_before_submit)
-        config = _limited_qa.load_config()  # fail closed before reading the stats
+        config = await asyncio.to_thread(_limited_qa.submission_config)  # fail closed before reading the stats
         config_token = _LQA_CONFIG.set(config)
         try:
             known = await asyncio.to_thread(_limited_qa_known_cms)
@@ -2434,8 +2433,9 @@ def _lqa_same_environment(local: dict) -> _limited_qa.LimitedQaConfig:
 
 async def _limited_qa_resend(local: dict) -> dict:
     """Send an ``unknown`` request again with its own request ID and idempotency key."""
-    await asyncio.to_thread(_limited_qa.ensure_central_before_submit)
-    config = _lqa_same_environment(local)
+    config = await asyncio.to_thread(_limited_qa.with_buyers_config, _lqa_same_environment(local))
+    if config.relay_key and config.requesters.get(local.get("requester_name")) != local.get("requester_id"):
+        raise _limited_qa.LimitedQaValidationError("Buyer mapping changed. Check the original request.")
     payload = _limited_qa.normalize_submission(
         local.get("payload") or local,
         request_id=local["request_id"],
@@ -5792,10 +5792,7 @@ async def api_user_accounts_sync() -> JSONResponse:
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    result = await asyncio.to_thread(user_accounts.sync)
-    # Only safe availability goes to the browser; configuration and secrets stay server-side.
-    result["limited_qa"] = _limited_qa.availability()
-    return JSONResponse(result)
+    return JSONResponse(await asyncio.to_thread(user_accounts.sync))
 
 
 # ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user

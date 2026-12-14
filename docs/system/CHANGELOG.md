@@ -1,12 +1,9 @@
 # System history
 
-## ACL-3318 — Central Limited_QA PROD provisioning
+## ACL-3318 — ACM Web Limited_QA through Cloudflare
 
-Updated clients fetch the production token and buyer/requester mapping through their existing
-Hub session during account sync, without per-PC env edits. A complete protected snapshot
-replaces both together; managed clients never fall back to DEV. The Hub refuses anonymous,
-disabled and foreign-domain users and serves no-store responses. Live activation still needs
-the approved mappings and production credential. [Operations](../runtime/LIMITED_QA_CENTRAL.md).
+The web server uses the signed-in employee's Hub session and a server key. The Worker checks the
+selected buyer and sends only PROD requests. Employees need no local settings. [Operations](../runtime/LIMITED_QA_CENTRAL.md).
 
 ## ACL-3270 — Match Cyrillic account names regardless of letter case — 2026-12-13
 

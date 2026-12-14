@@ -44,7 +44,7 @@ ENV_PREFIX = "dpapi:v1:"
 FILE_MAGIC = b"ACLDPAPI1\n"
 SECRET_ENV_KEY = re.compile(
     r"^(?:MULTILOGIN_AUTOMATION_TOKEN_[A-Z0-9]+|ACL_LIBRARY_TOKEN|BI_MYSQL_PASSWORD"
-    r"|ACM_DEV_TOKEN|ACL_LIMITED_QA_TOKEN|ACM_PROD_TOKEN)$")
+    r"|ACM_DEV_TOKEN|ACL_LIMITED_QA_TOKEN|ACM_PROD_TOKEN|ACL_WEB_RELAY_KEY)$")
 TOKEN_FILES = ("token_accounts.json", "token_telemetry.json")
 BACKUP_DIR_NAME = "protected-backup"
 TOKEN_LOCK_NAME = ".tokens.lock"
@@ -524,7 +524,7 @@ def _collect_secret_values() -> set[str]:
         from config.paths import get_google_oauth_token_path, get_local_config_dir
 
         folder = Path(get_local_config_dir())
-        paths = {Path(get_google_oauth_token_path())} | {folder / name for name in (*TOKEN_FILES, "limited_qa_central.json")}
+        paths = {Path(get_google_oauth_token_path())} | {folder / name for name in TOKEN_FILES}
         for path in paths:
             values |= _google_values(path)
     except Exception:

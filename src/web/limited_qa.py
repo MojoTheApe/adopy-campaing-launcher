@@ -22,7 +22,7 @@ import threading
 import traceback
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -128,6 +128,8 @@ class LimitedQaConfig:
     token: str = field(repr=False)
     requesters: dict[str, str] | None = field(default=None, repr=False)
 
+    relay_key: str = field(default="", repr=False)
+
     @property
     def env(self) -> _Env:
         return _env_of(self.environment)
@@ -171,27 +173,34 @@ def _env(*names: str) -> tuple[str, str]:
     return "", ""
 
 
-def _central_config() -> dict | None:
-    from src.web import limited_qa_central
+def with_buyers_config(config: LimitedQaConfig) -> LimitedQaConfig:
+    """Fetch the current buyer list only for web submissions, never on the event loop."""
+    if not config.relay_key:
+        return config
     try:
-        return limited_qa_central.read()
-    except ValueError:
-        raise LimitedQaConfigError(limited_qa_central.ERROR) from None
+        response = requests.get(config.intake_url + "-buyers", headers=_headers(config),
+                                timeout=(3.05, 10), allow_redirects=False)
+        if response.status_code == 200:
+            return replace(config, requesters=_parse_prod_requesters(response.content))
+    except (requests.RequestException, ValueError):
+        pass
+    raise LimitedQaConfigError("LP duplication is unavailable. Check the web server configuration.")
 
 
-def ensure_central_before_submit() -> None:
-    from src.web import limited_qa_central
-    try:
-        limited_qa_central.before_submit()
-    except ValueError:
-        raise LimitedQaConfigError(limited_qa_central.ERROR) from None
+def submission_config() -> LimitedQaConfig:
+    return with_buyers_config(load_config())
 
 
 def load_config() -> LimitedQaConfig:
-    central = _central_config()
-    if central is not None:
-        return LimitedQaConfig(environment="prod", intake_url=PROD_INTAKE_URL, token=central["token"],
-                               requesters=_parse_prod_requesters(json.dumps({"version": 1, "requesters": central["requesters"]}).encode()))
+    if os.environ.get("ACL_WEB_USER", "").strip():
+        from src.web import user_accounts
+
+        hub = user_accounts.hub_url()
+        key = user_accounts.load_key()
+        relay = os.environ.get("ACL_WEB_RELAY_KEY", "")
+        if not key or not re.fullmatch(r"https://[A-Za-z0-9.-]+", hub) or not re.fullmatch(r"[!-~]{32,256}", relay):
+            raise LimitedQaConfigError("LP duplication is unavailable on this web server.")
+        return LimitedQaConfig("prod", hub + "/v1/limited-qa", key, relay_key=relay)
     # ACL-3019: DEV machines were provisioned with ACM_LIMITED_QA_URL and
     # ACM_DEV_TOKEN; those names are accepted for the URL and token, but DEV
     # is never implied — ACL_LIMITED_QA_ENV=dev stays required (fail closed).
@@ -416,9 +425,6 @@ def prod_requesters() -> dict[str, str]:
 
     Stat on every call, read only when the file changed (the sidebar asks on every render).
     A problem is logged once per file state, naming the file and the problem, never its content."""
-    central = _central_config()
-    if central is not None:
-        return _parse_prod_requesters(json.dumps({"version": 1, "requesters": central["requesters"]}).encode())
     global _prod_requesters_cache, _prod_requesters_warned
     path = Path(get_limited_qa_prod_requesters_path())
     problem = ""
@@ -571,6 +577,8 @@ def _normalize_requester(value: Any, known: Any, environment: str = "dev", table
         raise LimitedQaValidationError("Campaign Manager is invalid.")
     if known is not None and requester not in set(known):
         raise LimitedQaValidationError("Choose a Campaign Manager from the list.")
+    if known is not None and table is not None and requester in table.values():
+        raise LimitedQaValidationError("Choose a configured Campaign Manager.")
     return _backend_requester_id(requester, _requester_table(environment) if table is None else table)
 
 
@@ -632,6 +640,9 @@ def _idempotency_key(env: _Env, rid: str) -> str:
 
 
 def _headers(config: LimitedQaConfig) -> dict[str, str]:
+    if config.relay_key:
+        return {"Authorization": "Bearer " + config.token, "X-ACL-Web-Relay": config.relay_key,
+                "Content-Type": "application/json"}
     env = config.env
     return {
         "Accept": "application/json",
@@ -673,6 +684,8 @@ def _json_response(response: requests.Response, config: LimitedQaConfig | None =
     if not isinstance(payload, dict):
         raise LimitedQaUpstreamError(f"{automation} returned an invalid response.", status_code=502)
     payload = _scrub(payload, token)
+    if config and config.relay_key:
+        payload = _scrub(payload, config.relay_key)
     if response.status_code >= 400:
         message = str(payload.get("error") or f"{automation} rejected the request.")[:500]
         raise LimitedQaUpstreamError(message, status_code=502)
@@ -708,7 +721,8 @@ class LimitedQaClient:
             response = self.session.post(
                 self.config.intake_url,
                 headers=_headers(self.config),
-                json=payload,
+                json=({**payload, "buyer": requester_name(payload["requester_id"], "prod", self.config.requesters)}
+                      if self.config.relay_key else payload),
                 timeout=(3.05, 35),
                 **_request_options(self.config),
             )

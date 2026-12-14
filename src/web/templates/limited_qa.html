@@ -39,7 +39,7 @@
   <main>
     <h1>Duplicate landing pages</h1>
     <p>Create unchanged copies on a root domain and follow the result here. Jira stays behind the scenes.</p>
-    <p id="lqa-setup-notice" class="notice" role="alert" {% if integration.enabled %}hidden{% endif %}>{{ integration.reason }}</p>
+    {% if not integration.enabled %}<p class="notice" role="alert">{{ integration.reason }}</p>{% endif %}
     <div class="grid">
       <section class="card">
         <h2>New request</h2>
@@ -76,6 +76,5 @@
   <script src="/static/lqa_progress.js" defer></script>
   <script src="/static/lqa_landing.js" defer></script>
   <script src="/static/limited_qa.js" defer></script>
-  <script src="/static/user_accounts_sync.js" defer></script>
 </body>
 </html>

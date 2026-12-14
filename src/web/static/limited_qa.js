@@ -5,7 +5,6 @@
   var error = document.getElementById('form-error');
   var submit = document.getElementById('submit-request');
   var enabled = document.body.dataset.enabled === 'true';
-  var sending = false;
   var pollTimer = null;
   var cmSelect = document.getElementById('campaign-manager');
   // ACL-3081: steps and timer of running requests come from lqa_progress.js (loaded before this
@@ -92,7 +91,7 @@
       var names = Array.isArray(body.buyers) ? body.buyers : [];
       if (!names.length) throw new Error(body.error || 'No Campaign Managers found in the stats.');
       // ACL-3111 [Q3-A]: Logged as first, then the machine's .env owner
-      var preferred = [cmSelect.value, body.selected, body['default']].filter(function (name) { return name && names.includes(name); })[0] || '';
+      var preferred = [body.selected, body['default']].filter(function (name) { return name && names.includes(name); })[0] || '';
       cmSelect.innerHTML = (preferred ? '' : '<option value="">Choose a Campaign Manager</option>') + names.map(function (name) {
         return '<option value="' + esc(name) + '"' + (name === preferred ? ' selected' : '') + '>' + esc(name) + '</option>';
       }).join('');
@@ -401,7 +400,7 @@
 
   if (form) form.addEventListener('submit', function (event) {
     event.preventDefault();
-    if (!enabled || sending) return;
+    if (!enabled) return;
     error.textContent = '';
     var sourceUrls = document.getElementById('lp-urls').value.split(/\r?\n/).map(function (value) { return value.trim(); }).filter(Boolean);
     var payload = {
@@ -411,7 +410,6 @@
       facebook_account: document.getElementById('facebook-account').value.trim() || null,
       requester_id: cmSelect.value
     };
-    sending = true;
     submit.disabled = true;
     requestJson('/api/limited-qa/requests', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)})
       .then(function (body) {
@@ -426,7 +424,7 @@
       })
       .then(schedule)
       .catch(function (exc) { error.textContent = exc.message; })
-      .finally(function () { sending = false; submit.disabled = !enabled; });
+      .finally(function () { submit.disabled = false; });
   });
 
   // ACL-3102: "Check again" after the automatic window; the next read shows "checking", then the result.
@@ -475,21 +473,6 @@
       .finally(function () { button.disabled = false; });
   });
 
-  if (document.addEventListener) document.addEventListener('acl:limited-qa-state', function (event) {
-    var state = event.detail;
-    if (!state || typeof state.enabled !== 'boolean') return;
-    var wasEnabled = enabled;
-    enabled = state.enabled;
-    document.body.dataset.enabled = enabled ? 'true' : 'false';
-    var notice = document.getElementById('lqa-setup-notice');
-    if (notice) { notice.hidden = enabled; notice.textContent = state.reason || ''; }
-    var badge = document.querySelector('header .dev');
-    if (badge) badge.hidden = state.environment !== 'dev';
-    if (enabled === wasEnabled) return;
-    submit.disabled = !enabled || sending;
-    clearTimeout(pollTimer);
-    if (enabled) { loadManagers(); loadFilter(); loadRows().then(schedule); }
-  });
   if (progress() && document.addEventListener) document.addEventListener('visibilitychange', syncTick);
   if (enabled) { loadManagers(); loadFilter(); }
   loadRows().then(function (rows) { return refreshOpen(rows); }).then(schedule);

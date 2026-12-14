@@ -533,8 +533,6 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     if not key:
         return {"ok": True, "status": "web_key_expired" if web else "no_session", "changed": False}
 
-    from src.web import limited_qa_central
-    limited_qa_central.sync(None if http is _urllib_http else http, key)
     state = load_state()
     for attempt in (0, 1):
         try:
@@ -550,7 +548,6 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
             key = open_session(http, token_provider)
             if not key:
                 return {"ok": True, "status": "no_session", "changed": False}
-            limited_qa_central.sync(None if http is _urllib_http else http, key)
             continue
         break
     if status in (200, 304):

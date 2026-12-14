@@ -693,9 +693,9 @@ def test_sidebar_renders_when_the_prod_list_is_broken(monkeypatch):
     enable_prod(monkeypatch, mapping=None)
     write_mapping(raw=b"{broken")
     block = web_app.templates.env.from_string(_sidebar_link_block())
-    assert 'display:none' in block.render()
+    assert 'href="/limited-qa"' not in block.render()
     write_mapping()
-    assert 'href="/limited-qa"' in block.render() and 'display:none' not in block.render()
+    assert 'href="/limited-qa"' in block.render()
 
 
 def test_prod_rows_get_a_buyer_and_keitaro_manager_by_name(monkeypatch):
@@ -760,7 +760,7 @@ def test_a_hostile_prod_list_never_breaks_the_pages(monkeypatch, raw):
     write_mapping(raw=raw)
     assert limited_qa.availability()["enabled"] is False
     block = web_app.templates.env.from_string(_sidebar_link_block())
-    assert 'display:none' in block.render()
+    assert 'href="/limited-qa"' not in block.render()
     assert TestClient(web_app.app, base_url="http://localhost").get("/limited-qa").status_code == 200
 
 
