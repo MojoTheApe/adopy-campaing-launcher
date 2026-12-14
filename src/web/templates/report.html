@@ -11495,7 +11495,8 @@ window.cbTree = (function () {
   /* Строки карточки кампании: клиентские + серверные, что лежит на форме. */
   window.cbAuditInput = auditInput;
 
-  function auditLines(slot) {
+  function auditLines(slot, pass) {
+    if (pass && pass.has(slot)) return pass.get(slot);
     var form = slot.closest ? slot.closest('form') : null;
     var store = form && form._pfAudit, name = slotName(slot);
     var opts = { backend: pfApi() ? 'api' : 'rpa', server: null, stale: false };
@@ -11504,10 +11505,12 @@ window.cbTree = (function () {
     var base = window.cbPreflight.lines(auditInput(slot), opts);
     /* ACL-1443: сроки и расписание Lifetime (клиентская предпроверка). */
     var haveRules = window.cbPreflight.table().some(function (r) { return r.id === 'end_time_valid'; });
-    return window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
+    var result = window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
+    if (pass) pass.set(slot, result);
+    return result;
   }
 
-  function auditCounts(slot) { return window.cbPreflight.count(auditLines(slot)); }
+  function auditCounts(slot, pass) { return window.cbPreflight.count(auditLines(slot, pass)); }
 
   var PF_SIGN = { error: '✗', warning: '!', ok: '✓', unknown: '?', busy: '…' };
   var PF_WORD = { error: 'error', warning: 'warning', ok: 'ok', unknown: 'not checked', busy: 'checking' };
@@ -11648,6 +11651,9 @@ window.cbTree = (function () {
 
   /* Значок «errors: N» у кампании в дереве и состояние Publish. */
   function refreshAudit() {
+    // Only share results within this synchronous read pass. Keeping them across
+    // edits/library updates would allow stale validation to enable Publish.
+    var pass = new Map();
     // One tree snapshot per refresh. Rebuilding it for every badge made typing
     // quadratic in the number of campaigns (ACL-3314).
     var byId = Object.create(null);
@@ -11658,21 +11664,21 @@ window.cbTree = (function () {
       var hit = byId[card.dataset.camp];
       var el = card.querySelector('.cbd-pf-tree');
       if (!hit || !el) return;
-      var n = auditCounts(hit.slot);
+      var n = auditCounts(hit.slot, pass);
       var text = n.error ? 'errors: ' + n.error : '';
       if (el.textContent !== text) el.textContent = text;
       el.hidden = !n.error;
       el.title = n.error ? 'Pre-flight audit: ' + n.error + ' error(s) block Publish' : '';
     });
-    applyGate();
+    applyGate(pass);
   }
 
   /* Что мешает Publish: кампании с ошибкой среди тех, что уйдут. */
-  function gateState() {
+  function gateState(pass) {
     var t = ticks();
     var target = t.some ? t.on : t.all, bad = [];
     target.forEach(function (slot) {
-      var ls = auditLines(slot);
+      var ls = auditLines(slot, pass);
       if (window.cbPreflight.blocks(ls)) {
         bad.push({ slot: slot, name: slotName(slot) || 'Untitled campaign',
                    labels: ls.filter(function (x) { return x.status === 'error'; }).map(function (x) { return x.label; }) });
@@ -11688,8 +11694,8 @@ window.cbTree = (function () {
     return { blocked: bad.length > 0, bad: bad, reason: reason };
   }
 
-  function applyGate() {
-    var g = gateState();
+  function applyGate(pass) {
+    var g = gateState(pass);
     window.CB_PF_GATE = g;
     var btn = foot.querySelector('.cbd-publish-all');
     var note = foot.querySelector('.cbd-gate-reason');
@@ -11713,7 +11719,7 @@ window.cbTree = (function () {
       var pb = BORROWED.form.querySelector('.cb-publish-btn');
       var open = openId ? findCampaign(openId) : null;
       if (pb && open) {
-        var mineBlocked = window.cbPreflight.blocks(auditLines(open.camp.slot));
+        var mineBlocked = window.cbPreflight.blocks(auditLines(open.camp.slot, pass));
         if (mineBlocked) { pb.disabled = true; pb.title = 'Pre-flight audit has errors: fix them first'; }
         else if (pb.title === 'Pre-flight audit has errors: fix them first') {
           pb.title = ''; pb.disabled = false;

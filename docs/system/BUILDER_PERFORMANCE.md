@@ -7,6 +7,8 @@ editor. It is not the completed data-backed single-editor migration.
 
 - Audit badges build one campaign index per refresh instead of rebuilding the
   entire tree once per badge. Readiness indicators also index slots once.
+  Badge and publish-gate validation share a result only within that synchronous
+  refresh; no validation result survives into a subsequent edit.
 - Input-driven readiness refresh is scoped to its account form; general job
   updates retain the full selection/lock refresh.
 - Daily campaigns allocate a grid placeholder rather than 168 hour cells and
@@ -47,6 +49,13 @@ The initial diagnostic run returned JSON for external script requests; its page
 errors made that run unsuitable as evidence. The numbers above use the corrected
 offline routing with no page errors.
 
+A later six-sample stress run after the per-refresh validation reuse measured
+53–65 / 107–148 / 274–461 ms handlers at 50 / 100 / 200 campaigns respectively.
+The corresponding two-frame ranges were 134–202 / 350–433 / 661–1,264 ms, with
+25,800 / 49,715 / 97,635 elements and no page errors. These sequential runs are
+not controlled evidence for an incremental speedup from validation reuse.
+The larger cases still need the model/editor migration; long tasks remain.
+
 ## Verification
 
 `tests/test_builder_large_workspace_browser.py` covers the fifty-campaign input
@@ -58,6 +67,12 @@ drag/copy/Undo, identical-name and copy-number restore checks passed. The earlie
 persistence run passed its 31 checks before exposing the ID issue in selection.
 The explicit schedule remount regression also passed. Secret scanner and import
 smoke passed. These are targeted checks, not the full hosted product matrix.
+The validation-reuse follow-up passed 17 browser checks and the additional
+50-campaign validation-count regression. Packaging ran 172 tests with five
+environment errors caused by empty Git config values being dropped from child
+process environments. Preserving those settings through GIT_CONFIG_PARAMETERS
+made the two affected test methods (including their four subcases) pass; this
+was not a second clean run of the complete packaging suite.
 
 An intermediate selection test exposed an ID-assignment dependency on full tree
 refresh: it read an unset ID immediately after adding a campaign. IDs are now

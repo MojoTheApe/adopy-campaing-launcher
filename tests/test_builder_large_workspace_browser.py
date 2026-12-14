@@ -40,6 +40,18 @@ def test_daily_campaigns_do_not_materialize_hidden_hour_grids(ui):
     assert page.locator('.cb-sg-cell').count() == 0
 
 
+def test_audit_badges_and_publish_gate_share_one_validation_pass(ui):
+    page, _ = ui
+    populate(page)
+    calls = page.evaluate('''() => {
+      const original=cbPreflight.lines; let calls=0;
+      cbPreflight.lines=function() { calls++; return original.apply(this,arguments); };
+      try { cbTree.refreshAudit(); return calls; }
+      finally { cbPreflight.lines=original; }
+    }''')
+    assert calls == 50, 'Badge, gate and editor must not validate the same unchanged campaign repeatedly'
+
+
 def test_two_dirty_accounts_are_saved_and_later_edit_preserves_the_other(ui):
     page, _ = ui
     add(page, account=0)
