@@ -4610,6 +4610,7 @@
     <span id="buyer-msg"></span>
   </div>
   <div class="head-support">
+    <button type="button" class="head-btn quiet" data-dashboard-performance aria-controls="dashboard-performance" aria-expanded="false" hidden>Performance</button>
     {#- ACL-1434: здоровье робота — отдельная страница, только чтение телеметрии. -#}
     <a href="/robot-health" id="robot-health-link" class="head-btn quiet" aria-haspopup="dialog" aria-expanded="false" aria-controls="rh-pop" title="Success rate of every robot step per account and build">Robot health</a>
     {#- ACL-354: пожаловаться отсюда, а не сообщением в переписке. Стоит рядом
@@ -6528,6 +6529,7 @@ function dashRefreshUpdateCheck() {
     <div class="cbd-head">
       <span class="cbd-title">Builder</span>
       <span class="cbd-sub" id="cbd-sub"></span>
+      <button type="button" class="head-btn quiet" data-dashboard-performance aria-controls="dashboard-performance" aria-expanded="false" hidden>Performance</button>
       <button type="button" class="cbd-close" id="cbd-close"
               title="Close the builder" aria-label="Close the builder">×</button>
     </div>
@@ -30374,5 +30376,6 @@ window.cwWorkbench = (function () {
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
 {% include '_builder_editors.html' %}
+{% include '_dashboard_performance.html' %}
 </body>
 </html>
