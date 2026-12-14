@@ -21,6 +21,10 @@ editor. It is not the completed data-backed single-editor migration.
   deletion tombstones retain the original merge rules.
 - Creation and duplication assign stable campaign IDs immediately, independently
   of when the tree next paints.
+- Publication snapshots retain account/campaign IDs instead of DOM nodes.
+  Receipts resolve the current editor or saved record by that identity; a
+  deleted ID cannot mark its replacement. This is a migration prerequisite,
+  not permission to unmount inactive sibling campaigns yet.
 
 ## Measured baseline and targeted-stage result
 
@@ -73,6 +77,10 @@ environment errors caused by empty Git config values being dropped from child
 process environments. Preserving those settings through GIT_CONFIG_PARAMETERS
 made the two affected test methods (including their four subcases) pass; this
 was not a second clean run of the complete packaging suite.
+The identity-based receipt change passed 39 large-workspace and identical-name
+browser checks; the three receipt-specific cases then passed with additional
+coverage for an unmounted record and reservation of a deleted campaign's name.
+The editor-remount case was reproduced failing before the change.
 
 An intermediate selection test exposed an ID-assignment dependency on full tree
 refresh: it read an unset ID immediately after adding a campaign. IDs are now
@@ -85,8 +93,10 @@ ACL-3314 remains incomplete until these are implemented and verified:
 
 1. Data-backed campaigns and one active full editor. Keep one authoritative
    draft model; move tree, selection and bulk commands off full form traversal.
-2. ID/revision-based copy/Undo and publication receipts. Existing `_cbSlots` and
-   ad-copy closures retain DOM references; detaching editors alone is unsafe.
+2. ID/revision-based copy/Undo and publication snapshots. Receipts now use IDs,
+   but ad-copy and bulk-remove Undo still retain DOM references; detaching
+   editors alone is unsafe. Record-only receipts also need the store migration
+   before unmounted siblings can safely coexist with mounted ones.
 3. Explicit working sets/archive with restoration, clear publication scope,
    buyer isolation and concurrent-merge behavior. Archive is not deletion.
 4. Reproducible 100/200-campaign and multiple-ad stress measurements, including

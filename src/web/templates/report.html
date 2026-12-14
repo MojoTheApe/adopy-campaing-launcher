@@ -7321,6 +7321,44 @@ window.cbKeep = (function () {
     return Array.prototype.slice.call(document.querySelectorAll('form.open-account-form'));
   }
 
+  /* Publication snapshots own identities, never editor elements. A campaign can
+     acquire a new editor while its request is being prepared (ACL-3314). */
+  function reference(slot) {
+    var form = slot && slot.closest('form.open-account-form');
+    return form ? { key: stamp(form), id: slotId(slot) } : null;
+  }
+
+  function rememberSent(ref, name) {
+    if (!ref || !ref.key || !ref.id || !name) return;
+    var form = forms().find(function (f) { return stamp(f) === ref.key; });
+    if (form && typeof cbReserveSent === 'function') cbReserveSent(form, name);
+    if (typeof (state.removed || {})[ref.key + '#' + ref.id] === 'number') return;
+    var slot = form && Array.from(form.querySelectorAll('.cb-slot')).find(function (s) {
+      return s.dataset.cbdId === ref.id;
+    });
+    var el = slot && slot.querySelector('.cb-sent-as');
+    if (el) {
+      if (el.value !== name) {
+        el.value = name;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    // An unmounted campaign still owns its receipt; deleted campaigns do not.
+    var entry = state.forms[ref.key];
+    var record = entry && entry.campaigns.find(function (c) { return c.id === ref.id; });
+    if (!record || record.fields.sent_as === name) return;
+    var now = Math.max(Date.now(), (record.touched || 0) + 1);
+    var updated = Object.assign({}, record, {
+      fields: Object.assign({}, record.fields, { sent_as: name }), touched: now
+    });
+    state.forms[ref.key] = Object.assign({}, entry, {
+      touched: Math.max(entry.touched || 0, now),
+      campaigns: entry.campaigns.map(function (c) { return c === record ? updated : c; })
+    });
+    write();
+  }
+
   /* Запись формы без того, что человек сам убрал: кампании с надгробием
      новее правки и форма целиком, если надгробие ключа не старше записи.
      Вернёт null, если ничего не осталось. */
@@ -7857,6 +7895,8 @@ window.cbKeep = (function () {
     watch: watchStructure,
     readSlot: readSlot,
     writeSlot: writeSlot,
+    reference: reference,
+    rememberSent: rememberSent,
     /* ACL-3150: карточки раскладываются из черновика - поля приходят по одному, это не правка. */
     isRestoring: function () { return restoring; },
     all: function () { return state.forms; },
@@ -23696,8 +23736,8 @@ function cbSkipByName(form, plan) {
  * сервер читает их подряд от нуля. Выбросив кампанию из середины, номера
  * надо сдвинуть, иначе на сервере останется дыра и он прочитает меньше,
  * чем отправлено. `camp_count` пересчитывается по оставшимся. */
-/* ACL-3131: какая карточка стоит за camp_N снимка - чтобы cbMarkSent пометил именно ушедшие карточки,
-   а не те, что носят это имя к моменту отправки. Свойство объекта FormData, на сервер не уходит. */
+/* ACL-3314: identity behind camp_N, without retaining an editor. This metadata
+   belongs to the FormData snapshot and is not sent to the server. */
 /* ACL-3131: то же правило, что у сервера (build_draft.number_twin_names): повтор имени в снимке сервер
    публикует как «X copy N». По нему drawer сопоставляет строки плана карточкам, а cbMarkSent помечает
    ту карточку, что ушла под «X copy N», этим именем, а не сырым. */
@@ -23725,9 +23765,9 @@ function cbTagSentSlots(fd, form) {
   if (!form || typeof form.querySelectorAll !== 'function') return;   /* не форма страницы (стенд, RPA-снимок) */
   form.querySelectorAll('.cb-slot').forEach(function (slot) {
     var i = parseInt(slot.dataset.idx, 10);
-    if (i >= 0) by[i] = slot;
+    if (i >= 0 && window.cbKeep) by[i] = window.cbKeep.reference(slot);
   });
-  fd._cbSlots = by;
+  fd._cbCampaigns = by;
 }
 
 function cbFormDataSkipping(form, skip, snapshot) {
@@ -23747,10 +23787,10 @@ function cbFormDataSkipping(form, skip, snapshot) {
     out.append('camp_' + renumber[old] + '_' + m[2], value);
   });
   out.set('camp_count', String(kept));
-  var src = snapshot && snapshot._cbSlots;
-  if (!src) { var tmp = {}; try { if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); } src = tmp._cbSlots || []; }
-  out._cbSlots = [];
-  Object.keys(renumber).forEach(function (old) { out._cbSlots[renumber[old]] = src[+old]; });
+  var src = snapshot && snapshot._cbCampaigns;
+  if (!src) { var tmp = {}; try { if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); } src = tmp._cbCampaigns || []; }
+  out._cbCampaigns = [];
+  Object.keys(renumber).forEach(function (old) { out._cbCampaigns[renumber[old]] = src[+old]; });
   return { body: out, kept: kept };
 }
 
@@ -24915,19 +24955,14 @@ function cbReserveSent(form, name) {
 
 function cbMarkSent(fd) {
   if (!fd || typeof fd.get !== 'function') return;
-  if (Array.isArray(fd._cbSlots)) {
+  if (Array.isArray(fd._cbCampaigns)) {
     var count = parseInt(fd.get('camp_count') || '0', 10) || 0, raw = [];
     for (var r = 0; r < count; r += 1) raw.push(String(fd.get('camp_' + r + '_name') || '').trim());
     /* Повтор имени в снимке (двойник появился, когда аккаунт уже был занят) сервер опубликует как
        «X copy N» - карточка помнит это имя, а не «X», иначе её квитанцию потом не найти. */
     var sentNames = typeof cbServerTwinNames === 'function' ? cbServerTwinNames(raw) : raw;
     for (var j = 0; j < count; j += 1) {
-      var slot = fd._cbSlots[j], nm = sentNames[j];
-      var el = slot && slot.isConnected ? slot.querySelector('.cb-sent-as') : null;
-      cbReserveSent(slot && slot.closest ? slot.closest('form') : null, nm);
-      if (!el || !nm || el.value === nm) continue;
-      el.value = nm;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      if (window.cbKeep) window.cbKeep.rememberSent(fd._cbCampaigns[j], sentNames[j]);
     }
     return;
   }

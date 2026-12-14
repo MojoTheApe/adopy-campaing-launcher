@@ -40,6 +40,52 @@ def test_daily_campaigns_do_not_materialize_hidden_hour_grids(ui):
     assert page.locator('.cb-sg-cell').count() == 0
 
 
+def test_publish_receipt_follows_campaign_id_after_editor_is_recreated(ui):
+    page, _ = ui
+    add(page)
+    result = page.evaluate('''() => {
+      const slot=document.querySelector('.cb-slot'), form=slot.closest('form');
+      const fd=cbCollectFormData(form), sentName=fd.get('camp_0_name');
+      const record=cbKeep.readSlot(slot);
+      slot.remove(); cbAddSlot(form);
+      const replacement=form.querySelector('.cb-slot');
+      cbKeep.writeSlot(replacement,record);
+      cbMarkSent(fd);
+      return {sentName, marked:replacement.querySelector('.cb-sent-as').value,
+        retainsDOM:Array.isArray(fd._cbSlots)};
+    }''')
+    assert result['marked'] == result['sentName']
+    assert not result['retainsDOM'], 'Publication snapshots must not retain editor elements'
+
+
+def test_deleted_campaign_receipt_does_not_mark_its_replacement(ui):
+    page, _ = ui
+    add(page)
+    result = page.evaluate('''() => {
+      const slot=document.querySelector('.cb-slot'), form=slot.closest('form');
+      const fd=cbCollectFormData(form);
+      cbRemoveSlot(slot); cbAddSlot(form); cbMarkSent(fd);
+      return {mark:form.querySelector('.cb-sent-as').value,
+        reserved:!!form._cbSentNames[fd.get('camp_0_name')]};
+    }''')
+    assert result == {'mark': '', 'reserved': True}
+
+
+def test_receipt_is_saved_for_record_without_a_mounted_editor(ui):
+    page, _ = ui
+    add(page)
+    result = page.evaluate('''() => {
+      const slot=document.querySelector('.cb-slot'), form=slot.closest('form');
+      const fd=cbCollectFormData(form), ref=cbKeep.reference(slot);
+      cbKeep.save(); slot.remove(); cbMarkSent(fd);
+      const entry=cbKeep.all()[ref.key].campaigns.find(c=>c.id===ref.id);
+      const saved=JSON.parse(localStorage.getItem('acl.builder.v2'+(window.ACL_BSFX||'')));
+      return {expected:fd.get('camp_0_name'), actual:entry.fields.sent_as,
+        persisted:saved.forms[ref.key].campaigns.find(c=>c.id===ref.id).fields.sent_as};
+    }''')
+    assert result['actual'] == result['persisted'] == result['expected']
+
+
 def test_audit_badges_and_publish_gate_share_one_validation_pass(ui):
     page, _ = ui
     populate(page)
