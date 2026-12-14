@@ -191,6 +191,55 @@ def test_audit_badges_and_publish_gate_share_one_validation_pass(ui):
     assert calls == 50, 'Badge, gate and editor must not validate the same unchanged campaign repeatedly'
 
 
+def test_typing_and_delayed_preview_validate_only_the_changed_account(ui):
+    from src.fb_api.preflight_rules import export_rules
+    page, _ = ui
+    populate(page)
+    page.wait_for_timeout(1000)
+    page.evaluate('rules=>{window.CB_PREFLIGHT_RULES=rules;}', export_rules())
+    page.evaluate('''() => {
+      const form=document.querySelector('.cb-in-drawer');
+      document.querySelectorAll('.cb-slot').forEach(s=>s.querySelector('[name$="_budget"]').value=s.closest('form')===form?'111':'222');
+      cbTree.refreshAudit();
+      window.auditBudgets=[]; const original=cbPreflight.lines;
+      cbPreflight.lines=function(input) { auditBudgets.push(input.budget); return original.apply(this,arguments); };
+      const x=form.querySelector('[name$="_asset"]'); x.value='Edited account only';
+      x.dispatchEvent(new Event('input',{bubbles:true}));
+    }''')
+    page.wait_for_timeout(1000)  # Includes deferred editor audit and preview response.
+    budgets = page.evaluate('auditBudgets')
+    assert budgets and set(budgets) == {'111'}, budgets
+    result = page.evaluate('''() => {
+      const other=Array.from(document.querySelectorAll('.cb-slot')).find(s=>!s.closest('.cb-in-drawer'));
+      other.querySelector('[name$="_budget"]').value='';
+      auditBudgets.length=0;
+      const gate=cbTree.gateState(); // The public pre-submit path reads fresh inputs.
+      return {blocked:gate.bad.some(c=>c.slot===other), budgets:auditBudgets};
+    }''')
+    assert result['blocked'], 'Display summaries must never bypass the fresh publication gate'
+    assert '222' in result['budgets'] and None in result['budgets']
+
+
+def test_global_rule_refresh_invalidates_display_summaries_for_every_account(ui):
+    from src.fb_api.preflight_rules import export_rules
+    page, _ = ui
+    populate(page)
+    page.wait_for_timeout(700)
+    result = page.evaluate('''rules => {
+      window.CB_PREFLIGHT_RULES={rules:[]}; cbTree.refreshAudit();
+      const before=CB_PF_GATE.blocked;
+      const other=Array.from(document.querySelectorAll('.cb-slot')).find(s=>!s.closest('.cb-in-drawer'));
+      other.querySelector('[name$="_budget"]').value='';
+      window.CB_PREFLIGHT_RULES=rules;
+      // Library and shared-rule refreshes use the unscoped editor refresh.
+      cbTree.refreshEditor();
+      const card=document.querySelector('.cbd-camp[data-camp="'+cbKeep.slotId(other)+'"]');
+      return {before,blocked:CB_PF_GATE.bad.some(c=>c.slot===other),badge:card.querySelector('.cbd-pf-tree').textContent};
+    }''', export_rules())
+    assert not result['before']
+    assert result['blocked'] and result['badge'].startswith('errors: ')
+
+
 def test_two_dirty_accounts_are_saved_and_later_edit_preserves_the_other(ui):
     page, _ = ui
     add(page, account=0)

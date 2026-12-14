@@ -576,7 +576,7 @@ def test_drawer_borrow_return_and_deleting_an_ad_above_keep_tint(page):
     page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-row").click()   # закрыть - карточка вернулась
     _settle(page)
     assert _fresh(page, ".cb-ad-row") == [False, False, True]
-    page.evaluate("cbRemoveAd(" + SLOTS + "[0].querySelectorAll('.cb-ad-row')[0].querySelector('.cb-remove-ad-btn'))")
+    page.evaluate("() => { const s=" + SLOTS + "[0]; cbEditors.mount(s); cbRemoveAd(s.querySelectorAll('.cb-ad-row')[0].querySelector('.cb-remove-ad-btn')); }")
     page.mouse.click(5, 5)
     _settle(page)
     assert _fresh(page, ".cb-ad-row") == [False, True]

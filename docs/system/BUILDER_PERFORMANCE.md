@@ -11,8 +11,11 @@ tree costs still grow with the active working set.
 
 - Audit badges build one campaign index per refresh instead of rebuilding the
   entire tree once per badge. Readiness indicators also index slots once.
-  Badge and publish-gate validation share a result only within that synchronous
-  refresh; no validation result survives into a subsequent edit.
+  An ordinary edit validates its account, including delayed editor/preview
+  responses. Other accounts reuse display summaries; missing summaries block
+  the UI gate. Global dependency/selection refreshes validate all campaigns.
+  The pre-submit gate and public audit API always read fresh inputs and never
+  authorize publication from display summaries.
 - Input-driven readiness refresh is scoped to its account form; general job
   updates retain the full selection/lock refresh.
 - Daily campaigns allocate a grid placeholder rather than 168 hour cells and
@@ -32,6 +35,9 @@ tree costs still grow with the active working set.
   text, unfinished searches, freshness and receipt-bound copy numbering survive.
   An unfinished Instant Form retains its small live panel and local file picker.
   Removed campaigns are compacted before the existing ten-second removal Undo.
+  View swaps do not generate draft edits: real pending mutations are drained
+  before the swap, and its generated observer/input events are excluded from
+  autosave. This prevents hydration from overriding a newer server draft.
 - Copy Undo retains IDs and content revisions, including unfinished search/form
   input. It resolves current controls after remount; edited copies are preserved.
   Multi-account Undo checks every target before removing any. Removal Undo keeps
@@ -124,7 +130,7 @@ with a fixed sleep.
 
 ## Single-editor measurements and limits
 
-Sequential offline Chromium runs, ten accounts, six input samples, one ad per
+Pre-review offline Chromium runs, ten accounts, six input samples, one ad per
 campaign. Thirty editor switches, twenty animation-frame scroll steps, five
 campaign copies plus explicit save, and reload from the saved local draft follow.
 DOM counters include retained browser nodes after explicit CDP garbage collection;
@@ -164,6 +170,21 @@ sets must stay responsive. A virtual rail alone cannot remove hidden control,
 audit and serialization work. Workers cannot operate native controls; thumbnail
 or module-loading changes do not address the measured synthetic input workload.
 No speculative virtualization, worker or framework migration is included.
+
+Formal review subsequently found an input path still triggering global audit.
+That path is now scoped to the changed account, with regressions for delayed
+preview responses, fresh submission checks and global-rule invalidation. The
+table above records the earlier implementation, not measurements of that fix.
+The follow-up 50-campaign run measured 23–28 ms handlers, 51–63 ms through
+two frames, 11,785 elements, 4.01 s for thirty switches, 1.01 s copy/save and
+3.44 s reload. There were no page errors. The source correction passed 224
+preflight/archive/large-workspace/server-draft checks, the separate global-rule
+invalidation regression, 15 focused server-reload/teach-dot/tree/scoped checks
+and the previously failing workbench/video/copy helper scenarios.
+Hosted checks of `7646c803e` passed Windows and installer verification; four
+Linux shards exposed editor-fixture assumptions and two product issues (false
+hydration edits and stale rail names for compact campaigns). Those findings were
+fixed before the next source handoff; their old failed run is not release proof.
 
 Full source review, hosted coverage, admitted integration and package verification
 remain separate release gates. Local measurements are not release proof.

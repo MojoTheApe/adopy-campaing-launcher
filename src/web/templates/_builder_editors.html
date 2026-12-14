@@ -76,6 +76,9 @@ window.cbEditors = (function () {
   }
   function rebind(slot) { if (window.cbFresh && window.cbFresh.rebind) window.cbFresh.rebind(slot); }
   function park(slot) {
+    return window.cbKeep.withViewChange(function () { return parkView(slot); });
+  }
+  function parkView(slot) {
     if (!slot || compact(slot) || changing) return;
     changing = true;
     try {
@@ -98,6 +101,9 @@ window.cbEditors = (function () {
     } finally { changing = false; }
   }
   function mount(slot) {
+    return window.cbKeep.withViewChange(function () { return mountView(slot); });
+  }
+  function mountView(slot) {
     if (!compact(slot) || changing) return slot;
     changing = true;
     try {

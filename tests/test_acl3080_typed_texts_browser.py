@@ -87,6 +87,7 @@ def test_old_v4_draft_opens_in_library_mode_unchanged(page):
     _backend(page, "api")
     row = _row(page)
     _library(row)
+    _slot(page).evaluate('s => cbUpdateName(s)')
     old = _slot(page).evaluate("s => cbKeep.readSlot(s)")
     _type_mode(row)
     _fill(row, "body", 1, "Typed body")
