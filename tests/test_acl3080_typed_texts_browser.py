@@ -87,6 +87,7 @@ def test_old_v4_draft_opens_in_library_mode_unchanged(page):
     _backend(page, "api")
     row = _row(page)
     _library(row)
+    _slot(page).evaluate('s => cbUpdateName(s)')
     old = _slot(page).evaluate("s => cbKeep.readSlot(s)")
     _type_mode(row)
     _fill(row, "body", 1, "Typed body")
@@ -303,6 +304,7 @@ def _fill_typed_campaign(p):
 
 def _typed_state(p):
     return p.evaluate("""() => {
+      cbEditors.mount(document.querySelector('.cb-slot'));
       const row = document.querySelector('.cb-slot .cb-ad-row');
       return {mode: cbTextMode(row), dataMode: row.dataset.textMode, body: cbTypedValues(row, 'body'),
               head: cbTypedValues(row, 'head'), name: row.querySelector('.cb-typed-name').value,
