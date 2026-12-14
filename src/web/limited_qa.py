@@ -126,6 +126,7 @@ class LimitedQaConfig:
     environment: str
     intake_url: str
     token: str = field(repr=False)
+    requesters: dict[str, str] | None = field(default=None, repr=False)
 
     @property
     def env(self) -> _Env:
@@ -170,7 +171,19 @@ def _env(*names: str) -> tuple[str, str]:
     return "", ""
 
 
+def _central_config() -> dict | None:
+    from src.web import limited_qa_central
+    try:
+        return limited_qa_central.read()
+    except ValueError:
+        raise LimitedQaConfigError(limited_qa_central.ERROR) from None
+
+
 def load_config() -> LimitedQaConfig:
+    central = _central_config()
+    if central is not None:
+        return LimitedQaConfig(environment="prod", intake_url=PROD_INTAKE_URL, token=central["token"],
+                               requesters=_parse_prod_requesters(json.dumps({"version": 1, "requesters": central["requesters"]}).encode()))
     # ACL-3019: DEV machines were provisioned with ACM_LIMITED_QA_URL and
     # ACM_DEV_TOKEN; those names are accepted for the URL and token, but DEV
     # is never implied — ACL_LIMITED_QA_ENV=dev stays required (fail closed).
@@ -395,6 +408,9 @@ def prod_requesters() -> dict[str, str]:
 
     Stat on every call, read only when the file changed (the sidebar asks on every render).
     A problem is logged once per file state, naming the file and the problem, never its content."""
+    central = _central_config()
+    if central is not None:
+        return _parse_prod_requesters(json.dumps({"version": 1, "requesters": central["requesters"]}).encode())
     global _prod_requesters_cache, _prod_requesters_warned
     path = Path(get_limited_qa_prod_requesters_path())
     problem = ""
@@ -523,16 +539,16 @@ def _requester_table(environment: str) -> dict[str, str]:
     return prod_requesters() if environment == "prod" else dev_requesters()
 
 
-def requester_name(requester_id: Any, environment: str) -> str | None:
+def requester_name(requester_id: Any, environment: str, table: dict[str, str] | None = None) -> str | None:
     """ACL-3189 (R6): the CM name a requester_id stands for in that environment's list, or ``None``."""
     try:
-        table = _requester_table(environment)
+        table = _requester_table(environment) if table is None else table
     except LimitedQaConfigError:
         return None
     return next((name for name, rid in table.items() if rid == requester_id), None)
 
 
-def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> str:
+def _normalize_requester(value: Any, known: Any, environment: str = "dev", table: dict[str, str] | None = None) -> str:
     """ACL-3019: the Campaign Manager the backend maps to the Jira Reporter.
 
     ``known`` is the CM list ACM already shows (stats ``CM`` column).  ``None``
@@ -547,7 +563,7 @@ def _normalize_requester(value: Any, known: Any, environment: str = "dev") -> st
         raise LimitedQaValidationError("Campaign Manager is invalid.")
     if known is not None and requester not in set(known):
         raise LimitedQaValidationError("Choose a Campaign Manager from the list.")
-    return _backend_requester_id(requester, _requester_table(environment))
+    return _backend_requester_id(requester, _requester_table(environment) if table is None else table)
 
 
 def _backend_requester_id(requester: str, table: dict[str, str] | None = None) -> str:
@@ -572,6 +588,7 @@ def normalize_submission(
     idempotency_key: str | None = None,
     known_requesters: Any = None,
     environment: str = "dev",
+    requester_table: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     env = _ENVS.get(environment)
     if env is None:
@@ -597,7 +614,7 @@ def normalize_submission(
         "target_domain": canonical_root_domain(data.get("target_domain")),
         "country": _normalize_country(data.get("country")),
         "facebook_account": _normalize_account(data.get("facebook_account")),
-        "requester_id": _normalize_requester(data.get("requester_id"), known_requesters, env.name),
+        "requester_id": _normalize_requester(data.get("requester_id"), known_requesters, env.name, requester_table),
     }
 
 

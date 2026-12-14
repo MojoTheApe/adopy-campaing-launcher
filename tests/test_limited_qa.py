@@ -230,8 +230,8 @@ def test_machine_env_names_need_explicit_dev(monkeypatch):
 
 def _sidebar_link_block() -> str:
     html = (Path(web_app.__file__).parent / "templates" / "report.html").read_text(encoding="utf-8")
-    start = html.index("{% if limited_qa_enabled() %}")
-    end = html.index("{% endif %}", start) + len("{% endif %}")
+    start = html.index('<a class="sidebar-link" data-lqa-nav')
+    end = html.index("</a>", start) + len("</a>")
     assert 'href="/limited-qa"' in html[start:end]
     assert html.count('href="/limited-qa"') == 1
     return html[start:end]
@@ -240,9 +240,9 @@ def _sidebar_link_block() -> str:
 def test_sidebar_link_only_when_integration_enabled(monkeypatch):
     block = web_app.templates.env.from_string(_sidebar_link_block())
     clear(monkeypatch)
-    assert 'href="/limited-qa"' not in block.render()
+    assert 'display:none' in block.render()
     enable(monkeypatch)
-    assert 'href="/limited-qa"' in block.render()
+    assert 'href="/limited-qa"' in block.render() and 'display:none' not in block.render()
 
 
 def test_requester_is_required_and_must_be_a_known_cm():

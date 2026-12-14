@@ -2167,7 +2167,8 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             known = await asyncio.to_thread(_limited_qa_known_cms)
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "Campaign Managers are not loaded yet. Try again in a moment."}, status_code=503)
-        label = _limited_qa.normalize_submission(raw, known_requesters=known, environment=config.environment)
+        label = _limited_qa.normalize_submission(raw, known_requesters=known, environment=config.environment,
+                                                  requester_table=config.requesters)
         # ACL-3100: n8n gets the BI account name; the record keeps the dashboard label (busy
         # guard, the panel's own requests, Keitaro). ``payload`` is exactly what was sent, and
         # Retry resends it unchanged.
@@ -2191,7 +2192,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             # ACL-3189: PROD rows are tagged (DEV rows stay as they were) and keep the CM name, because
             # the Keitaro manager is found by name when a PROD requester_id is not a known form (R6).
             record["environment"] = config.environment
-            record["requester_name"] = _limited_qa.requester_name(label["requester_id"], config.environment)
+            record["requester_name"] = _limited_qa.requester_name(label["requester_id"], config.environment, config.requesters)
         # ACL-3073: a repeated press continues the original request instead of sending a copy.
         original, duplicate = await _in_lqa_pool(_limited_qa.reserve_submission, record)
         if duplicate:
@@ -2438,6 +2439,7 @@ async def _limited_qa_resend(local: dict) -> dict:
         request_id=local["request_id"],
         idempotency_key=local.get("idempotency_key"),
         environment=config.environment,
+        requester_table=config.requesters,
     )
     config_token = _LQA_CONFIG.set(config)
     try:
@@ -5788,7 +5790,10 @@ async def api_user_accounts_sync() -> JSONResponse:
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    return JSONResponse(await asyncio.to_thread(user_accounts.sync))
+    result = await asyncio.to_thread(user_accounts.sync)
+    # Only safe availability goes to the browser; configuration and secrets stay server-side.
+    result["limited_qa"] = _limited_qa.availability()
+    return JSONResponse(result)
 
 
 # ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user

@@ -22,6 +22,13 @@
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (!j) return;
+        if (j.limited_qa && typeof j.limited_qa.enabled === 'boolean') {
+          window.aclLimitedQaState = j.limited_qa;
+          document.querySelectorAll('[data-lqa-nav]').forEach(function (nav) {
+            nav.style.display = j.limited_qa.enabled ? '' : 'none';
+          });
+          document.dispatchEvent(new CustomEvent('acl:limited-qa-state', { detail: j.limited_qa }));
+        }
         if (j.status === 'signin_required' && j.prompt && window.aclConnections) window.aclConnections.open();
         // Карта изменилась: если открыта вкладка Accounts, пусть перечитает себя на месте, без перезагрузки страницы
         if (j.changed && location.hash === '#accounts') {

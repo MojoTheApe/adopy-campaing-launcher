@@ -524,7 +524,7 @@ def _collect_secret_values() -> set[str]:
         from config.paths import get_google_oauth_token_path, get_local_config_dir
 
         folder = Path(get_local_config_dir())
-        paths = {Path(get_google_oauth_token_path())} | {folder / name for name in TOKEN_FILES}
+        paths = {Path(get_google_oauth_token_path())} | {folder / name for name in (*TOKEN_FILES, "limited_qa_central.json")}
         for path in paths:
             values |= _google_values(path)
     except Exception:

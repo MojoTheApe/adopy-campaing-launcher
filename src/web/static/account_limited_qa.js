@@ -271,7 +271,7 @@
     }
     function setBusy() {
       var busy = isActive(current) || isActive(newest);
-      go.disabled = busy || sending;
+      go.disabled = busy || sending || root.getAttribute('data-lqa-enabled') !== '1';
       go.title = busy ? BUSY_TEXT : '';
       if (busy && !msg.textContent) say(BUSY_TEXT);
       if (!busy && msg.textContent === BUSY_TEXT) say('');
@@ -417,6 +417,7 @@
 
     go.addEventListener('click', function () {
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+      if (root.getAttribute('data-lqa-enabled') !== '1') return;
       if (sending || isActive(current) || isActive(newest)) { say(BUSY_TEXT); return; }
       sending = true; go.disabled = true; say('Sending…');
       var typedDomain = domain.value;  // review N3: what was sent is what gets saved, not text typed meanwhile
@@ -463,13 +464,27 @@
         .catch(function (e) { console.warn('Limited_QA send failed', e); say('Could not send the request.', true); })
         .then(function () { sending = false; setBusy(); });
     });
+    root._lqaStateChanged = setBusy;
     openBtn.addEventListener('click', function () { if (panel.hidden) open(); else close(); });
     panel.querySelector('[data-lqa-close]').addEventListener('click', close);
   }
 
-  document.querySelectorAll('.cb-landings').forEach(init);
+  function applyState() {
+    var state = window.aclLimitedQaState;
+    document.querySelectorAll('.cb-landings').forEach(function (root) {
+      if (state) root.setAttribute('data-lqa-enabled', state.enabled ? '1' : '');
+      init(root);
+      if (state) {
+        var button = root.querySelector('[data-lqa-open]');
+        if (button) button.disabled = !state.enabled;
+        if (root._lqaStateChanged) root._lqaStateChanged();
+      }
+    });
+  }
+  document.addEventListener('acl:limited-qa-state', applyState);
+  applyState();
   // ACL-3073: Landings blocks of a country builder built after load (ACL-2672), as account_landings.js does.
   document.addEventListener('acl:builder-hydrated', function () {
-    document.querySelectorAll('.cb-landings').forEach(init);
+    applyState();
   });
 }());

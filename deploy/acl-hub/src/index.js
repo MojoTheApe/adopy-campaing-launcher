@@ -17,6 +17,7 @@
 // Привязка: D1 `DB`. Секреты: `OWNER_KEY`, `TG_BOT_TOKEN`, `TG_WEBHOOK_SECRET`, `LEGACY_LOG_URL`, `LEGACY_READ_KEY`, `BI_PUSH_KEY`. Переменные: `LIBRARY_REPO`,
 // `TG_ALLOWED_CHATS`, `HUB_URL`.
 import { json } from "./respond.js";
+import { handleLimitedQaConfig } from "./limited_qa_config.js";
 import { handleBackfill, handleBatch } from "./ingest.js";
 import { closeTaskRequest, handleApi } from "./api.js";
 import { isOwner, sameSecret } from "./auth.js";
@@ -75,6 +76,7 @@ export default {
     if (method === "POST" && url.pathname === "/v1/my-accounts/add") return handleSelfAdd(request, env);
     if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
+    if (method === "GET" && url.pathname === "/v1/limited-qa-config") return handleLimitedQaConfig(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
     if (method === "POST" && url.pathname === "/v1/my-snapshots") return handleMySnapshots(request, env);
     if (method === "GET" && url.pathname === "/v1/team/overview") return handleTeamOverview(request, env, url);
