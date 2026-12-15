@@ -39,6 +39,9 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
     monkeypatch.setattr(paths, "get_machine_env_path", lambda: str(env_file))
     monkeypatch.setattr(hidden_accounts, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
+    google_grant = local / "google.json"
+    google_grant.write_text(json.dumps({"refresh_token": "test-google-grant"}), encoding="utf-8")
+    monkeypatch.setattr(paths, "get_google_oauth_token_path", lambda: str(google_grant))
     monkeypatch.setattr(ua, "token_status", lambda: "ok")
     monkeypatch.setattr(token_vault, "available", lambda: True)
     monkeypatch.setattr(token_vault, "protect_bytes", lambda b: b"SEAL" + bytes(x ^ 0x5A for x in b))
