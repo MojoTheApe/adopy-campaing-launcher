@@ -85,6 +85,23 @@ def _version() -> str:
         return ""
 
 
+SLOT_TOKEN_FILE = "slot_token"
+
+
+def write_slot_token(web_root: Path, token: str) -> Path:
+    """ACL-3183 G-C: токен мест этого запуска для десктопного ACL, вошедшего в пул (`ACL_SLOT_TOKEN_FILE`).
+
+    Файл переписывается при каждом старте шлюза (старый токен больше не действует), целиком и атомарно:
+    десктоп читает его на каждый запрос и никогда не видит половину значения.
+    """
+    path = Path(web_root) / "gateway" / SLOT_TOKEN_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{SLOT_TOKEN_FILE}.{os.getpid()}.tmp")
+    tmp.write_text(token, encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
 def build(web_root: Path, *, host: str = "127.0.0.1"):
     """Собрать шлюз: (настройки, приложение, координатор мест, его приложение, дети)."""
     from src.web_gateway.app import create_app
@@ -104,6 +121,7 @@ def build(web_root: Path, *, host: str = "127.0.0.1"):
 
         cfg = replace(cfg, hub_url=hub_url())
     slot_token = secrets.token_urlsafe(32)
+    write_slot_token(web_root, slot_token)
     coordinator = SlotCoordinator(ceiling=cfg.slot_ceiling, per_holder_max=cfg.slots_per_holder_max,
                                   multilogin_limit=cfg.multilogin_concurrency_limit,
                                   warm_idle_close_s=cfg.warm_idle_close_min * 60.0,
