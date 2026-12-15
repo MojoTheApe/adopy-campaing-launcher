@@ -91,6 +91,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(hidden_accounts, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
     monkeypatch.setattr(account_links, "get_local_config_dir", lambda: str(local))
     monkeypatch.setattr(account_links, "get_ad_account_map_path", lambda: str(map_path))
+    (local / "token.json").write_text('{"refresh_token":"test-google-grant"}', encoding="utf-8")
+    monkeypatch.setattr(paths, "get_google_oauth_token_path", lambda: str(local / "token.json"))
     monkeypatch.setattr(uacc, "token_status", lambda: "ok")
     monkeypatch.setattr(token_vault, "write_secret_text", lambda p, t: open(p, "w", encoding="utf-8").write(t))
     monkeypatch.setattr(token_vault, "read_secret_text", lambda p: open(p, encoding="utf-8").read())

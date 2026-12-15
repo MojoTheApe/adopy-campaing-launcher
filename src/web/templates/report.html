@@ -496,6 +496,12 @@
       display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px;
       padding: 5px 0 5px 15px; border-left: 1px solid var(--border);
     }
+    .work-account {
+      flex-basis: 100%; min-width: 0;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+      font-size: 0.8rem; overflow-wrap: anywhere;
+    }
+    .work-account:has(#work-identity:empty):has(#work-google[hidden]) { display: none; }
     .buyer-pick label { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
     .buyer-pick select {
       min-width: 0; max-width: 100%; flex: 0 1 auto;
@@ -3789,6 +3795,10 @@
     .cbd-col-tree .cbd-body { padding: var(--space-sm); }
     .cbd-col-edit { overflow-y: auto; }
     .cbd-foot { max-height: 45vh; overflow-y: auto; }
+    @media (max-width: 570px) {
+      /* The stacked header takes space from the overlay, so size the footer within the drawer. */
+      .cbd-foot { max-height: 45%; }
+    }
 
     /* Левая колонка: дерево только из имён. */
     .cbd-treebar {
@@ -4627,8 +4637,12 @@
       Это не свойство продукта, а положение зрителя, и меняется оно чаще,
       чем всё остальное в шапке. -#}
   <div class="buyer-pick">
-    <label for="buyer-select">Logged as</label>
-    <select id="buyer-select" title="Whose view to show: accounts, optimization, team comparison">
+    <div class="work-account">
+      <span id="work-identity" role="status"></span>
+      <button id="work-google" type="button" class="head-btn quiet" hidden>Google account</button>
+    </div>
+    <label for="buyer-select">Workspace buyer</label>
+    <select id="buyer-select" title="Select the buyer for the working account view">
       <option value="{{ report.my_cm }}">{{ report.my_cm or "(not set)" }}</option>
     </select>
     <span id="buyer-msg"></span>
@@ -5020,6 +5034,7 @@ function dashRefreshUpdateCheck() {
 {% import "_metrics.html" as mx with context %}
 {#- ACL-1800: командная таблица кампаний — компонент для областей под строками аккаунтов (стили, шаблон, hcMount). Секции на Home у неё нет. -#}
 {% if campaign_table_api is defined and campaign_table_api() %}{% include "_campaign_table.html" %}{% endif %}
+{% include "_buyer_feed.html" %}
 {% if account_map %}
 {% for day in account_map.dates or [] %}
 {% if (not account_map.date_from or day >= account_map.date_from)
@@ -30481,6 +30496,7 @@ window.cwWorkbench = (function () {
 <script src="/static/warm_auto.js"></script>
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
+<script src="/static/buyer_feed.js" defer></script>
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
