@@ -120,6 +120,9 @@
       'placeholder="Find a buyer" value="' + esc(S.search) + '">' +
       '<button type="button" class="mb-btn" id="mb-save"' + (changes && !S.busy ? '' : ' disabled') + '>Save' +
       (changes ? ' (' + changes + ')' : '') + '</button></div>';
+    if (!(S.data.watch || []).some(function (buyer) { return countable(buyer.email); })) {
+      html += '<div class="mb-in">Select buyers and save to open their accounts here.</div>';
+    }
     var rows = leadRows();
     html += '<div class="mb-box mb-lead"><div class="mb-hd"><span></span><span>Buyer</span><span>Accounts</span></div>';
     if (!rows.length) html += '<div class="mb-r"><span></span><span class="mb-in">Nobody found.</span><span></span></div>';
@@ -133,8 +136,15 @@
               : '<span class="mb-in">will be removed on Save</span>');
       } else {
         html += '<input type="checkbox" data-mb-pick="' + esc(r.email) + '"' + (on ? ' checked' : '') +
-          ' aria-label="' + esc(r.name || r.email) + '">' + who(r.name, r.email) + (countable(r.email) ? '<span data-mb-accounts>' +
-          esc(S.counts[r.email.toLowerCase()] == null ? '—' : S.counts[r.email.toLowerCase()]) + '</span>' : '<span></span>');
+          ' aria-label="' + esc(r.name || r.email) + '">' + who(r.name, r.email);
+        html += '<span class="mb-account-actions">';
+        if (countable(r.email)) {
+          var count = S.counts[r.email.toLowerCase()];
+          html += '<span data-mb-accounts>' + esc(count == null ? '—' : count) + '</span>';
+          html += '<button type="button" class="mb-btn" data-mb-open="' + esc(r.email) +
+            '" aria-label="Open accounts for ' + esc(r.name || r.email) + '">Open accounts</button>';
+        }
+        html += '</span>';
       }
       if (err) html += '<span class="mb-err">' + esc(err) + '</span>';
       html += '</div>';

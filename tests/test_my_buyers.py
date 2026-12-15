@@ -634,11 +634,19 @@ def test_browser_lead_picker_and_disabled_buyer(browser, monkeypatch):
         expect(p.locator("[data-mb-pick]")).to_have_count(1)
         p.locator('[data-mb-pick="gena@example.com"]').check()
         expect(p.locator("#mb-save")).to_have_text("Save (2)")
+        account_button = p.locator('[data-mb-open="gena@example.com"]')
+        expect(account_button).to_have_count(0)
         p.locator("#mb-save").click()
         expect(p.locator("#mb-msg")).to_have_text("Saved.")
         assert hub.watch["lead1@example.com"] == {"anna@example.com", "vika@example.com", "gena@example.com"}
         assert hub.posts() == [("POST", "/v1/my-watch", {}, {"add": ["gena@example.com"],
                                                              "remove": ["gone@example.com"]})]
+        expect(account_button).to_have_text("Open accounts")
+        account_button.click()
+        assert p.evaluate("window.__ev").count(["acl:assign-open", {"buyer_email": "gena@example.com"}]) == 1
+        p.locator('[data-mb-pick="gena@example.com"]').uncheck()
+        p.locator("#mb-save").click()
+        expect(account_button).to_have_count(0)
         expect(p.locator("#mb-save")).to_be_disabled()
         assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         assert not errors, errors
