@@ -1,5 +1,17 @@
 # System history
 
+## ACL-3340 — Lighter progress updates during Publish — 2026-12-15
+
+Job progress refreshes the affected accounts' indicators. Responses received
+together share a display update, and regular progress no longer reruns the
+workspace audit. The full validation still runs before submission. Identical
+status responses keep their existing controls in place.
+
+Starting a job or receiving its result leaves the page at the current scroll
+position. Status, Stop and explicit navigation to a job remain available.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2340).
+
 ## ACL-3336 — Home account section cards — 2026-12-15
 
 Arrange visible account and people sections in two columns on desktop and one on narrow screens. Expanded sections retain the full available width and existing assignment and disclosure behavior.
