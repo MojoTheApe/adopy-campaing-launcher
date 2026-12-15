@@ -1,5 +1,15 @@
 # System history
 
+## ACL-3339 — Bind the desktop Hub session to the signed-in Google account — 2026-12-15
+
+Connections opens Google's account chooser and verifies a fresh Hub session for the selected account. Signing out or failing to verify the new account removes the previous Hub authority. When a different account signs in, its team view uses that account's Hub role while the local account map and its sync queue stay with the original workspace.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2339).
+
+## ACL-3334 — Show the signed-in work account and add a read-only buyer feed — 2026-12-15
+
+ACM shows the verified Google work email and Hub role in the header. Admins can view eligible buyers' BI accounts and metrics in Buyer feed, and team leads can view their team. The buyer and date filters only affect this feed. BI data uses a confirmed email-to-manager-code map and does not create account assignments or grant Builder access.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2334).
+
 ## ACL-3340 — Lighter progress updates during Publish — 2026-12-15
 
 Job progress refreshes the affected accounts' indicators. Responses received
