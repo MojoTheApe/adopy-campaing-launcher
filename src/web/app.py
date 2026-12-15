@@ -5820,6 +5820,16 @@ async def api_my_buyers_watch(request: Request) -> JSONResponse:
     return JSONResponse(data, status_code=status)
 
 
+@app.get("/api/buyer-feed")
+async def api_buyer_feed(request: Request) -> JSONResponse:
+    from src.web import buyer_feed
+
+    q = request.query_params
+    status, data = await asyncio.to_thread(buyer_feed.read, q.get("buyer", ""), q.get("from", ""), q.get("to", ""),
+                                           identity_only=q.get("identity_only") == "true")
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
 # ACL-3252 (T7): a team lead's watched buyers under each country on Home. Read-only proxies to the hub (T5) with the
 # user key; buyers' accounts are never written to the local map.
 @app.get("/api/buyer-groups/overview")

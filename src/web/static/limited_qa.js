@@ -311,7 +311,7 @@
         else if (node) announceId = null;
       }
       if (value === 'all' && whoState === 'failed') parts.push('Managers could not be loaded, so every request is shown.');
-      else if (value === 'all' && who && !who.logged) parts.push('Logged as has no Keitaro manager, so every request is shown.');
+      else if (value === 'all' && who && !who.logged) parts.push('The workspace buyer has no Keitaro manager, so every request is shown.');
       parts.push(n === 0 ? 'No requests for ' + filterLabel(value) + ' here. ' + m + ' other requests are hidden.'
                          : 'Showing ' + n + ' of ' + m + ' requests.');
       // review: the note and its button change only when their text does (focus, screen readers)

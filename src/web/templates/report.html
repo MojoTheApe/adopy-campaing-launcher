@@ -4603,11 +4603,8 @@
       Это не свойство продукта, а положение зрителя, и меняется оно чаще,
       чем всё остальное в шапке. -#}
   <div class="buyer-pick">
-    <label for="buyer-select">Logged as</label>
-    <select id="buyer-select" title="Whose view to show: accounts, optimization, team comparison">
-      <option value="{{ report.my_cm }}">{{ report.my_cm or "(not set)" }}</option>
-    </select>
-    <span id="buyer-msg"></span>
+    <span id="work-identity" role="status"></span>
+    <button id="work-google" type="button" class="head-btn quiet" hidden>Google account</button>
   </div>
   <div class="head-support">
     <button type="button" class="head-btn quiet" data-dashboard-performance aria-controls="dashboard-performance" aria-expanded="false" hidden>Performance</button>
@@ -4996,6 +4993,14 @@ function dashRefreshUpdateCheck() {
 {% import "_metrics.html" as mx with context %}
 {#- ACL-1800: командная таблица кампаний — компонент для областей под строками аккаунтов (стили, шаблон, hcMount). Секции на Home у неё нет. -#}
 {% if campaign_table_api is defined and campaign_table_api() %}{% include "_campaign_table.html" %}{% endif %}
+{% include "_buyer_feed.html" %}
+  <div class="buyer-pick">
+    <label for="buyer-select">Workspace buyer</label>
+    <select id="buyer-select" title="Select the buyer for the working account view">
+      <option value="{{ report.my_cm }}">{{ report.my_cm or "(not set)" }}</option>
+    </select>
+    <span id="buyer-msg"></span>
+  </div>
 {% if account_map %}
 {% for day in account_map.dates or [] %}
 {% if (not account_map.date_from or day >= account_map.date_from)
@@ -30372,6 +30377,7 @@ window.cwWorkbench = (function () {
 <script src="/static/warm_auto.js"></script>
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
+<script src="/static/buyer_feed.js" defer></script>
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>

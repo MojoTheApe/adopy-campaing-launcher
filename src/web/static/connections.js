@@ -74,7 +74,12 @@
     function run(url, busyText) {
       say(busyText);
       post(url).then(function (j) {
-        if (j && j.ok) { say(''); paint(j.checks); paintAccount(j.account); } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
+        if (j && j.ok) {
+          say(''); paint(j.checks); paintAccount(j.account);
+          if (url === '/api/connections/sign-in' || url === '/api/connections/sign-out') {
+            document.dispatchEvent(new Event('acl:google-session-changed'));
+          }
+        } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
       }).catch(function () { say('Could not reach the dashboard.', true); });
     }
     function publish() {

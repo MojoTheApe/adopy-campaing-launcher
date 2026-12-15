@@ -647,3 +647,21 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
 - RPA `plan_for_path` reads the same-number files of its folder with no time budget, so the
   robot's pair can be decided by size even when the builder label was still name-only. The API
   publish path still re-checks every pair with `creator.pair_problems`.
+
+### Read-only buyer feed
+
+The dashboard header shows the work account verified by the web gateway and ACL Hub.
+On an installed dashboard, the current Google account must match the stored Hub user
+key. The feed uses the authenticated user's Hub role and a fresh watch list for team
+leads. Its buyer and date filters are independent of the Workspace buyer control.
+
+For BI reporting, place `buyer_feed_bi_map.json` beside the web gateway's shared
+team `.env` file. An installed dashboard reads it from its local config directory.
+The file maps verified work emails to BI `CM_ID` values, for example
+`{"buyer@example.com": "1234"}`. Populate it using approved email-to-code pairs.
+Each email and code can appear only once. The dashboard does not match by name.
+Keep the file with the deployment configuration and out of Git. An unmapped buyer
+appears in the roster with a mapping message. A mapped buyer can have BI rows with
+no operational accounts assigned in Hub. The feed exposes aliases, countries and
+period totals, with spend grouped by currency. The dashboard still needs its BI
+connection to query these totals.
