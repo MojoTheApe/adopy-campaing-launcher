@@ -1904,6 +1904,30 @@
       border: 1px solid var(--border-strong); border-radius: var(--radius-md);
       background: var(--bg-subtle); font-weight: 700; font-size: 0.9rem;
     }
+    /* ACL-3336: pack only visible disclosures; expanded forms keep the full Home width. */
+    .amap-account-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-md); align-items: start; margin-top: var(--space-lg); }
+    .amap-account-cards > details { min-width: 0; margin: 0; padding: 0;
+      border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elev); overflow: hidden; }
+    .amap-account-cards > details[hidden] { display: none; }
+    .amap-account-cards > details[open] { grid-column: 1 / -1; }
+    .amap-account-cards > details > summary { display: flex; flex-wrap: wrap; align-items: center;
+      gap: 4px 10px; min-height: 66px; box-sizing: border-box; padding: 14px 16px;
+      cursor: pointer; list-style: none; background: var(--bg-subtle); }
+    .amap-account-cards > details > summary::-webkit-details-marker { display: none; }
+    .amap-account-cards > details > summary::before { content: none; }
+    .amap-account-cards > details > summary::after { content: '▸'; margin-left: auto; color: var(--muted); }
+    .amap-account-cards > details[open] > summary::after { content: '▾'; }
+    .amap-account-cards > details > summary h3 { margin: 0; font-size: .95rem; overflow-wrap: anywhere; }
+    .amap-account-cards > details > summary .amap-note { font-size: var(--adopy-text-table); color: var(--muted); }
+    .amap-account-cards > details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+    .amap-account-cards > details > :not(summary) { max-width: 100%; box-sizing: border-box; }
+    .amap-account-cards > .amap-assign[open] { padding-bottom: var(--space-md); }
+    .amap-account-cards > .amap-assign > :not(summary) { margin-left: var(--space-md); margin-right: var(--space-md); }
+    @media (max-width: 760px) {
+      .amap-account-cards { grid-template-columns: minmax(0, 1fr); }
+      .amap-account-cards > details[open] { overflow-x: auto; }
+    }
     /* ACL-1656: Campaign managers — свёрнуто, как Available accounts. */
     .amap-cm { margin-top: var(--space-lg); border: 1px solid var(--border);
       border-radius: var(--radius-md); background: var(--bg-elev); overflow: hidden; }
