@@ -48,7 +48,7 @@ def test_header_controls_and_calendar_remain_clickable_across_drawer_layouts(bro
             document.getElementById('work-identity').textContent = 'workspace-operator@example.com · Team lead';
             document.getElementById('work-google').hidden = false;
         }""")
-        for width in (390, 1024, 1440):
+        for width in (320, 390, 1024, 1440):
             p.set_viewport_size({'width': width, 'height': 900})
             for theme in ('light', 'dark'):
                 p.evaluate('theme => document.documentElement.dataset.theme = theme', theme)

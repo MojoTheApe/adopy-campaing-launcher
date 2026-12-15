@@ -501,6 +501,7 @@
       display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
       font-size: 0.8rem; overflow-wrap: anywhere;
     }
+    .work-account:has(#work-identity:empty):has(#work-google[hidden]) { display: none; }
     .buyer-pick label { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
     .buyer-pick select {
       min-width: 0; max-width: 100%; flex: 0 1 auto;
@@ -3770,6 +3771,10 @@
     .cbd-col-tree .cbd-body { padding: var(--space-sm); }
     .cbd-col-edit { overflow-y: auto; }
     .cbd-foot { max-height: 45vh; overflow-y: auto; }
+    @media (max-width: 345px) {
+      /* The overlay starts below the header, so its footer shares the remaining height. */
+      .cbd-foot { max-height: 45%; }
+    }
 
     /* Левая колонка: дерево только из имён. */
     .cbd-treebar {
