@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from src.web_gateway.config import DENY_PORTS, GatewayConfig
+from src.web_gateway.config import CHILD_DENY_PORTS, GatewayConfig
 from src.web_gateway.trust import AccessError
 
 log = logging.getLogger(__name__)
@@ -40,6 +40,8 @@ log = logging.getLogger(__name__)
 READY_TIMEOUT_S = 120.0
 READY_POLL_S = 0.5
 BACKOFF_MAX_S = 60.0
+#: ACL-3199 N2: столько подряд неудачных соединений с живым процессом — он завис; остановить и поднять заново.
+UNREACHABLE_RESTART_AFTER = 3
 #: Единственные переменные, которые ребёнок наследует от шлюза: то, без чего не работают Windows и Python.
 INHERITED_ENV_KEYS = frozenset({
     "ALLUSERSPROFILE", "APPDATA", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
@@ -77,7 +79,7 @@ def port_is_free(port: int) -> bool:
 def pick_port(cfg: GatewayConfig, taken: set[int], *, is_free: Callable[[int], bool] = port_is_free) -> int | None:
     first, last = cfg.child_ports
     for port in range(first, last + 1):
-        if port in DENY_PORTS or port in taken or port in (cfg.gateway_port, cfg.slot_port):
+        if port in CHILD_DENY_PORTS or port in taken or port in (cfg.gateway_port, cfg.slot_port):
             continue
         if is_free(port):
             return port
@@ -139,6 +141,11 @@ class Child:
     proc: Any = None
     failures: int = 0
     next_try: float = 0.0
+    connect_errors: int = 0
+    counter_proc: Any = None
+    counter_lock: threading.Lock = field(default_factory=threading.Lock)
+    #: Прошёл проверку готовности (`_wait_ready`): до этого процесс жив, но ещё не отвечает.
+    ready: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def alive(self) -> bool:
@@ -320,6 +327,7 @@ class Children:
             try:
                 child.config_dir.mkdir(parents=True, exist_ok=True)
                 self._save_key(child.config_dir, key)
+                child.ready = False
                 child.port, child.secret = port, secrets.token_urlsafe(32)
                 env = child_env(self.cfg, email=email, config_dir=child.config_dir, secret=child.secret,
                                 slot_url=self._slot_url, slot_token=self._slot_token)
@@ -339,6 +347,7 @@ class Children:
                 child.next_try = self._clock() + min(BACKOFF_MAX_S, 2.0 ** child.failures)
                 raise AccessError(503, "Your workspace did not start, try again in a minute")
             child.failures = 0
+            child.ready = True
             return child
 
     def _wait_ready(self, child: Child) -> bool:
@@ -358,11 +367,47 @@ class Children:
             self._sleep(READY_POLL_S)
         return False
 
-    def mark_unreachable(self, email: str) -> None:
-        """Прокси не достучался: живой ли ребёнок, решит следующий запрос (ленивый перезапуск)."""
+    def mark_unreachable(self, email: str, *, connect_failed: bool = True, expected_proc: Any = None) -> None:
+        """Прокси не достучался. Умерший процесс поднимет следующий запрос (ленивый перезапуск).
+
+        ACL-3199 N2: живой процесс, который UNREACHABLE_RESTART_AFTER раз подряд не принял соединение,
+        завис — он останавливается (только свой PID), и следующий запрос поднимает его заново.
+        `connect_failed=False` (оборвался уже начатый ответ) счётчик не трогает."""
         child = self.get(email)
-        if child is not None and child.proc is not None and child.proc.poll() is not None:
-            log.warning("Workspace %s is down; it restarts on the next request", holder_of(email))
+        if child is None:
+            return
+        with child.lock:
+            if child.proc is None or (expected_proc is not None and child.proc is not expected_proc):
+                return
+            if child.proc.poll() is not None:
+                log.warning("Workspace %s is down; it restarts on the next request", holder_of(email))
+                return
+            if not connect_failed:
+                return
+            with child.counter_lock:
+                if child.counter_proc is not child.proc:
+                    child.counter_proc, child.connect_errors = child.proc, 0
+                child.connect_errors += 1
+                if child.connect_errors < UNREACHABLE_RESTART_AFTER:
+                    return
+            log.error("Workspace %s is running but has not accepted %s connections in a row; restarting it",
+                      holder_of(email), child.connect_errors)
+            self._stop(child)
+            child.proc = None
+            child.ready = False
+            with child.counter_lock:
+                child.connect_errors = 0
+                child.counter_proc = None
+
+    def mark_reachable(self, email: str, *, expected_proc: Any = None) -> None:
+        """Record every success independently of the long-held lifecycle lock."""
+        child = self.get(email)
+        if child is None:
+            return
+        with child.counter_lock:
+            if expected_proc is not None and child.proc is not expected_proc:
+                return
+            child.counter_proc, child.connect_errors = child.proc, 0
 
     @staticmethod
     def _stop(child: Child) -> None:
