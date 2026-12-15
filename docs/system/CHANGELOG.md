@@ -1,5 +1,10 @@
 # System history
 
+## ACL-3336 — Home account section cards — 2026-12-15
+
+Arrange visible account and people sections in two columns on desktop and one on narrow screens. Expanded sections retain the full available width and existing assignment and disclosure behavior.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2336).
+
 ## ACL-3327 — Open watched buyer accounts from My buyers — 2026-12-15
 
 Team leads can open a buyer's account panel directly from My buyers. The Open accounts action appears after the buyer is saved to the list and opens the panel with that buyer selected. The empty list explains how to add a buyer.
