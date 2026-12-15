@@ -106,7 +106,7 @@ def token_has_identity_scopes(info: dict) -> bool:
 
 
 def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout_seconds: Optional[int] = None,
-                                require_identity: bool = False):
+                                require_identity: bool = False, force_login: bool = False):
     """Create Google Sheets API service via OAuth2 user login.
 
     First run: opens browser so the user logs in with their Google account.
@@ -136,7 +136,7 @@ def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout
     creds = None
 
     # Load saved token if it exists
-    if token_file.is_file():
+    if token_file.is_file() and not force_login:
         try:
             from config import token_vault
 
@@ -167,7 +167,8 @@ def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout
                 file=sys.stderr,
             )
             flow = InstalledAppFlow.from_client_secrets_file(str(client_path), _SCOPES)
-            creds = flow.run_local_server(port=0, timeout_seconds=timeout_seconds)
+            options = {"prompt": "select_account consent"} if force_login else {}
+            creds = flow.run_local_server(port=0, timeout_seconds=timeout_seconds, **options)
 
         # Save token for future runs
         token_file.parent.mkdir(parents=True, exist_ok=True)

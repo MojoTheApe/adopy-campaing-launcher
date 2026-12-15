@@ -72,10 +72,16 @@
     }
     function say(t, bad) { msg.style.color = bad ? 'var(--danger)' : 'var(--muted)'; msg.textContent = t || ''; }
     function run(url, busyText) {
+      var changesIdentity = url === '/api/connections/sign-in' || url === '/api/connections/sign-out';
       say(busyText);
       post(url).then(function (j) {
-        if (j && j.ok) { say(''); paint(j.checks); paintAccount(j.account); } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
-      }).catch(function () { say('Could not reach the dashboard.', true); });
+        if (j && j.ok) {
+          say(''); paint(j.checks); paintAccount(j.account);
+          if (changesIdentity) window.location.reload();
+        } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
+      }).catch(function () { say('Could not reach the dashboard.', true); }).finally(function () {
+        if (changesIdentity) document.dispatchEvent(new Event('acl:google-session-changed'));
+      });
     }
     function publish() {
       var button = box.querySelector('#cx-publish');
