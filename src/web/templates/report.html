@@ -3771,8 +3771,8 @@
     .cbd-col-tree .cbd-body { padding: var(--space-sm); }
     .cbd-col-edit { overflow-y: auto; }
     .cbd-foot { max-height: 45vh; overflow-y: auto; }
-    @media (max-width: 345px) {
-      /* The overlay starts below the header, so its footer shares the remaining height. */
+    @media (max-width: 570px) {
+      /* The stacked header takes space from the overlay, so size the footer within the drawer. */
       .cbd-foot { max-height: 45%; }
     }
 
