@@ -47,6 +47,7 @@ WEB_REFUSED: dict[str, frozenset[str]] = {
     "/acl/update/check": ANY_METHOD,
     "/acl/update/apply": ANY_METHOD,
     "/api/connections/sign-in": ANY_METHOD,
+    "/api/connections/sign-out": ANY_METHOD,
 }
 #: Путь → методы, доступные только роли admin (403 остальным).
 ADMIN_ONLY: dict[str, frozenset[str]] = {
