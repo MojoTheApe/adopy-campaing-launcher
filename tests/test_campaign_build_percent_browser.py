@@ -85,6 +85,7 @@ def publish(page, *, ads=1, count=1):
     if ads > 1:
         page.evaluate('''ads => {
           const slot = document.querySelector('form.open-account-form .cb-slot');
+          cbEditors.mount(slot);
           for (let i = 1; i < ads; i++) {
             cbAddAd(slot.querySelector('.cb-ad-rows'));
             slot.querySelector('[name$="_ad_' + i + '_creative_file"]').value = 'offline-ad-' + i + '.png';

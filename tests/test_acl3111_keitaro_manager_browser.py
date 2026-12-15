@@ -61,6 +61,7 @@ class Fake(Panel):
         self.hold_domains = None      # predicate(requester) -> keep this answer for later
         self.held_domains = []
         self.linked = []
+        self.sent = []                # the full bodies sent to /api/keitaro/tracking-link
 
     def route(self, r):
         url = r.request.url
@@ -84,20 +85,27 @@ class Fake(Panel):
                                  body=json.dumps({"error": "Keitaro is unreachable (ConnectTimeout)."}))
             return r.fulfill(content_type="application/json",
                              body=json.dumps({"domains": self.domains.get(who, [])}))
-        if url.endswith("/tracking-link"):
+        if url.endswith("/api/keitaro/tracking-link"):  # ACL-3177: the standalone Keitaro link
             sent = json.loads(r.request.post_data)
-            self.linked.append(sent)
-            rid = url.rsplit("/", 2)[1]
-            row = next(x for x in self.rows if x["request_id"] == rid)
+            self.sent.append(sent)
+            # what ACL-3111 checks: the asset, the domain id and the chosen manager
+            self.linked.append({k: sent[k] for k in ("brand", "domain_id", "requester_id") if k in sent})
             manager = next((m["name"] for m in MANAGERS if m["id"] == sent.get("requester_id")), "")
             return r.fulfill(content_type="application/json", body=json.dumps(
-                {**row, "keitaro": {**LINK, "name": "Campaign name", "manager": manager}}))
+                {**LINK, "name": "Campaign name", "manager": manager, "existing": False, "note": ""}))
         return super().route(r)
 
 
 def _open(page):
-    page.get_by_role("button", name="Generate").click()
+    # ACL-3177: the Keitaro link has its own button; a ready request fills the landing URLs
+    page.get_by_role("button", name="Keitaro link").click()
     page.locator("[data-keitaro]").wait_for()
+
+
+def _reopen(page):
+    """ACL-3177: close and open the Keitaro link panel (it reads the requests again)."""
+    page.click("[data-keitaro-close]")
+    page.get_by_role("button", name="Keitaro link").click()
 
 
 def _ready_list(page, n=2):
@@ -179,7 +187,8 @@ def test_managers_fetch_failure_keeps_keitaro_usable():
         page.fill("[data-keitaro-domain]", "t.example")
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
-        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "230"}]  # the server uses the record's requester
+        # ACL-3177: the record's requester is the fallback, sent by the block itself (ACL-3111 B4)
+        assert fake.linked == [{"brand": "Ecopetrol", "domain_id": "230", "requester_id": "old.requester"}]
         assert not errors, errors
         browser.close()
 
@@ -266,9 +275,8 @@ def test_a_repaint_keeps_the_manager_choice():
         _ready_list(page)
         page.select_option("[data-keitaro-manager]", "1005")
         _settle(page, f"{OPTIONS}[0] === 'tkr.wolves.example'")
-        page.click("[data-lqa-close]")
         before = fake.lists
-        page.get_by_role("button", name="Generate").click()
+        _reopen(page)
         for _ in range(100):
             if fake.lists > before:
                 break
@@ -282,6 +290,8 @@ def test_a_repaint_keeps_the_manager_choice():
 
 
 def test_done_link_shows_manager_and_locks_select():
+    """ACL-3177: the record's link is shown; Create stays off for its landings, "Create a new link" is offered,
+    and other landings typed in the box turn Create on again."""
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Fake([_run(**READY, keitaro={**LINK, "name": "Campaign name", "manager": "Manager B"})])
     with sync_api.sync_playwright() as pw:
@@ -289,9 +299,13 @@ def test_done_link_shows_manager_and_locks_select():
         _open(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         assert "Manager: Manager B" in page.locator("[data-keitaro-result]").inner_text()
-        for sel in ("[data-keitaro-manager]", "[data-keitaro-domain]", "[data-keitaro-brand]", "[data-keitaro-go]"):
-            assert page.locator(sel).is_disabled(), sel
-        assert fake.managers_calls == [] and fake.domain_calls == []
+        _ready_list(page)
+        assert page.locator("[data-keitaro-go]").is_disabled()
+        assert page.locator("[data-keitaro-new]").is_visible()
+        page.fill("[data-keitaro-urls]", "https://root.example/b")
+        assert page.locator("[data-keitaro-go]").is_enabled()
+        assert page.locator("[data-keitaro-source]").inner_text() == "Typed by hand"
+        assert fake.linked == []
         assert not errors, errors
         browser.close()
 
@@ -321,14 +335,16 @@ def test_link_created_here_shows_the_manager_and_a_new_record_unlocks():
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         assert "Manager: Manager B" in page.locator("[data-keitaro-result]").inner_text()
-        assert page.locator("[data-keitaro-manager]").is_disabled()
-        second = _run(rid=str(uuid.uuid4()), **READY, created_at="2026-12-06T12:05:00+00:00")
+        # ACL-3177: the same inputs again would return the same link: Create is off, the inputs stay usable
+        assert page.locator("[data-keitaro-go]").is_disabled() and page.locator("[data-keitaro-manager]").is_enabled()
+        second = _run(rid=str(uuid.uuid4()), **{**READY, "result_urls": ["https://root.example/second"]},
+                      created_at="2026-12-06T12:05:00+00:00")
         fake.rows = [second, {**first, "keitaro": {**LINK, "name": "Campaign name"}}]
-        page.click("[data-lqa-close]")
-        page.get_by_role("button", name="Generate").click()
-        _settle(page, "!document.querySelector('[data-keitaro-manager]').disabled")
+        _reopen(page)
+        _settle(page, "document.querySelector('[data-keitaro-urls]').value === 'https://root.example/second'")
         _settle(page, "document.querySelector('[data-keitaro-manager]').value === '1101'")
-        assert page.locator("[data-keitaro-domain]").is_enabled()
+        assert page.locator("[data-keitaro-go]").is_enabled()
+        assert page.locator("[data-keitaro-result]").inner_text() == ""
         assert fake.managers_calls == ["old.requester", "old.requester"]
         assert not errors, errors
         browser.close()
@@ -344,15 +360,14 @@ def test_manager_name_renders_as_text():
         _open(page)
         _ready_list(page)
         assert evil in page.locator("[data-keitaro-manager]").inner_text()
-        assert page.evaluate("document.querySelectorAll('[data-lqa] img, [data-lqa] b').length") == 0
+        assert page.evaluate("document.querySelectorAll('[data-keitaro] img, [data-keitaro] b').length") == 0
         page.fill("[data-keitaro-domain]", "tkr.lions.example")
         _go(page)
         page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
         fake.rows = [_run(**READY, keitaro={**LINK, "name": "n", "manager": evil})]
-        page.click("[data-lqa-close]")
-        page.get_by_role("button", name="Generate").click()
+        _reopen(page)
         _settle(page, f"document.querySelector('[data-keitaro-result]').textContent.includes({json.dumps(evil)})")
-        assert page.evaluate("document.querySelectorAll('[data-lqa] img, [data-lqa] b').length") == 0
+        assert page.evaluate("document.querySelectorAll('[data-keitaro] img, [data-keitaro] b').length") == 0
         assert page.evaluate("window.__pwned") is None
         assert not errors, errors
         browser.close()
@@ -370,7 +385,10 @@ def test_newer_failed_request_still_shows_earlier_keitaro_with_select():
         _ready_list(page)
         assert page.locator("[data-keitaro-manager]").input_value() == "1101"
         assert fake.managers_calls == ["old.requester"]  # the record the link is for
-        assert "Failed" in page.locator("[data-lqa-result]").inner_text()
+        assert page.locator("[data-keitaro-urls]").input_value() == "https://root.example/a"  # R6
+        page.get_by_role("button", name="Generate").click()  # the Generate panel still shows the failure
+        _settle(page, "document.querySelector('[data-lqa-result]').innerText.includes('Failed')")
+        assert fake.managers_calls == ["old.requester"]
         assert not errors, errors
         browser.close()
 
@@ -389,10 +407,9 @@ def test_late_managers_answer_for_old_record_is_ignored():
         _settle(page, "true")
         page.wait_for_timeout(200)
         assert len(fake.held_managers) == 1
-        page.click("[data-lqa-close]")
         fake.rows = [second, first]
         fake.managers = {"managers": MANAGERS[:1], "logged_as": "1005", "requester": ""}
-        page.get_by_role("button", name="Generate").click()
+        _reopen(page)
         _settle(page, "document.querySelector('[data-keitaro-manager]').value === '1005'")
         held = fake.held_managers.pop()
         held.fulfill(content_type="application/json",
@@ -526,6 +543,7 @@ def test_failed_domains_load_is_asked_again():
         browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD)
         _open(page)
         _settle(page, f"{KT_MSG}.includes('Keitaro is unreachable')")
+        _settle(page, "document.querySelector('[data-keitaro-urls]').value !== ''")
         fake.domains_status = 200
         fake.hold_domains = lambda who: True  # keep the retry's answer until the message is checked
         page.fill("[data-keitaro-domain]", "tkr.lions.example")
@@ -556,8 +574,7 @@ def test_failed_domains_load_retries_on_reopen():
         _open(page)
         _settle(page, f"{KT_MSG}.includes('Keitaro is unreachable')")
         fake.domains_status = 200
-        page.click("[data-lqa-close]")
-        page.get_by_role("button", name="Generate").click()
+        _reopen(page)
         _ready_list(page)
         assert page.locator("[data-keitaro-manager]").input_value() == "1101"
         assert not errors, errors
@@ -574,8 +591,7 @@ def test_managers_failure_without_record_requester_says_how_to_retry():
         _settle(page, f"{KT_MSG} === 'Could not load the Keitaro managers. (boom) Reopen the panel to retry.'")
         assert fake.domain_calls == []
         fake.managers_status = 200
-        page.click("[data-lqa-close]")
-        page.get_by_role("button", name="Generate").click()
+        _reopen(page)
         _settle(page, "document.querySelector('[data-keitaro-manager]').value === '1101'")
         _ready_list(page)
         assert page.evaluate(KT_MSG) == ""
@@ -760,6 +776,7 @@ OLD_KEITARO = """<div class="cb-lqa" data-keitaro hidden>
               <div class="cb-lqa-result" data-keitaro-result></div>
             </div>"""
 PAINT_FAILED = "ACL-3111: painting the Keitaro step failed"
+OFFER_FAILED = "ACL-3177: the ready request was not offered"
 
 
 def _old_markup_row():
@@ -811,13 +828,14 @@ def test_old_markup_with_a_ready_record_turns_only_keitaro_off():
 
 
 def test_a_throwing_keitaro_paint_keeps_request_lines_and_generate():
-    """`try { paintKeitaro(done) } catch` in paint(): a broken Keitaro block never stops the panel."""
+    """ACL-3177: the Keitaro block failing on the offered landings never stops the Generate panel."""
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Fake([_run(**READY)])
-    broken = ("() => { document.querySelector('[data-keitaro-result]').replaceChildren = "
-              "function () { throw new Error('broken Keitaro result box'); }; }")
+    broken = ("() => { Object.defineProperty(document.querySelector('[data-keitaro-urls]'), 'value', {"
+              " get: function () { return ''; },"
+              " set: function () { throw new Error('broken Keitaro URL box'); } }); }")
     with sync_api.sync_playwright() as pw:
         browser, page, errors, warnings = _generate_still_sends(sync_api, pw, fake, before=broken)
-        assert any(PAINT_FAILED in w for w in warnings), warnings
+        assert any(OFFER_FAILED in w for w in warnings), warnings
         assert not errors, errors
         browser.close()

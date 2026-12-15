@@ -44,7 +44,7 @@ const context = {
     return {ok:true, json:async()=>({
       ok:true, texts:rows, duplicates:{names:[], texts:[]},
       library:library,
-      deleted:[{name:'Old <b>', deleted_by:'Anna', deleted_at:'2026-09-18 10:00:00 UTC', item:{headline:'H', body:'B'}}],
+      deleted:[{name:'Old <b>', deleted_by:'Lee', deleted_at:'2026-09-18 10:00:00 UTC', item:{headline:'H', body:'B'}}],
     })};
   },
 };
@@ -78,7 +78,7 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   // Строка состояния говорит, откуда список и насколько он свежий.
   assert(get('at-status').textContent.includes('refreshed 2026-09-18 10:05:00 UTC'), get('at-status').textContent);
   // Удалённое видно с автором, экранировано и восстанавливается.
-  assert(get('at-deleted').innerHTML.includes('removed by Anna'), 'нет автора удаления');
+  assert(get('at-deleted').innerHTML.includes('removed by Lee'), 'нет автора удаления');
   assert(!get('at-deleted').innerHTML.includes('Old <b>'), 'имя удалённого попало в разметку сырым');
 
   // Поиск идёт по всем полям, включая тело.

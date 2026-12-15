@@ -76,9 +76,9 @@ if (-not (Test-Path (Join-Path $BundleDirectory "_internal/config/account_name_r
     throw "config/account_name_rules.json is missing from the bundle."
 }
 
-Write-Host "Checking bundled BI campaign-manager mapping..."
-if (-not (Test-Path (Join-Path $BundleDirectory "_internal/config/bi_cm_map.json") -PathType Leaf)) {
-    throw "config/bi_cm_map.json is missing from the bundle."
+Write-Host "Checking that the BI campaign-manager map is not bundled (ACL-3162)..."
+if (Test-Path (Join-Path $BundleDirectory "_internal/config/bi_cm_map.json")) {
+    throw "config/bi_cm_map.json must not ship in the bundle."
 }
 
 Write-Host "Checking bundled Meta rules registry..."

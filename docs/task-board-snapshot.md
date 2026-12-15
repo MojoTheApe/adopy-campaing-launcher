@@ -814,7 +814,7 @@ python scripts/acl_board.py --render
 - [x] `acl-301` Build a campaign in Ads Manager, draft only #shipped @rpa
       The RPA never clicks Publish. A person reviews and publishes.
 - [x] `acl-302` Ad level: creative, text, tracking link #shipped @rpa
-- [ ] `acl-303` Yotam's second supervised run #next @rpa
+- [ ] `acl-303` Blake's second supervised run #next @rpa
       The first run got partway. Not diagnosed yet.
 - [x] `acl-348` The builder belongs to an account, not to a recommendation #review @dashboard
       9 September: the date was set to the 8th and the whole Campaign Builder
@@ -1601,7 +1601,7 @@ python scripts/acl_board.py --render
         work and you need to know what is installed and when it landed, to
         roll back.
   - [x] `acl-701c` The manager is not part of the product name #review
-        "CM Evgeni Sedin" sat under the logo as though it described the
+        "CM <name>" sat under the logo as though it described the
         product. It describes where the reader stands, and it changes more
         often than anything else up there. It is its own control now, on the
         right, labelled **Logged as** instead of "Buyer".

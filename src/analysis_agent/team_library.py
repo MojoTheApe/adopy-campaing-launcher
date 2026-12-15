@@ -57,11 +57,13 @@ DEFAULT_BRANCH = "main"
 #: kind → файл в репозитории и ключ записей внутри него.
 FILES = {"targets": ("targets.json", "targets"), "ad_texts": ("ad_texts.json", "texts"),
          # ACL-2054: шаблоны Instant Form; ключ записи — id шаблона, не имя.
-         "form_templates": ("form_templates.json", "templates")}
+         "form_templates": ("form_templates.json", "templates"),
+         # ACL-3115: saved Type text sets; record key is the set name.
+         "ad_text_sets": ("ad_text_sets.json", "sets")}
 
 #: Виды, у которых отсутствующий файл — пустая библиотека, а не ошибка: в уже
 #: засеянном репозитории данных его ещё нет, первая запись создаёт его сама (ACL-2054).
-_AUTO_CREATE = {"form_templates"}
+_AUTO_CREATE = {"form_templates", "ad_text_sets"}
 
 #: Сколько раз повторить запись, если файл поменяли между чтением и записью.
 _CONFLICT_RETRIES = 5
@@ -292,6 +294,9 @@ def validate(kind: str, data: dict) -> None:
     if kind == "form_templates":
         _validate_form_templates(data)
         return
+    if kind == "ad_text_sets":   # ACL-3115: must stay before the AdText fallback below
+        _validate_ad_text_sets(data)
+        return
     if kind == "targets":
         from src.analysis_agent.targeting_registry import Target as Record
         required = ("interests",)
@@ -321,6 +326,30 @@ def validate(kind: str, data: dict) -> None:
     if not isinstance(renamed, dict) or any(not isinstance(k, str) or not isinstance(v, str) or not v.strip()
                                             for k, v in renamed.items()):
         raise ValueError("invalid renamed section")
+
+
+def _validate_ad_text_sets(data: dict) -> None:
+    """ACL-3115: any bad set rejects the whole snapshot; nothing is dropped. Unknown fields are allowed."""
+    def record(name, raw):
+        if not isinstance(name, str) or not isinstance(raw, dict):
+            raise ValueError("invalid record")
+        if raw.get("name") != name or not name.strip():
+            raise ValueError("empty or mismatched record")
+        for field in ("bodies", "headlines", "descriptions"):
+            value = raw.get(field, [])
+            if not isinstance(value, list) or len(value) > 5 or any(not isinstance(x, str) for x in value):
+                raise ValueError(f"invalid {field}")
+        if not any(x.strip() for x in raw.get("bodies", []) + raw.get("headlines", [])):
+            raise ValueError("empty set")
+
+    for name, raw in data["sets"].items():
+        record(name, raw)
+    for name, rec in data["deleted"].items():
+        if not isinstance(rec, dict) or not all(isinstance(rec.get(k), str) for k in ("deleted_by", "deleted_at")):
+            raise ValueError("invalid deleted record")
+        record(name, rec.get("data"))
+        if name in data["sets"]:
+            raise ValueError("record is both active and deleted")
 
 
 def _validate_form_templates(data: dict) -> None:

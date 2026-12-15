@@ -45,14 +45,14 @@ def _exe(path: Path) -> Path:
 
 @pytest.fixture
 def own(tmp_path, monkeypatch) -> Path:
-    local = tmp_path / "Users" / "anna" / "AppData" / "Local"
+    local = tmp_path / "Users" / "lee" / "AppData" / "Local"
     monkeypatch.setenv("LOCALAPPDATA", str(local))  # linux-ok: fake env
     return local / "Programs" / "ACL"
 
 
 def test_own_programs_dir_is_real_localappdata(tmp_path, monkeypatch, own):
     assert paths.own_programs_dir() == own
-    real = tmp_path / "Users" / "anna" / "AppData" / "Local"
+    real = tmp_path / "Users" / "lee" / "AppData" / "Local"
     monkeypatch.setenv("LOCALAPPDATA", str(real / "Packages" / "Acl.Pkg_x" / "LocalCache" / "Local"))  # linux-ok: fake env
     assert str(paths.own_programs_dir()).replace("/", "\\") == str(real / "Programs" / "ACL").replace("/", "\\")  # linux-ok: both slashes
     monkeypatch.delenv("LOCALAPPDATA")  # linux-ok: fake env

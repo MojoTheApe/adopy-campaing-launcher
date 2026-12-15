@@ -45,6 +45,22 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   it as `requester_id`, which the DEV backend maps to the Jira Reporter. DEV machines
   may name the URL and token `ACM_LIMITED_QA_URL`/`ACM_DEV_TOKEN`; `ACL_LIMITED_QA_ENV=dev`
   is still required. The sidebar link appears only while the integration is enabled.
+  ACL-3204: DEV, like PROD, never follows a redirect (a 3xx on submit keeps the request `unknown`
+  for Retry with the same IDs; on a status read it is a 502), so its token never leaves the DEV host.
+  ACL-3189: `ACL_LIMITED_QA_ENV` is `dev` or `prod` (anything else: off). Each environment reads
+  only its own variables. PROD calls only `https://maragents.cloud/webhook/acm-prod-limited-qa` and
+  its `-status` path (`ACM_PROD_LIMITED_QA_URL`, if set, must equal it), sends only
+  `X-ACM-PROD-Token` (`ACM_PROD_TOKEN`, DPAPI-protected like the other machine secrets), never
+  follows a redirect, and uses `acm-prod:<request_id>` as the idempotency key. Its `requester_id`
+  comes from the machine file `limited_qa_prod_requesters.json`
+  (`{"version": 1, "requesters": [{"name": "<CM as in the stats>", "requester_id": "<PROD value>"}]}`,
+  installed by the owner, never in git; at most 64 KiB and 100 rows, ids of up to 100 characters
+  `[A-Za-z0-9._@:-]` that are not another row's name); a missing or invalid list keeps PROD off, and an
+  unlisted manager is refused before any call. PROD rows in the shared history carry `environment` and
+  `requester_name` (the Keitaro manager and buyer filter use the name); DEV rows are unchanged. A
+  row of the other environment is never polled, resent (409) or a duplicate/busy original; one
+  left unfinished is shown as finished without a result, with why (the stored row is unchanged). A token echoed by the automation is replaced by
+  `<hidden>` before it is shown, stored or logged. The `DEV` badge on `/limited-qa` shows only in DEV.
   ACL-3112: "Target root domain" is the account's own root domain. Without a saved domain or a
   workbook mapping it falls back to the account's newest successful request in this machine's
   Limited QA history (`domain_source` = `history`, shown as "Last used for this account."); the
@@ -58,18 +74,62 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   per request (concurrent polls share one call) in its own two-thread pool, and history
   reads run in the separate `_LQA_POOL`, never in the event loop or the shared
   `asyncio.to_thread` pool.
+  ACL-3102: a `succeeded`/`mixed` request is shown as ready only after its landing really opens.
+  `src/web/landing_check.py` checks the first 10 `result_urls` (20 s budget, no body read, no proxy):
+  only http(s) URLs on the request's own domain that resolve to public addresses, every redirect hop
+  checked again (at most 3). The first request carries a unique `acl_check` query (its own CDN cache
+  key); a plain request is sent only after the origin answered 2xx, so a 404 is never cached for
+  visitors. States: `ok`, `not_ready` (HTTP code or redirect host), `cdn_stale` (origin 2xx, visitors
+  get a cached error), `error` (could not check), `skipped` (unsafe or outside the domain). The status
+  route of a finished request no longer asks n8n and writes nothing; it starts a due check in its own
+  two-thread pool and answers at once (`checking`), and the check saves only `landing_check`.
+  Automatic re-checks at most once per 30 s for 30 min after ACL first saw the request ready
+  (`ready_seen_at`; pre-upgrade rows up to 7 days old once), then only "Check again"
+  (`POST /api/limited-qa/requests/{id}/landing-check`, same 30 s limit). The browser words come from
+  `static/lqa_landing.js` (without it the pages work as before). The Keitaro block stays available;
+  for a confirmed non-2xx it warns and reads "Create tracking link anyway". `ACL_LQA_LANDING_CHECK=0`
+  turns the check off (tests default to off).
+  ACL-3177: the Keitaro link is its own block of the Landings row (`static/account_keitaro_link.js`,
+  `[data-keitaro-open]`), gated only by Keitaro's config (`keitaro_enabled()`; the routes answer 503 "Keitaro is
+  not configured on this machine."), never by LP duplication. URLs: a ready Generate record's `result_urls`
+  (offered by the Generate panel through the `acl:lqa-ready` event, or read from the list on opening) or 1–10
+  typed by hand; typed URLs are never replaced without "Use". `POST /api/keitaro/tracking-link` and the
+  Generate route share one core, `src/web/keitaro_links.py`, with one store `keitaro_links.json` (machine lock
+  `keitaro_links.lock`) and one dedup key (account key, country, sorted URLs, manager, domain): the same key
+  returns the saved link, a `pending` row is written before every Keitaro call (a pending row older than
+  2 min answers 409 `can_force` "may already exist"), `force` makes another link, and a name already used gets
+  ` #2`, ` #3`. The Generate record keeps a display copy (`keitaro`). Keitaro routes run in `_KT_POOL`, n8n
+  sends/resends in `_LQA_SUBMIT_POOL` (two threads each). A failed n8n send says "did not answer within 35 s"
+  (timeout) or "could not be reached" (connection) and logs the request id and the exception class only.
   ACL-3124: a Keitaro link (`https://tkr.<domain>/<alias>`) always carries the Facebook macro query
   (`src/keitaro/fb_query.py`, the non-empty `CAMPAIGN_PARAMETERS` in order, braces not encoded): Generate
   returns it, Save link stores it, publish adds the missing pairs to the website link (Instant Form and other
   links untouched), the `link_tracking` rule blocks a Keitaro link whose `adset_id`/`ad_id` are not the macros,
   and the first start repairs bare links in the account map and the Generate records (`.acl3124-*.bak` first).
+  ACL-3225: one account works per country. Requests, reuse and the busy lock are keyed by account + country
+  (`limited_qa.country_key` = `country_names.link_country_key`: a code for a known name or code, `UAE`→`AE`,
+  `KSA`→`SA`, else the casefolded text); public rows carry `country_key`, and each builder country block
+  (`data-country-key`, `data-landings-country-key`) shows only its own requests and Keitaro link; the other
+  countries' links are listed read-only ("Other countries of this account", from the map's country links and
+  other countries' ready records, also with LP duplication off). A block without a key keeps the old
+  account-wide behaviour. The machine map keeps a link per country in the `tracking_links` column (a JSON object
+  `{country_key: url}`; the `tracking_link` column stays the account link). Save sends the block's country and
+  sets only that entry; a workbook-only account has one Link column, so its link stays shared
+  (`per_country: false` with a note). Readers (`get_account_info(country=)`, Excel build per row,
+  `validate_plan_rows`, the dashboard publisher, drafts) use the country's own link, an empty one included,
+  else the account link as before; the builder marks such an account link "shared by countries" when the
+  account has other country links. An unreadable `tracking_links` cell is ignored on reads (warning) and is
+  never overwritten (409). The preflight `link_status` is aggregate (a country link counts); the account
+  state on the dashboard stays per account. "Create a new link" that Keitaro refuses as a used name answers
+  409 `name_taken` (Generate route 400) and keeps the saved link.
   ACL-3100: the body sent to n8n carries `facebook_account` as the BI account name
   (`limited_qa.n8n_account_name` = `keitaro.alias_for` without "Facebook", so n8n, Keitaro and
   BI name one account the same: `KLD_BFM_080 Chile` / `KLD_BFM_ 080` → `MKTOBFM080`,
   `Doc533 EC` → `Doc533`, `Doc 659 - <name>` → `Doc659`; free text without a code such as
   `Main 1`, and a label with no valid alias, is sent as before). The record's top-level `facebook_account` stays the dashboard label (busy guard,
   the panel's own-request filter, Keitaro alias); `record["payload"]` is exactly what was
-  sent, and Retry resends it unchanged with the same `idempotency_key` (`acm-dev:<request_id>`).
+  sent, and Retry resends it unchanged with the same `idempotency_key` (`acm-dev:<request_id>`,
+  PROD `acm-prod:<request_id>`).
   n8n's `jira_issue_url` is kept only for `https://<site>.atlassian.net/browse/<jira_issue_key>`
   (checked on merge and again in every answer); `jira_status` (≤ 60 chars), `error` and
   per-item `result_items[i].error`/`reason` (≤ 300 chars) are plain text. Finished requests show
@@ -461,6 +521,13 @@ the visual Ads Manager presentation check remains pending):
   A Website ad set with 2+ ads no longer refuses an ad with several texts and one file: it goes as the
   placement-labelled feed with one file carrying both labels (live acceptance pending); a single ad stays
   Dynamic Creative. Manual placements of one group publish the first texts with a note.
+- ACL-3115: Type mode saves text sets (name + up to 5 primary texts, headlines and descriptions) with
+  **Save to library** and picks them with **From library** (`analysis_agent/ad_text_sets.py`,
+  `/api/ad-text-sets`). Sets are the team-library kind `ad_text_sets` (`ad_text_sets.json`, key `sets`,
+  own lock and file); without a connected library they stay in `<config>/ad_text_sets.json` and Connect
+  adds them. Same name + same texts is "already saved"; a taken name or the same texts under another name
+  are refused. Removed sets go to `deleted` and can be restored. Ad 2+ picks only primary texts and the name
+  and saves Ad 1's headlines (ACL-2406). The controls have no `name`: nothing reaches the form or drafts.
 
 
 ## ACL-1891 — Videos over 200 MB upload in chunks ([issue](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/891), 2026-10-14)

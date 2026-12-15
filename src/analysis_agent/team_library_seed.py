@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from src.analysis_agent import ad_text_registry as ar
+from src.analysis_agent import ad_text_sets as sets
 from src.analysis_agent import targeting_registry as tr
 from src.analysis_agent import team_library as tl
 from src.fb_api import form_templates as ft
@@ -20,6 +21,8 @@ KINDS = {
     # Preserve the existing ACL-2054 CLI seed kind when moving shared code to src.
     "form_templates": (ft.snapshot, "templates", str.lower,
                        lambda r: str(r.get("name", "")).casefold() + ft.content_hash(ft.validate(r)[0])),
+    # ACL-3115: saved Type text sets; duplicates by name and by the same texts in the same order.
+    "ad_text_sets": (sets.snapshot, "sets", ar.normalise_one, sets._mark),
 }
 
 

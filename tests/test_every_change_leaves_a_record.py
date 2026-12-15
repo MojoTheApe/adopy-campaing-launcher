@@ -56,11 +56,11 @@ def test_the_record_says_who_asked_and_by_which_route(monkeypatch):
         at="2026-09-14 11:00:00"))
     monkeypatch.setattr(sp, "_mark_object_off", lambda *a, **kw: 0)
 
-    out = sp.turn_off("FacebookDQ438", "ad", "7", requester="Evgeni")
+    out = sp.turn_off("FacebookDQ438", "ad", "7", requester="Kai")
 
-    assert out.requester == "Evgeni"
+    assert out.requester == "Kai"
     assert out.route == "rpa"
-    assert sp.turn_off_history()[0]["requester"] == "Evgeni"
+    assert sp.turn_off_history()[0]["requester"] == "Kai"
 
 
 def test_an_attempt_that_failed_is_recorded_too(monkeypatch):
@@ -69,7 +69,7 @@ def test_an_attempt_that_failed_is_recorded_too(monkeypatch):
         account="FacebookDQ438", level="campaign", object_id="9",
         state="failed", error="switch stayed on", at="2026-09-14 11:05:00"))
 
-    sp.turn_off("FacebookDQ438", "campaign", "9", requester="Evgeni")
+    sp.turn_off("FacebookDQ438", "campaign", "9", requester="Kai")
 
     row = sp.turn_off_history()[0]
     assert row["state"] == "failed" and row["error"] == "switch stayed on"
@@ -91,12 +91,12 @@ def test_a_crash_leaves_a_record_too(monkeypatch):
     monkeypatch.setattr(sp, "_turn_off", explode)
 
     with pytest.raises(TimeoutError):
-        sp.turn_off("FacebookDQ438", "ad", "7", requester="Evgeni")
+        sp.turn_off("FacebookDQ438", "ad", "7", requester="Kai")
 
     row = sp.turn_off_history()[0]
     assert row["object_id"] == "7" and row["account"] == "FacebookDQ438"
     assert "TimeoutError" in row["error"] and "switch never appeared" in row["error"]
-    assert row["requester"] == "Evgeni" and row["route"] == "rpa"
+    assert row["requester"] == "Kai" and row["route"] == "rpa"
     assert row["at"], "у записи о падении нет времени"
 
 
@@ -115,7 +115,7 @@ def test_a_broken_attempt_is_not_called_a_failure(monkeypatch):
 
     monkeypatch.setattr(sp, "_turn_off", explode)
     with pytest.raises(TimeoutError):
-        sp.turn_off("FacebookDQ438", "ad", "7", requester="Evgeni")
+        sp.turn_off("FacebookDQ438", "ad", "7", requester="Kai")
 
     assert sp.turn_off_history()[0]["state"] == "unconfirmed"
 
@@ -140,7 +140,7 @@ def test_a_journal_failure_does_not_hide_the_crash(monkeypatch):
     monkeypatch.setattr(sp, "_turn_off_log", lambda: (_ for _ in ()).throw(OSError("no disk")))
 
     with pytest.raises(TimeoutError):
-        sp.turn_off("FacebookDQ438", "ad", "7", requester="Evgeni")
+        sp.turn_off("FacebookDQ438", "ad", "7", requester="Kai")
 
 
 def test_the_route_is_never_guessed():
