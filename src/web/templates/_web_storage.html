@@ -1,0 +1,51 @@
+{#- ACL-3217 (ACL-3098 M7a): web mode is one public address for every employee, so the browser's
+    localStorage is shared by address, not by person. In an employee process, page keys get that
+    employee's own prefix (a hash, never the email). Old keys without a prefix are not shown.
+    Desktop: empty namespace, nothing is rendered, keys stay byte-identical. First thing in <head>:
+    before any other script touches localStorage. Supported: getItem/setItem/removeItem/key/length/clear
+    (a test guards against other ways of using it). -#}
+{%- set _acl_ns = web_storage_ns() -%}
+{%- if _acl_ns %}
+  <script data-acl-web-storage>
+    (function (ns) {
+      var real;
+      try { real = window.localStorage; } catch (e) { return; }
+      if (!real) return;
+      var P = 'acl.u.' + ns + '.';
+      var S = Storage.prototype;
+      var rawGet = S.getItem, rawSet = S.setItem, rawRemove = S.removeItem, rawKey = S.key;
+      var lengthOf = Object.getOwnPropertyDescriptor(S, 'length');
+      var rawLength = lengthOf && lengthOf.get;
+      function own() {
+        var out = [];
+        for (var i = 0, n = rawLength ? rawLength.call(real) : real.length; i < n; i++) {
+          var k = rawKey.call(real, i);
+          if (k !== null && k.indexOf(P) === 0) out.push(k);
+        }
+        return out;
+      }
+      var mine = {
+        getItem: function (k) { return rawGet.call(real, P + String(k)); },
+        setItem: function (k, v) { rawSet.call(real, P + String(k), String(v)); },
+        removeItem: function (k) { rawRemove.call(real, P + String(k)); },
+        key: function (i) { var k = own()[i]; return k === undefined ? null : k.slice(P.length); },
+        clear: function () { own().forEach(function (k) { rawRemove.call(real, k); }); }
+      };
+      Object.defineProperty(mine, 'length', { get: function () { return own().length; } });
+      try {
+        Object.defineProperty(window, 'localStorage', { configurable: true, get: function () { return mine; } });
+      } catch (e) {
+        // Fail closed: localStorage itself cannot be replaced, so its methods get the prefix instead.
+        try { console.error('ACL: localStorage could not be replaced; prefixing its methods instead', e); } catch (e2) {}
+        ['getItem', 'setItem', 'removeItem', 'key', 'clear'].forEach(function (name) {
+          var raw = S[name];
+          S[name] = function () { return this === real ? mine[name].apply(mine, arguments) : raw.apply(this, arguments); };
+        });
+        if (rawLength && lengthOf.configurable) {
+          Object.defineProperty(S, 'length', { configurable: true, enumerable: lengthOf.enumerable,
+            get: function () { return this === real ? own().length : rawLength.call(this); } });
+        }
+      }
+    })({{ _acl_ns | tojson }});
+  </script>
+{%- endif %}
