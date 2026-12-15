@@ -13,6 +13,7 @@ TOKEN = "tok-SECRET-1234567890abcdef"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
+    monkeypatch.setenv("JCLOUD_LOCAL_MCP", "1")
     monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
     monkeypatch.setenv("JCLOUD_MCP_TOKEN", TOKEN)
     monkeypatch.setattr(store, "_path", lambda: tmp_path / "account_landings.json")
