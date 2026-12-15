@@ -383,10 +383,13 @@
     body.innerHTML = ''; msg(text, true);
   }
   /* One read. true when the list on screen is now fresh. */
+  var identityEpoch = 0;
   async function readOnce() {
+    var epoch = identityEpoch;
     var res;
     try { res = await call('GET', '/api/my-buyers/state'); }
     catch (e) { res = { status: 0, data: { ok: false, reason: 'dashboard', message: 'Could not reach this dashboard.' } }; }
+    if (epoch !== identityEpoch) return false;
     var d = res.data || {};
     S.loaded = true;
     if (res.status === 403 || d.role === 'buyer') {
@@ -464,6 +467,14 @@
   }, true);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') load();
+  });
+  document.addEventListener('acl:google-session-changed', function () {
+    identityEpoch += 1;
+    S.data = null;
+    lastRole('');
+    var body = $('mb-body'); if (body) body.replaceChildren();
+    draw();
+    load();
   });
   // another block (T4/T7) got 403 not_on_your_list: the list here is stale, read it again once
   document.addEventListener('acl:not-on-your-list', function () { load(); });

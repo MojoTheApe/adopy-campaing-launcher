@@ -362,6 +362,7 @@ def test_save_key_for_writes_into_the_child_dir_only(tmp_path, monkeypatch):
     assert not (tmp_path / "LocalAppData" / "ACL").exists()  # linux-ok: temp LOCALAPPDATA, same on Linux
     assert sorted(p.name for p in child_dir.iterdir()) == ["user_session.json"]
     monkeypatch.setenv("ACL_CONFIG_DIR", str(child_dir))
+    monkeypatch.setenv("ACL_WEB_USER", "user.a@example.com")
     assert user_accounts.load_key() == "user.a@example.com.1.abc"
 
 

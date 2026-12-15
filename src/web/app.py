@@ -5434,6 +5434,9 @@ async def api_user_assign_local_add(request: Request) -> JSONResponse:
         data = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    if not await _in_report_pool(_uacc.local_map_available):
+        return JSONResponse({"ok": False, "error": "This account map is unavailable for the active Google session."},
+                            status_code=409)
     results = await _in_report_pool(_user_assign_resolve, str(data.get("text") or ""), True)
     hub_rows = _local_add_hub_rows(results)
     answer = {"status": "no_key"}
@@ -5752,8 +5755,10 @@ async def api_connections_sign_in() -> JSONResponse:
     sheet, save the values to the machine settings, then run one check per connection."""
     from src.analysis_agent import connection_settings as cs
 
+    from src.web import user_accounts
+
     try:
-        applied = await asyncio.to_thread(cs.sign_in)
+        applied = await asyncio.to_thread(user_accounts.change_desktop_google_session, sign_in=True)
     except cs.SettingsError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except Exception:
@@ -5761,25 +5766,25 @@ async def api_connections_sign_in() -> JSONResponse:
     checks = await asyncio.to_thread(cs.check_all)
     await asyncio.to_thread(_after_connections_change)
     # ACL-2899: новый вход = новый ключ юзера и свежие аккаунты; тихо, ошибки наружу не идут
-    try:
-        from src.web import user_accounts
-
-        await asyncio.to_thread(user_accounts.sync)
-    except Exception:  # noqa: BLE001
-        pass
-    account = await asyncio.to_thread(cs.account_state)
-    return JSONResponse({"ok": True, "updated": applied["updated"], "checks": checks, "account": account})
+    await asyncio.to_thread(user_accounts.sync)
+    return JSONResponse({"ok": True, "updated": applied["updated"], "checks": checks, "account": applied["account"]})
 
 
 @app.post("/api/connections/sign-out")
 async def api_connections_sign_out() -> JSONResponse:
-    """ACL-3011: forget this computer's Google sign-in for the dashboard (token + cached email only)."""
+    """End the local Google and Hub session while preserving the workspace."""
     from src.analysis_agent import connection_settings as cs
+    from src.web import user_accounts
 
-    account = await asyncio.to_thread(cs.sign_out)
+    try:
+        applied = await asyncio.to_thread(user_accounts.change_desktop_google_session, sign_in=False)
+    except cs.SettingsError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Could not sign out. Try again."}, status_code=500)
     checks = await asyncio.to_thread(cs.check_all)
     await asyncio.to_thread(_after_connections_change)
-    return JSONResponse({"ok": True, "checks": checks, "account": account})
+    return JSONResponse({"ok": True, "checks": checks, "account": applied["account"]})
 
 
 @app.post("/api/user-accounts/sync")
