@@ -87,6 +87,7 @@ def test_old_v4_draft_opens_in_library_mode_unchanged(page):
     _backend(page, "api")
     row = _row(page)
     _library(row)
+    _slot(page).evaluate('s => cbUpdateName(s)')
     old = _slot(page).evaluate("s => cbKeep.readSlot(s)")
     _type_mode(row)
     _fill(row, "body", 1, "Typed body")
@@ -303,6 +304,7 @@ def _fill_typed_campaign(p):
 
 def _typed_state(p):
     return p.evaluate("""() => {
+      cbEditors.mount(document.querySelector('.cb-slot'));
       const row = document.querySelector('.cb-slot .cb-ad-row');
       return {mode: cbTextMode(row), dataMode: row.dataset.textMode, body: cbTypedValues(row, 'body'),
               head: cbTypedValues(row, 'head'), name: row.querySelector('.cb-typed-name').value,
@@ -421,6 +423,18 @@ def test_page_placement_helper_matches_the_creator_groups(page):
         if isinstance(c, dict) and c["mode"] == "manual":
             feed, vert = cr.CampaignCreator.rule_positions(c)
             assert (not feed or not vert) is one_group, c
+
+
+def test_page_placement_auto_helper_matches_the_creator(page):
+    """ACL-3047: `placement_auto` only for Advantage+; empty / broken = the legacy full manual list."""
+    from src.fb_api import creator as cr
+
+    cases = [("", False), ("not json", False), (json.dumps({"mode": "advantage_plus"}), True),
+             (json.dumps({"mode": "manual", "facebook_positions": ["feed"], "instagram_positions": []}), False)]
+    got = page.evaluate("rs => rs.map(r => cbPlacementAuto(r))", [r for r, _ in cases])
+    assert got == [o for _r, o in cases]
+    assert not cr.placement_targeting({"mode": "advantage_plus"})
+    assert cr.placement_targeting(None), "no selection is the legacy full list, not Advantage+"
 
 
 def test_ad_2_name_and_form_ignore_its_hidden_own_headlines(page):

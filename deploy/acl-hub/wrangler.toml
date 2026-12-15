@@ -13,7 +13,8 @@ GOOGLE_CLIENT_ID = "REPLACE_WITH_GOOGLE_CLIENT_ID"
 CF_ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
 CF_ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD"
 
-# Каждые 5 мин: зависшие задания и дайджест за вчера (после 07:00 по Израилю, один раз, с повтором).
+# Каждые 5 мин: зависшие задания, дайджест за вчера (после 09:20 по Израилю, один раз, с повтором),
+# разовое «💰 FTD» после загрузки BI и меню команд бота (ACL-3160).
 [triggers]
 crons = ["*/5 * * * *"]
 
@@ -26,4 +27,5 @@ migrations_dir = "migrations"
 
 # Секреты (только `wrangler secret put`, в файл не писать): OWNER_KEY, TG_BOT_TOKEN, TG_WEBHOOK_SECRET,
 # TG_ALLOWED_CHATS (id чатов через запятую), USER_KEY_SECRET (подпись ключей юзеров, длинная случайная строка),
-# LIBRARY_TOKEN (токен общей библиотеки, который хаб отдаёт юзерам ACL на GET /v1/library-access; ACL-2914).
+# LIBRARY_TOKEN (токен общей библиотеки, который хаб отдаёт юзерам ACL на GET /v1/library-access; ACL-2914),
+# BI_PUSH_KEY (ключ задания BI для POST /v1/bi-ftd; ACL-3160).

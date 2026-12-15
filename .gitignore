@@ -27,6 +27,10 @@ config/token_accounts.json
 # Lives in %LOCALAPPDATA%\ACL (see config/paths.get_local_config_dir);
 # copy config/ad_account_map.example.csv to start one.
 config/ad_account_map.csv
+# ACL-3162: the BI manager map holds employee names; it lives only in the
+# machine config folder (config/paths.get_bi_cm_map_path). Example:
+# config/bi_cm_map.example.json.
+config/bi_cm_map.json
 
 # Agent 10: сохранённая сессия браузера FB Ads Manager + прогоны (скриншоты/trace)
 .auth/

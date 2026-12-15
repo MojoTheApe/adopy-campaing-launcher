@@ -27,7 +27,7 @@ TPL = ROOT / "src" / "web" / "templates" / "report.html"
 def _header() -> str:
     """Кусок шаблона от вычисления состояния до конца заголовка."""
     page = TPL.read_text(encoding="utf-8")
-    start = page.index("{% set pf_ok =")
+    start = page.index("{% set ck = c.country | country_key %}")  # ACL-3225: the block's own link first
     end = page.index("</button>", start)
     return page[start:end]
 
@@ -86,10 +86,19 @@ def _render(link_status: str, missing: list[str]) -> str:
     from jinja2 import Environment
 
     head = _header() + "</button>"
-    env = Environment(autoescape=True)
-    return env.from_string(head).render(
-        pf={"link_status": link_status, "missing_map_fields": missing}
+    return _env().from_string(head).render(
+        pf={"link_status": link_status, "missing_map_fields": missing}, c={"country": "Mexico"}
     )
+
+
+def _env():
+    from jinja2 import Environment
+
+    from src.analysis_agent.country_names import link_country_key
+
+    env = Environment(autoescape=True)
+    env.filters["country_key"] = link_country_key
+    return env
 
 
 def test_the_rendered_header_lists_both_ids():
@@ -115,7 +124,7 @@ def test_a_pf_without_the_field_does_not_take_the_page_down():
     from jinja2 import Environment
 
     head = _header() + "</button>"
-    out = Environment(autoescape=True).from_string(head).render(pf={"link_status": "missing"})
+    out = _env().from_string(head).render(pf={"link_status": "missing"}, c={"country": "Mexico"})
     assert "needs setup" in out
     assert "tracking link" in out
 

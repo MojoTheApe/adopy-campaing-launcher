@@ -41,7 +41,7 @@
 
 DSN лежит здесь же, как и `GSHEET_TELEMETRY_ID`: он даёт право только писать,
 читать им нечего, а требовать от каждого байера вписать его руками — это та
-самая ручная установка, из-за которой у Дана 14.09 открывались окна терминала.
+самая ручная установка, из-за которой у байера 14.09 открывались окна терминала.
 Переменная `ACL_SENTRY_DSN` перебивает значение, а пустая строка выключает
 отправку совсем.
 """
@@ -130,7 +130,180 @@ def _tag_machine(event: dict) -> None:
             _set_event_tag(event, key, value, override=False)
 
 
+#: ACL-3296: HTTP breadcrumbs (stdlib/urllib/requests) used to carry full request URLs: a webhook path
+#: (a secret by obscurity), identifiers in paths and query strings. They keep the method, the host, the
+#: status and the duration; the path is cut to its first segment (`/v19.0/<hidden>`), and the query and
+#: fragment become `<hidden>`. Internal hosts (n8n, the hub, loopback, any host this machine is configured
+#: to call) keep only scheme, host and port. Tokens go in headers, which breadcrumbs never record.
+_INTERNAL_HOST_SUFFIXES = ("maragents.cloud", "workers.dev")
+_INTERNAL_URL_ENVS = (
+    "ACL_LIMITED_QA_INTAKE_URL", "ACM_LIMITED_QA_URL", "ACM_PROD_LIMITED_QA_URL", "ACL_HUB_URL",
+    "ACL_EVENT_LOG_URL", "ACL_TELEMETRY_WEBHOOK_URL", "JCLOUD_MCP_URL", "JIRA_CREATE_ISSUE_URL",
+)
+#: Breadcrumb categories of HTTP clients: exact (`httplib`) or a logger under them (`urllib3.connectionpool`).
+_HTTP_CATEGORY_PREFIXES = ("httplib", "urllib3", "requests", "httpx", "httpcore", "aiohttp")
+_URL_KEYS = ("url", "http.url", "url.full")
+_HIDDEN_KEYS = ("http.query", "http.fragment", "url.query", "url.fragment")
+#: An address with any scheme (`https://`, `wss://`, `ftp://`) or a protocol-relative one (`//host/...`).
+_URL_IN_TEXT = re.compile(r"(?:\b[a-z][a-z0-9+.-]*:|(?<![\w:/]))//[^\s\"'<>]+(?:<hidden>)?", re.I)
+#: `url: /path?query` in any log line (a requests/urllib3 error names the request this way), also quoted.
+_URL_LABEL = re.compile(r"(\burl[:=]\s*[\"']?)(/[^\s\"'<>]*(?:<hidden>)?)", re.I)
+#: A scheme-less `host.tld[:port]/path?query` (or an IPv4 / bracketed IPv6 host) in an HTTP client's own log line.
+_HOST_PATH_IN_TEXT = re.compile(
+    r"(?<![\w@./:\[-])(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\])"
+    r"(?::\d{1,5})?/[^\s\"'<>]*(?:<hidden>)?")
+#: Punctuation that ends a sentence, not an address: kept outside the redacted part.
+_TRAILING = ".,;:!?)]}"
+#: A bare relative request path in an HTTP client's own log line (`Retrying ... /v19.0/x/ads?y`).
+_PATH_IN_TEXT = re.compile(r"(?<![\w/:.~-])(?:/[A-Za-z0-9._~%!$&()*+,;=:@-]+)+(?:\?[^\s\"'<>]*)?")
+#: A first path segment that is kept: a plain lower-case word (`status`, `graph-api`) or a version (`v19.0`).
+_SEGMENT_OK = re.compile(r"[a-z]+(?:[-_.][a-z]+)*|v\d{1,3}(?:\.\d{1,3})?")
+
+
+def _internal_host(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    if host in ("localhost", "::1", "0.0.0.0") or host.startswith(("127.", "::ffff:127.")):
+        return True
+    if any(host == s or host.endswith("." + s) for s in _INTERNAL_HOST_SUFFIXES):
+        return True
+    from urllib.parse import urlsplit
+
+    for name in _INTERNAL_URL_ENVS:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            try:
+                configured = _host_port(urlsplit(value).netloc)[0]
+            except ValueError:
+                continue
+            if configured and configured == host:
+                return True
+    return False
+
+
+def _host_port(netloc: str) -> tuple[str, str]:
+    """Host (lower case, no trailing dot) and port of a netloc; any userinfo is dropped."""
+    hostport = netloc.rsplit("@", 1)[-1]
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        if end < 0:
+            raise ValueError("bad IPv6 host")
+        host, rest = hostport[1:end], hostport[end + 1:]
+    else:
+        host, colon, port = hostport.partition(":")
+        rest = ":" + port if colon else ""
+    port = rest[1:] if rest.startswith(":") else ""
+    if rest and not rest.startswith(":") or port and not port.isdigit():
+        raise ValueError("bad port")
+    return host.lower().rstrip("."), port
+
+
+def _redact_path(path: str, more: bool) -> str:
+    segments = [s for s in path.split("/") if s]
+    if not segments:
+        return "/<hidden>" if more else ""
+    first = segments[0]
+    if len(first) > 24 or not _SEGMENT_OK.fullmatch(first):
+        return "/<hidden>"
+    return "/" + first + ("/<hidden>" if len(segments) > 1 or more else "")
+
+
+def _redact_relative(text: str) -> str:
+    path, mark, query = text.partition("?")
+    return _redact_path(path, bool(mark)) or "/"
+
+
+def redact_url(url: Any) -> str:
+    """Scheme, host and port of a request URL; at most the first path segment, never the query."""
+    text = str(url)
+    if text.startswith("//"):
+        redacted = redact_url("x:" + text)
+        return redacted[2:] if redacted.startswith("x://") else "<hidden>"
+    if text.startswith("/"):
+        return _redact_relative(text)
+    # Split by hand: urlsplit refuses Sentry's own `[Filtered]:[Filtered]@host` userinfo.
+    match = re.fullmatch(r"([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)([^?#]*)(.*)", text, re.S)
+    if not match:
+        return "<hidden>"
+    scheme, netloc, path, tail = match.groups()
+    try:
+        host, port = _host_port(netloc)
+    except ValueError:
+        return "<hidden>"
+    if not host:
+        return "<hidden>"
+    base = f"{scheme}://" + (f"[{host}]" if ":" in host else host) + (f":{port}" if port else "")
+    more = bool(tail.strip("?#"))
+    if _internal_host(host):
+        return base + ("/<hidden>" if path.strip("/") or more else "")
+    return base + _redact_path(path, more)
+
+
+def _is_http_crumb(crumb: dict) -> bool:
+    if crumb.get("type") == "http":
+        return True
+    category = str(crumb.get("category") or "")
+    return any(category == p or category.startswith(p + ".") for p in _HTTP_CATEGORY_PREFIXES)
+
+
+def _outside_tail(redact):
+    """Redact a matched address, keeping sentence punctuation after it (`(see https://h/x).`) in place."""
+    def apply(text: str) -> str:
+        core = text.rstrip(_TRAILING)
+        return redact(core) + text[len(core):] if core else text
+    return apply
+
+
+def _redact_text(text: str, http: bool) -> str:
+    text = _URL_IN_TEXT.sub(lambda m: _outside_tail(redact_url)(m.group(0)), text)
+    text = _URL_LABEL.sub(lambda m: m.group(1) + _outside_tail(_redact_relative)(m.group(2)), text)
+    if http:
+        text = _HOST_PATH_IN_TEXT.sub(
+            lambda m: _outside_tail(lambda core: redact_url("http://" + core)[len("http://"):])(m.group(0)), text)
+        text = _PATH_IN_TEXT.sub(lambda m: _outside_tail(_redact_relative)(m.group(0)), text)
+    return text
+
+
+def _redact_http_crumb(crumb: dict) -> dict:
+    """Every breadcrumb loses URL paths and queries in its message; an HTTP one also in its data."""
+    if not isinstance(crumb, dict):
+        return crumb
+    http = _is_http_crumb(crumb)
+    data = crumb.get("data")
+    if http and isinstance(data, dict):
+        for key in _URL_KEYS:
+            if data.get(key):
+                data[key] = redact_url(data[key])
+        for key in _HIDDEN_KEYS:
+            if data.get(key):
+                data[key] = "<hidden>"
+        for key, value in data.items():
+            if key not in _URL_KEYS and key not in _HIDDEN_KEYS and isinstance(value, str):
+                data[key] = _redact_text(value, True)  # `reason` and the like may quote an address
+    if isinstance(crumb.get("message"), str):
+        crumb["message"] = _redact_text(crumb["message"], http)
+    return crumb
+
+
+def _before_breadcrumb(crumb: dict, _hint: dict) -> dict | None:
+    try:
+        return _redact_http_crumb(crumb)
+    except Exception:
+        return None  # не вычистили - не храним
+
+
+def _redact_event_breadcrumbs(event: dict) -> None:
+    crumbs = event.get("breadcrumbs")
+    values = crumbs.get("values") if isinstance(crumbs, dict) else crumbs
+    if isinstance(values, list):
+        for crumb in values:
+            _redact_http_crumb(crumb)
+
+
 def _before_send(event: dict, _hint: dict) -> dict | None:
+    try:
+        _redact_event_breadcrumbs(event)
+    except Exception:
+        return None  # не вычистили - не отправляем
     try:
         _tag_manager(event)
     except Exception:
@@ -187,6 +360,7 @@ def init() -> bool:
         traces_sample_rate=_float_env("ACL_SENTRY_TRACES", 0.0),
         profile_session_sample_rate=_float_env("ACL_SENTRY_PROFILES", 0.0),
         before_send=_before_send,
+        before_breadcrumb=_before_breadcrumb,
         # Отправка не должна задерживать закрытие лаунчера: человек нажал
         # «выход», а мы держим окно ради отчёта — это про нас же плохо.
         shutdown_timeout=3,

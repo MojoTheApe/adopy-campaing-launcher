@@ -250,7 +250,7 @@ def test_save_link_to_the_workbook_gets_the_full_link_too(machine, monkeypatch):
     from src.web import app as web
 
     written = []
-    monkeypatch.setattr(web, "_save_link_to_machine_map", lambda name, link: False)
+    monkeypatch.setattr(web, "_save_link_to_machine_map", lambda name, link, country=None: False)
     monkeypatch.setattr(web, "_write_link_to_excel", lambda name, link: written.append(link) or "Demo")
     status, body = _patch({"account_name": "Demo", "link": BARE})
     assert status == 200 and body["link"] == FULL and written == [FULL]
@@ -278,7 +278,7 @@ def test_a_link_filled_in_from_the_workbook_gets_the_query(tmp_path, monkeypatch
 
     d = _draft(tmp_path)
     d.link, d.link_provided = "", False
-    monkeypatch.setattr(en, "get_account_info", lambda ref, label, account_map=None: {"link": workbook})
+    monkeypatch.setattr(en, "get_account_info", lambda ref, label, account_map=None, country=None: {"link": workbook})
     en.enrich_campaign_drafts([d], account_label="Test", upload_fb_path=str(tmp_path / "missing.xlsx"),
                               ad_account_map_path=str(tmp_path / "missing.csv"), creatives_root=str(tmp_path),
                               preview_mode=True)
@@ -330,7 +330,7 @@ def test_a_bare_workbook_link_shows_the_note_once(tmp_path, monkeypatch):
 
     d = _draft(tmp_path)
     d.link, d.link_provided = "", False
-    monkeypatch.setattr(en, "get_account_info", lambda ref, label, account_map=None: {"link": BARE})
+    monkeypatch.setattr(en, "get_account_info", lambda ref, label, account_map=None, country=None: {"link": BARE})
     en.enrich_campaign_drafts([d], account_label="Test", upload_fb_path=str(tmp_path / "missing.xlsx"),
                               ad_account_map_path=str(tmp_path / "missing.csv"), creatives_root=str(tmp_path),
                               preview_mode=True)

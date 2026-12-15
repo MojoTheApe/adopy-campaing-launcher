@@ -224,7 +224,7 @@ test("unknown path is 404", async () => {
 - [ ] **Step 1: Тесты:**
   - `normalizeReason matches python` — три пары вход/выход, посчитанные вызовом `normalise_reason` (без секретов), например `"Graph API stopped: ... (checkpoint). ... ad 1, ad 2"` → `"graph api stopped: … ad #, ad #"`;
   - `classify` — `success:true` → ok; `"Not started: Graph API stopped earlier"` → not_started; `checkpoint` → failed;
-  - `yotam H23 sequence` — фикстура Task 3 → в `runs` 2 строки: `_45_16.11` `failed`, `stop_kind = "checkpoint"`, `calls = 85`, `writes = 257`, `fingerprint` 12 hex; `_50_16.11` `not_started`, `fingerprint IS NULL`; `jobs` `n_planned = 4`, `n_failed = 1`, `n_not_started = 1`, `duration_s = 1476.9`;
+  - `blake H23 sequence` — фикстура Task 3 → в `runs` 2 строки: `_45_16.11` `failed`, `stop_kind = "checkpoint"`, `calls = 85`, `writes = 257`, `fingerprint` 12 hex; `_50_16.11` `not_started`, `fingerprint IS NULL`; `jobs` `n_planned = 4`, `n_failed = 1`, `n_not_started = 1`, `duration_s = 1476.9`;
   - `derive is order-independent` — те же события в обратном порядке → те же строки `runs` и `jobs`;
   - `stats without load` → `runs.load IS NULL`, остальное заполнено;
   - `same failure same fingerprint` — две ошибки, отличающиеся только числами («needs about 494 Meta calls; this run can spare 88» и «… 24 … 4») → одинаковый отпечаток.
@@ -332,5 +332,5 @@ curl -i https://acl-hub.<поддомен>.workers.dev/api/machines          # �
 
 - [ ] **Step 4: Живая проверка приёма** — с машины владельца одна тестовая пачка (`ship_once` с `ACL_EVENT_LOG_URL` = хаб) → `GET /api/machines` показывает машину владельца.
 - [ ] **Step 5: Перенос истории** — `python scripts/acl_hub_backfill.py --db <копия event_log.sqlite>`; сверка: число событий в хабе (`SELECT count(*) FROM events` через `wrangler d1 execute acl_hub --remote`) = число не-heartbeat событий в локальной базе; `runs` по Йотаму за 16.11 = 12 строк, 10 `ok`, 1 `failed`, 1 `not_started` (сверено с `acl_log_report.py --runs` 17.11).
-- [ ] **Step 6: Переключение** — `DEFAULT_URL` = адрес хаба; commit `feat(event-log): машины пишут в acl-hub`; PR в main через главную сессию трекера; после выпуска — `GET /api/machines` показывает Yotam и Gil с новой версией. Старый Worker не удалять 2 недели (сборки без обновления продолжают писать туда; их забирает `acl_log_pull` по старому адресу и `acl_hub_backfill`).
+- [ ] **Step 6: Переключение** — `DEFAULT_URL` = адрес хаба; commit `feat(event-log): машины пишут в acl-hub`; PR в main через главную сессию трекера; после выпуска — `GET /api/machines` показывает обе машины байеров с новой версией. Старый Worker не удалять 2 недели (сборки без обновления продолжают писать туда; их забирает `acl_log_pull` по старому адресу и `acl_hub_backfill`).
 - [ ] **Step 7:** Записать в Obsidian (дневник изменений) адрес хаба, дату переключения, сверку чисел.
