@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ SERVER_FIELDS = ("ad_account_id", "page_id", "page_name", "country", "multilogin
 _KEY_FILE = "user_session.json"
 _STATE_FILE = "server_accounts.json"
 _lock = threading.Lock()
+_changing_google = threading.Event()
 
 #: http(method, url, headers, body_bytes|None) -> (status, headers_lowercase, parsed_json|None)
 Http = Callable[[str, str, dict, "bytes | None"], tuple]
@@ -88,25 +90,55 @@ def _write_json(path: Path, data: dict) -> None:
     _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
-def load_key() -> str:
-    """Ключ юзера из хранилища секретов; пусто, если не входили."""
+def _read_key_record() -> dict:
     try:
         from config import token_vault
-
-        path = _local(_KEY_FILE)
-        if not path.is_file():
-            return ""
-        return str(json.loads(token_vault.read_secret_text(path)).get("key") or "")
-    except Exception:  # noqa: BLE001 - битый файл = нет ключа
-        return ""
+        value = json.loads(token_vault.read_secret_text(_local(_KEY_FILE)))
+        return value if isinstance(value, dict) else {}
+    except Exception:  # noqa: BLE001 - credential vault failures never authorize a request
+        return {}
 
 
-def _save_key(key: str) -> None:
+def _write_key_record(record: dict) -> None:
     from config import token_vault
 
     path = _local(_KEY_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    token_vault.write_secret_text(path, json.dumps({"key": key}))
+    token_vault.write_secret_text(path, json.dumps(record))
+
+
+def _workspace_email(record: dict) -> str:
+    return str(record.get("workspace_email") or _email_of(str(record.get("key") or "")))
+
+
+def load_key() -> str:
+    """Return only a key bound to the current desktop Google grant or trusted web child."""
+    record = _read_key_record()
+    key = str(record.get("key") or "")
+    if not key or _web_child():
+        return key
+    binding = record.get("google_binding")
+    if _changing_google.is_set() or not binding or binding != _google_binding():
+        return ""
+    return key
+
+
+def _save_key(key: str, *, binding: str = "") -> None:
+    record = _read_key_record()
+    _write_key_record({"key": key, "google_binding": binding or _google_binding(),
+                       "workspace_email": _workspace_email(record) or _email_of(key)})
+
+
+def _uses_other_desktop_workspace(key: str) -> bool:
+    email = _email_of(key)
+    if _web_child() or not email:
+        return False
+    owner = _workspace_email(_read_key_record())
+    return bool(owner and owner != email)
+
+
+def local_map_available() -> bool:
+    return not _changing_google.is_set() and not _uses_other_desktop_workspace(load_key())
 
 
 def save_key_for(config_dir: "str | os.PathLike", key: str) -> Path:
@@ -127,11 +159,9 @@ def _web_child() -> bool:
     return bool((os.environ.get("ACL_WEB_USER") or "").strip())
 
 
-def _forget_key() -> None:
-    try:
-        _local(_KEY_FILE).unlink()
-    except OSError:
-        pass
+def _forget_key(*, blocked: bool = False) -> None:
+    owner = _workspace_email(_read_key_record())
+    _write_key_record({"workspace_email": owner, "blocked": blocked})
 
 
 def load_state() -> dict:
@@ -168,13 +198,28 @@ def _save_state(names: list[str], etag: str, sync_hidden: list[str] | None = Non
 
 # -- токен Google ------------------------------------------------------------
 
+
+def _google_token_info() -> dict:
+    from config import paths, token_vault
+
+    info = json.loads(token_vault.read_secret_text(paths.get_google_oauth_token_path()))
+    return info if isinstance(info, dict) else {}
+
+
+def _google_binding() -> str:
+    # The refresh grant survives access-token renewal. Store only its fingerprint alongside the key.
+    try:
+        grant = _google_token_info().get("refresh_token")
+        return hashlib.sha256(grant.encode("utf-8")).hexdigest() if isinstance(grant, str) and grant else ""
+    except Exception:  # noqa: BLE001 - an incomplete Google grant cannot authorize a Hub key
+        return ""
+
 def token_status() -> str:
     """'ok' | 'old_scopes' | 'none': есть ли у сохранённого токена права на email."""
     try:
-        from config import paths, token_vault
         from src.analysis_agent import gsheet_accounts as ga
 
-        info = json.loads(token_vault.read_secret_text(paths.get_google_oauth_token_path()))
+        info = _google_token_info()
     except Exception:  # noqa: BLE001
         return "none"
     if not info.get("refresh_token"):
@@ -188,10 +233,9 @@ def _google_access_token() -> str:
         import google.auth.transport.requests
         from google.oauth2.credentials import Credentials
 
-        from config import paths, token_vault
         from src.analysis_agent import gsheet_accounts as ga
 
-        info = json.loads(token_vault.read_secret_text(paths.get_google_oauth_token_path()))
+        info = _google_token_info()
         creds = Credentials.from_authorized_user_info(info, ga.saved_token_scopes(info))
         if not creds.valid:
             creds.refresh(google.auth.transport.requests.Request())
@@ -202,9 +246,10 @@ def _google_access_token() -> str:
 
 # -- сессия ------------------------------------------------------------------
 
-def open_session(http: Http, token_provider: Callable[[], str]) -> str:
-    """POST /v1/session: токен Google -> ключ юзера (сохраняется). Пусто при любой неудаче."""
-    google_token = token_provider()
+def open_session(http: Http, token_provider: Callable[[], str], *, expected_email: str = "") -> str:
+    """Bind the Hub key to this Google grant, without publishing an old key on failure."""
+    binding = _google_binding()
+    google_token = token_provider() if binding else ""
     if not google_token:
         return ""
     body = json.dumps({"google_access_token": google_token}).encode("utf-8")
@@ -218,8 +263,11 @@ def open_session(http: Http, token_provider: Callable[[], str]) -> str:
         log.info("User session was not opened (hub status %s).", status)
         return ""
     key = str(data["key"])
+    email = _email_of(key)
+    if not email or (expected_email and email != expected_email) or binding != _google_binding():
+        return ""
     try:
-        _save_key(key)
+        _save_key(key, binding=binding)
     except Exception:  # noqa: BLE001
         log.info("User session key could not be saved.")
         return ""
@@ -227,6 +275,32 @@ def open_session(http: Http, token_provider: Callable[[], str]) -> str:
 
 
 # -- слияние -----------------------------------------------------------------
+
+def change_desktop_google_session(*, sign_in: bool) -> dict:
+    """Serialize the Google transition with sync and deny Hub requests until a new binding exists."""
+    from src.analysis_agent import connection_settings as cs
+    from src.web import my_buyers
+
+    if _web_child():
+        raise cs.SettingsError("Use your browser's work sign-in for this web workspace.")
+    with _lock:
+        _changing_google.set()
+        try:
+            _forget_key(blocked=True)
+            my_buyers.forget_role()
+            if not sign_in:
+                return {"account": cs.sign_out()}
+            cs.clear_account_email()
+            applied = cs.sign_in()
+            access = _google_access_token()
+            email = cs._fetch_email(access).strip().lower() if access else ""
+            if not email or not open_session(_urllib_http, lambda: access, expected_email=email):
+                raise cs.SettingsError("The Hub could not verify the Google account. Sign in again to retry.")
+            cs.remember_account_email(email)
+            return {**applied, "account": {"signed_in": True, "email": email}}
+        finally:
+            _changing_google.clear()
+
 
 def _name_key(name: str) -> str:
     return " ".join(str(name or "").split()).casefold()
@@ -525,7 +599,11 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
     if scope == "none":
         return {"ok": True, "status": "not_signed_in", "changed": False}
 
+    if _read_key_record().get("blocked"):
+        return {"ok": True, "status": "signin_required", "changed": False}
     key = load_key() or open_session(http, token_provider)
+    if _uses_other_desktop_workspace(key):
+        return {"ok": True, "status": "other_workspace", "changed": False}
     return _sync_with_key(http, key, web=False, token_provider=token_provider)
 
 
@@ -548,6 +626,8 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
             key = open_session(http, token_provider)
             if not key:
                 return {"ok": True, "status": "no_session", "changed": False}
+            if _uses_other_desktop_workspace(key):
+                return {"ok": True, "status": "other_workspace", "changed": False}
             continue
         break
     if status in (200, 304):
@@ -871,6 +951,8 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
     email = _email_of(key) if key else ""
     if not email:
         return {"status": "no_key"}
+    if _uses_other_desktop_workspace(key):
+        return {"status": "refused", "email": email, "error": "This account map belongs to another workspace."}
     http = http or _urllib_http
     body = json.dumps({"rows": [_add_row(r) for r in rows]}).encode("utf-8")
     try:

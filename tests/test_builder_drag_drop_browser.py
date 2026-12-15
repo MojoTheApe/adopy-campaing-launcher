@@ -703,6 +703,10 @@ def test_a_country_without_other_accounts_shows_a_note_instead_of_an_empty_list(
 @pytest.mark.parametrize("width", [1280, 800, 370, 320])
 def test_campaign_head_controls_do_not_cover_each_other(page, width):
     _seed(page, account=0, count=2)
+    page.evaluate("""() => {
+        document.getElementById('work-identity').textContent = 'workspace-operator@example.com · Team lead';
+        document.getElementById('work-google').hidden = false;
+    }""")
     page.set_viewport_size({"width": width, "height": 900})
     res = page.evaluate(
         """() => {
