@@ -35,12 +35,13 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", dns)
 
 
-def _row(domain="", source=""):
+def _row(domain="", source="", meta_account_id=""):
     """The real Landings row of report.html with this account's domain and its source (B12)."""
     row = TEMPLATE[TEMPLATE.index("<div class=\"cb-preflight-row cb-landings\""):TEMPLATE.index("{# Account config row #}")]
     out = (row.replace("{{ acc_label | e }}", "Demo").replace("{{ c.country | e }}", "Chile").replace("{{ ck | e }}", "CL")
            .replace("{{ (pf.domain or '') | e }}", domain)
            .replace("{{ (pf.domain_source or '') | e }}", source)
+           .replace("{{ (pf.meta_account_id or '') | e }}", meta_account_id)
            .replace("{{ '1' if limited_qa_enabled() else '' }}", "1"))
     assert "pf.domain" not in out
     return f"<div>{out}</div>"
@@ -431,5 +432,67 @@ def test_odd_source_text_never_breaks_the_panel(urls):
         page.fill("[data-lqa-domain]", "x.example")
         assert page.evaluate(NOTE) == ""
         assert page.locator("[data-lqa-go]").is_enabled()
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("mode", ["jira", "manual", "missing", "ambiguous"])
+def test_accs_domain_prefill_keeps_manual_edits_and_fallback(mode):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    fake = Fake()
+    lookups = []
+
+    def route(request):
+        if "/api/limited-qa/accs-domain?" in request.request.url:
+            lookups.append(request)
+            return
+        return fake.route(request)
+
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, route, scripts=PROD,
+                                            body=_row("hist.example", "history", "act_1234567890123456"))
+        # Observe completion after the client's promise chain has processed the response,
+        # including when the response intentionally leaves the DOM unchanged.
+        page.evaluate("""() => {
+            const read = Response.prototype.json;
+            Response.prototype.json = function () {
+                return read.call(this).then(data => {
+                    if (this.url.includes('/accs-domain?')) {
+                        setTimeout(() => { window.accsLookupComplete = true; }, 0);
+                    }
+                    return data;
+                });
+            };
+        }""")
+        _open(page, fake)
+        field = page.locator("[data-lqa-domain]")
+        assert field.input_value() == "hist.example"
+        for _ in range(100):
+            if lookups:
+                break
+            page.wait_for_timeout(20)
+        assert len(lookups) == 1
+        assert lookups[0].request.url.endswith("meta_account_id=act_1234567890123456")
+        assert page.evaluate(NOTE) == "Checking Jira ACCS. Enter a domain to override."
+        page.click("[data-lqa-go]")
+        assert field.evaluate("(el) => el === document.activeElement")
+        assert not fake.sent
+        if mode == "manual":
+            field.fill("manual.example")
+            assert _send(page, fake)["target_domain"] == "manual.example"
+        lookups[0].fulfill(json={"domain": "jira.example" if mode in {"jira", "manual"} else "",
+                                 "ambiguous": mode == "ambiguous"})
+        page.wait_for_function("window.accsLookupComplete === true")
+        assert field.input_value() == {"jira": "jira.example", "manual": "manual.example",
+                                       "missing": "hist.example", "ambiguous": ""}[mode]
+        if mode == "ambiguous":
+            assert page.evaluate(NOTE) == "Jira ACCS has conflicting matches. Enter the target domain."
+            page.click("[data-lqa-go]")
+            assert field.evaluate("(el) => el === document.activeElement")
+            assert not fake.sent
+        if mode == "jira":
+            assert page.evaluate(NOTE) == "From Jira ACCS."
+            field.fill("override.example")
+            assert _send(page, fake)["target_domain"] == "override.example"
         assert not errors, errors
         browser.close()

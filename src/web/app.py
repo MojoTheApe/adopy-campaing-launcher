@@ -1343,6 +1343,13 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             prefill["ad_account_id"] = excel_act_id
 
         domain, domain_source = _account_domain_source(label, info, targets)
+        conflict = alias_conflict(account_map, label)
+        # Jira can override the local domain only for a confirmed account identity.
+        exact_entry = account_map.get(map_name_for(account_map, label))
+        exact_book_row = (ref.get("accounts") or {}).get(label) or {}
+        meta_account_id = ""
+        if not conflict:
+            meta_account_id = (exact_entry.ad_account_id if exact_entry else "") or exact_book_row.get("ad_account_id") or ""
         # ACL-3225: the map row's own link per country ({country_key: url}); the template picks its block's one.
         links = dict(getattr(entry, "tracking_links", None) or {}) if entry else {}
         links_status = {key: classify_link(url) for key, url in links.items()}
@@ -1368,8 +1375,9 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
             # ACL-3112: then the account's last successful Limited_QA target; the source names which.
             "domain": domain,
             "domain_source": domain_source,
+            "meta_account_id": meta_account_id,
             # ACL-3075: the same account under two names whose rows disagree — shown, not settled.
-            "alias_conflict": alias_conflict(account_map, label),
+            "alias_conflict": conflict,
         }
     return result
 
@@ -8807,6 +8815,21 @@ async def api_jcloud_stocks_search(request: Request) -> JSONResponse:
 
     form = await request.form()
     return JSONResponse(await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or "")))
+
+
+@app.get("/api/limited-qa/accs-domain")
+async def api_limited_qa_accs_domain(meta_account_id: str) -> JSONResponse:
+    from src.jira_agent import accs
+
+    if not _limited_qa.availability()["enabled"]:
+        return JSONResponse({"domain": ""}, status_code=503)
+    domain, ambiguous = await asyncio.to_thread(accs.target_domain, meta_account_id)
+    if domain:
+        try:
+            domain = _limited_qa.canonical_root_domain(domain)
+        except _limited_qa.LimitedQaValidationError:
+            domain = ""
+    return JSONResponse({"domain": domain, "ambiguous": ambiguous}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/account-domain")

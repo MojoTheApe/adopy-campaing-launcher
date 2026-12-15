@@ -380,8 +380,14 @@
       var text = '', bad = false;
       try {
         var typed = domain.value.trim().toLowerCase();
-        if (isSourceRoot()) {
+        if (checkingAccsDomain && !editedDomain) {
+          text = 'Checking Jira ACCS. Enter a domain to override.';
+        } else if (ambiguousAccsDomain && !editedDomain) {
+          text = 'Jira ACCS has conflicting matches. Enter the target domain.';
+        } else if (isSourceRoot()) {
           text = "This is the source landing's domain. Copies go to the account's own domain — check it."; bad = true;
+        } else if (!editedDomain && typed && typed === accsDomain) {
+          text = 'From Jira ACCS.';
         } else if (typed && root.getAttribute('data-landings-domain-source') === 'history' &&
                    typed === (root.getAttribute('data-landings-domain') || '').trim().toLowerCase()) {
           text = 'Last used for this account.';
@@ -394,13 +400,48 @@
         console.warn('ACL-3112: the Target root domain note failed', e);
       }
     }
-    domain.addEventListener('input', paintTargetNote);
+    var editedDomain = false;
+    var accsDomain = '';
+    var domainLookup = 0;
+    var checkingAccsDomain = false;
+    var ambiguousAccsDomain = false;
+    domain.addEventListener('input', function () {
+      editedDomain = true;
+      paintTargetNote();
+    });
+
+    function prefillAccsDomain() {
+      var metaId = root.getAttribute('data-landings-meta-account-id');
+      if (!metaId || editedDomain) return;
+      var lookup = ++domainLookup;
+      checkingAccsDomain = true;
+      fetch('/api/limited-qa/accs-domain?meta_account_id=' + encodeURIComponent(metaId))
+        .then(readJson).then(function (x) {
+          if (lookup !== domainLookup || panel.hidden || editedDomain || !x[0]) return;
+          if (x[1].ambiguous) {
+            ambiguousAccsDomain = true;
+            domain.value = '';
+          } else if (x[1].domain) {
+            accsDomain = x[1].domain;
+            domain.value = accsDomain;
+          }
+        }).catch(function () {}).finally(function () {
+          if (lookup !== domainLookup) return;
+          checkingAccsDomain = false;
+          paintTargetNote();
+        });
+    }
     urls.addEventListener('input', paintTargetNote);
 
     function open() {
       panel.hidden = false;
       loadManagers();
-      domain.value = domain.value || root.getAttribute('data-landings-domain') || '';
+      if (!editedDomain) {
+        accsDomain = '';
+        ambiguousAccsDomain = false;
+        domain.value = root.getAttribute('data-landings-domain') || '';
+      }
+      prefillAccsDomain();
       paintTargetNote();
       // Источники — лендинги, уже выбранные на аккаунте; руками можно дописать любые.
       var body = new FormData(); body.append('account_label', account); body.append('op', 'get');
@@ -413,13 +454,26 @@
     }
 
     // Closing stops the poll and the tick; answers still on their way are ignored.
-    function close() { clearTimeout(timer); stopTick(); seq++; focusId = null; panel.hidden = true; }
+    function close() {
+      clearTimeout(timer);
+      stopTick();
+      seq++;
+      domainLookup++;
+      checkingAccsDomain = false;
+      focusId = null;
+      panel.hidden = true;
+    }
 
     go.addEventListener('click', function () {
       var list = urls.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
       if (sending || isActive(current) || isActive(newest)) { say(BUSY_TEXT); return; }
+      if ((checkingAccsDomain || ambiguousAccsDomain) && !editedDomain) {
+        domain.focus();
+        return;
+      }
       sending = true; go.disabled = true; say('Sending…');
       var typedDomain = domain.value;  // review N3: what was sent is what gets saved, not text typed meanwhile
+      var usedAccsDomain = !editedDomain && typedDomain === accsDomain && !!accsDomain;
       fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
         source_urls: list, target_domain: typedDomain, country: country, facebook_account: account, requester_id: manager.value})})
         .then(readJson)
@@ -428,8 +482,8 @@
             var sentDomain = typedDomain.trim().toLowerCase();
             // ACL-3112 B9: a domain remembered from history is saved on the account with its first accepted send.
             // The row only takes the domain once the save answered ok, so a failed save is tried again next time.
-            if (sentDomain !== (root.getAttribute('data-landings-domain') || '').toLowerCase() ||
-                root.getAttribute('data-landings-domain-source') === 'history') {
+            if (!usedAccsDomain && (sentDomain !== (root.getAttribute('data-landings-domain') || '').toLowerCase() ||
+                root.getAttribute('data-landings-domain-source') === 'history')) {
               var save = new FormData(); save.append('account_label', account); save.append('domain', typedDomain);
               fetch('/api/account-domain', {method: 'POST', body: save}).then(function (r) { return r.json(); }).then(function (d) {
                 if (!(d && d.ok)) throw new Error((d && (d.error || d.message)) || 'not saved');
