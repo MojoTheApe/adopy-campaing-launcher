@@ -31,7 +31,8 @@
     box.innerHTML = (results || []).map(function (r) {
       var extra = '';
       if (r.state === 'ambiguous') extra = esc((r.candidates || []).join(', '));
-      else if (r.state === 'duplicate') extra = esc(r.account_name) + ' is already in this list';
+      else if (r.state === 'duplicate') extra = r.duplicate_of
+      ? 'Same account as ' + esc(r.duplicate_of) : esc(r.account_name) + ' is already in this list';
       else if (r.state === 'add') {
         extra = r.note ? esc(r.note) : '';
         if (r.added && r.hub === 'pending') extra += (extra ? ' · ' : '') + 'Not in the hub yet';

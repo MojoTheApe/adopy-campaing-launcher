@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 
-from tests.test_acl3012_local_bulk_add import buyer  # noqa: F401 — та же машина байера во временной папке
+from tests.test_acl3012_local_bulk_add import _check, buyer  # noqa: F401 — та же машина байера во временной папке
 from tests.test_acl3031_bulk_add_ready import _add, _ready, _row, fakes  # noqa: F401
 from src.web import bulk_ready
 
@@ -46,6 +46,29 @@ def test_workbook_name_of_an_account_already_in_the_map_is_found_not_added_twice
     with open(app_mod.get_ad_account_map_path(), encoding="utf-8-sig", newline="") as f:
         names = [row["account_name"] for row in csv.DictReader(f)]
     assert "FacebookMKTOBFLJ33" not in names
+
+
+def test_both_new_kld_spellings_in_one_bulk_add_are_sent_once(buyer, monkeypatch):  # noqa: F811
+    from src.web import user_accounts
+
+    requests = []
+    first = "FacebookMKTOBFLJ33"
+    text = f"{first}, SA\nkld_bfl_j33, SA\nKLD_BFM_J33, SA\nKLD_BFL_J330, SA"
+
+    def add_to_hub(rows):
+        requests.append(rows)
+        return {"status": "ok", "results": {
+            user_accounts._name_key(row["account_name"]): {"status": "added"} for row in rows
+        }}
+
+    monkeypatch.setattr(user_accounts, "add_to_hub", add_to_hub)
+    preview = _check(text)
+    assert [row["state"] for row in preview] == ["add", "duplicate", "add", "add"]
+    assert preview[1]["duplicate_of"] == f"{first}, SA"
+    result = _add(text)
+    assert [row["state"] for row in result["results"]] == ["add", "duplicate", "add", "add"]
+    assert result["added"] == [first, "KLD_BFM_J33", "KLD_BFL_J330"]
+    assert [[row["account_name"] for row in batch] for batch in requests] == [result["added"]]
 
 
 class _Heal:

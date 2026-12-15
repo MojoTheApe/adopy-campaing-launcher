@@ -202,6 +202,38 @@ test("race end to end: lost write is reported as taken, not added", async () => 
   assert.deepEqual(await rowsOf(env, ME), []);
 });
 
+test("KLD aliases are one holder and one entry per request", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "FacebookMKTOBFLJ33 SA");
+  await assignRow(env, ME, "KLD_BFM_901");
+  const rows = ["KLD_BFL_j33", "FacebookMKTOBFM901", "KLD_BFL_J330", "FacebookMKTOBFLj330", "KLD_BFM_J33", "FacebookMKTOBFLJ33"];
+  const res = await add(env, key, { rows: rows.map((name) => ROW(name)) });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).results, [
+    { account_name: rows[0], status: "taken", by_name: "Buyer Two" },
+    { account_name: rows[1], status: "already_mine" },
+    { account_name: rows[2], status: "added" },
+    { account_name: rows[3], status: "already_mine" },
+    { account_name: rows[4], status: "added" },
+    { account_name: rows[5], status: "taken", by_name: "Buyer Two" },
+  ]);
+  assert.deepEqual((await rowsOf(env, ME)).map((r) => r.account_name).sort(), [rows[2], "KLD_BFM_901", rows[4]]);
+});
+
+test("an alternate KLD spelling acquired before the batch blocks both the write and its audit", async () => {
+  const { env, key } = await setup();
+  const batch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => {
+    await assignRow(env, OTHER, " kld_bfm_902\tSA");
+    return batch(stmts);
+  };
+  const name = "FacebookMKTOBFM902";
+  const out = await (await add(env, key, { rows: [ROW(name)] })).json();
+  assert.deepEqual(out.results, [{ account_name: name, status: "taken", by_name: "Buyer Two" }]);
+  assert.deepEqual(await rowsOf(env, ME), []);
+  assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM assignment_log").first()).n, 0);
+});
+
 test("D1 failure in the batch -> 500 without partial rows", async () => {
   const { env, key } = await setup();
   env.DB.batch = async () => { throw new Error("D1 down"); };

@@ -221,6 +221,12 @@ def name_key(name: str) -> str:
     return norm_name(name).casefold()
 
 
+def _bulk_name_key(name: str) -> str | tuple[int, str]:
+    from src.analysis_agent.account_names import rule_split
+
+    return rule_split(name) or name_key(name)
+
+
 def bad_new_name(name: str) -> str:
     """Причина, по которой название нельзя завести в карту ('' — можно). Для ещё не существующих аккаунтов."""
     if not name:
@@ -276,7 +282,7 @@ def resolve_lines(
         return [], False, ""
 
     out: list[dict] = []
-    seen: dict[str, str] = {}
+    seen: dict[str | tuple[int, str], str] = {}
     for line in lines:
         res: dict = {"input": line, "state": "not_found", "account_name": "", "candidates": [], "row": None}
         candidates, partial, act_in = match(line)
@@ -302,8 +308,9 @@ def resolve_lines(
             name = candidates[0]
             entry = account_map.get(name)
             res["account_name"] = name
-            if name_key(name) in seen:
-                res.update(state="duplicate", duplicate_of=seen[name_key(name)])
+            key = _bulk_name_key(name)
+            if key in seen:
+                res.update(state="duplicate", duplicate_of=seen[key])
             else:
                 # ACL-3015: один кабинет в нескольких строках разрешён (/account-map-patch его больше не проверяет);
                 # аккаунт найден по имени, так что назначается именно он.
@@ -311,7 +318,7 @@ def resolve_lines(
                 if partial:
                     # Ревью ACL-2900: найдено по части имени — владелец должен это видеть до отправки
                     res["match"] = "partial"
-                seen[name_key(name)] = line
+                seen[key] = line
         elif add and add.get("error"):
             res["error"] = add["error"]
         elif add:
@@ -340,8 +347,9 @@ def _resolve_new_account(res: dict, add: dict, account_map, by_act, seen, normal
         res["error"] = reason
         return
     res["account_name"] = name
-    if name_key(name) in seen:
-        res.update(state="duplicate", duplicate_of=seen[name_key(name)])
+    key = _bulk_name_key(name)
+    if key in seen:
+        res.update(state="duplicate", duplicate_of=seen[key])
         return
     code = add["code"].upper()
     if not code:
@@ -370,7 +378,7 @@ def _resolve_new_account(res: dict, add: dict, account_map, by_act, seen, normal
     row = {k: "" for k in ROW_FIELDS}
     row.update(account_name=name, ad_account_id=act, country=country)
     res.update(state="add", country=country, row=row)
-    seen[name_key(name)] = line
+    seen[key] = line
     if act:
         seen[_ACT_SEEN + act] = name
 
