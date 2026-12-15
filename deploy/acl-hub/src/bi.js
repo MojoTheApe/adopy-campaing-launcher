@@ -4,8 +4,9 @@
 import { json } from "./respond.js";
 import { bearer, sameSecret } from "./auth.js";
 
-// Имя аккаунта ACL → ACCOUNT_ALIAS в BI. Совпадает с config/account_name_rules.json (тест паритета).
-export const BI_ALIAS_RULES = [["KLD_BFL_", "FacebookMKTOBFL"], ["KLD_BFM_", "FacebookMKTOBFM"]];
+import { KLD_NAME_RULES as BI_ALIAS_RULES } from "./account_names.js";
+
+export { BI_ALIAS_RULES };
 export const BI_MIN_ROWS = 200;            // день с меньшим числом строк — недогруженный, не «загружен»
 // Пределы одного пуша. Скрипт scripts/acl_hub_bi_push.py режет окно на пуши под них (тест паритета).
 export const MAX_BODY = 512 * 1024;        // байт

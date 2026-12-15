@@ -1,5 +1,15 @@
 # System history
 
+## ACL-3328 — Match KLD aliases in Bulk and hub self-add — 2026-12-15
+
+Bulk accepts one row per account when both KLD spellings are pasted. It uses the
+first row and marks later spellings as duplicates. Hub self-add checks both
+spellings when reading existing assignments and when writing an assignment.
+If an older client sends both spellings, the hub returns a verdict for each
+spelling and writes at most one assignment.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2328).
+
 ## ACL-3324 — Live dashboard performance diagnostics — 2026-12-14
 
 Open Performance from the dashboard or Builder to see estimated JavaScript
