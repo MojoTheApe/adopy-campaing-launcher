@@ -7,12 +7,6 @@
 (function () {
   'use strict';
 
-  function post(url) {
-    return fetch(url, { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Unexpected answer.' }; }); });
-  }
-
   // What the lead sees after "Publish my connection settings". Pure: no DOM, no values.
   function publishLines(j) {
     var out = [];
@@ -55,6 +49,20 @@
       + '<button type="button" id="cx-go" class="amap-btn primary">Sign in with Google</button></div></div>';
     document.body.appendChild(box);
     var lines = box.querySelector('#cx-lines'), msg = box.querySelector('#cx-msg');
+    function post(url) {
+      var request = fetch(url, { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Unexpected answer.' }; }); });
+      if (url !== '/api/connections/sign-in' && url !== '/api/connections/sign-out') return request;
+      return request.then(function (result) {
+        if (result && result.ok) window.location.reload();
+        else document.dispatchEvent(new Event('acl:google-session-changed'));
+        return result;
+      }, function (error) {
+        document.dispatchEvent(new Event('acl:google-session-changed'));
+        throw error;
+      });
+    }
     function paint(checks) {
       lines.innerHTML = '';
       (checks || []).forEach(function (c) {
@@ -72,16 +80,10 @@
     }
     function say(t, bad) { msg.style.color = bad ? 'var(--danger)' : 'var(--muted)'; msg.textContent = t || ''; }
     function run(url, busyText) {
-      var changesIdentity = url === '/api/connections/sign-in' || url === '/api/connections/sign-out';
       say(busyText);
       post(url).then(function (j) {
-        if (j && j.ok) {
-          say(''); paint(j.checks); paintAccount(j.account);
-          if (changesIdentity) window.location.reload();
-        } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
-      }).catch(function () { say('Could not reach the dashboard.', true); }).finally(function () {
-        if (changesIdentity) document.dispatchEvent(new Event('acl:google-session-changed'));
-      });
+        if (j && j.ok) { say(''); paint(j.checks); paintAccount(j.account); } else { say((j && j.error) || 'Could not reach the team connection file.', true); }
+      }).catch(function () { say('Could not reach the dashboard.', true); });
     }
     function publish() {
       var button = box.querySelector('#cx-publish');
