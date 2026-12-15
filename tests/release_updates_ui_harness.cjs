@@ -41,7 +41,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
   // ACL-3145: запущенная копия из чужого профиля — предупреждение в подсказке и в окне.
   const running = String.raw`C:\Users\olduser\AppData\Local\Programs\ACL\versions\2026-09-03e\ACL.exe`;
-  const own = String.raw`C:\Users\anna\AppData\Local\Programs\ACL`;
+  const own = String.raw`C:\Users\lee\AppData\Local\Programs\ACL`;
   assert.equal(running.split('\\').length, 10, 'the test paths keep their backslashes');
   button.disabled = false;
   status = { available: true, supervised: true, channel: 'release', candidate: { version: '2026-09-20' }, fixed: [],

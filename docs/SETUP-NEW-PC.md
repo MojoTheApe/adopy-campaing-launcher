@@ -12,12 +12,12 @@ something else, look in **If something goes wrong** at the end before asking.
 
 ## Step 0 — Have these ready
 
-- [ ] **The installer file** `Adopy-Campaign-Launcher-Setup-<version>.exe`, which you get from Evgeni.
+- [ ] **The installer file** `Adopy-Campaign-Launcher-Setup-<version>.exe`, which you get from your team lead.
 - [ ] **Your name**, as BI knows you
 - [ ] **Multilogin Desktop**, installed, open and signed in
 - [ ] **Your Multilogin email and password.** You type them into ACL in Step 4, not in the setup window.
 
-If Evgeni gives you a Multilogin automation token instead, get it through the
+If your team lead gives you a Multilogin automation token instead, get it through the
 password manager, never by chat or email.
 
 You no longer need `Upload FB.xlsx`, a Google Sheet link or a GitHub account.
@@ -47,7 +47,7 @@ window opens next to it.
 **If you see something else:**
 
 - *"Windows protected your PC"* without a **Run anyway** button: your company
-  policy blocks unsigned programs. Stop and tell Evgeni.
+  policy blocks unsigned programs. Stop and tell your team lead.
 - The installer says Adopy Campaign Launcher is running and must be closed: let
   it close the program, or use **Start → Adopy Campaign Launcher → Stop Campaign
   Launcher** first.
@@ -120,7 +120,7 @@ Next time, open it with the **Adopy Campaign Launcher** shortcut on the desktop.
    ad account from the profile, so you type no IDs.
 
 **Setup is done when** every one of your accounts on the Accounts screen shows
-its connected profile. Stop here and send Evgeni a screenshot.
+its connected profile. Stop here and send your team lead a screenshot.
 
 ---
 
@@ -142,7 +142,7 @@ Nothing updates on its own, and your name, files, accounts, profiles and tokens
 are never touched. They live in `%LOCALAPPDATA%\ACL`, outside the program folder.
 Each update also brings the current version of this guide.
 
-If Evgeni sends you an installer file instead, stop ACL first. Go to **Start →
+If your team lead sends you an installer file instead, stop ACL first. Go to **Start →
 Adopy Campaign Launcher → Stop Campaign Launcher**; closing the browser tab alone
 does not stop it. Then run the new file.
 
@@ -150,8 +150,8 @@ does not stop it. Then run the new file.
 
 ## Rules while setting up
 
-- **Do not publish anything.** Setup ends when the dashboard opens and shows your data. The first campaign run happens with Evgeni watching.
-- **Never use ordinary Chrome** for these accounts. If ACL refuses to continue, that is a protection. Ask Evgeni instead of working around it.
+- **Do not publish anything.** Setup ends when the dashboard opens and shows your data. The first campaign run happens with your team lead watching.
+- **Never use ordinary Chrome** for these accounts. If ACL refuses to continue, that is a protection. Ask your team lead instead of working around it.
 - **Never send** tokens, account IDs or anything from `%LOCALAPPDATA%\ACL`. If you need help, use **Start → Adopy Campaign Launcher → Create diagnostic bundle** and send the ZIP it makes. Tokens and account identifiers are removed from it.
 
 ---
@@ -162,49 +162,49 @@ The messages in the middle column are what ACL shows, word for word.
 
 | Where | What you see | What to do |
 |---|---|---|
-| Installer | *Windows protected your PC* | Click **More info → Run anyway**. No **Run anyway** button: tell Evgeni. |
-| System check | ✕ *Windows x64* | ACL needs 64-bit Windows 10 or 11. Tell Evgeni. |
-| System check | ✕ *Writable ACL data folder* | Your Windows user cannot write to `%LOCALAPPDATA%\ACL`. Tell Evgeni and send the reason shown next to it. |
+| Installer | *Windows protected your PC* | Click **More info → Run anyway**. No **Run anyway** button: tell your team lead. |
+| System check | ✕ *Windows x64* | ACL needs 64-bit Windows 10 or 11. Tell your team lead. |
+| System check | ✕ *Writable ACL data folder* | Your Windows user cannot write to `%LOCALAPPDATA%\ACL`. Tell your team lead and send the reason shown next to it. |
 | System check | ✕ *Free disk space* | ACL needs at least 500 MB free. Free up space, click **Back**, then **Next** to check again. |
 | System check | ✕ *Local dashboard port*, *ports 9090-9109 are all used by other applications* | Rare: another program is holding every port ACL may use. Close other programs that serve web pages, then click **Back** and **Next**. A busy port 9090 alone is not an error: ACL then uses the next free port and shows a ✓ *port … is available*. |
 | System check | *Resolve failed system checks: …* after **Next** | One of the lines above is ✕. Fix it as this table says for that line. |
 | Connections | *No access to the ACL connection file. Ask your team lead to share it with your Adopy Google account.* | Tell your team lead your Adopy email so they share the file with you, then press **Sign in with Google** again. |
-| Connections | *Google sign-in is not set up on this computer (oauth_client.json is missing). Ask your team lead for it.* | This build has no Google sign-in client. Tell Evgeni; you need a newer installer. |
+| Connections | *Google sign-in is not set up on this computer (oauth_client.json is missing). Ask your team lead for it.* | This build has no Google sign-in client. Tell your team lead; you need a newer installer. |
 | Connections | *Sign-in was not finished. Try again.* | The browser sign-in was closed or took too long. Press **Sign in with Google** again. |
-| Connections | *The team connection file is not configured in this build.* or *The ACL connection file has no connection tab.* | Tell Evgeni: the connection file is not set up yet. |
-| Connections | *Team library: …* or *BI: could not connect (…)* | The file was read but that connection does not work. Tell Evgeni and send the reason shown. |
+| Connections | *The team connection file is not configured in this build.* or *The ACL connection file has no connection tab.* | Tell your team lead: the connection file is not set up yet. |
+| Connections | *Team library: …* or *BI: could not connect (…)* | The file was read but that connection does not work. Tell your team lead and send the reason shown. |
 | Your name | *Enter your name.* | The name field is empty. Type your name. |
 | Your name | *Replace the example campaign manager name with your own name.* | Type your own name, not the example. |
 | Your name | *Campaign manager name is too long.* | Type only your name. |
-| Local files | *BI is connected, but the account list could not be read from it. Try again.* | Click **Next** again. If it repeats, tell Evgeni. |
+| Local files | *BI is connected, but the account list could not be read from it. Try again.* | Click **Next** again. If it repeats, tell your team lead. |
 | Local files | *BI has no accounts for “your name”. Check the spelling of your name.* | Your name does not match what BI knows. Click **Back** and check the spelling. |
 | Local files | *Creatives folder could not be created: …* | Pick another folder with **Browse…**. |
 | Local files | *Creatives folder does not exist.* or *Creatives folder is not readable.* | Pick another folder with **Browse…**, or keep the suggested `Documents\ACL\Creatives`. |
 | Readiness | *Go back and confirm your name.* | Click **Back** twice and click **Next** on each step again. |
-| Readiness | *Existing account map is invalid…*, *…has malformed rows…*, *…has duplicate names…* or *Account ID changed for …* | ACL was set up here before and its saved accounts disagree with the new ones. Do not delete anything. Tell Evgeni. |
+| Readiness | *Existing account map is invalid…*, *…has malformed rows…*, *…has duplicate names…* or *Account ID changed for …* | ACL was set up here before and its saved accounts disagree with the new ones. Do not delete anything. Tell your team lead. |
 | Accounts | *Email and password, please* | One of the two fields is empty. |
 | Accounts | *This login has several Multilogin workspaces — choose the one with your profiles.* | Pick the workspace where your browser profiles are, then continue. |
-| Accounts | *Signed in, but no automation token was saved. Ask the workspace owner for a token.* | Your Multilogin plan or role does not allow automation. Tell Evgeni. |
+| Accounts | *Signed in, but no automation token was saved. Ask the workspace owner for a token.* | Your Multilogin plan or role does not allow automation. Tell your team lead. |
 | Accounts | *Token saved, but connection could not be verified.* | Open Multilogin Desktop, sign in, and try again. |
 | Accounts | *Multilogin token expired at … Profiles cannot start until you sign in again.* or *Multilogin token (…) expires at … Sign in again to renew it.* (red or amber banner at the top of the dashboard) | Your Multilogin sign-in has expired or is about to. Open **Accounts**, click **Connect Multilogin** and sign in again with your Multilogin email and password. |
 | Update | No **Update** button in the header | Nothing is waiting: you are on the newest version, or the dashboard could not check (offline, or it was not started from the desktop shortcut). Start ACL from the desktop shortcut and reload the page later. |
 | Update | *Update starts after publishing finishes* (the button stays greyed out) | A campaign run is in progress. Nothing to do: the update starts by itself when the run finishes, and the page reloads by itself. An account read does not hold the update back; it runs again after the restart. |
 | Update | *Update not started: An update is already in progress.* | Someone already clicked **Update** (maybe in another tab). Wait for the page to reload by itself. |
 | Update | *Update not started: GitHub is unreachable: …*, *The update could not be downloaded: …* or *GitHub answered HTTP …* | No internet, or GitHub did not answer. Check your connection and try again in a few minutes. ACL keeps running on the current version. |
-| Update | *Update not started: The update channel refused access: the build's release token is missing or expired.* or *No published release was found in the update channel.* | This installation can no longer read the release. Tell Evgeni; you may need a newer installer. |
-| Update | *Update not started: The downloaded installer does not match its published SHA-256; it was discarded.* (also *The downloaded installer does not match its published SHA-256 size.*, *The update response is larger than expected.*, *The download redirect must use HTTPS.*, *The published release.json is not valid; nothing was installed.*, *The latest release has no …*, *The GitHub release response is invalid.*, *The release asset is not on the configured GitHub API.*, *The update channel configuration is invalid.*) | The downloaded file was not exactly the published one, so ACL refused to install it. Click **Update** again. If it repeats, tell Evgeni. |
-| Update | *Update not started: The update helper could not start (WinError 5: access is denied).* (the part in brackets names the Windows error) or *The update could not be prepared.* (ACM is still running) | Nothing was changed. Click **Update** again; if it repeats, run **Diagnostics** and send Evgeni the bundle. |
+| Update | *Update not started: The update channel refused access: the build's release token is missing or expired.* or *No published release was found in the update channel.* | This installation can no longer read the release. Tell your team lead; you may need a newer installer. |
+| Update | *Update not started: The downloaded installer does not match its published SHA-256; it was discarded.* (also *The downloaded installer does not match its published SHA-256 size.*, *The update response is larger than expected.*, *The download redirect must use HTTPS.*, *The published release.json is not valid; nothing was installed.*, *The latest release has no …*, *The GitHub release response is invalid.*, *The release asset is not on the configured GitHub API.*, *The update channel configuration is invalid.*) | The downloaded file was not exactly the published one, so ACL refused to install it. Click **Update** again. If it repeats, tell your team lead. |
+| Update | *Update not started: The update helper could not start (WinError 5: access is denied).* (the part in brackets names the Windows error) or *The update could not be prepared.* (ACM is still running) | Nothing was changed. Click **Update** again; if it repeats, run **Diagnostics** and send your team lead the bundle. |
 | Update | *Update not started: ACM is already on this release or a newer version.* | You are already up to date. Reload the page. |
-| Update | *Update not started: Updates are not configured in this build.* or *Only the installed ACL.exe can install release updates.* | This copy of ACL cannot update itself. Run the newer installer Evgeni sends you (see **Keeping ACL up to date**). |
-| Update | After clicking **Update**, *ACM did not come back within 10 minutes* | Open ACL again from the desktop shortcut. If the new version did not start, the previous one is restored automatically. If it still does not open, run **Diagnostics** and tell Evgeni. |
-| Update | A message *The update to … did not work, so ACM went back to …* or *The update to … did not start: …* | The new version failed, and ACL put the previous one back. Nothing else changed. Tell Evgeni and send the reason shown. |
-| Update | *The update failed and ACM could not fully restore the previous version.* | Do not retry. Run the installer you used before (or the one Evgeni sends), and tell Evgeni. |
-| Any | The dashboard does not open | Run **Diagnostics** from the Start menu, then send Evgeni the diagnostic bundle. |
-| Any | Something not in this table | Write down which step you were on and what the screen said, and tell Evgeni. That is a gap in this guide, and it will be fixed. |
+| Update | *Update not started: Updates are not configured in this build.* or *Only the installed ACL.exe can install release updates.* | This copy of ACL cannot update itself. Run the newer installer your team lead sends you (see **Keeping ACL up to date**). |
+| Update | After clicking **Update**, *ACM did not come back within 10 minutes* | Open ACL again from the desktop shortcut. If the new version did not start, the previous one is restored automatically. If it still does not open, run **Diagnostics** and tell your team lead. |
+| Update | A message *The update to … did not work, so ACM went back to …* or *The update to … did not start: …* | The new version failed, and ACL put the previous one back. Nothing else changed. Tell your team lead and send the reason shown. |
+| Update | *The update failed and ACM could not fully restore the previous version.* | Do not retry. Run the installer you used before (or the one your team lead sends), and tell your team lead. |
+| Any | The dashboard does not open | Run **Diagnostics** from the Start menu, then send your team lead the diagnostic bundle. |
+| Any | Something not in this table | Write down which step you were on and what the screen said, and tell your team lead. That is a gap in this guide, and it will be fixed. |
 
 ---
 
-## When you are done, send Evgeni
+## When you are done, send your team lead
 
 - A screenshot of the Accounts screen showing your connected accounts
 - Any error text, and which step it happened in

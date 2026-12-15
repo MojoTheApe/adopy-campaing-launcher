@@ -11,7 +11,7 @@ Code: `src/analysis_agent/bi_stats.py` (`COLUMN_MAP`, `normalize`, `assign_cm`),
 
 | Workbook column | BI column | Type after load | Notes |
 |---|---|---|---|
-| (CM name) | `CM_ID` | text, `Unknown` when empty | Code mapped to a name by `config/bi_cm_map.json`; see CM rules |
+| (CM name) | `CM_ID` | text, `Unknown` when empty | Code mapped to a name by the machine BI manager map (`bi_cm_map.json`, ACL-3162); see CM rules |
 | Date | `DATE` | date | Daily label as delivered; source timezone is explicit metadata or unknown |
 | Account Alias | `ACCOUNT_ALIAS` | text | The key used to compare with account readings |
 | Adset Name | `ADSET_NAME` | text | |
@@ -33,14 +33,18 @@ full on every read (no date bound), then reduced to the workbook schema.
 
 ## CM rules
 
-- A code in `bi_cm_map.json` becomes that manager's name.
-- The installed application ships this runtime file at `_internal/config/bi_cm_map.json`,
-  matching the loader's path; bundle verification rejects an installation missing it.
+- A code in the machine map `bi_cm_map.json` becomes that manager's name.
+- ACL-3162: the map holds employee names, so it lives only in the machine ACL folder
+  (`config.paths.get_bi_cm_map_path()`). The repo has `config/bi_cm_map.example.json` only,
+  and bundle verification rejects an installation that ships `_internal/config/bi_cm_map.json`.
+  Existing installs copy it once from an older install; new computers get it from the
+  `BI_CM_<code>` rows of the team connection file (docs/runtime/DELIVERY.md).
+- A missing, broken or example map works like an empty map: no crash, rows are left out.
 - `Unknown` takes the manager the same account has in its other BI rows (a foreign code on a
   shared account is not assigned to us).
 - Remaining unmapped codes stay outside the selected-team mapping and are excluded by
   default; absence from that mapping does not prove their real team. `BI_STATS_ALL_CMS=1` keeps them as `CM <code>`.
-- `bi_cm_map.json` is derived from a six-day overlap with the workbook and is to be confirmed
+- The map was derived from a six-day overlap with the workbook and is to be confirmed
   by BI. Excluded unresolved CM rows remain outside the selected team, with a visible
   incomplete-coverage warning; inference alone does not prove every excluded row is foreign.
 

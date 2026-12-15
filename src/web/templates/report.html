@@ -3681,6 +3681,18 @@
       font-size: 12px; line-height: 1.5;
     }
     .cbd-publication-reason { color: var(--muted); }
+    /* ACL-3178: remove ticked campaigns (and whole ticked accounts) from the builder. */
+    .cbd-remove { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); margin: 0 0 var(--space-xs); }
+    .cbd-remove [hidden] { display: none; }
+    .cbd-remove-selected {
+      box-sizing: border-box; min-height: 32px; padding: 4px 12px; max-width: 100%;
+      background: var(--bg-elev); color: var(--danger); border: 1px solid var(--danger);
+      border-radius: 6px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .cbd-remove-selected:disabled { opacity: 0.55; cursor: default; }
+    .cbd-remove-msg { flex-basis: 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
+    .cbd-hidden-note { font-size: 12px; color: var(--muted); }
+    .cbd-hidden-note button { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
     .cbd-root .cbd-foot .cbd-publish-all:disabled {
       background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
       border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
@@ -4088,6 +4100,23 @@
     .cb-typed-add:disabled { opacity: 0.55; cursor: not-allowed; }
     .cb-typed-count { color: var(--muted); font-weight: 400; font-size: var(--adopy-text-sm); }
     .cb-typed-note, .cb-typed-inherit { color: var(--muted); font-size: var(--adopy-text-sm); overflow-wrap: anywhere; }
+    /* ACL-3115: сохранённые наборы текстов Type. Список в потоке карточки (не position: fixed), как в ящике. */
+    .cb-tset-ctl[hidden] { display: none !important; }
+    .cb-tset { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+    .cb-tset-dd { position: static; max-height: 14rem; overflow-y: auto; background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+    .cb-tset-dd[hidden] { display: none; }
+    .cb-tset-opt { display: flex; gap: 0.4rem; align-items: center; padding: 0.28rem 0.55rem; font-size: var(--adopy-text-table); cursor: pointer; color: var(--text); }
+    .cb-tset-opt:hover { background: var(--bg-hover); color: var(--accent); }
+    .cb-tset-name { font-weight: 600; white-space: nowrap; }
+    .cb-tset-first { color: var(--muted); flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cb-tset-del { background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; padding: 0 0.3rem; }
+    .cb-tset-del:hover { color: var(--text); }
+    .cb-tset-note { color: var(--muted); font-size: var(--adopy-text-sm); padding: 0.28rem 0.55rem; overflow-wrap: anywhere; }
+    .cb-tset-save { align-self: flex-start; font: inherit; font-size: var(--adopy-text-sm); padding: 0.15rem 0.6rem; border: 1px solid var(--border, #cbd5e1); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+    .cb-tset-save:disabled { opacity: 0.55; cursor: progress; }
+    .cb-tset-undo { background: none; border: 0; padding: 0; color: var(--accent, inherit); font: inherit; text-decoration: underline; cursor: pointer; }
+    .cb-tset-undo:disabled { opacity: 0.55; cursor: progress; }
+    .cb-tset-save { margin-top: 0.25rem; }
     /* ACL-1775: выбор формы Страницы в объявлении */
     .cb-form-wrap { min-width: 0; }
     .cb-form-wrap[hidden], .cb-form-only[hidden] { display: none; }
@@ -4576,11 +4605,12 @@
   <div class="buyer-pick">
     <label for="buyer-select">Logged as</label>
     <select id="buyer-select" title="Whose view to show: accounts, optimization, team comparison">
-      <option value="{{ report.my_cm }}">{{ report.my_cm }}</option>
+      <option value="{{ report.my_cm }}">{{ report.my_cm or "(not set)" }}</option>
     </select>
     <span id="buyer-msg"></span>
   </div>
   <div class="head-support">
+    <button type="button" class="head-btn quiet" data-dashboard-performance aria-controls="dashboard-performance" aria-expanded="false" hidden>Performance</button>
     {#- ACL-1434: здоровье робота — отдельная страница, только чтение телеметрии. -#}
     <a href="/robot-health" id="robot-health-link" class="head-btn quiet" aria-haspopup="dialog" aria-expanded="false" aria-controls="rh-pop" title="Success rate of every robot step per account and build">Robot health</a>
     {#- ACL-354: пожаловаться отсюда, а не сообщением в переписке. Стоит рядом
@@ -5612,7 +5642,7 @@ function dashRefreshUpdateCheck() {
     остаются только строки аккаунтов (без форм); тело приходит с /builder-panel
     и ставится на место, а черновики в cbKeep при этом никуда не уходят. -#}
 {%- set lazy_here = (lazy_builders | default(false)) and (cid not in (eager_builder_ids | default([]))) and not ((upload_errors | default({})).get(c.country)) -%}
-<details class="manage-builder" id="manage-builder-{{ cid }}"{% if lazy_here and has_open %} data-lazy-builder="{{ cid }}"{% endif %}>
+<details class="manage-builder" id="manage-builder-{{ cid }}" data-country-name="{{ c.country }}"{% if lazy_here and has_open %} data-lazy-builder="{{ cid }}"{% endif %}>
   {#- Билдер — не панель, а страница: свои слоты, аккордеон аккаунтов,
       предпросмотр и публикация. Свёрнут, иначе у Manage не видно дна;
       раскрытое состояние запоминается, как у стран на карте. -#}
@@ -5739,6 +5769,7 @@ function dashRefreshUpdateCheck() {
   <form class="open-account-form" method="post" action="/build-upload"
         data-open-form
         data-country="{{ c.country }}"
+        data-country-key="{{ c.country | country_key }}"
         data-asset="{{ default_asset }}"
         {#- Умолчание языка нужно и той карточке, которую строит JavaScript по
             «+ Add Campaign». Считает его всё тот же серверный фильтр: правило
@@ -5752,7 +5783,20 @@ function dashRefreshUpdateCheck() {
         держало аккаунт в состоянии «needs setup» навсегда: заполнить его было
         негде, кроме как здесь, и оно ничего не решало. Красная надпись при
         полностью рабочем аккаунте — это не предупреждение, а шум. -#}
-    {% set pf_ok = pf.link_status == 'tracking' and not pf.missing_map_fields %}
+    {#- ACL-3225: the link of THIS country block — its own map link when saved, else the account
+        link. When the account keeps links for other countries, that account link is marked
+        "shared" (§7a.11): it still builds, but it was not saved for this country. -#}
+    {% set ck = c.country | country_key %}
+    {% set pfl = pf.links or {} %}
+    {% set pfls = pf.links_status or {} %}
+    {% if ck and ck in pfl %}
+      {% set blk_link = pfl[ck] %}{% set blk_status = pfls[ck] if ck in pfls else 'missing' %}
+    {% elif pfl and (pf.account_link_status or pf.link_status) == 'tracking' %}
+      {% set blk_link = pf.link %}{% set blk_status = 'shared' %}
+    {% else %}
+      {% set blk_link = pf.link %}{% set blk_status = pf.account_link_status or pf.link_status %}
+    {% endif %}
+    {% set pf_ok = blk_status in ('tracking', 'shared') and not pf.missing_map_fields %}
     {#- Чего именно не хватает — словами, в самом заголовке. Красный значок без
         продолжения это тупик: человек видит «не работает» и не знает, что
         нажать. На вкладке Accounts это давно так («needs setup» там называет
@@ -5760,7 +5804,7 @@ function dashRefreshUpdateCheck() {
     {#- `or []` не для красоты: `pf` доходит сюда и без этого поля, и тогда
         `not pf.missing_map_fields` выше — просто ложь, а сложение списка с
         несуществующим атрибутом роняет отрисовку всей страницы. -#}
-    {% set pf_missing = (['tracking link'] if pf.link_status != 'tracking' else []) + (pf.missing_map_fields or []) %}
+    {% set pf_missing = (['tracking link'] if blk_status not in ('tracking', 'shared') else []) + (pf.missing_map_fields or []) %}
     {#- Свёрнут ВСЕГДА, в том числе когда не настроен. Раньше блок раскрывался
         именно у ненастроенного аккаунта — то есть занимал всю панель ровно
         тогда, когда человеку и так труднее всего: строка ссылки, поле
@@ -5785,16 +5829,21 @@ function dashRefreshUpdateCheck() {
       <div class="cb-preflight-row">
         <span class="cb-preflight-label">Tracking link</span>
         <div class="cb-preflight-val">
-          {% if pf.link_status == 'tracking' %}
+          {% if blk_status == 'tracking' %}
             <span class="cb-pf-ok cb-link-status-badge">✓ Saved tracking link</span>
-          {% elif pf.link_status == 'jira' %}
+          {% elif blk_status == 'shared' %}
+            <span class="cb-pf-warn cb-link-status-badge" data-link-shared>⚠ Account link (shared by countries, not saved for this country)</span>
+          {% elif blk_status == 'jira' %}
             <span class="cb-pf-warn cb-link-status-badge">⚠ Jira URL — replace</span>
           {% else %}
             <span class="cb-pf-err cb-link-status-badge">Missing</span>
           {% endif %}
+          {% if pf.links_unreadable %}
+            <span class="cb-pf-warn" data-links-unreadable>⚠ The per-country links in the account map cannot be read; this country uses the account link. Fix the tracking_links cell.</span>
+          {% endif %}
           <input type="url" name="tracking_link"
-                 class="cb-input cb-input-url {% if pf.link_status != 'tracking' %}cb-pf-missing{% endif %}"
-                 value="{{ pf.link }}"
+                 class="cb-input cb-input-url {% if blk_status not in ('tracking', 'shared') %}cb-pf-missing{% endif %}"
+                 value="{{ blk_link or '' }}"
                  placeholder="https://keitaro.example.com/…">
           <button type="button" class="cb-field-save-btn"
                   onclick="cbSaveTrackingLink(this, {{ acc_label | tojson | forceescape }})">Save</button>
@@ -5803,9 +5852,11 @@ function dashRefreshUpdateCheck() {
 
       {# Landings row (ACL-2852): pick up to 3 landings from JCloudFront for this account #}
       <div class="cb-preflight-row cb-landings" data-landings-account="{{ acc_label | e }}"
-           data-landings-country="{{ c.country | e }}" data-landings-domain="{{ (pf.domain or '') | e }}"
+           data-landings-country="{{ c.country | e }}" data-landings-country-key="{{ ck | e }}"
+           data-landings-domain="{{ (pf.domain or '') | e }}"
            data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
-           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}">
+           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}"
+           data-keitaro-enabled="{{ '1' if keitaro_enabled() else '' }}">
         <span class="cb-preflight-label">Landings</span>
         <div class="cb-preflight-val cb-landings-val">
           <div data-landings-list></div>
@@ -5813,6 +5864,9 @@ function dashRefreshUpdateCheck() {
             <button type="button" class="cb-field-save-btn" data-landings-open>Pick landing</button>
             <button type="button" class="cb-field-save-btn cb-landing-secondary" data-lqa-open disabled
                     title="Available when LP duplication is configured on this machine">Generate</button>
+            {# ACL-3177: the Keitaro link has its own button; LP duplication can never hide or disable it #}
+            <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-open disabled
+                    title="Available when Keitaro is configured on this machine">Keitaro link</button>
             <span class="cb-field-status" data-landings-status></span>
           </div>
           {# ACL-3045: Limited_QA copies on the account's root domain, then the Keitaro tracking link #}
@@ -5836,29 +5890,39 @@ function dashRefreshUpdateCheck() {
               <span class="cb-field-status" data-lqa-msg></span>
             </div>
             <div class="cb-lqa-result" data-lqa-result></div>
-            <div class="cb-lqa" data-keitaro hidden>
-              <div class="cb-lqa-field">
-                <label>Asset (as named in JCloud)</label>
-                <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
-              </div>
-              <div class="cb-lqa-field">
-                <label>Campaign Manager</label>
-                <select class="cb-input" data-keitaro-manager><option value="">Choose…</option></select>
-              </div>
-              <div class="cb-lqa-field">
-                <label>Tracking domain</label>
-                {# ACL-3111 [Q8-A]: typed, pasted or picked; the script gives each block its own datalist id #}
-                <input type="text" class="cb-input cb-input-url" data-keitaro-domain placeholder="Type or choose…"
-                       autocomplete="off" spellcheck="false">
-                <datalist data-keitaro-domains></datalist>
-                <span class="cb-field-status" data-keitaro-domain-note></span>
-              </div>
-              <div class="cb-landings-actions">
-                <button type="button" class="cb-field-save-btn" data-keitaro-go>Create tracking link</button>
-                <span class="cb-field-status" data-keitaro-msg></span>
-              </div>
-              <div class="cb-lqa-result" data-keitaro-result></div>
+          </div>
+          {# ACL-3177: Keitaro offers + campaign from a ready LP duplication request's landings or from typed URLs #}
+          <div class="cb-lqa" data-keitaro hidden>
+            <div class="cb-lqa-field">
+              <label>Landing URLs (one per line, up to 10)</label>
+              <textarea class="cb-input" rows="3" data-keitaro-urls placeholder="https://…"
+                        spellcheck="false"></textarea>
+              <span class="cb-field-status" data-keitaro-source></span>
+              <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-use hidden></button>
             </div>
+            <div class="cb-lqa-field">
+              <label>Asset (as named in JCloud)</label>
+              <input type="text" class="cb-input cb-input-url" data-keitaro-brand placeholder="Asset name">
+            </div>
+            <div class="cb-lqa-field">
+              <label>Campaign Manager</label>
+              <select class="cb-input" data-keitaro-manager><option value="">Choose…</option></select>
+            </div>
+            <div class="cb-lqa-field">
+              <label>Tracking domain</label>
+              {# ACL-3111 [Q8-A]: typed, pasted or picked; the script gives each block its own datalist id #}
+              <input type="text" class="cb-input cb-input-url" data-keitaro-domain placeholder="Type or choose…"
+                     autocomplete="off" spellcheck="false">
+              <datalist data-keitaro-domains></datalist>
+              <span class="cb-field-status" data-keitaro-domain-note></span>
+            </div>
+            <div class="cb-landings-actions">
+              <button type="button" class="cb-field-save-btn" data-keitaro-go>Create tracking link</button>
+              <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-new hidden>Create a new link</button>
+              <button type="button" class="cb-field-save-btn cb-landing-secondary" data-keitaro-close>Close</button>
+              <span class="cb-field-status" data-keitaro-msg></span>
+            </div>
+            <div class="cb-lqa-result" data-keitaro-result></div>
           </div>
           <div data-landings-search hidden>
             <div class="cb-landing-search-row">
@@ -6310,7 +6374,7 @@ function dashRefreshUpdateCheck() {
   }
 
   var h = '<div class="goals-panel">';
-  /* Имя — того, чьи цели на экране. Было вписано «Evgeni» у всех (ACL-1452).
+  /* Имя — того, чьи цели на экране. Раньше было вписано одно имя у всех (ACL-1452).
      Экранировано для HTML до того, как стать строкой JS: имя приходит из
      настроек, а не из кода (урок S01). */
   var GOALS_WHO = {{ (gv.cm or '') | e | tojson }};
@@ -6413,7 +6477,7 @@ function dashRefreshUpdateCheck() {
       return '<div class="gcs-ftd-bar-wrap"><div class="gcs-ftd-bar-fill" style="transform:scaleX(' + (pct / 100).toFixed(3) + ');background:' + pctColor(pct) + '"></div></div>';
     }
     slot.innerHTML = '<div class="goals-country-section">'
-      + '<div class="goals-country-section-title">Evgeni — My Goals</div>'
+      + '<div class="goals-country-section-title">' + (GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'My Goals</div>'
       + '<div class="goals-country-metrics">'
       + metricBox('FTDs', '<span style="color:' + ftdClr + '">' + a.dep + (g && g.ftd ? ' / ' + g.ftd : '') + '</span>', g && g.ftd ? g.ftd + ' total' : null, ftdPct !== null ? ftdPct >= 80 : null, g && g.ftd ? ftdBar(a.dep, g.ftd) + '<div class="gcs-metric-pct" style="color:' + ftdClr + '">' + (ftdPct||0) + '%</div>' : '')
       + metricBox('CPA', fmtCpa(a.spend, a.dep), g ? '≤$' + g.cpa : null, cpaOk, null)
@@ -6465,6 +6529,7 @@ function dashRefreshUpdateCheck() {
     <div class="cbd-head">
       <span class="cbd-title">Builder</span>
       <span class="cbd-sub" id="cbd-sub"></span>
+      <button type="button" class="head-btn quiet" data-dashboard-performance aria-controls="dashboard-performance" aria-expanded="false" hidden>Performance</button>
       <button type="button" class="cbd-close" id="cbd-close"
               title="Close the builder" aria-label="Close the builder">×</button>
     </div>
@@ -6607,6 +6672,11 @@ window.cbSrv = (function () {
 
   function reconcile(name, doc) {
     var reg = regs[name];
+    // Archive revisions are independent of content timestamps. A client with
+    // a future clock can have the same saved_at before and after an archive.
+    if (name === 'keep' && doc && doc.data && doc.data.lifecycle) {
+      reg.apply(doc); afterApply(name, doc); return;
+    }
     var at = stamp(name);
     if (!at) {                       // черновик до ACL-1681: возраст — по содержимому
       var legacy = reg.legacyAt();
@@ -6673,6 +6743,17 @@ window.cbSrv = (function () {
       });
     },
     ready: function () { return ready; },
+    commit: function (name) {
+      if (!ready || !regs[name]) return Promise.reject(new Error('Wait for the draft server connection, then try again.'));
+      if (timers[name]) { clearTimeout(timers[name]); timers[name] = null; }
+      return post(name, true).then(function () {
+        if (dirty[name]) throw new Error('The draft could not be confirmed. Save it before changing the archive.');
+      });
+    },
+    apply: function (name, doc) {
+      if (!regs[name] || !doc) return;
+      regs[name].apply(doc); afterApply(name, doc);
+    },
     stamp: stamp
   };
 })();
@@ -7047,7 +7128,15 @@ window.cbKeep = (function () {
         if (typeof t === 'number' && isFinite(t)) removed[k] = t;
       });
     }
-    return { v: VERSION, forms: fresh, removed: removed };
+    var lifecycle = {};
+    Object.keys(parsed.lifecycle || {}).forEach(function (key) {
+      var item = parsed.lifecycle[key];
+      if (item && Number.isInteger(item.revision) && item.revision > 0 && ['active', 'archived'].indexOf(item.state) !== -1)
+        lifecycle[key] = { state: item.state, revision: item.revision };
+    });
+    var valid = { v: VERSION, forms: fresh, removed: removed };
+    if (Object.keys(lifecycle).length) valid.lifecycle = lifecycle;
+    return valid;
   }
 
   function write() {
@@ -7149,6 +7238,10 @@ window.cbKeep = (function () {
   }
 
   function writeSlot(slot, data) {
+    if (window.cbEditors && window.cbEditors.compact(slot)) {
+      window.cbEditors.mount(slot);
+      window.cbEditors.schedule();
+    }
     /* id кампании едет вместе с карточкой; в старом черновике его нет — появится при первом сохранении */
     if (typeof data.id === 'string' && data.id) slot.dataset.cbdId = data.id;
     /* ACL-1768: сначала наборы - поля и принадлежность объявлений ложатся по готовым разделам.
@@ -7237,6 +7330,7 @@ window.cbKeep = (function () {
       });
     }
     slot._cbdPick = data.picked === true;
+    if (window.cbEditors) window.cbEditors.restoreArchived(slot);
     /* ACL-3080: режим Type и строки после раскладки (и после ленивой сборки билдера). Text name
        автоматический, если пуст или совпадает с тем, что дали бы тексты. */
     slot.querySelectorAll('.cb-ad-row').forEach(function (row) {
@@ -7256,6 +7350,44 @@ window.cbKeep = (function () {
 
   function forms() {
     return Array.prototype.slice.call(document.querySelectorAll('form.open-account-form'));
+  }
+
+  /* Publication snapshots own identities, never editor elements. A campaign can
+     acquire a new editor while its request is being prepared (ACL-3314). */
+  function reference(slot) {
+    var form = slot && slot.closest('form.open-account-form');
+    return form ? { key: stamp(form), id: slotId(slot) } : null;
+  }
+
+  function rememberSent(ref, name) {
+    if (!ref || !ref.key || !ref.id || !name) return;
+    var form = forms().find(function (f) { return stamp(f) === ref.key; });
+    if (form && typeof cbReserveSent === 'function') cbReserveSent(form, name);
+    if (typeof (state.removed || {})[ref.key + '#' + ref.id] === 'number') return;
+    var slot = form && Array.from(form.querySelectorAll('.cb-slot')).find(function (s) {
+      return s.dataset.cbdId === ref.id;
+    });
+    var el = slot && slot.querySelector('.cb-sent-as');
+    if (el) {
+      if (el.value !== name) {
+        el.value = name;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    // An unmounted campaign still owns its receipt; deleted campaigns do not.
+    var entry = state.forms[ref.key];
+    var record = entry && entry.campaigns.find(function (c) { return c.id === ref.id; });
+    if (!record || record.fields.sent_as === name) return;
+    var now = Math.max(Date.now(), (record.touched || 0) + 1);
+    var updated = Object.assign({}, record, {
+      fields: Object.assign({}, record.fields, { sent_as: name }), touched: now
+    });
+    state.forms[ref.key] = Object.assign({}, entry, {
+      touched: Math.max(entry.touched || 0, now),
+      campaigns: entry.campaigns.map(function (c) { return c === record ? updated : c; })
+    });
+    write();
   }
 
   /* Запись формы без того, что человек сам убрал: кампании с надгробием
@@ -7289,7 +7421,7 @@ window.cbKeep = (function () {
 
   function has0(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function noTouched(c) { var d = Object.assign({}, c); delete d.touched; return d; }
-  function save() {
+  function save(changedForms) {
     if (restoring) return;          // раскладываем своё же — записывать нечего
     var now = Date.now();
     /* ACL-2669: начинаем с копии прежнего — формы, которых нет на странице, и
@@ -7302,6 +7434,7 @@ window.cbKeep = (function () {
       if (kept) next[k] = kept;
     });
     forms().forEach(function (form) {
+      if (changedForms && !changedForms.has(form)) return;
       var key = stamp(form);
       if (!key) return;
       var slots = form.querySelectorAll('.cb-slot');
@@ -7324,10 +7457,16 @@ window.cbKeep = (function () {
         else c.touched = now;
         if (c.touched > top) top = c.touched;
       });
+      var present = new Set(campaigns.map(function (c) { return c.id; }));
+      if (next[key]) next[key].campaigns.forEach(function (c) {
+        if (isArchived(key, c.id) && !present.has(c.id)) campaigns.push(c);
+      });
       var trackChanged = !old || old.tracking !== tracking;
       next[key] = { touched: trackChanged ? now : Math.max(top, old.touched || 0), campaigns: campaigns, tracking: tracking };
     });
+    var lifecycle = state.lifecycle;
     state = { v: VERSION, forms: next, removed: removed };
+    if (lifecycle) state.lifecycle = lifecycle;
     write();
   }
 
@@ -7347,6 +7486,46 @@ window.cbKeep = (function () {
     /* R11: надгробие формы целиком не пишем — оно стирало кампании, которых человек
        не видел; форма без кампаний и так уходит из слияния и из save() */
     saveSoon();
+  }
+
+  function isArchived(key, id, source) {
+    var item = ((source || state).lifecycle || {})[key + '#' + id];
+    return !!item && item.state === 'archived';
+  }
+  function archived() {
+    var out = [];
+    Object.keys(state.forms).forEach(function (key) {
+      state.forms[key].campaigns.forEach(function (c) {
+        if (isArchived(key, c.id)) out.push({ key: key, id: c.id, name: c.fields.name || c.fields.name_override || 'Untitled campaign' });
+      });
+    });
+    return out;
+  }
+  function transition(refs, target) {
+    function unfinishedForm() {
+      return target === 'archived' && refs.some(function (ref) {
+        var slot = window.cbKeep.resolve(ref);
+        return slot && Array.from(slot.querySelectorAll('.cb-form-create')).some(function (p) {
+          return !p.hidden || (p._cover && p._cover.pending());
+        });
+      });
+    }
+    var unfinished = 'Finish or cancel the unfinished Instant Form before archiving this campaign.';
+    if (unfinishedForm()) return Promise.reject(new Error(unfinished));
+    save();
+    return window.cbSrv.commit('keep').then(function () {
+      if (unfinishedForm()) throw new Error(unfinished);
+      var campaigns = refs.map(function (ref) {
+        var life = (state.lifecycle || {})[ref.key + '#' + ref.id];
+        return { key: ref.key, id: ref.id, revision: life ? life.revision : 0 };
+      });
+      return fetch('/api/builder-lifecycle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', campaigns: campaigns, state: target }) });
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || !j.ok || !j.doc) throw new Error((j && j.error) || 'Could not change archive state. Try again.');
+      window.cbSrv.apply('keep', j.doc);
+      if (window.cbTree) window.cbTree.paint();
+    });
   }
 
   /* Слияние двух документов `keep` (ACL-2669). То же правило, что у
@@ -7547,6 +7726,15 @@ window.cbKeep = (function () {
     });
     /* R21: надгробия не истекают никогда (любой срок воскрешает кампанию из копии вне слияния) */
     var merged = Object.assign({}, incoming);
+    var lifecycle = {};
+    [current.lifecycle, incoming.lifecycle].forEach(function (items) {
+      Object.keys(items || {}).forEach(function (key) {
+        var item = items[key];
+        if (item && Number.isInteger(item.revision) && item.revision > 0
+            && (!lifecycle[key] || item.revision >= lifecycle[key].revision)) lifecycle[key] = item;
+      });
+    });
+    if (Object.keys(lifecycle).length) merged.lifecycle = lifecycle;
     if ('forms' in current || 'forms' in incoming || Object.keys(forms).length) merged.forms = forms;
     if (Object.keys(removed).length) merged.removed = removed;
     var vs = [current.v, incoming.v].filter(numeric);
@@ -7571,8 +7759,10 @@ window.cbKeep = (function () {
         var link = form.querySelector('[name="tracking_link"]');
         if (link && typeof entry.tracking === 'string') link.value = entry.tracking;
         var already = form.querySelectorAll('.cb-slot').length;
+        var activeIndex = 0;
         entry.campaigns.forEach(function (data, i) {
-          if (i < already) return;
+          if (isArchived(key, data.id)) return;
+          if (activeIndex++ < already) return;
           window.cbAddSlot(form);
           var slots = form.querySelectorAll('.cb-slot');
           /* Старая запись без id: id по номеру карточки, одинаковый во всех вкладках.
@@ -7601,7 +7791,7 @@ window.cbKeep = (function () {
     var out = {};
     Object.keys(state.forms || {}).forEach(function (k) {
       var e = state.forms[k];
-      if (e && Array.isArray(e.campaigns) && e.campaigns.length) out[k.split('|')[0]] = true;
+      if (e && Array.isArray(e.campaigns) && e.campaigns.some(function (c) { return !isArchived(k, c.id); })) out[k.split('|')[0]] = true;
     });
     return Object.keys(out);
   }
@@ -7636,18 +7826,40 @@ window.cbKeep = (function () {
 
   window.addEventListener('pagehide', function () { save(); if (window.cbSrv) window.cbSrv.flush(); });
   var timer = null;
-  function saveSoon() {
+  var viewDepth = 0, structureObservers = [];
+  function withViewChange(fn) {
+    // Mount/park is a presentation change, not a newer user draft. Drain real
+    // edits first, then discard only observer records generated by this view swap.
+    if (!viewDepth) structureObservers.forEach(function (o) { o.handle(o.observer.takeRecords()); });
+    viewDepth++;
+    try { return fn(); }
+    finally { structureObservers.forEach(function (o) { o.observer.takeRecords(); }); viewDepth--; }
+  }
+  var dirtyForms = new Set();
+  var saveAllPending = false;
+  function saveSoon(form) {
+    if (form && form.matches && form.matches('form.open-account-form')) dirtyForms.add(form);
+    else saveAllPending = true;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () { timer = null; save(); }, 400);
+    timer = setTimeout(function () {
+      timer = null;
+      var changed = saveAllPending ? null : dirtyForms;
+      dirtyForms = new Set(); saveAllPending = false;
+      save(changed);
+    }, 400);
   }
 
   /* Слушаем ввод на документе, а не на каждой форме: формы приезжают и
      уезжают — одна из них прямо сейчас гостит в ящике. */
   document.addEventListener('input', function (e) {
-    if (e.target.closest && e.target.closest('form.open-account-form')) saveSoon();
+    if (viewDepth) return;
+    var form = e.target.closest && e.target.closest('form.open-account-form');
+    if (form) saveSoon(form);
   });
   document.addEventListener('change', function (e) {
-    if (e.target.closest && e.target.closest('form.open-account-form')) saveSoon();
+    if (viewDepth) return;
+    var form = e.target.closest && e.target.closest('form.open-account-form');
+    if (form) saveSoon(form);
   });
 
   /* Ввод — не единственный способ изменить форму. Кампанию добавляют,
@@ -7656,12 +7868,14 @@ window.cbKeep = (function () {
      перезагрузку. Поэтому следим и за самими формами. */
   function watchStructure() {
     if (!window.MutationObserver) return;
-    var mo = new MutationObserver(function (records) {
-      var structural = records.some(function (r) {
-        return r.type === 'childList' && Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some(function(n) { return n.classList && (n.classList.contains('cb-slot') || n.classList.contains('cb-ad-row')); });
+    function handle(records) {
+      records.forEach(function (r) {
+        var structural = r.type === 'childList' && Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some(function(n) { return n.classList && (n.classList.contains('cb-slot') || n.classList.contains('cb-ad-row')); });
+        if (structural) saveSoon(r.target.closest && r.target.closest('form.open-account-form'));
       });
-      if (structural) saveSoon();
-    });
+    }
+    var mo = new MutationObserver(handle);
+    structureObservers.push({observer: mo, handle: handle});
     forms().forEach(function (form) {
       if (form._cbdKeepWatched) return;
       form._cbdKeepWatched = true;
@@ -7714,7 +7928,7 @@ window.cbKeep = (function () {
           });
         });
         var active = document.activeElement;
-        var changed = false;
+        var changed = canon(state.lifecycle || {}) !== canon(merged.lifecycle || {});
         restoring = true;
         try {
           forms().forEach(function (form) {
@@ -7731,6 +7945,13 @@ window.cbKeep = (function () {
               entry.campaigns.forEach(function (c) {
                 wanted[c.id] = true;
                 var slot = byId[c.id];
+                if (isArchived(key, c.id, merged)) {
+                  if (slot) {
+                    if (window.cbEditors) window.cbEditors.rememberArchived(slot);
+                    window.cbRemoveSlot(slot); changed = true;
+                  }
+                  return;
+                }
                 if (!slot) {
                   window.cbAddSlot(form);
                   var all = form.querySelectorAll('.cb-slot');
@@ -7782,6 +8003,16 @@ window.cbKeep = (function () {
     watch: watchStructure,
     readSlot: readSlot,
     writeSlot: writeSlot,
+    withViewChange: withViewChange,
+    reference: reference,
+    resolve: function (ref) {
+      if (!ref) return null;
+      var form = forms().find(function (f) { return stamp(f) === ref.key; });
+      return form ? Array.from(form.querySelectorAll('.cb-slot')).find(function (s) { return s.dataset.cbdId === ref.id; }) || null : null;
+    },
+    rememberSent: rememberSent,
+    archived: archived,
+    transition: transition,
     /* ACL-3150: карточки раскладываются из черновика - поля приходят по одному, это не правка. */
     isRestoring: function () { return restoring; },
     all: function () { return state.forms; },
@@ -8402,6 +8633,9 @@ window.cbPreflight = (function () {
               os: inp.os, device: inp.device, os_min: inp.os_min, start_time: inp.start_time, ads: inp.ads }];
   }
   function destOf(st) { return s(st.destination) === 'instant_form' ? 'instant_form' : 'website'; }
+  /* ACL-3047: зеркало preflight_rules._vertical_used - при Advantage+ или ручных площадках одной группы лишний
+     файл пары снимается (creator._drop_unused_pair_file), объявление однофайловое. */
+  function verticalUsed(a, st) { return !!s(a.vertical_file) && !st.placement_auto && !st.placement_one_group; }
   function campaignDests(inp) {
     var d = {};
     auditSets(inp).forEach(function (st) { d[destOf(st)] = true; });
@@ -8455,6 +8689,31 @@ window.cbPreflight = (function () {
       if ((!onlyDest || destOf(x.st) === onlyDest) && bad(x.ad, x.st)) ads.push(x.n);
     });
     return v(rule, ads.length ? (status || 'error') : 'ok', ads.length ? 'Ad ' + ads.join(', ') : '', ads);
+  }
+
+  /* ACL-3123: строки текста, которые уходят в Meta; вход без списка - body/headline. Зеркало `_lines`. */
+  function textLines(a, many, one) {
+    var vals = a[many];
+    return Array.isArray(vals) && vals.length ? vals.map(s) : [s(a[one])];
+  }
+
+  /* ACL-3123: как perAd, но называет длинные строки: «Ad 1: primary text 2, 4; Ad 2».
+     Только строка 1 - прежний detail («Ad 1, 2»). Зеркало `_per_ad_lines`. */
+  function perAdLines(rule, inp, linesOf, limit, noun, status) {
+    var bad = [];
+    numbered(inp).forEach(function (x) {
+      var long = [];
+      /* Символы, а не единицы UTF-16 (эмодзи = 1), как len() в Python. */
+      (linesOf(x.ad, x.st) || []).forEach(function (line, i) { if (Array.from(line).length > limit) long.push(i + 1); });
+      if (long.length) bad.push({ n: x.n, long: long });
+    });
+    if (!bad.length) return v(rule, 'ok', '', []);
+    var ads = bad.map(function (b) { return b.n; });
+    var lineOne = function (b) { return b.long.length === 1 && b.long[0] === 1; };
+    if (bad.every(lineOne)) return v(rule, status || 'warning', 'Ad ' + ads.join(', '), ads);
+    return v(rule, status || 'warning', bad.map(function (b) {
+      return lineOne(b) ? 'Ad ' + b.n : 'Ad ' + b.n + ': ' + noun + ' ' + b.long.join(', ');
+    }).join('; '), ads);
   }
 
   /* Правило уровня набора: check(набор) -> код ошибки или ''. */
@@ -8601,9 +8860,10 @@ window.cbPreflight = (function () {
       }));
       else if (id === 'primary_text') out.push(perAd(id, inp, function (a) { return !s(a.body); }, 'warning'));
       else if (id === 'headline') out.push(perAd(id, inp, function (a) { return !a.shared_headline && !s(a.headline); }, 'warning'));
-      else if (id === 'headline_len') out.push(perAd(id, inp, function (a) { return !a.shared_headline && s(a.headline).length > C.max_headline; }, 'warning'));
+      else if (id === 'headline_len') out.push(perAdLines(id, inp, function (a) { return a.shared_headline ? [] : textLines(a, 'headlines', 'headline'); }, C.max_headline, 'headline'));
       else if (id === 'feed_texts') {
-        /* Зеркало preflight_rules._feed_texts_verdict. ACL-2584: Instant Form без заголовка с несколькими текстами и
+        /* Зеркало preflight_rules._feed_texts_verdict. ACL-3047: только вертикальный файл, который реально уходит
+           (verticalUsed: не Advantage+ и не ручные площадки одной группы). ACL-2584: Instant Form без заголовка с несколькими текстами и
            вертикальным файлом - предупреждение (уходит один пустой заголовок). ACL-3121: Website - никогда (уходит
            так же, один пустой заголовок с обеими метками, как у Ads Manager). */
         var ftBad = [];
@@ -8611,7 +8871,7 @@ window.cbPreflight = (function () {
           var a = x.ad;
           if (destOf(x.st) !== 'instant_form') return;
           var multi = ['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; });
-          if (!multi || !s(a.vertical_file)) return;
+          if (!multi || !verticalUsed(a, x.st)) return;
           if (s(a.headline) || distinct(a.headlines).length) return; // ACL-2474: основной текст не обязателен
           ftBad.push(x.n);
         });
@@ -8620,9 +8880,9 @@ window.cbPreflight = (function () {
       else if (id === 'texts_stories_first') out.push(perAd(id, inp, function (a, st) {
         /* ACL-3080 (Q4): зеркало preflight_rules._stories_first. */
         if (!['bodies', 'headlines', 'descriptions'].some(function (k) { return distinct(a[k]).length > 1; })) return false;
-        return !!s(a.vertical_file) || destOf(st) === 'instant_form' || (st.ads || []).length > 1;
+        return verticalUsed(a, st) || destOf(st) === 'instant_form' || (st.ads || []).length > 1;
       }, 'warning'));
-      else if (id === 'primary_len') out.push(perAd(id, inp, function (a) { return s(a.body).length > C.max_primary_visible; }, 'warning'));
+      else if (id === 'primary_len') out.push(perAdLines(id, inp, function (a) { return textLines(a, 'bodies', 'body'); }, C.max_primary_visible, 'primary text'));
       else if (id === 'cta_allowed') {
         var objective = s(inp.objective).toLowerCase() || C.default_objective;
         out.push(perAd(id, inp, function (a, st) {
@@ -9107,6 +9367,8 @@ window.cbLifetime = (function () {
     return grid;
   }
   function readGrid(slot) {
+    // An unmounted grid is a view, not an empty schedule.
+    if (!slot.querySelector('.cb-sg-cell')) return windowsToGrid(parseWindows(slot));
     var grid = emptyGrid();
     slot.querySelectorAll('.cb-sg-cell.is-on').forEach(function (c) { grid[+c.dataset.d][+c.dataset.h] = true; });
     return grid;
@@ -9377,7 +9639,7 @@ window.cbLifetime = (function () {
       + '<input type="checkbox" class="cb-sched-on" hidden tabindex="-1" aria-hidden="true">'
       + '<div class="cb-lt-note">Ads run only in the highlighted hours, on every day from the first to the last day. Click or drag to switch hours off.</div>'
       + rangeHtml()
-      + gridHtml()
+      + '<div class="cb-sg" data-lazy-grid hidden></div>'
       + '<div class="cb-lt-note cb-sg-uneven" data-lt-uneven role="status" hidden></div>'
       + '<input type="hidden" name="camp_' + idx + '_schedule" value="" disabled>'
       + '<input type="hidden" name="camp_' + idx + '_schedule_hand" value="" disabled>'
@@ -9464,8 +9726,23 @@ window.cbLifetime = (function () {
     setDisabled(sch, !(on && sch && sch.value));
     var hand = fld(slot, 'schedule_hand');
     setDisabled(hand, !(life && hand && hand.value === '1'));
+    var lazyGrid = q(slot, '.cb-sg[data-lazy-grid]');
+    if (life && lazyGrid) {
+      var gridTemplate = document.createElement('template');
+      gridTemplate.innerHTML = gridHtml();
+      lazyGrid.replaceWith(gridTemplate.content);
+    } else if (!life && !lazyGrid) {
+      var oldGrid = q(slot, '.cb-sg');
+      if (oldGrid) {
+        var placeholder = document.createElement('div');
+        placeholder.className = 'cb-sg';
+        placeholder.setAttribute('data-lazy-grid', '');
+        placeholder.hidden = true;
+        oldGrid.replaceWith(placeholder);
+      }
+    }
     setHidden(q(slot, '.cb-sg'), !life);
-    paintGrid(slot);
+    if (life) paintGrid(slot);
     paintDates(slot);
     if (life) refreshTodayStart(slot);
     var f = builderAccountFacts(accountOf(slot));
@@ -9763,6 +10040,37 @@ window.cbMetaCaps = (function () {
  * подключения. Страница знает, какие аккаунты к какой стране привязаны,
  * — её и спрашиваем.
  */
+/* ACL-3178: «hidden in builder» на сервере — отдельно от дерева: дерево само на сервер не ходит
+   (test_the_builder_tree), оно зовёт этот модуль, как amapSend для «+ Country». */
+window.cbBuilderHidden = (function () {
+  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
+  function within(url, opts, ms) {
+    var ctl = ms && typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+    return fetch(url, Object.assign({}, opts || {}, ctl ? { signal: ctl.signal } : {})).then(function (r) {
+      clearTimeout(timer);
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
+        return d;
+      });
+    }, function (err) {
+      clearTimeout(timer);
+      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
+    });
+  }
+  return {
+    list: function (country) {
+      return within('/api/builder-hidden?country=' + encodeURIComponent(country));
+    },
+    send: function (action, country, accounts, ms) {
+      return within('/api/builder-hidden', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: action, country: country, accounts: accounts })
+      }, ms);
+    }
+  };
+})();
+
 window.cbTree = (function () {
   var OPEN_KEY = 'acl.builder.open-campaign';
 
@@ -9856,7 +10164,14 @@ window.cbTree = (function () {
     return out;
   }
 
+  var treeRead = null;
+  function withTreeRead(fn) {
+    if (treeRead) return fn();
+    treeRead = realTree();
+    try { return fn(); } finally { treeRead = null; }
+  }
   function realTree() {
+    if (treeRead) return treeRead;
     var out = [], byCountry = Object.create(null);
     document.querySelectorAll('.view-panel[data-country]').forEach(function (panel) {
       var id = panel.dataset.country;
@@ -10067,6 +10382,8 @@ window.cbTree = (function () {
      перерисовка сняла бы фокус с чекбокса, по которому ходят Tab/Space. */
   function refreshTicks() {
     var t = ticks();
+    var archive = foot.querySelector('[data-act="archive-selected"]');
+    if (archive) { archive.disabled = archivePending || !t.on.length; archive.textContent = 'Archive selected (' + t.on.length + ')'; }
     body.querySelectorAll('.cbd-camp[data-camp]').forEach(function (card) {
       var hit = t.where[card.dataset.camp];
       var input = card.querySelector('.cbd-tick-box');
@@ -10093,6 +10410,7 @@ window.cbTree = (function () {
     if (planBtn) { planBtn.textContent = planLabel(t); planBtn.disabled = !!window.CB_PLAN_STARTED; }
     refreshAccountStates();
     refreshAudit();
+    refreshRemove();
   }
 
   /* Значок аккаунта (идёт ли сборка, настроен ли) обновляется на месте, как и
@@ -10146,6 +10464,425 @@ window.cbTree = (function () {
     out.all = t.every;
     return out;
   }
+
+  /* ── ACL-3178: «Remove selected (N)» — убрать отмеченное из билдера ─────
+     Те же галочки, что у публикации: отмеченные карточки уходят из билдера
+     тем же путём, что «×» (cbRemoveSlot → надгробие cbKeep), а аккаунт,
+     отмеченный целиком, по второму вопросу уходит из билдера этой страны
+     (список «hidden in builder» на сервере: книга статистики иначе вернула бы
+     его). Meta, карта аккаунтов и вкладка Accounts не трогаются никогда.
+     Карточки аккаунта, который сейчас собирается, пропускаются с причиной.
+     Undo 10 с возвращает карточки под НОВЫМ id: старый id лежит надгробием. */
+  var REMOVE_UNDO_MS = 10000, HIDE_WAIT_MS = 15000;
+  var SKIP_BUSY = 'being built now — wait for the run or press Stop';
+  var removing = false, removeEntry = null, removeToastEl = null, removeToastTimer = 0;
+  var hiddenState = { country: '', name: '', accounts: [] }, hiddenSeq = 0;
+
+  /* Аккаунт отмечен целиком: все его кампании отмечены. Аккаунт без кампаний
+     в рейле не рисуется (см. paint), поэтому отметить его здесь нечем. */
+  function accPicked(a) {
+    return !!(a && a.campaigns.length && a.campaigns.every(function (c) { return picked(c.slot); }));
+  }
+
+  /* Настоящее имя страны (как в форме, `name=country`), а не cid рейла. */
+  function realCountryName(cid, form) {
+    var input = form && form.querySelector('input[name="country"]');
+    if (input && input.value) return input.value;
+    /* ACL-3178: блок билдера страны несёт её имя; панель workbench есть не всегда. */
+    var block = cid ? document.getElementById('manage-builder-' + cid) : null;
+    if (block && block.dataset.countryName) return block.dataset.countryName;
+    var panel = cid ? document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"][data-cw-country]') : null;
+    return panel ? (panel.dataset.cwCountry || '') : '';
+  }
+
+  function deletePlan(tree) {
+    var plan = { camps: [], accounts: [], skipped: [], published: 0 };
+    (tree || realTree()).forEach(function (g) {
+      g.accounts.forEach(function (a) {
+        var on = a.campaigns.filter(function (c) { return picked(c.slot); });
+        if (!on.length) return;
+        if (tickLocked(a)) {
+          on.forEach(function (c) { plan.skipped.push({ name: c.name || 'Untitled campaign', why: SKIP_BUSY }); });
+          return;
+        }
+        on.forEach(function (c) {
+          var dot = window.cbBuild && c.slot ? window.cbBuild.dot(c.slot, c.name) : null;
+          if (dot && dot.state === 'build-ok') plan.published += 1;
+          plan.camps.push({ id: c.id, slot: c.slot, form: a.form, account: a.account, name: c.name });
+        });
+        if (accPicked(a)) {
+          plan.accounts.push({ row: a.row, form: a.form, cid: g.country, account: a.account,
+                               country: realCountryName(g.country, a.form) });
+        }
+      });
+    });
+    return plan;
+  }
+
+  function removeLabel(n) { return 'Remove selected (' + n + ')'; }
+
+  function refreshRemove() {
+    var btn = foot.querySelector('.cbd-remove-selected');
+    if (btn) {
+      var plan = deletePlan();
+      var n = plan.camps.length;
+      btn.hidden = !n && !plan.skipped.length;
+      btn.textContent = removeLabel(n);
+      btn.disabled = removing || !n;
+      btn.title = !n && plan.skipped.length
+        ? 'The selected campaigns are ' + SKIP_BUSY
+        : 'Remove the selected campaigns from the builder. Nothing is changed in Meta.';
+    }
+    paintHidden();
+  }
+
+  function removeMsg(text) {
+    var msg = foot.querySelector('.cbd-remove-msg');
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+  }
+
+  function namesText(list) {
+    var names = list.map(function (c) { return c.name ? '“' + c.name + '”' : 'Untitled campaign'; });
+    var shown = names.slice(0, 8);
+    if (names.length > 8) shown.push('and ' + (names.length - 8) + ' more');
+    return shown.join('\n');
+  }
+
+  function removeSelected() {
+    if (removing) return;
+    var plan = deletePlan();
+    if (!plan.camps.length) {
+      if (plan.skipped.length) say('The selected campaigns are ' + SKIP_BUSY + '.');
+      return;
+    }
+    removing = true;
+    refreshRemove();
+    var n = plan.camps.length;
+    var bodyText = namesText(plan.camps);
+    if (plan.skipped.length) {
+      bodyText += '\n\nSkipped:\n' + plan.skipped.map(function (s) { return '“' + s.name + '” — ' + s.why; }).join('\n');
+    }
+    if (plan.published) {
+      bodyText += '\n\n' + plan.published + (plan.published === 1 ? ' campaign is' : ' campaigns are')
+        + ' already created in Meta: it stays there; edit it in Meta.';
+    }
+    bodyText += '\n\nNothing is changed in Meta.';
+    var withAccounts = false;
+    window.aclConfirm(bodyText, {
+      title: 'Remove ' + n + (n === 1 ? ' campaign' : ' campaigns') + ' from the builder?',
+      okLabel: 'Remove', danger: true
+    }).then(function (yes) {
+      if (!yes) return false;
+      if (!plan.accounts.length) return true;
+      var k = plan.accounts.length;
+      return window.aclConfirm(plan.accounts.map(function (a) { return a.account; }).join('\n')
+        + '\n\nStatistics, the account map and Meta are not changed. «show» under the builder brings '
+        + (k === 1 ? 'it' : 'them') + ' back.', {
+        title: 'Also remove ' + (k === 1 ? 'this account' : 'these ' + k + ' accounts') + ' from the builder?',
+        okLabel: 'Remove ' + (k === 1 ? 'account' : 'accounts'), cancelLabel: 'Campaigns only'
+      }).then(function (alsoAccounts) { withAccounts = !!alsoAccounts; return true; });
+    }).then(function (go) {
+      if (go) applyRemoval(plan, withAccounts);
+    }).catch(function (err) {
+      removeMsg('Could not remove the selected campaigns: ' + ((err && err.message) || err));
+    }).then(function () {
+      removing = false;
+      refreshRemove();
+    });
+  }
+
+  function applyRemoval(plan, withAccounts) {
+    /* За время вопросов дерево могли перерисовать и запустить сборку: берём только то,
+       что ещё на странице и не заперто сейчас. */
+    var camps = plan.camps.filter(function (c) {
+      return c.slot && c.slot.isConnected && c.form && !tickLocked({ form: c.form });
+    });
+    var accounts = withAccounts ? plan.accounts.filter(function (a) {
+      return a.row && a.row.isConnected && a.country && !tickLocked({ form: a.form });
+    }) : [];
+    if (!camps.length && !accounts.length) { say('Nothing was removed: the selection changed.'); return; }
+    var hiddenForms = accounts.map(function (a) { return a.form; });
+    var openHit = openId ? findCampaign(openId) : null;
+    if ((openHit && camps.some(function (c) { return c.slot === openHit.camp.slot; }))
+        || (BORROWED && hiddenForms.indexOf(BORROWED.form) !== -1)) closeCampaign();
+    /* targets — всё, что просили спрятать (Undo снимает их с сервера, даже если ответ
+       ещё не пришёл); accounts — строки, которые на самом деле сняты со страницы. */
+    var entry = { camps: [], accounts: [], targets: accounts.map(function (a) {
+      return { country: a.country, account: a.account };
+    }), hidePromise: Promise.resolve(true), used: false };
+    var failed = 0;
+    camps.forEach(function (c) {
+      var form = c.slot.closest('form') || c.form;
+      var where = { slot: c.slot, form: form, parent: c.slot.parentNode, next: c.slot.nextElementSibling,
+                    account: c.account };
+      try {
+        window.cbRemoveSlot(c.slot);
+      } catch (err) {
+        /* одна карточка не ушла — остальные уходят, и Undo знает ровно ушедшие */
+        if (window.console) console.error('ACL-3178: could not remove a campaign', err);
+        failed += 1;
+        if (c.slot.isConnected) return;
+      }
+      c.slot._cbdPick = false;
+      entry.camps.push(where);
+    });
+    removeMsg(failed ? failed + (failed === 1 ? ' campaign' : ' campaigns') + ' could not be removed.' : '');
+    keepTicks();
+    paint();
+    var nc = entry.camps.length, na = accounts.length;
+    var head = 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder';
+    removeToast(head, entry, { notes: na ? ['Hiding ' + na + (na === 1 ? ' account' : ' accounts') + '…'] : [] });
+    if (na) {
+      entry.hidePromise = hideAccounts(accounts, entry).then(function (ok) {
+        /* Тост говорит то, что сервер сделал, а не то, что просили. */
+        var done = entry.accounts.length;
+        setToastNotes(entry, done ? [done + (done === 1 ? ' account' : ' accounts') + ' removed from the builder.'] : [],
+                      ok ? [] : ['Could not hide ' + (na - done === 1 ? 'an account' : (na - done) + ' accounts')
+                                  + ' in the builder — see the message under the rail.']);
+        return ok;
+      });
+    }
+  }
+
+  /* Заметки текущего тоста этого удаления; таймер Undo не продлевается. */
+  function setToastNotes(entry, notes, warns) {
+    if (!removeToastEl || removeToastEl.hidden || removeEntry !== entry) return;
+    Array.prototype.forEach.call(removeToastEl.querySelectorAll('.cbm-toast-note'), function (n) { n.remove(); });
+    var btns = removeToastEl.querySelector('.cbm-toast-btns');
+    notes.concat(warns).forEach(function (text) {
+      var d = document.createElement('div');
+      d.className = 'cbm-toast-note';
+      d.textContent = text;
+      removeToastEl.insertBefore(d, btns);
+    });
+    removeToastEl.classList.toggle('cbm-warn', warns.length > 0);
+  }
+
+  /* Один запрос на страну. Ответ не пришёл или ошибка — аккаунт остаётся на месте,
+     причина видна внизу рейла; кампании уже убраны, публикация не задета. */
+  function hideAccounts(accounts, entry) {
+    var byCountry = {};
+    accounts.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
+    return Promise.all(Object.keys(byCountry).map(function (country) {
+      var list = byCountry[country];
+      return window.cbBuilderHidden.send('hide', country, list.map(function (a) { return a.account; }), HIDE_WAIT_MS)
+      .then(function () {
+        if (entry.used) return true;   /* Undo нажали раньше ответа: строки не снимаем */
+        list.forEach(function (a) {
+          entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
+                                country: a.country, account: a.account });
+          a.row.remove();
+        });
+        return true;
+      }, function (err) {
+        removeMsg('Could not hide the account in the builder: ' + ((err && err.message) || err)
+          + '. Its campaigns were removed; the account stays.');
+        return false;
+      });
+    })).then(function (all) {
+      paint();
+      loadHidden();
+      return all.every(Boolean);
+    });
+  }
+
+  function hideRemoveToast() {
+    clearTimeout(removeToastTimer);
+    if (removeToastEl) removeToastEl.hidden = true;
+  }
+
+  function removeToast(text, entry, o) {
+    o = o || {};
+    removeEntry = entry || null;
+    if (!removeToastEl) {
+      removeToastEl = document.createElement('div');
+      removeToastEl.className = 'amap-note-toast cbm-toast cbd-remove-toast';
+      removeToastEl.setAttribute('role', 'status');
+      document.body.appendChild(removeToastEl);
+    }
+    removeToastEl.textContent = '';
+    removeToastEl.hidden = false;
+    removeToastEl.classList.toggle('cbm-warn', !!o.warn);
+    var msg = document.createElement('span');
+    msg.className = 'cbm-toast-msg';
+    msg.textContent = text;
+    removeToastEl.appendChild(msg);
+    (o.notes || []).forEach(function (n) {
+      var d = document.createElement('div');
+      d.className = 'cbm-toast-note';
+      d.textContent = n;
+      removeToastEl.appendChild(d);
+    });
+    var row = document.createElement('div');
+    row.className = 'cbm-toast-btns';
+    if (entry) {
+      var u = document.createElement('button');
+      u.type = 'button'; u.className = 'cbm-undo'; u.textContent = 'Undo';
+      u.addEventListener('click', function () { undoRemoval(entry); });
+      row.appendChild(u);
+    }
+    var x = document.createElement('button');
+    x.type = 'button'; x.className = 'cbm-dismiss'; x.textContent = 'Dismiss';
+    x.addEventListener('click', hideRemoveToast);
+    row.appendChild(x);
+    removeToastEl.appendChild(row);
+    clearTimeout(removeToastTimer);
+    removeToastTimer = setTimeout(function () {
+      if (removeEntry === entry) removeEntry = null;   /* 10 с прошли — отмены больше нет */
+      hideRemoveToast();
+    }, o.warn ? 20000 : REMOVE_UNDO_MS);
+  }
+
+  function postUnhide(country, accounts) {
+    return window.cbBuilderHidden.send('unhide', country, accounts, HIDE_WAIT_MS);
+  }
+
+  function undoRemoval(entry) {
+    if (!entry || entry.used) return Promise.resolve(false);
+    if (removeEntry !== entry) {
+      removeToast('Undo is no longer available.', null, { warn: true });
+      return Promise.resolve(false);
+    }
+    /* Аккаунт стал собираться — ничего не возвращаем наполовину. */
+    var busy = entry.camps.some(function (c) { return c.form && tickLocked({ form: c.form }); });
+    if (busy) {
+      removeToast('Cannot undo: an account of these campaigns is being built now. Wait for the run or press Stop.',
+                  null, { warn: true });
+      removeEntry = null;
+      return Promise.resolve(false);
+    }
+    entry.used = true;
+    removeEntry = null;
+    hideRemoveToast();
+    /* Карточки — сразу: они от сервера не зависят. Аккаунты — после ответа на hide
+       (иначе unhide мог бы обогнать hide), но не дольше HIDE_WAIT_MS на каждый шаг. */
+    var notes = [], lost = [], forms = [];
+    entry.camps.forEach(function (c) {
+      if (!c.form || !c.form.isConnected) { lost.push(c); return; }
+      restoreCard(c, forms);
+    });
+    if (forms.length) settleForms(forms, entry, notes);
+    var back = entry.camps.length - lost.length;
+    var campText = 'Restored ' + back + (back === 1 ? ' campaign' : ' campaigns');
+    if (!entry.targets.length) {
+      if (lost.length) notes.push(lost.length + (lost.length === 1 ? ' campaign' : ' campaigns')
+        + ' could not be restored: the account was reloaded meanwhile.');
+      removeToast(campText, null, { warn: notes.length > 0, notes: notes });
+      return Promise.resolve(true);
+    }
+    removeToast(campText, null, { notes: ['Bringing the accounts back…'] });
+    var waitHide = Promise.race([
+      entry.hidePromise.then(function () { return null; }, function () { return null; }),
+      new Promise(function (res) { setTimeout(res, HIDE_WAIT_MS); })
+    ]);
+    return waitHide.then(function () {
+      var byCountry = {};
+      entry.targets.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
+      return Promise.all(Object.keys(byCountry).map(function (country) {
+        var names = byCountry[country].map(function (a) { return a.account; });
+        return postUnhide(country, names).then(function () { return names; }, function (err) {
+          if (window.console) console.warn('ACL-3178: unhide failed', err);
+          notes.push('Could not bring ' + names.join(', ') + ' back in the builder: ' + ((err && err.message) || err)
+            + ' — use «show» under the builder.');
+          return [];
+        });
+      }));
+    }).then(function (shownLists) {
+      var shown = [].concat.apply([], shownLists), stale = [];
+      entry.accounts.forEach(function (a) {
+        if (a.row.isConnected) return;
+        if (a.parent && a.parent.isConnected) {
+          a.parent.insertBefore(a.row, a.next && a.next.parentNode === a.parent ? a.next : null);
+        } else stale.push(a.account);
+      });
+      /* Карточки спрятанных аккаунтов возвращаются вместе со строкой. */
+      var late = [];
+      lost.forEach(function (c) {
+        if (c.form && c.form.isConnected) restoreCard(c, late); else notes.push('“' + (c.account || '') + '”: a campaign could not be restored — the account was reloaded meanwhile.');
+      });
+      if (late.length) settleForms(late, entry, notes);
+      if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
+      loadHidden();
+      var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
+      removeToast('Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
+        + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
+        null, { warn: notes.length > 0, notes: notes });
+      return true;
+    });
+  }
+
+  function restoreCard(c, forms) {
+    delete c.slot.dataset.cbdId;   /* новый id: старый лежит надгробием */
+    c.slot._cbdPick = false;
+    var parent = c.parent && c.form.contains(c.parent) ? c.parent : c.form;
+    parent.insertBefore(c.slot, c.next && c.next.parentNode === parent ? c.next : null);
+    if (forms.indexOf(c.form) === -1) forms.push(c.form);
+  }
+
+  function settleForms(forms, entry, notes) {
+    forms.forEach(function (form) {
+      var parts = window.cbMoveParts || {};
+      if (parts.renumber) parts.renumber(form);
+      if (window.cbUpdateCount) window.cbUpdateCount(form);
+      entry.camps.forEach(function (c) { if (c.form === form) slotId(c.slot); });
+    });
+    try {
+      if (window.cbKeep) window.cbKeep.save();
+    } catch (err) {
+      if (window.console) console.error('ACL-3178: restored campaigns were not saved', err);
+      notes.push('Restored here, but the drafts could not be saved: a reload may lose them.');
+    }
+    paint();
+  }
+
+  /* «Hidden in builder: N · show» для страны, выбранной внизу рейла. */
+  function hiddenCountry() {
+    var sel = foot.querySelector('.cbd-pick-country');
+    var cid = (sel && sel.value) || currentCountry();
+    return { cid: cid, name: realCountryName(cid, null) };
+  }
+
+  function loadHidden() {
+    var where = hiddenCountry();
+    var seq = ++hiddenSeq;
+    if (!where.name || !window.cbBuilderHidden) { hiddenState = { country: where.cid, name: '', accounts: [] }; paintHidden(); return Promise.resolve(); }
+    return window.cbBuilderHidden.list(where.name).then(function (d) {
+      if (seq !== hiddenSeq) return;
+      hiddenState = { country: where.cid, name: where.name, accounts: d.accounts || [] };
+      paintHidden();
+    }, function (err) {
+      /* счётчик не важнее билдера: без ответа его нет, но и чужой страны он не показывает */
+      if (window.console) console.warn('ACL-3178: hidden list unavailable', err);
+      if (seq !== hiddenSeq) return;
+      hiddenState = { country: where.cid, name: where.name, accounts: [] };
+      paintHidden();
+    });
+  }
+
+  function paintHidden() {
+    var note = foot.querySelector('.cbd-hidden-note');
+    if (!note) return;
+    var n = hiddenState.accounts.length;
+    note.hidden = !n;
+    var count = note.querySelector('.cbd-hidden-count');
+    if (count) count.textContent = 'Hidden in builder: ' + n;
+    note.title = n ? hiddenState.accounts.join(', ') : '';
+  }
+
+  function showHidden() {
+    if (!hiddenState.name || !hiddenState.accounts.length) return;
+    postUnhide(hiddenState.name, hiddenState.accounts).then(function () {
+      location.reload();
+    }, function (err) {
+      removeMsg('Could not bring the hidden accounts back: ' + ((err && err.message) || err));
+    });
+  }
+
+  window.cbdBulkRemove = { plan: deletePlan, undo: function () { return undoRemoval(removeEntry); },
+                           loadHidden: loadHidden };
+  setTimeout(loadHidden, 0);
 
   /* ── отрисовка ────────────────────────────────────────────────────── */
 
@@ -10521,6 +11258,11 @@ window.cbTree = (function () {
   }
   /* } ACL-2509 pick-after-connect */
 
+  var archivePending = false;
+  function archiveMessage(text) {
+    var el = foot.querySelector('.cbd-archive-message');
+    if (el) el.textContent = text;
+  }
   function paintFoot() {
     if (footBusy()) { footPending = true; refreshTicks(); return; }
     footPending = false;
@@ -10549,6 +11291,20 @@ window.cbTree = (function () {
             : '')
           + '<div class="cbd-queue" hidden></div>'
         : '')
+      /* ACL-3178: outside the publication block, so it is there whatever is selected; text comes from refreshRemove. */
+      + '<div class="cbd-remove"><button type="button" class="cbd-remove-selected" data-act="remove-selected" hidden></button>'
+      + '<span class="cbd-hidden-note" hidden><span class="cbd-hidden-count"></span> · '
+      + '<button type="button" data-act="hidden-show">show</button></span>'
+      + '<p class="cbd-remove-msg" role="status" hidden></p></div>'
+      + '<div class="cbd-archive"><button type="button" class="cbd-add" data-act="archive-selected"'
+      + (t.on.length ? '' : ' disabled') + '>Archive selected (' + t.on.length + ')</button>'
+      + '<details><summary>Archive (' + window.cbKeep.archived().length + ')</summary>'
+      + '<p class="hint">Archived campaigns stay saved and are excluded from checks and publication.</p>'
+      + window.cbKeep.archived().map(function (c) {
+        return '<div>' + aclEscHtml(c.key.split('|').pop() + ' · ' + c.name)
+          + ' <button type="button" data-act="archive-restore" data-key="' + aclEscHtml(c.key)
+          + '" data-id="' + aclEscHtml(c.id) + '">Restore</button></div>';
+      }).join('') + '</details><p class="cbd-archive-message" role="status"></p></div>'
       + '<div class="cbd-foot-add"><div class="cbd-pick">'
       + '<div class="cbd-pick-wrap"><img class="cflag" alt="" hidden>'
       + '<select class="cbd-pick-country" aria-label="Country">'
@@ -10819,6 +11575,14 @@ window.cbTree = (function () {
     return !main || !vert;
   }
   window.cbPlacementOneGroup = placementOneGroup;
+  /* ACL-3047: площадки Advantage+ (только mode === 'advantage_plus'; пусто - прежний полный ручной список, как
+     app.py и creator.placement_targeting(None)). Вертикальный файл пары тогда не уходит. */
+  function placementAuto(raw) {
+    var p;
+    try { p = raw ? JSON.parse(raw) : null; } catch (e) { return false; }
+    return !!p && p.mode === 'advantage_plus';
+  }
+  window.cbPlacementAuto = placementAuto;
 
   /* Вход аудита с карточки (то, что понимает evaluate_client / cbPreflight.evaluate).
      ACL-1768: поля уровня набора и объявления - по каждому набору (`ad_sets`). */
@@ -10886,7 +11650,9 @@ window.cbTree = (function () {
         /* ACL-3044: отключённое (disabled) скрытое поле старта Lifetime у Daily не в счёт. */
         start_time: val(sec, '[name$="_start_time"]:not([disabled])').trim(),
         /* ACL-3080: ручные площадки одной группы - у размеченной ленты не будет второго правила. */
-        placement_one_group: placementOneGroup(val(sec, 'input[name$="_placements"]'))
+        placement_one_group: placementOneGroup(val(sec, 'input[name$="_placements"]')),
+        /* ACL-3047: Advantage+ - вертикальный файл пары не уходит, основной идёт везде. */
+        placement_auto: placementAuto(val(sec, 'input[name$="_placements"]'))
       };
     });
     var out = {
@@ -10908,7 +11674,11 @@ window.cbTree = (function () {
   /* Строки карточки кампании: клиентские + серверные, что лежит на форме. */
   window.cbAuditInput = auditInput;
 
-  function auditLines(slot) {
+  // Display-only summaries. Submission always calls fresh auditLines without
+  // this map; global dependency/structure refreshes replace every summary.
+  var auditDisplay = new WeakMap();
+  function auditLines(slot, pass) {
+    if (pass && pass.has(slot)) return pass.get(slot);
     var form = slot.closest ? slot.closest('form') : null;
     var store = form && form._pfAudit, name = slotName(slot);
     var opts = { backend: pfApi() ? 'api' : 'rpa', server: null, stale: false };
@@ -10917,10 +11687,13 @@ window.cbTree = (function () {
     var base = window.cbPreflight.lines(auditInput(slot), opts);
     /* ACL-1443: сроки и расписание Lifetime (клиентская предпроверка). */
     var haveRules = window.cbPreflight.table().some(function (r) { return r.id === 'end_time_valid'; });
-    return window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
+    var result = window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
+    auditDisplay.set(slot, result);
+    if (pass) pass.set(slot, result);
+    return result;
   }
 
-  function auditCounts(slot) { return window.cbPreflight.count(auditLines(slot)); }
+  function auditCounts(slot, pass) { return window.cbPreflight.count(auditLines(slot, pass)); }
 
   var PF_SIGN = { error: '✗', warning: '!', ok: '✓', unknown: '?', busy: '…' };
   var PF_WORD = { error: 'error', warning: 'warning', ok: 'ok', unknown: 'not checked', busy: 'checking' };
@@ -11060,26 +11833,43 @@ window.cbTree = (function () {
   }
 
   /* Значок «errors: N» у кампании в дереве и состояние Publish. */
-  function refreshAudit() {
+  function refreshAudit(changedForm) {
+    return withTreeRead(function () { return refreshAuditRead(changedForm); });
+  }
+  function refreshAuditRead(changedForm) {
+    // A normal edit invalidates its account (including account-level inputs).
+    // Other accounts reuse display summaries only. Missing summaries fail closed;
+    // the full pre-submit gate never consumes this map.
+    var pass = new Map();
+    // One tree snapshot per refresh. Rebuilding it for every badge made typing
+    // quadratic in the number of campaigns (ACL-3314).
+    var byId = Object.create(null);
+    realTree().forEach(function (g) { g.accounts.forEach(function (a) {
+      a.campaigns.forEach(function (c) {
+        byId[c.id] = c;
+        if (changedForm && a.form !== changedForm) pass.set(c.slot, auditDisplay.get(c.slot) ||
+          [{rule:'display_not_checked',status:'error',label:'Refresh the campaign audit before publishing'}]);
+      });
+    }); });
     body.querySelectorAll('.cbd-camp[data-camp]').forEach(function (card) {
-      var hit = findCampaign(card.dataset.camp);
+      var hit = byId[card.dataset.camp];
       var el = card.querySelector('.cbd-pf-tree');
-      if (!hit || !el) return;
-      var n = auditCounts(hit.camp.slot);
+      if (!hit || !el || (changedForm && hit.slot.closest('form') !== changedForm)) return;
+      var n = auditCounts(hit.slot, pass);
       var text = n.error ? 'errors: ' + n.error : '';
       if (el.textContent !== text) el.textContent = text;
       el.hidden = !n.error;
       el.title = n.error ? 'Pre-flight audit: ' + n.error + ' error(s) block Publish' : '';
     });
-    applyGate();
+    applyGate(pass);
   }
 
   /* Что мешает Publish: кампании с ошибкой среди тех, что уйдут. */
-  function gateState() {
+  function gateState(pass) {
     var t = ticks();
     var target = t.some ? t.on : t.all, bad = [];
     target.forEach(function (slot) {
-      var ls = auditLines(slot);
+      var ls = auditLines(slot, pass);
       if (window.cbPreflight.blocks(ls)) {
         bad.push({ slot: slot, name: slotName(slot) || 'Untitled campaign',
                    labels: ls.filter(function (x) { return x.status === 'error'; }).map(function (x) { return x.label; }) });
@@ -11095,8 +11885,8 @@ window.cbTree = (function () {
     return { blocked: bad.length > 0, bad: bad, reason: reason };
   }
 
-  function applyGate() {
-    var g = gateState();
+  function applyGate(pass) {
+    var g = gateState(pass);
     window.CB_PF_GATE = g;
     var btn = foot.querySelector('.cbd-publish-all');
     var note = foot.querySelector('.cbd-gate-reason');
@@ -11120,7 +11910,7 @@ window.cbTree = (function () {
       var pb = BORROWED.form.querySelector('.cb-publish-btn');
       var open = openId ? findCampaign(openId) : null;
       if (pb && open) {
-        var mineBlocked = window.cbPreflight.blocks(auditLines(open.camp.slot));
+        var mineBlocked = window.cbPreflight.blocks(auditLines(open.camp.slot, pass));
         if (mineBlocked) { pb.disabled = true; pb.title = 'Pre-flight audit has errors: fix them first'; }
         else if (pb.title === 'Pre-flight audit has errors: fix them first') {
           pb.title = ''; pb.disabled = false;
@@ -11188,7 +11978,13 @@ window.cbTree = (function () {
     if (html !== lastAudit) { edAudit.innerHTML = html; lastAudit = html; }
   }
 
-  function paintEditor() {
+  function paintEditor(changedForm) {
+    return withTreeRead(function () { return paintEditorRead(changedForm); });
+  }
+  function paintEditorRead(changedForm) {
+    if (changedForm && (!BORROWED || BORROWED.form !== changedForm)) {
+      refreshAudit(changedForm); return;
+    }
     var found = (openId && BORROWED) ? findCampaign(openId) : null;
     if (!found) {
       if (host.parentNode === editor) editor.removeChild(host);
@@ -11198,6 +11994,7 @@ window.cbTree = (function () {
       paintAudit(null);
       useField = null;
       announceUse(null);
+      refreshAudit(changedForm);
       return;
     }
     edEmpty.hidden = true;
@@ -11207,7 +12004,7 @@ window.cbTree = (function () {
     var html = headHtml(found);
     if (html !== lastHead) { edHead.innerHTML = html; lastHead = html; }
     paintAudit(found);
-    refreshAudit();
+    refreshAudit(changedForm);
     paintUseMark(found);
   }
 
@@ -11565,6 +12362,7 @@ window.cbTree = (function () {
   function openCampaign(id) {
     var found = findCampaign(id);
     if (!found || !found.account.form) { rememberOpen(''); release(); paint(); return; }
+    if (window.cbEditors) window.cbEditors.select(found.camp.slot);
     rememberOpen(id);
     borrow(found.account.row, found.account.form, id);
     paint();
@@ -11578,6 +12376,7 @@ window.cbTree = (function () {
   }
 
   function closeCampaign() {
+    if (window.cbEditors) window.cbEditors.select(null);
     rememberOpen('');
     release();
     paint();
@@ -11726,6 +12525,21 @@ window.cbTree = (function () {
           window.cbRemoveSlot(still.camp.slot);
           paint();
         });
+    } else if (act === 'archive-selected' || act === 'archive-restore') {
+      var refs = act === 'archive-selected' ? ticks().on.map(window.cbKeep.reference)
+        : [{ key: hit.dataset.key, id: hit.dataset.id }];
+      if (!refs.length || archivePending) return;
+      archivePending = true;
+      hit.disabled = true;
+      archiveMessage('Saving…');
+      window.cbKeep.transition(refs, act === 'archive-selected' ? 'archived' : 'active')
+        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.'); },
+          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.'); })
+        .finally(function () { archivePending = false; hit.disabled = false; });
+    } else if (act === 'remove-selected') {
+      removeSelected();
+    } else if (act === 'hidden-show') {
+      showHidden();
     } else if (act === 'add-here') {
       var trustedHere = e.isTrusted;
       whenBuilt(hit.dataset.country, function () {
@@ -11785,7 +12599,7 @@ window.cbTree = (function () {
   });
 
   foot.addEventListener('change', function (e) {
-    if (e.target.classList.contains('cbd-pick-country')) paintAccounts();
+    if (e.target.classList.contains('cbd-pick-country')) { paintAccounts(); loadHidden(); }
   });
 
   /* ACL-2658: галочка аккаунта — отметить все его кампании (кроме собираемых сейчас) или снять
@@ -11825,7 +12639,7 @@ window.cbTree = (function () {
     var sel = foot.querySelector('.cbd-pick-country');
     if (!id || !sel) return;
     for (var i = 0; i < sel.options.length; i += 1) {
-      if (sel.options[i].value === id) { sel.value = id; paintAccounts(); return; }
+      if (sel.options[i].value === id) { sel.value = id; paintAccounts(); loadHidden(); return; }
     }
   });
 
@@ -11879,9 +12693,10 @@ window.cbTree = (function () {
   /* ACL-1819: набор текста DOM не мутирует (меняется value), а карточка pre-flight
      audit должна ответить на правку сразу. Только клиентские правила: сеть не трогаем. */
   var auditTimer = null;
-  function auditSoon() {
+  function auditSoon(e) {
     if (auditTimer) clearTimeout(auditTimer);
-    auditTimer = setTimeout(function () { auditTimer = null; if (openId) paintEditor(); }, 60);
+    var form = e.target.closest && e.target.closest('form.open-account-form');
+    auditTimer = setTimeout(function () { auditTimer = null; if (openId) paintEditor(form); }, 60);
   }
   host.addEventListener('input', auditSoon);
   host.addEventListener('change', auditSoon);
@@ -11911,7 +12726,7 @@ window.cbTree = (function () {
     }
     var metaEl = card.querySelector('.cbd-camp-meta');
     if (metaEl) metaEl.textContent = L.campMeta(c);
-    paintEditor();
+    paintEditor(c.slot.closest('form'));
     var ind = card.querySelector('.cbd-ind');
     if (ind) {
       var r = readiness(c);
@@ -12199,9 +13014,56 @@ window.cbMove = (function () {
     return hit ? 'This copy is published as “' + hit.to + '”' : 'One of them is published as “… copy N”';
   }
 
+  function adRevision(row) {
+    return JSON.stringify(editableValues(row));
+  }
+  function editableValues(root) {
+    return Array.from(root.querySelectorAll('input,select,textarea')).filter(function (el) {
+      var panel = el.closest('.cb-form-create');
+      return !panel || panel._cover || !panel.hidden;
+    }).map(function (el) {
+      return [(el.name || el.className).replace(/^camp_\d+_(?:ad_\d+_)?/, ''), el.value, !!el.checked,
+        el.files ? Array.from(el.files).map(function (f) { return [f.name, f.size, f.lastModified]; }) : null];
+    });
+  }
+  function campaignRevision(slot) {
+    var data = window.cbKeep.readSlot(slot);
+    return JSON.stringify([data.fields, data.shown, data.hints, Array.from(slot.querySelectorAll('.cb-form-create'))
+      .filter(function (p) { return p._cover || !p.hidden; }).map(editableValues)]);
+  }
+  function copyUndo(ref, adId, revision) {
+    function target() {
+      var slot = window.cbKeep.resolve(ref);
+      if (!slot || formBusy(slot.closest('form'))) return null;
+      if (adId) {
+        var row = Array.from(slot.querySelectorAll('.cb-ad-row')).find(function (r) { return r.dataset.cbAdId === adId; });
+        return row && adRevision(row) === revision ? row : null;
+      }
+      return campaignRevision(slot) === revision ? slot : null;
+    }
+    function undo() {
+      var node = target(); if (!node) return false;
+      if (adId) { var slot = node.closest('.cb-slot'); node.remove(); refreshSlotAds(slot); }
+      else window.cbRemoveSlot(node);
+      repaintTree();
+      return true;
+    }
+    undo.canUndo = function () { return !!target(); };
+    return undo;
+  }
+  function finalizeCampaignUndo(res) {
+    res.undo = copyUndo(window.cbKeep.reference(res.slot), '', campaignRevision(res.slot));
+  }
+  function batchCopyUndo(undos) {
+    return function () {
+      if (!undos.every(function (u) { return u.canUndo(); })) return false;
+      return undos.slice().reverse().every(function (u) { return u(); });
+    };
+  }
   function doAd(plan) {
     var row = plan.row, k = plan.k, destSlot = plan.destSlot;
     var srcSlot = row.closest('.cb-slot');
+    if (window.cbEditors) { window.cbEditors.mount(srcSlot); window.cbEditors.mount(destSlot); window.cbEditors.schedule(); }
     var afterSrc = srcSlot === destSlot && rowSetOf(row) === k ? row : null;
     var container = destSlot.querySelector('.cb-ad-rows');
     container.insertAdjacentHTML('beforeend', P.buildAdRowHTML(destSlot.dataset.idx, adCount(destSlot), k));
@@ -12211,14 +13073,11 @@ window.cbMove = (function () {
     insertRow(destSlot, newRow, k, afterSrc);
     if (pageDiffers(srcSlot, destSlot)) { var fi = formIdInput(newRow); if (fi) fi.value = ''; }
     refreshSlotAds(destSlot);
+    newRow.dataset.cbAdId = 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+    var undo = copyUndo(window.cbKeep.reference(destSlot), newRow.dataset.cbAdId, adRevision(newRow));
     return { label: 'copied 1 ad', slot: destSlot, notes: [],
       text: 'Copied 1 ad to “' + niceName(destSlot) + '” · Ad set ' + (k + 1),
-      undo: function () {
-        if (!newRow.isConnected || !destSlot.isConnected || formBusy(destSlot.closest('form'))) return false;
-        newRow.remove();
-        refreshSlotAds(destSlot);
-        return true;
-      } };
+      undo: undo };
   }
 
   function doCamp(plan) {
@@ -12230,17 +13089,10 @@ window.cbMove = (function () {
     if (!copy) return null;
     if (cross) $all(copy, 'input[name$="_form_id"]').forEach(function (h) { h.value = ''; });
     settleHidden(copy);
+    var undo = copyUndo(window.cbKeep.reference(copy), '', campaignRevision(copy));
     return { label: 'copied campaign', slot: copy, notes: notes,
       text: 'Copied campaign “' + niceName(copy) + '” to ' + acctLabel(destForm),
-      canUndo: function () { return copy.isConnected && !formBusy(destForm); },
-      undo: function () {
-        if (!copy.isConnected || formBusy(destForm)) return false;
-        copy.remove();
-        P.renumber(destForm); window.cbUpdateCount(destForm);
-        if (window.cbKeep) window.cbKeep.markRemoved(destForm, copy);   // отмена копии — решение человека
-        repaintTree();
-        return true;
-      } };
+      undo: undo };
   }
 
   /* Единственный вход: и мышь, и меню приходят сюда (они лишь собирают план). */
@@ -12267,6 +13119,7 @@ window.cbMove = (function () {
         + '”. ' + twinNumbered(res.slot) + '.');
       warn = !twinNumbered.last;
     }
+    if (plan.kind === 'camp') finalizeCampaignUndo(res);
     var entry = push({ label: res.label, undo: res.undo });
     toast(res.text, { entry: entry, notes: res.notes, warn: warn });
     repaintTree();
@@ -12766,15 +13619,9 @@ window.cbMove = (function () {
     if (skipped.length) warn = true;
     if (!done.length) { toast('Nothing was copied.', { warn: true, notes: notes }); return; }
     var names = done.map(function (d) { return d.r.label; }).join(', ');
+    done.forEach(function (d) { finalizeCampaignUndo(d.res); });
     var entry = push({ label: 'copied campaign to ' + done.length + (done.length === 1 ? ' account' : ' accounts'),
-      undo: function () {
-        /* Всё или ничего: пока хоть одну копию нельзя снять (форма занята, копии уже нет), не снимается ни одна,
-           запись остаётся в стеке, а человек видит «Can't undo». */
-        if (!done.every(function (d) { return d.res.canUndo(); })) return false;
-        var ok = true;
-        done.slice().reverse().forEach(function (d) { if (!d.res.undo()) ok = false; });
-        return ok;
-      } });
+      undo: batchCopyUndo(done.map(function (d) { return d.res.undo; })) });
     toast('Copied “' + niceName(slot) + '” to ' + names + '. Run Preview and Check plan there before creating.', { entry: entry, notes: notes, warn: warn });
     repaintTree();
   }
@@ -14242,6 +15089,8 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
         'Showing ' + rowsShown + ' ' + NAMES[st.filter] + ' account' + (rowsShown === 1 ? '' : 's') +
         ' in ' + countriesShown + ' countr' + (countriesShown === 1 ? 'y' : 'ies');
     }
+    /* ACL-3252: buyer groups open while a search or filter matches inside them (buyer_groups.js). */
+    if (window.aclBuyerGroups) window.aclBuyerGroups.afterApply(st);
     mountTrees();
     return { rows: rowsShown, countries: countriesShown };
   }
@@ -14288,27 +15137,34 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
     p.appendChild(dl);
     var why = d.why || (d.key === 'active' ? 'Spending in the selected period.' : '');
     p.appendChild(el('div', 'why', 'What happened: ' + (why || '—') + (d.read ? ' · read ' + d.read : '')));
-    /* ACL-2557/2560: действия аккаунта стопкой — Open profile (если есть профиль), Take out of <country>. Поведение — warm_sessions.js */
-    var wrap = el('span', 'aov-acts aov-open-wrap');
-    if (d.profile) {
-      var ob = el('button', 'aov-btn aov-open', 'Open profile');
-      ob.type = 'button'; ob.hidden = true; ob.setAttribute('data-aov-open', d.name);
-      wrap.appendChild(ob);
+    /* ACL-3252: a watched buyer's tile is read-only: Open only, no own-account actions (buyer_groups.js). */
+    var focusTo;
+    if (d.bgBuyer && window.aclBuyerGroups) {
+      focusTo = window.aclBuyerGroups.popActions(p, tile);
+    } else {
+      /* ACL-2557/2560: действия аккаунта стопкой — Open profile (если есть профиль), Take out of <country>. Поведение — warm_sessions.js */
+      var wrap = el('span', 'aov-acts aov-open-wrap');
+      if (d.profile) {
+        var ob = el('button', 'aov-btn aov-open', 'Open profile');
+        ob.type = 'button'; ob.hidden = true; ob.setAttribute('data-aov-open', d.name);
+        wrap.appendChild(ob);
+      }
+      var tb = el('button', 'aov-btn danger aov-takeout', 'Take out of ' + d.country);
+      tb.type = 'button'; tb.setAttribute('data-aov-takeout', d.name); tb.setAttribute('data-aov-ckey', d.ckey || d.country);
+      tb.setAttribute('data-aov-cname', d.country);
+      tb.title = 'Take this account out of ' + d.country + '. It stays in ACL and moves to Available accounts.';
+      wrap.appendChild(tb);
+      if (d.profile) {
+        var om = el('small', 'aov-open-msg'); om.setAttribute('role', 'status'); om.setAttribute('aria-live', 'polite');
+        wrap.appendChild(om);
+      }
+      p.appendChild(wrap);
+      if (d.profile && window.aclWarmHome) window.aclWarmHome.paint();
+      var go = el('button', 'aov-btn', 'Open in Manage →');
+      go.type = 'button'; go.setAttribute('data-aov-go', d.slug);
+      p.appendChild(go);
+      focusTo = go;
     }
-    var tb = el('button', 'aov-btn danger aov-takeout', 'Take out of ' + d.country);
-    tb.type = 'button'; tb.setAttribute('data-aov-takeout', d.name); tb.setAttribute('data-aov-ckey', d.ckey || d.country);
-    tb.setAttribute('data-aov-cname', d.country);
-    tb.title = 'Take this account out of ' + d.country + '. It stays in ACL and moves to Available accounts.';
-    wrap.appendChild(tb);
-    if (d.profile) {
-      var om = el('small', 'aov-open-msg'); om.setAttribute('role', 'status'); om.setAttribute('aria-live', 'polite');
-      wrap.appendChild(om);
-    }
-    p.appendChild(wrap);
-    if (d.profile && window.aclWarmHome) window.aclWarmHome.paint();
-    var go = el('button', 'aov-btn', 'Open in Manage →');
-    go.type = 'button'; go.setAttribute('data-aov-go', d.slug);
-    p.appendChild(go);
     p.hidden = false;
     tile.setAttribute('aria-expanded', 'true');
     st.popFor = tile;
@@ -14320,7 +15176,7 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
       if (top + h > window.innerHeight - 8) top = Math.max(8, rc.top - h - 6);
       p.style.left = left + 'px'; p.style.top = top + 'px';
     }
-    go.focus();
+    if (focusTo && !focusTo.disabled) focusTo.focus();
   }
 
   function goManage(slug) {
@@ -18587,8 +19443,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     });
   }
   // Имя остаётся в поле; рядом появляется надпись цветом ошибки темы.
-  function cbMarkMissingCreatives() {
-    document.querySelectorAll('.cb-ad-row').forEach(function(row) {
+  function cbMarkMissingCreatives(scope) {
+    (scope || document).querySelectorAll('.cb-ad-row').forEach(function(row) {
       var wrap = row.querySelector('.cb-creative-sel-wrap');
       if (!wrap) return;
       var missing = cbCreativeMissing(cbCreativeChosen(row));
@@ -18608,7 +19464,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   }
   // Строки с пропавшим файлом внутри scope (форма или карточка): [{slot, ad, file}].
   window.cbMissingCreatives = function(scope) {
-    cbMarkMissingCreatives();
+    cbMarkMissingCreatives(scope);
     var out = [];
     (scope || document).querySelectorAll('.cb-ad-row.cb-file-missing').forEach(function(row) {
       var slot = row.closest('.cb-slot');
@@ -18984,7 +19840,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   });
 
   function cbRenderPreviews(slot) {
-    cbMarkMissingCreatives();
+    cbMarkMissingCreatives(slot);
     var col = slot.querySelector('[data-preview-col]');
     if (!col) return;
     var cards = [];
@@ -19329,18 +20185,27 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
      номер не снимает; у своего имени key не меняется от параметров). Параметр поменяли - номер
      снимается, если новое имя ни с кем в форме не совпадает (иначе это снова двойник и номер нужен)
      и если под этим именем карточка ещё не уходила в Publish (ACL-3131: там её квитанция). Пока
-     черновик раскладывается, номер не трогается. JS-свойство `_cbNumKey` не сохраняется. */
+     черновик раскладывается, номер не трогается. JS-свойство `_cbNumKey` не сохраняется.
+     ACL-3200: пока черновик раскладывается, key только запоминается, без сверки. Последний вызов
+     идёт из writeSlot, когда все поля на месте, и оставляет key сохранённой копии. Раньше здесь
+     был null: после перезагрузки первая правка параметра сама становилась точкой отсчёта, и номер
+     не снимался, если до неё ничто не позвало cbUpdateName (гонка с синхронизацией черновиков). */
   function cbCopyNumberFollows(slot, form, key, own) {
     var cn = cbCopyN(slot);
     if (!cn) { slot._cbNumKey = null; return; }
-    if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = null; return; }
+    if (window.cbKeep && window.cbKeep.isRestoring && window.cbKeep.isRestoring()) { slot._cbNumKey = { n: cn, key: key }; return; }
     if (!slot._cbNumKey || slot._cbNumKey.n !== cn) { slot._cbNumKey = { n: cn, key: key }; return; }
-    if (slot._cbNumKey.key === key) return;
+    if (slot._cbNumKey.key === key || slot._cbNumKey.receipt) return;
     var sent = typeof cbSentAs === 'function' ? cbSentAs(slot) : String((slot.querySelector('.cb-sent-as') || {}).value || '').trim();
     if (sent) return;
     var now = String((slot.querySelector('.cb-name-hidden') || {}).value || '').trim();
     var dot = window.cbBuild && typeof window.cbBuild.dot === 'function' ? window.cbBuild.dot : null;
-    if (dot && ((now && dot(slot, now)) || dot(slot, own + ' copy ' + cn))) return;
+    if (dot && ((now && dot(slot, now)) || dot(slot, own + ' copy ' + cn))) {
+      // The next name refresh sees the edited name, not the receipt's name.
+      // Remember that this copy number was already used (ACL-3314).
+      slot._cbNumKey.receipt = true;
+      return;
+    }
     var twin = form && Array.prototype.some.call(form.querySelectorAll('.cb-slot'), function (x) {
       if (x === slot) return false;
       var nm = String((x.querySelector('.cb-name-hidden') || {}).value || '').trim();
@@ -19591,7 +20456,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
 
   function initAllSelects(root) {
     // Skip creative and targeting wrappers — they have their own JS handlers
-    (root || document).querySelectorAll('.cb-sel-wrap:not(.cb-creative-sel-wrap):not(.cb-targeting-wrap):not(.cb-adtitle-sel-wrap):not(.cb-text2-sel-wrap)').forEach(initCbSel);
+    (root || document).querySelectorAll('.cb-sel-wrap:not(.cb-creative-sel-wrap):not(.cb-targeting-wrap):not(.cb-adtitle-sel-wrap):not(.cb-text2-sel-wrap)').forEach(function (wrap) {
+      if (!wrap.closest('[data-cb-compact]')) initCbSel(wrap);
+    });
   }
 
   // ── Targeting code picker ─────────────────────────────────────────────
@@ -20838,7 +21705,15 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         }, 0);
       }, true);
     });
-    return { mark: mark, has: has, clear: clear };
+    function rebind(slot) {
+      Object.keys(groups).forEach(function (token) {
+        var g = groups[token];
+        g.nodes = g.nodes.filter(function (n) { return n.isConnected; });
+        if (!g.nodes.length) { delete groups[token]; return; }
+        if (g.nodes.some(function (n) { return n === slot || slot.contains(n); })) snap(token);
+      });
+    }
+    return { mark: mark, has: has, clear: clear, rebind: rebind };
   })();
 
   window.cbDuplicateAd = function(btn) {
@@ -20876,12 +21751,14 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var srcSlot = btn.classList && btn.classList.contains('cb-slot') ? btn : btn.closest('.cb-slot');
     var form = destForm || btn.closest('form');
     if (!srcSlot || !form) return null;
+    if (window.cbEditors) { window.cbEditors.mount(srcSlot); window.cbEditors.schedule(); }
     var idx = form.querySelectorAll('.cb-slot').length;
     var newSlot;
     var into = destForm ? destForm.querySelector('.cb-slots') : null;
     if (into) { into.insertAdjacentHTML('beforeend', buildBlankSlotHTML(idx)); newSlot = into.lastElementChild; }
     else { srcSlot.insertAdjacentHTML('afterend', buildBlankSlotHTML(idx)); newSlot = srcSlot.nextElementSibling; }
     if (!newSlot) return null;
+    if (window.cbKeep) window.cbKeep.slotId(newSlot);
     initAllSelects(newSlot);
 
     // ACL-1768: у копии столько же наборов, сколько у источника (разделы - до копирования полей).
@@ -20983,6 +21860,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
 
   /* ACL-1345: строительные детали для переноса карточек (блок «cbMove» ниже по странице). */
   window.cbMoveParts = {
+    buildBlankSlotHTML: buildBlankSlotHTML,
     buildAdRowHTML: buildAdRowHTML, copyAdRowValues: _copyAdRowValues, initAllSelects: initAllSelects,
     renumberAds: cbRenumberAds, updateAdCount: cbUpdateAdCount, updateAdLabels: cbUpdateAdLabels,
     renumber: cbRenumber
@@ -21291,7 +22169,12 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   var TYPED_MAX = 5;
 
   function typedBlockHtml(pfx) {
-    var html = '';
+    /* ACL-3115: выбор сохранённого набора. Без `name` и без .cb-sel-wrap: в форму и черновик не попадает. */
+    var html = '<span class="cb-label cb-typed cb-tset-ctl">From library</span>' +
+      '<div class="cb-typed cb-tset cb-tset-ctl" data-tset>' +
+      '<input type="text" class="cb-input cb-tset-search" placeholder="search a saved text set" autocomplete="off" ' +
+      'aria-label="Search a saved text set">' +
+      '<div class="cb-tset-dd" hidden></div></div>';
     TYPED_KINDS.forEach(function (k) {
       var own = k.kind === 'body' ? '' : ' cb-typed-own';
       html += '<span class="cb-label cb-typed' + own + '" data-kind="' + k.kind + '">' + k.label +
@@ -21319,6 +22202,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       'placeholder="first words of primary text 1" aria-label="Text name" oninput="cbTypedNameEdited(this)">' +
       '<div class="cb-typed-note" data-typed-name-note></div>' +
       '<div class="cb-typed-note">Meta mixes the texts and headlines itself. Up to 5 of each.</div>' +
+      '<button type="button" class="cb-tset-save cb-tset-ctl">Save to library</button>' +
+      '<div class="cb-typed-note cb-tset-line cb-tset-ctl" role="status"></div>' +
       '</div>';
     return html;
   }
@@ -21430,6 +22315,21 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     return null;
   }
 
+  /* Заголовки и описания, которые объявления 2+ берут у Ad 1 (ACL-2406): набранные или из библиотеки. */
+  function typedInherited(firstRow) {
+    var heads = [], descs = [];
+    if (window.cbTextMode(firstRow) === 'typed') {
+      heads = typedValues(firstRow, 'head');
+      descs = typedValues(firstRow, 'desc');
+    } else {
+      var pick = firstRow.querySelector('.cb-adtitle-sel-wrap input[type="hidden"]');
+      var entry = pick && pick.value && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(pick.value) : null;
+      if (entry && (entry.headline || entry.ad_title)) heads = [String(entry.headline || entry.ad_title)];
+      if (entry && entry.description) descs = [String(entry.description)];
+    }
+    return { heads: heads, descs: descs };
+  }
+
   window.cbSyncTypedRows = function (row, api, firstRow) {
     if (!row) return;
     if (firstRow === undefined) firstRow = typedFirstRow(row);
@@ -21478,21 +22378,17 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     if (inherit) {
       var line = '';
       if (firstRow) {
-        var heads = [], descs = [];
-        if (window.cbTextMode(firstRow) === 'typed') {
-          heads = typedValues(firstRow, 'head');
-          descs = typedValues(firstRow, 'desc');
-        } else {
-          var pick = firstRow.querySelector('.cb-adtitle-sel-wrap input[type="hidden"]');
-          var entry = pick && pick.value && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(pick.value) : null;
-          if (entry && (entry.headline || entry.ad_title)) heads = [String(entry.headline || entry.ad_title)];
-          if (entry && entry.description) descs = [String(entry.description)];
-        }
-        line = 'From Ad 1: ' + (heads.length ? heads.join(' · ') : 'no headline') +
-          (descs.length ? '. Descriptions: ' + descs.join(' · ') : '');
+        var inh = typedInherited(firstRow);
+        line = 'From Ad 1: ' + (inh.heads.length ? inh.heads.join(' · ') : 'no headline') +
+          (inh.descs.length ? '. Descriptions: ' + inh.descs.join(' · ') : '');
       }
       if (inherit.textContent !== line) inherit.textContent = line;
     }
+    /* ACL-3115: наборы текстов - только на API-бэкенде (на RPA Type не публикуется). */
+    var tsetOn = !!api;
+    row.querySelectorAll('.cb-tset-ctl').forEach(function (el) {
+      if (el.hidden === tsetOn) el.hidden = !tsetOn;
+    });
     var nameEl = row.querySelector('.cb-typed-name');
     if (nameEl) {
       if (typed && nameEl.dataset.auto !== '0') {
@@ -21510,6 +22406,287 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       }
     }
   };
+
+  /* ACL-3115: сохранённые наборы текстов Type - «From library» (выбор) и «Save to library».
+     Список грузится при каждом открытии; запоздалый ответ (`tsetsVersion`/`tsetsReq`) не затирает
+     более новые данные. Всё делегировано на document: работает и в лениво собранном билдере. */
+  var TSETS = null, TSETS_ERROR = '', TSETS_LIB = null, tsetsVersion = 0, tsetsReq = 0;
+  var TSETS_SHOWN = 60;
+  var TSET_LISTS = [['body', 'tbody', 'bodies'], ['head', 'thead', 'headlines'], ['desc', 'tdesc', 'descriptions']];
+
+  function tsetApi() { return window.ACL_FB_BACKEND === 'api'; }
+
+  function tsetFold(v) { return String(v === null || v === undefined ? '' : v).trim().toLowerCase(); }
+
+  function tsetErrText(err) { return err && err.message ? err.message : String(err); }
+
+  /* Строка результата под Text name. Только если объявление ещё на странице; запись только при изменении. */
+  function tsetLine(row, text, undoName) {
+    if (!row || !row.isConnected) return;
+    var line = row.querySelector('.cb-tset-line');
+    if (!line) return;
+    var html = aclEscHtml(text) + (undoName
+      ? ' <button type="button" class="cb-tset-undo" data-tset-undo="' + aclEscHtml(undoName) + '">Undo</button>' : '');
+    if (line.innerHTML !== html) line.innerHTML = html;
+  }
+
+  function tsetsRedraw() {
+    document.querySelectorAll('.cb-tset-dd').forEach(function (dd) { if (!dd.hidden) tsetsRender(dd); });
+  }
+
+  function loadTextSets() {
+    var version = tsetsVersion, req = (tsetsReq += 1);
+    var fresh = function () { return version === tsetsVersion && req === tsetsReq; };
+    return fetch('/api/ad-text-sets', { headers: { 'Accept': 'application/json' } })
+      .then(function (r) {
+        return r.json().then(function (d) { return { r: r, d: d }; }, function () { return { r: r, d: null }; });
+      })
+      .then(function (x) {
+        if (!fresh()) return;
+        var d = x.d;
+        if (!x.r.ok || !d || d.ok === false) {
+          TSETS_ERROR = (d && d.error) || ('Could not load saved text sets (HTTP ' + x.r.status + ').');
+        } else {
+          TSETS_ERROR = '';
+          TSETS = Array.isArray(d.sets) ? d.sets : [];
+          TSETS_LIB = d.library || null;
+        }
+        tsetsRedraw();
+      }, function (err) {
+        if (!fresh()) return;
+        TSETS_ERROR = 'Could not load saved text sets: ' + tsetErrText(err) + '.';
+        tsetsRedraw();
+      });
+  }
+
+  function tsetsRender(dd) {
+    var row = dd.closest('.cb-ad-row');
+    var search = row ? row.querySelector('.cb-tset-search') : null;
+    var q = tsetFold(search ? search.value : '');
+    var html = '';
+    if (TSETS_LIB && TSETS_LIB.ok === false) {
+      var why = String(TSETS_LIB.error || 'unknown error').replace(/[.\s]+$/, '');
+      html += '<div class="cb-tset-note">Team library not refreshed: ' + aclEscHtml(why) + '.' +
+        (TSETS_LIB.synced_at ? ' Showing the copy from ' + aclEscHtml(TSETS_LIB.synced_at) + '.' : '') + '</div>';
+    }
+    if (TSETS_ERROR) html += '<div class="cb-tset-note" data-tset-error>' + aclEscHtml(TSETS_ERROR) + '</div>';
+    var shown = [];
+    if (TSETS === null) {
+      if (!TSETS_ERROR) html += '<div class="cb-tset-note">Loading…</div>';
+    } else {
+      TSETS.forEach(function (s) {
+        if (shown.length >= TSETS_SHOWN || !s || typeof s.name !== 'string') return;
+        var first = (s.bodies && s.bodies[0]) || (s.headlines && s.headlines[0]) || '';
+        var hay = [s.name, s.bodies && s.bodies[0], s.headlines && s.headlines[0]].map(tsetFold);
+        if (q && !hay.some(function (h) { return h.indexOf(q) !== -1; })) return;
+        html += '<div class="cb-tset-opt" data-tset-i="' + shown.length + '">' +
+          '<span class="cb-tset-name">' + aclEscHtml(s.name) + '</span>' +
+          '<span class="cb-tset-first">' + aclEscHtml(first) + '</span>' +
+          '<button type="button" class="cb-tset-del" data-tset-del="' + shown.length + '" aria-label="Remove set ' +
+          aclEscHtml(s.name) + '" title="Remove this set for everyone">×</button></div>';
+        shown.push(s);
+      });
+      if (!shown.length && !TSETS_ERROR) {
+        html += '<div class="cb-tset-note">' + (TSETS.length ? 'No matching text sets' : 'No saved text sets yet') + '</div>';
+      }
+    }
+    dd._tsetShown = shown;
+    if (dd.innerHTML !== html) dd.innerHTML = html;
+  }
+
+  function tsetOpen(search) {
+    var dd = search.parentNode.querySelector('.cb-tset-dd');
+    if (!dd) return;
+    if (dd.hidden) {
+      dd.hidden = false;
+      loadTextSets();
+    }
+    tsetsRender(dd);
+  }
+
+  function tsetClose(dd) { if (dd && !dd.hidden) dd.hidden = true; }
+
+  /* Поставить набор в карточку. Объявление 2+ берёт только Primary texts и имя (заголовки задаёт Ad 1). */
+  window.cbTypedSetApply = function (row, set) {
+    if (!row || !row.isConnected || !set || window.cbTextMode(row) !== 'typed') return;
+    var shared = !!row.dataset.typedShared, skipped = false;
+    TSET_LISTS.forEach(function (k) {
+      var vals = Array.isArray(set[k[2]]) ? set[k[2]] : [];
+      if (shared && k[0] !== 'body') { if (vals.length) skipped = true; return; }
+      for (var n = 1; n <= TYPED_MAX; n += 1) {
+        var el = row.querySelector('[name$="_' + k[1] + n + '"]');
+        if (el) el.value = vals[n - 1] === undefined || vals[n - 1] === null ? '' : String(vals[n - 1]);
+      }
+      var list = row.querySelector('.cb-typed-list[data-kind="' + k[0] + '"]');
+      if (list) delete list.dataset.open;
+    });
+    var nameEl = row.querySelector('.cb-typed-name');
+    if (nameEl) {
+      nameEl.value = String(set.name || '');
+      var auto = window.cbPreflight && window.cbPreflight.typedName
+        ? window.cbPreflight.typedName('', typedValues(row, 'body'), typedValues(row, 'head')) : '';
+      nameEl.dataset.auto = nameEl.value === auto ? '1' : '0';
+    }
+    window.cbSyncTypedRows(row, tsetApi());
+    var first = row.querySelector('.cb-typed-list[data-kind="body"] .cb-typed-input');
+    if (first) first.dispatchEvent(new Event('input', { bubbles: true }));
+    tsetLine(row, skipped ? "Headlines come from Ad 1; the set's headlines were not copied." : '');
+  };
+
+  function tsetPost(body) {
+    return fetch('/api/ad-text-sets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().then(function (d) { return { status: r.status, ok: r.ok, d: d }; },
+        function () { return { status: r.status, ok: false, d: null }; });
+    }, function (err) { return { net: err }; });
+  }
+
+  /* Ответ, который не дошёл или не разобрался: что сказать человеку (null - ответ нормальный). */
+  function tsetTransportError(x, nothing) {
+    if (x.net) return 'Could not reach the dashboard: ' + tsetErrText(x.net) + '. ' + nothing;
+    if (!x.d) return 'Could not reach the dashboard: the answer was not readable (HTTP ' + x.status + '). ' + nothing;
+    return null;
+  }
+
+  window.cbTypedSetSave = function (btn) {
+    var row = btn && btn.closest('.cb-ad-row');
+    if (!row || btn.disabled) return;
+    var bodies = typedValues(row, 'body'), heads, descs;
+    var firstRow = typedFirstRow(row);
+    if (firstRow) {
+      var inh = typedInherited(firstRow);
+      heads = inh.heads; descs = inh.descs;
+    } else {
+      heads = typedValues(row, 'head'); descs = typedValues(row, 'desc');
+    }
+    if (!bodies.length && !heads.length) { tsetLine(row, 'Type a primary text or a headline first.'); return; }
+    var nameEl = row.querySelector('.cb-typed-name');
+    var own = nameEl ? nameEl.value.trim() : '';
+    var name = window.cbPreflight && window.cbPreflight.typedName
+      ? window.cbPreflight.typedName(own, bodies, typedValues(row, 'head')) : (own || bodies[0] || heads[0]);
+    btn.disabled = true;
+    tsetLine(row, 'Saving…');
+    tsetPost({ action: 'add', name: name, bodies: bodies, headlines: heads, descriptions: descs })
+      .then(function (x) {
+        var bad = tsetTransportError(x, 'Nothing was saved.');
+        if (bad) { tsetLine(row, bad); return; }
+        if (!x.ok || !x.d.ok) {
+          tsetLine(row, x.d.error || ('Could not save the text set (HTTP ' + x.status + '). Nothing was saved.'));
+          return;
+        }
+        var set = x.d.set || { name: name, bodies: bodies, headlines: heads, descriptions: descs };
+        tsetsVersion += 1;
+        document.dispatchEvent(new CustomEvent('acl:adtextsetschange', { detail: { set: set } }));
+        var label = '“' + set.name + '”';
+        tsetLine(row, x.d.already ? 'Already in the library as ' + label + '.'
+          : (x.d.scope === 'local'
+            ? 'Saved only on this computer as ' + label + '; it is shared when the team library is connected.'
+            : 'Saved for the team as ' + label + '.'));
+      })
+      .finally(function () { btn.disabled = false; });
+  };
+
+  var TSET_REMOVING = {};               /* имя набора -> запрос удаления в пути: второй «×» не шлёт второй */
+  function tsetRemove(row, set) {
+    var key = tsetFold(set.name);
+    if (TSET_REMOVING[key]) return;
+    TSET_REMOVING[key] = true;
+    tsetLine(row, 'Removing “' + set.name + '”…');
+    tsetPost({ action: 'delete', name: set.name }).then(function (x) {
+      var bad = tsetTransportError(x, 'Nothing was removed.');
+      if (bad) { tsetLine(row, bad); return; }
+      if (!x.ok || !x.d.ok) {
+        tsetLine(row, x.d.error || ('Could not remove the text set (HTTP ' + x.status + ').'));
+        return;
+      }
+      tsetsVersion += 1;
+      document.dispatchEvent(new CustomEvent('acl:adtextsetschange', { detail: { removed: set.name } }));
+      tsetLine(row, 'Removed “' + set.name + '” ' + (x.d.scope === 'local' ? 'from this computer.' : 'for the team.'),
+        set.name);
+    }).finally(function () { delete TSET_REMOVING[key]; });
+  }
+
+  function tsetRestore(btn) {
+    var row = btn.closest('.cb-ad-row'), name = btn.dataset.tsetUndo || '';
+    if (!row || !name || btn.disabled) return;
+    btn.disabled = true;
+    tsetPost({ action: 'restore', name: name }).then(function (x) {
+      var bad = tsetTransportError(x, 'The set is still removed.');
+      if (bad) { tsetLine(row, bad, name); return; }
+      if (!x.ok || !x.d.ok) {
+        tsetLine(row, x.d.error || ('Could not restore the text set (HTTP ' + x.status + ').'), name);
+        return;
+      }
+      tsetsVersion += 1;
+      document.dispatchEvent(new CustomEvent('acl:adtextsetschange', { detail: { set: x.d.set || null } }));
+      tsetLine(row, 'Restored “' + name + '”.');
+    }).finally(function () { if (btn.isConnected) btn.disabled = false; });
+  }
+
+  /* Сохранение, удаление и восстановление обновляют кэш сразу; открытые списки перерисовываются. */
+  document.addEventListener('acl:adtextsetschange', function (e) {
+    var d = e.detail || {};
+    if (TSETS !== null) {
+      var drop = d.removed ? tsetFold(d.removed) : (d.set && d.set.name ? tsetFold(d.set.name) : '');
+      TSETS = TSETS.filter(function (s) { return !s || tsetFold(s.name) !== drop; });
+      if (d.set && d.set.name) {
+        TSETS.push(d.set);
+        TSETS.sort(function (a, b) { return tsetFold(a.name) < tsetFold(b.name) ? -1 : tsetFold(a.name) > tsetFold(b.name) ? 1 : 0; });
+      }
+    }
+    tsetsRedraw();
+  });
+
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains('cb-tset-search')) tsetOpen(t);
+  });
+  document.addEventListener('focusout', function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains('cb-tset-search')) tsetClose(t.parentNode.querySelector('.cb-tset-dd'));
+  });
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains('cb-tset-search')) tsetOpen(t);
+  });
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (e.key !== 'Escape' || !t || !t.classList || !t.classList.contains('cb-tset-search')) return;
+    var dd = t.parentNode.querySelector('.cb-tset-dd');
+    if (dd && !dd.hidden) { tsetClose(dd); e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  document.addEventListener('mousedown', function (e) {
+    /* Undo не уводит фокус из поиска: открытый список не схлопывается под курсором. */
+    if (e.target && e.target.closest && e.target.closest('.cb-tset-undo')) { e.preventDefault(); return; }
+    var dd = e.target && e.target.closest ? e.target.closest('.cb-tset-dd') : null;
+    if (!dd) return;
+    e.preventDefault();                       /* поле поиска не теряет фокус, список не закрывается */
+    var row = dd.closest('.cb-ad-row'), shown = dd._tsetShown || [];
+    var del = e.target.closest('[data-tset-del]');
+    if (del) {
+      var gone = shown[parseInt(del.dataset.tsetDel, 10)];
+      if (gone && row) tsetRemove(row, gone);
+      return;
+    }
+    var opt = e.target.closest('[data-tset-i]');
+    var set = opt ? shown[parseInt(opt.dataset.tsetI, 10)] : null;
+    if (!set || !row) return;
+    window.cbTypedSetApply(row, set);
+    var search = row.querySelector('.cb-tset-search');
+    if (search) search.value = '';
+    tsetClose(dd);
+  });
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.classList.contains('cb-tset-search')) { tsetOpen(t); return; }
+    var save = t.closest('.cb-tset-save');
+    if (save) { window.cbTypedSetSave(save); return; }
+    var undo = t.closest('.cb-tset-undo');
+    if (undo) tsetRestore(undo);
+  });
 
   /* Показать ряды 3-5: открытые кнопкой или с непустым значением. Запись в DOM только при изменении. */
   window.cbSyncTextRows = function (row, api) {
@@ -21579,6 +22756,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   window.cbRemoveSlot = function(btn) {
     var slot = btn.closest('.cb-slot');
     if (!slot) return;
+    if (window.cbEditors) window.cbEditors.park(slot);
     var form = slot.closest('form');
     slot.remove();
     if (form) { cbRenumber(form); cbUpdateCount(form); }
@@ -21708,11 +22886,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       });
       var noteText = !api ? 'API backend only. Saved placement choices are preserved.' :
         value.mode === 'invalid' ? 'Placement selection is invalid. Choose a placement mode.' :
-        automatic ? 'Meta chooses placements. Instagram identity may be required. Use one media file.' :
+        automatic ? 'Meta chooses placements. Instagram identity may be required. A Stories / Reels file is not used.' :
         !(value.facebook_positions || []).length && !(value.instagram_positions || []).length ? 'Choose at least one placement.' :
         (value.facebook_positions || []).indexOf('story') !== -1 && (value.facebook_positions || []).indexOf('feed') === -1 && (value.instagram_positions || []).indexOf('story') === -1 ?
         'Facebook Stories placements require Facebook Feed or Instagram Stories. Add one of these placements or turn off Facebook Stories.' :
-        'Manual placements. Stories / Reels without a separate vertical file use the main file with a warning. Two files require both Feed and Stories / Reels.';
+        'Manual placements. Stories / Reels without a separate vertical file use the main file with a warning. With only Feed or only Stories / Reels, only the matching file is used.';
       var note = wrap.querySelector('[data-placement-note]');
       if (note.textContent !== noteText) note.textContent = noteText;
     });
@@ -21847,23 +23025,46 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var link = input.value.trim();
     if (!link) { if (badge) { badge.textContent = 'Enter a URL first'; badge.style.color = 'var(--bad)'; } return; }
 
+    /* ACL-3225: the link is saved for the country of this builder block. No country key (an old
+       page or a test fake without dataset): exactly the old account-wide save. */
+    var form = btn.closest ? btn.closest('form[data-open-form]') : null;
+    var ck = (form && form.dataset && form.dataset.countryKey) || '';
+    var body = { account_name: accountName, link: link };
+    if (ck) body.country = form.dataset.country || ck;
+
     btn.disabled = true;
     fetch('/account-link-patch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_name: accountName, link: link }),
+      body: JSON.stringify(body),
     })
     .then(function(r) { return r.json(); })
     .then(function(d) {
       btn.disabled = false;
       if (d.ok) {
-        if (badge) { badge.textContent = '✓ Saved tracking link'; badge.className = 'cb-pf-ok cb-link-status-badge'; }
+        if (badge && ck && d.per_country === false) {
+          /* a workbook-only account: the link was saved for every country, say so where it is seen (review F4) */
+          badge.textContent = '⚠ Saved for all countries: ' + (d.note || 'the account has one shared link.');
+          badge.className = 'cb-pf-warn cb-link-status-badge';
+        } else if (badge) { badge.textContent = '✓ Saved tracking link'; badge.className = 'cb-pf-ok cb-link-status-badge'; }
         input.classList.remove('cb-pf-missing');
         /* ACL-3124: the server stores a Keitaro link with the Facebook query - show what was stored. */
         var stored = d.link || link;
         window.ACCOUNT_PREFLIGHT[accountName] = window.ACCOUNT_PREFLIGHT[accountName] || {};
-        window.ACCOUNT_PREFLIGHT[accountName].link = stored;
-        window.ACCOUNT_PREFLIGHT[accountName].link_status = d.link_status;
+        var pfSaved = window.ACCOUNT_PREFLIGHT[accountName];
+        if (ck && d.per_country !== false) {
+          /* only this country: the account link and the other countries stay as they are */
+          pfSaved.links = pfSaved.links || {};
+          pfSaved.links_status = pfSaved.links_status || {};
+          pfSaved.links[ck] = stored;
+          pfSaved.links_status[ck] = d.link_status;
+          if (d.link_status === 'tracking') pfSaved.link_status = 'tracking';  // aggregate, as the server (D7)
+        } else {
+          pfSaved.link = stored;
+          pfSaved.link_status = d.link_status;
+          if ('account_link_status' in pfSaved) pfSaved.account_link_status = d.link_status;
+        }
+
         if (stored !== input.value) {
           input.value = stored;
           if (input.dispatchEvent && typeof Event === 'function') input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -22041,6 +23242,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     container.insertAdjacentHTML('beforeend', buildBlankSlotHTML(idx));
     var newSlot = container.querySelector('.cb-slot[data-idx="' + idx + '"]');
     if (newSlot) {
+      if (window.cbKeep) window.cbKeep.slotId(newSlot);
       initAllSelects(newSlot);
       var asset = form.dataset.asset || '';
       var assetInput = newSlot.querySelector('[name="camp_' + idx + '_asset"]');
@@ -22274,7 +23476,7 @@ window.cbPreview = function(form, done, onlySlot) {
   var snapshot = JSON.stringify(Array.from(fd.entries()));
   function current() {
     return form._previewRequest === requestId && document.contains(form)
-      && JSON.stringify(Array.from(new FormData(form).entries())) === snapshot;
+      && JSON.stringify(Array.from(cbSnapshotFormData(form).entries())) === snapshot;
   }
   var requestData = fd;
   // Одна карточка (Publish у неё) или отмеченные (Publish selected, ACL-1360).
@@ -22464,13 +23666,23 @@ window.cbPreflightDecision = function (queued, skipped, runAnyway) {
 };
 
 // The drawer checks real server diagnostics without opening a preview panel.
-function cbDrawerRefreshIndicators() {
+function cbDrawerRefreshIndicators(changedForm) {
   if (!window.cbTree) return;
+  var slotsById = Object.create(null);
+  document.querySelectorAll('.cb-slot').forEach(function(slot) { slotsById[slot.dataset.cbdId] = slot; });
   document.querySelectorAll('.cbd-camp[data-camp]').forEach(function(card) {
     var id = card.dataset.camp;
-    var slot = Array.from(document.querySelectorAll('.cb-slot')).find(function(s) { return s.dataset.cbdId === id; });
+    var slot = slotsById[id];
     if (!slot) return;
+    if (changedForm && slot.closest('form') !== changedForm) return;
     var name = (slot.querySelector('.cb-name-hidden') || {}).value || '';
+    // Compact campaigns have no visible name label whose mutation could wake
+    // the tree observer. Refresh the rail explicitly from its current identity.
+    var nameEl = card.querySelector('.cbd-camp-name');
+    if (nameEl && nameEl.textContent !== (name || 'Untitled campaign')) nameEl.textContent = name || 'Untitled campaign';
+    var tick = card.querySelector('.cbd-tick-box'), duplicate = card.querySelector('.cbd-camp-dup');
+    if (tick) tick.setAttribute('aria-label', 'Select ' + (name || 'untitled campaign') + ' to publish');
+    if (duplicate) duplicate.setAttribute('aria-label', 'Duplicate ' + (name || 'untitled campaign') + ' with its ads');
     var form = slot.closest('form');
     var twin = Array.from(form.querySelectorAll('.cb-name-hidden')).filter(function(x) { return name && x.value === name; }).length > 1;
     var result = cbTree.readiness({slot:slot,name:name,twin:twin,ads:slot.querySelectorAll('.cb-ad-row').length});
@@ -22480,9 +23692,9 @@ function cbDrawerRefreshIndicators() {
     if (indicator) { if (result.pct != null) indicator.setAttribute('data-pct', Math.floor(result.pct) + '%'); else indicator.removeAttribute('data-pct'); }
   });
   // Опрос задания сказал, что аккаунт кончил собираться, — галочки свободны (ACL-1360).
-  if (cbTree.refreshTicks) cbTree.refreshTicks();
+  if (!changedForm && cbTree.refreshTicks) cbTree.refreshTicks();
   // ACL-1769: на вкладке уровня редактора — «!», если в разделе ошибка.
-  if (cbTree.refreshEditor) cbTree.refreshEditor();
+  if (cbTree.refreshEditor) cbTree.refreshEditor(changedForm);
 }
 /* ACL-1769: сообщение сервера → поле в редакторе. Правила (что ошибка) на
  * сервере: /preview-publish и план создателя (creator.plan_from_draft);
@@ -22502,7 +23714,7 @@ function cbMarkFields(slot, errors) {
       });
     });
   });
-  if (window.cbTree && window.cbTree.refreshEditor) window.cbTree.refreshEditor();
+  if (window.cbTree && window.cbTree.refreshEditor) window.cbTree.refreshEditor(form);
 }
 
 /* Ответ /publish-plan → поля: ошибка плана кампании ложится на её карточку. */
@@ -22550,7 +23762,7 @@ function cbDrawerApplyPlan(form, plan, error) {
     var visible = Array.from(form.querySelectorAll('.cb-slot')).find(function(slot) { return !slot.hidden; });
     publish.disabled = !visible || !visible._drawerResult || !/^(ok|warn)$/.test(visible._drawerResult.state) || !!(window.CB_QUEUE && window.CB_QUEUE.uncertain);
   }
-  cbDrawerRefreshIndicators();
+  cbDrawerRefreshIndicators(form);
 }
 function cbDrawerCheck(form) {
   var version = form._drawerCheck;
@@ -22560,7 +23772,7 @@ function cbDrawerCheck(form) {
     .then(function(r) { if (!r.ok) throw new Error('Check failed: HTTP '+r.status); return r.json(); })
     .then(function(data) {
       if (version !== form._drawerCheck || !document.contains(form)) return;
-      if (JSON.stringify(Array.from(new FormData(form).entries())) !== snapshot) { cbDrawerScheduleCheck(form); return; }
+      if (JSON.stringify(Array.from(cbSnapshotFormData(form).entries())) !== snapshot) { cbDrawerScheduleCheck(form); return; }
       cbDrawerApplyPlan(form, data && Array.isArray(data.plan) ? data.plan : [], data && data.error || (!data || !Array.isArray(data.plan) ? 'Invalid check response' : ''));
     })
     .catch(function(e) { if (version === form._drawerCheck) cbDrawerApplyPlan(form, [], e.message); });
@@ -22571,7 +23783,7 @@ function cbDrawerScheduleCheck(form) {
   clearTimeout(form._drawerTimer);
   cbDrawerClearFields(form);
   form.querySelectorAll('.cb-slot').forEach(function(slot) { slot._drawerResult = {state:'wait',sign:'·',why:'Checking campaign'}; });
-  cbDrawerRefreshIndicators();
+  cbDrawerRefreshIndicators(form);
   form._drawerTimer = setTimeout(function() { cbDrawerCheck(form); }, 350);
 }
 ['input','change'].forEach(function(type) {
@@ -22754,8 +23966,8 @@ function cbSkipByName(form, plan) {
  * сервер читает их подряд от нуля. Выбросив кампанию из середины, номера
  * надо сдвинуть, иначе на сервере останется дыра и он прочитает меньше,
  * чем отправлено. `camp_count` пересчитывается по оставшимся. */
-/* ACL-3131: какая карточка стоит за camp_N снимка - чтобы cbMarkSent пометил именно ушедшие карточки,
-   а не те, что носят это имя к моменту отправки. Свойство объекта FormData, на сервер не уходит. */
+/* ACL-3314: identity behind camp_N, without retaining an editor. The plain
+   references follow receipts; wire IDs also enforce the server archive fence. */
 /* ACL-3131: то же правило, что у сервера (build_draft.number_twin_names): повтор имени в снимке сервер
    публикует как «X copy N». По нему drawer сопоставляет строки плана карточкам, а cbMarkSent помечает
    ту карточку, что ушла под «X copy N», этим именем, а не сырым. */
@@ -22783,9 +23995,18 @@ function cbTagSentSlots(fd, form) {
   if (!form || typeof form.querySelectorAll !== 'function') return;   /* не форма страницы (стенд, RPA-снимок) */
   form.querySelectorAll('.cb-slot').forEach(function (slot) {
     var i = parseInt(slot.dataset.idx, 10);
-    if (i >= 0) by[i] = slot;
+    if (i >= 0 && window.cbKeep) by[i] = window.cbKeep.reference(slot);
   });
-  fd._cbSlots = by;
+  fd._cbCampaigns = by;
+  if (typeof fd.set === 'function') {
+    fd.set('builder_buyer', (window.ACL_BUILDER_BUYER || {}).name || '');
+    by.forEach(function (ref, i) { if (ref) fd.set('camp_' + i + '_builder_id', ref.id); });
+  }
+}
+function cbSnapshotFormData(form) {
+  var fd = new FormData(form);
+  cbTagSentSlots(fd, form);
+  return fd;
 }
 
 function cbFormDataSkipping(form, skip, snapshot) {
@@ -22805,10 +24026,15 @@ function cbFormDataSkipping(form, skip, snapshot) {
     out.append('camp_' + renumber[old] + '_' + m[2], value);
   });
   out.set('camp_count', String(kept));
-  var src = snapshot && snapshot._cbSlots;
-  if (!src) { var tmp = {}; try { if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); } src = tmp._cbSlots || []; }
-  out._cbSlots = [];
-  Object.keys(renumber).forEach(function (old) { out._cbSlots[renumber[old]] = src[+old]; });
+  var src = snapshot && snapshot._cbCampaigns;
+  if (!src) { var tmp = {}; try { if (typeof cbTagSentSlots === 'function') cbTagSentSlots(tmp, form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); } src = tmp._cbCampaigns || []; }
+  out._cbCampaigns = [];
+  Object.keys(renumber).forEach(function (old) {
+    var ref = src[+old], index = renumber[old];
+    out._cbCampaigns[index] = ref;
+    if (ref) out.set('camp_' + index + '_builder_id', ref.id);
+  });
+  if (!out.has('builder_buyer')) out.set('builder_buyer', (window.ACL_BUILDER_BUYER || {}).name || '');
   return { body: out, kept: kept };
 }
 
@@ -23973,19 +25199,14 @@ function cbReserveSent(form, name) {
 
 function cbMarkSent(fd) {
   if (!fd || typeof fd.get !== 'function') return;
-  if (Array.isArray(fd._cbSlots)) {
+  if (Array.isArray(fd._cbCampaigns)) {
     var count = parseInt(fd.get('camp_count') || '0', 10) || 0, raw = [];
     for (var r = 0; r < count; r += 1) raw.push(String(fd.get('camp_' + r + '_name') || '').trim());
     /* Повтор имени в снимке (двойник появился, когда аккаунт уже был занят) сервер опубликует как
        «X copy N» - карточка помнит это имя, а не «X», иначе её квитанцию потом не найти. */
     var sentNames = typeof cbServerTwinNames === 'function' ? cbServerTwinNames(raw) : raw;
     for (var j = 0; j < count; j += 1) {
-      var slot = fd._cbSlots[j], nm = sentNames[j];
-      var el = slot && slot.isConnected ? slot.querySelector('.cb-sent-as') : null;
-      cbReserveSent(slot && slot.closest ? slot.closest('form') : null, nm);
-      if (!el || !nm || el.value === nm) continue;
-      el.value = nm;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      if (window.cbKeep) window.cbKeep.rememberSent(fd._cbCampaigns[j], sentNames[j]);
     }
     return;
   }
@@ -24746,18 +25967,30 @@ window.cbTrackingWarning = function(form) {
   var typed = (input.value || '').trim();
   var acc = ((form.querySelector('[name="account_label"]') || {}).value || '').trim();
   var pf = (typeof ACCOUNT_PREFLIGHT !== 'undefined' && ACCOUNT_PREFLIGHT[acc]) || {};
-  var saved = (pf.link || '').trim();
+  /* ACL-3225: the saved link of this block's country, else the account link. */
+  var ck = (form.dataset && form.dataset.countryKey) || '';
+  var links = pf.links || {};
+  var own = !!ck && Object.prototype.hasOwnProperty.call(links, ck);
+  var saved = ((own ? links[ck] : pf.link) || '').trim();
+  var hasLinks = Object.keys(links).length > 0;
+  /* without country links this is exactly the old check of pf.link_status */
+  var status = own ? ((pf.links_status || {})[ck] || '')
+    : (hasLinks ? (pf.account_link_status || pf.link_status) : pf.link_status);
 
   if (!typed) return { field: input, text: 'No tracking link. The campaign will build, but clicks will not be counted.' };
   if (typed !== saved) {
     return { field: input, text: 'The link is not saved for future builds — press Save. This build will use: '
       + typed + '.' };
   }
-  if (pf.link_status === 'jira') {
+  if (status === 'jira') {
     return { field: input, text: 'This is a Jira task link, not a tracker. Clicks on it are not counted.' };
   }
-  if (pf.link_status !== 'tracking') {
+  if (status !== 'tracking') {
     return { field: input, text: 'This does not look like a tracking link. Check it before building.' };
+  }
+  if (ck && !own && hasLinks) {
+    return { field: input, text: "This is the account's shared link, not saved for this country. "
+      + 'Press Save to keep it for this country.' };
   }
   return null;
 };
@@ -29133,7 +30366,9 @@ window.cwWorkbench = (function () {
 <script src="/static/account_pixels.js"></script>
 <script src="/static/account_landings.js"></script>
 <script src="/static/lqa_progress.js"></script>
+<script src="/static/lqa_landing.js"></script>
 <script src="/static/account_limited_qa.js"></script>
+<script src="/static/account_keitaro_link.js"></script>
 <script src="/static/warm_sessions.js"></script>
 <script src="/static/warm_auto.js"></script>
 <script src="/static/recent_runs.js"></script>
@@ -29141,5 +30376,7 @@ window.cwWorkbench = (function () {
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
+{% include '_builder_editors.html' %}
+{% include '_dashboard_performance.html' %}
 </body>
 </html>

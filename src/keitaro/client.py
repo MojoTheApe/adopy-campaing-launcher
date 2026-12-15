@@ -5,13 +5,11 @@
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
 import secrets
 import string
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -42,31 +40,32 @@ class ValidationError(ValueError):
 
 # Код менеджера (параметр M в ссылке оффера) -> группы Keitaro и сети.
 # Сети названы в Keitaro неоднородно, поэтому id хранятся явно.
+# ACL-3164: имён здесь нет — имя кода читается из карты BI этой машины (``manager_name``).
 MANAGERS: dict[str, dict[str, Any]] = {
-    "1005": {"name": "Dan Dicker", "initials": "DD", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1005": {"initials": "DD", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 8, "GCC": 9}},
     # ACL-3111: 1106 is not a Wolves buyer (owner, 2026-12-08); add back with the real groups.
-    "1107": {"name": "Yotam Balteriski", "initials": "YB", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1107": {"initials": "YB", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 6, "GCC": 7}},
-    "1108": {"name": "Udi Levin", "initials": "UL", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1108": {"initials": "UL", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 52, "GCC": 53}},
-    "1109": {"name": "Daniel Tyukavkin", "initials": "DT", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1109": {"initials": "DT", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 102, "GCC": 104}},
-    "1003": {"name": "Gil Zangi", "initials": "GZ", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
+    "1003": {"initials": "GZ", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
              "networks": {"LATAM": 3, "GCC": 2}},
-    "4006": {"name": "Yinon Avraham", "initials": "YA", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
+    "4006": {"initials": "YA", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
              "networks": {"LATAM": 5, "GCC": 4}},
-    "1101": {"name": "Dudi Rali", "initials": "DR", "offer_group": 18, "campaign_group": 16, "team": "Lions",
+    "1101": {"initials": "DR", "offer_group": 18, "campaign_group": 16, "team": "Lions",
              "networks": {"LATAM": 93, "GCC": 93},  # у Lions одна сеть Facebook_DR_AR
-             # ACL-3073: источник трафика назван иначе, чем сеть (Facebook-Dudi), поэтому id задан явно.
+             # ACL-3073: источник трафика назван иначе, чем сеть (по имени менеджера), поэтому id задан явно.
              "traffic_sources": {"LATAM": 87, "GCC": 87}},
     # Pumas: на Facebook работают только по GCC (Latam у них нативная Taboola — сюда не входит);
     # у кампаний Pumas тип weight, а не position.
-    "2101": {"name": "Julia Orlitsa", "initials": "JO", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
+    "2101": {"initials": "JO", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 113}},
-    "2102": {"name": "Karin Shwartz", "initials": "KS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
+    "2102": {"initials": "KS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 111}},
-    "1104": {"name": "Sara Salmo", "initials": "SS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
+    "1104": {"initials": "SS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 112}},
 }
 
@@ -97,28 +96,53 @@ CAMPAIGN_PARAMETERS: dict[str, dict[str, str]] = {
 }
 
 _CODE_RE = re.compile(r"^[A-Za-z]{2,3}$")
-_BI_CM_MAP = Path(__file__).resolve().parents[2] / "config" / "bi_cm_map.json"
+
+
+def _cm_names() -> dict[str, str]:
+    """ACL-3164: code -> name from the machine's BI manager map (ACL-3162); {} without a usable map.
+
+    Never raises: a broken map must not break Generate link, the picker or LP duplication."""
+    try:
+        from src.analysis_agent import cm_map
+
+        codes = cm_map.load_cm_map() or {}
+        return {str(code): str(name) for code, name in codes.items()}
+    except Exception as exc:  # noqa: BLE001 — file problems are handled (and logged) by load_cm_map
+        if type(exc).__name__ not in _CM_MAP_FAILED:  # once per kind of fault, with its frames
+            _CM_MAP_FAILED.append(type(exc).__name__)
+            _log.warning("ACL-3164: the BI manager map could not be read (%s); manager names and "
+                         "name-to-code matching are off", type(exc).__name__, exc_info=True)
+        return {}
+
+
+_CM_MAP_FAILED: list[str] = []
+_NO_MAP_NAME = ("Choose the Campaign Manager: names cannot be matched to a Keitaro manager "
+                "without the BI manager map on this computer.")
+
+
+def manager_name(code: Any) -> str:
+    """ACL-3164: the name of a Keitaro manager code from the BI map; "" when the map has none."""
+    return _cm_names().get(str(code if code is not None else "").strip(), "")
 
 
 def _code_for_name(name: str) -> str:
-    """Имя из статистики (колонка CM) или requester_id backend (`evgeni.sedin`) -> код M:
-    сперва карта BI, затем таблица выше."""
+    """Имя из статистики (колонка CM) или requester_id backend (`first.last`) -> код M по карте BI
+    (локальный файл машины, ACL-3162). ACL-3164: другой таблицы имён нет; без карты — ""."""
     wanted = " ".join(name.replace(".", " ").split()).casefold()
-    try:
-        codes = json.loads(_BI_CM_MAP.read_text(encoding="utf-8")).get("codes") or {}
-    except (OSError, ValueError, AttributeError):
-        codes = {}
-    pairs = list(codes.items()) + [(code, m["name"]) for code, m in MANAGERS.items()]
-    return next((str(code) for code, known in pairs if str(known).casefold() == wanted), "")
+    return next((code for code, known in _cm_names().items() if " ".join(known.split()).casefold() == wanted), "")
 
 
 def manager(requester_id: Any) -> dict[str, Any]:
     key = str(requester_id if requester_id is not None else "").strip()
     if key and key not in MANAGERS:
+        names = _cm_names()
+        if not names:  # review F2: "no Keitaro setup" would blame the manager, not the missing map
+            _log.warning("ACL-3164: a Keitaro manager was asked by name without a BI manager map")
+            raise ValidationError(_NO_MAP_NAME)
         key = _code_for_name(key)
     if key not in MANAGERS:
         raise ValidationError("This Campaign Manager has no Keitaro setup.")
-    return {"id": key, **MANAGERS[key]}
+    return {"id": key, **MANAGERS[key], "name": manager_name(key)}
 
 
 def code_for(requester_id: Any) -> str:
@@ -130,9 +154,11 @@ def code_for(requester_id: Any) -> str:
 
 
 def managers() -> list[dict[str, str]]:
-    """ACL-3111: the managers with a Keitaro setup, by name. Pure: no network, no config."""
-    rows = [{"id": code, "name": str(m["name"]), "team": str(m["team"])} for code, m in MANAGERS.items()]
-    return sorted(rows, key=lambda m: (m["name"].casefold(), m["id"]))
+    """ACL-3111: the managers with a Keitaro setup, by name. No network; names from the BI map (ACL-3164),
+    read once per call. Codes without a name ("" without the map) come last, by code."""
+    names = _cm_names()
+    rows = [{"id": code, "name": names.get(code, ""), "team": str(m["team"])} for code, m in MANAGERS.items()]
+    return sorted(rows, key=lambda m: (m["name"].casefold() or "\uffff", m["id"]))
 
 
 _ALIAS_RE = re.compile(r"[A-Za-z0-9_]{2,60}")

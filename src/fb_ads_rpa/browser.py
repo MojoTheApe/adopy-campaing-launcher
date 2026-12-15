@@ -1912,7 +1912,7 @@ class MultiloginDirectCDPProvider:
 
         def norm(value: str) -> str:
             # ACL-1337: Windows отдаёт командную строку профиля с короткими
-            # именами 8.3 (C:\Users\EVGENI~1\mlx\profiles\B18D03~1\…), а ждём мы
+            # именами 8.3 (C:\Users\USERNA~1\mlx\profiles\B18D03~1\…), а ждём мы
             # длинный путь. abspath короткие имена не раскрывает, и профиль,
             # поднятый самим роботом, выглядел «открытым руками» — аккаунт
             # останавливался (27.09, 6540 и 9943 на stage 47152af). realpath
