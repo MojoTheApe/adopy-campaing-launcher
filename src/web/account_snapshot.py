@@ -205,6 +205,8 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
     key = ua.load_key()
     if not key:
         return {"status": "no_key"}
+    if ua._uses_other_desktop_workspace(key):
+        return {"status": "other_workspace"}
     http = http or ua._urllib_http
     today = today or date.today()
     days = {today.isoformat(), (today - timedelta(days=1)).isoformat()}

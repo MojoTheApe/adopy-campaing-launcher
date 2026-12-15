@@ -41,6 +41,8 @@ def local(tmp_path, monkeypatch):
     from config import paths, token_vault
 
     monkeypatch.setattr(paths, "get_local_config_dir", lambda: str(d))
+    monkeypatch.setattr(paths, "get_google_oauth_token_path", lambda: str(d / "token.json"))
+    (d / "token.json").write_text('{"refresh_token":"test-google-grant"}', encoding="utf-8")
     monkeypatch.setattr(token_vault, "write_secret_text", lambda p, t: open(p, "w", encoding="utf-8").write(t))
     monkeypatch.setattr(token_vault, "read_secret_text", lambda p: open(p, encoding="utf-8").read())
     return d
@@ -240,6 +242,10 @@ def test_another_user_signing_in_on_the_machine_starts_from_scratch(local):
     synced(local, ["UA-1"])
     hub = Hub([acc("UA-1")])
     send(local, hub, [item("UA-1")])
+    out = send(local, hub, [item("UA-1")], key=LEAD_KEY)
+    assert out["status"] == "other_workspace" and len(hub.posts) == 1
+    # A workspace already configured for this lead still has its own upload cache.
+    ua._write_key_record({"workspace_email": ua._email_of(LEAD_KEY)})
     send(local, hub, [item("UA-1")], key=LEAD_KEY)
     assert len(hub.posts) == 2
 
