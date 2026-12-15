@@ -241,21 +241,21 @@ def _signed_out() -> bool:
         return False
 
 
-def _fetch_email() -> str:
+def _fetch_email(access: str | None = None) -> str:
     """Один запрос userinfo с access-токеном сохранённого входа. Токен наружу не идёт."""
     try:
         import urllib.request
 
         from src.web import user_accounts
 
-        access = user_accounts._google_access_token()
+        access = user_accounts._google_access_token() if access is None else access
         if not access:
             return ""
         req = urllib.request.Request(USERINFO_URL, headers={"Authorization": "Bearer " + access})
         with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 - фиксированный https-адрес Google
             data = json.loads(resp.read().decode("utf-8"))
         email = str((data or {}).get("email") or "").strip()
-        return email if "@" in email else ""
+        return email if "@" in email and (data or {}).get("email_verified") is True else ""
     except Exception:
         return ""
 
@@ -274,11 +274,19 @@ def account_email(fetch: Callable[[], str] | None = None) -> str:
         pass
     email = (fetch or _fetch_email)()
     if email:
-        try:
-            cache.write_text(json.dumps({"email": email}), encoding="utf-8")
-        except OSError:
-            pass
+        remember_account_email(email)
     return email
+
+
+def remember_account_email(email: str) -> None:
+    try:
+        paths._atomic_write(_email_cache_path(), json.dumps({"email": email}).encode("utf-8"))
+    except OSError:
+        pass
+
+
+def clear_account_email() -> None:
+    _email_cache_path().unlink(missing_ok=True)
 
 
 def account_state(fetch: Callable[[], str] | None = None) -> dict:
@@ -332,7 +340,7 @@ def _service(interactive: bool):
                             "empty). Ask your team lead for it, or update ACL to the latest version.")
     try:
         service = ga._build_sheets_service_oauth(str(client), str(token), timeout_seconds=SIGN_IN_TIMEOUT_SECONDS,
-                                               require_identity=True)
+                                               require_identity=True, force_login=True)
     except Exception:
         service = None
     if service is None:

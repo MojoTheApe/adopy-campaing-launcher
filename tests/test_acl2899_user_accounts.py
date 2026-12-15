@@ -26,6 +26,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
     monkeypatch.setattr(paths, "get_google_oauth_token_path", lambda: str(local / "token.json"))
     monkeypatch.setattr(hidden_accounts, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
+    (local / "token.json").write_text('{"refresh_token":"test-google-grant"}', encoding="utf-8")
     monkeypatch.setattr(ua, "token_status", lambda: "ok")
     # Хранилище секретов без DPAPI: обычный текст
     monkeypatch.setattr(token_vault, "write_secret_text", lambda p, t: open(p, "w", encoding="utf-8").write(t))
