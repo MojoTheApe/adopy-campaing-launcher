@@ -142,6 +142,8 @@ class Child:
     failures: int = 0
     next_try: float = 0.0
     connect_errors: int = 0
+    counter_proc: Any = None
+    counter_lock: threading.Lock = field(default_factory=threading.Lock)
     #: Прошёл проверку готовности (`_wait_ready`): до этого процесс жив, но ещё не отвечает.
     ready: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -365,7 +367,7 @@ class Children:
             self._sleep(READY_POLL_S)
         return False
 
-    def mark_unreachable(self, email: str, *, connect_failed: bool = True) -> None:
+    def mark_unreachable(self, email: str, *, connect_failed: bool = True, expected_proc: Any = None) -> None:
         """Прокси не достучался. Умерший процесс поднимет следующий запрос (ленивый перезапуск).
 
         ACL-3199 N2: живой процесс, который UNREACHABLE_RESTART_AFTER раз подряд не принял соединение,
@@ -375,31 +377,37 @@ class Children:
         if child is None:
             return
         with child.lock:
-            if child.proc is None:
+            if child.proc is None or (expected_proc is not None and child.proc is not expected_proc):
                 return
             if child.proc.poll() is not None:
                 log.warning("Workspace %s is down; it restarts on the next request", holder_of(email))
                 return
             if not connect_failed:
                 return
-            child.connect_errors += 1
-            if child.connect_errors < UNREACHABLE_RESTART_AFTER:
-                return
+            with child.counter_lock:
+                if child.counter_proc is not child.proc:
+                    child.counter_proc, child.connect_errors = child.proc, 0
+                child.connect_errors += 1
+                if child.connect_errors < UNREACHABLE_RESTART_AFTER:
+                    return
             log.error("Workspace %s is running but has not accepted %s connections in a row; restarting it",
                       holder_of(email), child.connect_errors)
             self._stop(child)
             child.proc = None
             child.ready = False
-            child.connect_errors = 0
-
-    def mark_reachable(self, email: str) -> None:
-        """Ответ пришёл: счётчик неудачных соединений с нуля."""
-        child = self.get(email)
-        if child is not None and child.connect_errors and child.lock.acquire(blocking=False):
-            try:                       # без ожидания: зовётся из цикла событий шлюза
+            with child.counter_lock:
                 child.connect_errors = 0
-            finally:
-                child.lock.release()
+                child.counter_proc = None
+
+    def mark_reachable(self, email: str, *, expected_proc: Any = None) -> None:
+        """Record every success independently of the long-held lifecycle lock."""
+        child = self.get(email)
+        if child is None:
+            return
+        with child.counter_lock:
+            if expected_proc is not None and child.proc is not expected_proc:
+                return
+            child.counter_proc, child.connect_errors = child.proc, 0
 
     @staticmethod
     def _stop(child: Child) -> None:

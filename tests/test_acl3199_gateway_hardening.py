@@ -85,7 +85,7 @@ def test_gateway_counts_only_connect_failures(tmp_path, exc, counts):
     seen: list[bool] = []
 
     class Kids(FakeChildren):
-        def mark_unreachable(self, email, *, connect_failed=True):
+        def mark_unreachable(self, email, *, connect_failed=True, expected_proc=None):
             seen.append(connect_failed)
 
     def fail(request):
@@ -435,7 +435,7 @@ def test_gateway_resets_the_connect_error_count_after_a_good_answer(tmp_path):
     seen: list[str] = []
 
     class Kids(FakeChildren):
-        def mark_reachable(self, email):
+        def mark_reachable(self, email, *, expected_proc=None):
             seen.append(email)
 
     app, _ = gateway(tmp_path, kids=Kids())
@@ -448,7 +448,7 @@ def test_pool_timeout_is_not_charged_to_the_employee(tmp_path):
     seen: list[bool] = []
 
     class Kids(FakeChildren):
-        def mark_unreachable(self, email, *, connect_failed=True):
+        def mark_unreachable(self, email, *, connect_failed=True, expected_proc=None):
             seen.append(connect_failed)
 
     def fail(request):
@@ -568,3 +568,68 @@ def test_a_request_waits_for_a_start_in_progress_and_then_goes_through(tmp_path)
     res = TestClient(app).get("/", headers=jwt_headers(KEY_A.sign(claims())))
     timer.join()
     assert res.status_code == 200
+
+
+def test_success_while_child_lifecycle_lock_is_held_breaks_the_failure_streak(tmp_path):
+    _, sp, kids, _ = make(tmp_path)
+    child = kids.ensure(EMAIL, "key", True)
+    proc = child.proc
+    kids.mark_unreachable(EMAIL)
+    kids.mark_unreachable(EMAIL)
+    with child.lock:
+        # ensure/save_key may own this lock while another proxy request succeeds.
+        kids.mark_reachable(EMAIL)
+    kids.mark_unreachable(EMAIL)
+    assert not proc.terminated
+    assert child.connect_errors == 1
+    kids.mark_unreachable(EMAIL)
+    kids.mark_unreachable(EMAIL)
+    assert proc.terminated
+
+
+def test_old_process_observations_do_not_change_a_replacement_failure_streak(tmp_path):
+    _, sp, kids, _ = make(tmp_path)
+    child = kids.ensure(EMAIL, "key", True)
+    old = child.proc
+    for _ in range(ch.UNREACHABLE_RESTART_AFTER):
+        kids.mark_unreachable(EMAIL, expected_proc=old)
+    child = kids.ensure(EMAIL, "key", False)
+    current = child.proc
+    kids.mark_unreachable(EMAIL, expected_proc=current)
+    kids.mark_unreachable(EMAIL, expected_proc=current)
+    kids.mark_reachable(EMAIL, expected_proc=old)
+    kids.mark_unreachable(EMAIL, expected_proc=old)
+    assert child.proc is current and not current.terminated and child.connect_errors == 2
+    kids.mark_unreachable(EMAIL, expected_proc=current)
+    assert current.terminated
+
+
+def test_success_counter_observation_does_not_block_the_gateway_event_loop(tmp_path):
+    entered, release = threading.Event(), threading.Event()
+    owner_thread = threading.get_ident()
+    threads = []
+
+    class Kids(FakeChildren):
+        def mark_reachable(self, email, *, expected_proc=None):
+            threads.append(threading.get_ident())
+            entered.set()
+            release.wait(2)
+
+    app, _ = gateway(tmp_path, kids=Kids())
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://" + PUBLIC) as client:
+            request = asyncio.create_task(client.get("/", headers=jwt_headers(KEY_A.sign(claims()))))
+            try:
+                for _ in range(100):
+                    if entered.is_set():
+                        break
+                    await asyncio.sleep(.01)
+                assert entered.is_set() and len(threads) == 1 and threads[0] != owner_thread
+                health = await asyncio.wait_for(client.get("/health"), .5)
+                assert health.status_code == 200 and not request.done()
+            finally:
+                release.set()
+                await request
+
+    asyncio.run(check())
