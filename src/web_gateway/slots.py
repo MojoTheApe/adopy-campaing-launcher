@@ -57,6 +57,8 @@ PRESSURE_CLOSE_TIMEOUT_S = 120.0
 SERVER_PROFILE_GB = 3.5
 RUNNING = "running"
 WARM = "warm"
+#: ACL-3199 N1: ответ на поздний возврат места, которое уже не помещается: ребёнок закрывает окно.
+REATTACH_REFUSED = "reattach_refused"
 
 
 def default_server_ceiling(total_mb: int | None, max_children: int) -> int:
@@ -378,6 +380,13 @@ class SlotCoordinator:
             return {"ok": False, "reason": "bad_request"}
         with self._lock:
             now = self._clock()
+            if lease_id not in self._leases and now >= self._grace_until:
+                # ACL-3199 N1: после льготного окна место могло уйти другому заданию. Возврат, который
+                # не помещается, отклоняется — ребёнок закрывает окно (или останавливает задание).
+                refused = self._reattach_refusal(str(profile_id or job_id), state, kind)
+                if refused:
+                    log.warning("Refused a late reattach (%s) for holder %s", refused, holder)
+                    return {"ok": False, "refused": refused, "close": REATTACH_REFUSED}
             if lease_id not in self._leases:
                 self._leases[lease_id] = {
                     "lease_id": lease_id, "holder": holder, "job_id": job_id, "profile_id": str(profile_id or job_id),
@@ -387,6 +396,16 @@ class SlotCoordinator:
                     "reused_warm": False}
             self._waiters.pop(job_id, None)
             return {"ok": True}
+
+    def _reattach_refusal(self, profile_id: str, state: str, kind: str) -> str:
+        """Причина отказа позднему возврату места или пусто. Под замком."""
+        self._expire()
+        if _norm(profile_id) in self._busy_profiles() or self._warm_on(profile_id) is not None:
+            return "profile_busy"
+        holds = state != WARM or kind == KEPT_REVIEW
+        if holds and self._slots_used() >= self.ceiling:
+            return "ceiling"
+        return ""
 
     def tick(self) -> None:
         """Раз в несколько секунд: просрочки, остывание, выдача ждущим."""

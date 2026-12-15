@@ -156,6 +156,12 @@ def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout
                 creds = None
 
         if not creds:
+            from config.paths import is_web_child
+
+            if is_web_child():
+                # ACL-3183 M8: вход Google открыл бы браузер на общем сервере, где его никто не видит.
+                print("[gsheet_accounts] Google sign-in is not available in web mode.", file=sys.stderr)
+                return None
             if not client_path.is_file():
                 print(
                     f"[gsheet_accounts] ERROR: OAuth client file not found: {client_path}",

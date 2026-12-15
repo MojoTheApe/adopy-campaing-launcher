@@ -1,5 +1,54 @@
 # System history
 
+## ACL-3217 — Web mode: each employee keeps their own saved page state — 2026-12-11
+
+In web mode every employee opens the same address, so the browser kept one set of saved page state (builder drafts, open panels, theme, job progress) for everyone using that browser. Two employees sharing a browser profile could see each other's drafts.
+
+Now each employee's workspace gives the page its own short code. The code is a hash and never contains the email. Every saved key gets that code as a prefix, so the page never shows or changes another employee's drafts. State saved before web mode, without a prefix, is not shown to any web employee. Report pages saved before this change get the same protection when they are shown. This is a separation of the page's own state, not a security boundary: anyone with the browser's developer tools can still see every key.
+
+The desktop app is unchanged: the same keys as before, and the page is byte-for-byte the same.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2217).
+
+Reconciled with current Home/report templates. The inherited slot-factory regression check retains its real host-memory reader assertion after the prerequisite factory refactor.
+
+The existing gateway prerequisite also carries the bounded ACL-3199 correction preserving successful connection resets under lifecycle contention and isolating counter observations by process.
+
+## ACL-3199 — Web mode hardening: slot returns, stuck workspaces, raw paths, key age, Hub outages — 2026-12-11
+
+Fixes in the web gateway, employee processes and the machine-wide profile slot coordinator:
+- **Slot returns after a restart.** Once the 20-second grace after a coordinator restart is over, a returning profile slot that no longer fits is refused. That is either the ceiling is full or the profile is busy elsewhere. The employee process then closes that window, or stops that job and closes its profile (when the profile is busy with another employee, it only stops its own job), instead of pushing the machine over its ceiling.
+- **Failed grants.** A slot from a grant that failed half-way is forgotten and never comes back.
+- **Stuck workspaces.** An employee process that is running but refuses three connections in a row is stopped and started again on the next request. Before, the employee saw 502 until the gateway restarted.
+- **Health.** The gateway's `/health` answers 503 when the slot coordinator thread has died.
+- **Fast requests during start-ups.** Workspace start-ups run in their own pool of 4, so many employees reloading after a gateway restart no longer hold up requests for workspaces that are already running. Extra requests from an employee whose workspace is starting wait without taking a worker.
+- **Hub outages.** When ACL Hub cannot be reached (network error, 502 or 504), an employee with a valid sign-in keeps working under their last known identity until their key expires. A Hub refusal (disabled user) or a deliberate Hub 503 is never overridden.
+- **Raw paths.** Paths reach the employee process as sent, so `%3F`, `%23` and `%2F` inside a path survive.
+- **Key age.** Cloudflare Access keys that could not be refreshed for 24 hours are no longer trusted, on both the gateway and the Hub; sign-ins get 503 until the keys refresh.
+- **Websockets.** A websocket to an employee process without the gateway secret is closed.
+- **Ports.** Ports 9400 and 9450 are never given to an employee process.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2199).
+
+The production-memory regression check now follows the slot factory and verifies its real memory-reader identity without probing live host memory.
+
+Successful connections now always reset consecutive-failure accounting, even during workspace lifecycle contention. Counter observations are tied to the proxied process, and delayed observations cannot affect a replacement workspace.
+
+## ACL-3183 — Web mode, part 2: admin-only settings, no machine actions from the web, desktop joins the profile pool by choice — 2026-12-11
+
+In web mode, an employee process now refuses the shared-server settings unless the gateway marks the user
+as `admin` (from the Hub role). A non-admin user gets 403 "Only an admin can change this on the shared
+server." This covers the Creatives folder and manager label, run limits, the team library token, the
+Multilogin sign-in, token, logout and slot repair, and the account-assignment tools. Reading those settings
+stays open. Updating ACM and the Google sign-in that opens a browser on the PC answer 409 "Not available in
+web mode" for everyone, admin included: the web install is updated on the server itself. The sheet and
+telemetry sign-ins inside a web-mode process no longer open a browser on the server. The owner's desktop ACL
+on the same PC can join the machine-wide profile slot pool, but only when its `.env` sets both
+`ACL_SLOT_COORDINATOR_URL` and `ACL_SLOT_TOKEN_FILE`. The gateway rewrites `<web-root>\gateway\slot_token`
+at every start, and the desktop reads it on each request. If both the coordinator and the gateway are down,
+the desktop decides by its own memory, up to 2 profiles. Without these settings the desktop behaves exactly
+as before. [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2183).
+
 ## ACL-3339 — Bind the desktop Hub session to the signed-in Google account — 2026-12-15
 
 Connections opens Google's account chooser and verifies a fresh Hub session for the selected account. Signing out or failing to verify the new account removes the previous Hub authority. When a different account signs in, its team view uses that account's Hub role while the local account map and its sync queue stay with the original workspace.

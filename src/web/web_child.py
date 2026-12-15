@@ -10,6 +10,13 @@
 * `x-acl-web-user` (ставит шлюз, ему верим только после секрета) должен совпасть с `ACL_WEB_USER`,
   с которым шлюз запустил процесс: защита от ошибки маршрутизации в шлюзе;
 * секрет сразу убирается из окружения, чтобы Playwright, git и помощники Multilogin его не унаследовали.
+
+ACL-3183 (PR2) — после секрета и почты:
+* `WEB_REFUSED` — действия над общим ПК или общей установкой (обновление, вход Google с браузером на
+  ПК): 409 для всех, админа тоже; обновлять веб-установку — на сервере;
+* `ADMIN_ONLY` — настройки машины и команды (пути, лимиты, токены библиотеки и Multilogin, назначения
+  аккаунтов): 403, если роль из `x-acl-web-role` не `admin`. Роли верим только после секрета: заголовок
+  ставит шлюз по ответу хаба, входящие `x-acl-*` шлюз снимает.
 """
 from __future__ import annotations
 
@@ -17,6 +24,7 @@ import hashlib
 import hmac
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 from starlette.responses import JSONResponse
@@ -31,6 +39,34 @@ GATEWAY_HEADER = b"x-acl-gateway"
 USER_HEADER = b"x-acl-web-user"
 ROLE_HEADER = b"x-acl-web-role"
 OPEN_PATHS = frozenset({"/health"})
+ADMIN_ROLE = "admin"
+ANY_METHOD = frozenset({"*"})
+POST = frozenset({"POST"})
+#: Путь → методы. Отказ всем в веб-режиме (409): обновление тянет git/установщик общей установки,
+#: вход Google открывает браузер на сервере, где его никто не увидит.
+WEB_REFUSED: dict[str, frozenset[str]] = {
+    "/acl/update/check": ANY_METHOD,
+    "/acl/update/apply": ANY_METHOD,
+    "/api/connections/sign-in": ANY_METHOD,
+    "/api/connections/sign-out": ANY_METHOD,
+}
+#: Путь → методы, доступные только роли admin (403 остальным).
+ADMIN_ONLY: dict[str, frozenset[str]] = {
+    "/api/machine-paths": POST,
+    "/api/run-limits": POST,
+    "/api/team-library/connect": POST,
+    "/api/team-library/disconnect": POST,
+    "/multilogin-save-token": POST,
+    "/multilogin-signin": POST,
+    "/multilogin-logout": POST,
+    "/multilogin-slots-repair": POST,
+    "/api/user-assign/preview": POST,
+    "/api/user-assign/buyer-email": POST,
+    "/api/user-assign/send": POST,
+    "/api/user-assign/remove": POST,
+}
+WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
+ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."
 
 
 def web_user() -> str:
@@ -48,6 +84,53 @@ def user_namespace(email: str | None = None) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16] if value else ""
 
 
+WEB_STORAGE_MARK = "data-acl-web-storage"
+_storage_env: Any = None
+
+
+def web_storage_script() -> str:
+    """ACL-3217: the localStorage namespace script of this employee for `<head>`; empty on the desktop.
+
+    Same partial as the pages (`_web_storage.html`), for HTML that was not rendered just now (a saved report).
+    """
+    global _storage_env
+    if not user_namespace():
+        return ""
+    if _storage_env is None:
+        import jinja2
+
+        env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(Path(__file__).parent / "templates")),
+                                 autoescape=True)
+        env.globals["web_storage_ns"] = user_namespace
+        _storage_env = env
+    return _storage_env.get_template("_web_storage.html").render()
+
+
+def with_web_storage(page: str) -> str:
+    """Put the namespace script first in `<head>` of a page that has none (saved before ACL-3217)."""
+    script = web_storage_script()
+    if not script or WEB_STORAGE_MARK in page:
+        return page
+    lower = page.lower()
+    head = lower.find("<head")
+    end = lower.find(">", head) + 1 if head != -1 else 0
+    return page[:end] + script + page[end:]
+
+
+def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
+    methods = table.get(path)
+    return methods is not None and ("*" in methods or method.upper() in methods)
+
+
+def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
+    """ACL-3183: (код, текст) отказа ребёнка веб-режима или None. Роль пустая или чужая — не админ."""
+    if _matches(WEB_REFUSED, path, method):
+        return 409, WEB_REFUSED_MESSAGE
+    if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
+        return 403, ADMIN_ONLY_MESSAGE
+    return None
+
+
 def _header(scope: Scope, name: bytes) -> str:
     for key, value in scope.get("headers") or []:
         if key.lower() == name:
@@ -63,7 +146,24 @@ class WebChildGuard:
         self._secret = secret.encode("utf-8")
         self._user = str(user or "").strip().lower().encode("utf-8")
 
+    def _gateway_and_user_ok(self, scope: Scope) -> str:
+        """Пусто — запрос от шлюза для своего сотрудника; иначе причина отказа."""
+        got = _header(scope, GATEWAY_HEADER).encode("utf-8")
+        if not self._secret or not hmac.compare_digest(got, self._secret):
+            return "gateway required"
+        user = _header(scope, USER_HEADER).strip().lower().encode("utf-8")
+        if not self._user or not hmac.compare_digest(user, self._user):
+            return "wrong user for this workspace"
+        return ""
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            # ACL-3199 N7: у дашборда нет websocket-маршрутов, но без секрета соединение не открывается.
+            if self._gateway_and_user_ok(scope):
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await self.app(scope, receive, send)
+            return
         if scope["type"] != "http" or scope.get("path") in OPEN_PATHS:
             await self.app(scope, receive, send)
             return
@@ -75,7 +175,18 @@ class WebChildGuard:
         if not self._user or not hmac.compare_digest(user, self._user):
             await self._deny(scope, receive, send, "wrong user for this workspace")
             return
+        refusal = web_refusal(scope.get("path") or "", scope.get("method") or "", _header(scope, ROLE_HEADER))
+        if refusal is not None:
+            await self._refuse(scope, receive, send, *refusal)
+            return
         await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _refuse(scope: Scope, receive: Receive, send: Send, status: int, message: str) -> None:
+        from src.web.app import _secure_headers
+
+        await _secure_headers(JSONResponse({"ok": False, "error": message}, status_code=status))(
+            scope, receive, send)
 
     @staticmethod
     async def _deny(scope: Scope, receive: Receive, send: Send, why: str) -> None:

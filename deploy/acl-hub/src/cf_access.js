@@ -4,6 +4,8 @@
 export const LEEWAY_S = 60;
 const JWKS_TTL_MS = 60 * 60 * 1000;      // ключи свежи 1 час
 const REFETCH_MIN_MS = 30 * 1000;        // перезапрос на незнакомый kid не чаще раза в 30 с
+// ACL-3199 N6: ключи, которые сутки не удаётся обновить, не используются (503): отозванный ключ не живёт вечно.
+export const JWKS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Кэш ключей на изолят Worker: { url: { at, keys: Map(kid -> CryptoKey) } }.
 const cache = new Map();
@@ -67,6 +69,11 @@ async function keyFor(origin, kid, nowMs) {
     }
   }
   if (!entry) throw new JwksUnavailable("no keys yet");
+  if (nowMs - entry.at > JWKS_MAX_AGE_MS) {
+    cache.delete(origin);
+    console.error("access keys are older than 24 h and could not be refreshed");
+    throw new JwksUnavailable("keys too old");
+  }
   return entry.keys.get(kid) || null;
 }
 
