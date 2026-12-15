@@ -75,10 +75,10 @@ class Children:
     def get(self, email):
         return None
 
-    def mark_unreachable(self, email, *, connect_failed=True):
+    def mark_unreachable(self, email, *, connect_failed=True, expected_proc=None):
         pass
 
-    def mark_reachable(self, email):
+    def mark_reachable(self, email, *, expected_proc=None):
         pass
 
 

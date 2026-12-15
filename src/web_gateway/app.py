@@ -127,10 +127,11 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
                     spawn_pool, children.ensure, ident.email, hub_ident.key, fresh)
         except AccessError as exc:
             return error(exc.status, exc.message)
+        proxy_proc = child.proc
         try:
             response = await proxy.forward(client(), request, port=child.port, secret=child.secret,
                                            email=ident.email, role=hub_ident.role)
-            children.mark_reachable(ident.email)
+            await asyncio.to_thread(children.mark_reachable, ident.email, expected_proc=proxy_proc)
             return response
         except httpx.TransportError as exc:
             log.warning("Workspace proxy failed: %s", type(exc).__name__)
@@ -138,7 +139,7 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
             # Только отказ соединения: таймауты пула и ответа — общий клиент шлюза или долгий запрос,
             # по ним чужой исправный процесс перезапускать нельзя.
             await asyncio.to_thread(children.mark_unreachable, ident.email,
-                                    connect_failed=isinstance(exc, httpx.ConnectError))
+                                    connect_failed=isinstance(exc, httpx.ConnectError), expected_proc=proxy_proc)
             return error(502, "Your workspace is not reachable right now, reload the page in a moment.")
 
     return app
