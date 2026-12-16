@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from dataclasses import dataclass, field
@@ -20,6 +21,11 @@ DEFAULT_SLOT_PORT = 9450
 DEFAULT_WARM_IDLE_CLOSE_MIN = 15.0
 DEFAULT_KEPT_IDLE_CLOSE_MIN = 60.0
 GATEWAY_FILE = "gateway.json"
+NODES_FILE = "nodes.json"
+#: ACL-3184: режимы шлюза. `primary` — за туннелем, ведёт сотрудников к их узлу; `node` — второй
+#: компьютер в локальной сети: принимает запросы только от основного и сам проверяет JWT.
+PRIMARY = "primary"
+NODE = "node"
 
 #: Порты, которые ребёнку не достаются никогда: обычный ACL владельца (8765), его дешборд
 #: (9090–9109, `packaging/windows/local_dashboard.py`, PORT_SPAN=20), отладочные порты браузера
@@ -83,7 +89,20 @@ class GatewayConfig:
     multilogin_concurrency_limit: int | None = None
     warm_idle_close_min: float = DEFAULT_WARM_IDLE_CLOSE_MIN
     kept_idle_close_min: float = DEFAULT_KEPT_IDLE_CLOSE_MIN
+    mode: str = PRIMARY
+    node_id: str = "local"
+    bind_host: str = "127.0.0.1"
+    allowed_peers: tuple[str, ...] = ()
+    nodes_file: Path | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_node(self) -> bool:
+        return self.mode == NODE
+
+    @property
+    def nodes_path(self) -> Path:
+        return self.nodes_file if self.nodes_file is not None else self.gateway_dir / NODES_FILE
 
     @property
     def public_origin(self) -> str:
@@ -110,6 +129,28 @@ def _int(raw: Any, name: str, low: int, high: int) -> int:
     if not low <= value <= high:
         raise ConfigError(f"{name} must be between {low} and {high}")
     return value
+
+
+def lan_address(raw: Any, name: str) -> str:
+    """ACL-3184: адрес в локальной сети — IP частной сети (RFC 1918 / ULA) или loopback; публичный адрес,
+    «все адреса» (`0.0.0.0`, `::`), link-local и имя хоста — ConfigError."""
+    text = str(raw or "").strip().strip("[]")
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        raise ConfigError(f"{name} must be an IP address of the local network") from None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_unspecified or ip.is_link_local or ip.is_multicast or not (ip.is_private or ip.is_loopback):
+        raise ConfigError(f"{name} must be a private (local network) or loopback address")
+    return str(ip)
+
+
+def node_id_ok(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text or len(text) > 32 or not all(ch.isalnum() or ch in "-_" for ch in text):
+        raise ConfigError("node_id must be 1-32 letters, digits, '-' or '_'")
+    return text
 
 
 def load_config(path: Path | None = None, *, web_root: Path | None = None,
@@ -159,6 +200,26 @@ def load_config(path: Path | None = None, *, web_root: Path | None = None,
     if isinstance(domains, str):
         domains = [d for d in domains.split(",")]
     install = data.get("install_dir")
+    mode = str(data.get("mode") or PRIMARY).strip().lower()
+    if mode not in (PRIMARY, NODE):
+        raise ConfigError('mode must be "primary" or "node"')
+    node_id = node_id_ok(data.get("node_id", "local"))
+    if mode == NODE:
+        bind_host = lan_address(data.get("bind_host") or "127.0.0.1", "bind_host")
+        peers = data.get("allowed_peers")
+        if not isinstance(peers, list) or not peers:
+            raise ConfigError("allowed_peers must list the primary computer's address in node mode")
+        allowed_peers = tuple(sorted({lan_address(p, "allowed_peers") for p in peers}))
+    else:
+        bind_host = str(data.get("bind_host") or "127.0.0.1").strip()
+        try:
+            from src.web_gateway.slots_server import check_loopback_host
+
+            check_loopback_host(bind_host)
+        except ValueError:
+            raise ConfigError("bind_host must be a loopback address in primary mode") from None
+        allowed_peers = ()
+    nodes_file = data.get("nodes_file")
     return GatewayConfig(
         web_root=root,
         public_host=str(data.get("public_host") or "<public-host>").strip().lower(),
@@ -178,4 +239,9 @@ def load_config(path: Path | None = None, *, web_root: Path | None = None,
                                       if ml_limit not in (None, "") else None),
         warm_idle_close_min=float(data.get("warm_idle_close_min", DEFAULT_WARM_IDLE_CLOSE_MIN)),
         kept_idle_close_min=float(data.get("kept_idle_close_min", DEFAULT_KEPT_IDLE_CLOSE_MIN)),
+        mode=mode,
+        node_id=node_id,
+        bind_host=bind_host,
+        allowed_peers=allowed_peers,
+        nodes_file=Path(str(nodes_file)) if nodes_file else None,
     )

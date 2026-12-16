@@ -407,6 +407,26 @@ class SlotCoordinator:
             return "ceiling"
         return ""
 
+    def free_slots(self) -> int:
+        """ACL-3184: free profile slots of this machine right now (a review window counts as used)."""
+        with self._lock:
+            self._expire()
+            return max(0, self.ceiling - self._slots_used())
+
+    def holder_busy(self, holder: str) -> dict[str, Any]:
+        """ACL-3184: is this employee doing something on this machine (an admin move must wait)?
+
+        Running lease, a waiting request, or a kept REVIEW/PROBLEM (or held) window. ACL-3173 adds holds.
+        """
+        with self._lock:
+            self._expire()
+            mine = [lease for lease in self._leases.values() if lease["holder"] == holder]
+            running = sum(1 for lease in mine if lease["state"] == RUNNING)
+            kept = sum(1 for lease in mine if lease["state"] == WARM
+                       and (lease["kind"] in (KEPT_REVIEW, KEPT_PROBLEM) or lease.get("held")))
+            waiting = sum(1 for w in self._waiters.values() if w.get("holder") == holder)
+            return {"busy": bool(running or kept or waiting), "running": running, "waiting": waiting, "kept": kept}
+
     def tick(self) -> None:
         """Раз в несколько секунд: просрочки, остывание, выдача ждущим."""
         with self._lock:

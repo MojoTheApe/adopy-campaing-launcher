@@ -55,24 +55,55 @@ def child_path(request: Request) -> str:
     return quote(request.url.path, safe="/:@!$&'()*+,;=-._~")
 
 
-async def forward(client: httpx.AsyncClient, request: Request, *, port: int, secret: str, email: str,
-                  role: str) -> StreamingResponse:
-    """Переслать запрос ребёнку. httpx.TransportError — наверх (шлюз ответит 502)."""
-    query = request.url.query
-    url = f"http://127.0.0.1:{port}{child_path(request)}" + (f"?{query}" if query else "")
+async def _stream(client: httpx.AsyncClient, request: Request, url: str, headers: list[tuple[str, str]],
+                  location: Any = None) -> StreamingResponse:
     method = request.method.upper()
     body: Any = request.stream() if method not in ("GET", "HEAD", "OPTIONS") else None
-    upstream = client.build_request(method, url, headers=child_headers(request, port=port, secret=secret,
-                                                                          email=email, role=role), content=body)
+    upstream = client.build_request(method, url, headers=headers, content=body)
     resp = await client.send(upstream, stream=True)
-    headers = []
+    out_headers = []
     for name, value in resp.headers.multi_items():
         low = name.lower()
         if low in RESPONSE_DROP:
             continue
-        if low == "location":
-            value = _local_location(value, port)
-        headers.append((low, value))
+        if low == "location" and location is not None:
+            value = location(value)
+        out_headers.append((low, value))
     out = StreamingResponse(resp.aiter_raw(), status_code=resp.status_code, background=BackgroundTask(resp.aclose))
-    out.raw_headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in headers]
+    out.raw_headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in out_headers]
     return out
+
+
+def _target(base: str, request: Request) -> str:
+    query = request.url.query
+    return f"{base}{child_path(request)}" + (f"?{query}" if query else "")
+
+
+async def forward(client: httpx.AsyncClient, request: Request, *, port: int, secret: str, email: str,
+                  role: str) -> StreamingResponse:
+    """Переслать запрос ребёнку. httpx.TransportError — наверх (шлюз ответит 502)."""
+    return await _stream(client, request, _target(f"http://127.0.0.1:{port}", request),
+                         child_headers(request, port=port, secret=secret, email=email, role=role),
+                         location=lambda value: _local_location(value, port))
+
+
+def node_headers(request: Request, *, host: str, jwt: str) -> list[tuple[str, str]]:
+    """ACL-3184 D5: заголовки для узла. Всё, чем снаружи можно выдать себя за другого, снято
+    (`x-acl-*`, `cf-*`, cookie, `x-forwarded-*`); узел верит только JWT Access, который сам проверит.
+    Origin и Sec-Fetch-Site браузера сохраняются: узел делает ту же проверку CSRF."""
+    headers = forward_headers(request.headers.items())
+    headers += [("host", host), ("cf-access-jwt-assertion", jwt)]
+    origin = request.headers.get("origin")
+    if origin:
+        headers.append(("origin", origin))
+    return headers
+
+
+async def forward_to_node(client: httpx.AsyncClient, request: Request, *, base_url: str,
+                          jwt: str) -> StreamingResponse:
+    """ACL-3184: переслать запрос сотрудника на его узел (`http://<private-ip>:<port>`), путь — как пришёл (N5).
+
+    `Location` узла не меняется: узел уже перевёл адрес своего ребёнка в путь. httpx.TransportError — наверх.
+    """
+    host = urlsplit(base_url).netloc
+    return await _stream(client, request, _target(base_url, request), node_headers(request, host=host, jwt=jwt))
