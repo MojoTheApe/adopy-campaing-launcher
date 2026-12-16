@@ -62,7 +62,7 @@ def test_node_mode_rejects_public_or_wildcard_bind(tmp_path, host):
 
 
 def test_node_mode_accepts_a_private_or_loopback_bind(tmp_path):
-  
+
     cfg = load(tmp_path, mode="node", bind_host=LAN_5, allowed_peers=[PEER_1, f"::ffff:{PEER_2}"])
     assert cfg.is_node and cfg.bind_host == LAN_5
     assert cfg.allowed_peers == (PEER_1, PEER_2)

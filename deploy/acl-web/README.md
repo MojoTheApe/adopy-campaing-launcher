@@ -128,13 +128,13 @@ Node `gateway.json` (on the second computer), in addition to the Access values a
 * `bind_host` must be a private (local network) address, never `0.0.0.0`. The slot coordinator
   stays on `127.0.0.1:9450`; only the gateway port faces the network.
 * The node answers only `allowed_peers`, on every path, `/health` included. It checks the Access
-  JWT of every request itself, so a request without a valid sign-in is refused even from the primary.
+  JWT on workspace and administrative requests, including requests from the primary. The health endpoint is peer-restricted.
 * Windows firewall on the node: allow inbound TCP 9400 only from `<primary-lan-ip>`.
 * The node needs its own Multilogin + launcher under the same team account, its own
   `<web-root>\shared\.env` (the same team settings), and the same build version as the primary.
 * Autostart is the same task: `acl_web_task.ps1 install` (the mode comes from `gateway.json`).
 * `public_host` is the primary's public address: the node checks the browser's Origin against it.
-* Plain HTTP on the local network, protected by the firewall rule and `allowed_peers`. TLS between
+* The primary-to-node connection uses plain HTTP. The firewall and `allowed_peers` restrict who can connect. TLS between
   computers is a separate task.
 
 Primary `<web-root>\gateway\nodes.json`:
