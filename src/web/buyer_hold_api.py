@@ -124,7 +124,10 @@ async def return_any(request: Request) -> JSONResponse:
     body = await _body(request)
     if body.get("hold_id") and not body.get("profile_key"):
         # A damaged hold has no readable profile key: the admin removes it by its id from the list.
-        done = await asyncio.to_thread(buyer_holds.delete_damaged, str(body.get("hold_id")))
+        try:
+            done = await asyncio.to_thread(buyer_holds.delete_damaged, str(body.get("hold_id")))
+        except TimeoutError:
+            return JSONResponse({"ok": False, "code": "busy", "error": publish_jobs.TAKE_BUSY}, status_code=409)
         if not done:
             return JSONResponse({"ok": False, "code": "bad_request",
                                  "error": "Only a damaged hold is removed by its id."}, status_code=400)

@@ -75,9 +75,23 @@ def _check_buyer_hold(key: str) -> None:
     buyer_holds.check(key, threading.current_thread().name)
 
 
+def profile_file_id(key: str) -> str:
+    return hashlib.sha256(key.encode("ascii")).hexdigest()
+
+
+def _lock_path_for_file_id(file_id: str) -> Path:
+    if len(file_id) != 64 or any(c not in "0123456789abcdef" for c in file_id):
+        raise ValueError("Invalid profile file ID")
+    return _lease_root() / (file_id + ".lock")
+
+
 def _lock_path(key: str) -> Path:
-    digest = hashlib.sha256(key.encode("ascii")).hexdigest()
-    return _lease_root() / (digest + ".lock")
+    return _lock_path_for_file_id(profile_file_id(key))
+
+
+def lock_profile_file(file_id: str):
+    """Lock a damaged record by its filename when its profile key is unreadable."""
+    return machine_file_lock(_lock_path_for_file_id(file_id), timeout=0)
 
 
 class ProfileLease:

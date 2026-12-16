@@ -302,3 +302,64 @@ def test_sweep_rechecks_the_expiry_under_the_lease(clock, monkeypatch):
 
     monkeypatch.setattr(bh.Hold, "expired", expired)
     assert bh.sweep() == [] and bh._path(PID).exists() and len(calls) >= 2
+
+
+def test_delayed_second_damaged_return_preserves_the_replacement(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    path = bh._path(PID)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("broken", encoding="utf-8")
+    delayed = Event()
+    resume = Event()
+    worker = None
+    original_read = bh._read
+    original_lock = profile_lease.machine_file_lock
+
+    def pause_once():
+        if get_ident() == worker and not delayed.is_set():
+            delayed.set()
+            assert resume.wait(5)
+
+    def read(path, key):
+        observed = original_read(path, key)
+        # In the old path, reproduce the pause after it observed the damaged hold.
+        pause_once()
+        return observed
+
+    def lock(path, timeout=None):
+        # The fixed path pauses before acquiring the shared lock and reading the hold.
+        pause_once()
+        return original_lock(path, timeout=timeout)
+
+    def stale_admin_return():
+        nonlocal worker
+        worker = get_ident()
+        return bh.delete_damaged(path.stem)
+
+    monkeypatch.setattr(bh, "_read", read)
+    monkeypatch.setattr(profile_lease, "machine_file_lock", lock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stale = pool.submit(stale_admin_return)
+        try:
+            assert delayed.wait(5)
+            assert bh.delete_damaged(path.stem)
+            replacement = bh.new_hold(profile_key=PID, account="Test", email="buyer@example.com", role="buyer")
+            with profile_lease.profile_lock(PID):
+                bh.put(replacement)
+        finally:
+            resume.set()
+        assert stale.result(timeout=5) is False
+    with pytest.raises(bh.ProfileHeld):
+        bh.check(PID)
+
+
+def test_damaged_admin_return_obeys_an_existing_profile_lease():
+    path = bh._path(PID)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("broken", encoding="utf-8")
+    with bh.bypass(), profile_lease.profile_lock(PID):
+        with pytest.raises(TimeoutError):
+            bh.delete_damaged(path.stem)
+    assert bh.delete_damaged(path.stem)

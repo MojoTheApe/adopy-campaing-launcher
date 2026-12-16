@@ -8,7 +8,7 @@ contract: same OS user, same machine. One file per profile, `<sha256(profile key
 `audit.jsonl`.
 
 Rules:
-- Only code that holds the profile's lease writes or deletes a hold file (take, return, sweep).
+- Hold writes and deletions share the profile lease file. Damaged-record recovery locks it by filename.
   A refused server operation ("skip") only appends to the audit (ACL-3173 B1).
 - Expiry is decided when the file is read (absolute UTC `expires_at`). The sweeper only tidies up
   and writes the `expire` audit line.
@@ -22,7 +22,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import logging
 import os
@@ -154,7 +153,7 @@ def root() -> Path:
 
 
 def _path(key: str) -> Path:
-    return root() / (hashlib.sha256(key.encode("ascii")).hexdigest() + ".json")
+    return root() / (profile_lease.profile_file_id(key) + ".json")
 
 
 def _damaged(key: str, path: Path | None = None) -> Hold:
@@ -168,7 +167,7 @@ def _read(path: Path, key: str | None) -> Hold | None:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except OSError:
+    except (OSError, UnicodeError):
         log.warning("Cannot read the buyer hold file %s; treating the profile as held", path.name)
         return _damaged(key or "", path)
     try:
@@ -354,18 +353,20 @@ def check_profile_id(profile_id: str, what: str = "", *, provider: str = "multil
 
 
 def delete_damaged(file_id: str) -> bool:
-    """Admin: remove a damaged hold whose profile key is unknown (no take or return can rewrite it:
-    both refuse while it is damaged, and the sweeper skips it). False when it is not a damaged hold."""
+    """Remove an unreadable hold under the same OS lock used by normal profile leases."""
     name = str(file_id or "").strip().lower()
-    if len(name) != 64 or any(c not in "0123456789abcdef" for c in name):
+    try:
+        lock = profile_lease.lock_profile_file(name)
+    except ValueError:
         return False
     path = root() / (name + ".json")
-    hold = _read(path, None)
-    if hold is None or not hold.damaged:
-        return False
-    path.unlink(missing_ok=True)
-    audit("return", hold=hold, damaged=True)
-    return True
+    with lock:
+        hold = _read(path, None)
+        if hold is None or not hold.damaged:
+            return False
+        path.unlink()
+        audit("return", hold=hold, damaged=True)
+        return True
 
 
 def held_profile_id(profile_id: str) -> Hold | None:
