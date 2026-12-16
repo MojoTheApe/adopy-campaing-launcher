@@ -287,3 +287,20 @@ test("cf access: unknown kid within 30s of a fresh fetch does not refetch JWKS (
     assert.equal(jwksCalls.length, 2);
   } finally { restore(); }
 });
+
+test("cf access: keys that could not be refreshed for 24h are not trusted (N6)", async () => {
+  await setupJwks();
+  try {
+    const env = cfEnv();
+    const t0 = Date.now();
+    const jwt = await signJwt(KEY_A, claims({ exp: now() + 30 * 3600 }));
+    assert.equal((await verifyAccessJwt(jwt, env, t0)).ok, true);
+    jwks = "down";
+    assert.equal((await verifyAccessJwt(jwt, env, t0 + 23 * 3600 * 1000)).ok, true);   // ещё в пределах суток
+    const old = await verifyAccessJwt(jwt, env, t0 + 25 * 3600 * 1000);
+    assert.equal(old.ok, false);
+    assert.equal(old.status, 503);
+    jwks = { keys: [KEY_A.jwk] };                                                      // Access снова отвечает
+    assert.equal((await verifyAccessJwt(jwt, env, t0 + 25 * 3600 * 1000 + 31_000)).ok, true);
+  } finally { restore(); }
+});

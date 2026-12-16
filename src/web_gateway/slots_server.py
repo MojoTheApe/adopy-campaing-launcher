@@ -96,7 +96,8 @@ def create_slots_app(coordinator: SlotCoordinator, token: str) -> FastAPI:
                                    job_id=str(b.get("job_id") or ""), profile_id=str(b.get("profile_id") or ""),
                                    account=str(b.get("account") or ""), state=str(b.get("state") or "running"),
                                    kind=str(b.get("kind") or ""), held=bool(b.get("held")))
-        return JSONResponse(ans, status_code=200 if ans.get("ok") else 400)
+        # N1: отказ позднему возврату — ответ по делу (200 с `refused`), а не ошибка запроса.
+        return JSONResponse(ans, status_code=200 if ans.get("ok") or ans.get("refused") else 400)
 
     @app.get("/slots")
     async def status():

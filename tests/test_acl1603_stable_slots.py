@@ -648,14 +648,17 @@ def test_releasing_the_account_of_a_running_job_is_a_404_and_keeps_the_slot(monk
     running.finish()
 
 
-def test_the_production_queue_reads_the_real_host_memory():
+def test_the_production_queue_reads_the_real_host_memory(monkeypatch):
     """По тождеству, не вызовом: autouse-подмена памяти в conftest не должна это скрыть (R17)."""
     import importlib
     import inspect
 
     src = inspect.getsource(pj)
-    line = [ln for ln in src.splitlines() if ln.startswith("_slots = ProfileSlots(")][0]
-    assert "memory" not in line                                  # без своей памяти (ACL-2113: только evictor)
+    # ACL-3199 constructs the production queue through a factory, not an inline constructor.
+    assert "_slots = _make_slots(remote_slots_from_env())" in src
+    # Restore only the real constructor default hidden by conftest; never read live host memory.
+    monkeypatch.setitem(ps.ProfileSlots.__init__.__kwdefaults__, "memory", ps.read_memory)
+    assert pj._make_slots()._memory is ps.read_memory
     default = inspect.signature(ps.ProfileSlots.__init__).parameters["memory"].default
     # conftest подменяет умолчание на время теста; настоящее — в исходнике модуля.
     assert "memory: Callable[[], MemoryReading | None] = read_memory" in inspect.getsource(ps.ProfileSlots.__init__)

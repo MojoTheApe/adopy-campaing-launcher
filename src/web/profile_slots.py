@@ -730,6 +730,7 @@ class ProfileSlots:
         open_probe: OpenProfileProbe | None = None,
         evictor: Callable[[str, str, str, float], bool] | None = None,
         remote: "RemoteSlots | None" = None,
+        canceller: Callable[[str, str], Any] | None = None,
     ) -> None:
         # ACL-2113: `evictor(job_id, label, profile, idle_s)` закрывает простаивающее «удобное»
         # окно (MLX stop, ждёт выхода процесса) и отвечает, закрыто ли. Вызывается
@@ -740,6 +741,8 @@ class ProfileSlots:
         self._remote = remote
         if remote is not None:
             remote.on_close = self._remote_close
+        #: ACL-3199 N1: остановить идущее задание, место которого координатор не принял обратно.
+        self._canceller = canceller
         self._memory = memory
         # Замер идущих профилей (ACL-1424): готовый ответ будит ожидающих.
         self._usage = usage if usage is not None else ProfileUsage()
@@ -1238,14 +1241,53 @@ class ProfileSlots:
         self._cond.release()
         try:
             verdict = remote.acquire(job_id, w["profile"], w["profile"])
+            fallback = (verdict.get("reason") == SERVER_QUEUE_DOWN and bool(verdict.get("unreachable"))
+                        and remote.local_fallback_allowed())
+            if remote.gateway_alive is not None:
+                remote.note_fallback(fallback)
         finally:
             self._cond.acquire()
+        if fallback:
+            return self._desktop_fallback_verdict(job_id, ahead)
+        return verdict
+
+    def _desktop_fallback_verdict(self, job_id: str, ahead: int) -> dict[str, Any]:
+        """G-C: шлюза нет — своё решение по памяти, но не больше DESKTOP_FALLBACK_MAX профилей.
+
+        Профили, поднятые так, у координатора не числятся и после его возврата не переподключаются:
+        пока они идут, машина может быть выше потолка на ≤ DESKTOP_FALLBACK_MAX. Новые старты после
+        возврата координатора — снова только с его выдачей."""
+        if len(self._running) >= DESKTOP_FALLBACK_MAX:
+            return {"allow": False, "reason": "ceiling", "ceiling": DESKTOP_FALLBACK_MAX, "ahead": ahead,
+                    "fallback": DESKTOP_FALLBACK}
+        verdict = self._verdict(job_id)
+        verdict["fallback"] = DESKTOP_FALLBACK
         return verdict
 
     def _remote_close(self, lease_id: str, reason: str) -> None:
         """Координатор просит закрыть оставленное окно (остыло / нужно место). Идущее задание не трогаем."""
         with self._cond:
             job_id = next((j for j, r in self._running.items() if r.get("lease_id") == lease_id), None)
+            entry = self._running.get(job_id) if job_id else None
+            refused = reason.startswith(REATTACH_REFUSED)
+            refused_running = refused and entry is not None and not entry.get("kept")
+            if refused_running:
+                entry["lease_id"] = None      # место не наше: release по концу задания координатору не шлём
+            elif entry is not None and (not entry.get("kept") or entry.get("closing")):
+                return
+        if refused_running:
+            why = reason.partition(":")[2] or "ceiling"
+            log.error("Job %s lost its profile slot while the slot coordinator restarted (%s); stopping it",
+                      job_id, why)
+            if self._canceller is None:
+                log.error("Job %s keeps running outside the machine slot count: nothing can stop it here", job_id)
+                return
+            try:
+                self._canceller(job_id, why)
+            except Exception:
+                log.exception("Could not stop job %s after its slot was refused", job_id)
+            return
+        with self._cond:
             entry = self._running.get(job_id) if job_id else None
             if entry is not None and (not entry.get("kept") or entry.get("closing")):
                 return
@@ -1272,6 +1314,10 @@ class ProfileSlots:
             self._cond.notify_all()
         if closed:
             self._remote.release(lease_id)
+        elif reason.startswith(REATTACH_REFUSED):
+            # Место уже забыто (координатор его не принял): повтора не будет — сказать об этом в лог.
+            log.error("Kept window of %s stays open outside the machine slot count: it could not be closed",
+                      label)
 
     def keep(self, job_id: str, label: str = "", kind: str = KEPT_REVIEW, *,
              preemptible: bool = False) -> None:
@@ -1361,10 +1407,21 @@ class ProfileSlots:
 # ── ACL-3098: веб-режим — места профилей у машинного координатора ──────────
 SLOT_URL_ENV = "ACL_SLOT_COORDINATOR_URL"
 SLOT_TOKEN_ENV = "ACL_SLOT_TOKEN"
+#: ACL-3183 G-C: десктоп входит в машинный пул только по явной настройке — URL координатора и файл
+#: токена, который шлюз переписывает при каждом старте (`<web-root>\gateway\slot_token`).
+SLOT_TOKEN_FILE_ENV = "ACL_SLOT_TOKEN_FILE"
+GATEWAY_URL_ENV = "ACL_GATEWAY_URL"
+DEFAULT_GATEWAY_URL = "http://127.0.0.1:9400"
+DESKTOP_HOLDER = "desktop"
+#: Координатор и шлюз оба лежат — десктоп решает сам, но не больше стольких профилей разом.
+DESKTOP_FALLBACK_MAX = 2
+DESKTOP_FALLBACK = "desktop_fallback"
 REMOTE_TIMEOUT_S = 3.0
 REMOTE_HEARTBEAT_S = 15.0
 SERVER_QUEUE = "server_queue"
 SERVER_QUEUE_DOWN = "server_queue_unavailable"
+#: ACL-3199 N1: координатор не принял позднее возвращение места (`src/web_gateway/slots.py`).
+REATTACH_REFUSED = "reattach_refused"
 
 
 class RemoteSlots:
@@ -1381,10 +1438,20 @@ class RemoteSlots:
 
     def __init__(self, url: str, token: str, holder: str, *,
                  post: Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]]] | None = None,
-                 heartbeat_s: float = REMOTE_HEARTBEAT_S, start_thread: bool = True) -> None:
+                 heartbeat_s: float = REMOTE_HEARTBEAT_S, start_thread: bool = True,
+                 token_file: "str | os.PathLike[str] | None" = None,
+                 gateway_alive: Callable[[], bool] | None = None) -> None:
         self.url = str(url or "").rstrip("/")
         self.token = str(token or "")
         self.holder = str(holder or "")
+        #: ACL-3183 G-C: у десктопа токен в файле (шлюз меняет его при каждом старте) — читаем на запрос.
+        self.token_file = token_file
+        #: Только у десктопа: проверка «шлюз жив». У ребёнка веб-режима None — отката нет никогда.
+        self.gateway_alive = gateway_alive
+        #: Последний запрос не дошёл до координатора (сеть/порт), а не получил отказ.
+        self.last_unreachable = False
+        self._token_problem: str | None = None
+        self._in_fallback = False
         self._post = post if post is not None else self._http_post
         self._heartbeat_s = float(heartbeat_s)
         self._lock = threading.Lock()
@@ -1406,7 +1473,8 @@ class RemoteSlots:
         import urllib.request
 
         req = urllib.request.Request(f"{self.url}{path}", data=json.dumps(body).encode("utf-8"), method="POST",
-                                     headers={"content-type": "application/json", "x-acl-slot-token": self.token})
+                                     headers={"content-type": "application/json",
+                                              "x-acl-slot-token": self.current_token()})
         try:
             with urllib.request.urlopen(req, timeout=REMOTE_TIMEOUT_S) as res:  # noqa: S310 - loopback coordinator
                 return res.status, json.loads(res.read().decode("utf-8") or "{}")
@@ -1416,12 +1484,54 @@ class RemoteSlots:
             except Exception:
                 return err.code, {}
 
+    def current_token(self) -> str:
+        if self.token_file is None:
+            return self.token
+        from pathlib import Path
+
+        try:
+            token = Path(self.token_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            problem = f"{type(exc).__name__} errno={getattr(exc, 'errno', None)}"
+            if problem != self._token_problem:
+                log.warning("Slot token file %s is not readable (%s); the coordinator will refuse",
+                            self.token_file, problem)
+            self._token_problem = problem
+            return ""
+        if self._token_problem is not None:
+            log.info("Slot token file %s is readable again", self.token_file)
+        self._token_problem = None
+        return token
+
+    def local_fallback_allowed(self) -> bool:
+        """G-C: десктоп решает сам, только когда координатор недоступен И шлюз не отвечает на /health.
+        Ребёнок веб-режима — никогда (у него нет `gateway_alive`)."""
+        if self.gateway_alive is None:
+            return False
+        try:
+            return not self.gateway_alive()
+        except Exception:
+            log.exception("Gateway health probe failed; waiting for the server queue instead of deciding locally")
+            return False
+
+    def note_fallback(self, active: bool) -> None:
+        """Вход в своё решение и выход из него — в лог, по одному разу на переход."""
+        if active != self._in_fallback:
+            if active:
+                log.warning("Slot coordinator and gateway are down: deciding locally, at most %s profiles",
+                            DESKTOP_FALLBACK_MAX)
+            else:
+                log.info("Slot coordinator is back: profiles start only with its grant again")
+        self._in_fallback = active
+
     def _call(self, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
         try:
             status, data = self._post(path, body)
         except Exception as exc:
             log.warning("Slot coordinator unreachable (%s): %s", path, type(exc).__name__)
+            self.last_unreachable = True
             return None
+        self.last_unreachable = False
         if status >= 300 and status != 202:
             log.warning("Slot coordinator refused %s with %s", path, status)
             return None
@@ -1432,7 +1542,8 @@ class RemoteSlots:
         ans = self._call("/slots/acquire", {"holder": self.holder, "job_id": job_id, "profile_id": profile,
                                             "account": account})
         if ans is None:
-            return {"allow": False, "reason": SERVER_QUEUE_DOWN}
+            # Отказ (401 за старый токен, 400, 500) — не «недоступен»: откат десктопа только на сбой связи.
+            return {"allow": False, "reason": SERVER_QUEUE_DOWN, "unreachable": self.last_unreachable}
         if ans.get("granted") is True and ans.get("lease_id"):
             with self._lock:
                 self._leases[str(ans["lease_id"])] = {"job_id": job_id, "profile_id": profile, "account": account,
@@ -1444,7 +1555,14 @@ class RemoteSlots:
                 "position": position, "ahead": max(0, position - 1), "closing": ans.get("closing")}
 
     def cancel(self, job_id: str) -> None:
-        """Ожидание снято (отмена, разовый запрос): координатор забывает запрос."""
+        """Ожидание снято (отмена, разовый запрос): координатор забывает запрос.
+
+        ACL-3199 N8: если место успели выдать, а задание его так и не приняло (сбой между выдачей и
+        записью), оно забывается и здесь — иначе heartbeat продлевал бы его, а после перезапуска
+        координатора вернул бы место, которого никто не держит."""
+        with self._lock:
+            for lease_id in [lid for lid, meta in self._leases.items() if meta.get("job_id") == job_id]:
+                del self._leases[lease_id]
         self._call("/slots/release", {"job_id": job_id})
 
     def release(self, lease_id: str) -> None:
@@ -1476,7 +1594,13 @@ class RemoteSlots:
                 continue          # координатор лежит: место держим, при возврате придёт reattach
             if ans.get("unknown"):
                 # Координатор перезапущен: вернуть место, как оно есть.
-                self._call("/slots/reattach", {"lease_id": lease_id, "holder": self.holder, **meta})
+                back = self._call("/slots/reattach", {"lease_id": lease_id, "holder": self.holder, **meta})
+                if back is not None and back.get("refused"):
+                    # ACL-3199 N1: место ушло другому — не держим его и закрываем окно/задание.
+                    log.warning("Slot coordinator refused to take back a slot (%s); closing it", back["refused"])
+                    self.forget(lease_id)
+                    if self.on_close is not None:
+                        self._close_in_background(lease_id, f"{REATTACH_REFUSED}:{back['refused']}")
                 continue
             if ans.get("close") and self.on_close is not None:
                 self._close_in_background(lease_id, str(ans["close"]))
@@ -1520,8 +1644,10 @@ def remote_slots_from_env(*, start_thread: bool = True) -> RemoteSlots | None:
     url = (os.environ.get(SLOT_URL_ENV) or "").strip()
     token = os.environ.pop(SLOT_TOKEN_ENV, "")
     user = (os.environ.get("ACL_WEB_USER") or "").strip().lower()
-    if not url and not user:
-        return None
+    if not user and not token and not os.environ.get("ACL_WEB_CHILD_SECRET"):
+        # Только процесс без признаков ребёнка шлюза — десктоп. Ребёнок с пустой почтой остаётся
+        # на машинном координаторе (holder "anonymous"), а не получает свои места без потолка.
+        return _desktop_remote_from_env(url, start_thread=start_thread)
     import hashlib
 
     holder = hashlib.sha256(user.encode("utf-8")).hexdigest()[:16] if user else "anonymous"
@@ -1531,6 +1657,35 @@ def remote_slots_from_env(*, start_thread: bool = True) -> RemoteSlots | None:
         log.error("Web workspace started without its slot coordinator; profiles will not start")
         return RemoteSlots("", "", holder, post=_coordinator_missing, start_thread=False)
     return RemoteSlots(url, token, holder, start_thread=start_thread)
+
+
+def _desktop_remote_from_env(url: str, *, start_thread: bool) -> RemoteSlots | None:
+    """ACL-3183 G-C: десктоп в машинном пуле — только при обеих настройках; иначе всё как было (None)."""
+    token_file = (os.environ.get(SLOT_TOKEN_FILE_ENV) or "").strip()
+    if not url and not token_file:
+        return None
+    if not url or not token_file:
+        log.warning("Desktop slot pool needs both %s and %s; using this computer's own slots",
+                    SLOT_URL_ENV, SLOT_TOKEN_FILE_ENV)
+        return None
+    gateway = (os.environ.get(GATEWAY_URL_ENV) or DEFAULT_GATEWAY_URL).strip().rstrip("/")
+    return RemoteSlots(url, "", DESKTOP_HOLDER, token_file=token_file,
+                       gateway_alive=lambda: _gateway_health_ok(gateway), start_thread=start_thread)
+
+
+def _gateway_health_ok(gateway_url: str) -> bool:
+    """Шлюз жив, если ответил хоть что-то (и 503 — процесс есть, координатор ему тоже принадлежит).
+    «Лежит» — только нет соединения или нет ответа: тогда десктоп вправе решать сам."""
+    import urllib.error
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{gateway_url}/health", timeout=REMOTE_TIMEOUT_S):  # noqa: S310
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def _coordinator_missing(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:

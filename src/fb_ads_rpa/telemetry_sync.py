@@ -422,6 +422,11 @@ def _service_oauth(sheet_id: str):
                 creds = None
         if not creds:
             client_path = _oauth_client_path()
+            from config.paths import is_web_child
+
+            if is_web_child():
+                # ACL-3183 M8: вход Google открыл бы браузер на общем сервере, где его никто не видит.
+                raise RuntimeError("Google sign-in is not available in web mode")
             if not os.path.exists(client_path):
                 raise RuntimeError(f"OAuth client file not found: {client_path}")
             flow = InstalledAppFlow.from_client_secrets_file(client_path, _SCOPES)
