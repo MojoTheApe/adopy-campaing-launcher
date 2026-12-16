@@ -31,6 +31,7 @@ import { handleSelfAdd } from "./self_assign.js";
 import { handleBiPush } from "./bi.js";
 import { handleAdminWatch, handleCompanyBuyers, handleMyWatch } from "./watch.js";
 import { handleTransfer } from "./transfer.js";
+import { handleJCloud } from "./jcloud.js";
 import { handleTeamAccounts, handleTeamCampaigns, handleTeamOverview } from "./team.js";
 import { handleAssignmentLog } from "./assignment_log.js";
 
@@ -69,6 +70,7 @@ export default {
       const sent = await digestPreview(env);
       return json({ ok: sent > 0, sent }, sent > 0 ? 200 : 502);   // Telegram не принял ни в один чат — не «ok»
     }
+    if (method === "POST" && url.pathname === "/v1/jcloud/search") return handleJCloud(request, env);
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);

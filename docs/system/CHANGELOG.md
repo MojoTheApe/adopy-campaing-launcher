@@ -1,5 +1,13 @@
 # System history
 
+## ACL-3352 — Prepare JCloud catalog search through ACL Hub — 2026-12-16
+
+Add an authenticated relay for landing and stock searches. Catalog requests stay disabled until
+the Hub is configured. Existing desktop installations keep their configured search, and ACM Web
+can opt in to the Hub route.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2352).
+
 ## ACL-3173 — Web mode: "Open on my PC" / "Return to server" — 2026-12-11
 
 A buyer can now take an account from the web server to their own PC. "Open on my PC" closes the account's Multilogin profile on the server, releases its slot, and shows the available profile name and IDs for opening it in their own Multilogin. Until the buyer presses "Return to server", or 8 hours pass, the server does not open that profile for anything: publish, reads, warm-ups, commands.

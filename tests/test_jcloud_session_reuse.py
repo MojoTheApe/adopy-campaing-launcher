@@ -22,6 +22,7 @@ class _Session:
 
 @pytest.fixture
 def opened(monkeypatch):
+    monkeypatch.setenv("JCLOUD_LOCAL_MCP", "1")
     monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
     monkeypatch.setenv("JCLOUD_MCP_TOKEN", "tok-1234567890")
     log: list = []
