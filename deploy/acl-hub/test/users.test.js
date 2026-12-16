@@ -193,19 +193,83 @@ test("assignments: a failing row rolls back the whole batch", async () => {
   await env.DB.exec("CREATE TRIGGER boom BEFORE INSERT ON account_assignments WHEN NEW.account_name = 'BAD' "
     + "BEGIN SELECT RAISE(ABORT, 'boom'); END");
   const res = await call(env, "POST", "/api/assignments", OWNER, { user_email: "a@example.com", rows: [ROW("A1"), ROW("BAD")] });
-  assert.equal(res.status, 400);
+  assert.equal(res.status, 503);   // ACL-3247: сбой D1 — 503 unavailable со строкой в лог, не 400
+  assert.deepEqual(await res.json(), { error: "unavailable" });
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM account_assignments").first()).n, 0);
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM users").first()).n, 0);
 });
 
-test("role: owner key only, sets first admin", async () => {
+test("role: owner key sets first admin; admin user may set roles too (ACL-3242), buyer may not", async () => {
   const env = makeEnv();
-  await addUser(env, "a@example.com"); await addUser(env, "boss@example.com", "admin");
+  await addUser(env, "a@example.com"); await addUser(env, "boss@example.com", "admin"); await addUser(env, "b@example.com");
   const body = { email: "a@example.com", role: "admin" };
   assert.equal((await call(env, "POST", "/api/users/role", "", body)).status, 401);
-  assert.equal((await call(env, "POST", "/api/users/role", await keyFor(env, "boss@example.com"), body)).status, 403);
+  assert.equal((await call(env, "POST", "/api/users/role", await keyFor(env, "b@example.com"), body)).status, 403);
+  assert.equal((await call(env, "POST", "/api/users/role", await keyFor(env, "boss@example.com"),
+    { email: "b@example.com", role: "team_lead" })).status, 200);
   assert.equal((await call(env, "POST", "/api/users/role", OWNER, { email: "a@example.com", role: "root" })).status, 400);
   assert.equal((await call(env, "POST", "/api/users/role", OWNER, { email: "nobody@example.com", role: "admin" })).status, 404);
   assert.equal((await call(env, "POST", "/api/users/role", OWNER, body)).status, 200);
   assert.equal((await env.DB.prepare("SELECT role FROM users WHERE email = 'a@example.com'").first()).role, "admin");
+});
+
+
+test("user API: outer database failures are logged 503, never bad request", async () => {
+  const env = makeEnv();
+  await addUser(env, "a@example.com");
+  const prepare = env.DB.prepare.bind(env.DB);
+  const logs = [], error = console.error;
+  console.error = (...args) => logs.push(args.join(" "));
+  try {
+    env.DB.prepare = sql => {
+      if (sql.includes("AS active_accounts") || sql.startsWith("UPDATE users SET role")) throw Error("D1 unavailable");
+      return prepare(sql);
+    };
+    for (const [method, path, body] of [["GET", "/api/users"],
+      ["POST", "/api/users/role", { email: "a@example.com", role: "team_lead" }]]) {
+      const res = await call(env, method, path, OWNER, body);
+      assert.equal(res.status, 503);
+      assert.deepEqual(await res.json(), { error: "unavailable" });
+      assert.ok(logs.at(-1).includes(method) && logs.at(-1).includes(path) && logs.at(-1).includes("owner"));
+    }
+    assert.equal(logs.length, 2);
+    assert.ok(logs.every(line => line.includes("D1 unavailable") && !line.includes(OWNER)));
+  } finally { env.DB.prepare = prepare; console.error = error; }
+  assert.equal((await env.DB.prepare("SELECT role FROM users WHERE email = ?").bind("a@example.com").first()).role, "buyer");
+});
+
+test("user API: remove database failure stays logged 503 with no writes", async () => {
+  const env = makeEnv();
+  await call(env, "POST", "/api/assignments", OWNER, { user_email: "a@example.com", rows: [ROW("A1")] });
+  await env.DB.exec("CREATE TRIGGER fail_remove BEFORE UPDATE ON account_assignments "
+    + "BEGIN SELECT RAISE(ABORT, 'D1 unavailable'); END");
+  const before = await env.DB.prepare("SELECT * FROM account_assignments").all();
+  const logs = [], error = console.error;
+  console.error = (...args) => logs.push(args.join(" "));
+  try {
+    const res = await call(env, "POST", "/api/assignments/remove", OWNER,
+      { user_email: "a@example.com", account_names: ["A1"] });
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { error: "unavailable" });
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /remove a@example.com by owner: D1 unavailable/);
+    assert.deepEqual(await env.DB.prepare("SELECT * FROM account_assignments").all(), before);
+  } finally { console.error = error; }
+});
+
+test("user API: invalid JSON and bodies remain 400 without database error logs", async () => {
+  const env = makeEnv(), logs = [], error = console.error;
+  console.error = (...args) => logs.push(args.join(" "));
+  try {
+    for (const path of ["/api/assignments", "/api/assignments/remove", "/api/users/role"]) {
+      for (const body of [null, [], {}, { user_email: "a@example.com", account_names: [3], rows: "invalid", role: "root" }]) {
+        assert.equal((await call(env, "POST", path, OWNER, body)).status, 400);
+      }
+      const res = await worker.fetch(new Request("https://hub" + path,
+        { method: "POST", headers: { Authorization: "Bearer " + OWNER }, body: "{broken" }), env);
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), { error: "bad json" });
+    }
+    assert.deepEqual(logs, []);
+  } finally { console.error = error; }
 });

@@ -14,6 +14,8 @@ import re
 import pytest
 import yaml
 
+from scripts import acl_ci_reuse as reuse
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -172,7 +174,9 @@ def test_scope_publishes_the_python_list_and_the_matrix_uses_it():
     assert test["name"] == "linux tests (${{ matrix.python-version }}, ${{ matrix.shard }})"
     assert list(test["strategy"]["matrix"]) == ["python-version", "shard"]
     assert test["strategy"]["matrix"]["python-version"].startswith("${{ fromJSON(needs.scope.outputs.python")
-    assert test["strategy"]["matrix"]["shard"] == [1, 2, 3]
+    # ACL-3097: шардов шесть (2 vCPU у приватного репозитория); число задано одним местом.
+    assert test["strategy"]["matrix"]["shard"] == list(reuse.CI_LINUX_SHARDS)
+    assert reuse.CI_LINUX_SHARDS == (1, 2, 3, 4, 5, 6)
     assert test["strategy"]["fail-fast"] is False
     assert ci["jobs"]["test-windows"]["strategy"]["matrix"]["python-version"] == ["3.13"]
 
@@ -683,3 +687,20 @@ def test_release_keeps_installer_logs_after_failure():
     assert keep["if"] == "always()"
     assert "packaging/windows/.artifacts/installer-test-logs/" in keep["with"]["path"]
     assert keep["with"]["name"] == "acl-release-logs-${{ github.run_number }}"
+
+
+# --- ACL-3194: full history without old file contents ------------------------------------------------
+
+@pytest.mark.parametrize("name,minimum", [("ci.yml", 5), ("windows-installer.yml", 3)])
+def test_every_full_history_checkout_is_blobless(name, minimum):
+    # fetch-depth 0 keeps commits and tags (flow_version, merge-base); blob:none skips old file
+    # contents, which git fetches on demand. It saves 1-2 min of checkout per job (ACL-3194).
+    # Every checkout in these workflows needs history, so a shallow one is a regression too.
+    checkouts = [(job_id, step) for job_id, job in workflow(name)["jobs"].items()
+                 for step in job.get("steps", [])
+                 if str(step.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkouts) >= minimum, f"{name}: only {len(checkouts)} checkouts found"
+    for job_id, step in checkouts:
+        options = step.get("with") or {}
+        assert options.get("fetch-depth") == 0, f"{name}:{job_id} checkout lost full history"
+        assert options.get("filter") == "blob:none", f"{name}:{job_id} checkout is not blobless"

@@ -40,6 +40,8 @@ def current_window(now: datetime) -> str | None:
 
 
 def auto_refresh_enabled(port: int) -> bool:
+    if (os.environ.get("ACL_WEB_USER") or "").strip():
+        return False   # ACL-3098 M7: в ребёнке веб-режима кабинеты читаются только по запросу
     value = os.environ.get("ACL_AUTO_REFRESH", "").strip().lower()
     if value:
         return value in {"1", "true", "yes", "on"}
@@ -116,8 +118,17 @@ def _profile_held(account: str) -> bool:
         from src.analysis_agent import account_spend
         from src.fb_api import account_blocks
 
-        return account_blocks.is_held(account_spend._profile_key(account))  # noqa: SLF001
+        key = account_spend._profile_key(account)  # noqa: SLF001
+        if account_blocks.is_held(key):
+            return True
     except Exception:  # noqa: BLE001 — an unreadable hold file never stops the queue
+        return False
+    try:
+        # ACL-3173: the account is with a buyer on their own PC; the tick skips it quietly.
+        from src.web import buyer_holds
+
+        return buyer_holds.get(key) is not None
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -737,7 +748,12 @@ class RefreshQueue:
         try:
             stack.enter_context(browser_operation.reading())
             physical = account_spend._lock_for(account)
-            if not physical.acquire(blocking=False):
+            from src.web.buyer_holds import ProfileHeld
+            try:
+                got = physical.acquire(blocking=False)
+            except ProfileHeld:
+                got = False                  # ACL-3173: with a buyer; the skip is in the hold audit
+            if not got:
                 yield False
                 return
             stack.callback(physical.release)

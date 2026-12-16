@@ -60,16 +60,16 @@ def test_untagged_rows_belong_to_default_buyer(env):
     _write_map(env, [{"account_name": "KLD_F92"}])
     assert account_buyer.owner_of("KLD_F92") == "Owner"
     assert account_buyer.is_visible("KLD_F92", "Owner")
-    assert not account_buyer.is_visible("KLD_F92", "Dan Dicker")
+    assert not account_buyer.is_visible("KLD_F92", "Alex Alpha")
 
 
 def test_connecting_under_another_buyer_tags_the_row(env):
     _write_map(env, [{"account_name": "KLD_F92", "ad_account_id": "act_11111111"}])
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     assert json.loads(_patch({"account_name": "DanAcc1", "ad_account_id": "22222222"}).body)["ok"]
     rows = list(csv.DictReader(open(env, encoding="utf-8")))
     by = {r["account_name"]: r for r in rows}
-    assert by["DanAcc1"]["buyer"] == "Dan Dicker"
+    assert by["DanAcc1"]["buyer"] == "Alex Alpha"
     assert by["KLD_F92"]["buyer"] == ""  # existing row untouched
 
 
@@ -81,7 +81,7 @@ def test_connecting_under_default_buyer_leaves_tag_blank(env):
 
 def test_editing_an_existing_row_keeps_its_tag(env):
     _write_map(env, [{"account_name": "KLD_F92"}])
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     _patch({"account_name": "KLD_F92", "profile_id": "p1"})
     rows = list(csv.DictReader(open(env, encoding="utf-8")))
     assert rows[0]["buyer"] == ""
@@ -91,7 +91,7 @@ def test_editing_an_existing_row_keeps_its_tag(env):
 def test_account_map_view_follows_selected_buyer_and_returns(env):
     _write_map(env, [{"account_name": "KLD_F92"}])
     links.link("KLD_F92", "country", "Kuwait")
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     _patch({"account_name": "DanAcc1", "ad_account_id": "22222222"})
     links.link("DanAcc1", "country", "Chile")
 
@@ -105,7 +105,7 @@ def test_account_map_view_follows_selected_buyer_and_returns(env):
 def test_builder_accounts_follow_selected_buyer(env):
     _write_map(env, [{"account_name": "KLD_F92"}])
     links.link("KLD_F92", "country", "Kuwait")
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     _patch({"account_name": "DanAcc1"})
     links.link("DanAcc1", "country", "Kuwait")
 
@@ -123,7 +123,7 @@ def test_profile_and_ids_lookups_ignore_the_selected_buyer(env):
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map
 
     _write_map(env, [{"account_name": "KLD_F92", "ad_account_id": "act_11111111", "profile_id": "p9"}])
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     entry = load_ad_account_map(str(env))["KLD_F92"]
     assert entry.profile_id == "p9" and entry.ad_account_id == "act_11111111"
 
@@ -131,18 +131,18 @@ def test_profile_and_ids_lookups_ignore_the_selected_buyer(env):
 def test_older_reader_still_reads_a_tagged_file(env):
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map
 
-    _write_map(env, [{"account_name": "DanAcc1", "buyer": "Dan Dicker", "profile_id": "p2"}], head=HEAD + ["buyer"])
+    _write_map(env, [{"account_name": "DanAcc1", "buyer": "Alex Alpha", "profile_id": "p2"}], head=HEAD + ["buyer"])
     assert load_ad_account_map(str(env))["DanAcc1"].profile_id == "p2"
 
 
 def test_unmapped_accounts_stay_visible(env):
-    assert account_buyer.is_visible("NeverConnected", "Dan Dicker")
+    assert account_buyer.is_visible("NeverConnected", "Alex Alpha")
 
 
 def test_without_a_default_buyer_untagged_rows_are_visible_to_all(env, monkeypatch):
     monkeypatch.delenv("MY_CM_NAME", raising=False)
     _write_map(env, [{"account_name": "KLD_F92"}])
-    assert account_buyer.is_visible("KLD_F92", "Dan Dicker")
+    assert account_buyer.is_visible("KLD_F92", "Alex Alpha")
 
 
 def test_accounts_overview_hides_other_buyers_accounts(env, monkeypatch):
@@ -151,7 +151,7 @@ def test_accounts_overview_hides_other_buyers_accounts(env, monkeypatch):
     from src.web import app as web_app
 
     _write_map(env, [{"account_name": "KLD_F92", "profile_id": "p1"}])
-    _select("Dan Dicker")
+    _select("Alex Alpha")
     _patch({"account_name": "DanAcc1", "profile_id": "p2"})
     monkeypatch.setattr("src.analysis_agent.gsheet_accounts.fetch_account_rows", lambda *a, **k: [])
     monkeypatch.setattr("src.fb_ads_rpa.mlx_profiles.open_profiles_detailed", lambda: [])

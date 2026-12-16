@@ -13,7 +13,7 @@ from src.web import app, cache, goals
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("MY_CM_NAME", "Evgeni Sedin")
+    monkeypatch.setenv("MY_CM_NAME", "Kai Kilo")
     # ACL-3094: the source is the local archive (BI off): one saved day keeps the key stable.
     from datetime import date
     from src.analysis_agent import bi_archive, bi_stats

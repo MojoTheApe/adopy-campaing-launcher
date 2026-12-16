@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,8 @@ class Fake:
         self.fp_suffix = ""
         self.review_fp_on_check = None   # callable(name, fp) -> fp, подмена review_fp в строке проверки
         self.currency = "USD"
+        self.hold_prepare = False        # ACL-3174: держать ответ /connection/prepare, пока тест его не отпустит
+        self.held = []
 
 
 def _real(errors):
@@ -44,6 +47,50 @@ def _real(errors):
 
 def _names(post: str) -> list[str]:
     return re.findall(r'name="camp_\d+_name"\r\n\r\n(.*?)\r\n', post or "")
+
+
+def _fields(post: str) -> dict[str, list[str]]:
+    """Поля multipart-тела по имени (значения списком). Граница - первая строка тела, а не поиск по тексту:
+    ACL-3261, случайная граница может содержать любые цифры."""
+    post = post or ""
+    sep = post.split("\r\n", 1)[0]
+    out: dict[str, list[str]] = {}
+    if not sep.startswith("--"):
+        return out
+    for part in post.split(sep)[1:]:
+        if part.startswith("--"):
+            break
+        head, _, value = part.partition("\r\n\r\n")
+        m = re.search(r'name="([^"]*)"', head)
+        if m:
+            out.setdefault(m.group(1), []).append(value[:-2] if value.endswith("\r\n") else value)
+    return out
+
+
+def _budgets(post: str) -> list[str]:
+    """Значения всех полей бюджета кампаний (camp_N_budget) в теле запроса."""
+    return [v for name, vals in _fields(post).items() if re.fullmatch(r"camp_\d+_budget", name) for v in vals]
+
+
+def _budget_edit_leaked(post: str, value: str = "999") -> bool:
+    """Ушла ли правка бюджета `value` в тело запроса: смотрим поля бюджета, а не сырой текст."""
+    return value in _budgets(post)
+
+
+def _multipart(boundary: str, fields: list[tuple[str, str]]) -> str:
+    """Тело multipart/form-data с заданной границей, как его собирает браузер."""
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}\r\n' for n, v in fields]
+    return "".join(parts) + f"--{boundary}--\r\n"
+
+
+def test_budget_check_ignores_999_in_the_boundary_and_other_fields():
+    # ACL-3261: случайная граница multipart (и request_id) может содержать «999» - проверка смотрит в поле бюджета.
+    boundary = "----WebKitFormBoundary999xYz"
+    clean = _multipart(boundary, [("camp_0_name", "A"), ("camp_0_budget", "20"), ("request_id", "r-9990")])
+    assert "999" in clean and not _budget_edit_leaked(clean)
+    leaked = _multipart(boundary, [("camp_0_name", "A"), ("camp_0_budget", "999")])
+    assert _budget_edit_leaked(leaked)
+    assert _budget_edit_leaked(_multipart("plain", [("camp_1_budget", "999")]))
 
 
 def _open(browser, backend="api", theme="light", size=(1366, 768), fake=None):
@@ -72,6 +119,8 @@ def _open(browser, backend="api", theme="light", size=(1366, 768), fake=None):
                                        "Age Min": 25, "Age Max": 55, "Ad Title": "Head", "Creative Path": "offline-0.png",
                                        "errors": [], "warnings": []} for n in names],
                             "review": {n: fp(n) for n in names}})
+        elif "/connection/prepare" in url and fake.hold_prepare:
+            fake.held.append(r)
         elif "/connection/prepare" in url:
             r.fulfill(json={"ok": True, "code": "rpa_backend"})
         elif "/api/publish-preflight" in url:
@@ -140,7 +189,13 @@ def _ready(p, count=1):
         set(s.querySelector('input[type="hidden"][name$="_ad_0_copy"]'), 'Text A');
       });
     }""")
-    p.wait_for_timeout(700)
+    _checked(p)
+
+
+def _checked(p, timeout=15000):
+    """ACL-3218: ждать конца фоновой проверки карточек (её /preview-publish уже в fake.previews), а не паузу."""
+    p.wait_for_function("""() => [...document.querySelectorAll('form.open-account-form .cb-slot')]
+      .every(s => (s._drawerResult || {}).state !== 'wait')""", timeout=timeout)
 
 
 def _publish(p):
@@ -150,8 +205,25 @@ def _publish(p):
 
 def _settle(p, timeout=8000):
     """Ждать конца проверки Meta в окне."""
-    p.wait_for_function("() => { const m = window.cbReview.model(); return m && !m.checking; }", timeout=timeout)
-    p.wait_for_timeout(100)
+    p.wait_for_function("""() => { const m = window.cbReview.model();
+      return m && !m.checking && !document.querySelector('#safe-confirm-modal .rv-checking'); }""", timeout=timeout)
+
+
+@pytest.fixture(params=[1, 4], ids=["cpu1", "slow-cpu4"])
+def cpu(request):
+    """ACL-3218: тот же сценарий на CPU, замедленном в 4 раза (медленный раннер CI)."""
+    return request.param
+
+
+def _throttle(p, cpu):
+    """Замедлить CPU страницы с этого места: окно закрывается сразу, а POST задания уходит позже."""
+    if cpu > 1:
+        p.context.new_cdp_session(p).send("Emulation.setCPUThrottlingRate", {"rate": cpu})
+
+
+def _queue_says(p, text, timeout=15000):
+    """Ждать строку итога задания в очереди (она появляется после ответа на POST)."""
+    p.wait_for_function("(t) => (document.querySelector('.cbd-queue') || {}).innerText?.includes(t)", arg=text, timeout=timeout)
 
 
 def _body(p):
@@ -248,7 +320,8 @@ def test_warnings_are_listed_with_their_texts(browser):
         ctx.close()
 
 
-def test_a_blocker_removes_only_that_campaign_and_confirm_stays_on(browser):
+@pytest.mark.parametrize("late", [False, True], ids=["post-at-once", "post-after-close"])
+def test_a_blocker_removes_only_that_campaign_and_confirm_stays_on(browser, late, cpu):
     fake = Fake()
     p, fake, errors, ctx = _open(browser, fake=fake)
     try:
@@ -264,9 +337,16 @@ def test_a_blocker_removes_only_that_campaign_and_confirm_stays_on(browser):
         right = p.locator(".pc-right").inner_text()
         assert "Will not be created (1)" in right and bad in right
         assert p.locator("#sfc-ok").is_enabled()
-        p.locator("#sfc-ok").click()
-        p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
-        p.wait_for_timeout(300)
+        # ACL-3218: окно закрывается сразу, а POST задания уходит после ответа /connection/prepare.
+        _throttle(p, cpu)
+        fake.hold_prepare = late
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("#sfc-ok").click()
+            p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
+            if late:  # окно уже закрыто, задание ещё не ушло - порядок медленного раннера CI
+                _until(p, lambda: fake.held, "запрос /connection/prepare от Publish")
+                assert len(fake.held) == 1 and fake.jobs == [], "задание ушло раньше ответа prepare"
+                fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
         assert len(fake.jobs) == 1
         sent = _names(fake.jobs[0])
         assert bad not in sent and len(sent) == 2, sent
@@ -295,23 +375,26 @@ def test_when_everything_is_blocked_confirm_is_off_with_the_reason(browser):
         ctx.close()
 
 
-def test_edit_campaign_closes_the_popup_and_posts_nothing(browser):
+def test_edit_campaign_closes_the_popup_and_posts_nothing(browser, cpu):
     p, fake, errors, ctx = _open(browser)
     try:
         _ready(p)
         _publish(p)
         _settle(p)
         p.locator("details.rv-camp summary").first.click()
+        _throttle(p, cpu)
         p.locator(".rv-edit").first.click()
         assert p.locator("#safe-confirm-modal").count() == 0
         assert fake.jobs == []
-        p.wait_for_timeout(1300)
+        # review.closed шлёт секундный таймер окна: ждём само событие.
+        _until(p, lambda: any(e.get("event") == "review.closed" for e in fake.events), "событие review.closed")
+        assert fake.jobs == []
         assert {"event": "review.closed", "reason": "edit"}.items() <= fake.events[-1].items()
     finally:
         ctx.close()
 
 
-def test_confirm_sends_the_snapshot_and_a_later_edit_does_not_change_it(browser):
+def test_confirm_sends_the_snapshot_and_a_later_edit_does_not_change_it(browser, cpu):
     p, fake, errors, ctx = _open(browser)
     try:
         _ready(p)
@@ -319,22 +402,31 @@ def test_confirm_sends_the_snapshot_and_a_later_edit_does_not_change_it(browser)
         _publish(p)
         _settle(p)
         assert len(fake.previews) == before + 1, "одно превью на аккаунт при открытии"
-        p.locator("#sfc-ok").click()
-        assert len(fake.previews) == before + 1, "после Confirm второго превью нет"
-        # Правка сразу после Confirm: бюджет уже в форме, снимок ушёл раньше.
-        p.evaluate("""() => { const i = document.querySelector('form.open-account-form [name$="_budget"]');
-          i.value = '999'; i.dispatchEvent(new Event('input', {bubbles: true})); }""")
-        p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
-        p.wait_for_timeout(300)
+        _throttle(p, cpu)
+        fake.hold_prepare = True  # задание ждёт prepare: правка ниже точно раньше POST
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("#sfc-ok").click()
+            # Правка сразу после Confirm: бюджет уже в форме, снимок ушёл раньше.
+            p.evaluate("""() => { const i = document.querySelector('form.open-account-form [name$="_budget"]');
+              i.value = '999'; i.dispatchEvent(new Event('input', {bubbles: true})); }""")
+            p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
+            _until(p, lambda: fake.held, "запрос /connection/prepare от Publish")
+            assert fake.jobs == []
+            fake.hold_prepare = False
+            fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
         assert len(fake.jobs) == 1
-        assert re.search(r'name="camp_0_budget"\r\n\r\n20\r\n', fake.jobs[0]), "в задание ушёл бюджет из ревью"
-        assert "999" not in fake.jobs[0]
-        assert 'name="user_confirmed"' in fake.jobs[0] and 'name="request_id"' in fake.jobs[0]
+        # После Confirm превью снимка нет; позже приходит только фоновая проверка правленой карточки (999).
+        assert all(_fields(b).get("camp_0_budget") == ["999"] for b in fake.previews[before + 1:]), \
+            "после Confirm второго превью нет"
+        job = _fields(fake.jobs[0])
+        assert job["camp_0_budget"] == ["20"], "в задание ушёл бюджет из ревью"
+        assert not _budget_edit_leaked(fake.jobs[0])
+        assert "user_confirmed" in job and "request_id" in job
     finally:
         ctx.close()
 
 
-def test_a_form_change_while_the_popup_is_open_blocks_confirm_until_reviewed_again(browser):
+def test_a_form_change_while_the_popup_is_open_blocks_confirm_until_reviewed_again(browser, cpu):
     p, fake, errors, ctx = _open(browser)
     try:
         _ready(p)
@@ -350,9 +442,10 @@ def test_a_form_change_while_the_popup_is_open_blocks_confirm_until_reviewed_aga
         p.wait_for_selector("#safe-confirm-modal .rv-foot")
         _settle(p)
         assert len(fake.previews) == before + 2
-        p.locator("#sfc-ok").click()
-        p.wait_for_timeout(400)
-        assert len(fake.jobs) == 1 and re.search(r'name="camp_0_budget"\r\n\r\n77\r\n', fake.jobs[0])
+        _throttle(p, cpu)
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("#sfc-ok").click()
+        assert len(fake.jobs) == 1 and _fields(fake.jobs[0])["camp_0_budget"] == ["77"]
     finally:
         ctx.close()
 
@@ -391,7 +484,7 @@ def test_a_verdict_with_a_different_fingerprint_is_checked_again(browser):
         ctx.close()
 
 
-def test_review_stale_from_the_server_keeps_the_rest_and_offers_review_again(browser):
+def test_review_stale_from_the_server_keeps_the_rest_and_offers_review_again(browser, cpu):
     fake = Fake()
     p, fake, errors, ctx = _open(browser, fake=fake)
     try:
@@ -402,8 +495,9 @@ def test_review_stale_from_the_server_keeps_the_rest_and_offers_review_again(bro
                                                               "account map or file). Review again." % names[1]})
         _publish(p)
         _settle(p)
+        _throttle(p, cpu)
         p.locator("#sfc-ok").click()
-        p.wait_for_timeout(600)
+        _queue_says(p, "changed after the review")
         queue = p.locator(".cbd-queue").inner_text()
         assert "changed after the review" in queue and "Review again" in queue, queue
         p.locator("[data-cb-review-again]").click()
@@ -414,7 +508,7 @@ def test_review_stale_from_the_server_keeps_the_rest_and_offers_review_again(bro
         ctx.close()
 
 
-def test_server_busy_retry_sends_the_same_frozen_body(browser):
+def test_server_busy_retry_sends_the_same_frozen_body(browser, cpu):
     fake = Fake()
     state = {"n": 0}
 
@@ -435,12 +529,13 @@ def test_server_busy_retry_sends_the_same_frozen_body(browser):
         p.wait_for_selector("[data-cb-retry]", timeout=8000)
         # Форма за это время изменилась: повтор всё равно везёт замороженное.
         p.evaluate("() => { document.querySelector('form.open-account-form [name$=\"_budget\"]').value = '55'; }")
-        p.locator("[data-cb-retry]").click()
-        p.wait_for_timeout(500)
+        _throttle(p, cpu)
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("[data-cb-retry]").click()
         assert len(fake.jobs) == 2
         rid = [re.search(r'name="request_id"\r\n\r\n(.*?)\r\n', j).group(1) for j in fake.jobs]
         assert rid[0] == rid[1] and fake.jobs[0].count("review_json") == fake.jobs[1].count("review_json") == 1
-        assert re.search(r'name="camp_0_budget"\r\n\r\n20\r\n', fake.jobs[1])
+        assert _fields(fake.jobs[1])["camp_0_budget"] == ["20"]
     finally:
         ctx.close()
 
@@ -490,7 +585,7 @@ def _ready_form(p, idx):
         set(s.querySelector('input[type="hidden"][name$="_ad_0_copy"]'), 'Text A');
       });
     }""", idx)
-    p.wait_for_timeout(500)
+    _checked(p)
 
 
 def _close_popup(p):
@@ -548,7 +643,7 @@ def test_card_country_page_and_retry_publish_all_open_the_review(browser):
         ctx.close()
 
 
-def test_two_accounts_an_edit_of_the_second_right_after_confirm_reaches_neither_job(browser):
+def test_two_accounts_an_edit_of_the_second_right_after_confirm_reaches_neither_job(browser, cpu):
     """Spec test 7: two accounts, an edit on the second right after Confirm."""
     p, fake, errors, ctx = _open(browser)
     try:
@@ -556,14 +651,22 @@ def test_two_accounts_an_edit_of_the_second_right_after_confirm_reaches_neither_
         _ready_form(p, 1)
         _publish(p)
         _settle(p)
+        _throttle(p, cpu)
+        fake.hold_prepare = True  # задания ждут prepare: правка ниже точно раньше обоих POST
         p.locator("#sfc-ok").click()
         p.evaluate("""() => { const i = document.querySelectorAll('form.open-account-form')[1].querySelector('[name$="_budget"]');
           i.value = '999'; i.dispatchEvent(new Event('input', {bubbles: true})); }""")
         p.wait_for_function("document.querySelector('#safe-confirm-modal') === null")
-        p.wait_for_timeout(500)
+        _until(p, lambda: fake.held, "запрос /connection/prepare от Publish")
+        assert fake.jobs == []
+        fake.hold_prepare = False
+        while fake.held:
+            fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
+        # Два POST (по одному на аккаунт) уходят после закрытия окна: ждём оба в подмене.
+        _until(p, lambda: len(fake.jobs) >= 2, "два задания", timeout_s=30.0)
         assert len(fake.jobs) == 2, "one job per account"
         for body in fake.jobs:
-            assert re.search(r'name="camp_0_budget"\r\n\r\n20\r\n', body) and "999" not in body
+            assert _fields(body)["camp_0_budget"] == ["20"] and not _budget_edit_leaked(body), _budgets(body)
             assert body.count("review_json") == 1
         assert not _real(errors), errors
     finally:
@@ -653,6 +756,19 @@ def test_form_note_of_an_instant_form_ad_is_shown(browser):
         ctx.close()
 
 
+def _until(p, cond, what, timeout_s=8.0):
+    """Ждать условия на стороне Python: события подмены разбираются, пока страница ждёт."""
+    deadline = time.monotonic() + timeout_s
+    while not cond():
+        assert time.monotonic() < deadline, "не дождались: " + what
+        p.wait_for_timeout(20)
+
+
+def _job_posted(resp):
+    """Ответ на POST /publish-jobs: подмена уже записала тело задания в fake.jobs."""
+    return resp.request.method == "POST" and resp.url.split("?")[0].endswith("/publish-jobs")
+
+
 def _twins(p):
     """Обе карточки - своё имя «Twin»; ACL-3131 нумерует вторую, когда карточки уходят (Check plan / Publish)."""
     p.evaluate("""() => document.querySelectorAll('form.open-account-form .cb-slot').forEach(s => cbCommitCampaignName(s, 'Twin'))""")
@@ -660,7 +776,8 @@ def _twins(p):
       [...document.querySelectorAll('form.open-account-form .cb-name-hidden')].map(h => h.value).join('|'))""")
 
 
-def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browser):
+@pytest.mark.parametrize("cpu,late", [(1, False), (4, False), (1, True)], ids=["cpu1", "slow-cpu4", "post-after-close"])
+def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browser, cpu, late):
     # ACL-3131 (было: «двойники - одна кампания»): «Twin» и «Twin copy 1» - две кампании везде.
     p, fake, errors, ctx = _open(browser)
     try:
@@ -673,9 +790,20 @@ def test_twin_cards_are_two_numbered_campaigns_from_check_plan_to_publish(browse
         assert p.locator("#safe-confirm-modal details.rv-camp").count() == 2
         assert "Same name" not in _body(p)
         assert fake.plans and all(_names(b) == ["Twin", "Twin copy 1"] for b in fake.plans), [_names(b) for b in fake.plans]
-        p.locator("#sfc-ok").click()
-        p.wait_for_function("() => !document.querySelector('#safe-confirm-modal')", timeout=8000)
-        assert fake.jobs and _names(fake.jobs[-1]) == ["Twin", "Twin copy 1"], [_names(b) for b in fake.jobs]
+        # ACL-3174: окно закрывается сразу, а POST задания уходит позже (после /connection/prepare).
+        # Медленный раннер CI: замедленный CPU или prepare, отпущенный только после закрытия окна.
+        if cpu > 1:
+            ctx.new_cdp_session(p).send("Emulation.setCPUThrottlingRate", {"rate": cpu})
+        fake.hold_prepare = late
+        with p.expect_response(_job_posted, timeout=30000):  # общий срок на всё внутри: ждём ответ на POST задания
+            p.locator("#sfc-ok").click()
+            p.wait_for_function("() => !document.querySelector('#safe-confirm-modal')", timeout=8000)
+            if late:
+                _until(p, lambda: fake.held, "запрос /connection/prepare от Publish")
+                assert len(fake.held) == 1 and json.loads(fake.held[0].request.post_data)["account"] == "Demo"
+                assert fake.jobs == [], "задание ушло раньше ответа prepare"
+                fake.held.pop().fulfill(json={"ok": True, "code": "rpa_backend"})
+        assert len(fake.jobs) == 1 and _names(fake.jobs[0]) == ["Twin", "Twin copy 1"], [_names(b) for b in fake.jobs]
         # Обе карточки помнят, под каким именем ушли в Publish (у этих имён теперь квитанции).
         assert p.evaluate("Array.from(document.querySelectorAll('form.open-account-form .cb-sent-as')).map(i => i.value)")             == ["Twin", "Twin copy 1"]
         assert not _real(errors), errors
@@ -742,7 +870,7 @@ def test_the_button_shows_progress_while_the_review_prepares_and_a_second_click_
         ctx.close()
 
 
-def test_refused_campaigns_keep_their_tick_and_get_no_build_dot(browser):
+def test_refused_campaigns_keep_their_tick_and_get_no_build_dot(browser, cpu):
     fake = Fake()
     p, fake, errors, ctx = _open(browser, fake=fake)
     try:
@@ -755,8 +883,9 @@ def test_refused_campaigns_keep_their_tick_and_get_no_build_dot(browser):
                    " if (w) window.cbBuild.watch = function (id, acc, names, c) { window.__watched.push(names); return w.apply(this, arguments); }; }")
         _publish(p)
         _settle(p)
+        _throttle(p, cpu)
         p.locator("#sfc-ok").click()
-        p.wait_for_timeout(700)
+        p.wait_for_function("() => window.__watched.length > 0", timeout=15000)  # точка сборки ставится после ответа задания
         watched = p.evaluate("() => window.__watched")
         assert watched and names[1] not in watched[0] and names[0] in watched[0], watched
         assert not _real(errors), errors
@@ -764,7 +893,7 @@ def test_refused_campaigns_keep_their_tick_and_get_no_build_dot(browser):
         ctx.close()
 
 
-def test_a_resend_answer_with_refused_rows_looks_like_the_first_answer(browser):
+def test_a_resend_answer_with_refused_rows_looks_like_the_first_answer(browser, cpu):
     """ACL-2562: the first answer is lost (502), Retry resends the same request_id and the server answers with
     the job plus the refused rows of the first request: "Not created" with the reason, tick kept, no build dot."""
     fake = Fake()
@@ -790,8 +919,11 @@ def test_a_resend_answer_with_refused_rows_looks_like_the_first_answer(browser):
         p.locator("#sfc-ok").click()
         p.wait_for_selector("[data-cb-retry]", timeout=8000)
         assert p.evaluate("() => window.__watched.length") == 0
-        p.locator("[data-cb-retry]").click()
-        p.wait_for_timeout(800)
+        _throttle(p, cpu)
+        with p.expect_response(_job_posted, timeout=30000):
+            p.locator("[data-cb-retry]").click()
+        _queue_says(p, "changed after the review")
+        p.wait_for_function("() => window.__watched.length > 0")
         rid = [re.search(r'name="request_id"\r\n\r\n(.*?)\r\n', j).group(1) for j in fake.jobs]
         assert len(fake.jobs) == 2 and rid[0] == rid[1]
         queue = p.locator(".cbd-queue").inner_text()

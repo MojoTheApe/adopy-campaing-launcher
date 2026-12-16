@@ -229,3 +229,18 @@ def test_batch_pr_decision_never_reuses_other_runs(candidate, monkeypatch):
     calls.clear()
     source = scope.decide(root, "pull_request", event(head), repo="o/r", api=api)
     assert calls and source["reuse"] == "lookup-failed-run-full" and source["python"] == ["3.13"]
+
+
+# ACL-3209: a source PR that changes only the tracker config runs the tests (valid JSON, same policy).
+@pytest.mark.parametrize("target", ["main", "stage"])
+def test_a_source_pr_changing_only_the_tracker_config_runs_the_tests(candidate, target):
+    root, base, _, event = candidate
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    config = json.loads((root / "tracker/config.json").read_text())
+    config["project"]["repository"] = "owner/repo"
+    (root / "tracker/config.json").write_text(json.dumps(config))
+    git("commit", "-qam", "config only")
+    result = select(root, "pull_request", event(git("rev-parse", "HEAD"), target=target))
+    assert result["linux"] and result["windows"] and result["reason"] == "product-build-or-unknown-change"

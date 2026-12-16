@@ -53,10 +53,26 @@ _cache: tuple[float, dict[str, Any]] | None = None
 _cache_lock = threading.Lock()
 
 
+def _no_prompt_env() -> dict[str, str]:
+    """Окружение git, в котором вопрос пользователю невозможен (ACL-3205).
+
+    Репозиторий проекта приватный: на ПК без сохранённой учётки GitHub fetch
+    получает 401. GIT_TERMINAL_PROMPT=0 закрывает только консоль, поэтому
+    askpass-программы (GIT_ASKPASS, SSH_ASKPASS) убираем из окружения, а
+    core.askPass обнуляем в командной строке (`_git`). GCM_INTERACTIVE=never —
+    Git Credential Manager отдаёт сохранённое, но окно входа не открывает.
+    Так же устроен scripts/acl_update_gate.py.
+    """
+    env = {k: v for k, v in os.environ.items() if k.upper() not in {"GIT_ASKPASS", "SSH_ASKPASS"}}
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
+    return env
+
+
 def _git(*args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *args],
+        ["git", "-c", "core.askPass=", *args],
         cwd=str(_ROOT),
+        env=_no_prompt_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",

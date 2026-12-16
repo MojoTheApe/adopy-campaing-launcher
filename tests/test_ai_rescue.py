@@ -188,18 +188,18 @@ ACT_B = "act" + "=" + "998877665544"
 ACT_C = "act" + "=" + "123456789012"
 UUID = "-".join(["123e4567", "e89b", "12d3", "a456", "426614174000"])
 
-LEAKY = ("Hi evgeni.s@adopy.com see https://adsmanager.facebook.com/adsmanager/manage?" + ACT_A + "&x=1 "
+LEAKY = ("Hi kai.s@adopy.com see https://adsmanager.facebook.com/adsmanager/manage?" + ACT_A + "&x=1 "
          "" + ACT_B + " id 12345678901234 token EAABsbCS1iHgBO0ZBabcdef012345 "
          "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig_abcdefg "
          "uuid " + UUID + " KW_TRL_All_Video_Mix_35_05.10 Facebook_9403A UL921 "
-         "call +1 (415) 555-0132 Evgeni's account abcDEF123456abcDEF123456abcDEF www.example.com/x")
+         "call +1 (415) 555-0132 Kai's account abcDEF123456abcDEF123456abcDEF www.example.com/x")
 
 
 def test_the_scrubber_leaves_no_ids_urls_or_emails():
     out = ar.scrub_text(LEAKY, names=("Mojo Page",))
     assert not re.search(r"\d{6,}", out), out
     assert "@" not in out and "http" not in out and "www." not in out and ".com" not in out, out
-    for needle in ("KW_TRL", "9403A", "UL921", "EAAB", "eyJ", "Evgeni", "415", "adopy"):
+    for needle in ("KW_TRL", "9403A", "UL921", "EAAB", "eyJ", "Kai", "415", "adopy"):
         assert needle not in out, (needle, out)
     assert "act=<id>" in out
 
@@ -215,10 +215,10 @@ def test_the_scrubber_hides_known_names_and_the_run_campaign(monkeypatch):
 def test_everything_in_the_summary_and_the_prompt_is_scrubbed(page):
     page.set_content(_html(
         "<h2 role='heading'>KW_TRL_All_Video_Mix_35_05.10 - Facebook_9403A</h2>"
-        "<button aria-label='Switch to evgeni.s@adopy.com'>Open 1234567890123</button>"
+        "<button aria-label='Switch to kai.s@adopy.com'>Open 1234567890123</button>"
         "<a href='https://x.example.com/?" + ACT_C + "'>Account 123456789012 settings</a>"))
     cl = FakeClient(lambda p, pg: {"action": "give_up", "reason": "x"})
-    run(page, cl, error="boom for evgeni.s@adopy.com " + ACT_A)
+    run(page, cl, error="boom for kai.s@adopy.com " + ACT_A)
     sent = cl.prompts[0]
     assert not re.search(r"\d{6,}", sent) and "@" not in sent and "http" not in sent, sent
     assert "KW_TRL" not in sent and "9403A" not in sent

@@ -1,0 +1,242 @@
+<style>
+  #dashboard-performance {
+    display: none;
+    position: fixed;
+    inset: auto auto 16px 16px;
+    margin: 0;
+    box-sizing: border-box;
+    width: min(335px, calc(100vw - 32px));
+    max-height: min(70vh, calc(100vh - 32px));
+    overflow: auto;
+    padding: 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--bg-elev);
+    color: var(--text);
+    box-shadow: 0 8px 24px #0003;
+    font-size: .8125rem;
+  }
+  #dashboard-performance:popover-open { display: block; }
+  .dashboard-perf-header, .dashboard-perf-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  #dashboard-performance dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 8px 0; }
+  #dashboard-performance dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  #dashboard-performance canvas { display: block; width: 100%; height: 40px; margin-bottom: 8px; }
+  #dashboard-performance p { color: var(--muted); margin: 6px 0; }
+</style>
+<section id="dashboard-performance" popover="manual" role="region" aria-labelledby="dashboard-performance-title">
+  <div class="dashboard-perf-header">
+    <strong id="dashboard-performance-title">Tab performance</strong>
+    <button type="button" class="head-btn quiet" data-perf-close>Close</button>
+  </div>
+  <dl>
+    <dt>JS memory (estimate)</dt><dd data-perf-value="heap">—</dd>
+    <dt>Page elements</dt><dd data-perf-value="elements">—</dd>
+    <dt>Longest input delay</dt><dd data-perf-value="input">—</dd>
+    <dt>Tasks ≥ 50 ms</dt><dd data-perf-value="tasks">—</dd>
+    <dt>Loaded accounts with campaigns</dt><dd data-perf-value="accounts">—</dd>
+    <dt>Loaded active campaigns</dt><dd data-perf-value="campaigns">—</dd>
+    <dt>Archived drafts</dt><dd data-perf-value="archived">—</dd>
+  </dl>
+  <p data-perf-trend>Last 10 minutes</p>
+  <canvas width="310" height="40" aria-hidden="true"></canvas>
+  <p>Samples every 5 s. Page and draft counts every 15 s. Input timing uses events taking at least 16 ms.</p>
+  <div class="dashboard-perf-footer">
+    <span>Stays on this device</span>
+    <button type="button" class="head-btn" data-perf-export disabled>Download JSON</button>
+  </div>
+</section>
+<script>
+(function () {
+  'use strict';
+  var panel = document.getElementById('dashboard-performance');
+  if (typeof panel.showPopover !== 'function') return;
+
+  var interval = 5000;
+  var historyMs = 600000;
+  var history = [];
+  var triggers = document.querySelectorAll('[data-dashboard-performance]');
+  var values = {};
+  panel.querySelectorAll('[data-perf-value]').forEach(function (node) {
+    values[node.dataset.perfValue] = node;
+  });
+  var closeButton = panel.querySelector('[data-perf-close]');
+  var exportButton = panel.querySelector('[data-perf-export]');
+  var trend = panel.querySelector('[data-perf-trend]');
+  var canvas = panel.querySelector('canvas');
+  var chart;
+  var returnFocus;
+  var timer;
+  var observers = [];
+  var lastCounts;
+  var inputDelay;
+  var longTasks;
+  var intervalStarted;
+  var supported = window.PerformanceObserver ? (PerformanceObserver.supportedEntryTypes || []) : [];
+  var format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+  function measureCounts(now) {
+    var slots = document.querySelectorAll('form.open-account-form .cb-slot');
+    var accounts = new Set();
+    slots.forEach(function (slot) { accounts.add(slot.closest('form')); });
+    return {
+      measuredAt: now,
+      elements: document.getElementsByTagName('*').length,
+      accounts: accounts.size,
+      campaigns: slots.length,
+      archived: window.cbKeep ? window.cbKeep.archived().length : null
+    };
+  }
+
+  function observe(type, receive, options) {
+    if (supported.indexOf(type) < 0) return;
+    var observer = new PerformanceObserver(function (list) {
+      list.getEntries().forEach(receive);
+    });
+    observer.observe(Object.assign({ type: type }, options));
+    observers.push(observer);
+  }
+
+  function setValue(key, value) {
+    if (values[key].textContent !== value) values[key].textContent = value;
+  }
+
+  function display(value, suffix) {
+    return value == null ? 'Unavailable' : format.format(value) + (suffix || '');
+  }
+
+  function drawHistory(sample) {
+    var memory = sample.heapBytes != null;
+    var points = history.map(function (item) {
+      return { time: item.elapsedMs, value: memory && item.heapBytes != null ? item.heapBytes / 1048576
+        : memory ? null : item.elements };
+    }).filter(function (point) { return point.value != null; });
+    var label = memory ? 'JS memory' : 'Page elements';
+    var last = points[points.length - 1];
+    var earlier = points.find(function (point) { return point.time >= last.time - 300000; });
+    if (earlier && last.time - earlier.time >= 295000) {
+      var delta = last.value - earlier.value;
+      label += ' · 5 min ' + (delta > 0 ? '+' : '') + format.format(delta) + (memory ? ' MiB' : '');
+    }
+    var title = label + ' · Last 10 min';
+    if (trend.textContent !== title) trend.textContent = title;
+
+    chart = chart || canvas.getContext('2d');
+    if (!chart) return;
+    var min = Math.min.apply(null, points.map(function (point) { return point.value; }));
+    var max = Math.max.apply(null, points.map(function (point) { return point.value; }));
+    var previous;
+    chart.clearRect(0, 0, canvas.width, canvas.height);
+    chart.strokeStyle = '#458be7';
+    chart.lineWidth = 2;
+    chart.beginPath();
+    points.forEach(function (point) {
+      var x = 2 + (canvas.width - 4) * (1 - (last.time - point.time) / historyMs);
+      var y = max === min ? canvas.height / 2 : canvas.height - 3 - (canvas.height - 6) * (point.value - min) / (max - min);
+      if (previous && point.time - previous.time <= interval * 2) chart.lineTo(x, y);
+      else chart.moveTo(x, y);
+      previous = point;
+    });
+    chart.stroke();
+  }
+
+  function sample() {
+    var started = performance.now();
+    var now = Date.now();
+    if (!lastCounts || started - lastCounts.measuredAt >= 15000) lastCounts = measureCounts(started);
+    var memory = performance.memory;
+    var sample = {
+      timestamp: now,
+      elapsedMs: started,
+      countsElapsedMs: lastCounts.measuredAt,
+      heapBytes: memory && Number.isFinite(memory.usedJSHeapSize) ? memory.usedJSHeapSize : null,
+      elements: lastCounts.elements,
+      accounts: lastCounts.accounts,
+      campaigns: lastCounts.campaigns,
+      archived: lastCounts.archived,
+      inputDelayMs: inputDelay,
+      longTasks: intervalStarted == null ? null : longTasks,
+      intervalMs: intervalStarted == null ? null : started - intervalStarted
+    };
+    intervalStarted = started;
+    inputDelay = null;
+    if (longTasks != null) longTasks = 0;
+    history.push(sample);
+    while (history.length > 120 || history[0].elapsedMs < started - historyMs) history.shift();
+    setValue('heap', display(sample.heapBytes == null ? null : sample.heapBytes / 1048576, ' MiB'));
+    setValue('elements', display(sample.elements));
+    setValue('input', sample.inputDelayMs != null ? display(sample.inputDelayMs, ' ms')
+      : supported.indexOf('event') < 0 ? 'Unavailable' : 'No sample');
+    setValue('tasks', sample.intervalMs == null ? '—' : display(sample.longTasks));
+    setValue('accounts', display(sample.accounts));
+    setValue('campaigns', display(sample.campaigns));
+    setValue('archived', display(sample.archived));
+    drawHistory(sample);
+    sample.monitorMs = Math.round((performance.now() - started) * 100) / 100;
+    exportButton.disabled = false;
+  }
+
+  function stop() {
+    window.clearInterval(timer);
+    timer = undefined;
+    observers.forEach(function (observer) { observer.disconnect(); });
+    observers = [];
+  }
+
+  function sync() {
+    if (!panel.matches(':popover-open') || document.hidden) { stop(); return; }
+    if (timer !== undefined) return;
+    inputDelay = null;
+    longTasks = supported.indexOf('longtask') < 0 ? null : 0;
+    intervalStarted = null;
+    lastCounts = null;
+    sample();
+    observe('longtask', function () { longTasks++; });
+    observe('event', function (entry) {
+      if (entry.interactionId) inputDelay = Math.max(inputDelay || 0, entry.processingStart - entry.startTime);
+    }, { durationThreshold: 16 });
+    timer = window.setInterval(sample, interval);
+  }
+
+  function close() {
+    panel.hidePopover();
+    stop();
+    if (returnFocus && returnFocus.getClientRects().length) returnFocus.focus();
+  }
+  triggers.forEach(function (button) {
+    button.hidden = false;
+    button.addEventListener('click', function () {
+      if (panel.matches(':popover-open')) { close(); return; }
+      returnFocus = button;
+      panel.showPopover();
+      closeButton.focus();
+      sync();
+    });
+  });
+  panel.addEventListener('toggle', function () {
+    var open = panel.matches(':popover-open');
+    triggers.forEach(function (button) { button.setAttribute('aria-expanded', String(open)); });
+    sync();
+  });
+  panel.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') { event.stopPropagation(); close(); }
+  });
+  closeButton.addEventListener('click', close);
+  document.addEventListener('visibilitychange', sync);
+  window.addEventListener('pagehide', stop);
+  window.addEventListener('pageshow', sync);
+  exportButton.addEventListener('click', function () {
+    var file = new Blob([JSON.stringify({ version: 1, samples: history }, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(file);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'adopy-tab-performance.json';
+    link.click();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  });
+})();
+</script>

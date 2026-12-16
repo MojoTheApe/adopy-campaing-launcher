@@ -319,6 +319,18 @@ def migrate_memory_threshold(real_dir: Path, *, now: float | None = None) -> str
     return note
 
 
+def _migrate_bi_cm_map() -> None:
+    """ACL-3162: one-time copy of the BI manager map into the real folder; never fatal."""
+    try:
+        note = paths.migrate_legacy_bi_cm_map()
+    except Exception as exc:  # noqa: BLE001 - the migration itself never raises; belt and braces
+        log.warning("BI manager map migration failed: %s", type(exc).__name__)
+        return
+    if note:
+        log.info("%s", note)
+        print(f"[acl] {note}")
+
+
 def prepare_config_dir() -> UnifyResult:
     """Pin the real folder, merge package copies into it, log and warn."""
     real = Path(paths.pin_config_dir_env())
@@ -359,6 +371,7 @@ def prepare_config_dir() -> UnifyResult:
         if mem_note:
             result.env_merged.append(f"{ENV_NAME} (memory threshold)")
             print(f"[acl] {mem_note}")
+        _migrate_bi_cm_map()
         if paths.is_virtualized_environment():
             note = (
                 "this process runs inside an MSIX package (virtual %LOCALAPPDATA%); "

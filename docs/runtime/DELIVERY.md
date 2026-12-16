@@ -128,6 +128,28 @@ machine. Once a current version has protected the tokens, an older instance usin
 folder (for example 9090/main) reads ciphertext until `--unprotect-tokens` is run or
 Multilogin and Google are connected again. Give a test instance its own `ACL_CONFIG_DIR`.
 
+### BI manager map (ACL-3162)
+
+The BI manager map (`CM_ID` -> campaign manager name) holds employee names, so it is
+not in the repository or the installer any more. It lives only in the machine folder:
+`%LOCALAPPDATA%\ACL\bi_cm_map.json` (or `<ACL_CONFIG_DIR>\bi_cm_map.json`). The repo
+keeps `config/bi_cm_map.example.json` with example names; it is never read as data.
+
+- **Existing installs** copy the map once at start (`config_unify.prepare_config_dir`):
+  a packaged build from the newest older `Programs\ACL\versions\<v>\_internal\config`
+  folder that still has a real map; a source install from the old checkout file or, after
+  the update deleted it, from git history. The copy never overwrites or merges an existing
+  machine file and never blocks start-up.
+- **New computers** get it from the team connection file: rows `BI_CM_<code> | <name>`
+  in its `connection` tab are written to the machine map at sign-in and at every
+  dashboard start. A file without such rows leaves the machine map as it is. The lead's
+  Publish writes the rows from the lead's own map, and keeps the file's rows when that
+  map is empty. Older builds ignore the rows. The file's list replaces the machine map,
+  so add or rename managers in the team connection file, not in the local file.
+- Without a map, BI rows without a manager are left out (as before with an unknown code),
+  the saved archive keeps them by code, and Connections shows
+  "Manager map: missing — sign in to the team connection file".
+
 ### Statistics history on a new computer (ACL-3094)
 
 ACL has no Stats workbook any more: statistics come only from BI and the local stats
