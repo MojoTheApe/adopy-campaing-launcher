@@ -107,10 +107,10 @@ class FakeChildren:
     def get(self, email):
         return None                     # ни одного живого: запрос идёт через пул запусков (N4)
 
-    def mark_unreachable(self, email, *, connect_failed=True):
+    def mark_unreachable(self, email, *, connect_failed=True, expected_proc=None):
         pass
 
-    def mark_reachable(self, email):
+    def mark_reachable(self, email, *, expected_proc=None):
         pass
 
 
@@ -236,7 +236,7 @@ def test_unreachable_child_is_502_and_marked_for_restart(tmp_path):
             super().__init__()
             self.unreachable = []
 
-        def mark_unreachable(self, email, *, connect_failed=True):
+        def mark_unreachable(self, email, *, connect_failed=True, expected_proc=None):
             self.unreachable.append(email)
 
     kids = Kids()

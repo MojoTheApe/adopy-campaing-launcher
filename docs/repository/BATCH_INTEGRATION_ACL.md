@@ -66,6 +66,30 @@ implementation and batch size are separate settings. Only one held integration
 batch may occupy permanent stage. A separate actual Coordinator run owns it;
 do not rename one Worker run to manufacture a Coordinator or Reviewer.
 
+## Owner-only acceptance lines (ACL-3286)
+
+Post-main acceptance needs every unchecked criterion of every member to pass, and the
+scope freezes at `record-review`. A line that only the owner can satisfy therefore
+blocks the whole batch, `merged`, delivery and every later batch (E5, ACL-3102).
+Split such a line into a follow-up Issue, with the line copied verbatim, *before* review.
+
+The ACL operator entry point `python scripts/acl_task_tracker.py` enforces this in
+`scripts/acl_owner_lines.py`, before the pinned shared client runs:
+
+- source and integration `record-review --pr N` and `batch review-acquire --pr N`
+  refuse while any linked Issue (every member of an integration PR) still has such a
+  line, listing each as `ACL-NNNN line L: text`;
+- `check-pr`, `work`, `start`, `set ISSUE --status`, `task-context assess` and
+  `execution handoff` print a warning and continue.
+
+The lines checked are the ones post-main acceptance counts: unchecked `- [ ]` lines
+outside code fences, numbered within the Issue body. The documented `OWNER_ONLY` list
+names the families: a manual DEV/PROD run, a deploy, a live Publish, applying a D1
+migration, Cloudflare/Access/GitHub settings, and the owner as the actor. A line that
+only mentions one in passing may carry the marker `(agent-provable)`. A checked line
+passes. The check reads only the PR and its Issues; it uses no GitHub role, so Write
+access is enough. Calling `scripts/task_tracker.py` directly skips every ACL preflight.
+
 ## Assemble and ship
 
 Use real opaque actor/session IDs and the actual claim IDs returned by the engine;

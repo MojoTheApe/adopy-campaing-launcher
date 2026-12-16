@@ -141,6 +141,9 @@
     {% endif %}
 
     {% include "_account_map_available.html" %}
+    <div class="amap-account-cards">
+    {#- ACL-3251: a team lead's (or admin's) accounts for other people; the script hides it for a buyer. -#}
+    {% if not compare %}{% include "_lead_assign.html" %}{% endif %}
 
     {#- ACL-1656: Campaign managers — внизу Home, свёрнуто. Строка страны —
         сумма всех менеджеров, под ней менеджеры; текущий подсвечен. Строки
@@ -149,6 +152,8 @@
     {% set cm_groups = compare.home_cm_groups(amap.cm_section or []) if compare else amap.cm_section %}
     {% if user_assign_enabled is defined and user_assign_enabled() %}{% include "_user_assign.html" %}{% endif %}
     {% if user_assign_enabled is defined and not user_assign_enabled() %}{% include "_user_assign_local.html" %}{% endif %}
+    {#- ACL-3246: «Мои байеры» (team lead / admin only; the script hides it for others). Not in a period comparison. -#}
+    {% if not compare %}{% include "_my_buyers.html" %}{% endif %}
     {# Campaign managers — всегда последний раздел Home (test_metric_columns): блок вставки стоит перед ним. #}
     {% if cm_groups %}
     <details class="amap-cm" data-country="__cm__" id="amap-cm">
@@ -180,4 +185,5 @@
       {% endfor %}
     </details>
     {% endif %}
+    </div>
   </div>

@@ -15,6 +15,9 @@ from pathlib import Path
 
 import httpx
 import pytest
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 from fastapi.testclient import TestClient
 
 from config.paths import get_local_config_dir, machine_file_lock
@@ -197,7 +200,7 @@ class CountingClient:
 
 def _running(**extra):
     row = {"request_id": str(uuid.uuid4()), "status": "running", "source_urls": ["https://s.example/0"],
-           "target_domain": "domain.com", "country": "Mexico", "requester_id": "dan.dicker",
+           "target_domain": "domain.com", "country": "Mexico", "requester_id": "alex.alpha",
            "created_at": datetime.now(timezone.utc).isoformat(), "jira_issue_key": "MAR-7"}
     row.update(extra)
     return limited_qa.save_request(row)
@@ -301,7 +304,7 @@ def test_resend_clears_the_status_cache_acl3081(monkeypatch):
     rid = row["request_id"]
     limited_qa.save_request({**row, "payload": limited_qa.normalize_submission(
         {"source_urls": row["source_urls"], "target_domain": "domain.com", "country": "Mexico",
-         "facebook_account": None, "requester_id": "Dan Dicker"}, request_id=rid)})
+         "facebook_account": None, "requester_id": "Alex Alpha"}, request_id=rid)})
     client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
     assert client.get(f"/api/limited-qa/requests/{rid}").status_code == 502
     assert rid in web_app._lqa_status_cache
@@ -316,7 +319,7 @@ def test_resend_clears_the_status_cache_acl3081(monkeypatch):
 def test_submit_clears_the_status_cache_and_answers_with_an_estimate(monkeypatch):
     stub = CountingClient()
     monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
-    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Dan Dicker"])
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Alex Alpha"])
     for row in (_done(94, ago_days=0), _done(119, ago_days=0), _done(147, ago_days=0)):
         limited_qa.save_request(row)
     pops = []
@@ -324,7 +327,7 @@ def test_submit_clears_the_status_cache_and_answers_with_an_estimate(monkeypatch
     monkeypatch.setattr(web_app, "_lqa_forget_status", lambda rid: pops.append(rid) or real_pop(rid))
     reply = TestClient(web_app.app, base_url="http://127.0.0.1:9090").post("/api/limited-qa/requests", json={
         "source_urls": ["https://s.example/0"], "target_domain": "domain.com", "country": "Mexico",
-        "facebook_account": None, "requester_id": "Dan Dicker"})
+        "facebook_account": None, "requester_id": "Alex Alpha"})
     assert reply.status_code == 202
     body = reply.json()
     assert body["status"] == "running" and body["estimate"]["low_s"] == 90
@@ -359,7 +362,7 @@ def test_hung_n8n_status_does_not_block_keitaro_domains_or_default_pool(monkeypa
             await asyncio.sleep(0.3)
             try:
                 started = time.monotonic()
-                domains = await asyncio.wait_for(client.get("/api/keitaro/domains?requester_id=Dan%20Dicker"), 2)
+                domains = await asyncio.wait_for(client.get("/api/keitaro/domains?requester_id=Alex%20Alpha"), 2)
                 one = await asyncio.wait_for(asyncio.to_thread(lambda: 1), 2)
                 elapsed = time.monotonic() - started
             finally:
@@ -469,13 +472,13 @@ def test_a_failing_estimate_never_fails_the_list(monkeypatch):
 def test_submit_is_reported_as_sent_with_a_broken_history(monkeypatch, payload):
     stub = CountingClient()
     monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
-    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Dan Dicker"])
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Alex Alpha"])
     history = Path(get_local_config_dir(), "limited_qa_requests_dev.json")
     history.write_text(payload, encoding="utf-8")
     client = TestClient(web_app.app, base_url="http://127.0.0.1:9090")
     reply = client.post("/api/limited-qa/requests", json={
         "source_urls": ["https://s.example/0"], "target_domain": "domain.com", "country": "Mexico",
-        "facebook_account": None, "requester_id": "Dan Dicker"})
+        "facebook_account": None, "requester_id": "Alex Alpha"})
     assert reply.status_code == 202 and reply.json()["estimate"] is None
     history.write_text(payload, encoding="utf-8")
     assert client.get(f"/api/limited-qa/requests/{uuid.uuid4()}").status_code == 404
@@ -484,7 +487,7 @@ def test_submit_is_reported_as_sent_with_a_broken_history(monkeypatch, payload):
 def test_submit_is_reported_as_sent_when_the_estimate_read_fails(monkeypatch):
     stub = CountingClient()
     monkeypatch.setattr(web_app, "_limited_qa_client", lambda: stub)
-    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Dan Dicker"])
+    monkeypatch.setattr(web_app, "_limited_qa_known_cms", lambda: ["Alex Alpha"])
     real = limited_qa.list_requests
 
     def flaky():
@@ -495,7 +498,7 @@ def test_submit_is_reported_as_sent_when_the_estimate_read_fails(monkeypatch):
     monkeypatch.setattr(limited_qa, "list_requests", flaky)
     reply = TestClient(web_app.app, base_url="http://127.0.0.1:9090").post("/api/limited-qa/requests", json={
         "source_urls": ["https://s.example/0"], "target_domain": "domain.com", "country": "Mexico",
-        "facebook_account": None, "requester_id": "Dan Dicker"})
+        "facebook_account": None, "requester_id": "Alex Alpha"})
     assert reply.status_code == 202
     assert reply.json()["status"] == "running" and reply.json()["estimate"] is None
 

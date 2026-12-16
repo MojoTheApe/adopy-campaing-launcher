@@ -2,7 +2,7 @@
 import { json } from "./respond.js";
 import { sameSecret } from "./auth.js";
 import { allowedChats, answerButton, cut, escapeHtml as h, runLink, sendTo } from "./telegram.js";
-import { dayText, failuresText, ownerDay, unfinishedRuns } from "./alerts.js";
+import { dayTable, dayText, failuresText, ownerDay, rangeText, unfinishedRuns } from "./alerts.js";
 
 const FP_RE = /^[0-9a-f]{12}$/;
 const iso = (ms) => new Date(ms).toISOString().replace("Z", "+00:00");
@@ -11,7 +11,8 @@ const when = (ts) => (ts ? new Date(ts).toLocaleString("en-GB", { timeZone: "Asi
 
 const HELP = [
   "<b>ACL Control bot</b>",
-  "/today · /yesterday — buyers by day",
+  "/today · /yesterday — buyers by day as a table (yesterday with FTD from BI)",
+  "/mtd — month to date · /alltime — all time, both with FTD",
   "/failures — top failures, last 24 h",
   "/unfinished — campaigns left half-made in Meta",
   "/buyer &lt;name&gt; · /machine &lt;name&gt; — one buyer or machine",
@@ -109,8 +110,10 @@ async function answer(env, text, now) {
   const raw = String(text || "").trim();
   const [cmd, ...args] = raw.split(/\s+/);
   const name = (cmd || "").split("@")[0].toLowerCase();
-  if (name === "/today") return (await dayText(env, ownerDay(now), "Today")).join("\n");
-  if (name === "/yesterday") return (await dayText(env, ownerDay(now, -1), "Yesterday")).join("\n");
+  if (name === "/today") return (await dayTable(env, ownerDay(now), "Сегодня")).lines.join("\n");
+  if (name === "/yesterday") return (await dayTable(env, ownerDay(now, -1), "Вчера", { ftd: true })).lines.join("\n");
+  if (name === "/mtd") return rangeText(env, now, { title: "📅 Месяц", fromDay: ownerDay(now).slice(0, 7) + "-01" });
+  if (name === "/alltime" || name === "/all_time") return rangeText(env, now, { title: "🗂 Всё время", fromDay: null });
   if (name === "/failures") return ["<b>Failures, last 24 h</b>", ...(await failuresText(env, now))].join("\n");
   if (name === "/unfinished") return unfinishedText(env, now);
   if (name === "/buyer") return buyerText(env, args.join(" "), now);

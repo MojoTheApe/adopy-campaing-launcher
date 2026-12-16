@@ -9,6 +9,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 import requests
 from fastapi.testclient import TestClient
 
@@ -197,7 +200,7 @@ def test_unknown_logged_as_shows_everything_and_says_why(monkeypatch, logged_as)
         p.wait(f"{NOTE}.includes('Showing')")
         assert p.page.evaluate(f"{SELECT}.value") == "all"
         assert len(p.visible()) == 4
-        assert p.page.evaluate(NOTE).startswith("Logged as has no Keitaro manager, so every request is shown.")
+        assert p.page.evaluate(NOTE).startswith("The workspace buyer has no Keitaro manager, so every request is shown.")
         values = [v for v, _ in p.page.evaluate(OPTIONS)]
         assert "mine" not in values and "team" not in values
         assert not p.errors, p.errors
