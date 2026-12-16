@@ -37,7 +37,7 @@ def test_desktop_uses_hub_even_with_stale_tunnel(monkeypatch, legacy):
 
 
 @pytest.mark.parametrize("status,code", [(401, "hub_session"), (403, "hub_session"),
-                                         (502, "hub_unavailable"), (503, "hub_setup")])
+                                         (502, "hub_unavailable"), (503, "hub_setup"), (504, "timeout")])
 def test_errors_are_safe(monkeypatch, status, code):
     monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(status, text="secret"))
     result = client.search("variant")
@@ -52,3 +52,16 @@ def test_no_sandbox_fallback(monkeypatch, key):
     monkeypatch.setattr(user_accounts, "load_key", lambda: key)
     monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(503))
     assert client.search("i_1_sa")["code"] == ("hub_setup" if key else "hub_session")
+
+
+def test_web_opts_into_hub_without_falling_back(monkeypatch):
+    monkeypatch.setenv("ACL_WEB_USER", "web@example.org")
+    monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
+    monkeypatch.setenv("JCLOUD_MCP_TOKEN", "legacy")
+    monkeypatch.delenv("JCLOUD_WEB_USE_HUB", raising=False)
+    assert client._local_mode()
+    monkeypatch.setenv("JCLOUD_WEB_USE_HUB", "1")
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(200, json={"items": []}))
+    assert client.search("i_1_sa")["state"] == "ready"
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(503))
+    assert client.search("i_1_sa")["code"] == "hub_setup"

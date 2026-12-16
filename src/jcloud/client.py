@@ -260,7 +260,9 @@ _worker = _Worker()
 
 
 def _local_mode() -> bool:
-    return bool(os.environ.get("ACL_WEB_USER", "").strip()) or os.environ.get("JCLOUD_LOCAL_MCP") == "1"
+    if os.environ.get("ACL_WEB_USER", "").strip():
+        return os.environ.get("JCLOUD_WEB_USE_HUB") != "1"
+    return os.environ.get("JCLOUD_LOCAL_MCP") == "1"
 
 
 def _hub_key() -> str:
@@ -295,6 +297,8 @@ def _call(tool: str, args: dict) -> dict:
         raise _HubError("hub_session")
     if response.status_code in (404, 503):
         raise _HubError("hub_setup")
+    if response.status_code == 504:
+        raise _HubError("timeout")
     if response.status_code != 200:
         raise _HubError("hub_unavailable")
     data = response.json()

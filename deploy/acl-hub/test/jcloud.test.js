@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import worker from "../src/index.js";
 import { makeUserKey } from "../src/users.js";
 
-const env = { USER_KEY_SECRET: "fixture", JCLOUD_MCP_URL: "https://catalog.example/mcp",
+const env = { USER_KEY_SECRET: "fixture", JCLOUD_MCP_ENABLED: "1", JCLOUD_MCP_URL: "https://catalog.example/mcp",
   JCLOUD_MCP_TOKEN: "server-only-test", DB: { prepare: () => ({ bind: email => ({
     first: async () => ({ email, disabled: email.startsWith("disabled") }) }) }) } };
 
@@ -67,4 +67,25 @@ test("stocks only expose names and IDs, upstream errors are private", async t =>
   const failed = await search(query);
   assert.equal(failed.status, 502);
   assert.deepEqual(await failed.json(), { error: "upstream" });
+});
+
+test("inactive or unsafe configuration makes no upstream request", async t => {
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected network"));
+  for (const config of [{ JCLOUD_MCP_ENABLED: "0" }, { JCLOUD_MCP_TOKEN: " " },
+    { JCLOUD_MCP_URL: "http://catalog.example/mcp" }, { JCLOUD_MCP_URL: "https://catalog.example/mcp?key=abc" }]) {
+    const response = await search(body, undefined, { ...env, ...config });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test("upstream timeout returns a fixed error", async t => {
+  t.mock.method(globalThis, "fetch", async (_, opts) => {
+    assert.ok(opts.signal instanceof AbortSignal);
+    throw new DOMException("private upstream detail", "TimeoutError");
+  });
+  const response = await search(body);
+  assert.equal(response.status, 504);
+  assert.deepEqual(await response.json(), { error: "timeout" });
 });

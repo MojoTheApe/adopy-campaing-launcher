@@ -95,8 +95,17 @@ function project(data, tool) {
 
 export async function handleJCloud(request, env) {
   if (!await userFromRequest(request, env)) return reply({ error: "session" }, 401);
-  const { JCLOUD_MCP_URL: url, JCLOUD_MCP_TOKEN: token } = env;
-  if (!url?.startsWith("https://") || !token) return reply({ error: "unconfigured" }, 503);
+  const token = env.JCLOUD_MCP_TOKEN?.trim();
+  if (env.JCLOUD_MCP_ENABLED !== "1" || !token) return reply({ error: "unconfigured" }, 503);
+  let url;
+  try {
+    url = new URL(env.JCLOUD_MCP_URL);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+      return reply({ error: "unconfigured" }, 503);
+    }
+  } catch {
+    return reply({ error: "unconfigured" }, 503);
+  }
   let body;
   try {
     const reader = request.body.getReader();
@@ -117,8 +126,11 @@ export async function handleJCloud(request, env) {
   const { tool, args } = body ?? {};
   if (!valid(tool, args)) return reply({ error: "invalid" }, 400);
   try {
-    const out = project(await invoke(url, token, tool, args), tool);
+    const out = project(await invoke(url.href, token, tool, args), tool);
     if (!JSON.stringify(out).includes(token)) return reply(out);
-  } catch { /* Do not expose upstream headers, errors or response bodies. */ }
+  } catch (error) {
+    // Keep upstream headers, errors and bodies private.
+    if (error?.name === "TimeoutError") return reply({ error: "timeout" }, 504);
+  }
   return reply({ error: "upstream" }, 502);
 }
