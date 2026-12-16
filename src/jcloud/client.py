@@ -1,6 +1,7 @@
 """Поиск лендингов в JCloudFront по MCP (Streamable HTTP), только чтение (ACL-2852).
 
-Токен читается из окружения машины (`JCLOUD_MCP_TOKEN`, его кладёт `load_env`) и
+На десктопе с ключом сотрудника запросы идут через ACL Hub. Для локального режима:
+токен читается из окружения машины (`JCLOUD_MCP_TOKEN`, его кладёт `load_env`) и
 уходит только в заголовок `Authorization` запроса к MCP. В ответы, сообщения об
 ошибках и логи он не попадает: любое сообщение проходит через `_redact`.
 
@@ -32,6 +33,9 @@ ITEM_FIELDS = ("id", "title", "url", "domain", "path", "template", "language", "
 GROUP_FIELDS = ITEM_FIELDS + ("count", "configuration_id")
 
 _MESSAGES = {
+    "hub_session": "Sign in to ACM again or ask the administrator to check your access.",
+    "hub_setup": "JCloudFront search is not enabled on ACM Hub yet.",
+    "hub_unavailable": "ACM Hub could not reach the JCloudFront catalog. Try again later.",
     "not_configured": "JCloudFront is not connected on this machine (no MCP address or token).",
     "unavailable": "JCloudFront client is not installed (package mcp).",
     "unreachable": "JCloudFront is not reachable. On the test setup, check that the SSH tunnel is open.",
@@ -60,7 +64,7 @@ def _settings() -> tuple[str, str]:
 
 def configured() -> bool:
     url, token = _settings()
-    return bool(url and token)
+    return bool(url and token) if _local_mode() else bool(_hub_key())
 
 
 def _redact(text: str) -> str:
@@ -84,6 +88,8 @@ def _leaves(exc: BaseException):
 def _classify_exception(exc: BaseException) -> str:
     import httpx
 
+    if isinstance(exc, _HubError):
+        return str(exc)
     for leaf in _leaves(exc):
         if isinstance(leaf, httpx.HTTPStatusError) and leaf.response.status_code in (401, 403):
             return "unauthorized"
@@ -253,8 +259,52 @@ class _Worker:
 _worker = _Worker()
 
 
+def _local_mode() -> bool:
+    if os.environ.get("ACL_WEB_USER", "").strip():
+        return os.environ.get("JCLOUD_WEB_USE_HUB") != "1"
+    return os.environ.get("JCLOUD_LOCAL_MCP") == "1"
+
+
+def _hub_key() -> str:
+    from src.web.user_accounts import load_key
+
+    return load_key()
+
+
+class _HubError(Exception):
+    pass
+
+
 def _call(tool: str, args: dict) -> dict:
-    return _worker.call(tool, args)
+    if _local_mode():
+        return _worker.call(tool, args)
+    key = _hub_key()
+    if not key:
+        raise _HubError("hub_session")
+
+    import httpx
+    from src.web.user_accounts import hub_url
+
+    url = hub_url() + "/v1/jcloud/search"
+    if not url.startswith("https://"):
+        raise _HubError("hub_unavailable")
+    try:
+        response = httpx.post(url, headers={"Authorization": "Bearer " + key},
+                              json={"tool": tool, "args": args}, timeout=TIMEOUT_S, follow_redirects=False)
+    except httpx.RequestError as exc:
+        raise _HubError("hub_unavailable") from exc
+    if response.status_code in (401, 403):
+        raise _HubError("hub_session")
+    if response.status_code in (404, 503):
+        raise _HubError("hub_setup")
+    if response.status_code == 504:
+        raise _HubError("timeout")
+    if response.status_code != 200:
+        raise _HubError("hub_unavailable")
+    data = response.json()
+    if not isinstance(data, dict):
+        raise _HubError("failed")
+    return data
 
 
 def _group(raw: dict) -> dict:
@@ -295,13 +345,15 @@ def find_stocks(query: str) -> dict:
     if len(q) < 2:
         return {"ok": True, "stocks": []}
     if not configured():
-        return _error("not_configured")
+        return _error("not_configured" if _local_mode() else "hub_session")
     try:
         data = _call("find_stocks", {"query": q})
     except ImportError:
         return _error("unavailable")
     except Exception as exc:  # noqa: BLE001
         return _error(_classify_exception(exc))
+    if data.get('ok') is False:
+        return _error('failed')
     stocks = [{"id": s.get("id"), "name": s.get("name")} for s in (data.get("stocks") or [])
               if isinstance(s, dict) and s.get("id")]
     return {"ok": True, "stocks": stocks[:10], "matches": data.get("matches", len(stocks))}
@@ -318,7 +370,7 @@ def search(query: str, *, page: int = 1, snapshot_id: str | None = None, mode: s
     if not q and not stock_id:
         return _error("invalid_query")
     if not configured():
-        return _error("not_configured")
+        return _error("not_configured" if _local_mode() else "hub_session")
     page = max(1, int(page or 1))
 
     def call(args: dict, searched_as: str, *, grouped: bool = True) -> dict:

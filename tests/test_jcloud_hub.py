@@ -1,0 +1,67 @@
+import httpx
+import pytest
+
+from src.jcloud import client
+from src.web import user_accounts
+
+
+@pytest.fixture(autouse=True)
+def employee(monkeypatch):
+    monkeypatch.delenv("ACL_WEB_USER", raising=False)
+    monkeypatch.setattr(user_accounts, "load_key", lambda: "employee-key")
+    monkeypatch.setattr(user_accounts, "hub_url", lambda: "https://hub.example")
+    monkeypatch.delenv("JCLOUD_MCP_URL", raising=False)
+    monkeypatch.delenv("JCLOUD_MCP_TOKEN", raising=False)
+    monkeypatch.setattr(client._worker, "call", lambda *_: pytest.fail("unexpected local MCP"))
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_desktop_uses_hub_even_with_stale_tunnel(monkeypatch, legacy):
+    if legacy:
+        monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
+        monkeypatch.setenv("JCLOUD_MCP_TOKEN", "old-local-secret")
+
+    def post(url, **kw):
+        assert url == "https://hub.example/v1/jcloud/search"
+        assert kw["headers"] == {"Authorization": "Bearer employee-key"}
+        assert "old-local-secret" not in str(kw)
+        assert not kw["follow_redirects"]
+        if kw["json"]["tool"] == "find_stocks":
+            return httpx.Response(200, json={"stocks": [{"id": 7, "name": "abc"}]})
+        assert kw["json"]["args"]["stock_ids"] == [7]
+        return httpx.Response(200, json={"items": [{"representative": {"id": 5}}]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    assert client.find_stocks("abc")["stocks"][0]["id"] == 7
+    assert client.search("i_1_sa", stock_id=7)["items"][0]["id"] == 5
+
+
+@pytest.mark.parametrize("status,code", [(401, "hub_session"), (403, "hub_session"),
+                                         (502, "hub_unavailable"), (503, "hub_setup"), (504, "timeout")])
+def test_errors_are_safe(monkeypatch, status, code):
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(status, text="secret"))
+    result = client.search("variant")
+    assert result["code"] == code
+    assert "secret" not in str(result)
+
+
+@pytest.mark.parametrize("key", ["", "expired"])
+def test_no_sandbox_fallback(monkeypatch, key):
+    monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
+    monkeypatch.setenv("JCLOUD_MCP_TOKEN", "legacy")
+    monkeypatch.setattr(user_accounts, "load_key", lambda: key)
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(503))
+    assert client.search("i_1_sa")["code"] == ("hub_setup" if key else "hub_session")
+
+
+def test_web_opts_into_hub_without_falling_back(monkeypatch):
+    monkeypatch.setenv("ACL_WEB_USER", "web@example.org")
+    monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
+    monkeypatch.setenv("JCLOUD_MCP_TOKEN", "legacy")
+    monkeypatch.delenv("JCLOUD_WEB_USE_HUB", raising=False)
+    assert client._local_mode()
+    monkeypatch.setenv("JCLOUD_WEB_USE_HUB", "1")
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(200, json={"items": []}))
+    assert client.search("i_1_sa")["state"] == "ready"
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(503))
+    assert client.search("i_1_sa")["code"] == "hub_setup"
