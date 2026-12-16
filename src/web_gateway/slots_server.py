@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 
 TOKEN_HEADER = "x-acl-slot-token"
 TICK_S = 5.0
+#: ACL-3173 D8: how often expired buyer holds are tidied up (correctness never waits for this).
+HOLD_SWEEP_S = 60.0
 
 
 def check_loopback_host(host: str) -> None:
@@ -96,13 +98,56 @@ def create_slots_app(coordinator: SlotCoordinator, token: str) -> FastAPI:
                                    job_id=str(b.get("job_id") or ""), profile_id=str(b.get("profile_id") or ""),
                                    account=str(b.get("account") or ""), state=str(b.get("state") or "running"),
                                    kind=str(b.get("kind") or ""), held=bool(b.get("held")))
-        return JSONResponse(ans, status_code=200 if ans.get("ok") else 400)
+        # N1: отказ позднему возврату — ответ по делу (200 с `refused`), а не ошибка запроса.
+        # ACL-3173 B3: "gone" is an answer too (200), so the child forgets the lease instead of retrying.
+        return JSONResponse(ans, status_code=200 if ans.get("ok") or ans.get("refused") or ans.get("gone")
+                            else 400)
+
+    @app.post("/slots/drop-profile")
+    async def drop_profile(request: Request):
+        b = await body(request)
+        pid = str(b.get("profile_id") or "")
+        if not pid:
+            return JSONResponse({"error": "profile_id required"}, status_code=400)
+        return coordinator.drop_profile(pid, str(b.get("reason") or "taken"))
+
+    @app.post("/slots/profile")
+    async def profile_status(request: Request):
+        # ACL-3173 m3: the child has only a POST client.
+        pid = str((await body(request)).get("profile_id") or "")
+        if not pid:
+            return JSONResponse({"error": "profile_id required"}, status_code=400)
+        return coordinator.profile_status(pid)
 
     @app.get("/slots")
     async def status():
         return coordinator.snapshot()
 
     return app
+
+
+def start_hold_sweeper(stop: threading.Event, every_s: float = HOLD_SWEEP_S, *,
+                       sweep: Any = None) -> threading.Thread:
+    """ACL-3173 D8: every `every_s`, delete expired buyer holds (under their lease) and audit `expire`.
+
+    Only the gateway sweeps; children never do. An error in one round is logged and the next one runs.
+    """
+    if sweep is None:
+        from src.web import buyer_holds
+
+        sweep = buyer_holds.sweep
+
+    def run() -> None:
+        while not stop.wait(every_s):
+            try:
+                for hold in sweep() or ():
+                    log.info("A buyer hold expired (account %s)", getattr(hold, "account", "?"))
+            except Exception:
+                log.exception("buyer hold sweep failed")
+
+    th = threading.Thread(target=run, name="acl-hold-sweep", daemon=True)
+    th.start()
+    return th
 
 
 def start_ticker(coordinator: SlotCoordinator, stop: threading.Event, tick_s: float = TICK_S) -> threading.Thread:

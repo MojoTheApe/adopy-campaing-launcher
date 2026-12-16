@@ -372,9 +372,15 @@ def _auto_one(label: str) -> None:
 
     _auto_set(label, "opening")
     reg = _registry()
+    from src.web.buyer_holds import ProfileHeld
+
     try:
         with profile_lock(pid).holding(timeout=0):
             code, started, numbers = _under_lease(label, entry, pid, reg)
+    except ProfileHeld:
+        # ACL-3173: with a buyer on their own PC. Not busy: no retry, the skip is in the hold audit.
+        _finish(label, "held", started=False)
+        return
     except ProfileLeaseError:
         with _AUTO_LOCK:
             retried = bool(_AUTO.get(label, {}).get("retried"))
@@ -389,7 +395,7 @@ def _auto_one(label: str) -> None:
     _finish(label, code, started=started, **numbers)
 
 
-_WARM_CODES = {"memory_low": "memory", "profile_closing": "closing", "busy": "busy", "profile_lease": "busy",
+_WARM_CODES = {"memory_low": "memory", "profile_closing": "closing", "busy": "busy", "profile_lease": "busy", "held": "held",
                "restart_cooldown": "cooldown", "open_by_hand": "open_by_hand",
                "mlx_not_running": "mlx_not_running"}
 
@@ -754,6 +760,10 @@ def prepare_connection(label: str, confirm_reopen: bool = False) -> tuple[dict,i
         from src.fb_ads_rpa.profile_lease import ProfileLeaseError
         if memory_deferred(getattr(exc,"code","") or ""):
             return {"ok":True,"account":label,"code":"memory_deferred","skipped":True},200
+        from src.web.buyer_holds import ProfileHeld
+        if isinstance(exc,ProfileHeld):
+            # ACL-3173: the account is with a buyer on their own PC; say so, nothing queues for it.
+            return {"ok":False,"account":label,"code":"held","error":str(exc)},409
         if isinstance(exc,ProfileLeaseError):
             # Held by a read or by the account's own job: the action queues or dedupes itself.
             return {"ok":True,"account":label,"code":"busy","skipped":True},200

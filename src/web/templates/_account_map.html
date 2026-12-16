@@ -141,6 +141,7 @@
     {% endif %}
 
     {% include "_account_map_available.html" %}
+    <div class="amap-account-cards">
     {#- ACL-3251: a team lead's (or admin's) accounts for other people; the script hides it for a buyer. -#}
     {% if not compare %}{% include "_lead_assign.html" %}{% endif %}
 
@@ -184,4 +185,5 @@
       {% endfor %}
     </details>
     {% endif %}
+    </div>
   </div>

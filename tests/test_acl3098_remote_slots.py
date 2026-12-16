@@ -264,7 +264,8 @@ def test_web_mode_without_coordinator_never_falls_back_to_local_slots(monkeypatc
     monkeypatch.setenv("ACL_WEB_USER", "user.a@example.com")
     rem = profile_slots.remote_slots_from_env(start_thread=False)
     assert rem is not None
-    assert rem.acquire("j", "p") == {"allow": False, "reason": profile_slots.SERVER_QUEUE_DOWN}
+    ans = rem.acquire("j", "p")
+    assert ans["allow"] is False and ans["reason"] == profile_slots.SERVER_QUEUE_DOWN
 
 
 def test_without_coordinator_env_local_profile_slots_is_unchanged(monkeypatch):

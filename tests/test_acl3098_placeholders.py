@@ -23,10 +23,15 @@ NEW_FILES = [
     ROOT / "deploy" / "acl-hub" / "src" / "cf_access.js",
     ROOT / "packaging" / "windows" / "acl_web_task.ps1",  # linux-ok: a file name as data
     *sorted(p for p in (ROOT / "tests").glob("test_acl3098_*.py") if p.name != Path(__file__).name),
+    # ACL-3173: buyer holds
+    ROOT / "src" / "web" / "buyer_holds.py",
+    ROOT / "src" / "web" / "buyer_hold_api.py",
+    ROOT / "src" / "web" / "templates" / "_buyer_hold.html",
+    *sorted((ROOT / "tests").glob("test_acl3173_*.py")),
 ]
 #: Записи changelog по номеру задачи, а не по имени фрагмента: свёртка батча удаляет
 #: `changelog.d/ACL-NNNN.md` и переносит текст в `docs/system/CHANGELOG.md` (ACL-3098 E1, F1).
-CHANGELOG_TASKS = ("ACL-3098",)
+CHANGELOG_TASKS = ("ACL-3098", "ACL-3173")
 #: Уже существующие файлы, которые меняет ACL-3098: проверяются целиком.
 TOUCHED_FILES = [ROOT / rel for rel in (
     "config/paths.py", "serve.py", "src/analysis_agent/account_refresh.py", "src/web/app.py",

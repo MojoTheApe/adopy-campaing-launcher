@@ -85,6 +85,23 @@ def _version() -> str:
         return ""
 
 
+SLOT_TOKEN_FILE = "slot_token"
+
+
+def write_slot_token(web_root: Path, token: str) -> Path:
+    """ACL-3183 G-C: токен мест этого запуска для десктопного ACL, вошедшего в пул (`ACL_SLOT_TOKEN_FILE`).
+
+    Файл переписывается при каждом старте шлюза (старый токен больше не действует), целиком и атомарно:
+    десктоп читает его на каждый запрос и никогда не видит половину значения.
+    """
+    path = Path(web_root) / "gateway" / SLOT_TOKEN_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{SLOT_TOKEN_FILE}.{os.getpid()}.tmp")
+    tmp.write_text(token, encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
 def build(web_root: Path, *, host: str = "127.0.0.1"):
     """Собрать шлюз: (настройки, приложение, координатор мест, его приложение, дети)."""
     from src.web_gateway.app import create_app
@@ -104,6 +121,7 @@ def build(web_root: Path, *, host: str = "127.0.0.1"):
 
         cfg = replace(cfg, hub_url=hub_url())
     slot_token = secrets.token_urlsafe(32)
+    write_slot_token(web_root, slot_token)
     coordinator = SlotCoordinator(ceiling=cfg.slot_ceiling, per_holder_max=cfg.slots_per_holder_max,
                                   multilogin_limit=cfg.multilogin_concurrency_limit,
                                   warm_idle_close_s=cfg.warm_idle_close_min * 60.0,
@@ -121,6 +139,7 @@ def start_slots_server(server: Any, *, timeout_s: float = 15.0) -> bool:
     мест тому, кто сидит на порту, или вечно ждали бы «очередь сервера» при зелёном /health.
     """
     thread = threading.Thread(target=server.run, name="acl-slots", daemon=True)
+    server.acl_thread = thread
     thread.start()
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -131,6 +150,14 @@ def start_slots_server(server: Any, *, timeout_s: float = 15.0) -> bool:
         time.sleep(0.05)
     server.should_exit = True
     return False
+
+
+def slots_alive_check(server: Any) -> "Any":
+    """ACL-3199 N3: жив ли координатор мест после старта (поток идёт и сервер не останавливается)."""
+    def alive() -> bool:
+        thread = getattr(server, "acl_thread", None)
+        return bool(thread is not None and thread.is_alive() and not getattr(server, "should_exit", False))
+    return alive
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -146,13 +173,14 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    from src.web_gateway.slots_server import start_ticker
+    from src.web_gateway.slots_server import start_hold_sweeper, start_ticker
 
     log = logging.getLogger("acl.gateway")
 
     cfg, app, coordinator, slots_app, children = build(web_root, host=args.host)
     stop = threading.Event()
     start_ticker(coordinator, stop)
+    start_hold_sweeper(stop)                     # ACL-3173 D8: expired buyer holds, every 60 s
     # log_config=None: uvicorn не настраивает свои обработчики на stderr, его логи идут в gateway.log.
     slots_server = uvicorn.Server(uvicorn.Config(slots_app, host="127.0.0.1", port=cfg.slot_port,
                                                  log_level="warning", log_config=None))
@@ -160,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         stop.set()
         log.error("[gateway] slot coordinator could not listen on 127.0.0.1:%s; not starting", cfg.slot_port)
         return 1
+    app.state.slots_alive = slots_alive_check(slots_server)
     log.info("[gateway] http://127.0.0.1:%s/  slots 127.0.0.1:%s  ceiling %s", cfg.gateway_port, cfg.slot_port,
              cfg.slot_ceiling)
     try:

@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.analysis_agent import bi_stats, morning_service
-from src.web import app as web
+from src.web import app as web, user_accounts
 
 
 @pytest.fixture()
@@ -56,7 +56,9 @@ def test_friendly_step_opens_the_dashboard_on_its_own(client, monkeypatch):
 def test_sign_in_starts_the_report_build(client, monkeypatch):
     from src.analysis_agent import connection_settings as cs
 
-    monkeypatch.setattr(cs, "sign_in", lambda *a, **k: {"updated": 3, "library": False, "bi": True})
+    monkeypatch.setattr(user_accounts, "change_desktop_google_session",
+                        lambda *, sign_in: {"updated": 3, "account": {"signed_in": sign_in}})
+    monkeypatch.setattr(user_accounts, "sync", lambda: {"ok": True})
     monkeypatch.setattr(cs, "check_all", lambda: [{"name": "BI", "ok": True, "configured": True, "line": "ok"}])
     monkeypatch.setenv("BI_MYSQL_HOST", "h")
     monkeypatch.setenv("BI_MYSQL_USER", "u")
@@ -113,7 +115,9 @@ def test_sign_in_and_check_drop_remembered_failure_and_refresh_revision(client, 
 
     calls = []
     monkeypatch.setattr(web, "_start_warm", lambda *a: None)
-    monkeypatch.setattr(cs, "sign_in", lambda *a, **k: {"updated": 3, "library": False, "bi": True})
+    monkeypatch.setattr(user_accounts, "change_desktop_google_session",
+                        lambda *, sign_in: {"updated": 3, "account": {"signed_in": sign_in}})
+    monkeypatch.setattr(user_accounts, "sync", lambda: {"ok": True})
     monkeypatch.setattr(cs, "check_all", lambda: [{"name": "BI", "ok": True, "configured": True, "line": "BI: connected"}])
     monkeypatch.setenv("BI_MYSQL_HOST", "h")
     monkeypatch.setenv("BI_MYSQL_USER", "u")
