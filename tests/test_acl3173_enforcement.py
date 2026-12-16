@@ -1,6 +1,8 @@
 """ACL-3173 Task 2: a profile with a buyer is refused at every chokepoint (lease, starts, callers)."""
 from __future__ import annotations
 
+from uuid import NAMESPACE_URL, uuid5
+
 from datetime import timedelta
 from types import SimpleNamespace
 import threading
@@ -13,7 +15,7 @@ from src.web import buyer_holds as bh
 from tests.test_acl2268_auto_warm import api, rig, run_queue, ensure  # noqa: F401  (fixtures)
 
 PID = "550e8400-e29b-41d4-a716-446655440000"          # the Acc profile of the auto-warm rig
-OTHER = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+OTHER = str(uuid5(NAMESPACE_URL, "acl3173-test-other"))
 
 
 def hold(pid=PID, **kw):

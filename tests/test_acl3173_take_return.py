@@ -1,6 +1,8 @@
 """ACL-3173 Task 4: «Открыть у себя» (take_over) and «Вернуть на сервер» (return_hold), fakes only."""
 from __future__ import annotations
 
+from uuid import NAMESPACE_URL, uuid5
+
 from datetime import timedelta
 from types import SimpleNamespace
 import json
@@ -14,7 +16,7 @@ from src.fb_ads_rpa import profile_lease
 from src.web import buyer_holds as bh
 from src.web import publish_jobs as pj
 
-PID = "11111111-2222-4333-8444-555555555555"
+PID = str(uuid5(NAMESPACE_URL, "acl3173-test-primary"))
 BUYER = "buyer@example.com"
 OTHER = "other@example.com"
 
@@ -44,6 +46,7 @@ def rig(monkeypatch):
     entry = SimpleNamespace(profile_id=PID, folder_id="folder-1", multilogin_instance="A")
     monkeypatch.setattr(pj, "_take_entry", lambda label: entry if label == "Acc" else None)
     monkeypatch.setattr(pj, "_coordinator", lambda: coord)
+    monkeypatch.setattr("src.fb_ads_rpa.mlx_profiles.open_profiles_detailed", lambda: [])
     monkeypatch.setattr(pj, "profile_key_for", lambda label: PID if label == "Acc" else "x")
 
     def stop(label):
@@ -76,13 +79,25 @@ def names(calls):
     return [c[0] for c in calls]
 
 
-def test_take_stops_then_holds_then_drops_slot_then_audits(rig):
+def test_take_stops_then_drops_slot_then_holds_then_audits(rig):
     status, body = take()
     assert status == 200 and body["held"] is True
-    assert names(rig.calls) == ["status", "stop", "record_stop", "probe", "put", "drop", "audit"]
+    assert names(rig.calls) == ["status", "stop", "record_stop", "probe", "drop", "put", "audit"]
     assert body["profile"] == {"account": "Acc", "profile_id": PID, "folder_id": "folder-1", "workspace": "A"}
     assert body["hold"]["by"] == "buyer" and BUYER not in json.dumps(body)
     assert bh.get(PID).by_email == BUYER
+
+
+def test_take_copies_the_matching_profile_name_before_close(rig, monkeypatch):
+    def profiles():
+        assert "stop" not in names(rig.calls)
+        return [{"profile_id": "other", "name": "Wrong profile"},
+                {"profile_id": PID, "name": "My test profile"}]
+
+    monkeypatch.setattr("src.fb_ads_rpa.mlx_profiles.open_profiles_detailed", profiles)
+    status, body = take()
+    assert status == 200 and body["profile"]["name"] == "My test profile"
+    assert bh.get(PID).profile["name"] == "My test profile"
 
 
 @pytest.mark.parametrize("error", [RuntimeError("mlx down"), TimeoutError("slow")])
@@ -201,13 +216,15 @@ def test_hold_write_fails_after_stop_500_no_hold(rig, monkeypatch):
     monkeypatch.setattr(bh, "put", boom)
     status, body = take()
     assert (status, body["code"]) == (500, "save_failed") and body["error"] == pj.TAKE_SAVE_FAILED
-    assert bh.get(PID) is None and "drop" not in names(rig.calls)
+    assert bh.get(PID) is None and "drop" in names(rig.calls)
 
 
 @pytest.mark.parametrize("drop", [False, None])
-def test_coordinator_drop_failure_still_holds(rig, drop):
+def test_unconfirmed_slot_release_does_not_activate_a_hold(rig, drop):
     rig.coord.drop_ok = drop
-    assert take()[0] == 200 and bh.get(PID) is not None
+    status, body = take()
+    assert (status, body["code"]) == (503, "queue_down")
+    assert bh.get(PID) is None and "put" not in names(rig.calls)
 
 
 def test_kept_problem_window_marker_copied_and_job_closed(rig, monkeypatch):
@@ -252,6 +269,24 @@ def test_return_by_other_buyer_403_admin_ok(rig):
     status, body = pj.return_hold(PID, email=OTHER, role="buyer")
     assert (status, body["code"]) == (403, "forbidden") and bh.get(PID) is not None
     assert pj.return_hold(PID, email=OTHER, role="admin")[0] == 200 and bh.get(PID) is None
+
+
+def test_return_checks_the_holder_again_under_the_lease(rig, monkeypatch):
+    from dataclasses import replace
+
+    assert take()[0] == 200
+    read = bh.get
+    replacement = replace(read(PID), by_email=OTHER)
+
+    def get(key):
+        return replacement if profile_lease.profile_lock(PID).held_by_current_thread() else read(key)
+
+    def unexpected_delete(key):
+        pytest.fail("An earlier holder cannot delete a replacement hold")
+
+    monkeypatch.setattr(bh, "get", get)
+    monkeypatch.setattr(bh, "delete", unexpected_delete)
+    assert pj.return_hold(PID, email=BUYER, role="buyer")[0] == 403
 
 
 def test_admin_return_any_and_damaged_hold(rig):

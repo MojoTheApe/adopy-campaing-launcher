@@ -1,6 +1,8 @@
 """ACL-3173 Task 1: the buyer hold store (src/web/buyer_holds.py)."""
 from __future__ import annotations
 
+from uuid import NAMESPACE_URL, uuid5
+
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -12,8 +14,8 @@ import pytest
 from src.fb_ads_rpa import profile_lease
 from src.web import buyer_holds as bh
 
-PID = "11111111-2222-4333-8444-555555555555"
-PID2 = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+PID = str(uuid5(NAMESPACE_URL, "acl3173-test-primary"))
+PID2 = str(uuid5(NAMESPACE_URL, "acl3173-test-other"))
 BUYER = "buyer@example.com"
 T0 = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
 

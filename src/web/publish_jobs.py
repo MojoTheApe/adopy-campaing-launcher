@@ -2767,6 +2767,7 @@ TAKE_STOP_FAILED = ("Multilogin could not close the profile on the server. Nothi
                     "try again, or tell the admin.")
 TAKE_STILL_RUNNING = ("The profile is still running on the server. Nothing was changed — "
                       "try again, or tell the admin.")
+TAKE_SLOT_RELEASE_FAILED = "The profile was closed, but the server did not confirm releasing its slot. Try again."
 TAKE_SAVE_FAILED = "The profile was closed on the server, but the hold could not be saved. Try again."
 TAKE_MULTI_NODE = "Taking an account to your PC is not available yet with two servers. Tell the admin."
 TAKE_DOLPHIN = "Taking an account to your PC works with Multilogin profiles only."
@@ -2794,6 +2795,18 @@ def _take_entry(account_label: str) -> Any:
 def _coordinator() -> Any:
     """The machine slot coordinator client of this child (None outside web mode)."""
     return getattr(_slots, "_remote", None)
+
+
+def _running_profile_name(profile_id: str) -> str:
+    from src.fb_ads_rpa.mlx_profiles import open_profiles_detailed
+
+    try:
+        for profile in open_profiles_detailed():
+            if str(profile.get("profile_id") or "").casefold() == profile_id.casefold():
+                return str(profile.get("name") or "").strip()
+    except Exception:
+        log_take.warning("Could not read the running Multilogin profile name", exc_info=True)
+    return ""
 
 
 def _profile_gone_on_server(entry: Any) -> bool:
@@ -2847,7 +2860,7 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
     """«Открыть у себя»: stop the profile on the server, then hold it for this buyer (ACL-3173 D3/B3).
 
     Order, all under the profile lease taken without waiting: checks → strict stop (MLX says
-    "closed" AND the launcher says "stopped") → write the hold → drop the coordinator's warm windows →
+    "closed" AND the launcher says "stopped") → drop the coordinator's warm windows → write the hold →
     close the kept job here → audit. A hold never exists for a profile that may still run here.
     """
     from src.fb_ads_rpa import rpa_publisher as _rp
@@ -2899,6 +2912,9 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
             waiting = int(status.get("waiting") or 0)
             text = TAKE_BUSY + (f" ({waiting} waiting)" if waiting else "")
             return 409, {"ok": False, "code": "busy", "error": text}
+        profile_name = _running_profile_name(pid)
+        if profile_name:
+            profile_view["name"] = profile_name
         try:
             stopped = _rp.close_account_profile(label)
         except Exception as exc:
@@ -2918,15 +2934,17 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
                                     node_id=os.environ.get("ACL_NODE_ID", ""), problem=_problem_of(kept),
                                     job_id=kept, profile=profile_view)
         try:
+            released = coordinator.drop_profile(pid, "taken")
+        except Exception:
+            log_take.exception("Could not release the slot before taking %s", label)
+            released = False
+        if not released:
+            return 503, {"ok": False, "code": "queue_down", "error": TAKE_SLOT_RELEASE_FAILED}
+        try:
             buyer_holds.put(hold)
         except Exception:
             log_take.exception("Could not save the buyer hold of %s", label)
             return 500, {"ok": False, "code": "save_failed", "error": TAKE_SAVE_FAILED}
-        try:
-            if not coordinator.drop_profile(pid, "taken"):
-                log_take.warning("The slot coordinator did not confirm dropping the windows of %s", label)
-        except Exception:
-            log_take.exception("Could not tell the slot coordinator that %s was taken", label)
         with _jobs_lock:
             kept_here = [(jid, str(j.get("account_label") or "")) for jid, j in _jobs.items()
                          if j.get("kept_kind") and not j.get("profile_closed")]
@@ -2963,6 +2981,8 @@ def return_hold(profile_key: str, *, email: str, role: str = "", any_holder: boo
         again = buyer_holds.get(profile_key)
         if again is None:
             return 200, {"ok": True, "held": False}
+        if not is_admin and (again.damaged or again.by_email != email):
+            return 403, {"ok": False, "code": "forbidden", "error": RETURN_NOT_YOURS}
         buyer_holds.delete(profile_key)
         buyer_holds.audit("return", hold=again, returned_by=email, role=str(role or ""))
         return 200, {"ok": True, "held": False}

@@ -95,14 +95,6 @@ def _profile_held(profile_id: str) -> str:
     return UNSURE if hold.damaged else HELD
 
 
-def _holds_of(holder: str) -> int:
-    """ACL-3173: how many accounts this employee has taken to their own PC from this machine."""
-    from src.web import buyer_holds
-    from src.web_gateway.children import holder_of
-
-    return sum(1 for hold in buyer_holds.active() if not hold.damaged and holder_of(hold.by_email) == holder)
-
-
 class SlotCoordinator:
     """Места профилей на всю машину. Потокобезопасен; сеть — в `slots_server`."""
 
@@ -122,7 +114,6 @@ class SlotCoordinator:
         warm_idle_close_s: float = WARM_IDLE_CLOSE_S,
         kept_idle_close_s: float = KEPT_IDLE_CLOSE_S,
         is_held: Callable[[str], Any] = _profile_held,
-        holds_of: Callable[[str], int] = _holds_of,
     ) -> None:
         self.ceiling = max(1, int(ceiling))
         self.per_holder_max = (max(1, int(per_holder_max)) if per_holder_max
@@ -143,7 +134,6 @@ class SlotCoordinator:
         self._measured: tuple[float, int | None] = (-1e18, None)
         self._last_decision: dict[str, Any] = {}
         self._is_held = is_held
-        self._holds_of = holds_of
         #: ACL-3173 B3: lease id → (reason, when) of leases dropped because the profile went to a buyer.
         self._gone: dict[str, tuple[str, float]] = {}
         #: ACL-3173 M5: a waiter refused for good (held profile): its next poll gets this answer once.
@@ -517,33 +507,6 @@ class SlotCoordinator:
                     "warm": sum(1 for lease in mine if lease["state"] == WARM),
                     "waiting": sum(1 for w in self._waiters.values()
                                    if _norm(w["profile_id"]) == _norm(profile_id))}
-
-    def free_slots(self) -> int:
-        """ACL-3184: free profile slots of this machine right now (a review window counts as used)."""
-        with self._lock:
-            self._expire()
-            return max(0, self.ceiling - self._slots_used())
-
-    def holder_busy(self, holder: str) -> dict[str, Any]:
-        """ACL-3184: is this employee doing something on this machine (an admin move must wait)?
-
-        Running lease, a waiting request, a kept REVIEW/PROBLEM (or held) window, or (ACL-3173) an
-        account this employee has taken to their own PC from this machine.
-        """
-        with self._lock:
-            self._expire()
-            mine = [lease for lease in self._leases.values() if lease["holder"] == holder]
-            running = sum(1 for lease in mine if lease["state"] == RUNNING)
-            kept = sum(1 for lease in mine if lease["state"] == WARM
-                       and (lease["kind"] in (KEPT_REVIEW, KEPT_PROBLEM) or lease.get("held")))
-            waiting = sum(1 for w in self._waiters.values() if w.get("holder") == holder)
-        try:
-            holds = int(self._holds_of(holder))
-        except Exception:
-            log.exception("Could not count the buyer holds of an employee; treating them as busy")
-            holds = 1
-        return {"busy": bool(running or kept or waiting or holds), "running": running, "waiting": waiting,
-                "kept": kept, "holds": holds}
 
     def tick(self) -> None:
         """Раз в несколько секунд: просрочки, остывание, выдача ждущим."""

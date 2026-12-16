@@ -133,9 +133,7 @@ def multi_node(cfg: GatewayConfig) -> bool:
     """
     if getattr(cfg, "is_node", False):
         return True
-    path = getattr(cfg, "nodes_path", None)
-    if path is None:
-        return False
+    path = getattr(cfg, "nodes_path", None) or cfg.gateway_dir / "nodes.json"
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:

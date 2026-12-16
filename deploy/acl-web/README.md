@@ -83,10 +83,12 @@ with the buyer before it returns to the server by itself. See "Account on the bu
 closes its Multilogin profile on the server and holds it for that buyer: no publish, read, warm-up,
 command or start opens it on this machine — the owner's desktop ACL on the same PC included — until
 the buyer presses "Return to server" or `ACL_HOLD_HOURS` pass. The buyer opens the same profile in
-their own Multilogin (same team account) with the profile ID and folder ID shown after the take.
+their own Multilogin (same team account) using the profile and folder IDs shown after the take.
+The panel also shows the Multilogin profile name when it was available before closing.
 
 * The take is refused while a run, a read or a queued job uses the profile, while the server queue
-  does not answer, and when Multilogin does not confirm the profile stopped. Nothing changes then.
+  does not answer, and when Multilogin does not confirm the profile stopped. A hold becomes active
+  only after the coordinator confirms that it dropped the stopped profile’s warm slots.
 * Holds are files in `%USERPROFILE%\.acl-profile-leases\holds\` (same user, same machine as the
   profile leases), with `audit.jsonl` (take, return, expire, every refused server operation).
 * Only the buyer who took an account, or a Hub admin, returns it. Admins list and return any hold

@@ -58,7 +58,7 @@
       + '<div class="acl-bh-title">Open it in your own Multilogin. The server will not open it until you return it'
       + (st.until ? ' (at the latest ' + esc(st.until) + ')' : '') + '.</div>'
       + copyRow('Account', p.account || st.account) + copyRow('Workspace', p.workspace)
-      + copyRow('Profile ID', p.profile_id) + copyRow('Folder ID', p.folder_id)
+      + copyRow('Profile name', p.name) + copyRow('Profile ID', p.profile_id) + copyRow('Folder ID', p.folder_id)
       + problemHtml(st.problem)
       + (st.skips && st.skips.count ? '<div class="acl-bh-skips">The server skipped ' + esc(st.skips.count)
         + ' operation(s) on it meanwhile.</div>' : '')

@@ -1,6 +1,8 @@
 """ACL-3173 Task 5: routes, admin list and the page (web mode only)."""
 from __future__ import annotations
 
+from uuid import NAMESPACE_URL, uuid5
+
 import json
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from src.web.web_child import USER_ENV
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "src" / "web" / "templates" / "report.html"
 PARTIAL = ROOT / "src" / "web" / "templates" / "_buyer_hold.html"
-PID = "11111111-2222-4333-8444-555555555555"
+PID = str(uuid5(NAMESPACE_URL, "acl3173-test-primary"))
 BUYER = "buyer@example.com"
 ORIGIN = "https://acl.test"
 

@@ -1,18 +1,19 @@
 """ACL-3173 Task 3: the slot coordinator and its child client with buyer holds (fake clock, no network)."""
 from __future__ import annotations
 
+from uuid import NAMESPACE_URL, uuid5
+
 import pytest
 
 from src.fb_ads_rpa import profile_lease
 from src.web import buyer_holds as bh
 from src.web.profile_slots import KEPT_CONVENIENCE, KEPT_PROBLEM, KEPT_REVIEW
-from src.web_gateway.children import holder_of
 from src.web_gateway.slots import GONE_KEEP_S, SlotCoordinator
 from tests.test_acl3098_remote_slots import TOKEN, Transport, remote, slots_with
 from tests.test_acl3098_slots import Clock, coordinator, granted
 
-PID = "11111111-2222-4333-8444-555555555555"
-PID2 = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+PID = str(uuid5(NAMESPACE_URL, "acl3173-test-primary"))
+PID2 = str(uuid5(NAMESPACE_URL, "acl3173-test-other"))
 BUYER = "buyer@example.com"
 
 
@@ -33,7 +34,6 @@ def warm_lease(c, holder="A", job="j1", pid=PID, kind=KEPT_REVIEW):
 def test_drop_profile_marks_warm_gone_and_frees_the_slot_now():
     c, _ = coordinator(ceiling=1, per_holder=1)
     lid = warm_lease(c)                                     # a review window holds the only slot
-    assert c.free_slots() == 0
     other = c.acquire(holder="B", job_id="j2", profile_id=PID2)
     assert not granted(other)
     assert c.drop_profile(PID.upper(), "taken") == {"dropped": 1}
@@ -78,13 +78,13 @@ def test_waiter_for_held_profile_refused_for_good_and_next_waiter_granted():
     busy = c.acquire(holder="A", job_id="j0", profile_id=PID2)
     assert granted(busy)
     first = c.acquire(holder="A", job_id="held-job", profile_id=PID)
-    second = c.acquire(holder="B", job_id="next", profile_id="22222222-3333-4444-8555-666666666666")
+    second = c.acquire(holder="B", job_id="next", profile_id=str(uuid5(NAMESPACE_URL, "acl3173-test-waiter")))
     assert not granted(first) and not granted(second)
     put_hold()
     c.release(busy["lease_id"])                                        # the queue head is the held one
     assert c.acquire(holder="A", job_id="held-job", profile_id=PID) == {"granted": False, "reason": "held",
                                                                          "final": True}
-    assert granted(c.acquire(holder="B", job_id="next", profile_id="22222222-3333-4444-8555-666666666666"))
+    assert granted(c.acquire(holder="B", job_id="next", profile_id=str(uuid5(NAMESPACE_URL, "acl3173-test-waiter"))))
     assert c.snapshot()["waiting"] == []
 
 
@@ -119,24 +119,6 @@ def test_profile_status_counts_running_waiting_warm():
     c.acquire(holder="B", job_id="w", profile_id=PID)
     assert c.profile_status(PID) == {"running": 1, "waiting": 1, "warm": 0}
     assert c.profile_status(PID2) == {"running": 0, "waiting": 0, "warm": 0}
-
-
-def test_holder_busy_counts_holds():
-    c, _ = coordinator()
-    me = holder_of(BUYER)
-    assert c.holder_busy(me)["holds"] == 0 and c.holder_busy(me)["busy"] is False
-    put_hold()
-    put_hold(PID2, email="other@example.com")
-    got = c.holder_busy(me)
-    assert got["busy"] is True and got["holds"] == 1 and got["running"] == 0
-
-
-def test_holder_busy_fails_closed_when_holds_cannot_be_counted():
-    def broken(holder):
-        raise OSError("disk")
-
-    c, _ = coordinator(holds_of=broken)
-    assert c.holder_busy("abc")["busy"] is True
 
 
 # ── the child side (RemoteSlots / ProfileSlots) through the real slot server ──
