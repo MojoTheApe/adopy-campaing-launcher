@@ -1565,8 +1565,15 @@ def _open_lease_error(exc, *_args, **_kwargs):
 
 
 def _spend_lease_error(exc, account, date_from, date_to=""):
-    return SpendReading(account=account, date_from=date_from, date_to=date_to or date_from,
-                        source="rpa", state="failed", error=str(exc))
+    from src.web.buyer_holds import ProfileHeld
+
+    # ACL-3173: with a buyer on their own PC. The screens show a failed read with its text, so the
+    # state stays "failed" (a new state would be shown as nothing); `error_code` says why.
+    out = SpendReading(account=account, date_from=date_from, date_to=date_to or date_from,
+                       source="rpa", state="failed", error=str(exc))
+    if isinstance(exc, ProfileHeld):
+        out.error_code = "held"
+    return out
 
 
 @serialized_browser(reading=True, on_lease_error=_probe_lease_error)

@@ -37,6 +37,7 @@ from fastapi.templating import Jinja2Templates
 from src.web import account_notes as _account_notes
 from src.web import builder_drafts as _builder_drafts
 from src.web import landing_check as _landing_check
+from src.web import buyer_holds as _buyer_holds
 from src.web import limited_qa as _limited_qa
 from src.keitaro import client as _keitaro
 from src.web import keitaro_links as _keitaro_links
@@ -2601,6 +2602,11 @@ async def local_dashboard_boundary(request: Request, call_next):
 from src.web import web_child as _web_child  # noqa: E402
 
 _web_child.install(app)
+from src.web import buyer_hold_api as _buyer_hold_api  # noqa: E402  ACL-3173
+
+# Plain routes on the app (not an included router), like every other dashboard route: the route
+# checks of ACL-3183 and the guard list read `app.routes` directly.
+app.router.routes.extend(_buyer_hold_api.router.routes)
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -9233,6 +9239,9 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
     except _pr.ReviewStale as exc:
         return JSONResponse({"error": _pr.stale_text(exc.changed), "code": exc.code, "changed": exc.changed},
                             status_code=409)
+    except _buyer_holds.ProfileHeld as exc:
+        # ACL-3173: the account is with a buyer on their own PC; not "busy", nothing to retry.
+        return JSONResponse({"error": str(exc), "code": "held"}, status_code=409)
     except DuplicateJobError as exc:
         # ACL-1603: у аккаунта уже есть идущее или ждущее задание — второго нет.
         return JSONResponse({"error": str(exc), "duplicate": True, "account": exc.account_label,
