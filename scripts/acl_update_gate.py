@@ -140,8 +140,21 @@ def _git_credential_token(cwd: Path | None = None) -> str:
     Репозиторий приватный: раз `git fetch` по HTTPS прошёл, у git есть учётка
     для github.com (обычно Git Credential Manager). Если её нет (SSH-remote,
     несколько аккаунтов в GCM), окна входа не будет — будет «проверить нечем».
+
+    ACL-3176: учётку спрашиваем для каждого принятого имени, нынешнее первым, —
+    клон, сделанный до переименования, хранит её под прежним путём (если в GCM
+    включён useHttpPath; по умолчанию путь не учитывается и отвечает первый же
+    вопрос).
     """
-    request = f"protocol=https\nhost=github.com\npath={RELEASE_REPO}.git\n\n"
+    for name in github_repos.accepted_sources():
+        token = _git_credential_for(name, cwd)
+        if token:
+            return token
+    return ""
+
+
+def _git_credential_for(name: str, cwd: Path | None) -> str:
+    request = f"protocol=https\nhost=github.com\npath={name}.git\n\n"
     try:
         result = subprocess.run(
             ["git", "-c", "core.askPass=", "credential", "fill"],
