@@ -147,11 +147,39 @@ def test_check_plan_shows_each_ad_set_and_writes_nothing(tmp_path):
 # ───────────────────────────── уникальность и поля набора ─────────────────────────────
 
 @pytest.mark.parametrize("second", ["MX Leads 1", "  mx leads 1 "])
-def test_ad_set_names_must_differ(tmp_path, second):
+def test_a_repeated_ad_set_name_gets_a_suffix_not_an_error(tmp_path, second):
+    # ACL-3049: was an error (ACL-1768); now the later set is "Name 2" and the plan carries a note.
     d = _draft(tmp_path)
     d.ad_sets[1].name = second
-    with pytest.raises(cr.PlanError, match="Two ad sets are named"):
-        cr.plan_from_draft(d)
+    plan = cr.plan_from_draft(d)
+    assert [s.name for s in plan.ad_sets] == ["MX Leads 1", f"{second.strip()} 2"]
+    assert any("Ad set 2 named" in w and "Ad set 1 has the same name" in w for w in plan.warnings)
+
+
+def test_repeated_and_empty_ad_set_names_all_become_distinct(tmp_path):
+    d = _draft(tmp_path, sets=4, ads=1)
+    d.ad_sets[1].name, d.ad_sets[2].name, d.ad_sets[3].name = "mx leads 1", "MX Leads 1 2", "MX LEADS 1"
+    names = [s.name for s in cr.plan_from_draft(d).ad_sets]
+    assert names == ["MX Leads 1", "mx leads 1 3", "MX Leads 1 2", "MX LEADS 1 4"]
+    assert len({n.casefold() for n in names}) == 4
+
+
+def test_suffixed_ad_set_names_are_found_again_on_a_rerun(tmp_path):
+    meta = FakeMeta()
+
+    def same():
+        d = _draft(tmp_path)
+        d.ad_sets[1].name = "MX Leads 1"
+        return d
+
+    first, _ = _run(meta, same())
+    assert first.error == "", first.error
+    assert sorted(o["name"] for o in meta.objects.values() if o["_kind"] == "adset") == ["MX Leads 1", "MX Leads 1 2"]
+    n_posts, n_objects = len(meta.posts), len(meta.objects)
+    second, client = _run(meta, same())
+    assert second.error == "" and second.created == {}
+    assert len(meta.posts) == n_posts and len(meta.objects) == n_objects and client.writes == 0
+    assert sorted(second.adset_ids) == sorted(first.adset_ids)
 
 
 def test_the_same_ad_name_in_two_ad_sets_is_fine_inside_one_set_it_is_not(tmp_path):
@@ -529,30 +557,25 @@ def test_a_missing_key_still_means_ad_set_zero_and_valid_values_pass():
 
 # ───────────────────── ревью 833: потолок наборов и бюджет вызовов ─────────────────────
 
-def test_the_form_refuses_more_than_ten_ad_sets():
+def test_the_form_takes_more_than_ten_ad_sets():
+    # ACL-3049: the cap of 10 (ACL-1768) is gone.
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
     from src.web import app as web
 
-    country, label, slots = web._parse_build_upload_form(_multi_fields(camp_0_adset_count="60"))
+    country, label, slots = web._parse_build_upload_form(_multi_fields(camp_0_adset_count="12"))
     [draft] = slots_to_campaign_drafts(slots, account_label=label, country=country)
-    assert "A campaign can have at most 10 ad sets." in draft.errors
-    assert len(draft.ad_sets) <= 10
-    ok = web._parse_build_upload_form(_multi_fields(camp_0_adset_count="10"))[2]
-    [fine] = slots_to_campaign_drafts(ok, account_label=label, country=country)
-    assert "A campaign can have at most 10 ad sets." not in fine.errors
+    assert not [e for e in draft.errors if "ad sets" in e and "at most" in e]
+    assert len(draft.ad_sets) == 12
 
 
-def test_the_plan_refuses_eleven_ad_sets_and_takes_ten(tmp_path):
-    assert len(cr.plan_from_draft(_draft(tmp_path, sets=10, ads=1)).ad_sets) == 10
-    with pytest.raises(cr.PlanError, match="at most 10 ad sets"):
-        cr.plan_from_draft(_draft(tmp_path, sets=11, ads=1))
+def test_the_plan_takes_eleven_ad_sets(tmp_path):
+    plan = cr.plan_from_draft(_draft(tmp_path, sets=11, ads=1))
+    assert len(plan.ad_sets) == 11 and len({s.name for s in plan.ad_sets}) == 11
 
 
-def test_the_page_disables_add_and_copy_at_ten_ad_sets():
+def test_the_page_has_no_ad_set_cap():
     html = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
-    assert "var atMax = sets.length >= 10;" in html and "var CB_MAX_ADSETS = 10;" in html
-    assert "if (k >= CB_MAX_ADSETS) return null;" in html
-    assert html.count("A campaign can have at most 10 ad sets.") >= 3
+    assert "CB_MAX_ADSETS" not in html and "atMax" not in html and "at most 10 ad sets" not in html
 
 
 def _publisher_for(meta, **kw):
