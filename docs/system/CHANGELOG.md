@@ -1,5 +1,10 @@
 # System history
 
+## ACL-3188 — Remove an empty account from the Builder — 2026-12-17
+
+The Builder account picker now offers Remove empty account. It confirms the account and country, hides only that Builder row, and uses the existing 10-second Undo. An account that gains campaigns or starts building while confirmation is open is kept. The account map, statistics and Meta remain unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2188).
+
 ## ACL-3132 — Close delivered Merged Issues — 2026-12-17
 
 605 delivered Merged Issues were closed as completed on 2026-12-09 (584 verified, 19 not-required, 2 historical in the pilot), and 17 more verified ones on 2026-12-17, with no label or body change.
