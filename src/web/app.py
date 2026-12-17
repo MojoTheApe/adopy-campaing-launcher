@@ -3773,10 +3773,6 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
             adset_count = 1
         # Ошибки формы этой кампании: уходят в слот и становятся ошибками черновика (отказ вслух).
         form_errors: list[str] = []
-        from src.fb_ads_rpa.draft import MAX_AD_SETS, MAX_AD_SETS_ERROR
-        if adset_count > MAX_AD_SETS:
-            form_errors.append(MAX_AD_SETS_ERROR)
-            adset_count = MAX_AD_SETS
         first_slot = len(slots)
         # ACL-1443 (только API-бэкенд): lifetime-бюджет, срок и расписание кампании. Нет поля или пусто - daily,
         # и слоты остаются прежними ни байтом. ACL-1448: время и сетка - по поясу команды (Израиль), в пояс

@@ -636,7 +636,6 @@ LIVE_STATES = ["ACTIVE", "PAUSED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED
                "WITH_ISSUES"]
 
 
-from src.fb_ads_rpa.draft import MAX_AD_SETS, MAX_AD_SETS_ERROR  # noqa: E402
 from src.fb_ads_rpa.draft import share_first_headline as _share_first_headline  # noqa: E402
 
 #: Id-пустышка формы для проверки политики и показа плана (формы ещё нет; 5-25 цифр).
@@ -1265,8 +1264,8 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
         link = fixed
     if not ad_sets_src:
         problems.append("No ad sets in the campaign")
-    if len(ad_sets_src) > MAX_AD_SETS:
-        problems.append(MAX_AD_SETS_ERROR)      # ACL-1768: потолок наборов
+    # ACL-3049: числа наборов в кампании не ограничиваем (ACL-1768 привязывал потолок 10 к бюджету вызовов,
+    # ACL-2687 бюджеты снял); подтверждённого лимита Meta, ниже которого мы бы упёрлись, нет.
     budget = getattr(ad_sets_src[0], "daily_budget", None) if ad_sets_src else None
     lifetime = (str(getattr(ad_sets_src[0], "budget_type", "") or "").strip().lower() == BUDGET_LIFETIME
                 if ad_sets_src else False)
@@ -1368,11 +1367,13 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
                                 "or a template)")
         _plan_one_file_labelled(plan_set, warnings)
         ad_sets.append(plan_set)
-    # Ревью M2: одинаковые имена схлопнули бы объявления (поиск, сверка, повтор).
-    # ACL-1768: сравнение без учёта регистра и пробелов по краям - Meta ищет наборы по имени.
-    set_names = [x.name.casefold() for x in ad_sets]
-    for dup in sorted({x.name for x in ad_sets if set_names.count(x.name.casefold()) > 1}):
-        problems.append(f"Two ad sets are named {dup!r}; ad set names in a campaign must differ")
+    # ACL-3049: повтор имени набора (без учёта регистра; пустое имя - имя кампании) не блокирует: поздние наборы
+    # получают " 2", " 3"... (как объявления и кампании). Имена меняются ДО плана, поэтому поиск, сверка,
+    # отпечаток и повторный запуск видят одни и те же итоговые имена. Те же правила считает страница.
+    for i, (x, (new_name, first)) in enumerate(zip(ad_sets, _pf.unique_adset_names([x.name for x in ad_sets])), start=1):
+        if first:
+            x.name = new_name
+            warnings.append(_pf.adset_rename_note(i, new_name, first, future=False))
     for x in ad_sets:
         # ACL-2538: the same file with the same text twice is not a buyer error:
         # the later ads get " 2", " 3"... and Check plan shows a note.
