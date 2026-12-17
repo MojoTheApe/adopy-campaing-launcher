@@ -29,8 +29,9 @@ from openpyxl import load_workbook
 
 from config.paths import get_upload_fb_excel_path
 
+from src.jira_agent import JIRA_BASE_URL
+
 # Jira Cloud
-JIRA_BASE_URL = "https://mar-adopy.atlassian.net"
 JIRA_PROJECT_KEY = "MAR"
 # URL страницы создания новой задачи (пустая форма). Если у тебя сначала открывается другая страница и нужно жать Next — открой вручную пустую форму создания, скопируй адрес из браузера и задай переменную окружения JIRA_CREATE_ISSUE_URL.
 def _get_create_issue_url() -> str:
