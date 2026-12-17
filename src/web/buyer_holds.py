@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import threading
 from typing import Any, Iterator
+from uuid import uuid4
 
 from src.fb_ads_rpa import profile_lease
 from src.fb_ads_rpa.profile_lease import ProfileLeaseError
@@ -205,17 +206,38 @@ def _require_lease(key: str) -> None:
         raise RuntimeError("A buyer hold is written or deleted only while holding the profile lease")
 
 
-def put(hold: Hold) -> None:
-    """Atomic write (tmp + replace). The caller holds the profile lease."""
-    _require_lease(hold.profile_key)
-    path = _path(hold.profile_key)
+def _replace_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(json.dumps(hold.to_json(), ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def close_revision(profile_id: str) -> str | None:
+    """The last buyer handoff's revision, shared by all processes on the server."""
+    try:
+        key = profile_lease.physical_profile_key(profile_id)
+    except ProfileLeaseError:
+        return ""
+    try:
+        return _path(key).with_suffix(".close-revision").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError):
+        return None  # Cannot prove a deferred close still belongs to this opening.
+
+
+def put(hold: Hold) -> None:
+    """Save a hold after the profile was stopped. The caller holds the profile lease."""
+    _require_lease(hold.profile_key)
+    path = _path(hold.profile_key)
+    # Keep the revision after return or expiry. A process can miss the entire hold
+    # interval, but cannot adopt or execute a deferred close of the stopped window.
+    _replace_text(path.with_suffix(".close-revision"), uuid4().hex)
+    _replace_text(path, json.dumps(hold.to_json(), ensure_ascii=False, indent=1))
 
 
 def delete(key: str) -> bool:
