@@ -1014,13 +1014,14 @@ def test_duplicate_ad_names_are_refused_before_any_call(tmp_path):
     assert "Ad 2 named 'X 2' because Ad 1 has the same creative and text" in plan.warnings
 
 
-def test_duplicate_ad_set_names_are_refused(tmp_path):
+def test_duplicate_ad_set_names_get_a_suffix(tmp_path):
     import copy
 
     d = _draft(tmp_path, ads=1)
     d.ad_sets.append(copy.deepcopy(d.ad_sets[0]))
-    with pytest.raises(cr.PlanError, match="ad sets are named"):
-        cr.plan_from_draft(d)
+    plan = cr.plan_from_draft(d)  # ACL-3049: no refusal, the later set is numbered
+    assert plan.ad_sets[1].name == plan.ad_sets[0].name + " 2"
+    assert any("Ad set 2 named" in w for w in plan.warnings)
 
 
 @pytest.mark.parametrize("objective", ["Traffic", "Sales", "Awareness"])
