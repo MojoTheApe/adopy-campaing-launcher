@@ -10707,6 +10707,36 @@ window.cbTree = (function () {
     });
   }
 
+  // ACL-3188: empty accounts are absent from the rail; use its account picker.
+  function emptyPickedAccount(cid, account) {
+    var panel = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"]');
+    var row = panel && panel.querySelector('.cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
+    var form = row && accountForm(row);
+    if (!row || !form || form.querySelector('.cb-slot') || tickLocked({ form: form })) return null;
+    return { row: row, form: form, cid: cid, account: account, country: realCountryName(cid, form) };
+  }
+
+  function removePickedEmpty() {
+    if (removing) return;
+    var c = foot.querySelector('.cbd-pick-country'), a = foot.querySelector('.cbd-pick-account');
+    if (!c || !a || !a.value) return;
+    var cid = c.value, account = a.value;
+    whenBuilt(cid, function () {
+      var chosen = emptyPickedAccount(cid, account);
+      if (!chosen) { removeMsg('Pick an empty account that is not being built. Accounts with campaigns use Remove selected.'); return; }
+      removing = true;
+      window.aclConfirm(account + ' — ' + chosen.country + '\n\nRemove this empty account from the builder? Statistics, the account map and Meta stay unchanged.', {
+        title: 'Remove 1 account from the builder?', okLabel: 'Remove account', danger: true
+      }).then(function (yes) {
+        if (!yes) return;
+        var current = emptyPickedAccount(cid, account);
+        if (!current) { removeMsg('Nothing was removed: the account changed or is being built.'); return; }
+        applyRemoval({ camps: [], accounts: [current], emptyAccount: true }, true);
+      }).catch(function (err) { removeMsg('Could not remove the account: ' + ((err && err.message) || err)); })
+      .then(function () { removing = false; refreshRemove(); });
+    });
+  }
+
   function applyRemoval(plan, withAccounts) {
     /* За время вопросов дерево могли перерисовать и запустить сборку: берём только то,
        что ещё на странице и не заперто сейчас. */
@@ -10714,7 +10744,8 @@ window.cbTree = (function () {
       return c.slot && c.slot.isConnected && c.form && !tickLocked({ form: c.form });
     });
     var accounts = withAccounts ? plan.accounts.filter(function (a) {
-      return a.row && a.row.isConnected && a.country && !tickLocked({ form: a.form });
+      return a.row && a.row.isConnected && a.country && !tickLocked({ form: a.form })
+        && (!plan.emptyAccount || !a.form.querySelector('.cb-slot'));
     }) : [];
     if (!camps.length && !accounts.length) { say('Nothing was removed: the selection changed.'); return; }
     var hiddenForms = accounts.map(function (a) { return a.form; });
@@ -10725,7 +10756,7 @@ window.cbTree = (function () {
        ещё не пришёл); accounts — строки, которые на самом деле сняты со страницы. */
     var entry = { camps: [], accounts: [], targets: accounts.map(function (a) {
       return { country: a.country, account: a.account };
-    }), hidePromise: Promise.resolve(true), used: false };
+    }), hidePromise: Promise.resolve(true), used: false, emptyAccount: !!plan.emptyAccount };
     var failed = 0;
     camps.forEach(function (c) {
       var form = c.slot.closest('form') || c.form;
@@ -10746,7 +10777,7 @@ window.cbTree = (function () {
     keepTicks();
     paint();
     var nc = entry.camps.length, na = accounts.length;
-    var head = 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder';
+    var head = nc ? 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder' : 'Removing 1 empty account from the builder';
     removeToast(head, entry, { notes: na ? ['Hiding ' + na + (na === 1 ? ' account' : ' accounts') + '…'] : [] });
     if (na) {
       entry.hidePromise = hideAccounts(accounts, entry).then(function (ok) {
@@ -10879,7 +10910,7 @@ window.cbTree = (function () {
     });
     if (forms.length) settleForms(forms, entry, notes);
     var back = entry.camps.length - lost.length;
-    var campText = 'Restored ' + back + (back === 1 ? ' campaign' : ' campaigns');
+    var campText = entry.emptyAccount ? 'Restoring the account' : 'Restored ' + back + (back === 1 ? ' campaign' : ' campaigns');
     if (!entry.targets.length) {
       if (lost.length) notes.push(lost.length + (lost.length === 1 ? ' campaign' : ' campaigns')
         + ' could not be restored: the account was reloaded meanwhile.');
@@ -10920,7 +10951,7 @@ window.cbTree = (function () {
       if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
       loadHidden();
       var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
-      removeToast('Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
+      removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
         + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
         null, { warn: notes.length > 0, notes: notes });
       return true;
@@ -11430,6 +11461,7 @@ window.cbTree = (function () {
       + '</select></div>'
       + '<select class="cbd-pick-account" aria-label="Account"></select>'
       + '<button type="button" class="cbd-add" data-act="add-picked">+ Campaign</button>'
+      + '<button type="button" class="cbd-add" data-act="remove-picked-empty">Remove empty account</button>'
       + '</div>'
       + '<div class="cbd-pick cbd-newc">'
       + '<input type="text" class="cbd-new-country" placeholder="new country…" autocomplete="off">'
@@ -12701,6 +12733,8 @@ window.cbTree = (function () {
       if (t.every) setTicks(t.all, false); else setTicks(t.open, true);
     } else if (act === 'tick-none') {
       setTicks(ticks().all, false);
+    } else if (act === 'remove-picked-empty') {
+      removePickedEmpty();
     } else if (act === 'add-picked') {
       var countrySel = foot.querySelector('.cbd-pick-country');
       var accountSel = foot.querySelector('.cbd-pick-account');
