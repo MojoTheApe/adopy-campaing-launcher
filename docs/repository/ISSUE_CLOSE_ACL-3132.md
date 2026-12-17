@@ -149,3 +149,17 @@ pinned tracker client (`python scripts/acl_task_tracker.py`, shortened to `T` he
    every closed task, and `gh issue view N` shows CLOSED/COMPLETED.
 
 The step is also in the delivery contract ([DELIVERY.md](DELIVERY.md)).
+
+### First run after a real delivery, 2026-12-17
+
+Batch f58ab1d0 delivered ACL-3049 and ACL-3221. The batch was PR #2362, merged into main
+as `b197648a2`. Run 50082173864 ("Complete authorized delivery") succeeded, and release
+`acl-release-2026-12-17.2362` was published at 15:15 UTC. Right after that delivery,
+Coordinator-C1217R ran steps 1-4 above:
+
+- **Step 2:** the fresh selection was exactly #2049 (ACL-3049) and #2221 (ACL-3221).
+- **Step 3:** both were re-read as OPEN `status:merged` and closed with `--reason completed`.
+- **Step 4:** both read CLOSED/COMPLETED. Fresh `list` snapshots before and after are
+  unchanged: both tasks are `merged`, `complete: true` and delivery `verified`.
+
+This is the per-delivery proof for acceptance item 3.
