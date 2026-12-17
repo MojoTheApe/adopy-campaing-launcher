@@ -1,5 +1,10 @@
 # System history
 
+## ACL-3049 — Repeated ad set names get " 2", " 3"; no 10 ad set cap — 2026-12-17
+
+A repeated ad set name (case and edge spaces ignored, empty counts as the campaign name) is no longer an error: the later ad sets publish as "Name 2", "Name 3"… and Check plan shows a warning that names the new name; the page and the server use the same rule, and the final names are the ones searched, matched and resumed. The limit of 10 ad sets per campaign is removed from the creator and the builder form (it only existed for the call budgets removed in ACL-2687).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2049).
+
 ## ACL-3266 — Reading a profile after a buyer returns it — 2026-12-17
 
 After a buyer takes a Multilogin profile to their PC and returns it, reads use the new profile opening. A delayed close from before the handoff can no longer close the reopened profile. Returns by a stale holder remain refused under the profile lease.
