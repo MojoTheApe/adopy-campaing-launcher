@@ -1,5 +1,11 @@
 # System history
 
+## ACL-3266 — Reading a profile after a buyer returns it — 2026-12-17
+
+After a buyer takes a Multilogin profile to their PC and returns it, reads use the new profile opening. A delayed close from before the handoff can no longer close the reopened profile. Returns by a stale holder remain refused under the profile lease.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2266).
+
 ## ACL-3352 — Prepare JCloud catalog search through ACL Hub — 2026-12-16
 
 Add an authenticated relay for landing and stock searches. Catalog requests stay disabled until

@@ -996,6 +996,7 @@ class _ReadOpen:
     grants_seen: int = 0
     #: ACL-2790: окно подняло API-чтение/команда (не RPA) — его можно оставить «уступающим».
     api: bool = False
+    close_revision: str | None = ""
 
 
 #: Чтение просит запускать закрытый профиль (`opening_closed_profile`). Флагом
@@ -1110,12 +1111,31 @@ def _slot_wait_note(verdict: dict) -> str:
     return SLOT_WAIT_NOTE + (f" ({ahead} ahead)" if ahead else "")
 
 
+def take_pending_close(profile_id: str, *, expected: _ReadOpen | None = None) -> _ReadOpen | None:
+    """Consume a deferred close under the profile lease if it still owns this opening."""
+    from src.web import buyer_holds
+
+    with _PENDING_LOCK:
+        prev = _PENDING_CLOSE.get(profile_id)
+        if prev is None or (expected is not None and prev is not expected):
+            return None
+        del _PENDING_CLOSE[profile_id]
+    current = buyer_holds.close_revision(profile_id)
+    if current is not None and current == prev.close_revision:
+        return prev
+    if prev.slot_id:
+        try:
+            _slot_queue().release(prev.slot_id)
+        except Exception:
+            log.exception("Could not release an old reading slot for %s", prev.account)
+    return None
+
+
 def _take_over_pending(profile_id: str, opened: "_ReadOpen | None") -> None:
     """Профиль, запущенный прошлым чтением и ждущий закрытия, — теперь наш."""
     if opened is None or opened.started:
         return
-    with _PENDING_LOCK:
-        prev = _PENDING_CLOSE.pop(profile_id, None)
+    prev = take_pending_close(profile_id)
     if prev is None:
         return
     opened.started, opened.slot_id = True, prev.slot_id
@@ -1286,11 +1306,8 @@ def _close_if_still_pending(opened: _ReadOpen) -> None:
     # в `_PENDING_CLOSE`, следующая операция с этим профилем возьмёт её или закроет.
     try:
         with browser_operation.reading(), profile_lock(opened.profile_id):
-            with _PENDING_LOCK:
-                if _PENDING_CLOSE.get(opened.profile_id) is not opened:
-                    return
-                _PENDING_CLOSE.pop(opened.profile_id, None)
-            _close_started(opened)
+            if take_pending_close(opened.profile_id, expected=opened) is not None:
+                _close_started(opened)
     except ProfileLeaseError as exc:
         log.warning("Deferred close of %s skipped: %s", opened.account, exc)
 
@@ -1364,6 +1381,9 @@ def _finish_started(opened: _ReadOpen, *, keep_for_next: bool = False,
                 _slot_queue().keep(opened.slot_id, opened.account)
             except Exception:
                 log.exception("Could not mark the kept window of %s", opened.account)
+        from src.web import buyer_holds
+
+        opened.close_revision = buyer_holds.close_revision(opened.profile_id)
         with _PENDING_LOCK:
             _PENDING_CLOSE[opened.profile_id] = opened
         timer = threading.Timer(grace, _close_if_still_pending, args=(opened,))
