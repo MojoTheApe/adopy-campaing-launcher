@@ -184,9 +184,8 @@ class AdDraft:
         return out
 
 
-#: ACL-1768: потолок наборов в одной кампании (форма, билдер, план).
-MAX_AD_SETS = 10
-MAX_AD_SETS_ERROR = f"A campaign can have at most {MAX_AD_SETS} ad sets."
+# ACL-3049: числа наборов в кампании не ограничиваем (потолок 10 из ACL-1768 держался на бюджете вызовов,
+# ACL-2687 его снял; лимита Meta, который мы бы упёрлись раньше, не подтверждено).
 
 
 @dataclass
