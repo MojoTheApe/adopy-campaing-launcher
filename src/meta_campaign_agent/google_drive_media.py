@@ -1,0 +1,82 @@
+"""Google Drive v3 transport for shared media. Network is explicit and injectable."""
+from __future__ import annotations
+
+from typing import BinaryIO
+
+from src.meta_campaign_agent.drive_media import DriveEntry, ID_PATTERN, MediaUnavailable
+
+_FIELDS = "id,name,mimeType,parents,version,size,sha256Checksum,trashed,driveId"
+_CHUNK = 8 * 1024 * 1024
+
+
+class ProviderMissing(MediaUnavailable):
+    pass
+
+
+def _status(exc: Exception) -> int | None:
+    return getattr(getattr(exc, "resp", None), "status", None)
+
+
+def _checked_id(value: str) -> str:
+    if not isinstance(value, str) or not ID_PATTERN.fullmatch(value):
+        raise MediaUnavailable("Invalid Drive resource selection")
+    return value
+
+
+class GoogleDriveProvider:
+    def __init__(self, service, *, drive_id: str | None = None, download_factory=None):
+        self.files = service.files()
+        self.drive_id = _checked_id(drive_id) if drive_id else None
+        if download_factory is None:
+            from googleapiclient.http import MediaIoBaseDownload
+            download_factory = MediaIoBaseDownload
+        self.download_factory = download_factory
+
+    @staticmethod
+    def _execute(request):
+        try:
+            return request.execute(num_retries=3)
+        except Exception as exc:
+            if _status(exc) == 404:
+                raise ProviderMissing("Drive item unavailable") from None
+            raise MediaUnavailable("Drive request was not confirmed") from None
+
+    def _entry(self, row: dict) -> DriveEntry:
+        if not isinstance(row, dict) or (self.drive_id and row.get("driveId") != self.drive_id):
+            raise MediaUnavailable("Drive returned an unexpected resource")
+        try:
+            size = row.get("size")
+            return DriveEntry(_checked_id(row["id"]), row["name"], row["mimeType"], tuple(row.get("parents", [])),
+                              str(row.get("version", "")), int(size) if size is not None else None,
+                              row.get("sha256Checksum", "").lower(), row.get("trashed", False))
+        except (TypeError, KeyError, ValueError, AttributeError):
+            raise MediaUnavailable("Drive returned invalid file metadata") from None
+
+    def get(self, file_id: str) -> DriveEntry:
+        return self._entry(self._execute(self.files.get(fileId=_checked_id(file_id), fields=_FIELDS,
+                                                         supportsAllDrives=True)))
+
+    def children(self, folder_id: str, page: str | None) -> tuple[list[DriveEntry], str | None]:
+        params = {"q": f"'{_checked_id(folder_id)}' in parents and trashed = false", "spaces": "drive",
+                  "fields": f"nextPageToken,incompleteSearch,files({_FIELDS})", "pageSize": 100,
+                  "supportsAllDrives": True, "includeItemsFromAllDrives": True}
+        if self.drive_id:
+            params.update(corpora="drive", driveId=self.drive_id)
+        else:
+            params["corpora"] = "user"
+        if page:
+            params["pageToken"] = page
+        result = self._execute(self.files.list(**params))
+        if not isinstance(result, dict) or result.get("incompleteSearch") or not isinstance(result.get("files"), list):
+            raise MediaUnavailable("Drive catalog was incomplete")
+        return [self._entry(row) for row in result["files"]], result.get("nextPageToken")
+
+    def download(self, file_id: str, sink: BinaryIO) -> None:
+        try:
+            request = self.files.get_media(fileId=_checked_id(file_id), supportsAllDrives=True)
+            downloader = self.download_factory(sink, request, chunksize=_CHUNK)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk(num_retries=3)
+        except Exception:
+            raise MediaUnavailable("Drive creative download was interrupted") from None

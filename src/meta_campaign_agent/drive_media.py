@@ -214,14 +214,16 @@ class SharedDriveLibrary:
             current = self._current(selection)
             if current.entry != media.entry:
                 raise MediaChanged("Creative changed while loading; select it again")
-            if final.exists() and not _plain_file(final):
-                raise MediaUnavailable("Unsafe creative cache target")
+            # Same-volume hard link publishes a complete verified file only if
+            # the destination is absent. Other processes can concurrently read
+            # the winning immutable version without replacement on Windows.
             try:
-                os.replace(temporary, final)
-            except OSError:
-                # A concurrent reader/writer on Windows may hold the same target.
+                os.link(temporary, final)
+            except FileExistsError:
                 if not _plain_file(final) or _hash_file(final) != expected:
-                    raise
+                    raise MediaUnavailable("Creative cache entry is damaged or unsafe; administrator review required") from None
+            except OSError:
+                raise MediaUnavailable("Could not publish verified creative cache entry") from None
             return final
         finally:
             if temporary is not None:
