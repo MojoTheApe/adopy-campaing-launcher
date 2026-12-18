@@ -77,12 +77,9 @@ def setup_gateway_logging(web_root: Path) -> Path:
 
 
 def _version() -> str:
-    try:
-        from src.web import acl_update
+    from src.packaged_runtime import build_identity
 
-        return str((acl_update.installed() or {}).get("tag") or "")
-    except Exception:
-        return ""
+    return build_identity().get("tag", "")
 
 
 SLOT_TOKEN_FILE = "slot_token"

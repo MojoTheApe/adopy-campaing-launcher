@@ -115,8 +115,10 @@ the owner's Windows session logged on and unlocked.
 
 ## Checks
 
-* `http://127.0.0.1:9400/health` → `{"app": "ACL-Web", "ok": true, "version": "<tag>"}` with no
-  user data.
+* `http://127.0.0.1:9400/health` reports the gateway's own embedded build version when available.
+  A source export has an empty `version` until its identity can be verified. The Web workspace
+  likewise shows an unknown build without embedded identity. Desktop release information is checked
+  separately. Health responses from the gateway contain no user data.
 * Any other path without an Access JWT → 401.
 * The owner's own ACL on 8765 / 9090 is a separate process and is not affected by the gateway.
 
