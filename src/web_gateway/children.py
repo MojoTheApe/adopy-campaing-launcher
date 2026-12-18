@@ -115,6 +115,7 @@ def child_env(cfg: GatewayConfig, *, email: str, config_dir: Path, secret: str, 
         "ACL_SLOT_TOKEN": slot_token,
         "ACL_AUTO_REFRESH": "0",
         "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
     })
     if cfg.hub_url:
         env["ACL_HUB_URL"] = cfg.hub_url
