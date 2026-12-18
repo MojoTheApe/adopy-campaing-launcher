@@ -77,6 +77,32 @@ per-employee folders.
 `ACL_HOLD_HOURS=8` (1–72; other values → 8) — how long an account taken with "Open on my PC" stays
 with the buyer before it returns to the server by itself. See "Account on the buyer's own PC" below.
 
+## Shared BI mapping (ACL-3371)
+
+The Web installation can use one owner-managed `shared/web_bi_mapping.json`.
+Create it outside the checkout, beside the shared `.env`, using an approved roster
+that explicitly establishes each Hub email, BI CM_ID and display label. Do not
+infer identity by name. A synthetic example of the complete versioned file:
+
+```json
+{"schema_version": 1, "revision": "example-1", "mappings": [
+  {"email": "buyer@example.com", "cm_id": "101", "name": "Example Buyer"}
+]}
+```
+
+The owner replaces the entire file atomically when changing mappings and keeps a
+verified copy of the previous version for recovery. Email, code and label must be
+unique. The application reads the file without writing it; the next feed/report
+request sees changes. Fresh users default to their explicit mapped reporting label,
+while saved local preferences and workspace files remain intact. The role-scoped
+Buyer Feed checks the current explicit Hub team hierarchy before sending selected
+codes to BI. A legacy watch-list does not grant Web reporting scope. Missing identities are marked unmapped; malformed central mappings are refused.
+The existing `bi_cm_map.json` and `buyer_feed_bi_map.json` remain separate legacy
+files used when the central mapping has not been configured. Desktop keeps its local
+map. Real credential values and roster data must stay in server configuration.
+The existing read-only BI query and per-worker report cache are retained; a shared
+all-table read cache is a separate optimization requiring a privacy/scope review.
+
 ## Account on the buyer's own PC (ACL-3173)
 
 "Open on my PC" on an account (Home, the Pre-flight check header, a kept review/problem window)
