@@ -18,6 +18,10 @@ FEED_ROLES = {"admin", "team_lead"}
 
 
 def _codes() -> dict[str, str]:
+    from src.analysis_agent import web_bi_mapping
+    central = web_bi_mapping.load()
+    if central is not None:
+        return central.emails
     shared = os.environ.get("ACL_SHARED_ENV", "").strip() if web_child.is_web_child() else ""
     folder = Path(shared).parent if shared else Path(get_local_config_dir())
     try:

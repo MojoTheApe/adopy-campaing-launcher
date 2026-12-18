@@ -32,6 +32,16 @@ def _path() -> Path:
 
 
 def default_cm() -> str:
+    from src.analysis_agent import web_bi_mapping
+    from src.web import web_child
+
+    if web_child.is_web_child():
+        try:
+            shared = web_bi_mapping.load()
+        except (OSError, ValueError):
+            return ""
+        if shared is not None:
+            return shared.names.get(shared.emails.get(web_child.web_user(), ""), "")
     return (os.environ.get("MY_CM_NAME") or "").strip()
 
 

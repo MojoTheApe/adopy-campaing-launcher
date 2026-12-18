@@ -51,9 +51,13 @@ def _current_key():
     # сети); ревизию обновляет get_cached_report из рабочего потока. Без BI —
     # версия файла локального архива (None, пока архива нет).
     if bi_stats.bi_enabled():
-        return bi_stats.source_key()
-    version = bi_archive.archive_version()
-    return ("archive", version) if version is not None else None
+        source = bi_stats.source_key()
+    else:
+        version = bi_archive.archive_version()
+        source = ("archive", version) if version is not None else None
+    from src.analysis_agent import web_bi_mapping
+    mapping_key = web_bi_mapping.cache_key()
+    return (*source, mapping_key) if source is not None and mapping_key is not None else source
 
 
 # ACL-1399: сборку ведёт один поток за раз. Пока отчёт собирался прямо в
@@ -170,7 +174,12 @@ def get_cached_report(
         # there is none at all the build must run - there is nothing to show instead.
         if rebuild_deferred() and has_entry(cm_key):
             entry = _CACHE["entry"]
-            return entry[1][cm_key], entry[2], entry[3]
+            from src.analysis_agent import web_bi_mapping
+            mapping_key = web_bi_mapping.cache_key()
+            # Memory deferral may serve older statistics, but never an entry
+            # built with superseded owner-managed identity bindings.
+            if mapping_key is None or (entry[0] is not None and len(entry[0]) == 3 and entry[0][-1] == mapping_key):
+                return entry[1][cm_key], entry[2], entry[3]
 
     requested = _BUILDS_STARTED[0]
     with _BUILD_LOCK:
