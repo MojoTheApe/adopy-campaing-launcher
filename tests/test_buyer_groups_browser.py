@@ -115,6 +115,8 @@ class Page:
             self.pg.route("http://acl.test/api/lead-assign/**", lambda r: lead_assign(self, r))
         self.open_answer = (200, {"ok": True, "message": "Opened."})
         self.pg.goto("http://acl.test/")
+        if not js:
+            assert self.pg.evaluate("typeof window.aclBuyerGroups") == "undefined", "baseline unexpectedly runs buyer groups"
 
     def _api(self, route):
         u = urlparse(route.request.url)
