@@ -124,3 +124,47 @@ def test_damaged_cache_never_serves_or_replaces_existing_file(tmp_path):
         library.resolve(selected)
     assert resolved.read_bytes() == b"damaged"
     assert not list((tmp_path / "cache").rglob("*.part"))
+
+
+
+def test_catalog_pairing_work_is_scoped_to_the_number(tmp_path, monkeypatch):
+    from src.fb_ads_rpa import creative_pairing
+    from src.meta_campaign_agent.drive_media import catalog_rows
+
+    provider = FakeProvider()
+    for i in range(20):
+        for role in ("post", "story"):
+            file_id = f"pair-{i}-{role}"
+            provider.entries[file_id] = asset(file_id, f"campaign_{1000+i}_{role}.png", "a")
+    original = creative_pairing.plan
+    candidate_counts = []
+
+    def tracked_plan(chosen, candidates, size_of):
+        candidate_counts.append(len(candidates))
+        return original(chosen, candidates, size_of)
+
+    monkeypatch.setattr(creative_pairing, "plan", tracked_plan)
+    library = SharedDriveLibrary(provider, "root", tmp_path / "cache")
+    rows = catalog_rows(library.discover())
+    assert len(rows) == 42
+    assert len(candidate_counts) == 42
+    assert max(candidate_counts) == 2
+    paired = [row for row in rows if row.get("vertical_partner")]
+    assert len(paired) == 20
+
+
+def test_catalog_pairing_uses_reported_size_to_rank_equal_dimensions(tmp_path):
+    from src.meta_campaign_agent.drive_media import catalog_rows
+
+    provider = FakeProvider()
+    for file_id, name, data, dimensions in (
+        ("main", "ad_123_post.png", b"main", (100, 100)),
+        ("thin", "ad_123_a_story.png", b"thin", (90, 160)),
+        ("heavy", "ad_123_z_story.png", b"heavier-content", (90, 160)),
+    ):
+        provider.entries[file_id] = replace(asset(file_id, name, "a", data), dimensions=dimensions)
+    library = SharedDriveLibrary(provider, "root", tmp_path / "cache")
+    rows = catalog_rows(library.discover())
+    main = next(row for row in rows if row["filename"] == "ad_123_post.png")
+    heavy = next(row for row in rows if row["filename"] == "ad_123_z_story.png")
+    assert main["vertical_partner"] == heavy["selection"]

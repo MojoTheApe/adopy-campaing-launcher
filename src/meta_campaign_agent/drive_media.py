@@ -100,7 +100,8 @@ def _is_media(entry: DriveEntry) -> bool:
 def _pair_group(media: Media) -> tuple[str, str, str]:
     from src.fb_ads_rpa.creative_pairing import parse
     label = parse(media.entry.name)
-    return (media.entry.parents[0], label.kind, label.number or media.entry.file_id)
+    group = f"number:{label.number}" if label.number else f"file:{media.entry.file_id}"
+    return (media.entry.parents[0], label.kind, group)
 
 
 def _bind_selections(media: list[Media], root: str) -> list[Media]:
@@ -292,18 +293,30 @@ def catalog_rows(catalog: Catalog) -> list[dict]:
     """Existing picker fields plus immutable selection; no private provider IDs."""
     from src.fb_ads_rpa import creative_pairing
     rows = []
-    folders: dict[str, list[Media]] = {}
+    groups: dict[tuple[str, str, str], dict[str, Media]] = {}
+    folder_names: dict[str, set[str]] = {}
+    duplicate_folders = set()
     for item in catalog.media:
-        folders.setdefault(item.entry.parents[0], []).append(item)
+        folder = item.entry.parents[0]
+        names = folder_names.setdefault(folder, set())
+        key = unicodedata.normalize("NFC", item.entry.name).casefold()
+        if key in names:
+            duplicate_folders.add(folder)
+        names.add(key)
+        groups.setdefault(_pair_group(item), {})[item.entry.name] = item
     for item in catalog.media:
         entry = item.entry
-        siblings = folders[entry.parents[0]]
-        by_name = {member.entry.name: member for member in siblings}
+        by_name = groups[_pair_group(item)]
         row = {"filename": entry.name, "rel_path": item.relative_path, "folder": item.folder,
                "selection": item.selection, "type": "Image" if entry.mime.startswith("image/") else "Video",
                "size_bytes": entry.size, "story_label": ""}
-        if len({name.casefold() for name in by_name}) == len(siblings):
-            plan = creative_pairing.plan(entry.name, by_name, lambda name: by_name[name].entry.dimensions or creative_pairing.UNREAD)
+        if entry.parents[0] not in duplicate_folders:
+            def size_of(name):
+                candidate = by_name[name].entry
+                if candidate.dimensions is None:
+                    return creative_pairing.UNREAD
+                return (*candidate.dimensions, candidate.size)
+            plan = creative_pairing.plan(entry.name, by_name, size_of)
             row["story_label"] = plan.builder_label()
             if plan.square_file != entry.name:
                 row["square_file"] = plan.square_file
