@@ -157,3 +157,53 @@ def test_actual_report_build_keeps_cache_key_and_aba_map_identical(shared, monke
         assert calls == [{"101": "Synthetic Buyer"}]
     finally:
         cache.cache_clear()
+
+
+def test_web_scope_uses_current_explicit_teams_and_never_legacy_watch(shared, monkeypatch):
+    monkeypatch.setenv("ACL_WEB_USER", "lead@example.com")
+    publish(shared, [row(), row("102", "other@example.com", "Other Buyer")])
+    monkeypatch.setattr(buyer_feed, "_identity", lambda: ("lead@example.com", "synthetic"))
+    lead = {"email": "lead@example.com", "role": "team_lead", "active": True, "team_role": "lead"}
+    member = {"email": "buyer@example.com", "role": "buyer", "active": True, "team_role": "member"}
+    other = {"email": "other@example.com", "role": "buyer", "active": True, "team_role": "member"}
+    hierarchy = {"users": [lead], "teams": [
+        {"members": [lead, member]},
+        {"members": [{**lead, "team_role": "member"}, other]},
+        {"archived_at": "old", "members": [lead, other]},
+    ]}
+    calls = []
+    def hub(_http, method, path, _key):
+        calls.append(path)
+        assert method == "GET" and path == "/v1/teams"
+        return 200, hierarchy
+    monkeypatch.setattr(buyer_feed.my_buyers, "_call", hub)
+    monkeypatch.setattr(buyer_feed.my_buyers, "_transport", lambda: None)
+    reads = []
+    monkeypatch.setattr(buyer_feed.bi_stats, "read_feed", lambda codes, *_: reads.append(codes) or {})
+    assert buyer_feed.read("other@example.com", "2026-12-01", "2026-12-02")[0] == 403
+    assert buyer_feed.read("", "2026-12-01", "2026-12-02")[0] == 200
+    assert reads == [["101"]]
+    hierarchy["teams"][0]["members"][0] = {**lead, "active": False}
+    assert buyer_feed.read("buyer@example.com", "2026-12-01", "2026-12-02")[0] == 403
+    shared.unlink()
+    assert buyer_feed.read("other@example.com", "2026-12-01", "2026-12-02")[0] == 403
+    assert calls == ["/v1/teams"] * 4
+    assert reads == [["101"]]
+
+
+def test_web_persisted_report_refuses_changed_or_invalid_mapping(shared, monkeypatch, tmp_path):
+    from src.web import report_store
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path / "persisted"))
+    monkeypatch.setenv("ACL_REPORT_DISK_CACHE", "1")
+    publish(shared, [row()])
+    inputs = {"cm": "Synthetic Buyer"}
+    key = {"code": "code", "source": ("bi", "r1", web_bi_mapping.cache_key()), "settings": {}}
+    assert report_store.save(inputs, key, "<html>old synthetic page</html>")
+    assert report_store.load(inputs, key) is not None
+    publish(shared, [row("102")], revision="v2")
+    new_key = {**key, "source": ("bi", "r1", web_bi_mapping.cache_key())}
+    assert report_store.load(inputs, new_key) is None
+    shared.write_text("{bad", encoding="utf-8")
+    assert report_store.load(inputs, new_key) is None
+    monkeypatch.delenv("ACL_WEB_USER")
+    assert report_store.load(inputs, new_key) is not None

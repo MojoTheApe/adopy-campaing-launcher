@@ -95,8 +95,8 @@ verified copy of the previous version for recovery. Email, code and label must b
 unique. The application reads the file without writing it; the next feed/report
 request sees changes. Fresh users default to their explicit mapped reporting label,
 while saved local preferences and workspace files remain intact. The role-scoped
-Buyer Feed still checks the current Hub role/scope before sending selected codes to
-BI. Missing identities are marked unmapped; malformed central mappings are refused.
+Buyer Feed checks the current explicit Hub team hierarchy before sending selected
+codes to BI. A legacy watch-list does not grant Web reporting scope. Missing identities are marked unmapped; malformed central mappings are refused.
 The existing `bi_cm_map.json` and `buyer_feed_bi_map.json` remain separate legacy
 files used when the central mapping has not been configured. Desktop keeps its local
 map. Real credential values and roster data must stay in server configuration.
