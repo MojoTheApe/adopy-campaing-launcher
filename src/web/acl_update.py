@@ -116,11 +116,10 @@ def installed() -> dict[str, str]:
     updates the code and then starts a new one.
     """
     if is_web_child():
-        from src.packaged_runtime import build_identity
+        from src.web_source_identity import web_identity
 
-        # A source export has no embedded identity. A surrounding Git checkout
-        # or a desktop update cannot establish which Web artifact is running.
-        return build_identity() or {"sha": "", "short": "", "tag": ""}
+        # Only a proven Web export or its own embedded packaged identity counts.
+        return web_identity(_ROOT) or {"sha": "", "short": "", "tag": ""}
     global _installed
     if _installed is None and getattr(sys, "frozen", False):
         from src.packaged_runtime import build_identity

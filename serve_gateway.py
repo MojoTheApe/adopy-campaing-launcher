@@ -77,9 +77,9 @@ def setup_gateway_logging(web_root: Path) -> Path:
 
 
 def _version() -> str:
-    from src.packaged_runtime import build_identity
+    from src.web_source_identity import web_identity
 
-    return build_identity().get("tag", "")
+    return web_identity(_root).get("tag", "")
 
 
 SLOT_TOKEN_FILE = "slot_token"

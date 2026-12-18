@@ -115,10 +115,37 @@ the owner's Windows session logged on and unlocked.
 
 ## Checks
 
-* `http://127.0.0.1:9400/health` reports the gateway's own embedded build version when available.
-  A source export has an empty `version` until its identity can be verified. The Web workspace
-  likewise shows an unknown build without embedded identity. Desktop release information is checked
-  separately. Health responses from the gateway contain no user data.
+* `http://127.0.0.1:9400/health` reports the gateway's own embedded build version or the exact
+  verified Git source commit (`source-<full-commit-sha>`). The Web workspace uses the same identity
+  rules for its own executing code. Missing or mismatched source proof gives an unknown build.
+  Desktop release information is checked separately. Gateway health responses contain no user data.
+
+### Exact source export and local preview
+
+From a trusted local checkout, obtain the complete reviewed source commit SHA from the approved
+release/source reference. Run `python scripts/acl_web_export.py --checkout <checkout> --commit <full-sha> --output <new-web-install>`.
+The target must not exist. The exporter reads stock Git archive bytes, verifies every tracked blob
+against Git object IDs, then reconstructs the source tree and commit from the proof. Compare the
+returned full commit with the independently trusted reference. An incomplete or modified export
+must not be used. This is tracked source identity, not the signed Windows Desktop installer
+manifest or a verification of the interpreter and third-party dependencies. Keep the export
+immutable, install its independent Python environment, and put writable data elsewhere.
+
+For a read-only synthetic inspection from a clean checkout, run
+`python -B tests/web_staging_preview.py --root <new-test-data-folder> --port 19400`.
+Open `http://127.0.0.1:19400` on that machine. The harness uses the real gateway and dashboard
+with synthetic Access signing, Hub session and saved BI data. It rejects browser writes,
+outbound connections and external processes and rehearses synthetic archive restoration.
+It reports the checked-out staging commit independently of published release names.
+This inspection does not exercise a shared URL, persistent multi-user writes or production services.
+
+In isolated staging, retain the previous known-good source export and its matching Python
+environment. Verify a data backup before stopping the test gateway and its children. Switch
+the disposable task action, working directory and gateway install directory together to the
+candidate. Check exact build identity, gateway and child health, and the expected synthetic
+data. If recovery is needed, stop the candidate before returning all three paths to the previous
+pair; restore only an independently verified, compatible data backup. Never overwrite a live
+installation or replace a Desktop configuration as part of this procedure.
 * Any other path without an Access JWT → 401.
 * The owner's own ACL on 8765 / 9090 is a separate process and is not affected by the gateway.
 
