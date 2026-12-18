@@ -26,6 +26,7 @@ def feed(monkeypatch):
     active = {"email": LEAD, "role": "team_lead", "calls": [], "bi": []}
     monkeypatch.setattr(buyer_feed.user_accounts, "load_key", lambda: active["email"] + KEY)
     monkeypatch.setattr(buyer_feed.web_child, "web_user", lambda: active["email"])
+    monkeypatch.setattr(buyer_feed.web_child, "is_web_child", lambda: False)
     monkeypatch.setattr(buyer_feed, "_codes", lambda: {ALICE: "101", BOB: "102", INACTIVE: "105"})
 
     def http(method, url, headers, body):
