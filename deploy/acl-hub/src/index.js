@@ -35,6 +35,7 @@ import { handleJCloud } from "./jcloud.js";
 import { handleTeamAccounts, handleTeamCampaigns, handleTeamOverview } from "./team.js";
 import { handleAssignmentLog } from "./assignment_log.js";
 import { handleExplicitTeams } from "./team_memberships.js";
+import { handleInventory } from "./inventory.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
   headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY",
@@ -89,6 +90,7 @@ export default {
     if (method === "GET" && url.pathname === "/v1/company-buyers") return handleCompanyBuyers(request, env);
     if ((method === "GET" || method === "POST") && url.pathname === "/api/watch") return handleAdminWatch(request, env, url);
     if (method === "POST" && url.pathname === "/api/assignments/transfer") return handleTransfer(request, env);
+    if (method === "POST" && ["/api/inventory/reconcile", "/api/inventory/import"].includes(url.pathname)) return handleInventory(request, env, url.pathname.endsWith("/import"));
     if (method === "GET" && url.pathname === "/api/assignment-log") return handleAssignmentLog(request, env, url);
     if (url.pathname.startsWith("/api/")) {
       const res = await handleUserApi(request, env, url);
