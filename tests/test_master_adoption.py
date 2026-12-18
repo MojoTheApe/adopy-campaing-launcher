@@ -166,7 +166,8 @@ def test_newest_failed_ci_is_not_hidden_by_older_success(prepared):
 def test_existing_ids_and_modules_are_preserved():
     old = json.loads((ROOT / '.workflow/legacy/tracker-config.json').read_text())
     new = json.loads((ROOT / 'tracker/config.json').read_text())
-    assert new['project'] == dict(old['project'], base_branch='main')
+    # ACL-3203 adds only the numeric repository id for the rename-aware engine.
+    assert new['project'] == dict(old['project'], base_branch='main', repository_id=new['project']['repository_id'])
     assert new['modules'] == old['modules']
     assert new['workflow'] == old['workflow'][:-1] + ['approved', 'merged']
     assert new['execution_policy'] == {'schema_version':3, 'implementation_limit':5, 'review_limit':5, 'batch_limit':5}
