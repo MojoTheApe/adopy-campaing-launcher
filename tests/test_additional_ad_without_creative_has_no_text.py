@@ -81,7 +81,7 @@ def flow(monkeypatch, tmp_path):
     monkeypatch.setattr(dom, "recover_stuck_page", lambda *a, **k: False)
     monkeypatch.setattr(dom, "_loading_visible", lambda p: False)
 
-    def run():
+    def run(expected_act=""):
         soft: list[str] = []
         result = dom.run_recorded_campaign_flow(
             page, campaign_name="Example", budget="10", adset_name="Set",
@@ -89,7 +89,7 @@ def flow(monkeypatch, tmp_path):
             destination_url="https://example.com",
             additional_ads=[{"ad_name": "Ad 2", "creative_type": "Image", "creative_path": "b.png",
                              "ad_title": "t2", "ad_body": "b2"}],
-            soft_fails_out=soft,
+            soft_fails_out=soft, expected_act=expected_act,
         )
         return result, soft
 
@@ -121,3 +121,41 @@ def test_an_ad_with_its_creative_in_place_gets_its_text(flow):
     _result, soft = flow["run"]()
     assert ("Ad 2", "t2", "b2") in flow["copies"]
     assert not any("no_creative" in s for s in soft), soft
+
+
+def test_recorded_flow_terminates_after_late_assignment_revocation(flow, monkeypatch):
+    from src.web import operational_auth as auth
+
+    # Keep the actual recorded campaign runner and actual file dispatch helper.
+    # The fake browser/Hub has no external connections or production accounts.
+    monkeypatch.setenv("ACL_WEB_USER", "buyer@example.test")
+    changed = False
+    original_upload = dom.upload_ad_creative_with_retry
+    effect_calls = []
+
+    def verify(expected):
+        assert expected == "act_101"
+        if changed:
+            raise auth.Denied(403, "synthetic assignment changed")
+
+    monkeypatch.setattr(auth, "verify_recorded_account", verify)
+    flow["page"].url = "https://adsmanager.facebook.com/adsmanager/manage/ads/edit?act=101"
+    flow["fail_upload"] = set()
+
+    class Handle:
+        def set_input_files(self, path, **kwargs):
+            effect_calls.append(path)
+
+    def upload(page, creative_type, path, **kwargs):
+        nonlocal changed
+        if path == "b.png":
+            changed = True
+            return dom._feed_mounted_file(page, Handle(), path, 0.1, {})
+        return original_upload(page, creative_type, path, **kwargs)
+
+    monkeypatch.setattr(dom, "upload_ad_creative_with_retry", upload)
+    with pytest.raises(auth.Denied, match="assignment changed"):
+        flow["run"]("act_101")
+    assert flow["uploads"] == ["a.png"]
+    assert [copy[1:] for copy in flow["copies"]] == [("t1", "b1")]
+    assert effect_calls == []

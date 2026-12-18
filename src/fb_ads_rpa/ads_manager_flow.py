@@ -2431,6 +2431,7 @@ class AdsManagerFlow:
                 # ACL-1320: разлогиненный профиль или мёртвый прокси видны уже
                 # на переходе к списку — это остановка, а не отказ шага.
                 try:
+                    operational_auth.verify_draft(draft)
                     self._goto_campaigns(draft, result)
                     stopped = ""
                 except profile_trouble.ProfileStop as stop:
@@ -2465,6 +2466,8 @@ class AdsManagerFlow:
                     if fail_step == profile_trouble.WRONG_AD_ACCOUNT and _md.last_wrong_ad_account():
                         # ACL-1697: в имени отказа — «expected act_X, opened act_Y».
                         fail_step += ": " + _md.last_wrong_ad_account()
+                except operational_auth.Denied:
+                    raise
                 except Exception as exc:
                     # ACL-1702: разблокированный сторожем вызов бросает ошибку
                     # драйвера; это не сбой кода — итог `tab_hung` ниже.
@@ -2514,7 +2517,10 @@ class AdsManagerFlow:
                     if not profile_restarted and self._restart_profile is not None:
                         profile_restarted = True
                         try:
+                            operational_auth.verify_draft(draft)
                             new_page = self._restart_profile()
+                        except operational_auth.Denied:
+                            raise
                         except profile_trouble.ProfileStop as exc:
                             stop = exc
                         except Exception as exc:

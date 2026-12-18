@@ -307,3 +307,73 @@ def test_scoped_builder_saved_documents_keep_old_data_but_hide_revoked_metadata(
     assert stored == original
     monkeypatch.setattr(web._builder_drafts, "save", lambda *_a, **_kw: pytest.fail("Unscoped state mutation reached disk"))
     assert client_call("POST", "/api/builder-state", json={"name": "keep", "saved_at": 6, "data": stored["data"]}).status_code == 403
+
+
+def test_recorded_heavy_creative_revoked_during_chooser_wait(scoped, tmp_path):
+    from src.fb_ads_rpa import effect_guard, meta_dom
+
+    grant = auth.account(ACCOUNT)
+    creative = tmp_path / "synthetic.jpg"
+    creative.write_bytes(b"synthetic-media")
+    writes = []
+    cleanup = []
+
+    class Session:
+        def on(self, _event, callback):
+            self.chooser = callback
+
+        def send(self, method, payload=None):
+            if method == "DOM.setFileInputFiles":
+                writes.append(payload)
+            if method == "Page.setInterceptFileChooserDialog" and not payload["enabled"]:
+                cleanup.append("disarmed")
+
+        def detach(self):
+            cleanup.append("detached")
+
+    session = Session()
+
+    def delayed_chooser(_milliseconds):
+        scoped["accounts"][0]["assignment_ref"] = "7" * 64
+        session.chooser({"backendNodeId": 1})
+
+    page = SimpleNamespace(context=SimpleNamespace(new_cdp_session=lambda _target: session),
+                           main_frame=None, frames=[], wait_for_timeout=delayed_chooser)
+    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
+        with effect_guard.recorded_effects("act_101"):
+            meta_dom._upload_heavy_via_chooser_event(page, str(creative), {}, lambda: True)
+    assert writes == []
+    assert cleanup == ["disarmed", "detached"]
+
+
+def test_recorded_additional_ad_retry_revoked_before_actual_click(scoped, monkeypatch):
+    from src.fb_ads_rpa import effect_guard, meta_dom
+
+    grant = auth.account(ACCOUNT)
+    attempts = []
+
+    def evaluate(_script):
+        attempts.append("create-ad")
+        return False
+
+    page = SimpleNamespace(evaluate=evaluate)
+    monkeypatch.setattr(meta_dom, "_sleep_h", lambda _seconds: scoped["accounts"][0].update(assignment_ref="8" * 64))
+    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
+        with effect_guard.recorded_effects("act_101"):
+            meta_dom._click_create_menu_item(page)
+    assert attempts == ["create-ad"]
+
+
+def test_recorded_authorized_creative_and_ad_dispatch(scoped, tmp_path):
+    from src.fb_ads_rpa import effect_guard, meta_dom
+
+    grant = auth.account(ACCOUNT)
+    creative = tmp_path / "synthetic.jpg"
+    creative.write_bytes(b"synthetic-media")
+    writes = []
+    handle = SimpleNamespace(set_input_files=lambda path, **_kwargs: writes.append(path))
+    page = SimpleNamespace(evaluate=lambda _script: writes.append("create-ad") or True)
+    with auth.job_grant(grant), effect_guard.recorded_effects("act_101"):
+        assert meta_dom._feed_mounted_file(page, handle, str(creative), 0.1, {})
+        assert meta_dom._click_create_menu_item(page)
+    assert writes == [str(creative), "create-ad"]

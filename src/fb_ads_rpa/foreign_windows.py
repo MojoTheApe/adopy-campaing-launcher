@@ -37,6 +37,8 @@ Conversion location ПОСЛЕ единственной проверки `_cance
 """
 from __future__ import annotations
 
+from src.fb_ads_rpa import effect_guard as _effect_guard
+
 import re
 import threading
 from dataclasses import dataclass, field
@@ -405,7 +407,7 @@ def _mark_target(target) -> None:
     if target is None:
         return
     try:
-        target.first.evaluate("e => e.setAttribute('data-acl-fw-target', '1')", timeout=300)
+        _effect_guard.effect(target.first.evaluate, "e => e.setAttribute('data-acl-fw-target', '1')", timeout=300)
     except Exception:
         pass
 
@@ -439,14 +441,14 @@ def scan(page, *, target=None, timeout_s: float = 2.0) -> list[Window]:
 def _clear_marks(page) -> None:
     job_cancel.check()  # ACL-1614: после Stop страницу не трогаем
     try:
-        page.evaluate(_CLEAR_MARKS_JS)
+        _effect_guard.effect(page.evaluate, _CLEAR_MARKS_JS)
     except Exception:
         pass
 
 
 def _gone(page, w: Window) -> bool:
     try:
-        return bool(page.evaluate(_GONE_JS, w.index))
+        return bool(_effect_guard.effect(page.evaluate, _GONE_JS, w.index))
     except Exception:
         return False
 
@@ -466,11 +468,11 @@ def _press_own_close(page, w: Window) -> bool:
 def _escape(page, w: Window) -> bool:
     """Escape — в само окно: фокус на нём, чтобы клавиша не ушла редактору."""
     try:
-        page.evaluate(_FOCUS_JS, w.index)
+        _effect_guard.effect(page.evaluate, _FOCUS_JS, w.index)
     except Exception:
         pass
     try:
-        page.keyboard.press("Escape")
+        _effect_guard.effect(page.keyboard.press, "Escape")
         return True
     except Exception:
         return False
@@ -515,7 +517,7 @@ def _close_known(page, w: Window, where: str) -> str:
         how = _close_safely(page, w)
         if not how and w.kind == "notifications":
             try:
-                if page.evaluate(_NOTIFICATIONS_TOGGLE_JS):
+                if _effect_guard.effect(page.evaluate, _NOTIFICATIONS_TOGGLE_JS):
                     _settle()
                     if _gone(page, w):
                         return "own_toggle"
