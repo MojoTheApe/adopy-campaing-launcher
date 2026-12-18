@@ -82,13 +82,13 @@ def test_proof_cannot_escape_export_root(tmp_path, released_tree):
 def test_raw_object_export_ignores_checkout_line_ending_conversion(tmp_path, released_tree):
     checkout, _, _ = released_tree
     (checkout / ".gitattributes").write_bytes(b"*.ps1 text eol=crlf\n")
-    (checkout / "demo.ps1").write_bytes(b"Write-Output synthetic\n")
+    (checkout / "demo.ps1").write_bytes(b"Write-Output synthetic\n")  # linux-ok: PowerShell filename and content are synthetic Git blob bytes, never executed
     git(checkout, "add", ".")
     git(checkout, "commit", "-qm", "Export conversion fixture")
     sha = git(checkout, "rev-parse", "HEAD")
     output = tmp_path / "export"
     export(checkout, sha, output)
-    assert (output / "demo.ps1").read_bytes() == b"Write-Output synthetic\n"
+    assert (output / "demo.ps1").read_bytes() == b"Write-Output synthetic\n"  # linux-ok: PowerShell filename and content are synthetic Git blob bytes, never executed
     assert identity.verify_export(output)["sha"] == sha
 
 
