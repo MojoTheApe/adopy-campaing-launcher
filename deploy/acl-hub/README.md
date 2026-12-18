@@ -168,3 +168,44 @@ search_landing_catalog и find_stocks. На каждый запрос прове
 4. Когда получите тестовый ключ, владелец может добавить его как Secret
    `JCLOUD_MCP_TOKEN` в Settings → Variables and Secrets у существующего `acl-hub`.
    До согласованного запуска поиска оставьте `JCLOUD_MCP_ENABLED` выключенным.
+
+## Explicit team hierarchy (ACL-3367)
+
+Migration 0014 adds teams, team memberships and an audit history. Team IDs are
+stable identifiers supplied in an explicit plan. Names are display labels. An
+employee can have several memberships, including different roles in different
+teams. A membership can have the role `lead` (a current Hub team lead) or
+`member` (an active buyer or team lead). Global administrators have equal
+authorization without a team membership. Disabled users, removed memberships
+and archived teams retain their records and cannot grant operational scope.
+
+The new routes accept a verified active user key and return non-cacheable data.
+
+| Route | Access and result |
+| --- | --- |
+| `GET /v1/teams` | Admin sees all teams, members and the user roster, including inactive and unassigned users. A team lead sees active members of the teams they lead and their own eligible memberships elsewhere. A buyer sees only their own eligible memberships. |
+| `POST /api/teams/memberships` | Admin submits `{id, name, dry_run, assign:[{email,team_role}], remove:[email]}`. The required `dry_run` flag returns the proposed changes without writes. Apply creates or renames the given team and upserts/removes only the specified memberships atomically. Repeating an identical apply changes zero records. Removal is soft. Each request covers one team and at most 40 membership changes. |
+| `GET /api/teams/migration-preview` | Admin reviews preserved legacy watch relationships as represented, unmapped, inactive or removed. No associations are inferred and no rows are changed. |
+
+The existing authorized role endpoint records changed roles in the same atomic
+batch as its update, distinguishing the service-owner action from an authenticated
+administrator. Current global roles are checked when an explicit membership is read
+or activated. Revoked permissions cannot be restored by an old membership. Team
+and member mutations also record only the rows that actually changed.
+
+For a backfill, inspect the legacy preview, prepare explicit IDs, names and
+membership plans, verify each dry-run and apply only the approved scope. Repeat the
+preview to identify remaining unmapped relationships. A buyer appearing on several
+watch lists does not imply a unique team. Existing `lead_watch`, its audit history,
+role names, sessions and desktop account-management API behavior remain intact
+through this additive migration. The new hierarchy is the source for Web First
+membership consumers. The remaining operational API authorization work is tracked
+separately.
+
+In isolated acceptance, back up the synthetic database, apply the new migration to a
+copy, exercise both legacy and new routes, and verify the migration preserves
+existing records and repeated plans produce no duplicates. Code rollback can retain the additive tables because
+older workers do not use them. Do not delete the new tables or audit history if they
+contain newly recorded memberships. Reconcile their state before a later
+activation. Live rollout and verification of administrator identities require
+owner acceptance under the existing deployment procedure.

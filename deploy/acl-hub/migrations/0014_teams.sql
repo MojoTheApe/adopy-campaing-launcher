@@ -18,3 +18,48 @@ CREATE TABLE team_memberships (
 );
 
 CREATE INDEX idx_team_memberships_user ON team_memberships (user_email, removed_at);
+
+CREATE TABLE team_audit (
+  id          INTEGER PRIMARY KEY,
+  at          TEXT NOT NULL,
+  actor_email TEXT NOT NULL,
+  action      TEXT NOT NULL CHECK (action IN (
+    'team_create', 'team_rename', 'member_set', 'member_remove', 'role_change'
+  )),
+  team_id     TEXT,
+  user_email  TEXT,
+  old_value   TEXT,
+  new_value   TEXT
+);
+
+-- Revalidate on activation inside the same transaction as the write. A later
+-- user-role change preserves the membership row and makes it ineffective.
+CREATE TRIGGER team_membership_insert_role BEFORE INSERT ON team_memberships
+WHEN NEW.removed_at IS NULL AND NEW.team_role IN ('lead', 'member')
+  AND EXISTS (SELECT 1 FROM teams WHERE id = NEW.team_id)
+  AND EXISTS (SELECT 1 FROM users WHERE email = NEW.user_email)
+  AND NOT EXISTS (
+  SELECT 1 FROM teams t, users u WHERE t.id = NEW.team_id AND t.archived_at IS NULL
+    AND u.email = NEW.user_email AND u.disabled = 0 AND (
+      (NEW.team_role = 'lead' AND u.role = 'team_lead')
+      OR (NEW.team_role = 'member' AND u.role IN ('buyer', 'team_lead'))
+    )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid active team membership');
+END;
+
+CREATE TRIGGER team_membership_update_role BEFORE UPDATE OF team_role, removed_at ON team_memberships
+WHEN NEW.removed_at IS NULL AND NEW.team_role IN ('lead', 'member')
+  AND EXISTS (SELECT 1 FROM teams WHERE id = NEW.team_id)
+  AND EXISTS (SELECT 1 FROM users WHERE email = NEW.user_email)
+  AND NOT EXISTS (
+  SELECT 1 FROM teams t, users u WHERE t.id = NEW.team_id AND t.archived_at IS NULL
+    AND u.email = NEW.user_email AND u.disabled = 0 AND (
+      (NEW.team_role = 'lead' AND u.role = 'team_lead')
+      OR (NEW.team_role = 'member' AND u.role IN ('buyer', 'team_lead'))
+    )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid active team membership');
+END;
