@@ -5416,6 +5416,9 @@ def run_recorded_campaign_flow(
     (matches the vocabulary already used in RecipeRunResult step ids).
     """
 
+    from src.web import operational_auth
+    operational_auth.verify_recorded_account(expected_act)
+
     def _wait_loading() -> None:
         # Meta shows a transient full-page loading overlay, seemingly on a
         # periodic list refresh as well as after transitions (list -> Create
@@ -5465,6 +5468,7 @@ def run_recorded_campaign_flow(
         # ACL-1573: шаг под сторожем чужих окон — окна реестра закрываются до
         # нажатия, а отказ даёт один запасной ход (закрыть окно над шагом и
         # нажать ещё раз, `foreign_windows.guarded`).
+        operational_auth.verify_recorded_account(expected_act)
         if _tab_gone(page):
             return False
         return _windows.guarded(page, where, lambda: _click_tries(loc, where=where, attempts=attempts),
@@ -5492,15 +5496,19 @@ def run_recorded_campaign_flow(
             watch.check()
             _wait_loading()
             watch.check()
+            operational_auth.verify_recorded_account(expected_act)
             try:
                 loc.wait_for(state="visible", timeout=int(max(0.5, min(8.0, _open_left())) * 1000))
                 loc.scroll_into_view_if_needed(timeout=3000)
                 box = loc.bounding_box(timeout=3000)
+                operational_auth.verify_recorded_account(expected_act)
                 if box and box.get("width", 0) > 0:
                     _cdp_mouse_click(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                 else:
                     loc.click(timeout=4000)
                 return True
+            except operational_auth.Denied:
+                raise
             except Exception:
                 _sleep_h(0.6)
         return False
@@ -5535,9 +5543,13 @@ def run_recorded_campaign_flow(
             info["tries"] += 1
             try:
                 loc.wait_for(state="visible", timeout=8000)
+                operational_auth.verify_recorded_account(expected_act)
                 loc.click(timeout=3000)
+                operational_auth.verify_recorded_account(expected_act)
                 loc.fill(value, timeout=4000)
                 return True
+            except operational_auth.Denied:
+                raise
             except Exception as exc:
                 info["error"] = _fill_error_kind(exc)
                 _sleep_h(0.6)

@@ -8,6 +8,15 @@ import accountNameRules from "../../../config/account_name_rules.json" with { ty
 const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
 const ROLES = ["admin", "team_lead", "buyer"];
 const norm = (value) => String(value ?? "").trim().toLowerCase();
+const profileBindingValid = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(String(value ?? "").trim());
+const instanceOf = (value) => String(value ?? "").trim().toUpperCase() || "A";
+function profileId(value) {
+  const raw = norm(value);
+  if (!/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(raw)) return null;
+  const hex = raw.replaceAll("-", "");
+  if (!/[1-9a-f]/.test(hex)) return null;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 const prefixes = accountNameRules.rules.map((rule) => rule.prefixes.map(norm).sort((a, b) => b.length - a.length));
 function nameKey(name) {
   const word = norm(name).split(/\s+/)[0];
@@ -46,7 +55,7 @@ export async function operationalScope(env, email) {
   const counts = new Map();
   const keys = (row) => [row.account_name && `name:${nameKey(row.account_name)}`,
     canonicalId(row.ad_account_id) && `id:${canonicalId(row.ad_account_id)}`,
-    row.profile_id && `profile:${norm(row.profile_id)}`].filter(Boolean);
+    profileId(row.profile_id) && `profile:${profileId(row.profile_id)}`].filter(Boolean);
   for (const row of all) {
     for (const key of keys(row)) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
@@ -54,10 +63,12 @@ export async function operationalScope(env, email) {
   for (const row of all.filter((row) => allowed.has(row.user_email))) {
     const account = Object.fromEntries(ROW_FIELDS.map((field) => [field, row[field]]));
     const canonical = canonicalId(row.ad_account_id);
-    const ready = Boolean(canonical && row.profile_id && keys(row).every((key) => counts.get(key) === 1));
+    const ready = Boolean(canonical && profileId(row.profile_id) && profileBindingValid(row.folder_id)
+      && ["A", "B"].includes(instanceOf(row.multilogin_instance)) && keys(row).every((key) => counts.get(key) === 1));
     // Bind the actual current assignment and its profile tuple; never use a client role or email.
     const assignment_ref = await sha256hex(JSON.stringify([row.user_email, row.account_name, canonical,
-      row.profile_id, row.folder_id, row.multilogin_instance, row.assigned_at, actor.email, actor.role]));
+      row.profile_id, row.folder_id, instanceOf(row.multilogin_instance), row.assigned_at,
+      actor.email, actor.role, revision.results[0].version]));
     accounts.push({ ...account, user_email: row.user_email, canonical_id: canonical, assignment_ref, ready });
   }
   return { actor: { email: actor.email, role: actor.role }, users: roster.results, accounts, version: revision.results[0].version };

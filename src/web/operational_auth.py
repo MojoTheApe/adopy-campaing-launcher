@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
 import re
+from uuid import UUID
 
 from src.analysis_agent.account_names import account_key
 from src.web import my_buyers, user_accounts, web_child
@@ -49,6 +50,57 @@ def revalidate_job(label: str) -> None:
     revalidate(_CURRENT.get(), label=label)
 
 
+def current_grant() -> Grant | None:
+    return _CURRENT.get()
+
+
+def verify_entry(entry, label: str) -> None:
+    """Validate the actual resolved immutable provider entry, never another map read."""
+    if not web_child.is_web_child():
+        return
+    grant = _CURRENT.get()
+    revalidate(grant, label=label, projection=False)
+    assert grant is not None
+    if entry is None or (_canonical(getattr(entry, "ad_account_id", None)),
+                         _profile_id(getattr(entry, "profile_id", None)), _text(getattr(entry, "folder_id", None)),
+                         _instance(getattr(entry, "multilogin_instance", None))) != (
+                             grant.canonical_id, grant.profile_id, grant.folder_id, grant.instance):
+        raise Denied(403, "The actual provider account binding differs from the authorized assignment.")
+
+
+def verify_profile_entry(entry, label: str) -> None:
+    """A raw profile probe has no Meta account field; its full provider tuple still must match."""
+    if not web_child.is_web_child():
+        return
+    if getattr(entry, "ad_account_id", None):
+        verify_entry(entry, label)
+    else:
+        revalidate_profile_job(getattr(entry, "profile_id", ""), getattr(entry, "folder_id", ""),
+                               getattr(entry, "multilogin_instance", ""))
+
+
+def verify_draft(draft) -> None:
+    if not web_child.is_web_child():
+        return
+    grant = _CURRENT.get()
+    label = _text(getattr(draft, "account_label", None))
+    revalidate(grant, label=label, projection=False)
+    assert grant is not None
+    if (not label or _canonical(getattr(draft, "ad_account_id", None)) != grant.canonical_id
+            or _text(getattr(draft, "status", None)).upper() != "DRAFT"):
+        raise Denied(403, "The actual campaign draft differs from the authorized assigned account.")
+
+
+def verify_recorded_account(expected_act: str) -> None:
+    if not web_child.is_web_child():
+        return
+    grant = _CURRENT.get()
+    revalidate(grant, projection=False)
+    assert grant is not None
+    if _canonical(expected_act) != grant.canonical_id:
+        raise Denied(403, "The actual recorded draft account differs from the authorized assignment.")
+
+
 def revalidate_profile_job(profile_id: str, folder_id: str, instance: str) -> None:
     if not web_child.is_web_child():
         return
@@ -67,6 +119,23 @@ def _canonical(value) -> str:
     if not re.fullmatch(r"[0-9]{1,30}", raw) or not int(raw):
         return ""
     return raw.lstrip("0")
+
+
+def _instance(value) -> str:
+    instance = _text(value).upper() or "A"
+    return instance if instance in {"A", "B"} else ""
+
+
+def _valid_binding(value) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", _text(value)))
+
+
+def _profile_id(value) -> str:
+    raw = _text(value).lower()
+    if not re.fullmatch(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", raw):
+        return ""
+    parsed = UUID(raw)
+    return str(parsed) if parsed.int else ""
 
 
 def _named_key() -> tuple[str, str]:
@@ -118,7 +187,7 @@ def project_account(assignment_ref: str) -> dict:
             _assert_projection(grant, grant.account)
             return {"ok": True, "changed": False}
         # Never create a second local row for an existing canonical account or profile.
-        if any(_canonical(entry.ad_account_id) == grant.canonical_id or _text(entry.profile_id) == grant.profile_id
+        if any(_canonical(entry.ad_account_id) == grant.canonical_id or _profile_id(entry.profile_id) == grant.profile_id
                for entry in local.values()):
             raise Denied(409, "An existing local account binding requires review.")
         revalidate(grant, projection=False)
@@ -130,13 +199,14 @@ def project_account(assignment_ref: str) -> dict:
 def _grant(data: dict, row: dict) -> Grant:
     if (row.get("ready") is not True or not _canonical(row.get("canonical_id"))
             or _canonical(row.get("ad_account_id")) != row.get("canonical_id")
-            or not _text(row.get("profile_id")) or not _text(row.get("user_email"))
+            or not _profile_id(row.get("profile_id")) or not _valid_binding(row.get("folder_id"))
+            or not _instance(row.get("multilogin_instance")) or not _text(row.get("user_email"))
             or not re.fullmatch(r"[0-9a-f]{64}", _text(row.get("assignment_ref")))):
         raise Denied(403, "The Hub account assignment needs review before operation.")
     actor = data["actor"]
     return Grant(actor["email"], actor["role"], _text(row.get("account_name")), row["user_email"],
-                 row["assignment_ref"], row["canonical_id"], _text(row["profile_id"]),
-                 _text(row.get("folder_id")), _text(row.get("multilogin_instance")) or "A")
+                 row["assignment_ref"], row["canonical_id"], _profile_id(row["profile_id"]),
+                 _text(row.get("folder_id")), _instance(row.get("multilogin_instance")))
 
 
 def _rows(data: dict) -> list[dict]:
@@ -148,8 +218,8 @@ def _assert_projection(grant: Grant, account: str) -> None:
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
 
     entry = resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), account)
-    if entry is None or (_canonical(entry.ad_account_id), _text(entry.profile_id), _text(entry.folder_id),
-                         _text(entry.multilogin_instance) or "A") != (
+    if entry is None or (_canonical(entry.ad_account_id), _profile_id(entry.profile_id), _text(entry.folder_id),
+                         _instance(entry.multilogin_instance)) != (
                              grant.canonical_id, grant.profile_id, grant.folder_id, grant.instance):
         raise Denied(409, "The account binding is not current in this workspace. Synchronize accounts first.")
 
@@ -172,11 +242,11 @@ def profile(profile_id: str, folder_id: str, instance: str) -> Grant | None:
     if not web_child.is_web_child():
         return None
     data = scope()
-    matches = [row for row in _rows(data) if _text(profile_id) and _text(row.get("profile_id")) == _text(profile_id)]
+    matches = [row for row in _rows(data) if _profile_id(profile_id) and _profile_id(row.get("profile_id")) == _profile_id(profile_id)]
     if len(matches) != 1:
         raise Denied(403, "This profile is outside your current operational scope.")
     grant = _grant(data, matches[0])
-    if (grant.folder_id, grant.instance) != (_text(folder_id), _text(instance) or "A"):
+    if (grant.folder_id, grant.instance) != (_text(folder_id), _instance(instance)):
         raise Denied(403, "The profile binding differs from the Hub assignment.")
     return grant
 
@@ -185,7 +255,7 @@ def profile_view(profile_id: str) -> Grant | None:
     if not web_child.is_web_child():
         return None
     data = scope()
-    matches = [row for row in _rows(data) if _text(profile_id) and _text(row.get("profile_id")) == _text(profile_id)]
+    matches = [row for row in _rows(data) if _profile_id(profile_id) and _profile_id(row.get("profile_id")) == _profile_id(profile_id)]
     if len(matches) != 1:
         raise Denied(403, "This profile is outside your current operational scope.")
     return _grant(data, matches[0])
@@ -209,6 +279,64 @@ def allowed_labels() -> set[str] | None:
         return {account_key(row.get("account_name")) for row in _rows(scope()) if row.get("ready") is True}
     except Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+
+
+def picker_grants() -> dict[str, Grant] | None:
+    """Current permitted operational picker. On Hub failure, expose no operational metadata."""
+    if not web_child.is_web_child():
+        return None
+    try:
+        data = scope()
+    except Denied:
+        return {}
+    result = {}
+    for row in _rows(data):
+        try:
+            grant = _grant(data, row)
+        except Denied:
+            continue
+        result[account_key(grant.account)] = grant
+    return result
+
+
+def projection_matches(grant: Grant, entry) -> bool:
+    return bool(entry is not None and (_canonical(getattr(entry, "ad_account_id", None)),
+                         _profile_id(getattr(entry, "profile_id", None)), _text(getattr(entry, "folder_id", None)),
+                         _instance(getattr(entry, "multilogin_instance", None))) == (
+                             grant.canonical_id, grant.profile_id, grant.folder_id, grant.instance))
+
+
+def scoped_projection(entries: dict, allowed: dict[str, Grant] | None) -> dict:
+    if allowed is None:
+        return entries
+    return {name: entry for name, entry in entries.items()
+            if account_key(name) in allowed and projection_matches(allowed[account_key(name)], entry)}
+
+
+def builder_key_account(key: str) -> str:
+    if not isinstance(key, str) or "|" not in key:
+        return ""
+    form_key = key.rsplit("#", 1)[0]
+    return form_key.rsplit("|", 1)[-1].strip()
+
+
+def scoped_builder_document(name: str, document: dict, allowed: dict[str, Grant]) -> dict:
+    if not isinstance(document, dict) or not isinstance(document.get("data"), dict):
+        return {}
+    data = document["data"]
+    if name == "ui":
+        visible = {key: value for key, value in data.items() if key in {"open", "expanded"} and isinstance(value, bool)}
+    elif name == "keep":
+        visible = {"v": data["v"]} if isinstance(data.get("v"), (int, str)) else {}
+        for name in ("forms", "removed", "lifecycle"):
+            rows = data.get(name)
+            if isinstance(rows, dict):
+                visible[name] = {key: value for key, value in rows.items()
+                                 if account_key(builder_key_account(key)) in allowed}
+    else:
+        # Old job snapshots are not originating typed grants. Keep files, but never return them in Web mode.
+        return {}
+    return {"saved_at": document.get("saved_at"), "data": visible}
 
 
 def revalidate(grant: Grant | None, *, label: str | None = None, projection: bool = True) -> None:

@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import worker from "../src/index.js";
 import { FakeD1 } from "./fake-d1.js";
 import { makeUserKey } from "../src/users.js";
 
 const admin = "admin@example.test", lead = "lead@example.test", buyer = "buyer@example.test";
 const otherLead = "other-lead@example.test", other = "other@example.test";
+const profileFor = (name) => createHash("sha256").update(`synthetic:${name}`).digest("hex").slice(0, 32);
 
 async function fixture() {
   const env = { DB: new FakeD1().applyMigrations(new URL("../migrations/", import.meta.url)),
@@ -19,7 +21,7 @@ async function fixture() {
   for (const [team, who, role] of [["alpha", lead, "lead"], ["alpha", buyer, "member"], ["beta", otherLead, "lead"], ["beta", other, "member"], ["beta", lead, "member"]]) {
     await env.DB.prepare("INSERT INTO team_memberships (team_id, user_email, team_role, added_at) VALUES (?, ?, ?, 'old')").bind(team, who, role).run();
   }
-  const add = (owner, name, id, profile = `profile-${name}`) => env.DB.prepare(`INSERT INTO account_assignments
+  const add = (owner, name, id, profile = profileFor(name)) => env.DB.prepare(`INSERT INTO account_assignments
     (user_email, account_name, ad_account_id, profile_id, multilogin_instance, folder_id, assigned_at) VALUES (?, ?, ?, ?, 'A', 'folder', 'old')`)
     .bind(owner, name, id, profile).run();
   await add(lead, "lead-account", "100");
@@ -58,7 +60,7 @@ test("reassignment, role revocation and ambiguous bindings cannot retain stale o
   assert.ok(!(await (await f.fetchScope(f.keys[lead])).json()).accounts.some((row) => row.account_name === "buyer-account"));
   const current = (await (await f.fetchScope(f.keys[other])).json()).accounts.find((row) => row.account_name === "buyer-account");
   assert.notEqual(current.assignment_ref, old.assignment_ref);
-  await f.add(buyer, "conflict", "200", "another-profile");
+  await f.add(buyer, "conflict", "200", profileFor("conflict"));
   assert.equal((await (await f.fetchScope(f.keys[other])).json()).accounts.find((row) => row.account_name === "buyer-account").ready, false);
   await f.env.DB.prepare("UPDATE users SET role = 'buyer' WHERE email = ?").bind(lead).run();
   const revoked = await (await f.fetchScope(f.keys[lead])).json();
@@ -102,4 +104,16 @@ test("revocation during an assignment transaction is rejected without mutation o
   assert.equal((await f.mutate(f.keys[lead], { action: "remove", assignment_ref: account.assignment_ref })).status, 409);
   assert.equal((await f.env.DB.prepare("SELECT removed_at FROM account_assignments WHERE account_name = 'buyer-account'").first()).removed_at, null);
   assert.equal(await f.env.DB.prepare("SELECT count(*) AS n FROM assignment_log").first("n"), 0);
+});
+
+test("membership revoke/restore invalidates the previous grant and invalid instance is never operational", async () => {
+  const f = await fixture();
+  const before = (await (await f.fetchScope(f.keys[lead])).json()).accounts.find((row) => row.account_name === "buyer-account");
+  await f.env.DB.prepare("UPDATE team_memberships SET removed_at = 'removed' WHERE team_id = 'alpha' AND user_email = ?").bind(buyer).run();
+  assert.ok(!(await (await f.fetchScope(f.keys[lead])).json()).accounts.some((row) => row.account_name === "buyer-account"));
+  await f.env.DB.prepare("UPDATE team_memberships SET removed_at = NULL WHERE team_id = 'alpha' AND user_email = ?").bind(buyer).run();
+  const restored = (await (await f.fetchScope(f.keys[lead])).json()).accounts.find((row) => row.account_name === "buyer-account");
+  assert.notEqual(restored.assignment_ref, before.assignment_ref);
+  await f.env.DB.prepare("UPDATE account_assignments SET multilogin_instance = 'unknown' WHERE account_name = 'buyer-account'").run();
+  assert.equal((await (await f.fetchScope(f.keys[buyer])).json()).accounts[0].ready, false);
 });

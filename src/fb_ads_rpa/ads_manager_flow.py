@@ -2371,6 +2371,8 @@ class AdsManagerFlow:
         dry_run: bool = False,
         skip_creative_upload: bool = False,
     ) -> RpaPublishResult:
+        from src.web import operational_auth
+        operational_auth.verify_draft(draft)
         result = RpaPublishResult(campaign_name=draft.name, page_id=getattr(draft, "page_id", "") or "",
                                  page_name=getattr(draft, "page_name", ""),
                                  page_origin=getattr(draft, "page_origin", ""))
@@ -2388,6 +2390,8 @@ class AdsManagerFlow:
         # priority over both the LLM agent and the recipe player when enabled.
         from src.fb_ads_rpa.config import get_use_llm_agent, get_use_recipe_player, get_use_recorded_flow
 
+        if operational_auth.current_grant() is not None and not get_use_recorded_flow():
+            raise operational_auth.Denied(403, "Web draft execution requires the reviewed recorded flow.")
         if explicit_page_choice(draft) and not get_use_recorded_flow():
             result.error = "Facebook Page Identity verification requires the recorded RPA flow. No campaign was created."
             result.blocking_failures.append("page_identity")
@@ -2433,6 +2437,7 @@ class AdsManagerFlow:
                     stopped = self._record_profile_stop(stop)
                 hung_exc: Exception | None = None
                 try:
+                    operational_auth.verify_draft(draft)
                     fail_step = stopped or run_recorded_campaign_flow(
                         self.page,
                         campaign_name=draft.name,

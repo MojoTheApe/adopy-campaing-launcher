@@ -532,6 +532,8 @@ def _open_gated(entry, account: str, held: "_as._ReadOpen"):
         from src.fb_api import mlx_session as _mlx
 
         # ACL-2821: у чтения своя пачка — отказанный слот в её пределах не стартуем снова и снова.
+        from src.web import operational_auth
+        operational_auth.verify_entry(entry, account)
         with _mlx.scope(account=account, batch=f"read-{uuid.uuid4().hex[:12]}"):
             opened = _open_profile(profile_id, folder_id, instance)
     except BaseException:
@@ -704,7 +706,11 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                   act_hint: str = ""):
     """Профиль → вкладка → клиент. `commands=True` (ACL-1800) — клиент с правом
     ТОЛЬКО на правку существующих объектов (статус/бюджет/ставка)."""
+    from src.web import operational_auth, web_child
+    if web_child.is_web_child() and (commands or photo):
+        raise operational_auth.Denied(403, "This provider operation is unavailable in Web mode.")
     entry = _as._entry_for(account)
+    operational_auth.verify_entry(entry, account)
     if entry is None:
         raise ApiReadError(f"{account} is not in the account map")
     # ACL-3031: an account added in bulk has no number yet; the tab opens on the cabinet Ads Manager itself named
@@ -750,7 +756,8 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
     # работает через реестр: одна вкладка робота на все действия, без перезагрузки.
     from src.fb_api.connection import prepare_existing
     try:
-        managed = profile_id and prepare_existing(_warm_registry(), entry, account)
+        # The legacy warm registry can hold unrelated previously opened profiles.
+        managed = not web_child.is_web_child() and profile_id and prepare_existing(_warm_registry(), entry, account)
     except Exception as exc:
         from src.fb_api.warm import WarmError
         if isinstance(exc, WarmError):
@@ -789,6 +796,7 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                 f"{account}: the profile could not be opened with automation: {_tm.scrub(str(exc))}"
             ) from exc
 
+        operational_auth.verify_entry(entry, account)
         tab = _open_tab(opened.cdp_url)
         graph = (_make_graph(tab, photo=True) if photo
                  else _make_graph(tab, commands_act=act) if commands else _make_graph(tab))
@@ -814,6 +822,7 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                     tab.close()
                 except Exception:
                     log.exception("Could not close the silent tab of %s", account)
+                operational_auth.verify_entry(entry, account)
                 tab = _open_tab(opened.cdp_url)
                 shim.tab = tab
                 graph = _make_graph(tab)
@@ -850,6 +859,8 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
         )
         sess = _Session(client=client, act=act, account=account, profile_id=profile_id)
         try:
+            operational_auth.verify_entry(entry, account)
+            operational_auth.verify_recorded_account(act)
             yield sess
         finally:
             if client.stopped is not None:

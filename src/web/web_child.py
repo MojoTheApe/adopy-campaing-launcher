@@ -73,14 +73,15 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
 UNSCOPED_WEB_PREFIXES = (
     "/api/user-assign/", "/api/lead-assign/", "/api/limited-qa/requests", "/api/buyer-holds/",
     "/campaign-commands/", "/account-refresh/", "/warm/", "/targeting-resolver/",
-    "/api/buyer-groups/", "/account-spend/status-shot/",
+    "/api/buyer-groups/", "/account-spend/status-shot/", "/rpa-", "/rules/",
 )
 UNSCOPED_WEB_EXACT = frozenset({
     "/account-spend/turn-off", "/account-spend/turn-off-history", "/account-spend/countries",
     "/api/my-buyers/watch", "/api/my-buyers/role", "/api/my-buyers/state",
     "/account-map/available", "/api/available-accounts/hidden", "/api/copy-to-accounts/targets",
     "/publish-jobs/kept/release", "/publish-jobs/kept/close", "/publish-history", "/publish-jobs/slots",
-    "/api/connections/publish",
+    "/api/connections/publish", "/multilogin-search", "/multilogin-start-direct",
+    "/api/page-forms", "/api/page-photos", "/api/form-photo-upload", "/publish-plan", "/publish-plan/cached",
 })
 UNSCOPED_WEB_MESSAGE = "This operation needs a current named Hub account assignment before it can run in Web mode."
 
@@ -143,12 +144,12 @@ def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
 
 def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
     """ACL-3183: (код, текст) отказа ребёнка веб-режима или None. Роль пустая или чужая — не админ."""
-    if path in UNSCOPED_WEB_EXACT or path.startswith(UNSCOPED_WEB_PREFIXES):
-        return 403, UNSCOPED_WEB_MESSAGE
     if _matches(WEB_REFUSED, path, method):
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
+    if path in UNSCOPED_WEB_EXACT or path.startswith(UNSCOPED_WEB_PREFIXES):
+        return 403, UNSCOPED_WEB_MESSAGE
     return None
 
 

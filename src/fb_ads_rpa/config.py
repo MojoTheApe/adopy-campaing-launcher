@@ -148,7 +148,8 @@ def get_use_recorded_flow() -> bool:
     player when set. Enable with FB_RPA_ENGINE=recorded_flow.
     """
     val = (os.environ.get("FB_RPA_ENGINE") or "").strip().lower()
-    return val == "recorded_flow"
+    # The Web worker only admits the reviewed, draft-only recorded engine.
+    return val == "recorded_flow" or bool((os.environ.get("ACL_WEB_USER") or "").strip())
 
 
 def get_recipe_stop_after() -> str:

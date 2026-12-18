@@ -1182,6 +1182,13 @@ def _start_closed(entry, account_label: str, opened: _ReadOpen, recheck=None):
     finally:
         _set_wait_note(account_label, "")
     shared = bool(grant and grant.get("shared"))
+    from src.web import operational_auth
+    try:
+        operational_auth.verify_profile_entry(entry, account_label)
+    except operational_auth.Denied:
+        if not shared:
+            queue.release(slot_id)
+        raise
     waited_s = time.monotonic() - waited_from
     if recheck is not None:
         try:
@@ -1195,6 +1202,7 @@ def _start_closed(entry, account_label: str, opened: _ReadOpen, recheck=None):
     _set_wait_note(account_label, STARTING_NOTE.format(account=account_label))
     began = time.monotonic()
     try:
+        operational_auth.verify_profile_entry(entry, account_label)
         conn = rpa_browser.get_browser_provider("multilogin_attach").open(
             entry, account_label, allow_missing_dir=True, allow_restart=False, allow_kill=False)
     except Exception as exc:  # noqa: BLE001
@@ -1522,6 +1530,8 @@ def _attach_only(entry, account_label: str):
     opening = _READ_OPEN.get()
     from src.fb_ads_rpa import browser as rpa_browser
 
+    from src.web import operational_auth
+    operational_auth.verify_profile_entry(entry, account_label)
     profile_id = (getattr(entry, "profile_id", "") or "").strip()
     if not profile_id:
         raise ProfileNotAttachable(f"{account_label} has no profile_id in the account map")
@@ -1540,6 +1550,7 @@ def _attach_only(entry, account_label: str):
     direct = direct_cls()
     if udd is not None:
         for spelling in _dir_spellings(udd):
+            operational_auth.verify_profile_entry(entry, account_label)
             conn = _attach_existing(direct, profile_id, spelling, new_page=True,
                                     instance=getattr(entry, "multilogin_instance", ""))
             if conn is not None:
@@ -1624,6 +1635,7 @@ def read_ad_account(profile_id: str, folder_id: str = "", instance: str = "A") -
         return out
 
     entry = _probe_entry(profile_id, folder_id, instance)
+    operational_auth.revalidate_profile_job(profile_id, folder_id, instance)
     conn = None
     try:
         try:
@@ -1801,6 +1813,7 @@ def open_profile_for_automation(profile_id: str, folder_id: str = "",
         return False, CodedMessage(why, "restart_cooldown")
 
     entry = _Profile(profile_id, folder_id, instance)
+    operational_auth.revalidate_profile_job(entry.profile_id, entry.folder_id, entry.multilogin_instance)
     try:
         conn = rpa_browser.get_browser_provider("multilogin_attach").open(
             entry, who, allow_missing_dir=True, allow_restart=False)
@@ -1847,6 +1860,7 @@ def open_for_automation(account: str) -> tuple[bool, str]:
     entry = _entry_for(account)
     if entry is None:
         return False, f"{account} is not in the account map"
+    operational_auth.verify_entry(entry, account)
     return open_profile_for_automation(
         (getattr(entry, "profile_id", "") or ""),
         (getattr(entry, "folder_id", "") or ""),
@@ -1869,7 +1883,9 @@ def read_via_rpa(account: str, date_from: str, date_to: str = "") -> SpendReadin
         source="rpa", state="failed",
     )
 
+    from src.web import operational_auth
     entry = _entry_for(account)
+    operational_auth.verify_entry(entry, account)
     if entry is None:
         out.error = f"{account} is not in the account map"
         return out
@@ -1888,6 +1904,7 @@ def read_via_rpa(account: str, date_from: str, date_to: str = "") -> SpendReadin
     try:
         try:
             with opening_closed_profile(held):
+                operational_auth.verify_entry(entry, account)
                 conn = _attach_only(entry, account)
         except ProfileNotAttachable as exc:
             out.error = str(exc)
