@@ -9,6 +9,7 @@ import base64
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -20,6 +21,8 @@ PROOF_FILE = "acl-web-source-proof.json"
 _MAX_PROOF_BYTES = 8 * 1024 * 1024
 _SHA = re.compile(r"[0-9a-f]{40}")
 _MODES = {"100644", "100755"}
+_DOS_DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.IGNORECASE)
+_WINDOWS_INVALID = re.compile(r'[<>:"\\|?*\x00-\x1f\x7f-\x9f]')
 
 
 def object_sha(kind: str, content: bytes) -> str:
@@ -29,9 +32,12 @@ def object_sha(kind: str, content: bytes) -> str:
 
 def path_parts(name: str) -> tuple[str, ...]:
     parts = tuple(name.split("/"))
-    if (not parts or any(not part or part.casefold() in (".", "..", ".git") or "\\" in part or ":" in part
-                         or part.endswith((" ", ".")) for part in parts)
-            or PurePosixPath(name).is_absolute() or name.casefold() == PROOF_FILE.casefold()):
+    if (not parts or len(parts) > 64 or len(name) > 4096
+            or any(not part or len(part) > 255 or part.casefold() in (".", "..", ".git")
+                   or _WINDOWS_INVALID.search(part) or part.endswith((" ", "."))
+                   or _DOS_DEVICE.fullmatch(part.split(".", 1)[0].rstrip(" ")) for part in parts)
+            or PurePosixPath(name).is_absolute() or parts[0].casefold() == ".venv"
+            or name.casefold() == PROOF_FILE.casefold()):
         raise ValueError("Unsupported export path")
     return parts
 
@@ -63,11 +69,71 @@ def _tree_hash(node: dict) -> str:
     return object_sha("tree", b"".join(record for _, record in sorted(entries)))
 
 
+def _redirected(path: Path) -> bool:
+    return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+
+
+def _verify_inventory(root: Path, files: set[str], directories: set[str]) -> None:
+    """An unknown source, executable or cache can shadow the proven files."""
+    pending = [root]
+    allowed_files = files | {PROOF_FILE}
+    allowed_paths = allowed_files | directories | {".venv"}
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                relative = path.relative_to(root).as_posix()
+                if relative not in allowed_paths:
+                    raise ValueError("Unexpected export artifact")
+                if _redirected(path):
+                    raise ValueError("Unexpected source link")
+                if relative == ".venv":
+                    if not entry.is_dir(follow_symlinks=False):
+                        raise ValueError("Invalid isolated Python environment")
+                    continue  # Dependencies have their own acceptance boundary.
+                if entry.is_dir(follow_symlinks=False) and relative in directories:
+                    pending.append(path)
+                elif not entry.is_file(follow_symlinks=False) or relative not in allowed_files:
+                    raise ValueError("Unexpected export artifact")
+
+
+
+def tree_identity(files: list) -> tuple[str, set[str], set[str]]:
+    """Validate every inventory path before reading or writing source files."""
+    if not isinstance(files, list) or not files or len(files) > 20000:
+        raise ValueError("Invalid source file inventory")
+    node: dict = {}
+    names: set[str] = set()
+    exact_names: set[str] = set()
+    directories: dict[str, str] = {}
+    for row in files:
+        name, mode, blob = row
+        parts = path_parts(name)
+        if name.casefold() in names or name.casefold() in directories or mode not in _MODES or not _SHA.fullmatch(blob):
+            raise ValueError("Invalid source file inventory")
+        names.add(name.casefold())
+        exact_names.add(name)
+        for index in range(1, len(parts)):
+            directory = "/".join(parts[:index])
+            if directory.casefold() in names or directories.setdefault(directory.casefold(), directory) != directory:
+                raise ValueError("Conflicting source directory names")
+        branch = node
+        for part in parts[:-1]:
+            branch = branch.setdefault(part, {})
+            if not isinstance(branch, dict):
+                raise ValueError("Invalid source tree")
+        if parts[-1] in branch:
+            raise ValueError("Invalid source tree")
+        branch[parts[-1]] = (mode, blob)
+    return _tree_hash(node), exact_names, set(directories.values())
+
+
 def verify_export(root: Path) -> dict[str, str]:
     """Validate all tracked export bytes, tree structure and raw commit object."""
     root = root.resolve()
     proof_file = root / PROOF_FILE
-    if proof_file.is_symlink():
+    if _redirected(proof_file):
         raise ValueError("Invalid export proof")
     with proof_file.open("rb") as stream:
         raw = stream.read(_MAX_PROOF_BYTES + 1)
@@ -85,38 +151,17 @@ def verify_export(root: Path) -> dict[str, str]:
         raise ValueError("Invalid commit tree")
     expected_tree = header[5:].decode("ascii")
     files = proof["files"]
-    if not isinstance(files, list) or not files or len(files) > 20000:
-        raise ValueError("Invalid source file inventory")
-    node: dict = {}
-    names: set[str] = set()
-    directories: dict[str, str] = {}
-    for row in files:
-        name, mode, blob = row
-        parts = path_parts(name)
-        if name.casefold() in names or mode not in _MODES or not _SHA.fullmatch(blob):
-            raise ValueError("Invalid source file inventory")
-        names.add(name.casefold())
-        for index in range(1, len(parts)):
-            directory = "/".join(parts[:index])
-            if directories.setdefault(directory.casefold(), directory) != directory:
-                raise ValueError("Conflicting source directory names")
-        path = root.joinpath(*parts)
-        # Do not follow source symlinks or junctions outside the export root.
-        if path.resolve() != path or any(parent.is_symlink() for parent in (path, *path.parents)
+    tree, names, directories = tree_identity(files)
+    if tree != expected_tree:
+        raise ValueError("Export does not match commit tree")
+    _verify_inventory(root, names, directories)
+    for name, _, blob in files:
+        path = root.joinpath(*path_parts(name))
+        if path.resolve() != path or any(_redirected(parent) for parent in (path, *path.parents)
                                         if parent != root and root in parent.parents):
             raise ValueError("Unexpected source link")
         if not path.is_file() or _blob_sha(path) != blob:
             raise ValueError("Export source file differs")
-        branch = node
-        for part in parts[:-1]:
-            branch = branch.setdefault(part, {})
-            if not isinstance(branch, dict):
-                raise ValueError("Invalid source tree")
-        if parts[-1] in branch:
-            raise ValueError("Invalid source tree")
-        branch[parts[-1]] = (mode, blob)
-    if _tree_hash(node) != expected_tree:
-        raise ValueError("Export does not match commit tree")
     return {"sha": commit_sha, "short": commit_sha[:12], "tag": f"source-{commit_sha}", "tree": expected_tree}
 
 
@@ -124,7 +169,7 @@ def verify_export(root: Path) -> dict[str, str]:
 def _cached_source(root: Path) -> dict[str, str]:
     try:
         return verify_export(root)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return {}
 
 

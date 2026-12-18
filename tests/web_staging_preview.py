@@ -186,7 +186,7 @@ def create_preview(root: Path, identity: dict[str, str], port: int, tracked: set
         def ensure(self, email, key, fresh):
             if email != "buyer@example.com":
                 raise ValueError("Unknown synthetic preview identity")
-            return Child(email=email, config_dir=user, port=9401, secret=child_secret)
+            return Child(email=email, config_dir=user, port=port + 1, secret=child_secret)
 
     cfg = GatewayConfig(web_root=root, public_host=f"127.0.0.1:{port}", team_domain=TEAM,
                         aud=AUD, allowed_email_domains=("example.com",), hub_url="https://hub.invalid")
@@ -195,6 +195,9 @@ def create_preview(root: Path, identity: dict[str, str], port: int, tracked: set
                          version=identity["tag"], client_factory=lambda: httpx.AsyncClient(
                              transport=httpx.ASGITransport(app=dashboard)))
 
+    static_root = ROOT / "src" / "web" / "static"
+    static_paths = {"/static/" + file.relative_to(static_root).as_posix()
+                    for file in tracked if static_root in file.parents}
     @gateway.middleware("http")
     async def synthetic_boundary(request: Request, call_next):
         if request.headers.get("host") != cfg.public_host:
@@ -202,7 +205,8 @@ def create_preview(root: Path, identity: dict[str, str], port: int, tracked: set
         if request.method not in {"GET", "HEAD"}:
             return JSONResponse({"error": "Synthetic preview is read-only"}, status_code=405)
         path = request.url.path
-        if path not in {"/", "/health", "/report/status", "/favicon.ico"} and not path.startswith("/static/"):
+        if (request.scope.get("raw_path") != path.encode("utf-8")
+                or path not in {"/", "/health", "/report/status", "/favicon.ico"} | static_paths):
             return JSONResponse({"error": "Route unavailable in synthetic preview"}, status_code=404)
         header = KEY_A.sign(claims(email="buyer@example.com"))
         request.scope["headers"] = [(k, v) for k, v in request.scope["headers"]
@@ -247,6 +251,17 @@ def main() -> None:
                     health = await client.get("/health")
                     assert health.status_code == 200 and health.json()["version"] == identity["tag"]
                     assert (await client.get("/account-refresh/state")).status_code == 404
+                    assert (await client.get("/static/%2e%2e/account-refresh/state")).status_code == 404
+                    assert (await client.get("/static/%5c..%5caccount-refresh/state")).status_code == 404
+
+                    async def raw_traversal(scope, receive, send):
+                        scope = dict(scope, path="/static/../account-refresh/state",
+                                     raw_path=b"/static/../account-refresh/state")
+                        await app(scope, receive, send)
+
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=raw_traversal),
+                                                 base_url=f"http://127.0.0.1:{args.port}") as direct:
+                        assert (await direct.get("/")).status_code == 404
                     assert (await client.post("/api/user-accounts/sync")).status_code == 405
                     assert (await client.get("/", headers={"Host": "remote.invalid"})).status_code == 400
                     for _ in range(30):

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 _root = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
 if str(_root) not in sys.path:
     sys.path.insert(0, str(_root))
 

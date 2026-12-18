@@ -77,3 +77,66 @@ def test_proof_cannot_escape_export_root(tmp_path, released_tree):
     proof.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="Unsupported export path"):
         identity.verify_export(output)
+
+
+def test_raw_object_export_ignores_checkout_line_ending_conversion(tmp_path, released_tree):
+    checkout, _, _ = released_tree
+    (checkout / ".gitattributes").write_bytes(b"*.ps1 text eol=crlf\n")
+    (checkout / "demo.ps1").write_bytes(b"Write-Output synthetic\n")
+    git(checkout, "add", ".")
+    git(checkout, "commit", "-qm", "Export conversion fixture")
+    sha = git(checkout, "rev-parse", "HEAD")
+    output = tmp_path / "export"
+    export(checkout, sha, output)
+    assert (output / "demo.ps1").read_bytes() == b"Write-Output synthetic\n"
+    assert identity.verify_export(output)["sha"] == sha
+
+
+@pytest.mark.parametrize("name", [
+    "NUL.py", "src/CON.txt", "AUX", "COM1.bin", "LPT9.py", "COM¹.txt",
+    "src/bad:name.py", "src/question?.py", "src/pipe|.py", "src/\\alternate.py",
+    "src/leading\x02control.py", "src/dot.", "src/trailing ", "../escape", "a/" * 65 + "z",
+])
+def test_invalid_windows_paths_are_rejected_as_strings(name):
+    with pytest.raises(ValueError, match="Unsupported export path"):
+        identity.path_parts(name)
+
+
+def test_unlisted_code_and_bytecode_invalidate_the_proof(tmp_path, released_tree):
+    checkout, sha, _ = released_tree
+    output = tmp_path / "export"
+    export(checkout, sha, output)
+    (output / "shadow.py").write_text("synthetic")
+    with pytest.raises(ValueError, match="Unexpected export artifact"):
+        identity.verify_export(output)
+    (output / "shadow.py").unlink()
+    (output / "__pycache__").mkdir()
+    (output / "__pycache__" / "serve.cpython-312.pyc").write_bytes(b"synthetic")
+    with pytest.raises(ValueError, match="Unexpected export artifact"):
+        identity.verify_export(output)
+
+
+def test_separate_virtual_environment_is_not_source_identity(tmp_path, released_tree):
+    checkout, sha, _ = released_tree
+    output = tmp_path / "export"
+    export(checkout, sha, output)
+    environment = output / ".venv"
+    environment.mkdir()
+    (environment / "separate-environment-fixture").write_text("synthetic")
+    assert identity.verify_export(output)["sha"] == sha
+
+
+def test_running_web_identity_uses_verified_export_not_desktop_git(tmp_path, released_tree, monkeypatch):
+    import sys
+    import serve_gateway
+    from src.web import acl_update
+
+    checkout, sha, _ = released_tree
+    output = tmp_path / "export"
+    export(checkout, sha, output)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(serve_gateway, "_root", output)
+    monkeypatch.setattr(acl_update, "_ROOT", output)
+    monkeypatch.setenv("ACL_WEB_USER", "buyer@example.invalid")
+    monkeypatch.setattr(acl_update, "_installed", {"sha": "a" * 40, "tag": "desktop-test"})
+    assert serve_gateway._version() == acl_update.installed()["tag"] == f"source-{sha}"

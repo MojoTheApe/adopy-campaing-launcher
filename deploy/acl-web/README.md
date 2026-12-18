@@ -124,12 +124,15 @@ the owner's Windows session logged on and unlocked.
 
 From a trusted local checkout, obtain the complete reviewed source commit SHA from the approved
 release/source reference. Run `python scripts/acl_web_export.py --checkout <checkout> --commit <full-sha> --output <new-web-install>`.
-The target must not exist. The exporter reads stock Git archive bytes, verifies every tracked blob
+The target must not exist. The exporter reads stock Git objects directly (without checkout EOL
+conversion), verifies every tracked blob
 against Git object IDs, then reconstructs the source tree and commit from the proof. Compare the
 returned full commit with the independently trusted reference. An incomplete or modified export
 must not be used. This is tracked source identity, not the signed Windows Desktop installer
 manifest or a verification of the interpreter and third-party dependencies. Keep the export
-immutable, install its independent Python environment, and put writable data elsewhere.
+immutable, install its independent Python environment in `.venv`, and put writable data elsewhere.
+Unknown files or directories, source links and Python bytecode caches invalidate the source proof.
+Use Python with bytecode writing disabled for the exported Web code.
 
 For a read-only synthetic inspection from a clean checkout, run
 `python -B tests/web_staging_preview.py --root <new-test-data-folder> --port 19400`.
