@@ -1,5 +1,11 @@
 # System history
 
+## ACL-3367 — Explicit Hub teams and membership — 2026-12-18
+
+Hub has a verified-role-scoped team roster, optional administrator responsibility grouping with equal scope, explicit membership plans with dry-run and idempotent apply, and a legacy watch mapping preview. Existing watch lists and account assignment access remain compatible. Team changes and role revocations have durable audit records and revoked explicit memberships require a regrant.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2367).
+
 ## ACL-3188 — Remove an empty account from the Builder — 2026-12-17
 
 The Builder account picker now offers Remove empty account. It confirms the account and country, hides only that Builder row, and uses the existing 10-second Undo. An account that gains campaigns or starts building while confirmation is open is kept. The account map, statistics and Meta remain unchanged.

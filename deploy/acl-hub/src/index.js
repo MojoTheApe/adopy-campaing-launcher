@@ -34,6 +34,7 @@ import { handleTransfer } from "./transfer.js";
 import { handleJCloud } from "./jcloud.js";
 import { handleTeamAccounts, handleTeamCampaigns, handleTeamOverview } from "./team.js";
 import { handleAssignmentLog } from "./assignment_log.js";
+import { handleExplicitTeams } from "./team_memberships.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
   headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY",
@@ -79,6 +80,8 @@ export default {
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
     if (method === "POST" && url.pathname === "/v1/my-snapshots") return handleMySnapshots(request, env);
+    if ((method === "GET" && ["/v1/teams", "/api/teams/migration-preview"].includes(url.pathname))
+        || (method === "POST" && url.pathname === "/api/teams/memberships")) return handleExplicitTeams(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/overview") return handleTeamOverview(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/accounts") return handleTeamAccounts(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/campaigns") return handleTeamCampaigns(request, env, url);
