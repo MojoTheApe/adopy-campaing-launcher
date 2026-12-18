@@ -35,6 +35,10 @@ class MediaChanged(DriveMediaError):
     pass
 
 
+class ProviderMissing(MediaUnavailable):
+    pass
+
+
 @dataclass(frozen=True)
 class DriveEntry:
     file_id: str

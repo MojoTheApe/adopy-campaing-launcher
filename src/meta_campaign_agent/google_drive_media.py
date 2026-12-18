@@ -1,16 +1,14 @@
 """Google Drive v3 transport for shared media. Network is explicit and injectable."""
 from __future__ import annotations
 
+import re
 from typing import BinaryIO
+from urllib.parse import parse_qs, urlsplit
 
-from src.meta_campaign_agent.drive_media import DriveEntry, ID_PATTERN, MediaUnavailable
+from src.meta_campaign_agent.drive_media import DriveEntry, ID_PATTERN, MediaUnavailable, ProviderMissing
 
 _FIELDS = "id,name,mimeType,parents,version,size,sha256Checksum,trashed,driveId"
 _CHUNK = 8 * 1024 * 1024
-
-
-class ProviderMissing(MediaUnavailable):
-    pass
 
 
 def _status(exc: Exception) -> int | None:
@@ -80,3 +78,60 @@ class GoogleDriveProvider:
                 _, done = downloader.next_chunk(num_retries=3)
         except Exception:
             raise MediaUnavailable("Drive creative download was interrupted") from None
+
+    def reserve(self) -> str:
+        result = self._execute(self.files.generateIds(count=1, space="drive", type="files"))
+        try:
+            return _checked_id(result["ids"][0])
+        except (KeyError, TypeError, IndexError):
+            raise MediaUnavailable("Drive did not reserve a file identifier") from None
+
+    @staticmethod
+    def _session_uri(uri: str) -> str:
+        parts = urlsplit(uri)
+        query = parse_qs(parts.query)
+        if (parts.scheme != "https" or parts.netloc != "www.googleapis.com"
+                or parts.path != "/upload/drive/v3/files" or parts.fragment
+                or not query.get("upload_id")):
+            raise MediaUnavailable("Drive returned an invalid resumable session")
+        return uri
+
+    def create(self, file_id: str, folder_id: str, name: str, mime: str, source: BinaryIO,
+               size: int, session: str | None, save_session) -> None:
+        from googleapiclient.http import MediaIoBaseUpload
+
+        upload = MediaIoBaseUpload(source, mimetype=mime, chunksize=_CHUNK, resumable=True)
+        try:
+            request = self.files.create(body={"id": _checked_id(file_id), "name": name,
+                                             "parents": [_checked_id(folder_id)], "mimeType": mime},
+                                        media_body=upload, supportsAllDrives=True, fields=_FIELDS)
+            if session:
+                uri = self._session_uri(session)
+                response, _ = request.http.request(uri, method="PUT", body=b"", headers={
+                    "Content-Length": "0", "Content-Range": f"bytes */{size}"})
+                status = int(response.status)
+                if status in (200, 201):
+                    return  # Caller independently verifies metadata and content.
+                if status == 308:
+                    received = response.get("range")
+                    match = re.fullmatch(r"bytes=0-(\d+)", received) if received else None
+                    if received and not match:
+                        raise MediaUnavailable("Invalid Drive upload progress")
+                    progress = int(match.group(1)) + 1 if match else 0
+                    if progress >= size:
+                        raise MediaUnavailable("Invalid Drive upload progress")
+                    request.resumable_uri = uri
+                    request.resumable_progress = progress
+                elif status == 404:
+                    save_session(None)  # Expired session, recreate the same reserved ID.
+                else:
+                    raise MediaUnavailable("Drive upload recovery was not confirmed")
+            response = None
+            while response is None:
+                try:
+                    _, response = request.next_chunk(num_retries=3)
+                finally:
+                    if request.resumable_uri:
+                        save_session(self._session_uri(request.resumable_uri))
+        except Exception:
+            raise MediaUnavailable("Drive upload was not confirmed; retry the same operation") from None

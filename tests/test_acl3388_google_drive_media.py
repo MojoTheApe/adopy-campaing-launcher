@@ -87,3 +87,46 @@ def test_google_provider_rejects_incomplete_or_foreign_drive():
     service.resource.row["driveId"] = "other"
     with pytest.raises(MediaUnavailable):
         provider.get("media")
+
+
+def test_google_resumable_upload_recovers_same_reserved_id_and_progress():
+    service = Service()
+    uri = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=synthetic"
+    sessions = []
+
+    class Response(dict):
+        status = 308
+
+    class HTTP:
+        def request(self, actual, method, body, headers):
+            assert actual == uri and method == "PUT" and body == b""
+            assert headers["Content-Range"] == "bytes */8"
+            return Response(range="bytes=0-3"), b""
+
+    class UploadRequest:
+        resumable_uri = None
+        resumable_progress = 0
+        http = HTTP()
+        def next_chunk(self, num_retries):
+            assert num_retries == 3 and self.resumable_uri == uri and self.resumable_progress == 4
+            return None, {"id": "reserved"}
+
+    def generate(**params):
+        assert params == {"count": 1, "space": "drive", "type": "files"}
+        return Request({"ids": ["reserved"]})
+
+    def create(**params):
+        assert params["body"] == {"id": "reserved", "name": "file.png", "parents": ["folder"], "mimeType": "image/png"}
+        assert params["supportsAllDrives"] is True
+        assert params["media_body"].resumable() is True
+        return UploadRequest()
+
+    service.resource.create = create
+    service.resource.generateIds = generate
+    provider = GoogleDriveProvider(service, drive_id="shared", download_factory=Download)
+    assert provider.reserve() == "reserved"
+    provider.create("reserved", "folder", "file.png", "image/png", BytesIO(b"12345678"), 8, uri, sessions.append)
+    assert sessions == [uri]
+    with pytest.raises(MediaUnavailable):
+        provider.create("reserved", "folder", "file.png", "image/png", BytesIO(b"12345678"), 8,
+                        "https://example.invalid/upload", sessions.append)
