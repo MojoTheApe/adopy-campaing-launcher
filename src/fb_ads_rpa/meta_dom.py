@@ -4049,8 +4049,9 @@ def _eval_bounded(page: Page, js: str, arg=None, timeout_s: float = LIVENESS_PRO
     результата (`json_value`) сразу после ответа страницы.
     """
     try:
-        handle = page.wait_for_function(f"(arg) => ({{ v: ({js})(arg) }})", arg=arg,
-                                        timeout=int(timeout_s * 1000))
+        handle = _effect_guard.effect(page.wait_for_function,
+                                      f"(arg) => ({{ v: ({js})(arg) }})", arg=arg,
+                                      timeout=int(timeout_s * 1000))
     except Exception:
         # ACL-1641: вкладка не ответила — срок шага мог выйти за время ожидания;
         # без проверки цикл из таких вызовов тянул шаг бесконечно.

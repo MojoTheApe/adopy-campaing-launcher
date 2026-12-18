@@ -377,3 +377,25 @@ def test_recorded_authorized_creative_and_ad_dispatch(scoped, tmp_path):
         assert meta_dom._feed_mounted_file(page, handle, str(creative), 0.1, {})
         assert meta_dom._click_create_menu_item(page)
     assert writes == [str(creative), "create-ad"]
+
+
+def test_recorded_bounded_mutating_javascript_stops_after_late_revocation(scoped):
+    from src.fb_ads_rpa import effect_guard, meta_dom, simple_create
+
+    grant = auth.account(ACCOUNT)
+    dispatched = []
+    disposed = []
+
+    def dispatch(expression, **kwargs):
+        dispatched.append((expression, kwargs))
+        return SimpleNamespace(json_value=lambda: {"v": True}, dispose=lambda: disposed.append(True))
+
+    page = SimpleNamespace(wait_for_function=dispatch)
+    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
+        with effect_guard.recorded_effects("act_101"):
+            assert meta_dom._eval_bounded(page, simple_create._CARD_DOM_CLICK_JS, "synthetic") is True
+            scoped["accounts"][0]["assignment_ref"] = "9" * 64
+            meta_dom._eval_bounded(page, simple_create._CARD_DOM_CLICK_JS, "synthetic")
+    assert len(dispatched) == 1
+    assert simple_create._CARD_DOM_CLICK_JS in dispatched[0][0]
+    assert disposed == [True]
