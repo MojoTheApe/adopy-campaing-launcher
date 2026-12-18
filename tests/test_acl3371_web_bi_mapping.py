@@ -98,3 +98,62 @@ def test_permission_filtered_feed_uses_current_authoritative_bindings(shared, mo
     shared.write_text("{broken", encoding="utf-8")
     assert buyer_feed.read("", "2026-12-01", "2026-12-02")[0] == 503
     assert calls == [["101"], ["103"]]
+
+
+def test_pinned_mapping_prevents_aba_cache_mismatch(shared, monkeypatch):
+    monkeypatch.setattr(cache.bi_stats, "bi_enabled", lambda: True)
+    monkeypatch.setattr(cache.bi_stats, "source_key", lambda: ("bi", "same"))
+    publish(shared, [row()])
+    key_a = cache._current_key()
+    with web_bi_mapping.pinned():
+        publish(shared, [row("102", name="Changed")])
+        assert cache._current_key() == key_a
+        assert cm_map.load_cm_map() == {"101": "Synthetic Buyer"}
+        publish(shared, [row()])
+    assert cache._current_key() == key_a
+    assert cm_map.load_cm_map() == {"101": "Synthetic Buyer"}
+
+
+def test_renamed_saved_label_uses_current_identity_without_mutation(shared, monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(workspace))
+    publish(shared, [row()])
+    buyer.set_selected_cm("Synthetic Buyer")
+    assert buyer.get_selected_cm() == "Synthetic Buyer"
+    publish(shared, [row(name="Renamed Buyer")], revision="v2")
+    assert buyer.get_selected_cm() == "Renamed Buyer"
+    assert (workspace / "selected_cm.txt").read_text(encoding="utf-8") == "Synthetic Buyer"
+
+
+def test_actual_report_build_keeps_cache_key_and_aba_map_identical(shared, monkeypatch):
+    import pandas as pd
+
+    monkeypatch.setattr(cache.bi_stats, "bi_enabled", lambda: True)
+    monkeypatch.setattr(cache.bi_stats, "source_key", lambda: ("bi", "same"))
+    monkeypatch.setattr(cache.bi_stats, "known_revision", lambda: "same")
+    monkeypatch.setattr(cache, "rebuild_deferred", lambda: False)
+    monkeypatch.setattr(cache, "_notify_new_source", lambda key: None)
+    publish(shared, [row()])
+    key_a = cache._current_key()
+    calls = []
+
+    def build(**options):
+        publish(shared, [row("102", name="Changed")], revision="v2")
+        labels = cm_map.load_cm_map()
+        calls.append(labels)
+        publish(shared, [row()])
+        frame = pd.DataFrame()
+        frame.attrs["stats_source"] = "bi"
+        return {"mapping": labels}, frame, []
+
+    monkeypatch.setattr(cache, "load_morning_report", build)
+    cache.cache_clear()
+    try:
+        report, _, _ = cache.get_cached_report(my_cm="Synthetic Buyer")
+        assert report["mapping"] == {"101": "Synthetic Buyer"}
+        assert cache.entry_source_key() == key_a
+        assert cache.get_cached_report(my_cm="Synthetic Buyer")[0]["mapping"] == report["mapping"]
+        assert calls == [{"101": "Synthetic Buyer"}]
+    finally:
+        cache.cache_clear()

@@ -182,12 +182,14 @@ def get_cached_report(
                 return entry[1][cm_key], entry[2], entry[3]
 
     requested = _BUILDS_STARTED[0]
-    with _BUILD_LOCK:
+    from src.analysis_agent import web_bi_mapping
+    with _BUILD_LOCK, web_bi_mapping.pinned():
         # Пока ждали замок, отчёт мог собрать другой поток. Для обычного
         # запроса это готовый ответ; для force_rebuild — только если та сборка
         # НАЧАЛАСЬ после нашего запроса (сборки идут строго по одной), иначе
         # её данные старше нажатия Refresh.
         expected_key = _current_key()
+        cm_key = _cm_key(my_cm)
         if not force_rebuild or _BUILDS_STARTED[0] > requested:
             hit = _warm_hit(expected_key, cm_key)
             if hit is not None:

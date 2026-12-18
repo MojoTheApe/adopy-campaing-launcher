@@ -9,6 +9,8 @@ import hashlib
 import json
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +33,42 @@ def _path() -> Path | None:
     return Path(shared).parent / FILE_NAME
 
 
+@dataclass(frozen=True)
+class _Snapshot:
+    data: bytes | None
+    key: str | None
+    error: OSError | None = None
+
+
+_PINNED: ContextVar[_Snapshot | None] = ContextVar("web_bi_snapshot", default=None)
+
+
+def _snapshot() -> _Snapshot:
+    pinned = _PINNED.get()
+    if pinned is not None:
+        return pinned
+    target = _path()
+    if target is None:
+        return _Snapshot(None, None)
+    try:
+        data = target.read_bytes()
+    except FileNotFoundError:
+        return _Snapshot(None, "missing")
+    except OSError as exc:
+        return _Snapshot(None, "unavailable", exc)
+    return _Snapshot(data, hashlib.sha256(data).hexdigest())
+
+
+@contextmanager
+def pinned():
+    """Bind a report's cache key and map consumers to the same file bytes."""
+    token = _PINNED.set(_snapshot())
+    try:
+        yield
+    finally:
+        _PINNED.reset(token)
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -46,14 +84,12 @@ def load() -> Mapping | None:
     A configured but unusable file raises. In that case no caller may fall back
     to an old local assignment or publish guessed reporting relationships.
     """
-    target = _path()
-    if target is None:
+    snapshot = _snapshot()
+    if snapshot.error is not None:
+        raise snapshot.error
+    if snapshot.data is None:
         return None
-    try:
-        data = target.read_bytes()
-    except FileNotFoundError:
-        return None
-    document = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_object)
+    document = json.loads(snapshot.data.decode("utf-8-sig"), object_pairs_hook=_unique_object)
     if (not isinstance(document, dict) or type(document.get("schema_version")) is not int
             or document["schema_version"] != 1):
         raise ValueError("Unsupported BI mapping schema")
@@ -83,12 +119,4 @@ def load() -> Mapping | None:
 
 def cache_key() -> str | None:
     """Invalidate Web report caches when file content changes, even same revision."""
-    target = _path()
-    if target is None:
-        return None
-    try:
-        return hashlib.sha256(target.read_bytes()).hexdigest()
-    except FileNotFoundError:
-        return "missing"
-    except OSError:
-        return "unavailable"
+    return _snapshot().key

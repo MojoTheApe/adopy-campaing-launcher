@@ -64,7 +64,15 @@ def _saved_selected_cm() -> str:
     try:
         stored = _path().read_text(encoding="utf-8").strip()
         if stored:
-            return stored
+            from src.analysis_agent import web_bi_mapping
+            try:
+                shared = web_bi_mapping.load()
+            except (OSError, ValueError):
+                return ""
+            if shared is None or stored in shared.names.values():
+                return stored
+            from src.web import web_child
+            return shared.names.get(shared.emails.get(web_child.web_user(), ""), "")
     except Exception:
         pass
     return default_cm()
