@@ -73,3 +73,34 @@ def test_catalog_explicitly_reports_missing_verification_metadata(tmp_path, monk
     assert result["omitted"] == 1 and result["unverifiable"] == 1
     assert result["files"][0]["rel_path"] == "B/image.png"
     assert not (tmp_path / "cache").exists()
+
+
+def test_drive_preview_cannot_be_reused_without_current_provider_check(tmp_path, monkeypatch):
+    from tests.test_acl_1615_creative_index import _MP4, _SyncClient
+
+    provider = FakeProvider()
+    provider.entries["movie"] = replace(asset("movie", "demo.mp4", "a", _MP4), mime="video/mp4")
+    provider.data["movie"] = _MP4
+    library = SharedDriveLibrary(provider, "root", tmp_path / "cache")
+    monkeypatch.setattr(web_drive_library, "web_library", lambda: library)
+    selected = next(item.selection for item in library.discover().media if item.entry.file_id == "movie")
+    client = _SyncClient()
+    params = {"path": selected}
+
+    full = client.get("/creative-file", params=params)
+    assert full.status_code == 200 and full.content == _MP4
+    assert "no-store" in full.headers["cache-control"]
+    conditional = {"If-None-Match": full.headers["etag"]}
+    not_modified = client.get("/creative-file", params=params, headers=conditional)
+    assert not_modified.status_code == 304
+    assert "no-store" in not_modified.headers["cache-control"]
+    ranged = client.get("/creative-file", params=params, headers={"Range": "bytes=0-9"})
+    assert ranged.status_code == 206 and ranged.content == _MP4[:10]
+    assert "no-store" in ranged.headers["cache-control"]
+
+    provider.entries["movie"] = replace(provider.entries["movie"], version="2")
+    obsolete = client.get("/creative-file", params=params, headers=conditional)
+    assert obsolete.status_code == 404 and "no-store" in obsolete.headers["cache-control"]
+    provider.fail = True
+    unavailable = client.get("/creative-file", params=params, headers=conditional)
+    assert unavailable.status_code == 503 and "no-store" in unavailable.headers["cache-control"]

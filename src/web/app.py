@@ -6280,18 +6280,22 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
         _CREATIVE_POOL, functools.partial(ctx.run, _resolve_creative_for_serving, path)
     )
     if error is not None:
-        return error
-    not_modified = await loop.run_in_executor(_CREATIVE_POOL, _creative_not_modified, request, resolved)
-    if not_modified is not None:
-        return not_modified
-    ranged = _creative_range_response(request, resolved, media_type)
-    if ranged is not None:
-        return ranged
-    return FileResponse(
-        resolved,
-        media_type=media_type,
-        headers={"Cache-Control": _CREATIVE_CACHE_CONTROL, "Accept-Ranges": "bytes"},
-    )
+        response = error
+    else:
+        response = await loop.run_in_executor(_CREATIVE_POOL, _creative_not_modified, request, resolved)
+        if response is None:
+            response = _creative_range_response(request, resolved, media_type)
+        if response is None:
+            response = FileResponse(
+                resolved,
+                media_type=media_type,
+                headers={"Cache-Control": _CREATIVE_CACHE_CONTROL, "Accept-Ranges": "bytes"},
+            )
+    # Drive selections must be resolved against the current provider catalog on
+    # each request, even for a cached version or a conditional/range response.
+    if path.startswith("drive:"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @app.get("/api/account-facts")
