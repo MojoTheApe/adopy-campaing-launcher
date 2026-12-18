@@ -8911,7 +8911,9 @@ async def api_account_pages(request: Request) -> JSONResponse:
         return JSONResponse(await _in_cached_pool(cached_only, account))
     # Без force — ответ из кэша на машине (12 ч): лишний запуск профиля ради списка Страниц не нужен.
     force = str(form.get("force") or "") == "1"
-    return JSONResponse(await _opauth.execute(grant, read_pages, account, label=account, force=force or grant is not None))
+    if not _web_child.is_web_child():
+        return JSONResponse(await asyncio.to_thread(read_pages, account, force=force))
+    return JSONResponse(await _opauth.execute(grant, read_pages, account, label=account, force=True))
 
 
 @app.post("/api/account-pixels")
@@ -8946,7 +8948,9 @@ async def api_account_pixels(request: Request) -> Response:
             for item in stream_pixels(account, force=force):
                 yield _json.dumps(item, ensure_ascii=False) + "\n"
         return StreamingResponse(lines(), media_type="application/x-ndjson")
-    return JSONResponse(await _opauth.execute(grant, read_pixels, account, label=account, force=force or grant is not None))
+    if not _web_child.is_web_child():
+        return JSONResponse(await asyncio.to_thread(read_pixels, account, force=force))
+    return JSONResponse(await _opauth.execute(grant, read_pixels, account, label=account, force=True))
 
 
 @app.post("/api/jcloud/landings/search")
@@ -9511,8 +9515,6 @@ async def publish_plan_cached(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Check plan needs the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
     country, account_label, slots = _parse_build_upload_form(form)
-    if account_label:
-        await _opauth.require_account(account_label)
     if not country or not account_label or not slots:
         return JSONResponse({"error": "Missing country, account or slots."}, status_code=400)
     return JSONResponse(await _in_cached_pool(publish_api.cached_plan, slots, account_label=account_label,

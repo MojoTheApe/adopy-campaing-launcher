@@ -357,6 +357,8 @@ def run(grant: Grant | None, operation, *args, label: str | None = None, project
 
 
 async def require_account(label: str, *, projection: bool = True) -> Grant | None:
+    if not web_child.is_web_child():
+        return None
     import asyncio
     from fastapi import HTTPException
 
@@ -367,6 +369,8 @@ async def require_account(label: str, *, projection: bool = True) -> Grant | Non
 
 
 async def require_profile(profile_id: str, folder_id: str, instance: str) -> Grant | None:
+    if not web_child.is_web_child():
+        return None
     import asyncio
     from fastapi import HTTPException
 

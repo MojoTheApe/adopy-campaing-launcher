@@ -194,4 +194,4 @@ def test_a_normal_editor_is_not_an_error_page(page):
 def test_the_reveal_reload_is_followed_by_the_error_page_check():
     import inspect
     src = inspect.getsource(md._reveal_ad_copy_fields)
-    assert src.index("_recover_facebook_error_page(page") > src.index("page.reload(")
+    assert src.index("_recover_facebook_error_page(page") > src.index("_effect_guard.effect(page.reload,")

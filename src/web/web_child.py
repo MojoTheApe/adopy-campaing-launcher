@@ -76,6 +76,7 @@ UNSCOPED_WEB_PREFIXES = (
     "/api/buyer-groups/", "/account-spend/status-shot/", "/rpa-", "/rules/",
 )
 UNSCOPED_WEB_EXACT = frozenset({
+    "/api/buyer-holds",
     "/account-spend/turn-off", "/account-spend/turn-off-history", "/account-spend/countries",
     "/api/my-buyers/watch", "/api/my-buyers/role", "/api/my-buyers/state",
     "/account-map/available", "/api/available-accounts/hidden", "/api/copy-to-accounts/targets",
