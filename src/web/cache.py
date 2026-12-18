@@ -139,17 +139,22 @@ def rebuild_deferred() -> bool:
         return False
 
 
+def _compatible_entry(entry, cm_key: str, mapping_key: str | None):
+    """Read only the captured immutable entry, even if another build publishes."""
+    if entry is None:
+        return None
+    if mapping_key is not None and (entry[0] is None or len(entry[0]) != 3 or entry[0][-1] != mapping_key):
+        return None
+    report = entry[1].get(cm_key)
+    return None if report is None else (report, entry[2], entry[3])
+
+
 def has_entry(my_cm: Optional[str] = None) -> bool:
     """Some report (possibly of an older source) is in memory for this manager."""
     from src.analysis_agent import web_bi_mapping
     with web_bi_mapping.pinned():
         entry = _CACHE["entry"]
-        mapping_key = web_bi_mapping.cache_key()
-        if entry is None:
-            return False
-        if mapping_key is not None and (entry[0] is None or len(entry[0]) != 3 or entry[0][-1] != mapping_key):
-            return False
-        return entry[1].get(_cm_key(my_cm)) is not None
+        return _compatible_entry(entry, _cm_key(my_cm), web_bi_mapping.cache_key()) is not None
 
 
 def get_cached_report(
@@ -183,10 +188,13 @@ def get_cached_report(
             # ACL-2260 / ACL-2668: the source moved (new BI revision / archive), but
             # memory is short: keep serving the report already in memory. Only when
             # there is none at all the build must run - there is nothing to show instead.
-            # has_entry excludes obsolete owner-managed identity bindings.
-            if rebuild_deferred() and has_entry(cm_key):
+            if rebuild_deferred():
+                # A concurrent builder may swap _CACHE["entry"] at any point.
+                # Validate and return the very same captured report tuple.
                 entry = _CACHE["entry"]
-                return entry[1][cm_key], entry[2], entry[3]
+                deferred = _compatible_entry(entry, cm_key, web_bi_mapping.cache_key())
+                if deferred is not None:
+                    return deferred
 
     requested = _BUILDS_STARTED[0]
     with _BUILD_LOCK, web_bi_mapping.pinned():

@@ -207,3 +207,34 @@ def test_web_persisted_report_refuses_changed_or_invalid_mapping(shared, monkeyp
     assert report_store.load(inputs, new_key) is None
     monkeypatch.delenv("ACL_WEB_USER")
     assert report_store.load(inputs, new_key) is not None
+
+
+def test_memory_deferral_returns_same_tuple_after_concurrent_entry_replacement(shared, monkeypatch):
+    publish(shared, [row()])
+    mapping_key = web_bi_mapping.cache_key()
+    old_report = {"marker": "compatible old statistics"}
+    old_frame, old_warnings = object(), ["old"]
+    old = (("bi", "old", mapping_key), {"Synthetic Buyer": old_report}, old_frame, old_warnings)
+    replacement = (("bi", "new", "different-mapping"), {"Other Buyer": {}}, object(), [])
+
+    class ReplacingCache(dict):
+        entry_reads = 0
+
+        def __getitem__(self, key):
+            value = super().__getitem__(key)
+            if key == "entry":
+                self.entry_reads += 1
+                if self.entry_reads == 2:
+                    # Simulate the concurrent publication after the deferral
+                    # branch captured a compatible snapshot.
+                    self["entry"] = replacement
+            return value
+
+    state = ReplacingCache(cache._CACHE, entry=old)
+    monkeypatch.setattr(cache, "_CACHE", state)
+    monkeypatch.setattr(cache.bi_stats, "bi_enabled", lambda: True)
+    monkeypatch.setattr(cache.bi_stats, "known_revision", lambda: "new")
+    monkeypatch.setattr(cache.bi_stats, "source_key", lambda: ("bi", "new"))
+    monkeypatch.setattr(cache, "rebuild_deferred", lambda: True)
+    assert cache.get_cached_report(my_cm="Synthetic Buyer") == (old_report, old_frame, old_warnings)
+    assert state["entry"] is replacement
