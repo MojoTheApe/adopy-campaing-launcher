@@ -148,6 +148,8 @@ class RpaPublisher:
         # телеметрию, а момент конца — для замера ожидания профиля.
         with _telemetry.phase("build_drafts", diag={"slots": len(slots or []),
                                                     "preview": bool(preview_mode)}):
+            if not preview_mode and any(str(s.get("bid_strategy") or "LOWEST_COST_WITHOUT_CAP") != "LOWEST_COST_WITHOUT_CAP" for s in slots):
+                raise ValueError("Target CPA requires the API backend. Nothing was created.")
             drafts = slots_to_campaign_drafts(
                 slots,
                 account_label=account_label,
