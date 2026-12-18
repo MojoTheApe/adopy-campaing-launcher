@@ -107,6 +107,7 @@ from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alia
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
     CreativeNotFoundError,
+    CreativeUnavailableError,
     AmbiguousCreativeError,
 )
 
@@ -4643,6 +4644,15 @@ def api_creatives() -> JSONResponse:
     Returns [{filename, rel_path, folder, type}] sorted by filename.
     Used by Campaign Builder for direct file search (no Excel lookup).
     """
+    from src.meta_campaign_agent.drive_media import DriveMediaError, catalog_rows
+    from src.meta_campaign_agent.web_drive_library import web_library
+    try:
+        library = web_library()
+        if library is not None:
+            catalog = library.discover()
+            return JSONResponse({"files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted})
+    except DriveMediaError:
+        return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     root = Path(get_creatives_root())
     if not root.is_dir():
         return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
@@ -6132,6 +6142,8 @@ def _resolve_creative_for_serving(path: str) -> tuple[Path | None, str | None, J
     байт) — выполняется в потоке, а не в цикле событий."""
     try:
         resolved = _find_creative_file_scoped(get_creatives_root(), path)
+    except CreativeUnavailableError:
+        return None, None, JSONResponse({"error": "Shared Drive creative unavailable"}, status_code=503)
     except CreativeNotFoundError:
         return None, None, JSONResponse({"error": "Creative not found"}, status_code=404)
     except AmbiguousCreativeError as e:

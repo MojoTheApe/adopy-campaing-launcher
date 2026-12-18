@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from src.meta_campaign_agent.drive_media import DriveEntry, ID_PATTERN, MediaUnavailable, ProviderMissing
 
-_FIELDS = "id,name,mimeType,parents,version,size,sha256Checksum,trashed,driveId"
+_FIELDS = "id,name,mimeType,parents,version,size,sha256Checksum,trashed,driveId,imageMediaMetadata(width,height),videoMediaMetadata(width,height)"
 _CHUNK = 8 * 1024 * 1024
 
 
@@ -44,9 +44,12 @@ class GoogleDriveProvider:
             raise MediaUnavailable("Drive returned an unexpected resource")
         try:
             size = row.get("size")
+            details = row.get("imageMediaMetadata") or row.get("videoMediaMetadata") or {}
+            width, height = details.get("width"), details.get("height")
+            dimensions = (width, height) if type(width) is int and type(height) is int and width > 0 and height > 0 else None
             return DriveEntry(_checked_id(row["id"]), row["name"], row["mimeType"], tuple(row.get("parents", [])),
                               str(row.get("version", "")), int(size) if size is not None else None,
-                              row.get("sha256Checksum", "").lower(), row.get("trashed", False))
+                              row.get("sha256Checksum", "").lower(), row.get("trashed", False), dimensions)
         except (TypeError, KeyError, ValueError, AttributeError):
             raise MediaUnavailable("Drive returned invalid file metadata") from None
 

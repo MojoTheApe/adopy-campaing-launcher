@@ -6,12 +6,13 @@ accepts only opaque catalog selections and private, explicitly configured roots.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
 import tempfile
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
@@ -49,6 +50,7 @@ class DriveEntry:
     size: int | None = None
     sha256: str = ""
     trashed: bool = False
+    dimensions: tuple[int, int] | None = None
 
 
 class DriveProvider(Protocol):
@@ -93,6 +95,26 @@ def _is_media(entry: DriveEntry) -> bool:
     suffix = Path(entry.name).suffix.lower()
     return ((suffix in IMAGE_EXTS and entry.mime.startswith("image/"))
             or (suffix in VIDEO_EXTS and entry.mime.startswith("video/")))
+
+
+def _pair_group(media: Media) -> tuple[str, str, str]:
+    from src.fb_ads_rpa.creative_pairing import parse
+    label = parse(media.entry.name)
+    return (media.entry.parents[0], label.kind, label.number or media.entry.file_id)
+
+
+def _bind_selections(media: list[Media], root: str) -> list[Media]:
+    groups = {}
+    for item in media:
+        groups.setdefault(_pair_group(item), []).append(item)
+    result = []
+    for members in groups.values():
+        peers = sorted((item.entry.file_id, item.entry.version, item.entry.sha256, item.relative_path,
+                        item.entry.mime, item.entry.size, item.entry.dimensions) for item in members)
+        for item in members:
+            value = json.dumps([root, item.entry.file_id, peers], ensure_ascii=False, separators=(",", ":"))
+            result.append(replace(item, selection=f"drive:{_digest(value)}/{item.entry.name}"))
+    return result
 
 
 def _valid_metadata(entry: DriveEntry) -> bool:
@@ -175,19 +197,20 @@ class SharedDriveLibrary:
                         if not _valid_metadata(entry):
                             omitted += 1
                             continue
-                        selection = _digest(f"{self.root_id}\0{entry.file_id}\0{entry.version}\0{entry.sha256}")
-                        media.append(Media(entry, folder_path, f"drive:{selection}"))
+                        media.append(Media(entry, folder_path, ""))
                 if next_page is None:
                     break
                 if not isinstance(next_page, str) or not next_page or next_page in seen_pages:
                     raise MediaUnavailable("Creative catalog pagination did not complete")
                 seen_pages.add(next_page)
                 page = next_page
+        media = _bind_selections(media, self.root_id)
         return Catalog(tuple(sorted(media, key=lambda item: (unicodedata.normalize("NFC", item.relative_path).casefold(), item.selection))),
                        omitted, tuple(folders))
 
     def _current(self, selection: str) -> Media:
-        if not isinstance(selection, str) or not re.fullmatch(r"drive:[0-9a-f]{64}", selection):
+        if (not isinstance(selection, str) or not re.fullmatch(r"drive:[0-9a-f]{64}/.+", selection)
+                or not safe_component(selection.split("/", 1)[1])):
             raise MediaChanged("Select a current Drive creative")
         for media in self.discover().media:
             if media.selection == selection:
@@ -197,7 +220,7 @@ class SharedDriveLibrary:
     def resolve(self, selection: str) -> Path:
         """Resolve the currently authorized immutable version, verifying bytes before use."""
         media = self._current(selection)
-        directory = self.cache_root / selection.split(":", 1)[1]
+        directory = self.cache_root / selection.split(":", 1)[1].split("/", 1)[0]
         _plain_directory(directory)
         final = directory / media.entry.name
         expected = (media.entry.size, media.entry.sha256)
@@ -232,3 +255,59 @@ class SharedDriveLibrary:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+
+    def resolve_bundle(self, selection: str) -> Path:
+        """Pin the selected media and its exact catalog-paired sibling versions.
+
+        Existing RPA crop logic reads names and dimensions in one directory. A
+        changed sibling invalidates this selection; never substitute a new one.
+        """
+        selected = self._current(selection)
+        members = [item for item in self.discover().media if _pair_group(item) == _pair_group(selected)]
+        if selected not in members:
+            raise MediaChanged("Creative pair changed; select it again")
+        # A Windows folder cannot represent ambiguous same-name sibling objects.
+        labels = [unicodedata.normalize("NFC", item.entry.name).casefold() for item in members]
+        if len(set(labels)) != len(labels):
+            raise MediaChanged("Creative pair has duplicate names in the selected folder")
+        primary = self.resolve(selection)
+        for sibling in members:
+            if sibling.selection == selection:
+                continue
+            source = self.resolve(sibling.selection)
+            target = primary.parent / sibling.entry.name
+            try:
+                os.link(source, target)
+            except FileExistsError:
+                if not _plain_file(target) or _hash_file(target) != (sibling.entry.size, sibling.entry.sha256):
+                    raise MediaUnavailable("Creative pair cache entry is damaged") from None
+            except OSError:
+                raise MediaUnavailable("Could not prepare verified creative pair") from None
+        if self._current(selection) != selected:
+            raise MediaChanged("Creative pair changed; select it again")
+        return primary
+
+
+def catalog_rows(catalog: Catalog) -> list[dict]:
+    """Existing picker fields plus immutable selection; no private provider IDs."""
+    from src.fb_ads_rpa import creative_pairing
+    rows = []
+    folders: dict[str, list[Media]] = {}
+    for item in catalog.media:
+        folders.setdefault(item.entry.parents[0], []).append(item)
+    for item in catalog.media:
+        entry = item.entry
+        siblings = folders[entry.parents[0]]
+        by_name = {member.entry.name: member for member in siblings}
+        row = {"filename": entry.name, "rel_path": item.relative_path, "folder": item.folder,
+               "selection": item.selection, "type": "Image" if entry.mime.startswith("image/") else "Video",
+               "size_bytes": entry.size, "story_label": ""}
+        if len({name.casefold() for name in by_name}) == len(siblings):
+            plan = creative_pairing.plan(entry.name, by_name, lambda name: by_name[name].entry.dimensions or creative_pairing.UNREAD)
+            row["story_label"] = plan.builder_label()
+            if plan.square_file != entry.name:
+                row["square_file"] = plan.square_file
+            elif plan.replace_vertical and plan.vertical_file != entry.name and plan.vertical_file in by_name:
+                row["vertical_partner"] = by_name[plan.vertical_file].selection
+        rows.append(row)
+    return rows

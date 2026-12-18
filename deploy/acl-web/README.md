@@ -77,6 +77,46 @@ per-employee folders.
 `ACL_HOLD_HOURS=8` (1–72; other values → 8) — how long an account taken with "Open on my PC" stays
 with the buyer before it returns to the server by itself. See "Account on the buyer's own PC" below.
 
+## Optional shared Drive creatives (ACL-3388)
+
+Web mode can use one explicitly configured shared Google Drive folder. The owner
+places `creative_drive.json` next to the shared `.env`, outside the application
+checkout. The following is an illustrative configuration with synthetic IDs only:
+
+```json
+{
+  "root_id": "example-folder-id",
+  "shared_drive_id": "example-shared-drive-id",
+  "credential_file": "drive-service-account.json",
+  "allow_upload": false
+}
+```
+
+The separate credential file is a dedicated owner-managed Google service account
+credential located in that same protected directory. Grant this principal access
+only to the intended library; no personal browser or Desktop OAuth credential is
+used. Use a read-only account while `allow_upload` is false. Actual setup, provider
+permissions, and any write-enabled pilot require separate owner authorization.
+
+The Builder lists only files beneath the configured root, ignores shortcuts and
+unsafe filenames, refuses incomplete listings, and uses immutable selections rather
+than ambiguous names. The existing relative path is displayed. The server verifies
+size, checksum and current immutable media version before publishing a cache file
+outside the checkout; Drive changes require reselection. Related story/post media
+versions are bound together for the existing pair workflow. Duplicate same-folder
+names are refused when preparing an automatic pair. Download failures leave no
+published partial file. The cache uses immutable create-only hard links on the
+server filesystem; existing damaged entries require operator repair, and no private
+cache or credential files travel with a release. The `drive-media-cache` directory
+should be included in the owner's storage-capacity and access-control plan.
+
+The upload backend reserves a new file ID and records an exact operation intent and
+resumable session in a private local journal. Retry the identical operation after an
+interruption; it verifies the committed location and bytes, never updates an existing
+Drive file, and reveals it only after confirmation. The browser upload UI and user
+access workflow belong to ACL-3389. Existing local folder mode remains in place
+when the Web Drive configuration is absent, including Desktop.
+
 ## Account on the buyer's own PC (ACL-3173)
 
 "Open on my PC" on an account (Home, the Pre-flight check header, a kept review/problem window)
