@@ -13,7 +13,7 @@ from typing import BinaryIO, Protocol
 from config.paths import _atomic_write, machine_file_lock
 from src.meta_campaign_agent.drive_media import (
     DriveEntry, ID_PATTERN, Media, MediaChanged, MediaUnavailable, ProviderMissing,
-    SharedDriveLibrary, _digest, _plain_directory, _plain_file, safe_component,
+    SharedDriveLibrary, _digest, _plain_directory, _plain_file, name_key, safe_component,
 )
 
 MAX_BYTES = 2 * 1024 * 1024 * 1024
@@ -96,8 +96,9 @@ class DriveUploads:
             intent = {"root": self.library.root_id, "folder": folder, "name": name, "size": size,
                       "sha256": checksum, "mime": mime}
             with _UPLOAD_LOCK, machine_file_lock(directory / (operation_key + ".lock"), timeout=30):
-                name_key = _digest(f"{folder}\0{name.casefold()}")
-                with machine_file_lock(directory / (name_key + ".name.lock"), timeout=30):
+                normalized_name = name_key(name)
+                name_lock = _digest(f"{folder}\0{normalized_name}")
+                with machine_file_lock(directory / (name_lock + ".name.lock"), timeout=30):
                     if self._folder(folder_selection) != folder:
                         raise MediaChanged("Selected upload folder changed")
                     if record.exists():
@@ -130,9 +131,11 @@ class DriveUploads:
                             raise MediaChanged("The previously confirmed upload is no longer available")
                         # Drive allows duplicate same-folder names. Avoid creating
                         # one from this library. Existing remote items are never patched.
-                        for item in self.library.discover().media:
-                            if item.entry.parents == (folder,) and item.entry.name.casefold() == name.casefold():
-                                raise MediaUnavailable("Creative name already exists in the selected folder")
+                        occupied = dict(self.library.discover().occupied_names)
+                        if folder not in occupied:
+                            raise MediaChanged("Selected upload folder changed")
+                        if normalized_name in occupied[folder]:
+                            raise MediaUnavailable("Creative name already exists in the selected folder")
                         try:
                             self.provider.create(file_id, folder, name, mime, staged, size, state.get("session"), save_session)
                         except MediaUnavailable:

@@ -75,6 +75,8 @@ class Catalog:
     media: tuple[Media, ...]
     omitted: int
     folders: tuple[tuple[str, str], ...]
+    occupied_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    unverifiable: int = 0
 
 
 def safe_component(name: str) -> bool:
@@ -85,6 +87,10 @@ def safe_component(name: str) -> bool:
         return False
     stem = name.split(".", 1)[0].upper()
     return not re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9Â¹Â²Â³]|LPT[1-9Â¹Â²Â³]|CONIN\$|CONOUT\$", stem)
+
+
+def name_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _digest(text: str) -> str:
@@ -177,15 +183,24 @@ class SharedDriveLibrary:
         stack = [(self.root_id, "")]
         media = []
         folders = []
+        occupied_names = {}
         omitted = 0
+        unverifiable = 0
         while stack:
             folder_id, folder_path = stack.pop()
             folders.append((folder_id, folder_path))
+            names = occupied_names.setdefault(folder_id, set())
             seen_pages = set()
             page = None
             while True:
                 entries, next_page = self.provider.children(folder_id, page)
                 for entry in entries:
+                    # The upload collision check includes every live child,
+                    # even when it cannot be selected as a creative.
+                    if not entry.trashed and folder_id in entry.parents:
+                        if not isinstance(entry.name, str):
+                            raise MediaUnavailable("Drive returned an invalid child name")
+                        names.add(name_key(entry.name))
                     if (entry.trashed or entry.mime == SHORTCUT_MIME or not ID_PATTERN.fullmatch(entry.file_id)
                             or entry.parents != (folder_id,) or not safe_component(entry.name) or entry.file_id in visited):
                         omitted += 1
@@ -197,6 +212,7 @@ class SharedDriveLibrary:
                     elif _is_media(entry):
                         if not _valid_metadata(entry):
                             omitted += 1
+                            unverifiable += 1
                             continue
                         media.append(Media(entry, folder_path, ""))
                 if next_page is None:
@@ -207,7 +223,8 @@ class SharedDriveLibrary:
                 page = next_page
         media = _bind_selections(media, self.root_id)
         return Catalog(tuple(sorted(media, key=lambda item: (unicodedata.normalize("NFC", item.relative_path).casefold(), item.selection))),
-                       omitted, tuple(folders))
+                       omitted, tuple(folders),
+                       tuple((folder, frozenset(names)) for folder, names in occupied_names.items()), unverifiable)
 
     def _current(self, selection: str) -> Media:
         if (not isinstance(selection, str) or not re.fullmatch(r"drive:[0-9a-f]{64}/.+", selection)
@@ -299,7 +316,7 @@ def catalog_rows(catalog: Catalog) -> list[dict]:
     for item in catalog.media:
         folder = item.entry.parents[0]
         names = folder_names.setdefault(folder, set())
-        key = unicodedata.normalize("NFC", item.entry.name).casefold()
+        key = name_key(item.entry.name)
         if key in names:
             duplicate_folders.add(folder)
         names.add(key)

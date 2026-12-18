@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from src.meta_campaign_agent.drive_media import MediaChanged, MediaUnavailable, ProviderMissing, SharedDriveLibrary
+from src.meta_campaign_agent.drive_media import FOLDER_MIME, SHORTCUT_MIME, MediaChanged, MediaUnavailable, ProviderMissing, SharedDriveLibrary
 from src.meta_campaign_agent.drive_uploads import DriveUploads, folder_choices
 from tests.test_acl3388_drive_media import FakeProvider, asset
 
@@ -101,3 +101,46 @@ def test_upload_folder_moved_outside_root_prevents_resume(tmp_path):
     assert provider.reserved == 1
     assert len(provider.creates) == 1
     assert all(item.entry.name != "move.png" for item in library.discover().media)
+
+
+
+@pytest.mark.parametrize("change", [
+    {"mime": "text/plain"},
+    {"mime": FOLDER_MIME},
+    {"mime": SHORTCUT_MIME},
+    {"sha256": ""},
+    {"parents": ("a", "other")},
+])
+def test_upload_refuses_name_of_non_catalog_live_child(tmp_path, change):
+    provider, library, uploads, target = setup(tmp_path)
+    provider.entries["collision"] = replace(asset("collision", "Existing.png", "a", PNG), **change)
+    # The duplicate is never a selectable creative, but its name is occupied.
+    assert all(item.entry.file_id != "collision" for item in library.discover().media)
+    with pytest.raises(MediaUnavailable, match="name already exists"):
+        uploads.upload(OP, target, "existing.png", BytesIO(PNG))
+    assert provider.creates == []
+
+
+def test_upload_name_comparison_normalizes_unicode_and_exact_folder(tmp_path):
+    provider, library, uploads, target = setup(tmp_path)
+    provider.entries["collision"] = replace(asset("collision", "Cafe\u0301.png", "a", PNG), sha256="")
+    with pytest.raises(MediaUnavailable, match="name already exists"):
+        uploads.upload(OP, target, "Caf\u00e9.png", BytesIO(PNG))
+    assert provider.creates == []
+    provider.entries["collision"] = replace(provider.entries["collision"], parents=("b",))
+    assert uploads.upload(OP, target, "Caf\u00e9.png", BytesIO(PNG)).relative_path == "A/Caf\u00e9.png"
+
+
+def test_upload_incomplete_folder_pagination_fails_before_create(tmp_path):
+    provider, _, uploads, target = setup(tmp_path)
+    original = provider.children
+
+    def repeated_page(folder_id, page):
+        if folder_id == "a":
+            return [], "repeated"
+        return original(folder_id, page)
+
+    provider.children = repeated_page
+    with pytest.raises(MediaUnavailable, match="pagination"):
+        uploads.upload(OP, target, "new.png", BytesIO(PNG))
+    assert provider.creates == [] and provider.reserved == 0

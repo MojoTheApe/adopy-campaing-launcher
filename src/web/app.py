@@ -4650,7 +4650,8 @@ def api_creatives() -> JSONResponse:
         library = web_library()
         if library is not None:
             catalog = library.discover()
-            return JSONResponse({"files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted})
+            return JSONResponse({"files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted,
+                                 "unverifiable": catalog.unverifiable})
     except DriveMediaError:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     root = Path(get_creatives_root())

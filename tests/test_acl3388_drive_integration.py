@@ -60,3 +60,16 @@ def test_missing_server_credential_fails_closed_and_desktop_ignores_config(tmp_p
     local = tmp_path / "local.png"
     local.write_bytes(PNG)
     assert creative_finder.find_creative_file(tmp_path, "local.png") == local
+
+
+
+def test_catalog_explicitly_reports_missing_verification_metadata(tmp_path, monkeypatch):
+    provider = FakeProvider()
+    provider.entries["image-a"] = replace(provider.entries["image-a"], sha256="")
+    library = SharedDriveLibrary(provider, "root", tmp_path / "cache")
+    monkeypatch.setattr(web_drive_library, "web_library", lambda: library)
+    result = json.loads(asyncio.run(web.api_creatives()).body)
+    assert len(result["files"]) == 1
+    assert result["omitted"] == 1 and result["unverifiable"] == 1
+    assert result["files"][0]["rel_path"] == "B/image.png"
+    assert not (tmp_path / "cache").exists()

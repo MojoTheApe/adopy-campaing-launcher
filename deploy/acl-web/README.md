@@ -131,15 +131,29 @@ size, checksum and current immutable media version before publishing a cache fil
 outside the checkout; Drive changes require reselection. Related story/post media
 versions are bound together for the existing pair workflow. Duplicate same-folder
 names are refused when preparing an automatic pair. Download failures leave no
-published partial file. The cache uses immutable create-only hard links on the
-server filesystem; existing damaged entries require operator repair, and no private
-cache or credential files travel with a release. The `drive-media-cache` directory
-should be included in the owner's storage-capacity and access-control plan.
+published partial file. Creative files without a trustworthy version, positive
+size or SHA-256 checksum are counted in the catalog response's `unverifiable`
+subset of `omitted` and cannot be selected. There is no unverified download fallback.
+The cache uses immutable create-only hard links on the server filesystem; existing
+damaged entries require operator repair, and no private cache or credential files
+travel with a release. The `drive-media-cache` directory should be included in
+the owner's storage-capacity and access-control plan.
+
+The catalog traverses every folder and page under the configured root. Preview
+resolution performs two complete fresh catalog checks, even for a cache hit,
+while the paired-media resolver additionally revalidates each member and the
+selection at completion. Provider latency therefore depends on the number of
+folders, listing pages and selected pair members, in addition to media download
+time. Synthetic local benchmarks measure catalog processing only. Actual Drive
+network latency and storage capacity should be measured in staging before rollout.
 
 The upload backend reserves a new file ID and records an exact operation intent and
 resumable session in a private local journal. Retry the identical operation after an
 interruption; it verifies the committed location and bytes, never updates an existing
-Drive file, and reveals it only after confirmation. The browser upload UI and user
+Drive file, and reveals it only after confirmation. Before a new create the server
+checks every live name in the exact authorized folder, including files omitted
+from the media catalog. Direct edits by independent Drive clients are outside
+this server's serialized upload operations. The browser upload UI and user
 access workflow belong to ACL-3389. Existing local folder mode remains in place
 when the Web Drive configuration is absent, including Desktop.
 
