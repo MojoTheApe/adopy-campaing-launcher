@@ -191,3 +191,57 @@ test("archived team history stays visible only to admin", async () => {
   assert.ok(team.members.every((m) => !m.active));
   assert.equal((await update(env, keys[ADMIN_A], plan("alpha", "Alpha", []))).status, 409);
 });
+
+test("role and disabled-state round trips require explicit membership regrant", async () => {
+  const { env, keys } = await seeded();
+  for (const role of ["buyer", "team_lead"]) {
+    const response = await call(env, "POST", "/api/users/role", keys[ADMIN_A], { email: LEAD_A, role });
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual((await hierarchy(env, keys[LEAD_A])).teams, []);
+  for (const disabled of [1, 0]) {
+    await env.DB.prepare("UPDATE users SET disabled = ? WHERE email = ?").bind(disabled, SHARED).run();
+  }
+  assert.deepEqual((await hierarchy(env, keys[SHARED])).teams, []);
+  const revoked = (await env.DB.prepare(
+    "SELECT team_id, user_email, removed_at FROM team_memberships WHERE user_email IN (?, ?) ORDER BY team_id, user_email",
+  ).bind(LEAD_A, SHARED).all()).results;
+  assert.equal(revoked.length, 3);
+  assert.ok(revoked.every((m) => m.removed_at));
+  const audits = (await env.DB.prepare(
+    "SELECT actor_email, old_value FROM team_audit WHERE action = 'member_revoke' ORDER BY id",
+  ).all()).results;
+  assert.deepEqual(audits, [
+    { actor_email: "system", old_value: "lead" },
+    { actor_email: "system", old_value: "member" },
+    { actor_email: "system", old_value: "member" },
+  ]);
+  const restore = plan("alpha", "Alpha", members([LEAD_A, "lead"], [SHARED, "member"]));
+  assert.equal((await (await update(env, keys[ADMIN_B], restore)).json()).changed, 2);
+  assert.deepEqual((await hierarchy(env, keys[LEAD_A])).teams.map((t) => t.id), ["alpha"]);
+  assert.deepEqual((await hierarchy(env, keys[SHARED])).teams.map((t) => t.id), ["alpha"]);
+});
+
+test("admin responsibility is presentation only, with equal scope and no non-admin exposure", async () => {
+  const { env, keys } = await seeded();
+  assert.equal((await update(env, keys[ADMIN_A], plan("alpha", "Alpha", members([ADMIN_A, "responsible_admin"])))).status, 200);
+  assert.equal((await update(env, keys[ADMIN_B], plan("beta", "Beta", members([ADMIN_B, "responsible_admin"])))).status, 200);
+  const view = await hierarchy(env, keys[ADMIN_A]);
+  assert.deepEqual(view, await hierarchy(env, keys[ADMIN_B]));
+  assert.deepEqual(view, await hierarchy(env, keys[ADMIN_C]));
+  assert.deepEqual(view.teams.map((t) => t.responsible_admins.map((m) => m.email)), [[ADMIN_A], [ADMIN_B]]);
+  assert.equal(view.users.find((u) => u.email === ADMIN_C).assigned, false);
+  for (const key of [keys[LEAD_A], keys[SHARED]]) {
+    const data = await hierarchy(env, key);
+    assert.ok(data.teams.every((team) => team.responsible_admins.length === 0));
+    assert.ok(!JSON.stringify(data).includes(ADMIN_A));
+    assert.ok(!JSON.stringify(data).includes(ADMIN_B));
+  }
+  assert.equal((await update(env, keys[ADMIN_C], plan("alpha", "Alpha", members([BUYER_A, "responsible_admin"])))).status, 400);
+  for (const role of ["buyer", "admin"]) {
+    assert.equal((await call(env, "POST", "/api/users/role", keys[ADMIN_C], { email: ADMIN_A, role })).status, 200);
+  }
+  const restored = await hierarchy(env, keys[ADMIN_A]);
+  assert.equal(restored.teams.length, 2);
+  assert.equal(restored.teams[0].responsible_admins[0].active, false);
+});

@@ -6,10 +6,12 @@ import { userFromRequest } from "./users.js";
 const PRIVATE = { "cache-control": "no-store" };
 const reply = (body, status = 200) => json(body, status, PRIVATE);
 const ROLE = ["admin", "team_lead", "buyer"];
+const TEAM_ROLES = ["lead", "member", "responsible_admin"];
 const TEAM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const ADMIN = "EXISTS (SELECT 1 FROM users WHERE email = ? AND role = 'admin' AND disabled = 0)";
 const ACTIVE = "m.removed_at IS NULL AND t.archived_at IS NULL AND u.disabled = 0 AND "
-  + "((m.team_role = 'lead' AND u.role = 'team_lead') OR (m.team_role = 'member' AND u.role IN ('buyer', 'team_lead')))";
+  + "((m.team_role = 'lead' AND u.role = 'team_lead') OR (m.team_role = 'member' AND u.role IN ('buyer', 'team_lead')) "
+  + "OR (m.team_role = 'responsible_admin' AND u.role = 'admin'))";
 const ACTIVE_SELF = ACTIVE.replaceAll("m.", "self.").replaceAll("u.", "me.").replaceAll("t.", "st.");
 const owns = (lead = false) => "EXISTS (SELECT 1 FROM team_memberships self JOIN users me ON me.email = self.user_email "
   + "JOIN teams st ON st.id = self.team_id WHERE self.user_email = ? AND self.team_id = t.id AND "
@@ -27,8 +29,12 @@ async function currentUser(request, env) {
 function shapeTeams(rows) {
   const teams = new Map();
   for (const row of rows) {
-    if (!teams.has(row.id)) teams.set(row.id, { id: row.id, name: row.name, archived_at: row.archived_at, members: [] });
-    if (row.email) teams.get(row.id).members.push({
+    if (!teams.has(row.id)) teams.set(row.id, {
+      id: row.id, name: row.name, archived_at: row.archived_at, members: [], responsible_admins: [],
+    });
+    if (!row.email) continue;
+    const group = row.team_role === "responsible_admin" ? "responsible_admins" : "members";
+    teams.get(row.id)[group].push({
       email: row.email, name: row.user_name, role: row.role, team_role: row.team_role,
       removed_at: row.removed_at, active: Boolean(row.active),
     });
@@ -39,7 +45,7 @@ function shapeTeams(rows) {
 async function hierarchy(env, actor) {
   const admin = actor.role === "admin";
   const lead = actor.role === "team_lead";
-  const where = admin ? "" : " WHERE " + ACTIVE + " AND " + owns()
+  const where = admin ? "" : " WHERE " + ACTIVE + " AND m.team_role <> 'responsible_admin' AND " + owns()
     + " AND (m.user_email = ?" + (lead ? " OR " + owns(true) : "") + ")";
   const args = admin ? [] : lead ? [actor.email, actor.email, actor.email] : [actor.email, actor.email];
   const rosterSql = "SELECT email, name, role, disabled FROM users"
@@ -54,7 +60,7 @@ async function hierarchy(env, actor) {
   const teams = shapeTeams(rows.results);
   const memberships = new Map();
   for (const team of teams) {
-    for (const member of team.members) {
+    for (const member of [...team.members, ...team.responsible_admins]) {
       if (member.active) memberships.set(member.email, true);
     }
   }
@@ -76,7 +82,7 @@ function validatePlan(value) {
   const seen = new Set();
   const emailOf = (email) => typeof email === "string" ? email.trim().toLowerCase() : "";
   for (const row of assign) {
-    if (!row || Object.keys(row).length !== 2 || !["lead", "member"].includes(row.team_role)) return null;
+    if (!row || Object.keys(row).length !== 2 || !TEAM_ROLES.includes(row.team_role)) return null;
     const email = emailOf(row.email);
     if (!email.includes("@") || seen.has(email)) return null;
     seen.add(email);
@@ -92,7 +98,10 @@ function validatePlan(value) {
 }
 
 function memberRoleAllowed(user, teamRole) {
-  return user && !user.disabled && (teamRole === "lead" ? user.role === "team_lead" : ["buyer", "team_lead"].includes(user.role));
+  if (!user || user.disabled) return false;
+  if (teamRole === "lead") return user.role === "team_lead";
+  if (teamRole === "responsible_admin") return user.role === "admin";
+  return ["buyer", "team_lead"].includes(user.role);
 }
 
 async function preview(env, actor, plan) {
