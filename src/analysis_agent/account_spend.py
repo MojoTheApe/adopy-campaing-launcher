@@ -704,6 +704,8 @@ def start_read(
     держать всё это время страницу — значит показать человеку зависший
     дешборд вместо ответа.
     """
+    from src.web import operational_auth
+    grant = operational_auth.account(account)
     date_from = date_from or yesterday()
     date_to = date_to or date_from
     key = _key(account, date_from, date_to)
@@ -727,7 +729,7 @@ def start_read(
         started = time.time()
         try:
             with browser_operation.reading(), _lock_for(account):
-                done = fn(account, date_from, date_to)
+                done = operational_auth.run(grant, fn, account, date_from, date_to, label=account)
         except Exception as exc:  # noqa: BLE001 — падение чтения не должно ронять сервер
             from src.fb_api import mlx_session as _mlx
 
@@ -1614,6 +1616,8 @@ def read_ad_account(profile_id: str, folder_id: str = "", instance: str = "A") -
     объяснения на экране.
     """
     out = {"ok": False, "act": "", "account_name": "", "error": ""}
+    from src.web import operational_auth
+    operational_auth.revalidate_profile_job(profile_id, folder_id, instance)
     profile_id = (profile_id or "").strip()
     if not profile_id:
         out["error"] = "profile_id is not set"
@@ -1750,6 +1754,8 @@ def open_profile_for_automation(profile_id: str, folder_id: str = "",
     `(False, hand_message())` с кодом `HAND_OPEN_CODE`. Перед запуском закрытого профиля
     проверяется общий журнал остановок (`fb_api.stop_log`).
     """
+    from src.web import operational_auth
+    operational_auth.revalidate_profile_job(profile_id, folder_id, instance)
     profile_id = (profile_id or "").strip()
     who = label or profile_id[:8] or "profile"
     if not profile_id:
@@ -1836,6 +1842,8 @@ class CodedMessage(str):
 @serialized_browser(key=_profile_key, reading=True, on_lease_error=_open_lease_error)
 def open_for_automation(account: str) -> tuple[bool, str]:
     """То же самое для аккаунта, который уже есть в карте."""
+    from src.web import operational_auth
+    operational_auth.revalidate_job(account)
     entry = _entry_for(account)
     if entry is None:
         return False, f"{account} is not in the account map"

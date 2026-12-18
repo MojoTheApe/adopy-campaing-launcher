@@ -68,6 +68,22 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     # itself: this table closes changes only, reading stays open by its rule.)
     "/api/buyer-holds/return-any": POST,
 }
+# These legacy Web operations still rely on global/local authority or delayed work without
+# a durable named assignment. Keep Desktop callers and the reviewed Web pilot action paths.
+UNSCOPED_WEB_PREFIXES = (
+    "/api/user-assign/", "/api/lead-assign/", "/api/limited-qa/requests", "/api/buyer-holds/",
+    "/campaign-commands/", "/account-refresh/", "/warm/", "/targeting-resolver/",
+    "/api/buyer-groups/", "/account-spend/status-shot/",
+)
+UNSCOPED_WEB_EXACT = frozenset({
+    "/account-spend/turn-off", "/account-spend/turn-off-history", "/account-spend/countries",
+    "/api/my-buyers/watch", "/api/my-buyers/role", "/api/my-buyers/state",
+    "/account-map/available", "/api/available-accounts/hidden", "/api/copy-to-accounts/targets",
+    "/publish-jobs/kept/release", "/publish-jobs/kept/close", "/publish-history", "/publish-jobs/slots",
+    "/api/connections/publish",
+})
+UNSCOPED_WEB_MESSAGE = "This operation needs a current named Hub account assignment before it can run in Web mode."
+
 WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
 ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."
 
@@ -127,6 +143,8 @@ def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
 
 def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
     """ACL-3183: (код, текст) отказа ребёнка веб-режима или None. Роль пустая или чужая — не админ."""
+    if path in UNSCOPED_WEB_EXACT or path.startswith(UNSCOPED_WEB_PREFIXES):
+        return 403, UNSCOPED_WEB_MESSAGE
     if _matches(WEB_REFUSED, path, method):
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
@@ -205,6 +223,8 @@ def install(app: Any) -> bool:
     secret = os.environ.pop(SECRET_ENV, "")
     if not secret and not web_user():
         return False
+    # The Web child and its browser helpers must never inherit the legacy owner credential.
+    os.environ.pop("ACL_HUB_OWNER_KEY", None)
     if not secret:
         # Веб-режим без секрета — сбой запуска, а не «десктоп»: охрана ставится и закрывает всё, кроме /health.
         log.error("Web workspace started without its gateway secret; every request is refused")

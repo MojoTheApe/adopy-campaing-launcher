@@ -332,6 +332,8 @@ class RpaPublisher:
         return RuntimeError(" ".join(parts))
 
     def _ensure_browser(self, account_label: str) -> BrowserConnection:
+        from src.web import operational_auth
+        operational_auth.revalidate_job(account_label)
         if self._conn is not None:
             require_profile_lease(physical_profile_key(
                 getattr(self._entry, "profile_id", ""), provider=self.browser_provider_name))
@@ -587,6 +589,8 @@ class RpaPublisher:
         рабочего пространства профиля, простой браузер не открывается
         никогда. Возвращает страницу нового соединения или None.
         """
+        from src.web import operational_auth
+        operational_auth.revalidate_job(account_label)
         entry = self._entry
         restart = getattr(self._provider, "restart_unresponsive", None)
         if entry is None or restart is None:
@@ -688,6 +692,8 @@ class RpaPublisher:
     @serialized_browser(key=lambda self, draft: profile_key_for(
         draft.account_label, provider=getattr(self, "browser_provider_name", None)))
     def publish_draft(self, draft: CampaignDraft) -> RpaPublishResult:
+        from src.web import operational_auth
+        operational_auth.revalidate_job(getattr(draft, "account_label", ""))
         if (draft.status or "").strip().upper() != "DRAFT":
             raise ValueError(
                 "ACL is draft-only: ACTIVE campaigns are not accepted by the RPA publisher"
