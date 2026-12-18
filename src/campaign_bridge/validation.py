@@ -26,6 +26,14 @@ def resolve_account_sheet_name(ref: dict, account_label: str) -> str | None:
 
 
 def _creative_file_on_disk(filename: str, creatives_root: str) -> bool:
+    from src.meta_campaign_agent.drive_media import DriveMediaError
+    from src.meta_campaign_agent.web_drive_library import web_library
+    try:
+        library = web_library()
+        if library is not None:
+            return any(item.selection == filename for item in library.discover().media)
+    except DriveMediaError:
+        return False
     if not filename or not creatives_root:
         return False
     root = Path(creatives_root)
