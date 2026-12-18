@@ -89,3 +89,15 @@ def test_reject_invalid_folder_filename_and_signature_before_provider_create(tmp
         with pytest.raises((MediaUnavailable, MediaChanged)):
             uploads.upload(OP, folder, name, BytesIO(data))
     assert provider.creates == [] and provider.reserved == 0
+
+def test_upload_folder_moved_outside_root_prevents_resume(tmp_path):
+    provider, library, uploads, target = setup(tmp_path)
+    provider.interruption = "before"
+    with pytest.raises(MediaUnavailable):
+        uploads.upload(OP, target, "move.png", BytesIO(PNG))
+    provider.entries["a"] = replace(provider.entries["a"], parents=("outside",))
+    with pytest.raises(MediaChanged):
+        uploads.upload(OP, target, "move.png", BytesIO(PNG))
+    assert provider.reserved == 1
+    assert len(provider.creates) == 1
+    assert all(item.entry.name != "move.png" for item in library.discover().media)

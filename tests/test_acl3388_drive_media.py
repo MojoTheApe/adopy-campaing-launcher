@@ -113,3 +113,14 @@ def test_selection_blocks_path_and_raw_provider_id(tmp_path):
         with pytest.raises(MediaChanged):
             library.resolve(bad)
     assert not (tmp_path / "cache").exists()
+
+def test_damaged_cache_never_serves_or_replaces_existing_file(tmp_path):
+    provider = FakeProvider()
+    library = SharedDriveLibrary(provider, "root", tmp_path / "cache")
+    selected = library.discover().media[0].selection
+    resolved = library.resolve(selected)
+    resolved.write_bytes(b"damaged")
+    with pytest.raises(MediaUnavailable):
+        library.resolve(selected)
+    assert resolved.read_bytes() == b"damaged"
+    assert not list((tmp_path / "cache").rglob("*.part"))
