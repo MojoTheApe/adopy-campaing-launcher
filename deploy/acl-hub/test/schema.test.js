@@ -10,7 +10,7 @@ test("migration creates all tables", async () => {
   const db = new FakeD1(); db.applyMigrations(MIGRATIONS);
   const { results } = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
   const names = results.map((r) => r.name).filter((n) => !n.startsWith("sqlite_"));
-  assert.deepEqual(names, ["account_assignments", "account_snapshots", "alert_log", "assignment_log", "bi_accounts", "bi_cm", "bi_ftd", "bi_loads", "bot_state", "events", "failure_hints", "jobs", "lead_watch", "legacy_segments", "machines", "mutes", "runs", "task_requests", "tokens", "user_hidden", "user_links", "users"]);
+  assert.deepEqual(names, ["account_assignments", "account_snapshots", "alert_log", "assignment_log", "bi_accounts", "bi_cm", "bi_ftd", "bi_loads", "bot_state", "events", "failure_hints", "jobs", "lead_watch", "legacy_segments", "machines", "mutes", "runs", "task_requests", "team_audit", "team_memberships", "teams", "tokens", "user_hidden", "user_links", "users"]);
 });
 
 // ACL-3249: журнал назначений — колонки, допустимые действия и индексы для фильтров чтения.

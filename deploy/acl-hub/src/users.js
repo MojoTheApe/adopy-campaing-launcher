@@ -407,13 +407,25 @@ async function removeAssignments(env, actor, body) {
 }
 
 // POST /api/users/role {email, role}: OWNER_KEY (так задаётся первый админ) или админ (ACL-3242).
-async function setRole(env, body) {
+async function setRole(env, actor, body) {
   const email = String(body?.email || "").trim().toLowerCase();
   if (!email.includes("@") || !ROLES.includes(body?.role)) {
     return json({ error: `email and role (${ROLES.join("|")}) required` }, 400);
   }
-  const r = await env.DB.prepare("UPDATE users SET role = ? WHERE email = ?").bind(body.role, email).run();
-  if (!r.meta.changes) return json({ error: "unknown user" }, 404);
+  const serviceOwner = actor.email === "owner";
+  const allowed = serviceOwner ? "1" : "EXISTS (SELECT 1 FROM users WHERE email = ? AND role = 'admin' AND disabled = 0)";
+  const scope = serviceOwner ? [] : [actor.email];
+  const [authority, target] = await env.DB.batch([
+    env.DB.prepare("SELECT CASE WHEN " + allowed + " THEN 1 ELSE 0 END AS allowed").bind(...scope),
+    env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email),
+    env.DB.prepare("INSERT INTO team_audit (at, actor_email, action, user_email, old_value, new_value) "
+      + "SELECT ?, ?, 'role_change', email, role, ? FROM users WHERE email = ? AND role <> ? AND " + allowed)
+      .bind(new Date().toISOString(), actor.by, body.role, email, body.role, ...scope),
+    env.DB.prepare("UPDATE users SET role = ? WHERE email = ? AND role <> ? AND " + allowed)
+      .bind(body.role, email, body.role, ...scope),
+  ]);
+  if (!authority.results[0].allowed) return json({ error: "forbidden" }, 403);
+  if (!target.results.length) return json({ error: "unknown user" }, 404);
   return json({ ok: true });
 }
 
@@ -452,7 +464,7 @@ export async function handleUserApi(request, env, url) {
     }
     if (url.pathname === "/api/assignments") return await assign(env, actor, body);
     if (url.pathname === "/api/assignments/remove") return await removeAssignments(env, actor, body);
-    return await setRole(env, body);
+    return await setRole(env, actor, body);
   } catch (err) {
     console.error(`user API ${method} ${url.pathname} by ${actor.by}: ${err?.message || err}`);
     return json({ error: "unavailable" }, 503);
