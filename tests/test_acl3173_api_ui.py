@@ -167,7 +167,7 @@ def test_partial_texts():
 STATE = {"server": {"account": "Acc", "known": True, "held": False}}
 TAKEN = {"ok": True, "held": True,
          "hold": {"held": True, "account": "Acc", "by": "buyer", "until": "17:00", "problem": {
-             "problem_reason": "Meta asked to confirm", "done": 1, "total": 3}},
+             "problem_reason": "Meta asked to confirm", "created": 1, "total": 3, "attempted": 1, "pending": 2}},
          "profile": {"account": "Acc", "profile_id": PID, "folder_id": "folder-1", "workspace": "A"}}
 
 
@@ -219,6 +219,30 @@ def test_slot_shows_on_server_then_take_shows_the_panel(page):
     assert ("POST", "/take", json.dumps({"account": "Acc", "job_id": "job-1"}).replace(" ", "")) in [
         (m, u, (d or "").replace(" ", "")) for m, u, d in seen]
     assert pg.inner_text("[data-bh-act=return]") == "Return to server"
+
+
+def test_mixed_verified_campaign_outcomes_are_separate_in_handoff(page):
+    pg, answers, _ = page
+    mixed = json.loads(json.dumps(TAKEN))
+    mixed["hold"]["problem"] = {"created": 1, "reused": 1, "failed": 1, "partial": 1, "pending": 1,
+                                  "attempted": 4, "total": 5}
+    answers["take"] = (200, mixed)
+    pg.click("[data-bh-act=take]")
+    pg.wait_for_selector(".acl-bh-panel")
+    panel = pg.inner_text(".acl-bh-panel")
+    assert "Created 1 of 5, reused 1, failed 1, partial 1, pending 1" in panel
+
+
+def test_legacy_hold_does_not_label_an_unverified_processed_count_as_created(page):
+    pg, answers, _ = page
+    older = json.loads(json.dumps(TAKEN))
+    older["hold"]["problem"] = {"done": 1, "total": 3}
+    answers["take"] = (200, older)
+    pg.click("[data-bh-act=take]")
+    pg.wait_for_selector(".acl-bh-panel")
+    panel = pg.inner_text(".acl-bh-panel")
+    assert "Verified created count unavailable. Total 3, processed 1" in panel
+    assert "Created 1 of 3" not in panel
 
 
 def test_take_refusal_shows_the_plain_text_and_allows_retry(page):

@@ -702,6 +702,8 @@ def get_job(job_id: str) -> dict[str, Any] | None:
         # ACL-1142: ждёт ли ЭТО задание клика человека (teach) и чей аккаунт.
         snap["teach"] = _teach_of(job_id, snap.get("account_label"))
         expected = int(snap.get("total") or 0)
+        if snap.get("fb_backend") == "api":
+            snap["campaign_progress"] = _verified_campaign_progress(snap)
         snap["publishable"] = (
             snap.get("status") == "done"
             and expected > 0
@@ -1649,6 +1651,58 @@ def _result_is_publishable(result: dict[str, Any]) -> bool:
         and result.get("publishable") is True
         and not (result.get("blocking_failures") or [])
     )
+
+
+def _graph_campaign_outcome(result: dict[str, Any]) -> str:
+    if result.get("not_started") or result.get("dry_run"):
+        return "pending"
+    readback = result.get("readback") or {}
+    paused = any(isinstance(check, dict) and check.get("object") == "campaign" and check.get("field") == "status"
+                 and check.get("expected") == "PAUSED" and check.get("actual") == "PAUSED"
+                 and check.get("ok") is True for check in (readback.get("checks") or []))
+    if (result.get("backend") == "api" and result.get("campaign_id") and result.get("status") == "PAUSED"
+            and _result_is_publishable(result) and readback.get("ok") is True
+            and not readback.get("mismatches") and paused):
+        if (result.get("created") or {}).get("campaign") == 1:
+            return "created"
+        if (result.get("reused") or {}).get("campaign") == 1:
+            return "reused"
+    if result.get("campaign_id") or result.get("created"):
+        return "partial"
+    return "failed"
+
+
+def _verified_campaign_progress(job: dict) -> dict[str, int]:
+    """Count actual verified Graph results, once per requested campaign and provider identity."""
+    total = max(0, int(job.get("total") or 0))
+    counts = {"total": total, "attempted": 0, "created": 0, "reused": 0, "failed": 0,
+              "partial": 0, "pending": total}
+    priority = {"pending": 0, "failed": 1, "partial": 2, "reused": 3, "created": 4}
+    candidates = []
+    planned = set(job.get("campaign_names") or [])
+    for result in job.get("results") or []:
+        name = str(result.get("campaign_name") or "")
+        identity = str(result.get("campaign_id") or "")
+        if planned and name not in planned:
+            continue
+        candidates.append((name, identity, _graph_campaign_outcome(result)))
+    names, identities = set(), set()
+    # A verified result supersedes a failed/partial earlier receipt for the same campaign.
+    for name, identity, kind in sorted(candidates, key=lambda row: priority[row[2]], reverse=True):
+        if kind == "pending" or not (name or identity):
+            continue
+        if counts["attempted"] >= total:
+            break
+        if (name and name in names) or (identity and identity in identities):
+            continue
+        if name:
+            names.add(name)
+        if identity:
+            identities.add(identity)
+        counts[kind] += 1
+        counts["attempted"] += 1
+    counts["pending"] = total - counts["attempted"]
+    return counts
 
 
 def _summarize_results(
@@ -2843,6 +2897,8 @@ def _problem_of(job_id: str) -> dict | None:
         return None
     with _jobs_lock:
         job = dict(_jobs.get(job_id) or {})
+        if job:
+            job["results"] = list(job.get("results") or [])
     if not job:
         return None
     problem = dict(job.get("profile_problem") or {})
@@ -2850,9 +2906,16 @@ def _problem_of(job_id: str) -> dict | None:
     for key in ("kind", "reason", "next"):
         if problem.get(key):
             out["problem_" + key] = str(problem[key])
-    for key in ("step", "done", "total", "failed"):
-        if job.get(key) not in (None, ""):
-            out[key] = job.get(key)
+    step = job.get("step") or job.get("progress")
+    if step:
+        out["step"] = step
+    if job.get("fb_backend") == "api":
+        progress = _verified_campaign_progress(job)
+        out.update(progress, done=progress["created"])
+    else:
+        for key in ("done", "total", "failed"):
+            if job.get(key) not in (None, ""):
+                out[key] = job[key]
     return out
 
 

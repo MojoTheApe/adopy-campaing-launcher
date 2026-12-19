@@ -27491,8 +27491,9 @@ function cbPollJob(jobId, statusPanel, publishBtn, done, onTick) {
 
   function renderStatus(job) {
     cbDetailsJobId = job.job_id || jobId;  // ACL-2392: the "Details in Recent runs" link targets this job
-    var done = job.done_count || 0;
-    var total = job.total || 0;
+    var campaignProgress = window.aclBuyerHold && job.campaign_progress;
+    var done = campaignProgress ? campaignProgress.attempted : (job.done_count || 0);
+    var total = campaignProgress ? campaignProgress.total : (job.total || 0);
     var hasFatal = (job.errors || []).length > 0;
     var jobPublishable = job.publishable === true;
     var isCancelled = job.status === 'cancelled';
@@ -27529,6 +27530,10 @@ function cbPollJob(jobId, statusPanel, publishBtn, done, onTick) {
             : 'draft blocked — do not publish'))
         : 'running… (can take 1–3 min)'));
     var html = '<div class="cb-status-title">' + statusIcon + ' ' + done + '/' + total + ' — ' + doneLabel + '</div>';
+    if (campaignProgress) {
+      var campaignCounts = window.aclBuyerHold.campaignProgressHtml(campaignProgress);
+      if (campaignCounts) html += '<div class="cb-status-campaign-counts">' + campaignCounts + '</div>';
+    }
     // ACL-1761: шаг создателя кампаний через API (профиль, проверка, запись, сверка).
     if (isRunning && job.fb_backend === 'api' && job.progress) {
       html += '<div class="cb-status-steps" style="font-size:var(--adopy-text-sm);color:var(--muted)">API: '
