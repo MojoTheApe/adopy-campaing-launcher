@@ -118,3 +118,14 @@ def test_generated_link_and_manager_choices_are_scoped(web_context, monkeypatch)
     rows.clear()
     assert client.post(path, json=link).status_code == 403
     assert len(creations) == 1 and len(adapter.seen) == 2
+
+
+def test_keitaro_uses_shared_settings_without_local_fallback(web_context, monkeypatch):
+    from src.keitaro import client as keitaro
+    _, _, _, _, shared = web_context
+    monkeypatch.setenv("KEITARO_API_URL", "https://local.example")
+    monkeypatch.setenv("KEITARO_API_KEY", "local")
+    assert not keitaro.is_configured()
+    with shared.open("a") as stream:
+        stream.write("KEITARO_API_URL=https://shared.example/admin_api/v1\nKEITARO_API_KEY=synthetic\n")
+    assert keitaro._config() == ("https://shared.example/admin_api/v1", "synthetic")

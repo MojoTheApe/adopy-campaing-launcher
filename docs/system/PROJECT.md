@@ -678,4 +678,3 @@ label and requester ID must correspond. Named users can generate, track and
 create tracking links only for current self-assigned accounts. Reassigning
 an account invalidates access to its previous Generate records. The desktop
 configuration continues to work as before.
-
