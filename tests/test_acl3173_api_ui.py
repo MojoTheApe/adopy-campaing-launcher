@@ -102,9 +102,11 @@ def test_admin_routes_refuse_non_admin_and_are_in_the_admin_list(web):
     put_hold(email="other@example.com")
     assert client().get("/api/buyer-holds/all", headers={"x-acl-web-role": "buyer"}).status_code == 403
     assert post("/api/buyer-holds/return-any", {"profile_key": PID}).status_code == 403 and bh.get(PID)
-    assert web_child.web_refusal("/api/buyer-holds/all", "GET", "buyer") is None      # the route checks it
-    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "buyer")[0] == 403
-    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "admin") is None
+    assert web_child.web_refusal("/api/buyer-holds/all", "GET", "buyer") == (403, web_child.UNSCOPED_WEB_MESSAGE)
+    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "buyer") == (403, web_child.ADMIN_ONLY_MESSAGE)
+    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "admin") == (403, web_child.UNSCOPED_WEB_MESSAGE)
+    # The inner legacy handler retains its role contract; a real child gateway
+    # separately refuses this unbound Web operation for every role below.
     listed = client().get("/api/buyer-holds/all", headers={"x-acl-web-role": "admin"}).json()["holds"]
     assert [h["profile_key"] for h in listed] == [PID] and listed[0]["by"] == "other"
     assert post("/api/buyer-holds/return-any", {"profile_key": "bad"}, role="admin").status_code == 400
@@ -112,9 +114,21 @@ def test_admin_routes_refuse_non_admin_and_are_in_the_admin_list(web):
     assert bh.get(PID) is None
 
 
-def test_buyer_routes_are_not_admin_only():
-    for path in ("/api/buyer-holds/take", "/api/buyer-holds/return"):
-        assert web_child.web_refusal(path, "POST", "buyer") is None
+def test_legacy_buyer_holds_are_refused_before_the_child_handler(web):
+    put_hold()
+    secret = "synthetic-gateway-" + "g" * 32
+    child = TestClient(web_child.WebChildGuard(app, secret=secret, user=BUYER), base_url="http://127.0.0.1")
+    for role in ("buyer", "admin"):
+        headers = {"Origin": "http://127.0.0.1", "x-acl-gateway": secret,
+                   "x-acl-web-user": BUYER, "x-acl-web-role": role}
+        for method, path in (("get", "/api/buyer-holds"), ("get", "/api/buyer-holds/all"),
+                             ("post", "/api/buyer-holds/take"), ("post", "/api/buyer-holds/return"),
+                             ("post", "/api/buyer-holds/return-any")):
+            assert web_child.web_refusal(path, method.upper(), role)[0] == 403
+            payload = {"json": {"account": "Acc", "profile_key": PID}} if method == "post" else {}
+            denied = getattr(child, method)(path, headers=headers, **payload)
+            assert denied.status_code == 403
+    assert web == [] and bh.get(PID) is not None
 
 
 # ── the page ──

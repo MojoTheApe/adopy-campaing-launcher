@@ -1557,3 +1557,48 @@ def test_label_rereads_are_charged_to_the_call_budget():
     with pytest.raises(g.CallBudget):
         c._verify_label(cr.Outcome(campaign_name="n"), "The creative", "1", "acl-x")
     assert client.calls == 3 and len(tr.gets) == 3 and client.writes == 0 and tr.writes == []
+
+
+def test_graph_client_authorization_denial_stops_before_transport():
+    from src.fb_api import graph as g
+
+    calls = []
+
+    class Transport:
+        def write(self, *args, **kwargs):
+            calls.append("write")
+            return {"body": {"id": "synthetic"}, "status": 200}
+
+    def revoke():
+        raise g.GraphStop("Current operation authorization no longer valid")
+
+    client = g.GraphClient(Transport(), allow_writes=True,
+                           min_interval_s=0, authorize=revoke)
+    with pytest.raises(g.GraphStop, match="authorization"):
+        client.post("synthetic", {})
+    assert calls == []
+    assert client.stopped is not None
+    with pytest.raises(g.GraphStop):
+        client.post("synthetic", {})
+    assert calls == []
+
+
+def test_transport_dispatch_rechecks_after_client_authorization():
+    from src.fb_api import graph as g
+
+    tab = StubTab()
+    transport = tc.InPageGraph(tab, allow_writes=True, write_act=ACT)
+    checks = []
+
+    def revoke_at_dispatch():
+        checks.append(True)
+        if len(checks) > 1:
+            raise g.GraphStop("Current operation authorization no longer valid")
+
+    client = g.GraphClient(transport, allow_writes=True, min_interval_s=0,
+                           authorize=revoke_at_dispatch)
+    with pytest.raises(g.GraphStop, match="authorization"):
+        client.post(f"/{ACT}/campaigns", _camp())
+    assert len(checks) == 2
+    assert tab.calls() == []
+    assert client.stopped is not None

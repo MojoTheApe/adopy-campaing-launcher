@@ -153,7 +153,8 @@ def check_publication(form, account: str, country: str) -> None:
     """
     buyer = str(form.get("builder_buyer") or "").strip()
     registries = []
-    if buyer:
+    from src.web import web_child
+    if buyer and not web_child.is_web_child():
         with drafts.for_buyer(buyer):
             registries.append(_read(_path()))
     else:
