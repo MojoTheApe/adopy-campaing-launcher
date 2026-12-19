@@ -55,6 +55,10 @@ def read(date_from: str, date_to: str) -> tuple[int, dict]:
         return 403, {"error": "Web workspace required."}
     email, key = operational_auth._named_key()
     http = my_buyers._transport()
+    # Read optional state first. The later current, revision-fenced Feed alone
+    # establishes visible accounts; an earlier observation can only annotate
+    # a matching immutable binding, never retain a revoked account.
+    observations = _observations(http, key)
     path = "/v1/operational-feed" + "?" + urlencode({"from": date_from, "to": date_to})
     status, data = my_buyers._call(http, "GET", path, key)
     if status in (401, 403):
@@ -69,7 +73,6 @@ def read(date_from: str, date_to: str) -> tuple[int, dict]:
     if (not isinstance(actor, dict) or actor.get("email") != email
             or actor.get("role") not in {"admin", "team_lead", "buyer"}):
         return 403, {"error": "Current Hub authorization was refused."}
-    observations = _observations(http, key)
     total = Counter()
     for group in data["groups"]:
         group_status = Counter()

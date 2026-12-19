@@ -45,6 +45,8 @@ def current(monkeypatch):
         if path.startswith("/v1/operational-feed?"):
             return state["feed_status"],deepcopy(state["feed"])
         assert path=="/v1/operational-state"
+        if state.get("on_state"):
+            state["on_state"]()
         return state["state_status"],{"observations":deepcopy(state["observations"])}
     monkeypatch.setattr(my_buyers,"_call",call)
     return state,calls
@@ -56,7 +58,7 @@ def test_actual_proxy_unknown_when_independent_state_is_absent_or_binding_stale(
     out=c.get("/api/operational-feed?from=2026-12-01&to=2026-12-07")
     assert out.status_code==200
     assert rows(out.json())[0]["status"]=="unknown"
-    assert calls==["/v1/operational-feed?from=2026-12-01&to=2026-12-07","/v1/operational-state"]
+    assert calls==["/v1/operational-state","/v1/operational-feed?from=2026-12-01&to=2026-12-07"]
     state["state_status"]=200
     state["observations"]=[dict(BINDING,assignment_ref=REF,binding_ref=REF,assigned_at="older",status="running",observed_at="2026-12-03")]
     assert rows(c.get("/api/operational-feed").json())[0]["status"]=="unknown"
@@ -117,3 +119,33 @@ def test_stale_feed_profile_assignment_ref_cannot_start_provider(monkeypatch):
     allowed=c.post("/mlx-profile-open",headers={"Origin":"http://127.0.0.1:9090"},
                    data={"profile_id":PROFILE,"folder_id":"folder-test","instance":"A","assignment_ref":"1"*64})
     assert allowed.status_code==200 and started==[(PROFILE,"folder-test","A","Feed account")]
+
+
+def test_reassignment_between_reads_cannot_retain_old_roster_at_actual_web_guard(current):
+    from src.web.web_child import WebChildGuard
+
+    state,calls=current
+    earlier=deepcopy(state["feed"])
+    state["state_status"]=200
+    state["observations"]=[dict(BINDING,binding_ref=REF,status="ready",observed_at="2026-12-03T12:00:00Z")]
+    # A formerly authorized account is reassigned before the latest authoritative Feed read.
+    # The state read may still hold its preceding observation; neither the row nor actions may survive.
+    def reassignment():
+        state["feed"]=feed_data(accounts=[])
+    state["on_state"]=reassignment
+    gateway="synthetic-gateway"
+    guard=WebChildGuard(web.app,secret=gateway,user=EMAIL)
+    client=TestClient(guard,base_url="http://127.0.0.1:9090")
+    headers={"x-acl-gateway":gateway,"x-acl-web-user":EMAIL,"x-acl-web-role":"buyer"}
+    result=client.get("/api/operational-feed",headers=headers)
+    assert result.status_code==200
+    assert rows(earlier) and rows(result.json())==[]
+    assert result.json()["summary"]["accounts"]==0
+    assert "Feed account" not in result.text and PROFILE not in result.text
+    assert calls==["/v1/operational-state","/v1/operational-feed?from=&to="]
+    # Missing optional state still permits the latest current Feed with Unknown observations.
+    state["on_state"]=None
+    state["state_status"]=404
+    state["feed"]=earlier
+    restored=client.get("/api/operational-feed",headers=headers)
+    assert restored.status_code==200 and rows(restored.json())[0]["status"]=="unknown"
