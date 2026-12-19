@@ -116,7 +116,7 @@
     function loadManagers() {
       if (managersLoaded) return managersLoaded;
       // The same CM list the LP duplication page shows; the logged-in buyer is preselected.
-      managersLoaded = fetch('/api/buyers').then(readJson).then(function (x) {
+      managersLoaded = fetch(root.hasAttribute('data-lqa-web') ? '/api/limited-qa/managers' : '/api/buyers').then(readJson).then(function (x) {
         var names = x[1].buyers || [];
         if (!x[0] || !names.length) throw new Error(x[1].error || 'No Campaign Managers found in the stats.');
         names.forEach(function (n) { var o = el('option', null, n); o.value = n; manager.appendChild(o); });

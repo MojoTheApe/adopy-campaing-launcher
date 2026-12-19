@@ -5894,7 +5894,7 @@ function dashRefreshUpdateCheck() {
            data-landings-country="{{ c.country | e }}" data-landings-country-key="{{ ck | e }}"
            data-landings-domain="{{ (pf.domain or '') | e }}"
            data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
-           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}"
+           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}" {% if limited_qa_web() %}data-lqa-web{% endif %}
            data-keitaro-enabled="{{ '1' if keitaro_enabled() else '' }}">
         <span class="cb-preflight-label">Landings</span>
         <div class="cb-preflight-val cb-landings-val">
