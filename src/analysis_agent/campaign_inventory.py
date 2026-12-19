@@ -1247,7 +1247,9 @@ def _machine_read(account: str, trigger: str, operation, *, machine=None, now=No
 
     def operation():  # noqa: F811 - the same read, now naming its action for a stop's explanation (ACL-2091)
         with _blocks.problem_action(_blocks.action_for_trigger(trigger.split(":")[0])):
-            return _inner_operation()
+            done = _inner_operation()
+        _stamp_operational_inventory(done)
+        return done
 
     from src.analysis_agent.account_refresh_machine import MachineStore, binding
     from src.analysis_agent.account_refresh_state import target_activity
@@ -1319,6 +1321,16 @@ def _machine_read(account: str, trigger: str, operation, *, machine=None, now=No
         return failed
 
 
+def _stamp_operational_inventory(done: Snapshot, grant=None) -> None:
+    try:
+        from src.web import web_child
+        if web_child.is_web_child():
+            from src.web import operational_state
+            operational_state.stamp_actual_observation(done, grant=grant)
+    except Exception:
+        log.warning("Operational inventory timestamp could not be captured")
+
+
 def _notify_operational_inventory(done: Snapshot) -> None:
     # A Hub outage or malformed observation must not disrupt the existing read.
     try:
@@ -1342,6 +1354,7 @@ def run_read(account: str, *, trigger: str, machine=None, now=None) -> Snapshot:
     baseline = summary(get_snapshot(account)).get("revision")
     done = _machine_read(account, trigger, lambda: _run_read(account, trigger=trigger, baseline=baseline, persist=False),
                          machine=machine, now=now)
+    _stamp_operational_inventory(done)
     _notify_operational_inventory(done)
     return done
 
@@ -1355,6 +1368,7 @@ def read_in_session(account: str, sess: Any, *, trigger: str) -> Snapshot:
         return failed
     require_profile_lease(_as._profile_key(account))  # noqa: SLF001
     done = _machine_read(account, trigger, lambda: _read_in_session(account, sess, trigger=trigger))
+    _stamp_operational_inventory(done)
     _notify_operational_inventory(done)
     return done
 
@@ -1425,6 +1439,8 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
         done.finished_at = _as._now()  # noqa: SLF001
         done.finished_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
         done.took_s = round(time.time() - began, 1)
+        if grant is not None:
+            _stamp_operational_inventory(done, grant=grant)
         try:
             put_result(done)
         except Exception:  # noqa: BLE001

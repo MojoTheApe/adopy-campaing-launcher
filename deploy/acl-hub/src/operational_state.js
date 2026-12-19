@@ -34,10 +34,21 @@ export async function bindingOf(row) {
   return value;
 }
 
+function canonicalTime(value) {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\.(\d{3}|\d{6})Z$/.exec(value);
+  if (!match) return null;
+  const millisecond = match[1] + "." + match[2].slice(0, 3) + "Z";
+  const ms = Date.parse(millisecond);
+  if (!Number.isFinite(ms) || new Date(ms).toISOString() !== millisecond) return null;
+  // Date only has millisecond precision; keep all six digits in stored
+  // source order and digest, while using milliseconds for age validation.
+  return match[1] + "." + match[2].padEnd(6, "0") + "Z";
+}
+
 function exactTime(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : null;
+  const canonical = canonicalTime(value);
+  return canonical === null ? null : Date.parse(canonical);
 }
 
 function campaign(raw, planned = false) {
@@ -52,7 +63,7 @@ function campaign(raw, planned = false) {
 function payloadFor(kind, raw) {
   if (kind === "job" && keysAre(raw, ["phase"]) && JOB_PHASES.has(raw.phase)) return { phase: raw.phase };
   if (kind === "hold" && keysAre(raw, ["held_until"])
-      && (raw.held_until === null || exactTime(raw.held_until) !== null)) return { held_until: raw.held_until };
+      && (raw.held_until === null || exactTime(raw.held_until) !== null)) return { held_until: raw.held_until === null ? null : canonicalTime(raw.held_until) };
   if (kind === "campaign") {
     const value = campaign(raw, true);
     return value?.status === "PAUSED" ? value : null;
@@ -86,7 +97,7 @@ function eventFrom(body, now) {
     : body.kind === "campaign" ? body.correlation_id.endsWith(":" + payload.id)
       && jobId.test(body.correlation_id.slice(0, -payload.id.length - 1))
       : /^[0-9a-f]{32}$/.test(body.correlation_id);
-  return correlated ? { ...body, payload } : null;
+  return correlated ? { ...body, source_at: canonicalTime(body.source_at), payload } : null;
 }
 
 export async function handleOperationalEvent(request, env) {

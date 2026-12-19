@@ -12,7 +12,6 @@ import json
 import logging
 import re
 import threading
-import uuid
 
 from src.web import my_buyers, operational_auth, user_accounts, web_child
 
@@ -30,7 +29,7 @@ def _source_time(value: str | None = None) -> str | None:
         moment = datetime.fromisoformat(value) if value else datetime.now(timezone.utc)
         if moment.tzinfo is None:
             return None
-        return moment.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return moment.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     except (TypeError, ValueError):
         return None
 
@@ -130,9 +129,40 @@ def read_started(grant, correlation: str) -> None:
 
 
 def read_finished(grant, correlation: str, snapshot) -> None:
+    stamp_actual_observation(snapshot, grant=grant)
     observed_inventory(snapshot, grant=grant)
     phase = "failed" if snapshot.state == "failed" else "done"
     _emit(grant, "job", correlation, 2, _source_time(), {"phase": phase})
+
+
+def stamp_actual_observation(snapshot, *, grant=None) -> None:
+    """Capture the source time and hold state once, at actual worker completion.
+
+    Keep the established timestamp field, using full UTC precision for Web
+    observations. Existing machine/local snapshot readers accept this format.
+    Hold metadata is intentionally transient; replaying a copied observation
+    must not probe a different physical hold or create a new hold event.
+    """
+    grant = grant or operational_auth.current_grant()
+    if grant is None or not web_child.is_web_child() or getattr(snapshot, "_operational_stamped", False):
+        return
+    from src.analysis_agent.account_names import account_key
+
+    if account_key(snapshot.account) != account_key(grant.account) or not snapshot.finished_at_utc:
+        return
+    snapshot.finished_at_utc = _source_time()
+    snapshot._operational_stamped = True
+    try:
+        from src.analysis_agent.account_spend import _profile_key
+        from src.web import buyer_holds
+
+        hold = buyer_holds.get(_profile_key(snapshot.account))
+        if hold is None or not hold.damaged:
+            until = _source_time(hold.expires_at) if hold is not None else None
+            if hold is None or until is not None:
+                snapshot._operational_hold = {"held_until": until}
+    except Exception:
+        log.warning("The current operational hold could not be observed")
 
 
 def observed_inventory(snapshot, *, grant=None) -> None:
@@ -156,18 +186,15 @@ def observed_inventory(snapshot, *, grant=None) -> None:
     outcome = "complete" if complete else ("failed" if snapshot.state == "failed" else "partial")
     body = {"outcome": outcome, "account_status": status}
     if complete:
-        body["campaigns"] = campaigns
-    _emit(grant, "observation", uuid.uuid4().hex, 1, _source_time(snapshot.finished_at_utc), body)
-    # Reflect the same actual machine hold mechanism used by refresh and slots.
-    # Do not reinterpret a damaged record as a release.
-    try:
-        from src.analysis_agent.account_spend import _profile_key
-        from src.web import buyer_holds
-
-        hold = buyer_holds.get(_profile_key(snapshot.account))
-        if hold is None or not hold.damaged:
-            until = _source_time(hold.expires_at) if hold is not None else None
-            if hold is None or until is not None:
-                _emit(grant, "hold", uuid.uuid4().hex, 1, _source_time(), {"held_until": until})
-    except Exception:
-        log.warning("The current operational hold could not be observed")
+        body["campaigns"] = sorted(campaigns, key=lambda row: row["id"])
+    source_at = _source_time(snapshot.finished_at_utc)
+    if source_at is None:
+        return
+    # This receipt comes from original observed time and normalized observed
+    # facts, even if the same durable snapshot is reconstructed on another call.
+    # A retry never generates a fresh correlation or changes the source time.
+    receipt = hashlib.sha256(json.dumps([source_at, body], sort_keys=True).encode("utf-8")).hexdigest()[:32]
+    _emit(grant, "observation", receipt, 1, source_at, body)
+    hold = getattr(snapshot, "_operational_hold", None)
+    if hold is not None:
+        _emit(grant, "hold", receipt, 1, source_at, hold)

@@ -9,6 +9,7 @@ const BUYER = "buyer@example.test", LEAD = "lead@example.test", ADMIN = "admin@e
 const APROFILE = "11111111-1111-4111-8111-111111111111", BPROFILE = "22222222-2222-4222-8222-222222222222";
 const JOB = "33333333-3333-4333-8333-333333333333", JOB2 = "44444444-4444-4444-8444-444444444444";
 const iso = (delta = 0) => new Date(Date.now() + delta).toISOString();
+const precise = (value) => value.length === 24 ? value.slice(0, -1) + "000Z" : value;
 const observation = (n) => String(n).padStart(32, "0");
 const campaign = (id, status = "PAUSED") => ({ id, status, effective_status: status });
 
@@ -65,7 +66,7 @@ test("authoritative same-binding snapshot is shared by buyer, lead and admin wit
   assert.deepEqual(buyer, admin);
   assert.equal(buyer.status, "ready");
   assert.equal(buyer.stale, false);
-  assert.deepEqual(buyer.campaigns, [{ ...campaign("501"), desired_status: null, observed_at: original.source_at }]);
+  assert.deepEqual(buyer.campaigns, [{ ...campaign("501"), desired_status: null, observed_at: precise(original.source_at) }]);
   assert.equal((await f.state(OTHER))[0].canonical_id, "200");
   assert.equal((await f.state(OTHER))[0].status, "unknown");
   assert.equal((await f.write(OTHER, original)).status, 403);
@@ -125,11 +126,11 @@ test("job revisions, current hold and verified Graph campaign observations combi
   await f.write(BUYER, creation);
   await put(JOB2, 3, "done", iso(-700));
   assert.deepEqual((await f.state(BUYER))[0].campaigns,
-    [{ ...creation.payload, observed_at: creation.source_at }]);
+    [{ ...creation.payload, observed_at: precise(creation.source_at) }]);
   const laterRead = complete(row, 9, iso(-600), [campaign("502", "ACTIVE")]);
   await f.write(BUYER, laterRead);
   assert.deepEqual((await f.state(BUYER))[0].campaigns,
-    [{ ...campaign("502", "ACTIVE"), desired_status: "PAUSED", observed_at: laterRead.source_at }]);
+    [{ ...campaign("502", "ACTIVE"), desired_status: "PAUSED", observed_at: precise(laterRead.source_at) }]);
   await f.write(BUYER, complete(row, 90, iso(-300), []));
   assert.deepEqual((await f.state(BUYER))[0].campaigns, []);
   const invalid = event(row, "campaign", JOB2 + ":503", 1, iso(), { ...campaign("503", "ACTIVE"), desired_status: "PAUSED" });
@@ -161,4 +162,24 @@ test("current reassignment invalidates old binding and the actor is rechecked at
   assert.equal(revoked, true);
   const count = await f.env.DB.prepare("SELECT COUNT(*) AS count FROM operational_state_events").first("count");
   assert.equal(count, 1);
+});
+
+
+test("same-millisecond complete observations retain precise original ordering and legacy timestamp retries deduplicate", async () => {
+  const f = await fixture(), row = (await f.accounts(BUYER))[0];
+  const at = iso(-1000);
+  const earlierAt = at.slice(0, -1) + "100Z";
+  const laterAt = at.slice(0, -1) + "900Z";
+  const earlier = complete(row, 21, earlierAt, [campaign("501")]);
+  const later = complete(row, 22, laterAt, [campaign("502")]);
+  assert.equal((await f.write(BUYER, later)).status, 200);
+  assert.equal((await f.write(BUYER, earlier)).status, 200);
+  const latest = (await f.state(BUYER))[0];
+  assert.equal(latest.observed_at, laterAt);
+  assert.deepEqual(latest.campaigns.map((c) => c.id), ["502"]);
+  const oldForm = complete(row, 23, at, []);
+  assert.deepEqual(await (await f.write(BUYER, oldForm)).json(), { ok: true, duplicate: false });
+  const normalized = { ...oldForm, source_at: precise(at) };
+  assert.deepEqual(await (await f.write(BUYER, normalized)).json(), { ok: true, duplicate: true });
+  assert.equal((await f.state(BUYER))[0].observed_at, laterAt);
 });

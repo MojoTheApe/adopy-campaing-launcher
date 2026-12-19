@@ -133,3 +133,59 @@ def test_foreign_identity_desktop_and_unavailable_hub_do_not_break_local_worker(
     monkeypatch.setenv(web_child.USER_ENV, EMAIL)
     monkeypatch.setattr(operational_state.my_buyers, "_call", lambda *args: (_ for _ in ()).throw(OSError("synthetic down")))
     operational_state.publish_job(grant, snap)
+
+
+def test_same_completed_snapshot_replay_has_original_event_receipt_and_no_new_hold_probe(named, monkeypatch):
+    grant, sent = named
+    completed = snapshot()
+    operational_state.stamp_actual_observation(completed, grant=grant)
+    with operational_auth.job_grant(grant):
+        operational_state.observed_inventory(completed)
+    first, hold = sent
+    original_time = completed.finished_at_utc
+    # Simulate an independent client process receiving the same durable data.
+    operational_state._SENT.clear()
+    reconstructed = campaign_inventory.Snapshot(**completed.to_dict())
+    with operational_auth.job_grant(grant):
+        operational_state.observed_inventory(reconstructed)
+    assert sent[-1] == first
+    assert completed.finished_at_utc == original_time
+    assert len(sent) == 3  # copied observation is idempotent at Hub; no new physical hold probe
+    operational_state._SENT.clear()
+    monkeypatch.setattr(buyer_holds, "get", lambda profile: (_ for _ in ()).throw(AssertionError("replayed hold probe")))
+    with operational_auth.job_grant(grant):
+        operational_state.observed_inventory(completed)
+    assert sent[-2:] == [first, hold]
+
+
+def test_distinct_actual_reads_with_same_second_keep_microsecond_source_time_and_hold_receipts(named, monkeypatch):
+    from types import SimpleNamespace
+
+    grant, sent = named
+    from datetime import timedelta
+    base = datetime.now(timezone.utc).replace(microsecond=0)
+    first_at = (base + timedelta(microseconds=100)).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    second_at = (base + timedelta(microseconds=900)).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    times = iter([first_at, second_at])
+    original = operational_state._source_time
+
+    def source_time(value=None):
+        return next(times) if value is None else original(value)
+
+    monkeypatch.setattr(operational_state, "_source_time", source_time)
+    first, second = snapshot(), snapshot()
+    operational_state.stamp_actual_observation(first, grant=grant)
+    expires = (base + timedelta(hours=1)).isoformat()
+    monkeypatch.setattr(buyer_holds, "get", lambda profile: SimpleNamespace(damaged=False, expires_at=expires))
+    operational_state.stamp_actual_observation(second, grant=grant)
+    with operational_auth.job_grant(grant):
+        operational_state.observed_inventory(second)
+        operational_state.observed_inventory(first)
+    first_event, first_hold = sent[2:]
+    second_event, second_hold = sent[:2]
+    assert first_event["source_at"] == first_at
+    assert second_event["source_at"] == second_at
+    assert first_event["correlation_id"] != second_event["correlation_id"]
+    assert first_hold["payload"] == {"held_until": None}
+    assert second_hold["payload"] == {"held_until": original(expires)}
+    assert first_hold["correlation_id"] != second_hold["correlation_id"]

@@ -32,7 +32,12 @@ Named Web workers write `POST /v1/operational-state/events` using their
 originating assignment reference. Hub verifies the current assignment in the
 same inventory-revision-fenced transaction. Audit sequence, event identity,
 source time and independent job revision make duplicate and reordered events
-deterministic. Complete reads replace the verified campaign list; partial or
+deterministic. Actual Web workers stamp completion at UTC microsecond precision;
+the receipt is derived from that original time and normalized facts, so replay
+of a completed snapshot never creates a second observation. Hold evidence is
+captured with the original read, rather than probing a new hold during replay.
+Older millisecond input is accepted and normalized to the same fixed precision.
+Complete reads replace the verified campaign list; partial or
 failed reads preserve the last good list. Only verified PAUSED results contribute
 an individual campaign observation. No raw provider payload, account tokens,
 tracking/proxy details, error strings, campaign names, or captures are stored.
