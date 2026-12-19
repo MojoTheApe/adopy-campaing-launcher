@@ -213,3 +213,22 @@ the owner's Windows session logged on and unlocked.
 Admin-only routes and web-mode refusals of PC-browser sign-in flows (ACL-3183), multi-node
 (ACL-3184), the rollout itself (ACL-3168). Anyone who can read the gateway's process memory on the
 PC (an administrator of the Windows user) controls the PC anyway.
+
+
+### JCloudFront landing picker (ACL-3399)
+
+The Web child reads its JCloud transport choice only from the owner-managed
+shared environment file. A missing or unreadable shared file fails closed.
+When the server-local catalog address and token are absent in that readable file it selects the existing named-user Hub catalog. An explicit
+`JCLOUD_WEB_USE_HUB=1` chooses Hub; `JCLOUD_WEB_USE_HUB=0` chooses the
+server-local MCP settings. If the flag is absent, server-local settings select
+that mode, including when only one is present (an incomplete configuration is
+reported). Direct transport requires a dedicated read-only credential and an
+approved HTTPS or local-loopback endpoint. No failed transport falls back to
+the other. Existing desktop configuration and mode remain unchanged.
+
+The picker checks the verified Web workspace user and a fresh canonical Hub
+assignment before search, stock suggestions or changing landing selections.
+The existing current-user assignment contract is used until the broader
+operational scope arrives. Catalog credentials stay server-side. Configuration
+of the live Hub catalog and remote MCP stays with the authorized owner.

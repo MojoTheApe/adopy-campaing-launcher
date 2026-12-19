@@ -58,8 +58,46 @@ def classify_query(text: str) -> tuple[str, str]:
     return "name", q
 
 
+def _web_config() -> dict:
+    """Only the gateway-owned shared file selects the Web catalog transport."""
+    from dotenv import dotenv_values
+
+    path = (os.environ.get("ACL_SHARED_ENV") or "").strip()
+    if not path:
+        raise OSError("Web shared catalog configuration is unavailable")
+    try:
+        # dotenv_values(path=...) silently treats a missing file as an empty
+        # config; open it explicitly to distinguish that from an empty file.
+        with open(path, encoding="utf-8-sig") as stream:
+            return dict(dotenv_values(stream=stream, interpolate=False))
+    except (OSError, UnicodeError, ValueError):
+        raise OSError("Web shared catalog configuration is unavailable") from None
+
+
 def _settings() -> tuple[str, str]:
-    return (os.environ.get("JCLOUD_MCP_URL") or "").strip(), (os.environ.get("JCLOUD_MCP_TOKEN") or "").strip()
+    from src.web import web_child
+
+    try:
+        values = _web_config() if web_child.is_web_child() else os.environ
+    except OSError:
+        return "", ""
+    if web_child.is_web_child() and (values.get("JCLOUD_WEB_USE_HUB") or "").strip() not in ("", "0", "1"):
+        return "", ""
+    url = (values.get("JCLOUD_MCP_URL") or "").strip()
+    token = (values.get("JCLOUD_MCP_TOKEN") or "").strip()
+    if web_child.is_web_child():
+        from config.token_vault import decode_env_value, VaultError
+        from urllib.parse import urlsplit
+
+        try:
+            parts = urlsplit(url)
+            supported = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1"))
+            if not supported or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+                return "", ""
+            token = decode_env_value(token)
+        except (ValueError, VaultError):
+            return "", ""
+    return url, token
 
 
 def configured() -> bool:
@@ -229,10 +267,10 @@ class _Worker:
                     if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                         raise
 
-    def call(self, tool: str, args: dict) -> dict:
+    def call(self, tool: str, args: dict, settings: tuple[str, str] | None = None) -> dict:
         loop, queue = self._ensure()
         fut: concurrent.futures.Future = concurrent.futures.Future()
-        loop.call_soon_threadsafe(queue.put_nowait, (tool, args, fut, 0, _settings()))
+        loop.call_soon_threadsafe(queue.put_nowait, (tool, args, fut, 0, settings if settings is not None else _settings()))
         try:
             return fut.result(timeout=CALL_WAIT_S)
         except concurrent.futures.TimeoutError:
@@ -261,7 +299,16 @@ _worker = _Worker()
 
 def _local_mode() -> bool:
     if os.environ.get("ACL_WEB_USER", "").strip():
-        return os.environ.get("JCLOUD_WEB_USE_HUB") != "1"
+        try:
+            config = _web_config()
+        except OSError:
+            return True  # Config failure must not choose a different provider.
+        mode = (config.get("JCLOUD_WEB_USE_HUB") or "").strip()
+        if mode:
+            return mode != "1"
+        # Existing server-local configuration remains explicit; otherwise use
+        # the established authenticated Hub catalog route.
+        return bool(config.get("JCLOUD_MCP_URL") or config.get("JCLOUD_MCP_TOKEN"))
     mode = os.environ.get("JCLOUD_LOCAL_MCP")
     if mode in ("0", "1"):
         return mode == "1"
@@ -270,18 +317,75 @@ def _local_mode() -> bool:
 
 
 def _hub_key() -> str:
-    from src.web.user_accounts import load_key
+    from src.web import user_accounts, web_child
 
-    return load_key()
+    key = user_accounts.load_key()
+    if web_child.is_web_child() and user_accounts._email_of(key) != web_child.web_user():
+        return ""
+    return key
+
+
+def account_access(account: str) -> str | None:
+    """Resolve Web scope from a fresh named-user Hub response, never the local map."""
+    from src.web import web_child, user_accounts
+
+    if not web_child.is_web_child():
+        return None
+    key = _hub_key()
+    if not key or not account:
+        return "hub_session"
+
+    import httpx
+
+    url = user_accounts.hub_url() + "/v1/my-accounts"
+    if not url.startswith("https://"):
+        return "hub_unavailable"
+    try:
+        response = httpx.get(url, headers={"Authorization": "Bearer " + key}, timeout=TIMEOUT_S, follow_redirects=False)
+        if response.status_code in (401, 403):
+            return "hub_session"
+        if response.status_code != 200:
+            return "hub_unavailable"
+        rows = response.json()["accounts"]
+        if not isinstance(rows, list):
+            return "hub_unavailable"
+    except (httpx.RequestError, ValueError, KeyError, TypeError):
+        return "hub_unavailable"
+    matches = [row for row in rows if isinstance(row, dict)
+               and row.get("user_email") == web_child.web_user()
+               and row.get("account_name") == account and not row.get("removed_at")]
+    return None if len(matches) == 1 else "hub_session"
 
 
 class _HubError(Exception):
     pass
 
 
+def _safe_provider_response(value: Any, secret: str) -> bool:
+    """Examine decoded strings (including keys) before response shaping."""
+    if isinstance(value, str):
+        return secret not in value
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and secret not in key
+                   and _safe_provider_response(item, secret) for key, item in value.items())
+    if isinstance(value, list):
+        return all(_safe_provider_response(item, secret) for item in value)
+    return value is None or type(value) in (bool, int, float)
+
+
 def _call(tool: str, args: dict) -> dict:
     if _local_mode():
-        return _worker.call(tool, args)
+        if not os.environ.get("ACL_WEB_USER", "").strip():
+            return _worker.call(tool, args)
+        # Bind the actual dispatched credential, including during an owner
+        # configuration rotation, and never return it in a provider card.
+        settings = _settings()
+        if not all(settings):
+            raise _HubError("not_configured")
+        result = _worker.call(tool, args, settings)
+        if not _safe_provider_response(result, settings[1]):
+            raise _HubError("failed")
+        return result
     key = _hub_key()
     if not key:
         raise _HubError("hub_session")
