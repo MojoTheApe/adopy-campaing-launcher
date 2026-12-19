@@ -209,6 +209,8 @@ def start_split(
     держать всё это время страницу — значит показать человеку зависший
     дешборд вместо ответа.
     """
+    from src.web import operational_auth
+    grant = operational_auth.account(account)
     date_to = date_to or date_from
     key = _key(account, date_from, date_to)
     with _LOCK:
@@ -234,7 +236,7 @@ def start_split(
 
     def run() -> None:
         try:
-            done = fn(account, date_from, date_to)
+            done = operational_auth.run(grant, fn, account, date_from, date_to, label=account)
         except Exception as exc:  # падение чтения не должно ронять сервер
             done = CountrySplit(account=account, date_from=date_from, date_to=date_to,
                                 state="failed", error=_as_failure_text(exc))

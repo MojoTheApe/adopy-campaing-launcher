@@ -18,7 +18,8 @@ import httpx
 import pytest
 
 from src.web import web_child
-from src.web.web_child import ADMIN_ONLY, ADMIN_ONLY_MESSAGE, WEB_REFUSED, WEB_REFUSED_MESSAGE, WebChildGuard
+from src.web.web_child import (ADMIN_ONLY, ADMIN_ONLY_MESSAGE, UNSCOPED_WEB_MESSAGE, WEB_REFUSED,
+                               WEB_REFUSED_MESSAGE, WebChildGuard)
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET = "gw-secret-" + "r" * 32
@@ -58,6 +59,11 @@ def _methods(methods: frozenset[str]) -> list[str]:
 
 ADMIN_CASES = [(p, m) for p, ms in sorted(ADMIN_ONLY.items()) for m in _methods(ms)]
 REFUSED_CASES = [(p, m) for p, ms in sorted(WEB_REFUSED.items()) for m in _methods(ms)]
+# ACL-3369 retires the legacy global assignment and hold operations for all Web users.
+RETIRED_ADMIN_ROUTES = {
+    "/api/user-assign/buyer-email", "/api/user-assign/preview", "/api/user-assign/remove",
+    "/api/user-assign/send", "/api/buyer-holds/return-any",
+}
 
 
 # ── админские маршруты: каждый, каждая не-админская роль ─────────────────
@@ -74,15 +80,23 @@ def test_admin_route_refuses_a_non_admin_web_user(path, method, role):
 @pytest.mark.parametrize("path,method", ADMIN_CASES)
 @pytest.mark.parametrize("role", ["admin", "Admin", " ADMIN "])
 def test_admin_route_lets_the_admin_through(path, method, role):
-    status, _, reached = _call(path, method, {**GOOD, "x-acl-web-role": role})
-    assert status == 200 and reached == [path]
+    status, body, reached = _call(path, method, {**GOOD, "x-acl-web-role": role})
+    if path in RETIRED_ADMIN_ROUTES:
+        assert status == 403 and reached == []
+        assert body == {"ok": False, "error": UNSCOPED_WEB_MESSAGE}
+    else:
+        assert status == 200 and reached == [path]
 
 
 @pytest.mark.parametrize("path", sorted(p for p, ms in ADMIN_ONLY.items() if "*" not in ms))
 def test_reading_an_admin_setting_stays_open_to_a_buyer(path):
     """Только изменение закрыто: страница сотрудника по-прежнему показывает текущие значения."""
-    status, _, reached = _call(path, "GET", {**GOOD, "x-acl-web-role": "buyer"})
-    assert status == 200 and reached == [path]
+    status, body, reached = _call(path, "GET", {**GOOD, "x-acl-web-role": "buyer"})
+    if path in RETIRED_ADMIN_ROUTES:
+        assert status == 403 and reached == []
+        assert body == {"ok": False, "error": UNSCOPED_WEB_MESSAGE}
+    else:
+        assert status == 200 and reached == [path]
 
 
 def test_admin_role_does_not_skip_the_gateway_secret():
@@ -110,10 +124,23 @@ def test_only_exact_paths_are_refused(path):
 
 
 def test_ordinary_buyer_routes_are_untouched():
-    for path, method in [("/publish-jobs", "POST"), ("/api/user-assign/local-add", "POST"),
-                         ("/warm/settings", "POST"), ("/", "GET")]:
+    for path, method in [("/publish-jobs", "POST"), ("/api/operational-scope", "GET"),
+                         ("/api/account-pages", "POST"), ("/", "GET")]:
         status, _, reached = _call(path, method, {**GOOD, "x-acl-web-role": "buyer"})
         assert status == 200 and reached == [path], path
+
+
+@pytest.mark.parametrize("path,method", [
+    ("/api/user-assign/local-add", "POST"), ("/warm/settings", "POST"),
+    ("/api/page-forms", "POST"), ("/api/page-photos", "POST"),
+    ("/multilogin-search", "GET"), ("/rpa-codegen", "POST"),
+    ("/rules/run", "POST"), ("/campaign-commands/run", "POST"),
+])
+@pytest.mark.parametrize("role", ["buyer", "admin"])
+def test_unbound_optional_web_operations_never_reach_application(path, method, role):
+    status, body, reached = _call(path, method, {**GOOD, "x-acl-web-role": role})
+    assert status == 403 and reached == []
+    assert body == {"ok": False, "error": UNSCOPED_WEB_MESSAGE}
 
 
 # ── таблицы совпадают с настоящим приложением ───────────────────────────
