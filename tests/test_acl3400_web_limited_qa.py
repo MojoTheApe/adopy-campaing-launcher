@@ -3,6 +3,8 @@ import json
 
 import httpx
 import pytest
+import requests
+from fastapi.testclient import TestClient
 
 from src.web import limited_qa, web_child, user_accounts
 from tests.test_limited_qa import submission
@@ -14,6 +16,8 @@ MANAGER = "Alex Alpha"
 REQUESTER = "alex.alpha"
 ACCOUNT = "Fixture 101"
 URL = "/api/limited-qa/requests"
+GATEWAY_SECRET = "acl3400-synthetic-gateway-secret"
+GATEWAY_HEADERS = {"x-acl-gateway": GATEWAY_SECRET, "x-acl-web-user": EMAIL, "x-acl-web-role": "buyer"}
 
 
 @pytest.fixture
@@ -45,7 +49,11 @@ def web_context(monkeypatch, tmp_path):
         (202, {"status": "running"}),
         (200, {"status": "succeeded", "result_urls": ["https://domain.com/p"]})
     ])
-    client = use_session(monkeypatch, adapter)
+    desktop_client = use_session(monkeypatch, adapter)
+    # The app normally installs this outer guard during Web child startup.
+    # Exercise the same middleware around the actual app, not only its handlers.
+    client = TestClient(web_child.WebChildGuard(desktop_client.app, secret=GATEWAY_SECRET, user=EMAIL),
+                        base_url="http://127.0.0.1:9090", headers=GATEWAY_HEADERS)
     body = submission(facebook_account=ACCOUNT, requester_id=MANAGER)
     return client, adapter, rows, body, shared
 
@@ -231,3 +239,97 @@ def test_nested_provider_error_with_escaped_token_is_generic(web_context, monkey
     with pytest.raises(keitaro.KeitaroError) as error:
         keitaro._call("GET", "/domains")
     assert str(error.value) == "Keitaro refused the request (HTTP 422)."
+
+
+def test_guard_allows_scoped_routes_only_after_gateway_and_user_validation(web_context):
+    client, adapter, _, body, _ = web_context
+    for invalid in ({"x-acl-gateway": ""}, {"x-acl-gateway": "wrong"},
+                    {"x-acl-web-user": ""}, {"x-acl-web-user": "foreign@example.org", "x-acl-web-role": "admin"}):
+        denied = client.post(URL, json=body, headers=invalid)
+        assert denied.status_code == 403 and not adapter.seen
+    rid = client.post(URL, json=body).json()["request_id"]
+    assert len(adapter.seen) == 1
+    for method, path in [
+        ("POST", f"{URL}/{rid}/landing-check"),
+        ("POST", f"{URL}/{rid}/tracking-link"),
+        ("POST", f"{URL}/old/retry"),
+        ("POST", f"{URL}/{rid}"),
+        ("GET", f"{URL}/{rid}/retry"),
+        ("DELETE", URL),
+        ("GET", f"{URL}/{rid}/unexpected"),
+    ]:
+        denied = client.request(method, path, headers={"x-acl-web-role": "admin"})
+        assert denied.status_code == 403 and denied.json()["error"] == web_child.UNSCOPED_WEB_MESSAGE
+    assert len(adapter.seen) == 1
+
+
+def test_guard_allows_same_assignment_retry_with_original_idempotency(web_context):
+    client, adapter, _, body, _ = web_context
+    adapter.answers = [requests.ReadTimeout("synthetic timeout"), (202, {"status": "running"})]
+    started = client.post(URL, json=body)
+    assert started.status_code == 202 and started.json()["status"] == "unknown"
+    rid = started.json()["request_id"]
+    denied = client.post(f"{URL}/{rid}/retry", headers={"x-acl-web-user": "foreign@example.org"})
+    assert denied.status_code == 403 and len(adapter.seen) == 1
+    retried = client.post(f"{URL}/{rid}/retry")
+    assert retried.status_code == 202 and retried.json()["status"] == "running"
+    assert len(adapter.seen) == 2
+    assert json.loads(adapter.seen[0].body) == json.loads(adapter.seen[1].body)
+
+
+def test_guard_rejects_retry_after_assignment_revocation(web_context):
+    client, adapter, rows, body, _ = web_context
+    adapter.answers = [requests.ReadTimeout("synthetic timeout")]
+    started = client.post(URL, json=body)
+    assert started.status_code == 202 and started.json()["status"] == "unknown"
+    rid = started.json()["request_id"]
+    rows.clear()
+    assert client.post(f"{URL}/{rid}/retry").status_code == 403
+    assert len(adapter.seen) == 1
+    assert client.get(URL).json()["requests"] == []
+
+
+def test_actual_web_child_startup_routes_reach_scoped_handlers(tmp_path, monkeypatch):
+    # Start a fresh process with the gateway environment present BEFORE app
+    # import. Shared config is absent and the isolated request store is empty:
+    # handlers therefore return 503/404 without any provider or Hub calls.
+    from tests import test_acl3098_child_guard as startup
+
+    code = r"""
+import asyncio, json, os
+import httpx
+from src.web.app import app
+from src.web.web_child import SECRET_ENV
+headers = {"x-acl-gateway": os.environ["T_SECRET"], "x-acl-web-user": os.environ["T_USER"], "x-acl-web-role": "buyer"}
+url = "/api/limited-qa/requests"
+rid = "550e8400-e29b-41d4-a716-446655440000"
+
+async def run():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:9401") as client:
+        result = {}
+        cases = [
+            ("missing_gateway", "GET", url, {}),
+            ("foreign_user", "GET", url, {**headers, "x-acl-web-user": "other@example.org"}),
+            ("history", "GET", url, headers),
+            ("generate", "POST", url, headers),
+            ("detail", "GET", f"{url}/{rid}", headers),
+            ("retry", "POST", f"{url}/{rid}/retry", headers),
+            ("legacy_tracking", "POST", f"{url}/{rid}/tracking-link", headers),
+            ("legacy_landing", "POST", f"{url}/{rid}/landing-check", headers),
+        ]
+        for name, method, path, supplied in cases:
+            response = await client.request(method, path, headers=supplied, json={})
+            result[name] = response.status_code
+        return result
+
+print("RESULT " + json.dumps({"middleware": [m.cls.__name__ for m in app.user_middleware],
+                            "secret_removed": SECRET_ENV not in os.environ,
+                            "status": asyncio.run(run())}))
+"""
+    monkeypatch.setattr(startup, "CHILD_SCRIPT", code)
+    result = startup.run_child(tmp_path)
+    assert result["middleware"][0] == "WebChildGuard" and result["secret_removed"]
+    assert result["status"] == {
+        "missing_gateway": 403, "foreign_user": 403, "history": 503, "generate": 503,
+        "detail": 404, "retry": 404, "legacy_tracking": 403, "legacy_landing": 403,
+    }
