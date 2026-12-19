@@ -29,8 +29,6 @@ audience», Placements, имя объявления, креатив, Destination
 """
 from __future__ import annotations
 
-from src.fb_ads_rpa import effect_guard as _effect_guard
-
 import os
 import re
 import time
@@ -860,7 +858,7 @@ def _press_marked(page, mark: str, *, dom_fallback: bool = False) -> str:
     if handle is None:
         return "absent"
     try:
-        _effect_guard.effect(handle.evaluate, "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+        handle.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
     except Exception:
         pass
     try:
@@ -871,14 +869,14 @@ def _press_marked(page, mark: str, *, dom_fallback: bool = False) -> str:
         # Навести на строку (движение мыши, не нажатие) и спросить ещё раз.
         rbox = None
         try:
-            row = _effect_guard.effect(handle.evaluate_handle, "el => el.closest('[role=rowheader]') || el.parentElement")
+            row = handle.evaluate_handle("el => el.closest('[role=rowheader]') || el.parentElement")
             el = row.as_element() if row else None
             rbox = el.bounding_box() if el else None
         except Exception:
             rbox = None
         if _box_ok(rbox):
             try:
-                _effect_guard.effect(page.mouse.move, rbox["x"] + rbox["width"] - 30, rbox["y"] + rbox["height"] / 2)
+                page.mouse.move(rbox["x"] + rbox["width"] - 30, rbox["y"] + rbox["height"] / 2)
             except Exception:
                 pass
             md._sleep_h(0.4)
@@ -895,7 +893,7 @@ def _press_marked(page, mark: str, *, dom_fallback: bool = False) -> str:
             if not md._press_allowed(page, x, y, ""):
                 return "refused"
             try:
-                done = _effect_guard.effect(handle.evaluate, "el => { if (!el.isConnected) return false; el.click(); return true; }")
+                done = handle.evaluate("el => { if (!el.isConnected) return false; el.click(); return true; }")
             except Exception:
                 done = False
             return "dom" if done else "absent"
@@ -1243,9 +1241,9 @@ def _wake_adset_row(page, tree: dict) -> dict:
         try:
             # Сначала в сторону, потом на строку: `mouseover` приходит при
             # входе курсора, а не при стоянии над ней.
-            _effect_guard.effect(page.mouse.move, pt["x0"], pt["y"] + 90)
-            _effect_guard.effect(page.mouse.move, pt["x0"], pt["y"], steps=4)
-            _effect_guard.effect(page.mouse.move, pt["x"], pt["y"], steps=4)
+            page.mouse.move(pt["x0"], pt["y"] + 90)
+            page.mouse.move(pt["x0"], pt["y"], steps=4)
+            page.mouse.move(pt["x"], pt["y"], steps=4)
         except Exception:
             hover["why"] = "mouse_error"
             break

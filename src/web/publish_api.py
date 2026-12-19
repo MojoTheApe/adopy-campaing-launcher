@@ -581,6 +581,7 @@ class ApiPublisher:
         self._session_profile_id = profile_id
         from src.fb_api import profile as _fb_profile
 
+        operational_auth.verify_entry(entry, account_label)
         if self._open_warm(account_label, profile_id):
             return
         if frozen_probe:
@@ -595,6 +596,7 @@ class ApiPublisher:
             if not getattr(self, "_mlx_batch", ""):
                 self._mlx_batch = f"publish-{uuid.uuid4().hex[:12]}"
             with _mlx.scope(account=account_label, batch=self._mlx_batch), _stop_log.cancel_scope(self.cancelled):
+                operational_auth.verify_entry(entry, account_label)
                 earlier = self._opened
                 self._opened = _open_profile(profile_id, (getattr(entry, "folder_id", "") or "").strip(),
                                              (getattr(entry, "multilogin_instance", "") or "A").strip() or "A")
@@ -650,11 +652,13 @@ class ApiPublisher:
             def authorize():
                 try:
                     operational_auth.verify_entry(entry, account_label)
-                    operational_auth.verify_recorded_account(self.act)
+                    operational_auth.verify_provider_account(self.act)
                 except operational_auth.Denied as exc:
                     raise GraphStop(str(exc)) from exc
 
             authorize()
+            if not self.dry_run:
+                operational_auth.verify_provider_account(str(getattr(graph, "write_act", "") or ""))
         self._client = GraphClient(
             graph, allow_writes=not self.dry_run,
             min_interval_s=_env_number(MIN_INTERVAL_ENV, 1.0, 0.5, 10.0),
@@ -708,6 +712,9 @@ class ApiPublisher:
         try:
             # ACL-2262: Check plan and Publish may bring up a closed profile (not earlier than the first campaign).
             with opening_closed_profile():
+                from src.web import operational_auth
+
+                operational_auth.verify_entry(self._entry, account_label)
                 managed = prepare_existing(reg, self._entry, account_label)
         except _warm.WarmError as exc:
             self._requeue_if_closed(exc)
@@ -718,6 +725,9 @@ class ApiPublisher:
         mode = "read" if dry else f"create:{act}"
 
         def make(tab):
+            from src.web import operational_auth
+
+            operational_auth.verify_entry(self._entry, account_label)
             return _make_graph(tab, act, writes=not dry)
 
         _release_frozen_tab_cooldown(account_label)
@@ -805,6 +815,9 @@ class ApiPublisher:
 
     # -- одна кампания
     def publish_draft(self, draft: Any) -> dict[str, Any]:
+        from src.web import operational_auth
+
+        operational_auth.verify_draft(draft)
         began = time.monotonic()
         name = str(getattr(draft, "name", "") or "")
         if self.stop is not None:
@@ -1121,7 +1134,13 @@ class ApiPublisher:
             _record("profile_closed_after_job", None, diag={"note": "kept"})
             return ""
         from src.fb_api import stop_log as _stop_log
+        from src.web import operational_auth, web_child
 
+        if web_child.is_web_child():
+            try:
+                operational_auth.verify_entry(self._entry, account_label)
+            except operational_auth.Denied:
+                return ""  # Do not close a reassigned profile using an older job grant.
         try:
             _stop_profile(self._entry, account_label)
         except Exception as exc:  # noqa: BLE001

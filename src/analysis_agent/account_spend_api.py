@@ -860,7 +860,7 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
         sess = _Session(client=client, act=act, account=account, profile_id=profile_id)
         try:
             operational_auth.verify_entry(entry, account)
-            operational_auth.verify_recorded_account(act)
+            operational_auth.verify_provider_account(act)
             yield sess
         finally:
             if client.stopped is not None:

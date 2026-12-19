@@ -1,5 +1,6 @@
 import asyncio
 import copy
+from pathlib import Path
 import threading
 import time
 from contextlib import nullcontext
@@ -9,7 +10,7 @@ import httpx
 import pytest
 
 from src.web import app as web, operational_auth as auth, publish_jobs as jobs, web_child
-from src.fb_ads_rpa.draft import CampaignDraft, RpaPublishResult
+from src.fb_ads_rpa.draft import CampaignDraft
 from src.analysis_agent import account_spend
 from tests.profile_lease_fakes import fake_profile
 
@@ -143,49 +144,52 @@ def test_explicit_projection_and_owner_key_isolation_preserve_existing_conflicts
 
 
 @pytest.fixture
-def synthetic_queue(monkeypatch, scoped):
+def synthetic_queue(monkeypatch, scoped, tmp_path):
     from src.web.profile_slots import ProfileSlots, SlotSettings
+    from src.web import publish_api
+    from src.fb_api import warm
+    from src.meta_campaign_agent.ad_account_map import AccountMapEntry
+    from tests.test_acl1761_api_create import ACT, FakeMeta, _draft
+    from config import paths
+
+    scoped["accounts"][0].update(canonical_id=ACT.removeprefix("act_"), ad_account_id=ACT)
+    amap = Path(paths.get_ad_account_map_path())
+    amap.write_text(amap.read_text(encoding="utf-8").replace("act_101", ACT), encoding="utf-8")
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")
     monkeypatch.setattr(jobs, "use_rpa_publish", lambda: True)
-    monkeypatch.setattr(jobs, "_fb_backend", lambda: "rpa")
+    monkeypatch.setattr(jobs, "_fb_backend", lambda: "api")
     monkeypatch.setattr(jobs, "keep_display_awake", lambda label: nullcontext())
     monkeypatch.setattr(jobs, "_watch_screen_lock", lambda job_id: nullcontext())
     monkeypatch.setattr(jobs, "profile_key_for", lambda label: fake_profile(label))
     monkeypatch.setattr(jobs, "_refuse_held_account", lambda label: None)
     monkeypatch.setattr(jobs, "_start_stuck_watch", lambda *args: None)
     monkeypatch.setattr(jobs, "_slots", ProfileSlots(memory=lambda: None, settings=lambda: SlotSettings(override=2), tick_s=0.01))
+    monkeypatch.setattr(warm, "job_wait", lambda *args: nullcontext())
     monkeypatch.setattr("src.web.builder_lifecycle.check_publication", lambda *args: None)
     monkeypatch.setattr(web, "_mlx_batch_refusal", lambda *args: None)
     monkeypatch.setattr("src.fb_ads_rpa.build_draft.slots_to_campaign_drafts", lambda *args, **kwargs: [SimpleNamespace(name="Synthetic draft")])
-    from src.fb_ads_rpa import rpa_publisher as rpa
-    from config import paths
-    monkeypatch.setattr(rpa, "get_ad_account_map_path", paths.get_ad_account_map_path)
-    sent, opened = [], []
-    class SyntheticProvider:
-        def open(self, entry, label):
-            opened.append((entry.ad_account_id, entry.profile_id, entry.folder_id, entry.multilogin_instance))
-            page = SimpleNamespace(drafts={}, account=entry.ad_account_id)
-            return SimpleNamespace(provider="synthetic", page=page, close=lambda **kwargs: None)
-        def close(self, *_args, **_kwargs):
-            pass
-    class SyntheticFlow:
-        def __init__(self, page):
-            self.page = page
-        def publish_campaign(self, draft, *, dry_run):
-            assert draft.ad_account_id == self.page.account and draft.status == "DRAFT"
-            self.page.drafts[draft.name] = {"account": draft.ad_account_id, "status": draft.status}
-            readback = self.page.drafts[draft.name]
-            assert readback == {"account": "act_101", "status": "DRAFT"}
-            sent.append((draft.account_label, readback["status"]))
-            return RpaPublishResult(draft.name, success=True)
-    monkeypatch.setattr(rpa, "get_browser_provider", lambda *_args: SyntheticProvider())
-    monkeypatch.setattr(rpa, "get_mlx_attach_only", lambda: True)
-    monkeypatch.setattr(rpa, "require_profile_lease", lambda *_args: None)
-    monkeypatch.setattr(rpa.RpaPublisher, "_flow", lambda _self, conn, _account: SyntheticFlow(conn.page))
-    monkeypatch.setattr(rpa.RpaPublisher, "build_drafts", lambda _self, *args, account_label, **kwargs:
-                        [CampaignDraft("Synthetic draft", "MX", account_label, ad_account_id="act_101")])
     monkeypatch.setattr("src.web.publish_preflight.meta_rules_errors", lambda *args, **kwargs: {})
-    # No real browser/MLX provider is ever constructed; queue and RPA publisher remain real.
-    return sent, opened
+    monkeypatch.setattr(publish_api, "_env_number", lambda *args: 0)
+    synthetic = FakeMeta()
+    synthetic.write_act = ACT
+    opened = []
+    entry = AccountMapEntry(ACT, folder_id="folder-test", profile_id=PROFILE, multilogin_instance="A")
+    monkeypatch.setattr(publish_api, "_resolve_entry", lambda *_: entry)
+    def build(_self, *args, account_label, **kwargs):
+        draft = _draft(tmp_path, ads=1)
+        draft.account_label = account_label
+        return [draft]
+    monkeypatch.setattr(publish_api.ApiPublisher, "build_drafts", build)
+    def open_synthetic(self, label):
+        self.account_label = label
+        self._entry = entry
+        self.act = ACT
+        auth.verify_entry(entry, label)
+        opened.append((entry.ad_account_id, entry.profile_id, entry.folder_id, entry.multilogin_instance))
+        self._finish_open(label, synthetic)
+    monkeypatch.setattr(publish_api.ApiPublisher, "open", open_synthetic)
+    monkeypatch.setattr(publish_api.ApiPublisher, "refresh_structure", lambda *_: None)
+    return synthetic, opened
 
 
 def form(request_id):
@@ -204,13 +208,15 @@ def finished(job_id):
 
 
 def test_real_builder_submit_queue_draft_and_reassignment_failure(scoped, synthetic_queue, monkeypatch):
-    sent, opened = synthetic_queue
+    meta, opened = synthetic_queue
     first = client_call("POST", "/publish-jobs", data=form("synthetic-before"))
     assert first.status_code == 200, first.text
     before = finished(first.json()["job_id"])
-    assert sent == [(ACCOUNT, "DRAFT")]
-    assert opened == [("act_101", PROFILE, "folder-test", "A")], before
-    assert before["results"][0]["campaign_name"] == "Synthetic draft"
+    assert any(path.endswith("/campaigns") and body.get("status") == "PAUSED" for path, body in meta.posts)
+    assert opened == [(meta.write_act, PROFILE, "folder-test", "A")], before
+    assert before["results"][0]["campaign_name"] == "MX Leads 1"
+    assert before["results"][0]["success"], before
+    posts_before = list(meta.posts)
     replay = client_call("POST", "/publish-jobs", data=form("synthetic-before"))
     assert replay.status_code == 200 and replay.json()["job_id"] == first.json()["job_id"]
     scoped["accounts"].append({**scoped["accounts"][0], "account_name": "SecondAccount", "canonical_id": "202",
@@ -234,8 +240,8 @@ def test_real_builder_submit_queue_draft_and_reassignment_failure(scoped, synthe
     finally:
         resume.set()
     result = finished(second.json()["job_id"])
-    assert sent == [(ACCOUNT, "DRAFT")]
-    assert opened == [("act_101", PROFILE, "folder-test", "A")]
+    assert meta.posts == posts_before
+    assert opened == [(meta.write_act, PROFILE, "folder-test", "A")]
     assert not result["results"]
     assert any("scope" in error or "assignment" in error for error in result["errors"])
     assert client_call("GET", "/publish-jobs/" + first.json()["job_id"]).status_code == 403
@@ -243,31 +249,11 @@ def test_real_builder_submit_queue_draft_and_reassignment_failure(scoped, synthe
     assert client_call("POST", "/publish-jobs/" + first.json()["job_id"] + "/close-profile").status_code == 403
 
 
-def test_actual_provider_entry_and_post_open_reauthorization_are_required(scoped, synthetic_queue, monkeypatch):
-    from src.fb_ads_rpa import rpa_publisher as rpa
-    from src.meta_campaign_agent.ad_account_map import AccountMapEntry
-    sent, opened = synthetic_queue
-    grant = auth.account(ACCOUNT)
-    draft = CampaignDraft("Synthetic draft", "MX", ACCOUNT, ad_account_id="act_101")
-    with auth.job_grant(grant):
-        publisher = rpa.RpaPublisher(dry_run=True, hand_off=True)
-        monkeypatch.setattr(publisher, "_resolve_entry", lambda _label: AccountMapEntry("act_999", folder_id="folder-test", profile_id=OTHER_PROFILE))
-        with pytest.raises(auth.Denied, match="actual provider"):
-            publisher.publish_draft(draft)
-    assert opened == [] and sent == []
-    with auth.job_grant(grant):
-        publisher = rpa.RpaPublisher(dry_run=True, hand_off=True)
-        actual_open = publisher._provider.open
-        def revoke_after_open(entry, label):
-            connection = actual_open(entry, label)
-            scoped["accounts"][0]["assignment_ref"] = "9" * 64
-            return connection
-        monkeypatch.setattr(publisher._provider, "open", revoke_after_open)
-        with pytest.raises(auth.Denied, match="changed"):
-            publisher.publish_draft(draft)
-        publisher.close()
-    assert opened == [("act_101", PROFILE, "folder-test", "A")]
-    assert sent == []
+def test_graph_web_rejects_rpa_before_job(scoped, synthetic_queue, monkeypatch):
+    meta, opened = synthetic_queue
+    monkeypatch.setattr(jobs, "_fb_backend", lambda: "rpa")
+    assert client_call("POST", "/publish-jobs", data=form("synthetic-rpa")).status_code == 403
+    assert not opened and not meta.posts
 
 
 def test_read_provider_checks_actual_binding_after_preparation(scoped, monkeypatch):
@@ -309,93 +295,32 @@ def test_scoped_builder_saved_documents_keep_old_data_but_hide_revoked_metadata(
     assert client_call("POST", "/api/builder-state", json={"name": "keep", "saved_at": 6, "data": stored["data"]}).status_code == 403
 
 
-def test_recorded_heavy_creative_revoked_during_chooser_wait(scoped, tmp_path):
-    from src.fb_ads_rpa import effect_guard, meta_dom
+def test_graph_provider_scope_revoked_after_open_before_write(scoped, synthetic_queue):
+    from src.web import publish_api
+    from src.fb_api import graph
+    from tests.test_acl1761_api_create import ACT
 
+    meta, opened = synthetic_queue
     grant = auth.account(ACCOUNT)
-    creative = tmp_path / "synthetic.jpg"
-    creative.write_bytes(b"synthetic-media")
-    writes = []
-    cleanup = []
-
-    class Session:
-        def on(self, _event, callback):
-            self.chooser = callback
-
-        def send(self, method, payload=None):
-            if method == "DOM.setFileInputFiles":
-                writes.append(payload)
-            if method == "Page.setInterceptFileChooserDialog" and not payload["enabled"]:
-                cleanup.append("disarmed")
-
-        def detach(self):
-            cleanup.append("detached")
-
-    session = Session()
-
-    def delayed_chooser(_milliseconds):
+    publisher = publish_api.ApiPublisher()
+    with auth.job_grant(grant):
+        publisher.open(ACCOUNT)
+        assert opened == [(ACT, PROFILE, "folder-test", "A")]
         scoped["accounts"][0]["assignment_ref"] = "7" * 64
-        session.chooser({"backendNodeId": 1})
-
-    page = SimpleNamespace(context=SimpleNamespace(new_cdp_session=lambda _target: session),
-                           main_frame=None, frames=[], wait_for_timeout=delayed_chooser)
-    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
-        with effect_guard.recorded_effects("act_101"):
-            meta_dom._upload_heavy_via_chooser_event(page, str(creative), {}, lambda: True)
-    assert writes == []
-    assert cleanup == ["disarmed", "detached"]
+        with pytest.raises(graph.GraphStop, match="assignment"):
+            publisher._client.post(f"/{ACT}/campaigns", {"status": "PAUSED"})
+        assert not meta.posts
+        with pytest.raises(graph.GraphStop):
+            publisher._client.post(f"/{ACT}/campaigns", {"status": "PAUSED"})
+        assert not meta.posts
 
 
-def test_recorded_additional_ad_retry_revoked_before_actual_click(scoped, monkeypatch):
-    from src.fb_ads_rpa import effect_guard, meta_dom
+def test_graph_actual_wrong_profile_binding_refuses_before_provider(scoped, monkeypatch):
+    from src.web import publish_api
+    from src.meta_campaign_agent.ad_account_map import AccountMapEntry
 
-    grant = auth.account(ACCOUNT)
-    attempts = []
-
-    def evaluate(_script):
-        attempts.append("create-ad")
-        return False
-
-    page = SimpleNamespace(evaluate=evaluate)
-    monkeypatch.setattr(meta_dom, "_sleep_h", lambda _seconds: scoped["accounts"][0].update(assignment_ref="8" * 64))
-    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
-        with effect_guard.recorded_effects("act_101"):
-            meta_dom._click_create_menu_item(page)
-    assert attempts == ["create-ad"]
-
-
-def test_recorded_authorized_creative_and_ad_dispatch(scoped, tmp_path):
-    from src.fb_ads_rpa import effect_guard, meta_dom
-
-    grant = auth.account(ACCOUNT)
-    creative = tmp_path / "synthetic.jpg"
-    creative.write_bytes(b"synthetic-media")
-    writes = []
-    handle = SimpleNamespace(set_input_files=lambda path, **_kwargs: writes.append(path))
-    page = SimpleNamespace(evaluate=lambda _script: writes.append("create-ad") or True)
-    with auth.job_grant(grant), effect_guard.recorded_effects("act_101"):
-        assert meta_dom._feed_mounted_file(page, handle, str(creative), 0.1, {})
-        assert meta_dom._click_create_menu_item(page)
-    assert writes == [str(creative), "create-ad"]
-
-
-def test_recorded_bounded_mutating_javascript_stops_after_late_revocation(scoped):
-    from src.fb_ads_rpa import effect_guard, meta_dom, simple_create
-
-    grant = auth.account(ACCOUNT)
-    dispatched = []
-    disposed = []
-
-    def dispatch(expression, **kwargs):
-        dispatched.append((expression, kwargs))
-        return SimpleNamespace(json_value=lambda: {"v": True}, dispose=lambda: disposed.append(True))
-
-    page = SimpleNamespace(wait_for_function=dispatch)
-    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
-        with effect_guard.recorded_effects("act_101"):
-            assert meta_dom._eval_bounded(page, simple_create._CARD_DOM_CLICK_JS, "synthetic") is True
-            scoped["accounts"][0]["assignment_ref"] = "9" * 64
-            meta_dom._eval_bounded(page, simple_create._CARD_DOM_CLICK_JS, "synthetic")
-    assert len(dispatched) == 1
-    assert simple_create._CARD_DOM_CLICK_JS in dispatched[0][0]
-    assert disposed == [True]
+    monkeypatch.setattr(publish_api, "_resolve_entry", lambda *_: AccountMapEntry(
+        "act_999", folder_id="folder-test", profile_id=OTHER_PROFILE, multilogin_instance="A"))
+    monkeypatch.setattr(publish_api, "_open_profile", lambda *_: pytest.fail("Unexpected provider open"))
+    with auth.job_grant(auth.account(ACCOUNT)), pytest.raises(auth.Denied, match="actual provider"):
+        publish_api.ApiPublisher(dry_run=True).open(ACCOUNT)

@@ -1,8 +1,6 @@
 """DOM helpers for Meta Ads Manager — label-based fills that survive UI refactors."""
 from __future__ import annotations
 
-from src.fb_ads_rpa import effect_guard as _effect_guard
-
 import contextlib
 import json
 import math
@@ -155,7 +153,6 @@ def _upload_heavy_via_chooser_event(
         if not arm(page, required=True):
             return False
         arm_frames()
-        _effect_guard.checkpoint()
         diag["heavy_clicked"] = bool(click())
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline and not caught:
@@ -166,7 +163,7 @@ def _upload_heavy_via_chooser_event(
         if not backend:
             diag["heavy_error"] = "событие Page.fileChooserOpened не пришло"
             return False
-        _effect_guard.effect(caught["session"].send, "DOM.setFileInputFiles", {"files": [path], "backendNodeId": backend})
+        caught["session"].send("DOM.setFileInputFiles", {"files": [path], "backendNodeId": backend})
         return True
     except Exception as exc:
         diag["heavy_error"] = f"setFileInputFiles: {type(exc).__name__}: {exc}"[:200]
@@ -434,7 +431,7 @@ def fill_input_near_label(
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script, [label_variants, value, exact]):
+            if root.evaluate(script, [label_variants, value, exact]):
                 return True
         except Exception:
             pass
@@ -534,7 +531,7 @@ def click_sidebar_tree_index(page: Page, index: int) -> bool:
     """
     for root in _roots(page):
         try:
-            bbox = _effect_guard.effect(root.evaluate, locate_script, index)
+            bbox = root.evaluate(locate_script, index)
         except Exception:
             bbox = None
         if not bbox:
@@ -597,7 +594,7 @@ def wizard_sidebar_selected_index(page: Page) -> int | None:
     """
     for root in _roots(page):
         try:
-            idx = _effect_guard.effect(root.evaluate, script)
+            idx = root.evaluate(script)
             if isinstance(idx, int) and 0 <= idx <= 4:
                 return idx
         except Exception:
@@ -611,7 +608,7 @@ def click_wizard_breadcrumb_index(page: Page, index: int) -> bool:
         try:
             nav_links = root.locator('[role="navigation"] a, [role="navigation"] [role="link"]')
             if nav_links.count() > index:
-                _effect_guard.effect(nav_links.nth(index).click, timeout=5000)
+                nav_links.nth(index).click(timeout=5000)
                 _sleep_h(0.5)
                 return True
         except Exception:
@@ -648,7 +645,7 @@ def click_wizard_breadcrumb_index(page: Page, index: int) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script, index):
+            if root.evaluate(script, index):
                 _sleep_h(0.5)
                 return True
         except Exception:
@@ -709,7 +706,7 @@ def click_wizard_sidebar_level(page: Page, level: int) -> bool:
             if count > level:
                 item = items.nth(level)
                 item.scroll_into_view_if_needed(timeout=5000)
-                _effect_guard.effect(item.click, timeout=5000)
+                item.click(timeout=5000)
                 _sleep_h(0.6)
                 return True
         except Exception:
@@ -747,7 +744,7 @@ def click_text_button(page: Page, texts: list[str]) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script, targets):
+            if root.evaluate(script, targets):
                 return True
         except Exception:
             pass
@@ -774,7 +771,7 @@ def main_panel_has_label(page: Page, label_variants: list[str]) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script, targets):
+            if root.evaluate(script, targets):
                 return True
         except Exception:
             pass
@@ -809,7 +806,7 @@ def read_input_near_label(page: Page, label_variants: list[str]) -> str:
     """
     for root in _roots(page):
         try:
-            val = _effect_guard.effect(root.evaluate, script, label_variants)
+            val = root.evaluate(script, label_variants)
             if isinstance(val, str):
                 return val.strip()
         except Exception:
@@ -866,7 +863,7 @@ def select_option_near_section(page: Page, section_labels: list[str], option_lab
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script, [section_labels, option_labels]):
+            if root.evaluate(script, [section_labels, option_labels]):
                 return True
         except Exception:
             pass
@@ -967,7 +964,7 @@ def _conversion_location_display_value(page: Page) -> str:
     """
     for root in _roots(page):
         try:
-            val = _effect_guard.effect(root.evaluate, script)
+            val = root.evaluate(script)
             if isinstance(val, str) and val.strip():
                 return val.strip()
         except Exception:
@@ -1041,7 +1038,7 @@ def is_website_conversion_selected(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 return True
         except Exception:
             pass
@@ -1070,7 +1067,7 @@ def _is_conversion_event_menu(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 return True
         except Exception:
             pass
@@ -1118,7 +1115,7 @@ def click_conversion_location_dropdown(page: Page) -> bool:
                                 box["y"] + box["height"] / 2,
                             )
                         else:
-                            _effect_guard.effect(btn.click, timeout=5000)
+                            btn.click(timeout=5000)
                         _sleep_h(0.8)
                         return True
                 except Exception:
@@ -1149,7 +1146,7 @@ def click_conversion_location_dropdown(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 _sleep_h(0.8)
                 return True
         except Exception:
@@ -1172,7 +1169,7 @@ def click_conversion_location_dropdown(page: Page) -> bool:
                     try:
                         ctrl = row.locator(sel).first  # FIRST, not last
                         if ctrl.count() and ctrl.is_visible():
-                            _effect_guard.effect(ctrl.click, timeout=5000)
+                            ctrl.click(timeout=5000)
                             _sleep_h(0.8)
                             # Verify we opened the right menu
                             if _is_conversion_event_menu(page):
@@ -1214,7 +1211,7 @@ def _pick_website_by_mouse_below_dropdown(page: Page) -> bool:
                 cx = box["x"] + min(box["width"] * 0.35, 180)
                 # Typical menu: row2 = Website only (below hybrid default)
                 for offset in (52, 92, 132):
-                    _effect_guard.effect(page.mouse.click, cx, box["y"] + box["height"] + offset)
+                    page.mouse.click(cx, box["y"] + box["height"] + offset)
                     _sleep_h(0.55)
                     if is_website_conversion_selected(page):
                         return True
@@ -1255,7 +1252,7 @@ def _pick_website_from_aria_controls(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 _sleep_h(0.6)
                 return True
         except Exception:
@@ -1311,7 +1308,7 @@ def _expand_conversion_location_single(page: Page) -> bool:
                                 box["y"] + box["height"] / 2,
                             )
                         else:
-                            _effect_guard.effect(el.click, timeout=5000, force=True)
+                            el.click(timeout=5000, force=True)
                         clicked = True
                         _sleep_h(0.5)
                         break
@@ -1334,7 +1331,7 @@ def _expand_conversion_location_single(page: Page) -> bool:
                             box["y"] + box["height"] / 2,
                         )
                     else:
-                        _effect_guard.effect(el.click, timeout=5000)
+                        el.click(timeout=5000)
                     clicked = True
                     _sleep_h(0.45)
                     break
@@ -1349,7 +1346,7 @@ def _expand_conversion_location_single(page: Page) -> bool:
                     el = root.get_by_text(heading, exact=True).first
                     el.wait_for(state="visible", timeout=1500)
                     el.scroll_into_view_if_needed(timeout=2000)
-                    _effect_guard.effect(el.click, timeout=5000, force=True)
+                    el.click(timeout=5000, force=True)
                     clicked = True
                     _sleep_h(0.45)
                     break
@@ -1385,7 +1382,7 @@ def _click_recorded_website_label(page: Page) -> bool:
 
     def _get_own_text(el) -> str:
         try:
-            return (_effect_guard.effect(el.evaluate,
+            return (el.evaluate(
                 """el => {
                   const own = Array.from(el.childNodes)
                     .filter(n => n.nodeType === 3)
@@ -1413,8 +1410,8 @@ def _click_recorded_website_label(page: Page) -> bool:
 
             # Strategy 1: Focus + Space (matches recording exactly)
             try:
-                _effect_guard.effect(el.focus, timeout=2000)
-                _effect_guard.effect(el.press, " ", timeout=2000)
+                el.focus(timeout=2000)
+                el.press(" ", timeout=2000)
                 _sleep_h(0.5)
                 if is_website_conversion_selected(page):
                     return True
@@ -1423,8 +1420,8 @@ def _click_recorded_website_label(page: Page) -> bool:
 
             # Strategy 2: Focus + Enter
             try:
-                _effect_guard.effect(el.focus, timeout=2000)
-                _effect_guard.effect(el.press, "Enter", timeout=2000)
+                el.focus(timeout=2000)
+                el.press("Enter", timeout=2000)
                 _sleep_h(0.5)
                 if is_website_conversion_selected(page):
                     return True
@@ -1449,14 +1446,14 @@ def _click_recorded_website_label(page: Page) -> bool:
             # Strategy 5: Parent container
             try:
                 parent = el.locator("xpath=../..")
-                _effect_guard.effect(parent.click, timeout=3000, force=True)
+                parent.click(timeout=3000, force=True)
                 _sleep_h(0.5)
                 if is_website_conversion_selected(page):
                     return True
             except Exception:
                 pass
 
-            _effect_guard.effect(el.click, timeout=4000, force=True)
+            el.click(timeout=4000, force=True)
             _sleep_h(0.45)
             if is_website_conversion_selected(page):
                 return True
@@ -1538,7 +1535,7 @@ def _wait_for_single_expanded(page: Page, timeout_s: float = 5.0) -> bool:
                 # exact text only — must not match "Website and instant forms"
                 el = root.get_by_text(label, exact=True).first
                 el.wait_for(state="visible", timeout=max(800, timeout_ms // 2))
-                own = (_effect_guard.effect(el.evaluate,
+                own = (el.evaluate(
                     """el => Array.from(el.childNodes)
                       .filter(n => n.nodeType === 3)
                       .map(n => n.textContent).join('')
@@ -1568,7 +1565,7 @@ def _is_website_option_visible(page: Page, timeout_ms: int = 600) -> bool:
                 el = root.get_by_text(label, exact=True).first
                 if not el.is_visible(timeout=timeout_ms):
                     continue
-                own = (_effect_guard.effect(el.evaluate,
+                own = (el.evaluate(
                     """el => Array.from(el.childNodes)
                       .filter(n => n.nodeType === 3)
                       .map(n => n.textContent).join('')
@@ -1638,7 +1635,7 @@ def _scroll_conversion_menu_to_single(page: Page) -> bool:
     ok = False
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 ok = True
                 _sleep_h(0.35)
         except Exception:
@@ -1657,8 +1654,8 @@ def _scroll_conversion_menu_to_single(page: Page) -> bool:
                 except Exception:
                     pass
             if box:
-                _effect_guard.effect(page.mouse.move, box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.7)
-                _effect_guard.effect(page.mouse.wheel, 0, 480)
+                page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.7)
+                page.mouse.wheel(0, 480)
                 _sleep_h(0.35)
                 ok = True
         except Exception:
@@ -1741,7 +1738,7 @@ def _find_website_option_bbox(page: Page) -> dict | None:
     """
     for root in _roots(page):
         try:
-            hit = _effect_guard.effect(root.evaluate, script)
+            hit = root.evaluate(script)
             if hit:
                 return hit
         except Exception:
@@ -1925,7 +1922,7 @@ def _upload_in_progress(page: Page) -> bool:
     """
     try:
         return bool(
-            _effect_guard.effect(page.evaluate,
+            page.evaluate(
                 """
                 () => [...document.querySelectorAll('*')]
                   .filter(e => e.offsetParent !== null && e.children.length === 0)
@@ -2023,7 +2020,7 @@ def _type_human(page: Page, text: str) -> None:
         # строка набирается быстрым путём, перенос — нажатием.
         for n, line in enumerate(text.replace("\r\n", "\n").split("\n")):
             if n:
-                _effect_guard.effect(page.keyboard.press, "Enter")
+                page.keyboard.press("Enter")
                 time.sleep(_human_jitter(0.03, 0.3))
             _type_human(page, line)
         return
@@ -2037,11 +2034,11 @@ def _type_human(page: Page, text: str) -> None:
         head, tail = text[:lead], text[lead:]
         for ch in head:
             if ch.isascii():
-                _effect_guard.effect(page.keyboard.type, ch, delay=random.uniform(25, 70))
+                page.keyboard.type(ch, delay=random.uniform(25, 70))
             else:
-                _effect_guard.effect(page.keyboard.insert_text, ch)
+                page.keyboard.insert_text(ch)
         time.sleep(_human_jitter(0.08, 0.4))
-        _effect_guard.effect(page.keyboard.insert_text, tail)
+        page.keyboard.insert_text(tail)
         return
     chunk = ""
     for ch in text:
@@ -2049,12 +2046,12 @@ def _type_human(page: Page, text: str) -> None:
             chunk += ch
             continue
         if chunk:
-            _effect_guard.effect(page.keyboard.type, chunk, delay=random.uniform(25, 70))
+            page.keyboard.type(chunk, delay=random.uniform(25, 70))
             chunk = ""
-        _effect_guard.effect(page.keyboard.insert_text, ch)
+        page.keyboard.insert_text(ch)
         time.sleep(_human_jitter(0.04, 0.5))
     if chunk:
-        _effect_guard.effect(page.keyboard.type, chunk, delay=random.uniform(25, 70))
+        page.keyboard.type(chunk, delay=random.uniform(25, 70))
 
 
 def _click_trusted(page: Page, selector_or_handle, *, timeout: float = 3000) -> bool:
@@ -2081,7 +2078,7 @@ def _click_trusted(page: Page, selector_or_handle, *, timeout: float = 3000) -> 
         if handle is None:
             return False
         try:
-            _effect_guard.effect(handle.evaluate, "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+            handle.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
         except Exception:
             pass
         _sleep_h(0.2)
@@ -2099,9 +2096,9 @@ def _click_trusted(page: Page, selector_or_handle, *, timeout: float = 3000) -> 
         # virtualised editor recycles nodes constantly, and "clicking" a
         # detached node used to report success with zero effect (run
         # 45b8ccb4, 2026-08-04). Refuse the stale case so callers re-query.
-        if not _effect_guard.effect(handle.evaluate, "el => el.isConnected"):
+        if not handle.evaluate("el => el.isConnected"):
             return False
-        _effect_guard.effect(handle.evaluate, "el => el.click()")
+        handle.evaluate("el => el.click()")
         return True
     except Exception:
         return False
@@ -2192,7 +2189,7 @@ def _mark_press_target(page: Page, handle) -> str:
 
     token = uuid.uuid4().hex[:12]
     try:
-        _effect_guard.effect(handle.evaluate, "(el, t) => el.setAttribute('data-acl-press-target', t)", token)
+        handle.evaluate("(el, t) => el.setAttribute('data-acl-press-target', t)", token)
     except Exception:
         return ""
     page._rpa_press_target = token  # type: ignore[attr-defined]
@@ -2212,7 +2209,7 @@ def _press_allowed(page: Page, x: float, y: float, token: str) -> bool:
     except Exception:
         strict = False
     try:
-        got = _effect_guard.effect(page.evaluate, _PRESS_GUARD_JS, [x, y, token or "", strict])
+        got = page.evaluate(_PRESS_GUARD_JS, [x, y, token or "", strict])
     except Exception:
         # Спросить не удалось. В новом редакторе (футер с Publish) не жмём
         # вслепую; в прежнем — как раньше.
@@ -2258,7 +2255,7 @@ def _cdp_mouse_click(page: Page, x: float, y: float) -> bool | None:
             session = _cdp_input_session(page)
 
             def _send(params, _session=session):
-                _effect_guard.effect(_session.send, "Input.dispatchMouseEvent", params)
+                _session.send("Input.dispatchMouseEvent", params)
                 sent["any"] = True
 
             # Approach along a curved path instead of teleporting to the
@@ -2308,13 +2305,13 @@ def _cdp_mouse_click(page: Page, x: float, y: float) -> bool | None:
                 continue
             break
     # Fallback: Playwright mouse API
-    _effect_guard.effect(page.mouse.move, x, y)
+    page.mouse.move(x, y)
     _sleep_h(0.06)
     if not _press_allowed(page, x, y, token):
         return False
-    _effect_guard.effect(page.mouse.down)
+    page.mouse.down()
     _sleep_h(0.07)
-    _effect_guard.effect(page.mouse.up)
+    page.mouse.up()
     return True
 
 
@@ -2331,7 +2328,7 @@ _HIT_CHANGED_JS = """([x, y]) => {
 
 def _hit_mark(page: Page, x: float, y: float) -> None:
     try:
-        _effect_guard.effect(page.evaluate, _HIT_MARK_JS, [x, y])
+        page.evaluate(_HIT_MARK_JS, [x, y])
     except Exception:
         pass
 
@@ -2339,7 +2336,7 @@ def _hit_mark(page: Page, x: float, y: float) -> None:
 def _hit_changed(page: Page, x: float, y: float) -> bool:
     """Точку клика накрыло что-то другое, пока курсор шёл к ней."""
     try:
-        return bool(_effect_guard.effect(page.evaluate, _HIT_CHANGED_JS, [x, y]))
+        return bool(page.evaluate(_HIT_CHANGED_JS, [x, y]))
     except Exception:
         return False
 
@@ -2369,7 +2366,7 @@ def _mouse_path(page: Page, x: float, y: float,
         sx, sy = float(start[0]), float(start[1])
     else:
         try:
-            last = _effect_guard.effect(page.evaluate, "() => window._rpa_last_mouse || null")
+            last = page.evaluate("() => window._rpa_last_mouse || null")
         except Exception:
             last = None
         if last and last.get("x", -1) >= 0 and not (last["x"] < _NAV_RAIL_X <= x):
@@ -2438,7 +2435,7 @@ def _scroll_website_option_into_view(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 _sleep_h(0.35)
                 return True
         except Exception:
@@ -2490,7 +2487,7 @@ def _turn_off_advantage_plus_leads(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 _sleep_h(0.7)
                 return True
         except Exception:
@@ -2511,7 +2508,7 @@ def _turn_off_advantage_plus_leads(page: Page) -> bool:
                     continue
                 checked = sw.get_attribute("aria-checked")
                 if checked == "true":
-                    _effect_guard.effect(sw.click, timeout=3000, force=True)
+                    sw.click(timeout=3000, force=True)
                     _sleep_h(0.7)
                     return True
         except Exception:
@@ -2553,7 +2550,7 @@ def _click_website_via_keyboard_focus(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 focused = True
                 break
         except Exception:
@@ -2563,7 +2560,7 @@ def _click_website_via_keyboard_focus(page: Page) -> bool:
     _sleep_h(0.2)
     for key in ("Space", "Enter"):
         try:
-            _effect_guard.effect(page.keyboard.press, key)
+            page.keyboard.press(key)
             _sleep_h(0.55)
             if is_website_conversion_selected(page):
                 return True
@@ -2617,7 +2614,7 @@ def _click_website_via_mouse(page: Page) -> bool:
         pass
     # 3) Playwright mouse.click convenience
     try:
-        _effect_guard.effect(page.mouse.click, float(bbox["radio_x"]), float(bbox["radio_y"]))
+        page.mouse.click(float(bbox["radio_x"]), float(bbox["radio_y"]))
         _sleep_h(0.55)
         if is_website_conversion_selected(page):
             return True
@@ -2637,7 +2634,7 @@ def _click_website_via_force_locator(page: Page) -> bool:
                     rf"^{re.escape(label)}$", re.I
                 ))
                 if radio.count() > 0 and radio.first.is_visible():
-                    _effect_guard.effect(radio.first.click, timeout=4000, force=True)
+                    radio.first.click(timeout=4000, force=True)
                     _sleep_h(0.45)
                     if is_website_conversion_selected(page):
                         return True
@@ -2648,12 +2645,12 @@ def _click_website_via_force_locator(page: Page) -> bool:
                     try:
                         if not el.is_visible():
                             continue
-                        own_text = (_effect_guard.effect(el.evaluate,
+                        own_text = (el.evaluate(
                             "el => el.textContent || el.getAttribute('aria-label') || ''"
                         ) or "").lower().strip()
                         if any(x in own_text for x in EXCLUDE_WORDS):
                             continue
-                        _effect_guard.effect(el.click, timeout=4000, force=True)
+                        el.click(timeout=4000, force=True)
                         _sleep_h(0.45)
                         if is_website_conversion_selected(page):
                             return True
@@ -2669,7 +2666,7 @@ def _click_website_via_keyboard(page: Page) -> bool:
     # Focus is usually already in the menu after opening / expanding Single.
     for _ in range(14):
         try:
-            _effect_guard.effect(page.keyboard.press, "ArrowDown")
+            page.keyboard.press("ArrowDown")
             _sleep_h(0.12)
         except Exception:
             break
@@ -2678,7 +2675,7 @@ def _click_website_via_keyboard(page: Page) -> bool:
             return True
         # Detect focused option text when possible
         try:
-            focused = _effect_guard.effect(page.evaluate, """() => {
+            focused = page.evaluate("""() => {
               const el = document.activeElement;
               if (!el) return '';
               return (el.getAttribute('aria-label') || el.textContent || '')
@@ -2689,11 +2686,11 @@ def _click_website_via_keyboard(page: Page) -> bool:
                 and "instant" not in focused
                 and "calls" not in focused
             ):
-                _effect_guard.effect(page.keyboard.press, "Enter")
+                page.keyboard.press("Enter")
                 _sleep_h(0.45)
                 if is_website_conversion_selected(page):
                     return True
-                _effect_guard.effect(page.keyboard.press, "Space")
+                page.keyboard.press("Space")
                 _sleep_h(0.45)
                 if is_website_conversion_selected(page):
                     return True
@@ -2713,7 +2710,7 @@ def _click_website_via_keyboard(page: Page) -> bool:
     # if it's not Website, back out with Escape instead of blindly
     # committing to whatever is focused.
     try:
-        focused = _effect_guard.effect(page.evaluate, """() => {
+        focused = page.evaluate("""() => {
           const el = document.activeElement;
           if (!el) return '';
           return (el.getAttribute('aria-label') || el.textContent || '')
@@ -2726,7 +2723,7 @@ def _click_website_via_keyboard(page: Page) -> bool:
     )
     if is_website_text:
         try:
-            _effect_guard.effect(page.keyboard.press, "Enter")
+            page.keyboard.press("Enter")
             _sleep_h(0.45)
         except Exception:
             pass
@@ -2787,7 +2784,7 @@ def _click_website_via_js_row(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 _sleep_h(0.55)
                 if is_website_conversion_selected(page):
                     return True
@@ -2888,7 +2885,7 @@ def _conversion_trigger_state(page: Page, action: str = "") -> dict:
     absent: dict | None = None
     for root in _roots(page):
         try:
-            got = _effect_guard.effect(root.evaluate, _CONVERSION_TRIGGER_JS, action)
+            got = root.evaluate(_CONVERSION_TRIGGER_JS, action)
         except Exception:
             continue
         if not isinstance(got, dict):
@@ -2983,7 +2980,7 @@ def _adset_name_value(page: Page) -> str | None:
     """Текущее имя ad set'а в поле (None — поля не видно)."""
     for root in _roots(page):
         try:
-            got = _effect_guard.effect(root.evaluate, _ADSET_NAME_JS)
+            got = root.evaluate(_ADSET_NAME_JS)
         except Exception:
             continue
         if got is not None:
@@ -3002,7 +2999,7 @@ def _release_name_focus(page: Page) -> bool:
             return True
         for root in _roots(page):
             try:
-                if _effect_guard.effect(root.evaluate, _BLUR_NAME_JS):
+                if root.evaluate(_BLUR_NAME_JS):
                     break
             except Exception:
                 continue
@@ -3023,7 +3020,7 @@ def _conversion_location_menu_open(page: Page) -> bool:
     """Открыто ли сейчас меню Conversion location (без ожиданий)."""
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, _CONVERSION_MENU_OPEN_JS):
+            if root.evaluate(_CONVERSION_MENU_OPEN_JS):
                 return True
         except Exception:
             continue
@@ -3281,7 +3278,7 @@ def conversion_menu_is_open(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 return True
         except Exception:
             pass
@@ -4049,9 +4046,8 @@ def _eval_bounded(page: Page, js: str, arg=None, timeout_s: float = LIVENESS_PRO
     результата (`json_value`) сразу после ответа страницы.
     """
     try:
-        handle = _effect_guard.effect(page.wait_for_function,
-                                      f"(arg) => ({{ v: ({js})(arg) }})", arg=arg,
-                                      timeout=int(timeout_s * 1000))
+        handle = page.wait_for_function(f"(arg) => ({{ v: ({js})(arg) }})", arg=arg,
+                                        timeout=int(timeout_s * 1000))
     except Exception:
         # ACL-1641: вкладка не ответила — срок шага мог выйти за время ожидания;
         # без проверки цикл из таких вызовов тянул шаг бесконечно.
@@ -4255,7 +4251,7 @@ def _reload_awake(page: Page, where: str) -> bool:
     note = "unresponsive"
     ok = False
     try:
-        _effect_guard.effect(page.reload, timeout=60000, wait_until="domcontentloaded")
+        page.reload(timeout=60000, wait_until="domcontentloaded")
         ok = True
     except Exception as exc:
         note += f" ({str(exc)[:60]})"
@@ -4360,7 +4356,7 @@ def recover_stuck_page(page: Page, where: str, *, editor: bool, force: bool = Fa
     except Exception as exc:
         woke = {"error": str(exc)[:80]}
     try:
-        _effect_guard.effect(page.reload, timeout=60000, wait_until="domcontentloaded")
+        page.reload(timeout=60000, wait_until="domcontentloaded")
         _sleep_h(4.0, 0.2)
         try:
             from src.fb_ads_rpa.browser import _disable_background_throttling
@@ -4375,7 +4371,7 @@ def recover_stuck_page(page: Page, where: str, *, editor: bool, force: bool = Fa
         reason += f" ({str(exc)[:60]})"
         ok = False
         try:
-            _effect_guard.effect(page.evaluate, "() => { location.reload(); }")
+            page.evaluate("() => { location.reload(); }")
             _sleep_h(6.0, 0.2)
             page.wait_for_selector("[role=button]", timeout=30000)
             ok = not _chrome_error_page(page)
@@ -4410,7 +4406,7 @@ def _dismiss_name_suggestions(page: Page) -> bool:
     """
     for _ in range(4):
         try:
-            box = _effect_guard.effect(page.evaluate, _NAME_SUGGESTIONS_JS)
+            box = page.evaluate(_NAME_SUGGESTIONS_JS)
         except Exception:
             return True
         if not box:
@@ -4422,7 +4418,7 @@ def _dismiss_name_suggestions(page: Page) -> bool:
         _sleep_h(0.6)
     ok = False
     try:
-        ok = not _effect_guard.effect(page.evaluate, _NAME_SUGGESTIONS_JS)
+        ok = not page.evaluate(_NAME_SUGGESTIONS_JS)
     except Exception:
         ok = True
     _telemetry.record("name_suggestions", ok, note="dismissed" if ok else "still_open")
@@ -4515,7 +4511,7 @@ def _report_other_review_errors(page: Page) -> list[str]:
     found: list[str] = []
     for root in _roots(page):
         try:
-            found.extend(_effect_guard.effect(root.evaluate, _REVIEW_ERRORS_JS) or [])
+            found.extend(root.evaluate(_REVIEW_ERRORS_JS) or [])
         except Exception:
             continue
     others = [t for t in found if not _LEAD_FORM_ERROR_RE.search(t)]
@@ -4607,7 +4603,7 @@ def _account_blocked_text(page: Page) -> str | None:
     """
     for root in _roots(page):
         try:
-            texts = _effect_guard.effect(root.evaluate, _ACCOUNT_BLOCKED_JS) or []
+            texts = root.evaluate(_ACCOUNT_BLOCKED_JS) or []
         except Exception:
             continue
         for t in texts:
@@ -4671,12 +4667,12 @@ def _pick_further_limit_radio(page: Page) -> bool:
                 re.compile(r"further limit the reach of your ads", re.I)
             ).first
             option.scroll_into_view_if_needed(timeout=3000)
-            _effect_guard.effect(option.click, timeout=4000)
+            option.click(timeout=4000)
             return True
         except Exception as exc:
             error = f"{type(exc).__name__}: {str(exc).splitlines()[0][:160] if str(exc) else ''}"
         try:
-            checked = bool(_effect_guard.effect(dialog.evaluate, _FURTHER_LIMIT_CHECKED_JS))
+            checked = bool(dialog.evaluate(_FURTHER_LIMIT_CHECKED_JS))
         except Exception:
             checked = False
         _telemetry.record("pick_further_limit_radio", True if checked else None,
@@ -4834,7 +4830,7 @@ def _open_audience_card(page: Page) -> str:
 def _further_limit_row(page: Page) -> dict:
     """Найти, прокрутить в центр и перемерить строку Further limit."""
     try:
-        row = _effect_guard.effect(page.evaluate, _FURTHER_LIMIT_ROW_JS)
+        row = page.evaluate(_FURTHER_LIMIT_ROW_JS)
     except Exception as exc:
         return {"found": 0, "error": str(exc)[:120]}
     return row if isinstance(row, dict) else {"found": 0}
@@ -4846,13 +4842,13 @@ def _wheel_editor_column(page: Page, dy: int = 400) -> None:
     редактор не двигается (ACL-1332, f2272afec9fb). Сначала мышь — в колонку
     редактора, как в `_wheel_to_placements_card`."""
     try:
-        vw = _effect_guard.effect(page.evaluate, "() => [window.innerWidth, window.innerHeight]")
+        vw = page.evaluate("() => [window.innerWidth, window.innerHeight]")
         x, y = int(vw[0] * 0.45), int(vw[1] * 0.5)
     except Exception:
         x, y = 700, 450
     try:
-        _effect_guard.effect(page.mouse.move, x, y)
-        _effect_guard.effect(page.mouse.wheel, 0, dy)
+        page.mouse.move(x, y)
+        page.mouse.wheel(0, dy)
     except Exception:
         pass
 
@@ -4933,7 +4929,7 @@ def _open_further_limit(page: Page) -> bool:
                     if _further_limit_opened(page, FURTHER_LIMIT_OPEN_WAIT_S):
                         return _opened("cdp")
                 try:
-                    clicked = bool(_effect_guard.effect(page.evaluate,
+                    clicked = bool(page.evaluate(
                         "() => { const e = document.querySelector('[data-acl-further-limit]');"
                         " if (!e) return false; e.click(); return true; }"))
                 except Exception:
@@ -4950,7 +4946,7 @@ def _open_further_limit(page: Page) -> bool:
         try:
             el = page.get_by_text(re.compile(r"further limit the reach of your ads", re.I)).first
             el.scroll_into_view_if_needed(timeout=FURTHER_LIMIT_TEXT_TIMEOUT_MS)
-            _effect_guard.effect(el.click, timeout=FURTHER_LIMIT_TEXT_TIMEOUT_MS)
+            el.click(timeout=FURTHER_LIMIT_TEXT_TIMEOUT_MS)
             if _further_limit_opened(page, FURTHER_LIMIT_OPEN_WAIT_S):
                 return _opened("text")
         except Exception as exc:
@@ -4981,7 +4977,7 @@ def _page_gone(page: Page, exc: BaseException) -> bool:
     except Exception:
         return True
     try:
-        _effect_guard.effect(page.evaluate, "1")
+        page.evaluate("1")
     except Exception as probe:
         low = str(probe).lower()
         return "closed" in low or "target" in low
@@ -5042,7 +5038,7 @@ def _back_to_list(page: Page, list_url: str) -> None:
     """Нажатие увело со списка кампаний — вернуться на него."""
     try:
         if list_url and page.url.split("?", 1)[0] != list_url.split("?", 1)[0]:
-            _effect_guard.effect(page.goto, list_url, wait_until="domcontentloaded",
+            page.goto(list_url, wait_until="domcontentloaded",
                       timeout=int(max(1.0, min(60.0, _open_left())) * 1000))
             _sleep_h(3.0, 0.2)
     except Exception:
@@ -5057,7 +5053,7 @@ def _open_list_again(page: Page, list_url: str, deadline: float) -> None:
     """
     left_ms = lambda: max(int((deadline - time.time()) * 1000), 1000)  # noqa: E731
     try:
-        _effect_guard.effect(page.goto, list_url, wait_until="domcontentloaded", timeout=min(30000, left_ms()))
+        page.goto(list_url, wait_until="domcontentloaded", timeout=min(30000, left_ms()))
         _trouble.note_nav_ok(page)
     except Exception as exc:
         # ACL-1320: ошибка сети профиля — в его память; редирект на вход
@@ -5364,7 +5360,6 @@ def _under_flow_budget(flow):
     return run
 
 
-@_effect_guard.guard_recorded_flow
 @_under_flow_budget
 def run_recorded_campaign_flow(
     page: Page,
@@ -5421,9 +5416,6 @@ def run_recorded_campaign_flow(
     (matches the vocabulary already used in RecipeRunResult step ids).
     """
 
-    from src.web import operational_auth
-    _effect_guard.checkpoint()
-
     def _wait_loading() -> None:
         # Meta shows a transient full-page loading overlay, seemingly on a
         # periodic list refresh as well as after transitions (list -> Create
@@ -5473,7 +5465,6 @@ def run_recorded_campaign_flow(
         # ACL-1573: шаг под сторожем чужих окон — окна реестра закрываются до
         # нажатия, а отказ даёт один запасной ход (закрыть окно над шагом и
         # нажать ещё раз, `foreign_windows.guarded`).
-        _effect_guard.checkpoint()
         if _tab_gone(page):
             return False
         return _windows.guarded(page, where, lambda: _click_tries(loc, where=where, attempts=attempts),
@@ -5501,19 +5492,15 @@ def run_recorded_campaign_flow(
             watch.check()
             _wait_loading()
             watch.check()
-            _effect_guard.checkpoint()
             try:
                 loc.wait_for(state="visible", timeout=int(max(0.5, min(8.0, _open_left())) * 1000))
                 loc.scroll_into_view_if_needed(timeout=3000)
                 box = loc.bounding_box(timeout=3000)
-                _effect_guard.checkpoint()
                 if box and box.get("width", 0) > 0:
                     _cdp_mouse_click(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                 else:
-                    _effect_guard.effect(loc.click, timeout=4000)
+                    loc.click(timeout=4000)
                 return True
-            except operational_auth.Denied:
-                raise
             except Exception:
                 _sleep_h(0.6)
         return False
@@ -5548,13 +5535,9 @@ def run_recorded_campaign_flow(
             info["tries"] += 1
             try:
                 loc.wait_for(state="visible", timeout=8000)
-                _effect_guard.checkpoint()
-                _effect_guard.effect(loc.click, timeout=3000)
-                _effect_guard.checkpoint()
-                _effect_guard.effect(loc.fill, value, timeout=4000)
+                loc.click(timeout=3000)
+                loc.fill(value, timeout=4000)
                 return True
-            except operational_auth.Denied:
-                raise
             except Exception as exc:
                 info["error"] = _fill_error_kind(exc)
                 _sleep_h(0.6)
@@ -5848,7 +5831,7 @@ def run_recorded_campaign_flow(
         manual = page.get_by_text("Manual campaign setup", exact=False)
         if _visible_now(manual):
             try:
-                _effect_guard.effect(manual.first.click, timeout=3000)
+                manual.first.click(timeout=3000)
                 _shot("after_manual")
             except Exception:
                 pass
@@ -5856,7 +5839,7 @@ def run_recorded_campaign_flow(
         leads_heading = page.get_by_role("heading", name="Leads")
         if _visible_now(leads_heading):
             try:
-                _effect_guard.effect(leads_heading.first.click, timeout=5000)
+                leads_heading.first.click(timeout=5000)
             except Exception:
                 pass
         # ACL-1313: окна нет — одно ограниченное ожидание, а не пять заходов
@@ -5968,7 +5951,7 @@ def run_recorded_campaign_flow(
         wait_editor_saved(page)
 
     try:
-        _effect_guard.effect(page.get_by_role("textbox", name="Budget").click, timeout=3000)
+        page.get_by_role("textbox", name="Budget").click(timeout=3000)
     except Exception:
         pass
     budget_ok = _fill(page.get_by_role("spinbutton", name="Budget"), budget, where="budget")
@@ -6053,7 +6036,7 @@ def run_recorded_campaign_flow(
     # documented to close the whole wizard, not just a popover. Click a
     # neutral heading instead to move focus off the field.
     try:
-        _effect_guard.effect(page.get_by_text("Ad set name", exact=True).first.click, timeout=2000)
+        page.get_by_text("Ad set name", exact=True).first.click(timeout=2000)
     except Exception:
         pass
     # 20.09 07:53: клика по заголовку не хватило — список остался висеть и
@@ -6193,7 +6176,7 @@ def run_recorded_campaign_flow(
             try:
                 btn = root.get_by_role("button", name=re.compile(r"^continue$", re.I)).first
                 if btn.is_visible(timeout=1500):
-                    _effect_guard.effect(btn.click, timeout=4000)
+                    btn.click(timeout=4000)
                     continued = True
                     break
             except Exception:
@@ -6285,7 +6268,7 @@ def run_recorded_campaign_flow(
         _close_open_listboxes(page, "before_audience_location")
         _shot("before_audience_location")
         try:
-            all_placeholders = _effect_guard.effect(page.evaluate,
+            all_placeholders = page.evaluate(
                 "() => Array.from(document.querySelectorAll('input[placeholder]'))"
                 ".filter(el => el.offsetParent !== null)"
                 ".map(el => el.placeholder)"
@@ -6359,7 +6342,7 @@ def run_recorded_campaign_flow(
                         # держал все пять интересов, а чтение видит пустую
                         # группу. Замеряем, что именно видно живьём.
                         try:
-                            probe = _effect_guard.effect(page.evaluate, _TARGETING_PROBE_JS) or {}
+                            probe = page.evaluate(_TARGETING_PROBE_JS) or {}
                         except Exception as exc:
                             probe = {"error": str(exc)[:80]}
                         try:
@@ -6610,7 +6593,6 @@ def run_recorded_campaign_flow(
         creative_uploaded = False
         if reached_ad_level:
             try:
-                _effect_guard.checkpoint()
                 if not upload_ad_creative_with_retry(page, creative_type, creative_path, edit_url=ad_edit_url):
                     # След попытки уходит в телеметрию вместе с отказом.
                     # Раньше здесь было пусто, и «не загрузился» ничем не
@@ -6757,7 +6739,6 @@ def run_recorded_campaign_flow(
                         return "account_blocked"
                     if simple:
                         simple_extra_tried = True
-                        _effect_guard.checkpoint()
                         made = _simple.create_next_ad(page, tag=tag, known_names=known_names)
                         if not made.get("ok"):
                             why = made.get("why") or "unknown"
@@ -6791,7 +6772,6 @@ def run_recorded_campaign_flow(
                         retried = False
                         block = ""
                         try:
-                            _effect_guard.checkpoint()
                             created = create_additional_ad(page, adset_name)
                             block = last_create_block()  # read once: label of the refusal
                             if not created and recover_stuck_page(page, f"{tag}_create", editor=True):
@@ -6899,7 +6879,6 @@ def run_recorded_campaign_flow(
                         try:
                             # ACL-1353: в новом редакторе ни возврата по адресу, ни
                             # перезагрузки — адрес держит объявление 1.
-                            _effect_guard.checkpoint()
                             if not upload_ad_creative_with_retry(
                                 page, extra.get("creative_type") or "", extra_creative_path,
                                 **({"edit_url": "", "reload": False} if simple else {"edit_url": page.url})
@@ -7407,7 +7386,7 @@ def _set_placement_subitems(page: Page, items: list[tuple[str, bool]]) -> list[d
     if not items:
         return []
     try:
-        res = _effect_guard.effect(page.evaluate,
+        res = page.evaluate(
             PLACEMENTS_SUBITEMS_BATCH_JS,
             [[[label, bool(want)] for label, want in items], PLACEMENTS_SUBITEM_PAUSE_MS],
         )
@@ -7640,7 +7619,7 @@ _PLACEMENTS_CARD_STATE_JS = r"""() => {""" + _PLACEMENTS_HEADING_JS + r"""
 def _placements_card_pressed(page: Page, wait_s: float) -> bool:
     for _ in range(max(1, int(wait_s / 0.25))):
         try:
-            if _effect_guard.effect(page.evaluate,
+            if page.evaluate(
                 "() => { const b = document.querySelector('[data-rpa-placements-card-button]');"
                 " return !!b && b.getAttribute('aria-pressed') === 'true'; }"
             ):
@@ -7666,7 +7645,7 @@ def _open_collapsed_placements_card(page: Page) -> str:
     нажатием в заголовок, ни DOM-кликом по её кнопке.
     """
     try:
-        state = _effect_guard.effect(page.evaluate, _PLACEMENTS_CARD_STATE_JS) or {}
+        state = page.evaluate(_PLACEMENTS_CARD_STATE_JS) or {}
     except Exception:
         return "absent"
     if not state.get("found"):
@@ -7683,7 +7662,7 @@ def _open_collapsed_placements_card(page: Page) -> str:
             how = "cdp"
     if not how:
         try:
-            _effect_guard.effect(page.evaluate,
+            page.evaluate(
                 "() => { const b = document.querySelector('[data-rpa-placements-card-button]');"
                 " if (b) b.click(); }")
         except Exception:
@@ -7697,7 +7676,7 @@ def _open_collapsed_placements_card(page: Page) -> str:
         t0 = time.monotonic()
         while time.monotonic() - t0 < _PLACEMENTS_CARD_LOAD_WAIT_S:
             try:
-                busy = _effect_guard.effect(page.evaluate,
+                busy = page.evaluate(
                     """() => { const sec = document.querySelector(
                         '[data-surface$="adset_placement_static_pgd_section"]');
                       return !!sec && [...sec.querySelectorAll('[role=progressbar]')].some(p =>
@@ -7719,7 +7698,7 @@ def _tag_placements_section(page: Page) -> dict:
     `loading` — тело карточки пока только индикатор загрузки.
     """
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             "() => {"
             + _PLACEMENTS_HEADING_JS
             + _PLACEMENTS_SECTION_JS
@@ -7759,7 +7738,7 @@ def _wait_placements_section_loaded(page: Page) -> dict:
     while True:
         polls += 1
         try:
-            loading = bool(_effect_guard.effect(page.evaluate, probe))
+            loading = bool(page.evaluate(probe))
         except Exception:
             loading = True
         if not loading or time.monotonic() - t0 >= _PLACEMENTS_CARD_LOAD_WAIT_S:
@@ -7779,7 +7758,7 @@ def _placements_summary(page: Page) -> dict | None:
     КАКИЕ площадки включены, и успехом шага сводка не считается (ревью #449).
     """
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             r"""() => {
               const root = document.querySelector('[data-rpa-placements-marker]');
               if (!root) return null;
@@ -7819,20 +7798,20 @@ def _wheel_to_placements_card(page: Page, max_ticks: int = 40) -> int:
       return r.height > 0 && r.y >= window.innerHeight * 0.6 ? 'below' : (r.height > 0 ? 'above' : 'unlaid');
     }"""
     try:
-        vw = _effect_guard.effect(page.evaluate, "() => [window.innerWidth, window.innerHeight]")
+        vw = page.evaluate("() => [window.innerWidth, window.innerHeight]")
         x, y = int(vw[0] * 0.45), int(vw[1] * 0.5)
     except Exception:
         x, y = 700, 450
     for i in range(max_ticks):
         try:
-            state = _effect_guard.effect(page.evaluate, probe)
+            state = page.evaluate(probe)
         except Exception:
             return -1
         if state == "on_screen":
             return i
         try:
-            _effect_guard.effect(page.mouse.move, x, y)
-            _effect_guard.effect(page.mouse.wheel, 0, -350 if state == "above" else 450)
+            page.mouse.move(x, y)
+            page.mouse.wheel(0, -350 if state == "above" else 450)
         except Exception:
             return -1
         _sleep_h(0.4)
@@ -7847,7 +7826,7 @@ def _placements_exclusion_notice_shown(page: Page) -> bool:
     категорий на карточке больше нет.
     """
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             """() => { const root = document.querySelector('[data-rpa-placements-marker]') || document.body;
                 return /will no longer be available for your ad sets/i.test(
                   (root.textContent || '').replace(/\\s+/g, ' ')); }"""
@@ -7865,7 +7844,7 @@ def _placements_exclusion_removed(page: Page) -> bool:
     Excluded placements: …». Зовётся лишь тогда, когда категорий не видно.
     """
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             """() => {
               const t = (document.body.textContent || '').replace(/\\s+/g, ' ');
               return /Excluding placements or platforms will no longer be available/i.test(t)
@@ -7927,7 +7906,7 @@ def _account_exclusion_boxes(page: Page) -> dict:
     }
     """
     try:
-        return _effect_guard.effect(page.evaluate, js, [_ACCOUNT_CONTROLS_DIALOG, list(_ACCOUNT_EXCLUDED_PLACEMENTS)]) or {}
+        return page.evaluate(js, [_ACCOUNT_CONTROLS_DIALOG, list(_ACCOUNT_EXCLUDED_PLACEMENTS)]) or {}
     except Exception:
         return {}
 
@@ -7935,7 +7914,7 @@ def _account_exclusion_boxes(page: Page) -> dict:
 def _excluded_placements_summary(page: Page) -> str | None:
     """Текст «Excluded placements: …» на карточке, без префикса."""
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             r"""() => {
               const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
               // «Excluded placements:» — отдельный жирный узел, список идёт
@@ -8075,7 +8054,7 @@ def ensure_account_placement_exclusions(page: Page, report: dict | None = None) 
     switch = dialog.get_by_label(_ACCOUNT_CONTROLS_SWITCH)
     try:
         if not switch.first.is_checked():
-            _effect_guard.effect(switch.first.click, force=True, timeout=3000)
+            switch.first.click(force=True, timeout=3000)
             _sleep_h(1.5)
     except Exception as exc:
         return _record(False, "switch_not_clickable", error=type(exc).__name__)
@@ -8087,7 +8066,7 @@ def ensure_account_placement_exclusions(page: Page, report: dict | None = None) 
     for name, checked in before.items():
         if checked:
             try:
-                _effect_guard.effect(page.locator(f'[data-rpa-exclude="{name}"]').first.click, force=True, timeout=3000)
+                page.locator(f'[data-rpa-exclude="{name}"]').first.click(force=True, timeout=3000)
                 changed.append(name)
                 _sleep_h(0.5)
             except Exception:
@@ -8104,7 +8083,7 @@ def ensure_account_placement_exclusions(page: Page, report: dict | None = None) 
 
     # 4. Review changes → подтверждение.
     try:
-        _effect_guard.effect(dialog.get_by_role("button", name=re.compile(r"^Review changes$", re.I)).first.click, timeout=5000)
+        dialog.get_by_role("button", name=re.compile(r"^Review changes$", re.I)).first.click(timeout=5000)
     except Exception as exc:
         _cancel_account_controls(page)
         return _record(False, "review_not_clickable", error=type(exc).__name__, changed=changed)
@@ -8120,7 +8099,7 @@ def ensure_account_placement_exclusions(page: Page, report: dict | None = None) 
         btn = page.locator("[role=dialog]").get_by_role("button", name=re.compile(rf"^{label}$", re.I))
         try:
             if btn.count() and btn.last.is_visible():
-                _effect_guard.effect(btn.last.click, timeout=5000)
+                btn.last.click(timeout=5000)
                 confirmed = label
                 break
         except Exception:
@@ -8178,7 +8157,7 @@ def _scroll_and_mark(page: Page, finder_js: str, mark: str) -> dict | None:
         " return {expanded: el.getAttribute('aria-expanded'), w: Math.round(r.width), h: Math.round(r.height)}; }"
     )
     try:
-        state = _effect_guard.effect(page.evaluate, js, mark)
+        state = page.evaluate(js, mark)
     except Exception as exc:
         return {"read_error": f"{type(exc).__name__}: {exc}"[:120]}
     _sleep_h(0.6)
@@ -8189,12 +8168,12 @@ def _click_marked(page: Page, mark: str) -> str:
     """Клик по помеченному узлу: честный, иначе DOM. Возвращает способ или ""."""
     loc = page.locator(f'[data-rpa-mark="{mark}"]').first
     try:
-        _effect_guard.effect(loc.click, timeout=4000)
+        loc.click(timeout=4000)
         return "trusted"
     except Exception:
         pass
     try:
-        if _effect_guard.effect(page.evaluate,
+        if page.evaluate(
             "(mark) => { const el = document.querySelector(`[data-rpa-mark=\"${mark}\"]`);"
             " if (!el) return false; el.click(); return true; }",
             mark,
@@ -8226,7 +8205,7 @@ def _close_account_controls_toast(page: Page) -> bool:
     """
     for _ in range(3):
         try:
-            state = _effect_guard.effect(page.evaluate, js)
+            state = page.evaluate(js)
         except Exception:
             return False
         if state == "absent":
@@ -8238,7 +8217,7 @@ def _close_account_controls_toast(page: Page) -> bool:
 
 def _cancel_account_controls(page: Page) -> None:
     try:
-        _effect_guard.effect(_account_controls_dialog(page).get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first.click, timeout=3000)
+        _account_controls_dialog(page).get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first.click(timeout=3000)
         _sleep_h(0.8)
     except Exception:
         pass
@@ -8246,7 +8225,7 @@ def _cancel_account_controls(page: Page) -> None:
 
 def _visible_dialog_texts(page: Page) -> list[str]:
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             r"""() => [...document.querySelectorAll('[role=dialog]')]
                 .filter(d => d.getBoundingClientRect().width > 0)
                 .map(d => (d.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 400))"""
@@ -8338,7 +8317,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
 
     def _text_y(text: str, *, exact: bool = True, max_children: int = 0) -> float | None:
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 """
                 ([text, exact, maxChildren]) => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -8364,7 +8343,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         карточке ниже из-за неё пропускалась бы. Поэтому ждём сам заголовок.
         """
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 "() => {"
                 + _PLACEMENTS_HEADING_JS
                 + """
@@ -8379,7 +8358,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
     def _headings_seen() -> list[str]:
         """Какие заголовки шаг видел — для отчёта, когда карточки нет."""
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 "() => {"
                 + _PLACEMENTS_HEADING_JS
                 + """
@@ -8424,7 +8403,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         if placements_y is not None:
             break
         try:
-            _effect_guard.effect(page.evaluate,
+            page.evaluate(
                 """
                 (f) => {
                   const all = [...document.querySelectorAll('*')];
@@ -8467,7 +8446,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
     # its subtree — DOM containment instead of screen-space Y, immune to
     # scroll/reflow entirely.
     try:
-        tag_info = _effect_guard.effect(page.evaluate,
+        tag_info = page.evaluate(
             "() => {"
             + _PLACEMENTS_HEADING_JS
             + """
@@ -8567,7 +8546,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         # actual leaf-ish <a>/<span>) match instead of the first one found.
         try:
             return bool(
-                _effect_guard.effect(page.evaluate,
+                page.evaluate(
                     """
                     ([text, exact, maxChildren]) => {
                       const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -8604,7 +8583,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
     def _present_in_placements(text: str, *, exact: bool = True) -> bool:
         try:
             return bool(
-                _effect_guard.effect(page.evaluate,
+                page.evaluate(
                     """
                     ([text, exact]) => {
                       const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -8633,7 +8612,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         """
         try:
             return int(
-                _effect_guard.effect(page.evaluate,
+                page.evaluate(
                     "(names) => {"
                     + PLACEMENTS_ROW_JS
                     + """
@@ -8664,7 +8643,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         переключатели.
         """
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 """
                 () => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -8717,7 +8696,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         раскрытому закрывает его.
         """
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 """
                 ([text]) => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -8738,7 +8717,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
     def _click_category(name: str, want_checked: bool) -> dict:
         """Один клик по галочке категории и её состояние сразу после него."""
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 "([name, want]) => {"
                 + PLACEMENTS_ROW_JS
                 + """
@@ -8769,7 +8748,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         «Search results» осталась включённой, отчитавшись об успехе.
         """
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 "(name) => {"
                 + PLACEMENTS_ROW_JS
                 + """
@@ -8835,7 +8814,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         весь раздел.
         """
         try:
-            return _effect_guard.effect(page.evaluate, PLACEMENTS_EXPAND_JS, [name]) or {"found": False}
+            return page.evaluate(PLACEMENTS_EXPAND_JS, [name]) or {"found": False}
         except Exception as exc:
             return {"found": False, "error": str(exc)[:80]}
 
@@ -8851,7 +8830,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         """
         try:
             return (
-                _effect_guard.effect(page.evaluate,
+                page.evaluate(
                     "(skip) => {"
                     + PLACEMENTS_ROW_JS
                     + """
@@ -8901,7 +8880,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         оказались неверны.
         """
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 """
                 (names) => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -8962,7 +8941,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         вопрос — есть ли он вообще в разметке.
         """
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 "(names) => {"
                 + PLACEMENTS_ROW_JS
                 + """
@@ -9023,7 +9002,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         висит на потомке, и native-клик по обёртке до него не доходит.
         """
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 "(prefix) => {"
                 + _node_candidates()
                 + """
@@ -9049,7 +9028,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
     def _node_expanded(prefix: str) -> str | None:
         """Открыта ли створка прямо сейчас — по мнению самой страницы."""
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 "(prefix) => {"
                 + _node_candidates()
                 + """
@@ -9064,7 +9043,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
 
     def _uncheck_limited_spending() -> dict:
         try:
-            return _effect_guard.effect(page.evaluate, _LIMITED_SPENDING_OFF_JS) or {"found": False}
+            return page.evaluate(_LIMITED_SPENDING_OFF_JS) or {"found": False}
         except Exception:
             return {"found": False}
 
@@ -9326,7 +9305,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
             settled = {}
             for label, want in still:
                 try:
-                    res = _effect_guard.effect(page.evaluate, PLACEMENTS_SUBITEM_READ_JS, label) or {}
+                    res = page.evaluate(PLACEMENTS_SUBITEM_READ_JS, label) or {}
                 except Exception as exc:
                     res = {"found": False, "why": str(exc)[:80]}
                 if res.get("found") and res.get("checked") is want:
@@ -9377,7 +9356,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
         stable = False
         while True:
             try:
-                end = _effect_guard.effect(page.evaluate, _CATEGORY_END_JS, name) or {}
+                end = page.evaluate(_CATEGORY_END_JS, name) or {}
             except Exception as exc:
                 end = {"error": str(exc)[:80]}
             labels = _subitem_labels()
@@ -9500,8 +9479,8 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
             if not any(not _label_on_page(x, here) for x in remaining_on + remaining_off):
                 break
             try:
-                _effect_guard.effect(page.locator('[data-rpa-placements-marker]').first.hover, timeout=2000)
-                _effect_guard.effect(page.mouse.wheel, 0, 400)
+                page.locator('[data-rpa-placements-marker]').first.hover(timeout=2000)
+                page.mouse.wheel(0, 400)
             except Exception as exc:
                 report["subitems_scroll_error"] = type(exc).__name__
                 break
@@ -9676,7 +9655,7 @@ def fill_placements(page: Page, report: dict | None = None) -> bool:
                         wrong.append({"row": label, "want": want, "got": None})
                     continue
                 try:
-                    res = _effect_guard.effect(page.evaluate, PLACEMENTS_SUBITEM_READ_JS, label) or {}
+                    res = page.evaluate(PLACEMENTS_SUBITEM_READ_JS, label) or {}
                 except Exception as exc:
                     res = {"found": False, "why": str(exc)[:80]}
                 got = res.get("checked") if res.get("found") else None
@@ -9731,7 +9710,7 @@ def select_devices_ios_only(page: Page) -> bool:
         ancestor). Fix: select `[role=button]` elements directly and
         match on text, no ancestor walk needed.
     """
-    expanded = _effect_guard.effect(page.evaluate,
+    expanded = page.evaluate(
         """() => {
           const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
           const already = [...document.querySelectorAll('[role=button]')].some(e =>
@@ -9759,7 +9738,7 @@ def select_devices_ios_only(page: Page) -> bool:
     # загрузка — пустая рамка. Прежние три секунды ожидания её не
     # перекрывали, и iOS молча не вставал. Ждём до 25 с.
     for _ in range(60):
-        present = _effect_guard.effect(page.evaluate,
+        present = page.evaluate(
             """() => [...document.querySelectorAll('[role=button]')].some(e =>
               e.offsetParent !== null && (e.textContent || '').trim() === 'All mobile devices')"""
         )
@@ -9770,7 +9749,7 @@ def select_devices_ios_only(page: Page) -> bool:
         _telemetry.record("devices_ios", False, note="devices_panel_not_loaded")
         return False
 
-    clicked = _effect_guard.effect(page.evaluate,
+    clicked = page.evaluate(
         """() => {
           const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
           const el = [...document.querySelectorAll('[role=button]')].find(e =>
@@ -9785,7 +9764,7 @@ def select_devices_ios_only(page: Page) -> bool:
         return False
     _sleep_h(0.5)
 
-    picked = _effect_guard.effect(page.evaluate,
+    picked = page.evaluate(
         """() => {
           const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
           const listbox = document.querySelector('[role=listbox]');
@@ -9803,7 +9782,7 @@ def select_devices_ios_only(page: Page) -> bool:
     _sleep_h(0.5)
 
     return bool(
-        _effect_guard.effect(page.evaluate,
+        page.evaluate(
             """() => [...document.querySelectorAll('[role=button]')].some(e =>
               e.offsetParent !== null && (e.textContent || '').trim() === 'iOS devices only')"""
         )
@@ -10050,9 +10029,9 @@ def create_additional_ad(page: Page, adset_name: str) -> bool:
         # click target — navigating into the ad set instead of opening the
         # menu — confirmed live 2026-07-28: the icon only becomes the active
         # hit-target after a brief hover.
-        _effect_guard.effect(page.mouse.move, click_point["x"], click_point["y"])
+        page.mouse.move(click_point["x"], click_point["y"])
         _sleep_h(0.4)
-        _effect_guard.effect(page.mouse.click, click_point["x"], click_point["y"])
+        page.mouse.click(click_point["x"], click_point["y"])
         _sleep_h(0.6)
 
     create_clicked = _click_create_menu_item(page)
@@ -10075,7 +10054,7 @@ def create_additional_ad(page: Page, adset_name: str) -> bool:
         # What DID the click open, if anything? Record the menu surfaces on
         # the page and what sits under the click point.
         try:
-            probe = _effect_guard.effect(page.evaluate,
+            probe = page.evaluate(
                 """(pt) => {
                   const surfaces = [...document.querySelectorAll('[data-surface]')]
                     .filter(e => e.offsetParent !== null)
@@ -10128,7 +10107,7 @@ def create_additional_ad(page: Page, adset_name: str) -> bool:
         if not _creative_modal_open(page):
             break
         try:
-            _effect_guard.effect(page.get_by_role("button", name="Cancel").first.click, timeout=2000)
+            page.get_by_role("button", name="Cancel").first.click(timeout=2000)
         except Exception:
             pass
         _sleep_h(0.6)
@@ -10191,7 +10170,7 @@ def _wait_tree_ready(page: Page, timeout_s: float = 30.0) -> bool:
     спиннер маршрута 11 с подряд) — поэтому вкладку сначала будим.
     """
     try:
-        if _effect_guard.effect(page.evaluate, _TREE_READY_JS):
+        if page.evaluate(_TREE_READY_JS):
             return True
     except Exception:
         pass
@@ -10204,7 +10183,7 @@ def _wait_tree_ready(page: Page, timeout_s: float = 30.0) -> bool:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
-            if _effect_guard.effect(page.evaluate, _TREE_READY_JS):
+            if page.evaluate(_TREE_READY_JS):
                 _sleep_h(0.8)  # дать дереву дорисовать строки
                 return True
         except Exception:
@@ -10259,15 +10238,15 @@ def _wake_classic_adset_row(page: Page) -> dict:
         try:
             # Сначала в сторону, потом на строку: `mouseover` приходит при
             # входе курсора, а не при стоянии над ней.
-            _effect_guard.effect(page.mouse.move, pt["x0"], pt["y"] + 90)
-            _effect_guard.effect(page.mouse.move, pt["x0"], pt["y"], steps=4)
-            _effect_guard.effect(page.mouse.move, pt["x"], pt["y"], steps=4)
+            page.mouse.move(pt["x0"], pt["y"] + 90)
+            page.mouse.move(pt["x0"], pt["y"], steps=4)
+            page.mouse.move(pt["x"], pt["y"], steps=4)
         except Exception:
             hover["why"] = "mouse_error"
             return hover
         _sleep_h(0.5)
         try:
-            if _effect_guard.effect(page.evaluate,
+            if page.evaluate(
                 """() => !!document.querySelector(
                   '[data-surface*="editor_tree:adset"][data-surface*="campaign-structure-action-menu-item"]')"""
             ):
@@ -10282,7 +10261,7 @@ def _wake_classic_adset_row(page: Page) -> dict:
 def _click_adset_action_menu(page: Page) -> bool:
     """DOM-клик по скрытой кнопке «...» строки ад-сета (см. create_additional_ad)."""
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             """() => {
               const el = document.querySelector(
                 '[data-surface*="editor_tree:adset"][data-surface*="campaign-structure-action-menu-item"]');
@@ -10299,7 +10278,7 @@ def _click_create_menu_item(page: Page, rounds: int = 5) -> bool:
     """Пункт «Create ad» открытого меню строки; False — меню не открылось."""
     for _ in range(rounds):
         try:
-            if _effect_guard.effect(page.evaluate,
+            if page.evaluate(
                 """() => {
                   const el = document.querySelector(
                     '[data-surface="/am/editor_drawer/lib:campaign-structure-item-action-menu-create"]');
@@ -10326,7 +10305,7 @@ def _creative_modal_open(page: Page) -> bool:
 def _library_selected_count(page: Page) -> int | None:
     """The visible library counter, or None when its state is unavailable."""
     try:
-        value = _effect_guard.effect(page.evaluate,
+        value = page.evaluate(
             r"""() => {
               let total = 0, found = false;
               for (const el of document.querySelectorAll('*')) {
@@ -10420,7 +10399,7 @@ def _library_sight(page: Page, filename: str) -> dict:
     try:
         # Подписи соседних плиток: если файл там под другим именем, это
         # видно сразу, а если сетка пуста — тоже.
-        sight["captions"] = _effect_guard.effect(page.evaluate,
+        sight["captions"] = page.evaluate(
             """
             () => [...document.querySelectorAll('[role="button"]')]
               .map(b => (b.textContent || '').replace(/\\s+/g, ' ').trim())
@@ -10433,7 +10412,7 @@ def _library_sight(page: Page, filename: str) -> dict:
     try:
         # На какой вкладке стоим: Images | Videos | Upload | Account videos.
         # Поиск по чужой вкладке не найдёт ничего, и это объяснило бы всё.
-        sight["tabs"] = _effect_guard.effect(page.evaluate,
+        sight["tabs"] = page.evaluate(
             """
             () => [...document.querySelectorAll('[role="tab"],[role="radio"]')]
               .filter(e => e.offsetParent !== null)
@@ -10507,7 +10486,7 @@ _THUMB_ID_JS = r"""
 
 def _tile_thumb_ids(tile) -> list[str]:
     try:
-        return list(_effect_guard.effect(tile.evaluate, _THUMB_ID_JS) or [])
+        return list(tile.evaluate(_THUMB_ID_JS) or [])
     except Exception:
         return []
 
@@ -10515,7 +10494,7 @@ def _tile_thumb_ids(tile) -> list[str]:
 def _ad_media_thumb_ids(page: Page) -> list[str]:
     """Миниатюры видео в редакторе объявления (открытые диалоги не считаются)."""
     try:
-        return list(_effect_guard.effect(page.evaluate, "(js) => (new Function('return (' + js + ')'))()(null)",
+        return list(page.evaluate("(js) => (new Function('return (' + js + ')'))()(null)",
                                   _THUMB_ID_JS) or [])
     except Exception:
         return []
@@ -10523,14 +10502,14 @@ def _ad_media_thumb_ids(page: Page) -> list[str]:
 
 def _tile_fingerprint(tile) -> list[str]:
     try:
-        return list(_effect_guard.effect(tile.evaluate, _MEDIA_FINGERPRINT_JS) or [])
+        return list(tile.evaluate(_MEDIA_FINGERPRINT_JS) or [])
     except Exception:
         return []
 
 
 def _ad_media_fingerprint(page: Page) -> list[str]:
     try:
-        return list(_effect_guard.effect(page.evaluate,
+        return list(page.evaluate(
             "(fp) => { const el = " + _AD_MEDIA_BLOCK_JS + "; if (!el) return [];"
             " return (new Function('return (' + fp + ')'))()(el); }",
             _MEDIA_FINGERPRINT_JS,
@@ -10550,7 +10529,7 @@ def _library_any_tile_marked(page: Page) -> bool | None:
     вкладок и переключатели (`role=switch`) не считаются.
     """
     try:
-        value = _effect_guard.effect(page.evaluate,
+        value = page.evaluate(
             "() => { const d = " + _LIBRARY_DIALOG_JS + "; if (!d) return null;"
             " return [...d.querySelectorAll('[data-test-decoration=\"selected\"],"
             " [aria-checked=\"true\"], [aria-selected=\"true\"], input[type=checkbox]:checked')]"
@@ -10629,7 +10608,7 @@ def _library_tile_shape(page: Page, filename: str) -> dict:
     }
     """
     try:
-        return _effect_guard.effect(page.evaluate, js, filename)
+        return page.evaluate(js, filename)
     except Exception as exc:
         return {"error": type(exc).__name__}
 
@@ -10655,7 +10634,7 @@ def _click_library_tile(page: Page, tile, *, before: int | None = None) -> str:
     """
     try:
         tile.scroll_into_view_if_needed(timeout=3000)
-        _effect_guard.effect(tile.click, timeout=3000)
+        tile.click(timeout=3000)
         return ""
     except Exception as exc:
         first = type(exc).__name__
@@ -10664,7 +10643,7 @@ def _click_library_tile(page: Page, tile, *, before: int | None = None) -> str:
         if (now is not None and now > before) or _library_tile_selected(tile):
             return ""
     try:
-        pt = _effect_guard.effect(tile.evaluate, _TILE_POINT_JS)
+        pt = tile.evaluate(_TILE_POINT_JS)
     except Exception:
         return first[:40]
     if not pt or not pt.get("ok"):
@@ -10695,7 +10674,7 @@ def _library_tile_selected(tile) -> bool:
     # ни aria-*, ни чекбокса — признак висит на обёртке над `role=button`:
     # `data-test-decoration="selected"`.
     try:
-        return bool(_effect_guard.effect(tile.evaluate,
+        return bool(tile.evaluate(
             "el => { for (let n = el, i = 0; n && i < 3; n = n.parentElement, i++)"
             " if (n.getAttribute && n.getAttribute('data-test-decoration') === 'selected') return true;"
             " return false; }"
@@ -10729,19 +10708,19 @@ def _library_search(page: Page, filename: str) -> bool:
     if handle is None:
         return False
     try:
-        _effect_guard.effect(box.fill, filename, timeout=3000)
+        box.fill(filename, timeout=3000)
     except Exception:
         # Meta builds several of these search fields as span-based fake
         # inputs where .fill() throws — type via keyboard instead. Focus
         # was established above, so Control+A stays inside the field.
         try:
-            _effect_guard.effect(page.keyboard.press, "Control+A")
+            page.keyboard.press("Control+A")
             _type_human(page, filename)
         except Exception:
             return False
 
     try:
-        typed_ok = bool(_effect_guard.effect(handle.evaluate,
+        typed_ok = bool(handle.evaluate(
             "(el, name) => (el.value !== undefined ? el.value : el.textContent || '').includes(name)",
             filename,
         ))
@@ -10906,7 +10885,7 @@ def _try_reuse_library_media(page: Page, filename: str) -> str:
         try:
             # Есть ли на миниатюре значок (кружок с минусом) — кандидат в
             # «копия недоступна»; проверяется по накопленным прогонам.
-            note["icon"] = bool(_effect_guard.effect(tile.evaluate, "el => !!el.querySelector('svg')"))
+            note["icon"] = bool(tile.evaluate("el => !!el.querySelector('svg')"))
         except Exception:
             pass
         log.append(note)
@@ -10989,7 +10968,7 @@ def _try_reuse_library_media(page: Page, filename: str) -> str:
                 continue
             next_btn = dialog.get_by_role("button", name="Next").first
             if next_btn.count() and not next_btn.is_disabled():
-                _effect_guard.effect(next_btn.click, timeout=5000)
+                next_btn.click(timeout=5000)
                 _sleep_h(1.0)
                 advanced = True
             break
@@ -11602,7 +11581,7 @@ def _upload_progress(page: Page) -> int | None:
     надписью «Uploading video …» и кнопкой Cancel.
     """
     try:
-        val = _effect_guard.effect(page.evaluate,
+        val = page.evaluate(
             """
             () => {
               const bars = [...document.querySelectorAll('[role="progressbar"][aria-valuenow]')].filter(el => {
@@ -11760,9 +11739,9 @@ def _reload_editor(page: Page, edit_url: str = "") -> None:
         return
     try:
         if edit_url:
-            _effect_guard.effect(page.goto, edit_url, wait_until="domcontentloaded", timeout=60000)
+            page.goto(edit_url, wait_until="domcontentloaded", timeout=60000)
         else:
-            _effect_guard.effect(page.reload, wait_until="domcontentloaded", timeout=60000)
+            page.reload(wait_until="domcontentloaded", timeout=60000)
     except Exception:
         return
     _sleep_h(1.5)
@@ -11825,7 +11804,7 @@ def _click_xpath(page: Page, xpath: str, *, scroll: bool = True) -> bool:
 
     token = uuid.uuid4().hex[:12]
     try:
-        pt = _effect_guard.effect(page.evaluate, js, [xpath, scroll, token])
+        pt = page.evaluate(js, [xpath, scroll, token])
     except Exception:
         return False
     if not pt:
@@ -11909,7 +11888,7 @@ def _scroll_until_mounted(
     """
     for frac in fracs:
         try:
-            if not _effect_guard.effect(page.evaluate, scroll_js, frac):
+            if not page.evaluate(scroll_js, frac):
                 return False  # no scroll container — nothing to do
             # ACL-1313: не «подождать settle_s и посмотреть», а смотреть всё
             # это время. Прокрутка — присваивание scrollTop, не событие ввода,
@@ -11918,7 +11897,7 @@ def _scroll_until_mounted(
             settle_until = time.time() + settle_s
             while True:
                 time.sleep(_MOUNT_POLL_S)
-                if _effect_guard.effect(page.evaluate, present_js):
+                if page.evaluate(present_js):
                     return True
                 if time.time() >= settle_until:
                     break
@@ -11948,7 +11927,7 @@ def _creative_wizard_open(page: Page) -> bool:
     through the whole rest of the ad (run b31b45bc8599).
     """
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             r"""
             () => {
               const norm = (x) => (x || '').replace(/\s+/g, ' ').trim();
@@ -11983,7 +11962,7 @@ def _creative_post_media_step(page: Page) -> bool:
     if not _creative_wizard_open(page):
         return False
     try:
-        return bool(_effect_guard.effect(page.evaluate, r"""() => {
+        return bool(page.evaluate(r"""() => {
           const norm = s => (s || '').replace(/\s+/g, ' ').trim();
           const visible = [...document.querySelectorAll('*')]
             .filter(e => e.offsetParent !== null && e.children.length === 0)
@@ -12085,7 +12064,7 @@ _WIZARD_CLOSE_POLL_S = 0.35
 def _press_wizard_forward(page: Page) -> str | None:
     """Нажать кнопку «вперёд» мастера. Подпись нажатой или None."""
     try:
-        pt = _effect_guard.effect(page.evaluate, _WIZARD_FORWARD_JS, list(_WIZARD_ADVANCE_LABELS))
+        pt = page.evaluate(_WIZARD_FORWARD_JS, list(_WIZARD_ADVANCE_LABELS))
     except Exception:
         return None
     if not pt:
@@ -12195,7 +12174,7 @@ _OPEN_DIALOGS_JS = r"""
 def _wizard_foot(page: Page) -> dict:
     """Подвал мастера-диалога (`_WIZARD_BUSY_JS`); {} — не прочитался."""
     try:
-        got = _effect_guard.effect(page.evaluate, _WIZARD_BUSY_JS, list(_WIZARD_ADVANCE_LABELS))
+        got = page.evaluate(_WIZARD_BUSY_JS, list(_WIZARD_ADVANCE_LABELS))
     except Exception:
         return {}
     return got if isinstance(got, dict) else {}
@@ -12248,7 +12227,7 @@ def _await_crop_advance(page: Page) -> str:
 
 def _open_dialog_count(page: Page) -> int | None:
     try:
-        got = _effect_guard.effect(page.evaluate, _OPEN_DIALOGS_JS)
+        got = page.evaluate(_OPEN_DIALOGS_JS)
     except Exception:
         return None
     return got if isinstance(got, int) else None
@@ -12259,7 +12238,7 @@ def _press_wizard_exit(page: Page, want: str, skip: tuple[str, ...] = ()) -> str
     (Close шапки). Подписи из `skip` не нажимаются (выбор — до клика).
     Подпись нажатой или None (нет такой / охрана не пустила)."""
     try:
-        got = _effect_guard.effect(page.evaluate, _WIZARD_EXIT_JS, {"want": want, "skip": [x for x in skip if x]})
+        got = page.evaluate(_WIZARD_EXIT_JS, {"want": want, "skip": [x for x in skip if x]})
     except Exception:
         return None
     if not isinstance(got, dict) or not got.get("label"):
@@ -12476,7 +12455,7 @@ def _click_modal_corner_icon(page: Page, anchor_text: str) -> bool:
     whole ad editor's close button instead, so the search stays inside.
     """
     try:
-        box = _effect_guard.effect(page.evaluate,
+        box = page.evaluate(
             """
             (anchor) => {
               const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -12578,14 +12557,14 @@ def _cancel_naming_template_dialog(page: Page) -> bool:
     жёстко. Save не жмём никогда (сохранил бы пустой шаблон) — только Cancel.
     """
     try:
-        found = _effect_guard.effect(page.evaluate, _NAMING_TEMPLATE_DIALOG_JS)
+        found = page.evaluate(_NAMING_TEMPLATE_DIALOG_JS)
     except Exception:
         return False
     if not found:
         return False
     clicked = _click_close_mark(page, '[data-acl-close="naming"]')
     try:
-        _effect_guard.effect(page.evaluate, "() => document.querySelectorAll('[data-acl-close]')"
+        page.evaluate("() => document.querySelectorAll('[data-acl-close]')"
                       ".forEach(e => e.removeAttribute('data-acl-close'))")
     except Exception:
         pass
@@ -12603,14 +12582,14 @@ def _cancel_site_links_modal(page: Page) -> bool:
     сохранил бы пустые ссылки в объявление.
     """
     try:
-        found = _effect_guard.effect(page.evaluate, _SITE_LINKS_MODAL_JS)
+        found = page.evaluate(_SITE_LINKS_MODAL_JS)
     except Exception:
         return False
     if found != "cancel":
         return False
     clicked = _click_close_mark(page, '[data-acl-close="sitelinks"]')
     try:
-        _effect_guard.effect(page.evaluate, "() => document.querySelectorAll('[data-acl-close]')"
+        page.evaluate("() => document.querySelectorAll('[data-acl-close]')"
                       ".forEach(e => e.removeAttribute('data-acl-close'))")
     except Exception:
         pass
@@ -12693,7 +12672,7 @@ def _scroll_xpath_into_view(page: Page, xpath: str) -> dict | None:
     или None, если совпадения нет (секция редактора размонтирована).
     """
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             """
             (xp) => {
               const it = document.evaluate(xp, document, null,
@@ -12873,9 +12852,9 @@ def _feed_mounted_file(page: Page, handle, creative_path: str, size_mb: float, d
     """Use the same size/timeout policy even when the input is already mounted."""
     if size_mb > _PW_FILE_LIMIT_MB:
         return _upload_heavy_via_chooser_event(
-            page, creative_path, diag, lambda: _effect_guard.effect(handle.evaluate, "el => el.click()") or True
+            page, creative_path, diag, lambda: handle.evaluate("el => el.click()") or True
         )
-    _effect_guard.effect(handle.set_input_files, creative_path, timeout=_PW_SET_FILES_MS)
+    handle.set_input_files(creative_path, timeout=_PW_SET_FILES_MS)
     return True
 
 
@@ -13003,7 +12982,7 @@ _WIZARD_MEDIA_STEP_JS = r"""
 def _wizard_media_step(page: Page) -> dict | None:
     """Состояние шага Media в строке шагов мастера (см. `_WIZARD_MEDIA_STEP_JS`)."""
     try:
-        found = _effect_guard.effect(page.evaluate, _WIZARD_MEDIA_STEP_JS, list(_WIZARD_STEP_NAMES))
+        found = page.evaluate(_WIZARD_MEDIA_STEP_JS, list(_WIZARD_STEP_NAMES))
     except Exception:
         return None
     return found if isinstance(found, dict) else None
@@ -13053,7 +13032,7 @@ _MEDIA_PICKER_POLL_S = 0.25
 def _media_picker(page: Page) -> dict:
     """Состояние выбора медиа (`_WIZARD_MEDIA_PICKER_JS`); {} — не прочиталось."""
     try:
-        got = _effect_guard.effect(page.evaluate, _WIZARD_MEDIA_PICKER_JS)
+        got = page.evaluate(_WIZARD_MEDIA_PICKER_JS)
     except Exception:
         return {}
     return got if isinstance(got, dict) else {}
@@ -13383,8 +13362,8 @@ def upload_ad_creative(
         if search_box.count() and (search_box.input_value(timeout=1500) or "").strip():
             handle = _focus_via_cdp_click(page, search_box)
             if handle is not None:
-                _effect_guard.effect(page.keyboard.press, "ControlOrMeta+A")
-                _effect_guard.effect(page.keyboard.press, "Delete")
+                page.keyboard.press("ControlOrMeta+A")
+                page.keyboard.press("Delete")
                 _sleep_h(1.2)
     except Exception:
         pass
@@ -13493,8 +13472,8 @@ def upload_ad_creative(
         if search_box.count() and (search_box.input_value(timeout=1500) or "").strip():
             handle = _focus_via_cdp_click(page, search_box)
             if handle is not None:
-                _effect_guard.effect(page.keyboard.press, "ControlOrMeta+A")
-                _effect_guard.effect(page.keyboard.press, "Delete")
+                page.keyboard.press("ControlOrMeta+A")
+                page.keyboard.press("Delete")
                 _sleep_h(1.2)
     except Exception:
         pass
@@ -13535,7 +13514,7 @@ def upload_ad_creative(
         # rather than guessing a re-open control.
         if edit_url and not _ad_editor_url(page.url):
             try:
-                _effect_guard.effect(page.goto, edit_url)
+                page.goto(edit_url)
                 _sleep_h(1.0)
             except Exception:
                 _set_upload_why("left_the_ad_editor")
@@ -13607,7 +13586,7 @@ def upload_ad_creative(
                     )
                     _step["upload_xpath_clicked"] = clicked
                     if not clicked:
-                        _effect_guard.effect(upload_btn.first.click, timeout=5000)
+                        upload_btn.first.click(timeout=5000)
                         _step["upload_fallback_clicked"] = True
                         return True
                     return clicked
@@ -13633,7 +13612,7 @@ def upload_ad_creative(
                     with page.expect_file_chooser(timeout=25000) as fc_info:
                         _press_upload()
                     _step["chooser"] = True
-                    _effect_guard.effect(fc_info.value.set_files, creative_path, timeout=_PW_SET_FILES_MS)
+                    fc_info.value.set_files(creative_path, timeout=_PW_SET_FILES_MS)
         except Exception as exc:
             # Здесь и была слепота: исключение глоталось молча, и отличить
             # «кнопки нет» от «окно выбора файла не открылось» было нечем.
@@ -13650,7 +13629,7 @@ def upload_ad_creative(
                 advanced_after_upload = True
                 break
             try:
-                if _effect_guard.effect(page.evaluate, _tile_present_js, _upload_name):
+                if page.evaluate(_tile_present_js, _upload_name):
                     landed = True
                     break
             except Exception:
@@ -13742,7 +13721,7 @@ def upload_ad_creative(
             _diag["state"] = "wizard_after_upload"
             return _finish_upload()
         try:
-            if _effect_guard.effect(page.evaluate, sel_js) or _effect_guard.effect(page.evaluate, tile_js, fname):
+            if page.evaluate(sel_js) or page.evaluate(tile_js, fname):
                 break
         except Exception:
             pass
@@ -13763,7 +13742,7 @@ def upload_ad_creative(
     # refuses to advance. Click the tile until the counter moves.
     for _ in range(3):
         try:
-            if _effect_guard.effect(page.evaluate, sel_js):
+            if page.evaluate(sel_js):
                 break
         except Exception:
             pass
@@ -13781,7 +13760,7 @@ def upload_ad_creative(
         _sleep_h(1.2)
     selected = False
     try:
-        selected = _effect_guard.effect(page.evaluate, sel_js)
+        selected = page.evaluate(sel_js)
     except Exception:
         pass
     # Trimmed from 1.0s (2026-07-28): this runs only after the positive
@@ -13828,7 +13807,7 @@ def _media_block_empty_seen(page: Page) -> bool:
         if _simple_page(page):
             shown = _simple.show_media_block(page, budget_s=6.0)
             return bool(shown.get("mounted")) and shown.get("state") == "empty"
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             r"""() => [...document.querySelectorAll('*')]
               .filter(e => e.children.length === 0 && e.getBoundingClientRect().width > 0)
               .some(e => (e.textContent || '').replace(/\s+/g, ' ').trim()
@@ -13858,7 +13837,7 @@ def _media_block_filled_now(page: Page) -> bool:
         if shown.get("mounted") and shown.get("state") in ("filled", "empty"):
             return shown["state"] == "filled"
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             r"""() => {
               const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
               const visible = [...document.querySelectorAll('*')]
@@ -13886,7 +13865,7 @@ def _wizard_past_media(page: Page) -> bool:
     if not _creative_wizard_open(page):
         return False
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             r"""() => {
               const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
               const leaves = (root) => [...root.querySelectorAll('*')]
@@ -13948,7 +13927,7 @@ def _ad_media_state(page: Page, filename: str) -> dict:
     stem = Path(filename or "").stem.lower()
     ext = Path(filename or "").suffix.lstrip(".").lower()
     try:
-        return _effect_guard.effect(page.evaluate, _AD_MEDIA_STATE_JS, [stem, ext]) or {}
+        return page.evaluate(_AD_MEDIA_STATE_JS, [stem, ext]) or {}
     except Exception as exc:
         return {"error": str(exc)[:80]}
 
@@ -14071,7 +14050,7 @@ def _verify_ad_media_present(page: Page) -> bool:
     deadline = _creative_deadline(time.time() + _UPLOAD_MAX_S)
     while idle < 150 and frozen < _UPLOAD_FROZEN_S and time.time() < deadline:
         try:
-            state = _effect_guard.effect(page.evaluate,
+            state = page.evaluate(
                 """
                 () => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -14166,7 +14145,7 @@ _FB_ERROR_PAGE_JS = r"""
 
 def _facebook_error_page(page: Page) -> bool:
     try:
-        return bool(_effect_guard.effect(page.evaluate, _FB_ERROR_PAGE_JS))
+        return bool(page.evaluate(_FB_ERROR_PAGE_JS))
     except Exception:
         return False
 
@@ -14188,7 +14167,7 @@ def _recover_facebook_error_page(page: Page, where: str) -> bool:
     how = ""
     try:
         url = (page.url or "").split("#", 1)[0]
-        _effect_guard.effect(page.goto, url, wait_until="domcontentloaded", timeout=30000)
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
         _sleep_h(3.0)
         how = "goto"
     except Exception:
@@ -14281,7 +14260,7 @@ def _reveal_ad_copy_fields(page: Page, *, text_options: bool = False) -> bool:
     # through to the slower dances below if this container isn't even
     # in the DOM yet.
     try:
-        forced = _effect_guard.effect(page.evaluate,
+        forced = page.evaluate(
             "() => { const el = document.getElementById('creativeEditorComponent');"
             " if (!el) return false;"
             " el.style.setProperty('display', 'block', 'important');"
@@ -14306,9 +14285,9 @@ def _reveal_ad_copy_fields(page: Page, *, text_options: bool = False) -> bool:
             row = page.get_by_text("Feeds, In-stream ads for reels", exact=False).first
             if row.count():
                 row.scroll_into_view_if_needed(timeout=3000)
-                _effect_guard.effect(row.click, timeout=3000)
+                row.click(timeout=3000)
                 _sleep_h(0.5)
-                _effect_guard.effect(row.click, timeout=3000)
+                row.click(timeout=3000)
                 _sleep_h(0.5)
         except Exception:
             pass
@@ -14333,7 +14312,7 @@ def _reveal_ad_copy_fields(page: Page, *, text_options: bool = False) -> bool:
         # не раскрылись — отказ шага текста со своей причиной.
         return _primary_text_visible()
     try:
-        _effect_guard.effect(page.reload, wait_until="domcontentloaded", timeout=20000)
+        page.reload(wait_until="domcontentloaded", timeout=20000)
         page.wait_for_load_state("networkidle", timeout=15000)
         _sleep_h(2.0)
     except Exception:
@@ -14358,7 +14337,7 @@ def _reveal_ad_copy_fields(page: Page, *, text_options: bool = False) -> bool:
     # Capture enough live DOM/React state to actually root-cause this
     # instead of guessing at another CSS-level workaround.
     try:
-        dump = _effect_guard.effect(page.evaluate,
+        dump = page.evaluate(
             """
             () => {
               const el = document.getElementById('creativeEditorComponent');
@@ -14447,7 +14426,7 @@ def _focus_via_cdp_click(page: Page, locator):
     if handle is None:
         return None
     try:
-        _effect_guard.effect(handle.evaluate, "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+        handle.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
     except Exception:
         pass
     _sleep_h(0.3)
@@ -14469,7 +14448,7 @@ def _focus_via_cdp_click(page: Page, locator):
     # quietly does nothing is caught rather than trusted.
     if not box:
         try:
-            rect = _effect_guard.effect(handle.evaluate,
+            rect = handle.evaluate(
                 "el => { const r = el.getBoundingClientRect();"
                 " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
             )
@@ -14484,7 +14463,7 @@ def _focus_via_cdp_click(page: Page, locator):
         return handle
 
     try:
-        _effect_guard.effect(handle.evaluate, "el => el.focus()")
+        handle.evaluate("el => el.focus()")
         _sleep_h(0.2)
         return handle
     except Exception:
@@ -14546,7 +14525,7 @@ def mark_ad_copy_field(
     """
     try:
         return bool(
-            _effect_guard.effect(page.evaluate,
+            page.evaluate(
                 """
                 ([key, label, mark, placeholder, firstOfMany]) => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -14617,14 +14596,14 @@ _DRAFT_ORPHANS_JS = """(el, strip) => { let n = 0;
 def _draft_orphans(handle, strip: bool = False) -> int:
     """Сколько в поле абзацев-копий вне редактора; с `strip` — убрать их."""
     try:
-        return int(_effect_guard.effect(handle.evaluate, _DRAFT_ORPHANS_JS, strip) or 0)
+        return int(handle.evaluate(_DRAFT_ORPHANS_JS, strip) or 0)
     except Exception:
         return -1
 
 
 def _is_draft_editor(handle) -> bool:
     try:
-        return bool(_effect_guard.effect(handle.evaluate, "el => !!el.querySelector('[data-contents]') || !!el.closest('[data-contents]')"))
+        return bool(handle.evaluate("el => !!el.querySelector('[data-contents]') || !!el.closest('[data-contents]')"))
     except Exception:
         return False
 
@@ -14633,14 +14612,14 @@ def _insert_lines(page: Page, text: str) -> None:
     """Вставить текст целиком, но переносы — нажатиями, а не внутри вставки."""
     for n, line in enumerate(text.replace("\r\n", "\n").split("\n")):
         if n:
-            _effect_guard.effect(page.keyboard.press, "Enter")
+            page.keyboard.press("Enter")
         if line:
-            _effect_guard.effect(page.keyboard.insert_text, line)
+            page.keyboard.insert_text(line)
 
 
 def _handle_text(handle) -> str:
     try:
-        return str(_effect_guard.effect(handle.evaluate,
+        return str(handle.evaluate(
             "el => el.value !== undefined ? el.value : (el.innerText || el.textContent || '')"
         ) or "")
     except Exception:
@@ -14666,7 +14645,7 @@ def _await_creative_settled(page: Page, timeout_s: float = 20.0) -> bool:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
-            now = _effect_guard.effect(page.evaluate,
+            now = page.evaluate(
                 "() => document.querySelectorAll('[placeholder], [role=textbox]').length")
         except Exception:
             return False
@@ -14712,7 +14691,7 @@ def disable_text_variations(page: Page) -> bool | None:
     утверждённый текст. None — галочки на странице нет (ничего и не надо).
     """
     try:
-        state = _effect_guard.effect(page.evaluate, _TEXT_VARIATIONS_JS) or {}
+        state = page.evaluate(_TEXT_VARIATIONS_JS) or {}
     except Exception as exc:
         _telemetry.record("text_variations_off", False, note=str(exc)[:60])
         return False
@@ -14724,7 +14703,7 @@ def disable_text_variations(page: Page) -> bool | None:
     _cdp_mouse_click(page, state["point"]["x"], state["point"]["y"])
     _sleep_h(0.8)
     try:
-        after = _effect_guard.effect(page.evaluate, _TEXT_VARIATIONS_JS) or {}
+        after = page.evaluate(_TEXT_VARIATIONS_JS) or {}
     except Exception:
         after = {}
     ok = not after.get("point")
@@ -14784,7 +14763,7 @@ def disable_text_generation(page: Page) -> bool | None:
     state = {}
     for _ in range(3):
         try:
-            state = _effect_guard.effect(page.evaluate, _TEXT_GENERATION_JS) or {}
+            state = page.evaluate(_TEXT_GENERATION_JS) or {}
         except Exception as exc:
             _telemetry.record("text_generation_off", False, note=str(exc)[:60])
             return False
@@ -14804,7 +14783,7 @@ def disable_text_generation(page: Page) -> bool | None:
     _cdp_mouse_click(page, state["point"]["x"], state["point"]["y"])
     _sleep_h(0.9)
     try:
-        after = _effect_guard.effect(page.evaluate, _TEXT_GENERATION_JS) or {}
+        after = page.evaluate(_TEXT_GENERATION_JS) or {}
     except Exception:
         after = {}
     ok = not after.get("point")
@@ -15120,7 +15099,7 @@ def _capture_creative_section_once(page: Page, report: dict, **diag) -> None:
 
 def _text_options(page: Page, op: str = "scan", arg=None):
     try:
-        return _effect_guard.effect(page.evaluate, _TEXT_OPTIONS_JS, [op, arg])
+        return page.evaluate(_TEXT_OPTIONS_JS, [op, arg])
     except Exception as exc:
         return {"error": str(exc)[:80]}
 
@@ -15222,7 +15201,7 @@ def add_second_primary_text(page: Page, body: str, body2: str, type_and_confirm,
         try:
             if box.count():
                 handle = _focus_via_cdp_click(page, box)
-            if handle is not None and not _effect_guard.effect(handle.evaluate, "e => e.isConnected"):
+            if handle is not None and not handle.evaluate("e => e.isConnected"):
                 handle = None
         except Exception:
             handle = None
@@ -15519,7 +15498,7 @@ def fill_ad_copy(
 
     def _handle_has_content(handle) -> bool:
         try:
-            return bool(_effect_guard.effect(handle.evaluate,
+            return bool(handle.evaluate(
                 "el => (el.value !== undefined ? el.value : el.textContent || '').trim().length > 0"
             ))
         except Exception:
@@ -15545,10 +15524,10 @@ def fill_ad_copy(
         # повторённый подряд много раз, со склейкой посреди слова — каждая
         # попытка ДОПИСЫВАЛА его к прежнему. Поле всегда чистим до ввода.
         try:
-            _effect_guard.effect(handle.focus)
+            handle.focus()
             _draft_orphans(handle, strip=True)
-            _effect_guard.effect(page.keyboard.press, "ControlOrMeta+A")
-            _effect_guard.effect(page.keyboard.press, "Backspace")
+            page.keyboard.press("ControlOrMeta+A")
+            page.keyboard.press("Backspace")
             _sleep_h(0.25)
             left = _handle_text(handle)
             # Корень редактора Draft.js не обнулять никогда: `textContent = ''`
@@ -15556,7 +15535,7 @@ def fill_ad_copy(
             # (ACL-1313). Для обычного поля — прежняя страховка.
             if left.strip() and not _is_draft_editor(handle):
                 # Select-all не сработал (поле отдало фокус) — чистим начисто.
-                _effect_guard.effect(handle.evaluate,
+                handle.evaluate(
                     "el => { if ('value' in el) { el.value = ''; } else { el.textContent = ''; }"
                     " el.dispatchEvent(new Event('input', {bubbles: true})); }")
                 _sleep_h(0.25)
@@ -15583,10 +15562,10 @@ def fill_ad_copy(
             "orphans": _draft_orphans(handle),
         })
         try:
-            _effect_guard.effect(handle.focus)
+            handle.focus()
             _draft_orphans(handle, strip=True)
-            _effect_guard.effect(page.keyboard.press, "ControlOrMeta+A")
-            _effect_guard.effect(page.keyboard.press, "Backspace")
+            page.keyboard.press("ControlOrMeta+A")
+            page.keyboard.press("Backspace")
             _insert_lines(page, text)
         except Exception:
             return False
@@ -15604,7 +15583,7 @@ def fill_ad_copy(
         # verification failed after a clean click+insert — instead of
         # collapsing all of these into one opaque False.
         try:
-            info = _effect_guard.effect(page.evaluate,
+            info = page.evaluate(
                 "() => { const el = document.getElementById('creativeEditorComponent');"
                 " const style = el ? getComputedStyle(el) : null;"
                 " let ariaHiddenAncestor = null; let cur = el;"
@@ -15670,7 +15649,7 @@ def fill_ad_copy(
         try:
             handle, count, tries = _acquire("headline_field", "title")
             if handle is not None:
-                _effect_guard.effect(page.keyboard.press, "ControlOrMeta+A")
+                page.keyboard.press("ControlOrMeta+A")
                 if _type_and_confirm(handle, ad_title):
                     return True
                 _dump_stage("headline", "content_check_failed_after_insert", {"count": count, "tries": tries})
@@ -15741,7 +15720,7 @@ def _browser_addon_none_checked(page: Page) -> bool | None:
     Browser add-ons radio was fine.
     """
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             """
             () => {
               const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -15822,7 +15801,7 @@ def _select_browser_addon_none(page: Page) -> bool:
         # (or the last one) and walk ArrowUp — native groups move selection
         # together with focus, and key events via CDP are trusted input.
         try:
-            focused = _effect_guard.effect(page.evaluate,
+            focused = page.evaluate(
                 """
                 () => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -15855,7 +15834,7 @@ def _select_browser_addon_none(page: Page) -> bool:
         if focused:
             for _ in range(5):
                 try:
-                    _effect_guard.effect(page.keyboard.press, "ArrowUp")
+                    page.keyboard.press("ArrowUp")
                 except Exception:
                     break
                 _sleep_h(0.5)
@@ -15869,7 +15848,7 @@ def _select_browser_addon_none(page: Page) -> bool:
             radio = page.get_by_role("radio", name=re.compile(r"^\s*None\b", re.I)).first
             if radio.count():
                 radio.scroll_into_view_if_needed(timeout=3000)
-                _effect_guard.effect(radio.click, timeout=3000)
+                radio.click(timeout=3000)
                 clicked = True
         except Exception:
             clicked = False
@@ -15880,7 +15859,7 @@ def _select_browser_addon_none(page: Page) -> bool:
                 if not label.count():
                     return False
                 label.scroll_into_view_if_needed(timeout=3000)
-                _effect_guard.effect(label.click, timeout=3000)
+                label.click(timeout=3000)
                 clicked = True
             except Exception:
                 return False
@@ -16155,7 +16134,7 @@ def _ensure_destination_website(page: Page) -> tuple[str, dict]:
             if not focused:
                 return _stop("website_radio_not_focused")
             try:
-                _effect_guard.effect(page.keyboard.press, "Space")
+                page.keyboard.press("Space")
             except Exception:
                 pass
         _sleep_h(0.8)
@@ -16280,7 +16259,7 @@ def _turn_off_instant_form_switch(page: Page) -> bool:
             if not focused:
                 return False
             try:
-                _effect_guard.effect(page.keyboard.press, "Space")
+                page.keyboard.press("Space")
             except Exception:
                 pass
         _sleep_h(0.8)
@@ -16471,7 +16450,7 @@ def set_ad_destination_website(page: Page, destination_url: str) -> bool:
         # the field grew url+url+url... until Meta's "Your website URL
         # exceeds 1024 characters" error — which is also why the read-back
         # equality check kept failing and the repair loops never converged.
-        _effect_guard.effect(page.keyboard.press, "Control+A")
+        page.keyboard.press("Control+A")
         # Fast insert here, NOT _type_human. This is a 255-char tracking
         # URL — a technical value nobody types by hand, so there is nothing
         # to disguise, and typing it took ~70s during which Meta re-rendered
@@ -16480,7 +16459,7 @@ def set_ad_destination_website(page: Page, destination_url: str) -> bool:
         # in BOTH campaigns, server showed the lead_gen banner on campaign
         # B). Human-paced typing stays where it matters — the ad copy a real
         # person would actually write.
-        _effect_guard.effect(page.keyboard.insert_text, destination_url)
+        page.keyboard.insert_text(destination_url)
         _sleep_h(0.4)
     except Exception as exc:
         return _destination_failed(page, "url_insert_error", destination_url, error=type(exc).__name__)
@@ -16535,8 +16514,8 @@ def set_ad_destination_website(page: Page, destination_url: str) -> bool:
                     _turn_off_instant_form_switch(page)
                 retry_box = destination_url_box(page)
                 if retry_box is not None and _focus_via_cdp_click(page, retry_box) is not None:
-                    _effect_guard.effect(page.keyboard.press, "Control+A")  # replace, never append
-                    _effect_guard.effect(page.keyboard.insert_text, destination_url)  # fast: see note above
+                    page.keyboard.press("Control+A")  # replace, never append
+                    page.keyboard.insert_text(destination_url)  # fast: see note above
                 # None AFTER the URL — see the ordering note above.
                 _select_browser_addon_none(page)
                 wait_editor_saved(page)
@@ -16566,9 +16545,9 @@ def _holds_focus(handle) -> bool:
     проверка после ввода всё равно поймает пустое поле.
     """
     try:
-        if _effect_guard.effect(handle.evaluate, "el => document.activeElement === el"):
+        if handle.evaluate("el => document.activeElement === el"):
             return True
-        return bool(_effect_guard.effect(handle.evaluate, "el => { el.focus(); return document.activeElement === el; }"))
+        return bool(handle.evaluate("el => { el.focus(); return document.activeElement === el; }"))
     except Exception:
         return True
 
@@ -16577,7 +16556,7 @@ def _audience_already_manual(page: Page) -> bool:
     """Аудитория уже в ручном режиме: открытого диалога нет, а на экране
     «Switch to recommended setup» (кнопка возврата к рекомендованному)."""
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             r"""() => {
               const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
               const dialogOpen = [...document.querySelectorAll('[role=dialog]')]
@@ -16813,7 +16792,7 @@ def _ad_destination_persisted(page: Page, destination_url: str) -> bool:
         except Exception:
             pass
         try:
-            _effect_guard.effect(page.evaluate,
+            page.evaluate(
                 """
                 () => {
                   const all = [...document.querySelectorAll('*')];
@@ -16995,7 +16974,7 @@ def _click_close_mark(page: Page, selector: str) -> bool:
     сбивает текущий шаг.
     """
     try:
-        spot = _effect_guard.effect(page.evaluate,
+        spot = page.evaluate(
             """
             (sel) => {
               const b = document.querySelector(sel);
@@ -17020,7 +16999,7 @@ def _click_close_mark(page: Page, selector: str) -> bool:
         except Exception:
             pass
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             "(sel) => { const b = document.querySelector(sel); if (!b) return false; b.click(); return true; }",
             selector))
     except Exception:
@@ -17040,7 +17019,7 @@ def _close_banners(page: Page, titles: tuple[str, ...] = _BANNER_TITLES, *, aymt
     closed: list[str] = []
     for _ in range(3):
         try:
-            found = _effect_guard.effect(page.evaluate, _BANNERS_JS, [list(titles), aymt]) or []
+            found = page.evaluate(_BANNERS_JS, [list(titles), aymt]) or []
         except Exception:
             break
         if not found:
@@ -17052,7 +17031,7 @@ def _close_banners(page: Page, titles: tuple[str, ...] = _BANNER_TITLES, *, aymt
                 if name not in closed:
                     closed.append(name)
         try:
-            _effect_guard.effect(page.evaluate, "() => document.querySelectorAll('[data-acl-close]')"
+            page.evaluate("() => document.querySelectorAll('[data-acl-close]')"
                           ".forEach(e => e.removeAttribute('data-acl-close'))")
         except Exception:
             pass
@@ -17106,14 +17085,14 @@ def _close_ad_blocker_modal(page: Page) -> str:
     так говорит, что часть её запросов не проходит: сеть или прокси профиля.
     """
     try:
-        how = _effect_guard.effect(page.evaluate, _AD_BLOCKER_JS) or ""
+        how = page.evaluate(_AD_BLOCKER_JS) or ""
     except Exception:
         return ""
     if how in ("ok", "x"):
         _click_close_mark(page, '[data-acl-close="adblock"]')
         _sleep_h(0.6)
         try:
-            _effect_guard.effect(page.evaluate, "() => document.querySelectorAll('[data-acl-close]')"
+            page.evaluate("() => document.querySelectorAll('[data-acl-close]')"
                           ".forEach(e => e.removeAttribute('data-acl-close'))")
         except Exception:
             pass
@@ -17386,7 +17365,7 @@ def _close_onboarding_tour(page: Page, where: str = "") -> str:
     clicked = _click_close_mark(page, '[data-acl-close="onboarding"]')
     _sleep_h(0.6)
     try:
-        _effect_guard.effect(page.evaluate, "() => document.querySelectorAll('[data-acl-close]')"
+        page.evaluate("() => document.querySelectorAll('[data-acl-close]')"
                       ".forEach(e => e.removeAttribute('data-acl-close'))")
     except Exception:
         pass
@@ -17669,7 +17648,7 @@ def _dismiss_advantage_banner(page: Page) -> list[str]:
     try:
         rec = page.locator('[aria-label="Close recommendation"]').first
         if rec.count() and rec.is_visible(timeout=300):
-            _effect_guard.effect(rec.evaluate, "el => el.setAttribute('data-acl-close', 'rec')")
+            rec.evaluate("el => el.setAttribute('data-acl-close', 'rec')")
             if _click_close_mark(page, '[data-acl-close="rec"]'):
                 closed.append("close_recommendation")
     except Exception:
@@ -17696,7 +17675,7 @@ def dismiss_discard_drafts_dialog(page: Page) -> bool:
                 continue
             btn = dialog.get_by_role("button", name=re.compile(r"^(Cancel|Cancelar)$", re.I)).first
             if btn.is_visible(timeout=600):
-                _effect_guard.effect(btn.click, timeout=3000, force=True)
+                btn.click(timeout=3000, force=True)
                 _sleep_h(0.4)
                 return True
         except Exception:
@@ -17747,7 +17726,7 @@ def dismiss_publish_draft_dialog(page: Page) -> bool:
                     try:
                         btn = dialog.get_by_role("button", name=name_re).first
                         if btn.is_visible(timeout=400):
-                            _effect_guard.effect(btn.click, timeout=3000, force=True)
+                            btn.click(timeout=3000, force=True)
                             _sleep_h(0.45)
                             return True
                     except Exception:
@@ -17756,7 +17735,7 @@ def dismiss_publish_draft_dialog(page: Page) -> bool:
                 try:
                     btn = dialog.get_by_role("button", name=dismiss_re).first
                     if btn.is_visible(timeout=400):
-                        _effect_guard.effect(btn.click, timeout=3000, force=True)
+                        btn.click(timeout=3000, force=True)
                         _sleep_h(0.45)
                         return True
                 except Exception:
@@ -17804,7 +17783,7 @@ def dismiss_publish_draft_dialog(page: Page) -> bool:
               return false;
             }
             """
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 _sleep_h(0.45)
                 return True
         except Exception:
@@ -17923,7 +17902,7 @@ def close_open_dropdown(page: Page) -> None:
             try:
                 loc = root.get_by_text(pattern).first
                 loc.scroll_into_view_if_needed(timeout=3000)
-                _effect_guard.effect(loc.click, timeout=3000)
+                loc.click(timeout=3000)
                 _sleep_h(0.45)
                 return
             except Exception:
@@ -17952,7 +17931,7 @@ def _ensure_campaign_budget(page: Page) -> bool:
     кликов.
     """
     try:
-        state = _effect_guard.effect(page.evaluate,
+        state = page.evaluate(
             r"""() => {
               const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
               const radioFor = (label) => {
@@ -18082,7 +18061,7 @@ def _section_field_display_value(page: Page, section_labels: list[str]) -> str:
     """
     for root in _roots(page):
         try:
-            val = _effect_guard.effect(root.evaluate, script, section_labels)
+            val = root.evaluate(script, section_labels)
             if isinstance(val, str) and val.strip():
                 return val.strip()
         except Exception:
@@ -18107,7 +18086,7 @@ def _click_section_dropdown(page: Page, section_labels: list[str]) -> bool:
                 marker = root.get_by_text(pattern).first
                 try:
                     mbox = marker.bounding_box()
-                    mtext = _effect_guard.effect(marker.evaluate, "el => (el.textContent||'').trim().slice(0,80)")
+                    mtext = marker.evaluate("el => (el.textContent||'').trim().slice(0,80)")
                 except Exception as exc:
                     mbox, mtext = None, f"<err:{exc}>"
                 _dbg.append(f"pattern={pattern.pattern!r} match_count={match_count} box={mbox} text={mtext!r}")
@@ -18120,7 +18099,7 @@ def _click_section_dropdown(page: Page, section_labels: list[str]) -> bool:
                 # edge, control not visible). Force a centered scroll instead
                 # so there's room below for whatever control follows the label.
                 try:
-                    _effect_guard.effect(marker.evaluate, "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+                    marker.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
                     page.wait_for_timeout(300)
                 except Exception:
                     pass
@@ -18149,7 +18128,7 @@ def _click_section_dropdown(page: Page, section_labels: list[str]) -> bool:
                             # can accidentally pick a button from a LOWER section.
                             ctrl = row.locator(sel).first
                             if sel in ("div", "span"):
-                                own = (_effect_guard.effect(ctrl.evaluate,
+                                own = (ctrl.evaluate(
                                     "el => Array.from(el.childNodes)"
                                     ".filter(n => n.nodeType === 3)"
                                     ".map(n => n.textContent).join('').trim()"
@@ -18175,7 +18154,7 @@ def _click_section_dropdown(page: Page, section_labels: list[str]) -> bool:
                                     if cbox and cbox["y"] < mbox["y"] - 2:
                                         continue
                             if ctrl.count() and ctrl.is_visible():
-                                _effect_guard.effect(ctrl.click, timeout=5000)
+                                ctrl.click(timeout=5000)
                                 _sleep_h(0.6)
                                 _dbg.append(f"CLICKED depth={depth} sel={sel!r} own={own if sel in ('div','span') else ''!r}")
                                 try:
@@ -18225,7 +18204,7 @@ def _pick_menu_option(page: Page, option_labels: list[str]) -> bool:
                             first = _menu_first_line(opt.inner_text(timeout=1500))
                             if first not in targets:
                                 continue
-                            _effect_guard.effect(opt.click, timeout=5000)
+                            opt.click(timeout=5000)
                             _sleep_h(0.6)
                             return True
                         except Exception:
@@ -18236,7 +18215,7 @@ def _pick_menu_option(page: Page, option_labels: list[str]) -> bool:
                                 re.compile(rf"^{re.escape(label)}$", re.I)
                             ).first
                             if item.is_visible():
-                                _effect_guard.effect(item.click, timeout=5000)
+                                item.click(timeout=5000)
                                 _sleep_h(0.6)
                                 return True
                         except Exception:
@@ -18251,7 +18230,7 @@ def _pick_menu_option(page: Page, option_labels: list[str]) -> bool:
     # discipline used by is_website_conversion_selected's fix.
     try:
         for root in _roots(page):
-            found = _effect_guard.effect(root.evaluate,
+            found = root.evaluate(
                 """
                 (targets) => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -18274,7 +18253,7 @@ def _pick_menu_option(page: Page, option_labels: list[str]) -> bool:
                     try:
                         item = root.get_by_text(re.compile(rf"^{re.escape(label)}$", re.I)).first
                         if item.is_visible():
-                            _effect_guard.effect(item.click, timeout=5000)
+                            item.click(timeout=5000)
                             _sleep_h(0.6)
                             return True
                     except Exception:
@@ -18335,7 +18314,7 @@ def is_lead_conversion_event_selected(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 return True
         except Exception:
             pass
@@ -18378,7 +18357,7 @@ def _select_leads_dataset(page: Page) -> bool:
 
     def _empty() -> bool:
         try:
-            return _effect_guard.effect(page.evaluate,
+            return page.evaluate(
                 """
                 (ph) => [...document.querySelectorAll('*')]
                   .filter(e => e.offsetParent !== null && e.children.length === 0)
@@ -18425,7 +18404,7 @@ def conversion_event_field_present(page: Page) -> bool:
     """
     try:
         return bool(
-            _effect_guard.effect(page.evaluate,
+            page.evaluate(
                 """
                 () => {
                   const norm = (s) => (s || '').replace(/\\s+/g, ' ')
@@ -18546,7 +18525,7 @@ def open_detailed_targeting_field(page: Page, report: dict | None = None) -> boo
                     inp = root.get_by_placeholder(ph).first
                     if inp.count() and inp.is_visible():
                         inp.scroll_into_view_if_needed(timeout=3000)
-                        _effect_guard.effect(inp.click, timeout=3000)
+                        inp.click(timeout=3000)
                         _sleep_h(0.3)
                         return True
                 except Exception:
@@ -18559,7 +18538,7 @@ def open_detailed_targeting_field(page: Page, report: dict | None = None) -> boo
                     inp = root.get_by_label(label_re).first
                     if inp.count() and inp.is_visible():
                         inp.scroll_into_view_if_needed(timeout=3000)
-                        _effect_guard.effect(inp.click, timeout=3000)
+                        inp.click(timeout=3000)
                         _sleep_h(0.3)
                         return True
                 except Exception:
@@ -18622,7 +18601,7 @@ def open_detailed_targeting_field(page: Page, report: dict | None = None) -> boo
                     try:
                         inp = root.get_by_placeholder(ph).first
                         if inp.count() and inp.is_visible():
-                            _effect_guard.effect(inp.click, timeout=3000)
+                            inp.click(timeout=3000)
                             _sleep_h(0.3)
                             return True
                     except Exception:
@@ -18646,7 +18625,7 @@ _DEFINE_FURTHER_XPATH = (
 def targeting_input_count(page: Page) -> int:
     """How many Detailed targeting inputs are on the page (one per AND group)."""
     try:
-        return int(_effect_guard.effect(page.evaluate,
+        return int(page.evaluate(
             """
             () => [...document.querySelectorAll('input, textarea')].filter((inp) => {
               const r = inp.getBoundingClientRect();
@@ -18730,7 +18709,7 @@ def fill_targeting_interest(page: Page, text: str, *, last: bool = False) -> boo
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script, [text, last]):
+            if root.evaluate(script, [text, last]):
                 return True
         except Exception:
             pass
@@ -18756,7 +18735,7 @@ def pick_first_suggestion(page: Page) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script):
+            if root.evaluate(script):
                 return True
         except Exception:
             pass
@@ -18767,7 +18746,7 @@ def _focus_last_targeting_input(page: Page) -> bool:
     """Trusted-click the last Detailed targeting input — the one "Define
     further" just opened — so a paste lands in the new AND group."""
     try:
-        pt = _effect_guard.effect(page.evaluate,
+        pt = page.evaluate(
             """
             () => {
               const inputs = [...document.querySelectorAll('input, textarea')].filter((inp) => {
@@ -18910,7 +18889,7 @@ _GROUPS_BLOCK_JS = (
 
 def _group_has_terms(page: Page, terms: list[str]) -> dict:
     try:
-        return _effect_guard.effect(page.evaluate, _TARGETING_GROUP_JS, terms) or {"found": False}
+        return page.evaluate(_TARGETING_GROUP_JS, terms) or {"found": False}
     except Exception as exc:
         return {"found": False, "why": str(exc)[:80]}
 
@@ -18947,7 +18926,7 @@ def _await_group_terms(page: Page, terms: list[str], *, timeout_s: float = 45.0)
     # — все пять. Ждём дольше и держим поле в кадре: список рисуется лениво.
     def read() -> dict:
         try:
-            _effect_guard.effect(page.evaluate, _SCROLL_TARGETING_INPUT_JS)
+            page.evaluate(_SCROLL_TARGETING_INPUT_JS)
         except Exception:
             pass
         return _group_has_terms(page, terms)
@@ -18995,7 +18974,7 @@ def _remove_combined_targeting(page: Page) -> dict:
     убирать — кнопкой «Remove all» внизу уведомления.
     """
     try:
-        state = _effect_guard.effect(page.evaluate, _COMBINED_NOTICE_JS) or {}
+        state = page.evaluate(_COMBINED_NOTICE_JS) or {}
     except Exception as exc:
         return {"notice": None, "error": str(exc)[:80]}
     if not state.get("notice"):
@@ -19014,7 +18993,7 @@ def _remove_combined_targeting(page: Page) -> dict:
     for _ in range(10):
         _sleep_h(0.5)
         try:
-            gone = not (_effect_guard.effect(page.evaluate, _COMBINED_NOTICE_JS) or {}).get("notice")
+            gone = not (page.evaluate(_COMBINED_NOTICE_JS) or {}).get("notice")
         except Exception:
             gone = False
         if gone:
@@ -19122,7 +19101,7 @@ def paste_targeting_interests(page: Page, targeting_label: str) -> bool:
     if not text:
         return False
     try:
-        _effect_guard.effect(page.evaluate,
+        page.evaluate(
             """(text) => {
               const el = document.activeElement;
               if (!el) return;
@@ -19316,7 +19295,7 @@ _LOCATION_TEXT_JS = r"""
 def _location_search_text(root) -> str | None:
     """Текст в поле поиска локаций сейчас (None — поле не прочитать)."""
     try:
-        got = _effect_guard.effect(root.evaluate, _LOCATION_TEXT_JS)
+        got = root.evaluate(_LOCATION_TEXT_JS)
     except Exception:
         return None
     return got if isinstance(got, str) else None
@@ -19332,21 +19311,21 @@ def _retype_location_search(root, page: Page, text: str, delay_ms: int) -> bool:
     try:
         box = root.locator(_LOCATION_INPUT_SEL).first
         if box.count():
-            _effect_guard.effect(box.click, timeout=2000)
+            box.click(timeout=2000)
     except Exception:
         pass
     try:
-        focused = bool(_effect_guard.effect(root.evaluate, _LOCATION_FOCUS_JS))
+        focused = bool(root.evaluate(_LOCATION_FOCUS_JS))
     except Exception:
         focused = False
     if not focused:
         return False
     try:
-        _effect_guard.effect(page.keyboard.press, "ControlOrMeta+A")
-        _effect_guard.effect(page.keyboard.press, "Backspace")
+        page.keyboard.press("ControlOrMeta+A")
+        page.keyboard.press("Backspace")
         _sleep_h(0.5)
         if text:
-            _effect_guard.effect(page.keyboard.type, text, delay=delay_ms)
+            page.keyboard.type(text, delay=delay_ms)
     except Exception:
         return False
     return True
@@ -19380,13 +19359,13 @@ def _click_country_option(root, page: Page, search_term: str) -> tuple[str, list
             try:
                 opt = options.filter(has_text=rx).first
                 if opt.count() and opt.is_visible():
-                    _effect_guard.effect(opt.click, timeout=4000)
+                    opt.click(timeout=4000)
                     _sleep_h(0.6)
                     return "picked", texts
             except Exception:
                 continue
         return "no_country_option", texts
-    _effect_guard.effect(page.keyboard.press, "Enter")
+    page.keyboard.press("Enter")
     _sleep_h(0.5)
     return "entered", texts
 
@@ -19435,7 +19414,7 @@ def _click_active_suggestion(page: Page, search_term: str) -> bool:
     ничего не нажато.
     """
     try:
-        pt = _effect_guard.effect(page.evaluate, _ACTIVE_SUGGESTION_JS)
+        pt = page.evaluate(_ACTIVE_SUGGESTION_JS)
     except Exception:
         return False
     if not pt or not _active_suggestion_is_country(pt, search_term):
@@ -19582,7 +19561,7 @@ def _remove_stale_default_locations(page: Page, keep_text: str) -> None:
                 if not row_text or keep_re.search(row_text):
                     continue
                 try:
-                    _effect_guard.effect(btn.click, timeout=3000, force=True)
+                    btn.click(timeout=3000, force=True)
                     _sleep_h(0.6)
                     removed_any = True
                     break
@@ -19621,7 +19600,7 @@ def _location_rows(page: Page) -> list[dict]:
     included).
     """
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             r"""
             () => {
               const norm = (s) => (s || '').replace(/[\s​]+/g, ' ').trim();
@@ -19855,7 +19834,7 @@ _LOCATION_SUMMARY_JS = "() => {" + _AUDIENCE_FIELD_DOM + r"""
 
 def _location_summary_countries(page: Page) -> list[str] | None:
     try:
-        return _effect_guard.effect(page.evaluate, _LOCATION_SUMMARY_JS)
+        return page.evaluate(_LOCATION_SUMMARY_JS)
     except Exception:
         return None
 
@@ -19899,7 +19878,7 @@ _AUDIENCE_PENCIL_JS = "([label, value]) => {" + _AUDIENCE_FIELD_DOM + r"""
 
 def _field_pencil(page: Page, label: str, value_hint: str) -> dict | None:
     try:
-        return _effect_guard.effect(page.evaluate, _AUDIENCE_PENCIL_JS, [label, value_hint])
+        return page.evaluate(_AUDIENCE_PENCIL_JS, [label, value_hint])
     except Exception:
         return None
 
@@ -19923,7 +19902,7 @@ def _click_summary_row(page: Page, label: str, value_hint: str) -> bool:
     строка раскрывается кликом по самому тексту.
     """
     try:
-        pt = _effect_guard.effect(page.evaluate, _SUMMARY_ROW_JS, [label, value_hint])
+        pt = page.evaluate(_SUMMARY_ROW_JS, [label, value_hint])
     except Exception:
         return False
     if not pt:
@@ -19965,7 +19944,7 @@ def _click_row_expander(page: Page, label_re: str) -> bool:
     раскрывает; справа у строки — безымянная кнопка `aria-expanded="false"`.
     """
     try:
-        pt = _effect_guard.effect(page.evaluate, _ROW_EXPANDER_JS, label_re)
+        pt = page.evaluate(_ROW_EXPANDER_JS, label_re)
     except Exception:
         return False
     if not pt:
@@ -20007,10 +19986,10 @@ def _hover_row(page: Page, label_re: str) -> bool:
     раскрыть, и страна остаётся неубранной.
     """
     try:
-        pt = _effect_guard.effect(page.evaluate, _ROW_CENTRE_JS, label_re)
+        pt = page.evaluate(_ROW_CENTRE_JS, label_re)
         if not pt:
             return False
-        _effect_guard.effect(page.mouse.move, pt["x"], pt["y"])
+        page.mouse.move(pt["x"], pt["y"])
         _sleep_h(0.5)
         return True
     except Exception:
@@ -20042,9 +20021,9 @@ def _open_row_with_keyboard(page: Page, label_re: str) -> bool:
     нажать с клавиатуры, минуя и наведение, и координаты.
     """
     try:
-        if not _effect_guard.effect(page.evaluate, _FOCUS_ROW_BUTTON_JS, label_re):
+        if not page.evaluate(_FOCUS_ROW_BUTTON_JS, label_re):
             return False
-        _effect_guard.effect(page.keyboard.press, "Enter")
+        page.keyboard.press("Enter")
         _sleep_h(0.8)
         return True
     except Exception:
@@ -20081,7 +20060,7 @@ def _click_locations_edit(page: Page) -> bool:
     opened = False
     for _ in range(16):
         try:
-            opened = bool(_effect_guard.effect(page.evaluate,
+            opened = bool(page.evaluate(
                 """() => [...document.querySelectorAll('input')].some(i =>
                   /search locations?|buscar ubicaci/i.test(i.getAttribute('placeholder') || ''))"""))
         except Exception:
@@ -20093,7 +20072,7 @@ def _click_locations_edit(page: Page) -> bool:
         how += "+enter"
         for _ in range(12):
             try:
-                opened = bool(_effect_guard.effect(page.evaluate,
+                opened = bool(page.evaluate(
                     """() => [...document.querySelectorAll('input')].some(i =>
                       /search locations?|buscar ubicaci/i.test(i.getAttribute('placeholder') || ''))"""))
             except Exception:
@@ -20130,7 +20109,7 @@ def _collapse_locations_card(page: Page) -> bool:
     поставили правильно, а соседние шаги сломали.
     """
     try:
-        pt = _effect_guard.effect(page.evaluate, _LOCATIONS_COLLAPSE_JS)
+        pt = page.evaluate(_LOCATIONS_COLLAPSE_JS)
     except Exception:
         return False
     if not pt:
@@ -20180,7 +20159,7 @@ _SCROLL_LOCATION_ROW_JS = r"""
 def _scroll_location_row_into_view(page: Page, name: str) -> dict | None:
     """Строка может стоять далеко за окном — клик по старым координатам мимо."""
     try:
-        return _effect_guard.effect(page.evaluate, _SCROLL_LOCATION_ROW_JS, name)
+        return page.evaluate(_SCROLL_LOCATION_ROW_JS, name)
     except Exception:
         return None
 
@@ -20265,7 +20244,7 @@ def _clear_other_locations(page: Page, keep_text: str) -> list[str] | None:
         if fresh:
             target = {**target, **fresh}
         try:
-            _effect_guard.effect(page.mouse.move, target["x"], target["y"])
+            page.mouse.move(target["x"], target["y"])
             _sleep_h(0.4)
         except Exception:
             pass
@@ -20294,7 +20273,7 @@ def _pick_country_and_clear_defaults(root, page: Page, search_term: str) -> bool
         # ещё раз в него.
         opened = _click_locations_edit(page)
         try:
-            has_input = bool(_effect_guard.effect(page.evaluate, _LOCATION_SEARCH_JS))
+            has_input = bool(page.evaluate(_LOCATION_SEARCH_JS))
         except Exception:
             has_input = False
         if not (opened and has_input and _pick_country_suggestion(root, page, search_term)):
@@ -20396,7 +20375,7 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
                 row = heading.locator("xpath=ancestor::*[3]")
                 if not dumped_html:
                     try:
-                        html_dump = _effect_guard.effect(row.evaluate, "el => el.outerHTML")
+                        html_dump = row.evaluate("el => el.outerHTML")
                         Path("output/debug_locations_row_html.txt").write_text(
                             html_dump[:6000], encoding="utf-8"
                         )
@@ -20445,20 +20424,20 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
                 section = heading.locator("xpath=ancestor::*[6]")
                 if not dumped_html:
                     try:
-                        section_dump = _effect_guard.effect(section.evaluate, "el => el.outerHTML")
+                        section_dump = section.evaluate("el => el.outerHTML")
                         Path("output/debug_locations_section_html.txt").write_text(
                             section_dump[:15000], encoding="utf-8"
                         )
                     except Exception:
                         pass
                 try:
-                    _effect_guard.effect(row.hover, timeout=2000)
+                    row.hover(timeout=2000)
                     _sleep_h(0.6)
-                    hover_dump = _effect_guard.effect(row.evaluate, "el => el.outerHTML")
+                    hover_dump = row.evaluate("el => el.outerHTML")
                     Path("output/debug_locations_row_html_after_hover.txt").write_text(
                         hover_dump[:6000], encoding="utf-8"
                     )
-                    section_hover_dump = _effect_guard.effect(section.evaluate, "el => el.outerHTML")
+                    section_hover_dump = section.evaluate("el => el.outerHTML")
                     Path("output/debug_locations_section_html_after_hover.txt").write_text(
                         section_hover_dump[:15000], encoding="utf-8"
                     )
@@ -20472,7 +20451,7 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
                             if box and box.get("width", 0) > 0:
                                 _cdp_mouse_click(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                             else:
-                                _effect_guard.effect(hover_btn.click, timeout=3000)
+                                hover_btn.click(timeout=3000)
                             clicked = True
                             break
                     except Exception:
@@ -20492,7 +20471,7 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
                         try:
                             btn = row.locator(sel).first
                             if btn.count() and btn.is_visible():
-                                _effect_guard.effect(btn.click, timeout=3000)
+                                btn.click(timeout=3000)
                                 clicked = True
                                 break
                         except Exception:
@@ -20528,7 +20507,7 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
                 if immediate_inp is not None:
                     try:
                         immediate_inp.scroll_into_view_if_needed(timeout=3000)
-                        _effect_guard.effect(immediate_inp.click, timeout=3000)
+                        immediate_inp.click(timeout=3000)
                         _sleep_h(0.3)
                         # Root cause found live 2026-07-25 (DQ204 Test26):
                         # .fill() throws — Playwright's error log shows the
@@ -20541,7 +20520,7 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
                         # events to whatever has DOM focus regardless of
                         # element type, which a real <input> doesn't need
                         # but this span-based component does.
-                        _effect_guard.effect(page.keyboard.type, search_term, delay=40)
+                        page.keyboard.type(search_term, delay=40)
                         _sleep_h(1.5)
                         return _pick_country_and_clear_defaults(immediate_root, page, search_term)
                     except Exception as fill_exc:
@@ -20573,12 +20552,12 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
         if inp is not None:
             try:
                 inp.scroll_into_view_if_needed(timeout=3000)
-                _effect_guard.effect(inp.click, timeout=3000)
+                inp.click(timeout=3000)
                 _sleep_h(0.3)
                 # See the note above (attempt loop): this is a <span
                 # placeholder="..."> fake-input, not a real editable
                 # element — .fill() throws, keyboard typing works.
-                _effect_guard.effect(page.keyboard.type, search_term, delay=40)
+                page.keyboard.type(search_term, delay=40)
                 _sleep_h(1.5)
                 return _pick_country_and_clear_defaults(root, page, search_term)
             except Exception:
@@ -20594,7 +20573,7 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
             # suggestion list actually shows up — otherwise this would
             # falsely report success on a stray keystroke landing nowhere.
             try:
-                _effect_guard.effect(page.keyboard.type, search_term, delay=40)
+                page.keyboard.type(search_term, delay=40)
                 _sleep_h(1.5)
                 if page.locator("[role=option]:visible, li[role=option]").first.count():
                     return _pick_country_and_clear_defaults(page, page, search_term)
@@ -20611,9 +20590,9 @@ def fill_audience_location(page: Page, country_code: str) -> bool:
                 row = marker.locator(f"xpath=ancestor::*[{depth}]")
                 inp = row.locator("input").first
                 if inp.count() and inp.is_visible():
-                    _effect_guard.effect(inp.click, timeout=5000)
+                    inp.click(timeout=5000)
                     _sleep_h(0.3)
-                    _effect_guard.effect(inp.fill, search_term, timeout=5000)
+                    inp.fill(search_term, timeout=5000)
                     _sleep_h(1.5)
                     return _pick_country_and_clear_defaults(page, page, search_term)
         except Exception:
@@ -20656,7 +20635,7 @@ def _open_tree_adset(page: Page, adset_name: str, miss: list[str] | None = None)
     `audience_location_second_pass` как `open:<why>`.
     """
     try:
-        pt = _effect_guard.effect(page.evaluate, _TREE_ADSET_JS, adset_name or "") or {}
+        pt = page.evaluate(_TREE_ADSET_JS, adset_name or "") or {}
     except Exception as exc:
         pt = {"why": "error:" + type(exc).__name__}
     if "x" not in pt:
@@ -20806,7 +20785,7 @@ def _advantage_plus_audience_on(page: Page) -> bool | None:
     """
     for root in _roots(page):
         try:
-            got = _effect_guard.effect(root.evaluate, js)
+            got = root.evaluate(js)
         except Exception:
             continue
         if got is not None:
@@ -20964,7 +20943,7 @@ def _audience_mode(page: Page) -> dict:
     got = None
     for root in _roots(page):
         try:
-            got = _effect_guard.effect(root.evaluate, _AUDIENCE_MODE_JS, list(_AUDIENCE_CONTROL_LABELS))
+            got = root.evaluate(_AUDIENCE_MODE_JS, list(_AUDIENCE_CONTROL_LABELS))
         except Exception:
             continue
         if got is not None:
@@ -21005,7 +20984,7 @@ def _audience_badge_on(page: Page) -> bool | None:
     """
     for root in _roots(page):
         try:
-            got = _effect_guard.effect(root.evaluate, js)
+            got = root.evaluate(js)
         except Exception:
             continue
         if got is not None:
@@ -21079,7 +21058,7 @@ def verify_audience_advantage_off(page: Page) -> bool:
 def _count_xpath(page: Page, xpath: str) -> int:
     """How many nodes an XPath matches on the live page; -1 if it could not ask."""
     try:
-        return int(_effect_guard.effect(page.evaluate,
+        return int(page.evaluate(
             "(xp) => document.evaluate(xp, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null).snapshotLength",
             xpath,
         ))
@@ -21169,7 +21148,7 @@ def _cancel_dynamic_creative_dialog(page: Page) -> bool:
         )
         if not dialog.count():
             return False
-        _effect_guard.effect(dialog.last.get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first.click, timeout=3000)
+        dialog.last.get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first.click(timeout=3000)
         _sleep_h(0.5)
         _telemetry.record("dynamic_creative_dialog", None, note="cancelled")
         return True
@@ -21217,7 +21196,7 @@ def _age_triggers_read(page: Page) -> list[str]:
     readings = []
     for root in _roots(page):
         try:
-            got = _effect_guard.effect(root.evaluate, js)
+            got = root.evaluate(js)
         except Exception:
             continue
         if got:
@@ -21285,7 +21264,7 @@ AGE_SUGGESTION_WAIT_S = 4.0
 
 def _age_suggestion_read(page: Page) -> dict:
     try:
-        return _effect_guard.effect(page.evaluate, _AGE_SUGGESTION_JS) or {"checkbox": None, "badge": False}
+        return page.evaluate(_AGE_SUGGESTION_JS) or {"checkbox": None, "badge": False}
     except Exception:
         return {"checkbox": None, "badge": False}
 
@@ -21331,7 +21310,7 @@ def _uncheck_age_suggestion(page: Page) -> bool | None:
                 break
     if _age_suggestion_read(page).get("checkbox") is True:
         try:
-            _effect_guard.effect(page.evaluate, "() => { const e = document.querySelector('[data-acl-age-suggestion]');"
+            page.evaluate("() => { const e = document.querySelector('[data-acl-age-suggestion]');"
                           " if (e) e.click(); }")
             how = "dom"
         except Exception:
@@ -21365,7 +21344,7 @@ def _age_range_read(page: Page) -> list[str]:
     if got:
         return got
     try:
-        got = _effect_guard.effect(page.evaluate, _AGE_SUMMARY_READ_JS, _AGE_SUMMARY_RE) or []
+        got = page.evaluate(_AGE_SUMMARY_READ_JS, _AGE_SUMMARY_RE) or []
     except Exception:
         got = []
     return [str(v) for v in got] if len(got) == 2 else []
@@ -21386,7 +21365,7 @@ def _age_shows_value(page: Page, value: str) -> bool:
 def _age_boundary_shows(page: Page, value: str) -> bool:
     """В закрытой выпадашке возраста рядом с «Age» видно `value` (не в открытом списке)."""
     try:
-        return bool(_effect_guard.effect(page.evaluate,
+        return bool(page.evaluate(
             r"""(value) => {
               const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
               const label = [...document.querySelectorAll('*')].find(e =>
@@ -21447,7 +21426,7 @@ def _mark_age_trigger(root, value: str) -> bool:
     deadline = time.monotonic() + 3.0
     while True:
         try:
-            if _effect_guard.effect(root.evaluate, _MARK_AGE_TRIGGER_JS, value):
+            if root.evaluate(_MARK_AGE_TRIGGER_JS, value):
                 return True
         except Exception:
             pass
@@ -21536,7 +21515,7 @@ _OPEN_LISTBOX_JS = r"""
 
 def _open_listboxes(page: Page) -> dict:
     try:
-        got = _effect_guard.effect(page.evaluate, _OPEN_LISTBOX_JS) or {}
+        got = page.evaluate(_OPEN_LISTBOX_JS) or {}
     except Exception:
         return {"boxes": 0, "points": []}
     return {"boxes": int(got.get("boxes") or 0), "points": list(got.get("points") or [])}
@@ -21619,7 +21598,7 @@ def _open_collapsed_age_row(page: Page, wait_s: float = 6.0) -> bool:
     if len(_age_triggers_read(page)) == 2:
         return True
     try:
-        collapsed = _effect_guard.effect(page.evaluate, _SUMMARY_ROW_JS, ["Age|Edad", _AGE_SUMMARY_RE])
+        collapsed = page.evaluate(_SUMMARY_ROW_JS, ["Age|Edad", _AGE_SUMMARY_RE])
     except Exception:
         collapsed = None
     if not collapsed:
@@ -21747,7 +21726,7 @@ def _age_boundaries_pass(page: Page, age_min_str: str, age_max_str: str) -> bool
                     # only the FINAL find+click is atomic, closing the
                     # actual staleness gap without breaking virtualization.
                     _age_dbg: list[str] = []
-                    tagged = _effect_guard.effect(page.evaluate,
+                    tagged = page.evaluate(
                         """() => {
                           const el = document.querySelector('[role=listbox]');
                           if (!el) return false;
@@ -21760,7 +21739,7 @@ def _age_boundaries_pass(page: Page, age_min_str: str, age_max_str: str) -> bool
 
                     def _age_target_present() -> bool:
                         return bool(
-                            _effect_guard.effect(page.evaluate,
+                            page.evaluate(
                                 """(targetVal) => {
                                   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
                                   const listbox = document.querySelector('[data-__age-scroll-target]');
@@ -21779,7 +21758,7 @@ def _age_boundaries_pass(page: Page, age_min_str: str, age_max_str: str) -> bool
                         else:
                             for scroll_i in range(40):
                                 try:
-                                    _effect_guard.effect(page.evaluate,
+                                    page.evaluate(
                                         """() => {
                                           const node = document.querySelector('[data-__age-scroll-target]');
                                           if (node) node.scrollTop += 50;
@@ -21797,7 +21776,7 @@ def _age_boundaries_pass(page: Page, age_min_str: str, age_max_str: str) -> bool
                         # Atomic re-find + click — no separate bounding_box
                         # measurement, no gap for the page to reflow before
                         # the click actually fires.
-                        click_result = _effect_guard.effect(page.evaluate,
+                        click_result = page.evaluate(
                             """(targetVal) => {
                               const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
                               const listbox = document.querySelector('[data-__age-scroll-target]');
@@ -21917,7 +21896,7 @@ def _age_boundaries_pass(page: Page, age_min_str: str, age_max_str: str) -> bool
             # beyond your age range..."). The account's real config wants
             # this off (a hard age boundary, not a soft suggestion).
             try:
-                _effect_guard.effect(page.evaluate,
+                page.evaluate(
                     """() => {
                       const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
                       const row = [...document.querySelectorAll('*')].find(e =>
@@ -21979,7 +21958,7 @@ def _fill_audience_age_controls(page: Page, age_min: int, age_max: int) -> bool:
                 try:
                     el = age_locator.nth(i)
                     ctx = el.locator("xpath=ancestor::*[4]")
-                    outer = _effect_guard.effect(ctx.evaluate, "el => el.outerHTML")
+                    outer = ctx.evaluate("el => el.outerHTML")
                     visible = el.is_visible()
                     with open("output/debug_age_match_contexts.txt", "a", encoding="utf-8") as f:
                         f.write(f"--- match[{i}] visible={visible} ---\n{outer[:2000]}\n\n")
@@ -22034,7 +22013,7 @@ def _fill_audience_age_controls(page: Page, age_min: int, age_max: int) -> bool:
                     try:
                         el = row.get_by_text(re.compile(rf"^{re.escape(val_text)}$"), exact=True).first
                         if el.count() and el.is_visible():
-                            info = _effect_guard.effect(el.evaluate,
+                            info = el.evaluate(
                                 "el => ({tag: el.tagName.toLowerCase(), role: el.getAttribute('role'), "
                                 "cls: el.className, outer: el.outerHTML.slice(0,600), "
                                 "parentOuter: el.parentElement ? el.parentElement.outerHTML.slice(0,800) : ''})"
@@ -22067,7 +22046,7 @@ def _fill_audience_age_controls(page: Page, age_min: int, age_max: int) -> bool:
             heading.scroll_into_view_if_needed(timeout=2000)
             row = heading.locator("xpath=ancestor::*[3]")
             try:
-                age_row_dump = _effect_guard.effect(row.evaluate, "el => el.outerHTML")
+                age_row_dump = row.evaluate("el => el.outerHTML")
                 Path("output/debug_age_row_html.txt").write_text(
                     age_row_dump[:6000], encoding="utf-8"
                 )
@@ -22095,8 +22074,8 @@ def _fill_audience_age_controls(page: Page, age_min: int, age_max: int) -> bool:
                         dump_lines = []
                         for k in range(min(selects.count(), 4)):
                             e = selects.nth(k)
-                            tag_k = _effect_guard.effect(e.evaluate, "el => el.tagName.toLowerCase()")
-                            outer_k = _effect_guard.effect(e.evaluate, "el => el.outerHTML")
+                            tag_k = e.evaluate("el => el.tagName.toLowerCase()")
+                            outer_k = e.evaluate("el => el.outerHTML")
                             dump_lines.append(f"[{k}] tag={tag_k}\n{outer_k[:2500]}")
                         Path("output/debug_age_selects.txt").write_text(
                             "\n\n---\n\n".join(dump_lines), encoding="utf-8"
@@ -22108,13 +22087,13 @@ def _fill_audience_age_controls(page: Page, age_min: int, age_max: int) -> bool:
                             el = selects.nth(idx)
                             if not el.is_visible():
                                 continue
-                            tag = _effect_guard.effect(el.evaluate, "el => el.tagName.toLowerCase()")
+                            tag = el.evaluate("el => el.tagName.toLowerCase()")
                             if tag == "select":
-                                _effect_guard.effect(el.select_option,
+                                el.select_option(
                                     value=str(age_min if idx == 0 else age_max)
                                 )
                             else:
-                                _effect_guard.effect(el.click, timeout=3000)
+                                el.click(timeout=3000)
                                 _sleep_h(0.3)
                                 try:
                                     from src.fb_ads_rpa.screenshots import capture_on_success as _capture
@@ -22128,10 +22107,10 @@ def _fill_audience_age_controls(page: Page, age_min: int, age_max: int) -> bool:
                                     name=re.compile(rf"^{re.escape(val)}$", re.I),
                                 ).first
                                 if opt.count() and opt.is_visible():
-                                    _effect_guard.effect(opt.click, timeout=3000)
+                                    opt.click(timeout=3000)
                                 else:
-                                    _effect_guard.effect(el.fill, str(target_val), timeout=3000)
-                                    _effect_guard.effect(page.keyboard.press, "Enter")
+                                    el.fill(str(target_val), timeout=3000)
+                                    page.keyboard.press("Enter")
                             _sleep_h(0.4)
                             ok = True
                         except Exception as age_exc:
@@ -22180,7 +22159,7 @@ def _fill_audience_age_controls(page: Page, age_min: int, age_max: int) -> bool:
     """
     for root in _roots(page):
         try:
-            if _effect_guard.effect(root.evaluate, script, [age_min_str, age_max_str]):
+            if root.evaluate(script, [age_min_str, age_max_str]):
                 _sleep_h(0.5)
                 return True
         except Exception:
@@ -22319,8 +22298,8 @@ def fill_audience_languages(page: Page, language_names: list[str],
         if any(_language_chip_matches(p, name) for p in present):
             continue
         try:
-            _effect_guard.effect(inp.click, timeout=3000)
-            _effect_guard.effect(page.keyboard.type, name, delay=40)
+            inp.click(timeout=3000)
+            page.keyboard.type(name, delay=40)
             _sleep_h(1.2)
             # Сначала «<язык> (All)» (живые подсказки 25.07: у Spanish есть
             # «Spanish (Spain)», «Spanish (Mexico)» и широкий «Spanish (All)»),
@@ -22337,9 +22316,9 @@ def fill_audience_languages(page: Page, language_names: list[str],
                 # его `aria-controls` не указывает ни на что. Один повторный
                 # ввод (стереть, щёлкнуть, набрать) — не больше.
                 try:
-                    _effect_guard.effect(inp.fill, "", timeout=2000)
-                    _effect_guard.effect(inp.click, timeout=3000)
-                    _effect_guard.effect(page.keyboard.type, name, delay=40)
+                    inp.fill("", timeout=2000)
+                    inp.click(timeout=3000)
+                    page.keyboard.type(name, delay=40)
                     _sleep_h(1.2)
                     picked = _await_language_option(page, name)
                 except Exception:
@@ -22365,7 +22344,7 @@ def fill_audience_languages(page: Page, language_names: list[str],
                 # Набранный текст не оставляем в поиске: открытая выпадашка
                 # перекрывает соседние поля. Escape нельзя — закрывает редактор.
                 try:
-                    _effect_guard.effect(inp.fill, "", timeout=2000)
+                    inp.fill("", timeout=2000)
                 except Exception:
                     pass
             root, inp = _find_lang_input()
@@ -22424,7 +22403,7 @@ _LANGUAGE_SUGGESTIONS_JS = r"""
 def _language_suggestions_state(inp) -> dict:
     """Состояние подсказок поля языков ({} — прочитать не удалось)."""
     try:
-        got = _effect_guard.effect(inp.evaluate, _LANGUAGE_SUGGESTIONS_JS)
+        got = inp.evaluate(_LANGUAGE_SUGGESTIONS_JS)
     except Exception as exc:
         return {"error": type(exc).__name__}
     return got if isinstance(got, dict) else {}
@@ -22468,7 +22447,7 @@ def _click_language_option(page: Page, name: str) -> bool:
                     # сравниваем первую непустую.
                     first = next((ln for ln in text.splitlines() if ln.strip()), "")
                     if pat.match(first) and opt.is_visible():
-                        _effect_guard.effect(opt.click, timeout=3000)
+                        opt.click(timeout=3000)
                         _sleep_h(0.5)
                         return True
             except Exception:
@@ -22490,7 +22469,7 @@ def _languages_selected(page: Page, wanted: list[str] | None = None) -> list[str
     """
     keys = [_language_key(w) for w in (wanted or []) if _language_key(w)]
     try:
-        return _effect_guard.effect(page.evaluate,
+        return page.evaluate(
             r"""(keys) => {
               const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
               const key = (t) => norm(t).toLowerCase().replace(/\s*\([^)]*\)$/, '').trim();
@@ -22545,7 +22524,7 @@ def _languages_read(page: Page, wanted: list[str] | None = None) -> list[str]:
         return got
     keys = [_language_key(w) for w in (wanted or []) if _language_key(w)]
     try:
-        return [str(v) for v in (_effect_guard.effect(page.evaluate, _LANGUAGES_SUMMARY_JS, keys) or [])]
+        return [str(v) for v in (page.evaluate(_LANGUAGES_SUMMARY_JS, keys) or [])]
     except Exception:
         return []
 
@@ -22571,7 +22550,7 @@ def select_manual_placements(page: Page) -> bool:
                     loc = getter(root, text_re).first
                     loc.wait_for(state="visible", timeout=4000)
                     loc.scroll_into_view_if_needed(timeout=4000)
-                    _effect_guard.effect(loc.click, timeout=5000)
+                    loc.click(timeout=5000)
                     _sleep_h(0.8)
                     return True
                 except Exception:
@@ -22626,7 +22605,7 @@ def select_placement_device(page: Page, os_val: str) -> bool:
                     except Exception:
                         pass
                     loc.scroll_into_view_if_needed(timeout=4000)
-                    _effect_guard.effect(loc.click, timeout=5000)
+                    loc.click(timeout=5000)
                     _sleep_h(0.6)
                     return True
                 except Exception:
@@ -22682,7 +22661,7 @@ def _capture_website_locator_to_recipe(page: Page) -> dict:
     """
     for root in _roots(page):
         try:
-            info = _effect_guard.effect(root.evaluate, find_script)
+            info = root.evaluate(find_script)
             if info:
                 captured = info
                 break

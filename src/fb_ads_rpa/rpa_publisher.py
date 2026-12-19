@@ -247,8 +247,6 @@ class RpaPublisher:
         DirectCDP a second time and failed the same way, while the configured
         provider was never asked at all (measured on DQ501, 2026-09-16).
         """
-        from src.web import operational_auth
-        operational_auth.verify_entry(entry, account_label)
         from src.fb_ads_rpa.browser import MultiloginDirectCDPProvider
 
         log.warning("Falling back to MultiloginDirectCDP (Mimic + CDP, no MLX API token).")
@@ -301,8 +299,6 @@ class RpaPublisher:
         # chain silently dropped to a plain browser with the real session.
         # Never do that automatically again. If someone truly wants this
         # path, they must set FB_RPA_ALLOW_PLAIN_BROWSER=1 explicitly.
-        from src.web import operational_auth
-        operational_auth.verify_entry(entry, account_label)
         import os as _os
 
         allow = (_os.environ.get("FB_RPA_ALLOW_PLAIN_BROWSER") or "").strip().lower()
@@ -336,17 +332,13 @@ class RpaPublisher:
         return RuntimeError(" ".join(parts))
 
     def _ensure_browser(self, account_label: str) -> BrowserConnection:
-        from src.web import operational_auth
-        operational_auth.revalidate_job(account_label)
         if self._conn is not None:
-            operational_auth.verify_entry(getattr(self, "_entry", None), account_label)
             require_profile_lease(physical_profile_key(
                 getattr(self._entry, "profile_id", ""), provider=self.browser_provider_name))
             return self._conn
         entry = self._resolve_entry(account_label)
         if not entry:
             raise RuntimeError(f"Account {account_label!r} not in ad_account_map.csv")
-        operational_auth.verify_entry(entry, account_label)
         require_profile_lease(physical_profile_key(entry.profile_id, provider=self.browser_provider_name))
         self._entry = entry
         attach_only = get_mlx_attach_only()
@@ -380,8 +372,6 @@ class RpaPublisher:
                 # цепочка упрётся в то же, обходить нельзя.
                 self._reset_browser(keep_browser_open=True)
                 raise
-            except operational_auth.Denied:
-                raise
             except Exception as direct_exc:
                 log.warning("DirectCDP on running profile failed (%s); trying normal chain.", direct_exc)
                 self._reset_browser(keep_browser_open=True)
@@ -394,13 +384,12 @@ class RpaPublisher:
                 self._provider.cancel_check = lambda: bool(getattr(self, "_cancelled", False))
             except Exception:
                 pass
-            operational_auth.verify_entry(entry, account_label)
             self._conn = self._provider.open(entry, account_label)
             log.info("Browser opened via %s", self._provider.__class__.__name__)
         except Exception as exc:
             err_str = str(exc)
             self._reset_browser(keep_browser_open=soft)
-            if isinstance(exc, (profile_trouble.ProfileStop, ReopenCancelled, operational_auth.Denied)):
+            if isinstance(exc, (profile_trouble.ProfileStop, ReopenCancelled)):
                 # ACL-1320: причина в профиле (вход, сеть, открыт руками) —
                 # её текст и есть сообщение; обходных путей нет.
                 raise
@@ -491,11 +480,6 @@ class RpaPublisher:
         телеметрии `profile_closed_after_job`: ok True — закрыт, False — MLX
         не остановил, None — оставлен намеренно (в т.ч. окно руками); `note` — почему.
         """
-        from src.web import web_child
-        if web_child.is_web_child():
-            # Leave the draft window for explicit human review. Do not stop a profile from a stale job.
-            self.close()
-            return "kept_web_review"
         entry, conn = self._entry, self._conn
         provider = self._provider
         outcome = ""
@@ -603,10 +587,7 @@ class RpaPublisher:
         рабочего пространства профиля, простой браузер не открывается
         никогда. Возвращает страницу нового соединения или None.
         """
-        from src.web import operational_auth
-        operational_auth.revalidate_job(account_label)
         entry = self._entry
-        operational_auth.verify_entry(entry, account_label)
         restart = getattr(self._provider, "restart_unresponsive", None)
         if entry is None or restart is None:
             return None
@@ -707,8 +688,6 @@ class RpaPublisher:
     @serialized_browser(key=lambda self, draft: profile_key_for(
         draft.account_label, provider=getattr(self, "browser_provider_name", None)))
     def publish_draft(self, draft: CampaignDraft) -> RpaPublishResult:
-        from src.web import operational_auth
-        operational_auth.verify_draft(draft)
         if (draft.status or "").strip().upper() != "DRAFT":
             raise ValueError(
                 "ACL is draft-only: ACTIVE campaigns are not accepted by the RPA publisher"
@@ -762,11 +741,8 @@ class RpaPublisher:
             return RpaPublishResult(campaign_name=campaign_name, success=False,
                                     error="Stopped by the user before the campaign started",
                                     steps_completed=["cancelled_before_campaign"])
-        operational_auth.verify_entry(getattr(self, "_entry", None), draft.account_label)
-        operational_auth.verify_draft(draft)
         flow = self._flow(conn, draft.account_label)
         try:
-            operational_auth.verify_draft(draft)
             result = flow.publish_campaign(draft, dry_run=self.dry_run)
         except Exception as exc:
             # ACL-1702: вкладку разблокировал сторож (зависла в одном вызове) —
@@ -803,10 +779,7 @@ class RpaPublisher:
                 return self._profile_stop_result(campaign_name, stop)
             except Exception as re_exc:
                 raise self._mlx_fallback_error(exc, re_exc) from re_exc
-            operational_auth.verify_entry(getattr(self, "_entry", None), draft.account_label)
-            operational_auth.verify_draft(draft)
             flow = self._flow(conn, draft.account_label)
-            operational_auth.verify_draft(draft)
             result = flow.publish_campaign(draft, dry_run=self.dry_run)
         # ACL-1702 (ревью PR #704, B3): кампания кончилась `tab_hung` — вкладку
         # закрыл сторож; соединение сбросить, следующая кампания — заново.

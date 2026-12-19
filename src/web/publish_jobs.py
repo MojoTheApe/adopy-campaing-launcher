@@ -222,12 +222,13 @@ def create_job(
     """Create a new publish job, store it, return its job_id."""
     if activate:
         raise ValueError("ACM is draft-only: live activation is disabled")
-    if not use_rpa_publish():
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child() and not use_rpa_publish():
         raise RuntimeError(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
-    from src.web import operational_auth, web_child
     if web_child.is_web_child():
+        _require_web_graph_backend()
         operational_grant = operational_grant or operational_auth.account(account_label)
         operational_auth.revalidate(operational_grant, label=account_label)
     # Campaign-manager jobs always leave the verified draft open for a human.
@@ -259,7 +260,7 @@ def create_job(
             "hand_off": hand_off,
             #: ACL-1856: the page's submit key; the durable operation journal binds it to the plan revision.
             "request_id": request_id,
-            "backend": "rpa" if use_rpa_publish() else "api",
+            "backend": "rpa" if not web_child.is_web_child() and use_rpa_publish() else "api",
             # ACL-1761: чем создаются кампании — роботом или Graph API (PAUSED).
             "fb_backend": _fb_backend(),
             # ACL-2353: задание создано из ревью (замороженные черновики); без ревью - False.
@@ -987,9 +988,15 @@ def _run_job_inner(
             operational_auth.revalidate_job(account_label)
             _start_stuck_watch(job_id, account_label)
 
-            if activate or not use_rpa_publish() or (operational_auth.current_grant() is not None and _fb_backend() != "rpa"):
-                _fatal(job_id, "ACM safety gate: only draft-only RPA jobs are allowed")
+            from src.web import web_child
+            backend = _fb_backend()
+            if activate or (not web_child.is_web_child() and not use_rpa_publish()):
+                _fatal(job_id, "ACM safety gate: live activation and legacy publishing are disabled")
                 return
+            if web_child.is_web_child():
+                _require_web_graph_backend()
+                if backend != "api":
+                    raise operational_auth.Denied(403, "Web campaign creation requires Graph API.")
             # Заблокированный экран останавливает сборку: система уходит на
             # защищённый рабочий стол, браузер перестаёт получать время, и
             # креатив, который грузится 74 секунды, грузился 42 минуты. Пока
@@ -998,7 +1005,7 @@ def _run_job_inner(
             # не вокруг шага: прерывать нельзя всю. Очередь в это время ждёт
             # снаружи — держать экран ради ожидания незачем.
             with keep_display_awake(account_label), _watch_screen_lock(job_id):
-                if _fb_backend() == "api":
+                if backend == "api":
                     # ACL-1761: Graph API в профиле, всё на паузе.
                     # ACL-2278: short memory / a busy account gate keep the job queued, not failed.
                     from src.fb_api import warm as _warm
@@ -1822,6 +1829,9 @@ def _run_rpa(
     dry_run: bool = False,
     hand_off: bool = False,
 ) -> None:
+    from src.web import operational_auth, web_child
+    if web_child.is_web_child():
+        raise operational_auth.Denied(403, "RPA campaign creation is disabled in Web mode.")
     publisher = RpaPublisher(dry_run=dry_run, hand_off=hand_off)
     with _jobs_lock:
         _active_publishers[job_id] = publisher
@@ -1968,6 +1978,13 @@ def _fb_backend() -> str:
     return publish_api.backend()
 
 
+def _require_web_graph_backend() -> None:
+    from src.web import operational_auth, web_child
+
+    if web_child.is_web_child() and _fb_backend() != "api":
+        raise operational_auth.Denied(403, "Web campaign creation requires the PAUSED Graph API backend.")
+
+
 def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, country: str,
              dry_run: bool = False, frozen_drafts: list[Any] | None = None,
              review: dict[str, Any] | None = None) -> None:
@@ -1976,9 +1993,9 @@ def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, co
     Место по памяти и замок профиля уже взяты (`_run_job_inner`). Итоги — в том
     же виде, что у робота; профиль отпускается тем же `_let_go_of_profile`.
     """
-    from src.web import operational_auth, web_child
-    if web_child.is_web_child():
-        raise operational_auth.Denied(403, "The legacy API publisher is unavailable in Web mode.")
+    from src.web import operational_auth
+    _require_web_graph_backend()
+    operational_auth.revalidate_job(account_label)
     from src.web import publish_api
 
     def progress(text: str) -> None:
@@ -2748,14 +2765,13 @@ def _start_job(
 ) -> str:
     if activate:
         raise ValueError("ACM is draft-only: live activation is disabled")
-    if not use_rpa_publish():
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child() and not use_rpa_publish():
         raise RuntimeError(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
-    from src.web import operational_auth
     operational_grant = operational_auth.account(account_label)
-    if operational_grant is not None and _fb_backend() != "rpa":
-        raise operational_auth.Denied(403, "Web publishes only through the recorded draft-only RPA flow.")
+    _require_web_graph_backend()
     hand_off = True
     _refuse_held_account(account_label)
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts

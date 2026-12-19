@@ -55,8 +55,6 @@ keeps the post file and the story placement is left to Meta:
 """
 from __future__ import annotations
 
-from src.fb_ads_rpa import effect_guard as _effect_guard
-
 import os
 import re
 import threading
@@ -367,7 +365,7 @@ def replace_enabled() -> bool:
 
 def read(page, mark: dict | None = None) -> dict:
     try:
-        got = _effect_guard.effect(page.evaluate, CROP_JS, mark)
+        got = page.evaluate(CROP_JS, mark)
     except Exception as exc:
         return {"found": False, "error": type(exc).__name__}
     return got if isinstance(got, dict) else {"found": False}
@@ -509,7 +507,7 @@ def readback(state: dict, plan, before: dict | None = None, picked: list[str] | 
 
 def _picker(page, want: str = "") -> dict:
     try:
-        got = _effect_guard.effect(page.evaluate, PICKER_JS, {"want": want, "confirm": list(_CONFIRM_LABELS)})
+        got = page.evaluate(PICKER_JS, {"want": want, "confirm": list(_CONFIRM_LABELS)})
     except Exception as exc:
         return {"open": False, "error": type(exc).__name__}
     return got if isinstance(got, dict) else {"open": False}

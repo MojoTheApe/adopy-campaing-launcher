@@ -2371,8 +2371,6 @@ class AdsManagerFlow:
         dry_run: bool = False,
         skip_creative_upload: bool = False,
     ) -> RpaPublishResult:
-        from src.web import operational_auth
-        operational_auth.verify_draft(draft)
         result = RpaPublishResult(campaign_name=draft.name, page_id=getattr(draft, "page_id", "") or "",
                                  page_name=getattr(draft, "page_name", ""),
                                  page_origin=getattr(draft, "page_origin", ""))
@@ -2390,8 +2388,6 @@ class AdsManagerFlow:
         # priority over both the LLM agent and the recipe player when enabled.
         from src.fb_ads_rpa.config import get_use_llm_agent, get_use_recipe_player, get_use_recorded_flow
 
-        if operational_auth.current_grant() is not None and not get_use_recorded_flow():
-            raise operational_auth.Denied(403, "Web draft execution requires the reviewed recorded flow.")
         if explicit_page_choice(draft) and not get_use_recorded_flow():
             result.error = "Facebook Page Identity verification requires the recorded RPA flow. No campaign was created."
             result.blocking_failures.append("page_identity")
@@ -2431,14 +2427,12 @@ class AdsManagerFlow:
                 # ACL-1320: разлогиненный профиль или мёртвый прокси видны уже
                 # на переходе к списку — это остановка, а не отказ шага.
                 try:
-                    operational_auth.verify_draft(draft)
                     self._goto_campaigns(draft, result)
                     stopped = ""
                 except profile_trouble.ProfileStop as stop:
                     stopped = self._record_profile_stop(stop)
                 hung_exc: Exception | None = None
                 try:
-                    operational_auth.verify_draft(draft)
                     fail_step = stopped or run_recorded_campaign_flow(
                         self.page,
                         campaign_name=draft.name,
@@ -2466,8 +2460,6 @@ class AdsManagerFlow:
                     if fail_step == profile_trouble.WRONG_AD_ACCOUNT and _md.last_wrong_ad_account():
                         # ACL-1697: в имени отказа — «expected act_X, opened act_Y».
                         fail_step += ": " + _md.last_wrong_ad_account()
-                except operational_auth.Denied:
-                    raise
                 except Exception as exc:
                     # ACL-1702: разблокированный сторожем вызов бросает ошибку
                     # драйвера; это не сбой кода — итог `tab_hung` ниже.
@@ -2517,10 +2509,7 @@ class AdsManagerFlow:
                     if not profile_restarted and self._restart_profile is not None:
                         profile_restarted = True
                         try:
-                            operational_auth.verify_draft(draft)
                             new_page = self._restart_profile()
-                        except operational_auth.Denied:
-                            raise
                         except profile_trouble.ProfileStop as exc:
                             stop = exc
                         except Exception as exc:

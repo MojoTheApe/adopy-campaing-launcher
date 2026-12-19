@@ -9273,6 +9273,13 @@ async def preview_publish(request: Request) -> JSONResponse:
     if not slots:
         return JSONResponse({"error": "No campaign slots found. Make sure the form has at least one campaign."}, status_code=400)
     def plan_for() -> list:
+        if _web_child.is_web_child():
+            from src.web import publish_api
+
+            if not publish_api.api_enabled():
+                raise _opauth.Denied(403, "Web campaign creation requires the PAUSED Graph API backend.")
+            return preview_campaign_drafts(
+                publish_api.build_drafts(slots, account_label=account_label, country=country))
         if use_rpa_publish():
             pub = RpaPublisher(dry_run=True)
             drafts = pub.build_drafts(

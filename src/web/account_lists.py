@@ -57,7 +57,7 @@ def _job(account: str, primary: str, force: bool, queued: float) -> dict:
                     started = time.monotonic()
                     try:
                         operational_auth.revalidate_job(account)
-                        operational_auth.verify_recorded_account(sess.act)
+                        operational_auth.verify_provider_account(sess.act)
                         out[kind] = _module(kind)._read_in_session(sess, account)
                     except Exception as exc:      # noqa: BLE001 - у каждого списка своя ошибка
                         out[kind] = exc

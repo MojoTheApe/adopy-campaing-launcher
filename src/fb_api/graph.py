@@ -487,6 +487,9 @@ class GraphClient:
                  authorize: Callable[[], None] | None = None):
         self.transport = transport
         self._authorize = authorize
+        setter = getattr(transport, "set_dispatch_guard", None)
+        if callable(setter):
+            setter(authorize)
         self.min_interval_s = float(min_interval_s)
         self.max_calls = None if max_calls is None else int(max_calls)
         self.reacquire_timeout_s = reacquire_timeout_s
@@ -509,6 +512,10 @@ class GraphClient:
         self.writes = 0
         #: ACL-2301: сколько сетевых повторов чтения было за сессию (потолок-предохранитель).
         self.network_retries = 0
+
+    @property
+    def requires_current_authorization(self) -> bool:
+        return self._authorize is not None
 
     def _authorize_dispatch(self) -> None:
         if self._authorize is not None:
@@ -993,6 +1000,10 @@ class GraphClient:
         except Exception as exc:  # noqa: BLE001 - nothing was sent: a plain refusal
             raise FormPhotoRefused("The work tab could not be switched to Ads Manager for the background "
                                    f"upload; nothing was sent ({type(exc).__name__}).", code="light_switch") from exc
+        self._authorize_dispatch()
+        setter = getattr(new, "set_dispatch_guard", None)
+        if callable(setter):
+            setter(self._authorize)
         self.transport = new
         self._carry_upload_context(old, new)
 

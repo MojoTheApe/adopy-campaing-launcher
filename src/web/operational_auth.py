@@ -91,14 +91,14 @@ def verify_draft(draft) -> None:
         raise Denied(403, "The actual campaign draft differs from the authorized assigned account.")
 
 
-def verify_recorded_account(expected_act: str) -> None:
+def verify_provider_account(expected_act: str) -> None:
     if not web_child.is_web_child():
         return
     grant = _CURRENT.get()
     revalidate(grant, projection=False)
     assert grant is not None
     if _canonical(expected_act) != grant.canonical_id:
-        raise Denied(403, "The actual recorded draft account differs from the authorized assignment.")
+        raise Denied(403, "The actual provider account differs from the authorized assignment.")
 
 
 def revalidate_profile_job(profile_id: str, folder_id: str, instance: str) -> None:
