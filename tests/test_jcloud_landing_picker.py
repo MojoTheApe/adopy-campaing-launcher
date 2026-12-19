@@ -325,7 +325,9 @@ def test_account_card_has_the_landings_row_and_script():
 
 def test_web_picker_requires_fresh_named_account_and_uses_existing_hub(monkeypatch, tmp_path):
     import httpx
-    from src.web import user_accounts
+    from src.web import app as webapp, my_buyers, user_accounts
+    from config import paths
+    from tests.profile_lease_fakes import fake_profile
 
     user = "buyer@example.org"
     key = user + ".123.fixture"
@@ -335,8 +337,26 @@ def test_web_picker_requires_fresh_named_account_and_uses_existing_hub(monkeypat
     monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
     monkeypatch.setattr(user_accounts, "load_key", lambda: key)
     monkeypatch.setattr(user_accounts, "hub_url", lambda: "https://hub.example")
-    state = {"status": 200, "removed": None, "catalog_status": 200}
+    state = {"status": 200, "removed": None, "catalog_status": 200, "scope_status": 200}
     calls = []
+    profile_id = fake_profile("Acc")
+    account_map = tmp_path / "authorized-map.csv"
+    account_map.write_text("account_name,ad_account_id,profile_id,folder_id,multilogin_instance\n"
+                           f"Acc,act_101,{profile_id},folder-test,A\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "get_ad_account_map_path", lambda: str(account_map))
+    monkeypatch.setattr(webapp, "get_ad_account_map_path", lambda: str(account_map))
+    monkeypatch.setattr(store, "_domain_path", lambda: tmp_path / "account_domains.json")
+    monkeypatch.setattr(my_buyers, "_transport", lambda: None)
+
+    def scope(_http, method, path, identity, body=None):
+        assert method == "GET" and path == "/v1/operational-scope" and identity == key
+        row = {"account_name": "Acc", "user_email": user, "canonical_id": "101", "ad_account_id": "act_101",
+               "profile_id": profile_id, "folder_id": "folder-test", "multilogin_instance": "A",
+               "assignment_ref": "1" * 64, "ready": True}
+        return state["scope_status"], {"actor": {"email": user, "role": "buyer"},
+                                      "accounts": [row] if not state["removed"] else []}
+
+    monkeypatch.setattr(my_buyers, "_call", scope)
 
     def get(url, **kwargs):
         assert url == "https://hub.example/v1/my-accounts"
@@ -369,6 +389,21 @@ def test_web_picker_requires_fresh_named_account_and_uses_existing_hub(monkeypat
     assert c.post("/api/account-landings", headers=HDR,
                   data={"account_label": "Acc", "op": "add", "landing": json.dumps(item)}).json()["ok"]
     assert c.post("/api/jcloud/stocks/search", headers=HDR, data=fields).json()["stocks"]
+    assert c.post("/api/account-domain", headers=HDR,
+                  data={"account_label": "Acc", "domain": "initial.example"}).json()["ok"]
+    # The merged JCloud self-account admission and current operational binding must both pass.
+    # An unavailable/revoked named scope cannot mutate the local saved selection.
+    for status in (403, 503):
+        state["scope_status"] = status
+        blocked = c.post("/api/account-landings", headers=HDR,
+                         data={"account_label": "Acc", "op": "remove", "id": item["id"]})
+        assert blocked.status_code == status
+        blocked_domain = c.post("/api/account-domain", headers=HDR,
+                                data={"account_label": "Acc", "domain": "synthetic.example"})
+        assert blocked_domain.status_code == status
+        assert store.get_domain("Acc") == "initial.example"
+    state["scope_status"] = 200
+    assert c.post("/api/account-landings", headers=HDR, data={"account_label": "Acc"}).json()["landings"]
     state["catalog_status"] = 503
     assert c.post("/api/jcloud/landings/search", headers=HDR, data=fields).json()["code"] == "hub_setup"
     state["catalog_status"] = 200

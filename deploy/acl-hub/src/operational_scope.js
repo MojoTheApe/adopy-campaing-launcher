@@ -1,0 +1,122 @@
+// Named-user Web operational scope. Legacy Desktop watch/owner interfaces stay separate.
+import { json } from "./respond.js";
+import { sha256hex } from "./auth.js";
+import { userFromRequest, ROW_FIELDS } from "./users.js";
+import { logRemove, logTransfer } from "./assignment_log.js";
+import accountNameRules from "../../../config/account_name_rules.json" with { type: "json" };
+
+const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
+const ROLES = ["admin", "team_lead", "buyer"];
+const norm = (value) => String(value ?? "").trim().toLowerCase();
+const profileBindingValid = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(String(value ?? "").trim());
+const instanceOf = (value) => String(value ?? "").trim().toUpperCase() || "A";
+function profileId(value) {
+  const raw = norm(value);
+  if (!/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(raw)) return null;
+  const hex = raw.replaceAll("-", "");
+  if (!/[1-9a-f]/.test(hex)) return null;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+const prefixes = accountNameRules.rules.map((rule) => rule.prefixes.map(norm).sort((a, b) => b.length - a.length));
+function nameKey(name) {
+  const word = norm(name).split(/\s+/)[0];
+  for (const [index, variants] of prefixes.entries()) {
+    const prefix = variants.find((value) => word.startsWith(value) && word.length > value.length);
+    if (prefix) return `rule:${index}:${word.slice(prefix.length)}`;
+  }
+  return word;
+}
+export function canonicalId(value) {
+  const id = norm(value).replace(/^act_/, "");
+  return /^[0-9]{1,30}$/.test(id) && /[1-9]/.test(id) ? id.replace(/^0+(?=\d)/, "") : null;
+}
+
+// Both the current role, target roster and assignments are read in the same D1 transaction.
+const targetSql = `SELECT u.email, u.role, u.name FROM users u, users actor
+  WHERE actor.email = ? AND actor.disabled = 0 AND u.disabled = 0 AND u.role IN ('admin', 'team_lead', 'buyer')
+  AND (actor.role = 'admin' OR actor.email = u.email OR (actor.role = 'team_lead' AND u.role IN ('buyer', 'team_lead')
+    AND EXISTS (SELECT 1 FROM team_memberships lead JOIN team_memberships member ON member.team_id = lead.team_id
+      JOIN teams t ON t.id = lead.team_id WHERE t.archived_at IS NULL AND lead.user_email = actor.email
+      AND lead.team_role = 'lead' AND lead.removed_at IS NULL AND member.user_email = u.email
+      AND member.team_role IN ('lead', 'member') AND member.removed_at IS NULL
+      AND (member.team_role <> 'lead' OR u.role = 'team_lead')))) ORDER BY u.email`;
+
+export async function operationalScope(env, email) {
+  const [identity, roster, assignments, revision] = await env.DB.batch([
+    env.DB.prepare("SELECT email, role, disabled FROM users WHERE email = ?").bind(email),
+    env.DB.prepare(targetSql).bind(email),
+    env.DB.prepare("SELECT * FROM account_assignments WHERE removed_at IS NULL ORDER BY user_email, account_name"),
+    env.DB.prepare("SELECT version FROM inventory_revision WHERE id = 1"),
+  ]);
+  const actor = identity.results[0];
+  if (!actor || actor.disabled || !ROLES.includes(actor.role)) return null;
+  const allowed = new Set(roster.results.map((target) => target.email));
+  const all = assignments.results;
+  const counts = new Map();
+  const keys = (row) => [row.account_name && `name:${nameKey(row.account_name)}`,
+    canonicalId(row.ad_account_id) && `id:${canonicalId(row.ad_account_id)}`,
+    profileId(row.profile_id) && `profile:${profileId(row.profile_id)}`].filter(Boolean);
+  for (const row of all) {
+    for (const key of keys(row)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const accounts = [];
+  for (const row of all.filter((row) => allowed.has(row.user_email))) {
+    const account = Object.fromEntries(ROW_FIELDS.map((field) => [field, row[field]]));
+    const canonical = canonicalId(row.ad_account_id);
+    const ready = Boolean(canonical && profileId(row.profile_id) && profileBindingValid(row.folder_id)
+      && ["A", "B"].includes(instanceOf(row.multilogin_instance)) && keys(row).every((key) => counts.get(key) === 1));
+    // Bind the actual current assignment and its profile tuple; never use a client role or email.
+    const assignment_ref = await sha256hex(JSON.stringify([row.user_email, row.account_name, canonical,
+      row.profile_id, row.folder_id, instanceOf(row.multilogin_instance), row.assigned_at,
+      actor.email, actor.role, revision.results[0].version]));
+    accounts.push({ ...account, user_email: row.user_email, canonical_id: canonical, assignment_ref, ready });
+  }
+  return { actor: { email: actor.email, role: actor.role }, users: roster.results, accounts, version: revision.results[0].version };
+}
+
+export async function handleOperationalScope(request, env) {
+  const user = await userFromRequest(request, env);
+  if (!user) return reply({ error: "unauthorized" }, 401);
+  const scope = await operationalScope(env, user.email);
+  if (!scope) return reply({ error: "forbidden" }, 403);
+  const { version, ...visible } = scope;
+  return reply(visible);
+}
+
+// Named-admin/lead assignment mutations for existing reviewed inventory. The legacy
+// assignment and owner handlers keep the existing Desktop contract.
+export async function handleOperationalAssignment(request, env) {
+  const user = await userFromRequest(request, env);
+  if (!user) return reply({ error: "unauthorized" }, 401);
+  let body;
+  try { body = await request.json(); } catch (_) { return reply({ error: "bad json" }, 400); }
+  if (!body || typeof body !== "object" || Array.isArray(body)
+      || Object.keys(body).some((key) => !["action", "assignment_ref", "target"].includes(key))
+      || !["remove", "transfer"].includes(body.action) || typeof body.assignment_ref !== "string"
+      || !/^[0-9a-f]{64}$/.test(body.assignment_ref)) return reply({ error: "invalid assignment operation" }, 400);
+  const scope = await operationalScope(env, user.email);
+  if (!scope || !["admin", "team_lead"].includes(scope.actor.role)) return reply({ error: "forbidden" }, 403);
+  const row = scope.accounts.find((account) => account.assignment_ref === body.assignment_ref);
+  if (!row || !row.ready) return reply({ error: "assignment not authorized or changed" }, 403);
+  const target = norm(body.target);
+  if (body.action === "transfer") {
+    if (!target || target === row.user_email || !scope.users.some((person) => person.email === target)) return reply({ error: "target not authorized" }, 403);
+    if (await env.DB.prepare("SELECT 1 FROM account_assignments WHERE user_email = ? AND account_name = ?")
+      .bind(target, row.account_name).first()) return reply({ error: "target assignment history requires review" }, 409);
+  }
+  const at = new Date().toISOString();
+  const guard = env.DB.prepare("SELECT CASE WHEN version = ? THEN 1 ELSE json('stale') END FROM inventory_revision WHERE id = 1")
+    .bind(scope.version);
+  const statements = [guard];
+  if (body.action === "transfer") {
+    statements.push(logTransfer(env, at, user.email, row.user_email, target, row.account_name));
+    statements.push(env.DB.prepare(`INSERT INTO account_assignments (user_email, ${ROW_FIELDS.join(", ")}, assigned_by, assigned_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(target, ...ROW_FIELDS.map((field) => row[field]), user.email, at));
+  } else {
+    statements.push(logRemove(env, at, user.email, row.user_email, row.account_name));
+  }
+  statements.push(env.DB.prepare("UPDATE account_assignments SET removed_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
+    .bind(at, row.user_email, row.account_name));
+  try { await env.DB.batch(statements); } catch (_) { return reply({ error: "assignment changed; reconcile again" }, 409); }
+  return reply({ ok: true });
+}

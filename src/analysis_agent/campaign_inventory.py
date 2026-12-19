@@ -1380,6 +1380,8 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
     `ACL_FB_BACKEND=api` бросает `NeedsApiBackend` и не запускает ничего. Чтение
     идёт в отдельном потоке; повторное нажатие на тот же аккаунт присоединяется.
     """
+    from src.web import operational_auth
+    grant = operational_auth.account(account)
     if not backend_ready():
         raise NeedsApiBackend(NEEDS_API_MESSAGE)
     date_to = date_to or date_from
@@ -1394,7 +1396,7 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
         began = time.time()
         try:
             with browser_operation.reading(), _as._lock_for(account):  # noqa: SLF001
-                done = fn(account, date_from, date_to)
+                done = operational_auth.run(grant, fn, account, date_from, date_to, label=account)
         except Exception as exc:  # noqa: BLE001
             done = Snapshot(account=account, state="failed", date_from=date_from, date_to=date_to,
                             error=_as._failure_text(exc))  # noqa: SLF001

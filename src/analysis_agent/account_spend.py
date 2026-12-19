@@ -704,6 +704,8 @@ def start_read(
     держать всё это время страницу — значит показать человеку зависший
     дешборд вместо ответа.
     """
+    from src.web import operational_auth
+    grant = operational_auth.account(account)
     date_from = date_from or yesterday()
     date_to = date_to or date_from
     key = _key(account, date_from, date_to)
@@ -727,7 +729,7 @@ def start_read(
         started = time.time()
         try:
             with browser_operation.reading(), _lock_for(account):
-                done = fn(account, date_from, date_to)
+                done = operational_auth.run(grant, fn, account, date_from, date_to, label=account)
         except Exception as exc:  # noqa: BLE001 — падение чтения не должно ронять сервер
             from src.fb_api import mlx_session as _mlx
 
@@ -1180,6 +1182,13 @@ def _start_closed(entry, account_label: str, opened: _ReadOpen, recheck=None):
     finally:
         _set_wait_note(account_label, "")
     shared = bool(grant and grant.get("shared"))
+    from src.web import operational_auth
+    try:
+        operational_auth.verify_profile_entry(entry, account_label)
+    except operational_auth.Denied:
+        if not shared:
+            queue.release(slot_id)
+        raise
     waited_s = time.monotonic() - waited_from
     if recheck is not None:
         try:
@@ -1193,6 +1202,7 @@ def _start_closed(entry, account_label: str, opened: _ReadOpen, recheck=None):
     _set_wait_note(account_label, STARTING_NOTE.format(account=account_label))
     began = time.monotonic()
     try:
+        operational_auth.verify_profile_entry(entry, account_label)
         conn = rpa_browser.get_browser_provider("multilogin_attach").open(
             entry, account_label, allow_missing_dir=True, allow_restart=False, allow_kill=False)
     except Exception as exc:  # noqa: BLE001
@@ -1520,6 +1530,8 @@ def _attach_only(entry, account_label: str):
     opening = _READ_OPEN.get()
     from src.fb_ads_rpa import browser as rpa_browser
 
+    from src.web import operational_auth
+    operational_auth.verify_profile_entry(entry, account_label)
     profile_id = (getattr(entry, "profile_id", "") or "").strip()
     if not profile_id:
         raise ProfileNotAttachable(f"{account_label} has no profile_id in the account map")
@@ -1538,6 +1550,7 @@ def _attach_only(entry, account_label: str):
     direct = direct_cls()
     if udd is not None:
         for spelling in _dir_spellings(udd):
+            operational_auth.verify_profile_entry(entry, account_label)
             conn = _attach_existing(direct, profile_id, spelling, new_page=True,
                                     instance=getattr(entry, "multilogin_instance", ""))
             if conn is not None:
@@ -1614,12 +1627,15 @@ def read_ad_account(profile_id: str, folder_id: str = "", instance: str = "A") -
     объяснения на экране.
     """
     out = {"ok": False, "act": "", "account_name": "", "error": ""}
+    from src.web import operational_auth
+    operational_auth.revalidate_profile_job(profile_id, folder_id, instance)
     profile_id = (profile_id or "").strip()
     if not profile_id:
         out["error"] = "profile_id is not set"
         return out
 
     entry = _probe_entry(profile_id, folder_id, instance)
+    operational_auth.revalidate_profile_job(profile_id, folder_id, instance)
     conn = None
     try:
         try:
@@ -1750,6 +1766,8 @@ def open_profile_for_automation(profile_id: str, folder_id: str = "",
     `(False, hand_message())` с кодом `HAND_OPEN_CODE`. Перед запуском закрытого профиля
     проверяется общий журнал остановок (`fb_api.stop_log`).
     """
+    from src.web import operational_auth
+    operational_auth.revalidate_profile_job(profile_id, folder_id, instance)
     profile_id = (profile_id or "").strip()
     who = label or profile_id[:8] or "profile"
     if not profile_id:
@@ -1795,6 +1813,7 @@ def open_profile_for_automation(profile_id: str, folder_id: str = "",
         return False, CodedMessage(why, "restart_cooldown")
 
     entry = _Profile(profile_id, folder_id, instance)
+    operational_auth.revalidate_profile_job(entry.profile_id, entry.folder_id, entry.multilogin_instance)
     try:
         conn = rpa_browser.get_browser_provider("multilogin_attach").open(
             entry, who, allow_missing_dir=True, allow_restart=False)
@@ -1836,9 +1855,12 @@ class CodedMessage(str):
 @serialized_browser(key=_profile_key, reading=True, on_lease_error=_open_lease_error)
 def open_for_automation(account: str) -> tuple[bool, str]:
     """То же самое для аккаунта, который уже есть в карте."""
+    from src.web import operational_auth
+    operational_auth.revalidate_job(account)
     entry = _entry_for(account)
     if entry is None:
         return False, f"{account} is not in the account map"
+    operational_auth.verify_entry(entry, account)
     return open_profile_for_automation(
         (getattr(entry, "profile_id", "") or ""),
         (getattr(entry, "folder_id", "") or ""),
@@ -1861,7 +1883,9 @@ def read_via_rpa(account: str, date_from: str, date_to: str = "") -> SpendReadin
         source="rpa", state="failed",
     )
 
+    from src.web import operational_auth
     entry = _entry_for(account)
+    operational_auth.verify_entry(entry, account)
     if entry is None:
         out.error = f"{account} is not in the account map"
         return out
@@ -1880,6 +1904,7 @@ def read_via_rpa(account: str, date_from: str, date_to: str = "") -> SpendReadin
     try:
         try:
             with opening_closed_profile(held):
+                operational_auth.verify_entry(entry, account)
                 conn = _attach_only(entry, account)
         except ProfileNotAttachable as exc:
             out.error = str(exc)
