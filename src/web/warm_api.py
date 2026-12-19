@@ -725,6 +725,9 @@ def login_refusal(label: str) -> str:
 
 def prepare_connection(label: str, confirm_reopen: bool = False) -> tuple[dict,int]:
     """Prepare only the physical profile; the original read/write action has not started."""
+    from src.web import web_child
+    if web_child.is_web_child():
+        return {"ok": False, "error": "Web preparation runs only through the named authorized job."}, 403
     refused = _guard()
     if refused:
         return refused
