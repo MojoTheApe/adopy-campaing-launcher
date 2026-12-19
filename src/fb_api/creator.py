@@ -3363,7 +3363,7 @@ class CampaignCreator:
         тратить деньги. Подтверждение одно на запуск; найденные (reused) объекты сюда не
         попадают - их статус мы не пишем.
         """
-        if out.campaign_confirmed_paused:
+        if out.campaign_confirmed_paused and not getattr(self.client, "requires_current_authorization", False):
             return True
         row = self.client.get(f"/{out.campaign_id}", {"fields": "status"})
         got = row.get("status")

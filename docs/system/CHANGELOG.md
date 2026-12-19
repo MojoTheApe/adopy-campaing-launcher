@@ -1,5 +1,10 @@
 # System history
 
+## ACL-3369 — Current named Web operational authorization — 2026-12-18
+
+Adds a current named Hub account and profile scope for Web operations, explicit team/role checks, guarded assignment transitions and revalidation before delayed draft work. Separates the legacy owner/watch interfaces from Web operational authority and preserves existing Desktop behavior and draft-only publishing. Web creation uses the existing Graph API with PAUSED confirmation and current named authorization at provider operations.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2369).
+
 ## ACL-3399 — restore the Web JCloudFront landing picker — 2026-12-19
 
 Use trusted shared Web transport configuration, current Hub account access, and preserve legacy Desktop catalog modes.

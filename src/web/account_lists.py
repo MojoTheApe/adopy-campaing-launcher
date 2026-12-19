@@ -36,6 +36,8 @@ def _remember(kind: str, account: str, result: dict) -> None:
 def _job(account: str, primary: str, force: bool, queued: float) -> dict:
     """Внутри очереди профиля: список `kind` -> результат (dict) или исключение."""
     from src.analysis_agent import account_spend_api as api
+    from src.web import operational_auth
+    operational_auth.revalidate_job(account)
 
     began = time.monotonic()
     wait_s = began - queued     # ждали, пока освободится профиль (замок/очередь чтений)
@@ -54,6 +56,8 @@ def _job(account: str, primary: str, force: bool, queued: float) -> dict:
                 for kind in sorted(want, key=lambda k: k != primary):
                     started = time.monotonic()
                     try:
+                        operational_auth.revalidate_job(account)
+                        operational_auth.verify_provider_account(sess.act)
                         out[kind] = _module(kind)._read_in_session(sess, account)
                     except Exception as exc:      # noqa: BLE001 - у каждого списка своя ошибка
                         out[kind] = exc
