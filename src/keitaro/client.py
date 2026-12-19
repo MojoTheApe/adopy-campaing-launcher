@@ -357,6 +357,10 @@ def _call(method: str, path: str, *, params: dict | None = None, body: dict | No
     if is_web_child() and 300 <= resp.status_code < 400:
         raise KeitaroError("Keitaro redirect was refused.")
     if resp.status_code >= 400:
+        if is_web_child():
+            # Provider error bodies can include arbitrary nested or escaped credential values.
+            # The browser receives only the HTTP status; Desktop keeps its legacy diagnostics.
+            raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}).")
         message = data.get("error") or data.get("message") or data.get("errors") if isinstance(data, dict) else data
         if message is None or message == "" or message == []:
             message = (resp.text or "").strip()

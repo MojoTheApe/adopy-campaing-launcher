@@ -216,3 +216,18 @@ def test_keitaro_provider_error_does_not_echo_shared_token(web_context, monkeypa
     with pytest.raises(keitaro.KeitaroError) as error:
         keitaro._call("GET", "/domains")
     assert "synthetic-secret" not in str(error.value)
+
+
+def test_nested_provider_error_with_escaped_token_is_generic(web_context, monkeypatch):
+    import requests
+    from src.keitaro import client as keitaro
+
+    token = 'synthetic"key\\secret'
+    monkeypatch.setattr(keitaro, "_config", lambda: ("https://shared.example", token))
+    response = requests.Response()
+    response.status_code = 422
+    response._content = json.dumps({"error": {"detail": token}}).encode()
+    monkeypatch.setattr(requests, "request", lambda *args, **kwargs: response)
+    with pytest.raises(keitaro.KeitaroError) as error:
+        keitaro._call("GET", "/domains")
+    assert str(error.value) == "Keitaro refused the request (HTTP 422)."
