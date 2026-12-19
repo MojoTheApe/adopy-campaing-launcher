@@ -483,8 +483,10 @@ class GraphClient:
     def __init__(self, transport: Any, *, min_interval_s: float = 2.0, max_calls: int | None = 40,
                  reacquire_timeout_s: float = 60.0, allow_writes: bool = False,
                  sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 authorize: Callable[[], None] | None = None):
         self.transport = transport
+        self._authorize = authorize
         self.min_interval_s = float(min_interval_s)
         self.max_calls = None if max_calls is None else int(max_calls)
         self.reacquire_timeout_s = reacquire_timeout_s
@@ -507,6 +509,13 @@ class GraphClient:
         self.writes = 0
         #: ACL-2301: сколько сетевых повторов чтения было за сессию (потолок-предохранитель).
         self.network_retries = 0
+
+    def _authorize_dispatch(self) -> None:
+        if self._authorize is not None:
+            try:
+                self._authorize()
+            except GraphStop as exc:
+                raise self._stop(exc) from exc.__cause__
 
     def reset_budget(self, max_calls: int | None) -> None:
         """Новый потолок вызовов (на одну кампанию); `None` — без потолка (ACL-2668).
@@ -626,6 +635,7 @@ class GraphClient:
         self.calls += 1
         self._last_call = self._clock()
         try:
+            self._authorize_dispatch()
             reply = self.transport.request("GET", path, params or {})
         except GraphStop as exc:
             raise self._stop(exc) from exc
@@ -715,6 +725,7 @@ class GraphClient:
         self.calls += 1
         self._last_call = self._clock()
         try:
+            self._authorize_dispatch()
             reply = validate(act, page_id, link)
         except GraphStop as exc:
             raise self._stop(exc)
@@ -795,6 +806,7 @@ class GraphClient:
                 extra["progress"] = progress
             if files and cancelled is not None:
                 extra["cancelled"] = cancelled
+            self._authorize_dispatch()
             reply = self.transport.write(path, params or {}, files=files, filename=filename, **extra)
         except ValueError as exc:
             # Политика Python: ничего не отправлено.
@@ -912,6 +924,7 @@ class GraphClient:
         if chunk is not None and cancelled is not None:
             extra["cancelled"] = cancelled
         try:
+            self._authorize_dispatch()
             reply = self.transport.rupload(method, path, headers=headers, chunk=chunk, **extra)
         except ValueError as exc:
             raise self._stop(NotSent(f"write refused before sending: {exc}")) from exc
@@ -1020,6 +1033,7 @@ class GraphClient:
         self.writes += 1
         self._last_call = self._clock()
         try:
+            self._authorize_dispatch()
             reply = self.transport.upload_form_photo(page_id, data, mime=mime)
         except ValueError as exc:
             raise FormPhotoRefused(f"The upload was refused before sending: {exc}", code="refused") from exc

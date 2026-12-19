@@ -518,6 +518,9 @@ class ApiPublisher:
         self.account_label = account_label
         self._load_before = None        # ACL-2283: a sample from an earlier attempt must not count
         entry = _resolve_entry(account_label)
+        from src.web import operational_auth
+
+        operational_auth.verify_entry(entry, account_label)
         if entry is None:
             raise ApiPublishError(f"{account_label} is not in the account map", stage="while looking up the account")
         try:
@@ -638,10 +641,24 @@ class ApiPublisher:
             from src.fb_api import account_blocks as _blocks
 
             _blocks.lift_after_probe(self._probe_key)     # ACL-2668: страница здорова — пауза снята
+        from src.web import operational_auth, web_child
+
+        authorize = None
+        if web_child.is_web_child():
+            entry = self._entry
+
+            def authorize():
+                try:
+                    operational_auth.verify_entry(entry, account_label)
+                    operational_auth.verify_recorded_account(self.act)
+                except operational_auth.Denied as exc:
+                    raise GraphStop(str(exc)) from exc
+
+            authorize()
         self._client = GraphClient(
             graph, allow_writes=not self.dry_run,
             min_interval_s=_env_number(MIN_INTERVAL_ENV, 1.0, 0.5, 10.0),
-            max_calls=PREFLIGHT_MAX_CALLS)
+            max_calls=PREFLIGHT_MAX_CALLS, authorize=authorize)
         self.progress("Ads Manager session ready")
         _note_tab_recovered(account_label)     # ACL-2652: the fresh tab answers: a frozen-tab hold (only that kind) ends
         try:
