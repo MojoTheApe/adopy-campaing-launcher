@@ -48,11 +48,27 @@
     });
     return details;
   }
-  async function action(row, kind, button) {
-    if (pending.has(row.key) || !data || data.sync?.state_available === false) return;
+  function currentRow(key) {
+    return data?.groups.flatMap(group => group.people.flatMap(person => person.accounts)).find(row => row.key === key);
+  }
+  function currentAction(row) {
+    const current = currentRow(row.key);
+    return current && current.assignment_ref === row.assignment_ref && data.sync?.state_available !== false;
+  }
+  function updateActionButtons(key) {
+    const current = currentRow(key);
+    root.querySelectorAll('[data-opf-account]').forEach(item => {
+      if (item.dataset.opfAccount !== key) return;
+      item.querySelectorAll('[data-opf-action]').forEach(button => {
+        button.disabled = !current?.actions[button.dataset.opfAction] || pending.has(key) || data.sync?.state_available === false;
+      });
+    });
+  }
+  async function action(row, kind) {
+    if (pending.has(row.key) || !currentAction(row) || !currentRow(row.key).actions[kind]) return;
     select(row.key);
     pending.add(row.key);
-    button.disabled = true;
+    updateActionButtons(row.key);
     setNote(kind === 'prepare' ? 'Preparing the account…' : 'Opening the profile…');
     try {
       const prepare = kind === 'prepare';
@@ -63,6 +79,7 @@
         headers:prepare ? {'Content-Type':'application/json'} : {}, body:body
       });
       const payload = await response.json();
+      if (!currentAction(row)) return;
       if (!response.ok || !payload.ok) {
         if ([403,409].includes(response.status)) {
           await refresh(true);
@@ -75,8 +92,9 @@
         if (window.cbDrawer && window.cbDrawer.open) window.cbDrawer.open();
         if (payload.changed) window.location.reload();
       } else setNote(payload.message || 'Profile opened on the server.');
-    } catch (_) { setNote('The operation could not be confirmed. Refresh before trying again.'); }
-    finally { pending.delete(row.key); if (button.isConnected) button.disabled = !data || data.sync?.state_available === false; }
+    } catch (_) {
+      if (currentAction(row)) setNote('The operation could not be confirmed. Refresh before trying again.');
+    } finally { pending.delete(row.key); updateActionButtons(row.key); }
   }
   function account(row) {
     const item = el('div','opf-account');
@@ -96,8 +114,9 @@
     const actions = el('div','opf-actions');
     for (const [kind, text] of [['prepare','Prepare Builder'],['open_profile','Open profile']]) {
       const button = el('button','amap-btn',text); button.type = 'button';
+      button.dataset.opfAction = kind;
       button.disabled = !row.actions[kind] || pending.has(row.key);
-      button.addEventListener('click', () => action(row,kind,button));
+      button.addEventListener('click', () => action(row,kind));
       actions.appendChild(button);
     }
     item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
@@ -146,6 +165,7 @@
   }
   function markUnavailable(message) {
     data = null; etag = ''; etagQuery = ''; render();
+    if (pending.size) setNote('An earlier operation has not been confirmed.');
     noteSync(message + (checkedAt ? ' · Last confirmed ' + new Date(checkedAt).toLocaleTimeString() : ''));
   }
   function stopTimer() { if (timer !== null) clearTimeout(timer); timer = null; }
@@ -161,7 +181,6 @@
     if (document.hidden) return;
     if (!navigator.onLine) { markUnavailable('Offline; actions paused.'); return; }
     if (loading && !force) return;
-    if (pending.size && !force) { schedule(); return; }
     if (controller) controller.abort();
     controller = new AbortController();
     const mine = ++sequence; loading = true;

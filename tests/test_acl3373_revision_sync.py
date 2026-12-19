@@ -168,3 +168,68 @@ def test_reconnect_full_snapshot_and_late_reply_cannot_override_current_scope(br
         assert received[-1] is None
     finally:
         context.close()
+
+
+def test_pending_external_action_does_not_suspend_sync_or_restore_revoked_rows(browser):
+    html = '<!doctype html><html><body>' + web.templates.env.get_template("_operational_feed.html").render() + '</body></html>'
+    script = (Path(__file__).resolve().parents[1] / "src/web/static/operational_feed.js").read_text(encoding="utf-8")
+    source = {"revoked": False, "revision": 1, "reads": 0}
+    context = browser.new_context(); page = context.new_page()
+    page.add_init_script("""(() => {
+      const original = window.fetch.bind(window);
+      window.fetch = (...args) => {
+        if (String(args[0]).includes('mlx-profile-open')) {
+          return new Promise(resolve => {
+            window.completeOldAction = () => resolve(new Response(JSON.stringify({ok:true,message:'Old action completed'}), {status:200}));
+          });
+        }
+        return original(...args);
+      };
+    })();""")
+    def route(r):
+        url = r.request.url
+        if r.request.resource_type == "document":
+            return r.fulfill(content_type="text/html", body=html)
+        if url.endswith("/static/operational_feed.js"):
+            return r.fulfill(content_type="application/javascript", body=script)
+        if "/api/operational-feed?" in url:
+            source["reads"] += 1
+            if source["revoked"]:
+                return r.fulfill(status=403, json={"error": "Current scope revoked"})
+            data = payload("buyer")
+            if source["revision"] == 2:
+                data["groups"][0]["people"][0]["accounts"][0]["actions"]["open_profile"] = False
+            return r.fulfill(json=data, headers={"etag": f'"fixture-{source["revision"]}"'})
+        return r.fulfill(status=404, body="")
+    try:
+        page.route("**/*", route); page.goto("https://acl.test/")
+        expect(page.get_by_text("Own account", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Open profile").click()
+        page.wait_for_function("typeof window.completeOldAction === 'function'")
+        expect(page.get_by_role("button", name="Prepare Builder")).to_be_disabled()
+        source["revision"] = 2
+        expect(page.locator("#opf-sync-status")).to_contain_text("Synced")
+        page.wait_for_function("document.querySelector('[data-opf-action=open_profile]').disabled")
+        # Polling continues automatically while the provider action remains unresolved.
+        page.wait_for_timeout(7300)
+        assert source["reads"] >= 2
+        expect(page.get_by_role("button", name="Open profile")).to_be_disabled()
+        expect(page.get_by_role("button", name="Prepare Builder")).to_be_disabled()
+        page.evaluate("window.completeOldAction()")
+        expect(page.get_by_role("button", name="Prepare Builder")).to_be_enabled()
+        expect(page.get_by_role("button", name="Open profile")).to_be_disabled()
+        # A newer scoped policy may permit a new action; its later outcome is ignored after revocation.
+        source["revision"] = 3
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.get_by_role("button", name="Open profile")).to_be_enabled()
+        page.evaluate("window.completeOldAction = null")
+        page.get_by_role("button", name="Open profile").click()
+        page.wait_for_function("typeof window.completeOldAction === 'function'")
+        source["revoked"] = True
+        expect(page.locator(".opf-account")).to_have_count(0, timeout=10000)
+        expect(page.locator("#opf-sync-status")).to_contain_text("Current scope revoked")
+        page.evaluate("window.completeOldAction()")
+        expect(page.get_by_text("Old action completed", exact=True)).to_have_count(0)
+        expect(page.locator(".opf-account")).to_have_count(0)
+    finally:
+        context.close()
