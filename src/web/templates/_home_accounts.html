@@ -8,7 +8,7 @@
 {% macro age(s) %}{% if s.stale and s.age_days %} · {{ s.age_days }}d{% endif %}{% endmacro %}
 
 {#- ACL-3252: buyer groups (team lead only); outside #aov on purpose. -#}
-{% include "_buyer_groups.html" %}
+{% if web_storage_ns is not defined or not web_storage_ns() %}{% include "_buyer_groups.html" %}{% endif %}
 <div id="aov" class="aov" data-view="expanded" data-default-view="expanded" data-fold="{{ fold_at }}">
   {% if stt.all or stt.countries_total %}
   <div class="aov-fbar" role="group" aria-label="Filter accounts by state">

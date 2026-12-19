@@ -3926,6 +3926,7 @@
     .cbd-pf {
       margin: var(--space-md); padding: var(--space-md);
       background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-md);
+      min-width: 0; overflow-wrap: anywhere;
     }
     .cbd-pf[hidden] { display: none; }
     .cbd-pf-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs) var(--space-sm); }
@@ -3974,15 +3975,18 @@
     }
     /* Полоса проверки с Meta: что нашла последняя проверка, слева; кнопка — справа. */
     .cbd-pf-meta {
-      display: flex; align-items: center; gap: var(--space-sm); margin: var(--space-sm) 0;
+      display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-sm); margin: var(--space-sm) 0;
       padding: 0.45rem 0.6rem; border-radius: var(--radius-sm); background: var(--bg-hover);
+      min-width: 0;
     }
-    .cbd-pf-meta .cbd-pf-when { flex: 1; min-width: 0; line-height: 1.4; }
+    .cbd-pf-meta .cbd-pf-when { flex: 1 1 16rem; min-width: 0; max-width: 100%; line-height: 1.4; }
+    .cbd-pf-meta > .acl-bh-slot { flex: 1 1 13rem; min-width: 0; max-width: 100%; }
     .cbd-pf-meta .cbd-pf-when strong { color: var(--text); }
     .cbd-pf-meta-stale, .cbd-pf-meta-failed { background: var(--warn-soft); }
     .cbd-pf-meta-stale .cbd-pf-when, .cbd-pf-meta-failed .cbd-pf-when { color: var(--text); }
     .cbd-pf-check {
-      flex: none; padding: 0.3rem 0.7rem; border-radius: var(--radius-sm); white-space: nowrap; cursor: pointer;
+      flex: none; padding: 0.3rem 0.7rem; border-radius: var(--radius-sm); white-space: normal; cursor: pointer;
+      max-width: 100%; overflow-wrap: anywhere;
       border: 1px solid var(--accent); color: var(--accent); background: var(--bg-elev);
       font: inherit; font-size: var(--adopy-text-sm); font-weight: 600;
     }
@@ -4016,7 +4020,7 @@
     .cbd-pf-text { flex: 1; min-width: 0; line-height: 1.4; }
     .cbd-pf-hint { color: var(--muted); }
     /* Статус словом: цвет — не единственный носитель (красный и зелёный путают). */
-    .cbd-pf-state { flex: none; color: var(--muted); font-size: var(--adopy-text-sm); }
+    .cbd-pf-state { flex: none; max-width: 40%; color: var(--muted); font-size: var(--adopy-text-sm); }
     .cbd-pf-error .cbd-pf-state { color: var(--bad); font-weight: 700; }
     .cbd-pf-foot { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-sm); flex-wrap: wrap; }
     .cbd-pf-when { color: var(--muted); font-size: var(--adopy-text-sm); }
@@ -5478,6 +5482,7 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-home" class="view-panel active">
+  {% if web_storage_ns is defined and web_storage_ns() %}{% include "_operational_feed.html" %}{% endif %}
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
   <div class="gstrip">
@@ -5894,7 +5899,7 @@ function dashRefreshUpdateCheck() {
            data-landings-country="{{ c.country | e }}" data-landings-country-key="{{ ck | e }}"
            data-landings-domain="{{ (pf.domain or '') | e }}"
            data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
-           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}"
+           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}" {% if limited_qa_web() %}data-lqa-web{% endif %}
            data-keitaro-enabled="{{ '1' if keitaro_enabled() else '' }}">
         <span class="cb-preflight-label">Landings</span>
         <div class="cb-preflight-val cb-landings-val">
@@ -27505,8 +27510,9 @@ function cbPollJob(jobId, statusPanel, publishBtn, done, onTick) {
 
   function renderStatus(job) {
     cbDetailsJobId = job.job_id || jobId;  // ACL-2392: the "Details in Recent runs" link targets this job
-    var done = job.done_count || 0;
-    var total = job.total || 0;
+    var campaignProgress = window.aclBuyerHold && job.campaign_progress;
+    var done = campaignProgress ? campaignProgress.attempted : (job.done_count || 0);
+    var total = campaignProgress ? campaignProgress.total : (job.total || 0);
     var hasFatal = (job.errors || []).length > 0;
     var jobPublishable = job.publishable === true;
     var isCancelled = job.status === 'cancelled';
@@ -27543,6 +27549,10 @@ function cbPollJob(jobId, statusPanel, publishBtn, done, onTick) {
             : 'draft blocked — do not publish'))
         : 'running… (can take 1–3 min)'));
     var html = '<div class="cb-status-title">' + statusIcon + ' ' + done + '/' + total + ' — ' + doneLabel + '</div>';
+    if (campaignProgress) {
+      var campaignCounts = window.aclBuyerHold.campaignProgressHtml(campaignProgress);
+      if (campaignCounts) html += '<div class="cb-status-campaign-counts">' + campaignCounts + '</div>';
+    }
     // ACL-1761: шаг создателя кампаний через API (профиль, проверка, запись, сверка).
     if (isRunning && job.fb_backend === 'api' && job.progress) {
       html += '<div class="cb-status-steps" style="font-size:var(--adopy-text-sm);color:var(--muted)">API: '

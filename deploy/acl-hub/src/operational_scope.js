@@ -10,7 +10,7 @@ const ROLES = ["admin", "team_lead", "buyer"];
 const norm = (value) => String(value ?? "").trim().toLowerCase();
 const profileBindingValid = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(String(value ?? "").trim());
 const instanceOf = (value) => String(value ?? "").trim().toUpperCase() || "A";
-function profileId(value) {
+export function profileId(value) {
   const raw = norm(value);
   if (!/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(raw)) return null;
   const hex = raw.replaceAll("-", "");
@@ -69,7 +69,7 @@ export async function operationalScope(env, email) {
     const assignment_ref = await sha256hex(JSON.stringify([row.user_email, row.account_name, canonical,
       row.profile_id, row.folder_id, instanceOf(row.multilogin_instance), row.assigned_at,
       actor.email, actor.role, revision.results[0].version]));
-    accounts.push({ ...account, user_email: row.user_email, canonical_id: canonical, assignment_ref, ready });
+    accounts.push({ ...account, user_email: row.user_email, assigned_at: row.assigned_at, canonical_id: canonical, assignment_ref, ready });
   }
   return { actor: { email: actor.email, role: actor.role }, users: roster.results, accounts, version: revision.results[0].version };
 }
