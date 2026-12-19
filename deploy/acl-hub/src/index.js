@@ -39,6 +39,7 @@ import { handleExplicitTeams } from "./team_memberships.js";
 import { handleInventory } from "./inventory.js";
 import { handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
 import { handleOperationalFeed } from "./operational_feed.js";
+import { handleProfileOwnership } from "./profile_ownership.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
   headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY",
@@ -90,6 +91,7 @@ export default {
     if (method === "GET" && url.pathname === "/v1/operational-state") return handleOperationalState(request, env);
     if (method === "POST" && url.pathname === "/v1/operational-state/events") return handleOperationalEvent(request, env);
     if (method === "GET" && url.pathname === "/v1/operational-state/audit") return handleOperationalAudit(request, env);
+    if (method === "POST" && url.pathname === "/v1/profile-ownership") return handleProfileOwnership(request, env);
     if ((method === "GET" && ["/v1/teams", "/api/teams/migration-preview"].includes(url.pathname))
         || (method === "POST" && url.pathname === "/api/teams/memberships")) return handleExplicitTeams(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/overview") return handleTeamOverview(request, env, url);

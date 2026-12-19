@@ -157,7 +157,11 @@ class MultiloginLauncher:
             f"{self.config.launcher_base_v2}/profile/f/{resolved_folder}/p/{profile_id}/start"
             f"?automation_type=playwright&headless_mode={headless_str}"
         )
-        r = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        request_headers = self._headers()
+        from src.web import profile_ownership
+        profile_ownership.require_dispatch_lease(profile_id)
+        buyer_holds.check_profile_id(profile_id, "multilogin start dispatch")
+        r = requests.get(url, headers=request_headers, timeout=self.timeout)
         try:
             body: dict[str, Any] = r.json()
         except ValueError:
