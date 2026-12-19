@@ -1,5 +1,14 @@
 # System history
 
+## ACL-3399 — restore the Web JCloudFront landing picker — 2026-12-19
+
+Use trusted shared Web transport configuration, current Hub account access, and preserve legacy Desktop catalog modes.
+
+## ACL-3388 — Shared Drive creative catalog and verified cache — 2026-12-18
+
+Web Builder can select version-bound media from an explicitly configured shared Drive root, preview and resolve verified local copies for campaign drafts. Added a resumable, idempotent server-side upload operation with scoped folder selection and content verification. Existing Desktop creative-folder behavior is preserved. Web upload controls and live company Drive configuration are delivered separately.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2388).
+
 ## ACL-3371 — Shared Web BI onboarding — 2026-12-18
 
 - Web workspaces can use one versioned owner-managed BI mapping for verified Hub email, BI code and manager label. The reporting cache follows map changes and the scoped Buyer Feed retains its current Hub authorization.
