@@ -19560,7 +19560,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       .then(function(r){ return r.json(); })
       .then(function(d){
         // Ответ с ошибкой (папка недоступна) не затирает рабочий список.
-        if (d.error && !(d.files || []).length && CREATIVES.length) return false;
+        if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
@@ -19606,9 +19606,12 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var hid = row.querySelector('input[type="hidden"][name$="_creative_file"]');
     return ((hid && hid.value) || '').trim();
   }
+  function cbCreativeMatches(f, v) {
+    return f.selection ? f.selection === v : f.filename === v || f.rel_path === v;
+  }
   function cbCreativeMissing(v) {
     return !!v && _cbCreativesLoaded && !CREATIVES.some(function(f) {
-      return f.filename === v || f.rel_path === v;
+      return cbCreativeMatches(f, v);
     });
   }
   // Имя остаётся в поле; рядом появляется надпись цветом ошибки темы.
@@ -19616,7 +19619,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     (scope || document).querySelectorAll('.cb-ad-row').forEach(function(row) {
       var wrap = row.querySelector('.cb-creative-sel-wrap');
       if (!wrap) return;
-      var missing = cbCreativeMissing(cbCreativeChosen(row));
+      var chosen = cbCreativeChosen(row);
+      var picked = CREATIVES.find(function(f) { return cbCreativeMatches(f, chosen); });
+      var visible = wrap.querySelector('.cb-creative-search');
+      if (picked && picked.selection && visible && visible.value === picked.selection) visible.value = picked.rel_path;
+      var missing = cbCreativeMissing(chosen);
       row.classList.toggle('cb-file-missing', missing);
       var note = wrap.querySelector('.cb-file-missing-note');
       if (missing && !note) {
@@ -19666,14 +19673,14 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   };
 
   function cbCreativeSig(f) {
-    return f ? [f.rel_path, f.type, f.size_bytes, f.story_label, f.square_file, f.vertical_partner] : null;
+    return f ? [f.rel_path, f.selection || '', f.type, f.size_bytes, f.story_label, f.square_file, f.vertical_partner] : null;
   }
 
   // Карточки перерисовываем только там, где изменился выбранный файл:
   // иначе играющее превью-видео перезапускается от чужого файла в папке.
   function cbpRenderChangedSlots(prev, next) {
     function find(list, v) {
-      return list.find(function(f) { return f.filename === v || f.rel_path === v; });
+      return list.find(function(f) { return cbCreativeMatches(f, v); });
     }
     document.querySelectorAll('.cb-slot').forEach(function(slot) {
       var dirty = false;
@@ -19731,6 +19738,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
      значение, положенное без ввода (Send-to-Builder, дубль объявления), не трогается. */
   window.cbSameCreativeFile = function(a, b) {
     function norm(value) { return String(value || '').trim().replace(/\\/g, '/').toLowerCase(); }
+    if (/^drive:/.test(a || '') || /^drive:/.test(b || '')) {
+      return !!a && a === b && CREATIVES.some(function(f) { return f.selection === a; });
+    }
     a = norm(a); b = norm(b);
     if (!a || !b) return false;
     /* Как creative_finder: регистр и разделитель не меняют файл; путь ищется
@@ -19738,6 +19748,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     function key(value) {
       var hasPath = value.indexOf('/') !== -1;
       var matches = CREATIVES.filter(function(f) {
+        if (f.selection) return false;
         return hasPath ? norm(f.rel_path || f.filename).endsWith(value) : norm(f.filename) === value;
       });
       return matches.length === 1 ? norm(matches[0].rel_path || matches[0].filename) : '';
@@ -19753,7 +19764,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
        Если возвращённый текст — ровно имя одного файла из папки, выбор возвращается вместе с ним. */
     if (hidden && !hidden.value && ev && /^history/.test(ev.inputType || '')) {
       var t = input.value.trim();
-      var hits = t ? CREATIVES.filter(function(f) { return f.filename === t || f.rel_path === t; }) : [];
+      var hits = t ? CREATIVES.filter(function(f) { return cbCreativeMatches(f, t); }) : [];
       var okType = hits.length === 1 && hits[0].type === (wrap.dataset.ctype || 'Image');
       if (okType && (hits[0].rel_path === t || CREATIVES.filter(function(f) { return f.filename === t; }).length === 1)) {
         hidden.value = t;
@@ -19762,7 +19773,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         return;
       }
     }
-    if (hidden && hidden.value && input.value.trim() !== hidden.value) {
+    var selected = hidden && CREATIVES.find(function(f) { return cbCreativeMatches(f, hidden.value); });
+    var heldText = selected && selected.selection ? selected.rel_path : hidden && hidden.value;
+    if (hidden && hidden.value && input.value.trim() !== hidden.value && input.value.trim() !== heldText) {
       /* ACL-2084: основной файл снят поиском - его копия в Stories / Reels снимается тоже. */
       if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, '');
       hidden.value = '';
@@ -19787,7 +19800,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       if (!isVideo && f.type !== 'Image') return false;
       if (!query) return true;
       return f.filename.toLowerCase().indexOf(query) >= 0
-          || (f.rel_path && f.rel_path.toLowerCase().indexOf(query) >= 0);
+          || (f.rel_path && f.rel_path.toLowerCase().indexOf(query) >= 0)
+          || (f.selection && f.selection.toLowerCase() === query);
     }).slice(0, 60);
 
     if (!matches.length && !query) {
@@ -19817,11 +19831,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
 
     var html = matches.map(function(f) {
       var isDup = basenameCounts[f.filename.toLowerCase()] > 1;
-      var val   = isDup ? f.rel_path : f.filename;
+      var val   = f.selection || (isDup ? f.rel_path : f.filename);
       var label = isDup
         ? aclEscHtml(f.filename) + ' <span style="color:var(--accent);font-size:var(--adopy-text-xs)">(' + aclEscHtml(f.folder) + ')</span>'
         : (f.folder ? aclEscHtml(f.filename) + ' <span style="color:var(--muted);font-size:var(--adopy-text-sm)">(' + aclEscHtml(f.folder) + ')</span>' : aclEscHtml(f.filename));
-      return '<div class="cb-sel-opt" data-val="' + aclEscHtml(val) + '" style="font-size:var(--adopy-text-sm)">'
+      return '<div class="cb-sel-opt" data-val="' + aclEscHtml(val) + '" data-display="' + aclEscHtml(f.selection ? f.rel_path : val) + '" style="font-size:var(--adopy-text-sm)">'
            + label + cbSizeTag(f.size_bytes) + '</div>';
     }).join('');
     if (!html) html = '<div class="cb-sel-opt" style="color:var(--muted);font-size:var(--adopy-text-sm);pointer-events:none">No files found</div>';
@@ -19834,7 +19848,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         e.preventDefault();
         var val = opt.dataset.val || '';
         cbDropOldMainFromVertical(wrap, hidden ? hidden.value : input.value, val);
-        input.value = val;
+        input.value = opt.dataset.display || val;
         if (hidden) hidden.value = val;
         dropdown.hidden = true;
         var slot = wrap.closest('.cb-slot');
@@ -19878,28 +19892,28 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       return h && h.value.trim();
     });
     if (more) return;
-    var f = CREATIVES.filter(function (c) { return c.filename === picked || c.rel_path === picked; })[0];
+    var f = CREATIVES.filter(function (c) { return cbCreativeMatches(c, picked); })[0];
     var partner = f && f.vertical_partner;
     if (!partner) return;
-    var pf = CREATIVES.filter(function (c) { return c.rel_path === partner; })[0];
+    var pf = CREATIVES.filter(function (c) { return cbCreativeMatches(c, partner); })[0];
     if (!pf || pf.type !== f.type) return;
     var dup = CREATIVES.filter(function (c) { return c.filename.toLowerCase() === pf.filename.toLowerCase(); }).length > 1;
-    var v = dup ? pf.rel_path : pf.filename;
-    if (vt) vt.value = v;
+    var v = pf.selection || (dup ? pf.rel_path : pf.filename);
+    if (vt) vt.value = pf.selection ? pf.rel_path : v;
     if (vh) vh.value = v;
   };
 
   /* «Use» из Country Workbench: вертикальная пара файла и имена файлов выбранного типа
      (CREATIVES виден только этому блоку). Только чтение. */
   window.cbVerticalPartnerOf = function (picked) {
-    var f = CREATIVES.filter(function (c) { return c.filename === picked || c.rel_path === picked; })[0];
-    var pf = f && f.vertical_partner ? CREATIVES.filter(function (c) { return c.rel_path === f.vertical_partner; })[0] : null;
+    var f = CREATIVES.filter(function (c) { return cbCreativeMatches(c, picked); })[0];
+    var pf = f && f.vertical_partner ? CREATIVES.filter(function (c) { return cbCreativeMatches(c, f.vertical_partner); })[0] : null;
     if (!pf || pf.type !== f.type) return '';
     var dup = CREATIVES.filter(function (c) { return c.filename.toLowerCase() === pf.filename.toLowerCase(); }).length > 1;
-    return dup ? pf.rel_path : pf.filename;
+    return pf.selection || (dup ? pf.rel_path : pf.filename);
   };
   window.cbCreativeNames = function (ctype) {
-    return CREATIVES.filter(function (c) { return c.type === ctype; }).map(function (c) { return c.rel_path || c.filename; });
+    return CREATIVES.filter(function (c) { return c.type === ctype; }).map(function (c) { return c.selection || c.rel_path || c.filename; });
   };
 
   // close creative dropdown on blur
@@ -20038,9 +20052,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       var media, story = '';
       if (fileVal) {
         var cr = CREATIVES.find(function(f) {
-          return f.filename === fileVal || f.rel_path === fileVal;
+          return cbCreativeMatches(f, fileVal);
         });
-        var path = cr ? (cr.rel_path || cr.filename) : fileVal;
+        var path = cr ? (cr.selection || cr.rel_path || cr.filename) : fileVal;
         var url = '/creative-file?path=' + encodeURIComponent(path);
         // ACL-1426: what the robot puts on the Vertical (story) card.
         if (cr && cr.story_label) {
