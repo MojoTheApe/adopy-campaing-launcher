@@ -324,3 +324,80 @@ def test_graph_actual_wrong_profile_binding_refuses_before_provider(scoped, monk
     monkeypatch.setattr(publish_api, "_open_profile", lambda *_: pytest.fail("Unexpected provider open"))
     with auth.job_grant(auth.account(ACCOUNT)), pytest.raises(auth.Denied, match="actual provider"):
         publish_api.ApiPublisher(dry_run=True).open(ACCOUNT)
+
+
+def test_profile_start_refuses_revocation_during_pacer_wait(scoped, monkeypatch):
+    from contextlib import contextmanager
+    from src.fb_api import profile
+
+    starts = []
+
+    @contextmanager
+    def wait_then_revoke():
+        scoped["accounts"][0]["assignment_ref"] = "8" * 64
+        yield {}
+
+    monkeypatch.setattr(profile._launch, "pacer", lambda: SimpleNamespace(slot=wait_then_revoke))
+    launcher = SimpleNamespace(start_profile=lambda *args, **kwargs: starts.append(args))
+    grant = auth.account(ACCOUNT)
+    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
+        profile._start_with_one_retry(launcher, PROFILE, "folder-test", "A",
+                                      local_probe=lambda *_: ("none", None), sleep=lambda *_: None)
+    assert starts == []
+
+
+def test_read_session_refuses_revocation_after_open(scoped, monkeypatch):
+    from src.analysis_agent import account_spend_api as api
+    from src.fb_api import account_blocks, graph
+    from src.meta_campaign_agent.ad_account_map import AccountMapEntry
+    from config import paths
+
+    act = "act_1234567890"
+    scoped["accounts"][0].update(canonical_id=act.removeprefix("act_"), ad_account_id=act)
+    amap = Path(paths.get_ad_account_map_path())
+    amap.write_text(amap.read_text(encoding="utf-8").replace("act_101", act), encoding="utf-8")
+    entry = AccountMapEntry(act, profile_id=PROFILE, folder_id="folder-test")
+    read_calls = []
+    transport = SimpleNamespace(install=lambda: None, navigate=lambda *a, **k: None,
+                                wait_ready=lambda **kw: {"has_token": True, "kind": "ads_manager"},
+                                request=lambda *a, **k: read_calls.append(a) or {"status": 200, "body": {}})
+    monkeypatch.setattr(api._as, "_entry_for", lambda *_: entry)
+    monkeypatch.setattr(api, "_cooldown_state", lambda *_: (0, ""))
+    monkeypatch.setattr(account_blocks, "refusal", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_open_gated", lambda *a: SimpleNamespace(cdp_url="synthetic", profile_id=PROFILE))
+    monkeypatch.setattr(api, "_open_tab", lambda *_: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(api, "_make_graph", lambda *_a, **_k: transport)
+    monkeypatch.setattr(api, "_launch_note_session", lambda *_a, **_k: None)
+    monkeypatch.setattr(api, "_start_cooldown", lambda *a, **k: None)
+    monkeypatch.setattr(api._as, "_finish_started", lambda *a, **k: None)
+    grant = auth.account(ACCOUNT)
+    with auth.job_grant(grant), api._open_session(ACCOUNT) as session:
+        scoped["accounts"][0]["assignment_ref"] = "8" * 64
+        with pytest.raises(graph.GraphStop, match="changed"):
+            session.client.get("/synthetic")
+    assert read_calls == []
+
+
+def test_profile_retry_refuses_revocation_after_first_attempt(scoped, monkeypatch):
+    from src.fb_api import profile
+
+    starts = []
+
+    def first_attempt(*args, **kwargs):
+        starts.append(args)
+        raise OSError("synthetic connection failure")
+
+    def wait_and_revoke(_seconds):
+        scoped["accounts"][0]["assignment_ref"] = "8" * 64
+
+    monkeypatch.setattr(profile._launch, "pacer", lambda: SimpleNamespace(slot=lambda: nullcontext({})))
+    monkeypatch.setattr(profile._launch, "record_start", lambda **kwargs: None)
+    monkeypatch.setattr(profile._launch, "is_launcher_connection_error", lambda *_: True)
+    monkeypatch.setattr(profile, "_adopt_after_abort", lambda *_: None)
+    monkeypatch.setattr("src.fb_api.mlx_session.humanize", lambda *_: ("synthetic failure", ""))
+    grant = auth.account(ACCOUNT)
+    launcher = SimpleNamespace(start_profile=first_attempt)
+    with auth.job_grant(grant), pytest.raises(auth.Denied, match="changed"):
+        profile._start_with_one_retry(launcher, PROFILE, "folder-test", "A",
+                                      local_probe=lambda *_: ("none", None), sleep=wait_and_revoke)
+    assert len(starts) == 1

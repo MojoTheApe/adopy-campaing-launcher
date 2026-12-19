@@ -68,6 +68,18 @@ def verify_entry(entry, label: str) -> None:
         raise Denied(403, "The actual provider account binding differs from the authorized assignment.")
 
 
+def verify_actual_profile(profile_id: str, folder_id: str, instance: str) -> None:
+    """Check the immutable profile tuple at the provider's actual start boundary."""
+    if not web_child.is_web_child():
+        return
+    grant = _CURRENT.get()
+    revalidate(grant, projection=False)
+    assert grant is not None
+    if (_profile_id(profile_id), _text(folder_id), _instance(instance)) != (
+            grant.profile_id, grant.folder_id, grant.instance):
+        raise Denied(403, "The actual profile binding differs from the authorized assignment.")
+
+
 def verify_profile_entry(entry, label: str) -> None:
     """A raw profile probe has no Meta account field; its full provider tuple still must match."""
     if not web_child.is_web_child():

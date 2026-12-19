@@ -811,6 +811,8 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
             graph.patience = _warm_registry().patience_for(shim)
         try:
             try:
+                operational_auth.verify_entry(entry, account)
+                operational_auth.verify_provider_account(act)
                 graph.navigate(act, timeout=60.0)
                 state = graph.wait_ready(timeout=READY_TIMEOUT_S) if not patient else                     graph._patiently(lambda: graph.wait_ready(timeout=READY_TIMEOUT_S))
             except PageUnresponsive as first:
@@ -827,6 +829,8 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                 shim.tab = tab
                 graph = _make_graph(tab)
                 graph.install()
+                operational_auth.verify_entry(entry, account)
+                operational_auth.verify_provider_account(act)
                 graph.navigate(act, timeout=60.0)
                 state = graph.wait_ready(timeout=READY_TIMEOUT_S)
         except GraphStop as exc:
@@ -851,10 +855,20 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
             _start_cooldown(key, page_stop, account)
             raise page_stop
         _blocks.lift_after_probe(key)      # ACL-2091/2668: healthy page on a person's own action: the hold is over
+        authorize = None
+        if web_child.is_web_child():
+            def authorize():
+                try:
+                    operational_auth.verify_entry(entry, account)
+                    operational_auth.verify_provider_account(act)
+                except operational_auth.Denied as exc:
+                    raise GraphStop(str(exc)) from exc
+
         client = GraphClient(
             graph,
             allow_writes=bool(commands),
             min_interval_s=_env_number(MIN_INTERVAL_ENV, DEFAULT_MIN_INTERVAL_S, 0.5, 10.0),
+            authorize=authorize,
             max_calls=None,      # ACL-2668: без своего потолка; лимиты Meta - состояние аккаунта
         )
         sess = _Session(client=client, act=act, account=account, profile_id=profile_id)

@@ -582,7 +582,9 @@ class ApiPublisher:
         from src.fb_api import profile as _fb_profile
 
         operational_auth.verify_entry(entry, account_label)
-        if self._open_warm(account_label, profile_id):
+        from src.web import web_child
+
+        if not web_child.is_web_child() and self._open_warm(account_label, profile_id):
             return
         if frozen_probe:
             raise frozen_error()      # not the warm path: nothing replaces the hung tab, the hold stands
@@ -609,12 +611,15 @@ class ApiPublisher:
             raise ApiPublishError(f"{account_label}: the profile could not be opened with automation: "
                                   f"{_tm.scrub(str(exc))}", stage="while opening the Multilogin profile") from exc
         self.progress("profile attached")
+        operational_auth.verify_entry(entry, account_label)
         self._tab = _open_tab(self._opened.cdp_url)
         graph = _make_graph(self._tab, self.act, writes=not self.dry_run)
         from src.fb_api.graph import page_state_stop
 
         try:
             graph.install()
+            operational_auth.verify_entry(entry, account_label)
+            operational_auth.verify_provider_account(self.act)
             graph.navigate(self.act, timeout=60.0)
             state = graph.wait_ready(timeout=READY_TIMEOUT_S)
         except GraphStop as exc:
