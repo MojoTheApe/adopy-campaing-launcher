@@ -65,6 +65,7 @@ def test_web_uses_trusted_shared_config_and_never_falls_back(monkeypatch, tmp_pa
     monkeypatch.setattr(user_accounts, "load_key", lambda: "web@example.org.123.fixture")
     shared = tmp_path / "shared.env"
     monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
+    shared.write_text("", encoding="utf-8")
     assert not client._local_mode()
     shared.write_text("JCLOUD_MCP_URL=https://catalog.example/mcp\nJCLOUD_MCP_TOKEN=fixture\n", encoding="utf-8")
     assert client._local_mode()
@@ -112,3 +113,30 @@ def test_web_direct_provider_never_returns_shared_secret(monkeypatch, tmp_path):
     monkeypatch.setattr(client._worker, "call", lambda *a: {"items": [{"title": "fixture-secret"}]})
     result = client.search("/x")
     assert result["code"] == "failed" and "fixture-secret" not in str(result)
+
+
+@pytest.mark.parametrize("placement", ["value", "key"])
+def test_web_secret_response_guard_checks_decoded_keys_and_values(monkeypatch, placement):
+    secret = 'fixture-"escaped\\secret'
+    monkeypatch.setenv("ACL_WEB_USER", "web@example.org")
+    monkeypatch.setattr(client, "_web_config", lambda: {
+        "JCLOUD_WEB_USE_HUB": "0", "JCLOUD_MCP_URL": "https://catalog.example/mcp", "JCLOUD_MCP_TOKEN": secret})
+    row = {"title": secret} if placement == "value" else {secret: "ignored"}
+    monkeypatch.setattr(client._worker, "call", lambda *a: {"items": [row]})
+    assert client.search("/x")["code"] == "failed"
+
+
+def test_web_shared_file_absence_or_unreadable_config_never_selects_hub(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACL_WEB_USER", "web@example.org")
+    monkeypatch.setattr(user_accounts, "load_key", lambda: "web@example.org.123.fixture")
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: pytest.fail("unexpected provider fallback"))
+    monkeypatch.delenv("ACL_SHARED_ENV", raising=False)
+    assert client.search("/x")["code"] == "not_configured"
+    shared = tmp_path / "shared.env"
+    monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
+    shared.write_text("JCLOUD_WEB_USE_HUB=0\n", encoding="utf-8")
+    assert client.search("/x")["code"] == "not_configured"
+    shared.unlink()
+    assert client.search("/x")["code"] == "not_configured"
+    shared.mkdir()
+    assert client.search("/x")["code"] == "not_configured"

@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
-import json
 import os
 import re
 import threading
@@ -64,7 +63,15 @@ def _web_config() -> dict:
     from dotenv import dotenv_values
 
     path = (os.environ.get("ACL_SHARED_ENV") or "").strip()
-    return dict(dotenv_values(path, interpolate=False)) if path else {}
+    if not path:
+        raise OSError("Web shared catalog configuration is unavailable")
+    try:
+        # dotenv_values(path=...) silently treats a missing file as an empty
+        # config; open it explicitly to distinguish that from an empty file.
+        with open(path, encoding="utf-8-sig") as stream:
+            return dict(dotenv_values(stream=stream, interpolate=False))
+    except (OSError, UnicodeError, ValueError):
+        raise OSError("Web shared catalog configuration is unavailable") from None
 
 
 def _settings() -> tuple[str, str]:
@@ -354,6 +361,18 @@ class _HubError(Exception):
     pass
 
 
+def _safe_provider_response(value: Any, secret: str) -> bool:
+    """Examine decoded strings (including keys) before response shaping."""
+    if isinstance(value, str):
+        return secret not in value
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and secret not in key
+                   and _safe_provider_response(item, secret) for key, item in value.items())
+    if isinstance(value, list):
+        return all(_safe_provider_response(item, secret) for item in value)
+    return value is None or type(value) in (bool, int, float)
+
+
 def _call(tool: str, args: dict) -> dict:
     if _local_mode():
         if not os.environ.get("ACL_WEB_USER", "").strip():
@@ -364,7 +383,7 @@ def _call(tool: str, args: dict) -> dict:
         if not all(settings):
             raise _HubError("not_configured")
         result = _worker.call(tool, args, settings)
-        if settings[1] in json.dumps(result, ensure_ascii=False):
+        if not _safe_provider_response(result, settings[1]):
             raise _HubError("failed")
         return result
     key = _hub_key()

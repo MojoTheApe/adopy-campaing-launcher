@@ -164,8 +164,8 @@ PC (an administrator of the Windows user) controls the PC anyway.
 ### JCloudFront landing picker (ACL-3399)
 
 The Web child reads its JCloud transport choice only from the owner-managed
-shared environment file. When the server-local catalog address and token are
-absent it selects the existing named-user Hub catalog. An explicit
+shared environment file. A missing or unreadable shared file fails closed.
+When the server-local catalog address and token are absent in that readable file it selects the existing named-user Hub catalog. An explicit
 `JCLOUD_WEB_USE_HUB=1` chooses Hub; `JCLOUD_WEB_USE_HUB=0` chooses the
 server-local MCP settings. If the flag is absent, server-local settings select
 that mode, including when only one is present (an incomplete configuration is
