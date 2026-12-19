@@ -1,5 +1,6 @@
 // ACL-3372: named, binding-scoped worker event journal and deterministic current state.
 import { json } from "./respond.js";
+import { conditionalJson } from "./conditional.js";
 import { sha256hex } from "./auth.js";
 import { userFromRequest } from "./users.js";
 import { operationalScope, canonicalId, profileId } from "./operational_scope.js";
@@ -235,7 +236,7 @@ export async function handleOperationalState(request, env) {
     grouped.get(row.binding_ref).push(row);
   }
   const now = Date.now();
-  return reply({ observations: ctx.bindings.map((binding) => projectState(binding, grouped.get(binding.binding_ref) || [], now)) });
+  return conditionalJson(request, { observations: ctx.bindings.map((binding) => projectState(binding, grouped.get(binding.binding_ref) || [], now)) });
 }
 
 export async function handleOperationalAudit(request, env) {

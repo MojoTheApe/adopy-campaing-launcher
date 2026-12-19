@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
 import re
+import hashlib
+import json
 from uuid import UUID
 
 from src.analysis_agent.account_names import account_key
@@ -174,7 +176,12 @@ def scope() -> dict:
 
 
 def change_assignment(body: dict) -> tuple[int, dict]:
-    _, key = _named_key()
+    actor, key = _named_key()
+    if "idempotency_key" not in body:
+        # Existing Web callers already carry the fresh assignment_ref. A retry of the same
+        # internal operation gets the same receipt, even after the assignment has changed.
+        identity = json.dumps([actor, body], sort_keys=True, separators=(",", ":"))
+        body = {**body, "idempotency_key": hashlib.sha256(identity.encode()).hexdigest()}
     status, data = my_buyers._call(my_buyers._transport(), "POST", "/v1/operational-assignment", key, body)
     if status not in (200, 400, 403, 409) or not isinstance(data, dict):
         raise Denied(403 if status == 401 else 503, "Current Hub assignment operation was refused or unavailable.")

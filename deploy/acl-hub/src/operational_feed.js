@@ -1,5 +1,6 @@
 // Current named operational hierarchy; daily snapshots are analytics only.
 import { json } from "./respond.js";
+import { conditionalJson } from "./conditional.js";
 import { sha256hex } from "./auth.js";
 import { userFromRequest } from "./users.js";
 import { operationalScope } from "./operational_scope.js";
@@ -144,7 +145,7 @@ export async function handleOperationalFeed(request, env, url) {
         actions: { prepare: ready, open_profile: ready }, metrics: ready ? metrics(dailyByAccount.get(key) || []) : null };
     }));
     const groups = hierarchy(scope, teamRows.results, accounts);
-    return reply({ actor: scope.actor, period: range, source: "daily_account_snapshots", groups,
+    return conditionalJson(request, { actor: scope.actor, period: range, source: "daily_account_snapshots", groups,
       summary: totals(groups.flatMap((entry) => entry.people.flatMap((person) => person.accounts))) });
   } catch (_) {
     return reply({ error: "unavailable" }, 503);

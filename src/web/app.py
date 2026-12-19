@@ -6458,7 +6458,7 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
 
 
 @app.get("/api/operational-feed")
-async def web_operational_feed(request: Request) -> JSONResponse:
+async def web_operational_feed(request: Request) -> Response:
     from src.web import operational_feed
 
     try:
@@ -6466,7 +6466,13 @@ async def web_operational_feed(request: Request) -> JSONResponse:
             request.query_params.get("from", ""), request.query_params.get("to", ""))
     except _opauth.Denied as exc:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)
-    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
+    headers = {"Cache-Control": "private, no-store"}
+    if status == 200:
+        headers["ETag"] = operational_feed.validator(result)
+        headers["X-ACL-Synced-At"] = datetime.now(timezone.utc).isoformat()
+        if request.headers.get("If-None-Match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+    return JSONResponse(result, status_code=status, headers=headers)
 
 
 @app.get("/api/operational-scope")
