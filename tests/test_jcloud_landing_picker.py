@@ -321,3 +321,62 @@ def test_account_card_has_the_landings_row_and_script():
     tpl = (Path(webapp.__file__).parent / "templates" / "report.html").read_text(encoding="utf-8")
     assert "data-landings-account" in tpl and "/static/account_landings.js" in tpl
     assert (Path(webapp.__file__).parent / "static" / "account_landings.js").is_file()
+
+
+def test_web_picker_requires_fresh_named_account_and_uses_existing_hub(monkeypatch, tmp_path):
+    import httpx
+    from src.web import user_accounts
+
+    user = "buyer@example.org"
+    key = user + ".123.fixture"
+    shared = tmp_path / "shared.env"
+    shared.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ACL_WEB_USER", user)
+    monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
+    monkeypatch.setattr(user_accounts, "load_key", lambda: key)
+    monkeypatch.setattr(user_accounts, "hub_url", lambda: "https://hub.example")
+    state = {"status": 200, "removed": None, "catalog_status": 200}
+    calls = []
+
+    def get(url, **kwargs):
+        assert url == "https://hub.example/v1/my-accounts"
+        assert kwargs["headers"]["Authorization"] == "Bearer " + key
+        assert kwargs["follow_redirects"] is False
+        return httpx.Response(state["status"], json={"accounts": [
+            {"user_email": user, "account_name": "Acc", "removed_at": state["removed"]}]})
+
+    def post(url, **kwargs):
+        assert url == "https://hub.example/v1/jcloud/search"
+        assert kwargs["headers"]["Authorization"] == "Bearer " + key
+        calls.append(kwargs["json"])
+        if state["catalog_status"] != 200:
+            return httpx.Response(state["catalog_status"], text="private provider error")
+        if kwargs["json"]["tool"] == "find_stocks":
+            return httpx.Response(200, json={"stocks": [{"id": 7, "name": "Asset"}]})
+        return httpx.Response(200, json=_ready([_landing()]))
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(jc._worker, "call", lambda *_: pytest.fail("local fallback is forbidden"))
+    c = _client()
+    fields = {"account_label": "Acc", "query": "/x", "page": 2, "snapshot_id": "snap"}
+    response = c.post("/api/jcloud/landings/search", headers=HDR, data=fields)
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["url"] == _landing()["url"]
+    assert key not in response.text
+    assert calls[-1]["args"]["snapshot_id"] == "snap"
+    assert c.post("/api/account-landings", headers=HDR,
+                  data={"account_label": "Acc", "op": "add", "landing": json.dumps(item)}).json()["ok"]
+    assert c.post("/api/jcloud/stocks/search", headers=HDR, data=fields).json()["stocks"]
+    state["catalog_status"] = 503
+    assert c.post("/api/jcloud/landings/search", headers=HDR, data=fields).json()["code"] == "hub_setup"
+    state["catalog_status"] = 200
+    assert c.post("/api/jcloud/landings/search", headers=HDR, data=fields).json()["ok"]
+    before = len(calls)
+    for account, status, removed, expected in (("Other", 200, None, 403), ("Acc", 200, "now", 403),
+                                                ("Acc", 401, None, 403), ("Acc", 503, None, 503)):
+        state.update(status=status, removed=removed)
+        r = c.post("/api/jcloud/landings/search", headers=HDR, data={**fields, "account_label": account})
+        assert r.status_code == expected
+        assert len(calls) == before

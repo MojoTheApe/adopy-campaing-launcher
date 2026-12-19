@@ -57,17 +57,34 @@ def test_no_sandbox_fallback(monkeypatch, key):
     assert client.search("i_1_sa")["code"] == ("hub_setup" if key else "hub_session")
 
 
-def test_web_opts_into_hub_without_falling_back(monkeypatch):
+def test_web_uses_trusted_shared_config_and_never_falls_back(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_WEB_USER", "web@example.org")
     monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
     monkeypatch.setenv("JCLOUD_MCP_TOKEN", "legacy")
-    monkeypatch.delenv("JCLOUD_WEB_USE_HUB", raising=False)
+    monkeypatch.setenv("JCLOUD_WEB_USE_HUB", "0")
+    monkeypatch.setattr(user_accounts, "load_key", lambda: "web@example.org.123.fixture")
+    shared = tmp_path / "shared.env"
+    monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
+    assert not client._local_mode()
+    shared.write_text("JCLOUD_MCP_URL=https://catalog.example/mcp\nJCLOUD_MCP_TOKEN=fixture\n", encoding="utf-8")
     assert client._local_mode()
-    monkeypatch.setenv("JCLOUD_WEB_USE_HUB", "1")
+    assert client._settings() == ("https://catalog.example/mcp", "fixture")
+    shared.write_text("JCLOUD_WEB_USE_HUB=1\n", encoding="utf-8")
     monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(200, json={"items": []}))
     assert client.search("i_1_sa")["state"] == "ready"
     monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(503))
     assert client.search("i_1_sa")["code"] == "hub_setup"
+
+
+def test_web_direct_config_missing_or_invalid_fails_without_fallback(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACL_WEB_USER", "web@example.org")
+    shared = tmp_path / "shared.env"
+    monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: pytest.fail("unexpected Hub fallback"))
+    for content in ("JCLOUD_WEB_USE_HUB=0\n", "JCLOUD_MCP_URL=http://catalog.example/mcp\nJCLOUD_MCP_TOKEN=fixture\n",
+                    "JCLOUD_WEB_USE_HUB=invalid\nJCLOUD_MCP_URL=https://catalog.example/mcp\nJCLOUD_MCP_TOKEN=fixture\n"):
+        shared.write_text(content, encoding="utf-8")
+        assert client.search("i_1_sa")["code"] == "not_configured"
 
 
 def test_desktop_keeps_existing_local_mcp_during_hub_preparation(monkeypatch):
@@ -84,3 +101,14 @@ def test_desktop_keeps_existing_local_mcp_during_hub_preparation(monkeypatch):
     assert client.search("i_1_sa")["state"] == "ready"
     assert client.find_stocks("abc")["ok"]
     assert calls == ["search_landing_catalog", "find_stocks"]
+
+
+def test_web_direct_provider_never_returns_shared_secret(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACL_WEB_USER", "web@example.org")
+    shared = tmp_path / "shared.env"
+    shared.write_text("JCLOUD_WEB_USE_HUB=0\nJCLOUD_MCP_URL=https://catalog.example/mcp\nJCLOUD_MCP_TOKEN=fixture-secret\n",
+                      encoding="utf-8")
+    monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
+    monkeypatch.setattr(client._worker, "call", lambda *a: {"items": [{"title": "fixture-secret"}]})
+    result = client.search("/x")
+    assert result["code"] == "failed" and "fixture-secret" not in str(result)

@@ -170,7 +170,7 @@
 
     // mode/snapshot держат способ поиска и каталог при листании и ожидании `pending`.
     function run(text, page, mode, snapshot, mine, stock) {
-      post('/api/jcloud/landings/search', {query: text, page: page, mode: mode, snapshot_id: snapshot, stock_id: stock})
+      post('/api/jcloud/landings/search', {query: text, page: page, mode: mode, snapshot_id: snapshot, stock_id: stock, account_label: account})
         .then(function (data) {
           if (mine !== token) return;
           clearNotes();
@@ -242,7 +242,7 @@
       assetToken += 1;
       var mineA = assetToken;
       if (text.length < 2) { assetList.hidden = true; assetList.replaceChildren(); return; }
-      post('/api/jcloud/stocks/search', {query: text}).then(function (data) {
+      post('/api/jcloud/stocks/search', {query: text, account_label: account}).then(function (data) {
         if (mineA !== assetToken) return;
         assetList.replaceChildren();
         assetList.hidden = false;
