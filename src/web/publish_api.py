@@ -1,7 +1,7 @@
 """«Publish selected» через Graph API в профиле — кампании на паузе (ACL-1761).
 
-По умолчанию (ACL-2785) работает API; `ACL_FB_BACKEND=rpa` в `.env` машины включает RPA вручную. Тогда
-задание публикации (`publish_jobs._run_job_inner`) вместо робота Ads Manager
+ACL-3398: создание кампаний выполняет только Graph API; устаревший
+`ACL_FB_BACKEND=rpa` не разрешает создание. `publish_jobs._run_job_inner`
 зовёт `ApiPublisher`: тот же черновик билдера (`slots_to_campaign_drafts` →
 `enrich_campaign_drafts`), та же очередь мест по памяти и замок профиля (их
 берёт `_run_job_inner` до вызова), тот же вид итогов задания.

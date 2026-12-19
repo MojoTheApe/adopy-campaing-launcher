@@ -372,6 +372,7 @@ def runner(monkeypatch):
     slots = machine.slots(tick_s=30)
     monkeypatch.setattr(pj, "_slots", slots)
     monkeypatch.setattr(pj, "use_rpa_publish", lambda: True)
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: __import__("contextlib").nullcontext())
     monkeypatch.setattr(pj, "_clear_inherited_asyncio_loop", lambda: None)
     monkeypatch.setattr(pj, "keep_display_awake", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(pj, "_watch_screen_lock", lambda *a, **k: contextlib.nullcontext())
@@ -381,14 +382,14 @@ def runner(monkeypatch):
     entered: dict[str, threading.Event] = {}
     release: dict[str, threading.Event] = {}
 
-    def fake_rpa(job_id, slots_, *, account_label, **kw):
+    def fake_graph(job_id, slots_, *, account_label, **kw):
         entered[account_label].set()
         release[account_label].wait(timeout=5)
         with pj._jobs_lock:
             pj._jobs[job_id]["profile_closed"] = True    # чистый прогон закрыл профиль
         pj._finish(job_id)
 
-    monkeypatch.setattr(pj, "_run_rpa", fake_rpa)
+    monkeypatch.setattr(pj, "_run_api", fake_graph)
     made: list[str] = []
     threads: list[threading.Thread] = []
 
@@ -398,7 +399,7 @@ def runner(monkeypatch):
         job_id = f"acl1321-{label}"
         with pj._jobs_lock:
             pj._jobs[job_id] = {
-                "job_id": job_id, "account_label": label, "status": "pending",
+                "job_id": job_id, "account_label": label, "status": "pending", "fb_backend": "api",
                 "results": [], "errors": [], "done_count": 0, "total": 1,
                 "cancel_requested": False, "creative_notices": [],
                 "campaign_names": [f"CAMP_{label}"], "created_at": pj._now_iso(),
@@ -505,6 +506,5 @@ def test_the_slots_endpoint_says_how_many_run_at_once(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _rpa_backend_explicit(monkeypatch):
-    """ACL-2785: по умолчанию теперь api; эти тесты проверяют ветку RPA, поэтому выбирают её явно."""
-    monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
+def _graph_backend_explicit(monkeypatch):
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")
