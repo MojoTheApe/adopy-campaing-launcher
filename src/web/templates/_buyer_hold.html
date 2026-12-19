@@ -42,13 +42,27 @@
       + ' <button type="button" class="acl-bh-copy" data-bh-copy="' + esc(value) + '">Copy</button></div>';
   }
 
+  function campaignProgressHtml(p) {
+    if (!p || !p.total) return '';
+    if (typeof p.created !== 'number') {
+      return 'Verified created count unavailable. Total ' + esc(p.total)
+        + (p.done != null ? ', processed ' + esc(p.done) : '') + (p.failed ? ', failed ' + esc(p.failed) : '');
+    }
+    var counts = 'Created ' + esc(p.created) + ' of ' + esc(p.total);
+    ['reused', 'failed', 'partial', 'pending'].forEach(function (kind) {
+      if (p[kind]) counts += ', ' + kind + ' ' + esc(p[kind]);
+    });
+    return counts;
+  }
+
   function problemHtml(p) {
     if (!p) return '';
     var lines = [];
     if (p.problem_reason) lines.push('Why the window was kept: ' + esc(p.problem_reason));
     if (p.problem_next) lines.push('Next: ' + esc(p.problem_next));
     if (p.step) lines.push('Last step: ' + esc(p.step));
-    if (p.total) lines.push('Created ' + esc(p.done || 0) + ' of ' + esc(p.total) + (p.failed ? ', failed ' + esc(p.failed) : ''));
+    var counts = campaignProgressHtml(p);
+    if (counts) lines.push(counts);
     return lines.length ? '<div class="acl-bh-problem">' + lines.join('<br>') + '</div>' : '';
   }
 
@@ -200,7 +214,7 @@
   else watch();
 
   root.aclBuyerHold = { slot: slot, slotHtml: slotHtml, chipText: chipText, panelHtml: panelHtml, render: render,
-                        refresh: refresh, act: act, states: states };
+                        refresh: refresh, act: act, states: states, campaignProgressHtml: campaignProgressHtml };
 })(window);
 </script>
 <style>
