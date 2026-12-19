@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from contextlib import nullcontext
 from collections import OrderedDict
+from uuid import uuid4
 
 import pytest
 
@@ -12,8 +13,8 @@ from src.web import operational_auth, operational_state, publish_jobs, web_child
 
 
 EMAIL = "worker@example.test"
-PROFILE = "11111111-1111-4111-8111-111111111111"
-JOB = "33333333-3333-4333-8333-333333333333"
+PROFILE = str(uuid4())
+JOB = str(uuid4())
 ACCOUNT = "Synthetic account"
 NOW = datetime.now(timezone.utc).isoformat()
 

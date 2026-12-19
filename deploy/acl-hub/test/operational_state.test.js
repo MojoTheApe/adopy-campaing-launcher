@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
 import { FakeD1 } from "./fake-d1.js";
@@ -6,8 +7,8 @@ import { makeUserKey } from "../src/users.js";
 import { pruneOperationalState } from "../src/operational_state.js";
 
 const BUYER = "buyer@example.test", LEAD = "lead@example.test", ADMIN = "admin@example.test", OTHER = "other@example.test";
-const APROFILE = "11111111-1111-4111-8111-111111111111", BPROFILE = "22222222-2222-4222-8222-222222222222";
-const JOB = "33333333-3333-4333-8333-333333333333", JOB2 = "44444444-4444-4444-8444-444444444444";
+const APROFILE = randomUUID(), BPROFILE = randomUUID();
+const JOB = randomUUID(), JOB2 = randomUUID();
 const iso = (delta = 0) => new Date(Date.now() + delta).toISOString();
 const precise = (value) => value.length === 24 ? value.slice(0, -1) + "000Z" : value;
 const observation = (n) => String(n).padStart(32, "0");
