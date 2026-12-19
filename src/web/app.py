@@ -6386,6 +6386,18 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
     return JSONResponse(out)
 
 
+@app.get("/api/operational-feed")
+async def web_operational_feed(request: Request) -> JSONResponse:
+    from src.web import operational_feed
+
+    try:
+        status, result = await asyncio.to_thread(operational_feed.read,
+            request.query_params.get("from", ""), request.query_params.get("to", ""))
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/operational-scope")
 async def web_operational_scope() -> JSONResponse:
     if not _web_child.is_web_child():
@@ -7365,6 +7377,9 @@ async def mlx_profile_open(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "profile_id is required"}, status_code=400)
     grant = await _opauth.require_profile(profile_id, (form.get("folder_id") or "").strip(),
                                            (form.get("instance") or "A").strip())
+    assignment_ref = (form.get("assignment_ref") or "").strip()
+    if grant is not None and assignment_ref and grant.assignment != assignment_ref:
+        return JSONResponse({"ok": False, "error": "The account assignment changed. Refresh the Feed."}, status_code=403)
     # ACL-1588: один открывающий вызов на profile_id. Клиент перестаёт ждать по
     # таймауту, а поток открытия живёт дальше; без этой защиты «press Connect
     # again» запускал второе открытие того же профиля.
