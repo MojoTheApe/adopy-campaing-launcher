@@ -36,6 +36,7 @@ import { handleTeamAccounts, handleTeamCampaigns, handleTeamOverview } from "./t
 import { handleAssignmentLog } from "./assignment_log.js";
 import { handleExplicitTeams } from "./team_memberships.js";
 import { handleInventory } from "./inventory.js";
+import { handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
   headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY",
@@ -74,6 +75,8 @@ export default {
     }
     if (method === "POST" && url.pathname === "/v1/jcloud/search") return handleJCloud(request, env);
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
+    if (method === "GET" && url.pathname === "/v1/operational-scope") return handleOperationalScope(request, env);
+    if (method === "POST" && url.pathname === "/v1/operational-assignment") return handleOperationalAssignment(request, env);
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/add") return handleSelfAdd(request, env);
