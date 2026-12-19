@@ -101,7 +101,7 @@ def test_generated_link_and_manager_choices_are_scoped(web_context, monkeypatch)
     monkeypatch.setattr(web_app._keitaro, "list_tracking_domains",
                         lambda code, scope="team": [{"id": 17, "name": "tracker.example"}])
     monkeypatch.setattr(web_app._keitaro_links, "create_link",
-                        lambda value: creations.append(value) or {"tracking_url": "https://tracker.example/fake"})
+                        lambda value, **kwargs: creations.append(value) or {"tracking_url": "https://tracker.example/fake"})
     assert client.get("/api/keitaro/domains?all=1&requester_id=1005").status_code == 200
     assert client.get("/api/keitaro/domains?all=1&requester_id=1107").status_code == 403
     rid = client.post(URL, json=body).json()["request_id"]
@@ -129,3 +129,90 @@ def test_keitaro_uses_shared_settings_without_local_fallback(web_context, monkey
     with shared.open("a") as stream:
         stream.write("KEITARO_API_URL=https://shared.example/admin_api/v1\nKEITARO_API_KEY=synthetic\n")
     assert keitaro._config() == ("https://shared.example/admin_api/v1", "synthetic")
+
+
+def _manual_link():
+    return {"account": ACCOUNT, "country": "Mexico", "source": "manual",
+            "landing_urls": ["https://domain.com/p"], "requester_id": "1005",
+            "domain_id": "17", "brand": "Fixture"}
+
+
+def test_reassignment_does_not_block_or_reuse_generate(web_context):
+    client, adapter, rows, body, _ = web_context
+    first = client.post(URL, json=body).json()["request_id"]
+    rows[0]["assigned_at"] = "2026-12-19T13:00:00Z"
+    rows[0]["ad_account_id"] = "456"
+    second = client.post(URL, json=body).json()["request_id"]
+    assert first != second and len(adapter.seen) == 2
+    assert client.get(f"{URL}/{first}").status_code == 403
+    assert client.post(URL, json=body).json()["request_id"] == second
+    assert len(adapter.seen) == 2
+
+
+def test_reassignment_does_not_reuse_saved_tracking_link(web_context, monkeypatch):
+    from src.keitaro import client as keitaro
+    from src.web import keitaro_links
+    client, _, rows, _, _ = web_context
+    calls = []
+    monkeypatch.setattr(keitaro, "list_tracking_domains",
+                        lambda code, scope="team": [{"id": 17, "name": "tracker.example"}])
+
+    def create(*args, verify_current):
+        verify_current()
+        calls.append(args)
+        return {"tracking_url": f"https://tracker.example/{len(calls)}"}
+
+    monkeypatch.setattr(keitaro, "create_tracking_link", create)
+    path = "/api/keitaro/tracking-link"
+    first = client.post(path, json=_manual_link()).json()
+    assert first["tracking_url"].endswith("/1") and "web_binding" not in first
+    assert client.post(path, json=_manual_link()).json()["existing"]
+    rows[0]["assigned_at"] = "2026-12-19T13:00:00Z"
+    rows[0]["ad_account_id"] = "456"
+    second = client.post(path, json=_manual_link()).json()
+    assert second["tracking_url"].endswith("/2") and not second["existing"]
+    assert len(calls) == 2
+    stored = keitaro_links.list_links()
+    assert len(stored) == 2 and stored[0]["web_binding"] != stored[1]["web_binding"]
+
+
+def test_revocation_between_tracking_provider_effects_rolls_back(web_context, monkeypatch):
+    from src.keitaro import client as keitaro
+    client, _, rows, _, _ = web_context
+    scopes = []
+    effects = []
+
+    def domains(code, scope="team"):
+        scopes.append(scope)
+        return [{"id": 17, "name": "tracker.example"}]
+
+    def call(method, path, **kwargs):
+        effects.append((method, path))
+        if method == "POST" and path == "/offers":
+            rows.clear()
+            return {"id": 125}
+        assert method == "PUT" and path == "/offers/125"
+        return {}
+
+    monkeypatch.setattr(keitaro, "list_tracking_domains", domains)
+    monkeypatch.setattr(keitaro, "traffic_source_id", lambda *args: 30)
+    monkeypatch.setattr(keitaro, "_call", call)
+    response = client.post("/api/keitaro/tracking-link", json=_manual_link())
+    assert response.status_code == 403, response.text
+    assert effects == [("POST", "/offers"), ("PUT", "/offers/125")]
+    assert scopes and set(scopes) == {"team"}
+
+
+def test_keitaro_provider_error_does_not_echo_shared_token(web_context, monkeypatch):
+    import requests
+    from src.keitaro import client as keitaro
+    _, _, _, _, shared = web_context
+    with shared.open("a") as stream:
+        stream.write("KEITARO_API_URL=https://shared.example/admin_api/v1\nKEITARO_API_KEY=synthetic-secret\n")
+    response = requests.Response()
+    response.status_code = 403
+    response._content = b'{"error":"refused synthetic-secret"}'
+    monkeypatch.setattr(requests, "request", lambda *args, **kwargs: response)
+    with pytest.raises(keitaro.KeitaroError) as error:
+        keitaro._call("GET", "/domains")
+    assert "synthetic-secret" not in str(error.value)

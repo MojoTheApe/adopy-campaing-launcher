@@ -10,7 +10,7 @@ import os
 import re
 import secrets
 import string
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import requests
@@ -360,7 +360,7 @@ def _call(method: str, path: str, *, params: dict | None = None, body: dict | No
         message = data.get("error") or data.get("message") or data.get("errors") if isinstance(data, dict) else data
         if message is None or message == "" or message == []:
             message = (resp.text or "").strip()
-        detail = " ".join(str(message).split())[:400] if message else ""
+        detail = " ".join(str(message).replace(key, "<hidden>").split())[:400] if message else ""
         raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}): {detail or 'no details'}")
     return data
 
@@ -413,7 +413,7 @@ def remove(kind: str, object_id: int) -> None:
 
 
 def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls: Any, account: Any,
-                         domain_id: int) -> dict[str, Any]:
+                         domain_id: int, *, verify_current: Callable[[], None] | None = None) -> dict[str, Any]:
     """Офферы (по одному на лендинг) -> кампания -> один поток с равными долями.
     Возвращает ссылку кампании на выбранном трекинговом домене."""
     m = manager(requester_id)
@@ -423,24 +423,35 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
     bodies = [offer_body(m["id"], region, name if i == 0 else f"{name} v{i + 1}", u, account)
               for i, u in enumerate(urls)]  # у офферов имена уникальны, у кампании — имя первого
     # ACL-3111 [Q8-A]: any active non-admin domain; the browser only proposes, this check decides (R9)
-    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"], scope="all")}
+    domain_scope = "team" if verify_current is not None else "all"
+    if verify_current is not None:
+        verify_current()
+    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"], scope=domain_scope)}
     if int(domain_id) not in domains:
         raise ValidationError("This tracking domain is not an active Keitaro domain.")
+    if verify_current is not None:
+        verify_current()
     source = traffic_source_id(m["id"], region)
     offers: list[dict[str, Any]] = []
     campaign = None
     alias = new_alias()
     try:
         for body in bodies:
+            if verify_current is not None:
+                verify_current()
             offers.append(_call("POST", "/offers", body=body))
         for attempt in range(3):  # алиас случайный: при совпадении с чужим берём другой
             try:
+                if verify_current is not None:
+                    verify_current()
                 campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source, alias))
                 break
             except KeitaroError as exc:
                 if attempt == 2 or "alias" not in str(exc).lower():
                     raise
                 alias = new_alias()
+        if verify_current is not None:
+            verify_current()
         _call("POST", "/streams", body=stream_body(campaign["id"], [o["id"] for o in offers]))
     except Exception as exc:
         # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку

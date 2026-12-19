@@ -980,7 +980,8 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
             (_expire_unsent(row) for row in rows
              if account and _account_key(row.get("facebook_account")) == account
              and country_key(row.get("country")) == country
-             and row_environment(row) == environment),
+             and row_environment(row) == environment
+             and (safe.get("web_binding") is None or row.get("web_binding") == safe["web_binding"])),
             key=lambda row: str(row.get("created_at") or ""), reverse=True)
         original = next((row for row in same_account
                          if row.get("status") != "failed" and _same_copy(row, safe)), None)

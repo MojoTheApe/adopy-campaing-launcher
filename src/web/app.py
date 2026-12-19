@@ -2456,10 +2456,13 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
 
 def _keitaro_link_and_record(data: dict) -> dict:
     """ACL-3177: one link core for typed URLs and a Generate record's landings."""
-    _lqa_scope.validate_link(data)
-    _lqa_scope.validate_domain(data)
-    _lqa_scope.validate_link(data)
-    created = _keitaro_links.create_link(data)
+    binding = _lqa_scope.validate_link(data)
+    if binding is not None:
+        _lqa_scope.validate_domain(data, binding)
+        created = _keitaro_links.create_link(data, web_binding=binding)
+        _lqa_scope.validate_link(data, binding)
+    else:
+        created = _keitaro_links.create_link(data)
     if created.get("source") == "generated" and created.get("request_id"):
         try:
             _limited_qa.attach_link(created["request_id"], created)

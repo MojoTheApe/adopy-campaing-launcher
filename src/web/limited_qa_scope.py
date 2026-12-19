@@ -104,11 +104,13 @@ def list_visible(rows: list[dict]) -> list[dict]:
     return visible
 
 
-def validate_link(data: dict) -> None:
+def validate_link(data: dict, expected: list[str] | None = None) -> list[str] | None:
     if not web_child.is_web_child():
         return
     grant = authorize(str(data.get("account") or ""))
     assert grant is not None
+    if expected is not None and grant[2] != expected:
+        raise ScopeDenied(403, "The current account assignment has changed.")
     if str(data.get("requester_id") or "") != grant[2][-1]:
         raise ScopeDenied(403, "Choose your approved Campaign Manager.")
     if str(data.get("source") or "manual").strip().lower() == "generated":
@@ -122,14 +124,15 @@ def validate_link(data: dict) -> None:
                 or record.get("status") not in ("succeeded", "mixed")
                 or sorted(record.get("result_urls") or []) != sorted(urls)):
             raise ScopeDenied(403, "The generated request and landing URLs must match.")
+    return grant[2]
 
 
-
-def validate_domain(data: dict) -> None:
+def validate_domain(data: dict, expected: list[str] | None = None) -> None:
     if not web_child.is_web_child():
         return
-    grant = authorize(str(data.get("account") or ""))
-    assert grant is not None
-    domains = keitaro.list_tracking_domains(grant[2][-1])
+    binding = validate_link(data, expected)
+    assert binding is not None
+    domains = keitaro.list_tracking_domains(binding[-1])
     if str(data.get("domain_id") or "") not in {str(row["id"]) for row in domains}:
         raise ScopeDenied(403, "Choose a tracking domain assigned to your manager group.")
+    validate_link(data, binding)
