@@ -39,6 +39,8 @@ from src.analysis_agent.account_refresh_state import target_activity
 
 # ── In-memory job store ────────────────────────────────────────────────
 _jobs: dict[str, dict[str, Any]] = {}
+# Kept separately from public job snapshots and persistent history. Older jobs lack a named grant.
+_job_grants: dict[str, Any] = {}
 _jobs_lock = threading.Lock()
 _update_reserved = False
 # Serialises publishing PER PROFILE — see _run_job. Two accounts on two
@@ -215,14 +217,20 @@ def create_job(
     reviewed: bool = False,
     review_refused: list[dict[str, Any]] | None = None,
     request_id: str = "",
+    operational_grant=None,
 ) -> str:
     """Create a new publish job, store it, return its job_id."""
     if activate:
         raise ValueError("ACM is draft-only: live activation is disabled")
-    if not use_rpa_publish():
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child() and not use_rpa_publish():
         raise RuntimeError(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
+    if web_child.is_web_child():
+        _require_web_graph_backend()
+        operational_grant = operational_grant or operational_auth.account(account_label)
+        operational_auth.revalidate(operational_grant, label=account_label)
     # Campaign-manager jobs always leave the verified draft open for a human.
     hand_off = True
     job_id = str(uuid.uuid4())
@@ -236,6 +244,8 @@ def create_job(
             if (other.get("status") in _LIVE_STATUSES
                     and _norm_account(other.get("account_label")) == _norm_account(account_label)):
                 raise DuplicateJobError(account_label, str(other.get("job_id") or ""))
+        if operational_grant is not None:
+            _job_grants[job_id] = operational_grant
         _jobs[job_id] = {
             "job_id": job_id,
             "plan_revision": hashlib.sha256(json.dumps(
@@ -250,7 +260,7 @@ def create_job(
             "hand_off": hand_off,
             #: ACL-1856: the page's submit key; the durable operation journal binds it to the plan revision.
             "request_id": request_id,
-            "backend": "rpa" if use_rpa_publish() else "api",
+            "backend": "rpa" if not web_child.is_web_child() and use_rpa_publish() else "api",
             # ACL-1761: чем создаются кампании — роботом или Graph API (PAUSED).
             "fb_backend": _fb_backend(),
             # ACL-2353: задание создано из ревью (замороженные черновики); без ревью - False.
@@ -279,6 +289,7 @@ def create_job(
     if error:
         with _jobs_lock:
             _jobs.pop(job_id)
+            _job_grants.pop(job_id, None)
         raise RuntimeError(error)
     try:
         from src.acl_event_log.clean import plan_hash
@@ -684,6 +695,22 @@ def _teach_of(job_id: str, account_label: Any) -> dict[str, Any]:
     }
 
 
+def authorize_job(job_id: str, account_label: str = ""):
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child():
+        return None
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        grant = _job_grants.get(job_id)
+        label = str((job or {}).get("account_label") or "")
+    if not label or grant is None:
+        raise operational_auth.Denied(404, "No current named authorization for this job.")
+    if account_label and operational_auth.account_key(account_label) != operational_auth.account_key(label):
+        raise operational_auth.Denied(403, "The saved request belongs to another account.")
+    operational_auth.revalidate(grant, label=label, projection=False)
+    return grant
+
+
 def get_job(job_id: str) -> dict[str, Any] | None:
     with _jobs_lock:
         job = _jobs.get(job_id)
@@ -816,12 +843,13 @@ def _run_job(job_id: str, slots: list[dict[str, Any]], **kwargs: Any) -> None:
     ACL-1614: обёртка отмечает конец потока (по нему сторож срока Stop понимает,
     что бросать нечего) и ловит `JobCancelled`, долетевший до самого верха.
     """
+    from src.web import operational_auth
     ended = _job_ended.setdefault(job_id, threading.Event())
     try:
         # ACL-2790: Publish стоит в очереди на аккаунте с отправки — профиль после чтения не закрывается.
         from src.analysis_agent import account_spend as _as
 
-        with _as.action_queued(str(kwargs.get("account_label") or "")):
+        with operational_auth.job_grant(kwargs.pop("operational_grant", None)), _as.action_queued(str(kwargs.get("account_label") or "")):
             _run_job_inner(job_id, slots, **kwargs)
     except job_cancel.JobCancelled:
         with _jobs_lock:
@@ -830,6 +858,8 @@ def _run_job(job_id: str, slots: list[dict[str, Any]], **kwargs: Any) -> None:
                 _jobs[job_id]["errors"].append("Stopped by the user")
         if live:
             _finish(job_id, cancelled=True)
+    except operational_auth.Denied as exc:
+        _fatal(job_id, str(exc))
     except ProfileLeaseError as exc:
         _fatal(job_id, str(exc), exc)
     finally:
@@ -854,6 +884,8 @@ def _run_job_inner(
     # Must be first: clear any asyncio event loop inherited from the parent
     # async handler (Python 3.14+ ContextVar propagation via threading.Thread).
     _clear_inherited_asyncio_loop()
+    from src.web import operational_auth
+    operational_auth.revalidate_job(account_label)
 
     # One publish at a time PER PROFILE. Until 2026-09-16 this was one at a
     # time per process (2026-07-31: "parallel profiles are a later,
@@ -918,6 +950,7 @@ def _run_job_inner(
             continue
         break
     try:
+        operational_auth.revalidate_job(account_label)
         with _jobs_lock:
             _jobs[job_id].pop("queue", None)
             _jobs[job_id]["slot_wait_s"] = grant["waited_s"]
@@ -954,11 +987,18 @@ def _run_job_inner(
                     return
                 _jobs[job_id]["status"] = "running"
                 _jobs[job_id]["started_at"] = _now_iso()
+            operational_auth.revalidate_job(account_label)
             _start_stuck_watch(job_id, account_label)
 
-            if activate or not use_rpa_publish():
-                _fatal(job_id, "ACM safety gate: only draft-only RPA jobs are allowed")
+            from src.web import web_child
+            backend = _fb_backend()
+            if activate or (not web_child.is_web_child() and not use_rpa_publish()):
+                _fatal(job_id, "ACM safety gate: live activation and legacy publishing are disabled")
                 return
+            if web_child.is_web_child():
+                _require_web_graph_backend()
+                if backend != "api":
+                    raise operational_auth.Denied(403, "Web campaign creation requires Graph API.")
             # Заблокированный экран останавливает сборку: система уходит на
             # защищённый рабочий стол, браузер перестаёт получать время, и
             # креатив, который грузится 74 секунды, грузился 42 минуты. Пока
@@ -967,7 +1007,7 @@ def _run_job_inner(
             # не вокруг шага: прерывать нельзя всю. Очередь в это время ждёт
             # снаружи — держать экран ради ожидания незачем.
             with keep_display_awake(account_label), _watch_screen_lock(job_id):
-                if _fb_backend() == "api":
+                if backend == "api":
                     # ACL-1761: Graph API в профиле, всё на паузе.
                     # ACL-2278: short memory / a busy account gate keep the job queued, not failed.
                     from src.fb_api import warm as _warm
@@ -1035,7 +1075,9 @@ def _publish_pending(job_id: str, publisher: Any, account_label: str, pending: l
     resumed = False         # ACL-2345: one automatic resume per job
     requeues = 0
     clean = True            # ACL-2250: no campaign of the job stopped or failed
+    from src.web import operational_auth
     while pending:
+        operational_auth.revalidate_job(account_label)
         if _is_cancelled(job_id):
             raise job_cancel.JobCancelled()
         draft = pending[0]
@@ -1137,6 +1179,8 @@ def _auto_resume(job_id: str, publisher: Any, account_label: str, res: dict[str,
     publisher decides, `auto_resume_refusal`). Nothing is resent: the rerun reuses what exists. A refusal or a wait
     that ran out leaves the stop exactly as it was, so the job ends with its normal stop text.
     """
+    from src.web import operational_auth
+    operational_auth.revalidate_job(account_label)
     refusal_of = getattr(publisher, "auto_resume_refusal", None)
     if refusal_of is None:
         return False
@@ -1276,7 +1320,9 @@ def _open_with_load_requeue(job_id: str, publisher: Any, account_label: str) -> 
     from src.web import publish_api
 
     attempt = 0
+    from src.web import operational_auth
     while True:
+        operational_auth.revalidate_job(account_label)
         try:
             publisher.open(account_label)
             return
@@ -1837,6 +1883,9 @@ def _run_rpa(
     dry_run: bool = False,
     hand_off: bool = False,
 ) -> None:
+    from src.web import operational_auth, web_child
+    if web_child.is_web_child():
+        raise operational_auth.Denied(403, "RPA campaign creation is disabled in Web mode.")
     publisher = RpaPublisher(dry_run=dry_run, hand_off=hand_off)
     with _jobs_lock:
         _active_publishers[job_id] = publisher
@@ -1934,8 +1983,10 @@ def _run_rpa(
         return
 
     cancelled = False
+    from src.web import operational_auth
     try:
         for draft in ready:
+            operational_auth.revalidate_job(account_label)
             if _is_cancelled(job_id):
                 cancelled = True
                 break
@@ -1981,6 +2032,13 @@ def _fb_backend() -> str:
     return publish_api.backend()
 
 
+def _require_web_graph_backend() -> None:
+    from src.web import operational_auth, web_child
+
+    if web_child.is_web_child() and _fb_backend() != "api":
+        raise operational_auth.Denied(403, "Web campaign creation requires the PAUSED Graph API backend.")
+
+
 def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, country: str,
              dry_run: bool = False, frozen_drafts: list[Any] | None = None,
              review: dict[str, Any] | None = None) -> None:
@@ -1989,6 +2047,9 @@ def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, co
     Место по памяти и замок профиля уже взяты (`_run_job_inner`). Итоги — в том
     же виде, что у робота; профиль отпускается тем же `_let_go_of_profile`.
     """
+    from src.web import operational_auth
+    _require_web_graph_backend()
+    operational_auth.revalidate_job(account_label)
     from src.web import publish_api
 
     def progress(text: str) -> None:
@@ -2708,8 +2769,10 @@ def start_job(
                 known = _request_jobs.get(request_id)
             if known is not None:
                 with _jobs_lock:
-                    if known in _jobs:
-                        return known
+                    previous = _jobs.get(known)
+                if previous is not None:
+                    authorize_job(known, account_label)
+                    return known
             job_id = _start_job(account_label, country, slots, via_multilogin=via_multilogin,
                                 activate=activate, dry_run=dry_run, hand_off=hand_off,
                                 reviewed=reviewed, frozen_drafts=frozen_drafts,
@@ -2756,10 +2819,13 @@ def _start_job(
 ) -> str:
     if activate:
         raise ValueError("ACM is draft-only: live activation is disabled")
-    if not use_rpa_publish():
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child() and not use_rpa_publish():
         raise RuntimeError(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
+    operational_grant = operational_auth.account(account_label)
+    _require_web_graph_backend()
     hand_off = True
     _refuse_held_account(account_label)
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
@@ -2782,6 +2848,7 @@ def _start_job(
         reviewed=reviewed is not None,
         review_refused=review_refused,
         request_id=request_id,
+        **({"operational_grant": operational_grant} if operational_grant is not None else {}),
     )
     # Event конца потока заводится здесь, прямо перед потоком: у задания, чей
     # поток не стартовал, он не остаётся навсегда.
@@ -2798,6 +2865,7 @@ def _start_job(
             "hand_off": hand_off,
             "frozen_drafts": list(frozen_drafts) if frozen_drafts is not None else None,
             "review": reviewed,
+            **({"operational_grant": operational_grant} if operational_grant is not None else {}),
         },
         daemon=True,
         name=f"publish-{job_id[:8]}",

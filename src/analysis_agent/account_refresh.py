@@ -885,6 +885,10 @@ class RefreshQueue:
             return "paused"
 
     def _drain_machine(self) -> int:
+        from src.web import web_child
+        if web_child.is_web_child():
+            # Legacy persisted queue does not carry the current named Web grant.
+            return 0
         if not self._drain_lock.acquire(blocking=False):
             return 0
         local = self._store.dispatch_lock.holding(timeout=0)
