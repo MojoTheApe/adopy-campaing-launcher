@@ -271,3 +271,14 @@ def test_template_renders_history_source(cfg, monkeypatch):
                                          draft_status={})
     assert 'data-landings-domain="hist.example"' in html
     assert 'data-landings-domain-source="history"' in html
+
+
+def test_jira_meta_id_prefill_requires_confirmed_workbook_identity(cfg, monkeypatch):
+    meta_id = "1234567890123456"
+    monkeypatch.setattr(web_app, "_get_upload_ref_cached", lambda: {
+        "accounts": {"Exact Buyer Account": {"ad_account_id": meta_id}},
+    })
+    preflight = web_app._build_account_preflight(["Exact Buyer Account", "Buyer Account"])
+    assert preflight["Exact Buyer Account"]["meta_account_id"] == meta_id
+    assert preflight["Buyer Account"]["prefill"]["ad_account_id"] == meta_id
+    assert preflight["Buyer Account"]["meta_account_id"] == ""

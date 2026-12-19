@@ -61,8 +61,14 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
   row of the other environment is never polled, resent (409) or a duplicate/busy original; one
   left unfinished is shown as finished without a result, with why (the stored row is unchanged). A token echoed by the automation is replaced by
   `<hidden>` before it is shown, stored or logged. The `DEV` badge on `/limited-qa` shows only in DEV.
-  ACL-3112: "Target root domain" is the account's own root domain. Without a saved domain or a
-  workbook mapping it falls back to the account's newest successful request in this machine's
+  ACL-3347: Generate looks up the Meta ad account ID in Jira ACCS and prefills
+  "Target root domain" when exactly one card has a valid Domain. The backend uses
+  the configured Jira account and returns only the normalized root domain. This
+  requires JIRA_EMAIL and JIRA_API_TOKEN with ACCS read access from an IP permitted
+  by Jira. The field stays editable, and a late Jira response preserves manual input.
+  Conflicting Jira matches require manual entry.
+  ACL-3112: When Jira provides no match or is unavailable, Generate uses the saved account domain,
+  workbook mapping or the account's newest successful request in this machine's
   Limited QA history (`domain_source` = `history`, shown as "Last used for this account."); the
   first accepted send saves it on the account. A typed root equal to a source landing's root
   (ccTLD-aware) gets an advisory warning that never disables "Create landing pages".
