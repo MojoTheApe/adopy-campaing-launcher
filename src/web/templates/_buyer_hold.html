@@ -70,6 +70,10 @@
     el.setAttribute('data-bh-state', st && st.known ? (st.held ? 'held' : 'server') : 'unknown');
     if (!st || !st.known) { el.innerHTML = ''; return; }
     var job = el.getAttribute('data-bh-job') || '';
+    var active = el.contains(document.activeElement) ? document.activeElement : null;
+    var focused = active ? Array.prototype.indexOf.call(el.querySelectorAll('button'), active) : -1;
+    var action = active && active.getAttribute('data-bh-act');
+    var copy = active && active.getAttribute('data-bh-copy');
     var button = st.held
       ? (st.mine ? '<button type="button" class="acl-bh-btn" data-bh-act="return">Return to server</button>'
           + ' <button type="button" class="acl-bh-btn acl-bh-quiet" data-bh-act="details">'
@@ -79,6 +83,16 @@
       + button + '<small class="acl-bh-msg" role="status" aria-live="polite"></small>'
       + (st.held && st.mine && el.getAttribute('data-bh-open') === '1' ? panelHtml(st) : '');
     el.setAttribute('data-bh-for', account + '\u0000' + job);
+    if (focused >= 0) {
+      var buttons = Array.prototype.slice.call(el.querySelectorAll('button'));
+      var replacement = buttons[focused];
+      if (!replacement || replacement.getAttribute('data-bh-act') !== action || replacement.getAttribute('data-bh-copy') !== copy) {
+        replacement = buttons.find(function (b) {
+          return b.getAttribute('data-bh-act') === action && b.getAttribute('data-bh-copy') === copy;
+        }) || buttons[0];
+      }
+      if (replacement && !replacement.disabled) replacement.focus({preventScroll: true});
+    }
   }
 
   function slots() { return Array.prototype.slice.call(document.querySelectorAll('.acl-bh-slot')); }
@@ -204,12 +218,18 @@
 })(window);
 </script>
 <style>
-.acl-bh-slot { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.acl-bh-slot { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.acl-bh-slot > * { min-width: 0; max-width: 100%; }
+.acl-bh-slot button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.acl-bh-slot button:focus-visible { outline: 2px solid var(--focus-ring, currentColor); outline-offset: 1px; }
 .acl-bh-chip { font-size: 12px; padding: 1px 6px; border-radius: 8px; background: var(--surface-2, #eef1f4); }
 .acl-bh-chip.acl-bh-held { background: var(--warn-bg, #fff3d6); }
 .acl-bh-msg.acl-bh-bad { color: var(--danger, #b42318); }
-.acl-bh-panel { flex-basis: 100%; margin-top: 6px; padding: 8px; border: 1px solid var(--border, #d0d5dd); border-radius: 6px; }
-.acl-bh-row { margin: 2px 0; }
+.acl-bh-panel { flex: 1 1 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+  margin-top: 6px; padding: 8px; border: 1px solid var(--border, #d0d5dd); border-radius: 6px; }
+.acl-bh-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; margin: 2px 0; }
+.acl-bh-row code { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .acl-bh-k { color: var(--muted, #667085); }
 .acl-bh-problem, .acl-bh-skips { margin-top: 6px; }
 </style>

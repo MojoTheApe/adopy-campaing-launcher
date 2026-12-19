@@ -3926,6 +3926,7 @@
     .cbd-pf {
       margin: var(--space-md); padding: var(--space-md);
       background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-md);
+      min-width: 0; overflow-wrap: anywhere;
     }
     .cbd-pf[hidden] { display: none; }
     .cbd-pf-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs) var(--space-sm); }
@@ -3974,15 +3975,18 @@
     }
     /* Полоса проверки с Meta: что нашла последняя проверка, слева; кнопка — справа. */
     .cbd-pf-meta {
-      display: flex; align-items: center; gap: var(--space-sm); margin: var(--space-sm) 0;
+      display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-sm); margin: var(--space-sm) 0;
       padding: 0.45rem 0.6rem; border-radius: var(--radius-sm); background: var(--bg-hover);
+      min-width: 0;
     }
-    .cbd-pf-meta .cbd-pf-when { flex: 1; min-width: 0; line-height: 1.4; }
+    .cbd-pf-meta .cbd-pf-when { flex: 1 1 16rem; min-width: 0; max-width: 100%; line-height: 1.4; }
+    .cbd-pf-meta > .acl-bh-slot { flex: 1 1 13rem; min-width: 0; max-width: 100%; }
     .cbd-pf-meta .cbd-pf-when strong { color: var(--text); }
     .cbd-pf-meta-stale, .cbd-pf-meta-failed { background: var(--warn-soft); }
     .cbd-pf-meta-stale .cbd-pf-when, .cbd-pf-meta-failed .cbd-pf-when { color: var(--text); }
     .cbd-pf-check {
-      flex: none; padding: 0.3rem 0.7rem; border-radius: var(--radius-sm); white-space: nowrap; cursor: pointer;
+      flex: none; padding: 0.3rem 0.7rem; border-radius: var(--radius-sm); white-space: normal; cursor: pointer;
+      max-width: 100%; overflow-wrap: anywhere;
       border: 1px solid var(--accent); color: var(--accent); background: var(--bg-elev);
       font: inherit; font-size: var(--adopy-text-sm); font-weight: 600;
     }
@@ -4016,7 +4020,7 @@
     .cbd-pf-text { flex: 1; min-width: 0; line-height: 1.4; }
     .cbd-pf-hint { color: var(--muted); }
     /* Статус словом: цвет — не единственный носитель (красный и зелёный путают). */
-    .cbd-pf-state { flex: none; color: var(--muted); font-size: var(--adopy-text-sm); }
+    .cbd-pf-state { flex: none; max-width: 40%; color: var(--muted); font-size: var(--adopy-text-sm); }
     .cbd-pf-error .cbd-pf-state { color: var(--bad); font-weight: 700; }
     .cbd-pf-foot { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-sm); flex-wrap: wrap; }
     .cbd-pf-when { color: var(--muted); font-size: var(--adopy-text-sm); }
