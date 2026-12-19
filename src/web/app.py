@@ -108,6 +108,7 @@ from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alia
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
     CreativeNotFoundError,
+    CreativeUnavailableError,
     AmbiguousCreativeError,
 )
 
@@ -4665,6 +4666,16 @@ def api_creatives() -> JSONResponse:
     Returns [{filename, rel_path, folder, type}] sorted by filename.
     Used by Campaign Builder for direct file search (no Excel lookup).
     """
+    from src.meta_campaign_agent.drive_media import DriveMediaError, catalog_rows
+    from src.meta_campaign_agent.web_drive_library import web_library
+    try:
+        library = web_library()
+        if library is not None:
+            catalog = library.discover()
+            return JSONResponse({"files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted,
+                                 "unverifiable": catalog.unverifiable})
+    except DriveMediaError:
+        return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     root = Path(get_creatives_root())
     if not root.is_dir():
         return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
@@ -6168,6 +6179,8 @@ def _resolve_creative_for_serving(path: str) -> tuple[Path | None, str | None, J
     байт) — выполняется в потоке, а не в цикле событий."""
     try:
         resolved = _find_creative_file_scoped(get_creatives_root(), path)
+    except CreativeUnavailableError:
+        return None, None, JSONResponse({"error": "Shared Drive creative unavailable"}, status_code=503)
     except CreativeNotFoundError:
         return None, None, JSONResponse({"error": "Creative not found"}, status_code=404)
     except AmbiguousCreativeError as e:
@@ -6303,18 +6316,22 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
         _CREATIVE_POOL, functools.partial(ctx.run, _resolve_creative_for_serving, path)
     )
     if error is not None:
-        return error
-    not_modified = await loop.run_in_executor(_CREATIVE_POOL, _creative_not_modified, request, resolved)
-    if not_modified is not None:
-        return not_modified
-    ranged = _creative_range_response(request, resolved, media_type)
-    if ranged is not None:
-        return ranged
-    return FileResponse(
-        resolved,
-        media_type=media_type,
-        headers={"Cache-Control": _CREATIVE_CACHE_CONTROL, "Accept-Ranges": "bytes"},
-    )
+        response = error
+    else:
+        response = await loop.run_in_executor(_CREATIVE_POOL, _creative_not_modified, request, resolved)
+        if response is None:
+            response = _creative_range_response(request, resolved, media_type)
+        if response is None:
+            response = FileResponse(
+                resolved,
+                media_type=media_type,
+                headers={"Cache-Control": _CREATIVE_CACHE_CONTROL, "Accept-Ranges": "bytes"},
+            )
+    # Drive selections must be resolved against the current provider catalog on
+    # each request, even for a cached version or a conditional/range response.
+    if path.startswith("drive:"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @app.get("/api/account-facts")
@@ -8953,6 +8970,17 @@ async def api_account_pixels(request: Request) -> Response:
     return JSONResponse(await _opauth.execute(grant, read_pixels, account, label=account, force=True))
 
 
+async def _jcloud_account_error(account):
+    from src.jcloud import client as jcloud
+    from src.web import web_child
+    if not web_child.is_web_child():
+        return None
+    code = await asyncio.to_thread(jcloud.account_access, account)
+    if code:
+        return JSONResponse(jcloud._error(code), status_code=403 if code == "hub_session" else 503)
+    return None
+
+
 @app.post("/api/jcloud/landings/search")
 async def api_jcloud_landings_search(request: Request) -> JSONResponse:
     """ACL-2852: поиск лендингов в JCloudFront для билдера. Только чтение, только по нажатию.
@@ -8962,6 +8990,9 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     try:
         page = int(str(form.get("page") or "1"))
     except ValueError:
@@ -8983,6 +9014,9 @@ async def api_jcloud_stocks_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     return JSONResponse(await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or "")))
 
 
@@ -8992,6 +9026,9 @@ async def api_account_domain(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     account = str(form.get("account_label") or "").strip()
     if account:
         await _opauth.require_account(account)
@@ -9006,6 +9043,9 @@ async def api_account_landings(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     account = str(form.get("account_label") or "").strip()
     if account:
         await _opauth.require_account(account)
