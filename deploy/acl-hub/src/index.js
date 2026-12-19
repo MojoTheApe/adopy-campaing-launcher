@@ -27,6 +27,7 @@ import { digestPreview, runScheduled } from "./alerts.js";
 import { handleLibraryAccess, handleMyAccounts, handleMySettings, handleMySettingsWrite, handleSeed, handleSession, handleUserApi } from "./users.js";
 import { handleRefresh } from "./legacy.js";
 import { handleMySnapshots, pruneSnapshots } from "./snapshots.js";
+import { handleOperationalState, handleOperationalEvent, handleOperationalAudit, pruneOperationalState } from "./operational_state.js";
 import { handleSelfAdd } from "./self_assign.js";
 import { handleBiPush } from "./bi.js";
 import { handleAdminWatch, handleCompanyBuyers, handleMyWatch } from "./watch.js";
@@ -86,6 +87,9 @@ export default {
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
     if (method === "POST" && url.pathname === "/v1/my-snapshots") return handleMySnapshots(request, env);
+    if (method === "GET" && url.pathname === "/v1/operational-state") return handleOperationalState(request, env);
+    if (method === "POST" && url.pathname === "/v1/operational-state/events") return handleOperationalEvent(request, env);
+    if (method === "GET" && url.pathname === "/v1/operational-state/audit") return handleOperationalAudit(request, env);
     if ((method === "GET" && ["/v1/teams", "/api/teams/migration-preview"].includes(url.pathname))
         || (method === "POST" && url.pathname === "/api/teams/memberships")) return handleExplicitTeams(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/overview") return handleTeamOverview(request, env, url);
@@ -111,6 +115,7 @@ export default {
   async scheduled(event, env, ctx) {
     const now = event.scheduledTime || Date.now();
     try { await pruneSnapshots(env, now); } catch (err) { console.error(`snapshots prune: ${err?.message || err}`); }
+    try { await pruneOperationalState(env, now); } catch (_) { console.error("operational state prune failed"); }
     await runScheduled(env, event.cron, now);
   },
 };
