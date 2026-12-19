@@ -665,3 +665,17 @@ appears in the roster with a mapping message. A mapped buyer can have BI rows wi
 no operational accounts assigned in Hub. The feed exposes aliases, countries and
 period totals, with spend grouped by currency. The dashboard still needs its BI
 connection to query these totals.
+
+
+### Web Campaign Builder Generate
+
+The gateway's approved shared environment must explicitly select the PROD LP
+duplication integration and contain its server token and Keitaro API settings.
+Keep these settings in deployment configuration. Place the approved
+`limited_qa_prod_requesters.json` and the verified `web_bi_mapping.json` next to
+the shared environment file. The manager's explicit BI code, email, display
+label and requester ID must correspond. Named users can generate, track and
+create tracking links only for current self-assigned accounts. Reassigning
+an account invalidates access to its previous Generate records. The desktop
+configuration continues to work as before.
+

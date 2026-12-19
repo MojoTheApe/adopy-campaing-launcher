@@ -309,8 +309,24 @@ def geo_for(country: Any) -> tuple[str, str, str]:
 # --------------------------------------------------------------------- HTTP --
 
 def _config() -> tuple[str, str]:
-    url = (os.environ.get(URL_ENV) or "").strip().rstrip("/")
-    key = (os.environ.get(KEY_ENV) or "").strip()
+    from config.paths import is_web_child
+
+    values = os.environ
+    if is_web_child():
+        from dotenv import dotenv_values
+        from config.token_vault import decode_env_value, VaultError
+        try:
+            with open(os.environ.get("ACL_SHARED_ENV", ""), encoding="utf-8-sig") as stream:
+                values = dotenv_values(stream=stream, interpolate=False)
+            key = decode_env_value((values.get(KEY_ENV) or "").strip())
+            parsed = urlsplit(values.get(URL_ENV) or "")
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError
+        except (OSError, UnicodeError, ValueError, VaultError):
+            raise NotConfigured("Keitaro shared server configuration is unavailable.") from None
+    else:
+        key = (values.get(KEY_ENV) or "").strip()
+    url = (values.get(URL_ENV) or "").strip().rstrip("/")
     if not url or not key:
         raise NotConfigured("Keitaro is not configured on this machine.")
     return url, key
@@ -325,16 +341,21 @@ def is_configured() -> bool:
 
 
 def _call(method: str, path: str, *, params: dict | None = None, body: dict | None = None) -> Any:
+    from config.paths import is_web_child
+
     url, key = _config()
+    options = {"allow_redirects": False} if is_web_child() else {}
     try:
         resp = requests.request(method, f"{url}{path}", params=params, json=body, headers={"Api-Key": key},
-                                timeout=TIMEOUT_S)
+                                timeout=TIMEOUT_S, **options)
     except requests.RequestException as exc:
         raise KeitaroError(f"Keitaro is unreachable ({type(exc).__name__}).") from None  # без url/ключа в тексте
     try:
         data = resp.json()
     except ValueError:
         data = None
+    if is_web_child() and 300 <= resp.status_code < 400:
+        raise KeitaroError("Keitaro redirect was refused.")
     if resp.status_code >= 400:
         message = data.get("error") or data.get("message") or data.get("errors") if isinstance(data, dict) else data
         if message is None or message == "" or message == []:
