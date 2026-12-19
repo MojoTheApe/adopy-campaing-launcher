@@ -8778,6 +8778,17 @@ async def api_account_pixels(request: Request) -> Response:
     return JSONResponse(await asyncio.to_thread(read_pixels, account, force=force))
 
 
+async def _jcloud_account_error(account):
+    from src.jcloud import client as jcloud
+    from src.web import web_child
+    if not web_child.is_web_child():
+        return None
+    code = await asyncio.to_thread(jcloud.account_access, account)
+    if code:
+        return JSONResponse(jcloud._error(code), status_code=403 if code == "hub_session" else 503)
+    return None
+
+
 @app.post("/api/jcloud/landings/search")
 async def api_jcloud_landings_search(request: Request) -> JSONResponse:
     """ACL-2852: поиск лендингов в JCloudFront для билдера. Только чтение, только по нажатию.
@@ -8787,6 +8798,9 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     try:
         page = int(str(form.get("page") or "1"))
     except ValueError:
@@ -8808,6 +8822,9 @@ async def api_jcloud_stocks_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     return JSONResponse(await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or "")))
 
 
@@ -8817,6 +8834,9 @@ async def api_account_domain(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     account = str(form.get("account_label") or "").strip()
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
@@ -8829,6 +8849,9 @@ async def api_account_landings(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
+    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    if refused is not None:
+        return refused
     account = str(form.get("account_label") or "").strip()
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
