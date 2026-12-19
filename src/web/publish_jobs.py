@@ -902,6 +902,9 @@ def _run_job_inner(
             job["status"] = "queued"
         job["queued_at"] = _now_iso()
         first_campaign = next(iter(job.get("campaign_names") or []), "")
+        queued_snapshot = _status_snapshot_locked(job) if job_id in _job_grants else None
+    if queued_snapshot is not None:
+        _record_operational_job(queued_snapshot)
     # Каждая строка телеметрии этого потока несёт номер задания — по нему
     # точка сборки берёт только свои строки (ACL-1315). С начала ожидания:
     # строка очереди тоже его.
@@ -985,7 +988,10 @@ def _run_job_inner(
                     return
                 _jobs[job_id]["status"] = "running"
                 _jobs[job_id]["started_at"] = _now_iso()
+                running_snapshot = _status_snapshot_locked(_jobs[job_id]) if job_id in _job_grants else None
             operational_auth.revalidate_job(account_label)
+            if running_snapshot is not None:
+                _record_operational_job(running_snapshot)
             _start_stuck_watch(job_id, account_label)
 
             from src.web import web_child
@@ -1765,7 +1771,21 @@ def _write_draft_status(
 def _status_snapshot_locked(job: dict) -> dict:
     """Number updates under _jobs_lock; storage I/O happens outside that lock."""
     job["status_revision"] = job.get("status_revision", 0) + 1
-    return {**job, "results": list(job["results"]), "errors": list(job["errors"])}
+    snapshot = {**job, "results": list(job["results"]), "errors": list(job["errors"])}
+    if job.get("job_id") in _job_grants:
+        snapshot["operational_source_at"] = _now_iso()
+    return snapshot
+
+
+def _record_operational_job(job: dict) -> None:
+    with _jobs_lock:
+        grant = _job_grants.get(job["job_id"])
+    if grant is not None:
+        try:
+            from src.web import operational_state
+            operational_state.publish_job(grant, job)
+        except Exception:
+            logging.getLogger(__name__).warning("Operational job observation failed")
 
 
 def _persist_job(job: dict, *, state: str = "", begin: bool = False) -> str | None:
@@ -1782,6 +1802,8 @@ def _persist_job(job: dict, *, state: str = "", begin: bool = False) -> str | No
             if (current and current.get("status_revision") == job["status_revision"]
                     and error not in current["errors"]):
                 current["errors"].append(error)
+    else:
+        _record_operational_job(job)
     return error
 
 

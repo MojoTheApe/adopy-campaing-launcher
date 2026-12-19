@@ -1319,6 +1319,17 @@ def _machine_read(account: str, trigger: str, operation, *, machine=None, now=No
         return failed
 
 
+def _notify_operational_inventory(done: Snapshot) -> None:
+    # A Hub outage or malformed observation must not disrupt the existing read.
+    try:
+        from src.web import web_child
+        if web_child.is_web_child():
+            from src.web import operational_state
+            operational_state.observed_inventory(done)
+    except Exception:
+        log.warning("Operational inventory observation failed")
+
+
 def run_read(account: str, *, trigger: str, machine=None, now=None) -> Snapshot:
     if not backend_ready():
         # A config-local disabled backend is not an external stop on another
@@ -1329,8 +1340,10 @@ def run_read(account: str, *, trigger: str, machine=None, now=None) -> Snapshot:
         put_result(done)
         return done
     baseline = summary(get_snapshot(account)).get("revision")
-    return _machine_read(account, trigger, lambda: _run_read(account, trigger=trigger, baseline=baseline, persist=False),
+    done = _machine_read(account, trigger, lambda: _run_read(account, trigger=trigger, baseline=baseline, persist=False),
                          machine=machine, now=now)
+    _notify_operational_inventory(done)
+    return done
 
 
 def read_in_session(account: str, sess: Any, *, trigger: str) -> Snapshot:
@@ -1341,7 +1354,9 @@ def read_in_session(account: str, sess: Any, *, trigger: str) -> Snapshot:
         failed._machine_committed = True
         return failed
     require_profile_lease(_as._profile_key(account))  # noqa: SLF001
-    return _machine_read(account, trigger, lambda: _read_in_session(account, sess, trigger=trigger))
+    done = _machine_read(account, trigger, lambda: _read_in_session(account, sess, trigger=trigger))
+    _notify_operational_inventory(done)
+    return done
 
 
 def default_reader() -> Callable[[str, str, str], Snapshot]:
@@ -1394,6 +1409,12 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
 
     def run() -> None:
         began = time.time()
+        correlation = None
+        if grant is not None:
+            from uuid import uuid4
+            from src.web import operational_state
+            correlation = str(uuid4())
+            operational_state.read_started(grant, correlation)
         try:
             with browser_operation.reading(), _as._lock_for(account):  # noqa: SLF001
                 done = operational_auth.run(grant, fn, account, date_from, date_to, label=account)
@@ -1409,6 +1430,11 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
         except Exception:  # noqa: BLE001
             log.exception("Could not persist the campaign inventory of %s", account)
         finally:
+            if correlation is not None:
+                try:
+                    operational_state.read_finished(grant, correlation, done)
+                except Exception:
+                    log.warning("Operational inventory observation failed")
             with _LOCK:
                 _RUNNING.discard(account)
 
