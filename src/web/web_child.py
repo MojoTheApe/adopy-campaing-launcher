@@ -68,10 +68,12 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     # itself: this table closes changes only, reading stays open by its rule.)
     "/api/buyer-holds/return-any": POST,
 }
+LQA_REQUESTS = "/api/limited-qa/requests"
+
 # These legacy Web operations still rely on global/local authority or delayed work without
 # a durable named assignment. Keep Desktop callers and the reviewed Web pilot action paths.
 UNSCOPED_WEB_PREFIXES = (
-    "/api/user-assign/", "/api/lead-assign/", "/api/limited-qa/requests", "/api/buyer-holds/",
+    "/api/user-assign/", "/api/lead-assign/", LQA_REQUESTS, "/api/buyer-holds/",
     "/campaign-commands/", "/account-refresh/", "/warm/", "/targeting-resolver/",
     "/api/buyer-groups/", "/account-spend/status-shot/", "/rpa-", "/rules/",
 )
@@ -143,12 +145,28 @@ def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
     return methods is not None and ("*" in methods or method.upper() in methods)
 
 
+def _scoped_lqa_route(path: str, method: str) -> bool:
+    """Only ACL-3400 handlers that independently enforce the named assignment."""
+    if path == LQA_REQUESTS:
+        return method in ("GET", "POST")
+    if not path.startswith(LQA_REQUESTS + "/"):
+        return False
+    from src.web.limited_qa import _UUID_RE
+
+    parts = path[len(LQA_REQUESTS) + 1:].split("/")
+    if not _UUID_RE.fullmatch(parts[0].lower()):
+        return False
+    return (len(parts) == 1 and method == "GET") or (parts[1:] == ["retry"] and method == "POST")
+
+
 def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
     """ACL-3183: (код, текст) отказа ребёнка веб-режима или None. Роль пустая или чужая — не админ."""
     if _matches(WEB_REFUSED, path, method):
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
+    if _scoped_lqa_route(path, method.upper()):
+        return None
     if path in UNSCOPED_WEB_EXACT or path.startswith(UNSCOPED_WEB_PREFIXES):
         return 403, UNSCOPED_WEB_MESSAGE
     return None

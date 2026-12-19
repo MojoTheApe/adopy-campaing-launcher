@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
@@ -40,6 +40,7 @@ from src.web import builder_drafts as _builder_drafts
 from src.web import landing_check as _landing_check
 from src.web import buyer_holds as _buyer_holds
 from src.web import limited_qa as _limited_qa
+from src.web import limited_qa_scope as _lqa_scope
 from src.keitaro import client as _keitaro
 from src.web import keitaro_links as _keitaro_links
 
@@ -1749,6 +1750,7 @@ templates.env.globals["compare_state"] = period_compare.state_for
 SHOW_COPY_FOR_GROUP = False
 templates.env.globals["SHOW_COPY_FOR_GROUP"] = SHOW_COPY_FOR_GROUP
 # ACL-3019: the sidebar shows LP duplication only while its config (DEV or PROD, ACL-3189) is complete.
+templates.env.globals["limited_qa_web"] = lambda: _lqa_scope.web_child.is_web_child()
 templates.env.globals["limited_qa_enabled"] = lambda: _limited_qa.availability()["enabled"]
 # ACL-3177: the Keitaro link block follows Keitaro's own config, never LP duplication's.
 templates.env.globals["keitaro_enabled"] = lambda: _keitaro.is_configured()
@@ -1795,6 +1797,11 @@ _NCOLS_BY_SECTION = {
 }
 
 app = FastAPI(title="Adopy Campaign Manager")
+
+
+@app.exception_handler(_lqa_scope.ScopeDenied)
+async def _limited_qa_scope_error(request: Request, exc: _lqa_scope.ScopeDenied) -> JSONResponse:
+    return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 # Предел тела проверяется до чтения (ACL-1356, аудит S04). Прослойка
 # добавлена раньше local_dashboard_boundary, значит, стоит внутри неё:
 # отказ 413 тоже получает защитные заголовки.
@@ -1818,7 +1825,7 @@ def _limited_qa_public(record: dict, environment: Any = _LQA_ENV_UNREAD) -> dict
     """Browser-safe view: no webhook token, idempotency key, or replay payload.
 
     ``environment`` is the configured one (None: unreadable config), when the caller already read it."""
-    hidden = {"payload", "idempotency_key", "token"}
+    hidden = {"payload", "idempotency_key", "token", "web_binding"}
     try:
         if environment is _LQA_ENV_UNREAD:
             environment = _lqa_check_environment()
@@ -1859,7 +1866,8 @@ def _lqa_now() -> datetime:
 
 
 def _lqa_landing_on() -> bool:
-    return os.environ.get("ACL_LQA_LANDING_CHECK", "1").strip() != "0"
+    from src.web import web_child
+    return not web_child.is_web_child() and os.environ.get("ACL_LQA_LANDING_CHECK", "1").strip() != "0"
 
 
 def _lqa_landing_result(value: Any) -> dict | None:
@@ -2080,8 +2088,10 @@ async def _lqa_read_status(rid: str, key: tuple[int, str]) -> dict:
 
     try:
         try:
-            value = await loop.run_in_executor(
-                _LQA_UPSTREAM_POOL, lambda: _limited_qa_client().status(rid))
+            def read_scoped_status():
+                _lqa_scope.verify_request_id(rid)
+                return _limited_qa_client().status(rid)
+            value = await loop.run_in_executor(_LQA_UPSTREAM_POOL, read_scoped_status)
         except _limited_qa.LimitedQaUpstreamError as exc:
             cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "answer"
             _lqa_log.warning("Limited_QA status of %s could not be read from the automation (%s): %s",
@@ -2140,13 +2150,22 @@ async def limited_qa_page(request: Request) -> HTMLResponse:
     )
 
 
+@app.get("/api/limited-qa/managers")
+async def limited_qa_managers() -> JSONResponse:
+    grant = await _in_lqa_pool(_lqa_scope.manager_scope)
+    if grant is None:
+        return JSONResponse({"error": "This manager list is for named Web sessions."}, status_code=403)
+    label = grant[0]
+    return JSONResponse({"buyers": [label], "selected": label, "default": label})
+
+
 @app.get("/api/limited-qa/requests")
 async def limited_qa_requests() -> JSONResponse:
     state = _limited_qa.availability()
     if not state["enabled"]:
         return JSONResponse({"error": state["reason"]}, status_code=503)
     # ACL-3148: buyer_code/buyer_name for the "Show" filter, mapped in the pool (code_for reads a file)
-    rows = await _in_lqa_pool(lambda: _limited_qa.with_buyers(_limited_qa.list_requests()))
+    rows = await _in_lqa_pool(lambda: _limited_qa.with_buyers(_lqa_scope.list_visible(_limited_qa.list_requests())))
     return JSONResponse({"requests": [
         _limited_qa_public(_lqa_with_estimate(_lqa_other_env_view(row, state["environment"]), rows),
                            state["environment"])
@@ -2181,8 +2200,11 @@ async def _limited_qa_answer(record: dict) -> dict:
 
     It runs after the request was sent and saved: a failed history read only drops the estimate.
     """
+    await _in_lqa_pool(_lqa_scope.verify, record)
     try:
-        rows = await _in_lqa_pool(_limited_qa.list_requests)
+        rows = await _in_lqa_pool(lambda: _lqa_scope.list_visible(_limited_qa.list_requests()))
+    except HTTPException:
+        raise
     except Exception:  # noqa: BLE001 — logged; the sent request is still reported as sent
         _lqa_log.exception("Limited_QA history could not be read for the estimate of %s", record.get("request_id"))
         rows = []
@@ -2196,8 +2218,17 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         raw = await request.json()
         config = _limited_qa.load_config()  # fail closed before reading the stats
         config_token = _LQA_CONFIG.set(config)
+        grant = await _in_lqa_pool(_lqa_scope.authorize, str(raw.get("facebook_account") or "")) if isinstance(raw, dict) else None
         try:
-            known = await asyncio.to_thread(_limited_qa_known_cms)
+            if grant is not None:
+                if str(raw.get("requester_id") or "") not in (grant[0], grant[1]):
+                    raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
+                raw = {**raw, "requester_id": grant[0]}
+                known = [grant[0]]
+            else:
+                known = await asyncio.to_thread(_limited_qa_known_cms)
+        except HTTPException:
+            raise
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "Campaign Managers are not loaded yet. Try again in a moment."}, status_code=503)
         label = _limited_qa.normalize_submission(raw, known_requesters=known, environment=config.environment)
@@ -2220,6 +2251,10 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             "updated_at": now,
             "completed_at": None,
         }
+        if grant is not None:
+            if label["facebook_account"] != grant[2][1]:
+                raise _lqa_scope.ScopeDenied(403, "The account label must match its current assignment.")
+            record["web_binding"] = grant[2]
         if config.environment != "dev":
             # ACL-3189: PROD rows are tagged (DEV rows stay as they were) and keep the CM name, because
             # the Keitaro manager is found by name when a PROD requester_id is not a known form (R6).
@@ -2228,6 +2263,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         # ACL-3073: a repeated press continues the original request instead of sending a copy.
         original, duplicate = await _in_lqa_pool(_limited_qa.reserve_submission, record)
         if duplicate:
+            await _in_lqa_pool(_lqa_scope.verify, original)
             resend_error = None
             if original.get("status") == "unknown":
                 try:
@@ -2239,7 +2275,16 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
                 body["resend_error"] = resend_error
             return JSONResponse(body)
         try:
-            upstream = await _in_pool(_LQA_SUBMIT_POOL, _limited_qa_client().submit, payload)
+            client = _limited_qa_client()
+            def submit_scoped():
+                _lqa_scope.verify(record)
+                return client.submit(payload)
+            upstream = await _in_pool(_LQA_SUBMIT_POOL, submit_scoped)
+        except HTTPException:
+            record["status"] = "failed"
+            record["error"] = "The account assignment is no longer authorized."
+            _limited_qa.save_request(record)
+            raise
         except _limited_qa.LimitedQaUpstreamError:
             raise
         except BaseException as exc:
@@ -2286,6 +2331,8 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         local, rows = await _in_lqa_pool(_limited_qa.request_and_history, request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
+        await _in_lqa_pool(_lqa_scope.verify, local)
+        rows = await _in_lqa_pool(_lqa_scope.list_visible, rows)
         environment = _limited_qa.load_config().environment
         if _limited_qa.row_environment(local) != environment:
             # ACL-3189 (R3): the other environment does not know this ID; no upstream call.
@@ -2296,6 +2343,7 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
             _lqa_landing_start_safely(local)
             return JSONResponse(_limited_qa_public(_lqa_with_estimate(local, rows), environment))
         upstream = await _lqa_status_upstream(local["request_id"])
+        await _in_lqa_pool(_lqa_scope.verify, local)
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
         if _lqa_landing_on() and _landing_check.ready(record) and not record.get("ready_seen_at"):
@@ -2332,7 +2380,11 @@ async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse
     ACL-3111 [Q8-A]: ``all=1`` lists every active non-admin domain, the manager's team first."""
     try:
         # ACL-3177 (R2): gated only by Keitaro's own config (NotConfigured -> 503 naming Keitaro)
-        if all == "1":
+        if (grant := await _in_pool(_KT_POOL, _lqa_scope.manager_scope)) is not None:
+            if requester_id != grant[2]:
+                raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
+            domains = await _in_pool(_KT_POOL, _keitaro.list_tracking_domains, grant[2])
+        elif all == "1":
             domains = await _in_pool(_KT_POOL, functools.partial(_keitaro.list_tracking_domains, scope="all"),
                                      requester_id)
         else:
@@ -2349,6 +2401,11 @@ def keitaro_managers(requester_id: str = "") -> JSONResponse:
     Local only (R2): no Keitaro call, no key, no Limited_QA config."""
     from src.web.buyer import get_selected_cm
 
+    grant = _lqa_scope.manager_scope()
+    if grant is not None:
+        label, _, code = grant
+        return JSONResponse({"managers": [{**row, "name": label} for row in _keitaro.managers() if row["id"] == code],
+                             "logged_as": code, "requester": code})
     try:
         logged_as = get_selected_cm()
     except Exception as exc:  # noqa: BLE001 — the list still works; the browser falls back to the requester
@@ -2367,6 +2424,7 @@ async def limited_qa_landing_check(request_id: str) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     if local is None:
         return JSONResponse({"error": "Request not found."}, status_code=404)
+    await _in_lqa_pool(_lqa_scope.verify, local)
     if not _lqa_landing_on():
         return JSONResponse({"error": "The landing check is turned off on this machine."}, status_code=409)
     if not _landing_check.ready(local):
@@ -2407,6 +2465,9 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
         return JSONResponse({"error": "A JSON request is required."}, status_code=400)
     try:
         # ACL-3177 (R2): the stored record is enough; LP duplication need not be configured any more
+        from src.web import web_child
+        if web_child.is_web_child():
+            raise _lqa_scope.ScopeDenied(403, "Use the scoped Builder tracking link action.")
         record = await _in_pool(
             _KT_POOL, _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"),
             data.get("requester_id"))
@@ -2417,7 +2478,13 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
 
 def _keitaro_link_and_record(data: dict) -> dict:
     """ACL-3177: one link core for typed URLs and a Generate record's landings."""
-    created = _keitaro_links.create_link(data)
+    binding = _lqa_scope.validate_link(data)
+    if binding is not None:
+        _lqa_scope.validate_domain(data, binding)
+        created = _keitaro_links.create_link(data, web_binding=binding)
+        _lqa_scope.validate_link(data, binding)
+    else:
+        created = _keitaro_links.create_link(data)
     if created.get("source") == "generated" and created.get("request_id"):
         try:
             _limited_qa.attach_link(created["request_id"], created)
@@ -2477,7 +2544,10 @@ async def _limited_qa_resend(local: dict) -> dict:
         client = _limited_qa_client()
     finally:
         _LQA_CONFIG.reset(config_token)
-    upstream = await _in_pool(_LQA_SUBMIT_POOL, client.submit, payload)
+    def resend_scoped():
+        _lqa_scope.verify(local)
+        return client.submit(payload)
+    upstream = await _in_pool(_LQA_SUBMIT_POOL, resend_scoped)
     record = _limited_qa.merge_status(local, upstream)
     record["payload"] = payload
     record["idempotency_key"] = payload["idempotency_key"]
@@ -2493,6 +2563,7 @@ async def limited_qa_retry(request_id: str) -> JSONResponse:
         local = _limited_qa.get_request(request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
+        await _in_lqa_pool(_lqa_scope.verify, local)
         _lqa_same_environment(local)
         if local.get("status") != "unknown":
             return JSONResponse({"error": "Only an unknown request can be retried."}, status_code=409)
