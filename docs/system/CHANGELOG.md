@@ -1,5 +1,20 @@
 # System history
 
+## ACL-3400 — Web Campaign Builder Generate uses approved server configuration — 2026-12-19
+
+Web Generate reads the approved PROD integration settings and requester map
+from the gateway's shared configuration. Named users may generate and poll only
+for their current Hub-assigned account, with their explicitly mapped campaign
+manager. The Builder tracking-link action validates the generated result and
+manager's tracking domain. Desktop integration behavior is unchanged.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2400).
+
+## ACL-3369 — Current named Web operational authorization — 2026-12-18
+
+Adds a current named Hub account and profile scope for Web operations, explicit team/role checks, guarded assignment transitions and revalidation before delayed draft work. Separates the legacy owner/watch interfaces from Web operational authority and preserves existing Desktop behavior and draft-only publishing. Web creation uses the existing Graph API with PAUSED confirmation and current named authorization at provider operations.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2369).
+
 ## ACL-3399 — restore the Web JCloudFront landing picker — 2026-12-19
 
 Use trusted shared Web transport configuration, current Hub account access, and preserve legacy Desktop catalog modes.
