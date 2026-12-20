@@ -5083,6 +5083,7 @@ function dashRefreshUpdateCheck() {
 {% set is_fallback_mode = report.is_fallback_mode | default(false) %}
 <div class="dashboard-shell">
 <aside class="sidebar" aria-label="Dashboard navigation">
+  {% endif %}
   {#- ACL-1827: без эмодзи; значки — линейные SVG на currentColor, чтобы цвет
       шёл из темы. Подпись «Target library» — только текст кнопки: адрес
       `targets`, id панели и хэш прежние. -#}
@@ -5485,6 +5486,9 @@ function dashRefreshUpdateCheck() {
   {% if web_storage_ns is defined and web_storage_ns() %}{% include "_operational_feed.html" %}{% endif %}
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
+  {% if web_storage_ns is defined and web_storage_ns() %}
+  {% include "_shared_goals.html" %}
+  {% else %}
   <div class="gstrip">
     <div class="gstrip-total">
       <span>FTD</span>
