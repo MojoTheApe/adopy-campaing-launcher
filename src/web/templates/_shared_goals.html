@@ -1,0 +1,139 @@
+<section id="shared-goals" aria-label="Team KPI goals">
+  <header><strong>KPI goals</strong> <select aria-label="Manager"></select>
+    <button type="button" data-new disabled>Add country</button>
+    <span role="status">Loading goals…</span></header>
+  <div data-rows></div>
+  <form hidden>
+    <label>Country<input name="country" required maxlength="100"></label>
+    <label>Code<input name="code" maxlength="4"></label>
+    <label>Market<input name="market" maxlength="80"></label>
+    <label>FTDs<input name="ftd" type="number" min="0"></label>
+    <label>CPA<input name="cpa" type="number" min="0" step="any"></label>
+    <label>CR %<input name="cr" type="number" min="0" step="any"></label>
+    <label>Leads/day<input name="leads_per_day" type="number" min="0"></label>
+    <button>Save</button><button type="button" data-remove>Delete country</button>
+    <button type="button" data-close>Cancel</button>
+  </form>
+</section>
+<style>
+#shared-goals {margin:12px 0; padding:14px; border:1px solid var(--border,#ddd); border-radius:10px}
+#shared-goals header,#shared-goals form:not([hidden]),#shared-goals [data-rows] {display:flex; flex-wrap:wrap; gap:8px; align-items:center}
+#shared-goals [data-rows],#shared-goals form {margin-top:10px}
+#shared-goals label {display:grid;gap:3px;font-size:12px}
+#shared-goals input {width:110px}
+#shared-goals select {max-width:100%}
+#shared-goals button,#shared-goals input,#shared-goals select {font:inherit;color:inherit;background:transparent;padding:6px 9px;border:1px solid var(--border,#ccc);border-radius:7px}
+#shared-goals button:not(:disabled) {cursor:pointer}
+#shared-goals button:hover {border-color:var(--accent)}
+#shared-goals button:disabled {opacity:.5}
+</style>
+<script>
+(function(){
+  const panel = document.getElementById('shared-goals');
+  const get = selector => panel.querySelector(selector);
+  const form = get('form'), rows = get('[data-rows]'), status = get('[role=status]');
+  const select = get('select'), add = get('[data-new]'), remove = get('[data-remove]');
+  let snapshot, draft, retry, tag = '', manager = '', generation = 0, reading = false, saving = false;
+  let delay = 7000;
+  const say = text => status.textContent = text;
+  function close(){
+    form.reset(); form.hidden = true; draft = retry = null;
+    select.disabled = false;
+  }
+  function clear(){
+    close(); snapshot = null; tag = ''; rows.replaceChildren(); select.replaceChildren(); add.disabled = true;
+  }
+  function edit(goal){
+    if (!snapshot || saving || draft) return;
+    select.disabled = true;
+    draft = {cm:snapshot.cm, revision:snapshot.revision};
+    form.hidden = false;
+    for (const field of form.querySelectorAll('input')) field.value = goal?.[field.name] ?? '';
+    remove.hidden = !goal;
+    form.elements.country.readOnly = !!goal;
+    form.elements[goal ? 'ftd' : 'country'].focus();
+  }
+  function render(data){
+    snapshot = data; manager = data.cm; add.disabled = false;
+    select.replaceChildren(...data.managers.map(m=>new Option(m.name === m.cm ? m.cm : m.name + ' · ' + m.cm, m.cm)));
+    select.value = data.cm;
+    rows.replaceChildren();
+    for (const goal of data.goals) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.textContent = goal.country + ' · ' + goal.ftd + ' FTD · CPA ' + (goal.cpa ?? '—') +
+        ' · CR ' + (goal.cr ?? '—') + '% · Leads/day ' + (goal.leads_per_day ?? '—');
+      chip.onclick = ()=>edit(goal);
+      rows.append(chip);
+    }
+    if (draft && (draft.cm !== data.cm || draft.revision !== data.revision)) {
+      say('Goals changed. Cancel and reopen the latest version.');
+    } else say(data.goals.length ? 'Shared planning goals' : 'No saved goals yet');
+  }
+  async function sync(full=false){
+    if (document.hidden || saving || (reading && !full)) return;
+    const id = ++generation;
+    reading = true;
+    try {
+      const r = await fetch('/goals?cm='+encodeURIComponent(manager), {
+        headers:!full && tag ? {'If-None-Match':tag} : {}, cache:'no-store', signal:AbortSignal.timeout(15000)});
+      if (id !== generation || r.status === 304) return;
+      if (!r.ok) {
+        if (r.status === 403 || r.status === 401) manager = '';
+        throw Error();
+      }
+      const data = await r.json();
+      if (id !== generation) return;
+      if (!data.ok) throw Error();
+      tag = r.headers.get('etag');
+      delay = 7000;
+      render(data);
+    } catch (_) {
+      if (id === generation) {
+        clear(); say('Goals unavailable. Rechecking access…');
+        delay = Math.min(60000, delay*2);
+      }
+    } finally { if (id === generation) reading = false; }
+  }
+  async function save(action){
+    if (!draft || saving || !snapshot) return;
+    const goal = Object.fromEntries(new FormData(form));
+    const payload = {...draft, action, goal, country:goal.country};
+    const key = JSON.stringify(payload);
+    if (!retry || retry.key !== key) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      retry = {key, operation:Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('')};
+    }
+    saving = true; generation++; reading = false; say('Saving…');
+    for (const field of form.elements) field.disabled = true;
+    let refresh = false;
+    try {
+      const response = await fetch('/goals', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...payload,operation:retry.operation}), signal:AbortSignal.timeout(15000)});
+      const result = await response.json();
+      if (response.ok && result.ok) {
+        close(); refresh = true;
+      } else if ([401,403].includes(response.status)) {
+        clear(); manager = ''; say('Access changed.');
+      } else {
+        say(result.error || 'Save not confirmed. Retry.');
+        refresh = response.status === 409;
+      }
+    } catch (_) { say('Save not confirmed. Retry to verify.'); }
+    finally {
+      for (const field of form.elements) field.disabled = false;
+      saving = false;
+      if (refresh) sync(true);
+    }
+  }
+  add.onclick = ()=>edit(null);
+  form.onsubmit = event => { event.preventDefault(); save('save'); };
+  remove.onclick = ()=>{ if (confirm('Delete this planning goal?')) save('delete'); };
+  get('[data-close]').onclick = ()=>{ close(); sync(true); };
+  select.onchange = ()=>{ manager = select.value; clear(); sync(true); };
+  window.addEventListener('online', ()=>sync(true));
+  document.addEventListener('visibilitychange', ()=>sync(true));
+  async function poll(){ await sync(); setTimeout(poll, delay); }
+  poll();
+})();
+</script>

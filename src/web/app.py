@@ -339,6 +339,11 @@ def _build_goals_view(report: dict, seed_countries: list[str] | None = None) -> 
     """
     from src.web import goals as goals_store
 
+    if _web_child.is_web_child():
+        # Never cache a manager's private KPIs in a reusable report. The
+        # scoped panel fetches its own fresh goals independently of view filters.
+        return {"cm": "", "rows": [], "target": 0, "deposits": 0, "pct": None, "team_lead": False}
+
     cm = (report.get("my_cm") or os.environ.get("MY_CM_NAME") or "").strip()
     actual: dict[str, dict] = {}
     for country in report.get("countries", []):
@@ -8094,7 +8099,11 @@ def _goal_countries_now(who: str) -> list[str]:
 
 
 @app.get("/goals")
-async def goals_read(cm: str = "") -> JSONResponse:
+async def goals_read(cm: str = "", request: Request = None) -> JSONResponse:
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        tag = request.headers.get("if-none-match", "") if request else ""
+        return await _in_report_pool(shared_goals.endpoint, cm, etag=tag)
     from src.web import goals as goals_store
 
     from starlette.concurrency import run_in_threadpool
@@ -8121,6 +8130,10 @@ async def goals_overview() -> JSONResponse:
 
     Same agreement as editing: the flag keeps the UI honest, it is not a lock.
     """
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        return await _in_report_pool(shared_goals.endpoint, overview=True)
+
     from src.web import goals as goals_store
 
     if not goals_store.is_team_lead():
@@ -8146,6 +8159,10 @@ async def goals_write(request: Request) -> JSONResponse:
         data = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        return await _in_report_pool(shared_goals.endpoint, body=data if isinstance(data, dict) else {})
 
     me = (os.environ.get("MY_CM_NAME") or "").strip()
     who = (data.get("cm") or "").strip() or me

@@ -5485,6 +5485,9 @@ function dashRefreshUpdateCheck() {
   {% if web_storage_ns is defined and web_storage_ns() %}{% include "_operational_feed.html" %}{% endif %}
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
+  {% if web_storage_ns is defined and web_storage_ns() %}
+  {% include "_shared_goals.html" %}
+  {% else %}
   <div class="gstrip">
     <div class="gstrip-total">
       <span>FTD</span>
@@ -5504,6 +5507,7 @@ function dashRefreshUpdateCheck() {
     {% endfor %}
     <button type="button" class="gchip gchip-add" onclick="goalEdit(null)">+ country</button>
   </div>
+  {% endif %}
   {#- ACL-1827: «Вы / Другие» по всем странам, над картой аккаунтов. Числа
       приходят готовыми из app.py (`home_kpis`, формулы те же, что у Workbench
       страны: взвешенные, пиры без выбранного байера, мало данных — подпись).
