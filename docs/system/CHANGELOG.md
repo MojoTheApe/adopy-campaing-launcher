@@ -1,5 +1,18 @@
 # System history
 
+## ACL-3401 — Distinguish local reservation from verified launch — 2026-12-20
+
+Account Feed distinguishes manual reservation, pending launch, confirmed
+opening, failure, offline status and verified return. Automatic launch requires
+current managed device capability and explicit launch intent. The legacy panel
+directs coordinated profiles to Account Feed instead of advising a second start.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2401).
+
+## ACL-3377 — Optional Windows profile companion — 2026-12-20
+
+Support enrolled Windows workstations with short-lived profile-specific commands, confirmed closure, and manual fallback before managed takeover. Enrollment and launch are opt-in.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2377).
+
 ## ACL-3389 — Shared Drive upload in Campaign Builder — 2026-12-20
 
 In a Web workspace with an enabled shared library, choose Upload beside
