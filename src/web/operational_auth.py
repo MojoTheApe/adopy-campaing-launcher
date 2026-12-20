@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
 import re
+import hashlib
+import json
 from uuid import UUID
 
 from src.analysis_agent.account_names import account_key
@@ -39,9 +41,12 @@ _CURRENT: ContextVar[Grant | None] = ContextVar("web_operational_grant", default
 
 @contextmanager
 def job_grant(grant: Grant | None):
+    from src.web import profile_ownership
+
     token = _CURRENT.set(grant)
     try:
-        yield
+        with profile_ownership.operation():
+            yield
     finally:
         _CURRENT.reset(token)
 
@@ -66,6 +71,8 @@ def verify_entry(entry, label: str) -> None:
                          _instance(getattr(entry, "multilogin_instance", None))) != (
                              grant.canonical_id, grant.profile_id, grant.folder_id, grant.instance):
         raise Denied(403, "The actual provider account binding differs from the authorized assignment.")
+    from src.web.profile_ownership import authorize
+    authorize(grant)
 
 
 def verify_actual_profile(profile_id: str, folder_id: str, instance: str) -> None:
@@ -78,6 +85,8 @@ def verify_actual_profile(profile_id: str, folder_id: str, instance: str) -> Non
     if (_profile_id(profile_id), _text(folder_id), _instance(instance)) != (
             grant.profile_id, grant.folder_id, grant.instance):
         raise Denied(403, "The actual profile binding differs from the authorized assignment.")
+    from src.web.profile_ownership import authorize
+    authorize(grant)
 
 
 def verify_profile_entry(entry, label: str) -> None:
@@ -111,6 +120,9 @@ def verify_provider_account(expected_act: str) -> None:
     assert grant is not None
     if _canonical(expected_act) != grant.canonical_id:
         raise Denied(403, "The actual provider account differs from the authorized assignment.")
+    from src.web.profile_ownership import authorize, require_dispatch_lease
+    require_dispatch_lease(grant.profile_id)
+    authorize(grant)
 
 
 def revalidate_profile_job(profile_id: str, folder_id: str, instance: str) -> None:
@@ -120,6 +132,8 @@ def revalidate_profile_job(profile_id: str, folder_id: str, instance: str) -> No
     current = profile(profile_id, folder_id, instance)
     if expected is None or current != expected:
         raise Denied(403, "The profile assignment or your role changed before execution.")
+    from src.web.profile_ownership import authorize
+    authorize(current)
 
 
 def _text(value) -> str:
@@ -174,7 +188,12 @@ def scope() -> dict:
 
 
 def change_assignment(body: dict) -> tuple[int, dict]:
-    _, key = _named_key()
+    actor, key = _named_key()
+    if "idempotency_key" not in body:
+        # Existing Web callers already carry the fresh assignment_ref. A retry of the same
+        # internal operation gets the same receipt, even after the assignment has changed.
+        identity = json.dumps([actor, body], sort_keys=True, separators=(",", ":"))
+        body = {**body, "idempotency_key": hashlib.sha256(identity.encode()).hexdigest()}
     status, data = my_buyers._call(my_buyers._transport(), "POST", "/v1/operational-assignment", key, body)
     if status not in (200, 400, 403, 409) or not isinstance(data, dict):
         raise Denied(403 if status == 401 else 503, "Current Hub assignment operation was refused or unavailable.")

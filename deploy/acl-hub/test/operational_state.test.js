@@ -33,8 +33,8 @@ async function fixture() {
   await add(BUYER, "fixture account", "100", APROFILE, "generation-a");
   await add(OTHER, "other fixture", "200", BPROFILE, "generation-b");
 
-  const call = (who, path, method = "GET", body = undefined) => worker.fetch(new Request(`https://hub.example.test${path}`, {
-    method, headers: { Authorization: `Bearer ${keys[who] || who}` },
+  const call = (who, path, method = "GET", body = undefined, etag = undefined) => worker.fetch(new Request(`https://hub.example.test${path}`, {
+    method, headers: { Authorization: `Bearer ${keys[who] || who}`, ...(etag ? {"If-None-Match": etag} : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }), env);
   const accounts = async (who) => (await (await call(who, "/v1/operational-scope")).json()).accounts;
@@ -183,4 +183,28 @@ test("same-millisecond complete observations retain precise original ordering an
   const normalized = { ...oldForm, source_at: precise(at) };
   assert.deepEqual(await (await f.write(BUYER, normalized)).json(), { ok: true, duplicate: true });
   assert.equal((await f.state(BUYER))[0].observed_at, laterAt);
+});
+
+
+test("ACL-3373 scoped state validator tracks confirmed revisions and not another binding's observations", async () => {
+  const f = await fixture();
+  const path = "/v1/operational-state";
+  const original = await f.call(BUYER, path);
+  const tag = original.headers.get("etag");
+  assert.equal((await f.call(BUYER, path, "GET", undefined, tag)).status, 304);
+  const otherRow = (await f.accounts(OTHER))[0];
+  assert.equal((await f.write(OTHER, complete(otherRow, 99, iso(), [campaign("599")]))).status, 200);
+  assert.equal((await f.call(BUYER, path, "GET", undefined, tag)).status, 304);
+  const own = (await f.accounts(BUYER))[0];
+  const observationEvent = complete(own, 98, iso(), [campaign("501")]);
+  assert.equal((await f.write(BUYER, observationEvent)).status, 200);
+  const current = await f.call(BUYER, path, "GET", undefined, tag);
+  assert.equal(current.status, 200);
+  const newerTag = current.headers.get("etag");
+  assert.notEqual(newerTag, tag);
+  assert.equal((await current.json()).observations[0].campaigns[0].id, "501");
+  assert.equal((await f.write(BUYER, observationEvent)).status, 200);
+  assert.equal((await f.call(BUYER, path, "GET", undefined, newerTag)).status, 304);
+  await f.env.DB.prepare("UPDATE users SET disabled=1 WHERE email=?").bind(BUYER).run();
+  assert.equal((await f.call(BUYER, path, "GET", undefined, newerTag)).status, 401);
 });

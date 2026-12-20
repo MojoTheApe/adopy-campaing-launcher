@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import ast
 import re
 import sys
 import threading
@@ -122,13 +123,15 @@ def test_the_watcher_stops_with_the_run(monkeypatch):
 def test_the_watch_covers_the_run_itself():
     """Смотреть надо, пока идёт сборка: после неё экран уже разблокирован."""
     src = (ROOT / "src" / "web" / "publish_jobs.py").read_text(encoding="utf-8")
-    start = src.index("def _run_job_inner(")
-    body = src[start: src.index("\ndef ", start + 1)]
-    assert "_run_rpa(" in body, "срез не захватил тело работы — проверка ничего не стережёт"
-    assert "_watch_screen_lock(job_id)" in body, "за экраном никто не смотрит во время работы"
-    assert body.index("_watch_screen_lock(job_id)") < body.index("_run_rpa("), (
-        "наблюдение начато после сборки"
-    )
+    runner = next(node for node in ast.parse(src).body
+                  if isinstance(node, ast.FunctionDef) and node.name == "_run_job_inner")
+    graph_runs = [node for node in ast.walk(runner) if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Name) and node.func.id == "_run_api"]
+    assert len(graph_runs) == 1, "Graph API dispatch must be present exactly once"
+    watches = [node for node in ast.walk(runner) if isinstance(node, ast.With)
+               and any(ast.unparse(item.context_expr) == "_watch_screen_lock(job_id)" for item in node.items)]
+    assert len(watches) == 1, "за экраном никто не смотрит во время работы"
+    assert graph_runs[0] in ast.walk(watches[0]), "наблюдение должно охватывать весь Graph запуск"
 
 
 # ── и дешборд это говорит ─────────────────────────────────────────────

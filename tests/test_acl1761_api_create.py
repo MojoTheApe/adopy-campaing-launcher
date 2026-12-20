@@ -1339,12 +1339,11 @@ class FakeApiPublisher:
         pass
 
 
-def test_publish_job_routes_to_the_api_only_when_switched(monkeypatch):
+def test_publish_job_routes_to_graph_only_and_refuses_rpa(monkeypatch):
     from src.web import publish_api, publish_jobs
     from tests.profile_lease_fakes import fake_profile
 
-    # The RPA stub deliberately leaves a pending job. Restore the previous store
-    # after this test so later account commands do not see a fake busy account.
+    # Restore the previous store after synthetic routing tests.
     monkeypatch.setattr(publish_jobs, "_jobs", {})
     monkeypatch.setattr(publish_api, "ApiPublisher", FakeApiPublisher)
     called = {"rpa": 0}
@@ -1370,11 +1369,33 @@ def test_publish_job_routes_to_the_api_only_when_switched(monkeypatch):
                           via_multilogin=True, activate=False, dry_run=True)
     assert FakeApiPublisher.instances[-1].dry_run is True    # ревью M3: dry_run доходит до API
 
+    from src.web import operational_auth
+    queued = publish_jobs.create_job("Acc queued", "MX", [{"name": "C1"}])
+    count = len(FakeApiPublisher.instances)
     monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
-    job2 = publish_jobs.create_job("Acc RPA", "MX", [{"name": "C1"}])
-    publish_jobs._run_job(job2, [{"name": "C1"}], account_label="Acc RPA", country="MX",
+    with pytest.raises(operational_auth.Denied, match="Graph API"):
+        publish_jobs.create_job("Acc RPA", "MX", [{"name": "C1"}])
+    publish_jobs._run_job(queued, [{"name": "C1"}], account_label="Acc queued", country="MX",
                           via_multilogin=True, activate=False)
-    assert called["rpa"] == 1
+    assert called["rpa"] == 0 and len(FakeApiPublisher.instances) == count
+    assert "Graph API" in str(publish_jobs.get_job(queued)["errors"])
+
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")
+    legacy = publish_jobs.create_job("Legacy queue", "MX", [{"name": "C1"}])
+    publish_jobs._jobs[legacy]["fb_backend"] = "rpa"  # Historical persisted work is not replayable as Graph.
+    publish_jobs._run_job(legacy, [{"name": "C1"}], account_label="Legacy queue", country="MX",
+                          via_multilogin=True, activate=False)
+    assert called["rpa"] == 0 and len(FakeApiPublisher.instances) == count
+    assert "reconcile" in str(publish_jobs.get_job(legacy)["errors"])
+
+    def graph_unavailable(*args, **kwargs):
+        raise RuntimeError("synthetic Graph transport failure")
+    monkeypatch.setattr(FakeApiPublisher, "open", graph_unavailable)
+    failure = publish_jobs.create_job("Graph unavailable", "MX", [{"name": "C1"}])
+    publish_jobs._run_job(failure, [{"name": "C1"}], account_label="Graph unavailable", country="MX",
+                          via_multilogin=True, activate=False)
+    assert called["rpa"] == 0 and len(FakeApiPublisher.instances) == count + 1
+    assert not publish_jobs.get_job(failure)["publishable"]
 
 
 # ───────────────────────── помощник страницы (Node) ─────────────────────────

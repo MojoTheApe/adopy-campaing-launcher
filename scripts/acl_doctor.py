@@ -328,14 +328,20 @@ def check_env_location() -> None:
 def check_runtime_safety() -> None:
     backend = (os.environ.get("FB_PUBLISH_BACKEND") or "rpa").strip().lower()
     if backend == "rpa":
-        report(OK, "Publish backend", "draft-only RPA")
+        report(OK, "Legacy dashboard safety marker", "direct live Meta backend disabled")
     else:
         report(
             MISSING,
-            "Publish backend",
+            "Legacy dashboard safety marker",
             backend,
-            "Set FB_PUBLISH_BACKEND=rpa; the legacy live Meta API backend is disabled.",
+            "Set FB_PUBLISH_BACKEND=rpa; the old direct live Meta API backend is disabled.",
         )
+
+    from src.fb_api.backend import api_enabled
+    if api_enabled():
+        report(OK, "Campaign creation backend", "Graph API, PAUSED")
+    else:
+        report(MISSING, "Campaign creation backend", "RPA creation retired", "Set ACL_FB_BACKEND=api.")
 
     engine = (os.environ.get("FB_RPA_ENGINE") or "").strip().lower()
     if engine == "recorded_flow":
@@ -345,7 +351,7 @@ def check_runtime_safety() -> None:
             MISSING,
             "RPA engine",
             engine or "empty",
-            "Set FB_RPA_ENGINE=recorded_flow; it is the only production-verified full flow.",
+            "Set FB_RPA_ENGINE=recorded_flow for legacy profile tooling compatibility.",
         )
 
 

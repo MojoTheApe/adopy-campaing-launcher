@@ -13,6 +13,8 @@ from typing import Any
 
 
 SAFETY_ENV = {
+    "ACL_FB_BACKEND": "api",
+    # Legacy dashboard marker; Graph selection above controls creation.
     "FB_PUBLISH_BACKEND": "rpa",
     "FB_RPA_ENGINE": "recorded_flow",
     "FB_BROWSER_PROVIDER": "multilogin_attach",

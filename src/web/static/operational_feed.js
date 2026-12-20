@@ -4,10 +4,14 @@
   if (!root) return;
   const form = root.querySelector('#opf-filters'), results = root.querySelector('#opf-groups');
   const summary = root.querySelector('#opf-summary'), status = root.querySelector('#opf-status');
+  const syncStatus = root.querySelector('#opf-sync-status');
   const labels = { ready: 'Ready', running: 'Running', needs_attention: 'Needs attention', held_locally: 'Held locally',
     verifying: 'Verifying', unknown: 'Unknown', pending: 'Needs review' };
   const expanded = new Map();
   let data = null, selected = '', sequence = 0, loading = false;
+  let etag = '', etagQuery = '', checkedAt = '', timer = null, controller = null, failures = 0;
+  const ACTIVE_MS = 7000, IDLE_MS = 30000, MAX_RETRY_MS = 60000, READ_TIMEOUT_MS = 10000;
+  let lastInteraction = Date.now();
   const pending = new Set();
 
   function el(tag, cls, content) {
@@ -44,11 +48,27 @@
     });
     return details;
   }
-  async function action(row, kind, button) {
-    if (pending.has(row.key)) return;
+  function currentRow(key) {
+    return data?.groups.flatMap(group => group.people.flatMap(person => person.accounts)).find(row => row.key === key);
+  }
+  function currentAction(row) {
+    const current = currentRow(row.key);
+    return current && current.assignment_ref === row.assignment_ref && data.sync?.state_available !== false;
+  }
+  function updateActionButtons(key) {
+    const current = currentRow(key);
+    root.querySelectorAll('[data-opf-account]').forEach(item => {
+      if (item.dataset.opfAccount !== key) return;
+      item.querySelectorAll('[data-opf-action]').forEach(button => {
+        button.disabled = !current?.actions[button.dataset.opfAction] || pending.has(key) || data.sync?.state_available === false;
+      });
+    });
+  }
+  async function action(row, kind) {
+    if (pending.has(row.key) || !currentAction(row) || !currentRow(row.key).actions[kind]) return;
     select(row.key);
     pending.add(row.key);
-    button.disabled = true;
+    updateActionButtons(row.key);
     setNote(kind === 'prepare' ? 'Preparing the account…' : 'Opening the profile…');
     try {
       const prepare = kind === 'prepare';
@@ -59,9 +79,10 @@
         headers:prepare ? {'Content-Type':'application/json'} : {}, body:body
       });
       const payload = await response.json();
+      if (!currentAction(row)) return;
       if (!response.ok || !payload.ok) {
         if ([403,409].includes(response.status)) {
-          await refresh();
+          await refresh(true);
           setNote(payload.error || payload.message || 'Account assignment changed. Select the current account.');
         } else setNote(payload.error || payload.message || 'The operation was refused.');
         return;
@@ -71,8 +92,9 @@
         if (window.cbDrawer && window.cbDrawer.open) window.cbDrawer.open();
         if (payload.changed) window.location.reload();
       } else setNote(payload.message || 'Profile opened on the server.');
-    } catch (_) { setNote('The operation could not be confirmed. Refresh before trying again.'); }
-    finally { pending.delete(row.key); button.disabled = false; }
+    } catch (_) {
+      if (currentAction(row)) setNote('The operation could not be confirmed. Refresh before trying again.');
+    } finally { pending.delete(row.key); updateActionButtons(row.key); }
   }
   function account(row) {
     const item = el('div','opf-account');
@@ -92,8 +114,9 @@
     const actions = el('div','opf-actions');
     for (const [kind, text] of [['prepare','Prepare Builder'],['open_profile','Open profile']]) {
       const button = el('button','amap-btn',text); button.type = 'button';
+      button.dataset.opfAction = kind;
       button.disabled = !row.actions[kind] || pending.has(row.key);
-      button.addEventListener('click', () => action(row,kind,button));
+      button.addEventListener('click', () => action(row,kind));
       actions.appendChild(button);
     }
     item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
@@ -137,26 +160,91 @@
     }
     if (!visible) results.appendChild(el('p','opf-note',filterActive ? 'No accounts match.' : 'No accounts are assigned in your current scope.'));
   }
-  async function refresh() {
-    const mine = ++sequence; loading = true;
-    setNote('Loading current account assignments…');
-    const query = new URLSearchParams({from:form.elements.from.value,to:form.elements.to.value});
-    try {
-      const response = await fetch('/api/operational-feed?' + query,{credentials:'same-origin',cache:'no-store'});
-      const next = await response.json();
-      if (mine !== sequence) return;
-      if (!response.ok) { data = null; render(); setNote(next.error || 'Operational Feed is unavailable.'); return; }
-      data = next;
-      form.elements.from.value = data.period.from; form.elements.to.value = data.period.to;
-      render(); setNote('');
-    } catch (_) {
-      if (mine === sequence) { data = null; render(); setNote('Operational Feed is unavailable.'); }
-    } finally { if (mine === sequence) loading = false; }
+  function noteSync(message) {
+    if (syncStatus) syncStatus.textContent = message;
   }
-  form.addEventListener('submit', event => { event.preventDefault(); refresh(); });
+  function markUnavailable(message) {
+    data = null; etag = ''; etagQuery = ''; render();
+    if (pending.size) setNote('An earlier operation has not been confirmed.');
+    noteSync(message + (checkedAt ? ' · Last confirmed ' + new Date(checkedAt).toLocaleTimeString() : ''));
+  }
+  function stopTimer() { if (timer !== null) clearTimeout(timer); timer = null; }
+  function schedule() {
+    stopTimer();
+    if (document.hidden || !navigator.onLine) return;
+    const interval = Date.now() - lastInteraction < 60000 ? ACTIVE_MS : IDLE_MS;
+    const delay = Math.min(MAX_RETRY_MS, interval * Math.pow(2, failures));
+    timer = setTimeout(() => refresh(false), delay);
+  }
+  async function refresh(force = false) {
+    stopTimer();
+    if (document.hidden) return;
+    if (!navigator.onLine) { markUnavailable('Offline; actions paused.'); return; }
+    if (loading && !force) return;
+    if (controller) controller.abort();
+    controller = new AbortController();
+    const mine = ++sequence; loading = true;
+    const requestController = controller;
+    const deadline = setTimeout(() => requestController.abort(), READ_TIMEOUT_MS);
+    if (!data) noteSync('Loading current account assignments…');
+    const query = new URLSearchParams({from:form.elements.from.value,to:form.elements.to.value}).toString();
+    const headers = {};
+    if (etag && etagQuery === query && data) headers['If-None-Match'] = etag;
+    try {
+      const response = await fetch('/api/operational-feed?' + query, {
+        credentials:'same-origin', cache:'no-store', headers, signal:controller.signal
+      });
+      if (mine !== sequence) return;
+      if (response.status === 304 && data && headers['If-None-Match']) {
+        failures = 0;
+      } else {
+        const next = await response.json();
+        if (mine !== sequence) return;
+        if (!response.ok) {
+          failures += 1;
+          markUnavailable(next.error || 'Operational Feed is unavailable.');
+          return;
+        }
+        failures = 0;
+        data = next;
+        form.elements.from.value = data.period.from; form.elements.to.value = data.period.to;
+        etag = response.headers.get('ETag') || '';
+        etagQuery = new URLSearchParams({from:form.elements.from.value,to:form.elements.to.value}).toString();
+        render();
+      }
+      checkedAt = response.headers.get('X-ACL-Synced-At') || new Date().toISOString();
+      const confirmed = 'Synced ' + new Date(checkedAt).toLocaleTimeString();
+      noteSync(data.sync?.state_available === false ? confirmed + ' · Observations unavailable; actions paused' : confirmed);
+    } catch (_) {
+      if (mine !== sequence) return;
+      failures += 1;
+      markUnavailable('Operational Feed is unavailable.');
+    } finally {
+      clearTimeout(deadline);
+      if (mine === sequence) { loading = false; controller = null; schedule(); }
+    }
+  }
+  function suspend() {
+    stopTimer(); ++sequence; loading = false;
+    if (controller) controller.abort();
+    controller = null;
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); refresh(true); });
   form.elements.search.addEventListener('input',render);
   form.elements.status.addEventListener('change',render);
-  root.querySelector('#opf-refresh').addEventListener('click',refresh);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !loading) refresh(); });
-  refresh();
+  root.querySelector('#opf-refresh').addEventListener('click',() => refresh(true));
+  for (const name of ['pointerdown', 'keydown']) {
+    document.addEventListener(name, () => {
+      const wasIdle = Date.now() - lastInteraction >= 60000;
+      lastInteraction = Date.now();
+      if (wasIdle && !loading && !document.hidden) refresh(false);
+    }, {passive:true});
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) suspend();
+    else { lastInteraction = Date.now(); markUnavailable('Checking current assignments…'); refresh(true); }
+  });
+  window.addEventListener('offline', () => { suspend(); markUnavailable('Offline; actions paused.'); });
+  window.addEventListener('online', () => { failures = 0; etag = ''; refresh(true); });
+  refresh(true);
 })();

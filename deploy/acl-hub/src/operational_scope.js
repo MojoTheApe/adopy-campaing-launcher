@@ -1,5 +1,6 @@
 // Named-user Web operational scope. Legacy Desktop watch/owner interfaces stay separate.
 import { json } from "./respond.js";
+import { conditionalJson } from "./conditional.js";
 import { sha256hex } from "./auth.js";
 import { userFromRequest, ROW_FIELDS } from "./users.js";
 import { logRemove, logTransfer } from "./assignment_log.js";
@@ -80,7 +81,17 @@ export async function handleOperationalScope(request, env) {
   const scope = await operationalScope(env, user.email);
   if (!scope) return reply({ error: "forbidden" }, 403);
   const { version, ...visible } = scope;
-  return reply(visible);
+  return conditionalJson(request, visible);
+}
+
+// A receipt acknowledges only that actor's internal transaction; it exposes no account or target data.
+async function assignmentReceipt(env, actor, key, digest) {
+  if (!key) return null;
+  const receipt = await env.DB.prepare(`SELECT r.body_digest FROM operational_assignment_receipts r JOIN users u ON u.email=r.actor_email
+    WHERE r.actor_email=? AND r.idempotency_key=? AND u.disabled=0 AND u.role IN ('admin','team_lead')`)
+    .bind(actor, key).first();
+  if (!receipt) return null;
+  return receipt.body_digest === digest ? reply({ ok: true, replayed: true }) : reply({ error: "idempotency key conflicts with an earlier change" }, 409);
 }
 
 // Named-admin/lead assignment mutations for existing reviewed inventory. The legacy
@@ -91,13 +102,19 @@ export async function handleOperationalAssignment(request, env) {
   let body;
   try { body = await request.json(); } catch (_) { return reply({ error: "bad json" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)
-      || Object.keys(body).some((key) => !["action", "assignment_ref", "target"].includes(key))
+      || Object.keys(body).some((key) => !["action", "assignment_ref", "target", "idempotency_key"].includes(key))
       || !["remove", "transfer"].includes(body.action) || typeof body.assignment_ref !== "string"
-      || !/^[0-9a-f]{64}$/.test(body.assignment_ref)) return reply({ error: "invalid assignment operation" }, 400);
+      || !/^[0-9a-f]{64}$/.test(body.assignment_ref)
+      || (body.idempotency_key !== undefined && (typeof body.idempotency_key !== "string"
+        || !/^[0-9a-f]{32,64}$/.test(body.idempotency_key)))) return reply({ error: "invalid assignment operation" }, 400);
+  const key = body.idempotency_key;
+  const digest = key ? await sha256hex(JSON.stringify([body.action, body.assignment_ref, norm(body.target)])) : null;
   const scope = await operationalScope(env, user.email);
   if (!scope || !["admin", "team_lead"].includes(scope.actor.role)) return reply({ error: "forbidden" }, 403);
+  const receipt = await assignmentReceipt(env, user.email, key, digest);
+  if (receipt) return receipt;
   const row = scope.accounts.find((account) => account.assignment_ref === body.assignment_ref);
-  if (!row || !row.ready) return reply({ error: "assignment not authorized or changed" }, 403);
+  if (!row || !row.ready) return reply({ error: "assignment not authorized or changed" }, key ? 409 : 403);
   const target = norm(body.target);
   if (body.action === "transfer") {
     if (!target || target === row.user_email || !scope.users.some((person) => person.email === target)) return reply({ error: "target not authorized" }, 403);
@@ -108,6 +125,8 @@ export async function handleOperationalAssignment(request, env) {
   const guard = env.DB.prepare("SELECT CASE WHEN version = ? THEN 1 ELSE json('stale') END FROM inventory_revision WHERE id = 1")
     .bind(scope.version);
   const statements = [guard];
+  if (key) statements.push(env.DB.prepare("INSERT INTO operational_assignment_receipts (actor_email,idempotency_key,body_digest,accepted_at) VALUES (?,?,?,?)")
+    .bind(user.email, key, digest, at));
   if (body.action === "transfer") {
     statements.push(logTransfer(env, at, user.email, row.user_email, target, row.account_name));
     statements.push(env.DB.prepare(`INSERT INTO account_assignments (user_email, ${ROW_FIELDS.join(", ")}, assigned_by, assigned_at)
@@ -117,6 +136,11 @@ export async function handleOperationalAssignment(request, env) {
   }
   statements.push(env.DB.prepare("UPDATE account_assignments SET removed_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
     .bind(at, row.user_email, row.account_name));
-  try { await env.DB.batch(statements); } catch (_) { return reply({ error: "assignment changed; reconcile again" }, 409); }
+  try { await env.DB.batch(statements); } catch (_) {
+    // A concurrent identical retry may have won; recheck role before returning its acknowledgement.
+    const current = await operationalScope(env, user.email);
+    if (!current || !["admin", "team_lead"].includes(current.actor.role)) return reply({ error: "forbidden" }, 409);
+    return await assignmentReceipt(env, user.email, key, digest) || reply({ error: "assignment changed; reconcile again" }, 409);
+  }
   return reply({ ok: true });
 }

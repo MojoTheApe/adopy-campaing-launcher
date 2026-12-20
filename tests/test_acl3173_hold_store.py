@@ -79,12 +79,12 @@ def test_put_and_delete_need_the_profile_lease(clock):
         assert bh.delete(PID) is True and bh.delete(PID) is False
 
 
-def test_expired_reads_as_not_held(clock):
+def test_expiry_retains_hold_for_reconciliation(clock):
     take()
     clock.at = T0 + timedelta(hours=8) - timedelta(seconds=1)
     assert bh.get(PID) is not None
     clock.at = T0 + timedelta(hours=8, seconds=1)
-    assert bh.get(PID) is None and bh.active() == []
+    assert bh.get(PID).expired() and len(bh.active()) == 1
 
 
 @pytest.mark.parametrize("content", ["{not json", json.dumps({"v": 2, "profile_key": PID}), json.dumps([1]),
@@ -138,7 +138,7 @@ def test_sweep_deletes_and_audits_expire_once(clock):
     assert sorted(h.account for h in bh.sweep()) == ["Account A", "Account B"]
     assert bh.sweep() == []
     events = [r["event"] for r in bh.audit_lines()]
-    assert events.count("expire") == 2 and list(bh.root().glob("*.json")) == []
+    assert events.count("expire") == 2 and len(list(bh.root().glob("*.json"))) == 2
 
 
 def test_sweep_keeps_active_and_damaged(clock):
@@ -154,7 +154,7 @@ def test_sweep_skips_a_busy_lease(clock):
     got, done = threading.Event(), threading.Event()
 
     def hold_lease():
-        with profile_lease.profile_lock(PID), bh.bypass():
+        with bh.bypass(), profile_lease.profile_lock(PID):
             got.set()
             done.wait(5)
 
@@ -274,21 +274,21 @@ def test_store_problem_reported_when_the_folder_cannot_be_listed(monkeypatch):
     assert "cannot be read" in bh.store_problem() and bh.active() == []
 
 
-def test_sweep_goes_on_when_one_file_cannot_be_deleted(clock, monkeypatch):
+def test_sweep_goes_on_when_one_expiry_marker_cannot_be_written(clock, monkeypatch):
     take()
     take(PID2, account="Account B")
     clock.at = T0 + timedelta(hours=9)
     stuck = bh._path(PID)
-    real = type(stuck).unlink
+    real = bh._replace_text
 
-    def unlink(self, missing_ok=False):
-        if self == stuck:
+    def replace(path, content):
+        if path == stuck.with_suffix(".expire-revision"):
             raise PermissionError(13, "in use")
-        return real(self, missing_ok=missing_ok)
+        return real(path, content)
 
-    monkeypatch.setattr(type(stuck), "unlink", unlink)
+    monkeypatch.setattr(bh, "_replace_text", replace)
     assert [h.account for h in bh.sweep()] == ["Account B"]
-    assert stuck.exists() and not bh._path(PID2).exists()
+    assert stuck.exists() and bh._path(PID2).exists()
 
 
 def test_sweep_rechecks_the_expiry_under_the_lease(clock, monkeypatch):

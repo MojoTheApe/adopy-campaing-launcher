@@ -66,6 +66,9 @@ outer8 fence and underlying guards. The earlier stop/reclaim procedure remains
 dated history in [the workflow](docs/repository/WORKFLOW.md).
 
 Preserve employee data, existing installers and draft-only advertising controls.
+Campaign creation in Web and Desktop uses Graph API exclusively, with PAUSED
+campaign status and verified readback. Retain RPA source for potential authorized
+non-creation account-management work. Never use RPA to create a campaign.
 Implementation requires a real Issue and a durable Worker claim. After the
 [parallel cutover](docs/repository/PARALLEL_EXECUTION_ACL.md), ACL permits five
 implementation tasks across all agent platforms. The active

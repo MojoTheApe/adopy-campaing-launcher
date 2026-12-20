@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
+import hashlib
+import json
 from urllib.parse import urlencode
 
 from src.web import my_buyers, operational_auth, web_child
@@ -25,7 +27,7 @@ def _observations(http, key):
         raise operational_auth.Denied(403, "Current Hub authorization was refused.")
     # ACL-3372 is independently delivered. A state outage must not invent readiness.
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("observations"), list):
-        return {}
+        return {}, False
     result = {}
     for row in data["observations"]:
         if not isinstance(row, dict) or row.get("status") not in STATES:
@@ -33,7 +35,7 @@ def _observations(http, key):
         binding = _binding(row)
         if all(binding):
             result[binding] = row if binding not in result else None
-    return result
+    return result, True
 
 
 def _state(row, observations):
@@ -43,6 +45,8 @@ def _state(row, observations):
         observation = None
     row["status"] = (observation or {}).get("status", "unknown") if ready else "pending"
     row["observed_at"] = str(observation.get("observed_at") or "") if observation else ""
+    row["state_version"] = observation.get("version") if observation else None
+    row["state_accepted_at"] = observation.get("accepted_at") if observation else None
     row["stale"] = observation.get("stale") is True if observation else False
     row["locked"] = not ready or row["status"] in LOCKED
     actions = row.get("actions") or {}
@@ -58,7 +62,7 @@ def read(date_from: str, date_to: str) -> tuple[int, dict]:
     # Read optional state first. The later current, revision-fenced Feed alone
     # establishes visible accounts; an earlier observation can only annotate
     # a matching immutable binding, never retain a revoked account.
-    observations = _observations(http, key)
+    observations, state_available = _observations(http, key)
     path = "/v1/operational-feed" + "?" + urlencode({"from": date_from, "to": date_to})
     status, data = my_buyers._call(http, "GET", path, key)
     if status in (401, 403):
@@ -79,9 +83,18 @@ def read(date_from: str, date_to: str) -> tuple[int, dict]:
         for person in group["people"]:
             for row in person["accounts"]:
                 _state(row, observations)
+                if not state_available:
+                    row["actions"] = {"prepare": False, "open_profile": False}
             person["summary"]["statuses"] = dict(Counter(row["status"] for row in person["accounts"]))
             group_status.update(person["summary"]["statuses"])
         group["summary"]["statuses"] = dict(group_status)
         total.update(group_status)
     data["summary"]["statuses"] = dict(total)
+    data["sync"] = {"state_available": state_available}
     return 200, data
+
+
+def validator(data: dict) -> str:
+    """Opaque representation validator of the fresh, complete actor-scoped projection."""
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return 'W/"' + hashlib.sha256(canonical.encode()).hexdigest() + '"'
