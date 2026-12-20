@@ -3148,6 +3148,15 @@
       transition: right 220ms var(--ease-out);
     }
     .cbd-root[data-open="1"] { right: 0; }
+    body:not([data-drive="upload"]) .drive-open, body:not([data-drive="offline"]) .drive-offline { display:none; }
+    .drive-open { color:var(--accent); background:none; cursor:pointer; border:none; }
+    .drive-dialog { width:min(390px,80vw); padding:22px; border:none; border-radius:14px; }
+    .drive-dialog::backdrop { background:#10182770; }
+    .drive-dialog label { display:block; margin-top:14px; }
+    .drive-dialog input,.drive-dialog select,.drive-dialog progress { width:100%; box-sizing:border-box; padding:6px; margin-top:5px; }
+    .drive-dialog footer { display:flex; justify-content:flex-end; gap:10px; margin-top:14px; }
+    .drive-dialog button { border:none; border-radius:7px; padding:8px 16px; cursor:pointer; }
+    .drive-dialog button:last-child { background:#2356bf; color:white; }
     .cbd-root > * { pointer-events: auto; }
     /* Мягкий спад страницы слева от панели. Рисуется отдельным слоем, чтобы
        ширина тени не зависела от размера панели; без blur и backdrop-filter —
@@ -19606,6 +19615,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   var _cbCreativesInflight = null;
   var _cbCreativesMissPending = null;
   var _cbCreativesLastAt = 0;
+  {% include "_drive_upload.js" %}
   var _cbCreativesSig = '';
   var _cbCreativesLoaded = false;  // ACL-1668: список пришёл — «файла нет» можно утверждать
   window.CB_CREATIVES_REFRESH_COUNT = 0;  // счётчик запросов (для тестов)
@@ -19619,9 +19629,16 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     }
     _cbCreativesLastAt = now;
     window.CB_CREATIVES_REFRESH_COUNT++;
-    _cbCreativesInflight = fetch('/api/creatives', {cache: 'no-store'})
-      .then(function(r){ return r.json(); })
+    _cbCreativesInflight = fetch('/api/creatives', {cache: 'no-store',
+        headers: driveTag ? {'If-None-Match': driveTag} : {}, signal: AbortSignal.timeout(30000)})
+      .then(async function(r){
+        if (r.status === 304) return null;
+        var d = await r.json();
+        driveCatalog(d, r.headers.get('etag'));
+        return d;
+      })
       .then(function(d){
+        if (!d) return false;
         // Ответ с ошибкой (папка недоступна) не затирает рабочий список.
         if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
@@ -19635,7 +19652,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         cbMarkMissingCreatives();
         return changed;
       })
-      .catch(function(){ return false; })
+      .catch(function(){ driveOffline(); return false; })
       .then(function(changed){ _cbCreativesInflight = null; return changed; });
     return _cbCreativesInflight;
   };
@@ -21614,7 +21631,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       '<label><input type="radio" name="' + pfx + 'creative_type" value="Image" checked onchange="cbAdTypeChange(this)"> Image</label>' +
       '<label><input type="radio" name="' + pfx + 'creative_type" value="Video" onchange="cbAdTypeChange(this)"> Video</label>' +
       '</div>' +
-      '<span class="cb-label">File</span>' +
+      '<span class="cb-label">File <button type="button" class="drive-open">Upload</button><small class="drive-offline">Drive unavailable</small></span>' +
       '<div class="cb-sel-wrap cb-creative-sel-wrap" data-ctype="Image">' +
       '<input type="text" class="cb-sel-text cb-creative-search" placeholder="— type to search file —" autocomplete="off" value="" oninput="cbCreativeTyped(this, event)">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
