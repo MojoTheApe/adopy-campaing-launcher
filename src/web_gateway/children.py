@@ -115,6 +115,7 @@ def child_env(cfg: GatewayConfig, *, email: str, config_dir: Path, secret: str, 
         "ACL_SLOT_TOKEN": slot_token,
         "ACL_AUTO_REFRESH": "0",
         "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
     })
     # Explicit coordinator configuration for the trusted worker child.
     source_env = os.environ if base is None else base

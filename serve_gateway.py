@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 _root = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
 if str(_root) not in sys.path:
     sys.path.insert(0, str(_root))
 
@@ -77,12 +78,9 @@ def setup_gateway_logging(web_root: Path) -> Path:
 
 
 def _version() -> str:
-    try:
-        from src.web import acl_update
+    from src.web_source_identity import web_identity
 
-        return str((acl_update.installed() or {}).get("tag") or "")
-    except Exception:
-        return ""
+    return web_identity(_root).get("tag", "")
 
 
 SLOT_TOKEN_FILE = "slot_token"
