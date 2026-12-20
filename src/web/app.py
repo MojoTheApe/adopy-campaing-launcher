@@ -2684,6 +2684,8 @@ async def local_dashboard_boundary(request: Request, call_next):
         and request.method.upper() in {"GET", "HEAD"}
         and response.status_code in (200, 206, 304)
     )
+    if request.url.path == "/api/operational-events" and response.status_code == 200:
+        keep = True
     return _secure_headers(response, keep_cache_control=keep)
 
 
@@ -6465,11 +6467,20 @@ async def web_operational_feed(request: Request) -> Response:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)
     headers = {"Cache-Control": "private, no-store"}
     if status == 200:
+        from src.web import feed_push
+        if feed_push.enabled() and request.headers.get("x-acl-access-exp"):
+            headers["X-ACL-Feed-Push"] = "sse"
         headers["ETag"] = operational_feed.validator(result)
         headers["X-ACL-Synced-At"] = datetime.now(timezone.utc).isoformat()
         if request.headers.get("If-None-Match") == headers["ETag"]:
             return Response(status_code=304, headers=headers)
     return JSONResponse(result, status_code=status, headers=headers)
+
+
+@app.get("/api/operational-events")
+async def web_operational_events(request: Request) -> Response:
+    from src.web import feed_push
+    return await feed_push.open_stream(request)
 
 
 @app.get("/api/operational-scope")
