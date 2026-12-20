@@ -29,7 +29,7 @@ one admin rejects its existing credential while a different admin retains access
 | Access policy model, profile locks, failure and recovery | Confirm MFA, home access, remote health after reboot and preserved Desktop data |
 | Campaign preparation, progress and responsive layout | Select approved account, target, text and creative. Observe Graph API job and read back PAUSED in the dashboard and provider. No activation or RPA creation |
 | Profile transfer and blocked operations | Observe host opening and closure, transfer, manual local opening, refusal of concurrent open and publish, verified return. Check optional managed launch separately |
-| Source identity and regression | Record exact installed version and tree, Windows 3.11/3.13 jobs, installation, repair, update and recovery evidence |
+| Source identity and regression | Record exact installed version and tree, Linux Python 3.11/3.13 and Windows Python 3.13 jobs, installation, repair, update and recovery evidence |
 
 Keep all live checks pending until an authorized isolated pilot. Confirm the
 provider plan limit and configured slot ceiling before any load measurement.
