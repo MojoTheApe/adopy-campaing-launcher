@@ -2058,7 +2058,8 @@ def require_graph_creation() -> None:
 
     if _fb_backend() != "api":
         raise operational_auth.Denied(403 if web_child.is_web_child() else 409,
-            "Campaign creation requires the PAUSED Graph API backend (ACL_FB_BACKEND=api). RPA creation is retired.")
+            "Campaign creation requires the PAUSED Graph API backend (ACL_FB_BACKEND=api). "
+            "RPA creation is retired. Nothing was created by this request.")
 
 
 def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, country: str,

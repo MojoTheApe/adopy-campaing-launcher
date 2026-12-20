@@ -384,7 +384,7 @@ def runner(monkeypatch):
 
     def fake_graph(job_id, slots_, *, account_label, **kw):
         entered[account_label].set()
-        release[account_label].wait(timeout=5)
+        assert release[account_label].wait(timeout=15), "synthetic Graph job was not released"
         with pj._jobs_lock:
             pj._jobs[job_id]["profile_closed"] = True    # чистый прогон закрыл профиль
         pj._finish(job_id)
@@ -475,9 +475,15 @@ def test_the_progress_answer_carries_the_place_in_the_queue(runner):
     r = runner
     r["job"]("Doc19")
     assert r["entered"]["Doc19"].wait(5)
-    r["job"]("KLD")
+    second = r["job"]("KLD")
+    # The queued status precedes registration in the real slot queue. Wait for
+    # the second job's position before starting the third competing thread.
+    assert _until(lambda: _waiting(r["slots"]) == [second]
+                  and (pj.get_job(second).get("queue") or {}).get("reason") == "slot"
+                  and (pj.get_job(second).get("queue") or {}).get("ahead") == 0)
     third = r["job"]("DQ")
-    assert _until(lambda: (pj.get_job(third).get("queue") or {}).get("ahead") == 1)
+    assert _until(lambda: _waiting(r["slots"]) == [second, third]
+                  and (pj.get_job(third).get("queue") or {}).get("ahead") == 1)
     got = job_progress(pj.get_job(third))
     assert got["status"] == "queued" and got["queue"]["reason"] == "slot" and got["queue"]["ahead"] == 1
     r["release"]["Doc19"].set()
