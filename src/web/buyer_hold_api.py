@@ -42,8 +42,11 @@ async def _body(request: Request) -> dict[str, Any]:
 
 def account_state(account: str) -> dict[str, Any]:
     """One account: held (by whom, until when, what was left) or on the server."""
-    from src.web import publish_jobs
+    from src.web import profile_ownership, publish_jobs
 
+    if profile_ownership.enabled():
+        # Legacy holds do not prove a managed launch or safe expiry.
+        return {"account": account, "known": False, "coordinated": True}
     key = publish_jobs.account_profile_key(account)
     if not key:
         return {"account": account, "known": False, "held": False}
