@@ -32,6 +32,18 @@ _FENCE: ContextVar[Fence | None] = ContextVar("profile_owner_fence", default=Non
 _DEPTH: ContextVar[int] = ContextVar("profile_owner_depth", default=0)
 
 
+_MANAGED = ContextVar("profile_managed_intent", default=False)
+
+
+@contextmanager
+def managed_intent(requested: bool):
+    token = _MANAGED.set(requested)
+    try:
+        yield
+    finally:
+        _MANAGED.reset(token)
+
+
 def enabled() -> bool:
     return web_child.is_web_child() and os.environ.get("ACL_PROFILE_COORDINATION") == "1"
 
@@ -76,6 +88,8 @@ def _call(grant, operation_name: str, *, owner: str | None = None, epoch: int | 
         document["epoch"] = epoch
     if target is not None:
         document["target"] = target
+    if operation_name == "finish" and _MANAGED.get():
+        document["managed"] = True
     if confirmed_closed:
         document["confirmed_closed"] = True
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",

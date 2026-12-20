@@ -489,6 +489,14 @@ def main() -> int:
     os.environ["ACL_CONFIG_DIR"] = str(_local_acl_dir())
     _prepare_config_dir()
     args = sys.argv[1:]
+    if len(args) == 1 and args[0] in {"--profile-agent", "--profile-agent-check", "--profile-agent-enroll"}:
+        from src.profile_agent import main as companion
+        if not _acquire_server_mutex():
+            return PORT_BUSY_EXIT_CODE
+        try:
+            return companion(args[0], _local_acl_dir())
+        finally:
+            _release_server_mutex()
     if "--acl-version" in args:
         return _print_version()
     if "--smoke-check" in args:

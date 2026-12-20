@@ -122,3 +122,78 @@ test("renewal leaves the epoch unchanged and cannot renew an already expired gra
   assert.ok(renewed.data.expires_at > opened.data.expires_at);
   assert.equal((await call("renew", SERVER, 1, {}, { now: renewed.data.expires_at })).status, 409);
 });
+
+async function managedFixture() {
+  const f=await fixture();
+  const {sha256hex}=await import("../src/auth.js");
+  const token=(randomUUID()+randomUUID()).replaceAll("-","");
+  const send=async (body={},key=token) => {
+    const response=await worker.fetch(new Request("https://hub.example.test/v1/profile-device",{
+      method:"POST",headers:{Authorization:"Bearer "+key},
+      body:JSON.stringify({protocol:1,device:LOCAL,employee:USER,op:"poll",...body})}),f.env);
+    return {status:response.status,...await response.json()};
+  };
+  await f.env.DB.prepare("INSERT INTO profile_devices (device,employee,token_sha) VALUES (?,?,?)")
+    .bind(LOCAL,USER,await sha256hex(token)).run();
+  await f.call("bootstrap",SERVER,0,{confirmed_closed:true});
+  await f.call("begin",SERVER,1,{target:LOCAL});
+  return {...f,send,finish:()=>f.call("finish",SERVER,2,{confirmed_closed:true,managed:true})};
+}
+
+test("managed handoff blocks offline, stale, replayed and wrong device commands",async()=>{
+  const {send,finish,call,env,pid}=await managedFixture();
+  assert.equal((await finish()).status,409);
+  assert.equal((await call("inspect")).data.phase,"closing");
+  assert.equal((await send({device:SECOND})).status,403);
+  assert.equal((await send({employee:OTHER})).status,403);
+  assert.equal((await send({},"invalid")).status,403);
+  assert.equal((await send()).command,null);
+  assert.equal((await finish()).status,200);
+  const first=(await send()).command;
+  assert.equal(first.profile,pid);
+  assert.equal(first.action,"open");
+  assert.equal((await send({...first,op:"redeem",epoch:2})).status,409);
+  const attempts=await Promise.all([send({...first,op:"redeem"}),send({...first,op:"redeem"})]);
+  assert.deepEqual(attempts.map(a=>a.status).sort(),[200,409]);
+  const receipt=attempts.find(a=>a.receipt).receipt;
+  assert.ok((await send({...first,op:"confirm",receipt})).ok);
+  assert.equal((await send({...first,op:"confirm",receipt})).status,409);
+  assert.equal((await send({...first,op:"report",receipt,result:"closed"})).status,409);
+  assert.ok((await send({...first,op:"report",receipt,result:"opened"})).ok);
+  assert.equal((await call("device",LOCAL,3)).data.state,"opened");
+  assert.equal((await send({...first,op:"report",receipt,result:"opened"})).status,409);
+  assert.equal((await call("begin",LOCAL,3,{target:SERVER})).status,200);
+  const back=(await send()).command;
+  assert.equal(back.action,"close");
+  const close=await send({...back,op:"redeem"});
+  assert.equal((await send({...back,op:"report",receipt,result:"closed"})).status,409);
+  assert.equal((await call("check",SERVER,5)).status,409);
+  assert.ok((await send({...back,op:"report",receipt:close.receipt,result:"closed"})).ok);
+  assert.equal((await call("check",SERVER,5)).status,200);
+  assert.equal((await send()).command,null);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM profile_ownership_audit WHERE operation='device_return'").first()).n,1);
+});
+
+test("expiry, interrupted launch, revocation and manual fallback never silently reopen",async()=>{
+  for (const scenario of ["expire","manual","revoked","interrupted","reassigned"]) {
+    const {send,finish,call,env}=await managedFixture();
+    await send();
+    if (scenario==="manual") {
+      assert.equal((await call("finish",SERVER,2,{confirmed_closed:true})).status,200);
+      assert.equal((await send()).command,null);
+      continue;
+    }
+    assert.equal((await finish()).status,200);
+    const first=(await send()).command;
+    if (scenario==="expire") await env.DB.prepare("UPDATE profile_commands SET deadline=0").run();
+    if (scenario==="revoked") await env.DB.prepare("UPDATE profile_devices SET revoked=1").run();
+    if (scenario==="reassigned") await env.DB.prepare("UPDATE account_assignments SET assigned_at='new'").run();
+    if (scenario==="interrupted") {
+      assert.ok((await send({...first,op:"redeem"})).receipt);
+      await call("begin",LOCAL,3,{target:SERVER});
+    }
+    assert.notEqual((await send({...first,op:"redeem"})).status,200);
+    assert.ok(!(await send()).command);
+    assert.notEqual((await call("check",SERVER,5)).status,200);
+  }
+});
