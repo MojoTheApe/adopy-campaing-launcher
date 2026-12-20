@@ -195,8 +195,40 @@ the owner's Windows session logged on and unlocked.
 
 ## Checks
 
-* `http://127.0.0.1:9400/health` → `{"app": "ACL-Web", "ok": true, "version": "<tag>"}` with no
-  user data.
+* `http://127.0.0.1:9400/health` reports the gateway's own embedded build version or the exact
+  verified Git source commit (`source-<full-commit-sha>`). The Web workspace uses the same identity
+  rules for its own executing code. Missing or mismatched source proof gives an unknown build.
+  Desktop release information is checked separately. Gateway health responses contain no user data.
+
+### Exact source export and local preview
+
+From a trusted local checkout, obtain the complete reviewed source commit SHA from the approved
+release/source reference. Run `python scripts/acl_web_export.py --checkout <checkout> --commit <full-sha> --output <new-web-install>`.
+The target must not exist. The exporter reads stock Git objects directly (without checkout EOL
+conversion), verifies every tracked blob
+against Git object IDs, then reconstructs the source tree and commit from the proof. Compare the
+returned full commit with the independently trusted reference. An incomplete or modified export
+must not be used. This is tracked source identity, not the signed Windows Desktop installer
+manifest or a verification of the interpreter and third-party dependencies. Keep the export
+immutable, install its independent Python environment in `.venv`, and put writable data elsewhere.
+Unknown files or directories, source links and Python bytecode caches invalidate the source proof.
+Use Python with bytecode writing disabled for the exported Web code.
+
+For a read-only synthetic inspection from a verified export, run there with an isolated Python environment and empty PYTHONPATH
+`python -B tests/web_staging_preview.py --expected <trusted-full-sha> --root <new-test-data-folder> --port 19400`.
+Open `http://127.0.0.1:19400` on that machine. The harness uses the real gateway and dashboard
+with synthetic Access signing, Hub session and saved BI data. It rejects browser writes,
+outbound connections and external processes and rehearses synthetic archive restoration.
+It verifies the full exported commit and reads Gateway and child versions independently.
+This inspection does not exercise a shared URL, persistent multi-user writes or production services.
+
+In isolated staging, retain the previous known-good source export and its matching Python
+environment. Verify a data backup before stopping the test gateway and its children. Switch
+the disposable task action, working directory and gateway install directory together to the
+candidate. Check exact build identity, gateway and child health, and the expected synthetic
+data. If recovery is needed, stop the candidate before returning all three paths to the previous
+pair; restore only an independently verified, compatible data backup. Never overwrite a live
+installation or replace a Desktop configuration as part of this procedure.
 * Any other path without an Access JWT → 401.
 * The owner's own ACL on 8765 / 9090 is a separate process and is not affected by the gateway.
 
@@ -232,3 +264,43 @@ assignment before search, stock suggestions or changing landing selections.
 The existing current-user assignment contract is used until the broader
 operational scope arrives. Catalog credentials stay server-side. Configuration
 of the live Hub catalog and remote MCP stays with the authorized owner.
+
+### Owner recovery checklist (ACL-3378)
+
+Run from a trusted checkout with two reviewed commits supporting the export preview.
+Use a new private directory outside source, Desktop and Web roots, with ample disk space.
+
+    python -B tests/web_export_recovery.py --previous <known-good-full-sha> --candidate <full-sha> --root <new-folder>
+
+This starts four offline processes, including a candidate restart and a return to
+the prior export. Each uses fresh fictional data, restores its own archive and checks
+that earlier archives and backups remain byte-identical. This does not certify live
+schema compatibility. Check Desktop health independently against its installer version
+and private configuration fingerprint before and after any approved maintenance.
+
+1. Before copying any data, stop writers under an approved maintenance plan. Inventory
+   Web configuration, shared settings, user state, journals, source proof, environment
+   and task definitions. Keep Desktop separate. Use an encrypted restricted destination.
+   Inspect owner, inheritance and effective permissions with Windows Advanced Security
+   and icacls on the destination, descendants **and original partial copy**. Only approved
+   recovery operators and required service identities may have access. Block on broad
+   grants, unexpected links, unreadable paths or missing inventory. Secure an incomplete
+   original in place with the owner, preserve it for investigation and never restore from it.
+   Recheck ACLs after copy and restore. Compare private file counts, sizes and SHA-256
+   manifests and verify database integrity on a separate restored copy before switching.
+2. Capture only status, UTC time, build, latency and failure category. Check Gateway and
+   child health, connector availability, Access decision, Hub session, BI freshness,
+   slot capacity, profile owner/lease age, pending sync count and last successful sync.
+   If stale or inconsistent, pause testing, reconcile ownership and outstanding writes
+   before rollback. Never clear locks to force a start. Retain restricted logs and traces
+   briefly per policy. Exclude identities, paths, URLs, headers, keys and payloads from reports.
+3. Owner compares corporate IdP, MFA and approved network rules with the approved baseline.
+   Persist Hub production variables in the canonical private owner deployment configuration
+   and secrets in the server secret store. Verify issuer and audience match the correct app
+   after deployment. Stop on drift. A dashboard-only edit can disappear on redeployment.
+4. ACL-3379 owns live acceptance. From home verify approved VPN public egress with IT and
+   Access events. Keep restrictions intact. Use licensed corporate remote support with MFA,
+   no public RDP or SSH. Confirm power recovery, sleep policy, supervised reboot, scheduled
+   task account, interactive Windows login and Multilogin readiness. Disconnecting and signing
+   out differ. Check locked-session behavior under supervision on a physically restricted host.
+   Keep screen protection enabled. If interactive work fails, stop and escalate to the owner.
