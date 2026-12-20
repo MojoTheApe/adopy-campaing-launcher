@@ -165,3 +165,15 @@ def test_two_scoped_sessions_and_existing_team_preset_library(pilot, browser, tm
         for ctx in contexts:
             ctx.close()
         team_library.use_backend(None)
+
+
+def test_complete_dashboard_in_both_modes(monkeypatch):
+    from test_web_drill import _MOCK_REPORT, _render_html
+    for namespace in ("", "synthetic"):
+        monkeypatch.setitem(web.templates.env.globals, "web_storage_ns", lambda: namespace)
+        html = _render_html(_MOCK_REPORT, fb_backend="api")
+        assert ('id="shared-goals"' in html) == bool(namespace)
+        assert ('class="gstrip"' in html) == (not namespace)
+        assert 'id="cbd-root"' in html and 'id="view-home"' in html
+        empty = _render_html({**_MOCK_REPORT, "countries": []}, fb_backend="api")
+        assert 'id="shared-goals"' not in empty

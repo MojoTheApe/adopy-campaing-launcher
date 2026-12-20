@@ -5083,7 +5083,6 @@ function dashRefreshUpdateCheck() {
 {% set is_fallback_mode = report.is_fallback_mode | default(false) %}
 <div class="dashboard-shell">
 <aside class="sidebar" aria-label="Dashboard navigation">
-  {% endif %}
   {#- ACL-1827: без эмодзи; значки — линейные SVG на currentColor, чтобы цвет
       шёл из темы. Подпись «Target library» — только текст кнопки: адрес
       `targets`, id панели и хэш прежние. -#}
@@ -5508,6 +5507,7 @@ function dashRefreshUpdateCheck() {
     {% endfor %}
     <button type="button" class="gchip gchip-add" onclick="goalEdit(null)">+ country</button>
   </div>
+  {% endif %}
   {#- ACL-1827: «Вы / Другие» по всем странам, над картой аккаунтов. Числа
       приходят готовыми из app.py (`home_kpis`, формулы те же, что у Workbench
       страны: взвешенные, пиры без выбранного байера, мало данных — подпись).
