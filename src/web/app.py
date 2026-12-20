@@ -6456,6 +6456,25 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
     return JSONResponse(out)
 
 
+@app.post("/api/operational-handoff")
+async def web_operational_handoff(request: Request) -> JSONResponse:
+    from src.web import feed_handoff
+
+    if not _web_child.is_web_child():
+        return JSONResponse({"error": "Web workspace required."}, status_code=403)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return JSONResponse({"error": "JSON required."}, status_code=415)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Invalid request."}, status_code=400)
+    try:
+        status, result = await asyncio.to_thread(feed_handoff.perform, body)
+    except _opauth.Denied as exc:
+        status, result = exc.status, {"error": str(exc)}
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/operational-feed")
 async def web_operational_feed(request: Request) -> Response:
     from src.web import operational_feed
