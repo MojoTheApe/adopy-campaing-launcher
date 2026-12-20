@@ -52,7 +52,7 @@ $ConfigDirectory = Join-Path $env:LOCALAPPDATA "ACL"
 $Sentinel = Join-Path $ConfigDirectory "installer-preservation-sentinel.txt"
 $CurrentManifest = Join-Path $ProgramRoot "current.json"
 $PreservedFiles = @{}
-foreach ($Name in @(".env", "ad_account_map.csv", "oauth_client.json", "token_accounts.json", "targeting_registry.json")) {
+foreach ($Name in @(".env", "ad_account_map.csv", "oauth_client.json", "token_accounts.json", "targeting_registry.json", "profile-agent.dpapi", "multilogin-preservation-fixture.txt")) {
     $PreservedFiles[$Name] = "synthetic-preservation-$Name"
 }
 # ACL-1358: the dashboard moves the Google token files into Windows protected
@@ -153,6 +153,9 @@ function Invoke-BundlePhase {
         $ExitCode = Invoke-BoundedProcess -FilePath $ConsoleExecutable -ArgumentList @("--smoke-check") -NoNewWindow `
             -TimeoutSeconds $ConsoleCheckTimeoutSeconds -Label "installed ACLConsole --smoke-check"
         if ($ExitCode -ne 0) { throw "Installed smoke check failed without Python/Git on PATH." }
+        $ExitCode = Invoke-BoundedProcess -FilePath $ConsoleExecutable -ArgumentList @("--profile-agent-check") -NoNewWindow `
+            -TimeoutSeconds $ConsoleCheckTimeoutSeconds -Label "installed ACLConsole synthetic profile handoff"
+        if ($ExitCode -ne 0) { throw "Installed profile companion self-test failed." }
     }
     finally {
         $env:PATH = $SavedPath

@@ -1,3 +1,4 @@
+import { deviceState, enqueue } from "./profile_devices.js";
 import { json } from "./respond.js";
 import { sameSecret } from "./auth.js";
 import { userFromRequest } from "./users.js";
@@ -7,7 +8,7 @@ import { bindingOf } from "./operational_state.js";
 const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
 const MAX_LEASE_MS = 8 * 60 * 60 * 1000;
 const OWNER = /^(?:server|device):[a-z0-9_-]{1,80}$/;
-const OPERATIONS = new Set(["inspect", "bootstrap", "check", "renew", "begin", "finish", "recover"]);
+const OPERATIONS = new Set(["device", "inspect", "bootstrap", "check", "renew", "begin", "finish", "recover"]);
 
 function active(record, now) {
   return record?.phase === "owned" && record.expires_at > now;
@@ -22,9 +23,10 @@ function publicRecord(record, binding, now) {
 
 function validBody(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const keys = ["assignment_ref", "operation", "owner", "target", "epoch", "confirmed_closed"];
+  const keys = ["assignment_ref", "operation", "owner", "target", "epoch", "confirmed_closed", "managed"];
   if (Object.keys(value).some((key) => !keys.includes(key))) return false;
   if (typeof value.assignment_ref !== "string" || !OPERATIONS.has(value.operation)) return false;
+  if ("managed" in value && (value.operation !== "finish" || value.managed !== true)) return false;
   if (value.operation === "inspect") return true;
   if (typeof value.owner !== "string" || !OWNER.test(value.owner)) return false;
   if (!Number.isSafeInteger(value.epoch) || value.epoch < 0) return false;
@@ -93,6 +95,10 @@ export async function handleProfileOwnership(request, env, now = Date.now()) {
   ]);
   if (revision.results[0]?.version !== scope.version) return reply({ error: "inventory changed" }, 409);
   const record = rows.results[0];
+  if (input.operation === "device") {
+    if (row.user_email !== actor.email || !input.owner.startsWith("device:")) return reply({error:"forbidden"},403);
+    return deviceState(env.DB, actor.email, binding, record, input, now);
+  }
   if (input.operation === "inspect") return reply(publicRecord(record, binding, now));
   if (input.operation === "check") {
     if (record?.binding_ref !== binding.binding_ref || !active(record, now) ||
@@ -122,7 +128,12 @@ export async function handleProfileOwnership(request, env, now = Date.now()) {
       VALUES (?,?,?,?,?,?,?,?,?,?)`)
     .bind(binding.profile_id, next.binding_ref, next.epoch, next.revision, actor.email,
       input.operation, next.phase, next.owner, next.target, now);
-  try { await env.DB.batch([current, compare, write, audit]); }
+  const batch=[current,compare,write,audit];
+  if (input.managed) {
+    if (actor.email !== row.user_email || !next.owner.startsWith("device:")) return reply({error:"forbidden"},403);
+    batch.push(...enqueue(env.DB,actor.email,{...next,profile_id:binding.profile_id},now));
+  }
+  try { await env.DB.batch(batch); }
   catch (_) { return reply({ error: "ownership update unavailable; reconcile before retry" }, 409); }
   return reply(publicRecord(next, binding, now));
 }

@@ -55,36 +55,72 @@
     const current = currentRow(row.key);
     return current && current.assignment_ref === row.assignment_ref && data.sync?.state_available !== false;
   }
+  // The server binds capability and observations to the assigned employee,
+  // enrolled device, profile and ownership epoch. A reservation is never a launch.
+  function canAct(row, kind) {
+    if (!row?.actions[kind] || pending.has(row.key) || data?.sync?.state_available === false) return false;
+    if (kind === 'take') return ['server','uninitialized'].includes(row.handoff)
+      && [undefined,'available','offline'].includes(row.managed_launch);
+    return true;
+  }
+  function localNote(row) {
+    const mode = row.managed_launch;
+    if (mode === undefined) return '';
+    if (data.sync?.state_available === false) return 'Device status unavailable. Wait for a fresh check.';
+    if (['server','uninitialized'].includes(row.handoff)) {
+      if (mode === 'available') return 'Automatic launch available on your enrolled PC.';
+      if (mode === 'offline') return 'Agent offline. Manual reservation only. Wait for server stop confirmation.';
+    }
+    if (row.handoff === 'local' && row.actions.send_back) {
+      if (mode === 'opened') return 'Launch confirmed by your enrolled PC. Close the profile there before returning it.';
+      if (mode === 'pending') return 'Reserved. Waiting for launch confirmation. Do not start a second copy.';
+      if (mode === 'failed') return 'Local launch failed. Check Multilogin on the enrolled PC and request a verified return before retrying.';
+      if (mode === 'offline') return 'Agent offline. Launch unconfirmed. Reconnect the enrolled PC. Do not open another copy.';
+      if (mode === 'closed') return 'Device reported closure. Request return and wait for server confirmation.';
+      if (mode === 'closing') return 'Waiting for confirmed closure on your enrolled PC.';
+    }
+    if (row.handoff === 'returning' || row.handoff === 'receipt' || row.handoff === 'taking') return '';
+    return 'Local status uncertain. Do not reopen. Ask your administrator to verify ownership.';
+  }
   function updateActionButtons(key) {
     const current = currentRow(key);
     root.querySelectorAll('[data-opf-account]').forEach(item => {
       if (item.dataset.opfAccount !== key) return;
       item.querySelectorAll('[data-opf-action]').forEach(button => {
-        button.disabled = !current?.actions[button.dataset.opfAction] || pending.has(key) || data.sync?.state_available === false;
+        button.disabled = !canAct(current,button.dataset.opfAction);
       });
     });
   }
   async function action(row, kind) {
-    if (pending.has(row.key) || !currentAction(row) || !currentRow(row.key).actions[kind]) return;
+    const current = currentRow(row.key);
+    if (!currentAction(row) || !canAct(current,kind)) return;
+    if (row.transfer?.epoch !== current.transfer?.epoch || row.managed_launch !== current.managed_launch) return;
     select(row.key);
     pending.add(row.key);
     updateActionButtons(row.key);
     const transfer = ['take','send_back','verify'].includes(kind);
     setNote(transfer ? (kind === 'take' ? 'Requesting server stop…' : 'Checking transfer…') : kind === 'prepare' ? 'Preparing the account…' : 'Opening the profile…');
+    const deadline = transfer ? new AbortController() : null;
+    const timeout = deadline && setTimeout(()=>deadline.abort(), 30000);
     try {
       const prepare = kind === 'prepare';
       const body = transfer ? JSON.stringify({account:row.account_name,assignment_ref:row.assignment_ref,
-        action:kind,epoch:row.transfer.epoch}) : prepare ? JSON.stringify({assignment_ref:row.assignment_ref}) : new URLSearchParams({
+        action:kind,epoch:row.transfer.epoch,
+        ...(kind === 'take' && row.managed_launch === 'available' ? {managed:true} : {})}) : prepare ? JSON.stringify({assignment_ref:row.assignment_ref}) : new URLSearchParams({
         profile_id:row.profile_id, folder_id:row.folder_id, instance:row.multilogin_instance, assignment_ref:row.assignment_ref});
       const response = await fetch(transfer ? '/api/operational-handoff' : prepare ? '/api/operational-projection' : '/mlx-profile-open', {
         method:'POST', credentials:'same-origin',
-        headers:transfer || prepare ? {'Content-Type':'application/json'} : {}, body:body
+        signal:deadline?.signal, headers:transfer || prepare ? {'Content-Type':'application/json'} : {}, body:body
       });
       const payload = await response.json();
       if (!currentAction(row)) return;
       if (transfer) {
         await refresh(true);
-        if (currentAction(row)) setNote(payload.error || payload.message || 'Transfer not confirmed.');
+        if (currentAction(row)) {
+          const returned = kind === 'verify' && currentRow(row.key).handoff === 'server';
+          if (!response.ok || !payload.ok) setNote(payload.error || 'Transfer not confirmed. Check the current owner before retrying.');
+          else setNote(returned ? 'Verified return to server.' : 'Check the current transfer status in the account row.');
+        }
         return;
       }
       if (!response.ok || !payload.ok) {
@@ -100,8 +136,11 @@
         if (payload.changed) window.location.reload();
       } else setNote(payload.message || 'Profile opened on the server.');
     } catch (_) {
-      if (currentAction(row)) setNote('The operation could not be confirmed. Refresh before trying again.');
-    } finally { pending.delete(row.key); updateActionButtons(row.key); }
+      if (transfer) await refresh(true);
+      if (currentAction(row)) setNote(transfer
+        ? 'Transfer unconfirmed. Check ownership before opening or returning the profile.'
+        : 'The operation could not be confirmed. Refresh before trying again.');
+    } finally { clearTimeout(timeout); pending.delete(row.key); updateActionButtons(row.key); }
   }
   function account(row) {
     const item = el('div','opf-account');
@@ -129,14 +168,16 @@
       receipt:'Server receipt available. Verify return before use.',
       attention:'Transfer interrupted or expired. Do not reopen. Ask an administrator to reconcile.',
     };
-    if (notes[row.handoff]) state.appendChild(el('div','opf-meta',notes[row.handoff]));
-    for (const [action, label] of [['take','Open on my PC (manual)'],['send_back','Request return to server'],['verify','Verify return']]) {
+    const note = localNote(row) || notes[row.handoff];
+    if (note) state.appendChild(el('div','opf-meta opf-handoff',note));
+    const takeLabel = row.managed_launch === 'available' ? 'Open on my PC' : 'Open on my PC (manual)';
+    for (const [action, label] of [['take',takeLabel],['send_back','Request return to server'],['verify','Verify return']]) {
       if (action in row.actions) controls.push([action,label]);
     }
     for (const [kind, text] of controls) {
       const button = el('button','amap-btn',text); button.type = 'button';
       button.dataset.opfAction = kind;
-      button.disabled = !row.actions[kind] || pending.has(row.key);
+      button.disabled = !canAct(row,kind);
       button.addEventListener('click', () => action(row,kind));
       actions.appendChild(button);
     }

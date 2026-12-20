@@ -31,6 +31,8 @@ def server(monkeypatch):
         assert headers["X-ACL-Profile-Coordinator"] == "synthetic-capability"
         request = json.loads(body)
         calls.append(request)
+        if request["operation"] == "device":
+            return 200, {}, {"state": None}  # manual pilot, no enrolled agent
         if request["operation"] == "inspect":
             return 200, {}, dict(state)
         if request["operation"] == "check":
