@@ -168,6 +168,57 @@
     if (pending.size) setNote('An earlier operation has not been confirmed.');
     noteSync(message + (checkedAt ? ' · Last confirmed ' + new Date(checkedAt).toLocaleTimeString() : ''));
   }
+  // Every connection starts with a fresh scoped snapshot. Hints have no payload
+  // beyond a stream-local counter and never apply data or replay a mutation.
+  let stream = null, retryAt = 0, pushMissed = false, pushFailures = 0;
+  function stopPush() {
+    if (stream) stream.close();
+    stream = null;
+    pushMissed = false;
+  }
+  function connectPush(response) {
+    if (response.headers.get('X-ACL-Feed-Push') !== 'sse') { stopPush(); return; }
+    if (!window.EventSource || stream || document.hidden || !navigator.onLine || Date.now() < retryAt) return;
+    let source;
+    try { source = new EventSource('/api/operational-events'); }
+    catch (_) { return; }
+    stream = source;
+    let revision = 0;
+    source.onmessage = event => {
+      if (source !== stream) return;
+      let next;
+      try { next = JSON.parse(event.data).revision; } catch (_) { return; }
+      if (!Number.isSafeInteger(next) || next <= revision) return;
+      if (!revision || next !== revision + 1) etag = '';
+      revision = next;
+      pushFailures = 0;
+      if (loading) pushMissed = true;
+      else refresh(false);
+    };
+    source.addEventListener('reset', () => {
+      if (source !== stream) return;
+      stopPush();
+      markUnavailable('Rechecking account access…');
+      refresh(true);
+    });
+    source.onerror = () => {
+      if (source !== stream) return;
+      stopPush();
+      pushFailures = Math.min(pushFailures + 1, 5);
+      retryAt = Date.now() + Math.min(30000, 1000 * 2 ** pushFailures) + Math.random() * 1000;
+      // Reauthenticate on the regular HTTP path. Do not reopen in a tight loop.
+      if (revision) {
+        etag = '';
+        if (loading) pushMissed = true;
+        else refresh(false);
+      }
+      // Use an authenticated GET for the next attempt even on otherwise idle tabs.
+      const retry = retryAt;
+      setTimeout(() => {
+        if (!stream && retryAt === retry && !document.hidden && navigator.onLine && data) refresh(false);
+      }, retry - Date.now() + 5);
+    };
+  }
   function stopTimer() { if (timer !== null) clearTimeout(timer); timer = null; }
   function schedule() {
     stopTimer();
@@ -202,6 +253,7 @@
         if (mine !== sequence) return;
         if (!response.ok) {
           failures += 1;
+          stopPush();
           markUnavailable(next.error || 'Operational Feed is unavailable.');
           return;
         }
@@ -212,6 +264,7 @@
         etagQuery = new URLSearchParams({from:form.elements.from.value,to:form.elements.to.value}).toString();
         render();
       }
+      connectPush(response);
       checkedAt = response.headers.get('X-ACL-Synced-At') || new Date().toISOString();
       const confirmed = 'Synced ' + new Date(checkedAt).toLocaleTimeString();
       noteSync(data.sync?.state_available === false ? confirmed + ' · Observations unavailable; actions paused' : confirmed);
@@ -221,10 +274,15 @@
       markUnavailable('Operational Feed is unavailable.');
     } finally {
       clearTimeout(deadline);
-      if (mine === sequence) { loading = false; controller = null; schedule(); }
+      if (mine === sequence) {
+        loading = false; controller = null;
+        if (pushMissed && !failures) { pushMissed = false; refresh(false); }
+        else schedule();
+      }
     }
   }
   function suspend() {
+    stopPush();
     stopTimer(); ++sequence; loading = false;
     if (controller) controller.abort();
     controller = null;

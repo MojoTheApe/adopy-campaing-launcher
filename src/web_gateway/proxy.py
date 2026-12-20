@@ -31,6 +31,10 @@ def child_headers(request: Request, *, port: int, secret: str, email: str, role:
     headers = forward_headers(request.headers.items())
     headers += [("host", f"127.0.0.1:{port}"), ("x-acl-gateway", secret),
                 ("x-acl-web-user", email), ("x-acl-web-role", role)]
+    # forward_headers strips all inbound x-acl-* values, including spoofed expiries.
+    expiry = getattr(request.state, "access_exp", None)
+    if expiry is not None:
+        headers.append(("x-acl-access-exp", str(int(expiry))))
     if request.method.upper() in MUTATING:
         headers.append(("origin", f"http://127.0.0.1:{port}"))
     return headers
