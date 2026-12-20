@@ -52,10 +52,7 @@ if str(_PROJ_ROOT) not in sys.path:
 from src.analysis_agent.morning_drilldown import get_underlying_rows
 from src.analysis_agent.morning_report import _my_cm_totals
 from src.campaign_bridge.assembly import assemble_account_upload, assemble_from_form_slots
-from src.campaign_bridge.dashboard_publisher import preview_jobs
-from src.fb_ads_rpa.config import use_rpa_publish
 from src.fb_ads_rpa.preview import preview_campaign_drafts
-from src.fb_ads_rpa.rpa_publisher import RpaPublisher
 from src.fb_api.connection import user_started_action
 from src.web.publish_jobs import (DuplicateJobError, get_job, job_review_refused, known_request_job, request_guard,
                                  start_job, cancel_job)
@@ -8634,6 +8631,9 @@ async def rpa_takeover(request: Request) -> JSONResponse:
         request_takeover()
         return JSONResponse({"ok": True, "status": "paused"})
     else:
+        from src.web.publish_jobs import has_legacy_campaign_job
+        if has_legacy_campaign_job():
+            return JSONResponse({"ok": False, "error": "RPA campaign creation is retired. Reconcile the previous job."}, status_code=409)
         release_takeover()
         return JSONResponse({"ok": True, "status": "resumed"})
 
@@ -8744,6 +8744,9 @@ async def rpa_teach_resume(job_id: str = "") -> JSONResponse:
         job_id = waiting[0] if waiting else ""
     if not job_id or job_id not in waiting:
         return JSONResponse({"ok": False, "error": "Not in teach-mode wait"}, status_code=400)
+    from src.web.publish_jobs import has_legacy_campaign_job
+    if has_legacy_campaign_job(job_id):
+        return JSONResponse({"ok": False, "error": "RPA campaign creation is retired. Reconcile the previous job."}, status_code=409)
     end_teach_wait(job_id=job_id)
     return JSONResponse({"ok": True, "message": "RPA resumed — capturing locator"})
 
@@ -9404,38 +9407,19 @@ async def preview_publish(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Account label not set — check form."}, status_code=400)
     if not slots:
         return JSONResponse({"error": "No campaign slots found. Make sure the form has at least one campaign."}, status_code=400)
-    def plan_for() -> list:
-        if _web_child.is_web_child():
-            from src.web import publish_api
-
-            if not publish_api.api_enabled():
-                raise _opauth.Denied(403, "Web campaign creation requires the PAUSED Graph API backend.")
-            return preview_campaign_drafts(
-                publish_api.build_drafts(slots, account_label=account_label, country=country))
-        if use_rpa_publish():
-            pub = RpaPublisher(dry_run=True)
-            drafts = pub.build_drafts(
-                slots,
-                account_label=account_label,
-                country=country,
-                preview_mode=True,
-            )
-            return preview_campaign_drafts(drafts)
-        return preview_jobs(slots, account_label=account_label, country=country)
-
-    def review_for() -> dict[str, str]:
-        # ACL-2353: отпечаток каждой кампании (те же черновики, что получит задание). Только при Graph API.
+    def preview_for() -> tuple[list, dict[str, str]]:
         from src.web import publish_api, publish_review
+        from src.web.publish_jobs import require_graph_creation
 
-        if not publish_api.api_enabled():
-            return {}
-        return publish_review.fingerprints(
-            publish_api.build_drafts(slots, account_label=account_label, country=country))
+        require_graph_creation()
+        drafts = publish_api.build_drafts(slots, account_label=account_label, country=country)
+        return preview_campaign_drafts(drafts, graph_api=True), publish_review.fingerprints(drafts)
 
     try:
         # ACL-1399: превью тянет библиотеки и книгу — в потоке, не в цикле.
-        plan = await asyncio.to_thread(plan_for)
-        review = await asyncio.to_thread(review_for)
+        plan, review = await asyncio.to_thread(preview_for)
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     body: dict[str, Any] = {"plan": plan, "account": account_label, "country": country}
@@ -9476,6 +9460,11 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
         )
     if not country or not account_label or not slots:
         return JSONResponse({"error": "Missing country, account or slots."}, status_code=400)
+    from src.web.publish_jobs import require_graph_creation
+    try:
+        require_graph_creation()
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     skipped = _mlx_batch_refusal(form, account_label)
     if skipped is not None:
         body = json.loads(skipped.body)

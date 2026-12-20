@@ -231,9 +231,8 @@ def test_the_preview_route_gets_the_numbered_twin(monkeypatch):
     from src.web import publish_api
 
     seen = []
-    monkeypatch.setattr(web, "use_rpa_publish", lambda: False)
-    monkeypatch.setattr(publish_api, "api_enabled", lambda: False)
-    monkeypatch.setattr(web, "preview_jobs", lambda slots, **_k: seen.extend(s["name"] for s in slots) or [])
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")
+    monkeypatch.setattr(publish_api, "build_drafts", lambda slots, **_k: seen.extend(s["name"] for s in slots) or [])
 
     async def post():
         transport = httpx.ASGITransport(app=web.app, raise_app_exceptions=True)

@@ -10389,7 +10389,7 @@ window.cbTree = (function () {
     // K — сколько кампаний уйдёт сейчас: отмеченные у идущей формы не едут
     // (их пропустит и подтверждение), и считать их было бы неправдой.
     // ACL-1761: через Graph API создаются кампании на паузе, а не черновики.
-    var what = window.ACL_FB_BACKEND === 'api' ? 'PAUSED campaigns' : 'drafts';
+    var what = window.ACL_FB_BACKEND === 'api' ? 'PAUSED campaigns' : 'Graph API required';
     return t.some ? 'Publish selected → ' + what + ' (' + t.send.length + ')'
                   : 'Publish all → ' + what + ' (' + t.open.length + ')';
   }
@@ -24295,7 +24295,7 @@ window.cbPublishAll = function (onProgress, picked, onlyKeys) {
 
   var parts = cbPublishConfirmParts({
     verb: cbApiMode() ? 'Publish' : 'Build',
-    targetText: cbApiMode() ? 'campaign PAUSED, ad sets and ads active' : 'drafts only, nothing is published in Facebook',
+    targetText: cbApiMode() ? 'campaign PAUSED, ad sets and ads active' : 'Graph API required; no campaign can be created in this configuration',
     accounts: forms.map(function (f) {
       var picked = only ? cbPickedIn(f, only) : Array.prototype.slice.call(f.querySelectorAll('.cb-slot'));
       return { name: cbFormTitle(f), camps: picked.map(cbSlotTitle) };
@@ -24303,8 +24303,8 @@ window.cbPublishAll = function (onProgress, picked, onlyKeys) {
     skipped: running,
     modeHtml: cbApiMode()
       ? '<b>' + aclEscHtml(cbPublishMode().split(' — ')[0]) + '</b> ' + aclEscHtml(cbPublishMode().split(' — ').slice(1).join(' — '))
-      // Режим робота — дословно здесь: вопрос обязан сказать «черновик» и «Publish не нажимается».
-      : '<b>Draft</b> — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook',
+      // Legacy configuration explicitly explains the Graph-only requirement.
+      : '<b>Graph API required</b> — RPA campaign creation is retired',
     noticesHtml: (window.cbMissingCreativesHtml ? window.cbMissingCreativesHtml(missingFiles) : '')
       + (pfBlocksHtml ? pfBlocksHtml : '')
       + (typeof window.cbPreflightWarnHtml === 'function' ? window.cbPreflightWarnHtml() : '')
@@ -25433,8 +25433,8 @@ function cbPostPublish(fd, onPrepared) {
   // even while its original job holds the profile lease.
   var key = typeof fd.get === 'function' ? fd.get('request_id') : '';
   var prepared = window.CB_CONNECTION_PREPARED || (window.CB_CONNECTION_PREPARED = Object.create(null));
-  // Managed preparation exists only on the API backend; the RPA backend answers
-  // /connection/prepare with 409 rpa_backend, so an RPA submission goes straight on.
+  // Managed preparation exists only on the API backend. An obsolete configuration
+  // receives an explicit refusal from the server before any campaign job is created.
   var apiPath = window.ACL_FB_BACKEND === 'api';
   var prepare = !apiPath || (key && prepared[key]) ? Promise.resolve() :
     (window.aclPrepareConnection ? window.aclPrepareConnection(fd.get('account_label')) : Promise.resolve());
@@ -26280,11 +26280,11 @@ function cbSayAlreadyBuilding(labels) {
  * в этом комментарии не писать — срез ищет их по тексту. */
 /* ACL-1761: что создаёт Publish — черновики робота или кампании на паузе через API. */
 function cbApiMode() { return typeof window !== 'undefined' && window.ACL_FB_BACKEND === 'api'; }
-function cbPublishTarget() { return cbApiMode() ? 'PAUSED campaigns' : 'drafts'; }
+function cbPublishTarget() { return cbApiMode() ? 'PAUSED campaigns' : 'Graph API required'; }
 function cbPublishMode() {
   return cbApiMode()
     ? 'Campaign PAUSED — ad sets and ads are active and start when you turn the campaign on (created through the Graph API)'
-    : 'Draft — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook';
+    : 'Graph API required — RPA campaign creation is retired';
 }
 
 window.cbPublish = function(form) {
@@ -26312,9 +26312,9 @@ window.cbPublish = function(form) {
         + aclEscHtml(ticked.map(cbSlotTitle).join(', ')) + '</div>'
       : '<br>')
     + '<br>'
-    + '<span style="color:var(--muted);font-size:var(--adopy-text-body)">The RPA attaches to the Multilogin profile through MLX automation '
-    + '(no need to open the profile first; a window opened by hand is closed through Multilogin '
-    + 'and reopened with automation).</span><br>'
+    + '<span style="color:var(--muted);font-size:var(--adopy-text-body)">Graph API uses the authorized Multilogin profile through MLX automation '
+    + '(no need to open the profile first; a manually opened profile requires the existing connection checks, '
+    + 'and may need manual reconciliation).</span><br>'
     // Заблокированный экран останавливает страницу так же, как свёрнутое
     // окно, только сильнее: система уходит на защищённый рабочий стол, и
     // загрузка встаёт. 10 сентября так вышло 42 минуты на файл, который
@@ -26324,7 +26324,7 @@ window.cbPublish = function(form) {
     + 'creative uploads stall on a locked screen.</span><br><br>'
     + 'Mode: <span style="background:#143d1b;color:var(--good);padding:0.1rem 0.45rem;border-radius:3px">'
     + (cbApiMode() ? aclEscHtml(cbPublishMode())
-       : 'Draft — the RPA fills the campaign in and leaves a draft in Ads Manager (it never clicks Publish in Facebook)')
+       : 'Graph API required — RPA campaign creation is retired')
     + '</span>';
 
   // Таргетинг, набранный руками и не доведённый до выбора, — это кампания
@@ -29722,9 +29722,9 @@ window.aclTeamLibrary = (function () {
   </div>
 </template>
 <dialog id="amap-rpa-help">
-  <h3>How to run the RPA</h3>
-  <p>Connect Multilogin and link the account to its profile here. Then open Campaign Builder, preview the campaign and confirm the draft run.</p>
-  <p>The RPA needs a profile with CDP access. It leaves the Multilogin window open so you can check the draft and the selected Facebook account. Keep it open during the run.</p>
+  <h3>How to create PAUSED campaigns</h3>
+  <p>Connect Multilogin and link the account to its profile here. Then open Campaign Builder, preview the campaign and confirm Graph API creation.</p>
+  <p>Graph API uses the authorized profile and verifies the PAUSED campaign. Keep the profile available during the run to review the confirmed result.</p>
   <button type="button" onclick="this.closest('dialog').close()">Close</button>
 </dialog>
 <script id="cw-script">

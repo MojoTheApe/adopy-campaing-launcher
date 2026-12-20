@@ -2,13 +2,15 @@
 kind: index
 name: 00-start-here
 created: 2026-07-24
-status: active
+status: historical
 tags:
   - index
   - agent10
 ---
 
-# START HERE — Agent 10 continuation
+# START HERE — Agent 10 historical continuation
+
+**Owner decision 2026-12-19 (ACL-3398):** historical RPA campaign instructions below are superseded. Use the ACM Web or Desktop Graph API Builder to create PAUSED campaigns and check readback. The preserved RPA source is for potential authorized non-creation account management. Do not execute the historical RPA creation commands.
 
 Открывай эту заметку первой в каждой новой сессии/контекстном окне. Здесь —
 текущий статус одной строкой на каждый пункт и ссылки на детали. Каждый

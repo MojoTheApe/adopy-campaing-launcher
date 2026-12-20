@@ -372,6 +372,7 @@ def runner(monkeypatch):
     slots = machine.slots(tick_s=30)
     monkeypatch.setattr(pj, "_slots", slots)
     monkeypatch.setattr(pj, "use_rpa_publish", lambda: True)
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: __import__("contextlib").nullcontext())
     monkeypatch.setattr(pj, "_clear_inherited_asyncio_loop", lambda: None)
     monkeypatch.setattr(pj, "keep_display_awake", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(pj, "_watch_screen_lock", lambda *a, **k: contextlib.nullcontext())
@@ -381,14 +382,14 @@ def runner(monkeypatch):
     entered: dict[str, threading.Event] = {}
     release: dict[str, threading.Event] = {}
 
-    def fake_rpa(job_id, slots_, *, account_label, **kw):
+    def fake_graph(job_id, slots_, *, account_label, **kw):
         entered[account_label].set()
-        release[account_label].wait(timeout=5)
+        assert release[account_label].wait(timeout=15), "synthetic Graph job was not released"
         with pj._jobs_lock:
             pj._jobs[job_id]["profile_closed"] = True    # чистый прогон закрыл профиль
         pj._finish(job_id)
 
-    monkeypatch.setattr(pj, "_run_rpa", fake_rpa)
+    monkeypatch.setattr(pj, "_run_api", fake_graph)
     made: list[str] = []
     threads: list[threading.Thread] = []
 
@@ -398,7 +399,7 @@ def runner(monkeypatch):
         job_id = f"acl1321-{label}"
         with pj._jobs_lock:
             pj._jobs[job_id] = {
-                "job_id": job_id, "account_label": label, "status": "pending",
+                "job_id": job_id, "account_label": label, "status": "pending", "fb_backend": "api",
                 "results": [], "errors": [], "done_count": 0, "total": 1,
                 "cancel_requested": False, "creative_notices": [],
                 "campaign_names": [f"CAMP_{label}"], "created_at": pj._now_iso(),
@@ -474,9 +475,15 @@ def test_the_progress_answer_carries_the_place_in_the_queue(runner):
     r = runner
     r["job"]("Doc19")
     assert r["entered"]["Doc19"].wait(5)
-    r["job"]("KLD")
+    second = r["job"]("KLD")
+    # The queued status precedes registration in the real slot queue. Wait for
+    # the second job's position before starting the third competing thread.
+    assert _until(lambda: _waiting(r["slots"]) == [second]
+                  and (pj.get_job(second).get("queue") or {}).get("reason") == "slot"
+                  and (pj.get_job(second).get("queue") or {}).get("ahead") == 0)
     third = r["job"]("DQ")
-    assert _until(lambda: (pj.get_job(third).get("queue") or {}).get("ahead") == 1)
+    assert _until(lambda: _waiting(r["slots"]) == [second, third]
+                  and (pj.get_job(third).get("queue") or {}).get("ahead") == 1)
     got = job_progress(pj.get_job(third))
     assert got["status"] == "queued" and got["queue"]["reason"] == "slot" and got["queue"]["ahead"] == 1
     r["release"]["Doc19"].set()
@@ -505,6 +512,5 @@ def test_the_slots_endpoint_says_how_many_run_at_once(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _rpa_backend_explicit(monkeypatch):
-    """ACL-2785: по умолчанию теперь api; эти тесты проверяют ветку RPA, поэтому выбирают её явно."""
-    monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
+def _graph_backend_explicit(monkeypatch):
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")

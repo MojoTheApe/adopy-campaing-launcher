@@ -70,6 +70,15 @@ def run(monkeypatch):
 
     controls = {}
     monkeypatch.setattr(jobs, "RpaPublisher", Publisher)
+    def fake_historical_runner(job_id, slots, *, account_label, country, dry_run=False, **kwargs):
+        with jobs._jobs_lock:
+            jobs._jobs[job_id]["fb_backend"] = "rpa"
+        jobs._run_rpa(job_id, slots, account_label=account_label, country=country,
+                         activate=False, dry_run=dry_run, hand_off=True)
+
+    # Keep the historical synthetic cancellation/result tests exercised without exposing a product RPA route.
+    monkeypatch.setattr(jobs, "_run_api", fake_historical_runner)
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: contextlib.nullcontext())
 
     def start(label="Account", names=("First", "Second")):
         for name in names:
@@ -486,6 +495,5 @@ def test_separate_processes_lock_the_entire_read_modify_write(run):
 
 
 @pytest.fixture(autouse=True)
-def _rpa_backend_explicit(monkeypatch):
-    """ACL-2785: по умолчанию теперь api; эти тесты проверяют ветку RPA, поэтому выбирают её явно."""
-    monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
+def _graph_backend_explicit(monkeypatch):
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")

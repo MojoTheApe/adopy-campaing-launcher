@@ -21,7 +21,7 @@ def _creative_rel_path(creative_path: str | None) -> str | None:
         return Path(creative_path).name
 
 
-def preview_campaign_drafts(drafts: list[CampaignDraft]) -> list[dict[str, Any]]:
+def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = False) -> list[dict[str, Any]]:
     today = datetime.now(timezone.utc).strftime("%d.%m.%Y")
     result: list[dict[str, Any]] = []
 
@@ -40,7 +40,7 @@ def preview_campaign_drafts(drafts: list[CampaignDraft]) -> list[dict[str, Any]]
             "Link": draft.link or "—",
             "Language": draft.language or "—",
             "Ads in ad set": draft.ad_count,
-            "Publish backend": "RPA (Ads Manager UI)",
+            "Publish backend": "Graph API (PAUSED)" if graph_api else "RPA (Ads Manager UI)",
             "Date": today,
             "errors": list(draft.errors),
             "warnings": list(draft.warnings),

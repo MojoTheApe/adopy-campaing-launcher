@@ -7,6 +7,12 @@ Tracker server, even though a legacy Tracker implementation remains in this repo
 
 ## Components and current behavior
 
+Campaign creation from ACM Web and Desktop exclusively uses Graph API and creates
+PAUSED campaigns with verified readback (owner decision 2026-12-19, ACL-3398).
+Explicit legacy RPA configuration refuses campaign creation. Graph failure or
+uncertainty never dispatches to RPA. The RPA implementation remains for potential
+authorized non-creation and account verification work.
+
 - `campaign_bridge/meta_rules.py` carries the sourced ACL-2125 URL, Instant Form
   CTA and conditional placement checks through the existing API pre-upload
   adapter. [Coverage and limitations](META_RULE_COVERAGE.md) distinguish hard
