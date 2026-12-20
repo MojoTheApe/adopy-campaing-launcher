@@ -4733,22 +4733,35 @@ _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 
 
+@app.post("/api/drive-upload")
+async def drive_upload(request: Request):
+    from src.web.drive_builder import receive
+    return await _in_report_pool(receive, request.headers, await request.body())
+
+
 @app.get("/api/creatives")
 @_off_loop
-def api_creatives() -> JSONResponse:
+def api_creatives(request: Request = None) -> JSONResponse:
     """Scan FB_CREATIVES_ROOT recursively and return all creative files.
 
     Returns [{filename, rel_path, folder, type}] sorted by filename.
     Used by Campaign Builder for direct file search (no Excel lookup).
     """
+    from src.web import drive_builder, operational_auth
+    try:
+        drive_builder.authorize()
+    except operational_auth.Denied as exc:
+        return JSONResponse({"source": "drive", "files": [], "error": str(exc)}, status_code=exc.status)
     from src.meta_campaign_agent.drive_media import DriveMediaError, catalog_rows
     from src.meta_campaign_agent.web_drive_library import web_library
     try:
         library = web_library()
         if library is not None:
             catalog = library.discover()
-            return JSONResponse({"files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted,
-                                 "unverifiable": catalog.unverifiable})
+            return drive_builder.catalog_response({
+                "files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted,
+                "unverifiable": catalog.unverifiable, **drive_builder.metadata(catalog, library),
+            }, request)
     except DriveMediaError:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     root = Path(get_creatives_root())
@@ -6383,6 +6396,11 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
     каждый предпросмотр блокировал все остальные запросы на 10-30 с). Range
     для видео отдаёт сам FileResponse.
     """
+    from src.web import drive_builder, operational_auth
+    try:
+        await _in_report_pool(drive_builder.authorize)
+    except operational_auth.Denied as exc:
+        return JSONResponse({"source": "drive", "files": [], "error": str(exc)}, status_code=exc.status)
     if not path.strip():
         return JSONResponse({"error": "path is required"}, status_code=400)
     loop = asyncio.get_running_loop()
