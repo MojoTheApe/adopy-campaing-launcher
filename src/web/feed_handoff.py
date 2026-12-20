@@ -62,6 +62,22 @@ def annotate(row, actor):
         if mine and phase == "receipt":
             row["actions"]["verify"] = True
     row["handoff"] = phase
+    if enrolled and (phase in {"local", "returning", "receipt"} or os.getenv("ACL_MANAGED_PROFILE_AGENT") == "1"):
+        try:
+            grant = auth.account(row["account_name"], projection=False)
+            if grant.actor != grant.owner or grant.assignment != row["assignment_ref"]:
+                raise auth.Denied(403,"Stale grant")
+            info = ownership._call(grant, "device", owner=_recipient(grant.actor), epoch=data["epoch"])
+            state = info.get("state", "attention")
+            if phase == "attention":
+                state = "attention"
+            elif phase == "receipt":
+                state = "closed"
+            if state:
+                row["managed_launch"] = state
+        except (auth.Denied, KeyError):
+            row["managed_launch"] = "attention"
+
 
 
 def perform(body):
@@ -69,6 +85,11 @@ def perform(body):
 
     if not ownership.enabled():
         raise auth.Denied(403, "Profile coordination is unavailable.")
+    managed = isinstance(body, dict) and body.get("managed") is True
+    if managed:
+        if body.get("action") != "take" or os.getenv("ACL_MANAGED_PROFILE_AGENT") != "1":
+            raise auth.Denied(409, "Managed local launch unavailable.")
+        body = {k:v for k,v in body.items() if k != "managed"}
     if (not isinstance(body, dict) or set(body) != {"account", "assignment_ref", "action", "epoch"}
             or not isinstance(body["account"], str) or type(body["epoch"]) is not int
             or body["epoch"] < 0 or body["action"] not in ("take", "send_back", "verify")):
@@ -90,14 +111,19 @@ def perform(body):
         if not recipient:
             raise auth.Denied(409, "No enrolled manual device. Contact your administrator.")
         if body["action"] == "take":
+            if managed and ownership._call(grant, "device", owner=recipient, epoch=epoch).get("state") != "available":
+                raise auth.Denied(409, "The enrolled device is unavailable. Refresh before trying again.")
             fence = ownership.authorize(grant)
             if not fence or fence.epoch != (epoch or 1):
                 raise auth.Denied(409, "The profile owner changed.")
-            status, result = publish_jobs.take_over(grant.account, email=grant.actor,
-                                                   role=grant.role, trusted_device_owner=recipient)
+            with ownership.managed_intent(managed):
+                status, result = publish_jobs.take_over(grant.account, email=grant.actor,
+                                                       role=grant.role, trusted_device_owner=recipient)
             if status != 200 or not result.get("ownership_epoch"):
                 raise auth.Denied(status if status >= 400 else 409,
                                   "Transfer not confirmed. Do not open locally. Refresh and check ownership.")
+            if managed:
+                return 200, {"ok": True, "message": "Reserved. Waiting for device confirmation."}
             return 200, {"ok": True, "message": "Server stopped. Check the current local reservation before opening."}
         ownership._require_owned(record, recipient, epoch)
         hold = buyer_holds.get(grant.profile_id)

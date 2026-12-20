@@ -185,6 +185,8 @@ def main():
     fixtures = {".env": "ACL_NO_TELEMETRY=1\n",
                 "ad_account_map.csv": "account_id,country\n",
                 "targeting_registry.json": '{"Local synthetic":{"interests":"Finance","narrow":"Owners"}}',
+                "profile-agent.dpapi": "synthetic enrollment preservation",
+                "multilogin-preservation-fixture.txt": "synthetic local provider settings",
                 "workspace/preservation.txt": "synthetic workbook preservation\n",
                 "creatives/preservation.txt": "synthetic creative preservation\n"}
     for name, content in fixtures.items():
