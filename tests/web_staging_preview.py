@@ -24,20 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def checkout_identity() -> dict[str, str]:
-    """Report a clean, exact checkout as a staging build, never a release tag."""
-    def git(*args: str) -> str:
-        return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
-
-    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT:
-        raise RuntimeError("Run from the dedicated staging checkout")
-    if git("status", "--porcelain", "--untracked-files=all"):
-        raise RuntimeError("The staging checkout must be clean")
-    sha = git("rev-parse", "HEAD")
-    tree = git("rev-parse", "HEAD^{tree}")
-    return {"sha": sha, "short": sha[:12], "tag": f"staging-{sha[:12]}", "tree": tree}
-
-
 def isolate(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=False)
     user = root / "workspace"
@@ -177,7 +163,10 @@ def create_preview(root: Path, identity: dict[str, str], port: int, tracked: set
 
     child_secret = os.environ["ACL_WEB_CHILD_SECRET"]
     from src.web import acl_update
-    acl_update.installed = lambda: {key: identity[key] for key in ("sha", "short", "tag")}
+    from serve_gateway import _version
+    from src.packaged_runtime import build_identity
+    assert build_identity().get("sha") != identity["sha"]
+    assert acl_update.installed() == identity
     acl_update.release_badge = lambda: {"channel": "source", "known": False,
         "text": "SYNTHETIC read-only preview", "tooltip": "No real accounts or writes"}
     from src.web.app import app as dashboard
@@ -192,7 +181,7 @@ def create_preview(root: Path, identity: dict[str, str], port: int, tracked: set
                         aud=AUD, allowed_email_domains=("example.com",), hub_url="https://hub.invalid")
     gateway = create_app(cfg, jwks=JwksCache(TEAM, fetch=FakeJwks()),
                          hub=HubSessions(cfg.hub_url, post=FakeHub()), children=ChildFixture(),
-                         version=identity["tag"], client_factory=lambda: httpx.AsyncClient(
+                         version=_version(), client_factory=lambda: httpx.AsyncClient(
                              transport=httpx.ASGITransport(app=dashboard)))
 
     static_root = ROOT / "src" / "web" / "static"
@@ -227,12 +216,17 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path, help="An unused synthetic data directory")
     parser.add_argument("--port", type=int, default=19400)
     parser.add_argument("--check-only", action="store_true", help="Run offline boundary checks without listening")
+    parser.add_argument("--expected", required=True, help="Trusted full source SHA")
     args = parser.parse_args()
     if not 19000 <= args.port <= 19999:
         parser.error("Choose a dedicated preview port from 19000 to 19999")
-    identity = checkout_identity()
-    tracked = {ROOT / name for name in subprocess.check_output(
-        ["git", "-C", str(ROOT), "ls-files", "-z"]).decode("utf-8").split("\0") if name}
+    if not __debug__ or not sys.dont_write_bytecode:
+        parser.error("Run with -B and assertions enabled")
+    from src.web_source_identity import verify_export
+    identity = verify_export(ROOT)
+    if identity["sha"] != args.expected:
+        parser.error("Unexpected source commit")
+    tracked = set(ROOT.rglob("*"))
     import uvicorn
     # On Windows the event loop creates an internal socketpair; initialize it
     # before installing the external-connect guard.
