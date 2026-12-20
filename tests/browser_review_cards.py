@@ -67,7 +67,6 @@ with tempfile.TemporaryDirectory(dir=OUT) as config:
     web._build_goals_view = lambda *a: {}
     web._installed_release = lambda: {}
     web._load_draft_status = lambda: {}
-    web.use_rpa_publish = lambda: True
     web._accounts_spending_today = lambda *a: []
 
     def html():

@@ -1,5 +1,121 @@
 # System history
 
+## ACL-3401 — Distinguish local reservation from verified launch — 2026-12-20
+
+Account Feed distinguishes manual reservation, pending launch, confirmed
+opening, failure, offline status and verified return. Automatic launch requires
+current managed device capability and explicit launch intent. The legacy panel
+directs coordinated profiles to Account Feed instead of advising a second start.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2401).
+
+## ACL-3377 — Optional Windows profile companion — 2026-12-20
+
+Support enrolled Windows workstations with short-lived profile-specific commands, confirmed closure, and manual fallback before managed takeover. Enrollment and launch are opt-in.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2377).
+
+## ACL-3389 — Shared Drive upload in Campaign Builder — 2026-12-20
+
+In a Web workspace with an enabled shared library, choose Upload beside
+the creative file picker. Filter existing folders, select one, and upload
+an image or video. The picker refreshes while the Builder is open.
+A retry uses the same operation for an unchanged selection. After final
+transfer, cancelling the wait does not undo a provider write. Check the
+library before selecting the file again. Desktop folder workflows are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2389).
+
+## ACL-3385 — Shared Web KPI planning — 2026-12-20
+
+The Web dashboard now loads permitted managers from the current Hub roster,
+shows shared country goals and refreshes active sessions automatically.
+The standalone Desktop goals file and team targeting presets remain separate.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2385).
+
+## ACL-3376 — Manual profile transfer in Account Feed — 2026-12-20
+
+Show transfer progress to authorized roles and restrict manual requests to the assigned owner. Keep server execution blocked until verified return. Local launch remains manual.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2376).
+
+## ACL-3374 — Scoped Account Feed notifications — 2026-12-20
+
+Add optional authenticated SSE invalidation, coalesced reads per workspace, bounded streams and full snapshot recovery. Keep conditional polling as fallback.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2374).
+
+## ACL-3416 — Confirm the latest Builder draft before changing the archive — 2026-12-20
+
+A valid archive or restore waits for the confirmed latest local draft generation when saves overlap. Existing conflict and failure protection keeps drafts intact.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2416).
+
+## ACL-3375 — Exclusive profile ownership fencing — 2026-12-19
+
+Add central physical-profile ownership epochs and confirmed-close transitions. Keep an expired or ambiguous hold blocked until reconciliation, validate current ownership at Web execution boundaries, and retain same-host lease/slot protection. Desktop device integration follows the authenticated bridge in ACL-3376.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2375).
+
+## ACL-3403 — Responsive preflight and profile controls — 2026-12-19
+
+The Web Builder preflight status, profile actions and long details wrap inside the available editor width. Profile-control refresh preserves the focused button, and existing audit actions remain accessible at laptop and desktop widths.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2403).
+
+## ACL-3402 — Verified campaign creation progress — 2026-12-19
+
+Web campaign progress and profile handoff count newly created campaigns only from unique Graph API results with matching PAUSED readback. Reused, failed, partial and pending campaigns remain separate, and earlier hold records without verification no longer claim creation.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2402).
+
+## ACL-3400 — Web Campaign Builder Generate uses approved server configuration — 2026-12-19
+
+Web Generate reads the approved PROD integration settings and requester map
+from the gateway's shared configuration. Named users may generate and poll only
+for their current Hub-assigned account, with their explicitly mapped campaign
+manager. The Builder tracking-link action validates the generated result and
+manager's tracking domain. Desktop integration behavior is unchanged. The Web child guard admits only the scoped
+Generate, history, request detail and retry routes, while retaining the legacy
+operation refusals.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2400).
+
+## ACL-3372 — Shared operational status and verified campaign observations — 2026-12-19
+
+Add actor-neutral binding-versioned operational state with named scoped worker
+events, deterministic retries, last-good campaign observations and redacted
+audit. Existing Desktop and BI snapshots remain intact; Web Feed can read the
+shared projection. Deployment configuration and live migration remain separate.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2372).
+
+## ACL-3370 — Hierarchical Web operational account Feed — 2026-12-19
+
+Home shows the current named Hub role and its authorized account hierarchy, with single-count account metrics, currency and period, fresh scoped actions, and responsive keyboard-accessible filtering and expansion. Optional binding-matched operational observations supply statuses; missing observations stay unknown. Existing Desktop views and the separate Buyer analytics Feed remain available.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2370).
+
+## ACL-3369 — Current named Web operational authorization — 2026-12-18
+
+Adds a current named Hub account and profile scope for Web operations, explicit team/role checks, guarded assignment transitions and revalidation before delayed draft work. Separates the legacy owner/watch interfaces from Web operational authority and preserves existing Desktop behavior and draft-only publishing. Web creation uses the existing Graph API with PAUSED confirmation and current named authorization at provider operations.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2369).
+
+## ACL-3399 — restore the Web JCloudFront landing picker — 2026-12-19
+
+Use trusted shared Web transport configuration, current Hub account access, and preserve legacy Desktop catalog modes.
+
+## ACL-3388 — Shared Drive creative catalog and verified cache — 2026-12-18
+
+Web Builder can select version-bound media from an explicitly configured shared Drive root, preview and resolve verified local copies for campaign drafts. Added a resumable, idempotent server-side upload operation with scoped folder selection and content verification. Existing Desktop creative-folder behavior is preserved. Web upload controls and live company Drive configuration are delivered separately.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2388).
+
+## ACL-3371 — Shared Web BI onboarding — 2026-12-18
+
+- Web workspaces can use one versioned owner-managed BI mapping for verified Hub email, BI code and manager label. The reporting cache follows map changes and the scoped Buyer Feed retains its current Hub authorization.
+- Existing Desktop and Web legacy configuration files are preserved. Missing identities and malformed central maps remain visible without inferred bindings.
+
+## ACL-3368 — Guarded account inventory reconciliation — 2026-12-18
+
+Adds a read-only reconciliation report for explicitly supplied authorized inventory and a transactional, review-bound import of new assignments. Existing active rows, removed rows, settings and desktop seed behavior are preserved.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2368).
+
+## ACL-3367 — Explicit Hub teams and membership — 2026-12-18
+
+Hub has a verified-role-scoped team roster, optional administrator responsibility grouping with equal scope, explicit membership plans with dry-run and idempotent apply, and a legacy watch mapping preview. Existing watch lists and account assignment access remain compatible. Team changes and role revocations have durable audit records and revoked explicit memberships require a regrant.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2367).
+
 ## ACL-3188 — Remove an empty account from the Builder — 2026-12-17
 
 The Builder account picker now offers Remove empty account. It confirms the account and country, hides only that Builder row, and uses the existing 10-second Undo. An account that gains campaigns or starts building while confirmation is open is kept. The account map, statistics and Meta remain unchanged.

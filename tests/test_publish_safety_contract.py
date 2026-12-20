@@ -216,32 +216,21 @@ def test_web_endpoint_rejects_client_requested_activation() -> None:
     assert "Live activation is disabled" in response.json()["error"]
 
 
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    [
-        (RpaPublishResult("ok", success=True), 0),
-        (
-            RpaPublishResult(
-                "blocked",
-                success=True,
-                blocking_failures=["audience_location"],
-            ),
-            2,
-        ),
-        (RpaPublishResult("failed", success=False, error="boom"), 1),
-    ],
-)
-def test_cli_exit_code_uses_publishable(monkeypatch, result, expected) -> None:
-    class FakePublisher:
-        def __init__(self, **kwargs):
-            pass
+@pytest.mark.parametrize("extra", [[], ["--dry-run"], ["--preview-only", "--dry-run"]])
+def test_legacy_rpa_cli_refuses_browser_creation(monkeypatch, extra, capsys) -> None:
+    def forbidden(*args, **kwargs):
+        pytest.fail("Retired command must refuse before draft building or browser activity")
+    monkeypatch.setattr(run_rpa_publish.publish_api, "build_drafts", forbidden)
+    assert run_rpa_publish.main(["--account", "Account", *extra]) == 2
+    assert "Graph API" in capsys.readouterr().err
 
-        def publish_slots(self, *args, **kwargs):
-            return [result]
 
-    monkeypatch.setattr(run_rpa_publish, "RpaPublisher", FakePublisher)
-
-    assert run_rpa_publish.main(["--account", "Account"]) == expected
+def test_legacy_rpa_cli_allows_only_offline_graph_preview(monkeypatch, capsys) -> None:
+    from src.fb_ads_rpa.draft import CampaignDraft
+    monkeypatch.setattr(run_rpa_publish.publish_api, "build_drafts", lambda *args, **kwargs: [CampaignDraft(
+        name="Synthetic campaign", account_label="Account", country="MX")])
+    assert run_rpa_publish.main(["--account", "Account", "--preview-only"]) == 0
+    assert "Graph API (PAUSED)" in capsys.readouterr().out
 
 
 def test_cli_no_longer_exposes_activate_flag() -> None:
@@ -249,3 +238,30 @@ def test_cli_no_longer_exposes_activate_flag() -> None:
         run_rpa_publish.main(["--account", "Account", "--activate"])
 
     assert exc.value.code == 2
+
+
+def test_legacy_pending_campaign_cannot_resume_via_recovery_controls(monkeypatch):
+    from src.web import app as web, publish_jobs
+    from src.fb_ads_rpa import pacing
+    job_id = "legacy-synthetic-job"
+    monkeypatch.setattr(publish_jobs, "_jobs", {job_id: {"status": "running", "fb_backend": "rpa"}})
+    monkeypatch.setattr(pacing, "get_teach_state", lambda: {"jobs": [{"job_id": job_id}]})
+    monkeypatch.setattr(pacing, "end_teach_wait", lambda **kwargs: pytest.fail("Retired campaign resumed"))
+    monkeypatch.setattr(pacing, "release_takeover", lambda: pytest.fail("Retired campaign resumed"))
+    assert asyncio.run(web.rpa_teach_resume(job_id)).status_code == 409
+    class Request:
+        async def json(self):
+            return {"action": "resume"}
+    assert asyncio.run(web.rpa_takeover(Request())).status_code == 409
+
+
+def test_builder_preview_and_submission_refuse_retired_backend_before_any_job(monkeypatch):
+    from src.web import app as web, publish_api
+    monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
+    monkeypatch.setattr(web, "_parse_build_upload_form", lambda _: ("MX", "Synthetic account", [{"name": "C"}]))
+    monkeypatch.setattr(publish_api, "build_drafts", lambda *a, **kw: pytest.fail("Retired backend reached preview building"))
+    monkeypatch.setattr(web, "start_job", lambda *a, **kw: pytest.fail("Retired backend admitted a campaign job"))
+    preview = asyncio.run(_post("/preview-publish", {}))
+    submit = asyncio.run(_post("/publish-jobs", {"user_confirmed": "1"}))
+    assert preview.status_code == submit.status_code == 409
+    assert "Graph API" in preview.json()["error"] and "Graph API" in submit.json()["error"]

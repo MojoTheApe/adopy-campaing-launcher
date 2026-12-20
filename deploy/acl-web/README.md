@@ -77,6 +77,86 @@ per-employee folders.
 `ACL_HOLD_HOURS=8` (1–72; other values → 8) — how long an account taken with "Open on my PC" stays
 with the buyer before it returns to the server by itself. See "Account on the buyer's own PC" below.
 
+## Shared BI mapping (ACL-3371)
+
+The Web installation can use one owner-managed `shared/web_bi_mapping.json`.
+Create it outside the checkout, beside the shared `.env`, using an approved roster
+that explicitly establishes each Hub email, BI CM_ID and display label. Do not
+infer identity by name. A synthetic example of the complete versioned file:
+
+```json
+{"schema_version": 1, "revision": "example-1", "mappings": [
+  {"email": "buyer@example.com", "cm_id": "101", "name": "Example Buyer"}
+]}
+```
+
+The owner replaces the entire file atomically when changing mappings and keeps a
+verified copy of the previous version for recovery. Email, code and label must be
+unique. The application reads the file without writing it; the next feed/report
+request sees changes. Fresh users default to their explicit mapped reporting label,
+while saved local preferences and workspace files remain intact. The role-scoped
+Buyer Feed checks the current explicit Hub team hierarchy before sending selected
+codes to BI. A legacy watch-list does not grant Web reporting scope. Missing identities are marked unmapped; malformed central mappings are refused.
+The existing `bi_cm_map.json` and `buyer_feed_bi_map.json` remain separate legacy
+files used when the central mapping has not been configured. Desktop keeps its local
+map. Real credential values and roster data must stay in server configuration.
+The existing read-only BI query and per-worker report cache are retained; a shared
+all-table read cache is a separate optimization requiring a privacy/scope review.
+
+## Optional shared Drive creatives (ACL-3388)
+
+Web mode can use one explicitly configured shared Google Drive folder. The owner
+places `creative_drive.json` next to the shared `.env`, outside the application
+checkout. The following is an illustrative configuration with synthetic IDs only:
+
+```json
+{
+  "root_id": "example-folder-id",
+  "shared_drive_id": "example-shared-drive-id",
+  "credential_file": "drive-service-account.json",
+  "allow_upload": false
+}
+```
+
+The separate credential file is a dedicated owner-managed Google service account
+credential located in that same protected directory. Grant this principal access
+only to the intended library; no personal browser or Desktop OAuth credential is
+used. Use a read-only account while `allow_upload` is false. Actual setup, provider
+permissions, and any write-enabled pilot require separate owner authorization.
+
+The Builder lists only files beneath the configured root, ignores shortcuts and
+unsafe filenames, refuses incomplete listings, and uses immutable selections rather
+than ambiguous names. The existing relative path is displayed. The server verifies
+size, checksum and current immutable media version before publishing a cache file
+outside the checkout; Drive changes require reselection. Related story/post media
+versions are bound together for the existing pair workflow. Duplicate same-folder
+names are refused when preparing an automatic pair. Download failures leave no
+published partial file. Creative files without a trustworthy version, positive
+size or SHA-256 checksum are counted in the catalog response's `unverifiable`
+subset of `omitted` and cannot be selected. There is no unverified download fallback.
+The cache uses immutable create-only hard links on the server filesystem; existing
+damaged entries require operator repair, and no private cache or credential files
+travel with a release. The `drive-media-cache` directory should be included in
+the owner's storage-capacity and access-control plan.
+
+The catalog traverses every folder and page under the configured root. Preview
+resolution performs two complete fresh catalog checks, even for a cache hit,
+while the paired-media resolver additionally revalidates each member and the
+selection at completion. Provider latency therefore depends on the number of
+folders, listing pages and selected pair members, in addition to media download
+time. Synthetic local benchmarks measure catalog processing only. Actual Drive
+network latency and storage capacity should be measured in staging before rollout.
+
+The upload backend reserves a new file ID and records an exact operation intent and
+resumable session in a private local journal. Retry the identical operation after an
+interruption; it verifies the committed location and bytes, never updates an existing
+Drive file, and reveals it only after confirmation. Before a new create the server
+checks every live name in the exact authorized folder, including files omitted
+from the media catalog. Direct edits by independent Drive clients are outside
+this server's serialized upload operations. The browser upload UI and user
+access workflow belong to ACL-3389. Existing local folder mode remains in place
+when the Web Drive configuration is absent, including Desktop.
+
 ## Account on the buyer's own PC (ACL-3173)
 
 "Open on my PC" on an account (Home, the Pre-flight check header, a kept review/problem window)
@@ -165,3 +245,22 @@ installation or replace a Desktop configuration as part of this procedure.
 Admin-only routes and web-mode refusals of PC-browser sign-in flows (ACL-3183), multi-node
 (ACL-3184), the rollout itself (ACL-3168). Anyone who can read the gateway's process memory on the
 PC (an administrator of the Windows user) controls the PC anyway.
+
+
+### JCloudFront landing picker (ACL-3399)
+
+The Web child reads its JCloud transport choice only from the owner-managed
+shared environment file. A missing or unreadable shared file fails closed.
+When the server-local catalog address and token are absent in that readable file it selects the existing named-user Hub catalog. An explicit
+`JCLOUD_WEB_USE_HUB=1` chooses Hub; `JCLOUD_WEB_USE_HUB=0` chooses the
+server-local MCP settings. If the flag is absent, server-local settings select
+that mode, including when only one is present (an incomplete configuration is
+reported). Direct transport requires a dedicated read-only credential and an
+approved HTTPS or local-loopback endpoint. No failed transport falls back to
+the other. Existing desktop configuration and mode remain unchanged.
+
+The picker checks the verified Web workspace user and a fresh canonical Hub
+assignment before search, stock suggestions or changing landing selections.
+The existing current-user assignment contract is used until the broader
+operational scope arrives. Catalog credentials stay server-side. Configuration
+of the live Hub catalog and remote MCP stays with the authorized owner.

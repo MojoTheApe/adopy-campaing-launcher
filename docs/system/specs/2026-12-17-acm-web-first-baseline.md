@@ -10,6 +10,7 @@ This decision record defines the ACM Web First target and the checks needed befo
 4. The server verifies role and account scope when a request arrives and again before queued work acts. Administrators manage the authorized inventory, team leads manage their own and their active team's accounts, and buyers manage their own active assignments. Mutations require a current grant. Unavailable authority or conflicting updates block the action.
 5. Begin with scoped conditional polling and monotonic revisions. Support reconnect, a fresh scoped snapshot when the revision window is unavailable, and conflict checks for concurrent writes. Evaluate push for authorized invalidation after measuring the polling baseline. Distinguish confirmed state from stale or unavailable data.
 6. One execution context may own a profile at a time. A user may take ownership only after the prior context confirms closure. Returning the profile requires confirmed closure by the user and a fresh grant for the next owner. Expiry alone cannot establish closure. Preserve a manual recovery path and keep advertising automation draft-only.
+7. Campaign creation in all ACM product entry points uses Graph API only, with PAUSED campaign status and independent verified readback. The 2026-12-19 owner decision supersedes RPA campaign creation; preserve its source for potential authorized account management. Retain unresolved outcomes for reconciliation and never switch a failed Graph attempt to RPA.
 
 ## Verification and rollback
 

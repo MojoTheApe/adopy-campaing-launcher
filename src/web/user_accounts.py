@@ -632,7 +632,13 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         break
     if status in (200, 304):
         _ensure_library(http, key)  # ACL-2915: вход в Google подключает и общую библиотеку
-        flushed = _flush_step(http, key)
+        # A Web workspace may have retained Desktop self-add proposals. Keep them
+        # on disk; only the reviewed named Hub assignment workflow may import them.
+        if web:
+            pending = [r["account_name"] for r in load_pending(_email_of(key))]
+            flushed = {"queued": pending, "sent": 0, "left": pending, "taken": [], "refused": 0}
+        else:
+            flushed = _flush_step(http, key)
     if status == 304:
         # ACL-2950: страны ставим и когда список не менялся: так подтягиваются аккаунты, синхронизированные раньше
         out = {"ok": True, "status": "not_modified", "changed": False, **_flush_out(flushed)}

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import ast
 import sys
 from pathlib import Path
 
@@ -110,12 +111,15 @@ def test_the_publish_job_holds_it_around_the_whole_run():
     из теста — значит поднять браузер.
     """
     src = (ROOT / "src" / "web" / "publish_jobs.py").read_text(encoding="utf-8")
-    body = src[src.index("def _run_job_inner("):]
-    body = body[: body.index("\ndef ")]
-    assert "with keep_display_awake(" in body, "работа идёт без удержания экрана"
-    hold = body.index("with keep_display_awake(")
-    run = body.index("_run_rpa(")
-    assert hold < run, "удержание взято после начала сборки"
+    runner = next(node for node in ast.parse(src).body
+                  if isinstance(node, ast.FunctionDef) and node.name == "_run_job_inner")
+    graph_runs = [node for node in ast.walk(runner) if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Name) and node.func.id == "_run_api"]
+    assert len(graph_runs) == 1, "Graph API dispatch must be present exactly once"
+    holds = [node for node in ast.walk(runner) if isinstance(node, ast.With)
+             and any(ast.unparse(item.context_expr) == "keep_display_awake(account_label)" for item in node.items)]
+    assert len(holds) == 1, "работа идёт без удержания экрана"
+    assert graph_runs[0] in ast.walk(holds[0]), "удержание должно охватывать весь Graph запуск"
 
 
 def test_the_queue_does_not_hold_the_screen_while_it_waits():

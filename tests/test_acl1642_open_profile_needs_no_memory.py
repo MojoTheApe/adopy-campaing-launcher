@@ -689,11 +689,12 @@ def test_job_started_ahead_and_telemetry_carry_the_flags(monkeypatch):
     monkeypatch.setattr(rt, "record", lambda step, ok=None, **kw: rows.append((step, kw)))
     monkeypatch.setattr(pj, "_slots", slots)
     monkeypatch.setattr(pj, "use_rpa_publish", lambda: True)
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: __import__("contextlib").nullcontext())
     monkeypatch.setattr(pj, "_clear_inherited_asyncio_loop", lambda: None)
     monkeypatch.setattr(pj, "keep_display_awake", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(pj, "_watch_screen_lock", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(pj, "profile_key_for", lambda label: label)
-    monkeypatch.setattr(pj, "_run_rpa", lambda job_id, slots_, **kw: pj._finish(job_id))
+    monkeypatch.setattr(pj, "_run_api", lambda job_id, slots_, **kw: pj._finish(job_id))
     job_id = pj.create_job("Doc19", "CL", [{}])
     try:
         pj._run_job(job_id, [], account_label="Doc19", country="CL", via_multilogin=True,
