@@ -126,3 +126,34 @@ test("current ownership changes Feed without exposing another device identifier"
     assert.equal(flatten(await feed(f,buyer)).find(r=>r.key===row.key).transfer.phase,phase);
   }
 });
+
+test("ACL-3379 pilot keeps three admin views consistent through removal from one of two teams and revocation", async () => {
+  const f = await fixture();
+  const admins = [admin, "second@example.test", "third@example.test"];
+  for (const email of admins.slice(1)) {
+    await f.env.DB.prepare("INSERT INTO users (email,name,role,created_at) VALUES (?,?,'admin','2026-12-01')")
+      .bind(email,email.split("@")[0]).run();
+    f.keys[email] = (await makeUserKey(f.env,email,Math.floor(Date.now()/1000))).key;
+  }
+  const check = async (email, accounts, leads) => {
+    const view = await feed(f,email);
+    assert.deepEqual(flatten(view).map(row => row.account_name).sort(), accounts);
+    assert.equal(view.summary.accounts,accounts.length);
+    assert.equal(view.summary.metrics.leads, leads);
+  };
+  const all = ["admin-account","buyer-account","buyer2-account","lead-account","lead2-account","lone-account","needs-review"];
+  const beta = ["buyer-account","buyer2-account","lead2-account","needs-review"];
+  for (const email of admins) await check(email,all,7);
+  await check(lead,["buyer-account","lead-account","needs-review"],7);
+  await check(lead2,beta,5);
+  await check(buyer,["buyer-account","needs-review"],5);
+  await f.env.DB.prepare("UPDATE team_memberships SET removed_at = '2026-12-09' WHERE team_id='alpha' AND user_email=?").bind(buyer).run();
+  await check(lead,["lead-account"],2);
+  await check(lead2,beta,5);
+  await check(buyer,["buyer-account","needs-review"],5);
+  for (const email of admins) await check(email,all,7);
+  await f.env.DB.prepare("UPDATE users SET disabled=1 WHERE email=?").bind(admins[1]).run();
+  assert.equal((await f.request(f.keys[admins[1]])).status,401);
+  assert.equal((await f.request("invalid")).status,401);
+  await check(admins[2],all,7);
+});

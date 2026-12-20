@@ -1,5 +1,12 @@
 # System history
 
+## ACL-3379 — Web First pilot acceptance matrix — 2026-12-20
+
+Added a cross-team feed regression covering three separate admin identities,
+membership removal and revocation. The [pilot checklist](../runtime/WEB_FIRST_ACCEPTANCE.md)
+separates isolated regression evidence from pending owner checks.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2379).
+
 ## ACL-3401 — Distinguish local reservation from verified launch — 2026-12-20
 
 Account Feed distinguishes manual reservation, pending launch, confirmed
