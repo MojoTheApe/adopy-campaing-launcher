@@ -6620,12 +6620,16 @@ window.cbSrv = (function () {
   var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
+  var COMMIT_TIMEOUT_MS = 15000;
+  var MAX_COMMIT_POSTS = 6;
   var regs = {};          // имя → {snapshot, legacyAt, apply}
   var last = {};          // имя → последний замеченный снимок (строкой)
   var dirty = {};         // имя → ждёт отправки
   var timers = {};
   var generations = {};   // имя → поколение локального изменения
   var inFlight = {};      // обычные записи последовательны; token отсекает старые ответы
+  var acknowledged = {}; // exact local generation confirmed after the latest response
+  var committing = {};   // one explicit confirmation per document
   var ready = false;      // серверные копии получены и сверены
   var docs = {};          // что ответил сервер (модуль может зарегистрироваться позже ответа)
   var pulling = false;
@@ -6655,10 +6659,11 @@ window.cbSrv = (function () {
     var at = stamp(name);
     var generation = generations[name] || 0;
     var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
-    var request = {};
+    var request = { controller: new AbortController() };
     inFlight[name] = request;
     dirty[name] = false;
-    return fetch(URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: !!keepalive })
+    request.promise = fetch(URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
+      keepalive: !!keepalive, signal: request.controller.signal })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (inFlight[name] !== request) return;
@@ -6666,21 +6671,36 @@ window.cbSrv = (function () {
         /* Ответ подтверждает серверную базу именно этой записи. Он не меняет
            метку и содержимое более нового локального поколения. */
         meta.base[name] = j.doc.saved_at; persist();
-        if (j.accepted || (generations[name] || 0) !== generation) return;
-        /* Сервер новее (писали с другого адреса/вкладки): берём его. */
-        reg.apply(j.doc);
-        afterApply(name, j.doc);
+        if (!j.accepted && (generations[name] || 0) === generation) {
+          /* Сервер новее (писали с другого адреса/вкладки): берём его. */
+          reg.apply(j.doc);
+          afterApply(name, j.doc);
+        }
+        request.confirmed = true;
+        // A rejected save only confirms the local snapshot if applying the
+        // server copy actually reconciled it. A repeated conflicting server
+        // response can suppress repost without making local content durable.
+        request.accepted = j.accepted === true || canon(reg.snapshot()) === canon(j.doc.data);
       })
-      .catch(function () { if (inFlight[name] === request) dirty[name] = true; })
+      .catch(function () {
+        request.confirmed = false;
+        if (inFlight[name] === request) dirty[name] = true;
+      })
       .then(function () {
-        if (inFlight[name] !== request) return;
+        if (inFlight[name] !== request) return 'superseded';
         inFlight[name] = false;
+        if (request.confirmed && !dirty[name] && (generations[name] || 0) === generation) {
+          if (request.accepted) acknowledged[name] = generation;
+          else { dirty[name] = true; request.confirmed = false; }
+        }
         /* Дебаунс мог истечь, пока ждали ответ. Отправляем только последний
            снимок, уже с подтверждённой базой; отказ сети сам себя не повторяет. */
         if (dirty[name] && (generations[name] || 0) !== generation && !timers[name]) {
           post(name);
         }
+        return request.confirmed ? 'confirmed' : 'failed';
       });
+    return request.promise;
   }
 
   /* Ключи по алфавиту: сервер отдаёт документ с отсортированными ключами, а
@@ -6789,10 +6809,48 @@ window.cbSrv = (function () {
     ready: function () { return ready; },
     commit: function (name) {
       if (!ready || !regs[name]) return Promise.reject(new Error('Wait for the draft server connection, then try again.'));
-      if (timers[name]) { clearTimeout(timers[name]); timers[name] = null; }
-      return post(name, true).then(function () {
-        if (dirty[name]) throw new Error('The draft could not be confirmed. Save it before changing the archive.');
+      if (committing[name]) return committing[name];
+
+      var failure = 'The draft could not be confirmed. Save it before changing the archive.';
+      var timedOut = false;
+      var timeoutId;
+      function drain(remaining, first) {
+        if (timedOut) return Promise.reject(new Error(failure));
+        if (name === "keep" && window.cbKeep) window.cbKeep.flushPendingSave();
+        if (timers[name]) { clearTimeout(timers[name]); timers[name] = null; }
+        if (!first && !inFlight[name] && !dirty[name] &&
+            acknowledged[name] === (generations[name] || 0)) return Promise.resolve();
+        if (!remaining) return Promise.reject(new Error(failure));
+
+        // Await the existing save instead of superseding it with the same
+        // generation. A successful old response still needs the newer edit
+        // confirmed; a real save failure must block the archive operation.
+        var pending = inFlight[name] ? inFlight[name].promise : post(name, true);
+        return pending.then(function (result) {
+          if (result === 'failed') throw new Error(failure);
+          return drain(remaining - 1, false);
+        });
+      }
+
+      var timeout = new Promise(function (_, reject) {
+        timeoutId = setTimeout(function () {
+          timedOut = true;
+          // Invalidate the active token before aborting. A late response from
+          // the expired attempt cannot confirm or discard the local draft.
+          var active = inFlight[name];
+          if (active) {
+            inFlight[name] = false;
+            dirty[name] = true;
+            active.controller.abort();
+          }
+          reject(new Error(failure));
+        }, COMMIT_TIMEOUT_MS);
       });
+      committing[name] = Promise.race([drain(MAX_COMMIT_POSTS, true), timeout]).finally(function () {
+        clearTimeout(timeoutId);
+        delete committing[name];
+      });
+      return committing[name];
     },
     apply: function (name, doc) {
       if (!regs[name] || !doc) return;
@@ -7881,16 +7939,19 @@ window.cbKeep = (function () {
   }
   var dirtyForms = new Set();
   var saveAllPending = false;
+  function flushPendingSave() {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (!saveAllPending && !dirtyForms.size) return;
+    var changed = saveAllPending ? null : dirtyForms;
+    dirtyForms = new Set(); saveAllPending = false;
+    save(changed);
+  }
   function saveSoon(form) {
     if (form && form.matches && form.matches('form.open-account-form')) dirtyForms.add(form);
     else saveAllPending = true;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () {
-      timer = null;
-      var changed = saveAllPending ? null : dirtyForms;
-      dirtyForms = new Set(); saveAllPending = false;
-      save(changed);
-    }, 400);
+    timer = setTimeout(flushPendingSave, 400);
   }
 
   /* Слушаем ввод на документе, а не на каждой форме: формы приезжают и
@@ -8041,6 +8102,7 @@ window.cbKeep = (function () {
     slotId: slotId,
     migrate: migrate,
     saveSoon: saveSoon,
+    flushPendingSave: flushPendingSave,
     restore: restore,
     restoreForms: restoreForms,
     draftCountries: draftCountries,
