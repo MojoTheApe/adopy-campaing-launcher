@@ -69,17 +69,24 @@
     select(row.key);
     pending.add(row.key);
     updateActionButtons(row.key);
-    setNote(kind === 'prepare' ? 'Preparing the account…' : 'Opening the profile…');
+    const transfer = ['take','send_back','verify'].includes(kind);
+    setNote(transfer ? (kind === 'take' ? 'Requesting server stop…' : 'Checking transfer…') : kind === 'prepare' ? 'Preparing the account…' : 'Opening the profile…');
     try {
       const prepare = kind === 'prepare';
-      const body = prepare ? JSON.stringify({assignment_ref:row.assignment_ref}) : new URLSearchParams({
+      const body = transfer ? JSON.stringify({account:row.account_name,assignment_ref:row.assignment_ref,
+        action:kind,epoch:row.transfer.epoch}) : prepare ? JSON.stringify({assignment_ref:row.assignment_ref}) : new URLSearchParams({
         profile_id:row.profile_id, folder_id:row.folder_id, instance:row.multilogin_instance, assignment_ref:row.assignment_ref});
-      const response = await fetch(prepare ? '/api/operational-projection' : '/mlx-profile-open', {
+      const response = await fetch(transfer ? '/api/operational-handoff' : prepare ? '/api/operational-projection' : '/mlx-profile-open', {
         method:'POST', credentials:'same-origin',
-        headers:prepare ? {'Content-Type':'application/json'} : {}, body:body
+        headers:transfer || prepare ? {'Content-Type':'application/json'} : {}, body:body
       });
       const payload = await response.json();
       if (!currentAction(row)) return;
+      if (transfer) {
+        await refresh(true);
+        if (currentAction(row)) setNote(payload.error || payload.message || 'Transfer not confirmed.');
+        return;
+      }
       if (!response.ok || !payload.ok) {
         if ([403,409].includes(response.status)) {
           await refresh(true);
@@ -112,7 +119,21 @@
     } else state.appendChild(el('div','opf-meta','No confirmed observation'));
     if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
     const actions = el('div','opf-actions');
-    for (const [kind, text] of [['prepare','Prepare Builder'],['open_profile','Open profile']]) {
+    const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
+    const notes = {
+      unavailable:'Manual device not enrolled. Contact your administrator.',
+      taking:'Server closure pending. Do not open locally.',
+      local:row.actions.send_back ? 'Reserved for manual use on your enrolled PC. No automatic launch. Close Multilogin there before returning.'
+        : 'Held on a local device.',
+      returning:'Waiting for trusted device closure. If offline, ask your administrator to verify the stop.',
+      receipt:'Server receipt available. Verify return before use.',
+      attention:'Transfer interrupted or expired. Do not reopen. Ask an administrator to reconcile.',
+    };
+    if (notes[row.handoff]) state.appendChild(el('div','opf-meta',notes[row.handoff]));
+    for (const [action, label] of [['take','Open on my PC (manual)'],['send_back','Request return to server'],['verify','Verify return']]) {
+      if (action in row.actions) controls.push([action,label]);
+    }
+    for (const [kind, text] of controls) {
       const button = el('button','amap-btn',text); button.type = 'button';
       button.dataset.opfAction = kind;
       button.disabled = !row.actions[kind] || pending.has(row.key);

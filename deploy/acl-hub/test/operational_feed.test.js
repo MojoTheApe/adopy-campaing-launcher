@@ -105,3 +105,24 @@ test("scope revision changing between hierarchy and authorized roster is refused
   assert.equal(response.status,409);
   assert.deepEqual(await response.json(),{error:"scope_changed"});
 });
+
+test("current ownership changes Feed without exposing another device identifier", async () => {
+  const f = await fixture();
+  const row = flatten(await feed(f,buyer)).find(r=>r.account_name==="buyer-account");
+  assert.deepEqual(row.transfer, {phase:"uninitialized", epoch:0});
+  await f.env.DB.prepare(`INSERT INTO profile_ownership
+    (profile_id,binding_ref,epoch,revision,phase,owner,expires_at,updated_at)
+    VALUES (?,?,3,3,'owned','device:fixture',?,?)`)
+    .bind(row.profile_id,row.key,Date.now()+60000,Date.now()).run();
+  for (const actor of [buyer, lead, admin]) {
+    const entry = flatten(await feed(f,actor)).find(r=>r.key===row.key);
+    assert.deepEqual(entry.transfer,{phase:"local",epoch:3});
+    assert.ok(!JSON.stringify(entry).includes("device:fixture"));
+  }
+  assert.ok(!flatten(await feed(f,buyer2)).some(r=>r.key===row.key));
+  for (const [update,phase] of [["expires_at=0","attention"],["phase='closing'","returning"],
+      ["owner='server:fixture'","taking"],["binding_ref='stale'","attention"]]) {
+    await f.env.DB.prepare("UPDATE profile_ownership SET "+update).run();
+    assert.equal(flatten(await feed(f,buyer)).find(r=>r.key===row.key).transfer.phase,phase);
+  }
+});
