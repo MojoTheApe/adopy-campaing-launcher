@@ -339,6 +339,11 @@ def _build_goals_view(report: dict, seed_countries: list[str] | None = None) -> 
     """
     from src.web import goals as goals_store
 
+    if _web_child.is_web_child():
+        # Never cache a manager's private KPIs in a reusable report. The
+        # scoped panel fetches its own fresh goals independently of view filters.
+        return {"cm": "", "rows": [], "target": 0, "deposits": 0, "pct": None, "team_lead": False}
+
     cm = (report.get("my_cm") or os.environ.get("MY_CM_NAME") or "").strip()
     actual: dict[str, dict] = {}
     for country in report.get("countries", []):
@@ -2684,6 +2689,8 @@ async def local_dashboard_boundary(request: Request, call_next):
         and request.method.upper() in {"GET", "HEAD"}
         and response.status_code in (200, 206, 304)
     )
+    if request.url.path == "/api/operational-events" and response.status_code == 200:
+        keep = True
     return _secure_headers(response, keep_cache_control=keep)
 
 
@@ -4726,22 +4733,35 @@ _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 
 
+@app.post("/api/drive-upload")
+async def drive_upload(request: Request):
+    from src.web.drive_builder import receive
+    return await _in_report_pool(receive, request.headers, await request.body())
+
+
 @app.get("/api/creatives")
 @_off_loop
-def api_creatives() -> JSONResponse:
+def api_creatives(request: Request = None) -> JSONResponse:
     """Scan FB_CREATIVES_ROOT recursively and return all creative files.
 
     Returns [{filename, rel_path, folder, type}] sorted by filename.
     Used by Campaign Builder for direct file search (no Excel lookup).
     """
+    from src.web import drive_builder, operational_auth
+    try:
+        drive_builder.authorize()
+    except operational_auth.Denied as exc:
+        return JSONResponse({"source": "drive", "files": [], "error": str(exc)}, status_code=exc.status)
     from src.meta_campaign_agent.drive_media import DriveMediaError, catalog_rows
     from src.meta_campaign_agent.web_drive_library import web_library
     try:
         library = web_library()
         if library is not None:
             catalog = library.discover()
-            return JSONResponse({"files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted,
-                                 "unverifiable": catalog.unverifiable})
+            return drive_builder.catalog_response({
+                "files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted,
+                "unverifiable": catalog.unverifiable, **drive_builder.metadata(catalog, library),
+            }, request)
     except DriveMediaError:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     root = Path(get_creatives_root())
@@ -6376,6 +6396,11 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
     каждый предпросмотр блокировал все остальные запросы на 10-30 с). Range
     для видео отдаёт сам FileResponse.
     """
+    from src.web import drive_builder, operational_auth
+    try:
+        await _in_report_pool(drive_builder.authorize)
+    except operational_auth.Denied as exc:
+        return JSONResponse({"source": "drive", "files": [], "error": str(exc)}, status_code=exc.status)
     if not path.strip():
         return JSONResponse({"error": "path is required"}, status_code=400)
     loop = asyncio.get_running_loop()
@@ -6454,6 +6479,25 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
     return JSONResponse(out)
 
 
+@app.post("/api/operational-handoff")
+async def web_operational_handoff(request: Request) -> JSONResponse:
+    from src.web import feed_handoff
+
+    if not _web_child.is_web_child():
+        return JSONResponse({"error": "Web workspace required."}, status_code=403)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return JSONResponse({"error": "JSON required."}, status_code=415)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Invalid request."}, status_code=400)
+    try:
+        status, result = await asyncio.to_thread(feed_handoff.perform, body)
+    except _opauth.Denied as exc:
+        status, result = exc.status, {"error": str(exc)}
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/operational-feed")
 async def web_operational_feed(request: Request) -> Response:
     from src.web import operational_feed
@@ -6465,11 +6509,20 @@ async def web_operational_feed(request: Request) -> Response:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)
     headers = {"Cache-Control": "private, no-store"}
     if status == 200:
+        from src.web import feed_push
+        if feed_push.enabled() and request.headers.get("x-acl-access-exp"):
+            headers["X-ACL-Feed-Push"] = "sse"
         headers["ETag"] = operational_feed.validator(result)
         headers["X-ACL-Synced-At"] = datetime.now(timezone.utc).isoformat()
         if request.headers.get("If-None-Match") == headers["ETag"]:
             return Response(status_code=304, headers=headers)
     return JSONResponse(result, status_code=status, headers=headers)
+
+
+@app.get("/api/operational-events")
+async def web_operational_events(request: Request) -> Response:
+    from src.web import feed_push
+    return await feed_push.open_stream(request)
 
 
 @app.get("/api/operational-scope")
@@ -8064,7 +8117,11 @@ def _goal_countries_now(who: str) -> list[str]:
 
 
 @app.get("/goals")
-async def goals_read(cm: str = "") -> JSONResponse:
+async def goals_read(cm: str = "", request: Request = None) -> JSONResponse:
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        tag = request.headers.get("if-none-match", "") if request else ""
+        return await _in_report_pool(shared_goals.endpoint, cm, etag=tag)
     from src.web import goals as goals_store
 
     from starlette.concurrency import run_in_threadpool
@@ -8091,6 +8148,10 @@ async def goals_overview() -> JSONResponse:
 
     Same agreement as editing: the flag keeps the UI honest, it is not a lock.
     """
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        return await _in_report_pool(shared_goals.endpoint, overview=True)
+
     from src.web import goals as goals_store
 
     if not goals_store.is_team_lead():
@@ -8116,6 +8177,10 @@ async def goals_write(request: Request) -> JSONResponse:
         data = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        return await _in_report_pool(shared_goals.endpoint, body=data if isinstance(data, dict) else {})
 
     me = (os.environ.get("MY_CM_NAME") or "").strip()
     who = (data.get("cm") or "").strip() or me

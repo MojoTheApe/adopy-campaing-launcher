@@ -6,7 +6,7 @@ import hashlib
 import json
 from urllib.parse import urlencode
 
-from src.web import my_buyers, operational_auth, web_child
+from src.web import my_buyers, operational_auth, web_child, feed_handoff
 
 STATES = {"ready", "running", "needs_attention", "held_locally", "verifying", "unknown"}
 LOCKED = {"running", "held_locally", "verifying"}
@@ -83,6 +83,7 @@ def read(date_from: str, date_to: str) -> tuple[int, dict]:
         for person in group["people"]:
             for row in person["accounts"]:
                 _state(row, observations)
+                feed_handoff.annotate(row, actor)
                 if not state_available:
                     row["actions"] = {"prepare": False, "open_profile": False}
             person["summary"]["statuses"] = dict(Counter(row["status"] for row in person["accounts"]))

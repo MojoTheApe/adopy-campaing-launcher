@@ -114,7 +114,7 @@ export async function handleOperationalFeed(request, env, url) {
       WHERE t.archived_at IS NULL AND (? = 'admin' OR (? = 'team_lead' AND EXISTS (
         SELECT 1 FROM team_memberships lead WHERE lead.team_id = t.id AND lead.user_email = ?
           AND lead.team_role = 'lead' AND lead.removed_at IS NULL))) ORDER BY t.name, t.id, m.user_email`;
-    const [revision, teamRows, generations, daily] = await env.DB.batch([
+    const [revision, teamRows, generations, daily, leases] = await env.DB.batch([
       env.DB.prepare("SELECT version FROM inventory_revision WHERE id = 1"),
       env.DB.prepare(teamQuery).bind(scope.actor.role, scope.actor.role, scope.actor.email),
       env.DB.prepare(`SELECT user_email, account_name, assigned_at FROM account_assignments WHERE removed_at IS NULL
@@ -124,7 +124,12 @@ export async function handleOperationalFeed(request, env, url) {
         JOIN account_assignments a ON a.account_name = s.account_name AND a.user_email = s.user_email
         WHERE a.removed_at IS NULL AND a.user_email IN (SELECT value FROM json_each(?)) AND s.day BETWEEN ? AND ?
         GROUP BY s.account_name, s.user_email, s.currency`).bind(owners, range.from, range.to),
+      env.DB.prepare(`SELECT profile_id, binding_ref, phase, epoch, expires_at,
+        CASE WHEN owner LIKE 'device:%' THEN 'local' ELSE 'server' END AS location
+        FROM profile_ownership WHERE profile_id IN (SELECT value FROM json_each(?))`)
+        .bind(JSON.stringify(scope.accounts.map(a => profileId(a.profile_id)).filter(Boolean))),
     ]);
+    const ownership = new Map(leases.results.map(r => [r.profile_id, r]));
     if (revision.results[0]?.version !== scope.version) return reply({ error: "scope_changed" }, 409);
     const generation = new Map(generations.results.map((row) => [accountKey(row.user_email, row.account_name), row.assigned_at]));
     const dailyByAccount = new Map();
@@ -139,7 +144,17 @@ export async function handleOperationalFeed(request, env, url) {
       const ready = row.ready === true && Boolean(assigned_at && physical);
       const stable = ready ? [row.canonical_id, physical, text(row.folder_id), instance, row.user_email, assigned_at]
         : [row.user_email, row.account_name, assigned_at, row.canonical_id, physical];
-      return { key: await sha256hex(JSON.stringify(stable)), account_name: row.account_name, country: row.country || null,
+      const ref = await sha256hex(JSON.stringify(stable));
+      const lease = ready && ownership.get(physical);
+      // Only report the location, never a device identifier or the previous assignee.
+      let transfer = { phase: "uninitialized", epoch: 0 };
+      if (lease) {
+        const phase = lease.binding_ref !== ref ? "attention"
+          : lease.phase === "closing" ? (lease.location === "local" ? "returning" : "taking")
+          : lease.phase === "owned" && lease.expires_at > Date.now() ? lease.location : "attention";
+        transfer = { phase, epoch: lease.epoch };
+      }
+      return { key: ref, transfer, account_name: row.account_name, country: row.country || null,
         user_email: row.user_email, canonical_id: row.canonical_id, profile_id: physical, folder_id: text(row.folder_id),
         multilogin_instance: instance, assigned_at: assigned_at ?? null, assignment_ref: row.assignment_ref, ready,
         actions: { prepare: ready, open_profile: ready }, metrics: ready ? metrics(dailyByAccount.get(key) || []) : null };

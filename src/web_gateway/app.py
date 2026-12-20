@@ -127,6 +127,7 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
                     spawn_pool, children.ensure, ident.email, hub_ident.key, fresh)
         except AccessError as exc:
             return error(exc.status, exc.message)
+        request.state.access_exp = ident.exp
         proxy_proc = child.proc
         try:
             response = await proxy.forward(client(), request, port=child.port, secret=child.secret,
