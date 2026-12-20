@@ -3009,7 +3009,8 @@ def _problem_of(job_id: str) -> dict | None:
     return out
 
 
-def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "") -> tuple[int, dict]:
+def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "",
+              trusted_device_owner: str = "") -> tuple[int, dict]:
     """«Открыть у себя»: stop the profile on the server, then hold it for this buyer (ACL-3173 D3/B3).
 
     Order, all under the profile lease taken without waiting: checks → strict stop (MLX says
@@ -3019,10 +3020,15 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
     from src.fb_ads_rpa import rpa_publisher as _rp
     from src.fb_ads_rpa.profile_lease import physical_profile_key, profile_lock
     from src.fb_api import stop_log as _stop_log
-    from src.web import buyer_holds
+    from src.web import buyer_holds, operational_auth, profile_ownership
+
+    coordinated = profile_ownership.enabled()
+    grant = operational_auth.current_grant()
+    if coordinated and (not trusted_device_owner or grant is None):
+        return 409, {"ok": False, "code": "device_required", "error": "An authenticated buyer device is required."}
 
     label, email = str(account_label or "").strip(), str(email or "").strip().lower()
-    if not email:
+    if not email or (coordinated and (grant.actor != email or grant.owner != email)):
         return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
     if os.environ.get("ACL_MULTI_NODE", "").strip() == "1":
         return 409, {"ok": False, "code": "multi_node", "error": TAKE_MULTI_NODE}
@@ -3046,6 +3052,8 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
     try:
         existing = buyer_holds.get(profile)
         if existing is not None:
+            if coordinated:
+                return 409, {"ok": False, "code": "reconcile", "error": "Reconcile the existing profile hold first."}
             if not existing.damaged and existing.by_email == email:
                 return 200, {"ok": True, "held": True, "hold": existing.public(), "profile": profile_view}
             if existing.damaged:
@@ -3065,6 +3073,13 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
             waiting = int(status.get("waiting") or 0)
             text = TAKE_BUSY + (f" ({waiting} waiting)" if waiting else "")
             return 409, {"ok": False, "code": "busy", "error": text}
+        closing_epoch = None
+        if coordinated:
+            try:
+                operational_auth.verify_entry(entry, label)
+                closing_epoch = profile_ownership.begin_handoff(grant, trusted_device_owner)
+            except operational_auth.Denied as exc:
+                return exc.status, {"ok": False, "code": "ownership", "error": str(exc)}
         profile_name = _running_profile_name(pid)
         if profile_name:
             profile_view["name"] = profile_name
@@ -3106,7 +3121,14 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
                 _slots.release(jid)
                 _mark_taken(jid)
         buyer_holds.audit("take", hold=hold, role=str(role or ""), job_id=kept)
-        return 200, {"ok": True, "held": True, "hold": hold.public(), "profile": profile_view}
+        out = {"ok": True, "held": True, "hold": hold.public(), "profile": profile_view}
+        if coordinated:
+            try:
+                out["ownership_epoch"] = profile_ownership.confirm_server_close(grant, closing_epoch,
+                                                                                  trusted_device_owner)
+            except operational_auth.Denied as exc:
+                return exc.status, {"ok": False, "code": "reconcile", "error": str(exc)}
+        return 200, out
     finally:
         lease.release()
 
@@ -3117,7 +3139,11 @@ def return_hold(profile_key: str, *, email: str, role: str = "", any_holder: boo
     `any_holder` — the admin's return-any; otherwise only the buyer who took it (Q1) or role admin.
     """
     from src.fb_ads_rpa.profile_lease import profile_lock
-    from src.web import buyer_holds
+    from src.web import buyer_holds, profile_ownership
+
+    if profile_ownership.enabled():
+        return 409, {"ok": False, "code": "device_required",
+                     "error": "Return requires confirmed closure from the authenticated recipient device."}
 
     email = str(email or "").strip().lower()
     hold = buyer_holds.get(profile_key)
