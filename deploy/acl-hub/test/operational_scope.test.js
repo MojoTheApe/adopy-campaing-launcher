@@ -28,7 +28,7 @@ async function fixture() {
   await add(buyer, "buyer-account", "200");
   await add(other, "other-account", "300");
   await add(otherLead, "other-lead-account", "400");
-  const fetchScope = (key) => worker.fetch(new Request("https://hub.example.test/v1/operational-scope", { headers: { Authorization: `Bearer ${key}` } }), env);
+  const fetchScope = (key, etag) => worker.fetch(new Request("https://hub.example.test/v1/operational-scope", { headers: { Authorization: `Bearer ${key}`, ...(etag ? {"If-None-Match": etag} : {}) } }), env);
   const mutate = (key, body) => worker.fetch(new Request("https://hub.example.test/v1/operational-assignment", {
     method: "POST", headers: { Authorization: `Bearer ${key}` }, body: JSON.stringify(body),
   }), env);
@@ -116,4 +116,42 @@ test("membership revoke/restore invalidates the previous grant and invalid insta
   assert.notEqual(restored.assignment_ref, before.assignment_ref);
   await f.env.DB.prepare("UPDATE account_assignments SET multilogin_instance = 'unknown' WHERE account_name = 'buyer-account'").run();
   assert.equal((await (await f.fetchScope(f.keys[buyer])).json()).accounts[0].ready, false);
+});
+
+
+test("ACL-3373 revisioned scope conditional reads refresh authorization before response", async () => {
+  const f = await fixture();
+  const first = await f.fetchScope(f.keys[lead]);
+  const tag = first.headers.get("etag");
+  assert.ok(tag);
+  const repeat = await f.fetchScope(f.keys[lead], tag);
+  assert.equal(repeat.status, 304);
+  assert.equal(await repeat.text(), "");
+  assert.equal((await f.fetchScope(f.keys[other], tag)).status, 200);
+  await f.env.DB.prepare("UPDATE team_memberships SET removed_at='removed' WHERE team_id='alpha' AND user_email=?").bind(buyer).run();
+  const changed = await f.fetchScope(f.keys[lead], tag);
+  assert.equal(changed.status, 200);
+  assert.notEqual(changed.headers.get("etag"), tag);
+  assert.ok(!(await changed.json()).accounts.some(row => row.user_email === buyer));
+  await f.env.DB.prepare("UPDATE users SET disabled=1 WHERE email=?").bind(lead).run();
+  assert.equal((await f.fetchScope(f.keys[lead], tag)).status, 401);
+});
+
+test("ACL-3373 competing assignment changes and same receipt replay preserve single committed mutation", async () => {
+  const f = await fixture();
+  const first = (await (await f.fetchScope(f.keys[lead])).json()).accounts.find(row => row.user_email === buyer);
+  const body = {action: "transfer", assignment_ref: first.assignment_ref, target: lead, idempotency_key: "a".repeat(32)};
+  const replies = await Promise.all([f.mutate(f.keys[lead], body), f.mutate(f.keys[lead], body)]);
+  assert.deepEqual(replies.map(reply => reply.status), [200, 200]);
+  const result = await Promise.all(replies.map(reply => reply.json()));
+  assert.equal(result.filter(row => row.replayed).length, 1);
+  assert.equal(await f.env.DB.prepare("SELECT COUNT(*) AS n FROM assignment_log").first("n"), 1);
+  assert.equal(await f.env.DB.prepare("SELECT COUNT(*) AS n FROM operational_assignment_receipts").first("n"), 1);
+  assert.equal((await f.mutate(f.keys[lead], {...body, idempotency_key: "b".repeat(32)})).status, 409);
+  assert.equal((await f.mutate(f.keys[lead], {...body, action: "remove"})).status, 409);
+  assert.equal((await f.mutate(f.keys[otherLead], body)).status, 409);
+  assert.equal((await f.mutate(f.keys[lead], body)).status, 200);
+  await f.env.DB.prepare("UPDATE users SET role='buyer' WHERE email=?").bind(lead).run();
+  assert.equal((await f.mutate(f.keys[lead], body)).status, 403);
+  assert.equal(await f.env.DB.prepare("SELECT COUNT(*) AS n FROM assignment_log").first("n"), 1);
 });
