@@ -60,3 +60,18 @@ def test_frozen_runtime_data_is_outside_program_files(tmp_path, monkeypatch):
     assert paths.get_runtime_workspace() == tmp_path/'machine/workspace'
     monkeypatch.setattr(sys, 'frozen', False)
     assert paths.get_runtime_workspace() == paths.PROJECT_ROOT
+
+
+def test_desktop_health_retains_distinct_cached_version(monkeypatch):
+    import asyncio
+    import json
+    from config import paths
+    from src.web.app import health
+
+    monkeypatch.delenv("ACL_WEB_USER", raising=False)
+    monkeypatch.setattr(paths, "config_identity", lambda: "synthetic-desktop")
+    monkeypatch.setattr(acl_update, "_installed", {"tag": "desktop-test", "sha": "b" * 40})
+    response = asyncio.run(health())
+    assert json.loads(response.body) == {
+        "app": "ACL", "ok": True, "version": "desktop-test", "config": "synthetic-desktop",
+    }

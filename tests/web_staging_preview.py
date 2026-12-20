@@ -240,6 +240,9 @@ def main() -> None:
             import httpx
 
             async def smoke():
+                from src.web.app import health as child_health
+                child = await child_health()
+                assert child.status_code == 200 and json.loads(child.body)["version"] == identity["tag"]
                 transport = httpx.ASGITransport(app=app)
                 async with httpx.AsyncClient(transport=transport, base_url=f"http://127.0.0.1:{args.port}") as client:
                     health = await client.get("/health")
