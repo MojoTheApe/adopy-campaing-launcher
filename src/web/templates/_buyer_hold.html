@@ -69,7 +69,7 @@
   function panelHtml(st) {
     var p = st.profile || {};
     return '<div class="acl-bh-panel" role="group" aria-label="Taken to your PC">'
-      + '<div class="acl-bh-title">Open it in your own Multilogin. The server will not open it until you return it'
+      + '<div class="acl-bh-title">Reserved only. No automatic launch. Open it in your own Multilogin. The server will not open it until you return it'
       + (st.until ? ' (at the latest ' + esc(st.until) + ')' : '') + '.</div>'
       + copyRow('Account', p.account || st.account) + copyRow('Workspace', p.workspace)
       + copyRow('Profile name', p.name) + copyRow('Profile ID', p.profile_id) + copyRow('Folder ID', p.folder_id)
@@ -82,6 +82,10 @@
   function render(el, st) {
     var account = el.getAttribute('data-bh-account');
     el.setAttribute('data-bh-state', st && st.known ? (st.held ? 'held' : 'server') : 'unknown');
+    if (st && st.coordinated) {
+      el.textContent = 'Check the Account Feed for device status and verified return.';
+      return;
+    }
     if (!st || !st.known) { el.innerHTML = ''; return; }
     var job = el.getAttribute('data-bh-job') || '';
     var active = el.contains(document.activeElement) ? document.activeElement : null;
@@ -92,7 +96,7 @@
       ? (st.mine ? '<button type="button" class="acl-bh-btn" data-bh-act="return">Return to server</button>'
           + ' <button type="button" class="acl-bh-btn acl-bh-quiet" data-bh-act="details">'
           + (el.getAttribute('data-bh-open') === '1' ? 'Hide details' : 'Details') + '</button>' : '')
-      : '<button type="button" class="acl-bh-btn" data-bh-act="take">Open on my PC</button>';
+      : '<button type="button" class="acl-bh-btn" data-bh-act="take">Open on my PC (manual)</button>';
     el.innerHTML = '<span class="acl-bh-chip' + (st.held ? ' acl-bh-held' : '') + '">' + esc(chipText(st)) + '</span> '
       + button + '<small class="acl-bh-msg" role="status" aria-live="polite"></small>'
       + (st.held && st.mine && el.getAttribute('data-bh-open') === '1' ? panelHtml(st) : '');
@@ -127,11 +131,15 @@
       .then(function (r) { return r.ok ? r.json() : { accounts: {} }; })
       .then(function (data) {
         var got = (data && data.accounts) || {};
-        Object.keys(got).forEach(function (a) { states[a] = got[a]; });
+        list.forEach(function (a) { states[a] = got[a] || {known:false}; });
         paint();
         return states;
       })
-      .catch(function () { return states; });
+      .catch(function () {
+        list.forEach(function (a) { states[a] = {known:false}; });
+        paint();
+        return states;
+      });
   }
 
   function later() {
@@ -178,11 +186,11 @@
           return data;
         }
         if (btn) btn.disabled = false;
-        say(el, (data && data.error) || 'Something went wrong. Nothing was changed.', true);
+        say(el, (data && data.error) || 'Transfer unconfirmed. Refresh and check ownership before continuing.', true);
         return data;
       }, function () {
         if (btn) btn.disabled = false;
-        say(el, 'The server did not answer. Nothing was changed.', true);
+        say(el, 'Transfer unconfirmed. Refresh and check ownership before continuing.', true);
         return null;
       });
     });
