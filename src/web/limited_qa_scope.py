@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException
-from src.web import web_child, user_accounts, limited_qa
+from src.web import web_child, user_accounts, limited_qa, landing_workspace, operational_auth
 from src.analysis_agent import web_bi_mapping
 from src.keitaro import client as keitaro
 
@@ -17,6 +17,12 @@ def _rows() -> tuple[str, list[dict]]:
     key = user_accounts.load_key()
     if not email or not key or user_accounts._email_of(key) != email:
         raise ScopeDenied(403, "A verified Web session is required.")
+    try:
+        delegated = landing_workspace.delegated_rows()
+        if delegated is not None:
+            return delegated
+    except operational_auth.Denied as exc:
+        raise ScopeDenied(exc.status, str(exc)) from None
     try:
         url = user_accounts.hub_url() + "/v1/my-accounts"
         if not url.startswith("https://"):
@@ -62,6 +68,13 @@ def _authorize(account: str, email: str, rows: list[dict]) -> tuple[str, str, li
     row = matches[0]
     label, requester, code = _manager(email)
     binding = [email, account, str(row["ad_account_id"]), str(row["assigned_at"]), requester, str(code)]
+    try:
+        grant = landing_workspace.check_projection(row)
+    except operational_auth.Denied as exc:
+        raise ScopeDenied(403 if exc.status == 409 else exc.status, str(exc)) from None
+    if grant:
+        binding[0] = grant.actor
+        binding[4:4] = [grant.owner, grant.assignment]
     return label, requester, binding
 
 

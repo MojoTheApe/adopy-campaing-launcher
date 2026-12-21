@@ -33,6 +33,7 @@ ITEM_FIELDS = ("id", "title", "url", "domain", "path", "template", "language", "
 GROUP_FIELDS = ITEM_FIELDS + ("count", "configuration_id")
 
 _MESSAGES = {
+    "workspace_denied": "Check the selected buyer and prepare the assigned account in Builder.",
     "hub_session": "Sign in to ACM again or ask the administrator to check your access.",
     "hub_setup": "JCloudFront search is not enabled on ACM Hub yet.",
     "hub_unavailable": "ACM Hub could not reach the JCloudFront catalog. Try again later.",
@@ -337,6 +338,16 @@ def account_access(account: str) -> str | None:
 
     import httpx
 
+    from src.web import landing_workspace, operational_auth
+    try:
+        delegated = landing_workspace.delegated_rows()
+        if delegated is not None:
+            matches = [row for row in delegated[1] if row.get("account_name") == account]
+            if len(matches) != 1 or not landing_workspace.check_projection(matches[0]):
+                return "workspace_denied"
+            return None
+    except operational_auth.Denied as exc:
+        return "hub_unavailable" if exc.status == 503 else "workspace_denied"
     url = user_accounts.hub_url() + "/v1/my-accounts"
     if not url.startswith("https://"):
         return "hub_unavailable"

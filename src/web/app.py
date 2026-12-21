@@ -9137,7 +9137,7 @@ async def _jcloud_account_error(account):
         return None
     code = await asyncio.to_thread(jcloud.account_access, account)
     if code:
-        return JSONResponse(jcloud._error(code), status_code=403 if code == "hub_session" else 503)
+        return JSONResponse(jcloud._error(code), status_code=403 if code in ("hub_session", "workspace_denied") else 503)
     return None
 
 
