@@ -42,10 +42,11 @@ const targetSql = `SELECT u.email, u.role, u.name FROM users u, users actor
       AND member.team_role IN ('lead', 'member') AND member.removed_at IS NULL
       AND (member.team_role <> 'lead' OR u.role = 'team_lead')))) ORDER BY u.email`;
 
-export async function operationalScope(env, email) {
+export async function operationalScope(env, email, builder = false) {
   const [identity, roster, assignments, revision] = await env.DB.batch([
     env.DB.prepare("SELECT email, role, disabled FROM users WHERE email = ?").bind(email),
-    env.DB.prepare(targetSql).bind(email),
+    builder ? env.DB.prepare("SELECT email FROM users WHERE disabled=0 AND role IN ('admin','buyer','team_lead')")
+      : env.DB.prepare(targetSql).bind(email),
     env.DB.prepare("SELECT * FROM account_assignments WHERE removed_at IS NULL ORDER BY user_email, account_name"),
     env.DB.prepare("SELECT version FROM inventory_revision WHERE id = 1"),
   ]);
@@ -143,4 +144,30 @@ export async function handleOperationalAssignment(request, env) {
     return await assignmentReceipt(env, user.email, key, digest) || reply({ error: "assignment changed; reconcile again" }, 409);
   }
   return reply({ ok: true });
+}
+
+
+// ACL-3441. A named login alone cannot retrieve server-side Builder bindings.
+export async function handleBuilderScope(request, env) {
+  const key = env.WEB_ONBOARDING_PROOF_KEY;
+  if (env.WEB_BUILDER_ALL_ACCOUNTS !== "1" || typeof key !== "string" || key.length < 32)
+    return reply({error:"disabled"}, 403);
+  const user = await userFromRequest(request, env);
+  if (!user) return reply({error:"unauthorized"}, 401);
+  const at = request.headers.get("x-builder-time");
+  const sig = request.headers.get("x-builder-proof");
+  if (!/^\d{10}$/.test(at) || Math.abs(Date.now()/1000 - Number(at)) > 30 || !/^[a-f0-9]{64}$/.test(sig))
+    return reply({error:"forbidden"}, 403);
+  const bytes = new TextEncoder();
+  const verifier = await crypto.subtle.importKey("raw",bytes.encode(key),
+    {name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  const ok = await crypto.subtle.verify("HMAC",verifier,
+    Uint8Array.from(sig.match(/../g), h => parseInt(h,16)),bytes.encode("builder-v1:"+at+":"+user.email));
+  if (!ok) return reply({error:"forbidden"},403);
+  const scope = await operationalScope(env,user.email,true);
+  if (!scope) return reply({error:"forbidden"},403);
+  const fields = ["account_name","assignment_ref","assigned_at","ready","user_email","canonical_id",
+    "ad_account_id","profile_id","folder_id","multilogin_instance"];
+  return reply({actor:scope.actor,accounts:scope.accounts.filter(r => r.ready && r.assigned_at && r.account_name)
+    .map(row => Object.fromEntries(fields.map(k => [k,row[k]])))});
 }

@@ -229,7 +229,8 @@ def create_job(
         )
     require_graph_creation()
     if web_child.is_web_child():
-        operational_grant = operational_grant or operational_auth.account(account_label)
+        from src.web import builder_access
+        operational_grant = operational_grant or builder_access.account(account_label)
         operational_auth.revalidate(operational_grant, label=account_label)
     # Campaign-manager jobs always leave the verified draft open for a human.
     hand_off = True
@@ -2851,7 +2852,8 @@ def _start_job(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
     require_graph_creation()
-    operational_grant = operational_auth.account(account_label)
+    from src.web import builder_access
+    operational_grant = builder_access.account(account_label)
     hand_off = True
     _refuse_held_account(account_label)
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts

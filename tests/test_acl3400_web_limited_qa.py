@@ -368,3 +368,21 @@ def test_delegated_generate_http(web_context, monkeypatch, tmp_path):
     assert client.get("/api/keitaro/domains", params=dict(params, requester_id="1005")).status_code == 403
     assert client.get(f"{URL}/{rid}").status_code == 403
     assert len(adapter.seen) == 1
+
+
+def test_generate_keeps_exact_assignment_and_normalizes_only_payload(web_context):
+    client, adapter, rows, body, _ = web_context
+    name = "FacebookDoc777 - Test Fixture"
+    rows[0]["account_name"] = body["facebook_account"] = name
+    assert client.post(URL, json={**body, "facebook_account": "Doc777"}).status_code == 403
+    assert not adapter.seen
+    created = client.post(URL, json=body)
+    assert created.status_code in (200, 202), created.text
+    rid = created.json()["request_id"]
+    assert json.loads(adapter.seen[0].body)["facebook_account"] == "Doc777"
+    assert limited_qa.get_request(rid)["facebook_account"] == name
+    assert client.post(URL, json=body).json()["request_id"] == rid
+    assert len(adapter.seen) == 1
+    assert client.get(f"{URL}/{rid}").status_code == 200
+    rows.clear()
+    assert client.get(f"{URL}/{rid}").status_code == 403
