@@ -673,6 +673,15 @@ period totals, with spend grouped by currency. The dashboard still needs its BI
 connection to query these totals.
 
 
+### Web account onboarding
+
+Accounts in Web mode uses a [scoped Hub inventory](../../deploy/acl-web/approved-onboarding.md).
+A buyer searches approved rows for their own identity. A lead or admin can
+select an authorized buyer. Search previews the binding. Confirmation rechecks
+scope and records the assignment before fresh readback. A missing grant must
+be reviewed by a lead or admin. No browser profile is launched by this flow.
+Desktop keeps its existing connection panel.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP

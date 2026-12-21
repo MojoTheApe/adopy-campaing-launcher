@@ -6,7 +6,7 @@ import { makeUserKey } from "../src/users.js";
 
 const buyer = "buyer@example.test", other = "other@example.test", admin = "admin@example.test", lead = "lead@example.test";
 const grant = {user_email:buyer, account_name:"SyntheticDoc968", ad_account_id:"96801", country:"CL",
-  multilogin_instance:"B", workspace:"synthetic", folder_id:"folder", profile_id:"11111111-1111-1111-1111-111111111111"};
+  multilogin_instance:"B", workspace:"synthetic", folder_id:"folder", profile_id:crypto.randomUUID()};
 
 async function fixture(rows=[grant]) {
   const hub = "https://hub.example.test";

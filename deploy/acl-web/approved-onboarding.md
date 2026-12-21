@@ -20,7 +20,7 @@ Example with deliberately expired synthetic data (timestamps in milliseconds):
 {"environment":"isolated-test","hub":"https://hub.example.test","verified_ms":1,
  "rows":[{"user_email":"buyer@example.test","account_name":"Synthetic968",
  "country":"CL","ad_account_id":"96801","multilogin_instance":"B",
- "folder_id":"folder","profile_id":"11111111-1111-1111-1111-111111111111",
+ "folder_id":"folder","profile_id":"<approved canonical profile UUID>",
  "workspace":"synthetic"}]}
 ```
 
