@@ -1,5 +1,15 @@
 # Adopy Campaign Launcher — current system
 
+### ACL-3441 — Shared Web Builder
+
+Set `WEB_BUILDER_ALL_ACCOUNTS=1` on both isolated Web and Hub to opt in.
+Use the matching HTTPS `WEB_ONBOARDING_HUB` and paired server-side
+`WEB_ONBOARDING_PROOF_KEY` from ACL-3438. Disable the flag on both sides to roll back.
+Named active buyers, team leads and admins can select ready assignments in Builder.
+The picker returns names and revision references. The server rechecks identity,
+assignment and local binding on use. Reporting and transfers retain ordinary role checks.
+Generate preserves the full assigned name locally and normalizes the provider payload.
+
 ACL is a Windows desktop-installed application with a local web dashboard for
 campaign managers. It reads performance data, prepares campaigns and drives
 Multilogin's browser through controlled automation. It is not the shared Task

@@ -6606,6 +6606,19 @@ function dashRefreshUpdateCheck() {
       <section class="cbd-col cbd-col-edit" id="cbd-editor" aria-label="Campaign editor"></section>
     </div>
     <div class="cbd-foot" id="cbd-foot" hidden></div>
+    {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+    <dialog id="builder-account-dialog" aria-labelledby="builder-account-title"
+            style="padding:20px;border:1px solid currentColor;border-radius:12px;max-width:min(430px,90vw)">
+      <form method="dialog"><button style="float:right" aria-label="Close">×</button></form>
+      <h3 id="builder-account-title">Use an account in Builder</h3>
+      <p>All teams · Ownership and reporting access stay unchanged.</p>
+      <input type="search" placeholder="Find account" aria-label="Find account" style="width:100%">
+      <select size="8" aria-label="Assigned accounts" style="display:block;width:100%;margin:10px 0"></select>
+      <p role="status"></p>
+      <button type="button" data-use disabled>Use in Builder</button>
+    </dialog>
+    <script defer src="/static/builder_accounts.js"></script>
+    {% endif %}
   </aside>
 </div>
 
@@ -12784,6 +12797,10 @@ window.cbTree = (function () {
       var country = act === 'connect-picked' ? (picked && picked.value) : hit.dataset.country;
       if (!country) return;
       var chosenCountryName = act === 'connect-picked' ? countryName(country) : hit.dataset.countryName;
+      if (window.aclPickBuilderAccount) {
+        window.aclPickBuilderAccount(chosenCountryName || country);
+        return;
+      }
       if (openConnect === country) { openConnect = ''; releaseConnect(); forgetPick(); paint(); return; }
       openConnect = country;
       paint();
