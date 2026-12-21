@@ -6598,6 +6598,26 @@ async def web_onboarding(request: Request) -> JSONResponse:
         return response({"error": "Provider disconnected. Ask an admin to reconnect this workspace."}, 503)
     if not data.get("workspace") or provider.get("workspace") != data["workspace"]:
         return response({"error": "Wrong provider workspace. Ask an admin."}, 409)
+    if "challenge" in data:
+        if target == email or scope["actor"]["role"] != "admin":
+            return response({"error": "Admin approval required."}, 403)
+        from src.web.approved_provider import attest
+        try:
+            proof = await asyncio.to_thread(attest, data, body["action"], body.get("ref", ""),
+                                            _mlx_search_all, _mlx_extract_profiles)
+        except Exception:
+            return response({"error": "Cannot verify a unique profile and folder in the approved workspace."}, 409)
+        status, resolved = await asyncio.to_thread(call, {**body, "proof": proof})
+        if status != 200 or not isinstance(resolved, dict):
+            return response({"error": "Hub could not verify this binding. Search again."}, 409)
+        if body["action"] == "confirm":
+            if resolved.get("ok") is not True or not resolved.get("assignment_ref"):
+                return response({"error": "Assignment not confirmed."}, 409)
+            return response({"ok": True})
+        if (resolved.get("target") != target or resolved.get("instance") != body["instance"]
+                or resolved.get("workspace") != data["workspace"] or not resolved.get("ref")):
+            return response({"error": "Wrong Hub binding."}, 403)
+        data = resolved
     if body["action"] == "preview":
         return response({k: data.get(k) for k in ("target", "instance", "account_name", "country", "alias", "ref")})
     status, result = await asyncio.to_thread(call, body)

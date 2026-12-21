@@ -59,15 +59,22 @@ ad account, workspace, instance, Hub, environment and freshness rules still appl
 The registry must verify the ad account independently. A profile name does not
 prove ownership of a Meta account.
 
-Provision the corresponding Worker secret `WEB_MLX_READ_A` or `WEB_MLX_READ_B`
-from a dedicated read-only provider connection. Verify the connection belongs
-to the intended workspace and set the matching `WEB_MLX_WORKSPACE_A` or
-`WEB_MLX_WORKSPACE_B` to its configured Web workspace name. Never copy browser
-credentials. Leave unset to keep resolution unavailable. No changes to static
-grants are required.
+Include the verified workspace_id from the approved connection metadata.
+Do not rely on the display name alone. The acting administrator must already
+have that workspace connected in ACM Web. Desktop and Web keep their own
+settings. No Multilogin credentials are sent to Hub.
 
-An admin selects a buyer and searches the approved key or number. Only the
-approved full key goes to Multilogin. Preview and confirmation must resolve
-the same unique profile and accessible folder. No assignment is written on
-preview. Refresh Home after confirmation. Remove dynamic rows to disable
+For the isolated pilot provision a dedicated random WEB_ONBOARDING_PROOF_KEY
+of at least 32 bytes in the Web server and its paired Worker only. Generate
+a different value for each environment, store it as a secret and rotate both
+ends together. Do not reuse provider credentials, user keys or Access settings.
+Leave the feature unconfigured when the server cannot be trusted to attest
+the provider response. Never put the proof key in the registry or browser.
+
+An admin selects a buyer and searches the approved key or number. Hub checks
+the roster and a fresh grant before returning an exact lookup challenge to
+the backend. ACM uses the existing slot for a read-only search and validates
+the folder. Hub checks a short-lived HMAC over the exact challenge, action,
+reference, profile and folder. Confirmation repeats the lookup. The browser
+sees only a preview and an opaque reference. Remove dynamic rows to disable
 new resolutions. Existing assignments remain subject to normal Hub controls.

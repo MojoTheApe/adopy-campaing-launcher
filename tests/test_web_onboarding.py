@@ -86,3 +86,63 @@ def test_delegation_does_not_project_into_manager_workspace(request_onboarding, 
     preview = send(target=target).json()
     assert send(target=target, action="confirm", ref=preview["ref"]).json() == {"ok": True}
     assert calls == ["preview", "provider", "check", "provider", "confirm"]
+
+
+@pytest.mark.parametrize("slot", ["A", "B"])
+def test_admin_resolves_connected_slot_without_disclosing_ids(request_onboarding, monkeypatch, slot):
+    import json
+    import uuid
+    from src.web import approved_provider as ap
+    send, state, calls = request_onboarding
+    state["role"] = "admin"
+    target = "other@example.test"
+    monkeypatch.setenv("WEB_ONBOARDING_PROOF_KEY", uuid.uuid4().hex)
+    monkeypatch.setenv("MULTILOGIN_AUTOMATION_TOKEN_" + slot, "synthetic")
+    monkeypatch.setattr(ap.mlx_slots, "claim_workspace", lambda s: "ws-" + s)
+    monkeypatch.setattr(ap.mlx_slots, "trusted_name", lambda s: "synthetic")
+    monkeypatch.setattr(ap.mlx_slots, "duplicate", lambda: None)
+    profile = {"name": "SyntheticDoc968 - Test", "profile_id": str(uuid.uuid4()), "folder_id": "folder"}
+    profiles = [profile]
+    folders = [{"folderID": "folder"}]
+    workspace = "ws-" + slot
+
+    def post(url, **kwargs):
+        assert url == "https://api.multilogin.com/profile/search"
+        assert kwargs["json"]["search_text"] == "SyntheticDoc968" and not kwargs["allow_redirects"]
+        calls.append("search")
+        return httpx.Response(200, json={"data": {"profiles": profiles}})
+
+    def get(url, **kwargs):
+        assert url == "https://api.multilogin.com/workspace/folders" and not kwargs["allow_redirects"]
+        return httpx.Response(200, json={"data": folders})
+
+    def hub(http, method, path, key, body):
+        base = dict(workspace="synthetic", instance=slot, target=target)
+        if "proof" not in body:
+            return 200, dict(base, challenge="approved", key="SyntheticDoc968", workspace_id=workspace)
+        message = json.loads(body["proof"]["message"])
+        assert message["profile_id"] == profile["profile_id"] and message["workspace_id"] == workspace
+        assert message["action"] == body["action"]
+        if body["action"] == "confirm":
+            return 200, {"ok": True, "assignment_ref": "receipt"}
+        return 200, dict(base, account_name=profile["name"], ref="a"*64, country="CL")
+
+    monkeypatch.setattr(auth.my_buyers, "_call", hub)
+    monkeypatch.setattr(ap.requests, "post", post)
+    monkeypatch.setattr(ap.requests, "get", get)
+    preview = send(target=target, instance=slot)
+    assert preview.json()["account_name"] == profile["name"]
+    assert profile["profile_id"] not in preview.text and "proof" not in preview.text
+    assert send(target=target, instance=slot, action="confirm", ref="a"*64).json() == {"ok": True}
+    assert calls.count("search") == 2
+    assert send(target=target, instance=slot, proof={}).status_code == 400
+    profiles.append(profile)
+    assert send(target=target, instance=slot).status_code == 409
+    profiles.pop()
+    folders.clear()
+    assert send(target=target, instance=slot).status_code == 409
+    workspace = "other"
+    assert send(target=target, instance=slot).status_code == 409
+    assert calls.count("search") == 4
+    state["role"] = "team_lead"
+    assert send(target=target, instance=slot).status_code == 403

@@ -40,7 +40,7 @@ export async function onboarding(request, env) {
   if (!body || typeof body.query !== "string" || !/^[A-Za-z0-9_-]{2,100}$/.test(body.query)
       || !["A","B"].includes(body.instance) || typeof body.environment !== "string"
       || !["preview","check","confirm"].includes(body.action)
-      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref"].includes(k))
+      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref","proof"].includes(k))
       || (body.action !== "preview" && (typeof body.ref !== "string" || !/^[a-f0-9]{64}$/.test(body.ref))))
     return fail("Invalid onboarding request.", 400);
   const scope = await operationalScope(env, user.email);
@@ -58,7 +58,8 @@ export async function onboarding(request, env) {
     return fail("Inventory is stale. Ask an admin to refresh it.");
   const dynamic = r => r?.resolve === "multilogin";
   const allowed = r => dynamic(r)
-    ? !("profile_id" in r || "folder_id" in r) && /^[A-Za-z0-9_-]{2,100}$/.test(r.account_name)
+    ? typeof r.workspace_id === "string" && /^[a-z0-9_-]{1,128}$/.test(r.workspace_id)
+      && !("profile_id" in r || "folder_id" in r) && /^[A-Za-z0-9_-]{2,100}$/.test(r.account_name)
       && typeof r.ad_account_id === "string" && canonicalId(r.ad_account_id) === r.ad_account_id
       && typeof r.account_name === "string" && typeof r.workspace === "string" && !!r.workspace.trim()
       && typeof r.user_email === "string" && !!r.user_email && ["A","B"].includes(r.multilogin_instance)
@@ -75,9 +76,14 @@ export async function onboarding(request, env) {
   const selected = matches[0];
   let g = selected;
   if (dynamic(selected)) {
-    try { g = await resolveApproved(env, selected); }
-    catch { return fail("Cannot verify a unique provider profile and folder. Check the approved connection.", 503); }
-    if (!g) return missing();
+    const challenge = await sha256hex(JSON.stringify(["mlx-v1",user.email,inv.hub,inv.environment,
+      inv.verified_ms,selected,body.query]));
+    if (!body.proof && body.action !== "confirm")
+      return reply({challenge,target,instance:body.instance,workspace:selected.workspace,
+        workspace_id:selected.workspace_id,key:selected.account_name});
+    try { g = await resolveApproved(env,selected,body,challenge); }
+    catch { g = null; }
+    if (!g) return fail("Provider verification required.",403);
     if (!valid(g) || nameKey(g.account_name) !== nameKey(selected.account_name))
       return fail("Invalid provider binding.");
     if (Date.now() - inv.verified_ms >= 3600000) return fail("Inventory is stale.");
