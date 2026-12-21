@@ -55,3 +55,49 @@ def test_ambiguous_account(workspace):
     assert client.account_access("Fixture") == "workspace_denied"
     with pytest.raises(qa.ScopeDenied):
         qa.authorize("Fixture")
+
+
+def test_stale_projection(workspace, monkeypatch):
+    def stale(*args):
+        raise ws.auth.Denied(409, "projection mismatch")
+    monkeypatch.setattr(ws.auth, "_assert_projection", stale)
+    assert client.account_access("Fixture") == "workspace_denied"
+    with pytest.raises(qa.ScopeDenied):
+        qa.authorize("Fixture")
+
+
+@pytest.mark.parametrize("change", ["workspace", "revision", "role"])
+def test_search_result_fenced(workspace, monkeypatch, change):
+    import asyncio
+    from src.web import app
+
+    async def form():
+        return {"account_label": "Fixture"}
+
+    def search(*args, **kwargs):
+        if change == "workspace":
+            ws.buyer._path().write_text("Unknown", encoding="utf-8")
+        elif change == "revision":
+            workspace["accounts"][0]["assignment_ref"] = "d"*64
+        else:
+            workspace["actor"]["role"] = "buyer"
+        return {"sensitive": True}
+
+    monkeypatch.setattr(client, "search", search)
+    response = asyncio.run(app.api_jcloud_landings_search(SimpleNamespace(form=form)))
+    assert response.status_code == 403 and b"sensitive" not in response.body
+
+
+def test_manager_and_link(workspace, monkeypatch):
+    assert qa.manager_scope()[-1] == "123"
+    data = dict(account="Fixture", requester_id="123")
+    binding = qa.validate_link(data)
+    with pytest.raises(qa.ScopeDenied):
+        qa.validate_link(dict(data, requester_id="456"))
+    workspace["accounts"][0]["assignment_ref"] = "e"*64
+    with pytest.raises(qa.ScopeDenied):
+        qa.validate_link(data, binding)
+    monkeypatch.setattr(ws.web_bi_mapping, "load", lambda: None)
+    with pytest.raises(qa.ScopeDenied) as exc:
+        qa.manager_scope()
+    assert exc.value.status_code == 503

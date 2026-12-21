@@ -327,6 +327,11 @@ def _hub_key() -> str:
 
 
 def account_access(account: str) -> str | None:
+    result = account_snapshot(account)
+    return result if isinstance(result, str) else None
+
+
+def account_snapshot(account: str):
     """Resolve Web scope from a fresh named-user Hub response, never the local map."""
     from src.web import web_child, user_accounts
 
@@ -343,9 +348,9 @@ def account_access(account: str) -> str | None:
         delegated = landing_workspace.delegated_rows()
         if delegated is not None:
             matches = [row for row in delegated[1] if row.get("account_name") == account]
-            if len(matches) != 1 or not landing_workspace.check_projection(matches[0]):
+            if len(matches) != 1:
                 return "workspace_denied"
-            return None
+            return landing_workspace.check_projection(matches[0]) or "workspace_denied"
     except operational_auth.Denied as exc:
         return "hub_unavailable" if exc.status == 503 else "workspace_denied"
     url = user_accounts.hub_url() + "/v1/my-accounts"

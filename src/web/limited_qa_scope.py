@@ -1,4 +1,4 @@
-"""Conservative named self-only Web Limited QA authorization (ACL-3400)."""
+"""Named self-service and explicit Admin workspace authorization for Web Limited QA."""
 from __future__ import annotations
 
 from fastapi import HTTPException

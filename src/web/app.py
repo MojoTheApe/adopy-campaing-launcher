@@ -2386,6 +2386,8 @@ async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse
             if requester_id != grant[2]:
                 raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
             domains = await _in_pool(_KT_POOL, _keitaro.list_tracking_domains, grant[2])
+            if await _in_pool(_KT_POOL, _lqa_scope.manager_scope) != grant:
+                raise _lqa_scope.ScopeDenied(403, "The selected workspace changed.")
         elif all == "1":
             domains = await _in_pool(_KT_POOL, functools.partial(_keitaro.list_tracking_domains, scope="all"),
                                      requester_id)
@@ -9130,15 +9132,17 @@ async def api_account_pixels(request: Request) -> Response:
     return JSONResponse(await _opauth.execute(grant, read_pixels, account, label=account, force=True))
 
 
-async def _jcloud_account_error(account):
+async def _landing_access(account, expected=None):
+    """Retain the original delegation across slow lookups and local writes."""
     from src.jcloud import client as jcloud
-    from src.web import web_child
-    if not web_child.is_web_child():
-        return None
-    code = await asyncio.to_thread(jcloud.account_access, account)
-    if code:
-        return JSONResponse(jcloud._error(code), status_code=403 if code in ("hub_session", "workspace_denied") else 503)
-    return None
+
+    snapshot = await asyncio.to_thread(jcloud.account_snapshot, account)
+    if isinstance(snapshot, str):
+        status = 403 if snapshot in ("hub_session", "workspace_denied") else 503
+        return None, JSONResponse(jcloud._error(snapshot), status_code=status)
+    if expected is not None and expected != snapshot:
+        return None, JSONResponse(jcloud._error("workspace_denied"), status_code=403)
+    return snapshot, None
 
 
 @app.post("/api/jcloud/landings/search")
@@ -9150,7 +9154,8 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    snapshot, refused = await _landing_access(account)
     if refused is not None:
         return refused
     try:
@@ -9165,6 +9170,10 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
         jcloud.search, str(form.get("query") or ""), page=page,
         snapshot_id=str(form.get("snapshot_id") or "") or None,
         mode=str(form.get("mode") or "") or None, stock_id=stock_id)
+    if snapshot is not None:
+        _, refused = await _landing_access(account, snapshot)
+        if refused is not None:
+            return refused
     return JSONResponse(result)
 
 
@@ -9174,10 +9183,16 @@ async def api_jcloud_stocks_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    snapshot, refused = await _landing_access(account)
     if refused is not None:
         return refused
-    return JSONResponse(await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or "")))
+    result = await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or ""))
+    if snapshot is not None:
+        _, refused = await _landing_access(account, snapshot)
+        if refused is not None:
+            return refused
+    return JSONResponse(result)
 
 
 @app.post("/api/account-domain")
@@ -9186,12 +9201,19 @@ async def api_account_domain(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    snapshot, refused = await _landing_access(account)
     if refused is not None:
         return refused
-    account = str(form.get("account_label") or "").strip()
     if account:
-        await _opauth.require_account(account)
+        grant = await _opauth.require_account(account)
+        if snapshot is not None:
+            _, refused = await _landing_access(account, snapshot)
+            if refused is not None:
+                return refused
+            if grant != snapshot:
+                from src.jcloud import client as jcloud
+                return JSONResponse(jcloud._error("workspace_denied"), status_code=403)
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
     return JSONResponse(await asyncio.to_thread(store.set_domain, account, form.get("domain")))
@@ -9203,12 +9225,19 @@ async def api_account_landings(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    snapshot, refused = await _landing_access(account)
     if refused is not None:
         return refused
-    account = str(form.get("account_label") or "").strip()
     if account:
-        await _opauth.require_account(account)
+        grant = await _opauth.require_account(account)
+        if snapshot is not None:
+            _, refused = await _landing_access(account, snapshot)
+            if refused is not None:
+                return refused
+            if grant != snapshot:
+                from src.jcloud import client as jcloud
+                return JSONResponse(jcloud._error("workspace_denied"), status_code=403)
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
     op = str(form.get("op") or "get")
@@ -9224,6 +9253,10 @@ async def api_account_landings(request: Request) -> JSONResponse:
         result = await asyncio.to_thread(store.set_percent, account, form.get("id"), form.get("percent"))
     else:
         result = {"ok": True, "landings": await asyncio.to_thread(store.get_landings, account)}
+    if snapshot is not None:
+        _, refused = await _landing_access(account, snapshot)
+        if refused is not None:
+            return refused
     return JSONResponse(result)
 
 

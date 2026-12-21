@@ -32,9 +32,9 @@ def delegated_rows():
         raise auth.Denied(503, "Secure Hub access is required.")
     scope = auth.scope()
     users = scope.get("users")
+    matches = [u for u in users if isinstance(u, dict) and u.get("email") == owner] if isinstance(users, list) else []
     if (scope["actor"].get("role") != "admin" or scope["actor"].get("email") != actor
-            or not isinstance(users, list) or len([u for u in users if isinstance(u, dict)
-                and u.get("email") == owner and u.get("role") == "buyer"]) != 1):
+            or len(matches) != 1 or matches[0].get("role") != "buyer"):
         raise auth.Denied(403, "This buyer is outside your authorized workspace.")
     rows = []
     for row in scope["accounts"]:
