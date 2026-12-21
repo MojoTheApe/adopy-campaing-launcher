@@ -1,0 +1,51 @@
+# ACL-3432 · Approved account onboarding
+
+The Web Accounts panel searches an operator-approved Hub inventory. Desktop keeps
+its own Accounts view. No profile launch or ad operation is part of this flow.
+An absent grant does not imply the profile exists. Ask a lead or administrator
+to review ownership, country, the canonical ad account and provider binding.
+
+## Isolated pilot configuration
+
+This feature is disabled without an explicit environment and Hub pin. Use a
+separate test Hub and database. Set WEB_ONBOARDING_HUB on the Web server
+(shared environment) to the same explicit origin as ACL_HUB_URL and HUB_URL
+on the Worker. Set WEB_ONBOARDING_ENV on both to the same environment identifier.
+Keep the approved inventory in a protected Worker binding WEB_APPROVED_INVENTORY
+as a JSON string. Do not put provider credentials in the inventory.
+
+Example with deliberately expired synthetic data (timestamps in milliseconds):
+
+```json
+{"environment":"isolated-test","hub":"https://hub.example.test","verified_ms":1,
+ "rows":[{"user_email":"buyer@example.test","account_name":"Synthetic968",
+ "country":"CL","ad_account_id":"96801","multilogin_instance":"B",
+ "folder_id":"folder","profile_id":"11111111-1111-1111-1111-111111111111",
+ "workspace":"synthetic"}]}
+```
+
+The trusted inventory publisher must independently verify the exact provider
+profile, folder, instance, workspace, ad ID and intended recipient before issuing
+a fresh snapshot. Use the configured server workspace identifier. The Hub
+requires a snapshot less than one hour old. Refresh only after revalidation.
+This change does not implement an inventory publisher or import a spreadsheet.
+Removing a grant prevents further onboarding after the new configuration takes
+effect. It does not revoke an existing assignment.
+
+Buyers can connect only their own approved rows. In Accounts an admin or
+lead may select an in-scope buyer under Assign to. Search alone is read-only.
+Confirmation writes the assignment to the recipient, never the manager's map. Search within the
+correct workspace, review the name, recipient and country, then confirm. The
+Web server checks provider connectivity and workspace before submitting. The
+Hub authorizes from its inventory, roster and current revision. A retry needs
+the same actor and approval. Assignment, receipt and audit commit together.
+The Hub rereads current scope and the server verifies the projection before
+returning success. On an uncertain response, refresh Home and check the existing
+assignment. Resolve conflicts through review, never by implicit transfer.
+
+## Synthetic checks
+
+Run the Hub Node suite, tests/test_web_onboarding.py, the existing ACL-3369
+and ACL-3183 suites and tests/web_onboarding_browser.py using an isolated
+browser cache. The browser test routes all requests to synthetic fixtures.
+Do not use real user grants for these checks.
