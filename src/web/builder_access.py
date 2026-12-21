@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import time
 
-import httpx
 from fastapi import HTTPException
 
 from src.web import operational_auth as auth, user_accounts, web_child
@@ -36,6 +35,10 @@ def _catalog():
         raise auth.Denied(403, "Shared Builder access is unavailable.")
     actor, key = auth._named_key()
     url, headers = proof_headers(actor, "builder-v1")
+    try:
+        import httpx
+    except ImportError:
+        raise auth.Denied(503, "Builder transport is unavailable on this server.") from None
     try:
         response = httpx.get(url + "/v1/builder-scope", timeout=12, follow_redirects=False, headers={
             "Authorization": "Bearer " + key, **headers})

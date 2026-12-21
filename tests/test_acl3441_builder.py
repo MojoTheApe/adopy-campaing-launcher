@@ -53,6 +53,10 @@ def test_shared_builder(scoped, monkeypatch, role):
     assert client_call("POST", "/connection/prepare", json={"account": ACCOUNT}).status_code == 403
     data["accounts"].clear()
     assert not shared.picker()
+    import sys
+    monkeypatch.setitem(sys.modules, "httpx", None)
+    with pytest.raises(auth.Denied, match="transport is unavailable"):
+        shared.options()
     monkeypatch.delenv("WEB_BUILDER_ALL_ACCOUNTS")
     with pytest.raises(auth.Denied):
         shared.options()
