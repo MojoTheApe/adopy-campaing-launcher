@@ -1,8 +1,8 @@
-"""Conservative named self-only Web Limited QA authorization (ACL-3400)."""
+"""Named self-service and explicit Admin workspace authorization for Web Limited QA."""
 from __future__ import annotations
 
 from fastapi import HTTPException
-from src.web import web_child, user_accounts, limited_qa
+from src.web import web_child, user_accounts, limited_qa, landing_workspace, operational_auth
 from src.analysis_agent import web_bi_mapping
 from src.keitaro import client as keitaro
 
@@ -17,6 +17,12 @@ def _rows() -> tuple[str, list[dict]]:
     key = user_accounts.load_key()
     if not email or not key or user_accounts._email_of(key) != email:
         raise ScopeDenied(403, "A verified Web session is required.")
+    try:
+        delegated = landing_workspace.delegated_rows()
+        if delegated is not None:
+            return delegated
+    except operational_auth.Denied as exc:
+        raise ScopeDenied(exc.status, str(exc)) from None
     try:
         url = user_accounts.hub_url() + "/v1/my-accounts"
         if not url.startswith("https://"):
@@ -48,10 +54,22 @@ def _manager(email: str) -> tuple[str, str, str]:
     return label, requester, str(code)
 
 
-def manager_scope() -> tuple[str, str, str] | None:
+def check_revision(binding, revision):
+    # The opaque reference is only a freshness check, never authority.
+    current = binding[5] if binding and len(binding) == 8 else ""
+    if current != revision:
+        raise ScopeDenied(403, "Workspace assignment changed. Refresh Builder.")
+
+
+def manager_scope(account: str = "", revision: str = "") -> tuple[str, str, str] | None:
     if not web_child.is_web_child():
         return None
-    email, _ = _rows()
+    email, rows = _rows()
+    if email != web_child.web_user():
+        label, requester, binding = _authorize(account, email, rows)
+        check_revision(binding, revision)
+        return label, requester, binding[-1]
+    check_revision(None, revision)
     return _manager(email)
 
 
@@ -62,6 +80,13 @@ def _authorize(account: str, email: str, rows: list[dict]) -> tuple[str, str, li
     row = matches[0]
     label, requester, code = _manager(email)
     binding = [email, account, str(row["ad_account_id"]), str(row["assigned_at"]), requester, str(code)]
+    try:
+        grant = landing_workspace.check_projection(row)
+    except operational_auth.Denied as exc:
+        raise ScopeDenied(403 if exc.status == 409 else exc.status, str(exc)) from None
+    if grant:
+        binding[0] = grant.actor
+        binding[4:4] = [grant.owner, grant.assignment]
     return label, requester, binding
 
 

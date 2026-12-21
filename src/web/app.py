@@ -1356,7 +1356,14 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
         if "ad_account_id" in missing and excel_act_id:
             prefill["ad_account_id"] = excel_act_id
 
-        domain, domain_source = _account_domain_source(label, info, targets)
+        grant = allowed[_opauth.account_key(label)] if allowed is not None else None
+        revision = grant.assignment if grant and grant.owner != grant.actor else ""
+        if revision:
+            from src.web import account_landings
+            domain = account_landings.get_domain("web:" + revision)
+            domain_source = "saved" if domain else ""
+        else:
+            domain, domain_source = _account_domain_source(label, info, targets)
         # ACL-3225: the map row's own link per country ({country_key: url}); the template picks its block's one.
         links = dict(getattr(entry, "tracking_links", None) or {}) if entry else {}
         links_status = {key: classify_link(url) for key, url in links.items()}
@@ -1366,6 +1373,7 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
         if link_status != "tracking" and "tracking" in links_status.values():
             link_status = "tracking"
         result[label] = {
+            "workspace_revision": revision,
             "link": link,
             "link_status": link_status,
             "account_link_status": account_link_status,  # the legacy link's own status (a block falls back to it)
@@ -2153,8 +2161,8 @@ async def limited_qa_page(request: Request) -> HTMLResponse:
 
 
 @app.get("/api/limited-qa/managers")
-async def limited_qa_managers() -> JSONResponse:
-    grant = await _in_lqa_pool(_lqa_scope.manager_scope)
+async def limited_qa_managers(account: str = "", revision: str = "") -> JSONResponse:
+    grant = await _in_lqa_pool(_lqa_scope.manager_scope, account, revision)
     if grant is None:
         return JSONResponse({"error": "This manager list is for named Web sessions."}, status_code=403)
     label = grant[0]
@@ -2223,6 +2231,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         grant = await _in_lqa_pool(_lqa_scope.authorize, str(raw.get("facebook_account") or "")) if isinstance(raw, dict) else None
         try:
             if grant is not None:
+                _lqa_scope.check_revision(grant[2], raw.pop("workspace_revision", ""))
                 if str(raw.get("requester_id") or "") not in (grant[0], grant[1]):
                     raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
                 raw = {**raw, "requester_id": grant[0]}
@@ -2376,16 +2385,18 @@ def _keitaro_error(exc: Exception) -> JSONResponse:
 
 
 @app.get("/api/keitaro/domains")
-async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse:  # noqa: A002 — the query name
+async def keitaro_domains(requester_id: str = "", all: str = "", account: str = "", revision: str = "") -> JSONResponse:  # noqa: A002 — the query name
     """ACL-3045: active tracking domains of the manager's Keitaro group.
 
     ACL-3111 [Q8-A]: ``all=1`` lists every active non-admin domain, the manager's team first."""
     try:
         # ACL-3177 (R2): gated only by Keitaro's own config (NotConfigured -> 503 naming Keitaro)
-        if (grant := await _in_pool(_KT_POOL, _lqa_scope.manager_scope)) is not None:
+        if (grant := await _in_pool(_KT_POOL, _lqa_scope.manager_scope, account, revision)) is not None:
             if requester_id != grant[2]:
                 raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
             domains = await _in_pool(_KT_POOL, _keitaro.list_tracking_domains, grant[2])
+            if await _in_pool(_KT_POOL, _lqa_scope.manager_scope, account, revision) != grant:
+                raise _lqa_scope.ScopeDenied(403, "The selected workspace changed.")
         elif all == "1":
             domains = await _in_pool(_KT_POOL, functools.partial(_keitaro.list_tracking_domains, scope="all"),
                                      requester_id)
@@ -2397,13 +2408,13 @@ async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse
 
 
 @app.get("/api/keitaro/managers")
-def keitaro_managers(requester_id: str = "") -> JSONResponse:
+def keitaro_managers(requester_id: str = "", account: str = "", revision: str = "") -> JSONResponse:
     """ACL-3111: the Keitaro managers, Logged as and the record's requester as codes.
 
     Local only (R2): no Keitaro call, no key, no Limited_QA config."""
     from src.web.buyer import get_selected_cm
 
-    grant = _lqa_scope.manager_scope()
+    grant = _lqa_scope.manager_scope(account, revision)
     if grant is not None:
         label, _, code = grant
         return JSONResponse({"managers": [{**row, "name": label} for row in _keitaro.managers() if row["id"] == code],
@@ -2480,7 +2491,9 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
 
 def _keitaro_link_and_record(data: dict) -> dict:
     """ACL-3177: one link core for typed URLs and a Generate record's landings."""
+    revision = data.pop("workspace_revision", "")
     binding = _lqa_scope.validate_link(data)
+    _lqa_scope.check_revision(binding, revision)
     if binding is not None:
         _lqa_scope.validate_domain(data, binding)
         created = _keitaro_links.create_link(data, web_binding=binding)
@@ -9195,15 +9208,17 @@ async def api_account_pixels(request: Request) -> Response:
     return JSONResponse(await _opauth.execute(grant, read_pixels, account, label=account, force=True))
 
 
-async def _jcloud_account_error(account):
+async def _landing_access(account, revision, expected=None):
+    """Retain the original delegation across slow lookups and local writes."""
     from src.jcloud import client as jcloud
-    from src.web import web_child
-    if not web_child.is_web_child():
-        return None
-    code = await asyncio.to_thread(jcloud.account_access, account)
-    if code:
-        return JSONResponse(jcloud._error(code), status_code=403 if code == "hub_session" else 503)
-    return None
+
+    snapshot = await asyncio.to_thread(jcloud.account_snapshot, account)
+    if isinstance(snapshot, str):
+        status = 403 if snapshot in ("hub_session", "workspace_denied") else 503
+        return None, JSONResponse(jcloud._error(snapshot), status_code=status)
+    if (snapshot.assignment if snapshot else "") != revision or (expected is not None and expected != snapshot):
+        return None, JSONResponse(jcloud._error("workspace_denied"), status_code=403)
+    return snapshot, None
 
 
 @app.post("/api/jcloud/landings/search")
@@ -9215,7 +9230,9 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
     if refused is not None:
         return refused
     try:
@@ -9230,6 +9247,10 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
         jcloud.search, str(form.get("query") or ""), page=page,
         snapshot_id=str(form.get("snapshot_id") or "") or None,
         mode=str(form.get("mode") or "") or None, stock_id=stock_id)
+    if snapshot is not None:
+        _, refused = await _landing_access(account, revision, snapshot)
+        if refused is not None:
+            return refused
     return JSONResponse(result)
 
 
@@ -9239,10 +9260,17 @@ async def api_jcloud_stocks_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
     if refused is not None:
         return refused
-    return JSONResponse(await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or "")))
+    result = await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or ""))
+    if snapshot is not None:
+        _, refused = await _landing_access(account, revision, snapshot)
+        if refused is not None:
+            return refused
+    return JSONResponse(result)
 
 
 @app.post("/api/account-domain")
@@ -9251,15 +9279,24 @@ async def api_account_domain(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
     if refused is not None:
         return refused
-    account = str(form.get("account_label") or "").strip()
     if account:
-        await _opauth.require_account(account)
+        grant = await _opauth.require_account(account)
+        if snapshot is not None:
+            _, refused = await _landing_access(account, revision, snapshot)
+            if refused is not None:
+                return refused
+            if grant != snapshot:
+                from src.jcloud import client as jcloud
+                return JSONResponse(jcloud._error("workspace_denied"), status_code=403)
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
-    return JSONResponse(await asyncio.to_thread(store.set_domain, account, form.get("domain")))
+    key = "web:" + snapshot.assignment if snapshot else account
+    return JSONResponse(await asyncio.to_thread(store.set_domain, key, form.get("domain")))
 
 
 @app.post("/api/account-landings")
@@ -9268,27 +9305,40 @@ async def api_account_landings(request: Request) -> JSONResponse:
     from src.web import account_landings as store
 
     form = await request.form()
-    refused = await _jcloud_account_error(str(form.get("account_label") or "").strip())
+    account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
     if refused is not None:
         return refused
-    account = str(form.get("account_label") or "").strip()
     if account:
-        await _opauth.require_account(account)
+        grant = await _opauth.require_account(account)
+        if snapshot is not None:
+            _, refused = await _landing_access(account, revision, snapshot)
+            if refused is not None:
+                return refused
+            if grant != snapshot:
+                from src.jcloud import client as jcloud
+                return JSONResponse(jcloud._error("workspace_denied"), status_code=403)
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
+    key = "web:" + snapshot.assignment if snapshot else account
     op = str(form.get("op") or "get")
     if op == "add":
         try:
             landing = json.loads(str(form.get("landing") or ""))
         except ValueError:
             landing = None
-        result = await asyncio.to_thread(store.add_landing, account, landing)
+        result = await asyncio.to_thread(store.add_landing, key, landing)
     elif op == "remove":
-        result = await asyncio.to_thread(store.remove_landing, account, form.get("id"))
+        result = await asyncio.to_thread(store.remove_landing, key, form.get("id"))
     elif op == "percent":
-        result = await asyncio.to_thread(store.set_percent, account, form.get("id"), form.get("percent"))
+        result = await asyncio.to_thread(store.set_percent, key, form.get("id"), form.get("percent"))
     else:
-        result = {"ok": True, "landings": await asyncio.to_thread(store.get_landings, account)}
+        result = {"ok": True, "landings": await asyncio.to_thread(store.get_landings, key)}
+    if snapshot is not None:
+        _, refused = await _landing_access(account, revision, snapshot)
+        if refused is not None:
+            return refused
     return JSONResponse(result)
 
 

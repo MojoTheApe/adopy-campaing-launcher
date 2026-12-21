@@ -333,3 +333,38 @@ print("RESULT " + json.dumps({"middleware": [m.cls.__name__ for m in app.user_mi
         "missing_gateway": 403, "foreign_user": 403, "history": 503, "generate": 503,
         "detail": 404, "retry": 404, "legacy_tracking": 403, "legacy_landing": 403,
     }
+
+
+def test_delegated_generate_http(web_context, monkeypatch, tmp_path):
+    from src.web import buyer, operational_auth as auth
+    client, adapter, _, body, shared = web_context
+    owner = "selected@example.org"
+    mapping = shared.parent / "web_bi_mapping.json"
+    mapping.write_text(mapping.read_text().replace(EMAIL, owner))
+    selected = tmp_path / "selected_cm.txt"
+    selected.write_text(MANAGER, encoding="utf-8")
+    monkeypatch.setattr(buyer, "_path", lambda: selected)
+    client.headers["x-acl-web-role"] = "admin"
+    row = dict(user_email=owner, account_name=ACCOUNT, assigned_at="2026-12-01", ready=True,
+               ad_account_id="123", canonical_id="123", profile_id="1"*32, folder_id="abc",
+               multilogin_instance="A", assignment_ref="b"*64)
+    scope = dict(actor=dict(email=EMAIL, role="admin"), users=[dict(email=owner, role="buyer")], accounts=[row])
+    monkeypatch.setattr(auth, "scope", lambda: scope)
+    monkeypatch.setattr(auth, "_assert_projection", lambda grant, label: None)
+    body["workspace_revision"] = row["assignment_ref"]
+    params = dict(account=ACCOUNT, revision=row["assignment_ref"])
+    assert client.get("/api/limited-qa/managers", params=params).status_code == 200
+    assert client.post(URL, json=dict(body, workspace_revision="c"*64)).status_code == 403
+    assert not adapter.seen
+    created = client.post(URL, json=body)
+    assert created.status_code in (200, 202), created.text
+    rid = created.json()["request_id"]
+    assert "web_binding" not in created.text
+    assert json.loads(adapter.seen[0].body)["requester_id"] == REQUESTER
+    binding = limited_qa.get_request(rid)["web_binding"]
+    assert binding[0] == EMAIL and binding[4] == owner
+    scope["accounts"].clear()
+    assert client.get("/api/limited-qa/managers", params=params).status_code == 403
+    assert client.get("/api/keitaro/domains", params=dict(params, requester_id="1005")).status_code == 403
+    assert client.get(f"{URL}/{rid}").status_code == 403
+    assert len(adapter.seen) == 1

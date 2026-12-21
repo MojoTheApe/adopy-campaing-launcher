@@ -693,3 +693,12 @@ label and requester ID must correspond. Named users can generate, track and
 create tracking links only for current self-assigned accounts. Reassigning
 an account invalidates access to its previous Generate records. The desktop
 configuration continues to work as before.
+
+### Web Builder landing authorization (ACL-3434)
+
+An explicit Workspace buyer selection resolves through the shared BI mapping.
+Only a current Hub Admin may delegate to another active buyer. The Hub account
+binding must match the prepared local account. Limited QA and Keitaro resolve
+the buyer's manager while request bindings retain the Admin, owner and Hub
+assignment revision. Re-prepare a changed account before using Builder.
+An empty selection retains the signed-in user's own scope.
