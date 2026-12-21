@@ -509,7 +509,7 @@ export async function operatorText(env, now, manager, { fromDay, toDay }) {
       ...(withFtd ? [`${sumFtd}${star ? "*" : ""}`] : [])].map(String);
     lines.push(preTable(["Байер", "Камп", "Акк", ...(withFtd ? ["FTD"] : [])], body, totalRow));
     if (star) lines.push(STAR_NOTE);
-    if (list.some((x) => x.label === UNKNOWN_BUYER)) lines.push("? — аккаунта нет в BI или у него нет байера");
+    if (list.some((x) => x.label === UNKNOWN_BUYER)) lines.push("? — аккаунта нет ни в BI, ни в назначениях ACM");
   }
   if (f.error) lines.push("FTD: unavailable");
   else if (!f.value.through) lines.push("FTD: в BI ещё нет данных за этот период");
