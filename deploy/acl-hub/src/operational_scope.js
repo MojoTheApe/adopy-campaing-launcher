@@ -19,7 +19,7 @@ export function profileId(value) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 const prefixes = accountNameRules.rules.map((rule) => rule.prefixes.map(norm).sort((a, b) => b.length - a.length));
-function nameKey(name) {
+export function nameKey(name) {
   const word = norm(name).split(/\s+/)[0];
   for (const [index, variants] of prefixes.entries()) {
     const prefix = variants.find((value) => word.startsWith(value) && word.length > value.length);
