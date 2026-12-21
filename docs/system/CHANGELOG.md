@@ -1,5 +1,11 @@
 # System history
 
+## ACL-3438 — Resolve approved Multilogin names for buyers — 2026-12-21
+
+ACM searches connected workspaces automatically. Admins can preview and confirm approved accounts without copying profile
+or folder identifiers. Hub repeats the metadata lookup before assignment.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2438).
+
 ## ACL-3434 — Authorize Builder landing actions for the selected buyer — 2026-12-21
 
 Web Admins can select a buyer to use that buyer's assigned accounts and manager routing.
