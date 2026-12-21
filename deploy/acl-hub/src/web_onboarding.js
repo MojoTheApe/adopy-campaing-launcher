@@ -38,7 +38,7 @@ export async function onboarding(request, env) {
   if (!user) return fail("Sign in again.", 401);
   const body = await request.json().catch(() => null);
   if (!body || typeof body.query !== "string" || !/^[A-Za-z0-9_-]{2,100}$/.test(body.query)
-      || !["A","B"].includes(body.instance) || typeof body.environment !== "string"
+      || (body.instance !== undefined && !["A","B"].includes(body.instance)) || typeof body.environment !== "string"
       || !["preview","check","confirm"].includes(body.action)
       || Object.keys(body).some(k => !["action","environment","query","instance","target","ref","proof"].includes(k))
       || (body.action !== "preview" && (typeof body.ref !== "string" || !/^[a-f0-9]{64}$/.test(body.ref))))
@@ -58,17 +58,17 @@ export async function onboarding(request, env) {
     return fail("Inventory is stale. Ask an admin to refresh it.");
   const dynamic = r => r?.resolve === "multilogin";
   const allowed = r => dynamic(r)
-    ? typeof r.workspace_id === "string" && /^[a-z0-9_-]{1,128}$/.test(r.workspace_id)
-      && !("profile_id" in r || "folder_id" in r) && /^[A-Za-z0-9_-]{2,100}$/.test(r.account_name)
+    ? !["workspace_id","workspace","multilogin_instance","profile_id","folder_id"].some(k => k in r) && /^[A-Za-z0-9_-]{2,100}$/.test(r.account_name)
       && typeof r.ad_account_id === "string" && canonicalId(r.ad_account_id) === r.ad_account_id
-      && typeof r.account_name === "string" && typeof r.workspace === "string" && !!r.workspace.trim()
-      && typeof r.user_email === "string" && !!r.user_email && ["A","B"].includes(r.multilogin_instance)
+      && typeof r.account_name === "string"
+      && typeof r.user_email === "string" && !!r.user_email
       && typeof r.country === "string" && /^[A-Z]{2}$/.test(r.country)
     : r && valid(r);
   if (!Array.isArray(inv.rows) || !inv.rows.every(allowed)) return fail("Invalid inventory.", 503);
   const query = body.query.toLowerCase();
   const adminBuyer = scope.actor.role === "admin" && scope.users.some(u => u.email === target && u.role === "buyer");
-  const matches = inv.rows.filter(r => (!dynamic(r) || adminBuyer) && r.user_email === target && r.multilogin_instance === body.instance
+  const matches = inv.rows.filter(r => (!dynamic(r) || adminBuyer) && r.user_email === target
+    && (body.instance === undefined || r.multilogin_instance === body.instance)
     && (nameKey(r.account_name) === nameKey(query) || (/^\d+$/.test(query)
       && r.account_name.split(/\s/)[0].endsWith(query))));
   if (!matches.length) return missing();
@@ -79,8 +79,7 @@ export async function onboarding(request, env) {
     const challenge = await sha256hex(JSON.stringify(["mlx-v1",user.email,inv.hub,inv.environment,
       inv.verified_ms,selected,body.query]));
     if (!body.proof && body.action !== "confirm")
-      return reply({challenge,target,instance:body.instance,workspace:selected.workspace,
-        workspace_id:selected.workspace_id,key:selected.account_name});
+      return reply({challenge,target,key:selected.account_name});
     try { g = await resolveApproved(env,selected,body,challenge); }
     catch { g = null; }
     if (!g) return fail("Provider verification required.",403);

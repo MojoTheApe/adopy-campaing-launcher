@@ -34,8 +34,7 @@ effect. It does not revoke an existing assignment.
 
 Buyers can connect only their own approved rows. In Accounts an admin or
 lead may select an in-scope buyer under Assign to. Search alone is read-only.
-Confirmation writes the assignment to the recipient, never the manager's map. Search within the
-correct workspace, review the name, recipient and country, then confirm. The
+Confirmation writes the assignment to the recipient, never the manager's map. Search without selecting a workspace, review the name, recipient and country, then confirm. The
 Web server checks provider connectivity and workspace before submitting. The
 Hub authorizes from its inventory, roster and current revision. A retry needs
 the same actor and approval. Assignment, receipt and audit commit together.
@@ -54,15 +53,17 @@ Do not use real user grants for these checks.
 
 In an isolated pilot a trusted registry can supply a row with
 `resolve` set to `multilogin`. Use the exact account key without its display suffix.
-Omit both `profile_id` and `folder_id`. The approved buyer, country, canonical
-ad account, workspace, instance, Hub, environment and freshness rules still apply.
+Omit `profile_id`, `folder_id`, `workspace`, `workspace_id` and `multilogin_instance`.
+The approved buyer, country, canonical ad account, Hub, environment and freshness
+rules still apply.
 The registry must verify the ad account independently. A profile name does not
 prove ownership of a Meta account.
 
-Include the verified workspace_id from the approved connection metadata.
-Do not rely on the display name alone. The acting administrator must already
-have that workspace connected in ACM Web. Desktop and Web keep their own
-settings. No Multilogin credentials are sent to Hub.
+ACM searches all connected workspaces using the same search function as Desktop.
+The acting admin needs a unique exact result across those workspaces. A failed
+lookup in either connected slot blocks confirmation. ACM checks the workspace
+identity against the connection metadata, then binds the detected instance and
+workspace ID to the preview. No Multilogin credentials are sent to Hub.
 
 For the isolated pilot provision a dedicated random WEB_ONBOARDING_PROOF_KEY
 of at least 32 bytes in the Web server and its paired Worker only. Generate
@@ -73,7 +74,7 @@ the provider response. Never put the proof key in the registry or browser.
 
 An admin selects a buyer and searches the approved key or number. Hub checks
 the roster and a fresh grant before returning an exact lookup challenge to
-the backend. ACM uses the existing slot for a read-only search and validates
+the backend. ACM searches connected slots in read-only mode and validates
 the folder. Hub checks a short-lived HMAC over the exact challenge, action,
 reference, profile and folder. Confirmation repeats the lookup. The browser
 sees only a preview and an opaque reference. Remove dynamic rows to disable

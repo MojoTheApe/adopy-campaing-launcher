@@ -45,7 +45,7 @@ def request_onboarding(monkeypatch):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                          base_url="http://127.0.0.1") as client:
                 return await client.post("/api/web-onboarding", json={
-                    "action": "preview", "instance": "B", "query": "968", **body})
+                    "action": "preview", "query": "968", **body})
         return asyncio.run(post())
     return send, state, calls
 
@@ -97,20 +97,22 @@ def test_admin_resolves_connected_slot_without_disclosing_ids(request_onboarding
     state["role"] = "admin"
     target = "other@example.test"
     monkeypatch.setenv("WEB_ONBOARDING_PROOF_KEY", uuid.uuid4().hex)
-    monkeypatch.setenv("MULTILOGIN_AUTOMATION_TOKEN_" + slot, "synthetic")
-    monkeypatch.setattr(ap.mlx_slots, "claim_workspace", lambda s: "ws-" + s)
+    for inst in ("A", "B"):
+        monkeypatch.setenv("MULTILOGIN_AUTOMATION_TOKEN_" + inst, "synthetic-" + inst)
+    monkeypatch.setattr(ap.mlx_slots, "claim_workspace", lambda s: workspace if s == slot else "ws-" + s)
     monkeypatch.setattr(ap.mlx_slots, "trusted_name", lambda s: "synthetic")
     monkeypatch.setattr(ap.mlx_slots, "duplicate", lambda: None)
     profile = {"name": "SyntheticDoc968 - Test", "profile_id": str(uuid.uuid4()), "folder_id": "folder"}
-    profiles = [profile]
+    profiles = {slot: [profile], ("B" if slot == "A" else "A"): []}
     folders = [{"folderID": "folder"}]
     workspace = "ws-" + slot
 
     def post(url, **kwargs):
         assert url == "https://api.multilogin.com/profile/search"
         assert kwargs["json"]["search_text"] == "SyntheticDoc968" and not kwargs["allow_redirects"]
+        inst = kwargs["headers"]["Authorization"][-1]
         calls.append("search")
-        return httpx.Response(200, json={"data": {"profiles": profiles}})
+        return httpx.Response(200, json={"data": {"profiles": profiles[inst]}})
 
     def get(url, **kwargs):
         assert url == "https://api.multilogin.com/workspace/folders" and not kwargs["allow_redirects"]
@@ -119,7 +121,8 @@ def test_admin_resolves_connected_slot_without_disclosing_ids(request_onboarding
     def hub(http, method, path, key, body):
         base = dict(workspace="synthetic", instance=slot, target=target)
         if "proof" not in body:
-            return 200, dict(base, challenge="approved", key="SyntheticDoc968", workspace_id=workspace)
+            assert "instance" not in body
+            return 200, dict(target=target, challenge="approved", key="SyntheticDoc968")
         message = json.loads(body["proof"]["message"])
         assert message["profile_id"] == profile["profile_id"] and message["workspace_id"] == workspace
         assert message["action"] == body["action"]
@@ -130,19 +133,26 @@ def test_admin_resolves_connected_slot_without_disclosing_ids(request_onboarding
     monkeypatch.setattr(auth.my_buyers, "_call", hub)
     monkeypatch.setattr(ap.requests, "post", post)
     monkeypatch.setattr(ap.requests, "get", get)
-    preview = send(target=target, instance=slot)
+    preview = send(target=target)
     assert preview.json()["account_name"] == profile["name"]
     assert profile["profile_id"] not in preview.text and "proof" not in preview.text
-    assert send(target=target, instance=slot, action="confirm", ref="a"*64).json() == {"ok": True}
-    assert calls.count("search") == 2
-    assert send(target=target, instance=slot, proof={}).status_code == 400
-    profiles.append(profile)
-    assert send(target=target, instance=slot).status_code == 409
-    profiles.pop()
-    folders.clear()
-    assert send(target=target, instance=slot).status_code == 409
-    workspace = "other"
-    assert send(target=target, instance=slot).status_code == 409
+    assert send(target=target, action="confirm", ref="a"*64).json() == {"ok": True}
     assert calls.count("search") == 4
+    assert send(target=target, proof={}).status_code == 400
+    other = "B" if slot == "A" else "A"
+    profiles[other].append(profile)
+    assert send(target=target).status_code == 409
+    profiles[other].clear()
+    def partial(name, *, transport):
+        return [dict(profile, instance=slot)], "Other slot unavailable"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(web, "_bulk_ready_search", partial)
+        assert send(target=target).status_code == 409
+    folders.clear()
+    assert send(target=target).status_code == 409
+    workspace = ""
+    assert send(target=target).status_code == 409
+    assert calls.count("search") == 8
     state["role"] = "team_lead"
-    assert send(target=target, instance=slot).status_code == 403
+    assert send(target=target).status_code == 403

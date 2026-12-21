@@ -5670,7 +5670,7 @@ def _bulk_ready_row(name: str) -> "dict | None":
     return next((r for r in rows if alias and (r.get("account_name") or "").strip() == alias), None)
 
 
-def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
+def _bulk_ready_search(name: str, *, transport=None) -> "tuple[list[dict], str]":
     """ACL-3031: профили каталога Multilogin с этим названием во всех подключённых слотах. Ничего не открывает."""
     import requests as _req
 
@@ -5684,7 +5684,7 @@ def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
         asked += 1
         headers = {"Accept": "application/json", "Content-Type": "application/json",
                    "Authorization": f"Bearer {token}"}
-        profiles, error = _mlx_search_all(_req, headers, name)
+        profiles, error = _mlx_search_all(transport or _req, headers, name)
         if error:
             label = mlx_instance_labels().get(inst, inst)
             errors.append(f"{label}: " + ("the token has expired, sign in again" if error.startswith("HTTP 401")
@@ -6561,7 +6561,7 @@ async def web_onboarding(request: Request) -> JSONResponse:
     except ValueError:
         body = None
     if (not isinstance(body, dict) or set(body) - {"action", "query", "instance", "ref", "target"}
-            or body.get("instance") not in ("A", "B") or body.get("action") not in ("preview", "confirm")):
+            or ("instance" in body and body["instance"] not in ("A", "B")) or body.get("action") not in ("preview", "confirm")):
         return response({"error": "Invalid request."}, 400)
     try:
         email, key = _opauth._named_key()
@@ -6585,39 +6585,42 @@ async def web_onboarding(request: Request) -> JSONResponse:
         if (scope["actor"]["role"] not in ("admin", "team_lead")
                 or not any(u.get("email") == target and u.get("role") == "buyer" for u in scope.get("users", []))):
             return response({"error": "Access denied."}, 403)
-    preview = {"action": "preview", "instance": body["instance"], "query": body.get("query"), "target": target}
+    preview = {"action": "preview", "query": body.get("query"), "target": target}
+    if "instance" in body:
+        preview["instance"] = body["instance"]
     status, data = await asyncio.to_thread(call, preview if body["action"] == "preview" else {**body, "action": "check"})
     if status != 200 or not isinstance(data, dict):
         if isinstance(data, dict) and status in (400, 403, 404, 409, 503) and isinstance(data.get("error"), str):
             return response({"error": data["error"]}, status)
         return response({"error": "Hub unavailable."}, 503)
-    if data.get("target") != target or data.get("instance") != body["instance"]:
+    if data.get("target") != target:
         return response({"error": "Wrong Hub binding."}, 403)
-    provider = json.loads((await multilogin_token_status(body["instance"])).body)
-    if not provider.get("alive"):
-        return response({"error": "Provider disconnected. Ask an admin to reconnect this workspace."}, 503)
-    if not data.get("workspace") or provider.get("workspace") != data["workspace"]:
-        return response({"error": "Wrong provider workspace. Ask an admin."}, 409)
     if "challenge" in data:
-        if target == email or scope["actor"]["role"] != "admin":
+        if target == email or scope["actor"]["role"] != "admin" or "instance" in body:
             return response({"error": "Admin approval required."}, 403)
         from src.web.approved_provider import attest
         try:
             proof = await asyncio.to_thread(attest, data, body["action"], body.get("ref", ""),
-                                            _mlx_search_all, _mlx_extract_profiles)
+                                            _bulk_ready_search, _mlx_extract_profiles)
         except Exception:
-            return response({"error": "Cannot verify a unique profile and folder in the approved workspace."}, 409)
-        status, resolved = await asyncio.to_thread(call, {**body, "proof": proof})
-        if status != 200 or not isinstance(resolved, dict):
+            return response({"error": "Cannot verify a unique profile. Check connected workspaces and folders."}, 409)
+        status, data = await asyncio.to_thread(call, {**body, "proof": proof})
+        if status != 200 or not isinstance(data, dict):
             return response({"error": "Hub could not verify this binding. Search again."}, 409)
         if body["action"] == "confirm":
-            if resolved.get("ok") is not True or not resolved.get("assignment_ref"):
+            if data.get("ok") is not True or not data.get("assignment_ref"):
                 return response({"error": "Assignment not confirmed."}, 409)
             return response({"ok": True})
-        if (resolved.get("target") != target or resolved.get("instance") != body["instance"]
-                or resolved.get("workspace") != data["workspace"] or not resolved.get("ref")):
+        if data.get("target") != target or not data.get("ref"):
             return response({"error": "Wrong Hub binding."}, 403)
-        data = resolved
+    slot = data.get("instance")
+    if slot not in ("A", "B") or body.get("instance", slot) != slot:
+        return response({"error": "Wrong Hub binding."}, 403)
+    provider = json.loads((await multilogin_token_status(slot)).body)
+    if not provider.get("alive"):
+        return response({"error": "Provider disconnected. Ask an admin to reconnect this workspace."}, 503)
+    if not data.get("workspace") or provider.get("workspace") != data["workspace"]:
+        return response({"error": "Wrong provider workspace. Ask an admin."}, 409)
     if body["action"] == "preview":
         return response({k: data.get(k) for k in ("target", "instance", "account_name", "country", "alias", "ref")})
     status, result = await asyncio.to_thread(call, body)
