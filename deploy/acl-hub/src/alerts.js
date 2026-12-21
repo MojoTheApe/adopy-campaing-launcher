@@ -447,3 +447,74 @@ export async function unfinishedRuns(env, now = Date.now()) {
   ).bind(iso(now - 14 * 86400000)).all();
   return results;
 }
+
+// ── /operator: один оператор, его байеры за период (Байер · Камп · Акк · FTD) ──
+// Камп — кампании, созданные в Meta (есть id, не dry run); Акк — разные аккаунты; FTD — по дню депозита
+// с любой кампании оператора, когда бы её ни запустили (та же привязка, что в /mtd). period: mtd | today | yesterday | all | YYYY-MM-DD.
+const PERIOD_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+export function operatorPeriod(now, period) {
+  const p = String(period || "mtd").trim().toLowerCase();
+  const today = ownerDay(now);
+  if (p === "mtd" || p === "month") return { fromDay: today.slice(0, 7) + "-01", toDay: today };
+  if (p === "today") return { fromDay: today, toDay: today };
+  if (p === "yesterday") { const y = ownerDay(now, -1); return { fromDay: y, toDay: y }; }
+  if (p === "all" || p === "alltime") return { fromDay: null, toDay: today };
+  if (PERIOD_DAY_RE.test(p) && !Number.isNaN(Date.parse(p + "T12:00:00Z")) && p <= today) return { fromDay: p, toDay: p };
+  return null;
+}
+
+export async function operatorText(env, now, manager, { fromDay, toDay }) {
+  const from = fromDay ? iso(dayStartMs(fromDay)) : "";
+  const to = iso(dayStartMs(new Date(Date.parse(toDay + "T12:00:00Z") + 86400000).toISOString().slice(0, 10)));
+  const head = !fromDay ? `до ${dayLabel(toDay)}` : fromDay === toDay ? dayLabel(toDay) : `${dayLabel(fromDay)} – ${dayLabel(toDay)}`;
+  const b = await bi(env, () => loadBuyers(env), "BI buyers");
+  const accountCm = b.error ? new Map() : b.value.accountCm;
+  const names = b.error ? new Map() : b.value.names;
+  const label = (cm) => (cm && names.get(cm)) || UNKNOWN_BUYER;
+  const { results } = await env.DB.prepare(
+    "SELECT r.account AS account, count(*) AS campaigns FROM runs r LEFT JOIN jobs j ON j.job_id = r.job_id "
+    + "WHERE r.manager = ? AND r.campaign_id IS NOT NULL AND coalesce(j.dry_run, 0) = 0 AND r.finished_at >= ? AND r.finished_at < ? "
+    + "GROUP BY r.account",
+  ).bind(manager, from, to).all();
+  const rows = new Map();
+  const get = (l) => rows.get(l) || rows.set(l, { label: l, campaigns: 0, accounts: new Set(), ftd: { campaign: 0, account: 0 } }).get(l);
+  const allAccounts = new Set();
+  for (const r of results) {
+    const alias = biAlias(r.account).toLowerCase();
+    const x = get(label(accountCm.get(alias) || ""));
+    x.campaigns += Number(r.campaigns) || 0;
+    x.accounts.add(alias);
+    allAccounts.add(alias);
+  }
+  const f = await bi(env, async () => {
+    const through = await lastLoadedDay(env, fromDay || "0000-00-00", toDay);
+    if (!through) return { through: null };
+    const first = fromDay || (await firstLoadedDay(env));
+    return { first, through, res: await ftdBetween(env, await loadAttribution(env), first, through) };
+  });
+  const mine = !f.error && f.value.res ? f.value.res.byManager.get(manager) : null;
+  if (mine) for (const [cm, v] of mine.buyers) { const x = get(label(cm)); x.ftd.campaign += v.campaign; x.ftd.account += v.account; }
+  const withFtd = !f.error && Boolean(f.value.through);
+  const list = [...rows.values()].sort((a, c) => (a.label === UNKNOWN_BUYER) - (c.label === UNKNOWN_BUYER)
+    || c.campaigns - a.campaigns || total(c.ftd) - total(a.ftd) || a.label.localeCompare(c.label));
+  const short = shortNames(list.map((x) => x.label).filter((l) => l !== UNKNOWN_BUYER));
+  const lines = [`<b>👤 ${h(manager)} · ${h(head)}</b>`];
+  if (!list.length) lines.push("No campaigns and no FTD in this period.");
+  else {
+    const star = list.some((x) => x.ftd.account);
+    const sumFtd = list.reduce((s, x) => s + total(x.ftd), 0);
+    const body = list.map((x) => [x.label === UNKNOWN_BUYER ? x.label : short.get(x.label), x.campaigns, x.accounts.size,
+      ...(withFtd ? [ftdCell(x.ftd)] : [])].map(String));
+    const totalRow = ["Итого", list.reduce((s, x) => s + x.campaigns, 0), allAccounts.size,
+      ...(withFtd ? [`${sumFtd}${star ? "*" : ""}`] : [])].map(String);
+    lines.push(preTable(["Байер", "Камп", "Акк", ...(withFtd ? ["FTD"] : [])], body, totalRow));
+    if (star) lines.push(STAR_NOTE);
+    if (list.some((x) => x.label === UNKNOWN_BUYER)) lines.push("? — аккаунта нет в BI или у него нет байера");
+  }
+  if (f.error) lines.push("FTD: unavailable");
+  else if (!f.value.through) lines.push("FTD: в BI ещё нет данных за этот период");
+  else if (f.value.through !== toDay || (fromDay && f.value.first !== fromDay)) {
+    lines.push(`FTD — ${dayLabel(f.value.first)} – ${dayLabel(f.value.through)}, по дню депозита (последний день в BI)`);
+  } else lines.push("FTD — по дню депозита, с любой кампании оператора");
+  return lines.join("\n");
+}
