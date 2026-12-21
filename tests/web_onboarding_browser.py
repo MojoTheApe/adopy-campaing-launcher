@@ -36,7 +36,7 @@ def main():
         page.route("**/*", route)
         page.goto("https://test.invalid/#accounts")
         page.select_option("select[name=target]", "buyer@example.test")
-        page.select_option("select[name=instance]", "B")
+        assert page.locator("select[name=instance]").count() == 0
         query = page.locator("input")
         submit = page.get_by_text("Search", exact=True)
         confirm = page.get_by_text("Confirm assignment")
@@ -55,7 +55,7 @@ def main():
         confirm.click()
         page.wait_for_url("**/#home")
         assert [x["action"] for x in calls] == ["preview", "preview", "preview", "confirm"]
-        assert calls[-1]["ref"] == "a" * 64 and calls[-1]["instance"] == "B"
+        assert calls[-1]["ref"] == "a" * 64 and all("instance" not in call for call in calls)
         assert all(x["target"] == "buyer@example.test" for x in calls)
         assert not errors, errors
         browser.close()
