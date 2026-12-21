@@ -6535,6 +6535,71 @@ async def web_operational_scope() -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)
 
 
+@app.post("/api/web-onboarding")
+async def web_onboarding(request: Request) -> JSONResponse:
+    """Use only a named Hub user's approved bindings, never Desktop search."""
+    def response(data, status=200):
+        return JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
+
+    if not _web_child.is_web_child():
+        return response({"error": "Web workspace required."}, 403)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if (not isinstance(body, dict) or set(body) - {"action", "query", "instance", "ref", "target"}
+            or body.get("instance") not in ("A", "B") or body.get("action") not in ("preview", "confirm")):
+        return response({"error": "Invalid request."}, 400)
+    try:
+        email, key = _opauth._named_key()
+    except _opauth.Denied as exc:
+        return response({"error": str(exc)}, exc.status)
+    env = os.environ.get("WEB_ONBOARDING_ENV", "").strip()
+    expected = os.environ.get("WEB_ONBOARDING_HUB", "").strip().rstrip("/")
+    if not env or not expected or not os.environ.get("ACL_HUB_URL") or _opauth.user_accounts.hub_url() != expected:
+        return response({"error": "Web onboarding is not configured for this Hub. Ask an admin."}, 503)
+
+    def call(payload):
+        return _opauth.my_buyers._call(_opauth.my_buyers._transport(), "POST",
+                                       "/v1/web-onboarding", key, {**payload, "environment": env})
+
+    target = body.get("target", email)
+    if target != email:
+        try:
+            scope = await asyncio.to_thread(_opauth.scope)
+        except _opauth.Denied as exc:
+            return response({"error": str(exc)}, exc.status)
+        if (scope["actor"]["role"] not in ("admin", "team_lead")
+                or not any(u.get("email") == target and u.get("role") == "buyer" for u in scope.get("users", []))):
+            return response({"error": "Access denied."}, 403)
+    preview = {"action": "preview", "instance": body["instance"], "query": body.get("query"), "target": target}
+    status, data = await asyncio.to_thread(call, preview if body["action"] == "preview" else {**body, "action": "check"})
+    if status != 200 or not isinstance(data, dict):
+        if isinstance(data, dict) and status in (400, 403, 404, 409, 503) and isinstance(data.get("error"), str):
+            return response({"error": data["error"]}, status)
+        return response({"error": "Hub unavailable."}, 503)
+    if data.get("target") != target or data.get("instance") != body["instance"]:
+        return response({"error": "Wrong Hub binding."}, 403)
+    provider = json.loads((await multilogin_token_status(body["instance"])).body)
+    if not provider.get("alive"):
+        return response({"error": "Provider disconnected. Ask an admin to reconnect this workspace."}, 503)
+    if not data.get("workspace") or provider.get("workspace") != data["workspace"]:
+        return response({"error": "Wrong provider workspace. Ask an admin."}, 409)
+    if body["action"] == "preview":
+        return response({k: data.get(k) for k in ("target", "instance", "account_name", "country", "alias", "ref")})
+    status, result = await asyncio.to_thread(call, body)
+    if status != 200 or not isinstance(result, dict) or result.get("ok") is not True:
+        return response({"error": "Assignment could not be confirmed. Refresh Home."}, 409)
+    # Delegation never writes a buyer's binding into the acting manager's local map.
+    if target != email:
+        return response({"ok": True})
+    try:
+        await asyncio.to_thread(_opauth.project_account, result["assignment_ref"])
+    except (_opauth.Denied, KeyError):
+        return response({"error": "Hub acknowledged the request. Refresh Home and check the binding."}, 409)
+    return response({"ok": True})
+
+
 @app.post("/api/operational-projection")
 async def web_operational_projection(request: Request) -> JSONResponse:
     if not _web_child.is_web_child():
