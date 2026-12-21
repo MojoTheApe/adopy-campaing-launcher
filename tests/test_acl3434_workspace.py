@@ -72,7 +72,7 @@ def test_search_result_fenced(workspace, monkeypatch, change):
     from src.web import app
 
     async def form():
-        return {"account_label": "Fixture"}
+        return {"account_label": "Fixture", "workspace_revision": "b"*64}
 
     def search(*args, **kwargs):
         if change == "workspace":
@@ -89,7 +89,7 @@ def test_search_result_fenced(workspace, monkeypatch, change):
 
 
 def test_manager_and_link(workspace, monkeypatch):
-    assert qa.manager_scope()[-1] == "123"
+    assert qa.manager_scope("Fixture", "b"*64)[-1] == "123"
     data = dict(account="Fixture", requester_id="123")
     binding = qa.validate_link(data)
     with pytest.raises(qa.ScopeDenied):
@@ -99,5 +99,31 @@ def test_manager_and_link(workspace, monkeypatch):
         qa.validate_link(data, binding)
     monkeypatch.setattr(ws.web_bi_mapping, "load", lambda: None)
     with pytest.raises(qa.ScopeDenied) as exc:
-        qa.manager_scope()
+        qa.manager_scope("Fixture", "b"*64)
     assert exc.value.status_code == 503
+
+
+def test_saved_values_scoped_to_assignment(workspace, monkeypatch, tmp_path):
+    import asyncio
+    import json
+    from src.web import app, account_landings as store
+    monkeypatch.setattr(store, "_path", lambda: tmp_path / "landings.json")
+    monkeypatch.setattr(store, "_domain_path", lambda: tmp_path / "domains.json")
+    data = dict(account_label="Fixture", workspace_revision="b"*64, op="add",
+                landing=json.dumps({"id": 1}), domain="example.org")
+
+    async def form():
+        return data
+
+    request = SimpleNamespace(form=form)
+    assert asyncio.run(app.api_account_domain(request)).status_code == 200
+    assert asyncio.run(app.api_account_landings(request)).status_code == 200
+    assert store.get_domain("web:" + "b"*64) == "example.org"
+    assert store.get_landings("web:" + "b"*64)
+    workspace["accounts"][0]["assignment_ref"] = "c"*64
+    assert asyncio.run(app.api_account_domain(request)).status_code == 403
+    data["op"] = "get"
+    assert asyncio.run(app.api_account_landings(request)).status_code == 403
+    data["workspace_revision"] = "c"*64
+    assert json.loads(asyncio.run(app.api_account_landings(request)).body)["landings"] == []
+    assert not store.get_domain("web:" + "c"*64)

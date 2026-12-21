@@ -351,6 +351,11 @@ def test_delegated_generate_http(web_context, monkeypatch, tmp_path):
     scope = dict(actor=dict(email=EMAIL, role="admin"), users=[dict(email=owner, role="buyer")], accounts=[row])
     monkeypatch.setattr(auth, "scope", lambda: scope)
     monkeypatch.setattr(auth, "_assert_projection", lambda grant, label: None)
+    body["workspace_revision"] = row["assignment_ref"]
+    params = dict(account=ACCOUNT, revision=row["assignment_ref"])
+    assert client.get("/api/limited-qa/managers", params=params).status_code == 200
+    assert client.post(URL, json=dict(body, workspace_revision="c"*64)).status_code == 403
+    assert not adapter.seen
     created = client.post(URL, json=body)
     assert created.status_code in (200, 202), created.text
     rid = created.json()["request_id"]
@@ -359,5 +364,7 @@ def test_delegated_generate_http(web_context, monkeypatch, tmp_path):
     binding = limited_qa.get_request(rid)["web_binding"]
     assert binding[0] == EMAIL and binding[4] == owner
     scope["accounts"].clear()
+    assert client.get("/api/limited-qa/managers", params=params).status_code == 403
+    assert client.get("/api/keitaro/domains", params=dict(params, requester_id="1005")).status_code == 403
     assert client.get(f"{URL}/{rid}").status_code == 403
     assert len(adapter.seen) == 1

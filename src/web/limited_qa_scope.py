@@ -54,10 +54,22 @@ def _manager(email: str) -> tuple[str, str, str]:
     return label, requester, str(code)
 
 
-def manager_scope() -> tuple[str, str, str] | None:
+def check_revision(binding, revision):
+    # The opaque reference is only a freshness check, never authority.
+    current = binding[5] if binding and len(binding) == 8 else ""
+    if current != revision:
+        raise ScopeDenied(403, "Workspace assignment changed. Refresh Builder.")
+
+
+def manager_scope(account: str = "", revision: str = "") -> tuple[str, str, str] | None:
     if not web_child.is_web_child():
         return None
-    email, _ = _rows()
+    email, rows = _rows()
+    if email != web_child.web_user():
+        label, requester, binding = _authorize(account, email, rows)
+        check_revision(binding, revision)
+        return label, requester, binding[-1]
+    check_revision(None, revision)
     return _manager(email)
 
 
