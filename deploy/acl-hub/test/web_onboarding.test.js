@@ -100,3 +100,60 @@ test("revision change between scope and write rolls back the audit and receipt",
   for(const table of ["account_assignments","assignment_log","operational_assignment_receipts"])
     assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM "+table).first()).n,0);
 });
+
+
+async function liveFixture() {
+  const {folder_id, profile_id, workspace, multilogin_instance, ...row} = grant;
+  const f = await fixture([{...row, resolve:"multilogin"}]);
+  f.env.WEB_ONBOARDING_PROOF_KEY = crypto.randomUUID();
+  const key = await crypto.subtle.importKey("raw",new TextEncoder().encode(f.env.WEB_ONBOARDING_PROOF_KEY),
+    {name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  async function proof(challenge, extra={}) {
+    const message = JSON.stringify({name:row.account_name+" - Synthetic",folder_id,profile_id,workspace,instance:multilogin_instance,workspace_id:"ws-b",
+      at:Date.now(),action:"preview",ref:"",challenge,...extra});
+    const signature = Buffer.from(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(message))).toString("hex");
+    return {message,signature};
+  }
+  return {...f,proof,send:(body,actor)=>f.send({instance:undefined,...body},actor)};
+}
+
+test("admin resolves only approved provider metadata and assigns after confirmation",async()=>{
+  const {send,env,proof}=await liveFixture();
+  const target={target:buyer};
+  for (const actor of [lead,buyer]) assert.equal((await send(target,actor)).status,404);
+  assert.equal((await send({...target,query:"123"},admin)).status,404);
+  assert.equal((await send({...target,instance:"A"},admin)).status,404);
+  const {challenge}=await (await send(target,admin)).json();
+  assert.match(challenge,/^[a-f0-9]{64}$/);
+  const preview=await (await send({...target,proof:await proof(challenge)},admin)).json();
+  assert.equal(preview.account_name,grant.account_name+" - Synthetic");
+  assert.equal(preview.profile_id,undefined);
+  const c={action:"confirm",ref:preview.ref};
+  assert.equal((await send({...target,...c},admin)).status,403);
+  assert.equal((await send({...target,...c,proof:await proof(challenge)},admin)).status,403);
+  assert.equal((await send({...target,...c,proof:await proof(challenge,{...c,profile_id:crypto.randomUUID()})},admin)).status,409);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+  const moved=await proof(challenge,{...c,workspace_id:"another-id"});
+  assert.equal((await send({...target,...c,proof:moved},admin)).status,409);
+  const confirm={...target,...c,proof:await proof(challenge,c)};
+  assert.equal((await send(confirm,admin)).status,200);
+  assert.equal((await send(confirm,admin)).status,200);
+  const {results}=await env.DB.prepare("SELECT * FROM account_assignments").all();
+  assert.equal(results.length,1);
+  for(const field of ["user_email","folder_id","profile_id","ad_account_id","country"])
+    assert.equal(results[0][field],grant[field]);
+});
+
+test("wrong workspace, stale proof, forged binding or grant expiry fail closed",async()=>{
+  const {send,proof,env,inventory}=await liveFixture();
+  const {challenge}=await (await send({target:buyer},admin)).json();
+  const preview=p=>send({target:buyer,proof:p},admin);
+  for(const extra of [{workspace_id:""},{at:Date.now()-70000},{name:"Other968"},{challenge:"wrong"}])
+    assert.equal((await preview(await proof(challenge,extra))).status,403);
+  const good=await proof(challenge);
+  assert.equal((await preview({...good,signature:"0".repeat(64)})).status,403);
+  inventory.verified_ms-=3700000;
+  env.WEB_APPROVED_INVENTORY=JSON.stringify(inventory);
+  assert.equal((await preview(good)).status,409);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+});

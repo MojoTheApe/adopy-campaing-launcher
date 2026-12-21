@@ -1,5 +1,6 @@
 // ACL-3432. Only a fresh, operator-approved inventory can supply a binding.
-// No provider search, browser credentials or user-supplied assignment fields.
+// Only a previously approved exact key can reach the provider metadata service.
+import { resolveApproved } from "./approved_provider.js";
 import { json } from "./respond.js";
 import { sha256hex } from "./auth.js";
 import { userFromRequest } from "./users.js";
@@ -37,9 +38,9 @@ export async function onboarding(request, env) {
   if (!user) return fail("Sign in again.", 401);
   const body = await request.json().catch(() => null);
   if (!body || typeof body.query !== "string" || !/^[A-Za-z0-9_-]{2,100}$/.test(body.query)
-      || !["A","B"].includes(body.instance) || typeof body.environment !== "string"
+      || (body.instance !== undefined && !["A","B"].includes(body.instance)) || typeof body.environment !== "string"
       || !["preview","check","confirm"].includes(body.action)
-      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref"].includes(k))
+      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref","proof"].includes(k))
       || (body.action !== "preview" && (typeof body.ref !== "string" || !/^[a-f0-9]{64}$/.test(body.ref))))
     return fail("Invalid onboarding request.", 400);
   const scope = await operationalScope(env, user.email);
@@ -55,15 +56,38 @@ export async function onboarding(request, env) {
   const now = Date.now();
   if (!Number.isSafeInteger(inv.verified_ms) || inv.verified_ms > now || now - inv.verified_ms >= 3600000)
     return fail("Inventory is stale. Ask an admin to refresh it.");
-  if (!Array.isArray(inv.rows) || !inv.rows.every(r => r && valid(r))) return fail("Invalid inventory.", 503);
+  const dynamic = r => r?.resolve === "multilogin";
+  const allowed = r => dynamic(r)
+    ? !["workspace_id","workspace","multilogin_instance","profile_id","folder_id"].some(k => k in r) && /^[A-Za-z0-9_-]{2,100}$/.test(r.account_name)
+      && typeof r.ad_account_id === "string" && canonicalId(r.ad_account_id) === r.ad_account_id
+      && typeof r.account_name === "string"
+      && typeof r.user_email === "string" && !!r.user_email
+      && typeof r.country === "string" && /^[A-Z]{2}$/.test(r.country)
+    : r && valid(r);
+  if (!Array.isArray(inv.rows) || !inv.rows.every(allowed)) return fail("Invalid inventory.", 503);
   const query = body.query.toLowerCase();
-  const matches = inv.rows.filter(r => r.user_email === target && r.multilogin_instance === body.instance
+  const adminBuyer = scope.actor.role === "admin" && scope.users.some(u => u.email === target && u.role === "buyer");
+  const matches = inv.rows.filter(r => (!dynamic(r) || adminBuyer) && r.user_email === target
+    && (body.instance === undefined || r.multilogin_instance === body.instance)
     && (nameKey(r.account_name) === nameKey(query) || (/^\d+$/.test(query)
       && r.account_name.split(/\s/)[0].endsWith(query))));
   if (!matches.length) return missing();
   if (matches.length !== 1) return fail("Ambiguous number. Enter the complete account name.");
-  const g = matches[0];
-  if (inv.rows.some(r => r !== g && overlap(r,g))) return fail("Conflicting inventory. Ask an admin to review.");
+  const selected = matches[0];
+  let g = selected;
+  if (dynamic(selected)) {
+    const challenge = await sha256hex(JSON.stringify(["mlx-v1",user.email,inv.hub,inv.environment,
+      inv.verified_ms,selected,body.query]));
+    if (!body.proof && body.action !== "confirm")
+      return reply({challenge,target,key:selected.account_name});
+    try { g = await resolveApproved(env,selected,body,challenge); }
+    catch { g = null; }
+    if (!g) return fail("Provider verification required.",403);
+    if (!valid(g) || nameKey(g.account_name) !== nameKey(selected.account_name))
+      return fail("Invalid provider binding.");
+    if (Date.now() - inv.verified_ms >= 3600000) return fail("Inventory is stale.");
+  }
+  if (inv.rows.some(r => r !== selected && overlap(r,g))) return fail("Conflicting inventory. Ask an admin to review.");
   const ref = await sha256hex(JSON.stringify(["onboard", user.email, inv.environment, inv.verified_ms, g]));
   const confirm = body.action === "confirm";
   if (body.action !== "preview" && body.ref !== ref) return fail("Approval changed. Search again.");
