@@ -100,6 +100,7 @@ export const BOT_COMMANDS = [
   { command: "unfinished", description: "Campaigns left half-made in Meta" },
   { command: "tasks", description: "Open task requests" },
   { command: "buyer", description: "One buyer: /buyer <name>" },
+  { command: "operator", description: "One operator by buyer, with FTD: /operator <name> [period]" },
   { command: "machine", description: "One machine: /machine <name>" },
   { command: "done", description: "Close a task request: /done <n from /tasks>" },
   { command: "cleared", description: "Hide a campaign from /unfinished: /cleared <n>" },
