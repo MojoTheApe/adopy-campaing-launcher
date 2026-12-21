@@ -64,6 +64,10 @@ def check_revision(binding, revision):
 def manager_scope(account: str = "", revision: str = "") -> tuple[str, str, str] | None:
     if not web_child.is_web_child():
         return None
+    if revision and account:
+        label, requester, binding = authorize(account)
+        check_revision(binding, revision)
+        return label, requester, binding[-1]
     email, rows = _rows()
     if email != web_child.web_user():
         label, requester, binding = _authorize(account, email, rows)
@@ -93,6 +97,13 @@ def _authorize(account: str, email: str, rows: list[dict]) -> tuple[str, str, li
 def authorize(account: str) -> tuple[str, str, list[str]] | None:
     if not web_child.is_web_child():
         return None
+    from src.web import builder_access
+    try:
+        shared = builder_access.landing_row(account)
+    except operational_auth.Denied as exc:
+        raise ScopeDenied(exc.status, str(exc)) from None
+    if shared:
+        return _authorize(account, shared["user_email"], [shared])
     email, rows = _rows()
     return _authorize(account, email, rows)
 
@@ -115,11 +126,21 @@ def list_visible(rows: list[dict]) -> list[dict]:
         return rows
     # Do not leak retained rows after assignment changes; an unavailable
     # authoritative service returns an error, never an unfiltered history.
+    from src.web import builder_access
     email, assignments = _rows()
+    try:
+        selected = builder_access.selected()
+    except operational_auth.Denied as exc:
+        raise ScopeDenied(exc.status, str(exc)) from None
     visible = []
     for row in rows:
         try:
-            grant = _authorize(str(row.get("facebook_account") or ""), email, assignments)
+            label = str(row.get("facebook_account") or "")
+            item = selected.get(operational_auth.account_key(label))
+            if item and item[0].owner != item[0].actor:
+                grant = _authorize(label, item[0].owner, [dict(item[1], _delegated_grant=item[0])])
+            else:
+                grant = _authorize(label, email, assignments)
         except HTTPException as exc:
             if exc.status_code != 403:
                 raise

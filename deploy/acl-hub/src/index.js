@@ -38,7 +38,7 @@ import { handleAssignmentLog } from "./assignment_log.js";
 import { handleExplicitTeams } from "./team_memberships.js";
 import { handleInventory } from "./inventory.js";
 import { onboarding } from "./web_onboarding.js";
-import { handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
+import { handleBuilderScope, handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
 import { handleOperationalFeed } from "./operational_feed.js";
 import { deviceExchange } from "./profile_devices.js";
 import { handleProfileOwnership } from "./profile_ownership.js";
@@ -81,6 +81,7 @@ export default {
     if (method === "POST" && url.pathname === "/v1/jcloud/search") return handleJCloud(request, env);
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
     if (method === "POST" && url.pathname === "/v1/web-onboarding") return onboarding(request, env);
+    if (method === "GET" && url.pathname === "/v1/builder-scope") return handleBuilderScope(request, env);
     if (method === "GET" && url.pathname === "/v1/operational-scope") return handleOperationalScope(request, env);
     if (method === "GET" && url.pathname === "/v1/operational-feed") return handleOperationalFeed(request, env, url);
     if (method === "POST" && url.pathname === "/v1/operational-assignment") return handleOperationalAssignment(request, env);

@@ -80,7 +80,7 @@ def _call(grant, operation_name: str, *, owner: str | None = None, epoch: int | 
     service = os.environ.get("ACL_PROFILE_COORDINATOR_KEY", "").strip()
     if not service:
         _denied("Execution profile ownership is unavailable.", 503)
-    _, key = _named_key()
+    actor, key = _named_key()
     document = {"assignment_ref": grant.assignment, "operation": operation_name}
     if owner is not None:
         document["owner"] = owner
@@ -94,9 +94,17 @@ def _call(grant, operation_name: str, *, owner: str | None = None, epoch: int | 
         document["confirmed_closed"] = True
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                "X-ACL-Profile-Coordinator": service, "User-Agent": "acl-dashboard"}
+    url = user_accounts.hub_url()
+    if getattr(grant, "builder_only", False):
+        from src.web import builder_access
+        if actor != grant.actor or operation_name not in ("inspect", "bootstrap", "check", "renew"):
+            _denied("Builder cannot transfer a profile.", 403)
+        purpose = f"builder-lease:{operation_name}:{grant.assignment}"
+        url, proof = builder_access.proof_headers(actor, purpose)
+        headers.update(proof)
     try:
         status, _, data = user_accounts._urllib_http(
-            "POST", user_accounts.hub_url() + "/v1/profile-ownership", headers,
+            "POST", url + "/v1/profile-ownership", headers,
             json.dumps(document).encode("utf-8"))
     except (OSError, HTTPException, ValueError):
         _denied("Execution profile ownership is unavailable.", 503)

@@ -345,6 +345,10 @@ def account_snapshot(account: str):
 
     from src.web import landing_workspace, operational_auth
     try:
+        from src.web import builder_access
+        shared = builder_access.landing_row(account)
+        if shared:
+            return shared["_delegated_grant"]
         delegated = landing_workspace.delegated_rows()
         if delegated is not None:
             matches = [row for row in delegated[1] if row.get("account_name") == account]

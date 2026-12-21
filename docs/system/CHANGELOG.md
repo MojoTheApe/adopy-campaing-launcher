@@ -1,5 +1,11 @@
 # System history
 
+## ACL-3441 — Shared account selection in Web Builder — 2026-12-21
+
+Optional cross-team selection preserves account ownership and reporting scope.
+Generate keeps the full assigned name while preparing a landing request.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2441).
+
 ## ACL-3438 — Resolve approved Multilogin names for buyers — 2026-12-21
 
 ACM searches connected workspaces automatically. Admins can preview and confirm approved accounts without copying profile

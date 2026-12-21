@@ -34,6 +34,7 @@ class Grant:
     profile_id: str
     folder_id: str
     instance: str
+    builder_only: bool = False
 
 
 _CURRENT: ContextVar[Grant | None] = ContextVar("web_operational_grant", default=None)
@@ -375,7 +376,11 @@ def revalidate(grant: Grant | None, *, label: str | None = None, projection: boo
         return
     if grant is None:
         raise Denied(403, "This delayed Web operation has no current assignment grant.")
-    current = account(label or grant.account, projection=projection)
+    if grant.builder_only:
+        from src.web import builder_access
+        current = builder_access.account(label or grant.account, projection=projection)
+    else:
+        current = account(label or grant.account, projection=projection)
     if current != grant:
         raise Denied(403, "The account assignment or your role changed before execution.")
 
