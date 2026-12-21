@@ -1,0 +1,131 @@
+// /operator: один оператор по байерам — Байер · Камп · Акк · FTD. FTD по дню депозита с любой кампании оператора.
+// Имена, аккаунты и ад-сеты — выдуманные.
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { FakeD1 } from "./fake-d1.js";
+import { addRun } from "./bi-helpers.js";
+import { operatorPeriod, operatorText } from "../src/alerts.js";
+import { TABLE_MAX } from "../src/table.js";
+import { BOT_COMMANDS } from "../src/telegram.js";
+import worker from "../src/index.js";
+
+const MIGRATIONS = new URL("../migrations/", import.meta.url);
+const BOT = "123456:" + "B".repeat(35);
+const HOOK = "hook_" + "s".repeat(30);
+const KEY = "bipush_" + "k".repeat(30);
+const CHAT = "555";
+
+let sent, realFetch;
+beforeEach(() => {
+  sent = []; realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith("https://api.telegram.org/")) throw new Error(`network in test: ${url}`);
+    sent.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+  };
+});
+afterEach(() => { globalThis.fetch = realFetch; });
+
+const makeEnv = () => ({ DB: new FakeD1().applyMigrations(MIGRATIONS), TG_BOT_TOKEN: BOT, TG_WEBHOOK_SECRET: HOOK,
+  TG_ALLOWED_CHATS: CHAT, HUB_URL: "https://hub.example", BI_PUSH_KEY: KEY });
+const texts = () => sent.filter((s) => s.url.endsWith("/sendMessage")).map((s) => s.body.text);
+const pre = (t) => { const m = /<pre>([\s\S]*?)<\/pre>/.exec(t); assert.ok(m, `no <pre> in ${t}`); return m[1].split("\n"); };
+const row = (t, name) => {
+  const line = pre(t).find((l) => l.startsWith(name + " "));
+  assert.ok(line, `no row ${name} in\n${pre(t).join("\n")}`);
+  return line.trim().split(/\s{2,}/);
+};
+const hook = (env, text) => worker.fetch(new Request("https://hub/tg/webhook", { method: "POST",
+  headers: { "content-type": "application/json", "X-Telegram-Bot-Api-Secret-Token": HOOK },
+  body: JSON.stringify({ update_id: 1, message: { message_id: 1, chat: { id: Number(CHAT) }, text } }) }), env);
+
+async function push(env, days) {
+  const body = { loaded_at: "2026-12-20T09:00:00+02:00",
+    accounts: [{ alias: "FacebookTst100", cm: "C1", day: "2026-12-01" }, { alias: "FacebookTst101", cm: "C1", day: "2026-12-01" },
+      { alias: "FacebookTst200", cm: "C2", day: "2026-12-01" }],
+    cms: [{ code: "C1", name: "Dudi One" }, { code: "C2", name: "Udi Two" }],
+    days: days.map(([day, rows]) => ({ day, rows_total: 500, ftd_total: rows.reduce((s, x) => s + x.ftds, 0), rows })) };
+  const res = await worker.fetch(new Request("https://hub/v1/bi-ftd", { method: "POST",
+    headers: { "content-type": "application/json", Authorization: `Bearer ${KEY}` }, body: JSON.stringify(body) }), env);
+  assert.equal(res.status, 200);
+}
+const r = (alias, adset, cm, ftds) => ({ alias, adset, cm, ftds });
+const NOW = Date.parse("2026-12-21T10:00:00Z");
+
+// Anna: 10 Dec — 2 кампании на Tst100 и 1 на Tst101 (байер Dudi), 17 Dec — 1 на Tst200 (Udi) и 1 на Tst999 (вне BI).
+// Bob — чужой оператор на Tst100. dry run и кампания без id не считаются.
+async function seed(env) {
+  await env.DB.prepare("INSERT INTO machines (machine_id, manager) VALUES ('m1', 'Anna Shkvarets'), ('m2', 'Bob B')").run();
+  const A = "Anna Shkvarets";
+  await addRun(env, { manager: A, account: "FacebookTst100 - Alpha", adsets: ["CL_a_1"], campaign: "CL_a_1", at: "2026-12-10T08:00:00.000+00:00" });
+  await addRun(env, { manager: A, account: "FacebookTst100 - Alpha", adsets: ["CL_a_2"], campaign: "CL_a_2", at: "2026-12-10T09:00:00.000+00:00" });
+  await addRun(env, { manager: A, account: "FacebookTst101", adsets: ["CL_a_3"], campaign: "CL_a_3", at: "2026-12-10T10:00:00.000+00:00" });
+  await addRun(env, { manager: A, account: "FacebookTst200", adsets: ["CL_u_1"], campaign: "CL_u_1", at: "2026-12-17T10:00:00.000+00:00" });
+  await addRun(env, { manager: A, account: "FacebookTst999", adsets: ["CL_z_1"], campaign: "CL_z_1", at: "2026-12-17T11:00:00.000+00:00" });
+  await addRun(env, { manager: A, account: "FacebookTst200", adsets: ["CL_d_1"], campaign: "CL_d_1", at: "2026-12-17T12:00:00.000+00:00", dry: true });
+  await addRun(env, { manager: A, account: "FacebookTst200", adsets: ["CL_n_1"], campaign: "CL_n_1", at: "2026-12-17T13:00:00.000+00:00", campaignId: null, outcome: "failed" });
+  await addRun(env, { manager: "Bob B", account: "FacebookTst100", adsets: ["CL_b_1"], campaign: "CL_b_1", at: "2026-12-12T10:00:00.000+00:00" });
+  // FTD: 12 Dec — с кампании 10 Dec (Dudi); 17 Dec — Dudi + Udi; 19 Dec — Unknown на аккаунте Udi; Bob — не Анины.
+  await push(env, [["2026-12-12", [r("FacebookTst100", "CL_a_1", "C1", 2)]],
+    ["2026-12-17", [r("FacebookTst101", "CL_a_3", "C1", 1), r("FacebookTst200", "CL_u_1", "C2", 3), r("FacebookTst100", "CL_b_1", "C1", 5)]],
+    ["2026-12-19", [r("FacebookTst200", "Unknown", "C2", 1)]]]);
+}
+
+test("month: buyers with campaigns, distinct accounts and FTD by deposit day; ? for an account outside BI", async () => {
+  const env = makeEnv();
+  await seed(env);
+  const t = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "mtd"));
+  assert.match(t, /<b>👤 Anna Shkvarets · 1 Dec – 21 Dec<\/b>/);
+  assert.match(pre(t)[0], /^Байер\s+Камп\s+Акк\s+FTD$/);
+  assert.deepEqual(row(t, "Dudi"), ["Dudi", "3", "2", "3"], "2 on 12 Dec from a 10 Dec campaign + 1 on 17 Dec; Bob's 5 not hers");
+  assert.deepEqual(row(t, "Udi"), ["Udi", "1", "1", "4*"], "3 by campaign + 1 Unknown on the account");
+  assert.deepEqual(row(t, "?"), ["?", "1", "1", "0"]);
+  assert.deepEqual(row(t, "Итого"), ["Итого", "5", "4", "7*"]);
+  for (const l of pre(t)) assert.ok(l.length <= TABLE_MAX, `too wide: ${l}`);
+  assert.match(t, /FTD — 1 Dec – 19 Dec, по дню депозита/);
+  assert.match(t, /\? — аккаунта нет в BI/);
+});
+
+test("one day: FTD that came that day even when the campaign was launched earlier", async () => {
+  const env = makeEnv();
+  await seed(env);
+  const t = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "2026-12-12"));
+  assert.match(t, /· 12 Dec<\/b>/);
+  assert.deepEqual(row(t, "Dudi"), ["Dudi", "0", "0", "2"]);
+  const d17 = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "2026-12-17"));
+  assert.deepEqual(row(d17, "Udi"), ["Udi", "1", "1", "3"]);
+  assert.deepEqual(row(d17, "Dudi"), ["Dudi", "0", "0", "1"]);
+  assert.deepEqual(row(d17, "Итого"), ["Итого", "2", "2", "4"]);
+});
+
+test("today: no BI day yet → table without FTD and a note; empty day → plain text", async () => {
+  const env = makeEnv();
+  await seed(env);
+  const t = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "today"));
+  assert.match(t, /No campaigns and no FTD in this period\./);
+  assert.match(t, /FTD: в BI ещё нет данных за этот период/);
+});
+
+test("period parsing", () => {
+  assert.deepEqual(operatorPeriod(NOW, undefined), { fromDay: "2026-12-01", toDay: "2026-12-21" });
+  assert.deepEqual(operatorPeriod(NOW, "yesterday"), { fromDay: "2026-12-20", toDay: "2026-12-20" });
+  assert.deepEqual(operatorPeriod(NOW, "all"), { fromDay: null, toDay: "2026-12-21" });
+  assert.equal(operatorPeriod(NOW, "2026-12-30"), null, "future day");
+  assert.equal(operatorPeriod(NOW, "Shkvarets"), null);
+});
+
+test("via the bot: name by prefix, period as the last word, usage, unknown name; in the menu and /help", async () => {
+  const env = makeEnv();
+  await seed(env);
+  await hook(env, "/operator anna");
+  assert.match(texts()[0], /👤 Anna Shkvarets · 1 Dec – 21 Dec/);
+  await hook(env, "/operator Anna Shkvarets 2026-12-17");
+  assert.match(texts()[1], /👤 Anna Shkvarets · 17 Dec/);
+  await hook(env, "/operator");
+  assert.match(texts()[2], /Usage: \/operator/);
+  await hook(env, "/operator zzz");
+  assert.match(texts()[3], /No operator matches/);
+  assert.ok(BOT_COMMANDS.some((c) => c.command === "operator"));
+  await hook(env, "/help");
+  assert.match(texts()[4], /\/operator/);
+});
