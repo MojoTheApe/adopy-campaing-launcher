@@ -1,5 +1,18 @@
 # System history
 
+## ACL-3434 — Authorize Builder landing actions for the selected buyer — 2026-12-21
+
+Web Admins can select a buyer to use that buyer's assigned accounts and manager routing.
+The signed-in Admin remains the actor. Request history is bound to the assignment.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2434).
+
+## ACL-3432 — Connect approved Web accounts — 2026-12-21
+
+Web Accounts now supports scoped search and explicit confirmation of a
+reviewed account before its first assignment. Hub checks recipient permissions,
+records an audit entry and rechecks the binding. Desktop behavior is unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2432).
+
 ## ACL-3401 — Distinguish local reservation from verified launch — 2026-12-20
 
 Account Feed distinguishes manual reservation, pending launch, confirmed
