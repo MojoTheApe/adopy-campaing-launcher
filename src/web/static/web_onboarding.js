@@ -34,7 +34,7 @@
   document.addEventListener('acl:viewchange', loadTargets);
   loadTargets();
   async function submit(action) {
-    const body = {action, query:form.elements.query.value.trim(), instance:form.elements.instance.value};
+    const body = {action, query:form.elements.query.value.trim()};
     if (recipient.value) body.target = recipient.value;
     if (action === 'confirm') body.ref = ref;
     reset();
@@ -48,7 +48,7 @@
       if (!response.ok) { note.textContent = data.error || 'Could not verify access.'; return; }
       if (action === 'preview') {
         ref = data.ref;
-        note.textContent = (data.alias ? 'Alias match · ' : '') + [data.account_name,data.country,data.instance,data.target].join(' · ');
+        note.textContent = (data.alias ? 'Alias match · ' : '') + [data.account_name,data.country,data.target].join(' · ');
         confirm.hidden = false;
       } else if (data.ok) {
         location.replace(location.pathname + location.search + '#home');
