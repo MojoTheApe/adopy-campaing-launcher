@@ -18,20 +18,27 @@ def enabled():
     return web_child.is_web_child() and os.getenv("WEB_BUILDER_ALL_ACCOUNTS") == "1"
 
 
-def _catalog():
+def proof_headers(actor, purpose):
     if not enabled():
         raise auth.Denied(403, "Shared Builder access is unavailable.")
-    actor, key = auth._named_key()
     secret = os.getenv("WEB_ONBOARDING_PROOF_KEY", "")
     url = user_accounts.hub_url().rstrip("/")
     if (len(secret) < 32 or not url.startswith("https://")
             or url != os.getenv("WEB_ONBOARDING_HUB", "").rstrip("/")):
         raise auth.Denied(403, "Shared Builder access is unavailable.")
     at = str(int(time.time()))
-    proof = hmac.new(secret.encode(), f"builder-v1:{at}:{actor}".encode(), hashlib.sha256).hexdigest()
+    proof = hmac.new(secret.encode(), f"{purpose}:{at}:{actor}".encode(), hashlib.sha256).hexdigest()
+    return url, {"X-Builder-Time": at, "X-Builder-Proof": proof}
+
+
+def _catalog():
+    if not enabled():
+        raise auth.Denied(403, "Shared Builder access is unavailable.")
+    actor, key = auth._named_key()
+    url, headers = proof_headers(actor, "builder-v1")
     try:
         response = httpx.get(url + "/v1/builder-scope", timeout=12, follow_redirects=False, headers={
-            "Authorization": "Bearer " + key, "X-Builder-Time": at, "X-Builder-Proof": proof})
+            "Authorization": "Bearer " + key, **headers})
         if response.status_code in (401, 403):
             raise auth.Denied(403, "Builder access denied.")
         response.raise_for_status()

@@ -2,7 +2,7 @@ import { deviceState, enqueue } from "./profile_devices.js";
 import { json } from "./respond.js";
 import { sameSecret } from "./auth.js";
 import { userFromRequest } from "./users.js";
-import { operationalScope } from "./operational_scope.js";
+import { operationalScope, builderProof } from "./operational_scope.js";
 import { bindingOf } from "./operational_state.js";
 
 const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
@@ -84,7 +84,15 @@ export async function handleProfileOwnership(request, env, now = Date.now()) {
   let input;
   try { input = await request.json(); } catch (_) { return reply({ error: "invalid json" }, 400); }
   if (!validBody(input)) return reply({ error: "invalid ownership request" }, 400);
-  const scope = await operationalScope(env, actor.email);
+  const builder = request.headers.has("X-Builder-Proof");
+  if (builder) {
+    const purpose = "builder-lease:" + input.operation + ":" + input.assignment_ref;
+    if (!["inspect","bootstrap","check","renew"].includes(input.operation) ||
+        (input.operation !== "inspect" && !input.owner.startsWith("server:")) ||
+        input.target !== undefined || !await builderProof(request, env, actor.email, purpose))
+      return reply({error:"forbidden"},403);
+  }
+  const scope = await operationalScope(env, actor.email, builder);
   if (!scope) return reply({ error: "forbidden" }, 403);
   const row = scope.accounts.find((entry) => entry.assignment_ref === input.assignment_ref);
   const binding = row && await bindingOf(row);

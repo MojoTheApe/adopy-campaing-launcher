@@ -149,25 +149,30 @@ export async function handleOperationalAssignment(request, env) {
 
 // ACL-3441. A named login alone cannot retrieve server-side Builder bindings.
 export async function handleBuilderScope(request, env) {
-  const key = env.WEB_ONBOARDING_PROOF_KEY;
-  if (env.WEB_BUILDER_ALL_ACCOUNTS !== "1" || typeof key !== "string" || key.length < 32)
-    return reply({error:"disabled"}, 403);
-  const user = await userFromRequest(request, env);
-  if (!user) return reply({error:"unauthorized"}, 401);
-  const at = request.headers.get("x-builder-time");
-  const sig = request.headers.get("x-builder-proof");
-  if (!/^\d{10}$/.test(at) || Math.abs(Date.now()/1000 - Number(at)) > 30 || !/^[a-f0-9]{64}$/.test(sig))
-    return reply({error:"forbidden"}, 403);
-  const bytes = new TextEncoder();
-  const verifier = await crypto.subtle.importKey("raw",bytes.encode(key),
-    {name:"HMAC",hash:"SHA-256"},false,["verify"]);
-  const ok = await crypto.subtle.verify("HMAC",verifier,
-    Uint8Array.from(sig.match(/../g), h => parseInt(h,16)),bytes.encode("builder-v1:"+at+":"+user.email));
-  if (!ok) return reply({error:"forbidden"},403);
+  const user = await userFromRequest(request,env);
+  if (!user) return reply({error:"unauthorized"},401);
+  if (!await builderProof(request,env,user.email,"builder-v1")) return reply({error:"forbidden"},403);
   const scope = await operationalScope(env,user.email,true);
   if (!scope) return reply({error:"forbidden"},403);
   const fields = ["account_name","assignment_ref","assigned_at","ready","user_email","canonical_id",
     "ad_account_id","profile_id","folder_id","multilogin_instance"];
   return reply({actor:scope.actor,accounts:scope.accounts.filter(r => r.ready && r.assigned_at && r.account_name)
     .map(row => Object.fromEntries(fields.map(k => [k,row[k]])))});
+}
+
+
+export async function builderProof(request, env, email, purpose) {
+  const key = env.WEB_ONBOARDING_PROOF_KEY;
+  if (env.WEB_BUILDER_ALL_ACCOUNTS !== "1" || typeof key !== "string" || key.length < 32)
+    return false;
+  const at = request.headers.get("x-builder-time");
+  const sig = request.headers.get("x-builder-proof");
+  if (!/^\d{10}$/.test(at) || Math.abs(Date.now()/1000 - Number(at)) > 30 || !/^[a-f0-9]{64}$/.test(sig))
+    return false;
+  const bytes = new TextEncoder();
+  const verifier = await crypto.subtle.importKey("raw",bytes.encode(key),
+    {name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  const ok = await crypto.subtle.verify("HMAC",verifier,
+    Uint8Array.from(sig.match(/../g), h => parseInt(h,16)),bytes.encode(purpose+":"+at+":"+email));
+  return ok;
 }

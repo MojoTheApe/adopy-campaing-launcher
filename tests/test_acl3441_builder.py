@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from src.web import builder_access as shared, operational_auth as auth
-from tests.test_acl3369_operational_auth import scoped, ACCOUNT, EMAIL, ASSIGNMENT
+from tests.test_acl3369_operational_auth import client_call, scoped, ACCOUNT, EMAIL, ASSIGNMENT
 
 
 @pytest.mark.parametrize("role", ["admin", "buyer", "team_lead"])
@@ -28,6 +28,9 @@ def test_shared_builder(scoped, monkeypatch, role):
     monkeypatch.setattr(httpx, "get", get)
     assert shared.options() == [{"name": ACCOUNT, "ref": ASSIGNMENT}]
     assert shared.select(ASSIGNMENT, "Chile")["ok"]
+    prepared = client_call("POST", "/connection/prepare", json={"account": ACCOUNT})
+    assert prepared.json()["code"] == "deferred_to_authorized_job"
+    assert client_call("POST", "/account-spend/open-profile", data={"account": ACCOUNT}).status_code == 403
     grant = shared.account(ACCOUNT)
     assert grant.builder_only and grant.actor == EMAIL and grant.owner == row["user_email"]
     assert shared.landing_row(ACCOUNT)["_delegated_grant"] == grant
@@ -47,6 +50,7 @@ def test_shared_builder(scoped, monkeypatch, role):
         auth.revalidate(grant)
     with pytest.raises(auth.Denied):
         shared.select(ASSIGNMENT, "Chile")
+    assert client_call("POST", "/connection/prepare", json={"account": ACCOUNT}).status_code == 403
     data["accounts"].clear()
     assert not shared.picker()
     monkeypatch.delenv("WEB_BUILDER_ALL_ACCOUNTS")

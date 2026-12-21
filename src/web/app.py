@@ -10193,7 +10193,7 @@ async def connection_prepare(request: Request) -> JSONResponse:
     body = await _campaign_commands_body(request)
     if _web_child.is_web_child():
         label = str(body.get("account") or "")
-        await _opauth.require_account(label)
+        await _builder_access.require(label)
         return JSONResponse({"ok": True, "account": label, "code": "deferred_to_authorized_job", "skipped": True})
     data,code = await asyncio.to_thread(warm_api.prepare_connection,str(body.get("account") or ""),body.get("confirm_reopen") is True)
     return JSONResponse(data,status_code=code)
