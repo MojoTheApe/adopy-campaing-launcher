@@ -49,3 +49,25 @@ Run the Hub Node suite, tests/test_web_onboarding.py, the existing ACL-3369
 and ACL-3183 suites and tests/web_onboarding_browser.py using an isolated
 browser cache. The browser test routes all requests to synthetic fixtures.
 Do not use real user grants for these checks.
+
+## Admin resolution of approved names
+
+In an isolated pilot a trusted registry can supply a row with
+`resolve` set to `multilogin`. Use the exact account key without its display suffix.
+Omit both `profile_id` and `folder_id`. The approved buyer, country, canonical
+ad account, workspace, instance, Hub, environment and freshness rules still apply.
+The registry must verify the ad account independently. A profile name does not
+prove ownership of a Meta account.
+
+Provision the corresponding Worker secret `WEB_MLX_READ_A` or `WEB_MLX_READ_B`
+from a dedicated read-only provider connection. Verify the connection belongs
+to the intended workspace and set the matching `WEB_MLX_WORKSPACE_A` or
+`WEB_MLX_WORKSPACE_B` to its configured Web workspace name. Never copy browser
+credentials. Leave unset to keep resolution unavailable. No changes to static
+grants are required.
+
+An admin selects a buyer and searches the approved key or number. Only the
+approved full key goes to Multilogin. Preview and confirmation must resolve
+the same unique profile and accessible folder. No assignment is written on
+preview. Refresh Home after confirmation. Remove dynamic rows to disable
+new resolutions. Existing assignments remain subject to normal Hub controls.

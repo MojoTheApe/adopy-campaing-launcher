@@ -100,3 +100,64 @@ test("revision change between scope and write rolls back the audit and receipt",
   for(const table of ["account_assignments","assignment_log","operational_assignment_receipts"])
     assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM "+table).first()).n,0);
 });
+
+function liveFixture(t) {
+  const {folder_id, profile_id, ...row} = grant;
+  const profile = {name: row.account_name + " - Synthetic", folder_id, profile_id};
+  const state = {calls:0, profiles:[profile], folders:[{folderID:folder_id}]};
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    state.calls++;
+    assert.equal(options.redirect,"error");
+    if (url === "https://api.multilogin.com/profile/search") {
+      assert.equal(JSON.parse(options.body).search_text,row.account_name);
+      return Response.json({data:{profiles:state.profiles}});
+    }
+    assert.equal(url,"https://api.multilogin.com/workspace/folders");
+    return Response.json({data:{folders:state.folders}});
+  });
+  return fixture([{...row, resolve:"multilogin"}]).then(f => {
+    Object.assign(f.env,{WEB_MLX_READ_B:"fixture",WEB_MLX_WORKSPACE_B:row.workspace});
+    return {...f,state,profile};
+  });
+}
+
+test("admin resolves only approved provider metadata and assigns after confirmation",async t=>{
+  const {send,state,profile,env}=await liveFixture(t);
+  const target={target:buyer};
+  for (const actor of [lead,buyer]) assert.equal((await send(target,actor)).status,404);
+  assert.equal((await send({...target,query:"123"},admin)).status,404);
+  assert.equal((await send({...target,instance:"A"},admin)).status,404);
+  assert.equal(state.calls,0);
+  const preview=await (await send(target,admin)).json();
+  assert.equal(preview.account_name,profile.name);
+  assert.equal(preview.profile_id,undefined);
+  assert.equal(preview.folder_id,undefined);
+  const confirm={...target,action:"confirm",ref:preview.ref};
+  state.profiles=[{...profile,profile_id:crypto.randomUUID()}];
+  assert.equal((await send(confirm,admin)).status,409);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+  state.profiles=[profile];
+  assert.equal((await send(confirm,admin)).status,200);
+  assert.equal((await send(confirm,admin)).status,200);
+  const {results}=await env.DB.prepare("SELECT * FROM account_assignments").all();
+  assert.equal(results.length,1);
+  for(const field of ["user_email","folder_id","profile_id","ad_account_id","country"])
+    assert.equal(results[0][field],grant[field]);
+});
+
+test("provider ambiguity, wrong workspace, absent folder or missing grant fail closed",async t=>{
+  const {send,state,profile,env}=await liveFixture(t);
+  const preview=()=>send({target:buyer},admin);
+  env.WEB_MLX_WORKSPACE_B="other";
+  assert.equal((await preview()).status,503);
+  assert.equal(state.calls,0);
+  env.WEB_MLX_WORKSPACE_B=grant.workspace;
+  state.profiles=[profile,profile];
+  assert.equal((await preview()).status,503);
+  state.profiles=[{...profile,name:"Other968"}];
+  assert.equal((await preview()).status,404);
+  state.profiles=[profile];
+  state.folders=[];
+  assert.equal((await preview()).status,503);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+});

@@ -680,6 +680,8 @@ A buyer searches approved rows for their own identity. A lead or admin can
 select an authorized buyer. Search previews the binding. Confirmation rechecks
 scope and records the assignment before fresh readback. A missing grant must
 be reviewed by a lead or admin. No browser profile is launched by this flow.
+For an approved dynamic row, an admin can resolve the exact Multilogin key
+for a buyer. Hub verifies the folder and repeats the lookup at confirmation.
 Desktop keeps its existing connection panel.
 
 ### Web Campaign Builder Generate
