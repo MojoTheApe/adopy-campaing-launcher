@@ -83,7 +83,7 @@ test("month: buyers with campaigns, distinct accounts and FTD by deposit day; ? 
   assert.deepEqual(row(t, "Итого"), ["Итого", "5", "4", "7*"]);
   for (const l of pre(t)) assert.ok(l.length <= TABLE_MAX, `too wide: ${l}`);
   assert.match(t, /FTD — 1 Dec – 19 Dec, по дню депозита/);
-  assert.match(t, /\? — аккаунта нет в BI/);
+  assert.match(t, /\? — аккаунта нет ни в BI, ни в назначениях ACM/);
 });
 
 test("one day: FTD that came that day even when the campaign was launched earlier", async () => {
@@ -128,4 +128,45 @@ test("via the bot: name by prefix, period as the last word, usage, unknown name;
   assert.ok(BOT_COMMANDS.some((c) => c.command === "operator"));
   await hook(env, "/help");
   assert.match(texts()[4], /\/operator/);
+});
+
+const assign = async (env, email, name, account, at = "2026-12-01T00:00:00Z", removed = null) => {
+  await env.DB.prepare("INSERT OR IGNORE INTO users (email, name, role, created_at) VALUES (?, ?, 'buyer', ?)").bind(email, name, at).run();
+  await env.DB.prepare("INSERT INTO account_assignments (user_email, account_name, assigned_at, removed_at) VALUES (?, ?, ?, ?)")
+    .bind(email, account, at, removed).run();
+};
+
+test("buyer from ACM when the account is not in BI; same first name → the BI buyer's row; BI wins; unassigned stays ?", async () => {
+  const env = makeEnv();
+  await seed(env);
+  await addRun(env, { manager: "Anna Shkvarets", account: "KLD_BFL_Q77", adsets: ["CL_k_1"], campaign: "CL_k_1", at: "2026-12-17T14:00:00.000+00:00" });
+  await addRun(env, { manager: "Anna Shkvarets", account: "FacebookTst998", adsets: ["CL_y_1"], campaign: "CL_y_1", at: "2026-12-17T15:00:00.000+00:00" });
+  await assign(env, "u@x.test", "Udi", "FacebookTst999");          // вне BI → Udi из BI (по первому слову)
+  await assign(env, "y@x.test", "Yinon", "KLD_BFL_Q77");            // вне BI, в BI такого байера нет → своя строка
+  await assign(env, "y@x.test", "Yinon", "FacebookTst100");         // в BI (Dudi) — BI главнее
+  await assign(env, "n@x.test", "", "FacebookTst998");              // юзер без имени — не подставляется
+  const t = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "mtd"));
+  assert.deepEqual(row(t, "Udi"), ["Udi", "2", "2", "4*"], "Tst200 + Tst999 from ACM");
+  assert.deepEqual(row(t, "Dudi"), ["Dudi", "3", "2", "3"], "Tst100 stays with the BI buyer");
+  assert.deepEqual(row(t, "Yinon"), ["Yinon", "1", "1", "0"]);
+  assert.deepEqual(row(t, "?"), ["?", "1", "1", "0"], "only the account without a named owner");
+  assert.doesNotMatch(t, /@/, "no e-mail in the bot");
+});
+
+test("ACM: a removed assignment is ignored; the latest assignment wins; ACM read failure keeps BI buyers", async () => {
+  const env = makeEnv();
+  await seed(env);
+  await assign(env, "u@x.test", "Udi", "FacebookTst999", "2026-12-01T00:00:00Z", "2026-12-05T00:00:00Z");
+  let t = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "mtd"));
+  assert.deepEqual(row(t, "?"), ["?", "1", "1", "0"]);
+  await assign(env, "y@x.test", "Yinon", "FacebookTst999", "2026-12-06T00:00:00Z");
+  await assign(env, "d@x.test", "Dudi Other", "FacebookTst999", "2026-12-07T00:00:00Z");
+  t = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "mtd"));
+  assert.deepEqual(row(t, "Dudi"), ["Dudi", "4", "3", "3"], "latest assignee Dudi → the BI Dudi");
+  await env.DB.exec("DROP TABLE account_assignments");
+  const realError = console.error;
+  console.error = () => {};
+  try { t = await operatorText(env, NOW, "Anna Shkvarets", operatorPeriod(NOW, "mtd")); } finally { console.error = realError; }
+  assert.deepEqual(row(t, "Dudi"), ["Dudi", "3", "2", "3"]);
+  assert.deepEqual(row(t, "?"), ["?", "1", "1", "0"]);
 });
