@@ -23,6 +23,7 @@
   function init(root) {
     var account = root.getAttribute('data-landings-account') || '';
     var revision = root.getAttribute('data-workspace-revision') || '';
+    if (!/^[a-f0-9]{64}$/.test(revision)) revision = '';
     function post(url, fields) {
       if (revision) fields.workspace_revision = revision;
       return postFields(url, fields);

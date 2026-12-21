@@ -68,6 +68,7 @@
     ktDomain.setAttribute('list', ktList.id);
     var account = root.getAttribute('data-landings-account') || '';
     var revision = root.getAttribute('data-workspace-revision') || '';
+    if (!/^[a-f0-9]{64}$/.test(revision)) revision = '';
     var country = root.getAttribute('data-landings-country') || '';
     // ACL-3225: this block's requests and link are of its own country; the others are listed read-only.
     var countryKey = root.getAttribute('data-landings-country-key') || '';

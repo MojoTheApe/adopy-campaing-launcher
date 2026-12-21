@@ -91,6 +91,7 @@
     openBtn.title = "Create landing pages on this account's domain from the source landings";
     var account = root.getAttribute('data-landings-account') || '';
     var revision = root.getAttribute('data-workspace-revision') || '';
+    if (!/^[a-f0-9]{64}$/.test(revision)) revision = '';
     var country = root.getAttribute('data-landings-country') || '';
     // ACL-3225: requests are per account + country; the server gives each row its country_key.
     var countryKey = root.getAttribute('data-landings-country-key') || '';
