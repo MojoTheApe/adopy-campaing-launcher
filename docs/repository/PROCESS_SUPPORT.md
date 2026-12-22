@@ -257,3 +257,31 @@ after verified native completion, follow the repository's ordinary Issue-close
 convention and inspect the fresh board projection. No installer is published.
 
 Companion: [MR-87](https://github.com/MojoTheApe/master-repo/issues/87).
+
+## Recover accepted source maintenance
+
+From a clean published Tracker checkout, use
+`python -m tracker --config CONFIG process-support PR --accepted-source` for the
+content proof and digest of the original scope. Eligible changes are an authentic
+standalone provider upgrade or edits to existing regular Python test files under
+`tests/`, optionally with an existing `docs/system/CHANGELOG.md`. A provider PR
+template change must match both official rendered baselines. Customized PR wording
+may retain the existing text and insert the exact maintained final-admission guidance.
+
+A separate assessor must verify the whole original Issue, actual merge and
+product, packaging and import isolation. Supply the normal printed assessment
+with its report and isolation evidence inside `process_support`. The enclosing
+evidence has `kind: independent-accepted-source`, reviewer, original combined
+implementer, report and `workflow_run` with id, attempt and exact configured check
+name. The operator reads the successful native push run and job on the merged
+main commit. It requires a fully accepted, archived singleton batch and the
+unchanged original scope. An outstanding product publication request, partial
+acceptance or unsupported diff blocks completion.
+
+Install the compatible shared snapshot reader before writing a new receipt. From
+the published operator, repeat the command with `--evidence-file REVIEW.json
+--selected-provider-checkout SELECTED` to preview. Add `--apply` after checking
+the preview. SELECTED is a clean official checkout of the consumer's current
+provider. The write preserves the pending receipt in history and is repeatable.
+Read back the board's Done result. Older readers can conservatively keep a new
+kind pending until their normal provider upgrade.

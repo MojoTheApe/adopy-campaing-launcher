@@ -53,12 +53,15 @@ def payload(role):
     return {**feed_data(role),"groups":groups,"summary":summary([row for g in groups for p in g["people"] for row in p["accounts"]])}
 
 
-def opened(browser,width,data):
+def opened(browser,width,data, *, builder=False):
     context=browser.new_context(viewport={"width":width,"height":820})
     page=context.new_page()
     errors=[]; calls=[]; state={"data":data,"status":200}
     page.on("pageerror",lambda error:errors.append(str(error)))
     html='<!doctype html><html><head><meta charset="UTF-8"></head><body>'+templates.env.get_template("_operational_feed.html").render()+'</body></html>'
+    if builder:
+        html = html.replace("</head>", templates.env.get_template("_buyer_hold.html").render() + "</head>")
+        html = html.replace("<body>", '<body><span class="acl-bh-slot" data-bh-account="Own account"></span>')
     script=(ROOT/"src/web/static/operational_feed.js").read_text(encoding="utf-8")
     def route(r):
         url=r.request.url
@@ -201,6 +204,23 @@ def test_integrated_report_preview_uses_existing_theme(browser,monkeypatch,width
             path=Path(folder); path.mkdir(parents=True,exist_ok=True)
             section.screenshot(path=str(path/f"opf-integrated-{role}-{width}.png"))
     finally: context.close()
+
+
+def test_builder_uses_current_feed_and_discards_revoked_controls(browser):
+    context, page, state, calls, errors = opened(browser, 1280, payload("buyer"), builder=True)
+    try:
+        slot = page.locator(".acl-bh-slot")
+        button = slot.locator('[data-opf-action="open_profile"]')
+        expect(button).to_be_enabled()
+        button.click()
+        page.wait_for_function("() => !!document.querySelector('.acl-bh-slot button:not(:disabled)')")
+        assert [kind for kind, _ in calls] == ["open"]
+        state["status"] = 403
+        page.locator("#opf-refresh").click()
+        expect(slot.locator("button")).to_have_count(0)
+        assert not errors
+    finally:
+        context.close()
 
 
 def test_partial_analytics_coverage(browser):
