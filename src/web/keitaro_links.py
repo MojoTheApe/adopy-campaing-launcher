@@ -23,6 +23,7 @@ import re
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -275,6 +276,37 @@ def public(row: dict[str, Any], *, existing: bool = False, note: str = "") -> di
 
 # ------------------------------------------------------------------- core --
 
+@contextmanager
+def _reserve_link():
+    try:
+        with machine_file_lock(_lock_path()):
+            yield
+    except OSError:
+        raise keitaro.KeitaroError(
+            "ACM could not lock or save the local link history. No request to create a link was sent."
+        ) from None
+
+
+def _unconfirmed(row: dict[str, Any]) -> LinkMaybeExists:
+    return LinkMaybeExists(
+        f"Keitaro did not confirm campaign {row['name']}. Check its name in Keitaro before creating another link."
+    )
+
+
+def _mark_uncertain(row_id: str) -> None:
+    try:
+        with _LOCK, machine_file_lock(_lock_path()):
+            rows = _read_rows()
+            for item in rows:
+                if item.get("id") == row_id and item.get("status") == "pending":
+                    item.update(status="uncertain", updated_at=_now())
+                    _write_rows(rows)
+                    break
+    except (OSError, keitaro.KeitaroError):
+        # The original pending record still blocks a normal retry.
+        _LOG.warning("Could not update the pending Keitaro link after an unconfirmed response")
+
+
 def create_link(data: Any, *, web_binding: list[str] | None = None) -> dict[str, Any]:
     """Create (or return the saved) Keitaro tracking link for these landings."""
     from src.web import limited_qa_scope
@@ -294,7 +326,7 @@ def create_link(data: Any, *, web_binding: list[str] | None = None) -> dict[str,
     with _LOCK:
         if key in _BUSY:
             raise LinkBusy("The tracking link is already being created.")
-        with machine_file_lock(_lock_path()):
+        with _reserve_link():
             rows = _read_rows()
             if binding is not None:
                 limited_qa_scope.validate_link(data, binding)
@@ -308,6 +340,8 @@ def create_link(data: Any, *, web_binding: list[str] | None = None) -> dict[str,
             else:
                 row = None
             if row is None and not req["force"]:
+                if same and same[-1].get("status") == "uncertain":
+                    raise _unconfirmed(same[-1])
                 done = [r for r in same if r.get("status") == "done"]
                 if done:
                     last = done[-1]
@@ -334,6 +368,9 @@ def create_link(data: Any, *, web_binding: list[str] | None = None) -> dict[str,
                 options = {"verify_current": verify_current} if binding is not None else {}
                 link = keitaro.create_tracking_link(req["requester_id"], req["region"], row["name"], req["urls"],
                                                     req["account"], req["domain_id"], **options)
+            except keitaro.CampaignUnconfirmed as exc:
+                _mark_uncertain(row["id"])
+                raise _unconfirmed(row) from exc
             except BaseException as exc:
                 _drop_pending(row["id"])
                 shown = _refusal(exc, row["name"], req["force"])
