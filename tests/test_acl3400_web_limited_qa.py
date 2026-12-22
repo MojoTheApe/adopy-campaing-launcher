@@ -386,3 +386,73 @@ def test_generate_keeps_exact_assignment_and_normalizes_only_payload(web_context
     assert client.get(f"{URL}/{rid}").status_code == 200
     rows.clear()
     assert client.get(f"{URL}/{rid}").status_code == 403
+
+
+def test_generate_without_tracking_route(web_context, monkeypatch):
+    """An approved BI and intake identity is sufficient for Generate only."""
+    from src.keitaro import client as kt
+    client, adapter, rows, body, shared = web_context
+    mapping = shared.with_name("web_bi_mapping.json")
+    data = json.loads(mapping.read_text())
+    data["mappings"][0]["cm_id"] = "1106"
+    mapping.write_text(json.dumps(data))
+    monkeypatch.delitem(kt.MANAGERS, "1106", raising=False)
+    monkeypatch.setattr(kt, "_call", lambda *a, **kw: pytest.fail("unexpected tracking call"))
+    assert client.get("/api/limited-qa/managers").json()["selected"] == MANAGER
+    created = client.post(URL, json=body)
+    assert created.status_code in (200, 202), created.text
+    rid = created.json()["request_id"]
+    assert client.post(URL, json=body).json()["request_id"] == rid
+    assert len(adapter.seen) == 1
+    assert client.get(f"{URL}/{rid}").json()["status"] == "succeeded"
+    link = {"account": ACCOUNT, "requester_id": "1106", "domain_id": "17", "source": "generated",
+            "request_id": rid, "landing_urls": ["https://domain.com/p"], "brand": "Fixture", "country": "Mexico"}
+    for response in (client.get("/api/keitaro/managers"),
+                     client.get("/api/keitaro/domains?requester_id=1106"),
+                     client.post("/api/keitaro/tracking-link", json=link)):
+        assert response.status_code == 503 and "Keitaro routing" in response.text
+    assert client.get("/api/keitaro/domains?requester_id=1005").status_code == 403
+    rows.clear()
+    assert client.get(f"{URL}/{rid}").status_code == 403
+    assert len(adapter.seen) == 2
+
+
+@pytest.mark.parametrize("missing", ["BI", "Limited QA"])
+def test_missing_intake_mapping_does_not_blame_tracking(web_context, monkeypatch, missing):
+    from src.web import limited_qa_scope as scope
+    client, adapter, _, body, _ = web_context
+    if missing == "BI":
+        monkeypatch.setattr(scope.web_bi_mapping, "load", lambda: None)
+    else:
+        monkeypatch.setattr(limited_qa, "prod_requesters", lambda: {})
+    response = client.get("/api/limited-qa/managers")
+    assert response.status_code == 503 and missing in response.text and "Keitaro" not in response.text
+    assert client.post(URL, json=body).status_code == 503
+    assert not adapter.seen
+
+
+def test_parallel_intake_does_not_share_tracking_authority(web_context, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from types import SimpleNamespace
+    from src.web import limited_qa_scope as scope
+
+    other = "second@example.org"
+    mapping = SimpleNamespace(emails={EMAIL: "1106", other: "1005"},
+                              names={"1106": MANAGER, "1005": "Second Buyer"})
+    monkeypatch.setattr(scope.web_bi_mapping, "load", lambda: mapping)
+    monkeypatch.setattr(limited_qa, "prod_requesters", lambda: {MANAGER: REQUESTER, "Second Buyer": "second"})
+    monkeypatch.delitem(scope.keitaro.MANAGERS, "1106", raising=False)
+    barrier = Barrier(2)
+
+    def check(email):
+        label, requester, code = scope._manager(email)
+        barrier.wait(timeout=5)
+        try:
+            scope.require_tracking(code)
+        except scope.ScopeDenied as exc:
+            return label, requester, exc.status_code
+        return label, requester, 200
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(check, [EMAIL, other])) == [(MANAGER, REQUESTER, 503), ("Second Buyer", "second", 200)]

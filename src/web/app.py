@@ -2402,6 +2402,7 @@ async def keitaro_domains(requester_id: str = "", all: str = "", account: str = 
         if (grant := await _in_pool(_KT_POOL, _lqa_scope.manager_scope, account, revision)) is not None:
             if requester_id != grant[2]:
                 raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
+            _lqa_scope.require_tracking(grant[2])
             domains = await _in_pool(_KT_POOL, _keitaro.list_tracking_domains, grant[2])
             if await _in_pool(_KT_POOL, _lqa_scope.manager_scope, account, revision) != grant:
                 raise _lqa_scope.ScopeDenied(403, "The selected workspace changed.")
@@ -2425,6 +2426,7 @@ def keitaro_managers(requester_id: str = "", account: str = "", revision: str = 
     grant = _lqa_scope.manager_scope(account, revision)
     if grant is not None:
         label, _, code = grant
+        _lqa_scope.require_tracking(code)
         return JSONResponse({"managers": [{**row, "name": label} for row in _keitaro.managers() if row["id"] == code],
                              "logged_as": code, "requester": code})
     try:
