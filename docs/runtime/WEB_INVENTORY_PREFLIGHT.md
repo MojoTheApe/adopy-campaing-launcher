@@ -1,0 +1,26 @@
+# Local Web Staging inventory preflight (ACL-3446)
+
+For dynamic Multilogin rows only. Use Python 3.11+ with the pinned dependencies.
+Obtain a protected request JSON from the operator-reviewed source with string fields
+`environment`, `user_email`, `account_name`, `country`, `ad_account_id`.
+Use the exact full name, lowercase email, two-letter uppercase country and canonical numeric ID.
+Never derive the expected values from the snapshot being checked.
+
+Run `python -B scripts/web_inventory_preflight.py --base STAGING_DIRECTORY --expected REQUEST_FILE`.
+The directory contains local.toml, .dev.vars and root/{gateway,shared}.
+Only local loopback origins are supported. Exit 1 means stop and reconcile.
+An offline match checks files only and does not confer access.
+
+Run again shortly before the pilot. After expiry the trusted operator must independently
+recheck recipient, country, account ID, exact profile, workspace and folder against
+the approved sources. Never edit the old timestamp. Obtain a newly reviewed full
+inventory and validate with `--candidate SNAPSHOT_FILE`. Keep both files outside Git.
+Only an authorized staging operator may replace the protected binding after review.
+Preserve other grants and verify the selected environment again before the user test.
+Stop on any mismatch. The live Hub still checks scope, expiry, provider proof and conflicts.
+See [approved onboarding](../../deploy/acl-web/approved-onboarding.md).
+
+For dynamic resolution, the Admin selects the intended Buyer using Assign to
+in Accounts, enters the full name, reviews the match and confirms. The Buyer
+then checks their own feed. A Buyer searching alone cannot resolve a dynamic
+entry. Stop if the administrator cannot verify the recipient or the row.

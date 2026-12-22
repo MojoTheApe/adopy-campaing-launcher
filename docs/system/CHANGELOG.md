@@ -1,5 +1,9 @@
 # System history
 
+## ACL-3446 — Offline Web Staging inventory preflight — 2026-12-22
+
+[Operator checklist](../runtime/WEB_INVENTORY_PREFLIGHT.md) checks a dynamic grant before the pilot without issuing or renewing it.
+
 ## ACL-3441 — Shared account selection in Web Builder — 2026-12-21
 
 Optional cross-team selection preserves account ownership and reporting scope.
