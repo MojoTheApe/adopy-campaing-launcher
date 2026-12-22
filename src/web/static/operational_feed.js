@@ -22,11 +22,17 @@
   }
   function setNote(text) { status.textContent = text; }
   function value(n) { return typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', {maximumFractionDigits:2}) : '—'; }
-  function analytics(metrics, known) {
-    if (!metrics || known === 0) return 'Analytics unavailable';
+  function analytics(metrics) {
+    if (!metrics) return 'Analytics unavailable';
     const spend = (metrics.spend || []).map(row => row.currency + ' ' + value(row.value));
     if (metrics.unknown_spend) spend.push('unknown currency');
     return 'Spend ' + (spend.join(' + ') || '—') + ' · Leads ' + value(metrics.leads) + ' · FTD ' + value(metrics.ftd);
+  }
+  function summaryAnalytics(s) {
+    if (!s.known_metrics || s.analytics_coverage === 'unavailable') return 'Analytics unavailable';
+    const partial = s.analytics_coverage === 'partial' || s.known_metrics < s.accounts;
+    const label = partial ? 'Partial analytics (' + s.known_metrics + ' of ' + s.accounts + ' accounts) · ' : '';
+    return label + analytics(s.metrics);
   }
   function summaryText(s) {
     const states = Object.entries(s.statuses || {}).filter(([, n]) => n > 0).map(([k,n]) => (labels[k] || 'Unknown') + ' ' + n);
@@ -220,7 +226,7 @@
     if (!data) return;
     const all = data.groups.flatMap(g => g.people.flatMap(p => p.accounts));
     if (selected && !all.some(row => row.key === selected)) selected = '';
-    summary.append(el('strong','',summaryText(data.summary)), el('span','opf-meta',analytics(data.summary.metrics,data.summary.known_metrics)),
+    summary.append(el('strong','',summaryText(data.summary)), el('span','opf-meta',summaryAnalytics(data.summary)),
       el('span','opf-meta','Daily analytics ' + data.period.from + ' to ' + data.period.to));
     const query = form.elements.search.value.trim().toLowerCase(), filter = form.elements.status.value;
     const filterActive = !!query || filter !== 'all';
@@ -234,11 +240,11 @@
       }
       if (!found.length && filterActive) continue;
       const groupInfo = filterActive ? found.reduce((n,p) => n+p.rows.length,0) + ' matching'
-        : summaryText(group.summary) + ' · ' + analytics(group.summary.metrics,group.summary.known_metrics);
+        : summaryText(group.summary) + ' · ' + summaryAnalytics(group.summary);
       const block = disclosure(group.id,group.label,groupInfo,group.kind === 'self',filterActive,'opf-group');
       for (const {person,rows} of found) {
         const personInfo = filterActive ? rows.length + ' matching'
-          : summaryText(person.summary) + ' · ' + analytics(person.summary.metrics,person.summary.known_metrics);
+          : summaryText(person.summary) + ' · ' + summaryAnalytics(person.summary);
         const detail = disclosure(group.id + '/' + person.id,person.label + (person.id === data.actor.email ? ' (you)' : '') + ' · ' + person.role.replace('_',' '),
           personInfo,group.kind === 'self',filterActive,'opf-person');
         const meta = el('div','opf-meta opf-summary-text', (person.memberships || []).map(m=>m.name).join(' · '));
