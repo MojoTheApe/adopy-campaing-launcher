@@ -1387,7 +1387,8 @@ def _plan_flight_key(slots: list[dict[str, Any]], account_label: str, country: s
     except (TypeError, ValueError):
         body = repr(slots)
     # ACL-2266: «Re-check all» не сливается с обычной проверкой.
-    return (str(account_label or "").strip().casefold(), str(country or "").strip().casefold(), body,
+    from src.web.plan_cache import scoped_digest
+    return (str(account_label or "").strip().casefold(), str(country or "").strip().casefold(), scoped_digest(body),
             bool(force))
 
 

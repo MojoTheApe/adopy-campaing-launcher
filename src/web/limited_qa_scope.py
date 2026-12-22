@@ -45,13 +45,23 @@ def _manager(email: str) -> tuple[str, str, str]:
         mapping = web_bi_mapping.load()
         code = mapping.emails[email] if mapping is not None else ""
         label = mapping.names[code] if mapping is not None else ""
-        requester = limited_qa.prod_requesters()[label]
-        code = keitaro.manager(code)["id"]
-        if not label or not requester or not code:
+        if not label or not code:
             raise ValueError
-    except (OSError, ValueError, KeyError, limited_qa.LimitedQaConfigError, keitaro.ValidationError):
-        raise ScopeDenied(503, "The Web user has no approved Limited QA and Keitaro mapping.") from None
+    except (OSError, ValueError, KeyError):
+        raise ScopeDenied(503, "Check the Web user's approved BI manager mapping.") from None
+    try:
+        requester = limited_qa.prod_requesters()[label]
+        if not requester:
+            raise ValueError
+    except (OSError, ValueError, KeyError, limited_qa.LimitedQaConfigError):
+        raise ScopeDenied(503, "Ask the administrator to configure this manager in Limited QA.") from None
     return label, requester, str(code)
+
+
+def require_tracking(code: str) -> None:
+    # An unknown numeric ID must never fall back to a different manager by name.
+    if code not in keitaro.MANAGERS:
+        raise ScopeDenied(503, "Keitaro routing is missing for this manager. Ask the Keitaro administrator to confirm it.")
 
 
 def check_revision(binding, revision):
@@ -159,6 +169,7 @@ def validate_link(data: dict, expected: list[str] | None = None) -> list[str] | 
         raise ScopeDenied(403, "The current account assignment has changed.")
     if str(data.get("requester_id") or "") != grant[2][-1]:
         raise ScopeDenied(403, "Choose your approved Campaign Manager.")
+    require_tracking(grant[2][-1])
     if str(data.get("source") or "manual").strip().lower() == "generated":
         record = limited_qa.get_request(str(data.get("request_id") or ""))
         if record is None:

@@ -9,6 +9,8 @@ Named active buyers, team leads and admins can select ready assignments in Build
 The picker returns names and revision references. The server rechecks identity,
 assignment and local binding on use. Reporting and transfers retain ordinary role checks.
 Generate preserves the full assigned name locally and normalizes the provider payload.
+ACL-3433: Web Generate requires the current assignment, BI mapping and approved Limited QA requester.
+Keitaro manager selection, domain lookup and tracking links separately require an explicit route for the bound CM ID.
 
 ACL is a Windows desktop-installed application with a local web dashboard for
 campaign managers. It reads performance data, prepares campaigns and drives

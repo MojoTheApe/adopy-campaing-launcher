@@ -89,9 +89,10 @@ Shared contract references retain canonical bodies; `_ACL` documents preserve th
 
 Use the exact published Task Tracker revision selected by
 [tracker/engine.json](../../tracker/engine.json) and
-[delivery.json](../../delivery.json). ACL-2758 selects published Tracker3.28.3 at
-`0f38be0711f3c614d356b006f5e61790fb26ae66` for fast archive writes through the
-authenticated previous-provider upgrade. ACL-2512's Tracker3.28.1 signed
+[delivery.json](../../delivery.json). ACL-3297 selects published Tracker 3.29.1 at
+`c7dec42c80191f695995cee5ebeee077cd44bc95` for [active size warnings and
+archival of superseded cancelled batches](STATE_ARCHIVE.md).
+ACL-2758's Tracker 3.28.3 fast archive writer, ACL-2512's Tracker3.28.1 signed
 partial-batch recovery/verified part-delivery selection on10 November2026,
 ACL-2421's Tracker3.27.3 selection and ACL-2417's Tracker3.26.0 recovery
 support remain history. The previous ACL-2351 selection of
@@ -106,7 +107,7 @@ The descriptor and template baseline retain the provider's audited Master 1.8.0 
 Use the exact official Tracker source and its isolated
 `scripts/workflow_provider.py` entry point for future supported rendering. Read
 [the local provider adoption](STANDALONE_PROVIDER_ACL.md) and
-[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/0f38be0711f3c614d356b006f5e61790fb26ae66/docs/STANDALONE_WORKFLOW_PROVIDER.md).
+[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/c7dec42c80191f695995cee5ebeee077cd44bc95/docs/STANDALONE_WORKFLOW_PROVIDER.md).
 Preserve all local rules below, true pristine ancestry, independent review and
 full applicable checks. The native configuration, adopted execution3, capacities,
 target, required checks, IDs, existing owners and original task scope are unchanged.
@@ -195,7 +196,10 @@ Existing queued stage-targeted PRs become approval-only after the supported migr
 The active schema-3 policy permits five source Reviewer runs independently of
 five Workers, one integration Coordinator and one combined-batch Reviewer. Use the
 PR/claim to identify each source lane; returning, resuming or approving one source
-preserves all other owners. Source review/approval may continue during batch review.
+preserves all other owners. The engine allows concurrent review.
+ACL schedules final source reviews only for the
+[next named batch](SOURCE_REVIEWS.md#final-review-for-the-next-batch).
+During integration, continue implementation and preliminary checks for later batches.
 Instruction-only reviews consume source capacity and still block new intake/batch
 creation; their main admission waits for existing intake/integration/stage ownership.
 See [SOURCE_REVIEWS.md](SOURCE_REVIEWS.md) for the completed ACL-1874/1875 source,
@@ -216,7 +220,9 @@ must approve. Do not fabricate a second identity for one run.
 
 On an authorized ship request, the Coordinator freezes the current eligible
 Approved intake, then selects sequential batches of up to five. New approvals wait
-for another intake. One urgent task is valid; the Approved backlog has no size cap.
+for another intake. One urgent task is valid. The engine can retain older approvals.
+Check them against the current main before counting them as eligible. Schedule
+one batch at a time and do not backfill released review slots with later work.
 One separate Coordinator claim holds the frozen batch through integration review,
 checks and the configured integration route. Preserve every source author, tip, review and member ID.
 Follow [BATCH_INTEGRATION.md](BATCH_INTEGRATION_ACL.md) and the exact pinned guide for
