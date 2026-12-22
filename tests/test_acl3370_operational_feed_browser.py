@@ -221,3 +221,20 @@ def test_builder_uses_current_feed_and_discards_revoked_controls(browser):
         assert not errors
     finally:
         context.close()
+
+
+def test_partial_analytics_coverage(browser):
+    data = payload("admin")
+    wolves = [account(i, f"Missing {i}") for i in range(4, 42)]
+    own = [account(i, f"Known {i}", "ready") for i in range(1, 4)]
+    data["groups"] = [group("wolves", "Wolves", "team", "buyer@example.test", wolves),
+                      group("admins", "Admin", "admin_owned", EMAIL, own)]
+    data["summary"] = dict(summary(wolves + own), analytics_coverage="partial")
+    context, page, _, _, errors = opened(browser, 1280, data)
+    try:
+        expect(page.locator("#opf-summary")).to_contain_text("Partial analytics (3 of 41 accounts) · Spend")
+        expect(page.locator('[data-opf-group="wolves"] > summary')).to_contain_text("Analytics unavailable")
+        expect(page.locator('[data-opf-group="admins"] > summary')).not_to_contain_text("Partial")
+        assert not errors
+    finally:
+        context.close()

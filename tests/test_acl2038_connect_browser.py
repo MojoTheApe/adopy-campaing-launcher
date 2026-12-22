@@ -223,3 +223,18 @@ def test_partial_seed_retry_after_reload_and_confirmed_disconnect_errors(browser
         assert state["disconnects"] == 3 and not errors and not native_dialogs and TOKEN not in page.content()
     finally:
         context.close()
+
+
+def test_web_team_library_has_no_credential_actions(browser):
+    page = browser.new_page()
+    try:
+        page.set_content('<script data-acl-web-storage></script><span id="status"></span>')
+        page.add_script_tag(content=SCRIPT)
+        for connected in (False, True):
+            page.evaluate("""value => {
+                window.aclTeamLibrary.decorate(document.getElementById('status'), {connected: value});
+                window.aclTeamLibrary.open();
+            }""", connected)
+            assert page.locator('#tl-connect, input, .tl-action').count() == 0
+    finally:
+        page.close()
