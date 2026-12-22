@@ -491,14 +491,14 @@
             syncGo();
             return;
           }
-          ktSay(text(x[1].error) || 'Keitaro did not create the tracking link.', true);
+          ktSay(text(x[1].error) || 'No confirmation received. Check Keitaro before trying again.', true);
           syncGo();
           if (x[1].can_force) ktNew.hidden = false;  // "may already exist": the buyer decides
         })
         .catch(function (e) {
           console.warn('ACL-3177: the Keitaro link request failed', e);
           sending = false; lock(false); syncGo();
-          ktSay('Could not reach ACL to create the Keitaro link.', true);
+          ktSay('Connection lost. Check Keitaro before trying again.', true);
         });
     }
     ktGo.addEventListener('click', function () { send(false); });

@@ -478,3 +478,46 @@ def test_late_n8n_answer_goes_unknown_running_succeeded_then_links(cfg, kt, monk
     assert limited_qa.get_request(rid)["result_urls"] == URLS
     reply = client.post("/api/keitaro/tracking-link", json=_body(source="generated", request_id=rid))
     assert reply.status_code == 200 and limited_qa.get_request(rid)["keitaro"]["campaign_id"] == 1
+
+
+@pytest.mark.parametrize("failure", ["timeout", "gateway", "bad_json"])
+def test_campaign_post_uncertain_does_not_repeat(cfg, monkeypatch, failure):
+    import requests
+
+    sent = []
+    monkeypatch.setattr(keitaro, "list_tracking_domains", lambda *a, **k: [{"id": 230, "name": "t.example"}])
+    monkeypatch.setattr(keitaro, "traffic_source_id", lambda *a: 1)
+
+    def respond(method, url, **kwargs):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"id": 123}'
+        if url.endswith("/campaigns"):
+            sent.append(kwargs["json"]["name"])
+            if failure == "timeout":
+                raise requests.Timeout("private details")
+            response.status_code = 502 if failure == "gateway" else 200
+            response._content = b"private details"
+        return response
+
+    monkeypatch.setattr(requests, "request", respond)
+    for _ in range(2):
+        reply = _client().post("/api/keitaro/tracking-link", json=_body())
+        assert reply.status_code == 409
+        assert reply.json()["can_force"] is True
+        assert sent[0] in reply.json()["error"]
+        assert "private details" not in reply.text
+        assert keitaro_links.list_links()[0]["status"] == "uncertain"
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("where", ["machine_file_lock", "_write_rows", "_read_rows"])
+def test_link_reservation_failure_is_local(cfg, kt, monkeypatch, where):
+    def fail(*args):
+        raise OSError("private details")
+
+    monkeypatch.setattr(keitaro_links, where, fail)
+    reply = _client().post("/api/keitaro/tracking-link", json=_body())
+    assert "local link history" in reply.json()["error"]
+    assert "private details" not in reply.text
+    assert kt.calls == []
