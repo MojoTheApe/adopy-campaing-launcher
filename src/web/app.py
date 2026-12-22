@@ -6492,6 +6492,7 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Expected {source, targets: [...]}"}, status_code=400)
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
+    grants = {}
     if _web_child.is_web_child():
         labels = [body.get("source"), *body["targets"]]
         if not all(isinstance(name, str) and name.strip() == name and name for name in labels):
@@ -6503,6 +6504,7 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
             if grant is None or grant.account != name or not _opauth.projection_matches(grant, entry):
                 raise HTTPException(403, "Select current assigned Builder accounts.")
             selected[name] = entry
+            grants[name] = grant
         account_map = selected
         facts = {}  # Desktop reading history has no assignment provenance.
     else:
@@ -6513,6 +6515,11 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
                                     api_backend=publish_api.api_enabled())
     except _cta.CopyRefused as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    if grants:
+        try:
+            await asyncio.to_thread(_builder_access.revalidate_copy, grants)
+        except _opauth.Denied as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
     return JSONResponse(out)
 
 

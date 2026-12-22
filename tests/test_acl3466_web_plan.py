@@ -108,6 +108,29 @@ def test_web_preflight_graph_read_only(scoped, monkeypatch, tmp_path):
     assert result["results"][0]["success"] and result["results"][0]["dry_run"]
     assert len(opened) == 1 and opened[0].calls and not opened[0].writes
 
+    def cached():
+        response = client_call("POST", "/publish-plan/cached", data=dict(data, force="0"))
+        assert response.status_code == 200
+        return response.json()["results"]
+
+    assert cached()[0]["cached"] is True
+    # Use the same process, account and assignment so an actor-only leak is visible.
+    first = scoped["actor"]["email"]
+    other = "admin@example.test"
+    with monkeypatch.context() as second:
+        second.setenv("ACL_WEB_USER", other)
+        second.setattr(auth, "_named_key", lambda: (other, "synthetic"))
+        second.setattr(auth.my_buyers, "_call", lambda *_: (200, {
+            "actor": {"email": other, "role": "admin"}, "accounts": scoped["accounts"], "users": [],
+        }))
+        assert not cached()
+        assert client_call("POST", "/publish-plan", data=data).json()["results"][0]["success"]
+        assert cached()[0]["cached"] is True
+    assert auth.web_child.web_user() == first and cached()[0]["cached"] is True
+    scoped["accounts"][0]["assignment_ref"] = "e" * 64
+    assert not cached()
+    assert len(opened) == 2 and all(not c.writes for c in opened)
+
 def test_copy_only_current_bindings(scoped, monkeypatch):
     from pathlib import Path
     from config import paths
@@ -122,6 +145,18 @@ def test_copy_only_current_bindings(scoped, monkeypatch):
     body = {"source": ACCOUNT, "targets": ["Other"]}
     result = client_call("POST", "/api/copy-to-accounts/targets", json=body)
     assert result.status_code == 200 and len(result.json()["targets"]) == 1
+    from src.web import copy_to_accounts
+    original = copy_to_accounts.describe_targets
+
+    def revoke_source(*args, **kwargs):
+        result = original(*args, **kwargs)
+        scoped["accounts"][0]["assignment_ref"] = "a" * 64
+        return result
+
+    with monkeypatch.context() as during:
+        during.setattr(copy_to_accounts, "describe_targets", revoke_source)
+        denied = client_call("POST", "/api/copy-to-accounts/targets", json=body)
+        assert denied.status_code == 409 and "targets" not in denied.json()
     row["folder_id"] = "different"
     result = client_call("POST", "/api/copy-to-accounts/targets", json=body)
     assert result.status_code in {403, 409}
