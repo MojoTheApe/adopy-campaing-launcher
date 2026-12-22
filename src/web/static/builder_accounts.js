@@ -6,8 +6,15 @@
   const button = dialog.querySelector('[data-use]');
   const status = dialog.querySelector('[role=status]');
   const path = '/api/builder/accounts';
-  let country, rows = [], generation = 0;
+  const add = dialog.querySelector('[data-add]');
+  let country, rows = [], generation = 0, approval, loaded = false;
+  function resetApproval() {
+    approval = null;
+    add.textContent = '+ Add account';
+    add.disabled = !loaded;
+  }
   function paint() {
+    resetApproval();
     const term = input.value.trim().toLowerCase();
     const filtered = rows.filter(r => r.name.toLowerCase().includes(term));
     select.replaceChildren(...filtered.map(r => new Option(r.name, r.ref)));
@@ -15,11 +22,62 @@
     button.disabled = true;
     status.textContent = country + ' · ' + filtered.length + ' accounts';
   }
-  input.oninput = paint;
-  select.onchange = () => { button.disabled = !select.value; };
+  input.oninput = () => { if (loaded) { ++generation; select.disabled = false; paint(); } };
+  dialog.addEventListener('close', () => { ++generation; resetApproval(); });
+  add.onclick = async () => {
+    if (!loaded || add.disabled) return;
+    const query = input.value.trim();
+    if (!query) {
+      status.textContent = 'Enter an account name or number above, then choose Add account.';
+      input.focus();
+      return;
+    }
+    const seq = ++generation;
+    const body = {query, country, action: approval ? 'confirm' : 'preview'};
+    if (approval) body.ref = approval;
+    add.disabled = button.disabled = select.disabled = true;
+    input.readOnly = !!approval;
+    status.textContent = approval ? 'Registering in Hub…' : 'Checking connected workspaces…';
+    try {
+      const response = await fetch('/api/builder/onboard', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      const data = await response.json();
+      if (generation !== seq) return;
+      resetApproval();
+      if (!response.ok) {
+        status.textContent = data.detail || 'Could not verify the account. Refresh and try again.';
+      } else if (data.existing) {
+        select.replaceChildren(new Option(data.existing.name, data.existing.ref));
+        select.selectedIndex = 0;
+        button.disabled = false;
+        status.textContent = 'Already assigned. Use this account without changing its owner.';
+      } else if (body.action === 'preview' && data.ref) {
+        approval = data.ref;
+        select.selectedIndex = -1;
+        status.textContent = [data.account_name, data.country, 'Owner ' + data.target,
+          'Available to all teams in Builder once confirmed.'].join(' · ');
+        add.textContent = 'Confirm and use';
+      } else if (data.ok) {
+        location.reload();
+      }
+    } catch {
+      if (generation === seq) {
+        resetApproval();
+        status.textContent = 'Refresh the account list before trying again.';
+      }
+    } finally {
+      if (generation === seq) {
+        input.readOnly = false;
+        select.disabled = false;
+      }
+    }
+  };
+  select.onchange = () => { resetApproval(); button.disabled = !select.value; };
   window.aclPickBuilderAccount = async name => {
     const seq = ++generation;
     country = name;
+    loaded = false;
+    input.readOnly = select.disabled = false;
     rows = [];
     input.value = '';
     paint();
@@ -32,6 +90,7 @@
       if (seq !== generation) return;
       if (!response.ok || !Array.isArray(data.accounts)) throw Error();
       rows = data.accounts;
+      loaded = true;
       paint();
     } catch {
       if (seq === generation) status.textContent = 'Could not load assigned accounts. Reopen to retry.';

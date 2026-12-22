@@ -6616,6 +6616,7 @@ function dashRefreshUpdateCheck() {
       <select size="8" aria-label="Assigned accounts" style="display:block;width:100%;margin:10px 0"></select>
       <p role="status"></p>
       <button type="button" data-use disabled>Use in Builder</button>
+      <button type="button" data-add disabled>+ Add account</button>
     </dialog>
     <script defer src="/static/builder_accounts.js"></script>
     {% endif %}
@@ -29016,6 +29017,9 @@ function aclPickerSearchAll(text, insts) {
 // Токен живёт только в поле ввода: после отправки поле очищается, сервер его не
 // возвращает, в текст страницы, адрес и консоль он не попадает.
 window.aclTeamLibrary = (function () {
+  if (document.querySelector('script[data-acl-web-storage]')) {
+    return { managed: true, decorate: function () {}, open: function () {} };
+  }
   function post(url, body) {
     return fetch(url, { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
@@ -29141,6 +29145,8 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека: общая и свежая, общая, но недоступная, или только на машине.
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
@@ -29325,6 +29331,8 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека — та же строка состояния, что у таргетов.
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
@@ -29477,6 +29485,8 @@ window.aclTeamLibrary = (function () {
 
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Templates stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')

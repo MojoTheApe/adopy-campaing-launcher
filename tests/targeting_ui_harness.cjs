@@ -58,4 +58,9 @@ const click = (id, attrs={}) => listeners.click({target:{id,getAttribute(k){retu
  click('tg-add-btn'); await flush();
  assert(get('tg-msg').textContent.includes('on this computer only'), get('tg-msg').textContent);
  assert(!get('tg-msg').textContent.includes('Everyone'));
+
+  // Web users get an actionable server message even when the library is disabled.
+  context.window = {aclTeamLibrary: {managed:true, decorate(){}}};
+  click('tg-refresh-btn'); await flush();
+  assert.match(get('tg-status').textContent, /Ask an administrator to enable Team Library on the Web server/);
 })().catch(e=>{console.error(e);process.exitCode=1;});
