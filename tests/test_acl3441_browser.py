@@ -21,7 +21,9 @@ def test_shared_picker():
         return route.fulfill(content_type="text/html", body=dialog)
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        import os
+
+        browser = pw.chromium.launch(executable_path=os.environ.get("ACL_BROWSER_EXECUTABLE") or None)
         page = browser.new_page()
         page.route("**/*", serve)
         page.goto("https://builder.example/")
