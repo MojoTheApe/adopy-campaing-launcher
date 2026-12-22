@@ -208,11 +208,27 @@
     name.addEventListener('click', () => select(row.key));
     identity.append(name, el('div','opf-meta', (row.country || 'Country unknown') + (row.canonical_id ? ' · Account ' + row.canonical_id : '')));
     const state = el('div','opf-state',labels[row.status] || 'Unknown'); state.dataset.state = row.status;
-    if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
+    if (row.status === 'unknown' && row.status_reason) {
+      const reason = {
+        state_unavailable: 'Hub status unavailable',
+        no_unique_match: 'No unique status for this assignment',
+        partial: 'Last check incomplete',
+        failed: 'Last check failed',
+        unresolved: 'Hub could not determine status'
+      }[row.status_reason];
+      if (reason) state.appendChild(el('div','opf-meta',reason));
+      if (row.latest_attempt_at && Date.parse(row.latest_attempt_at) !== Date.parse(row.observed_at)) {
+        const attempt = new Date(row.latest_attempt_at);
+        if (Number.isFinite(attempt.getTime())) state.appendChild(el('div','opf-meta','Last check ' + attempt.toLocaleString()));
+      }
+    }
     if (row.observed_at) {
+      if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
       const at = new Date(row.observed_at);
       if (Number.isFinite(at.getTime())) state.appendChild(el('div','opf-meta','Observed ' + at.toLocaleString()));
-    } else state.appendChild(el('div','opf-meta','No confirmed observation'));
+    } else if (!['state_unavailable', 'no_unique_match'].includes(row.status_reason)) {
+      state.appendChild(el('div','opf-meta','No confirmed observation'));
+    }
     if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
     const actions = el('div','opf-actions');
     const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
