@@ -25,6 +25,69 @@ def prepared(tmp_path):
     return tmp_path, inv
 
 
+@pytest.fixture(params=[False, True], ids=["configured", "candidate"])
+def pinned(prepared, request):
+    base, inv = prepared
+    candidate = base / "candidate.json" if request.param else None
+    if candidate:
+        candidate.write_text(json.dumps(inv))
+    return base, lambda env="pilot": check(base, env, *ARGS[1:], candidate=candidate, now_ms=NOW)
+
+
+@pytest.mark.parametrize("hub,allowed", [
+    ("https://127.0.0.1:443", False), ("http://localhost:80", False),
+    ("https://[::1]:443", False), ("https://localhost:0443", False),
+    ("http://localhost:65536", False), ("http://localhost:8080/", False),
+    ("https://[::1]:8443", True), ("http://localhost:443", True), ("https://127.0.0.1:80", True),
+])
+def test_origin_must_be_canonical_even_when_all_pins_agree(pinned, hub, allowed):
+    base, validate = pinned
+    for path in base.rglob("*"):
+        if path.is_file():
+            path.write_text(path.read_text().replace(HUB, hub))
+    assert validate()[0] is allowed
+
+
+@pytest.mark.parametrize("source,line", [
+    ("root/shared/.env", "WEB_ONBOARDING_ENV=other"),
+    ("root/shared/.env", "export 'ACL_HUB_URL'=other"),
+    ("root/shared/.env", f"WEB_ONBOARDING_HUB={HUB}"),
+    ("root/shared/.env", "WEB_ONBOARDING_ENV broken"),
+    ("root/shared/.env", "WEB_ONBOARDING_ENV"),
+    ("root/shared/.env", "web_onboarding_env=other"),
+    (".dev.vars", "WEB_APPROVED_INVENTORY=other"),
+    (".dev.vars", "HUB_URL=other"),
+    (".dev.vars", "WEB_ONBOARDING_ENV=pilot"),
+    (".dev.vars", "HUB_URL='unterminated"),
+])
+def test_reject_ambiguous_pins(pinned, source, line):
+    base, validate = pinned
+    path = base / source
+    path.write_text(line + "\n" + path.read_text())
+    ok, message = validate()
+    assert not ok and line not in message and "other" not in message
+
+
+@pytest.mark.parametrize("key", ["HUB_URL", "WEB_ONBOARDING_ENV"])
+def test_duplicate_worker_pin_in_dotenv_alone(pinned, key):
+    base, validate = pinned
+    (base / "local.toml").write_text("[vars]\n")
+    path = base / ".dev.vars"
+    valid = f"HUB_URL={HUB}\nWEB_ONBOARDING_ENV=pilot\n" + path.read_text()
+    path.write_text(valid)
+    assert validate()[0]
+    path.write_text(f"{key}=other\n" + valid)
+    assert not validate()[0]
+
+
+def test_reject_padded_environment(pinned):
+    base, validate = pinned
+    for path in base.rglob("*"):
+        if path.is_file():
+            path.write_text(path.read_text().replace("=pilot", '="pilot"').replace("pilot", " pilot "))
+    assert not validate(" pilot ")[0]
+
+
 def test_readonly_and_expiry(prepared):
     base, _ = prepared
     path = base / ".dev.vars"

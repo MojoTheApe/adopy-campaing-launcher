@@ -14,7 +14,11 @@ Never derive the expected values from the snapshot being checked.
 
 Run `python -B scripts/web_inventory_preflight.py --base STAGING_DIRECTORY --expected REQUEST_FILE`.
 The directory contains local.toml, .dev.vars and root/{gateway,shared}.
-Only local loopback origins are supported. Exit 1 means stop and reconcile.
+Use the same loopback origin with an explicit non-default port throughout.
+The Hub drops HTTPS port 443 and HTTP port 80 from the request origin.
+Keep the environment name free of surrounding whitespace. Define each pin once
+in its source and keep Worker bindings in either local.toml or .dev.vars per key.
+Malformed dotenv files and duplicate pins block both checks. Exit 1 means stop and reconcile.
 An offline match checks files only and does not confer access.
 
 Run again shortly before the pilot. After expiry the trusted operator must independently

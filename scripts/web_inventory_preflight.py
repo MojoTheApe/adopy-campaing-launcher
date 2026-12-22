@@ -7,7 +7,35 @@ import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from dotenv import dotenv_values
+from dotenv.parser import parse_stream
+
+
+_WORKER_PINS = {"HUB_URL", "WEB_ONBOARDING_ENV", "WEB_APPROVED_INVENTORY"}
+_SHARED_PINS = {"ACL_HUB_URL", "WEB_ONBOARDING_HUB", "WEB_ONBOARDING_ENV"}
+
+
+def _pins(path, keys):
+    """Inspect each binding before dotenv can silently replace an earlier pin."""
+    pins = {}
+    with path.open(encoding="utf-8-sig") as stream:
+        for binding in parse_stream(stream):
+            if binding.error:
+                raise ValueError("Malformed dotenv")
+            key = binding.key
+            if key is None or key.upper() not in keys:
+                continue
+            if key not in keys or key in pins or not binding.value or "\x00" in binding.value:
+                raise ValueError("Ambiguous or invalid pin")
+            pins[key] = binding.value
+    return pins
+
+
+def _canonical_origin(hub):
+    if not re.fullmatch(r"https?://(?:127\.0\.0\.1|localhost|\[::1\]):[1-9][0-9]{0,4}", hub):
+        return False
+    # URL.origin omits the default port, so an explicit default never matches.
+    origin = urlsplit(hub)
+    return origin.port != (443 if origin.scheme == "https" else 80)
 
 
 def _unique(pairs):
@@ -81,18 +109,17 @@ def check(base, expected, buyer, name, country, ad_id, *, candidate=None, now_ms
     try:
         root = base / "root"
         gateway = _read(root / "gateway/gateway.json")
-        shared = dotenv_values(root / "shared/.env", interpolate=False, encoding="utf-8-sig")
+        shared = _pins(root / "shared/.env", _SHARED_PINS)
         worker = tomllib.loads((base / "local.toml").read_text(encoding="utf-8-sig"))["vars"]
-        local = dotenv_values(base / ".dev.vars", interpolate=False, encoding="utf-8-sig")
-        if any(k in local and k in worker for k in ("HUB_URL", "WEB_ONBOARDING_ENV", "WEB_APPROVED_INVENTORY")):
+        local = _pins(base / ".dev.vars", _WORKER_PINS)
+        if local.keys() & worker.keys():
             return False, "Conflicting Worker settings."
         worker.update(local)
         inv = _read(candidate) if candidate else json.loads(worker["WEB_APPROVED_INVENTORY"], object_pairs_hook=_unique)
         if not isinstance(inv, dict) or set(inv) != {"hub", "environment", "verified_ms", "rows"}:
             return False, "Invalid inventory format."
         hub = gateway["hub_url"]
-        if (not re.fullmatch(r"https?://(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}", hub)
-                or not urlsplit(hub).port or not expected.strip()
+        if (not _canonical_origin(hub) or not expected or expected.strip() != expected
                 or not (hub == shared["ACL_HUB_URL"] == shared["WEB_ONBOARDING_HUB"] == worker["HUB_URL"] == inv["hub"])
                 or not (expected == shared["WEB_ONBOARDING_ENV"] == worker["WEB_ONBOARDING_ENV"] == inv["environment"])):
             return False, "Wrong environment or local Hub origin."
