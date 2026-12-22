@@ -1,5 +1,17 @@
 # Adopy Campaign Launcher — current system
 
+### ACL-3441 — Shared Web Builder
+
+Set `WEB_BUILDER_ALL_ACCOUNTS=1` on both isolated Web and Hub to opt in.
+Use the matching HTTPS `WEB_ONBOARDING_HUB` and paired server-side
+`WEB_ONBOARDING_PROOF_KEY` from ACL-3438. Disable the flag on both sides to roll back.
+Named active buyers, team leads and admins can select ready assignments in Builder.
+The picker returns names and revision references. The server rechecks identity,
+assignment and local binding on use. Reporting and transfers retain ordinary role checks.
+Generate preserves the full assigned name locally and normalizes the provider payload.
+ACL-3433: Web Generate requires the current assignment, BI mapping and approved Limited QA requester.
+Keitaro manager selection, domain lookup and tracking links separately require an explicit route for the bound CM ID.
+
 ACL is a Windows desktop-installed application with a local web dashboard for
 campaign managers. It reads performance data, prepares campaigns and drives
 Multilogin's browser through controlled automation. It is not the shared Task
@@ -673,6 +685,18 @@ period totals, with spend grouped by currency. The dashboard still needs its BI
 connection to query these totals.
 
 
+### Web account onboarding
+
+Accounts in Web mode uses a [scoped Hub inventory](../../deploy/acl-web/approved-onboarding.md).
+A buyer searches approved rows for their own identity. A lead or admin can
+select an authorized buyer. Search previews the binding. Confirmation rechecks
+scope and records the assignment before fresh readback. A missing grant must
+be reviewed by a lead or admin. No browser profile is launched by this flow.
+For an approved dynamic row, an admin can resolve the exact Multilogin key
+for a buyer. ACM Web searches all connected slots, verifies the folder and
+repeats the lookup at confirmation. Hub checks the signed result.
+Desktop keeps its existing connection panel.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP
@@ -684,3 +708,12 @@ label and requester ID must correspond. Named users can generate, track and
 create tracking links only for current self-assigned accounts. Reassigning
 an account invalidates access to its previous Generate records. The desktop
 configuration continues to work as before.
+
+### Web Builder landing authorization (ACL-3434)
+
+An explicit Workspace buyer selection resolves through the shared BI mapping.
+Only a current Hub Admin may delegate to another active buyer. The Hub account
+binding must match the prepared local account. Limited QA and Keitaro resolve
+the buyer's manager while request bindings retain the Admin, owner and Hub
+assignment revision. Re-prepare a changed account before using Builder.
+An empty selection retains the signed-in user's own scope.

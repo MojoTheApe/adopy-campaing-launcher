@@ -45,9 +45,19 @@ def _assert_no_overlap(card):
 
 
 @pytest.mark.parametrize("width,wide", [(1280, False), (1920, True)])
-def test_web_preflight_controls_and_long_profile_details_do_not_overlap(browser, monkeypatch, width, wide):
+@pytest.mark.parametrize("feed", [False, True], ids=["legacy-panel", "named-feed"])
+def test_web_preflight_controls_and_long_profile_details_do_not_overlap(browser, monkeypatch, width, wide, feed):
+    from tests.test_acl3370_operational_feed_browser import payload
+
+    current = payload("buyer")
+    row = current["groups"][0]["people"][0]["accounts"][0]
+    row.update(account_name="Demo", handoff="server", managed_launch="available", transfer={"epoch": 1})
+    row["actions"]["take"] = True
     monkeypatch.setenv("ACL_WEB_USER", "buyer@example.test")
     html = _page_html("api")
+    if not feed:
+        # Standalone legacy panel, with a synthetic long profile, before Feed integration.
+        html = html.replace('<script src="/static/operational_feed.js" defer></script>', "")
     assert "data-acl-buyer-hold" in html, "The actual Web profile control must render"
     context = browser.new_context(viewport={"width": width, "height": 900})
     page = context.new_page()
@@ -64,7 +74,10 @@ def test_web_preflight_controls_and_long_profile_details_do_not_overlap(browser,
         url = r.request.url
         if r.request.resource_type == "document":
             r.fulfill(content_type="text/html", body=html)
+        elif "/api/operational-feed?" in url:
+            r.fulfill(json=current)
         elif "/api/buyer-holds?" in url:
+            assert not feed
             r.fulfill(json={"accounts": {"Demo": hold}})
         elif "/publish-plan/cached" in url:
             r.fulfill(json={"results": []})
@@ -88,15 +101,23 @@ def test_web_preflight_controls_and_long_profile_details_do_not_overlap(browser,
         _fill_valid(page)
         _settled_name(page)
         card = page.locator(".cbd-pf:not([hidden])")
-        details = card.locator('[data-bh-act="details"]')
-        details.wait_for()
-        details.focus()
-        page.keyboard.press("Enter")
-        card.locator(".acl-bh-panel").wait_for()
-        assert details.evaluate("el => document.activeElement === el")
-        page.evaluate("() => window.aclBuyerHold.refresh()")
-        assert details.evaluate("el => document.activeElement === el")
-        assert LONG_PROFILE in card.inner_text()
+        if feed:
+            take = card.locator('[data-opf-action="take"]')
+            take.wait_for(timeout=5000)
+            assert take.inner_text() == "Open on my PC"
+            take.focus()
+            page.evaluate("() => window.aclBuyerHold.refresh()")
+            assert take.evaluate("el => document.activeElement === el")
+        else:
+            details = card.locator('[data-bh-act="details"]')
+            details.wait_for()
+            details.focus()
+            page.keyboard.press("Enter")
+            card.locator(".acl-bh-panel").wait_for()
+            assert details.evaluate("el => document.activeElement === el")
+            page.evaluate("() => window.aclBuyerHold.refresh()")
+            assert details.evaluate("el => document.activeElement === el")
+            assert LONG_PROFILE in card.inner_text()
         _assert_no_overlap(card)
         check = card.locator(".cbd-pf-check")
         check.focus()
@@ -105,7 +126,9 @@ def test_web_preflight_controls_and_long_profile_details_do_not_overlap(browser,
         assert state["checks"] == 1
         assert LONG_ERROR in card.inner_text()
         # Audit refresh may recreate the hold slot, so expose its details again (without provider calls).
-        if not card.locator(".acl-bh-panel").is_visible():
+        if feed:
+            take.wait_for(timeout=5000)
+        elif not card.locator(".acl-bh-panel").is_visible():
             details.wait_for()
             details.click()
         _assert_no_overlap(card)

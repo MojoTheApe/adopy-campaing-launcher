@@ -119,8 +119,21 @@ def unique_names(drafts: list[Any]) -> bool:
     return bool(names) and all(names) and len(set(names)) == len(names)
 
 
+def scoped_digest(digest: str) -> str:
+    """Never share plan results or in-flight checks across Web assignment changes."""
+    from src.web import operational_auth, web_child
+
+    if not web_child.is_web_child():
+        return digest
+    grant = operational_auth.current_grant()
+    if grant is None:
+        raise operational_auth.Denied(403, "A current Builder assignment is required.")
+    import hashlib
+    return hashlib.sha256(repr(grant).encode("utf-8")).hexdigest() + ":" + digest
+
+
 def key_for(account: str, country: str, act: str, digest: str, today: str | None = None) -> tuple:
-    return (_acct(account), str(country or "").strip().upper(), str(act or "").strip().lower(), digest,
+    return (_acct(account), str(country or "").strip().upper(), str(act or "").strip().lower(), scoped_digest(digest),
             today or date.today().isoformat(), SCHEMA)
 
 

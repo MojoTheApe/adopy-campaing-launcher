@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHmac } from "node:crypto";
 import worker from "../src/index.js";
 import { FakeD1 } from "./fake-d1.js";
 import { makeUserKey } from "../src/users.js";
@@ -39,7 +39,7 @@ async function fixture() {
     const resp = now === undefined ? await worker.fetch(req, env) : await handleProfileOwnership(req, env, now);
     return { status: resp.status, data: await resp.json() };
   };
-  return { env, pid, call, scope };
+  return { env, pid, call, scope, keys };
 }
 
 test("separate devices cannot start while a previous owner is held or closing", async () => {
@@ -196,4 +196,35 @@ test("expiry, interrupted launch, revocation and manual fallback never silently 
     assert.ok(!(await send()).command);
     assert.notEqual((await call("check",SERVER,5)).status,200);
   }
+});
+
+
+test("shared Builder only coordinates authorized server work without handoff rights", async () => {
+  const {env, keys} = await fixture();
+  env.WEB_BUILDER_ALL_ACCOUNTS = "1";
+  env.WEB_ONBOARDING_PROOF_KEY = randomUUID();
+  const at = Math.floor(Date.now()/1000);
+  const sign = purpose => createHmac("sha256", env.WEB_ONBOARDING_PROOF_KEY)
+    .update(purpose+":"+at+":"+OTHER).digest("hex");
+  const headers = {Authorization:"Bearer "+keys[OTHER], "X-Builder-Time": String(at),
+    "X-Builder-Proof": sign("builder-v1")};
+  const scope = await worker.fetch(new Request("https://hub.example.test/v1/builder-scope",{headers}),env);
+  const ref = (await scope.json()).accounts[0].assignment_ref;
+  const call = async (operation, owner, epoch, signed = operation) => {
+    const req = new Request("https://hub.example.test/v1/profile-ownership", {
+      method:"POST",headers:{...headers, "X-ACL-Profile-Coordinator":SERVICE,
+        "X-Builder-Proof":sign("builder-lease:"+signed+":"+ref)},
+      body:JSON.stringify({operation,owner,epoch,assignment_ref:ref,confirmed_closed:true})
+    });
+    return (await worker.fetch(req,env)).status;
+  };
+  assert.equal(await call("inspect"),200);
+  assert.equal(await call("bootstrap",SERVER,0,"inspect"),403);
+  assert.equal(await call("bootstrap",SERVER,0),200);
+  assert.equal(await call("check",SERVER,1),200);
+  assert.equal(await call("renew",LOCAL,1),403);
+  assert.equal(await call("recover",SERVER,1),403);
+  assert.equal(await call("device",LOCAL,1),403);
+  env.WEB_BUILDER_ALL_ACCOUNTS = "0";
+  assert.equal(await call("inspect"),403);
 });

@@ -5180,6 +5180,7 @@ function dashRefreshUpdateCheck() {
 
 {# ── Home view ─────────────────────────────────────────────────── #}
 <div id="view-accounts" class="view-panel">
+  {% if web_storage_ns is defined and web_storage_ns() %}{% include "_web_onboarding.html" %}{% else %}
   <h2 class="view-title">Accounts <span class="hint">connect them to this machine</span></h2>
   <p class="acc-intro">
     On the left, what the shared sheet says: which accounts you have and what state
@@ -5302,6 +5303,7 @@ function dashRefreshUpdateCheck() {
   </div>
 
   <div id="ac-list">Loading…</div>
+  {% endif %}
 </div>
 
 {# ── Rules view (ACL-1822): страница в основной области, правый билдер не трогает ── #}
@@ -5909,6 +5911,7 @@ function dashRefreshUpdateCheck() {
       {# Landings row (ACL-2852): pick up to 3 landings from JCloudFront for this account #}
       <div class="cb-preflight-row cb-landings" data-landings-account="{{ acc_label | e }}"
            data-landings-country="{{ c.country | e }}" data-landings-country-key="{{ ck | e }}"
+           data-workspace-revision="{{ (pf.workspace_revision or '') | e }}"
            data-landings-domain="{{ (pf.domain or '') | e }}"
            data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
            data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}" {% if limited_qa_web() %}data-lqa-web{% endif %}
@@ -6602,6 +6605,19 @@ function dashRefreshUpdateCheck() {
       <section class="cbd-col cbd-col-edit" id="cbd-editor" aria-label="Campaign editor"></section>
     </div>
     <div class="cbd-foot" id="cbd-foot" hidden></div>
+    {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+    <dialog id="builder-account-dialog" aria-labelledby="builder-account-title"
+            style="padding:20px;border:1px solid currentColor;border-radius:12px;max-width:min(430px,90vw)">
+      <form method="dialog"><button style="float:right" aria-label="Close">×</button></form>
+      <h3 id="builder-account-title">Use an account in Builder</h3>
+      <p>All teams · Ownership and reporting access stay unchanged.</p>
+      <input type="search" placeholder="Find account" aria-label="Find account" style="width:100%">
+      <select size="8" aria-label="Assigned accounts" style="display:block;width:100%;margin:10px 0"></select>
+      <p role="status"></p>
+      <button type="button" data-use disabled>Use in Builder</button>
+    </dialog>
+    <script defer src="/static/builder_accounts.js"></script>
+    {% endif %}
   </aside>
 </div>
 
@@ -12780,6 +12796,10 @@ window.cbTree = (function () {
       var country = act === 'connect-picked' ? (picked && picked.value) : hit.dataset.country;
       if (!country) return;
       var chosenCountryName = act === 'connect-picked' ? countryName(country) : hit.dataset.countryName;
+      if (window.aclPickBuilderAccount) {
+        window.aclPickBuilderAccount(chosenCountryName || country);
+        return;
+      }
       if (openConnect === country) { openConnect = ''; releaseConnect(); forgetPick(); paint(); return; }
       openConnect = country;
       paint();
@@ -28119,6 +28139,7 @@ function aclPickerSearchAll(text, insts) {
 // профиля. Ручной ввод остаётся, но убран с глаз: он нужен, только когда
 // вывести не удалось.
 (function () {
+  if (document.getElementById('web-onboarding')) return;
   var loaded = false, openProfiles = [], knownLabels = [], showHidden = false, loading = false;
   /* ACL-1202: найденное поиском по имени, по строке; и сам аккаунт строки. */
   var rowExtras = {}, accByLabel = {};
@@ -28889,6 +28910,7 @@ function aclPickerSearchAll(text, insts) {
 // ── Пути этой машины: папка Creatives и имя (ACL-3094: без книги статистики) ──
 // Machine paths UI.
 (function () {
+  if (document.getElementById('web-onboarding')) return;
   var pending = false, loaded = {};
   function el(id) { return document.getElementById(id); }
   function say(text, error) { el('mp-msg').textContent = text || ''; el('mp-msg').style.color = error ? 'var(--danger)' : 'var(--muted)'; }
@@ -28939,6 +28961,7 @@ function aclPickerSearchAll(text, insts) {
 
 // ── ACL-2293: лимиты запуска (потолок профилей, доля памяти; лимит тяжёлых действий убран в ACL-2668) ──
 (function () {
+  if (document.getElementById('web-onboarding')) return;
   var pending = false, loaded = {};
   function el(id) { return document.getElementById(id); }
   function say(text, error) { el('rl-msg').textContent = text || ''; el('rl-msg').style.color = error ? 'var(--danger)' : 'var(--muted)'; }

@@ -1,5 +1,41 @@
 # ACL canonical support and the product boundary
 
+## ACL-3297 — Tracker state capacity
+
+The [provider upgrade](STANDALONE_PROVIDER_ACL.md) from 3.28.3 to 3.29.1
+authenticated all 98 original pristine files. Its preview and application
+agreed on ten generated changes with no conflicts. The new baseline retains
+98 entries and changes only the provider revision in its inputs. All 30
+separated helper hashes match the manifest. The descriptor differs only in
+the two revision values and key ordering. The existing private-checkout
+workflow changes only the provider ref. Native configuration, including
+capacities, ownership rules and delivery requirements, remains byte-identical.
+
+An in-memory comparison of the exported archive helpers used 2,400 synthetic
+actors, 36 cancelled batches sharing two terminal members with a pending
+delivery, another cancelled batch with an approved member, and 420,000 bytes
+of live payload. The previous writer refused the 1,099,076-byte input. The
+new writer produced 557,893 active bytes, retaining all actors, the pending
+delivery and the approved member's batch. Both readers reconstructed the
+entire input. Read and write warnings appeared at 838,861 bytes and stayed
+silent one byte below. No live state or actor history was edited for this test.
+
+Compared with main `84f811618740a3d60a65c45abea8c1f7206fb66d`, all 658
+examined product, configuration, dependency, packaging, setup and runtime
+inputs are unchanged. Static import traversal from 370 Python files in that
+set found no dependency on the changed helpers. The dynamic imports use
+`threading` and the smoke check's fixed dependency and application lists.
+The Windows PyInstaller entry point, hidden imports and bundled data exclude
+the modified process files. The unchanged spec has SHA-256
+`1514eb30bd5396f186dfa1d234220bb8182df8f112d9615585a4e594daa86247`.
+
+Release governance still reaches the delivery policy through the manifest
+parser's Tracker PR helper. The new policy and process helper validate
+accepted-source maintenance evidence. This upgrade performs no such recovery.
+Canonical process proof, independent source and combined review, frozen
+integration, applicable CI and actual acceptance remain required. No installer
+publication, service deployment or policy activation is included.
+
 ## ACL-2758: fast archive writes and authenticated adoption
 
 This separate support task selects stable Tracker3.28.3 at
