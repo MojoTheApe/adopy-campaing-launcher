@@ -84,7 +84,14 @@ def test_hub_matching_before_exact_approval(prepared, candidate_mode, query, ali
     exact = dict(ROW, account_name=query)
     second = dict(ROW, account_name=alias, ad_account_id="456")
     assert validate([exact])[0]
-    assert validate([exact, dict(second, user_email="other@example.invalid")])[0]
+    other = dict(second, user_email="other@example.invalid")
+    assert validate([exact, dict(other, account_name="Different968")])[0]
+    ok, message = validate([exact, other])
+    if query.isdigit():
+        assert ok
+    else:
+        assert not ok and "Ambiguous" in message
+        assert all(value not in message for value in (query, alias, other["user_email"], "123", "456"))
     assert not validate([dict(exact, account_name=alias)])[0]
     ok, message = validate([exact, second])
     assert not ok

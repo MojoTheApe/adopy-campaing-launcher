@@ -59,10 +59,10 @@ def _prefix_groups():
 def _check_rows(rows, buyer, name, country, ad_id):
     if not isinstance(rows, list) or not rows or not all(map(_valid, rows)):
         return "Invalid or unsupported inventory. Expected dynamic entries only."
-    for key in ("account_name", "ad_account_id"):
-        if len({row[key].lower() for row in rows}) != len(rows):
-            return "Ambiguous inventory. Reconcile duplicate names or account IDs."
     groups = list(_prefix_groups())
+    names = {_name_key(row["account_name"], groups) for row in rows}
+    if len(names) != len(rows) or len({row["ad_account_id"] for row in rows}) != len(rows):
+        return "Ambiguous inventory. Reconcile duplicate names or account IDs."
     query = _name_key(name, groups)
     numeric = re.fullmatch(r"[0-9]+", name)
     matches = [row for row in rows if row["user_email"] == buyer
