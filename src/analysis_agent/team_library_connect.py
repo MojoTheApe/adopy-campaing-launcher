@@ -43,6 +43,8 @@ def current_repo() -> str:
 
 def state() -> dict:
     """Подключена ли библиотека на этой машине. Токен наружу не отдаётся."""
+    if paths.is_web_child():
+        return {"connected": tl.configured(), "repo": "", "managed": True}
     token = (os.environ.get(TOKEN_KEY) or "").strip()
     return {"connected": bool(token), "repo": current_repo()}
 

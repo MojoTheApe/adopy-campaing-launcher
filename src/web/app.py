@@ -5883,6 +5883,8 @@ async def api_team_library_connect(request: Request) -> JSONResponse:
     Значение токена нигде не логируется и в ответ не возвращается: ни при успехе,
     ни при ошибке. Любая неожиданная ошибка отвечает фиксированным текстом.
     """
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": "Team Library is managed on the Web server."}, status_code=403)
     from src.analysis_agent import team_library_connect as tlc
 
     try:
@@ -5902,6 +5904,8 @@ async def api_team_library_connect(request: Request) -> JSONResponse:
 @app.post("/api/team-library/disconnect")
 async def api_team_library_disconnect() -> JSONResponse:
     """Убрать токен из настроек машины; локальные цели и тексты остаются."""
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": "Team Library is managed on the Web server."}, status_code=403)
     from src.analysis_agent import team_library_connect as tlc
 
     try:
