@@ -6492,7 +6492,21 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Expected {source, targets: [...]}"}, status_code=400)
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
-    facts = _account_facts_for_page()
+    if _web_child.is_web_child():
+        labels = [body.get("source"), *body["targets"]]
+        if not all(isinstance(name, str) and name.strip() == name and name for name in labels):
+            raise HTTPException(400, "Exact source and target accounts are required.")
+        selected = {}
+        for name in dict.fromkeys(labels):
+            grant = await _builder_access.require(name)
+            entry = account_map.get(name)
+            if grant is None or grant.account != name or not _opauth.projection_matches(grant, entry):
+                raise HTTPException(403, "Select current assigned Builder accounts.")
+            selected[name] = entry
+        account_map = selected
+        facts = {}  # Desktop reading history has no assignment provenance.
+    else:
+        facts = _account_facts_for_page()
     try:
         out = _cta.describe_targets(str(body.get("source") or ""), [str(t) for t in body["targets"]],
                                     account_map=account_map, facts_for=lambda label: facts.get(label),
@@ -9412,6 +9426,9 @@ async def api_page_forms(request: Request) -> JSONResponse:
     if not publish_api.api_enabled():
         return JSONResponse({"ok": False, "error": "Instant Forms need the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
+    if _web_child.is_web_child():
+        selected = str(form.get("page_id") or "").strip() if "page_id" in form else None
+        return await _web_builder_read(account, page_forms.read_forms, account, selected)
     if "page_id" in form:
         return JSONResponse(await asyncio.to_thread(page_forms.read_forms, account, str(form.get("page_id") or "").strip()))
     return JSONResponse(await asyncio.to_thread(page_forms.read_forms, account))
@@ -9435,6 +9452,8 @@ async def api_page_photos(request: Request) -> JSONResponse:
     if not publish_api.api_enabled():
         return JSONResponse({"ok": False, "error": "Background images need the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
+    if _web_child.is_web_child():
+        return await _web_builder_read(account, page_forms.read_photos, account, page_id)
     return JSONResponse(await asyncio.to_thread(page_forms.read_photos, account, page_id))
 
 
@@ -9831,6 +9850,24 @@ async def publish_review_event(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+async def _web_builder_read(account, operation, *args, cached=False, **kwargs):
+    """Run a read in the checked account context, discarding results after reassignment."""
+    grant = await _builder_access.require(account)
+    if grant is None or grant.account != account:
+        raise HTTPException(403, "Select the exact assigned Builder account.")
+
+    def read():
+        result = operation(*args, **kwargs)
+        _opauth.revalidate(grant, label=account)
+        return result
+
+    pool = _in_cached_pool if cached else asyncio.to_thread
+    try:
+        return JSONResponse(await pool(_opauth.run, grant, read, label=account))
+    except _opauth.Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
 @app.post("/publish-plan")
 async def publish_plan(request: Request) -> JSONResponse:
     """ACL-1761: «Check plan (no writes)» — предпроверка и план, ни одной записи.
@@ -9839,8 +9876,6 @@ async def publish_plan(request: Request) -> JSONResponse:
     публикации не заводит: путь чтения ACL-1760 (свой замок чтения, профиль —
     как у Read spend), клиент без права записи.
     """
-    if _web_child.is_web_child():
-        return JSONResponse({"error": "The API plan is unavailable in the recorded Web draft pilot."}, status_code=403)
     from src.web import publish_api
 
     form = await read_form(request, BUILDER_FORM)
@@ -9850,7 +9885,7 @@ async def publish_plan(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Check plan needs the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
     country, account_label, slots = _parse_build_upload_form(form)
-    if account_label:
+    if account_label and not _web_child.is_web_child():
         await _builder_access.require(account_label)
     if not country or not account_label or not slots:
         return JSONResponse({"error": "Missing country, account or slots."}, status_code=400)
@@ -9858,6 +9893,9 @@ async def publish_plan(request: Request) -> JSONResponse:
     # ACL-2266: force=1 («Re-check all») не читает кэш вердиктов сервера.
     force = (form.get("force") or "").strip() == "1"
     with confirmed_reopen((form.get("confirm_reopen") or "").strip() == "1"):
+        if _web_child.is_web_child():
+            return await _web_builder_read(account_label, publish_api.check_plan, slots,
+                                           account_label=account_label, country=country, force=force)
         result = await asyncio.to_thread(publish_api.check_plan, slots, account_label=account_label,
                                          country=country, force=force)
     return JSONResponse(result)
@@ -9867,8 +9905,6 @@ async def publish_plan(request: Request) -> JSONResponse:
 async def publish_plan_cached(request: Request) -> JSONResponse:
     """ACL-2266: только готовые вердикты из кэша сервера (без профиля, Meta и check_plan) — для восстановления
     значков после перезагрузки страницы. Тот же вход и те же условия, что у /publish-plan."""
-    if _web_child.is_web_child():
-        return JSONResponse({"error": "The API plan is unavailable in the recorded Web draft pilot."}, status_code=403)
     from src.web import publish_api
 
     form = await read_form(request, BUILDER_FORM)
@@ -9880,6 +9916,9 @@ async def publish_plan_cached(request: Request) -> JSONResponse:
     country, account_label, slots = _parse_build_upload_form(form)
     if not country or not account_label or not slots:
         return JSONResponse({"error": "Missing country, account or slots."}, status_code=400)
+    if _web_child.is_web_child():
+        return await _web_builder_read(account_label, publish_api.cached_plan, slots,
+                                       account_label=account_label, country=country, cached=True)
     return JSONResponse(await _in_cached_pool(publish_api.cached_plan, slots, account_label=account_label,
                                               country=country))
 
