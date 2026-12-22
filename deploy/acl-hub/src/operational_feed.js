@@ -16,7 +16,7 @@ function period(url, now = Date.now()) {
   if (!first && !last) return { from: iso(now - 6 * DAY), to: iso(now) };
   const valid = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value)
     && Number.isFinite(Date.parse(value)) && iso(Date.parse(value)) === value;
-  if (!valid(first) || !valid(last) || first > last || Date.parse(last) - Date.parse(first) >= 31 * DAY) return null;
+  if (!valid(first) || !valid(last) || first > last) return null;
   return { from: first, to: last };
 }
 

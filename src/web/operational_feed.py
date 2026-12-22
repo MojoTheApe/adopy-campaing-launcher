@@ -70,7 +70,7 @@ def read(date_from: str, date_to: str) -> tuple[int, dict]:
     if status == 409:
         return 409, {"error": "Account assignments changed. Refresh the Feed."}
     if status == 400:
-        return 400, {"error": "Choose a valid period of up to 31 days."}
+        return 400, {"error": "Choose a valid date range."}
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("groups"), list):
         return 503, {"error": "Operational Feed is unavailable."}
     actor = data.get("actor") or {}

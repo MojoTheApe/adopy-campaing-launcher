@@ -175,11 +175,14 @@ def test_integrated_report_preview_uses_existing_theme(browser,monkeypatch,width
     context=browser.new_context(viewport={"width":width,"height":900})
     page=context.new_page()
     data=payload(role)
+    periods = []
     def route(r):
         from urllib.parse import urlparse
         path=urlparse(r.request.url).path
         if r.request.resource_type=="document": return r.fulfill(content_type="text/html",body=html)
-        if path=="/api/operational-feed": return r.fulfill(json=data)
+        if path=="/api/operational-feed":
+            periods.append(parse_qs(urlparse(r.request.url).query))
+            return r.fulfill(json=data)
         if path.startswith("/static/"):
             asset=ROOT/"src/web/static"/Path(path).name
             if asset.is_file(): return r.fulfill(path=str(asset))
@@ -189,6 +192,9 @@ def test_integrated_report_preview_uses_existing_theme(browser,monkeypatch,width
         page.route("**/*",route); page.goto("https://acl.test/")
         section=page.locator("#operational-feed")
         expect(section).to_be_visible()
+        expect(section.locator(".opf-country").first).to_be_visible(timeout=15000)
+        expect(section.locator("input[type=date]:visible")).to_have_count(0)
+        assert periods and periods[0]["from"] and periods[0]["to"]
         expect(page.locator("#amap-slot .amap #operational-feed")).to_have_count(1)
         if width > 699:
             expect(section.locator("table.aov-table")).not_to_have_count(0)
@@ -242,6 +248,36 @@ def test_builder_uses_current_feed_and_discards_revoked_controls(browser):
         state["status"] = 403
         page.locator("#opf-refresh").click()
         expect(slot.locator("button")).to_have_count(0)
+        assert not errors
+    finally:
+        context.close()
+
+def test_admin_sees_two_leads_and_filtered_totals_without_switching(browser):
+    data = payload("admin")
+    for index, team in enumerate(data["groups"][:2]):
+        member = team["people"][0]
+        lead = {"id": f"lead-{index}", "label": ("West lead", "East lead")[index], "role": "team_lead",
+                "accounts": [], "memberships": [{"id": team["id"].split(":")[1], "role": "lead",
+                                                  "name": team["label"]}]}
+        team["people"].insert(0, lead)
+        for row in member["accounts"]:
+            row["metrics"] = {"spend": [{"currency": "USD", "value": 60}], "leads": 4, "ftd": 1}
+    first = data["groups"][0]["people"][1]["accounts"]
+    first[1]["metrics"] = {"spend": [{"currency": "USD", "value": 40}], "leads": 6, "ftd": 4}
+    first.append(deepcopy(first[0]))
+    context, page, _, _, errors = opened(browser, 1280, data)
+    try:
+        expect(page.locator(".opf-country .opf-leads")).to_have_count(2)
+        expect(page.locator(".opf-account")).to_have_count(4)
+        section = page.locator('[data-opf-group="team:alpha"]')
+        section.locator(":scope > summary").click()
+        lead = section.locator(".opf-leads > summary")
+        for text in ("West lead", "USD 100", "CPL USD 10", "CPA USD 20", "CR 50%"):
+            expect(lead).to_contain_text(text)
+        page.get_by_role("searchbox").fill("East lead")
+        expect(page.locator(".opf-leads")).to_have_count(1)
+        expect(page.locator("#opf-summary")).to_contain_text("USD 60")
+        expect(page.locator('[data-opf-account="row-2"]')).to_have_count(0)
         assert not errors
     finally:
         context.close()
