@@ -1,5 +1,11 @@
 # System history
 
+## ACL-3452 — Web Builder Page and Pixel lists — 2026-12-22
+
+When account data has not loaded yet, each picker now points buyers to its Refresh button.
+A completed lookup with no results still shows the empty list message.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2452).
+
 ## ACL-3441 — Shared account selection in Web Builder — 2026-12-21
 
 Optional cross-team selection preserves account ownership and reporting scope.
