@@ -187,6 +187,8 @@ TAKEN = {"ok": True, "held": True,
 
 @pytest.fixture
 def page(monkeypatch):
+    import os
+
     sync_api = pytest.importorskip("playwright.sync_api")
     script = render(monkeypatch, BUYER)
     answers = {"take": (200, TAKEN), "return": (200, {"ok": True, "held": False})}
@@ -207,7 +209,7 @@ def page(monkeypatch):
 
     with sync_api.sync_playwright() as p:
         try:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(executable_path=os.environ.get("ACL_BROWSER_EXECUTABLE") or None)
         except Exception as exc:  # pragma: no cover
             pytest.skip(f"Chromium is not available: {exc}")
         context = browser.new_context()
