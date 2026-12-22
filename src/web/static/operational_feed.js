@@ -83,6 +83,7 @@
     return 'Local status uncertain. Do not reopen. Ask your administrator to verify ownership.';
   }
   function updateActionButtons(key) {
+    renderBuilderSlots();
     const current = currentRow(key);
     root.querySelectorAll('[data-opf-account]').forEach(item => {
       if (item.dataset.opfAccount !== key) return;
@@ -142,23 +143,7 @@
         : 'The operation could not be confirmed. Refresh before trying again.');
     } finally { clearTimeout(timeout); pending.delete(row.key); updateActionButtons(row.key); }
   }
-  function account(row) {
-    const item = el('div','opf-account');
-    item.dataset.opfAccount = row.key;
-    item.setAttribute('aria-current', String(selected === row.key));
-    const identity = el('div','opf-identity');
-    const name = el('button','opf-name',row.account_name); name.type = 'button';
-    name.addEventListener('click', () => select(row.key));
-    identity.append(name, el('div','opf-meta', (row.country || 'Country unknown') + (row.canonical_id ? ' · Account ' + row.canonical_id : '')));
-    const state = el('div','opf-state',labels[row.status] || 'Unknown'); state.dataset.state = row.status;
-    if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
-    if (row.observed_at) {
-      const at = new Date(row.observed_at);
-      if (Number.isFinite(at.getTime())) state.appendChild(el('div','opf-meta','Observed ' + at.toLocaleString()));
-    } else state.appendChild(el('div','opf-meta','No confirmed observation'));
-    if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
-    const actions = el('div','opf-actions');
-    const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
+  function appendControls(row, state, actions, controls) {
     const notes = {
       unavailable:'Manual device not enrolled. Contact your administrator.',
       taking:'Server closure pending. Do not open locally.',
@@ -181,10 +166,56 @@
       button.addEventListener('click', () => action(row,kind));
       actions.appendChild(button);
     }
+  }
+
+  // Builder and Home share the current Feed. Never fall back to a label-only hold request.
+  function renderBuilderSlots() {
+    const rows = new Map();
+    if (data && data.sync?.state_available !== false) {
+      for (const group of data.groups) for (const person of group.people) for (const row of person.accounts) {
+        const name = row.account_name;
+        rows.set(name, rows.has(name) ? null : row);
+      }
+    }
+    document.querySelectorAll('.acl-bh-slot[data-bh-account]').forEach(slot => {
+      const row = rows.get(slot.dataset.bhAccount);
+      const focused = slot.contains(document.activeElement) && document.activeElement.dataset.opfAction;
+      slot.replaceChildren();
+      slot.dataset.bhState = 'unknown';
+      if (!row?.assignment_ref || !row.actions) return;
+      slot.dataset.bhState = row.handoff || 'server';
+      appendControls(row, slot, slot, [['open_profile','Open profile']]);
+      if (focused) {
+        const replacement = Array.from(slot.querySelectorAll('button')).find(b => b.dataset.opfAction === focused);
+        replacement?.focus({preventScroll:true});
+      }
+    });
+  }
+  window.aclBuyerHold?.useFeed?.(renderBuilderSlots);
+
+  function account(row) {
+    const item = el('div','opf-account');
+    item.dataset.opfAccount = row.key;
+    item.setAttribute('aria-current', String(selected === row.key));
+    const identity = el('div','opf-identity');
+    const name = el('button','opf-name',row.account_name); name.type = 'button';
+    name.addEventListener('click', () => select(row.key));
+    identity.append(name, el('div','opf-meta', (row.country || 'Country unknown') + (row.canonical_id ? ' · Account ' + row.canonical_id : '')));
+    const state = el('div','opf-state',labels[row.status] || 'Unknown'); state.dataset.state = row.status;
+    if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
+    if (row.observed_at) {
+      const at = new Date(row.observed_at);
+      if (Number.isFinite(at.getTime())) state.appendChild(el('div','opf-meta','Observed ' + at.toLocaleString()));
+    } else state.appendChild(el('div','opf-meta','No confirmed observation'));
+    if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
+    const actions = el('div','opf-actions');
+    const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
+    appendControls(row, state, actions, controls);
     item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
     return item;
   }
   function render() {
+    renderBuilderSlots();
     results.replaceChildren(); summary.replaceChildren();
     if (!data) return;
     const all = data.groups.flatMap(g => g.people.flatMap(p => p.accounts));

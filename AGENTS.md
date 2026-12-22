@@ -43,6 +43,11 @@ evidence; current work follows the active policies below.
 - [Installation/release/recovery](docs/runtime/DELIVERY.md) and [isolated staging](docs/runtime/STAGING.md).
 - Machine-readable settings: `delivery.json`, `tracker/config.json`, `.workflow/adoption.json`.
 
+**Before assigning or acquiring a final source review**, follow the
+[next batch rule](docs/repository/SOURCE_REVIEWS.md#final-review-for-the-next-batch).
+Keep implementation parallel. Reserve final reviews for the next named batch
+of up to five tasks across the project. An empty review slot alone is insufficient.
+
 Confirm your own actual running, waiting and stopped state through the shared
 [executor activity commands](docs/repository/EXECUTOR_ACTIVITY.md), using the
 guarded ACL adapter above. Report at real tool boundaries and once a minute while

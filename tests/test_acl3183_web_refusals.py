@@ -132,7 +132,7 @@ def test_ordinary_buyer_routes_are_untouched():
 
 @pytest.mark.parametrize("path,method", [
     ("/api/user-assign/local-add", "POST"), ("/warm/settings", "POST"),
-    ("/api/page-forms", "POST"), ("/api/page-photos", "POST"),
+    ("/api/page-forms", "GET"), ("/api/page-photos", "GET"), ("/api/form-photo-upload", "POST"),
     ("/multilogin-search", "GET"), ("/rpa-codegen", "POST"),
     ("/rules/run", "POST"), ("/campaign-commands/run", "POST"),
 ])
