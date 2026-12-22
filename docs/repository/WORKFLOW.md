@@ -195,7 +195,10 @@ Existing queued stage-targeted PRs become approval-only after the supported migr
 The active schema-3 policy permits five source Reviewer runs independently of
 five Workers, one integration Coordinator and one combined-batch Reviewer. Use the
 PR/claim to identify each source lane; returning, resuming or approving one source
-preserves all other owners. Source review/approval may continue during batch review.
+preserves all other owners. The engine allows concurrent review.
+ACL schedules final source reviews only for the
+[next named batch](SOURCE_REVIEWS.md#final-review-for-the-next-batch).
+During integration, continue implementation and preliminary checks for later batches.
 Instruction-only reviews consume source capacity and still block new intake/batch
 creation; their main admission waits for existing intake/integration/stage ownership.
 See [SOURCE_REVIEWS.md](SOURCE_REVIEWS.md) for the completed ACL-1874/1875 source,
@@ -216,7 +219,9 @@ must approve. Do not fabricate a second identity for one run.
 
 On an authorized ship request, the Coordinator freezes the current eligible
 Approved intake, then selects sequential batches of up to five. New approvals wait
-for another intake. One urgent task is valid; the Approved backlog has no size cap.
+for another intake. One urgent task is valid. The engine can retain older approvals.
+Check them against the current main before counting them as eligible. Schedule
+one batch at a time and do not backfill released review slots with later work.
 One separate Coordinator claim holds the frozen batch through integration review,
 checks and the configured integration route. Preserve every source author, tip, review and member ID.
 Follow [BATCH_INTEGRATION.md](BATCH_INTEGRATION_ACL.md) and the exact pinned guide for
