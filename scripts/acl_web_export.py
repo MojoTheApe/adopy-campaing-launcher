@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -63,13 +65,28 @@ def export(checkout: Path, sha: str, output: Path) -> dict[str, str]:
     return verify_export(output)
 
 
+def export_zip(checkout: Path, sha: str, output: Path) -> dict[str, str]:
+    """Package only the verified export, including its proof, at the ZIP root."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory) / "source"
+        result = export(checkout, sha, root)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with ZipFile(output, "x", compression=ZIP_DEFLATED) as archive:
+            for path in root.rglob("*"):
+                if path.is_file():
+                    archive.write(path, path.relative_to(root).as_posix())
+        return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, default=ROOT)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--zip", action="store_true", help="Write a new portable ZIP instead of a directory")
     args = parser.parse_args()
-    print(json.dumps(export(args.checkout.resolve(), args.commit, args.output.resolve())))
+    build = export_zip if args.zip else export
+    print(json.dumps(build(args.checkout.resolve(), args.commit, args.output.resolve())))
 
 
 if __name__ == "__main__":
