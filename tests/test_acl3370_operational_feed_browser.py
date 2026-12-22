@@ -186,6 +186,12 @@ def test_integrated_report_preview_uses_existing_theme(browser,monkeypatch,width
         page.route("**/*",route); page.goto("https://acl.test/")
         section=page.locator("#operational-feed")
         expect(section).to_be_visible()
+        expect(page.locator("#amap-slot .amap #operational-feed")).to_have_count(1)
+        if width > 699:
+            expect(section.locator("table.aov-table")).not_to_have_count(0)
+            expect(section.locator('[data-opf-account="row-1"] td.num')).to_have_text(
+                ["USD 15 + EUR 2", "3", "—", "0", "—", "0%"]
+            )
         section.locator(".opf-group").first.wait_for()
         if role=="admin":
             team=section.locator('[data-opf-group="team:alpha"]')
@@ -201,3 +207,22 @@ def test_integrated_report_preview_uses_existing_theme(browser,monkeypatch,width
             path=Path(folder); path.mkdir(parents=True,exist_ok=True)
             section.screenshot(path=str(path/f"opf-integrated-{role}-{width}.png"))
     finally: context.close()
+
+
+def test_country_first_separates_totals_and_missing_country(browser):
+    data = payload("team_lead")
+    data["groups"][0]["people"][0]["accounts"][0]["country"] = "Japan"
+    for row in data["groups"][1]["people"][0]["accounts"]:
+        row["country"] = None
+    context, page, _, _, errors = opened(browser, 390, data)
+    try:
+        countries = page.locator("#opf-groups > .opf-country")
+        expect(countries).to_have_count(2)
+        expect(countries.first.locator(":scope > summary")).to_contain_text("Japan")
+        expect(countries.first.locator(":scope > summary")).to_contain_text("USD 15")
+        expect(countries.last.locator(":scope > summary")).to_contain_text("Unassigned country")
+        expect(countries.last.locator(":scope > summary")).to_contain_text("Analytics unavailable")
+        expect(countries.last.locator("[data-opf-account]")).to_have_count(2)
+        assert not errors
+    finally:
+        context.close()

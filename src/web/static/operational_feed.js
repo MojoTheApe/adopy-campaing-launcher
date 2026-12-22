@@ -142,8 +142,8 @@
         : 'The operation could not be confirmed. Refresh before trying again.');
     } finally { clearTimeout(timeout); pending.delete(row.key); updateActionButtons(row.key); }
   }
-  function account(row) {
-    const item = el('div','opf-account');
+  function account(row, expandedView) {
+    const item = el(expandedView ? 'tr' : 'div','opf-account');
     item.dataset.opfAccount = row.key;
     item.setAttribute('aria-current', String(selected === row.key));
     const identity = el('div','opf-identity');
@@ -181,8 +181,51 @@
       button.addEventListener('click', () => action(row,kind));
       actions.appendChild(button);
     }
-    item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
+    if (expandedView) {
+      const metrics = row.metrics || {};
+      const {spend, cpl, cpa, rate} = columns(metrics);
+      for (const field of [state, identity, spend, value(metrics.leads), cpl,
+                          value(metrics.ftd), cpa, rate, actions]) {
+        const cell = el('td', typeof field === 'string' ? 'num' : '');
+        cell.append(field);
+        item.appendChild(cell);
+      }
+    } else {
+      item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
+    }
     return item;
+  }
+  function columns(metrics) {
+    const amounts = metrics.spend || [];
+    const amount = amounts.length === 1 && !metrics.unknown_spend ? amounts[0] : null;
+    const cost = count => amount && count > 0 ? amount.currency + ' ' + value(amount.value / count) : '—';
+    const parts = amounts.map(x => x.currency + ' ' + value(x.value));
+    if (metrics.unknown_spend) parts.push('unknown currency');
+    const rate = metrics.leads > 0 && metrics.ftd != null ? value(100 * metrics.ftd / metrics.leads) + '%' : '—';
+    return {spend:parts.join(' + ') || '—', cpl:cost(metrics.leads), cpa:cost(metrics.ftd), rate};
+  }
+  function rowTotals(rows) {
+    const spend = new Map(), statuses = {};
+    let leads = null, ftd = null, unknown = false, known = 0;
+    for (const {metrics, status} of rows) {
+      statuses[status] = (statuses[status] || 0) + 1;
+      if (!metrics) continue;
+      known++;
+      if (metrics.leads != null) leads = (leads ?? 0) + metrics.leads;
+      if (metrics.ftd != null) ftd = (ftd ?? 0) + metrics.ftd;
+      unknown ||= metrics.unknown_spend;
+      for (const {currency, value} of metrics.spend || []) {
+        spend.set(currency, (spend.get(currency) || 0) + Math.round(value * 100));
+      }
+    }
+    const amounts = Array.from(spend, ([currency, cents]) => ({currency, value: cents / 100}));
+    const totals = {leads, ftd, spend: amounts, unknown_spend: unknown};
+    const summary = summaryText({accounts: rows.length, statuses}) + ' · ' + analytics(totals, known);
+    if (!known) return summary;
+    if (known !== rows.length || rows.some(r => r.metrics.leads == null || r.metrics.ftd == null ||
+        !r.metrics.spend?.length)) return summary + ' · Partial data';
+    const {cpl, cpa, rate} = columns(totals);
+    return summary + ' · CPL ' + cpl + ' · CPA ' + cpa + ' · CR ' + rate;
   }
   function render() {
     results.replaceChildren(); summary.replaceChildren();
@@ -193,32 +236,61 @@
       el('span','opf-meta','Daily analytics ' + data.period.from + ' to ' + data.period.to));
     const query = form.elements.search.value.trim().toLowerCase(), filter = form.elements.status.value;
     const filterActive = !!query || filter !== 'all';
+    const words = query.split(/\s+/).filter(Boolean);
     let visible = 0;
+    const countries = new Map();
     for (const group of data.groups) {
-      const found = [];
       for (const person of group.people) {
-        const rows = person.accounts.filter(row => (filter === 'all' || row.status === filter)
-          && (!query || [group.label,person.label,row.account_name,row.country,row.canonical_id].some(v => String(v || '').toLowerCase().includes(query))));
-        if (rows.length || !filterActive) found.push({person,rows});
+        for (const row of person.accounts) {
+          const label = (row.country || '').trim() || 'Unassigned country';
+          if (filter !== 'all' && row.status !== filter) continue;
+          const haystack = [group.label, person.label, row.account_name, label, row.canonical_id].join(' ').toLowerCase();
+          if (!words.every(word => haystack.includes(word))) continue;
+          if (!countries.has(label)) countries.set(label, new Map());
+          const groups = countries.get(label);
+          if (!groups.has(group)) groups.set(group, new Map());
+          const people = groups.get(group);
+          if (!people.has(person)) people.set(person, []);
+          people.get(person).push(row);
+          visible++;
+        }
       }
-      if (!found.length && filterActive) continue;
-      const groupInfo = filterActive ? found.reduce((n,p) => n+p.rows.length,0) + ' matching'
-        : summaryText(group.summary) + ' · ' + analytics(group.summary.metrics,group.summary.known_metrics);
-      const block = disclosure(group.id,group.label,groupInfo,group.kind === 'self',filterActive,'opf-group');
-      for (const {person,rows} of found) {
-        const personInfo = filterActive ? rows.length + ' matching'
-          : summaryText(person.summary) + ' · ' + analytics(person.summary.metrics,person.summary.known_metrics);
-        const detail = disclosure(group.id + '/' + person.id,person.label + (person.id === data.actor.email ? ' (you)' : '') + ' · ' + person.role.replace('_',' '),
-          personInfo,group.kind === 'self',filterActive,'opf-person');
-        const meta = el('div','opf-meta opf-summary-text', (person.memberships || []).map(m=>m.name).join(' · '));
-        if (meta.textContent) detail.appendChild(meta);
-        const items = el('div','opf-accounts');
-        for (const row of rows) { items.appendChild(account(row)); visible += 1; }
-        if (!rows.length) items.appendChild(el('p','opf-note','No assigned accounts.'));
-        detail.appendChild(items); block.appendChild(detail);
+    }
+    for (const [label, groups] of countries) {
+      const rows = [...groups.values()].flatMap(people => [...people.values()].flat());
+      const country = disclosure(JSON.stringify([label]), label, rowTotals(rows), true, filterActive, 'opf-country');
+      for (const [group, people] of groups) {
+        const own = group.kind === 'self';
+        const groupKey = JSON.stringify([label, group.id]);
+        const block = disclosure(groupKey, group.label, rowTotals([...people.values()].flat()), own, filterActive, 'opf-group');
+        block.dataset.opfGroup = group.id;
+        for (const [person, accounts] of people) {
+          const detail = own ? block : disclosure(JSON.stringify([label, group.id, person.id]),
+            person.label + ' · ' + person.role.replace('_',' '), rowTotals(accounts), false, filterActive, 'opf-person');
+          const names = (person.memberships || []).map(m => m.name).join(' · ');
+          if (names) detail.appendChild(el('div','opf-meta opf-summary-text', names));
+          const expandedView = map && !map.querySelector('[data-aov-view="compact"][aria-checked="true"]') &&
+            !window.matchMedia('(max-width: 699px)').matches;
+          const items = el('div', expandedView ? 'aov-scroll' : 'opf-accounts');
+          let target = items;
+          if (expandedView) {
+            const table = el('table', 'aov-table');
+            const header = table.createTHead().insertRow();
+            for (const label of ['State','Account','Spend','Leads','CPL','FTDs','CPA','CR','Actions']) {
+              const th = el('th', ['State','Account','Actions'].includes(label) ? '' : 'num', label);
+              th.scope = 'col';
+              header.appendChild(th);
+            }
+            target = table.createTBody();
+            items.appendChild(table);
+          }
+          for (const row of accounts) target.appendChild(account(row, expandedView));
+          detail.appendChild(items);
+          if (!own) block.appendChild(detail);
+        }
+        country.appendChild(block);
       }
-      if (!found.length) block.appendChild(el('p','opf-note','No current members or accounts.'));
-      results.appendChild(block);
+      results.appendChild(country);
     }
     if (!visible) results.appendChild(el('p','opf-note',filterActive ? 'No accounts match.' : 'No accounts are assigned in your current scope.'));
   }
@@ -349,6 +421,17 @@
     if (controller) controller.abort();
     controller = null;
   }
+  const map = root.closest('.amap');
+  const search = map && map.querySelector('#amap-search-all');
+  if (search) {
+    const sync = () => { form.elements.search.value = search.value; render(); };
+    search.addEventListener('input', sync);
+    search.addEventListener('keyup', event => { if (event.key === 'Escape') sync(); });
+    form.elements.search.value = search.value;
+    const compact = map.querySelector('[data-aov-view="compact"]');
+    if (compact) new MutationObserver(render).observe(compact, {attributes:true, attributeFilter:['aria-checked']});
+    window.matchMedia('(max-width: 699px)').addEventListener('change', render);
+  } else form.elements.search.closest('label').hidden = false;
   form.addEventListener('submit', event => { event.preventDefault(); refresh(true); });
   form.elements.search.addEventListener('input',render);
   form.elements.status.addEventListener('change',render);

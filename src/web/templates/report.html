@@ -5084,7 +5084,7 @@ function dashRefreshUpdateCheck() {
   {% else %}
   <p style="color: var(--muted)">No country data found. Check the period and the filters.</p>
   {% endif %}
-  {% if not report.countries %}<div id="amap-slot">{% include "_account_map.html" %}</div>{% endif %}
+  {% if not report.countries %}<div id="amap-slot">{% with integrated_home=true %}{% include "_account_map.html" %}{% endwith %}</div>{% endif %}
 </div>
 {% endif %}
 
@@ -5491,7 +5491,6 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-home" class="view-panel active">
-  {% if web_storage_ns is defined and web_storage_ns() %}{% include "_operational_feed.html" %}{% endif %}
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
   {% if web_storage_ns is defined and web_storage_ns() %}
@@ -5542,7 +5541,7 @@ function dashRefreshUpdateCheck() {
      10.09): две таблицы с одинаковыми колонками читались как дубль. Книжные
      тоталы страны теперь стоят в свёрнутой строке карты, а страна с деньгами
      без размещённых аккаунтов приходит туда красной «виртуальной» строкой. #}
-  <div id="amap-slot">{% include "_account_map.html" %}</div>
+  <div id="amap-slot">{% with integrated_home=true %}{% include "_account_map.html" %}{% endwith %}</div>
 </div>
 
 {% for c in report.countries %}
@@ -15222,6 +15221,13 @@ function amapSearchApply() {
   });
   // Home «таблица как в Google»: блоки и плитки считает aovSearch (только активный вид — плитки не удваивают счёт).
   var aov = typeof window.aovSearch === 'function' ? window.aovSearch(words) : null;
+  if (active) {
+    const assigned = document.querySelector('#amap-slot #opf-groups');
+    if (assigned) {
+      shownRows += assigned.querySelectorAll('[data-opf-account]').length;
+      shownCountries += assigned.querySelectorAll('.opf-country').length;
+    }
+  }
   if (aov && active) { shownRows += aov.rows; shownCountries += aov.countries; }
   var count = document.getElementById('amap-search-count'), empty = document.getElementById('amap-search-empty');
   if (count) count.textContent = active ? shownRows + ' account' + (shownRows === 1 ? '' : 's') + ' in ' + shownCountries + ' countr' + (shownCountries === 1 ? 'y' : 'ies') : '';
