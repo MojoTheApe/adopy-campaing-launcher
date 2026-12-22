@@ -171,6 +171,31 @@ async def require(label, *, projection=True):
         raise HTTPException(exc.status, str(exc)) from exc
 
 
+def revalidate_copy(grants):
+    """Compare the entire source/target set to fresh scope and local bindings."""
+    from config.paths import get_ad_account_map_path
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
+
+    delegated = selected() if enabled() and any(g.builder_only for g in grants.values()) else {}
+    ordinary = {}
+    if any(not grant.builder_only for grant in grants.values()):
+        data = auth.scope()
+        for row in auth._rows(data):
+            key = auth.account_key(row.get("account_name"))
+            ordinary.setdefault(key, []).append(row)
+
+    entries = load_ad_account_map(get_ad_account_map_path())
+    for label, expected in grants.items():
+        key = auth.account_key(label)
+        if expected.builder_only:
+            current = delegated.get(key, (None,))[0]
+        else:
+            rows = ordinary.get(key, [])
+            current = auth._grant(data, rows[0]) if len(rows) == 1 else None
+        if current != expected or not auth.projection_matches(expected, entries.get(label)):
+            raise auth.Denied(409, "Account assignments changed. Refresh Builder.")
+
+
 def landing_row(label):
     item = selected(label).get(auth.account_key(label))
     if item is None:

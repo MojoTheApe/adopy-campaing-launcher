@@ -1,5 +1,12 @@
 # System history
 
+## ACL-3458 — Add an approved account from Builder — 2026-12-22
+
+Buyers, team leads and admins can use an existing account or confirm a new
+approved account directly in the shared picker. Hub preserves the approved
+owner and reporting scope.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2458).
+
 ## ACL-3441 — Shared account selection in Web Builder — 2026-12-21
 
 Optional cross-team selection preserves account ownership and reporting scope.

@@ -5,7 +5,7 @@ import { json } from "./respond.js";
 import { sha256hex } from "./auth.js";
 import { userFromRequest } from "./users.js";
 import { logIf } from "./assignment_log.js";
-import { operationalScope, canonicalId, profileId, nameKey } from "./operational_scope.js";
+import { builderProof, operationalScope, canonicalId, profileId, nameKey } from "./operational_scope.js";
 
 const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
 const fail = (error, status = 409) => reply({error}, status);
@@ -24,10 +24,10 @@ const valid = r => typeof r.workspace === "string" && r.workspace.trim().length 
   && typeof r.user_email === "string" && r.user_email.length > 0;
 
 // The receipt and assignment must still describe the same live binding.
-async function readback(env, actor, grant, ref) {
+async function readback(env, actor, grant, ref, builder) {
   const receipt = await env.DB.prepare("SELECT accepted_at FROM operational_assignment_receipts WHERE actor_email=? AND idempotency_key=? AND body_digest=?")
     .bind(actor, "onboard:" + ref, ref).first();
-  const fresh = await operationalScope(env, actor);
+  const fresh = await operationalScope(env, actor, builder);
   const row = fresh?.accounts.find(a => a.ready && exact(a, grant));
   if (!receipt || !row || row.assigned_at !== receipt.accepted_at) return fail("Assignment changed. Refresh Accounts.");
   return reply({ok:true, account_name:row.account_name, assignment_ref:row.assignment_ref});
@@ -40,12 +40,17 @@ export async function onboarding(request, env) {
   if (!body || typeof body.query !== "string" || !/^[A-Za-z0-9_-]{2,100}$/.test(body.query)
       || (body.instance !== undefined && !["A","B"].includes(body.instance)) || typeof body.environment !== "string"
       || !["preview","check","confirm"].includes(body.action)
-      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref","proof"].includes(k))
+      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref","proof","builder_country"].includes(k))
       || (body.action !== "preview" && (typeof body.ref !== "string" || !/^[a-f0-9]{64}$/.test(body.ref))))
     return fail("Invalid onboarding request.", 400);
-  const scope = await operationalScope(env, user.email);
+  const builder = body.builder_country !== undefined;
+  if (builder && (body.target !== undefined || body.instance !== undefined ||
+      typeof body.builder_country !== "string" || !/^[A-Z]{2}$/.test(body.builder_country) ||
+      env.WEB_BUILDER_ONBOARDING !== "1" ||
+      !await builderProof(request,env,user.email,"builder-add-v1"))) return fail("Access denied.",403);
+  const scope = await operationalScope(env, user.email, builder);
   if (!scope) return fail("Access denied.", 403);
-  const target = body.target ?? user.email;
+  let target = body.target ?? user.email;
   if (!scope.users.some(u => u.email === target && (target === user.email || u.role === "buyer"))) return fail("Access denied.", 403);
   let inv;
   try { inv = JSON.parse(env.WEB_APPROVED_INVENTORY || "null"); } catch { return fail("Invalid inventory.", 503); }
@@ -67,16 +72,22 @@ export async function onboarding(request, env) {
   if (!Array.isArray(inv.rows) || !inv.rows.every(allowed)) return fail("Invalid inventory.", 503);
   const query = body.query.toLowerCase();
   const adminBuyer = scope.actor.role === "admin" && scope.users.some(u => u.email === target && u.role === "buyer");
-  const matches = inv.rows.filter(r => (!dynamic(r) || adminBuyer) && r.user_email === target
+  const matches = inv.rows.filter(r => (builder ? dynamic(r) :
+    ((!dynamic(r) || adminBuyer) && r.user_email === target))
     && (body.instance === undefined || r.multilogin_instance === body.instance)
     && (nameKey(r.account_name) === nameKey(query) || (/^\d+$/.test(query)
       && r.account_name.split(/\s/)[0].endsWith(query))));
   if (!matches.length) return missing();
   if (matches.length !== 1) return fail("Ambiguous number. Enter the complete account name.");
   const selected = matches[0];
+  if (builder) {
+    target = selected.user_email;
+    if (!scope.users.some(u => u.email === target)) return missing();
+    if (selected.country !== body.builder_country) return fail("Open Builder in the approved country.");
+  }
   let g = selected;
   if (dynamic(selected)) {
-    const challenge = await sha256hex(JSON.stringify(["mlx-v1",user.email,inv.hub,inv.environment,
+    const challenge = await sha256hex(JSON.stringify([builder ? "builder-add-v1" : "mlx-v1",user.email,inv.hub,inv.environment,
       inv.verified_ms,selected,body.query]));
     if (!body.proof && body.action !== "confirm")
       return reply({challenge,target,key:selected.account_name});
@@ -88,12 +99,12 @@ export async function onboarding(request, env) {
     if (Date.now() - inv.verified_ms >= 3600000) return fail("Inventory is stale.");
   }
   if (inv.rows.some(r => r !== selected && overlap(r,g))) return fail("Conflicting inventory. Ask an admin to review.");
-  const ref = await sha256hex(JSON.stringify(["onboard", user.email, inv.environment, inv.verified_ms, g]));
+  const ref = await sha256hex(JSON.stringify([builder ? "builder-add" : "onboard", user.email, inv.environment, inv.verified_ms, g]));
   const confirm = body.action === "confirm";
   if (body.action !== "preview" && body.ref !== ref) return fail("Approval changed. Search again.");
   const {results} = await env.DB.prepare("SELECT * FROM account_assignments WHERE removed_at IS NULL OR user_email=?").bind(target).all();
   if (body.action !== "check" && results.some(r => overlap(r,g))) {
-    if (confirm) return readback(env,user.email,g,ref);
+    if (confirm) return readback(env,user.email,g,ref,builder);
     if (results.some(r => !r.removed_at && exact(r,g))) return fail("Already assigned. Refresh Home.");
     return fail("Account or alias unavailable. Ask an admin to review.");
   }
@@ -110,5 +121,5 @@ export async function onboarding(request, env) {
         VALUES (?,?,?,?,?,?,?,?,?)`).bind(target,g.account_name,g.ad_account_id,g.country,g.multilogin_instance,g.folder_id,g.profile_id,user.email,at),
     ]);
   } catch { /* Concurrent confirmation or changed revision. Trust only a fresh receipt and scoped read. */ }
-  return readback(env,user.email,g,ref);
+  return readback(env,user.email,g,ref,builder);
 }

@@ -304,3 +304,20 @@ and private configuration fingerprint before and after any approved maintenance.
    task account, interactive Windows login and Multilogin readiness. Disconnecting and signing
    out differ. Check locked-session behavior under supervision on a physically restricted host.
    Keep screen protection enabled. If interactive work fails, stop and escalate to the owner.
+
+## Single-gateway Team Library pilot (ACL-3448)
+
+Use a dedicated Web root on a local disk with a protected shared directory. All named users of
+this gateway share one collection, including Ad titles, targets, text sets and form templates.
+Use a different root for each deployment. Do not point multiple gateway hosts at a network share.
+
+After backing up the root, the server operator can put the exact text `local-v1` in
+`shared/team-library.enabled` next to the shared environment file. Refresh the library in each
+workspace. The service creates `shared/team-library.sqlite3` on first use. A new database starts
+empty. No Desktop entries or GitHub credentials are imported. An edit checks the current revision
+inside a transaction and retries conflicts through the existing library protocol. Other users
+see saved changes on reopening or refreshing the section.
+
+Without the marker, Web uses workspace-local editing and reports the disconnected state. Removing
+the marker leaves the shared database and workspace caches in place. Back up before switching
+modes. Web never asks for a Desktop token. Desktop GitHub library settings are unchanged.

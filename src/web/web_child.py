@@ -165,6 +165,16 @@ def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
+    if (path, method.upper()) in {
+        ("/account-map/available", "GET"), ("/api/available-accounts/hidden", "POST"),
+    }:
+        return None
+    # These reads validate every account in the handler, including cached requests.
+    if method.upper() == "POST" and path in {
+        "/publish-plan", "/publish-plan/cached", "/api/page-forms", "/api/page-photos",
+        "/api/copy-to-accounts/targets",
+    }:
+        return None
     if _scoped_lqa_route(path, method.upper()):
         return None
     if path in UNSCOPED_WEB_EXACT or path.startswith(UNSCOPED_WEB_PREFIXES):
