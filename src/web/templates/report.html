@@ -29144,7 +29144,7 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека: общая и свежая, общая, но недоступная, или только на машине.
   function libraryState(lib) {
     lib = lib || {};
-    if (!lib.connected && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
       return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
@@ -29330,7 +29330,7 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека — та же строка состояния, что у таргетов.
   function libraryState(lib) {
     lib = lib || {};
-    if (!lib.connected && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
       return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
@@ -29484,7 +29484,7 @@ window.aclTeamLibrary = (function () {
 
   function libraryState(lib) {
     lib = lib || {};
-    if (!lib.connected && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
       return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Templates stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
