@@ -12,6 +12,35 @@ compatible publication alongside other reviewed shared work.
 **Live ACL execution now uses schema 3 with five Workers, five source reviews and
 batches of five; the separate integration review capacity remains one.**
 
+## Cross-machine dispatch (ACL-3476)
+
+Use one real release coordinator for the current selection across all machines.
+Before dispatch, confirm that executor is available in the shared release thread
+and match its actor and session against the shared execution board. Registration
+alone does not establish liveness. Use the same reviewed ACL checkout on both
+machines. The ACL adapter checks the registered Coordinator role and nonempty
+session on each `start`, `work` and `execution review-acquire`. For a queued
+source PR, the review coordinator must match the task coordinator.
+If the read fails, retry after checking the shared board. Never invent an actor
+or reuse another session. This is a scheduling check, not a grant of authority.
+
+Before selecting reviews, after each main change and before changing machines,
+run `python scripts/acl_task_tracker.py coordination-check` from the repository
+root. It reads the shared execution snapshot and GitHub main without changing
+either. Exit zero means no warnings. On nonzero inspect the messages. A changed
+approval baseline needs a native compatibility check. A missing registration
+does not mean the old executor stopped. These findings do not authorize editing
+the board or block unrelated work. Recheck the actual board before admission.
+
+For handover, record the outgoing and incoming coordinator, selection, exact
+main and PR heads, current claims, review states and unfinished checks in the
+shared release thread. Confirm the incoming session before new dispatches.
+Keep existing ownership until the recorded coordinator or actual intake/batch
+owner completes a native return or authorized takeover. For an unregistered
+coordinator on an Approved task follow [TT-209](BATCH_INTEGRATION.md#owner-authorized-unregistered-coordinator-recovery--tt-209)
+only when its prerequisites hold. Otherwise escalate with the task ID and
+reason. Do not bypass recovery or reset claims.
+
 ## Final review for the next batch
 
 This standing ACL scheduling instruction applies to every coordinator and
