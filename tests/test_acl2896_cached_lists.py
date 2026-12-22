@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_builder_review_browser import browser, page  # noqa: E402,F401
@@ -151,3 +152,29 @@ def test_refresh_does_not_duplicate_a_real_read_in_flight(page):
     assert len(reads) == 1
     reads[0].fulfill(json={'ok': True, 'state': 'ready', 'pixels': PIXELS})
     page.wait_for_function("document.querySelector('[data-pixel-note]').textContent.includes('2 pixels')")
+
+
+@pytest.mark.parametrize('field,empty', [
+    ('page', 'No Facebook Pages are available.'),
+    ('pixel', 'No pixels are available.'),
+])
+def test_unloaded_web_list_differs_from_completed_empty_result(page, field, empty):
+    resource = field + 's'
+    requests = []
+
+    def respond(route):
+        cached = 'name="cached"' in (route.request.post_data or '')
+        requests.append(cached)
+        route.fulfill(json={'ok': True, 'state': 'not_loaded' if cached else 'empty', resource: []})
+
+    page.route(f'**/api/account-{resource}', respond)
+    page.add_script_tag(path=str(ROOT / f'src/web/static/account_{resource}.js'))
+    note = page.locator(f'[data-{field}-note]').first
+    page.wait_for_function("el => el.textContent && !el.textContent.includes('Loading')", arg=note.element_handle())
+    assert 'not loaded yet' in note.inner_text()
+    assert f'Refresh {resource}' in note.inner_text()
+    assert requests == [True]
+    page.get_by_role('button', name=f'Refresh {resource}').first.click()
+    page.wait_for_function("el => el.textContent.startsWith('No ')", arg=note.element_handle())
+    assert note.inner_text() == empty
+    assert requests == [True, False]
