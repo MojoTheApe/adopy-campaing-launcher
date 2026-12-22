@@ -83,6 +83,7 @@
     return 'Local status uncertain. Do not reopen. Ask your administrator to verify ownership.';
   }
   function updateActionButtons(key) {
+    renderBuilderSlots();
     const current = currentRow(key);
     root.querySelectorAll('[data-opf-account]').forEach(item => {
       if (item.dataset.opfAccount !== key) return;
@@ -142,6 +143,56 @@
         : 'The operation could not be confirmed. Refresh before trying again.');
     } finally { clearTimeout(timeout); pending.delete(row.key); updateActionButtons(row.key); }
   }
+  function appendControls(row, state, actions, controls) {
+    const notes = {
+      unavailable:'Manual device not enrolled. Contact your administrator.',
+      taking:'Server closure pending. Do not open locally.',
+      local:row.actions.send_back ? 'Reserved for manual use on your enrolled PC. No automatic launch. Close Multilogin there before returning.'
+        : 'Held on a local device.',
+      returning:'Waiting for trusted device closure. If offline, ask your administrator to verify the stop.',
+      receipt:'Server receipt available. Verify return before use.',
+      attention:'Transfer interrupted or expired. Do not reopen. Ask an administrator to reconcile.',
+    };
+    const note = localNote(row) || notes[row.handoff];
+    if (note) state.appendChild(el('div','opf-meta opf-handoff',note));
+    const takeLabel = row.managed_launch === 'available' ? 'Open on my PC' : 'Open on my PC (manual)';
+    for (const [action, label] of [['take',takeLabel],['send_back','Request return to server'],['verify','Verify return']]) {
+      if (action in row.actions) controls.push([action,label]);
+    }
+    for (const [kind, text] of controls) {
+      const button = el('button','amap-btn',text); button.type = 'button';
+      button.dataset.opfAction = kind;
+      button.disabled = !canAct(row,kind);
+      button.addEventListener('click', () => action(row,kind));
+      actions.appendChild(button);
+    }
+  }
+
+  // Builder and Home share the current Feed. Never fall back to a label-only hold request.
+  function renderBuilderSlots() {
+    const rows = new Map();
+    if (data && data.sync?.state_available !== false) {
+      for (const group of data.groups) for (const person of group.people) for (const row of person.accounts) {
+        const name = row.account_name;
+        rows.set(name, rows.has(name) ? null : row);
+      }
+    }
+    document.querySelectorAll('.acl-bh-slot[data-bh-account]').forEach(slot => {
+      const row = rows.get(slot.dataset.bhAccount);
+      const focused = slot.contains(document.activeElement) && document.activeElement.dataset.opfAction;
+      slot.replaceChildren();
+      slot.dataset.bhState = 'unknown';
+      if (!row?.assignment_ref || !row.actions) return;
+      slot.dataset.bhState = row.handoff || 'server';
+      appendControls(row, slot, slot, [['open_profile','Open profile']]);
+      if (focused) {
+        const replacement = Array.from(slot.querySelectorAll('button')).find(b => b.dataset.opfAction === focused);
+        replacement?.focus({preventScroll:true});
+      }
+    });
+  }
+  window.aclBuyerHold?.useFeed?.(renderBuilderSlots);
+
   function account(row) {
     const item = el('div','opf-account');
     item.dataset.opfAccount = row.key;
@@ -175,32 +226,12 @@
     if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
     const actions = el('div','opf-actions');
     const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
-    const notes = {
-      unavailable:'Manual device not enrolled. Contact your administrator.',
-      taking:'Server closure pending. Do not open locally.',
-      local:row.actions.send_back ? 'Reserved for manual use on your enrolled PC. No automatic launch. Close Multilogin there before returning.'
-        : 'Held on a local device.',
-      returning:'Waiting for trusted device closure. If offline, ask your administrator to verify the stop.',
-      receipt:'Server receipt available. Verify return before use.',
-      attention:'Transfer interrupted or expired. Do not reopen. Ask an administrator to reconcile.',
-    };
-    const note = localNote(row) || notes[row.handoff];
-    if (note) state.appendChild(el('div','opf-meta opf-handoff',note));
-    const takeLabel = row.managed_launch === 'available' ? 'Open on my PC' : 'Open on my PC (manual)';
-    for (const [action, label] of [['take',takeLabel],['send_back','Request return to server'],['verify','Verify return']]) {
-      if (action in row.actions) controls.push([action,label]);
-    }
-    for (const [kind, text] of controls) {
-      const button = el('button','amap-btn',text); button.type = 'button';
-      button.dataset.opfAction = kind;
-      button.disabled = !canAct(row,kind);
-      button.addEventListener('click', () => action(row,kind));
-      actions.appendChild(button);
-    }
+    appendControls(row, state, actions, controls);
     item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
     return item;
   }
   function render() {
+    renderBuilderSlots();
     results.replaceChildren(); summary.replaceChildren();
     if (!data) return;
     const all = data.groups.flatMap(g => g.people.flatMap(p => p.accounts));
