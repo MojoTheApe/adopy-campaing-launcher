@@ -8238,6 +8238,13 @@ def account_map_available_fragment(
             f'<div class="amap-empty">Could not rebuild Available accounts: {_html.escape(str(exc))}</div>',
             status_code=503,
         )
+    if _web_child.is_web_child():
+        # A report refresh can overlap a reassignment. Filter the rendered rows again.
+        current = _opauth.picker_grants() or {}
+        for section in ("available", "available_inactive", "available_hidden"):
+            view[section] = [row for row in view[section]
+                             if (grant := current.get(_opauth.account_key(row["account"])))
+                             and grant.account == row["account"]]
     return templates.TemplateResponse(
         request,
         "_account_map_available.html", {"request": request, "amap": view}
@@ -8561,6 +8568,13 @@ async def api_available_accounts_hidden(request: Request) -> JSONResponse:
     if len(names) > _AVAILABLE_HIDE_MAX:
         return JSONResponse({"ok": False, "error": "Too many accounts in one request"}, status_code=400)
 
+    visible = None
+    if _web_child.is_web_child():
+        allowed = await asyncio.to_thread(_opauth.picker_grants)
+        visible = {grant.account for grant in (allowed or {}).values()}
+        if not set(names).issubset(visible):
+            raise HTTPException(403, "Select accounts in your current scope.")
+
     skipped: list[str] = []
     try:
         if hide:
@@ -8569,7 +8583,11 @@ async def api_available_accounts_hidden(request: Request) -> JSONResponse:
             changed = account_links.hide_accounts([n for n in names if n not in skipped])
         else:
             changed = account_links.restore_accounts(names)
-        count = len(account_links.hidden_accounts())
+        hidden_accounts = account_links.hidden_accounts()
+        if visible is not None:
+            changed = [name for name in changed if name in visible]
+            hidden_accounts = [name for name in hidden_accounts if name in visible]
+        count = len(hidden_accounts)
     except OSError:
         return JSONResponse(
             {"ok": False, "error": "Could not save this machine's hidden accounts. Try again."},

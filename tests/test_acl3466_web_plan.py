@@ -125,3 +125,19 @@ def test_copy_only_current_bindings(scoped, monkeypatch):
     row["folder_id"] = "different"
     result = client_call("POST", "/api/copy-to-accounts/targets", json=body)
     assert result.status_code in {403, 409}
+
+
+def test_web_hidden_preference(scoped, tmp_path, monkeypatch):
+    from src.web import account_links
+
+    monkeypatch.setattr(account_links, "hidden_path", lambda: tmp_path / "hidden.csv")
+    monkeypatch.setattr(account_links, "all_pairs", lambda *_: [])
+    account_links.hide_accounts(["Unassigned"])
+    path = "/api/available-accounts/hidden"
+    assert web_child.web_refusal(path, "POST", "buyer") is None
+    for hidden in (True, False):
+        assert client_call("POST", path, json={"accounts": [ACCOUNT, "Unassigned"], "hidden": hidden}).status_code == 403
+        result = client_call("POST", path, json={"accounts": [ACCOUNT], "hidden": hidden})
+        assert result.status_code == 200 and result.json()["hidden_count"] == int(hidden)
+        assert "Unassigned" not in result.text
+    assert account_links.hidden_accounts() == ["Unassigned"]
