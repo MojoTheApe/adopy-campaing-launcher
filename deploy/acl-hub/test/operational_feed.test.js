@@ -126,3 +126,17 @@ test("current ownership changes Feed without exposing another device identifier"
     assert.equal(flatten(await feed(f,buyer)).find(r=>r.key===row.key).transfer.phase,phase);
   }
 });
+
+test("Home uses the same full range for two independent leads, buyer and admin", async () => {
+  const f = await fixture();
+  for (const who of [admin,lead,lead2,buyer]) {
+    const expected = await feed(f,who);
+    for (const [start,end] of [["2026-10-01","2026-12-31"],["0001-01-01","9999-12-31"]]) {
+      const res = await f.request(f.keys[who], "?from="+start+"&to="+end);
+      assert.equal(res.status,200);
+      const actual = await res.json();
+      assert.deepEqual(actual.period,{from:start,to:end});
+      assert.deepEqual(flatten(actual).map(r=>r.key),flatten(expected).map(r=>r.key));
+    }
+  }
+});

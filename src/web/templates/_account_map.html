@@ -39,6 +39,9 @@
       {%- endif %}
       <span class="amap-search-count" id="amap-search-count" aria-live="polite"></span>
     </div>
+    {% if integrated_home | default(false) and web_storage_ns is defined and web_storage_ns() %}
+      {% include "_operational_feed.html" %}
+    {% endif %}
     <div class="amap-empty" id="amap-search-empty" hidden></div>
 
     {#- ACL-356, вторая итерация (решение владельца 10.09): одна таблица

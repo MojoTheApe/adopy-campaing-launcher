@@ -1,16 +1,16 @@
-<section id="operational-feed" class="amap-assign opf" aria-labelledby="opf-title">
+<section id="operational-feed" class="opf" aria-labelledby="opf-title">
   <div class="opf-heading">
-    <h2 id="opf-title">Operational accounts</h2>
+    <h2 id="opf-title">Assigned accounts</h2>
     <button id="opf-refresh" class="amap-btn" type="button">Refresh</button>
   </div>
   <form id="opf-filters" class="opf-filters">
-    <label>Search <input type="search" name="search" placeholder="Account, person or team" autocomplete="off"></label>
+    <label{% if integrated_home | default(false) %} hidden{% endif %}>Search <input type="search" name="search" placeholder="Account, person or team" autocomplete="off"></label>
     <label>Status <select name="status">
       <option value="all">All statuses</option><option value="ready">Ready</option><option value="running">Running</option>
       <option value="needs_attention">Needs attention</option><option value="held_locally">Held locally</option>
       <option value="verifying">Verifying</option><option value="unknown">Unknown</option><option value="pending">Needs review</option>
     </select></label>
-    <label>From <input type="date" name="from"></label><label>To <input type="date" name="to"></label>
+    <label>From <input type="date" name="from" {% if amap is defined and amap.date_from %}value="{{ amap.date_from | e }}"{% endif %}></label><label>To <input type="date" name="to" {% if amap is defined and amap.date_to %}value="{{ amap.date_to | e }}"{% endif %}></label>
     <button class="amap-btn" type="submit">Apply period</button>
   </form>
   <p id="opf-status" class="opf-note" role="status" aria-live="polite"></p>
@@ -30,6 +30,19 @@
   .opf-note,.opf-meta { color:var(--muted); font-size:var(--adopy-text-sm,.85rem); }
   .opf-summary { padding:8px 0; border-bottom:1px solid var(--border); }
   .opf-groups { display:grid; gap:8px; padding:8px 0; }
+  .opf .aov-scroll { max-width:100%; overflow-x:auto; }
+  .opf .aov-table { table-layout:auto; }
+  .opf .aov-table .opf-account { display:table-row; }
+  .opf .aov-table td:not(.num) { white-space:normal; min-width:10rem; }
+  .opf .aov-table .opf-actions { min-width:11rem; }
+  .opf .opf-filters [hidden] { display:none; }
+  .opf-leads { margin-inline:8px; min-width:0; }
+  .opf-leads > summary { padding:10px; font-weight:600; cursor:pointer; }
+  .opf .aov-table .tot th { white-space:normal; overflow-wrap:anywhere; }
+  .opf-country { min-width:0; border-block-start:1px solid var(--border); }
+  .opf-country > summary { cursor:pointer; font-weight:600; padding:12px 4px; font-variant-numeric:tabular-nums; }
+  .opf-country > summary:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+  .opf-country > .opf-group { margin:0 0 6px clamp(4px, 1vw, 16px); }
   .opf-group,.opf-person { min-width:0; border:1px solid var(--border); border-radius:var(--radius-sm,6px); }
   .opf-group > summary,.opf-person > summary { cursor:pointer; padding:10px; font-weight:600; }
   .opf-person { margin:0 8px 8px; }

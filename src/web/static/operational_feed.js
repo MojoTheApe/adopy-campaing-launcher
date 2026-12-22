@@ -41,8 +41,9 @@
     details.dataset.opfGroup = id;
     details.open = filterActive || (expanded.has(id) ? expanded.get(id) : defaultOpen);
     const title = el('summary', '', label);
-    title.appendChild(el('span', 'opf-summary-text', info));
-    details.appendChild(title);
+    title.appendChild(el('span', 'opf-summary-text', info.text));
+    if (wide()) details.appendChild(rollup(label, info));
+    details.prepend(title);
     title.addEventListener('click', () => {
       if (!form.elements.search.value.trim() && form.elements.status.value === 'all') expanded.set(id, !details.open);
     });
@@ -193,8 +194,8 @@
   }
   window.aclBuyerHold?.useFeed?.(renderBuilderSlots);
 
-  function account(row) {
-    const item = el('div','opf-account');
+  function account(row, expandedView) {
+    const item = el(expandedView ? 'tr' : 'div','opf-account');
     item.dataset.opfAccount = row.key;
     item.setAttribute('aria-current', String(selected === row.key));
     const identity = el('div','opf-identity');
@@ -211,8 +212,94 @@
     const actions = el('div','opf-actions');
     const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
     appendControls(row, state, actions, controls);
-    item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
+    if (expandedView) {
+      const metrics = row.metrics || {};
+      const {spend, cpl, cpa, rate} = columns(metrics);
+      for (const field of [state, identity, spend, value(metrics.leads), cpl,
+                          value(metrics.ftd), cpa, rate, actions]) {
+        const cell = el('td', typeof field === 'string' ? 'num' : '');
+        cell.append(field);
+        item.appendChild(cell);
+      }
+    } else {
+      item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
+    }
     return item;
+  }
+  function columns(metrics) {
+    const amounts = metrics.spend || [];
+    const amount = amounts.length === 1 && !metrics.unknown_spend ? amounts[0] : null;
+    const cost = count => amount && count > 0 ? amount.currency + ' ' + value(amount.value / count) : '—';
+    const parts = amounts.map(x => x.currency + ' ' + value(x.value));
+    if (metrics.unknown_spend) parts.push('unknown currency');
+    const rate = metrics.leads > 0 && metrics.ftd != null ? value(100 * metrics.ftd / metrics.leads) + '%' : '—';
+    return {spend:parts.join(' + ') || '—', cpl:cost(metrics.leads), cpa:cost(metrics.ftd), rate};
+  }
+  function rowTotals(rows) {
+    const spend = new Map(), statuses = {};
+    let leads = null, ftd = null, unknown = false, known = 0;
+    for (const {metrics, status} of rows) {
+      statuses[status] = (statuses[status] || 0) + 1;
+      if (!metrics) continue;
+      known++;
+      if (metrics.leads != null) leads = (leads ?? 0) + metrics.leads;
+      if (metrics.ftd != null) ftd = (ftd ?? 0) + metrics.ftd;
+      unknown ||= metrics.unknown_spend;
+      for (const {currency, value} of metrics.spend || []) {
+        spend.set(currency, (spend.get(currency) || 0) + Math.round(value * 100));
+      }
+    }
+    const amounts = Array.from(spend, ([currency, cents]) => ({currency, value: cents / 100}));
+    const totals = {leads, ftd, spend: amounts, unknown_spend: unknown};
+    const partial = known !== rows.length || rows.some(r => r.metrics.leads == null ||
+      r.metrics.ftd == null || !r.metrics.spend?.length);
+    const base = summaryText({accounts:rows.length, statuses}) + ' · ' + analytics(totals, known);
+    const {cpl, cpa, rate} = columns(totals);
+    return {metrics:totals, partial, text: !known ? base : partial ? base + ' · Partial data' :
+      base + ' · CPL ' + cpl + ' · CPA ' + cpa + ' · CR ' + rate};
+  }
+  function wide() {
+    return map && !map.querySelector('[data-aov-view="compact"][aria-checked="true"]') &&
+      !window.matchMedia('(max-width: 699px)').matches;
+  }
+  function tableFor(headers, label) {
+    const frame = el('div','aov-scroll');
+    const table = el('table','aov-table');
+    table.setAttribute('aria-label', label);
+    const header = table.createTHead().insertRow();
+    for (const name of headers) {
+      const th = el('th', ['State','Account','Actions','Total'].includes(name) ? '' : 'num', name);
+      th.scope = 'col';
+      header.appendChild(th);
+    }
+    frame.appendChild(table);
+    return [frame,table.createTBody()];
+  }
+  const metricHeaders = ['Spend','Leads','CPL','FTDs','CPA','CR'];
+  function rollup(label, info) {
+    const [frame,body] = tableFor(['Total',...metricHeaders], label + ' totals');
+    const tr = body.insertRow();
+    tr.className = 'tot';
+    const th = el('th','',label);
+    th.scope = 'row';
+    tr.appendChild(th);
+    const {metrics,partial} = info;
+    const {spend,cpl,cpa,rate} = columns(metrics);
+    for (const figure of [spend,value(metrics.leads),partial?'—':cpl,value(metrics.ftd),
+                          partial?'—':cpa,partial?'—':rate]) tr.appendChild(el('td','num',figure));
+    return frame;
+  }
+  function accountsTable(rows, label) {
+    const expandedView = wide();
+    const [frame,body] = expandedView ? tableFor(['State','Account',...metricHeaders,'Actions'],label) :
+      [el('div','opf-accounts'),null];
+    for (const row of rows) (body || frame).appendChild(account(row, expandedView));
+    return frame;
+  }
+  function teamLeads(group) {
+    if (group.kind !== 'team') return [];
+    return group.people.filter(p => p.role === 'team_lead' && (p.memberships || []).some(
+      m => 'team:' + m.id === group.id && m.role === 'lead'));
   }
   function render() {
     renderBuilderSlots();
@@ -220,38 +307,70 @@
     if (!data) return;
     const all = data.groups.flatMap(g => g.people.flatMap(p => p.accounts));
     if (selected && !all.some(row => row.key === selected)) selected = '';
-    summary.append(el('strong','',summaryText(data.summary)), el('span','opf-meta',analytics(data.summary.metrics,data.summary.known_metrics)),
-      el('span','opf-meta','Daily analytics ' + data.period.from + ' to ' + data.period.to));
+    summary.append(el('strong'),
+      el('span','opf-meta','Daily analytics · ' + (homeRange ? 'Home date range' : data.period.from + ' to ' + data.period.to)));
     const query = form.elements.search.value.trim().toLowerCase(), filter = form.elements.status.value;
     const filterActive = !!query || filter !== 'all';
-    let visible = 0;
+    const words = query.split(/\s+/).filter(Boolean);
+    const seen = new Set(), matched = [];
+    const countries = new Map();
     for (const group of data.groups) {
-      const found = [];
+      const leadNames = teamLeads(group).map(p => p.label);
       for (const person of group.people) {
-        const rows = person.accounts.filter(row => (filter === 'all' || row.status === filter)
-          && (!query || [group.label,person.label,row.account_name,row.country,row.canonical_id].some(v => String(v || '').toLowerCase().includes(query))));
-        if (rows.length || !filterActive) found.push({person,rows});
+        for (const row of person.accounts) {
+          const label = (row.country || '').trim() || 'Unassigned country';
+          if (filter !== 'all' && row.status !== filter) continue;
+          const haystack = [group.label, ...leadNames, person.label, row.account_name, label, row.canonical_id].join(' ').toLowerCase();
+          if (!words.every(word => haystack.includes(word))) continue;
+          if (seen.has(row.key)) continue;
+          seen.add(row.key);
+          matched.push(row);
+          if (!countries.has(label)) countries.set(label, new Map());
+          const groups = countries.get(label);
+          if (!groups.has(group)) groups.set(group, new Map());
+          const people = groups.get(group);
+          if (!people.has(person)) people.set(person, []);
+          people.get(person).push(row);
+        }
       }
-      if (!found.length && filterActive) continue;
-      const groupInfo = filterActive ? found.reduce((n,p) => n+p.rows.length,0) + ' matching'
-        : summaryText(group.summary) + ' · ' + analytics(group.summary.metrics,group.summary.known_metrics);
-      const block = disclosure(group.id,group.label,groupInfo,group.kind === 'self',filterActive,'opf-group');
-      for (const {person,rows} of found) {
-        const personInfo = filterActive ? rows.length + ' matching'
-          : summaryText(person.summary) + ' · ' + analytics(person.summary.metrics,person.summary.known_metrics);
-        const detail = disclosure(group.id + '/' + person.id,person.label + (person.id === data.actor.email ? ' (you)' : '') + ' · ' + person.role.replace('_',' '),
-          personInfo,group.kind === 'self',filterActive,'opf-person');
-        const meta = el('div','opf-meta opf-summary-text', (person.memberships || []).map(m=>m.name).join(' · '));
-        if (meta.textContent) detail.appendChild(meta);
-        const items = el('div','opf-accounts');
-        for (const row of rows) { items.appendChild(account(row)); visible += 1; }
-        if (!rows.length) items.appendChild(el('p','opf-note','No assigned accounts.'));
-        detail.appendChild(items); block.appendChild(detail);
-      }
-      if (!found.length) block.appendChild(el('p','opf-note','No current members or accounts.'));
-      results.appendChild(block);
     }
-    if (!visible) results.appendChild(el('p','opf-note',filterActive ? 'No accounts match.' : 'No accounts are assigned in your current scope.'));
+    summary.firstElementChild.textContent = matched.length ? rowTotals(matched).text : '0 accounts';
+    for (const [label, groups] of countries) {
+      const rows = [...groups.values()].flatMap(people => [...people.values()].flat());
+      const country = disclosure(JSON.stringify([label]), label, rowTotals(rows), true, filterActive, 'opf-country');
+      for (const [group, people] of groups) {
+        const own = group.kind === 'self';
+        const groupKey = JSON.stringify([label, group.id]);
+        const team = group.kind === 'team';
+        const teamRows = [...people.values()].flat();
+        const groupLabel = team && data.actor.role === 'team_lead' ? 'My team · ' + group.label : group.label;
+        const block = disclosure(groupKey, groupLabel, rowTotals(teamRows), own, filterActive, 'opf-group');
+        block.dataset.opfGroup = group.id;
+        let parent = block;
+        const leads = teamLeads(group);
+        if (team && data.actor.role === 'admin' && leads.length) {
+          // Membership is team-wide. Co-leads share one subtree, never duplicate buyers.
+          const leadLabel = leads.map(p=>p.label).join(' / ') + (leads.length > 1 ? ' · Team leads' : ' · Team lead');
+          parent = disclosure(JSON.stringify([label,group.id,'leads']), leadLabel,
+            rowTotals(teamRows), true, filterActive, 'opf-leads');
+          block.appendChild(parent);
+        }
+        for (const [person, accounts] of people) {
+          const isLead = leads.includes(person);
+          const caption = isLead ? person.label + ' · Own accounts' :
+            person.label + ' · ' + person.role.replace('_',' ');
+          const detail = own ? block : disclosure(JSON.stringify([label, group.id, 'person', person.id]),
+            caption, rowTotals(accounts), false, filterActive, 'opf-person');
+          const names = (person.memberships || []).map(m => m.name).join(' · ');
+          if (names) detail.appendChild(el('div','opf-meta opf-summary-text', names));
+          detail.appendChild(accountsTable(accounts,person.label));
+          if (!own) parent.appendChild(detail);
+        }
+        country.appendChild(block);
+      }
+      results.appendChild(country);
+    }
+    if (!matched.length) results.appendChild(el('p','opf-note',filterActive ? 'No accounts match.' : 'No accounts are assigned in your current scope.'));
   }
   function noteSync(message) {
     if (syncStatus) syncStatus.textContent = message;
@@ -380,6 +499,25 @@
     if (controller) controller.abort();
     controller = null;
   }
+  const map = root.closest('.amap');
+  const homeRange = map && window._amapPick;
+  if (homeRange) {
+    const all = homeRange.span === 'all';
+    form.elements.from.value = all ? '0001-01-01' : homeRange.from || '0001-01-01';
+    form.elements.to.value = all ? '9999-12-31' : homeRange.to || '9999-12-31';
+    for (const input of [form.elements.from,form.elements.to]) input.closest('label').hidden = true;
+    form.querySelector('[type="submit"]').hidden = true;
+  }
+  const search = map && map.querySelector('#amap-search-all');
+  if (search) {
+    const sync = () => { form.elements.search.value = search.value; render(); };
+    search.addEventListener('input', sync);
+    search.addEventListener('keyup', event => { if (event.key === 'Escape') sync(); });
+    form.elements.search.value = search.value;
+    const compact = map.querySelector('[data-aov-view="compact"]');
+    if (compact) new MutationObserver(render).observe(compact, {attributes:true, attributeFilter:['aria-checked']});
+    window.matchMedia('(max-width: 699px)').addEventListener('change', render);
+  } else form.elements.search.closest('label').hidden = false;
   form.addEventListener('submit', event => { event.preventDefault(); refresh(true); });
   form.elements.search.addEventListener('input',render);
   form.elements.status.addEventListener('change',render);
