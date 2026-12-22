@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 import hashlib
 import json
 from urllib.parse import urlencode
@@ -38,7 +39,23 @@ def _observations(http, key):
     return result, True
 
 
-def _state(row, observations):
+def _unknown_reason(observation, available):
+    """Describe the evidence without inferring an account or job status."""
+    if not available:
+        return "state_unavailable"
+    if not observation:
+        return "no_unique_match"
+    attempt = observation.get("latest_attempt")
+    if attempt in ("partial", "failed"):
+        return attempt
+    if not observation.get("observed_at"):
+        return "no_confirmation"
+    if observation.get("stale") is True:
+        return "stale"
+    return "unresolved"
+
+
+def _state(row, observations, state_available):
     ready = row.get("ready") is True
     observation = observations.get(_binding(row)) if ready else None
     if observation and observation.get("binding_ref") != row.get("key"):
@@ -48,6 +65,17 @@ def _state(row, observations):
     row["state_version"] = observation.get("version") if observation else None
     row["state_accepted_at"] = observation.get("accepted_at") if observation else None
     row["stale"] = observation.get("stale") is True if observation else False
+    if row["status"] == "unknown":
+        row["status_reason"] = _unknown_reason(observation, state_available)
+        attempted = (observation or {}).get("latest_attempt_at")
+        if isinstance(attempted, str):
+            try:
+                stamp = datetime.fromisoformat(attempted)
+            except ValueError:
+                pass
+            else:
+                if stamp.tzinfo:
+                    row["latest_attempt_at"] = stamp.isoformat()
     row["locked"] = not ready or row["status"] in LOCKED
     actions = row.get("actions") or {}
     row["actions"] = {"prepare": ready and actions.get("prepare") is True,
@@ -82,7 +110,7 @@ def read(date_from: str, date_to: str) -> tuple[int, dict]:
         group_status = Counter()
         for person in group["people"]:
             for row in person["accounts"]:
-                _state(row, observations)
+                _state(row, observations, state_available)
                 feed_handoff.annotate(row, actor)
                 if not state_available:
                     row["actions"] = {"prepare": False, "open_profile": False}

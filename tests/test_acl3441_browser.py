@@ -12,6 +12,15 @@ def test_shared_picker():
 
     def serve(route):
         req = route.request
+        if req.url.endswith("/api/builder/onboard"):
+            body = req.post_data_json
+            sent.append(body)
+            if body["query"] == "202":
+                return route.fulfill(json={"existing": {"name": "Demo 202", "ref": "second"}})
+            if body["action"] == "confirm":
+                return route.fulfill(status=409, json={"detail": "Account approval changed."})
+            return route.fulfill(json={"account_name": "Demo968", "country": "CL",
+                                       "target": "owner@example.test", "ref": "a"*64})
         if req.url.endswith("/api/builder/accounts"):
             if req.method == "POST":
                 sent.append(req.post_data_json)
@@ -36,4 +45,19 @@ def test_shared_picker():
         page.click("[data-use]")
         page.get_by_text("Could not prepare", exact=False).wait_for(timeout=3000)
         assert sent == [{"ref": "second", "country": "Chile"}]
+        page.click("[data-add]")
+        page.get_by_text("Already assigned", exact=False).wait_for(timeout=3000)
+        assert page.locator("[data-use]").is_enabled()
+        page.fill("input", "968")
+        page.click("[data-add]")
+        confirm = page.get_by_text("Confirm and use", exact=True)
+        confirm.wait_for(timeout=3000)
+        assert "owner@example.test" in page.locator("[role=status]").inner_text()
+        page.fill("input", "969")
+        assert not confirm.is_visible()
+        page.fill("input", "968")
+        page.click("[data-add]")
+        confirm.click()
+        page.get_by_text("Account approval changed.").wait_for(timeout=3000)
+        assert sent[-1] == {"action":"confirm", "query":"968", "country":"Chile", "ref":"a"*64}
         browser.close()

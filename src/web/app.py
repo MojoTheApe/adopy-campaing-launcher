@@ -5883,6 +5883,8 @@ async def api_team_library_connect(request: Request) -> JSONResponse:
     Значение токена нигде не логируется и в ответ не возвращается: ни при успехе,
     ни при ошибке. Любая неожиданная ошибка отвечает фиксированным текстом.
     """
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": "Team Library is managed on the Web server."}, status_code=403)
     from src.analysis_agent import team_library_connect as tlc
 
     try:
@@ -5902,6 +5904,8 @@ async def api_team_library_connect(request: Request) -> JSONResponse:
 @app.post("/api/team-library/disconnect")
 async def api_team_library_disconnect() -> JSONResponse:
     """Убрать токен из настроек машины; локальные цели и тексты остаются."""
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": "Team Library is managed on the Web server."}, status_code=403)
     from src.analysis_agent import team_library_connect as tlc
 
     try:
@@ -6750,6 +6754,20 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
         out["set_aside"] = aside["set_aside"]
         out["warning"] = f"Notes file was damaged; a copy was kept at {aside['set_aside']}"
     return JSONResponse(out)
+
+
+@app.post("/api/builder/onboard")
+async def builder_onboard(request: Request):
+    from src.web.builder_onboarding import onboard
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    try:
+        result = await asyncio.to_thread(onboard, data, _COUNTRY_CODES, _bulk_ready_search, _mlx_extract_profiles)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except _opauth.Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
 
 
 @app.get("/api/builder/accounts")
