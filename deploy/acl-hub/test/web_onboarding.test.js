@@ -21,8 +21,8 @@ async function fixture(rows=[grant]) {
   await env.DB.prepare("INSERT INTO teams(id,name,created_at) VALUES ('a','alpha','old')").run();
   for (const [e,r] of [[buyer,"member"],[lead,"lead"]])
     await env.DB.prepare("INSERT INTO team_memberships(team_id,user_email,team_role,added_at) VALUES ('a',?,?,'old')").bind(e,r).run();
-  const send = (body={}, actor=buyer) => worker.fetch(new Request(hub+"/v1/web-onboarding", {
-    method:"POST",headers:{Authorization:"Bearer "+keys[actor]},body:JSON.stringify({
+  const send = (body={}, actor=buyer, headers={}) => worker.fetch(new Request(hub+"/v1/web-onboarding", {
+    method:"POST",headers:{...headers,Authorization:"Bearer "+keys[actor]},body:JSON.stringify({
       instance:"B",query:"968",environment:"test",action:"preview",...body})}),env);
   return {send,env,inventory};
 }
@@ -114,7 +114,14 @@ async function liveFixture() {
     const signature = Buffer.from(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(message))).toString("hex");
     return {message,signature};
   }
-  return {...f,proof,send:(body,actor)=>f.send({instance:undefined,...body},actor)};
+  async function builder(body, actor) {
+    const at = String(Math.floor(Date.now()/1000));
+    const raw = new TextEncoder().encode("builder-add-v1:"+at+":"+actor);
+    const signature = Buffer.from(await crypto.subtle.sign("HMAC",key,raw)).toString("hex");
+    return f.send({instance:undefined,builder_country:"CL",...body},actor,
+      {"X-Builder-Time":at,"X-Builder-Proof":signature});
+  }
+  return {...f,proof,builder,send:(body,actor)=>f.send({instance:undefined,...body},actor)};
 }
 
 test("admin resolves only approved provider metadata and assigns after confirmation",async()=>{
@@ -156,4 +163,33 @@ test("wrong workspace, stale proof, forged binding or grant expiry fail closed",
   env.WEB_APPROVED_INVENTORY=JSON.stringify(inventory);
   assert.equal((await preview(good)).status,409);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+});
+
+for(const actor of [other,lead,admin]) test("Builder onboarding keeps registered owner for "+actor,async()=>{
+  const {builder,env,proof,send}=await liveFixture();
+  env.WEB_BUILDER_ALL_ACCOUNTS="1";
+  assert.equal((await builder({},actor)).status,403);
+  env.WEB_BUILDER_ONBOARDING="1";
+  assert.equal((await send({builder_country:"CL"},actor)).status,403);
+  assert.equal((await builder({target:actor},actor)).status,403);
+  assert.equal((await builder({builder_country:"PE"},actor)).status,409);
+  assert.equal((await builder({query:"missing"},actor)).status,404);
+  const {challenge}=await (await builder({},actor)).json();
+  assert.ok(challenge);
+  const result=await (await builder({proof:await proof(challenge)},actor)).json();
+  assert.equal(result.target,buyer);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+  const confirm={action:"confirm",ref:result.ref};
+  confirm.proof=await proof(challenge,confirm);
+  for (const r of await Promise.all([builder(confirm,actor),builder(confirm,actor)])) {
+    assert.equal(r.status,200);
+    assert.ok((await r.json()).assignment_ref);
+  }
+  const {results}=await env.DB.prepare("SELECT user_email,assigned_by FROM account_assignments").all();
+  assert.equal(results.length,1);
+  assert.equal(results[0].user_email,buyer);
+  assert.equal(results[0].assigned_by,actor);
+  const {operationalScope}=await import("../src/operational_scope.js");
+  assert.equal((await operationalScope(env,other)).accounts.length,0);
+  assert.equal((await operationalScope(env,other,true)).accounts.length,1);
 });

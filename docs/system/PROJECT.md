@@ -685,6 +685,13 @@ connection to query these totals.
 
 ### Web account onboarding
 
+The shared Builder picker offers **+ Add account** for all three roles. Existing
+assignments are reused without transfer. With Builder onboarding enabled, a
+fresh dynamic grant supplies the approved owner, country and Meta ID. Preview
+shows the owner. Confirmation verifies the binding again, registers it in Hub
+and uses the fresh Builder reference. Reporting and user roles stay unchanged.
+
+
 Accounts in Web mode uses a [scoped Hub inventory](../../deploy/acl-web/approved-onboarding.md).
 A buyer searches approved rows for their own identity. A lead or admin can
 select an authorized buyer. Search previews the binding. Confirmation rechecks

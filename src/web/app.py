@@ -6729,6 +6729,20 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
     return JSONResponse(out)
 
 
+@app.post("/api/builder/onboard")
+async def builder_onboard(request: Request):
+    from src.web.builder_onboarding import onboard
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    try:
+        result = await asyncio.to_thread(onboard, data, _COUNTRY_CODES, _bulk_ready_search, _mlx_extract_profiles)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except _opauth.Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
 @app.get("/api/builder/accounts")
 async def builder_options():
     try:
