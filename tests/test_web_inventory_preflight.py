@@ -61,3 +61,32 @@ def test_pin_and_parse_failures(prepared):
     assert not check(base, *ARGS, candidate=candidate, now_ms=NOW)[0]
     (base / "root/gateway/gateway.json").write_text(json.dumps({"hub_url": "http://localhost:2"}))
     assert not check(base, *ARGS, now_ms=NOW)[0]
+
+
+@pytest.mark.parametrize("candidate_mode", [False, True])
+@pytest.mark.parametrize("query,alias", [
+    ("968", "Synthetic968"),
+    ("KLD_BFL_968", "FacebookMKTOBFL968"),
+    ("FacebookMKTOBFM968", "kld_bfm_968"),
+])
+def test_hub_matching_before_exact_approval(prepared, candidate_mode, query, alias):
+    base, inv = prepared
+    candidate = base / "candidate.json" if candidate_mode else None
+
+    def validate(rows):
+        payload = json.dumps(dict(inv, rows=rows))
+        if candidate:
+            candidate.write_text(payload)
+        else:
+            (base / ".dev.vars").write_text(f"WEB_APPROVED_INVENTORY='{payload}'\n")
+        return check(base, "pilot", ROW["user_email"], query, "CL", "123", candidate=candidate, now_ms=NOW)
+
+    exact = dict(ROW, account_name=query)
+    second = dict(ROW, account_name=alias, ad_account_id="456")
+    assert validate([exact])[0]
+    assert validate([exact, dict(second, user_email="other@example.invalid")])[0]
+    assert not validate([dict(exact, account_name=alias)])[0]
+    ok, message = validate([exact, second])
+    assert not ok
+    assert "Ambiguous" in message
+    assert all(value not in message for value in (query, alias, ROW["user_email"], "123", "456"))

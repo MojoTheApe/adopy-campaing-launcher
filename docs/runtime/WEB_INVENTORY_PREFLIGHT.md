@@ -4,6 +4,10 @@ For dynamic Multilogin rows only. Use Python 3.11+ with the pinned dependencies.
 Obtain a protected request JSON from the operator-reviewed source with string fields
 `environment`, `user_email`, `account_name`, `country`, `ad_account_id`.
 Use the exact full name, lowercase email, two-letter uppercase country and canonical numeric ID.
+The Hub treats numeric names as suffix searches and recognizes equivalent prefixes
+from `config/account_name_rules.json`. Stop if more than one row matches the buyer's
+query, even when only one has the reviewed ID. A single match still needs the exact
+reviewed name, country and ID. Run from a checkout with the Hub's current rules.
 Never derive the expected values from the snapshot being checked.
 
 Run `python -B scripts/web_inventory_preflight.py --base STAGING_DIRECTORY --expected REQUEST_FILE`.

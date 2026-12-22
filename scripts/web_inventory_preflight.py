@@ -33,14 +33,45 @@ def _valid(row):
             and row["user_email"] == row["user_email"].lower())
 
 
+def _name_key(name, groups):
+    """Mirror Hub nameKey for single-token inventory names."""
+    word = name.lower()
+    for index, prefixes in enumerate(groups):
+        for prefix in prefixes:
+            if word.startswith(prefix) and len(word) > len(prefix):
+                return index, word[len(prefix):]
+    return word
+
+
+def _prefix_groups():
+    config = _read(Path(__file__).resolve().parents[1] / "config/account_name_rules.json")
+    rules = config["rules"]
+    if not isinstance(rules, list) or not rules:
+        raise ValueError("Invalid name rules")
+    for rule in rules:
+        prefixes = rule["prefixes"]
+        if (not isinstance(prefixes, list) or len(prefixes) < 2
+                or not all(isinstance(p, str) and p.strip() for p in prefixes)):
+            raise ValueError("Invalid name prefixes")
+        yield sorted((p.strip().lower() for p in prefixes), key=len, reverse=True)
+
+
 def _check_rows(rows, buyer, name, country, ad_id):
     if not isinstance(rows, list) or not rows or not all(map(_valid, rows)):
         return "Invalid or unsupported inventory. Expected dynamic entries only."
     for key in ("account_name", "ad_account_id"):
         if len({row[key].lower() for row in rows}) != len(rows):
             return "Ambiguous inventory. Reconcile duplicate names or account IDs."
-    if not any((r["user_email"], r["account_name"], r["country"], r["ad_account_id"])
-               == (buyer, name, country, ad_id) for r in rows):
+    groups = list(_prefix_groups())
+    query = _name_key(name, groups)
+    numeric = re.fullmatch(r"[0-9]+", name)
+    matches = [row for row in rows if row["user_email"] == buyer
+               and (_name_key(row["account_name"], groups) == query
+                    or (numeric and row["account_name"].endswith(name)))]
+    if len(matches) > 1:
+        return "Ambiguous inventory. Reconcile matching names for this buyer."
+    if not matches or matches[0] != dict(user_email=buyer, account_name=name, country=country,
+                                         ad_account_id=ad_id, resolve="multilogin"):
         return "No exact approved match. Verify the recipient, full name, country and account ID."
     return None
 
