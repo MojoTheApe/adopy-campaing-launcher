@@ -157,8 +157,6 @@
         no_unique_match: 'No unique status for this assignment',
         partial: 'Last check incomplete',
         failed: 'Last check failed',
-        no_confirmation: 'No confirmed observation',
-        stale: 'Stale observation',
         unresolved: 'Hub could not determine status'
       }[row.status_reason];
       if (reason) state.appendChild(el('div','opf-meta',reason));
@@ -166,11 +164,14 @@
         const attempt = new Date(row.latest_attempt_at);
         if (Number.isFinite(attempt.getTime())) state.appendChild(el('div','opf-meta','Last check ' + attempt.toLocaleString()));
       }
-    } else if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
+    }
     if (row.observed_at) {
+      if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
       const at = new Date(row.observed_at);
       if (Number.isFinite(at.getTime())) state.appendChild(el('div','opf-meta','Observed ' + at.toLocaleString()));
-    } else if (!row.status_reason) state.appendChild(el('div','opf-meta','No confirmed observation'));
+    } else if (!['state_unavailable', 'no_unique_match'].includes(row.status_reason)) {
+      state.appendChild(el('div','opf-meta','No confirmed observation'));
+    }
     if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
     const actions = el('div','opf-actions');
     const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
