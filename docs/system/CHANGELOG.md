@@ -1,5 +1,9 @@
 # System history
 
+## ACL-3484 - Paired staging release checks
+
+Added offline release and rollback checks. Host supervisor integration remains pending.
+
 ## ACL-3458 — Add an approved account from Builder — 2026-12-22
 
 Buyers, team leads and admins can use an existing account or confirm a new
