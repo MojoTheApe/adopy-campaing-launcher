@@ -115,7 +115,7 @@ def _settled_name(p) -> str:
 
 
 def _badge(p) -> str:
-    return p.locator(".cbd-pf .cbd-pf-badge").inner_text()
+    return p.locator(".cbd-pf .cbd-pf-badge").first.inner_text()
 
 
 def _audit_failure_state(p, observed: str) -> dict:
@@ -193,8 +193,8 @@ def test_errors_block_publish_and_clicking_a_line_focuses_the_field(browser, the
         # Раздел с ошибкой раскрыт сам, чистый — свёрнут.
         assert _topic(p, "creative")["status"] == "warning" and _topic(p, "creative")["open"]
         assert "Primary text" in _topic(p, "creative")["summary"]
-        assert _topic(p, "audience") == {"status": "ok", "open": False, "summary": "3 checks ok"}
-        assert _topic_rule_ids(p, "audience") == ["country_set", "age_range", "devices_consistent"]
+        assert _topic(p, "audience") == {"status": "ok", "open": False, "summary": "4 checks ok"}
+        assert _topic_rule_ids(p, "audience") == ["country_set", "targeting_in_library", "age_range", "devices_consistent"]
         btn = p.locator(".cbd-publish-all")
         assert btn.is_disabled(), "Publish all включён при ошибках"
         assert "Publish is off" in p.locator(".cbd-gate-reason").inner_text()
@@ -207,7 +207,7 @@ def test_errors_block_publish_and_clicking_a_line_focuses_the_field(browser, the
         assert p.evaluate("() => document.activeElement.name") == "tracking_link"
         # Исправили всё — ошибок нет, Publish включён, причина исчезла.
         _fill_valid(p)
-        assert _badge(p) == "no errors", p.locator(".cbd-pf").inner_text()
+        assert _badge(p) == "no errors on this card", p.locator(".cbd-pf").inner_text()
         assert btn.is_enabled() and p.locator(".cbd-gate-reason").count() == 0
         # Исправлено — раздел свернулся сам; щелчок по нему раскрывает и сворачивает.
         assert _topic(p, "creative") == {"status": "ok", "open": False, "summary": "10 checks ok"}
@@ -320,7 +320,8 @@ def test_a_check_that_could_not_reach_the_account_offers_retry_and_keeps_publish
         p.wait_for_function("document.querySelector('.cbd-pf-meta').textContent.includes('Could not check')")
         assert "busy with another job" in p.locator(".cbd-pf-meta").inner_text()
         assert p.locator(".cbd-pf-check").inner_text() == "Retry"
-        assert _badge(p) == "no errors", p.locator(".cbd-pf").inner_text()
+        assert _badge(p) == "no errors on this card", p.locator(".cbd-pf").inner_text()
+        assert "Check with Meta" in p.locator(".cbd-pf .cbd-pf-badge").get_attribute("title")
         meta = _topic(p, "meta")
         assert meta["status"] == "unknown" and meta["open"] and meta["summary"] == "Could not check", meta
         assert p.locator(".cbd-pf-retry").is_visible()
@@ -330,6 +331,54 @@ def test_a_check_that_could_not_reach_the_account_offers_retry_and_keeps_publish
         p.locator(".cbd-pf-retry").click()
         p.wait_for_function("document.querySelector('.cbd-pf-check') && !document.querySelector('.cbd-pf-check').disabled")
         assert state["plan_posts"] == 2
+        assert not state["errors"], state["errors"]
+    finally:
+        state["ctx"].close()
+
+
+def test_after_a_current_check_the_badge_stays_and_an_edit_narrows_it(browser):
+    def reply():
+        name = p.evaluate("() => document.querySelector('.cbd-host .cb-slot:not([hidden]) .cb-name-hidden').value")
+        return {"account": "Demo", "error": "", "account_audit": None, "results": [
+            {"campaign_name": name, "error": None,
+             "audit": [{"rule": "page_ok", "status": "ok", "detail": "", "ads": []}]}]}
+
+    p, state = _open(browser, "api", reply)
+    try:
+        _first(p)
+        _fill_valid(p)
+        _settled_name(p)
+        assert _badge(p) == "no errors on this card"
+        p.locator(".cbd-pf .cbd-pf-check").click()
+        p.wait_for_selector(".cbd-pf .cbd-pf-ready")
+        assert _badge(p) == "no errors"
+        assert p.locator(".cbd-pf .cbd-pf-ready").inner_text().startswith("Checked at ")
+        p.evaluate("""() => { const e = document.querySelector('.cbd-host [name$="_budget"]');
+          e.value = '25'; e.dispatchEvent(new Event('input', {bubbles: true})); }""")
+        p.wait_for_function("!document.querySelector('.cbd-pf .cbd-pf-ready')")
+        assert _badge(p) == "no errors on this card"
+        assert not state["errors"], state["errors"]
+    finally:
+        state["ctx"].close()
+
+
+def test_a_saved_target_missing_from_the_library_is_kept_and_said_on_the_card(browser):
+    p, state = _open(browser, "rpa")
+    try:
+        _first(p)
+        _fill_valid(p)
+        # Список таргетов страницы пуст ({}-заглушка отрисовки) - подменяем на библиотеку с одним FX.
+        p.evaluate("""() => { window.cbTargetingMissing = (v) => v && v !== 'FX' ? v : '';
+          const s = document.querySelector('.cbd-host .cb-slot:not([hidden])');
+          s.querySelector('.cb-targeting-hidden').value = 'Day';
+          s.querySelector('.cb-targeting-search').value = 'Day';
+          cbUpdateName(s); cbTree.refreshEditor(); }""")
+        note = p.locator(".cbd-host .cb-slot:not([hidden]) .cb-targeting-missing")
+        assert "Not in the Target library" in note.inner_text()
+        assert _badge(p).startswith("warnings: "), p.locator(".cbd-pf").inner_text()
+        assert _topic(p, "audience")["status"] == "warning"
+        assert p.locator(".cbd-publish-all").is_enabled(), "это предупреждение, не запрет"
+        assert p.evaluate("document.querySelector('.cbd-host .cb-slot:not([hidden]) .cb-targeting-hidden').value") == "Day"
         assert not state["errors"], state["errors"]
     finally:
         state["ctx"].close()
