@@ -10006,29 +10006,41 @@ async def publish_plan_waiting(request: Request) -> JSONResponse:
 # при ACL_FB_BACKEND=api, только по клику человека и с подтверждением превью.
 @app.post("/campaign-commands/preview")
 async def campaign_commands_preview(request: Request) -> JSONResponse:
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
     body = await _campaign_commands_body(request)
-    data, code = await asyncio.to_thread(campaign_commands.run_preview, body)
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "preview", body)
+    else:
+        data, code = await asyncio.to_thread(campaign_commands.run_preview, body)
     return JSONResponse(data, status_code=code)
 
 
 @app.post("/campaign-commands/bulk/preview")
 async def campaign_commands_bulk_preview(request: Request) -> JSONResponse:
     """ACL-2457: bulk edit preview; confirming it goes through `/campaign-commands/execute`."""
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
     body = await _campaign_commands_body(request)
-    data, code = await asyncio.to_thread(campaign_commands.run_bulk_preview, body)
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "bulk", body)
+    else:
+        data, code = await asyncio.to_thread(campaign_commands.run_bulk_preview, body)
     return JSONResponse(data, status_code=code)
 
 
 @app.post("/campaign-commands/execute")
 async def campaign_commands_execute(request: Request) -> JSONResponse:
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
     body = await _campaign_commands_body(request)
-    data, code = await asyncio.to_thread(campaign_commands.run_execute, body)
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "execute", body)
+    else:
+        data, code = await asyncio.to_thread(campaign_commands.run_execute, body)
     return JSONResponse(data, status_code=code)
 
 
@@ -10036,7 +10048,11 @@ async def campaign_commands_execute(request: Request) -> JSONResponse:
 async def campaign_commands_availability() -> JSONResponse:
     from src.web import campaign_commands
 
-    return JSONResponse(campaign_commands.availability())
+    from src.web import web_child
+    data = campaign_commands.availability()
+    if web_child.is_web_child():
+        data["budget_only"] = True
+    return JSONResponse(data)
 
 
 @app.get("/campaign-commands/history")
@@ -10055,9 +10071,14 @@ async def campaign_commands_history(request: Request) -> JSONResponse:
 
 @app.get("/campaign-commands/{op_id}")
 async def campaign_commands_status(op_id: str) -> JSONResponse:
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
-    data, code = campaign_commands.get_status(op_id)
+    body = {"op_id": op_id}
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "status", body)
+    else:
+        data, code = campaign_commands.get_status(op_id)
     return JSONResponse(data, status_code=code)
 
 
