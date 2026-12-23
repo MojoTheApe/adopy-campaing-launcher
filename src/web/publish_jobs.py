@@ -127,7 +127,9 @@ def _record_history(job_id: str) -> None:
 
         snap = get_job(job_id)
         if snap is not None:
-            publish_history.record_job(snap)
+            with _jobs_lock:
+                grant = _job_grants.get(job_id)
+            publish_history.record_job(snap, grant=grant)
     except Exception:
         logging.getLogger(__name__).warning("ACL-2292: publish history was not written", exc_info=True)
 
@@ -693,6 +695,11 @@ def _teach_of(job_id: str, account_label: Any) -> dict[str, Any]:
         "step": str(state.get("step") or ""),
         "account_label": str(account_label or ""),
     }
+
+
+def has_live_job(job_id: str) -> bool:
+    with _jobs_lock:
+        return job_id in _jobs
 
 
 def authorize_job(job_id: str, account_label: str = ""):

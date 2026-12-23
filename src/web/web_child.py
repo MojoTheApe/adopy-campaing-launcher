@@ -167,6 +167,7 @@ def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
     if (path, method.upper()) in {
+        ("/publish-history", "GET"),
         ("/account-map/available", "GET"), ("/api/available-accounts/hidden", "POST"),
     }:
         return None
