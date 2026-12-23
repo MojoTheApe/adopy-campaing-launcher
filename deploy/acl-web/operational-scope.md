@@ -13,3 +13,28 @@ The isolated staging backend uses the existing Graph API engine and the reviewed
 ## Operational feed analytics
 
 Each feed, group and person summary reports `analytics_coverage` for the selected period. An account counts once in `known_metrics` when it has any analytics, including a measured zero. Coverage is `unavailable` for zero contributors (including empty scopes), `partial` for some contributors and `complete` when every visible account contributes. Partial totals show the contributor count against `accounts`. Coverage describes accounts only. Individual measures or days may still be missing and Spend remains separated by currency.
+
+## ACL-3485 Staging budget pilot
+
+Both Gateway and dashboard must run the reviewed change. The gateway opts in
+only for test-acm.mediaboard.cloud on port 29500 with the local HTTPS Hub on
+29560. A different configuration leaves the Web routes closed. Confirm both
+build identities before testing. No browser setting enables the pilot.
+
+In Home, use the budget pencil on a campaign or ad set that owns the budget.
+For Bulk edit, select campaigns with their own budgets in one account. Review
+shows daily and lifetime amounts separately. All rows must be eligible and
+change. Cancel sends no writes. Confirm can change actual spend limits even
+on Staging. Only use a synthetic provider for automated acceptance.
+
+The server obtains the actor from the named Hub scope. Buyer ownership must
+match. Team leads and admins are limited to their current operational scope.
+A changed grant requires a new preview. The process retains the binding for
+at most one hour and the ordinary preview expiry still applies. Reopening
+after a child restart requires a new preview. No shared history endpoint is
+enabled. Inspect existing outcomes before retrying an interrupted operation.
+
+Graph changes are sequential. If authority is lost during a batch, further
+writes are blocked. Earlier writes can remain. Check each saved result in
+Meta before any retry. Neither the editor nor a software rollback reverses
+previous writes. The pilot cannot set delivery status, bids or targeting.

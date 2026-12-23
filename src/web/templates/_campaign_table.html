@@ -1152,7 +1152,7 @@
     var plan = ACM.bulk.plan(selectedRows(account), S.avail);
     if (!plan.ok) { say(selectedRows(account), plan.reason, 'warn'); render(); return Promise.resolve(); }
     var rows = plan.rows;
-    return ACM.bulk.editDialog({count: rows.length, account: account, currency: currencyOf(rows)}).then(function (changes) {
+    return ACM.bulk.editDialog({budgetOnly: S.avail.budget_only, count: rows.length, account: account, currency: currencyOf(rows)}).then(function (changes) {
       if (!changes) return;
       setBusy(rows, true); say(rows, 'Previewing…', 'busy'); render();
       return ACM.bulk.flow({account: account, actor: ACM.home.actor(), changes: changes, campaigns: plan.ids}, {
