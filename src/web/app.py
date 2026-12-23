@@ -10378,7 +10378,11 @@ async def publish_history_recent(limit: int = 50) -> JSONResponse:
 
     from src.web.publish_history import recent
 
-    return JSONResponse({"runs": await run_in_threadpool(recent, limit)})
+    try:
+        runs = await run_in_threadpool(recent, limit, web=_web_child.is_web_child())
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    return JSONResponse({"runs": runs})
 
 
 @app.get("/publish-jobs/slots")
@@ -10540,18 +10544,21 @@ async def publish_jobs_close_profile(job_id: str) -> JSONResponse:
 @app.get("/publish-jobs/{job_id}")
 async def publish_jobs_status(job_id: str) -> JSONResponse:
     """Poll publish job progress. Returns status + results so far."""
-    if _web_child.is_web_child():
-        from src.web.publish_jobs import authorize_job
-        try:
-            await asyncio.to_thread(authorize_job, job_id)
-        except _opauth.Denied as exc:
-            return JSONResponse({"error": str(exc)}, status_code=exc.status)
-    job = get_job(job_id)
-    if job is None:
-        # ACL-2292: a finished job from before a restart is read from publish_history.jsonl.
-        from src.web.publish_history import find_job
+    from src.web.publish_history import find_job
 
-        job = find_job(job_id)
+    web = _web_child.is_web_child()
+    try:
+        if web:
+            from src.web.publish_jobs import authorize_job, has_live_job
+            if has_live_job(job_id):
+                await asyncio.to_thread(authorize_job, job_id)
+                job = get_job(job_id)
+            else:
+                job = await asyncio.to_thread(find_job, job_id, web=True)
+        else:
+            job = get_job(job_id) or find_job(job_id)
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     if job is None:
         return JSONResponse({"error": "Job not found."}, status_code=404)
     return JSONResponse(job)

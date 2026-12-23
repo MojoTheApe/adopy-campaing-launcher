@@ -10,6 +10,15 @@ The isolated Web pilot includes scoped picker, builder preview, draft job execut
 
 The isolated staging backend uses the existing Graph API engine and the reviewed synthetic profile/account binding for campaign creation verification. Current Hub authorization is required at provider operations, including after waits and before retries. Web jobs and scoped reads attach to or start the authorized profile through the guarded profile path rather than the legacy warm registry. The campaign must be created PAUSED, with readback before further creation and final verification. Authorization failure terminates the draft attempt without automatic fallback. Independent staging acceptance must approve the real provider binding and draft-only result before use with the real test account.
 
+## Recent runs
+
+Web shows finished runs only to the user who started them. Each new Web
+record binds the redacted result to the original typed grant by digest.
+Both the list and restored details compare that digest with fresh Hub
+authorization, including any required Builder selection. Changing the
+role or assignment hides old results. Legacy records without a binding
+remain readable in Desktop only. History grants no permission to act on a job.
+
 ## Operational feed analytics
 
 Each feed, group and person summary reports `analytics_coverage` for the selected period. An account counts once in `known_metrics` when it has any analytics, including a measured zero. Coverage is `unavailable` for zero contributors (including empty scopes), `partial` for some contributors and `complete` when every visible account contributes. Partial totals show the contributor count against `accounts`. Coverage describes accounts only. Individual measures or days may still be missing and Spend remains separated by currency.
