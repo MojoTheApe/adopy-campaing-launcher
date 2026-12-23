@@ -99,13 +99,13 @@ def now() -> str:
 
 def author() -> str:
     """Кто правит. До входа через Google (ACL-1242) — выбранный на дешборде CM."""
+    if is_web_child():     # who is signed in, not whose workspace is open; the full email stays out of the repository
+        return os.environ.get("ACL_WEB_USER", "").split("@")[0].strip() or "unknown"
     try:
         from src.web.buyer import get_selected_cm
         name = get_selected_cm()
     except Exception:
         name = ""
-    if is_web_child():     # the server's Windows user is nobody's name; the full email stays out of the repository
-        return name or os.environ.get("ACL_WEB_USER", "").split("@")[0].strip() or "unknown"
     return name or os.environ.get("USERNAME") or os.environ.get("USER") or "unknown"
 
 

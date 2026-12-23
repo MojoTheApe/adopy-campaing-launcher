@@ -327,6 +327,9 @@ To use the same library as the Desktop app instead, the server operator:
    Contents: Read and write. `ACL_LIBRARY_REPO` and `ACL_LIBRARY_BRANCH` are optional;
 3. puts the exact text `github-v1` in `shared/team-library.enabled`.
 
+The same key also lets each workspace send its event log to `ACL_EVENT_LOG_URL`, or to the production Hub when that is
+empty. On Staging, set `ACL_EVENT_LOG=0` in the shared environment file and restart the gateway before adding the key.
+
 Every employee then sees all Desktop records, and an edit in Web changes them for Desktop users too, including edits on
 a Staging server. Set `ACL_LIBRARY_REPO` to a separate repository when a test must not touch the team's records. If the
 key is missing or unreadable, the library reports an error and saves nothing. The marker is read on every request; a

@@ -81,4 +81,4 @@ def test_web_author_is_never_the_windows_user_of_the_server(server, monkeypatch)
     monkeypatch.setenv("USERNAME", "server-operator")
     assert tl.author() == "first"
     monkeypatch.setattr(buyer, "get_selected_cm", lambda: "Selected")
-    assert tl.author() == "Selected"
+    assert tl.author() == "first", "a lead who looks at a buyer signs with the own name"
