@@ -119,7 +119,9 @@
     var autoUrls = null;      // the text this script put in the box; anything else was typed
     var assetDefault = '';
     var shown = null;         // the link shown in the result, with the inputs it was made from
-    var sending = false;
+    var sending = false, sentManager = '';
+    var managerRequest = 0, domainRequest = 0;
+    var fallbackNote = '', createError = '';
 
     var managersFor = null;   // 'manual' or the record id whose managers are loaded or loading (B5, R7)
     var failedFor = null;     // ... whose managers list failed: a retry keeps the fallback list
@@ -151,7 +153,6 @@
       ktWarn.textContent = said && typeof said.text === 'string' ? said.text : 'The landing page does not open yet.';
     }
 
-    var fallbackNote = '', createError = '';
     function ktSay(t, bad) {
       ktMsg.textContent = [createError, t].filter(Boolean).join(' ');
       ktMsg.classList.toggle('cb-lqa-bad', !!bad || !!createError);
@@ -190,8 +191,9 @@
       if (!code || domainsFor === code) return;
       clearDomains();
       domainsFor = code;
+      var request = ++domainRequest;
       fetch('/api/keitaro/domains?all=1&requester_id=' + encodeURIComponent(code) + (revision ? '&account=' + encodeURIComponent(account) + '&revision=' + encodeURIComponent(revision) : '')).then(readJson).then(function (x) {
-        if (domainsFor !== code) return;
+        if (request !== domainRequest || domainsFor !== code) return;
         if (!x[0] || !Array.isArray(x[1].domains)) {
           domainsFor = null; ktSayList(text(x[1].error) || 'Could not load the tracking domains.', true); return;
         }
@@ -208,7 +210,7 @@
         ktSayList(ktDomains.length ? '' : 'No active tracking domains.', !ktDomains.length);
         paintDomainNote();
       }).catch(function (e) {
-        if (domainsFor !== code) return;
+        if (request !== domainRequest || domainsFor !== code) return;
         console.warn('ACL-3177: Keitaro tracking domains failed', e);
         domainsFor = null; ktSayList('Could not load the tracking domains.', true);
       });
@@ -223,6 +225,8 @@
     // The managers list is asked once per source (a record, or typed URLs); later paints keep the choice (B5).
     function loadManagers(id, requester) {
       if (managersFor === id) return;
+      var request = ++managerRequest;
+      fallbackNote = '';
       var retry = failedFor === id;
       managersFor = id; failedFor = null; managersOk = false; managersSettled = retry;
       ktFallback = text(requester);
@@ -233,7 +237,7 @@
         clearDomains();
       }
       fetch('/api/keitaro/managers?requester_id=' + encodeURIComponent(ktFallback) + (revision ? '&account=' + encodeURIComponent(account) + '&revision=' + encodeURIComponent(revision) : '')).then(readJson).then(function (x) {
-        if (managersFor !== id) return;  // R7: an answer for a source no longer shown
+        if (request !== managerRequest || managersFor !== id) return;  // R7: an answer for a source no longer shown
         var list = x[0] && Array.isArray(x[1].managers) ? x[1].managers : null;
         if (!list) {
           var why = new Error('no managers');
@@ -255,9 +259,13 @@
         ktManager.value = [x[1].logged_as, x[1].requester].filter(function (c) {
           return c && codes.indexOf(String(c)) >= 0;
         }).map(String)[0] || '';
+        if (ktManager.value && ktManager.value !== String(x[1].logged_as)) {
+          fallbackNote = 'Logged as is not a Keitaro manager. Using requester ' +
+            ktManager.selectedOptions[0].textContent + '.';
+        }
         managerChanged();
       }).catch(function (e) {
-        if (managersFor !== id) return;
+        if (request !== managerRequest || managersFor !== id) return;
         console.warn('ACL-3177: Keitaro managers failed', e);
         managersOk = false; managersSettled = true;
         ktProblem = 'Could not load the Keitaro managers.' + (e && e.detail ? ' (' + e.detail + ')' : '');
@@ -448,7 +456,12 @@
     });
     [ktBrand, ktDomain].forEach(function (i) { i.addEventListener('input', syncGo); });
     ktDomain.addEventListener('input', paintDomainNote);
-    ktManager.addEventListener('change', function () { managerChanged(); syncGo(); });
+    ktManager.addEventListener('change', function () {
+      if (sending) { ktManager.value = sentManager; return; }
+      fallbackNote = '';
+      managerChanged();
+      syncGo();
+    });
     ktUse.addEventListener('click', function () { if (offered) { useRecord(offered); ktSay(''); syncGo(); } });
     ktClose.addEventListener('click', close);
     openBtn.addEventListener('click', function () { if (kt.hidden) open(); else close(); });
@@ -486,6 +499,7 @@
       if (record) body.request_id = record.request_id;
       if (force) body.force = true;
       var made = current();
+      sentManager = ktManager.value;
       sending = true; lock(true); ktSay('Creating…');
       if (revision) body.workspace_revision = revision;
       fetch('/api/keitaro/tracking-link', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -513,7 +527,7 @@
     }
     ktGo.addEventListener('click', function () { send(false); });
     ktNew.addEventListener('click', function () {
-      if (!window.confirm('Create another Keitaro campaign for these landings? The earlier link stays in Keitaro.')) return;
+      if (sending || !window.confirm('Create another Keitaro campaign for these landings? The earlier link stays in Keitaro.')) return;
       send(true);
     });
   }
