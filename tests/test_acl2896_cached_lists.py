@@ -156,7 +156,7 @@ def test_refresh_does_not_duplicate_a_real_read_in_flight(page):
 
 @pytest.mark.parametrize('field,empty', [
     ('page', 'No Facebook Pages are available.'),
-    ('pixel', 'No pixels are available.'),
+    ('pixel', 'This ad account has no pixel. A website campaign cannot be built without one.'),
 ])
 def test_unloaded_web_list_differs_from_completed_empty_result(page, field, empty):
     resource = field + 's'
