@@ -1,5 +1,9 @@
 # System history
 
+## ACL-3489 - Staging Builder assignment preview
+
+Admins can select themselves or an active buyer for a new approved profile. Existing assignments keep their owner. Web and Hub recheck the choice before confirmation.
+
 ## ACL-3485 — Staging budget review for Home — 2026-12-23
 
 The Staging gateway enables budget-only previews in its dashboard child.

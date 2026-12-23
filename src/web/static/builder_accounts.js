@@ -7,6 +7,26 @@
   const status = dialog.querySelector('[role=status]');
   const path = '/api/builder/accounts';
   const add = dialog.querySelector('[data-add]');
+  const owner = dialog.querySelector('[data-owner]');
+  const ownerField = dialog.querySelector('[data-owner-field]');
+  async function loadOwners(seq) {
+    if (!owner) return;
+    ownerField.hidden = true;
+    owner.replaceChildren();
+    try {
+      const response = await fetch('/api/operational-scope', {cache:'no-store'});
+      const data = await response.json();
+      if (!response.ok || generation !== seq || data.actor?.role !== 'admin' || !Array.isArray(data.users)) return;
+      owner.add(new Option('Use approved owner', ''));
+      owner.add(new Option('My accounts · ' + data.actor.email, data.actor.email));
+      for (const user of data.users) {
+        if (user.role === 'buyer' && user.email !== data.actor.email)
+          owner.add(new Option(user.name ? user.name + ' · ' + user.email : user.email, user.email));
+      }
+      ownerField.hidden = false;
+    } catch { /* Existing assignment picker remains available. */ }
+  }
+  if (owner) owner.onchange = () => { ++generation; paint(); };
   let country, rows = [], generation = 0, approval, loaded = false;
   function resetApproval() {
     approval = null;
@@ -34,9 +54,11 @@
     }
     const seq = ++generation;
     const body = {query, country, action: approval ? 'confirm' : 'preview'};
+    if (owner && !ownerField.hidden && owner.value) body.owner_choice = owner.value;
+    if (owner) owner.disabled = true;
     if (approval) body.ref = approval;
     add.disabled = button.disabled = select.disabled = true;
-    input.readOnly = !!approval;
+    input.readOnly = true;
     status.textContent = approval ? 'Registering in Hub…' : 'Checking connected workspaces…';
     try {
       const response = await fetch('/api/builder/onboard', {method:'POST',
@@ -67,6 +89,7 @@
       }
     } finally {
       if (generation === seq) {
+        if (owner) owner.disabled = false;
         input.readOnly = false;
         select.disabled = false;
       }
@@ -76,6 +99,11 @@
   window.aclPickBuilderAccount = async name => {
     const seq = ++generation;
     country = name;
+    if (owner) {
+      owner.disabled = false;
+      owner.replaceChildren();
+      ownerField.hidden = true;
+    }
     loaded = false;
     input.readOnly = select.disabled = false;
     rows = [];
@@ -89,6 +117,8 @@
       const data = await response.json();
       if (seq !== generation) return;
       if (!response.ok || !Array.isArray(data.accounts)) throw Error();
+      if (data.owner_choice === true) await loadOwners(seq);
+      if (seq !== generation) return;
       rows = data.accounts;
       loaded = true;
       paint();

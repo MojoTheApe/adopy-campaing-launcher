@@ -40,7 +40,7 @@ export async function onboarding(request, env) {
   if (!body || typeof body.query !== "string" || !/^[A-Za-z0-9_-]{2,100}$/.test(body.query)
       || (body.instance !== undefined && !["A","B"].includes(body.instance)) || typeof body.environment !== "string"
       || !["preview","check","confirm"].includes(body.action)
-      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref","proof","builder_country"].includes(k))
+      || Object.keys(body).some(k => !["action","environment","query","instance","target","ref","proof","builder_country","owner_choice"].includes(k))
       || (body.action !== "preview" && (typeof body.ref !== "string" || !/^[a-f0-9]{64}$/.test(body.ref))))
     return fail("Invalid onboarding request.", 400);
   const builder = body.builder_country !== undefined;
@@ -48,9 +48,15 @@ export async function onboarding(request, env) {
       typeof body.builder_country !== "string" || !/^[A-Z]{2}$/.test(body.builder_country) ||
       env.WEB_BUILDER_ONBOARDING !== "1" ||
       !await builderProof(request,env,user.email,"builder-add-v1"))) return fail("Access denied.",403);
-  const scope = await operationalScope(env, user.email, builder);
+  const choosing = body.owner_choice !== undefined;
+  const scope = await operationalScope(env, user.email, builder && !choosing);
   if (!scope) return fail("Access denied.", 403);
-  let target = body.target ?? user.email;
+  if (choosing && (!builder || env.WEB_BUILDER_OWNER_CHOICE !== "1" ||
+      env.WEB_ONBOARDING_ENV !== "acl-qa2428" || env.HUB_URL !== "https://127.0.0.1:29560" ||
+      scope.actor.role !== "admin" || typeof body.owner_choice !== "string" ||
+      !body.owner_choice || new URL(request.url).origin !== env.HUB_URL))
+    return fail("Access denied.",403);
+  let target = choosing ? body.owner_choice : body.target ?? user.email;
   if (!scope.users.some(u => u.email === target && (target === user.email || u.role === "buyer"))) return fail("Access denied.", 403);
   let inv;
   try { inv = JSON.parse(env.WEB_APPROVED_INVENTORY || "null"); } catch { return fail("Invalid inventory.", 503); }
@@ -81,17 +87,19 @@ export async function onboarding(request, env) {
   if (matches.length !== 1) return fail("Ambiguous number. Enter the complete account name.");
   const selected = matches[0];
   if (builder) {
-    target = selected.user_email;
+    if (!choosing) target = selected.user_email;
     if (!scope.users.some(u => u.email === target)) return missing();
     if (selected.country !== body.builder_country) return fail("Open Builder in the approved country.");
   }
-  let g = selected;
+  // A new assignment only. Existing identities are rejected below, never transferred.
+  const candidate = choosing ? {...selected,user_email:target} : selected;
+  let g = candidate;
   if (dynamic(selected)) {
     const challenge = await sha256hex(JSON.stringify([builder ? "builder-add-v1" : "mlx-v1",user.email,inv.hub,inv.environment,
-      inv.verified_ms,selected,body.query]));
+      inv.verified_ms,selected,body.query,...(choosing ? [target] : [])]));
     if (!body.proof && body.action !== "confirm")
       return reply({challenge,target,key:selected.account_name});
-    try { g = await resolveApproved(env,selected,body,challenge); }
+    try { g = await resolveApproved(env,candidate,body,challenge); }
     catch { g = null; }
     if (!g) return fail("Provider verification required.",403);
     if (!valid(g) || nameKey(g.account_name) !== nameKey(selected.account_name))
