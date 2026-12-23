@@ -12,20 +12,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import html
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from src.web_gateway import proxy
 from src.web_gateway.children import Children
 from src.web_gateway.config import GatewayConfig
 from src.web_gateway.hub_identity import HubSessions
-from src.web_gateway.trust import AccessError, JwksCache, csrf_ok, jwt_from_request, verify_access_jwt
+from src.web_gateway.trust import LEEWAY_S, AccessError, JwksCache, csrf_ok, jwt_from_request, verify_access_jwt
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,9 @@ log = logging.getLogger(__name__)
 SPAWN_WORKERS = 4
 #: Сколько ждать (без потока) чужого уже идущего запуска того же сотрудника (запуск — до 120 с).
 START_WAIT_S = 130.0
+#: ACL-3431: the page posts here; Cloudflare then clears its cookie and ends the Access session.
+LOGOUT_PATH = "/web-logout"
+ACCESS_LOGOUT = "/cdn-cgi/access/logout"
 ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -52,6 +57,15 @@ def _page(status: int, title: str, message: str) -> Response:
             f"<body style='font-family:system-ui,sans-serif;max-width:36em;margin:4em auto'>"
             f"<h1>{html.escape(title)}</h1><p>{html.escape(message)}</p></body></html>")
     return secure_headers(HTMLResponse(body, status_code=status))
+
+
+def signed_out() -> Response:
+    """The browser still sends a sign-in it has ended: Cloudflare has not cleared it yet."""
+    return secure_headers(HTMLResponse(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Signed out</title></head>"
+        "<body style='font-family:system-ui,sans-serif;max-width:36em;margin:4em auto'><h1>Signed out</h1>"
+        f"<p><a href='{ACCESS_LOGOUT}'>Finish signing out</a>, then open the site again to sign in.</p></body></html>",
+        status_code=401))
 
 
 TITLES = {401: "Sign in required", 403: "Access denied", 502: "Workspace not reachable",
@@ -93,15 +107,42 @@ def create_app(cfg: GatewayConfig, *, jwks: JwksCache, hub: HubSessions, childre
                                                 "error": "slot coordinator is not running"}, status_code=503))
         return secure_headers(JSONResponse({"app": "ACL-Web", "ok": True, "version": version}))
 
+    ended: dict[bytes, float] = {}      # ACL-3431: sign-ins ended by Log out (hash → expiry), never the token itself
+
+    def clock() -> float:
+        return now() if now else time.time()
+
+    def verify(token: str):
+        return verify_access_jwt(token, team_domain=cfg.team_domain, aud=cfg.aud,
+                                 allowed_domains=cfg.allowed_email_domains, jwks=jwks, now=now() if now else None)
+
+    @app.post(LOGOUT_PATH, include_in_schema=False)
+    async def logout(request: Request) -> Response:
+        """End this browser's sign-in only. The workspace, its builds and other browsers keep running."""
+        if not csrf_ok(request.method, request.headers, cfg.public_origin):
+            return error(403, "Cross-site request blocked")
+        token = jwt_from_request(request.headers, request.cookies)
+        try:
+            ident = await asyncio.to_thread(verify, token)
+        except AccessError:
+            pass                        # nothing valid to end here; Cloudflare still clears its cookie
+        else:
+            for key in [k for k, exp in ended.items() if exp < clock()]:
+                del ended[key]
+            ended[hashlib.sha256(token.encode()).digest()] = ident.exp + LEEWAY_S
+        response = secure_headers(RedirectResponse(ACCESS_LOGOUT, status_code=303))
+        response.headers["Clear-Site-Data"] = '"cache"'     # not "storage": unsaved drafts live there
+        return response
+
     @app.api_route("/{path:path}", methods=ALL_METHODS, include_in_schema=False)
     async def gateway(request: Request, path: str) -> Response:
         token = jwt_from_request(request.headers, request.cookies)
         try:
-            ident = await asyncio.to_thread(
-                verify_access_jwt, token, team_domain=cfg.team_domain, aud=cfg.aud,
-                allowed_domains=cfg.allowed_email_domains, jwks=jwks, now=now() if now else None)
+            ident = await asyncio.to_thread(verify, token)
         except AccessError as exc:
             return error(exc.status, exc.message)
+        if hashlib.sha256(token.encode()).digest() in ended:
+            return signed_out()
         if not csrf_ok(request.method, request.headers, cfg.public_origin):
             return error(403, "Cross-site request blocked")
         if not cfg.shared_env.is_file():
