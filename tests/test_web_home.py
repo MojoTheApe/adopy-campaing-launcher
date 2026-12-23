@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 from src.web import operational_auth as auth
 from src.web.app import templates
 from tests.test_acl1819_preflight_browser import browser  # noqa: F401
+from tests.profile_lease_fakes import fake_profile
 
 ROOT = Path(__file__).resolve().parents[1]
 EMAIL = "buyer@example.test"
@@ -24,7 +25,7 @@ def _hub_scope(monkeypatch, tmp_path):
     """Web shows only what the Hub scope names: the one test account, as this person's own."""
     from config import paths
 
-    profile = "11111111-1111-4111-8111-111111111111"
+    profile = fake_profile("own")
     account = {"account_name": "Own account", "user_email": EMAIL, "canonical_id": "101",
                "ad_account_id": "act_101", "profile_id": profile, "folder_id": "folder-test",
                "multilogin_instance": "A", "assignment_ref": "1" * 64, "ready": True}

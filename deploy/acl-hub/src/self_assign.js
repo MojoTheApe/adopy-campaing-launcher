@@ -56,17 +56,27 @@ const BINDING = ["ad_account_id", "page_id", "page_name", "multilogin_instance",
 export async function shareRows(env, email, rows) {
   const [revision, { results }] = await env.DB.batch([env.DB.prepare("SELECT version FROM inventory_revision WHERE id = 1"), env.DB.prepare(
     "SELECT a.*, u.name AS holder FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
-    + "WHERE a.removed_at IS NULL AND a.user_email <> ? ORDER BY (a.profile_id IS NULL OR a.profile_id = ''), a.assigned_at").bind(email)]);
+    + "WHERE a.removed_at IS NULL ORDER BY a.user_email <> ?, (a.profile_id IS NULL OR a.profile_id = ''), a.assigned_at").bind(email)]);
   const guard = env.DB.prepare("SELECT CASE WHEN version = ? THEN 1 ELSE json('stale') END FROM inventory_revision WHERE id = 1")
     .bind(revision.results[0].version);
   const meets = (row, o) => bindingKeys(row).some((key) => bindingKeys(o).includes(key));
   const list = rows.map((row) => {
-    const other = results.find((o) => nameKey(o.account_name) === nameKey(row.account_name) && sameAccount({ ...row, user_email: email }, o));
-    if (!other) return { row, conflict: results.find((o) => meets(row, o)) };
+    // The person's own row of this very name is being written again and is not compared with itself.
+    const against = results.filter((o) => o.user_email !== email || o.account_name.toLowerCase() !== row.account_name.toLowerCase());
+    const mine = against.find((o) => o.user_email === email && nameKey(o.account_name) === nameKey(row.account_name));
+    if (mine) {
+      // A second name of an account the person already has: the same binding, or nothing is written.
+      const merged = { ...row, ...Object.fromEntries(BINDING.map((field) => [field, row[field] || mine[field]])) };
+      return sameAccount({ ...merged, user_email: email }, mine)
+        ? { row: merged, own: true, conflict: against.find((o) => meets(merged, o) && !sameAccount({ ...merged, user_email: email }, o)) }
+        : { row, own: true, conflict: mine };
+    }
+    const other = against.find((o) => nameKey(o.account_name) === nameKey(row.account_name) && sameAccount({ ...row, user_email: email }, o));
+    if (!other) return { row, conflict: against.find((o) => meets(row, o)) };
     const from = Object.fromEntries(BINDING.map((field) => [field, other[field] || row[field]]));
     const merged = { ...row, ...from, country: row.country || other.country };
     return { row: merged, shared: other.holder || null, isShared: true,
-      conflict: results.find((o) => meets(merged, o) && !sameAccount({ ...merged, user_email: email }, o)) };
+      conflict: against.find((o) => meets(merged, o) && !sameAccount({ ...merged, user_email: email }, o)) };
   });
   return { list, guard };
 }
@@ -131,7 +141,7 @@ export async function handleSelfAdd(request, env) {
     if (share && !holders.own.has(keyOf(r.account_name))) {
       // A different account behind the same name, profile or ad account would break both: that stays refused.
       const { row, isShared, shared, conflict } = sharing.list[i];
-      if (conflict) { results.push(verdict(r.account_name, { other_name: conflict.holder || null })); continue; }
+      if (conflict) { results.push(verdict(r.account_name, conflict.user_email === user.email ? { mine: true } : { other_name: conflict.holder || null })); continue; }
       results.push(null);
       toWrite.push({ row, at: results.length - 1, ...(isShared ? { with: shared } : {}) });
     } else if (share) results.push(verdict(r.account_name, { mine: true }));

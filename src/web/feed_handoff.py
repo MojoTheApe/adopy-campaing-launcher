@@ -88,7 +88,8 @@ _NOTES = {
     "unavailable": "Manual device not enrolled. Contact your administrator.",
     "taking": "Server closure pending. Do not open locally.",
     "local": "Held on a local device.",
-    "colleague": "A colleague works with this profile on their PC. It opens here after they return it.",
+    "colleague": "A colleague works with this profile on their PC. It opens here after they return it. "
+                 "If they no longer have this account, ask your administrator.",
     "returning": "Waiting for trusted device closure. If offline, ask your administrator to verify the stop.",
     "receipt": "Server receipt available. Verify return before use.",
     "attention": "Transfer interrupted or expired. Do not reopen. Ask an administrator to reconcile.",

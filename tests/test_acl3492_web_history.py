@@ -10,6 +10,7 @@ from src.web import app, web_child, builder_access, operational_auth as auth, pu
 from tests.test_acl3369_operational_auth import ACCOUNT, EMAIL, scoped  # noqa: F401
 from tests.test_publish_history import _job
 from tests.test_acl1819_preflight_browser import browser  # noqa: F401
+from tests.profile_lease_fakes import fake_profile
 
 
 @pytest.fixture
@@ -86,7 +87,7 @@ def test_recheck_each_read(grant, scoped, change):
         scoped["accounts"].clear()
     elif change == "duplicate":
         # The same account at two people is one account; rows that disagree about the profile are refused.
-        scoped["accounts"].append(scoped["accounts"][0] | {"profile_id": "00000000-0000-4000-8000-0000000000ff"})
+        scoped["accounts"].append(scoped["accounts"][0] | {"profile_id": fake_profile("other")})
     elif change == "profile":
         scoped["accounts"][0]["folder_id"] = "changed"
     elif change == "identity":

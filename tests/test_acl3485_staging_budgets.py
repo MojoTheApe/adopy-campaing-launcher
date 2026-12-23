@@ -9,6 +9,7 @@ import pytest
 from src.web import staging_budgets as budgets
 from tests.test_acl3369_operational_auth import scoped  # noqa: F401
 from tests import test_acl1800_campaign_commands as single, test_acl2457_bulk_edit as bulk
+from tests.profile_lease_fakes import fake_profile
 
 
 @pytest.fixture
@@ -185,7 +186,7 @@ def test_endpoint_checks_real_scope_before_graph(scoped, monkeypatch, defect):
     if defect == "outside":
         body["account"] = "Unassigned"
     elif defect == "duplicate":
-        scoped["accounts"].append(row | {"profile_id": "00000000-0000-4000-8000-0000000000ff"})
+        scoped["accounts"].append(row | {"profile_id": fake_profile("other")})
     elif defect == "revoked":
         scoped["status"] = 403
     elif defect == "stale":

@@ -263,9 +263,9 @@ def _all_rows(data: dict) -> list[dict]:
     return [row for row in data["accounts"] if isinstance(row, dict)]
 
 
-def _pick(data: dict, rows: list[dict], prefer: str = "") -> list[dict]:
+def _pick(data: dict, rows: list[dict], prefer: str = "", name: str = "") -> list[dict]:
     """Rows of one account at several people are one account: the row of the running work, else a ready one, else the
-    person's own. Rows that contradict each other stay as they are, and the caller refuses them."""
+    person's own; of two own names of one account, the one that was asked for. Rows that contradict each other stay as they are, and the caller refuses them."""
     if len(rows) < 2:
         return rows
     for value, field in ((_profile_id, "profile_id"), (_canonical, "ad_account_id")):
@@ -273,7 +273,8 @@ def _pick(data: dict, rows: list[dict], prefer: str = "") -> list[dict]:
             return rows
     actor = data["actor"]["email"]
     return [min(rows, key=lambda row: (not prefer or row.get("assignment_ref") != prefer, row.get("ready") is not True,
-                                       row.get("user_email") != actor, _text(row.get("user_email"))))]
+                                       row.get("user_email") != actor, _text(row.get("account_name")).lower() != name.lower(),
+                                       _text(row.get("user_email"))))]
 
 
 def _rows(data: dict) -> list[dict]:
@@ -301,7 +302,7 @@ def account(account: str, *, projection: bool = True, data: dict | None = None, 
     data = scope() if data is None else data
     label = _text(account)
     matches = _pick(data, [row for row in _all_rows(data)
-                           if label and account_key(row.get("account_name")) == account_key(label)], prefer)
+                           if label and account_key(row.get("account_name")) == account_key(label)], prefer, label)
     if len(matches) != 1:
         raise Denied(403, "This account is outside your current operational scope.")
     grant = _grant(data, matches[0])

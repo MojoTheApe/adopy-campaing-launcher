@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { FakeD1 } from "./fake-d1.js";
 import { makeUserKey } from "../src/users.js";
 import worker from "../src/index.js";
@@ -8,8 +9,7 @@ const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const SECRET = ["user", "secret", "z".repeat(20)].join("_");
 const COORD = "coordinator-" + "c".repeat(30);
 const [ADMIN, LEAD, ME, OTHER] = ["admin", "lead", "me", "other"].map((n) => `${n}@example.com`);
-const P1 = "11111111-1111-4111-8111-111111111111";
-const P2 = "22222222-2222-4222-8222-222222222222";
+const P1 = randomUUID(), P2 = randomUUID();
 
 async function setup() {
   const env = { DB: new FakeD1().applyMigrations(MIGRATIONS), OWNER_KEY: "o".repeat(30), USER_KEY_SECRET: SECRET,
@@ -144,6 +144,27 @@ test("an admin gives a held account to one more person; without share it is stil
   assert.equal((await call(ADMIN, "POST", "/api/assignments", body)).status, 409);
   assert.equal((await call(ADMIN, "POST", "/api/assignments", { ...body, share: true })).status, 200);
   assert.deepEqual([(await scope(ME))[0].ready, (await scope(OTHER))[0].ready], [true, true]);
+});
+
+test("one account under two names of one person, one for each country, works under both", async () => {
+  const { call, bind, scope } = await setup();
+  const add = async (who, name) => (await call(who, "POST", "/v1/my-accounts/add", { share: true, rows: [{ account_name: name, country: name.slice(-2) }] })).body.results[0].status;
+  assert.equal(await add(ME, "Elf191 SA"), "added");
+  assert.equal(await add(ME, "Elf191 PE"), "already_mine");      // nothing to copy yet: a second row would block the first
+  assert.equal((await scope(ME)).length, 1);
+  await bind(ME, "Elf191 SA", { profile_id: P1, folder_id: "f", multilogin_instance: "A", ad_account_id: "7" });
+  assert.equal(await add(ME, "Elf191 PE"), "added");
+  const view = async (who) => (await scope(who)).map((r) => [r.account_name, r.country, r.profile_id, r.ready]).sort();
+  assert.deepEqual(await view(ME), [["Elf191 PE", "PE", P1, true], ["Elf191 SA", "SA", P1, true]]);
+  // A colleague shares it, and a new profile reaches every row.
+  assert.equal(await add(OTHER, "Elf191"), "added");
+  assert.deepEqual((await view(OTHER)).map((r) => r[3]), [true]);
+  assert.equal((await bind(ADMIN, "Elf191 SA", { profile_id: P2, folder_id: "f" })).status, 200);
+  assert.deepEqual([...await view(ME), ...await view(OTHER)].map((r) => [r[2], r[3]]), [[P2, true], [P2, true], [P2, true]]);
+  // Another profile under the second name is refused and changes nothing.
+  const res = await call(ADMIN, "POST", "/api/assignments", { user_email: ME, share: true, rows: [{ account_name: "Elf191 CO", profile_id: P1 }] });
+  assert.equal(res.status, 409);
+  assert.equal((await view(ME)).length, 2);
 });
 
 test("sharing on assign never writes a row that contradicts the holder", async () => {

@@ -504,3 +504,13 @@ def test_only_web_asks_the_hub_to_share(scoped, monkeypatch):
     monkeypatch.setattr(user_accounts, "_uses_other_desktop_workspace", lambda key: False)
     user_accounts.add_to_hub([{"account_name": "A1"}], http)
     assert [r.get("share") for r in sent] == [True, None]
+
+
+def test_two_names_of_one_account_answer_for_the_name_that_was_asked(scoped):
+    row = scoped["accounts"][0]
+    first, second = row["account_name"], row["account_name"] + " PE"
+    scoped["accounts"].insert(0, row | {"account_name": second, "assignment_ref": "9" * 64})
+    assert auth.account(first, projection=False).account == first
+    assert auth.account(second, projection=False).account == second
+    assert web_bindings._own_row(second)["account_name"] == second
+    assert auth.allowed_labels() == {auth.account_key(first)}

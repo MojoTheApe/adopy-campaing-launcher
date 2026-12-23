@@ -23,7 +23,8 @@ _REFUSED = {
 
 def _own_row(name: str) -> dict | None:
     wanted = auth.account_key(name)
-    rows = [r for r in auth._rows(auth.scope()) if auth.account_key(r.get("account_name")) == wanted]
+    data = auth.scope()
+    rows = auth._pick(data, [r for r in auth._all_rows(data) if auth.account_key(r.get("account_name")) == wanted], name=name)
     if len(rows) > 1:
         raise auth.Denied(409, _REFUSED["several"])
     return rows[0] if rows else None

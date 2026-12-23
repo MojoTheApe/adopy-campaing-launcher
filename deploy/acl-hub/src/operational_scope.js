@@ -34,14 +34,16 @@ export function canonicalId(value) {
 
 // ACL-3498: one account may be with several people. Their rows describe the same account when the profile and the ad
 // account do not contradict each other and either the name (by the naming rules) or the profile is the same. An empty
-// value contradicts nothing. Two rows of one person are never "shared": which of them is meant would be unclear.
+// value contradicts nothing. One person may keep the account under two names, one for each country ("Elf191 SA",
+// "Elf191 PE"): these are the same account only with the same profile and the same ad account, both filled in.
 export const bindingKeys = (row) => [row.account_name && `name:${nameKey(row.account_name)}`,
   canonicalId(row.ad_account_id) && `id:${canonicalId(row.ad_account_id)}`,
   profileId(row.profile_id) && `profile:${profileId(row.profile_id)}`].filter(Boolean);
 export function sameAccount(a, b) {
-  if (a.user_email === b.user_email) return false;
   const agree = (x, y) => !x || !y || x === y;
   const [pa, pb] = [profileId(a.profile_id), profileId(b.profile_id)];
+  if (a.user_email === b.user_email) return Boolean(pa && pa === pb && canonicalId(a.ad_account_id)
+    && canonicalId(a.ad_account_id) === canonicalId(b.ad_account_id) && nameKey(a.account_name) === nameKey(b.account_name));
   if (!agree(pa, pb) || !agree(canonicalId(a.ad_account_id), canonicalId(b.ad_account_id))) return false;
   return nameKey(a.account_name) === nameKey(b.account_name) || Boolean(pa && pa === pb);
 }
