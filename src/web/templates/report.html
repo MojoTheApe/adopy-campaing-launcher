@@ -504,7 +504,11 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
       font-size: 0.8rem; overflow-wrap: anywhere;
     }
-    .work-account:has(#work-identity:empty):has(#work-google[hidden]) { display: none; }
+    .work-account:has(#work-identity:empty):has(#work-google[hidden]):not(:has(#work-logout)) { display: none; }
+    .work-account:has(#work-logout) { flex-wrap: nowrap; }
+    .work-account:has(#work-logout) #work-identity { min-width: 0; }
+    #work-logout { margin: 0; flex: none; }
+    @media (pointer: coarse) { #work-logout button { min-height: 44px; } }
     .buyer-pick label { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
     .buyer-pick select {
       min-width: 0; max-width: 100%; flex: 0 1 auto;
@@ -4656,6 +4660,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     <div class="work-account">
       <span id="work-identity" role="status"></span>
       <button id="work-google" type="button" class="head-btn quiet" hidden>Google account</button>
+      {%- if web_storage_ns is defined and web_storage_ns() %}
+      <form id="work-logout" method="post" action="/web-logout"><button type="submit" class="head-btn">Log out</button></form>
+      {%- endif %}
     </div>
     <label for="buyer-select">Workspace buyer</label>
     <select id="buyer-select" title="Select the buyer for the working account view">
@@ -6851,6 +6858,13 @@ window.cbSrv = (function () {
       });
     },
     ready: function () { return ready; },
+    /* ACL-3431: Log out waits for the documents the server has not confirmed yet. */
+    settle: function () {
+      if (window.cbKeep) window.cbKeep.flushPendingSave();
+      var self = this;
+      return Promise.all(Object.keys(regs).filter(function (n) { return dirty[n] || inFlight[n] || timers[n]; })
+        .map(function (n) { return self.commit(n); }));
+    },
     commit: function (name) {
       if (!ready || !regs[name]) return Promise.reject(new Error('Wait for the draft server connection, then try again.'));
       if (committing[name]) return committing[name];
@@ -30890,6 +30904,7 @@ window.cwWorkbench = (function () {
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
 <script src="/static/buyer_feed.js" defer></script>
+{% if web_storage_ns is defined and web_storage_ns() %}<script src="/static/web_logout.js"></script>{% endif %}
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
