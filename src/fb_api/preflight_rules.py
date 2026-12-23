@@ -179,6 +179,7 @@ _TOPIC_OF = {
     "vertical_ratio": "creative",
     "texts_limit": "creative",
     "devices_consistent": "audience",
+    "targeting_in_library": "audience",
     "start_time_valid": "budget",
     "end_time_valid": "budget",
     "schedule_valid": "budget",
@@ -239,6 +240,9 @@ RULES: list[dict[str, Any]] = [
     _r("interests_confirmed", "Detailed targeting picks confirmed", ERROR, "server",
        "Meta has only a near match for some terms: Confirm the pick in Check plan (it is remembered)",
        sel=".cb-targeting-search", level="adset"),
+    _r("targeting_in_library", "Targeting is in the Target library", WARNING, "client",
+       "not in the Target library, so the build runs without detailed targeting: pick a target from the list "
+       "or add this one in Target library", sel=".cb-targeting-search", level="adset"),
     _r("link_https", "Link https://", ERROR, "client", "enter the website URL, starting with https://",
        sel='input[name="tracking_link"]', level="campaign", applies="website"),
     _r("link_tracking", "Tracking parameters in the link", ERROR, "client",
@@ -370,6 +374,7 @@ def load_json() -> dict[str, Any]:
 #    Stories / Reels (у ленты не будет второго правила).
 #    ACL-3047 (необязательный, набор): "placement_auto": bool - площадки Advantage+ (`mode == "advantage_plus"`;
 #    пусто = прежний полный ручной список, не auto). С auto или одной группой вертикальный файл не уходит.
+#    Набор (необязательное): "targeting_missing": str - выбранный таргет, которого нет в Target library.
 #    ACL-1767 (необязательные): "os": "All"|"iOS"|"Android", "device": ""|"mobile"|"desktop",
 #    "os_min": str, "start_time": "YYYY-MM-DDTHH:MM", "now": "YYYY-MM-DDTHH:MM" (часы страницы)}
 #    ACL-1443 (необязательные, уровень кампании): "budget_type": "daily"|"lifetime" (нет = daily),
@@ -465,7 +470,7 @@ def audit_sets(inp: dict[str, Any]) -> list[dict[str, Any]]:
     if isinstance(given, list) and given:
         return given
     flat = {k: inp.get(k) for k in ("name", "destination", "age_min", "age_max", "os", "device", "os_min",
-                                     "start_time", "ads")}
+                                     "start_time", "targeting_missing", "ads")}
     return [flat]
 
 
@@ -799,6 +804,16 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
             later = [i for i, (_n, f) in enumerate(renamed, start=1) if f]
             notes = [adset_rename_note(i, n, f) for i, (n, f) in enumerate(renamed, start=1) if f]
             out.append(_v(rid, WARNING if later else OK, "; ".join(notes), sets=later))
+        elif rid == "targeting_in_library":
+            lost = [(si, _s(st.get("targeting_missing"))) for si, st in enumerate(sets, start=1)
+                    if _s(st.get("targeting_missing"))]
+            if not lost:
+                out.append(_v(rid, OK))
+            elif len(sets) == 1:
+                out.append(_v(rid, WARNING, lost[0][1]))
+            else:
+                out.append(_v(rid, WARNING, "; ".join(f"Ad set {si}: {name}" for si, name in lost),
+                              sets=[si for si, _n in lost]))
         elif rid == "adset_has_ads":
             empty = [i + 1 for i, st in enumerate(sets) if not (st.get("ads") or [])]
             out.append(_v(rid, ERROR if empty else OK, ("Ad set " + ", ".join(map(str, empty))) if empty else "",

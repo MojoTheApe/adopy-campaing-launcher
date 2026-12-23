@@ -160,7 +160,7 @@ def test_a_failing_refresh_does_not_break_the_page(monkeypatch, tmp_path):
 
 def test_no_forced_library_pull_left_on_the_render_path():
     source = (ROOT / "src" / "web" / "app.py").read_text(encoding="utf-8")
-    block = source[source.index("def _load_sheet_targets"): source.index("def _load_kb_targets")]
+    block = source[source.index("def _load_sheet_targets"): source.index("def _load_ref_options")]
     assert "pull(force=True)" not in block
 
 

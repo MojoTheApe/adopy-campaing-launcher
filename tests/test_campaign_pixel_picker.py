@@ -192,6 +192,13 @@ def test_pixel_picker_choose_duplicate_account_change_and_instant(page):
     assert page.locator('[data-pixel-label]').first.is_hidden()
 
 
+def test_pixel_picker_not_loaded_does_not_promise_automatic(page):
+    _install(page, {'ok': True, 'state': 'not_loaded', 'pixels': []})
+    page.wait_for_function("document.querySelector('[data-pixel-note]').textContent.includes('not loaded')")
+    first = page.locator('.cb-pixel-select').first.locator('option').first.inner_text()
+    assert first == 'Automatic: works only with exactly one pixel'
+
+
 def test_pixel_picker_single_pixel_is_automatic(page):
     _install(page, {'ok': True, 'state': 'ready', 'pixels': PIXELS[:1]})
     page.wait_for_function("document.querySelector('[data-pixel-note]').textContent.includes('Automatic: Main pixel')")
@@ -231,6 +238,7 @@ def test_empty_answer_is_not_cached_and_next_read_rereads(monkeypatch, tmp_path)
 def test_pixel_picker_empty_list_says_no_pixel_found(page):
     _install(page, {'ok': True, 'state': 'empty', 'pixels': [], 'message': 'This ad account has no pixel/dataset.'})
     page.wait_for_function("document.querySelector('[data-pixel-note]').textContent.includes('no pixel')")
+    assert 'website campaign cannot be built without one' in page.locator('[data-pixel-note]').first.inner_text()
     first = page.locator('.cb-pixel-select').first.locator('option').first.inner_text()
     assert first == 'No pixel found on this account'
     assert 'only pixel' not in first

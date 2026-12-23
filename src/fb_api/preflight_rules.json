@@ -351,6 +351,20 @@
       "unit": "campaign"
     },
     {
+      "applies": "always",
+      "field": {
+        "level": "adset",
+        "sel": ".cb-targeting-search"
+      },
+      "hint": "not in the Target library, so the build runs without detailed targeting: pick a target from the list or add this one in Target library",
+      "id": "targeting_in_library",
+      "label": "Targeting is in the Target library",
+      "severity": "warning",
+      "side": "client",
+      "topic": "audience",
+      "unit": "campaign"
+    },
+    {
       "applies": "website",
       "field": {
         "level": "campaign",
