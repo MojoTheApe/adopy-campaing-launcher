@@ -1,6 +1,6 @@
-# Investigating Unknown in Operational accounts
+# Investigating Unknown in the Web Home account map
 
-Expand the affected group and buyer. Read the status detail for the current assignment. **Observed** is the last complete observation. **Last check** is a distinct attempt time when supplied. Both use browser local time. Neither is the date of the analytics period.
+On Home, expand the country and, when shown, the affected team and buyer. **Checked Hub** marks the latest successful scope check. Read the status detail for the current assignment. **Observed** is the last complete observation. **Last check** is a distinct attempt time when supplied. Both use browser local time. Neither is the date of the analytics period.
 
 To count causes, inspect the existing operational feed response in the browser. Group visible accounts with status `unknown` by `status_reason`. Share only aggregate counts. Do not export the response, headers or identifiers.
 

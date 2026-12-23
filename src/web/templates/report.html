@@ -5047,7 +5047,7 @@ function dashRefreshUpdateCheck() {
 {% import "_metrics.html" as mx with context %}
 {#- ACL-1800: командная таблица кампаний — компонент для областей под строками аккаунтов (стили, шаблон, hcMount). Секции на Home у неё нет. -#}
 {% if campaign_table_api is defined and campaign_table_api() %}{% include "_campaign_table.html" %}{% endif %}
-{% include "_buyer_feed.html" %}
+{% if web_storage_ns is not defined or not web_storage_ns() %}{% include "_buyer_feed.html" %}{% endif %}
 {% if account_map %}
 {% for day in account_map.dates or [] %}
 {% if (not account_map.date_from or day >= account_map.date_from)
@@ -5493,12 +5493,9 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-home" class="view-panel active">
-  {% if web_storage_ns is defined and web_storage_ns() %}{% include "_operational_feed.html" %}{% endif %}
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
-  {% if web_storage_ns is defined and web_storage_ns() %}
-  {% include "_shared_goals.html" %}
-  {% else %}
+  {% if web_storage_ns is not defined or not web_storage_ns() %}
   <div class="gstrip">
     <div class="gstrip-total">
       <span>FTD</span>
@@ -15211,6 +15208,7 @@ function amapSearchTokens() {
 function amapSearchApply() {
   var box = document.getElementById('amap-search-all');
   if (!box) return;
+  if (document.getElementById('opf-groups')) return;
   var words = amapSearchTokens(), root = document.documentElement, active = words.length > 0;
   var countries = document.querySelectorAll('details.amap-country[data-country]');
   var shownRows = 0, shownCountries = 0;
@@ -30815,7 +30813,7 @@ window.cwWorkbench = (function () {
 <script src="/static/warm_auto.js"></script>
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
-<script src="/static/buyer_feed.js" defer></script>
+{% if web_storage_ns is not defined or not web_storage_ns() %}<script src="/static/buyer_feed.js" defer></script>{% endif %}
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
