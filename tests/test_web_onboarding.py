@@ -72,7 +72,6 @@ def test_no_grant_or_wrong_workspace(request_onboarding, monkeypatch):
     monkeypatch.setenv("WEB_ONBOARDING_HUB", "https://other.example.test")
     assert send().status_code == 503
     assert "confirm" not in calls
-    assert web_child.web_refusal("/multilogin-search", "POST", "admin")[0] == 403
     monkeypatch.delenv("ACL_WEB_USER")
     assert send().status_code == 403
 

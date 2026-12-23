@@ -40,6 +40,8 @@
       }
       else if (r.state === 'taken') extra = esc(r.error || 'Already at another buyer');
       else if (r.error) extra = esc(r.error);
+      // ACL-3498: in Web a colleague may have the same account. It was added; this is only a note.
+      if (r.shared_with) extra += (extra ? ' · ' : '') + esc('Added. ' + r.shared_with + ' works with it too.');
       var label = r.state === 'add' ? (r.added ? 'Added to ' : 'Will be added to ') + (r.country || '')
         : r.state === 'not_found' ? 'Not found:' : (STATES[r.state] || r.state);
       var ready = (r.state === 'add' && r.added) || r.state === 'found';

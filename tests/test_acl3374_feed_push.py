@@ -1,24 +1,18 @@
 """Scoped push through the actual streaming endpoint and an offline synthetic feed."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from copy import deepcopy
-import socket
-import threading
 import time
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, Response
-from playwright.sync_api import expect
 
 from src.web import app as web, feed_push as push
 from src.web.web_child import WebChildGuard
 from src.web_gateway import proxy
 from tests.test_acl3098_proxy_stream import _request
-from tests.test_acl3370_operational_feed_browser import browser, payload
+from tests.test_acl3370_operational_feed import feed_data
 
 
 def _run(coro):
@@ -29,7 +23,7 @@ def _run(coro):
 
 @pytest.fixture
 def workspace(monkeypatch):
-    info = payload("buyer")
+    info = feed_data()
     email = info["actor"]["email"]
     monkeypatch.setenv("ACL_WEB_USER", email)
     monkeypatch.setenv("ACL_FEED_PUSH", "1")
@@ -93,73 +87,6 @@ def test_gateway_denial_and_reconnect_burst_bounded(workspace,monkeypatch):
             assert all(email not in r.text for r in results)
             assert workspace["reads"]==1 and push._channel.active==0
     _run(exercise())
-
-
-@contextmanager
-def local_feed(workspace):
-    # Loopback only. The test gateway supplies a fixed synthetic identity.
-    app=FastAPI()
-    @app.middleware("http")
-    async def gateway(request,call_next):
-        request.scope["headers"] += [
-            (b"x-acl-web-user",workspace["payload"]["actor"]["email"].encode()),
-            (b"x-acl-access-exp",str(int(time.time())+60).encode())]
-        return await call_next(request)
-    app.get("/api/operational-events")(web.web_operational_events)
-    app.get("/api/operational-feed")(web.web_operational_feed)
-    @app.get("/")
-    def home():
-        return HTMLResponse(web.templates.env.get_template("_operational_feed.html").render())
-    @app.get("/static/operational_feed.js")
-    def script():
-        from pathlib import Path
-        return Response(Path(web.__file__).with_name("static").joinpath("operational_feed.js").read_bytes(),
-                        media_type="application/javascript")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1",0))
-        server=uvicorn.Server(uvicorn.Config(app,log_level="error",lifespan="off",timeout_graceful_shutdown=2))
-        thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True)
-        thread.start()
-        try:
-            for _ in range(150):
-                if server.started:
-                    break
-                time.sleep(0.02)
-            assert server.started
-            yield f"http://127.0.0.1:{sock.getsockname()[1]}"
-        finally:
-            server.should_exit=True
-            thread.join(timeout=5)
-
-
-def test_browser_delivery_and_catchup(browser,workspace):
-    samples=[]
-    with local_feed(workspace) as url:
-        contexts=[browser.new_context() for _ in range(4)]
-        try:
-            pages=[c.new_page() for c in contexts]
-            for page in pages:
-                page.goto(url)
-                expect(page.locator(".opf-name")).to_have_text("Own account")
-            for n in range(5):
-                label=f"Confirmed update {n}"
-                start=time.monotonic()
-                workspace["payload"]["groups"][0]["people"][0]["accounts"][0]["account_name"]=label
-                for page in pages:
-                    expect(page.locator(".opf-name")).to_have_text(label,timeout=5000)
-                    samples.append(time.monotonic()-start)
-            assert sorted(samples)[18]<=5
-            print(f"Loopback SSE n=20 p95={sorted(samples)[18]:.3f}s reads={workspace['reads']}")
-            pages[0].evaluate("window.dispatchEvent(new Event('offline'))")
-            workspace["payload"]["groups"][0]["people"][0]["accounts"][0]["account_name"]="Last snapshot"
-            pages[0].evaluate("window.dispatchEvent(new Event('online'))")
-            expect(pages[0].locator(".opf-name")).to_have_text("Last snapshot")
-            workspace["status"]=403
-            for page in pages:
-                expect(page.locator(".opf-account")).to_have_count(0,timeout=5000)
-        finally:
-            for context in contexts:
-                context.close()
 
 
 def test_pending_sample_cannot_outlive_access_or_switch_workspace(workspace,monkeypatch):

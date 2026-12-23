@@ -1,6 +1,3 @@
-{% if hub_home %}
-{% include "_operational_feed.html" %}
-{% else %}
 {#- Home «таблица как в Google» (Expanded) и компактные плитки (Compact): оба вида из одних `amap.countries`/`r.state`.
     Состояния считает `src/web/account_state.py` по сохранённым данным — Meta тут не читается. Дерево кампаний, Note и
     кнопки профилей остались в Manage страны («Manage →»). Поведение — блок `aov*` в report.html. -#}
@@ -11,7 +8,7 @@
 {% macro age(s) %}{% if s.stale and s.age_days %} · {{ s.age_days }}d{% endif %}{% endmacro %}
 
 {#- ACL-3252: buyer groups (team lead only); outside #aov on purpose. -#}
-{% if web_storage_ns is not defined or not web_storage_ns() %}{% include "_buyer_groups.html" %}{% endif %}
+{% include "_buyer_groups.html" %}
 <div id="aov" class="aov" data-view="expanded" data-default-view="expanded" data-fold="{{ fold_at }}">
   {% if stt.all or stt.countries_total %}
   <div class="aov-fbar" role="group" aria-label="Filter accounts by state">
@@ -159,5 +156,3 @@
 
   <div id="aov-pop" class="aov-pop" role="dialog" aria-label="Account details" hidden></div>
 </div>
-
-{% endif %}

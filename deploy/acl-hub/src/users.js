@@ -1,5 +1,6 @@
 // Юзеры и их аккаунты (ACL-2898): вход через Google, ключ юзера, «мои аккаунты», назначения админом.
 // Токен Google нигде не хранится и не логируется: он живёт только внутри handleSession.
+import { shareRows } from "./self_assign.js";
 import { json } from "./respond.js";
 import { bearer, isOwner, sameSecret, sha256hex } from "./auth.js";
 import { verifyAccessJwt } from "./cf_access.js";
@@ -341,13 +342,21 @@ async function assign(env, admin, body) {
   const v = validRows(body.rows);
   if (v.error) return json({ error: v.error }, 400);
   const list = v.rows.map((r) => r.account_name);
+  if (body.share !== undefined && typeof body.share !== "boolean") return json({ error: "bad share" }, 400);
+  const share = body.share === true;      // ACL-3498: Web gives the account to one more person, nobody loses it
   try {
     const existing = await env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email).first();
     if (!existing && !allowedDomains(env).includes(domainOf(email))) return json({ error: "domain not allowed" }, 400);
-    const taken = await takenElsewhere(env, admin, email, list);
+    const sharing = share ? await shareRows(env, email, v.rows) : null;
+    if (share) v.rows = sharing.list.map((s) => s.row);
+    const conflicts = share ? sharing.list.filter((s) => s.conflict) : [];
+    if (conflicts.length) return takenReply(await Promise.all(conflicts.map(async ({ row, conflict }) => ({ account_name: row.account_name,
+      ...(conflict.account_name.toLowerCase() === row.account_name.toLowerCase() && await canManage(env, admin, conflict.user_email)
+        ? { now_at: conflict.holder || conflict.user_email } : {}) }))));
+    const taken = share ? [] : await takenElsewhere(env, admin, email, list);
     if (taken.length) return takenReply(taken);
     const nowIso = new Date().toISOString();
-    const stmts = [env.DB.prepare(TAKEN_GUARD).bind(email, JSON.stringify(list)),
+    const stmts = [share ? sharing.guard : env.DB.prepare(TAKEN_GUARD).bind(email, JSON.stringify(list)),
       env.DB.prepare("INSERT OR IGNORE INTO users (email, name, created_at) VALUES (?, ?, ?)").bind(email, name, nowIso)];
     if (name) {
       stmts.push(env.DB.prepare("UPDATE users SET name = ? WHERE email = ? AND (name IS NULL OR name = '')").bind(name, email));
@@ -371,6 +380,10 @@ async function assign(env, admin, body) {
       await env.DB.batch(stmts);
     } catch (err) {
       // Сработал TAKEN_GUARD (аккаунт у другого юзера, в том числе занятый параллельным запросом) — всё откатилось.
+      if (share) {
+        if (/malformed JSON/i.test(String(err?.message))) return json({ error: "changed; try again" }, 503);
+        throw err;
+      }
       const late = await takenElsewhere(env, admin, email, list);
       if (late.length) return takenReply(late);
       if (/malformed JSON/i.test(String(err?.message))) return takenReply(list.map((n) => ({ account_name: n })));

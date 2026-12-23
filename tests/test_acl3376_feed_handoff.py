@@ -1,4 +1,4 @@
-"""Synthetic current-assignment transfer through the Feed."""
+"""Synthetic current-assignment transfer through the Hub feed actions."""
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -8,8 +8,8 @@ import httpx
 from src.web.web_child import WebChildGuard
 from src.web import app as web, buyer_holds, feed_handoff as flow, operational_auth as auth
 from src.web import profile_ownership as ownership, publish_jobs
+from tests.test_acl1819_preflight_browser import browser  # noqa: F401
 from tests.test_acl3375_profile_ownership import GRANT, PID, server
-from tests.test_acl3370_operational_feed_browser import browser, opened, payload
 
 URL = "/api/operational-handoff"
 BODY = dict(action="take", epoch=1, account=GRANT.account, assignment_ref=GRANT.assignment)
@@ -70,29 +70,83 @@ def test_transfer_recheck_and_return(server,monkeypatch):
         flow.perform(dict(BODY,action="verify",epoch=4))
 
 
-def test_manual_progress_browser(browser):
-    data=payload("buyer")
-    row=data["groups"][0]["people"][0]["accounts"][0]
-    row.update(handoff="server",transfer={"epoch":1})
-    row["actions"]["take"]=True
-    context,page,state,calls,errors=opened(browser,390,data)
+@pytest.mark.parametrize("row, actions, words", [
+    ({"handoff": "server", "actions": {"take": True}}, ["take"], ""),
+    ({"handoff": "server", "actions": {"take": True}, "managed_launch": "offline"}, ["take"], "Agent offline"),
+    ({"handoff": "server", "actions": {"take": True}, "managed_launch": "attention"}, [], "uncertain"),
+    ({"handoff": "server", "actions": {"take": False}}, [], ""),
+    ({"handoff": "local", "actions": {"send_back": True}}, ["send_back"], "Reserved for manual use"),
+    ({"handoff": "local", "actions": {"send_back": True}, "managed_launch": "opened"}, ["send_back"], "Launch confirmed"),
+    ({"handoff": "local", "actions": {}}, [], "Held on a local device"),
+    ({"handoff": "receipt", "actions": {"verify": True}}, ["verify"], "Verify return before use"),
+    ({"handoff": "attention", "actions": {}}, [], "Do not reopen"),
+    ({"actions": {"take": True}}, [], "unavailable"),
+])
+def test_account_control_buttons(row, actions, words):
+    out = flow.slot(row | {"assignment_ref": "ref", "transfer": {"epoch": 3}})
+    assert [b["action"] for b in out["buttons"]] == actions and words in out["note"]
+    assert not flow.slot(row | {"assignment_ref": "ref"}, available=False)["buttons"]
+
+
+def test_a_colleague_with_the_profile_is_not_an_error(server, monkeypatch):
+    monkeypatch.setenv("ACL_MANUAL_PROFILE_DEVICES", '{"buyer@example.test":"fixture"}')
+    monkeypatch.setattr(buyer_holds, "get", lambda _: SimpleNamespace(damaged=False, by_email="colleague@example.test"))
+    row = dict(ready=True, account_name=GRANT.account, profile_id=PID, assignment_ref=GRANT.assignment, locked=False,
+               user_email=GRANT.actor, actions={"open_profile": True}, transfer={"phase": "local", "epoch": 3})
+    flow.annotate(row, {"email": GRANT.actor})
+    out = flow.slot(row)
+    assert "colleague" in out["note"] and out["buttons"] == [] and row["actions"] == {"open_profile": False}
+
+
+def test_own_row_of_a_shared_account_decides_the_buttons(monkeypatch):
+    from src.web import operational_feed
+
+    def row(email, take):
+        return {"account_name": "Shared", "user_email": email, "assignment_ref": email, "handoff": "server",
+                "actions": {"take": take}, "transfer": {"epoch": 2}}
+    people = [{"accounts": [row("me@example.test", True)]}, {"accounts": [row("a@example.test", False)]}]
+    data = {"actor": {"email": "me@example.test"}, "sync": {"state_available": True}, "groups": [{"people": people}]}
+    for order in (people, people[::-1]):
+        data["groups"] = [{"people": order}]
+        monkeypatch.setattr(operational_feed, "read", lambda *a: (200, data))
+        (found,) = flow.slots().values()
+        assert found["assignment_ref"] == "me@example.test" and found["buttons"][0]["action"] == "take"
+    monkeypatch.setattr(operational_feed, "read", lambda *a: (503, {"error": "x"}))
+    assert flow.slots() == {}
+
+
+def test_account_control_moves_the_profile_in_the_browser(browser):
+    import json
+    from pathlib import Path
+
+    html = (Path(web.__file__).parent / "templates/_buyer_hold.html").read_text(encoding="utf-8")
+    html = web.templates.env.from_string(html).render(web_storage_ns=lambda: "web")
+    state = {"handoff": "server", "note": "", "assignment_ref": "ref-1", "epoch": 4,
+             "buttons": [{"action": "take", "label": "Open on my PC", "managed": True}]}
+    sent, page = [], browser.new_page()
+
+    def route(r):
+        if r.request.url.endswith("/api/operational-handoff"):
+            sent.append(r.request.post_data_json)
+            if len(sent) == 1:
+                state.update(handoff="local", note="Reserved.", epoch=6,
+                             buttons=[{"action": "send_back", "label": "Request return to server"}])
+                return r.fulfill(json={"ok": True, "message": "Reserved. Waiting."})
+            return r.fulfill(status=409, json={"error": "The transfer changed."})
+        if "/api/buyer-holds" in r.request.url:
+            return r.fulfill(json={"accounts": {"Doc": {"known": False, "coordinated": True} | state}})
+        return r.fulfill(content_type="text/html", body="<body>" + html + '<span class="acl-bh-slot" data-bh-account="Doc"></span>')
     try:
-        def transfer(route):
-            body=route.request.post_data_json
-            calls.append(body["action"])
-            assert set(body)=={"assignment_ref","account","epoch","action"}
-            row["actions"]={"open_profile":False,"prepare":True}
-            if body["action"]=="take":
-                row.update(handoff="local",transfer={"epoch":3},status="held_locally")
-                row["actions"]["send_back"]=True
-            else:
-                row.update(handoff="returning",transfer={"epoch":4},status="verifying")
-            route.fulfill(json={"ok":True})
-        page.route("**/api/operational-handoff",transfer)
-        page.locator('[data-opf-action="take"]').click()
-        page.locator('[data-opf-action="send_back"]').click()
-        page.get_by_text("Waiting for trusted",exact=False).wait_for()
-        assert page.locator('[data-opf-action="open_profile"]').is_disabled()
-        assert not errors and calls == ["take","send_back"]
+        page.route("**/*", route)
+        page.goto("https://acl.test/")
+        page.get_by_role("button", name="Open on my PC").click()
+        page.get_by_text("Reserved. Waiting.").wait_for()
+        page.get_by_role("button", name="Request return to server").click()
+        page.get_by_text("The transfer changed.").wait_for()
+        assert sent == [{"account": "Doc", "assignment_ref": "ref-1", "action": "take", "epoch": 4, "managed": True},
+                        {"account": "Doc", "assignment_ref": "ref-1", "action": "send_back", "epoch": 6}]
+        state.pop("handoff")
+        page.evaluate("aclBuyerHold.refresh()")
+        page.get_by_text("Its status is not confirmed yet").wait_for()
     finally:
-        context.close()
+        page.close()

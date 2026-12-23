@@ -47,8 +47,7 @@ def test_finished_job_round_trip(grant, tmp_path):
     assert detail["from_history"] and "web_binding" not in detail and "secret_value" not in str(detail)
     assert detail["error_details"][0]["code"] == 42
     assert get("/publish-jobs/mine/progress").status_code == 404
-    assert get("/publish-jobs/slots").status_code == 403
-    assert web_child.web_refusal("/publish-history", "POST", "admin")[0] == 403
+    assert get("/publish-jobs/slots").json()["accounts"] == []
 
 
 def test_no_fallback_for_missing_live_owner_or_modified_history(grant, tmp_path):
@@ -86,7 +85,8 @@ def test_recheck_each_read(grant, scoped, change):
     elif change == "revoked":
         scoped["accounts"].clear()
     elif change == "duplicate":
-        scoped["accounts"] *= 2
+        # The same account at two people is one account; rows that disagree about the profile are refused.
+        scoped["accounts"].append(scoped["accounts"][0] | {"profile_id": "00000000-0000-4000-8000-0000000000ff"})
     elif change == "profile":
         scoped["accounts"][0]["folder_id"] = "changed"
     elif change == "identity":

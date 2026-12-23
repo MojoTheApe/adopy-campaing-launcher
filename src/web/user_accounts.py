@@ -962,7 +962,8 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
     if _uses_other_desktop_workspace(key):
         return {"status": "refused", "email": email, "error": "This account map belongs to another workspace."}
     http = http or _urllib_http
-    body = json.dumps({"rows": [_add_row(r) for r in rows]}).encode("utf-8")
+    # ACL-3498: in Web an account may be with several people; two Desktop computers have no common profile guard.
+    body = json.dumps({"rows": [_add_row(r) for r in rows], **({"share": True} if _web_child() else {})}).encode("utf-8")
     try:
         status, _h, data = http("POST", hub_url() + "/v1/my-accounts/add",
                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
@@ -976,7 +977,8 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
         for item in results:
             if isinstance(item, dict) and isinstance(item.get("account_name"), str):
                 out[_name_key(item["account_name"])] = {"status": str(item.get("status") or ""),
-                                                        "by_name": item.get("by_name")}
+                                                        "by_name": item.get("by_name"),
+                                                        **({"shared": True} if item.get("shared") is True else {})}
         return {"status": "ok", "email": email, "results": out}
     if status >= 500 or status in _RETRY_STATUSES or status == 200:
         log.info("Hub add: hub answered %s.", status)

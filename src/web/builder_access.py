@@ -1,6 +1,5 @@
-"""Actor-local Builder selections. They never become Hub assignments."""
+"""Accounts a person put into their Builder, always within their current Hub scope."""
 import asyncio
-from dataclasses import replace
 import hashlib
 import hmac
 import json
@@ -14,12 +13,10 @@ from src.web import operational_auth as auth, user_accounts, web_child
 
 
 def enabled():
-    return web_child.is_web_child() and os.getenv("WEB_BUILDER_ALL_ACCOUNTS") == "1"
+    return web_child.is_web_child()
 
 
 def proof_headers(actor, purpose):
-    if not enabled():
-        raise auth.Denied(403, "Shared Builder access is unavailable.")
     secret = os.getenv("WEB_ONBOARDING_PROOF_KEY", "")
     url = user_accounts.hub_url().rstrip("/")
     if (len(secret) < 32 or not url.startswith("https://")
@@ -31,36 +28,12 @@ def proof_headers(actor, purpose):
 
 
 def _catalog():
+    """Ready accounts of the person's own scope: a buyer's own, a lead's team, everyone's for an admin."""
     if not enabled():
-        raise auth.Denied(403, "Shared Builder access is unavailable.")
-    actor, key = auth._named_key()
-    url, headers = proof_headers(actor, "builder-v1")
-    try:
-        import httpx
-    except ImportError:
-        raise auth.Denied(503, "Builder transport is unavailable on this server.") from None
-    try:
-        response = httpx.get(url + "/v1/builder-scope", timeout=12, follow_redirects=False, headers={
-            "Authorization": "Bearer " + key, **headers})
-        if response.status_code in (401, 403):
-            raise auth.Denied(403, "Builder access denied.")
-        response.raise_for_status()
-        data = response.json()
-        if (data["actor"]["email"] != actor or data["actor"]["role"] not in ("buyer", "team_lead", "admin")
-                or not isinstance(data["accounts"], list)):
-            raise ValueError
-        result = {}
-        for row in data["accounts"]:
-            if not isinstance(row, dict) or not row.get("assigned_at") or row.get("removed_at"):
-                raise ValueError
-            grant = replace(auth._grant(data, row), builder_only=True)
-            name = auth.account_key(grant.account)
-            if not name or name in result:
-                raise ValueError
-            result[name] = (grant, row)
-        return result
-    except (ValueError, KeyError, TypeError, httpx.HTTPError):
-        raise auth.Denied(503, "Cannot verify the Builder account list.") from None
+        raise auth.Denied(403, "The Web account list is unavailable.")
+    data = auth.scope()
+    return {auth.account_key(grant.account): (grant, row) for row in auth._rows(data) if row.get("ready") is True
+            for grant in [auth._grant(data, row)]}
 
 
 def _path():

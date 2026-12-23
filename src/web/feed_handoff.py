@@ -32,6 +32,11 @@ def annotate(row, actor):
     enrolled = mine and bool(_recipient(actor["email"]))
     hold = buyer_holds.get(row["profile_id"])
     held = hold and not hold.damaged and hold.by_email == row["user_email"]
+    if hold and not hold.damaged and not held and phase in ("local", "returning", "server"):
+        # A shared account: a colleague has the profile. Nothing is wrong and nothing can be pressed here.
+        row.update(locked=True, status="held_locally", handoff="colleague")
+        row["actions"]["open_profile"] = False
+        return
     if phase == "local" and enrolled:
         # A newly enrolled machine must not inherit the previous device grant.
         try:
@@ -78,6 +83,71 @@ def annotate(row, actor):
         except (auth.Denied, KeyError):
             row["managed_launch"] = "attention"
 
+
+_NOTES = {
+    "unavailable": "Manual device not enrolled. Contact your administrator.",
+    "taking": "Server closure pending. Do not open locally.",
+    "local": "Held on a local device.",
+    "colleague": "A colleague works with this profile on their PC. It opens here after they return it.",
+    "returning": "Waiting for trusted device closure. If offline, ask your administrator to verify the stop.",
+    "receipt": "Server receipt available. Verify return before use.",
+    "attention": "Transfer interrupted or expired. Do not reopen. Ask an administrator to reconcile.",
+}
+_DEVICE_NOTES = {
+    "opened": "Launch confirmed by your enrolled PC. Close the profile there before returning it.",
+    "pending": "Reserved. Waiting for launch confirmation. Do not start a second copy.",
+    "failed": "Local launch failed. Check Multilogin on the enrolled PC and request a verified return before retrying.",
+    "offline": "Agent offline. Launch unconfirmed. Reconnect the enrolled PC. Do not open another copy.",
+    "closed": "Device reported closure. Request return and wait for server confirmation.",
+    "closing": "Waiting for confirmed closure on your enrolled PC.",
+}
+UNCERTAIN = "Local status uncertain. Do not reopen. Ask your administrator to verify ownership."
+
+
+def slot(row, *, available=True):
+    """What the ordinary account control shows for an annotated row: one note and the allowed buttons."""
+    phase, device, actions = row.get("handoff"), row.get("managed_launch"), row.get("actions") or {}
+    on_server = phase in ("server", "uninitialized")
+    if not available or not phase:
+        return {"handoff": phase, "note": "Device status unavailable. Wait for a fresh check.", "buttons": []}
+    note = _NOTES.get(phase, "")
+    if phase == "local" and actions.get("send_back"):
+        note = ("Reserved for manual use on your enrolled PC. No automatic launch. Close Multilogin there before returning."
+                if device is None else _DEVICE_NOTES.get(device, UNCERTAIN))
+    elif on_server and device == "offline":
+        note = "Agent offline. Manual reservation only. Wait for server stop confirmation."
+    elif on_server and device not in (None, "available"):
+        note = UNCERTAIN
+    buttons = []
+    if actions.get("take") and on_server and device in (None, "available", "offline"):
+        buttons.append({"action": "take", "managed": device == "available",
+                        "label": "Open on my PC" if device == "available" else "Open on my PC (manual)"})
+    if actions.get("send_back"):
+        buttons.append({"action": "send_back", "label": "Request return to server"})
+    if actions.get("verify"):
+        buttons.append({"action": "verify", "label": "Verify return"})
+    return {"handoff": phase, "note": note, "buttons": buttons, "assignment_ref": row["assignment_ref"],
+            "epoch": (row.get("transfer") or {}).get("epoch", 0)}
+
+
+def slots():
+    """{account key: slot} of everything the person sees; their own row wins when several people share the account."""
+    from datetime import date
+
+    from src.web import operational_feed
+
+    today = date.today().isoformat()
+    status, data = operational_feed.read(today, today)
+    if status != 200:
+        return {}
+    me, available, best = data["actor"]["email"], data["sync"]["state_available"], {}
+    for group in data["groups"]:
+        for person in group["people"]:
+            for row in person["accounts"]:
+                key = auth.account_key(row.get("account_name"))
+                if key not in best or row.get("user_email") == me:
+                    best[key] = row
+    return {key: slot(row, available=available) for key, row in best.items()}
 
 
 def perform(body):

@@ -178,20 +178,18 @@
       var f = {};
       f.budget = inputOf('budget', 'decimal', 'e.g. 25.00');
       dlg.appendChild(fieldRow('Budget (' + (opts.currency || '?') + ') - daily or lifetime, as each campaign has it', f.budget,
-                               opts.budgetOnly ? 'Select only campaigns with their own budget. All selected budgets must change.' : 'Campaigns with the budget on their ad sets are skipped.'));
-      if (!opts.budgetOnly) {
-        var ages = el('div', undefined, 'acm-ages');
-        f.age_min = inputOf('age_min', 'numeric', 'min 13'); f.age_max = inputOf('age_max', 'numeric', 'max 65');
-        ages.appendChild(fieldRow('Age from', f.age_min)); ages.appendChild(fieldRow('Age to', f.age_max));
-        ages.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:.5rem';
-        dlg.appendChild(ages);
-        f.gender = selectOf('gender', [['', 'No change'], ['all', 'All'], ['men', 'Men'], ['women', 'Women']]);
-        dlg.appendChild(fieldRow('Gender', f.gender));
-        f.languages = inputOf('languages', '', 'e.g. Spanish, French');
-        dlg.appendChild(fieldRow('Languages (replaces the current list)', f.languages, 'Names as in Ads Manager; the first stays the main one.'));
-        f.placements = selectOf('placements', [['', 'No change'], ['advantage_plus', PRESET_TEXT.advantage_plus], ['acl_default', PRESET_TEXT.acl_default]]);
-        dlg.appendChild(fieldRow('Placements preset', f.placements));
-      }
+                               'Campaigns with the budget on their ad sets are skipped.'));
+      var ages = el('div', undefined, 'acm-ages');
+      f.age_min = inputOf('age_min', 'numeric', 'min 13'); f.age_max = inputOf('age_max', 'numeric', 'max 65');
+      ages.appendChild(fieldRow('Age from', f.age_min)); ages.appendChild(fieldRow('Age to', f.age_max));
+      ages.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:.5rem';
+      dlg.appendChild(ages);
+      f.gender = selectOf('gender', [['', 'No change'], ['all', 'All'], ['men', 'Men'], ['women', 'Women']]);
+      dlg.appendChild(fieldRow('Gender', f.gender));
+      f.languages = inputOf('languages', '', 'e.g. Spanish, French');
+      dlg.appendChild(fieldRow('Languages (replaces the current list)', f.languages, 'Names as in Ads Manager; the first stays the main one.'));
+      f.placements = selectOf('placements', [['', 'No change'], ['advantage_plus', PRESET_TEXT.advantage_plus], ['acl_default', PRESET_TEXT.acl_default]]);
+      dlg.appendChild(fieldRow('Placements preset', f.placements));
       var err = el('p', '', 'acm-warn'); err.setAttribute('role', 'alert'); dlg.appendChild(err);
       var bar = el('div', undefined, 'acm-actions');
       var cancel = button('Cancel', 'cancel'), ok = button('Review', 'review');

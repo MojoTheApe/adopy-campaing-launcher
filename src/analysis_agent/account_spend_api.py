@@ -708,7 +708,10 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
     ТОЛЬКО на правку существующих объектов (статус/бюджет/ставка)."""
     from src.web import operational_auth, web_child
     if web_child.is_web_child() and (commands or photo):
-        raise operational_auth.Denied(403, "This provider operation is unavailable in Web mode.")
+        # A write needs a complete account; the client below rechecks the same grant before every call.
+        grant = operational_auth.current_grant()
+        if grant is None or grant.prepare_only:
+            raise operational_auth.Denied(403, "This account is not ready for changes.")
     entry = _as._entry_for(account)
     operational_auth.verify_entry(entry, account)
     if entry is None:
