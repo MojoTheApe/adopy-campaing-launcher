@@ -13,7 +13,7 @@ import hashlib
 import json
 from uuid import UUID
 
-from src.analysis_agent.account_names import account_key
+from src.analysis_agent import account_names
 from src.web import my_buyers, user_accounts, web_child
 
 
@@ -168,6 +168,82 @@ def _profile_id(value) -> str:
     return str(parsed) if parsed.int else ""
 
 
+def account_key(name) -> str:
+    """The key of one account name: the whole name, or the common key of two names an explicit rule makes equal."""
+    return account_names.account_key(name) if account_names.rule_split(name) else " ".join(_text(name).split()).casefold()
+
+
+def _number(name) -> str:
+    """The name up to its account number: "Elf191 SA" -> "elf191", "KLD B90 CO" -> "kld b90", "KLD Media" -> ""."""
+    words = account_key(name).split(" ")
+    end = next((i for i, word in enumerate(words, 1) if any(ch.isdigit() for ch in word)), 0)
+    return " ".join(words[:end])
+
+
+def same_label(one, other) -> bool:
+    """Two labels that may mean one account: the same name, or the same account number with another tail."""
+    return account_key(one) == account_key(other) or bool(_number(one)) and _number(one) == _number(other)
+
+
+def _binding(value) -> tuple[str, str]:
+    while isinstance(value, (tuple, list)) and value:
+        value = value[0]
+    if isinstance(value, Grant):
+        return _canonical(value.canonical_id), _profile_id(value.profile_id)
+    return (_canonical(value.get("ad_account_id")), _profile_id(value.get("profile_id"))) if isinstance(value, dict) else ("", "")
+
+
+class Names(dict):
+    """Accounts by account_key. A report may call "Elf191" by "Elf191 CO": such a label finds the account only while
+    everything ready under that number is one account. A name of the scope itself (`known`) never answers for another one."""
+
+    def __init__(self, items=(), known=()):
+        super().__init__(items)
+        self.known = set(known)
+
+    def _find(self, key):
+        if dict.__contains__(self, key):
+            return key
+        number = _number(key)
+        if key in self.known or not number:
+            return None
+        found = [k for k in self if _number(k) == number]
+        bindings = {_binding(self[k]) for k in found}
+        return found[0] if found and (len(found) == 1 or len(bindings) == 1 and all(next(iter(bindings)))) else None
+
+    def __contains__(self, key):
+        return self._find(key) is not None
+
+    def __missing__(self, key):
+        found = self._find(key)
+        if found is None:
+            raise KeyError(key)
+        return dict.__getitem__(self, found)
+
+    def get(self, key, default=None):
+        found = self._find(key)
+        return default if found is None else dict.__getitem__(self, found)
+
+
+def _named(rows: list[dict], label: str) -> list[dict]:
+    """Rows of the asked name; without them, those of the same account number (refused later if they are not one account)."""
+    if not label:
+        return []
+    return ([row for row in rows if account_key(row.get("account_name")) == account_key(label)]
+            or [row for row in rows if same_label(row.get("account_name"), label)])
+
+
+def in_local_map(grant: Grant, local: dict) -> bool:
+    """True if this workspace already has the account's own row; False if it may be added; a conflict is refused."""
+    if any(account_key(name) == account_key(grant.account) for name in local):
+        return True
+    # Another name of this very account may hold the same profile and ad account; nothing else may.
+    if any((_canonical(entry.ad_account_id) == grant.canonical_id or _profile_id(entry.profile_id) == grant.profile_id)
+           and not (same_label(name, grant.account) and projection_matches(grant, entry)) for name, entry in local.items()):
+        raise Denied(409, "An existing local account binding requires review.")
+    return False
+
+
 def _named_key() -> tuple[str, str]:
     email = web_child.web_user()
     key = user_accounts.load_key()
@@ -207,7 +283,7 @@ def change_assignment(body: dict) -> tuple[int, dict]:
 def project_account(assignment_ref: str) -> dict:
     """Stage one current scoped Hub binding into this workspace without overwriting conflicts."""
     from config.paths import get_ad_account_map_path
-    from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
 
     with user_accounts._lock:
         data = scope()
@@ -217,14 +293,9 @@ def project_account(assignment_ref: str) -> dict:
         row = candidates[0]
         grant = _grant(data, row)
         local = load_ad_account_map(get_ad_account_map_path())
-        existing = resolve_account_entry(local, grant.account)
-        if existing is not None:
+        if in_local_map(grant, local):
             _assert_projection(grant, grant.account)
             return {"ok": True, "changed": False}
-        # Never create a second local row for an existing canonical account or profile.
-        if any(_canonical(entry.ad_account_id) == grant.canonical_id or _profile_id(entry.profile_id) == grant.profile_id
-               for entry in local.values()):
-            raise Denied(409, "An existing local account binding requires review.")
         revalidate(grant, projection=False)
         result = user_accounts.merge_into_map([row], [], sync_hidden=[])
         _assert_projection(grant, grant.account)
@@ -301,8 +372,7 @@ def account(account: str, *, projection: bool = True, data: dict | None = None, 
         return None
     data = scope() if data is None else data
     label = _text(account)
-    matches = _pick(data, [row for row in _all_rows(data)
-                           if label and account_key(row.get("account_name")) == account_key(label)], prefer, label)
+    matches = _pick(data, _named(_all_rows(data), label), prefer, label)
     if len(matches) != 1:
         raise Denied(403, "This account is outside your current operational scope.")
     grant = _grant(data, matches[0])
@@ -348,13 +418,18 @@ def check_read(label: str) -> None:
         raise HTTPException(exc.status, str(exc)) from exc
 
 
-def allowed_labels() -> set[str] | None:
+def _keys(rows: list[dict]) -> set[str]:
+    return {account_key(row.get("account_name")) for row in rows}
+
+
+def allowed_labels() -> Names | None:
     from fastapi import HTTPException
 
     if not web_child.is_web_child():
         return None
     try:
-        return {account_key(row.get("account_name")) for row in _rows(scope()) if row.get("ready") is True}
+        rows = _rows(scope())
+        return Names({account_key(row.get("account_name")): row for row in rows if row.get("ready") is True}, _keys(rows))
     except Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 
@@ -367,8 +442,9 @@ def picker_grants() -> dict[str, Grant] | None:
         data = scope()
     except Denied:
         return {}
-    result = {}
-    for row in _rows(data):
+    rows = _rows(data)
+    result = Names(known=_keys(rows))
+    for row in rows:
         try:
             grant = _grant(data, row)
         except Denied:
@@ -386,11 +462,11 @@ def visible_grants() -> dict[str, Grant] | None:
     except Denied:
         return {}
     actor = data["actor"]
-    return {account_key(row.get("account_name")): Grant(
+    return Names({account_key(row.get("account_name")): Grant(
         actor["email"], actor["role"], _text(row.get("account_name")), _text(row.get("user_email")),
         _text(row.get("assignment_ref")), _canonical(row.get("ad_account_id")), _profile_id(row.get("profile_id")),
         _text(row.get("folder_id")), _instance(row.get("multilogin_instance")), prepare_only=row.get("ready") is not True)
-        for row in _rows(data) if account_key(row.get("account_name"))}
+        for row in _rows(data) if account_key(row.get("account_name"))})
 
 
 def projection_matches(grant: Grant, entry) -> bool:
@@ -442,7 +518,7 @@ def revalidate(grant: Grant | None, *, label: str | None = None, projection: boo
         from src.web import builder_access
         current = builder_access.account(label or grant.account, projection=projection)
     elif grant.prepare_only:
-        if label is not None and account_key(label) != account_key(grant.account):
+        if label is not None and not same_label(label, grant.account):
             raise Denied(403, "The account differs from the profile being prepared.")
         current = profile(grant.profile_id, grant.folder_id, grant.instance, prefer=grant.assignment)
     else:
@@ -508,7 +584,7 @@ async def require_visible(*labels: str) -> None:
         rows = _rows(await asyncio.to_thread(scope))
     except Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
-    known = {account_key(row.get("account_name")) for row in rows}
+    known = Names({account_key(row.get("account_name")): row for row in rows})
     if any(not _text(label) or account_key(label) not in known for label in labels):
         raise HTTPException(403, "This account is outside your current operational scope.")
 

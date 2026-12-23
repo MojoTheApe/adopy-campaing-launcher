@@ -150,14 +150,17 @@ test("one account under two names of one person, one for each country, works und
   const { env, call, bind, scope } = await setup();
   const add = async (who, name) => (await call(who, "POST", "/v1/my-accounts/add", { share: true, rows: [{ account_name: name, country: name.slice(-2) }] })).body.results[0].status;
   assert.equal(await add(ME, "Elf191 SA"), "added");
-  assert.equal(await add(ME, "Elf191 PE"), "already_mine");      // nothing to copy yet: a second row would block the first
-  assert.equal((await scope(ME)).length, 1);
   await bind(ME, "Elf191 SA", { profile_id: P1, folder_id: "f", multilogin_instance: "A", ad_account_id: "7" });
   assert.equal(await add(ME, "Elf191 PE"), "added");
+  // The name alone copies nothing and blocks nothing; the same profile makes it the same account.
+  assert.deepEqual((await scope(ME)).map((r) => [r.account_name, r.profile_id, r.ready]), [["Elf191 PE", null, false], ["Elf191 SA", P1, true]]);
+  assert.equal((await bind(ME, "Elf191 PE", { profile_id: P1 })).body.row.ad_account_id, "act_7");
   const view = async (who) => (await scope(who)).map((r) => [r.account_name, r.country, r.profile_id, r.ready]).sort();
   assert.deepEqual(await view(ME), [["Elf191 PE", "PE", P1, true], ["Elf191 SA", "SA", P1, true]]);
   // A colleague shares it, and a new profile reaches every row.
   assert.equal(await add(OTHER, "Elf191"), "added");
+  assert.equal((await scope(OTHER))[0].profile_id, null);
+  assert.equal((await bind(OTHER, "Elf191", { profile_id: P1 })).status, 200);
   assert.deepEqual((await view(OTHER)).map((r) => r[3]), [true]);
   // Changing one name alone would silently move the other one: refused, for the person and for an admin.
   const before = [await scope(ME), await scope(OTHER)];
@@ -186,13 +189,40 @@ test("one account under two names of one person, one for each country, works und
   // Two new names of one account that contradict each other.
   assert.equal((await assign([{ account_name: "Doc7 SA", profile_id: P1, ad_account_id: "8" }, { account_name: "Doc7 PE", profile_id: P1, ad_account_id: "9" }])).status, 409);
   // Self-add never takes values of an existing name that it does not write.
-  const both = await call(ME, "POST", "/v1/my-accounts/add", { share: true, rows: [{ account_name: "Elf191 SA", profile_id: P1 }, { account_name: "Elf191 MX" }] });
+  const both = await call(ME, "POST", "/v1/my-accounts/add", { share: true, rows: [{ account_name: "Elf191 SA", profile_id: P1 }, { account_name: "Elf191 MX", ad_account_id: "7" }] });
   assert.deepEqual(both.body.results.map((r) => r.status), ["already_mine", "added"]);
   assert.deepEqual((await view(ME)).map((r) => [r[2], r[3]]), [[P2, true], [P2, true], [P2, true]]);
-  // Another profile under the second name is refused and changes nothing.
-  const res = await call(ADMIN, "POST", "/api/assignments", { user_email: ME, share: true, rows: [{ account_name: "Elf191 CO", profile_id: P1 }] });
+  // The same ad account with another profile contradicts the first name and changes nothing.
+  const res = await call(ADMIN, "POST", "/api/assignments", { user_email: ME, share: true, rows: [{ account_name: "Elf191 CO", profile_id: P1, ad_account_id: "7" }] });
   assert.equal(res.status, 409);
   assert.equal((await view(ME)).length, 3);
+  // Another account number under the same first word is an account of its own.
+  assert.equal((await assign([{ account_name: "Elf191 CO", profile_id: P1, ad_account_id: "88", folder_id: "f" }])).status, 200);
+  assert.deepEqual((await view(ME)).map((r) => r[3]), [true, true, true, true]);
+});
+
+test("accounts that share only the first word are different accounts", async () => {
+  const { call, bind, scope } = await setup();
+  const add = async (who, row) => (await call(who, "POST", "/v1/my-accounts/add", { share: true, rows: [row] })).body.results[0];
+  await add(OTHER, { account_name: "KLD B90" });
+  await bind(OTHER, "KLD B90", { profile_id: P1, folder_id: "f", multilogin_instance: "A", ad_account_id: "9090" });
+  const [theirs] = await scope(OTHER);
+  assert.deepEqual(await add(ME, { account_name: "KLD B93" }), { account_name: "KLD B93", status: "added" });
+  assert.deepEqual((await scope(ME)).map((r) => [r.account_name, r.profile_id, r.ad_account_id, r.ready]), [["KLD B93", null, null, false]]);
+  // The colleague's profile or ad account cannot be taken under this name, neither by binding nor by adding or assigning.
+  const taken = await bind(ME, "KLD B93", { profile_id: P1 });
+  assert.deepEqual([taken.status, taken.body.code, taken.body.account_name], [409, "profile_taken", "KLD B90"]);
+  assert.equal((await bind(ME, "KLD B93", { ad_account_id: "9090" })).body.code, "ad_account_taken");
+  for (const extra of [{ profile_id: P1 }, { ad_account_id: "9090" }, { profile_id: P1, ad_account_id: "9090" }]) {
+    assert.equal((await add(ME, { account_name: "KLD Media", ...extra })).status, "taken");
+    assert.equal((await call(ADMIN, "POST", "/api/assignments", { user_email: ME, share: true, rows: [{ account_name: "KLD B93", ...extra }] })).status, 409);
+  }
+  // Both work side by side, also for one person, and the same full name is still shared.
+  assert.equal((await bind(ME, "KLD B93", { profile_id: P2, folder_id: "f", ad_account_id: "9393" })).status, 200);
+  assert.deepEqual(await scope(OTHER), [theirs]);
+  assert.equal((await scope(ME))[0].ready, true);
+  assert.equal((await add(ME, { account_name: "kld  b90" })).shared, true);
+  assert.deepEqual((await scope(ME)).map((r) => [r.ad_account_id, r.ready]).sort(), [["act_9090", true], ["act_9393", true]]);
 });
 
 test("sharing on assign never writes a row that contradicts the holder", async () => {
@@ -256,7 +286,7 @@ test("an assignment reference survives other people's accounts but not a change 
   assert.notEqual((await scope(ME))[0].assignment_ref, restored.assignment_ref);
 });
 
-test("adding a new name cannot take or break an account somebody else works with", async () => {
+test("in Web adding a new name cannot take or break an account somebody else works with", async () => {
   const { env, call, bind, scope } = await setup();
   await call(OTHER, "POST", "/v1/my-accounts/add", { rows: [{ account_name: "KLD_BFL_B98", country: "BR" }] });
   await bind(OTHER, "KLD_BFL_B98", { profile_id: P1, folder_id: "f1", multilogin_instance: "A", ad_account_id: "7" });
@@ -265,10 +295,9 @@ test("adding a new name cannot take or break an account somebody else works with
   for (const row of [
     { account_name: "Mine1", profile_id: P1.replaceAll("-", "").toUpperCase(), folder_id: "f1" },
     { account_name: "Mine2", ad_account_id: "act_007" },
-    { account_name: "FacebookMKTOBFLB98" },
-    { account_name: "KLD_BFL_B98 copy" },
+    { account_name: "FacebookMKTOBFLB98", ad_account_id: "8" },
   ]) {
-    const { body } = await call(ME, "POST", "/v1/my-accounts/add", { rows: [{ country: "BR", ...row }] });
+    const { body } = await call(ME, "POST", "/v1/my-accounts/add", { share: true, rows: [{ country: "BR", ...row }] });
     assert.deepEqual(body.results.map((r) => [r.status, r.by_name]), [["taken", OTHER]], row.account_name);
   }
   assert.deepEqual(await scope(OTHER), [ready]);
@@ -283,16 +312,17 @@ test("a contradicting duplicate that is already stored is refused even when noth
   assert.deepEqual((await bind(ME, "A1", { profile_id: P1 })).body.code, "profile_taken");
 });
 
-test("a profile taken between the check and the write is not added twice", async () => {
+test("a profile taken between the check and the write is not added twice in Web", async () => {
   const { env, call } = await setup();
   const batch = env.DB.batch.bind(env.DB);
   env.DB.batch = async (statements) => {
+    if (!statements.some((s) => /INSERT INTO account_assignments/.test(s.sql))) return batch(statements);
     env.DB.batch = batch;
     await env.DB.prepare("INSERT INTO account_assignments (user_email, account_name, profile_id, assigned_at) VALUES (?, 'Fast', ?, 'x')").bind(OTHER, P1).run();
     return batch(statements);
   };
-  const { body } = await call(ME, "POST", "/v1/my-accounts/add", { rows: [{ account_name: "Slow", profile_id: P1 }, { account_name: "Free" }] });
-  assert.deepEqual(body.results.map((r) => r.status), ["taken", "added"]);
+  const { body } = await call(ME, "POST", "/v1/my-accounts/add", { share: true, rows: [{ account_name: "Slow", profile_id: P1 }, { account_name: "Free" }] });
+  assert.deepEqual(body.results.map((r) => r.status), ["retry", "retry"]);
 });
 
 test("a team lead works with the people of the My buyers list, as in the application", async () => {

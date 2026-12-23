@@ -32,20 +32,33 @@ export function canonicalId(value) {
   return /^[0-9]{1,30}$/.test(id) && /[1-9]/.test(id) ? id.replace(/^0+(?=\d)/, "") : null;
 }
 
-// ACL-3498: one account may be with several people. Their rows describe the same account when the profile and the ad
-// account do not contradict each other and either the name (by the naming rules) or the profile is the same. An empty
-// value contradicts nothing. One person may keep the account under two names, one for each country ("Elf191 SA",
-// "Elf191 PE"): these are the same account only with the same profile and the same ad account, both filled in.
-export const bindingKeys = (row) => [row.account_name && `name:${nameKey(row.account_name)}`,
+// ACL-3498: one account may be with several people. Which rows are that one account:
+// - the same full name, or two names an explicit rule of account_name_rules.json makes equal;
+// - "Elf191 SA" and "Elf191 PE": the same name up to the account number with another tail, only when the profile or the ad account
+//   is the same as well. "KLD B90" and "KLD B93" are two accounts, "KLD Media" has no number at all.
+// Bindings that contradict each other are never one account. An empty value of a colleague's row contradicts nothing;
+// two rows of one person are one account only when both bindings are complete and equal.
+const words = (name) => norm(name).split(/\s+/);
+export function accountKey(name) {
+  const key = nameKey(name);
+  return key.startsWith("rule:") ? key : words(name).join(" ");
+}
+const numbered = (name) => words(name).slice(0, words(name).findIndex((word) => /[0-9]/.test(word)) + 1).join(" ");
+const sibling = (a, b) => Boolean(numbered(a)) && numbered(a) === numbered(b);
+export const relatedNames = (a, b) => accountKey(a) === accountKey(b) || sibling(a, b);
+export function linked(a, b) {
+  const equal = (x, y) => Boolean(x && x === y);
+  return accountKey(a.account_name) === accountKey(b.account_name) || (sibling(a.account_name, b.account_name)
+    && (equal(profileId(a.profile_id), profileId(b.profile_id)) || equal(canonicalId(a.ad_account_id), canonicalId(b.ad_account_id))));
+}
+export const bindingKeys = (row) => [row.account_name && `name:${accountKey(row.account_name)}`,
   canonicalId(row.ad_account_id) && `id:${canonicalId(row.ad_account_id)}`,
   profileId(row.profile_id) && `profile:${profileId(row.profile_id)}`].filter(Boolean);
 export function sameAccount(a, b) {
-  const agree = (x, y) => !x || !y || x === y;
-  const [pa, pb] = [profileId(a.profile_id), profileId(b.profile_id)];
-  if (a.user_email === b.user_email) return Boolean(pa && pa === pb && canonicalId(a.ad_account_id)
-    && canonicalId(a.ad_account_id) === canonicalId(b.ad_account_id) && nameKey(a.account_name) === nameKey(b.account_name));
-  if (!agree(pa, pb) || !agree(canonicalId(a.ad_account_id), canonicalId(b.ad_account_id))) return false;
-  return nameKey(a.account_name) === nameKey(b.account_name) || Boolean(pa && pa === pb);
+  const own = a.user_email === b.user_email;
+  const agree = (x, y) => (own ? Boolean(x && x === y) : !x || !y || x === y);
+  return agree(profileId(a.profile_id), profileId(b.profile_id))
+    && agree(canonicalId(a.ad_account_id), canonicalId(b.ad_account_id)) && linked(a, b);
 }
 
 // ACL-3498: a team lead sees the people of the "My buyers" list, exactly as the application does, and the team.

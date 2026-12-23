@@ -6,21 +6,14 @@
 import { json } from "./respond.js";
 import { userFromRequest, validRows } from "./users.js";
 import { logSelfAdd } from "./assignment_log.js";
-import { bindingKeys, canonicalId, nameKey, profileId, sameAccount } from "./operational_scope.js";
+import { bindingKeys, linked, sameAccount } from "./operational_scope.js";
 
 export const SELF_ADD_MAX_ROWS = 500;
 
 // Вставка с условием в самом SQL: если между проверкой и записью аккаунт успел взять другой юзер,
 // строка не пишется (changes = 0). Своя снятая строка возвращается; своя активная не перезаписывается.
-// Профиль и кабинет сравниваются без разницы в написании: UUID с дефисами или без, act_ и ведущие нули.
-export const FREE_FOR = "NOT EXISTS (SELECT 1 FROM account_assignments WHERE removed_at IS NULL AND user_email <> ? "
-  + "AND (account_name = ? COLLATE NOCASE OR (? <> '' AND replace(lower(trim(profile_id)), '-', '') = ?) "
-  + "OR (? <> '' AND ltrim(replace(lower(trim(ad_account_id)), 'act_', ''), '0') = ?)))";
-export function freeForValues(email, row) {
-  const profile = (profileId(row.profile_id) || "").replaceAll("-", "");
-  const act = canonicalId(row.ad_account_id) || "";
-  return [email, row.account_name, profile, profile, act, act];
-}
+export const FREE_FOR = "NOT EXISTS (SELECT 1 FROM account_assignments WHERE account_name = ? COLLATE NOCASE "
+  + "AND user_email <> ? AND removed_at IS NULL)";
 export function selfAddStatements(env, email, rows, nowIso, share = false) {
   const free = share ? "1 = 1" : FREE_FOR;
   return rows.map((r) => env.DB.prepare(
@@ -35,15 +28,11 @@ export function selfAddStatements(env, email, rows, nowIso, share = false) {
     + "assigned_at = excluded.assigned_at, removed_at = NULL "
     + "WHERE account_assignments.removed_at IS NOT NULL",
   ).bind(email, r.account_name, r.ad_account_id, r.page_id, r.page_name, r.country, r.multilogin_instance,
-    r.folder_id, r.profile_id, email, nowIso, ...(share ? [] : freeForValues(email, r))));
+    r.folder_id, r.profile_id, email, nowIso, ...(share ? [] : [r.account_name, email])));
 }
 
 // Ключ сравнения имён: без учёта регистра, в том числе для кириллицы (NOCASE в SQLite сворачивает только ASCII).
 const keyOf = (name) => name.toLowerCase();
-
-// ACL-3498: the same account under another spelling, or a profile / ad account somebody else already works with.
-// Adding it would make both rows ambiguous and stop the other person's work, so it is "taken" as well.
-const collisionKeys = bindingKeys;
 
 // ACL-3498: Web asks with {share: true}: an account somebody else has is added as well, with the binding it already
 // has there, so both people work with the same profile. Desktop does not ask and keeps the "taken" answer: two
@@ -73,17 +62,18 @@ export async function shareRows(env, email, rows, overwrite = false) {
     own.delete(lower(row));
     const against = [...own.values(), ...others];
     const clash = (merged) => against.find((o) => meets(merged, o) && !sameAccount({ ...merged, user_email: email }, o));
-    const twin = (list) => [...list].find((o) => lower(o) !== lower(row) && nameKey(o.account_name) === nameKey(row.account_name));
+    const twin = (list) => [...list].find((o) => lower(o) !== lower(row) && linked(row, o));
     const mine = twin(own.values());
     if (mine) {
       // A second name of an account the person already has: the same binding, or nothing is written.
       const merged = filled(row, mine);
       return { row: merged, own: true, conflict: sameAccount({ ...merged, user_email: email }, mine) ? clash(merged) : mine };
     }
-    const before = twin(stored.values());        // the other name comes later in this request
-    if (before) row = filled(row, stored.get(lower(row)) || before);
-    const other = others.find((o) => nameKey(o.account_name) === nameKey(row.account_name) && sameAccount({ ...row, user_email: email }, o));
-    if (!other) return { row, conflict: against.find((o) => meets(row, o)) };
+    // The person's own stored row, or its other name that comes later in this request: an empty value erases nothing.
+    const before = stored.get(lower(row)) || twin(stored.values());
+    if (before) row = filled(row, before);
+    const other = others.find((o) => sameAccount({ ...row, user_email: email }, o));
+    if (!other) return { row, conflict: clash(row) };
     const from = Object.fromEntries(BINDING.map((field) => [field, other[field] || row[field]]));
     const merged = { ...row, ...from, country: row.country || other.country };
     return { row: merged, shared: other.holder || null, isShared: true, conflict: clash(merged) };
@@ -100,17 +90,14 @@ export async function shareRows(env, email, rows, overwrite = false) {
 // Кто держит аккаунты сейчас: Map ключ → { mine } или { other_name }. Один запрос на весь вызов.
 // Если аккаунт активен и у другого юзера, и у самого юзера (админ мог назначить двоим) — это taken.
 // Почта другого юзера наружу не уходит.
-// `used` — ключи строк других юзеров (имя по правилам, профиль, кабинет) с именем держателя.
 async function holdersOf(env, email, names) {
   const wanted = new Set(names.map(keyOf));
   const { results } = await env.DB.prepare(
-    "SELECT a.account_name, a.user_email, a.profile_id, a.ad_account_id, u.name FROM account_assignments a "
+    "SELECT a.account_name, a.user_email, u.name FROM account_assignments a "
     + "LEFT JOIN users u ON u.email = a.user_email WHERE a.removed_at IS NULL ORDER BY a.assigned_at").all();
   const out = new Map();
-  out.used = new Map();
   out.own = new Set();
   for (const r of results) {
-    if (r.user_email !== email) for (const key of collisionKeys(r)) if (!out.used.has(key)) out.used.set(key, r.name || null);
     const k = keyOf(String(r.account_name));
     if (!wanted.has(k)) continue;
     const prev = out.get(k);
@@ -153,7 +140,6 @@ export async function handleSelfAdd(request, env) {
   const toWrite = [];
   for (const [i, r] of rows.entries()) {
     const holder = holders.get(keyOf(r.account_name));
-    const clash = holder ? null : collisionKeys(r).find((key) => holders.used.has(key));
     if (share && !holders.own.has(keyOf(r.account_name))) {
       // A different account behind the same name, profile or ad account would break both: that stays refused.
       const { row, isShared, shared, conflict } = sharing.list[i];
@@ -162,7 +148,6 @@ export async function handleSelfAdd(request, env) {
       toWrite.push({ row, at: results.length - 1, ...(isShared ? { with: shared } : {}) });
     } else if (share) results.push(verdict(r.account_name, { mine: true }));
     else if (holder) results.push(verdict(r.account_name, holder));
-    else if (clash) results.push(verdict(r.account_name, { other_name: holders.used.get(clash) }));
     else { results.push(null); toWrite.push({ row: r, at: results.length - 1 }); }
   }
   if (toWrite.length) {
@@ -172,7 +157,7 @@ export async function handleSelfAdd(request, env) {
       const nowIso = new Date().toISOString();
       const writes = selfAddStatements(env, user.email, toWrite.map((w) => w.row), nowIso, share);
       const statements = toWrite.flatMap((w, i) => [logSelfAdd(env, nowIso, user.email, w.row.account_name,
-        share ? { sql: "1 = 1", values: [] } : { sql: FREE_FOR, values: freeForValues(user.email, w.row) }),
+        share ? { sql: "1 = 1", values: [] } : { sql: FREE_FOR, values: [w.row.account_name, user.email] }),
         writes[i]]);
       const out = await env.DB.batch(share ? [sharing.guard, ...statements] : statements);
       res = (share ? out.slice(1) : out).filter((_, i) => i % 2 === 1);
@@ -201,8 +186,7 @@ export async function handleSelfAdd(request, env) {
         console.error(`self-add: cannot re-read ${lost.length} lost rows: ${err?.message || err}`);
       }
       for (const { row, at } of lost) {
-        const clash = now.used && collisionKeys(row).find((key) => now.used.has(key));
-        const holder = now.get(keyOf(row.account_name)) || (clash && { other_name: now.used.get(clash) });
+        const holder = now.get(keyOf(row.account_name));
         results[at] = holder ? verdict(row.account_name, holder) : { account_name: row.account_name, status: "retry" };
       }
     }

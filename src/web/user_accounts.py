@@ -355,6 +355,8 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
         own = by_name.get(_name_key(name))
         if own is not None:
             return own, False
+        if _web_child() and not _rule_split(name):
+            return None, False      # ACL-3498: in Web "Elf191 PE" may be another account than "Elf191": a row of its own
         alias = map_name_for(row_names, name)
         return (by_name.get(_name_key(alias)), True) if alias else (None, False)
 

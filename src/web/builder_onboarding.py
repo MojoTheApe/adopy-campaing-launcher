@@ -54,7 +54,7 @@ def onboard(body, codes, search, extract):
     if not confirm:
         matches = [r for r in builder_access.options()
                    if (r["name"].casefold() == query.casefold() if " " in query
-                       else auth.account_key(r["name"]) == auth.account_key(query)
+                       else auth.same_label(r["name"], query)
                        or query.isdigit() and r["name"].split()[0].endswith(query))]
         if len(matches) > 1:
             raise auth.Denied(409, "Several accounts match. Enter the complete account key.")

@@ -148,7 +148,7 @@ def slots():
                 key = auth.account_key(row.get("account_name"))
                 if key not in best or row.get("user_email") == me:
                     best[key] = row
-    return {key: slot(row, available=available) for key, row in best.items()}
+    return auth.Names({key: slot(row, available=available) for key, row in best.items()})
 
 
 def perform(body):

@@ -24,7 +24,9 @@ _REFUSED = {
 def _own_row(name: str) -> dict | None:
     wanted = auth.account_key(name)
     data = auth.scope()
-    rows = auth._pick(data, [r for r in auth._all_rows(data) if auth.account_key(r.get("account_name")) == wanted], name=name)
+    # Another tail ("Elf191 PE" beside "Elf191 SA") is a row of its own; the Hub tells whether it is the same account.
+    rows = [r for r in auth._all_rows(data) if auth.account_key(r.get("account_name")) == wanted]
+    rows = auth._pick(data, rows, name=name)
     if len(rows) > 1:
         raise auth.Denied(409, _REFUSED["several"])
     return rows[0] if rows else None

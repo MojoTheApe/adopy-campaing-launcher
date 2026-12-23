@@ -421,11 +421,23 @@ def test_a_second_name_never_changes_the_account_it_belongs_to(hub):
     answer = patch(account_name=ACCOUNT, ad_account_id="5550001112")
     assert answer.status_code == 409 and "Other SA" in answer.text and "two names" in answer.text
     hub.refuse, hub.calls[:] = None, []
-    second = f"{ACCOUNT.split()[0]} zz"
-    for change in ({"profile_id": fake_profile("another")}, {"ad_account_id": "5550001112"}):
-        answer = patch(account_name=second, **change)
-        assert answer.status_code == 409 and ACCOUNT in answer.text, change
-    assert hub.calls == []
+    first, second = dict(hub.scope["accounts"][0]), f"{ACCOUNT.split()[0]} zz"
+    assert patch(account_name=second, profile_id=fake_profile("another")).status_code == 200
+    assert [c["account_name"] for c in hub.calls if isinstance(c, dict)] == [second]
+    assert hub.scope["accounts"][0] == first
+
+
+def test_names_that_share_only_the_first_word_are_different_accounts(scoped):
+    row = scoped["accounts"][0]
+    scoped["accounts"][:] = [row | {"account_name": "KLD B90"}]
+    assert auth.account("kld b90", projection=False).account == "KLD B90"
+    for other in ("KLD B93", "KLD Media", "KLD"):
+        with pytest.raises(auth.Denied):
+            auth.account(other, projection=False)
+        assert auth.account_key(other) not in auth.allowed_labels() and web_bindings._own_row(other) is None
+    assert auth.account_key("FacebookMKTOBFLB98") == auth.account_key("KLD_BFL_B98 CL")
+    assert auth.account("KLD B90 CO", projection=False).account == "KLD B90"        # a report's own tail
+    assert auth.same_label("Elf191 SA", "elf191") and not auth.same_label("KLD B90", "KLD B93")
 
 
 def test_a_new_name_is_claimed_without_its_profile(hub, monkeypatch):
@@ -521,11 +533,51 @@ def test_only_web_asks_the_hub_to_share(scoped, monkeypatch):
     assert [r.get("share") for r in sent] == [True, None]
 
 
+def test_a_choice_saved_under_the_first_word_still_finds_its_account(monkeypatch):
+    from src.web import builder_access
+
+    grant = auth.Grant("me@example.com", "buyer", "KLD B90", "me@example.com", "9" * 64, "9090", PROFILE, "f", "A")
+    monkeypatch.setattr(builder_access, "_saved", lambda: {"kld": ["9" * 64, "Peru"]})
+    monkeypatch.setattr(builder_access, "_catalog", lambda: auth.Names({"kld b90": (grant, {})}, {"kld b90"}))
+    monkeypatch.setattr(auth, "_assert_projection", lambda *a: None)
+    assert list(builder_access.selected("KLD B90")) == ["kld b90"] == list(builder_access.selected())
+
+
+def test_another_tail_gets_its_own_local_row_only_in_web(scoped, tmp_path):
+    from tests.profile_lease_fakes import fake_profile
+
+    for web, names in ((True, ["Elf191", "Elf191 PE"]), (False, ["Elf191"])):
+        path = tmp_path / f"map{web}.csv"
+        path.write_text(f"account_name,ad_account_id,profile_id\nElf191,act_7,{PROFILE}\n", encoding="utf-8")
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(auth.user_accounts, "_web_child", lambda web=web: web)
+            auth.user_accounts.merge_into_map([{"account_name": "Elf191 PE", "ad_account_id": "act_8",
+                                                "profile_id": fake_profile("other")}], [], map_path=path)
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        assert [line.split(",")[0] for line in lines[1:]] == names and "act_7" in lines[1]
+
+
 def test_two_names_of_one_account_answer_for_the_name_that_was_asked(scoped):
-    row = scoped["accounts"][0]
-    first, second = row["account_name"], row["account_name"] + " PE"
+    from src.web import builder_access
+    from tests.profile_lease_fakes import fake_profile
+
+    first, second = "Elf191 SA", "Elf191 PE"
+    row = scoped["accounts"][0] = scoped["accounts"][0] | {"account_name": first}
     scoped["accounts"].insert(0, row | {"account_name": second, "assignment_ref": "9" * 64})
     assert auth.account(first, projection=False).account == first
     assert auth.account(second, projection=False).account == second
     assert web_bindings._own_row(second)["account_name"] == second
-    assert auth.allowed_labels() == {auth.account_key(first)}
+    assert set(auth.allowed_labels()) == {"elf191 sa", "elf191 pe"} == set(auth.picker_grants())
+    assert auth.account("Elf191 CO", projection=False).profile_id == row["profile_id"]        # a report's own tail
+    # The same number, another account: each name answers for itself, an unknown tail for neither.
+    scoped["accounts"][0] |= {"ad_account_id": "act_88", "canonical_id": "88", "profile_id": fake_profile("other")}
+    for grants in (auth.picker_grants(), auth.visible_grants(), builder_access._catalog()):
+        pick = lambda name: (lambda g: g[0] if isinstance(g, tuple) else g)(grants[auth.account_key(name)])  # noqa: E731
+        assert (pick(first).canonical_id, pick(second).canonical_id) == (row["canonical_id"], "88")
+        assert auth.account_key("Elf191 CO") not in grants
+    with pytest.raises(auth.Denied):
+        auth.account("Elf191 CO", projection=False)
+    # A name that is not ready never answers with the other account.
+    scoped["accounts"][0] |= {"ready": False, "ad_account_id": None, "canonical_id": None}
+    for grants in (auth.allowed_labels(), auth.picker_grants(), builder_access._catalog()):
+        assert auth.account_key(first) in grants and auth.account_key(second) not in grants

@@ -4,7 +4,7 @@
 // or an ad account of a DIFFERENT account is refused.
 import { json } from "./respond.js";
 import { userFromRequest, ROW_FIELDS } from "./users.js";
-import { operationalScope, canonicalId, nameKey, profileId, sameAccount } from "./operational_scope.js";
+import { operationalScope, canonicalId, linked, relatedNames, profileId, sameAccount } from "./operational_scope.js";
 import { bindingOf } from "./operational_state.js";
 
 const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
@@ -61,11 +61,11 @@ export async function handleBinding(request, env) {
   // A profile works for one account. Under another name it is most likely a wrong pick, and it would hand over a
   // colleague's running ads: the person adds the account under its own name instead.
   const elsewhere = profileId(next.profile_id) && profileId(next.profile_id) !== profileId(row.profile_id)
-    && others.find((other) => profileId(other.profile_id) === profileId(next.profile_id) && nameKey(other.account_name) !== nameKey(row.account_name));
+    && others.find((other) => profileId(other.profile_id) === profileId(next.profile_id) && !relatedNames(other.account_name, row.account_name));
   if (elsewhere) return reply({ error: "profile in use", code: "profile_taken", account_name: elsewhere.account_name }, 409);
-  // The same account at somebody else: take the rest of its binding from there.
-  const known = others.find((other) => sameAccount({ ...row, ...next }, other) && profileId(other.profile_id) === profileId(next.profile_id)
-    && profileId(next.profile_id) && canonicalId(other.ad_account_id));
+  // The same account at somebody else, or under another name of this person: take the rest of its binding from there.
+  const known = others.find((other) => linked({ ...row, ...next }, other) && profileId(other.profile_id) === profileId(next.profile_id)
+    && profileId(next.profile_id) && canonicalId(other.ad_account_id) && [null, canonicalId(other.ad_account_id)].includes(canonicalId(next.ad_account_id)));
   if (known) for (const field of BINDING_FIELDS) next[field] ||= known[field] ?? null;
   const shared = others.filter((other) => sameAccount(row, other) || sameAccount({ ...row, ...next }, other));
   const foreign = others.filter((other) => !shared.includes(other));

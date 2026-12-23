@@ -32,8 +32,9 @@ def _catalog():
     if not enabled():
         raise auth.Denied(403, "The Web account list is unavailable.")
     data = auth.scope()
-    return {auth.account_key(grant.account): (grant, row) for row in auth._rows(data) if row.get("ready") is True
-            for grant in [auth._grant(data, row)]}
+    rows = auth._rows(data)
+    return auth.Names({auth.account_key(grant.account): (grant, row) for row in rows if row.get("ready") is True
+                       for grant in [auth._grant(data, row)]}, auth._keys(rows))
 
 
 def _path():
@@ -71,7 +72,7 @@ def country_name(country):
 
 def select(ref, country):
     from config.paths import _atomic_write, get_ad_account_map_path
-    from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
     country = country_name(country)
     with user_accounts._lock:
         matches = [(g, r) for g, r in _catalog().values() if g.assignment == ref]
@@ -79,10 +80,7 @@ def select(ref, country):
             raise auth.Denied(403, "Assignment changed. Refresh Builder.")
         grant, row = matches[0]
         local = load_ad_account_map(get_ad_account_map_path())
-        if resolve_account_entry(local, grant.account) is None:
-            if any(auth._canonical(e.ad_account_id) == grant.canonical_id
-                   or auth._profile_id(e.profile_id) == grant.profile_id for e in local.values()):
-                raise auth.Denied(409, "A local account needs reconciliation.")
+        if not auth.in_local_map(grant, local):
             user_accounts.merge_into_map([row], [], sync_hidden=[])
         auth._assert_projection(grant, grant.account)
         saved = _saved()
@@ -96,11 +94,14 @@ def select(ref, country):
 
 def selected(label=None):
     saved = _saved()
-    if not saved or (label is not None and auth.account_key(label) not in saved):
+    if not saved or (label is not None and auth.account_names.account_key(label) not in saved
+                     and not any(auth.same_label(label, name) for name in saved)):
         return {}
-    result = {}
-    for name, (grant, row) in _catalog().items():
-        entry = saved.get(name)
+    catalog = _catalog()
+    result = auth.Names(known=getattr(catalog, "known", catalog))
+    for name, (grant, row) in catalog.items():
+        # Earlier choices are saved under the first word of the name; the assignment below tells whose they are.
+        entry = saved.get(name) or saved.get(auth.account_names.account_key(grant.account))
         if (isinstance(entry, list) and len(entry) == 2 and entry[0] == grant.assignment
                 and isinstance(entry[1], str) and entry[1]):
             try:
@@ -170,12 +171,12 @@ def revalidate_copy(grants):
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map
 
     delegated = selected() if enabled() and any(g.builder_only for g in grants.values()) else {}
-    ordinary = {}
+    ordinary = auth.Names()
     if any(not grant.builder_only for grant in grants.values()):
         data = auth.scope()
         for row in auth._rows(data):
             key = auth.account_key(row.get("account_name"))
-            ordinary.setdefault(key, []).append(row)
+            dict.setdefault(ordinary, key, []).append(row)
 
     entries = load_ad_account_map(get_ad_account_map_path())
     for label, expected in grants.items():
