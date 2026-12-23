@@ -22,11 +22,17 @@
   }
   function setNote(text) { status.textContent = text; }
   function value(n) { return typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', {maximumFractionDigits:2}) : '—'; }
-  function analytics(metrics, known) {
-    if (!metrics || known === 0) return 'Analytics unavailable';
+  function analytics(metrics) {
+    if (!metrics) return 'Analytics unavailable';
     const spend = (metrics.spend || []).map(row => row.currency + ' ' + value(row.value));
     if (metrics.unknown_spend) spend.push('unknown currency');
     return 'Spend ' + (spend.join(' + ') || '—') + ' · Leads ' + value(metrics.leads) + ' · FTD ' + value(metrics.ftd);
+  }
+  function summaryAnalytics(s) {
+    if (!s.known_metrics || s.analytics_coverage === 'unavailable') return 'Analytics unavailable';
+    const partial = s.analytics_coverage === 'partial' || s.known_metrics < s.accounts;
+    const label = partial ? 'Partial analytics (' + s.known_metrics + ' of ' + s.accounts + ' accounts) · ' : '';
+    return label + analytics(s.metrics);
   }
   function summaryText(s) {
     const states = Object.entries(s.statuses || {}).filter(([, n]) => n > 0).map(([k,n]) => (labels[k] || 'Unknown') + ' ' + n);
@@ -83,6 +89,7 @@
     return 'Local status uncertain. Do not reopen. Ask your administrator to verify ownership.';
   }
   function updateActionButtons(key) {
+    renderBuilderSlots();
     const current = currentRow(key);
     root.querySelectorAll('[data-opf-account]').forEach(item => {
       if (item.dataset.opfAccount !== key) return;
@@ -142,23 +149,7 @@
         : 'The operation could not be confirmed. Refresh before trying again.');
     } finally { clearTimeout(timeout); pending.delete(row.key); updateActionButtons(row.key); }
   }
-  function account(row) {
-    const item = el('div','opf-account');
-    item.dataset.opfAccount = row.key;
-    item.setAttribute('aria-current', String(selected === row.key));
-    const identity = el('div','opf-identity');
-    const name = el('button','opf-name',row.account_name); name.type = 'button';
-    name.addEventListener('click', () => select(row.key));
-    identity.append(name, el('div','opf-meta', (row.country || 'Country unknown') + (row.canonical_id ? ' · Account ' + row.canonical_id : '')));
-    const state = el('div','opf-state',labels[row.status] || 'Unknown'); state.dataset.state = row.status;
-    if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
-    if (row.observed_at) {
-      const at = new Date(row.observed_at);
-      if (Number.isFinite(at.getTime())) state.appendChild(el('div','opf-meta','Observed ' + at.toLocaleString()));
-    } else state.appendChild(el('div','opf-meta','No confirmed observation'));
-    if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
-    const actions = el('div','opf-actions');
-    const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
+  function appendControls(row, state, actions, controls) {
     const notes = {
       unavailable:'Manual device not enrolled. Contact your administrator.',
       taking:'Server closure pending. Do not open locally.',
@@ -181,15 +172,77 @@
       button.addEventListener('click', () => action(row,kind));
       actions.appendChild(button);
     }
+  }
+
+  // Builder and Home share the current Feed. Never fall back to a label-only hold request.
+  function renderBuilderSlots() {
+    const rows = new Map();
+    if (data && data.sync?.state_available !== false) {
+      for (const group of data.groups) for (const person of group.people) for (const row of person.accounts) {
+        const name = row.account_name;
+        rows.set(name, rows.has(name) ? null : row);
+      }
+    }
+    document.querySelectorAll('.acl-bh-slot[data-bh-account]').forEach(slot => {
+      const row = rows.get(slot.dataset.bhAccount);
+      const focused = slot.contains(document.activeElement) && document.activeElement.dataset.opfAction;
+      slot.replaceChildren();
+      slot.dataset.bhState = 'unknown';
+      if (!row?.assignment_ref || !row.actions) return;
+      slot.dataset.bhState = row.handoff || 'server';
+      appendControls(row, slot, slot, [['open_profile','Open profile']]);
+      if (focused) {
+        const replacement = Array.from(slot.querySelectorAll('button')).find(b => b.dataset.opfAction === focused);
+        replacement?.focus({preventScroll:true});
+      }
+    });
+  }
+  window.aclBuyerHold?.useFeed?.(renderBuilderSlots);
+
+  function account(row) {
+    const item = el('div','opf-account');
+    item.dataset.opfAccount = row.key;
+    item.setAttribute('aria-current', String(selected === row.key));
+    const identity = el('div','opf-identity');
+    const name = el('button','opf-name',row.account_name); name.type = 'button';
+    name.addEventListener('click', () => select(row.key));
+    identity.append(name, el('div','opf-meta', (row.country || 'Country unknown') + (row.canonical_id ? ' · Account ' + row.canonical_id : '')));
+    const state = el('div','opf-state',labels[row.status] || 'Unknown'); state.dataset.state = row.status;
+    if (row.status === 'unknown' && row.status_reason) {
+      const reason = {
+        state_unavailable: 'Hub status unavailable',
+        no_unique_match: 'No unique status for this assignment',
+        partial: 'Last check incomplete',
+        failed: 'Last check failed',
+        unresolved: 'Hub could not determine status'
+      }[row.status_reason];
+      if (reason) state.appendChild(el('div','opf-meta',reason));
+      if (row.latest_attempt_at && Date.parse(row.latest_attempt_at) !== Date.parse(row.observed_at)) {
+        const attempt = new Date(row.latest_attempt_at);
+        if (Number.isFinite(attempt.getTime())) state.appendChild(el('div','opf-meta','Last check ' + attempt.toLocaleString()));
+      }
+    }
+    if (row.observed_at) {
+      if (row.stale) state.appendChild(el('div','opf-meta','Stale observation'));
+      const at = new Date(row.observed_at);
+      if (Number.isFinite(at.getTime())) state.appendChild(el('div','opf-meta','Observed ' + at.toLocaleString()));
+    } else if (!['state_unavailable', 'no_unique_match'].includes(row.status_reason)) {
+      state.appendChild(el('div','opf-meta','No confirmed observation'));
+    }
+    if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
+    const actions = el('div','opf-actions');
+    const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
+    appendControls(row, state, actions, controls);
     item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
     return item;
   }
   function render() {
+    renderBuilderSlots();
     results.replaceChildren(); summary.replaceChildren();
     if (!data) return;
     const all = data.groups.flatMap(g => g.people.flatMap(p => p.accounts));
     if (selected && !all.some(row => row.key === selected)) selected = '';
-    summary.append(el('strong','',summaryText(data.summary)), el('span','opf-meta',analytics(data.summary.metrics,data.summary.known_metrics)),
+    summary.append(el('strong','',summaryText(data.summary)), el('span','opf-meta',summaryAnalytics(data.summary)),
       el('span','opf-meta','Daily analytics ' + data.period.from + ' to ' + data.period.to));
     const query = form.elements.search.value.trim().toLowerCase(), filter = form.elements.status.value;
     const filterActive = !!query || filter !== 'all';
@@ -203,11 +256,11 @@
       }
       if (!found.length && filterActive) continue;
       const groupInfo = filterActive ? found.reduce((n,p) => n+p.rows.length,0) + ' matching'
-        : summaryText(group.summary) + ' · ' + analytics(group.summary.metrics,group.summary.known_metrics);
+        : summaryText(group.summary) + ' · ' + summaryAnalytics(group.summary);
       const block = disclosure(group.id,group.label,groupInfo,group.kind === 'self',filterActive,'opf-group');
       for (const {person,rows} of found) {
         const personInfo = filterActive ? rows.length + ' matching'
-          : summaryText(person.summary) + ' · ' + analytics(person.summary.metrics,person.summary.known_metrics);
+          : summaryText(person.summary) + ' · ' + summaryAnalytics(person.summary);
         const detail = disclosure(group.id + '/' + person.id,person.label + (person.id === data.actor.email ? ' (you)' : '') + ' · ' + person.role.replace('_',' '),
           personInfo,group.kind === 'self',filterActive,'opf-person');
         const meta = el('div','opf-meta opf-summary-text', (person.memberships || []).map(m=>m.name).join(' · '));

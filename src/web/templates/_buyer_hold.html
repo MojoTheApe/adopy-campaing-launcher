@@ -122,7 +122,16 @@
     });
   }
 
+  var feedRender = null;
+  function useFeed(renderSlots) {
+    feedRender = renderSlots;
+    feedRender();
+  }
   function refresh() {
+    if (feedRender) {
+      feedRender();
+      return Promise.resolve(states);
+    }
     var names = {};
     slots().forEach(function (el) { var a = el.getAttribute('data-bh-account'); if (a) names[a] = true; });
     var list = Object.keys(names);
@@ -130,12 +139,14 @@
     return fetch(URL + '?accounts=' + encodeURIComponent(list.join(',')), { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : { accounts: {} }; })
       .then(function (data) {
+        if (feedRender) return states;
         var got = (data && data.accounts) || {};
         list.forEach(function (a) { states[a] = got[a] || {known:false}; });
         paint();
         return states;
       })
       .catch(function () {
+        if (feedRender) return states;
         list.forEach(function (a) { states[a] = {known:false}; });
         paint();
         return states;
@@ -235,7 +246,7 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch);
   else watch();
 
-  root.aclBuyerHold = { slot: slot, slotHtml: slotHtml, chipText: chipText, panelHtml: panelHtml, render: render,
+  root.aclBuyerHold = { useFeed: useFeed, slot: slot, slotHtml: slotHtml, chipText: chipText, panelHtml: panelHtml, render: render,
                         refresh: refresh, act: act, states: states, campaignProgressHtml: campaignProgressHtml };
 })(window);
 </script>

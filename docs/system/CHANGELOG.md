@@ -1,5 +1,23 @@
 # System history
 
+## ACL-3485 — Staging budget review for Home — 2026-12-23
+
+The Staging gateway enables budget-only previews in its dashboard child.
+Single campaign and ad set edits and bulk campaign reviews use the existing
+Graph command engine. The server checks the named Hub assignment through
+confirmation and execution. See deploy/acl-web/operational-scope.md.
+
+## ACL-3458 — Add an approved account from Builder — 2026-12-22
+
+Buyers, team leads and admins can use an existing account or confirm a new
+approved account directly in the shared picker. Hub preserves the approved
+owner and reporting scope.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2458).
+
+## ACL-3446 — Offline Web Staging inventory preflight — 2026-12-22
+
+[Operator checklist](../runtime/WEB_INVENTORY_PREFLIGHT.md) checks a dynamic grant before the pilot without issuing or renewing it.
+
 ## ACL-3441 — Shared account selection in Web Builder — 2026-12-21
 
 Optional cross-team selection preserves account ownership and reporting scope.

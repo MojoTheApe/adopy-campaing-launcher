@@ -58,7 +58,9 @@ function totals(accounts) {
   const result = metrics(rows) || { spend: [], unknown_spend: false, leads: null, ftd: null };
   result.unknown_spend ||= unknownSpend;
   return { accounts: accounts.length, ready: accounts.filter((row) => row.ready).length,
-    review: accounts.filter((row) => !row.ready).length, known_metrics: known, metrics: result };
+    review: accounts.filter((row) => !row.ready).length, known_metrics: known,
+    analytics_coverage: known === 0 ? "unavailable" : known < accounts.length ? "partial" : "complete",
+    metrics: result };
 }
 
 function hierarchy(scope, teamRows, accounts) {

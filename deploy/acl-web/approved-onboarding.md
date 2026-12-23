@@ -79,3 +79,20 @@ the folder. Hub checks a short-lived HMAC over the exact challenge, action,
 reference, profile and folder. Confirmation repeats the lookup. The browser
 sees only a preview and an opaque reference. Remove dynamic rows to disable
 new resolutions. Existing assignments remain subject to normal Hub controls.
+
+## Adding from the shared Builder picker (ACL-3458)
+
+For isolated Staging with WEB_BUILDER_ALL_ACCOUNTS enabled on both sides,
+set WEB_BUILDER_ONBOARDING=1 on the paired test Worker to authorize all
+signed-in Builder roles to initiate registration of fresh dynamic grants.
+Review the inventory before enabling this switch. Each dynamic row identifies
+the approved owner, country, account key and Meta ID. The actor cannot choose
+a different owner. The personal Accounts flow and static grants keep their
+original checks. Remove the switch to disable this action.
+
+In the chosen country enter a number or exact account key and press
+**+ Add account**. Existing matches use the standard picker. For a new match,
+check the owner and country before **Confirm and use**. A missing or expired
+grant requires operator verification. The provider supplies profile metadata
+only. If local selection fails after Hub registration, refresh and select the
+existing account. Do not create a second assignment.
