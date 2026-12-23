@@ -318,6 +318,20 @@ empty. No Desktop entries or GitHub credentials are imported. An edit checks the
 inside a transaction and retries conflicts through the existing library protocol. Other users
 see saved changes on reopening or refreshing the section.
 
+### One library with the Desktop app (ACL-3503)
+
+To use the same library as the Desktop app instead, the server operator:
+
+1. backs up the shared directory;
+2. adds `ACL_LIBRARY_TOKEN` to the shared environment file: a GitHub token limited to the library repository, with
+   Contents: Read and write. `ACL_LIBRARY_REPO` and `ACL_LIBRARY_BRANCH` are optional;
+3. puts the exact text `github-v1` in `shared/team-library.enabled`.
+
+Every employee then sees all Desktop records, and an edit in Web changes them for Desktop users too, including edits on
+a Staging server. Set `ACL_LIBRARY_REPO` to a separate repository when a test must not touch the team's records. If the
+key is missing or unreadable, the library reports an error and saves nothing. The marker is read on every request; a
+token change needs no restart. Records in `team-library.sqlite3` are not copied and stay in place.
+
 Without the marker, Web uses workspace-local editing and reports the disconnected state. Removing
 the marker leaves the shared database and workspace caches in place. Back up before switching
 modes. Web never asks for a Desktop token. Desktop GitHub library settings are unchanged.

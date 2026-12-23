@@ -1,4 +1,8 @@
-"""Opt-in transactional Team Library for named children on a single Web gateway."""
+"""Team Library of the Web server. The operator picks the source in `team-library.enabled` (ACL-3503):
+
+* `local-v1` - a database of this gateway only (ACL-3448);
+* `github-v1` - the same shared library the Desktop app reads and writes.
+"""
 from __future__ import annotations
 
 import json
@@ -10,18 +14,53 @@ from pathlib import Path
 from src.analysis_agent import team_library as tl
 
 
-def storage_path() -> Path | None:
-    """Only the protected Web root selects storage. No caller-supplied path or Desktop fallback."""
+def _selected() -> tuple[str, Path]:
+    """Only the protected Web root selects the library. No caller-supplied path or Desktop fallback."""
     shared = Path(os.environ.get("ACL_SHARED_ENV", ""))
     if not shared.is_absolute() or not shared.is_file():
-        return None
-    marker = shared.with_name("team-library.enabled")
+        return "", shared
     try:
-        if marker.read_text(encoding="utf-8-sig").strip() != "local-v1":
-            return None
+        return shared.with_name("team-library.enabled").read_text(encoding="utf-8-sig").strip(), shared
     except (OSError, UnicodeError):
-        return None
-    return shared.with_name("team-library.sqlite3")
+        return "", shared
+
+
+def storage_path() -> Path | None:
+    mode, shared = _selected()
+    return shared.with_name("team-library.sqlite3") if mode == "local-v1" else None
+
+
+class UnavailableLibrary:
+    """`github-v1` without a usable key: every read and write fails. Edits never turn workspace-local silently."""
+
+    def _fail(self, *_args):
+        raise tl.LibraryError("The Team Library key on the Web server is missing or unreadable. "
+                              "Ask the administrator to check it.")
+
+    get = put = _fail
+
+
+def _github(shared: Path):
+    # The key comes from the server's shared file only: a workspace's own settings cannot replace it.
+    from dotenv import dotenv_values
+    from config.token_vault import VaultError, decode_env_value
+    try:
+        with open(shared, encoding="utf-8-sig") as stream:
+            values = dotenv_values(stream=stream, interpolate=False)
+        token = decode_env_value((values.get("ACL_LIBRARY_TOKEN") or "").strip())
+    except (OSError, UnicodeError, ValueError, VaultError):
+        return UnavailableLibrary()
+    if not token:
+        return UnavailableLibrary()
+    return tl.GitHubBackend((values.get("ACL_LIBRARY_REPO") or "").strip() or tl.DEFAULT_REPO, token,
+                            (values.get("ACL_LIBRARY_BRANCH") or "").strip() or tl.DEFAULT_BRANCH)
+
+
+def web_backend():
+    mode, shared = _selected()
+    if mode == "local-v1":
+        return WebLibrary(shared.with_name("team-library.sqlite3"))
+    return _github(shared) if mode == "github-v1" else None
 
 
 class WebLibrary:

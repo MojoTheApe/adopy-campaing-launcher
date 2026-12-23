@@ -104,6 +104,8 @@ def author() -> str:
         name = get_selected_cm()
     except Exception:
         name = ""
+    if is_web_child():     # the server's Windows user is nobody's name; the full email stays out of the repository
+        return name or os.environ.get("ACL_WEB_USER", "").split("@")[0].strip() or "unknown"
     return name or os.environ.get("USERNAME") or os.environ.get("USER") or "unknown"
 
 
@@ -252,9 +254,8 @@ def backend() -> Backend | None:
     if _backend_override is not None:
         return _backend_override
     if is_web_child():
-        from src.analysis_agent.web_team_library import WebLibrary, storage_path
-        path = storage_path()
-        return WebLibrary(path) if path else None
+        from src.analysis_agent.web_team_library import web_backend
+        return web_backend()
     repo = (os.environ.get("ACL_LIBRARY_REPO") or "").strip()
     token = (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip()
     if not repo and not token:
