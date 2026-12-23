@@ -115,3 +115,51 @@ def test_a_failed_save_does_not_block_leaving_and_keeps_the_browser_copy():
     code = (STATIC / "web_logout.js").read_text(encoding="utf-8")
     assert ".catch(function () {})" in code
     assert not re.search(r"localStorage\s*\.\s*(clear|removeItem)", code)
+
+
+def test_log_out_follows_cloudflare_to_another_address_under_the_page_policy(browser):  # noqa: F811
+    """Chrome blocks a form whose redirect leaves the site when the page says form-action 'self'."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = []
+
+    class Site(BaseHTTPRequestHandler):
+        def _answer(self, status, body=b"", **headers):
+            self.send_response(status)
+            for name, value in {"Content-Length": str(len(body)), **headers}.items():
+                self.send_header(name.replace("_", "-"), value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            seen.append(("POST", self.path))
+            self._answer(303, Location="/cdn-cgi/access/logout")
+
+        def do_GET(self):
+            seen.append(("GET", self.path))
+            if self.path == "/":
+                page = (b"<form id='work-logout' method='post' action='/web-logout'><button>Log out</button></form>"
+                        b"<script src='/static/web_logout.js'></script>")
+                return self._answer(200, page, Content_Type="text/html",
+                                    Content_Security_Policy="default-src 'self'; form-action 'self'")
+            if self.path.startswith("/static/"):
+                return self._answer(200, (STATIC / "web_logout.js").read_bytes(), Content_Type="application/javascript")
+            if self.path == "/cdn-cgi/access/logout":
+                return self._answer(302, Location=f"http://localhost:{self.server.server_port}/signed-out")
+            return self._answer(200, b"<h1>Signed out</h1>", Content_Type="text/html")
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    page = browser.new_page()
+    try:
+        page.goto(f"http://127.0.0.1:{server.server_port}/")
+        page.get_by_role("button", name="Log out").click()
+        page.wait_for_url("http://localhost:*/signed-out", timeout=8000)
+        assert ("POST", "/web-logout") in seen
+    finally:
+        page.close()
+        server.shutdown()
+        server.server_close()
