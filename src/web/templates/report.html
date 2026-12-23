@@ -11503,9 +11503,17 @@ window.cbTree = (function () {
   function takePick() {
     if (!pendingPick) return null;
     var hit = resolvePick(pendingPick, places(), Date.now());
-    if (pendingPick.builderName && Date.now() - pendingPick.at <= PICK_TTL_MS) {
+    if (typeof pendingPick.builderName === 'string' && Date.now() - pendingPick.at <= PICK_TTL_MS) {
+      // Reports may use a country code or alias. The same account can appear in other countries.
+      var source = document.getElementById('builder-country-codes');
+      var codes = source ? JSON.parse(source.textContent) : {};
+      var countryKey = function (name) {
+        var key = name.trim().toLowerCase();
+        return codes[key] || key.toUpperCase();
+      };
+      var chosen = countryKey(pendingPick.builderName);
       var match = places().find(function (p) {
-        return p.name.toLowerCase() === pendingPick.builderName.toLowerCase()
+        return countryKey(p.name) === chosen
           && p.accounts.indexOf(pendingPick.account) !== -1;
       });
       if (match) hit = { country: match.country, account: pendingPick.account };

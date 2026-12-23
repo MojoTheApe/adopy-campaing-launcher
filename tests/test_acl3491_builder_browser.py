@@ -1,19 +1,34 @@
 """Whole dashboard, isolated requests and synthetic account metadata."""
+import pytest
+
 from tests.test_acl3152_connect_keeps_country_browser import (  # noqa: F401
-    Page, _local_dir, _no_network, browser, render, web,
+    Page, _local_dir, _no_network, browser, web,
 )
 from tests.test_web_drill import _MOCK_REPORT, _render_html
 
 
-def test_first_connection_and_reuse(browser, monkeypatch):
+@pytest.mark.parametrize("country", ["CL", "Chile"])
+@pytest.mark.parametrize("empty", [True, False])
+def test_first_connection_and_reuse(browser, monkeypatch, country, empty):
     monkeypatch.setitem(web.templates.env.globals, "shared_builder_enabled", lambda: True)
     monkeypatch.setitem(web.templates.env.globals, "web_storage_ns", lambda: "test")
-    tab = Page(browser, _render_html({**_MOCK_REPORT, "countries": []}))
+    def dashboard(connected):
+        base = _MOCK_REPORT["countries"][0]
+        countries = [
+            {**base, "country":"Peru", "open_recs":{account:[]}, "close_recs":{}},
+            {**base, "country":country, "open_recs":{"Demo":[], **({account:[]} if connected else {})},
+             "close_recs":{}},
+        ]
+        if empty:
+            countries = countries[1:] if connected else []
+        return _render_html({**_MOCK_REPORT, "countries":countries})
+
+    account = "Synthetic968"
+    tab = Page(browser, dashboard(False))
     page = tab.page
     page.set_default_timeout(4000)
     page.set_viewport_size({"width": 360, "height": 630})
     calls = []
-    account = "Synthetic968"
     assigned = {"name": account, "ref": "current"}
 
     def hub(route):
@@ -25,7 +40,7 @@ def test_first_connection_and_reuse(browser, monkeypatch):
         if req.url.endswith("/accounts"):
             return route.fulfill(json={"ok": True})
         if data["action"] == "confirm":
-            tab.html = render((account,))
+            tab.html = dashboard(True)
             return route.fulfill(json={"ok": True})
         if len(calls) > 2:
             return route.fulfill(json={"existing": assigned})
@@ -50,7 +65,13 @@ def test_first_connection_and_reuse(browser, monkeypatch):
         dialog.get_by_text("Confirm and use").click()
     assert calls[-1] == {"country":"Chile", "query":"968", "ref":"a"*64, "action":"confirm"}
     tab.open_drawer()
-    assert tab.foot()["account"] == account
+    def assert_selected():
+        foot = tab.foot()
+        assert foot["country"] == web._anchor_slug(country), foot
+        assert foot["account"] == account, foot
+        assert "Demo" in foot["accounts"]
+
+    assert_selected()
     page.evaluate("cbDrawer.close()")
     page.goto("http://acl.test/#accounts")
     page.locator("#web-onboarding [data-builder-connect]").click()
@@ -60,4 +81,6 @@ def test_first_connection_and_reuse(browser, monkeypatch):
     with page.expect_navigation():
         dialog.locator("[data-use]").click()
     assert calls[-1] == {"country":"Chile", "ref":"current"}
+    tab.open_drawer()
+    assert_selected()
     tab.ctx.close()
