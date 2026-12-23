@@ -347,7 +347,7 @@ async function assign(env, admin, body) {
   try {
     const existing = await env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email).first();
     if (!existing && !allowedDomains(env).includes(domainOf(email))) return json({ error: "domain not allowed" }, 400);
-    const sharing = share ? await shareRows(env, email, v.rows) : null;
+    const sharing = share ? await shareRows(env, email, v.rows, true) : null;
     if (share) v.rows = sharing.list.map((s) => s.row);
     const conflicts = share ? sharing.list.filter((s) => s.conflict) : [];
     if (conflicts.length) return takenReply(await Promise.all(conflicts.map(async ({ row, conflict }) => ({ account_name: row.account_name,

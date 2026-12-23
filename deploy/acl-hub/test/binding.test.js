@@ -147,7 +147,7 @@ test("an admin gives a held account to one more person; without share it is stil
 });
 
 test("one account under two names of one person, one for each country, works under both", async () => {
-  const { call, bind, scope } = await setup();
+  const { env, call, bind, scope } = await setup();
   const add = async (who, name) => (await call(who, "POST", "/v1/my-accounts/add", { share: true, rows: [{ account_name: name, country: name.slice(-2) }] })).body.results[0].status;
   assert.equal(await add(ME, "Elf191 SA"), "added");
   assert.equal(await add(ME, "Elf191 PE"), "already_mine");      // nothing to copy yet: a second row would block the first
@@ -159,12 +159,35 @@ test("one account under two names of one person, one for each country, works und
   // A colleague shares it, and a new profile reaches every row.
   assert.equal(await add(OTHER, "Elf191"), "added");
   assert.deepEqual((await view(OTHER)).map((r) => r[3]), [true]);
-  assert.equal((await bind(ADMIN, "Elf191 SA", { profile_id: P2, folder_id: "f" })).status, 200);
-  assert.deepEqual([...await view(ME), ...await view(OTHER)].map((r) => [r[2], r[3]]), [[P2, true], [P2, true], [P2, true]]);
+  // Changing one name alone would silently move the other one: refused, for the person and for an admin.
+  const before = [await scope(ME), await scope(OTHER)];
+  for (const who of [ME, ADMIN]) for (const fields of [{ profile_id: P2, folder_id: "f", ad_account_id: "55" }, { ad_account_id: "55" }, { profile_id: P2 }]) {
+    const refused = await bind(who, "Elf191 PE", fields);
+    assert.deepEqual([refused.status, refused.body.code, refused.body.account_name], [409, "two_names", "Elf191 SA"], JSON.stringify(fields));
+  }
+  assert.deepEqual([await scope(ME), await scope(OTHER)], before);
+  assert.equal((await bind(ME, "Elf191 PE", { page_id: "9" })).status, 200);       // personal fields stay free
+  // Without the colleague both names move together in one assign.
+  const assign = (rows, who = ADMIN) => call(who, "POST", "/api/assignments", { user_email: ME, share: true, rows });
+  assert.equal((await assign([{ account_name: "Elf191 SA", profile_id: P2 }, { account_name: "Elf191 PE", profile_id: P2 }])).status, 409);
+  await env.DB.prepare("UPDATE account_assignments SET removed_at = 'x' WHERE user_email = ?").bind(OTHER).run();
+  assert.equal((await assign([{ account_name: "Elf191 SA", profile_id: P2 }, { account_name: "Elf191 PE", profile_id: P2 }])).status, 200);
+  assert.deepEqual((await view(ME)).map((r) => [r[2], r[3]]), [[P2, true], [P2, true]]);
+  // The same request again, with names only and with one name only, changes nothing.
+  for (const rows of [[{ account_name: "Elf191 SA" }, { account_name: "Elf191 PE" }], [{ account_name: "Elf191 PE" }], [{ account_name: "Elf191 SA", profile_id: P2, ad_account_id: "7" }, { account_name: "Elf191 PE", profile_id: P2, ad_account_id: "7" }]]) {
+    assert.equal((await assign(rows)).status, 200);
+    assert.deepEqual((await view(ME)).map((r) => [r[2], r[3]]), [[P2, true], [P2, true]]);
+  }
+  // Two new names of one account that contradict each other.
+  assert.equal((await assign([{ account_name: "Doc7 SA", profile_id: P1, ad_account_id: "8" }, { account_name: "Doc7 PE", profile_id: P1, ad_account_id: "9" }])).status, 409);
+  // Self-add never takes values of an existing name that it does not write.
+  const both = await call(ME, "POST", "/v1/my-accounts/add", { share: true, rows: [{ account_name: "Elf191 SA", profile_id: P1 }, { account_name: "Elf191 MX" }] });
+  assert.deepEqual(both.body.results.map((r) => r.status), ["already_mine", "added"]);
+  assert.deepEqual((await view(ME)).map((r) => [r[2], r[3]]), [[P2, true], [P2, true], [P2, true]]);
   // Another profile under the second name is refused and changes nothing.
   const res = await call(ADMIN, "POST", "/api/assignments", { user_email: ME, share: true, rows: [{ account_name: "Elf191 CO", profile_id: P1 }] });
   assert.equal(res.status, 409);
-  assert.equal((await view(ME)).length, 2);
+  assert.equal((await view(ME)).length, 3);
 });
 
 test("sharing on assign never writes a row that contradicts the holder", async () => {

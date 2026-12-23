@@ -53,30 +53,46 @@ const BINDING = ["ad_account_id", "page_id", "page_name", "multilogin_instance",
 // `conflict` is the row of somebody else that a written row would contradict (the same name with another profile, a
 // profile or an ad account of a different account): such a row is never written, it would stop that person's work.
 // `guard` goes first in the write batch: when any assignment changed after this read, nothing is written.
-export async function shareRows(env, email, rows) {
+//
+// Rows of one request are checked one after another, each against the ones before it. `overwrite` (assign) writes the
+// person's existing rows again, so they are compared as they will be; without it (self-add) they stay as they are.
+export async function shareRows(env, email, rows, overwrite = false) {
   const [revision, { results }] = await env.DB.batch([env.DB.prepare("SELECT version FROM inventory_revision WHERE id = 1"), env.DB.prepare(
     "SELECT a.*, u.name AS holder FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
     + "WHERE a.removed_at IS NULL ORDER BY a.user_email <> ?, (a.profile_id IS NULL OR a.profile_id = ''), a.assigned_at").bind(email)]);
   const guard = env.DB.prepare("SELECT CASE WHEN version = ? THEN 1 ELSE json('stale') END FROM inventory_revision WHERE id = 1")
     .bind(revision.results[0].version);
   const meets = (row, o) => bindingKeys(row).some((key) => bindingKeys(o).includes(key));
-  const list = rows.map((row) => {
-    // The person's own row of this very name is being written again and is not compared with itself.
-    const against = results.filter((o) => o.user_email !== email || o.account_name.toLowerCase() !== row.account_name.toLowerCase());
-    const mine = against.find((o) => o.user_email === email && nameKey(o.account_name) === nameKey(row.account_name));
+  const lower = (row) => row.account_name.toLowerCase();
+  const filled = (row, from) => ({ ...row, ...Object.fromEntries(BINDING.map((field) => [field, row[field] || from[field]])) });
+  const stored = new Map(results.filter((o) => o.user_email === email).map((o) => [lower(o), o]));
+  const others = results.filter((o) => o.user_email !== email);
+  // The person's own rows as they are after the rows checked so far; rows still to be checked are not here yet.
+  const own = new Map(overwrite ? [...stored].filter(([name]) => !rows.some((r) => lower(r) === name)) : stored);
+  const check = (row) => {
+    own.delete(lower(row));
+    const against = [...own.values(), ...others];
+    const clash = (merged) => against.find((o) => meets(merged, o) && !sameAccount({ ...merged, user_email: email }, o));
+    const twin = (list) => [...list].find((o) => lower(o) !== lower(row) && nameKey(o.account_name) === nameKey(row.account_name));
+    const mine = twin(own.values());
     if (mine) {
       // A second name of an account the person already has: the same binding, or nothing is written.
-      const merged = { ...row, ...Object.fromEntries(BINDING.map((field) => [field, row[field] || mine[field]])) };
-      return sameAccount({ ...merged, user_email: email }, mine)
-        ? { row: merged, own: true, conflict: against.find((o) => meets(merged, o) && !sameAccount({ ...merged, user_email: email }, o)) }
-        : { row, own: true, conflict: mine };
+      const merged = filled(row, mine);
+      return { row: merged, own: true, conflict: sameAccount({ ...merged, user_email: email }, mine) ? clash(merged) : mine };
     }
-    const other = against.find((o) => nameKey(o.account_name) === nameKey(row.account_name) && sameAccount({ ...row, user_email: email }, o));
+    const before = twin(stored.values());        // the other name comes later in this request
+    if (before) row = filled(row, stored.get(lower(row)) || before);
+    const other = others.find((o) => nameKey(o.account_name) === nameKey(row.account_name) && sameAccount({ ...row, user_email: email }, o));
     if (!other) return { row, conflict: against.find((o) => meets(row, o)) };
     const from = Object.fromEntries(BINDING.map((field) => [field, other[field] || row[field]]));
     const merged = { ...row, ...from, country: row.country || other.country };
-    return { row: merged, shared: other.holder || null, isShared: true,
-      conflict: against.find((o) => meets(merged, o) && !sameAccount({ ...merged, user_email: email }, o)) };
+    return { row: merged, shared: other.holder || null, isShared: true, conflict: clash(merged) };
+  };
+  const list = rows.map((row) => {
+    if (!overwrite && stored.has(lower(row))) return { row, own: true };
+    const result = check(row);
+    if (!result.conflict) own.set(lower(row), { ...result.row, user_email: email });
+    return result;
   });
   return { list, guard };
 }

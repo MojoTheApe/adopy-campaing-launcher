@@ -69,6 +69,10 @@ export async function handleBinding(request, env) {
   if (known) for (const field of BINDING_FIELDS) next[field] ||= known[field] ?? null;
   const shared = others.filter((other) => sameAccount(row, other) || sameAccount({ ...row, ...next }, other));
   const foreign = others.filter((other) => !shared.includes(other));
+  // The person has this account under one more name: another profile or ad account would silently move that name too.
+  const moves = [["profile_id", profileId], ["ad_account_id", canonicalId]].some(([field, normal]) => row[field] && normal(row[field]) !== normal(next[field]));
+  const twin = moves && shared.find((other) => other.user_email === row.user_email);
+  if (twin) return reply({ error: "account has another name", code: "two_names", account_name: twin.account_name }, 409);
   const taken = (field, normal) => (checked.fields[field] || next[field] !== (row[field] ?? null))
     && foreign.some((other) => normal(other[field]) === normal(next[field]));
   if (taken("profile_id", profileId)) return reply({ error: "profile in use", code: "profile_taken" }, 409);

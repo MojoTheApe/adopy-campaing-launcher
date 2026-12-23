@@ -45,12 +45,26 @@ def _claim(name: str, country: str) -> tuple[str, dict]:
     return name, ({"shared_with": result.get("by_name") or "another person"} if result.get("shared") else {})
 
 
+def _two_names(name: str, other: object) -> str:
+    return (f"{name} and {str(other or '').strip() or 'another of your accounts'} are one account under two names. "
+            "Remove the other name first, then change the profile or the ad account.")
+
+
+def _moves(row: dict, fields: dict) -> bool:
+    """The values would replace the profile or the ad account the row already has."""
+    return any(fields.get(key) and value(row.get(key)) and value(row.get(key)) != value(fields[key])
+               for key, value in (("profile_id", auth._profile_id), ("ad_account_id", auth._canonical)))
+
+
 def save(name: str, values: dict) -> dict:
     """Save binding fields of one account in scope; an account the person does not have is added first."""
     from src.web import hidden_accounts
 
     fields = {k: str(values.get(k) or "").strip() for k in FIELDS if str(values.get(k) or "").strip()}
     row = _own_row(name)
+    if row and auth._text(row.get("account_name")).lower() != name.strip().lower() and _moves(row, fields):
+        # The person names an account that is saved under another name: never re-point that one silently.
+        raise auth.Denied(409, _two_names(name, row["account_name"]))
     kept, note = (row["account_name"], {}) if row else _claim(name, fields.get("country", ""))
     if fields:
         _actor, key = auth._named_key()
@@ -62,6 +76,8 @@ def save(name: str, values: dict) -> dict:
             if code == "profile_taken" and str(data.get("account_name") or "").strip():
                 raise auth.Denied(409, f"This Multilogin profile belongs to {data['account_name']}. "
                                        "Add the account under that name to work with it.")
+            if code == "two_names":
+                raise auth.Denied(409, _two_names(name, data.get("account_name")))
             if code in _REFUSED:
                 raise auth.Denied(403 if code == "scope" else 409, _REFUSED[code])
             if status == 400:

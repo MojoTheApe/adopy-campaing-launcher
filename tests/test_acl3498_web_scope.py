@@ -413,6 +413,21 @@ def test_the_holder_gives_a_profile_back_after_losing_the_account(scoped, monkey
     assert returned == [EMAIL]
 
 
+def test_a_second_name_never_changes_the_account_it_belongs_to(hub):
+    """The Hub refuses to move one of two names alone; a not yet saved second name never reaches the first one."""
+    from tests.profile_lease_fakes import fake_profile
+
+    hub.refuse = (409, {"error": "x", "code": "two_names", "account_name": "Other SA"})
+    answer = patch(account_name=ACCOUNT, ad_account_id="5550001112")
+    assert answer.status_code == 409 and "Other SA" in answer.text and "two names" in answer.text
+    hub.refuse, hub.calls[:] = None, []
+    second = f"{ACCOUNT.split()[0]} zz"
+    for change in ({"profile_id": fake_profile("another")}, {"ad_account_id": "5550001112"}):
+        answer = patch(account_name=second, **change)
+        assert answer.status_code == 409 and ACCOUNT in answer.text, change
+    assert hub.calls == []
+
+
 def test_a_new_name_is_claimed_without_its_profile(hub, monkeypatch):
     """The Hub checks the profile and the ad account in the second step; the first one sends only the name."""
     sent = []

@@ -212,7 +212,7 @@ def test_real_builder_submit_queue_draft_and_reassignment_failure(scoped, synthe
     first = client_call("POST", "/publish-jobs", data=form("synthetic-before"))
     assert first.status_code == 200, first.text
     before = finished(first.json()["job_id"])
-    assert any(path.endswith("/campaigns") and body.get("status") == "PAUSED" for path, body in meta.posts)
+    assert any(path.endswith("/campaigns") and body.get("status") == "PAUSED" for path, body in meta.posts), before
     assert opened == [(meta.write_act, PROFILE, "folder-test", "A")], before
     assert before["results"][0]["campaign_name"] == "MX Leads 1"
     assert before["results"][0]["success"], before
