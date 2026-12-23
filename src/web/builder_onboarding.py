@@ -33,6 +33,8 @@ def onboard(body, codes, search, extract):
     action, query, country = (body.get(k) for k in ("action", "query", "country"))
     confirm = action == "confirm"
     fields = {"action", "query", "country"} | ({"ref"} if confirm else set())
+    if "owner_choice" in body:
+        fields.add("owner_choice")
     ref = body.get("ref", "")
     if (set(body) != fields or action not in ("preview", "confirm")
             or not isinstance(query, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{2,100}", query)
@@ -54,9 +56,22 @@ def onboard(body, codes, search, extract):
     payload = dict(query=query, builder_country=code, environment=os.getenv("WEB_ONBOARDING_ENV", ""))
     if not payload["environment"]:
         raise auth.Denied(503, "Hub onboarding is not configured.")
+    if "owner_choice" in body:
+        if payload["environment"] != "acl-qa2428":
+            raise auth.Denied(403, "Owner selection is available on Staging only.")
+        owner = body["owner_choice"]
+        scope = auth.scope()
+        if (not isinstance(owner, str) or not owner or scope["actor"].get("email") != actor
+                or scope["actor"].get("role") != "admin" or not any(
+                    u.get("email") == owner and (owner == actor or u.get("role") == "buyer")
+                    for u in scope.get("users", []))):
+            raise auth.Denied(403, "Choose yourself or a current buyer.")
+        payload["owner_choice"] = owner
     if confirm:
         payload["ref"] = ref
     grant = _hub(actor, key, dict(payload, action="check" if confirm else "preview"))
+    if "owner_choice" in payload and grant.get("target") != payload["owner_choice"]:
+        raise auth.Denied(409, "Owner changed. Search again.")
     if not grant.get("challenge") or not grant.get("target"):
         raise auth.Denied(409, "Account approval changed. Search again.")
     try:

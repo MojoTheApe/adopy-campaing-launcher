@@ -80,3 +80,20 @@ def test_failure_after_registration_is_explicit(picker, monkeypatch):
     assert res.status_code == 409
     assert "Registered in Hub" in res.json()["detail"]
     assert calls == ["check", "confirm"]
+
+
+def test_owner_choice(picker, monkeypatch):
+    send, calls, _ = picker
+    actor, owner = "actor@example.test", "owner@example.test"
+    assert send(owner_choice=owner).status_code == 403
+    monkeypatch.setenv("WEB_ONBOARDING_ENV", "acl-qa2428")
+    scope = {"actor": {"role": "buyer", "email": actor},
+             "users": [{"role": "buyer", "email": owner}]}
+    monkeypatch.setattr(flow.auth, "scope", lambda: scope)
+    assert send(owner_choice=owner).status_code == 403
+    scope["actor"]["role"] = "admin"
+    assert send(owner_choice="missing@example.test").status_code == 403
+    assert not calls
+    assert send(owner_choice=owner).status_code == 200
+    scope["users"].clear()
+    assert send(action="confirm", ref="a"*64, owner_choice=owner).status_code == 403

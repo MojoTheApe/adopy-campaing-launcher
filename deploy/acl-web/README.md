@@ -321,3 +321,21 @@ see saved changes on reopening or refreshing the section.
 Without the marker, Web uses workspace-local editing and reports the disconnected state. Removing
 the marker leaves the shared database and workspace caches in place. Back up before switching
 modes. Web never asks for a Desktop token. Desktop GitHub library settings are unchanged.
+
+
+### Staging Builder owner selection (ACL-3489)
+
+Deploy matching reviewed Hub and Web code. Only the local acl-qa2428
+environment supports this option. Enable WEB_BUILDER_OWNER_CHOICE=1 in
+the Staging Worker alongside WEB_BUILDER_ONBOARDING=1 and the shared
+Builder settings. Disable the owner flag to roll back this option.
+Use the normal inventory preflight before testing. A fresh authorized
+Multilogin row with a verified Meta ID and country is required. Never
+renew a snapshot by editing its timestamp. No profile is launched.
+
+In Builder choose a country, open + Account, enter an exact profile key or
+unambiguous number and choose My accounts or an active buyer. Add account
+runs the provider check. Verify the owner, country and account before
+Confirm and use. Changing the selection invalidates the preview. Existing
+assignments only offer reuse. Check the assignment under the chosen owner
+and confirm the previous role restrictions before rollout.

@@ -6774,7 +6774,10 @@ async def builder_onboard(request: Request):
 async def builder_options():
     try:
         rows = await asyncio.to_thread(_builder_access.options)
-        return JSONResponse({"accounts": rows}, headers={"Cache-Control": "no-store"})
+        result = {"accounts": rows}
+        if os.environ.get("WEB_ONBOARDING_ENV") == "acl-qa2428":
+            result["owner_choice"] = True
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except _opauth.Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 

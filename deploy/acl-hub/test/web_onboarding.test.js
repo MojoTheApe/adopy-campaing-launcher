@@ -8,11 +8,12 @@ const buyer = "buyer@example.test", other = "other@example.test", admin = "admin
 const grant = {user_email:buyer, account_name:"SyntheticDoc968", ad_account_id:"96801", country:"CL",
   multilogin_instance:"B", workspace:"synthetic", folder_id:"folder", profile_id:crypto.randomUUID()};
 
-async function fixture(rows=[grant]) {
-  const hub = "https://hub.example.test";
-  const inventory = {environment:"test", hub, verified_ms: Date.now(),rows};
+async function fixture(rows=[grant], staging=false) {
+  const hub = staging ? "https://127.0.0.1:29560" : "https://hub.example.test";
+  const environment = staging ? "acl-qa2428" : "test";
+  const inventory = {environment, hub, verified_ms: Date.now(),rows};
   const env = {DB:new FakeD1().applyMigrations(new URL("../migrations/",import.meta.url)),
-    USER_KEY_SECRET:"synthetic-only", HUB_URL:hub, WEB_ONBOARDING_ENV:"test", WEB_APPROVED_INVENTORY:JSON.stringify(inventory)};
+    USER_KEY_SECRET:"synthetic-only", HUB_URL:hub, WEB_ONBOARDING_ENV:environment, WEB_APPROVED_INVENTORY:JSON.stringify(inventory)};
   const keys = {};
   for (const [e,r] of [[admin,"admin"],[lead,"team_lead"],[buyer,"buyer"],[other,"buyer"]]) {
     await env.DB.prepare("INSERT INTO users(email,role,created_at) VALUES (?,?,'old')").bind(e,r).run();
@@ -23,7 +24,7 @@ async function fixture(rows=[grant]) {
     await env.DB.prepare("INSERT INTO team_memberships(team_id,user_email,team_role,added_at) VALUES ('a',?,?,'old')").bind(e,r).run();
   const send = (body={}, actor=buyer, headers={}) => worker.fetch(new Request(hub+"/v1/web-onboarding", {
     method:"POST",headers:{...headers,Authorization:"Bearer "+keys[actor]},body:JSON.stringify({
-      instance:"B",query:"968",environment:"test",action:"preview",...body})}),env);
+      instance:"B",query:"968",environment,action:"preview",...body})}),env);
   return {send,env,inventory};
 }
 
@@ -102,9 +103,9 @@ test("revision change between scope and write rolls back the audit and receipt",
 });
 
 
-async function liveFixture() {
+async function liveFixture(staging=false) {
   const {folder_id, profile_id, workspace, multilogin_instance, ...row} = grant;
-  const f = await fixture([{...row, resolve:"multilogin"}]);
+  const f = await fixture([{...row, resolve:"multilogin"}], staging);
   f.env.WEB_ONBOARDING_PROOF_KEY = crypto.randomUUID();
   const key = await crypto.subtle.importKey("raw",new TextEncoder().encode(f.env.WEB_ONBOARDING_PROOF_KEY),
     {name:"HMAC",hash:"SHA-256"},false,["sign"]);
@@ -192,4 +193,38 @@ for(const actor of [other,lead,admin]) test("Builder onboarding keeps registered
   const {operationalScope}=await import("../src/operational_scope.js");
   assert.equal((await operationalScope(env,other)).accounts.length,0);
   assert.equal((await operationalScope(env,other,true)).accounts.length,1);
+});
+
+for (const owner of [admin,other]) test("Builder admin confirms a new assignment for "+owner,async()=>{
+  const {builder,env,proof,send}=await liveFixture(true);
+  env.WEB_BUILDER_ALL_ACCOUNTS="1";
+  env.WEB_BUILDER_ONBOARDING="1";
+  const choice={owner_choice:owner};
+  assert.equal((await builder(choice,admin)).status,403);
+  env.WEB_BUILDER_OWNER_CHOICE="1";
+  for (const actor of [buyer,lead]) assert.equal((await builder(choice,actor)).status,403);
+  assert.equal((await send(choice,admin)).status,403);
+  assert.equal((await builder({owner_choice:lead},admin)).status,403);
+  assert.equal((await builder({owner_choice:"missing@example.test"},admin)).status,403);
+  const {challenge,target}=await (await builder(choice,admin)).json();
+  assert.equal(target,owner);
+  const signed=await proof(challenge);
+  assert.equal((await builder({owner_choice:buyer,proof:signed},admin)).status,403);
+  const result=await (await builder({...choice,proof:signed},admin)).json();
+  assert.equal(result.target,owner);
+  const confirm={action:"confirm",ref:result.ref};
+  confirm.proof=await proof(challenge,confirm);
+  assert.equal((await builder({...choice,...confirm},admin)).status,200);
+  assert.equal((await builder({...choice,...confirm},admin)).status,200);
+  const {results}=await env.DB.prepare("SELECT user_email FROM account_assignments").all();
+  assert.equal(results.length,1);
+  assert.equal(results[0].user_email,owner);
+});
+
+test("owner choice stays disabled outside the pinned Staging Hub",async()=>{
+  const {builder,env}=await liveFixture();
+  env.WEB_BUILDER_ALL_ACCOUNTS="1";
+  env.WEB_BUILDER_ONBOARDING="1";
+  env.WEB_BUILDER_OWNER_CHOICE="1";
+  assert.equal((await builder({owner_choice:admin},admin)).status,403);
 });
