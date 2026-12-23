@@ -1763,6 +1763,7 @@ templates.env.globals["SHOW_COPY_FOR_GROUP"] = SHOW_COPY_FOR_GROUP
 # ACL-3019: the sidebar shows LP duplication only while its config (DEV or PROD, ACL-3189) is complete.
 from src.web import builder_access as _builder_access
 templates.env.globals["shared_builder_enabled"] = _builder_access.enabled
+templates.env.globals["builder_country_codes"] = _COUNTRY_CODES
 templates.env.globals["limited_qa_web"] = lambda: _lqa_scope.web_child.is_web_child()
 templates.env.globals["limited_qa_enabled"] = lambda: _limited_qa.availability()["enabled"]
 # ACL-3177: the Keitaro link block follows Keitaro's own config, never LP duplication's.
