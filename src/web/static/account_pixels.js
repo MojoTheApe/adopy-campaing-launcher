@@ -47,6 +47,7 @@
     if (!key) note.textContent = 'Connect an account to load its pixels.';
     else if (!state) note.textContent = '';
     else if (state.state === 'loading') note.textContent = state.progress || 'Loading pixels…';
+    else if (state.state === 'not_loaded') note.textContent = state.message || 'Pixels are not loaded yet. Click Refresh pixels to load them.';
     else if (state.state !== 'ready') note.textContent = state.message || 'No pixels are available.';
     else if (hidden.value && !chosen) note.textContent = 'This pixel is not on this ad account. Choose another pixel.';
     else if (chosen) note.textContent = 'Selected: ' + label(chosen);
