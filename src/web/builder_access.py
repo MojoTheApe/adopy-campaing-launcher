@@ -84,11 +84,22 @@ def options():
     return [{"name": grant.account, "ref": grant.assignment} for grant, _ in _catalog().values()]
 
 
+def country_name(country):
+    from src.analysis_agent.country_names import COUNTRY_CODES
+
+    if isinstance(country, str):
+        raw = country.strip()
+        code = COUNTRY_CODES.get(raw.lower(), raw.upper())
+        for name, value in COUNTRY_CODES.items():
+            if value == code:
+                return name.title()
+    raise auth.Denied(400, "Choose a recognised country.")
+
+
 def select(ref, country):
     from config.paths import _atomic_write, get_ad_account_map_path
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
-    if not isinstance(country, str) or not country.strip() or len(country) > 100:
-        raise auth.Denied(400, "Select a country.")
+    country = country_name(country)
     with user_accounts._lock:
         matches = [(g, r) for g, r in _catalog().values() if g.assignment == ref]
         if len(matches) != 1:
@@ -143,11 +154,20 @@ def add_to_builder(report, country_code):
         picks = selected()
     except auth.Denied:
         return
-    for section in report.get("countries", []):
-        country = section.get("country", "")
-        for grant, _, chosen in picks.values():
-            if chosen.casefold() in (country.casefold(), (country_code(country) or "").casefold()):
-                section.setdefault("open_recs", {}).setdefault(grant.account, [])
+    for grant, _, chosen in picks.values():
+        try:
+            name = country_name(chosen)
+        except auth.Denied:
+            continue
+        sections = report.setdefault("countries", [])
+        section = next((s for s in sections if country_code(s.get("country", "")) == country_code(name)), None)
+        if section is None:
+            # Same empty report shape as a Desktop country with no workbook statistics.
+            section = {"country": name, "cm_comparison": [], "account_rows": [], "asset_summary": [],
+                       "asset_variants": [], "variants": [], "top_combos": [], "targeting": [],
+                       "creatives": [], "trend": {"has_date": False}, "close_recs": {}, "open_recs": {}}
+            sections.append(section)
+        section.setdefault("open_recs", {}).setdefault(grant.account, [])
 
 
 def account(label, *, projection=True):

@@ -96,3 +96,35 @@ check the owner and country before **Confirm and use**. A missing or expired
 grant requires operator verification. The provider supplies profile metadata
 only. If local selection fails after Hub registration, refresh and select the
 existing account. Do not create a second assignment.
+
+## First use from a verified Desktop export (ACL-3491)
+
+Open **+ Account** in the Builder header or **+ Account in Builder** from
+Accounts or the empty report. Choose the country, then an assigned account,
+or enter a number, key or exact display name and choose **+ Add account**.
+Review the account, Meta ID ending, country and owner before confirming.
+A country with no statistics appears in Builder after a successful selection.
+
+For a first assignment the trusted operator may approve a dynamic row with
+`ad_account_source` set to `desktop_map` and omit `ad_account_id`. Keep
+`resolve` set to `multilogin` with the exact account key, country and
+approved user_email. Only the shared Builder may resolve these rows.
+The existing explicit-ID grants still work.
+
+The paired Hub needs a separate protected `WEB_DESKTOP_INVENTORY` JSON
+binding with the same `hub` and `environment` as the operator inventory
+and a `plan` in the existing [reconciliation format](../acl-hub/inventory-reconciliation.md).
+Supply the complete independently verified export with its original
+`source_at` and `plan_id`. No import or prior assignment is required.
+Both snapshots must be less than one hour old. A unique operational
+desktop_map row must have a confirmed binding, matching owner, key and
+country, a valid Meta ID, canonical profile UUID, folder_id and
+multilogin_instance. The signed provider lookup must independently match
+the profile, folder and instance at preview and confirmation. The operator
+must verify the account-to-Meta-ID mapping before making the export available.
+Browser input, Ads Manager links and local Web projections cannot supply it.
+
+If evidence is missing or stale, ask an administrator to renew the approved
+grant and the verified export. This flow does not read employee files, launch
+profiles, publish exports or change Hub configuration. The separate local
+administrator preflight for explicit-ID grants cannot validate this variant.
