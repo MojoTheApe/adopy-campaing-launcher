@@ -275,6 +275,7 @@ def enrich_campaign_drafts(
             else:
                 draft.errors.append("profile_id missing in ad_account_map.csv (browser session)")
 
+        ad_index = 0
         for ad_set in draft.ad_sets:
             if getattr(ad_set, "targeting_label", ""):
                 # Источник один — библиотека таргетов на этой машине. Книга
@@ -315,6 +316,7 @@ def enrich_campaign_drafts(
                         ad_set.targeting_label = ""
 
             for ad in ad_set.ads:
+                ad_index += 1
                 # If creative_filename was set directly from folder scan — skip Excel lookup
                 if not ad.creative_filename:
                     if ref:
@@ -444,7 +446,16 @@ def enrich_campaign_drafts(
                 if ad.vertical_filename and not preview_mode:
                     try:
                         ad.vertical_path = str(find_creative_file(root, ad.vertical_filename, fresh=True))
-                    except (CreativeNotFoundError, AmbiguousCreativeError, FileNotFoundError) as exc:
+                    except CreativeNotFoundError as exc:
+                        from src.fb_api.creator import missing_stories_note
+
+                        ad.vertical_path = ""
+                        note = missing_stories_note(ad_set, ad_index) if ad.creative_filename else ""
+                        if note:
+                            draft.warnings.append(note)
+                        else:
+                            draft.errors.append(f"Stories / Reels file: {exc}")
+                    except (AmbiguousCreativeError, FileNotFoundError) as exc:
                         draft.errors.append(f"Stories / Reels file: {exc}")
                 elif ad.vertical_filename:
                     ad.vertical_path = str(Path(root) / ad.vertical_filename)

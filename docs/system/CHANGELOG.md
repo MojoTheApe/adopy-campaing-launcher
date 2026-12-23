@@ -1,5 +1,12 @@
 # System history
 
+## ACL-3234 — Missing Stories / Reels file in Check plan — 2026-12-22
+
+With a main file and Advantage+ or Feed-only placements, Check plan explains
+why the missing Stories / Reels file is unused. Placements that need the file
+still block publishing, including Stories-only selections.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2234).
+
 ## ACL-3491 — First account in Web Builder — 2026-12-23
 
 Shared Builder and Accounts expose **+ Account** even without campaign rows.
