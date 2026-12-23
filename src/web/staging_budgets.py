@@ -33,16 +33,35 @@ def check(grant):
 class BudgetClient:
     def __init__(self, client, grant, allowed):
         self.client, self.grant, self.allowed = client, grant, allowed
+        self.sent = set()
 
     def __getattr__(self, name):
-        if name not in {"get", "account", "reset_budget", "reconciled", "allow_writes"}:
+        if name not in {"account", "reset_budget", "reconciled", "allow_writes"}:
             raise AttributeError(name)
         return getattr(self.client, name)
 
+    def get(self, path, params):
+        # Both runners reread every target before POST, then read back the saved values.
+        raw = self.client.get(path, params)
+        fields = set()
+        if isinstance(raw, dict):
+            for key in ("daily_budget", "lifetime_budget"):
+                value = raw.get(key)
+                if value is None or str(value) == "0":
+                    continue
+                if not re.fullmatch(r"[1-9][0-9]*", str(value)):
+                    raise commands.CommandRefused("Invalid budget from Meta. Review again.", status=409)
+                fields.add(key)
+        if len(fields) != 1 or (self.allowed and fields != set(self.allowed.get(path, {}))):
+            raise commands.CommandRefused("Budget type changed or unclear. Review again.",
+                                          status=409, code="stale")
+        return raw
+
     def post(self, path, params):
         check(self.grant)
-        require(not api._guard() and path in self.allowed and params == self.allowed[path])
-        self.allowed.pop(path)
+        require(not api._guard() and path in self.allowed and path not in self.sent
+                and params == self.allowed[path])
+        self.sent.add(path)
         return self.client.post(path, params)
 
 

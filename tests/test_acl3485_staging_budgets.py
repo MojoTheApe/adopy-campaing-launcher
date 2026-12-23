@@ -192,3 +192,55 @@ def test_endpoint_checks_real_scope_before_graph(scoped, monkeypatch, defect):
     response = asyncio.run(app.campaign_commands_preview(SimpleNamespace(json=read)))
     assert response.status_code in (403, 409)
     assert "error" in json.loads(response.body)
+
+
+@pytest.mark.parametrize("mode", ["daily", "lifetime", "bulk"])
+@pytest.mark.parametrize("change", ["ambiguous_preview", "ambiguous_confirm", "swapped", "missing"])
+def test_budget_kind_must_stay_unique_and_match_before_any_write(env, tmp_path, mode, change):
+    setup, _ = env
+    if mode == "bulk":
+        w = setup(bulk.World(tmp_path))
+        action, body = "bulk", dict(account=single.ACCOUNT, campaigns=[bulk.C1, bulk.C2],
+                                     changes={"budget": "25.50"})
+        target = w.meta.objs[bulk.C2]
+    else:
+        w = setup(single.World(tmp_path))
+        action, body = "preview", request()
+        target = w.meta.objs[single.CAMP_CBO]
+        if mode == "lifetime":
+            single._lifetime_world(w)
+            body["targets"] = [single.t("campaign", single.CAMP_A), single.t("adset", single.SET_BID)]
+            target = w.meta.objs[single.SET_BID]
+    field, other = ("daily_budget", "lifetime_budget") if target.get("daily_budget") else ("lifetime_budget", "daily_budget")
+    if change == "ambiguous_preview":
+        target[other] = target[field]
+        assert budgets.dispatch(action, body)[1] == 409
+    else:
+        op, code = budgets.dispatch(action, body)
+        assert code == 200
+        if change != "missing":
+            target[other] = target[field]
+        if change != "ambiguous_confirm":
+            del target[field]
+        confirm(op)
+        assert budgets.dispatch("status", op)[0]["state"] != "Succeeded"
+    assert not w.meta.posts
+
+
+def test_ambiguous_readback_cannot_confirm_save(env, tmp_path, monkeypatch):
+    setup, _ = env
+    w = setup(single.World(tmp_path))
+    op, _ = budgets.dispatch("preview", request())
+    original = budgets.BudgetClient.post
+
+    def ambiguous(self, path, params):
+        reply = original(self, path, params)
+        w.meta.objs[single.CAMP_CBO]["lifetime_budget"] = "2550"
+        return reply
+
+    monkeypatch.setattr(budgets.BudgetClient, "post", ambiguous)
+    confirm(op)
+    final, _ = budgets.dispatch("status", op)
+    assert len(w.meta.posts) == 1
+    assert final["affected"][0]["result"] == "unknown"
+    assert final["state"] != "Succeeded"
