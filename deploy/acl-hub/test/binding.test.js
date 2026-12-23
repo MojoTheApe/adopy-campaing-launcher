@@ -178,6 +178,11 @@ test("one account under two names of one person, one for each country, works und
     assert.equal((await assign(rows)).status, 200);
     assert.deepEqual((await view(ME)).map((r) => [r[2], r[3]]), [[P2, true], [P2, true]]);
   }
+  // Two names that already contradict each other: bringing one back into agreement moves nothing else.
+  await env.DB.prepare("UPDATE account_assignments SET ad_account_id = 'act_8' WHERE account_name = 'Elf191 PE' AND user_email = ?").bind(ME).run();
+  assert.deepEqual((await view(ME)).map((r) => r[3]), [false, false]);
+  assert.equal((await bind(ME, "Elf191 PE", { ad_account_id: "7" })).status, 200);
+  assert.deepEqual((await view(ME)).map((r) => [r[2], r[3]]), [[P2, true], [P2, true]]);
   // Two new names of one account that contradict each other.
   assert.equal((await assign([{ account_name: "Doc7 SA", profile_id: P1, ad_account_id: "8" }, { account_name: "Doc7 PE", profile_id: P1, ad_account_id: "9" }])).status, 409);
   // Self-add never takes values of an existing name that it does not write.

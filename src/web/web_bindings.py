@@ -47,7 +47,7 @@ def _claim(name: str, country: str) -> tuple[str, dict]:
 
 def _two_names(name: str, other: object) -> str:
     return (f"{name} and {str(other or '').strip() or 'another of your accounts'} are one account under two names. "
-            "Remove the other name first, then change the profile or the ad account.")
+            "To change the profile or the ad account, ask a team lead or an admin to remove one of the names first.")
 
 
 def _moves(row: dict, fields: dict) -> bool:
