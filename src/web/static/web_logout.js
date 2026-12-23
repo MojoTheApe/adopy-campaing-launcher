@@ -2,7 +2,8 @@
    Drafts are saved first; browser storage is not cleared (it is kept per employee). */
 (function () {
   'use strict';
-  var SAVE_WAIT_MS = 5000, OTHER_TABS_MS = 1500;
+  var ACCESS_LOGOUT = '/cdn-cgi/access/logout';
+  var SAVE_WAIT_MS = 5000, END_WAIT_MS = 5000, OTHER_TABS_MS = 1500;
   var form = document.getElementById('work-logout');
   if (!form) return;
   var button = form.querySelector('button');
@@ -23,8 +24,11 @@
     Promise.race([saved.catch(function () {}), new Promise(function (done) { setTimeout(done, SAVE_WAIT_MS); })])
       .then(function () {
         if (channel) channel.postMessage('logout');
-        form.submit();
-      });
+        // Not form.submit(): Chrome checks the page's form-action on every redirect of a form, and Cloudflare may
+        // redirect to its own address. A plain navigation has no such limit.
+        return Promise.race([fetch(form.action, { method: 'POST', redirect: 'manual' }).catch(function () {}),
+          new Promise(function (done) { setTimeout(done, END_WAIT_MS); })]);
+      }).then(function () { location.replace(ACCESS_LOGOUT); });
   });
   // The same person's other tabs in this browser: hide the data now, reload once the sign-in has ended.
   if (channel) channel.onmessage = function () {
