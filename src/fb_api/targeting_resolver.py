@@ -115,6 +115,11 @@ def name_lookup(exc: GraphError, search_type: str) -> GraphError:
                       status=exc.status, details=exc.details)
 
 
+#: Meta names countries, languages and interests in the language of the Facebook profile. The library is in English,
+#: so without this a Portuguese profile answers "Espanhol" for "Spanish", nothing matches and the language is dropped.
+SEARCH_LOCALE = {"locale": "en_US"}
+
+
 def named_search(search_type: str, fn):
     """Вызвать поиск; любая ошибка Graph поднимается с названием этого поиска."""
     try:
@@ -524,7 +529,7 @@ class TermResolver:
         used = getattr(cl, "calls", None)
         before = used if isinstance(used, int) else None
         cut_before = len(getattr(cl, "truncated", None) or [])
-        rows = cl.get_all(path, params, max_pages=pages)
+        rows = cl.get_all(path, {**params, **SEARCH_LOCALE}, max_pages=pages)
         after = getattr(cl, "calls", None)
         # Настоящие чтения: разница счётчика клиента (по странице на GET); без счётчика - как минимум одно.
         spent = (after - before) if before is not None and isinstance(after, int) else 1
