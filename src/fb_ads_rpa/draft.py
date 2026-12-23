@@ -298,6 +298,8 @@ class CampaignDraft:
     page_name: str = ""
     page_name_unique: bool = False
     page_origin: str = ""
+    bid_strategy: str = "LOWEST_COST_WITHOUT_CAP"
+    target_cpa: str = ""
 
     @property
     def ad_count(self) -> int:
@@ -314,6 +316,8 @@ class CampaignDraft:
             "Objective": self.objective,
             "Link": self.link or "—",
             "Language": self.language or "—",
+            "Bid strategy": "Target CPA" if self.bid_strategy == "COST_CAP" else "Highest volume",
+            "Target CPA": self.target_cpa,
             "ad_sets": [a.to_preview_dict() for a in self.ad_sets],
             "errors": self.errors,
             "warnings": self.warnings,

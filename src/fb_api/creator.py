@@ -84,6 +84,7 @@ OPTIMIZATION_GOAL = "OFFSITE_CONVERSIONS"
 BILLING_EVENT = "IMPRESSIONS"
 DESTINATION = "WEBSITE"
 BID_STRATEGY = "LOWEST_COST_WITHOUT_CAP"
+from src.fb_ads_rpa.bid_strategy import parse_bid, cpa_minor, TARGET_CPA
 CUSTOM_EVENT = "LEAD"
 CTA_TYPE = "LEARN_MORE"
 #: ACL-1767: допустимые кнопки (единый список - в политике записи) и значения новых полей.
@@ -808,6 +809,8 @@ class CampaignPlan:
     lifetime_budget: float = 0.0
     #: ACL-2250: метка имени из билдера (до счётчика): видео копии берётся из библиотеки по ней, без повторной загрузки.
     media_tag: str = ""
+    bid_strategy: str = BID_STRATEGY
+    target_cpa: str = ""
 
     @property
     def label(self) -> str:
@@ -1250,6 +1253,10 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
 
     `template_loader` - поиск шаблона формы по id (ACL-1776); по умолчанию - локальная библиотека.
     """
+    try:
+        bid_strategy, target_cpa = parse_bid(getattr(draft, "bid_strategy", None), getattr(draft, "target_cpa", None))
+    except ValueError as exc:
+        raise PlanError(str(exc)) from exc
     load_template = template_loader or _ft.get
     problems: list[str] = list(getattr(draft, "errors", None) or [])
     warnings = [str(w) for w in (getattr(draft, "warnings", None) or [])]
@@ -1423,6 +1430,7 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
         page_id=str(getattr(draft, "page_id", "") or "").strip(),
         pixel_id=str(getattr(draft, "pixel_id", "") or "").strip(),
         daily_budget=0.0 if lifetime else float(budget), ad_sets=ad_sets,
+        bid_strategy=bid_strategy, target_cpa=target_cpa,
         page_source=_source(draft, "page"), pixel_source=_source(draft, "pixel"),
         warnings=warnings,
         **({"budget_type": BUDGET_LIFETIME, "lifetime_budget": float(budget)} if lifetime else {}))
@@ -2707,7 +2715,12 @@ class CampaignCreator:
             if isinstance(v, (list, tuple)):
                 return [norm(x) for x in v]
             return v
-        return norm(asdict(plan))
+        view = asdict(plan)
+        # Existing Highest volume operation receipts retain their fingerprint.
+        if view.get("bid_strategy") == BID_STRATEGY and not view.get("target_cpa"):
+            view.pop("bid_strategy", None)
+            view.pop("target_cpa", None)
+        return norm(view)
 
     def _pause(self, left: float) -> None:
         """Pause through the injected `sleep` in 5 s slices, keeping the run alive (heartbeat)."""
@@ -4751,7 +4764,13 @@ class CampaignCreator:
             params["lifetime_budget"] = budget_minor(plan.lifetime_budget, self.facts.currency)
         else:
             params["daily_budget"] = budget_minor(plan.daily_budget, self.facts.currency)
-        params["bid_strategy"] = BID_STRATEGY
+        try:
+            strategy, amount = parse_bid(plan.bid_strategy, plan.target_cpa)
+            if strategy == TARGET_CPA:
+                cpa_minor(amount, self.facts.currency, ZERO_DECIMAL)
+        except ValueError as exc:
+            raise PlanError(str(exc)) from exc
+        params["bid_strategy"] = strategy
         if plan.lifetime and plan.has_schedule:
             params["pacing_type"] = ["day_parting"]
         params["adlabels"] = [{"name": plan.label}]
@@ -4772,6 +4791,11 @@ class CampaignCreator:
                       "promoted_object": {"pixel_id": ad_set.pixel_id or plan.pixel_id,
                                           "custom_event_type": CUSTOM_EVENT},
                       "targeting": targeting, "adlabels": [{"name": plan.label}]}
+        if plan.bid_strategy == TARGET_CPA:
+            try:
+                params["bid_amount"] = cpa_minor(plan.target_cpa, self.facts.currency, ZERO_DECIMAL)
+            except ValueError as exc:
+                raise PlanError(str(exc)) from exc
         if ad_set.start_time:
             # ACL-1767: ключа нет, пока старт не задан - прежние планы не меняются.
             params["start_time"] = self.start_iso(ad_set)
@@ -5340,7 +5364,7 @@ class CampaignCreator:
                 check("pacing_type", want["pacing_type"], camp.get("pacing_type") if "pacing_type" in camp else None)
         else:
             check("daily_budget", str(want["daily_budget"]), str(camp.get("daily_budget") or ""))
-        check("bid_strategy", BID_STRATEGY, camp.get("bid_strategy"))
+        check("bid_strategy", plan.bid_strategy, camp.get("bid_strategy"))
         check("tag", plan.label, plan.label if plan.label in _labels(camp) else "")
         # ACL-1772: агрегат ENABLED только когда ВСЕ наборы без ограничений площадок.
         # Ручной набор или device_platforms только mobile/desktop — ограничение: DISABLED.
@@ -5377,6 +5401,9 @@ class CampaignCreator:
         check("name", ad_set.name, row.get("name"))
         check("status", _child_status_expected(row.get("status"), reused), row.get("status"))
         check("campaign_id", campaign_id, str(row.get("campaign_id") or ""))
+        if plan.bid_strategy == TARGET_CPA:
+            check("bid_amount", cpa_minor(plan.target_cpa, self.facts.currency, ZERO_DECIMAL),
+                  _minor_or_none(row.get("bid_amount")))
         check("tag", plan.label, plan.label if plan.label in _labels(row) else "")
         po = row.get("promoted_object") or {}
         if ad_set.instant:
@@ -6652,6 +6679,9 @@ class CampaignCreator:
             "existing": existing, "existing_differences": list(existing_differences or []),
             "tag": plan.label, "ad_sets": sets,
         }
+        if plan.bid_strategy == TARGET_CPA:
+            summary["bid_strategy"] = plan.bid_strategy
+            summary["target_cpa"] = plan.target_cpa
         if plan.lifetime:
             # ACL-1443: ключи только у lifetime-плана; суммарный итог - на весь срок.
             summary["budget_type"] = BUDGET_LIFETIME
@@ -7260,7 +7290,7 @@ class CampaignCreator:
 CAMPAIGN_FIELDS = ("name,objective,status,daily_budget,lifetime_budget,pacing_type,bid_strategy,adlabels{name},"
                    "advantage_state_info{advantage_state,advantage_placement_state,advantage_audience_state}")
 ADSET_FIELDS = ("name,status,campaign_id,optimization_goal,billing_event,destination_type,"
-                "promoted_object,targeting,start_time,end_time,adset_schedule,is_dynamic_creative,adlabels{name},"
+                "promoted_object,targeting,start_time,end_time,adset_schedule,is_dynamic_creative,bid_amount,adlabels{name},"
                 "value_rules_applied,value_rule_set_id")
 _PLACEMENT_FIELDS = ("publisher_platforms", "facebook_positions", "instagram_positions", "devices")
 #: Не показываем как «отличие от билдера»: имя и метку доказал поиск, остальное — сверка после записи.
@@ -7271,7 +7301,7 @@ _FIELD_TITLES = {"dynamic_creative": "Dynamic Creative", "geo": "countries", "ag
                  "optimization_goal": "optimization goal", "billing_event": "billing event",
                  "destination_type": "destination", "daily_budget": "daily budget",
                  "promoted_page": "Page of the ad set", "gender": "gender", "start_time": "start time",
-                 "bid_strategy": "bid strategy", "lifetime_budget": "lifetime budget",
+                 "bid_strategy": "bid strategy", "bid_amount": "Target CPA (minor units)", "lifetime_budget": "lifetime budget",
                  "pacing_type": "pacing", "schedule": "end time", "adset_schedule": "time-of-day schedule"}
 
 

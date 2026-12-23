@@ -46,7 +46,7 @@ EDGE_KEYS: dict[str, frozenset[str]] = {
                             "daily_budget", "lifetime_budget", "pacing_type", "bid_strategy", "adlabels"}),
     "adsets": frozenset({"name", "campaign_id", "status", "optimization_goal", "billing_event",
                          "destination_type", "promoted_object", "targeting", "start_time",
-                         "end_time", "adset_schedule", "adlabels", "is_dynamic_creative"}),
+                         "end_time", "adset_schedule", "adlabels", "is_dynamic_creative", "bid_amount"}),
     "adcreatives": frozenset({"name", "object_story_spec", "degrees_of_freedom_spec", "adlabels",
                               "contextual_multi_ads", "asset_feed_spec"}),
     "ads": frozenset({"name", "adset_id", "creative", "status", "adlabels"}),
@@ -1129,6 +1129,8 @@ def _check_lifetime_fields(edge: str, checked: dict) -> None:
             if pacing == ["day_parting"] and not life:
                 raise WriteRefused("write refused: day_parting needs a lifetime budget")
     elif edge == "adsets":
+        if "bid_amount" in checked and not amount_ok(checked["bid_amount"]):
+            raise WriteRefused("write refused: bid_amount must be a positive whole number in minor units")
         end = checked.get("end_time")
         if "end_time" in checked and not (isinstance(end, str) and _ISO_OFFSET_RE.fullmatch(end)):
             raise WriteRefused("write refused: end_time must be a date and time with an explicit UTC offset")
