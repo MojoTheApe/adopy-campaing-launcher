@@ -5047,7 +5047,7 @@ function dashRefreshUpdateCheck() {
 {% import "_metrics.html" as mx with context %}
 {#- ACL-1800: командная таблица кампаний — компонент для областей под строками аккаунтов (стили, шаблон, hcMount). Секции на Home у неё нет. -#}
 {% if campaign_table_api is defined and campaign_table_api() %}{% include "_campaign_table.html" %}{% endif %}
-{% include "_buyer_feed.html" %}
+{% if web_storage_ns is not defined or not web_storage_ns() %}{% include "_buyer_feed.html" %}{% endif %}
 {% if account_map %}
 {% for day in account_map.dates or [] %}
 {% if (not account_map.date_from or day >= account_map.date_from)
@@ -5083,6 +5083,9 @@ function dashRefreshUpdateCheck() {
   </p>
   {% else %}
   <p style="color: var(--muted)">No country data found. Check the period and the filters.</p>
+  {% endif %}
+  {% if not report.countries and shared_builder_enabled is defined and shared_builder_enabled() %}
+    <button type="button" class="acc-btn" data-builder-connect>+ Account in Builder</button>
   {% endif %}
   {% if not report.countries %}<div id="amap-slot">{% include "_account_map.html" %}</div>{% endif %}
 </div>
@@ -5493,12 +5496,9 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-home" class="view-panel active">
-  {% if web_storage_ns is defined and web_storage_ns() %}{% include "_operational_feed.html" %}{% endif %}
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
-  {% if web_storage_ns is defined and web_storage_ns() %}
-  {% include "_shared_goals.html" %}
-  {% else %}
+  {% if web_storage_ns is not defined or not web_storage_ns() %}
   <div class="gstrip">
     <div class="gstrip-total">
       <span>FTD</span>
@@ -6593,6 +6593,12 @@ function dashRefreshUpdateCheck() {
       <button type="button" class="cbd-close" id="cbd-close"
               title="Close the builder" aria-label="Close the builder">×</button>
     </div>
+    {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+    <div style="padding:6px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="cbd-add" data-builder-connect>+ Account</button>
+      <span class="hint">Choose a country and account</span>
+    </div>
+    {% endif %}
     {#- ACL-1769: две колонки. Слева дерево «страна → аккаунт → кампании»
         (только имена), справа редактор выбранного. Форма аккаунта — по-прежнему
         единственный источник данных: редактор лишь показывает её нужный
@@ -6608,16 +6614,19 @@ function dashRefreshUpdateCheck() {
     <div class="cbd-foot" id="cbd-foot" hidden></div>
     {% if shared_builder_enabled is defined and shared_builder_enabled() %}
     <dialog id="builder-account-dialog" aria-labelledby="builder-account-title"
-            style="padding:20px;border:1px solid currentColor;border-radius:12px;max-width:min(430px,90vw)">
+            style="padding:20px;border:1px solid currentColor;border-radius:12px;width:min(430px,90vw);box-sizing:border-box;max-height:90vh;overflow:auto;overflow-wrap:anywhere">
       <form method="dialog"><button style="float:right" aria-label="Close">×</button></form>
       <h3 id="builder-account-title">Use an account in Builder</h3>
       <p>All teams · Ownership and reporting access stay unchanged.</p>
-      <input type="search" placeholder="Find account" aria-label="Find account" style="width:100%">
+      <div data-country-field></div>
+      <label for="builder-account-search">Account number or exact name</label>
+      <input id="builder-account-search" type="search" maxlength="140" placeholder="Find account" aria-label="Find account" style="width:100%">
       <select size="8" aria-label="Assigned accounts" style="display:block;width:100%;margin:10px 0"></select>
       <p role="status"></p>
       <button type="button" data-use disabled>Use in Builder</button>
       <button type="button" data-add disabled>+ Add account</button>
     </dialog>
+    <script type="application/json" id="builder-country-codes">{{ builder_country_codes|default({})|tojson }}</script>
     <script defer src="/static/builder_accounts.js"></script>
     {% endif %}
   </aside>
@@ -11491,6 +11500,21 @@ window.cbTree = (function () {
   function takePick() {
     if (!pendingPick) return null;
     var hit = resolvePick(pendingPick, places(), Date.now());
+    if (typeof pendingPick.builderName === 'string' && Date.now() - pendingPick.at <= PICK_TTL_MS) {
+      // Reports may use a country code or alias. The same account can appear in other countries.
+      var source = document.getElementById('builder-country-codes');
+      var codes = source ? JSON.parse(source.textContent) : {};
+      var countryKey = function (name) {
+        var key = name.trim().toLowerCase();
+        return codes[key] || key.toUpperCase();
+      };
+      var chosen = countryKey(pendingPick.builderName);
+      var match = places().find(function (p) {
+        return countryKey(p.name) === chosen
+          && p.accounts.indexOf(pendingPick.account) !== -1;
+      });
+      if (match) hit = { country: match.country, account: pendingPick.account };
+    }
     // ACL-3152: applied only when the connect brought an account (here or elsewhere);
     // a pick that brought nothing must not hold the foot against the page's country.
     if (hit && (hit.account || hit.elsewhere)) pickApplied = hit.country;
@@ -12796,12 +12820,14 @@ window.cbTree = (function () {
     } else if (act === 'connect' || act === 'connect-picked') {
       var picked = foot.querySelector('.cbd-pick-country');
       var country = act === 'connect-picked' ? (picked && picked.value) : hit.dataset.country;
+      if (!country && window.aclPickBuilderAccount) { window.aclPickBuilderAccount(''); return; }
       if (!country) return;
       var chosenCountryName = act === 'connect-picked' ? countryName(country) : hit.dataset.countryName;
       if (window.aclPickBuilderAccount) {
         window.aclPickBuilderAccount(chosenCountryName || country);
         return;
       }
+      if (document.getElementById('builder-account-dialog')) return;
       if (openConnect === country) { openConnect = ''; releaseConnect(); forgetPick(); paint(); return; }
       openConnect = country;
       paint();
@@ -12815,6 +12841,10 @@ window.cbTree = (function () {
       paint();
     } else if (act === 'add-country') {
       var input = foot.querySelector('.cbd-new-country');
+      if (document.getElementById('builder-account-dialog')) {
+        if (window.aclPickBuilderAccount) window.aclPickBuilderAccount(input && input.value.trim());
+        return;
+      }
       var msg = foot.querySelector('.cbd-new-msg');
       var name = input ? (input.value || '').trim() : '';
       if (!name) { if (msg) { msg.textContent = 'name the country'; msg.className = 'cbd-new-msg bad'; } return; }
@@ -15211,6 +15241,7 @@ function amapSearchTokens() {
 function amapSearchApply() {
   var box = document.getElementById('amap-search-all');
   if (!box) return;
+  if (document.getElementById('opf-groups')) return;
   var words = amapSearchTokens(), root = document.documentElement, active = words.length > 0;
   var countries = document.querySelectorAll('details.amap-country[data-country]');
   var shownRows = 0, shownCountries = 0;
@@ -30815,7 +30846,7 @@ window.cwWorkbench = (function () {
 <script src="/static/warm_auto.js"></script>
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
-<script src="/static/buyer_feed.js" defer></script>
+{% if web_storage_ns is not defined or not web_storage_ns() %}<script src="/static/buyer_feed.js" defer></script>{% endif %}
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>

@@ -199,31 +199,34 @@ def test_pending_external_action_does_not_suspend_sync_or_restore_revoked_rows(b
             data = payload("buyer")
             if source["revision"] == 2:
                 data["groups"][0]["people"][0]["accounts"][0]["actions"]["open_profile"] = False
+            elif source["revision"] == 3:
+                # A new confirmed ready observation releases the previous successful Open.
+                data["groups"][0]["people"][0]["accounts"][0]["observed_at"] = "2026-12-03T12:04:00Z"
             return r.fulfill(json=data, headers={"etag": f'"fixture-{source["revision"]}"'})
         return r.fulfill(status=404, body="")
     try:
         page.route("**/*", route); page.goto("https://acl.test/")
         expect(page.get_by_text("Own account", exact=True)).to_be_visible()
-        page.get_by_role("button", name="Open profile").click()
+        page.get_by_role("button", name="Open", exact=True).click()
         page.wait_for_function("typeof window.completeOldAction === 'function'")
         expect(page.get_by_role("button", name="Prepare Builder")).to_be_disabled()
         source["revision"] = 2
-        expect(page.locator("#opf-sync-status")).to_contain_text("Synced")
+        expect(page.locator("#opf-sync-status")).to_contain_text("Checked Hub")
         page.wait_for_function("document.querySelector('[data-opf-action=open_profile]').disabled")
         # Polling continues automatically while the provider action remains unresolved.
         page.wait_for_timeout(7300)
         assert source["reads"] >= 2
-        expect(page.get_by_role("button", name="Open profile")).to_be_disabled()
+        expect(page.get_by_role("button", name="Open", exact=True)).to_be_disabled()
         expect(page.get_by_role("button", name="Prepare Builder")).to_be_disabled()
         page.evaluate("window.completeOldAction()")
         expect(page.get_by_role("button", name="Prepare Builder")).to_be_enabled()
-        expect(page.get_by_role("button", name="Open profile")).to_be_disabled()
+        expect(page.get_by_role("button", name="Open", exact=True)).to_be_disabled()
         # A newer scoped policy may permit a new action; its later outcome is ignored after revocation.
         source["revision"] = 3
         page.get_by_role("button", name="Refresh", exact=True).click()
-        expect(page.get_by_role("button", name="Open profile")).to_be_enabled()
+        expect(page.get_by_role("button", name="Open", exact=True)).to_be_enabled()
         page.evaluate("window.completeOldAction = null")
-        page.get_by_role("button", name="Open profile").click()
+        page.get_by_role("button", name="Open", exact=True).click()
         page.wait_for_function("typeof window.completeOldAction === 'function'")
         source["revoked"] = True
         expect(page.locator(".opf-account")).to_have_count(0, timeout=10000)
