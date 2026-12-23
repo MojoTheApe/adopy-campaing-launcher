@@ -321,3 +321,19 @@ see saved changes on reopening or refreshing the section.
 Without the marker, Web uses workspace-local editing and reports the disconnected state. Removing
 the marker leaves the shared database and workspace caches in place. Back up before switching
 modes. Web never asks for a Desktop token. Desktop GitHub library settings are unchanged.
+
+### Paired release (ACL-3484, supervisor integration pending)
+
+Only a dedicated, authorized Staging supervisor can call
+`src.web_staging_release.update_staging` with its verified immutable export path
+and independently approved full SHA. No default supervisor is installed.
+Without one, leave the current host running. Never use the generic Windows task
+as a substitute. The supervisor must bind its lease to the exact staging host,
+root, processes and ports, exclude new work, preserve an independent protected
+backup and persist the exact previous action, working directory and install_dir.
+Activation must stop only the owned idle pair and persist all three new paths.
+Read the two health versions from the actual owned listeners. Only a confirmed
+absence of a logged-in child means pending login. A transport failure must raise.
+After login recheck both versions and synthetic data before announcing readiness.
+On error, stop the candidate before restoring and verifying the saved pair.
+Keep admission closed on failed rollback, including across supervisor restarts.
