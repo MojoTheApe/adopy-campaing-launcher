@@ -26,7 +26,7 @@ vm.runInNewContext(code, context);
 const flush = () => new Promise(r=>setImmediate(r));
 const click = (id, attrs={}) => listeners.click({target:{id,getAttribute(k){return attrs[k] || null;}}});
 (async()=>{
- click('',{'data-view':'targets'}); await flush();
+ listeners['acl:viewchange']({detail:{view:'targets'}}); await flush();
  assert(get('tg-list').innerHTML.includes('&lt;script&gt;'));
  assert(get('tg-list').innerHTML.includes('Same name twice:'));
  assert(get('tg-list').innerHTML.includes('Same set of interests:'));
