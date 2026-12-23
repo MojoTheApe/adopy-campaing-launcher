@@ -29,6 +29,24 @@ const data = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'));
 const out = {};
 if (mode === '--evaluate') {
   Object.keys(data).forEach((k) => { out[k] = P.evaluate(data[k]); });
+} else if (mode === '--drawer') {
+  const cut = (from, to) => {
+    const a = html.indexOf(from), b = html.indexOf(to, a);
+    assert(a >= 0 && b > a);
+    return html.slice(a, b);
+  };
+  sandbox.document = { createElement: () => ({}) };
+  sandbox.cbMarkFields = sandbox.cbDrawerRefreshIndicators = () => {};
+  vm.runInNewContext(cut('window.CB_LINK_NOT_BLOCKING =', 'window.cbPublishAll = function') +
+    cut('function cbDrawerClearFields(', 'function cbDrawerCheck('), sandbox);
+  for (const [key, row] of Object.entries(data)) {
+    const slot = { querySelector: () => ({ value: row['Campaign Name'] }), appendChild() {} };
+    const publish = {};
+    const form = { querySelectorAll: s => s === '.cb-slot' ? [slot] : [],
+      querySelector: () => publish, classList: { contains: () => true } };
+    sandbox.cbDrawerApplyPlan(form, [row]);
+    out[key] = { state: slot._drawerResult.state, disabled: publish.disabled };
+  }
 } else if (mode === '--lines') {
   Object.keys(data).forEach((k) => {
     const c = data[k];
@@ -54,6 +72,6 @@ if (mode === '--evaluate') {
   // ACL-3080: Text name режима Type ([name, bodies, headlines]).
   out.names = data.map((x) => P.typedName(x[0], x[1], x[2]));
 } else {
-  throw new Error('режим: --evaluate | --lines | --topics | --names | --moved | --typed-names | --fbquery');
+  throw new Error('режим: --drawer | --evaluate | --lines | --topics | --names | --moved | --typed-names | --fbquery');
 }
 process.stdout.write(JSON.stringify(out));
