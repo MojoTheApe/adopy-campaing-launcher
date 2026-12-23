@@ -1,3 +1,4 @@
+{% set hub_home = web_storage_ns is defined and web_storage_ns() %}
 {# Карта аккаунтов. Отдельным файлом, потому что её же отдаёт маршрут
    /account-map при смене периода — один источник разметки на оба пути. #}
   {# ── Account map ──────────────────────────────────────────────────────
@@ -9,6 +10,7 @@
     {% if compare_fragment_note %}<p class="cmp-note" role="status">{{ compare_fragment_note }}</p>{% endif %}
     <div class="amap-head">
       <h3>Account map</h3>
+      {% if not hub_home %}
       <span class="amap-note">{{ amap.countries | length }} countries · numbers from {{ (amap.source_info or {}).get("description", "the selected statistics") }}</span>
       {#- Выбор периода переехал в шапку: он меняет всю страницу, а не эту
           секцию. Здесь остаётся только то, за какие дни показаны числа. -#}
@@ -22,6 +24,9 @@
         <button type="button" class="amap-btn" onclick="amapAddCountry()">Add country</button>
         <span class="amap-msg" id="amap-new-msg"></span>
       </span>
+      {% elif report and report.countries and shared_builder_enabled is defined and shared_builder_enabled() %}
+      <button type="button" class="aov-btn" id="opf-add" hidden>+ Add account</button>
+      {% endif %}
     </div>
 
     {#- Общий поиск аккаунтов над списком стран: по имени аккаунта и имени из книги (в нём профиль). Фильтрует строки во всех
@@ -29,7 +34,7 @@
     <div class="amap-search-row" role="search">
       <label class="amap-search"><svg class="amap-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
         <input type="search" id="amap-search-all" placeholder="Find account or profile" aria-label="Find account" autocomplete="off" spellcheck="false"></label>
-      {%- if not compare and amap.state_totals is defined %}
+      {%- if hub_home or (not compare and amap.state_totals is defined) %}
       {#- Переключатель вида Home (Expanded / Compact): `acl.aov.view`, логика — `aov*` в report.html. -#}
       <span class="aov-view" role="radiogroup" aria-label="Account map view">
         <button type="button" role="radio" class="aov-vbtn" data-aov-view="expanded" aria-checked="true" tabindex="0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>Expanded</button>
@@ -50,7 +55,7 @@
         `_metrics.html`, как и во всех таблицах атрибуции. -#}
     {% import "_metrics.html" as mx with context %}
     {#- Старая разметка — только при сравнении периодов и для карты без состояний (), её собирают вручную некоторые тесты. -#}
-    {% if not compare and amap.state_totals is defined %}{% include "_home_accounts.html" %}{% else %}
+    {% if hub_home or (not compare and amap.state_totals is defined) %}{% include "_home_accounts.html" %}{% else %}
     <div class="amap-grid-head" aria-hidden="true">
       <span></span>
       <span>Country</span>
@@ -140,20 +145,22 @@
     {% endif %}
     {% endif %}
 
-    {% include "_account_map_available.html" %}
+    {% if not hub_home %}{% include "_account_map_available.html" %}{% endif %}
     <div class="amap-account-cards">
     {#- ACL-3251: a team lead's (or admin's) accounts for other people; the script hides it for a buyer. -#}
-    {% if not compare %}{% include "_lead_assign.html" %}{% endif %}
+    {% if not hub_home and not compare %}{% include "_lead_assign.html" %}{% endif %}
 
     {#- ACL-1656: Campaign managers — внизу Home, свёрнуто. Строка страны —
         сумма всех менеджеров, под ней менеджеры; текущий подсвечен. Строки
         те же, что у CM Comparison в Manage. Раскрытие помнит localStorage
         (`acl.amap.open`, тот же ключ, что у стран на карте). -#}
     {% set cm_groups = compare.home_cm_groups(amap.cm_section or []) if compare else amap.cm_section %}
+    {% if not hub_home %}
     {% if user_assign_enabled is defined and user_assign_enabled() %}{% include "_user_assign.html" %}{% endif %}
     {% if user_assign_enabled is defined and not user_assign_enabled() %}{% include "_user_assign_local.html" %}{% endif %}
     {#- ACL-3246: «Мои байеры» (team lead / admin only; the script hides it for others). Not in a period comparison. -#}
     {% if not compare %}{% include "_my_buyers.html" %}{% endif %}
+    {% endif %}
     {# Campaign managers — всегда последний раздел Home (test_metric_columns): блок вставки стоит перед ним. #}
     {% if cm_groups %}
     <details class="amap-cm" data-country="__cm__" id="amap-cm">

@@ -1,53 +1,60 @@
-<section id="operational-feed" class="amap-assign opf" aria-labelledby="opf-title">
-  <div class="opf-heading">
-    <h2 id="opf-title">Operational accounts</h2>
-    <button id="opf-refresh" class="amap-btn" type="button">Refresh</button>
+{# The one Home view. The report supplies search, view switch and period. #}
+<div id="aov" class="aov opf" data-view="expanded"
+     data-from="{{ (amap.date_from or '') | e if amap else '' }}"
+     data-to="{{ (amap.date_to or '') | e if amap else '' }}">
+  <div class="opf-bar">
+    <button id="opf-refresh" class="aov-btn" type="button">Refresh</button>
+    <span id="opf-sync-status" class="opf-meta" aria-live="polite"></span>
+    <span id="opf-period" class="opf-meta"></span>
+    <span id="opf-status" role="status" aria-live="polite"></span>
   </div>
-  <form id="opf-filters" class="opf-filters">
-    <label>Search <input type="search" name="search" placeholder="Account, person or team" autocomplete="off"></label>
-    <label>Status <select name="status">
-      <option value="all">All statuses</option><option value="ready">Ready</option><option value="running">Running</option>
-      <option value="needs_attention">Needs attention</option><option value="held_locally">Held locally</option>
-      <option value="verifying">Verifying</option><option value="unknown">Unknown</option><option value="pending">Needs review</option>
-    </select></label>
-    <label>From <input type="date" name="from"></label><label>To <input type="date" name="to"></label>
-    <button class="amap-btn" type="submit">Apply period</button>
-  </form>
-  <p id="opf-status" class="opf-note" role="status" aria-live="polite"></p>
-  <p id="opf-sync-status" class="opf-note" aria-live="polite"></p>
-  <div id="opf-summary" class="opf-summary"></div>
-  <div id="opf-groups" class="opf-groups"></div>
-</section>
+  {% if amap %}
+  <template id="opf-navigation">
+    {% for mc in amap.countries %}
+    <button type="button" class="aov-btn q" data-country="{{ mc.country | e }}" data-code="{{ mc.country | flag_code | e }}"
+            data-aov-go="{{ mc.country | anchor_slug | e }}">Manage campaigns</button>
+    {% endfor %}
+  </template>
+  {% endif %}
+  <div id="opf-groups"></div>
+</div>
 <style>
-  .opf { min-width:0; margin-bottom:var(--space-md,12px); overflow-wrap:anywhere; }
-  .opf-heading,.opf-filters,.opf-account,.opf-summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
-  .opf-heading { justify-content:space-between; }
-  .opf-heading h2 { margin:0; font-size:var(--adopy-text-title,1.1rem); }
-  .opf-filters { align-items:end; margin:12px 0; }
-  .opf-filters label { display:flex; flex-direction:column; gap:4px; min-width:0; max-width:100%; }
-  .opf-filters label:first-child { flex:1 1 14rem; }
-  .opf-filters input,.opf-filters select { max-width:100%; min-width:0; }
-  .opf-note,.opf-meta { color:var(--muted); font-size:var(--adopy-text-sm,.85rem); }
-  .opf-summary { padding:8px 0; border-bottom:1px solid var(--border); }
-  .opf-groups { display:grid; gap:8px; padding:8px 0; }
-  .opf-group,.opf-person { min-width:0; border:1px solid var(--border); border-radius:var(--radius-sm,6px); }
-  .opf-group > summary,.opf-person > summary { cursor:pointer; padding:10px; font-weight:600; }
+  .opf { min-width:0; overflow-wrap:anywhere; }
+  .opf-bar,.opf-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:4px 0; }
+  .opf-meta { color:var(--adopy-text-muted,#717681); font-size:var(--adopy-text-sm,.85rem); font-weight:400; }
+  .opf summary { cursor:pointer; padding:8px; font-weight:600; }
+  .opf summary .opf-summary-text { margin-inline-start:10px; font-weight:400; color:var(--adopy-text-muted); }
+  .opf-country,.opf-person { min-width:0; margin:8px 0; border:1px solid var(--adopy-border,#ddd); border-radius:6px; }
   .opf-person { margin:0 8px 8px; }
-  .opf-person > summary { font-weight:500; }
-  .opf-summary-text { margin-left:8px; color:var(--muted); font-size:var(--adopy-text-sm,.85rem); font-weight:400; }
-  .opf-accounts { display:grid; }
-  .opf-account { min-width:0; padding:9px 10px; border-top:1px solid var(--border); }
+  .opf-name { color:inherit; font:inherit; font-weight:600; padding:0; border:none; background:none; cursor:pointer; text-align:left; }
+  .opf button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+  .opf button:disabled { opacity:.62; cursor:default; }
+  .opf :is(button,summary):focus-visible { outline:2px solid var(--adopy-focus,currentColor); outline-offset:2px; }
+  .opf .aov-table { width:100%; min-width:0; border-collapse:collapse; table-layout:fixed; }
+  .opf .aov-table :is(th,td) { padding:8px; white-space:normal; overflow-wrap:anywhere; text-align:left; }
+  .opf .aov-table .num { text-align:right; }
+  .opf .aov-table th:first-child { width:31%; }
+  .opf .aov-table th:nth-child(2) { width:23%; }
+  .opf .opf-account { border-top:1px solid var(--adopy-border,#ddd); }
   .opf-account[aria-current="true"] { background:var(--adopy-selected-bg,var(--bg-hover)); }
-  .opf-identity { flex:1 1 12rem; min-width:0; }
-  .opf-name { background:none; border:0; padding:0; font:inherit; font-weight:600; color:var(--text); cursor:pointer; text-align:left; max-width:100%; overflow-wrap:anywhere; }
-  .opf-state { flex:0 1 9rem; font-size:var(--adopy-text-sm,.85rem); font-weight:600; }
+  .opf-state { font-weight:600; }
   .opf-state[data-state="ready"] { color:var(--good); }
   .opf-state[data-state="needs_attention"],.opf-state[data-state="pending"] { color:var(--warn); }
   .opf-state[data-state="running"],.opf-state[data-state="verifying"] { color:var(--accent); }
-  .opf-metrics { flex:1 1 11rem; min-width:0; }
-  .opf-actions { display:flex; flex-wrap:wrap; gap:6px; max-width:100%; }
-  .opf-actions button { white-space:normal; max-width:100%; }
-  .opf :is(button,input,select,summary):focus-visible { outline:2px solid var(--focus-ring,currentColor); outline-offset:2px; }
-  @media(max-width:600px) { .opf-person { margin:0 4px 6px; } .opf-account { align-items:flex-start; } .opf-identity,.opf-state,.opf-metrics { flex-basis:100%; } }
+  .opf[data-view="compact"] .aov-table { display:block; }
+  .opf[data-view="compact"] thead { display:none; }
+  .opf[data-view="compact"] tbody { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap:6px; }
+  .opf[data-view="compact"] .opf-account { display:flex; flex-wrap:wrap; align-content:flex-start; min-width:0; padding:6px; border:1px solid var(--adopy-border,#ddd); border-radius:6px; }
+  .opf[data-view="compact"] .opf-account td { display:block; width:auto; padding:4px; min-width:0; }
+  .opf[data-view="compact"] .opf-account :is(.opf-identity,.opf-state) { flex-basis:100%; }
+  .opf[data-view="compact"] td[data-label]::before { content:attr(data-label) ' '; color:var(--adopy-text-muted); }
+  @media(max-width:700px) {
+    .opf .aov-table,.opf .aov-table tbody { display:block; }
+    .opf .aov-table thead { display:none; }
+    .opf .opf-account { display:flex; flex-wrap:wrap; padding:4px; }
+    .opf .opf-account td { display:block; width:auto; min-width:0; padding:4px; }
+    .opf .opf-account :is(.opf-identity,.opf-state) { flex-basis:100%; }
+    .opf td[data-label]::before { content:attr(data-label) ' '; color:var(--adopy-text-muted); }
+  }
 </style>
 <script src="/static/operational_feed.js" defer></script>

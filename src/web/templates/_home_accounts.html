@@ -1,3 +1,6 @@
+{% if hub_home %}
+{% include "_operational_feed.html" %}
+{% else %}
 {#- Home «таблица как в Google» (Expanded) и компактные плитки (Compact): оба вида из одних `amap.countries`/`r.state`.
     Состояния считает `src/web/account_state.py` по сохранённым данным — Meta тут не читается. Дерево кампаний, Note и
     кнопки профилей остались в Manage страны («Manage →»). Поведение — блок `aov*` в report.html. -#}
@@ -156,3 +159,5 @@
 
   <div id="aov-pop" class="aov-pop" role="dialog" aria-label="Account details" hidden></div>
 </div>
+
+{% endif %}
