@@ -24,6 +24,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -174,6 +175,12 @@ def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
         "/publish-plan", "/publish-plan/cached", "/api/page-forms", "/api/page-photos",
         "/api/copy-to-accounts/targets",
     }:
+        return None
+    if os.environ.get("ACL_STAGING_BUDGETS") == "1" and (
+        (method == "POST" and path in {
+            "/campaign-commands/preview", "/campaign-commands/bulk/preview", "/campaign-commands/execute",
+        }) or (method == "GET" and re.fullmatch("/campaign-commands/(availability|op_[a-f0-9]{16})", path))
+    ):
         return None
     if _scoped_lqa_route(path, method.upper()):
         return None

@@ -1,5 +1,12 @@
 # System history
 
+## ACL-3485 — Staging budget review for Home — 2026-12-23
+
+The Staging gateway enables budget-only previews in its dashboard child.
+Single campaign and ad set edits and bulk campaign reviews use the existing
+Graph command engine. The server checks the named Hub assignment through
+confirmation and execution. See deploy/acl-web/operational-scope.md.
+
 ## ACL-3458 — Add an approved account from Builder — 2026-12-22
 
 Buyers, team leads and admins can use an existing account or confirm a new
