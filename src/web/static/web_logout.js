@@ -1,5 +1,5 @@
 /* ACL-3431: Log out of the Web app. The gateway ends this browser's sign-in, Cloudflare Access ends its session.
-   Drafts are saved first; nothing in localStorage is cleared (it is kept per employee). */
+   Drafts are saved first; browser storage is not cleared (it is kept per employee). */
 (function () {
   'use strict';
   var SAVE_WAIT_MS = 5000, OTHER_TABS_MS = 1500;
