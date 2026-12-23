@@ -19,7 +19,14 @@ def _hub(actor, key, payload):
     if response.status_code == 404:
         raise auth.Denied(404, "No approved match. Ask an admin to verify the account, owner and Meta ID.")
     if response.status_code in (403, 409) and isinstance(data, dict):
-        raise auth.Denied(response.status_code, data.get("error") or "Check the approved account.")
+        raise auth.Denied(response.status_code, {
+            "Open Builder in the approved country.": "Choose the approved country.",
+            "Ambiguous number. Enter the complete account name.": "Several matches. Enter the exact account key.",
+            "Ask an admin to verify the Desktop account, owner and Meta ID.":
+                "Ask an admin to refresh the verified Desktop export with this account, owner and Meta ID.",
+            "Provider and Desktop disagree. Ask an admin to review the account.":
+                "Provider and Desktop disagree. Ask an admin to review the account.",
+        }.get(str(data.get("error")), "Refresh and check the approved account and access with an admin."))
     if response.status_code != 200 or not isinstance(data, dict):
         raise auth.Denied(503, "Hub onboarding is unavailable.")
     return data
@@ -35,22 +42,24 @@ def onboard(body, codes, search, extract):
     fields = {"action", "query", "country"} | ({"ref"} if confirm else set())
     ref = body.get("ref", "")
     if (set(body) != fields or action not in ("preview", "confirm")
-            or not isinstance(query, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{2,100}", query)
+            or not isinstance(query, str) or len(query) > 140
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{2,100}(?: [^\x00-\x1f\x7f]+)?", query)
             or not isinstance(country, str) or not country.strip() or len(country) > 100
             or confirm and (not isinstance(ref, str) or not re.fullmatch("[a-f0-9]{64}", ref))):
         raise auth.Denied(400, "Enter an account number or exact account key.")
+    code = codes.get(country.strip().lower(), country.strip().upper())
+    if code not in codes.values():
+        raise auth.Denied(400, "Choose a recognised country.")
     actor, key = auth._named_key()
     if not confirm:
         matches = [r for r in builder_access.options()
-                   if auth.account_key(r["name"]) == auth.account_key(query)
-                   or query.isdigit() and r["name"].split()[0].endswith(query)]
+                   if (r["name"].casefold() == query.casefold() if " " in query
+                       else auth.account_key(r["name"]) == auth.account_key(query)
+                       or query.isdigit() and r["name"].split()[0].endswith(query))]
         if len(matches) > 1:
             raise auth.Denied(409, "Several accounts match. Enter the complete account key.")
         if matches:
             return {"existing": matches[0]}
-    code = codes.get(country.strip().lower(), country.strip().upper())
-    if code not in codes.values():
-        raise auth.Denied(400, "Choose a recognised country.")
     payload = dict(query=query, builder_country=code, environment=os.getenv("WEB_ONBOARDING_ENV", ""))
     if not payload["environment"]:
         raise auth.Denied(503, "Hub onboarding is not configured.")
@@ -67,7 +76,11 @@ def onboard(body, codes, search, extract):
     if not confirm:
         if data.get("target") != grant["target"] or data.get("country") != code or not data.get("ref"):
             raise auth.Denied(409, "Account approval changed. Search again.")
-        return {k: data[k] for k in ("account_name", "country", "target", "ref")}
+        preview = {k: data[k] for k in ("account_name", "country", "target", "ref")}
+        suffix = data.get("meta_suffix")
+        if isinstance(suffix, str) and re.fullmatch("[0-9]{1,4}", suffix):
+            preview["meta_suffix"] = suffix
+        return preview
     if data.get("ok") is not True or not data.get("assignment_ref"):
         raise auth.Denied(409, "Refresh the account list before trying again.")
     try:

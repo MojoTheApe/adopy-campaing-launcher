@@ -342,7 +342,7 @@
   var homeAvail = null;
   var homeOpening = {};   // аккаунты, у которых сейчас идёт своё задание Open
 
-  function homeButtons() { return Array.prototype.slice.call(document.querySelectorAll('[data-aov-open]')); }
+  function homeButtons() { return document.getElementById("opf-groups") ? [] : Array.prototype.slice.call(document.querySelectorAll('[data-aov-open]')); }
 
   function homePaint() {
     var on = !!(homeAvail && homeAvail.available);
@@ -642,6 +642,7 @@
     }
     var t = e.target && e.target.closest ? e.target.closest('[data-aov-open]') : null;
     if (!t || t.disabled) return;
+    if (document.getElementById("opf-groups")) return;
     homeOpen(t, t.getAttribute('data-aov-open'), false);
   });
 

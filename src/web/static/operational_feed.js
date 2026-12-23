@@ -1,13 +1,39 @@
 (function () {
   'use strict';
-  const root = document.getElementById('operational-feed');
+  const root = document.querySelector('#aov.opf');
   if (!root) return;
-  const form = root.querySelector('#opf-filters'), results = root.querySelector('#opf-groups');
-  const summary = root.querySelector('#opf-summary'), status = root.querySelector('#opf-status');
+  const search = document.getElementById('amap-search-all'), results = root.querySelector('#opf-groups');
+  const period = root.querySelector('#opf-period'), status = root.querySelector('#opf-status');
   const syncStatus = root.querySelector('#opf-sync-status');
   const labels = { ready: 'Ready', running: 'Running', needs_attention: 'Needs attention', held_locally: 'Held locally',
     verifying: 'Verifying', unknown: 'Unknown', pending: 'Needs review' };
   const expanded = new Map();
+  let filter = 'all';
+  const filters = el('div','aov-fbar');
+  filters.hidden = true;
+  filters.setAttribute('role','group');
+  filters.setAttribute('aria-label','Filter accounts by current status');
+  results.before(filters);
+  for (const [key,label] of Object.entries({all:'All accounts',...labels})) {
+    const button = el('button','aov-fb');
+    button.type = 'button';
+    button.dataset.opfFilter = key;
+    button.append(el('small','',label),el('b'));
+    button.addEventListener('click', () => {
+      filter = filter === key ? 'all' : key;
+      render();
+    });
+    filters.appendChild(button);
+  }
+  const {from, to} = root.dataset;
+  // Hub accepts at most 31 days. Keep assignments available outside that
+  // range without presenting its default week as the report's analytics.
+  const supported = from && to && from <= to && Date.parse(to) - Date.parse(from) < 31 * 86400000;
+  let outOfRange = false;
+  const opened = new Map();
+  const query = new URLSearchParams(supported ? {from,to} : {from:'',to:''}).toString();
+  const byKey = new Map();
+  const ambiguous = new Set();
   let data = null, selected = '', sequence = 0, loading = false;
   let etag = '', etagQuery = '', checkedAt = '', timer = null, controller = null, failures = 0;
   const ACTIVE_MS = 7000, IDLE_MS = 30000, MAX_RETRY_MS = 60000, READ_TIMEOUT_MS = 10000;
@@ -28,15 +54,21 @@
     if (metrics.unknown_spend) spend.push('unknown currency');
     return 'Spend ' + (spend.join(' + ') || '—') + ' · Leads ' + value(metrics.leads) + ' · FTD ' + value(metrics.ftd);
   }
-  function summaryAnalytics(s) {
-    if (!s.known_metrics || s.analytics_coverage === 'unavailable') return 'Analytics unavailable';
-    const partial = s.analytics_coverage === 'partial' || s.known_metrics < s.accounts;
-    const label = partial ? 'Partial analytics (' + s.known_metrics + ' of ' + s.accounts + ' accounts) · ' : '';
-    return label + analytics(s.metrics);
-  }
-  function summaryText(s) {
-    const states = Object.entries(s.statuses || {}).filter(([, n]) => n > 0).map(([k,n]) => (labels[k] || 'Unknown') + ' ' + n);
-    return s.accounts + ' account' + (s.accounts === 1 ? '' : 's') + (states.length ? ' · ' + states.join(' · ') : '');
+  // Aggregate only the rows in this country and current search, in their
+  // original currencies. Missing observations must never become zeros.
+  function totals(rows) {
+    const money = new Map(), metrics = {leads:null, ftd:null};
+    let known = 0;
+    for (const {metrics:m} of rows) {
+      if (!m || outOfRange) continue;
+      known++;
+      for (const {currency,value} of m.spend || []) money.set(currency,(money.get(currency) || 0) + value);
+      for (const field of ['leads','ftd']) if (m[field] != null) metrics[field] = (metrics[field] ?? 0) + m[field];
+      metrics.unknown_spend ||= m.unknown_spend;
+    }
+    metrics.spend = Array.from(money, ([currency,value]) => ({currency,value}));
+    const coverage = known && known < rows.length ? 'Partial analytics (' + known + ' of ' + rows.length + ' accounts) · ' : '';
+    return rows.length + (rows.length === 1 ? ' account · ' : ' accounts · ') + coverage + analytics(known ? metrics : null);
   }
   function select(key) {
     selected = key;
@@ -50,12 +82,12 @@
     title.appendChild(el('span', 'opf-summary-text', info));
     details.appendChild(title);
     title.addEventListener('click', () => {
-      if (!form.elements.search.value.trim() && form.elements.status.value === 'all') expanded.set(id, !details.open);
+      if (!filterActive) expanded.set(id, !details.open);
     });
     return details;
   }
   function currentRow(key) {
-    return data?.groups.flatMap(group => group.people.flatMap(person => person.accounts)).find(row => row.key === key);
+    return byKey.get(key);
   }
   function currentAction(row) {
     const current = currentRow(row.key);
@@ -64,7 +96,9 @@
   // The server binds capability and observations to the assigned employee,
   // enrolled device, profile and ownership epoch. A reservation is never a launch.
   function canAct(row, kind) {
-    if (!row?.actions[kind] || pending.has(row.key) || data?.sync?.state_available === false) return false;
+    if (!row?.assignment_ref || !row.key || ambiguous.has(row.key) || row.actions?.[kind] !== true || pending.has(row.key) || data?.sync?.state_available === false) return false;
+    if (kind === 'open_profile' && (opened.has(row.key) || !row.ready || !row.profile_id || !row.canonical_id || row.locked ||
+        ['running','held_locally','verifying','pending'].includes(row.status))) return false;
     if (kind === 'take') return ['server','uninitialized'].includes(row.handoff)
       && [undefined,'available','offline'].includes(row.managed_launch);
     return true;
@@ -141,7 +175,10 @@
         setNote('Account prepared in the current workspace.');
         if (window.cbDrawer && window.cbDrawer.open) window.cbDrawer.open();
         if (payload.changed) window.location.reload();
-      } else setNote(payload.message || 'Profile opened on the server.');
+      } else {
+        opened.set(row.key, Date.parse(currentRow(row.key).observed_at) || 0);
+        setNote(payload.message || 'Profile opened on the server.');
+      }
     } catch (_) {
       if (transfer) await refresh(true);
       if (currentAction(row)) setNote(transfer
@@ -166,7 +203,7 @@
       if (action in row.actions) controls.push([action,label]);
     }
     for (const [kind, text] of controls) {
-      const button = el('button','amap-btn',text); button.type = 'button';
+      const button = el('button','aov-btn',text); button.type = 'button';
       button.dataset.opfAction = kind;
       button.disabled = !canAct(row,kind);
       button.addEventListener('click', () => action(row,kind));
@@ -200,14 +237,15 @@
   window.aclBuyerHold?.useFeed?.(renderBuilderSlots);
 
   function account(row) {
-    const item = el('div','opf-account');
+    const item = el('tr','aov-row opf-account');
     item.dataset.opfAccount = row.key;
     item.setAttribute('aria-current', String(selected === row.key));
-    const identity = el('div','opf-identity');
+    const identity = el('td','acc opf-identity');
     const name = el('button','opf-name',row.account_name); name.type = 'button';
     name.addEventListener('click', () => select(row.key));
     identity.append(name, el('div','opf-meta', (row.country || 'Country unknown') + (row.canonical_id ? ' · Account ' + row.canonical_id : '')));
-    const state = el('div','opf-state',labels[row.status] || 'Unknown'); state.dataset.state = row.status;
+    const state = el('td','opf-state'); state.dataset.state = row.status;
+    state.appendChild(el('span','aov-st',labels[row.status] || 'Unknown'));
     if (row.status === 'unknown' && row.status_reason) {
       const reason = {
         state_unavailable: 'Hub status unavailable',
@@ -231,56 +269,140 @@
     }
     if (row.locked && row.status !== 'pending') state.appendChild(el('div','opf-meta','Profile action locked'));
     const actions = el('div','opf-actions');
-    const controls = [['prepare','Prepare Builder'],['open_profile','Open profile']];
+    const controls = [['open_profile','Open'],['prepare','Prepare Builder']];
+    if (!canAct(row, 'open_profile') && !pending.has(row.key)) {
+      const reason = opened.has(row.key) ? 'Already opened. Waiting for updated status.' :
+        ambiguous.has(row.key) ? 'Ambiguous assignment' :
+        !row.ready || !row.assignment_ref || !row.profile_id || !row.canonical_id ? 'Missing or unverified profile binding' :
+        row.status === 'running' ? 'Profile already running' : 'Open unavailable for this assignment';
+      state.appendChild(el('div','opf-meta',reason));
+    }
     appendControls(row, state, actions, controls);
-    item.append(identity,state,el('div','opf-metrics opf-meta',analytics(row.metrics)),actions);
+    identity.appendChild(actions);
+    item.append(identity,state);
+    const m = outOfRange ? null : row.metrics;
+    const amounts = (m?.spend || []).map(entry => entry.currency + ' ' + value(entry.value));
+    if (m?.unknown_spend) amounts.push('unknown currency');
+    const cost = n => n > 0 && amounts.length === 1 && !m.unknown_spend ? value(m.spend[0].value / n) : '—';
+    const cells = [amounts.join(' + ') || '—', value(m?.leads), cost(m?.leads), value(m?.ftd), cost(m?.ftd)];
+    cells.forEach((text,i) => {
+      const cell = el('td','num',text);
+      cell.dataset.label = columns[i + 2];
+      item.appendChild(cell);
+    });
     return item;
   }
+  const columns = ['Account','State','Spend','Leads','CPL','FTDs','CPA'];
+  function accountTable(rows) {
+    const table = el('table','aov-table');
+    const header = table.createTHead().insertRow();
+    for (const title of columns) header.appendChild(el('th','',title));
+    const body = table.createTBody();
+    for (const row of rows) body.appendChild(account(row));
+    return table;
+  }
+
   function render() {
+    const focus = document.activeElement, active = focus.closest('[data-opf-account]');
+    byKey.clear();
+    ambiguous.clear();
+    results.replaceChildren();
+    period.textContent = '';
+    const identity = document.getElementById('work-identity');
+    const roles = {admin:'Admin',team_lead:'Team lead',buyer:'Buyer'};
+    if (identity) identity.textContent = data?.actor ? data.actor.email + ' · ' + roles[data.actor.role] : '';
+    filters.hidden = !data;
+    if (!data) { renderBuilderSlots(); return; }
+    outOfRange = supported ? data.period.from !== from || data.period.to !== to
+      : Boolean(from || to || document.getElementById('period-btn'));
+    period.textContent = outOfRange ? 'No matching daily metrics · select up to 31 days'
+      : 'Daily snapshots · ' + data.period.from + ' to ' + data.period.to;
+    const words = (search?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const filtering = words.length > 0 || filter !== 'all';
+    const counts = {all:0};
+    const countries = new Map(), refs = new Map();
+    for (const group of data.groups) for (const person of group.people) for (const row of person.accounts) {
+      if (opened.has(row.key) && Date.parse(row.observed_at) > opened.get(row.key)
+          && !row.stale && row.status === 'ready') opened.delete(row.key);
+      if (byKey.has(row.key)) ambiguous.add(row.key);
+      byKey.set(row.key,row);
+      for (const ref of [row.assignment_ref, row.profile_id, row.canonical_id].map((value,i) => value && i + ':' + value)) {
+        if (!ref) continue;
+        if (refs.has(ref)) {
+          ambiguous.add(row.key);
+          ambiguous.add(refs.get(ref));
+        }
+        refs.set(ref,row.key);
+      }
+      const country = row.country || 'Without a country';
+      const haystack = [country,group.label,person.label,person.id,row.account_name,row.canonical_id,
+        ...(person.memberships || []).map(m => m.name)].join(' ').toLowerCase();
+      if (!words.every(word => haystack.includes(word))) continue;
+      counts.all++;
+      counts[row.status] = (counts[row.status] || 0) + 1;
+      if (filter !== 'all' && row.status !== filter) continue;
+      if (!countries.has(country)) countries.set(country,new Map());
+      const groups = countries.get(country);
+      if (!groups.has(group)) groups.set(group,new Map());
+      const people = groups.get(group);
+      if (!people.has(person)) people.set(person,[]);
+      people.get(person).push(row);
+    }
     renderBuilderSlots();
-    results.replaceChildren(); summary.replaceChildren();
-    if (!data) return;
-    const all = data.groups.flatMap(g => g.people.flatMap(p => p.accounts));
-    if (selected && !all.some(row => row.key === selected)) selected = '';
-    summary.append(el('strong','',summaryText(data.summary)), el('span','opf-meta',summaryAnalytics(data.summary)),
-      el('span','opf-meta','Daily analytics ' + data.period.from + ' to ' + data.period.to));
-    const query = form.elements.search.value.trim().toLowerCase(), filter = form.elements.status.value;
-    const filterActive = !!query || filter !== 'all';
-    let visible = 0;
-    for (const group of data.groups) {
-      const found = [];
-      for (const person of group.people) {
-        const rows = person.accounts.filter(row => (filter === 'all' || row.status === filter)
-          && (!query || [group.label,person.label,row.account_name,row.country,row.canonical_id].some(v => String(v || '').toLowerCase().includes(query))));
-        if (rows.length || !filterActive) found.push({person,rows});
+    for (const button of filters.children) {
+      const key = button.dataset.opfFilter;
+      button.setAttribute('aria-pressed', String(key === filter));
+      button.hidden = !counts[key] && key !== filter && key !== 'all';
+      button.querySelector('b').textContent = counts[key] || 0;
+    }
+    if (!byKey.has(selected)) selected = '';
+    const navigation = root.querySelector('#opf-navigation')?.content;
+    for (const [country,groups] of countries) {
+      const rows = Array.from(groups.values()).flatMap(people => Array.from(people.values()).flat());
+      const block = disclosure(JSON.stringify([country]),country,totals(rows),true,filtering,'opf-country');
+      block.dataset.aovCountry = country;
+      const name = country.trim().toLowerCase();
+      const links = Array.from(navigation?.children || []).filter(button =>
+        button.dataset.country.toLowerCase() === name || button.dataset.code === name);
+      const link = links.length === 1 && links[0];
+      if (link && document.querySelector('.sidebar-link[data-view="country-' + CSS.escape(link.dataset.aovGo) + '-manage"]')) {
+        block.appendChild(link.cloneNode(true));
       }
-      if (!found.length && filterActive) continue;
-      const groupInfo = filterActive ? found.reduce((n,p) => n+p.rows.length,0) + ' matching'
-        : summaryText(group.summary) + ' · ' + summaryAnalytics(group.summary);
-      const block = disclosure(group.id,group.label,groupInfo,group.kind === 'self',filterActive,'opf-group');
-      for (const {person,rows} of found) {
-        const personInfo = filterActive ? rows.length + ' matching'
-          : summaryText(person.summary) + ' · ' + summaryAnalytics(person.summary);
-        const detail = disclosure(group.id + '/' + person.id,person.label + (person.id === data.actor.email ? ' (you)' : '') + ' · ' + person.role.replace('_',' '),
-          personInfo,group.kind === 'self',filterActive,'opf-person');
-        const meta = el('div','opf-meta opf-summary-text', (person.memberships || []).map(m=>m.name).join(' · '));
-        if (meta.textContent) detail.appendChild(meta);
-        const items = el('div','opf-accounts');
-        for (const row of rows) { items.appendChild(account(row)); visible += 1; }
-        if (!rows.length) items.appendChild(el('p','opf-note','No assigned accounts.'));
-        detail.appendChild(items); block.appendChild(detail);
+      for (const [group,people] of groups) {
+        if (data.actor.role === 'buyer' && group.kind === 'self') {
+          block.appendChild(accountTable(Array.from(people.values()).flat()));
+          continue;
+        }
+        const own = group.kind === 'self' || group.kind === 'admin_owned';
+        const team = disclosure(JSON.stringify([country,group.id]),group.label,
+          totals(Array.from(people.values()).flat()),own,filtering,'opf-group');
+        team.dataset.team = group.id;
+        for (const [person,accounts] of people) {
+          const label = person.label + (person.id === data.actor.email ? ' (you)' : '') + ' · ' + person.role.replace('_',' ');
+          const detail = disclosure(JSON.stringify([country,group.id,person.id]),label,
+            totals(accounts),own,filtering,'opf-person');
+          const badges = (person.memberships || []).map(m => m.name + (m.role === 'lead' ? ' (lead)' : '')).join(' · ');
+          if (badges) detail.appendChild(el('div','opf-meta',badges));
+          detail.appendChild(accountTable(accounts));
+          team.appendChild(detail);
+        }
+        block.appendChild(team);
       }
-      if (!found.length) block.appendChild(el('p','opf-note','No current members or accounts.'));
       results.appendChild(block);
     }
-    if (!visible) results.appendChild(el('p','opf-note',filterActive ? 'No accounts match.' : 'No accounts are assigned in your current scope.'));
+    if (!countries.size) results.appendChild(el('p','opf-note',filtering ? 'No accounts match.' : 'No accounts are assigned in your current scope.'));
+    if (active) {
+      const target = Array.from(results.querySelectorAll('[data-opf-account]')).find(n => n.dataset.opfAccount === active.dataset.opfAccount);
+      const selector = focus.dataset.opfAction ? '[data-opf-action="' + focus.dataset.opfAction + '"]' : '.opf-name';
+      target?.querySelector(selector)?.focus({preventScroll:true});
+    }
   }
   function noteSync(message) {
     if (syncStatus) syncStatus.textContent = message;
   }
   function markUnavailable(message) {
     data = null; etag = ''; etagQuery = ''; render();
-    if (pending.size) setNote('An earlier operation has not been confirmed.');
+    setNote(pending.size ? 'An earlier operation has not been confirmed.' : '');
     noteSync(message + (checkedAt ? ' · Last confirmed ' + new Date(checkedAt).toLocaleTimeString() : ''));
   }
   // Every connection starts with a fresh scoped snapshot. Hints have no payload
@@ -353,7 +475,7 @@
     const requestController = controller;
     const deadline = setTimeout(() => requestController.abort(), READ_TIMEOUT_MS);
     if (!data) noteSync('Loading current account assignments…');
-    const query = new URLSearchParams({from:form.elements.from.value,to:form.elements.to.value}).toString();
+
     const headers = {};
     if (etag && etagQuery === query && data) headers['If-None-Match'] = etag;
     try {
@@ -374,14 +496,14 @@
         }
         failures = 0;
         data = next;
-        form.elements.from.value = data.period.from; form.elements.to.value = data.period.to;
+
         etag = response.headers.get('ETag') || '';
-        etagQuery = new URLSearchParams({from:form.elements.from.value,to:form.elements.to.value}).toString();
+        etagQuery = query;
         render();
       }
       connectPush(response);
       checkedAt = response.headers.get('X-ACL-Synced-At') || new Date().toISOString();
-      const confirmed = 'Synced ' + new Date(checkedAt).toLocaleTimeString();
+      const confirmed = 'Checked Hub ' + new Date(checkedAt).toLocaleTimeString();
       noteSync(data.sync?.state_available === false ? confirmed + ' · Observations unavailable; actions paused' : confirmed);
     } catch (_) {
       if (mine !== sequence) return;
@@ -402,9 +524,23 @@
     if (controller) controller.abort();
     controller = null;
   }
-  form.addEventListener('submit', event => { event.preventDefault(); refresh(true); });
-  form.elements.search.addEventListener('input',render);
-  form.elements.status.addEventListener('change',render);
+  // Use the existing Builder picker. Never issue local assignment writes from Web.
+  const add = document.getElementById('opf-add');
+  if (add) window.addEventListener('DOMContentLoaded', () => {
+    if (!window.aclPickBuilderAccount) return;
+    add.hidden = false;
+    add.addEventListener('click', () => {
+      const builderEntry = document.querySelector('#cbd-root [data-builder-connect]');
+      if (builderEntry) { builderEntry.click(); return; }
+      window.cbDrawer?.open();
+      const selected = document.querySelector('.cbd-pick-country')?.selectedOptions[0];
+      window.aclPickBuilderAccount(selected?.textContent || '');
+    });
+  });
+  search?.addEventListener('input', render);
+  search?.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { search.value = ''; render(); }
+  });
   root.querySelector('#opf-refresh').addEventListener('click',() => refresh(true));
   for (const name of ['pointerdown', 'keydown']) {
     document.addEventListener(name, () => {

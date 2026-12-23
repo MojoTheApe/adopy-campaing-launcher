@@ -193,3 +193,75 @@ for(const actor of [other,lead,admin]) test("Builder onboarding keeps registered
   assert.equal((await operationalScope(env,other)).accounts.length,0);
   assert.equal((await operationalScope(env,other,true)).accounts.length,1);
 });
+
+async function firstUse() {
+  const f = await liveFixture();
+  const {env,inventory} = f;
+  env.WEB_BUILDER_ALL_ACCOUNTS = env.WEB_BUILDER_ONBOARDING = "1";
+  const row = inventory.rows[0];
+  delete row.ad_account_id;
+  row.ad_account_source = "desktop_map";
+  const {user_email, workspace, ...account} = grant;
+  f.source = {hub:inventory.hub, environment:inventory.environment,
+    plan:{plan_id:"test", source_at:new Date().toISOString(),
+      rows:[{...account, source:"desktop_map", owner:buyer,
+        scope:"operational", binding_verified:true, ad_account_id:"act_096801"}]}};
+  env.WEB_DESKTOP_INVENTORY = JSON.stringify(f.source);
+  env.WEB_APPROVED_INVENTORY = JSON.stringify(inventory);
+  return f;
+}
+
+test("first use needs an operator grant, trusted Desktop evidence and fresh provider match",async()=>{
+  const {env,builder,proof,source,send} = await firstUse();
+  assert.equal((await send({target:buyer},admin)).status,404);
+  assert.equal((await builder({ad_account_id:"96801"},admin)).status,400);
+  assert.equal((await builder({builder_country:"PE"},admin)).status,409);
+  const {challenge} = await (await builder({},admin)).json();
+  for (const suffix of ["Synthetic","Other"]) {
+    const query = grant.account_name + " - " + suffix;
+    const check = await (await builder({query},admin)).json();
+    const preview = await builder({query,proof:await proof(check.challenge)},admin);
+    assert.equal(preview.status,suffix === "Synthetic" ? 200 : 404);
+  }
+  const mismatch = await proof(challenge,{folder_id:"other"});
+  assert.equal((await builder({proof:mismatch},admin)).status,409);
+  const preview = await (await builder({proof:await proof(challenge)},admin)).json();
+  assert.equal(preview.meta_suffix,"6801");
+  assert.equal(preview.ad_account_id,undefined);
+  const c = {action:"confirm",ref:preview.ref};
+  const confirm = {...c,proof:await proof(challenge,c)};
+  assert.equal((await builder(confirm,other)).status,403);
+  const [row] = source.plan.rows;
+  const original = env.WEB_DESKTOP_INVENTORY;
+  for (const invalid of [null,{...source,environment:"wrong"},
+      {...source,plan:{...source.plan,source_at:"2020-01-01T00:00:00Z"}}]) {
+    env.WEB_DESKTOP_INVENTORY = JSON.stringify(invalid);
+    assert.equal((await builder(confirm,admin)).status,409);
+  }
+  for (const rows of [[],[row,row],[{...row,binding_verified:false}],[{...row,owner:other}],
+      [{...row,scope:"hidden"}],[{...row,country:"PE"}],[{...row,ad_account_id:"wrong"}],
+      [row,{...row,account_name:"Alias"}]]) {
+    env.WEB_DESKTOP_INVENTORY = JSON.stringify({...source,plan:{...source.plan,rows}});
+    assert.equal((await builder(confirm,admin)).status,409);
+  }
+  env.WEB_DESKTOP_INVENTORY = original;
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+  await Promise.all([builder(confirm,admin),builder(confirm,admin)]);
+  const {results} = await env.DB.prepare("SELECT * FROM account_assignments").all();
+  assert.equal(results.length,1);
+  assert.equal(results[0].ad_account_id,"96801");
+  assert.equal(results[0].user_email,buyer);
+});
+
+test("first use invalidates preview after actor role or owner availability changes",async()=>{
+  const {env,builder,proof} = await firstUse();
+  const {challenge} = await (await builder({},admin)).json();
+  const {ref} = await (await builder({proof:await proof(challenge)},admin)).json();
+  const c = {action:"confirm",ref};
+  await env.DB.prepare("UPDATE users SET role='buyer' WHERE email=?").bind(admin).run();
+  const fresh = await (await builder({},admin)).json();
+  assert.equal((await builder({...c,proof:await proof(fresh.challenge,c)},admin)).status,409);
+  await env.DB.prepare("UPDATE users SET disabled=1 WHERE email=?").bind(buyer).run();
+  assert.equal((await builder({...c,proof:await proof(challenge,c)},admin)).status,404);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+});

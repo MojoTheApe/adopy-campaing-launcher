@@ -666,7 +666,23 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
   robot's pair can be decided by size even when the builder label was still name-only. The API
   publish path still re-checks every pair with `creator.pair_problems`.
 
-### Read-only buyer feed
+### Web Home account map
+
+The account map shows current Hub assignments by country, including assignments
+without a country. Buyers see their own rows. Leads can expand their teams and
+buyers. Administrators also see admin accounts and people without a team.
+Search and current status filters narrow the same rows in Expanded and Compact.
+Country, team and buyer summaries include only matching accounts. Spending
+stays grouped by currency. Daily snapshots cover the selected dates for ranges
+of up to 31 days. Missing metrics or an empty workbook do not block Open.
+
+Open, Prepare Builder and device transfers require the current assignment.
+[Status details](OPERATIONAL_STATUS.md) distinguish the last successful Hub
+check from an account observation. Manage campaigns opens the existing country
+workspace when one is available. Web Home omits the separate buyer feed and
+goal strip. The underlying reporting and goals APIs remain available.
+
+### Read-only buyer feed on Desktop
 
 The dashboard header shows the work account verified by the web gateway and ACL Hub.
 On an installed dashboard, the current Google account must match the stored Hub user
