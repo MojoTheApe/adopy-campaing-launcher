@@ -30,7 +30,8 @@ import requests
 from config import paths, token_vault
 from src.meta_campaign_agent.drive_media import (
     FOLDER_MIME, ID_PATTERN, Catalog, DriveEntry, Media, MediaChanged, MediaUnavailable, ProviderMissing,
-    SharedDriveLibrary, _is_media, _pair_group, _plain_file, _valid_metadata, safe_component,
+    SharedDriveLibrary, _hash_file, _is_media, _pair_group, _plain_directory, _plain_file, _valid_metadata, name_key,
+    safe_component,
 )
 from src.meta_campaign_agent.google_drive_media import _FIELDS, GoogleDriveProvider
 
@@ -47,12 +48,14 @@ AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
-DAYS = 180              # folders shared or changed since then
+DAYS = 180              # single files shared or changed since then; folders are always read
 MAX_FOLDERS, MAX_FILES, BATCH = 3000, 20000, 40
-LIST_WAIT_S = 20.0      # the page gives up after 30
+LIST_WAIT_S = 12.0      # the page gives up after 30, the shared folders of the server may take 8
+REFRESH_WAIT_S = 2.0    # a list is already known
 FRESH_S = 30.0
 PREVIEW_S = 60.0
 KEEP_COPIES_S = 14 * 86400
+KEEP_AFTER_DISCONNECT_S = 3600.0        # a publish that already runs may need its files
 SIGN_IN_S = 600
 ROOT = "shared-with-me"
 _SELECTION = re.compile(r"gdrive:([A-Za-z0-9_-]{1,200})\.([0-9a-f]{16})/(.+)")
@@ -169,17 +172,15 @@ def finish_sign_in(state_key: str, code: str, error: str = "") -> None:
         raise SignInError("Google did not confirm the sign-in. Try again.") from None
     if not refresh or not email:
         raise SignInError("Google did not confirm the sign-in. Try again.")
+    # A refused access is dropped, not revoked: Google would end every access that person gave to this project.
     if email != _user():
-        _revoke(refresh)
         raise SignInError("Choose your own work account at Google: the one you use for this site.")
     if SCOPES[-1] not in granted:
-        _revoke(refresh)
         raise SignInError("Google Drive was not connected: tick the box that lets this site see your Drive files.")
     saved = json.dumps({"user": email, "refresh_token": refresh}).encode()
     try:
         paths._atomic_write(_folder() / TOKEN_FILE, token_vault.protect_bytes(saved))
     except (OSError, token_vault.VaultError):
-        _revoke(refresh)
         raise SignInError("The server could not save the access. Tell the admin.") from None
     _forget_listing()
 
@@ -188,7 +189,7 @@ def _email_of(id_token: str, client_id: str) -> str:
     from google.auth.transport.requests import Request
     from google.oauth2 import id_token as verifier
 
-    claims = verifier.verify_oauth2_token(id_token, Request(), client_id)
+    claims = verifier.verify_oauth2_token(id_token, Request(), client_id, clock_skew_in_seconds=10)
     return str(claims.get("email") or "").strip().lower() if claims.get("email_verified") else ""
 
 
@@ -201,11 +202,12 @@ def _revoke(token: str) -> bool:
 
 def disconnect() -> bool:
     """Remove the access and the copied files. False: Google did not confirm that the access was revoked."""
-    saved = _access()
-    (_folder() / TOKEN_FILE).unlink(missing_ok=True)
+    saved, file = _access(), _folder() / TOKEN_FILE
+    existed = file.exists()
+    file.unlink(missing_ok=True)
     _forget_listing()
-    shutil.rmtree(_folder() / CACHE_DIR, ignore_errors=True)
-    return _revoke(saved["refresh_token"]) if saved else True
+    drop_copies(KEEP_AFTER_DISCONNECT_S)
+    return _revoke(saved["refresh_token"]) if saved else not existed
 
 
 def _forget_listing() -> None:
@@ -255,13 +257,13 @@ class MyDrive(SharedDriveLibrary):
         parent: dict[str, str] = {}             # folder id → folder id
         files: dict[str, DriveEntry] = {}
         omitted, complete = 0, True
-        for row in self.provider.search("sharedWithMe = true and trashed = false", _FIELDS + ",sharedWithMeTime,modifiedTime"):
-            if max(str(row.get("sharedWithMeTime") or ""), str(row.get("modifiedTime") or "")) < since:
-                continue
+        shared = self.provider.search("sharedWithMe = true and trashed = false", _FIELDS + ",sharedWithMeTime,modifiedTime")
+        dated = [(max(str(r.get("sharedWithMeTime") or ""), str(r.get("modifiedTime") or "")), r) for r in shared]
+        for date, row in sorted(dated, key=lambda item: item[0], reverse=True):     # a limit leaves out the oldest
             entry = self.provider._entry(row)
             if entry.mime == FOLDER_MIME:
                 names[entry.file_id], parent[entry.file_id] = entry.name, ROOT
-            elif _is_media(entry):
+            elif _is_media(entry) and date >= since:
                 files[entry.file_id] = replace(entry, parents=(ROOT,))
         level = list(names)
         while level:
@@ -309,20 +311,43 @@ class MyDrive(SharedDriveLibrary):
             raise MediaChanged("This creative is not shared with your Google account, or it was removed") from None
         if entry.trashed or not _is_media(entry) or not _valid_metadata(entry) or _selection(entry) != selection:
             raise MediaChanged("Creative was replaced, renamed or removed in Google Drive; select it again")
-        return Media(entry, "", selection)
+        # Google raises `version` for a comment or a new reader too; the content is what the selection names.
+        return Media(replace(entry, version="", dimensions=None), "", selection)
 
     def _members(self, selected: Media) -> list[Media]:
-        folder = selected.entry.parents[0] if selected.entry.parents else None
-        if folder is None:                      # shared as a single file
-            return [selected]
-        found, page = [], None
-        while True:
-            entries, page = self.provider.children(folder, page)
-            found += [Media(e, "", _selection(e)) for e in entries
-                      if e.parents and _is_media(e) and _valid_metadata(e) and safe_component(e.name)]
+        """The file and the files that make a story pair with it in its folder."""
+        found, page = {selected.selection: selected}, None
+        while selected.entry.parents:           # none: shared as a single file
+            entries, page = self.provider.children(selected.entry.parents[0], page)
+            for entry in entries:
+                if entry.parents and _is_media(entry) and _valid_metadata(entry) and safe_component(entry.name):
+                    item = Media(entry, "", _selection(entry))
+                    if _pair_group(item) == _pair_group(selected):
+                        found.setdefault(item.selection, item)
             if not page:
                 break
-        return [item for item in found if _pair_group(item) == _pair_group(selected)]
+        return list(found.values())
+
+    def resolve_bundle(self, selection: str) -> Path:
+        """A folder of its own for exactly these versions, so a replaced or removed story never stays beside the post."""
+        members = self._members(self._current(selection))
+        if len({name_key(item.entry.name) for item in members}) != len(members):
+            raise MediaChanged("Creative pair has duplicate names in the selected folder")
+        copies = {item.selection: self.resolve(item.selection) for item in members}
+        if len(copies) == 1:
+            return copies[selection]
+        folder = self.cache_root / ("pair-" + hashlib.sha256("\n".join(sorted(copies)).encode()).hexdigest()[:32])
+        _plain_directory(folder)
+        for item in members:
+            try:
+                os.link(copies[item.selection], folder / item.entry.name)
+            except FileExistsError:
+                if not _plain_file(folder / item.entry.name) \
+                        or _hash_file(folder / item.entry.name) != (item.entry.size, item.entry.sha256):
+                    raise MediaUnavailable("Creative pair cache entry is damaged") from None
+            except OSError:
+                raise MediaUnavailable("Could not prepare verified creative pair") from None
+        return folder / copies[selection].name
 
 
 def _inside(parent: dict[str, str], folder: str, ancestor: str) -> bool:
@@ -391,7 +416,7 @@ def _run(done: Future, generation: int) -> None:
             if _scan is done:
                 _scan = None
     done.set_result(catalog)
-    _drop_old_copies()
+    drop_copies(KEEP_COPIES_S)
 
 
 def listing() -> tuple[Catalog | None, str]:
@@ -407,13 +432,15 @@ def listing() -> tuple[Catalog | None, str]:
             threading.Thread(target=_run, args=(done, generation), name="acl-my-drive", daemon=True).start()
             _scan = done
     try:
-        return done.result(LIST_WAIT_S), ""
+        return done.result(LIST_WAIT_S if last is None else REFRESH_WAIT_S), ""
     except NotYet:
+        if last is not None:
+            return last[1], ""
         note = "Google Drive is still loading. Open the list again in a minute."
     except Exception as exc:  # noqa: BLE001 - the other creatives must still be listed
         log.warning("ACL-3521: Google Drive could not be listed: %s", type(exc).__name__)
         note = "Google Drive does not answer. If this stays, disconnect and connect it again."
-    return (last[1], "") if last is not None else (None, note)
+    return (last[1] if last is not None else None), note
 
 
 def exists(selection: str) -> bool:
@@ -451,11 +478,11 @@ def _mark(path: Path) -> tuple | None:
         return None
 
 
-def _drop_old_copies() -> None:
-    """Copies nobody used for two weeks. They can be taken from Drive again."""
+def drop_copies(unused_s: float) -> None:
+    """Copies nobody used for this long. They can be taken from Drive again."""
     try:
         for folder in (_folder() / CACHE_DIR).iterdir():
-            if folder.is_dir() and time.time() - folder.stat().st_mtime > KEEP_COPIES_S:
+            if folder.is_dir() and time.time() - folder.stat().st_mtime > unused_s:
                 shutil.rmtree(folder, ignore_errors=True)
     except OSError:
         pass
