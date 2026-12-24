@@ -4251,11 +4251,21 @@ def _period_changed(inputs: dict) -> bool:
     return previous is not None and previous != period
 
 
+#: ACL-3514: how long the Web page waits for the Hub before it is drawn with the known accounts.
+ACCOUNTS_WAIT_S = 4.0
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(
     request: Request, date_from: str = "", date_to: str = "", span: str = "",
     compare: str = "", cmp_from: str = "", cmp_to: str = "",
 ) -> HTMLResponse:
+    if _builder_access.enabled() and not compare:
+        # ACL-3514: Home and the Builder are drawn once, so the assignments come first. A slow Hub does not hold the page.
+        try:
+            await asyncio.wait_for(asyncio.shield(asyncio.to_thread(_builder_access.refresh)), ACCOUNTS_WAIT_S)
+        except Exception:  # noqa: BLE001 - the page opens with what is known; the tab asks again itself
+            logging.getLogger(__name__).info("ACL-3514: accounts were not refreshed before the page")
     inputs = _store_inputs(date_from, date_to, span, compare, cmp_from, cmp_to)
     if _period_changed(inputs) and bi_stats.bi_enabled():
         # Смена периода — событие байера: спросить BI о новых данных в пуле
@@ -8609,13 +8619,18 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if action == "unlink":
                 if not account:
                     return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
-                return JSONResponse({"ok": True, "changed": account_links.unlink(account, kind, value)})
+                changed = account_links.unlink(account, kind, value)
+                if kind == "country":
+                    await asyncio.to_thread(_builder_access.forget, [account], value)
+                return JSONResponse({"ok": True, "changed": changed})
 
             # «Изменилось» — про страну, а не про освобождённые аккаунты:
             # у пустой страны их нет, и ответ «ничего не поменялось» после
             # её удаления был бы неправдой.
             freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
                                                          only=None if allowed is None else set(closing))
+            if kind == "country":
+                await asyncio.to_thread(_builder_access.forget, closing, value)
             out = {"ok": True, "changed": bool(removed), "freed": freed}
             if not removed:
                 out["reason"] = f"{value} is not on your account map, so there was nothing to close."
@@ -8810,6 +8825,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
                     for place in account_links.values_for(name, kind):
                         if account_links.unlink(name, kind, place):
                             unlinked.append({"account": name, "kind": kind, "value": place})
+            await asyncio.to_thread(_builder_access.forget, wanted)
 
         # Remove means "remove from ACL": the account must also leave the
         # Accounts list. A row that comes from the shared sheet has nothing in

@@ -14,6 +14,17 @@
     try { return new URLSearchParams(location.search).has('compare'); } catch (e) { return false; }
   }
 
+  // ACL-3514: на сайте Home показывает новые аккаунты на месте. Пока человек печатает на карте, её не трогаем:
+  // перерисуем при следующем возврате на вкладку.
+  var stale = false;
+  function redrawHome() {
+    var slot = document.getElementById('amap-slot'), on = document.activeElement;
+    if (!stale || !slot || typeof window.aclRefreshHomeMap !== 'function') return;
+    if (on && slot.contains(on) && /^(INPUT|TEXTAREA|SELECT)$/.test(on.tagName)) return;
+    stale = false;
+    window.aclRefreshHomeMap();
+  }
+
   function sync() {
     if (busy || readOnlyView()) return;
     busy = true;
@@ -23,6 +34,8 @@
       .then(function (j) {
         if (!j) return;
         if (j.status === 'signin_required' && j.prompt && window.aclConnections) window.aclConnections.open();
+        if (j.changed && window.ACL_WEB) stale = true;
+        redrawHome();
         // Карта изменилась: если открыта вкладка Accounts, пусть перечитает себя на месте, без перезагрузки страницы
         if (j.changed && location.hash === '#accounts') {
           document.dispatchEvent(new CustomEvent('acl:viewchange', { detail: { view: 'accounts' } }));

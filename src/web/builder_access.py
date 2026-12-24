@@ -42,16 +42,77 @@ def _path():
     return Path(get_local_config_dir()) / "builder_selections.json"
 
 
-def _saved():
+def _document():
     if not enabled():
         return {}
     try:
         doc = json.loads(_path().read_text(encoding="utf-8"))
         if doc["actor"] == web_child.web_user() and isinstance(doc["accounts"], dict):
-            return doc["accounts"]
+            return doc
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return {}
+
+
+def _saved():
+    return _document().get("accounts", {})
+
+
+def _save(accounts):
+    from config.paths import _atomic_write
+    _atomic_write(_path(), json.dumps(dict(actor=web_child.web_user(), accounts=accounts, placed=True)).encode())
+
+
+def _same_country(one, other):
+    from src.analysis_agent.country_names import COUNTRY_CODES
+    a, b = (COUNTRY_CODES.get(str(v).strip().lower(), str(v).strip().upper()) for v in (one, other))
+    return a == b
+
+
+def _place_on_home(account, country):
+    """ACL-3514: Home groups accounts by their country links, so a Builder choice is a link too."""
+    from src.web import account_links, builder_hidden, hidden_accounts
+    from src.web.buyer import get_selected_cm
+    group = next((v for v in account_links.all_values("country") if _same_country(v, country)), country)
+    account_links.link(account, "country", group, buyer=get_selected_cm())
+    builder_hidden.unhide(get_selected_cm(), country, [account])
+    if hidden_accounts._key(account) in hidden_accounts.load():
+        hidden_accounts.set_hidden(account, False)
+
+
+def _place_earlier_choices():
+    """Choices made before ACL-3514 get their country on Home once; later removals stay removed."""
+    doc = _document()
+    if not doc or doc.get("placed") is True:
+        return
+    for grant, _, country in selected().values():
+        _place_on_home(grant.account, country)
+    _save(doc["accounts"])
+
+
+def refresh():
+    """Before the page is drawn: current Hub assignments, then earlier Builder choices."""
+    user_accounts.sync()
+    with user_accounts._lock:
+        _place_earlier_choices()
+
+
+def forget(accounts, country=None):
+    """The accounts left a country (or ACL) on Home: they leave the Builder choices as well."""
+    if not _saved():
+        return
+    keys = {key(name) for name in accounts for key in (auth.account_key, auth.account_names.account_key)}
+    with user_accounts._lock:
+        doc = _document()
+        saved = doc.get("accounts", {})
+        kept = {name: entry for name, entry in saved.items() if name not in keys or country is not None
+                and not (isinstance(entry, list) and len(entry) == 2 and _same_country(entry[1], country))}
+        if len(kept) != len(saved):
+            try:
+                _place_earlier_choices()
+            except auth.Denied:
+                pass    # the Hub is down: the other earlier choices are placed at the next choice
+            _save(kept)
 
 
 def options():
@@ -71,7 +132,7 @@ def country_name(country):
 
 
 def select(ref, country):
-    from config.paths import _atomic_write, get_ad_account_map_path
+    from config.paths import get_ad_account_map_path
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map
     country = country_name(country)
     with user_accounts._lock:
@@ -87,8 +148,10 @@ def select(ref, country):
         name = auth.account_key(grant.account)
         if _catalog().get(name, (None,))[0] != grant:
             raise auth.Denied(409, "Assignment changed. Refresh Builder.")
+        _place_earlier_choices()
+        _place_on_home(grant.account, country)
         saved[name] = [ref, country.strip()]
-        _atomic_write(_path(), json.dumps(dict(actor=grant.actor, accounts=saved)).encode())
+        _save(saved)
     return {"ok": True}
 
 
