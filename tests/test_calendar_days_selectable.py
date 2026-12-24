@@ -1,20 +1,10 @@
-"""День без строк в книге должен выглядеть выбираемым — он и есть выбираемый.
+"""День без строк в книге бледнее обычного, но выбирается как любой другой.
 
-9 сентября: «почему-то в дате нельзя проставить вчерашний день». Проверено на
-живом дешборде — можно: кнопка не `disabled`, клик применяется, адрес
-становится `?date_from=2026-09-08&date_to=2026-09-08`. Мешал только вид.
-
-Дни и пресеты без строк в книге красились приглушённым цветом с `opacity: .55`
-— тем же языком, каким рядом говорит `:disabled`. Человек прочёл ровно то, что
-было написано, и был прав: так выглядит запрет.
-
-Разница по существу. Книга статистики говорит, **что знает дешборд**, а не что
-можно спросить у аккаунта: кнопка Read ходит в Ads Manager, где вчера и сегодня
-есть всегда, а книга отстаёт на день-два почти каждый день. Гасить выбор по
-книге — значит связывать два источника одним ограничением.
-
-Проверяется здесь стиль, потому что сломано было именно в нём. Что день
-кликабелен, держит соседняя проверка периода.
+9 сентября приглушённый день прочли как запрет, и приглушение заменили точкой.
+24.12.2026 владелец решил иначе: точек нет, дни без данных бледнее (ACL-3528).
+Язык запрета — зачёркивание — остаётся только за `:disabled`, а курсор, наведение
+и клик у бледного дня обычные. Почему нельзя гасить по книге: она говорит, что знает
+дешборд, а Read ходит в Ads Manager, где вчера и сегодня есть всегда.
 """
 from __future__ import annotations
 
@@ -31,11 +21,16 @@ def _css(selector: str) -> str:
     return m.group(1) if m else ""
 
 
-def test_a_day_without_workbook_rows_is_not_dimmed():
-    """Приглушение — язык запрета. Здесь запрета нет."""
+def test_a_day_without_workbook_rows_is_faded_without_a_dot():
     body = _css(".amap-cal-grid button.thin")
-    assert "opacity" not in body, "день без данных снова притушен — читается как выключенный"
-    assert "color:" not in body, "цвет текста снова отличается от обычного дня"
+    assert "color:" in body, "день без данных не отличить от дня с данными"
+    assert "opacity" not in body and "cursor" not in body and "pointer-events" not in body
+    assert not _css(".amap-cal-grid button.thin::after"), "точка под днём вернулась"
+    assert "No statistics for this day" in TPL.read_text(encoding="utf-8")
+
+
+def test_a_faded_day_answers_to_hover_like_any_other():
+    assert _css(".amap-cal-grid button:not(:disabled):hover")
 
 
 def test_a_preset_without_workbook_rows_is_not_dimmed():
@@ -43,23 +38,14 @@ def test_a_preset_without_workbook_rows_is_not_dimmed():
     assert "color:" not in body, "пресет снова красится как выключенный"
 
 
-def test_the_absence_of_data_is_still_marked():
-    """Убрать приглушение — не значит скрыть, что данных нет.
-
-    Иначе человек выберет день и будет искать пропавшие числа, вместо того
-    чтобы знать заранее: их не будет, а спенд прочитается.
-    """
-    assert _css(".amap-cal-grid button.thin::after"), "у дня без данных не осталось никакой пометки"
+def test_a_preset_without_data_is_still_marked():
     assert "dashed" in _css(".amap-cal-presets button.thin i"), "у пресета пропал пунктир"
 
 
-def test_the_mark_stays_visible_on_the_selected_day():
-    """Выбранный день красится акцентным фоном.
-
-    Точка постоянного цвета на нём исчезла бы, и метка пропала бы ровно тогда,
-    когда на день смотрят.
-    """
-    assert "currentColor" in _css(".amap-cal-grid button.thin::after")
+def test_the_selected_day_keeps_its_own_colour():
+    """Правило `.sel` стоит ниже `.thin`: выбранный день без данных читается на акцентном фоне."""
+    t = TPL.read_text(encoding="utf-8")
+    assert t.index(".amap-cal-grid button.thin {") < t.index(".amap-cal-grid button.sel")
 
 
 def test_only_disabled_looks_disabled():
