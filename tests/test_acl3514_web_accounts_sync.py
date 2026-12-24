@@ -146,9 +146,9 @@ def test_a_removal_received_from_the_hub_leaves_the_builder(synced, monkeypatch)
     assert on_home() == in_builder() == {}
 
 
-def with_statistics():
+def with_statistics(label=ACCOUNT):
     """The statistics workbook has the account in Chile."""
-    report = {"countries": [{"country": "Chile", "open_recs": {ACCOUNT: []}, "account_rows": [{"account_label": ACCOUNT}]}]}
+    report = {"countries": [{"country": "Chile", "open_recs": {label: []}, "account_rows": [{"account_label": label}]}]}
     _add_linked_accounts_to_builder(report)
     _drop_other_buyers_builder_rows(report)
     assert report["countries"][0]["account_rows"], "the country overview keeps its statistics"
@@ -163,6 +163,21 @@ def test_statistics_do_not_keep_an_account_taken_out_on_home():
     assert with_statistics() == {}
     links.link(ACCOUNT, "country", "Chile")
     assert with_statistics() == {"Chile": [ACCOUNT]}, "put back in any way, it is listed again"
+
+
+def test_statistics_under_a_longer_name_follow_home_too(scoped, monkeypatch):
+    scope = shared.auth.scope()
+    short = {**scope, "accounts": [{**scope["accounts"][0], "account_name": "Elf191"}]}
+    monkeypatch.setattr(shared.auth, "scope", lambda: short)
+    assert with_statistics("Elf191 CO") == {"Chile": ["Elf191 CO"]}
+    shared.left_home(["Elf191"], "CL")
+    assert with_statistics("Elf191 CO") == {}
+
+
+def test_remove_from_acl_covers_statistics_only_accounts():
+    assert with_statistics() == {"Chile": [ACCOUNT]}
+    assert client_call("POST", "/account-map-remove", json={"account_names": [ACCOUNT], "also_unlink": True}).json()["ok"]
+    assert with_statistics() == {}
 
 
 def test_the_revision_follows_the_team(monkeypatch):
@@ -274,7 +289,7 @@ def test_home_is_redrawn_in_place_when_accounts_differ():
         tab.evaluate("""() => { window.ACL_WEB = true; window.ACL_ACCOUNTS_REVISION = 'a'; window.rev = 'b'; window.n = 0;
             window.during = () => {};
             window.fetch = async (url) => String(url).startsWith('/account-map')
-              ? (window.n += 1, window.during(), {ok: true, text: async () => '<input id=q><input id=c type=checkbox><i>' + window.rev + '</i>'})
+              ? (window.n += 1, window.during(), {ok: true, headers: new Headers({'X-Accounts-Revision': window.mapRev === undefined ? window.rev : window.mapRev}), text: async () => '<input id=q><input id=c type=checkbox><i>' + window.rev + '</i>'})
               : {json: async () => ({ok: true, changed: false, revision: window.rev})}; }""")
         back = """async () => { document.dispatchEvent(new Event('visibilitychange'));
             await new Promise(r => setTimeout(r, 60));
@@ -301,4 +316,8 @@ def test_home_is_redrawn_in_place_when_accounts_differ():
         assert tab.evaluate(back) == [2, "b", "Chi"], "typed while the map was loading"
         tab.evaluate("window.during = () => {}; document.getElementById('q').value = ''")
         assert tab.evaluate(back) == [3, "c", ""]
+        tab.evaluate("window.rev = 'd'; window.mapRev = ''; 0")
+        assert tab.evaluate(back) == [4, "c", ""], "a map drawn without the Hub is not shown"
+        tab.evaluate("window.mapRev = undefined; 0")
+        assert tab.evaluate(back) == [5, "d", ""]
         browser.close()

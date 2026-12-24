@@ -121,14 +121,16 @@
     }
     return '/account-map' + (q.length ? '?' + q.join('&') : '');
   }
-  /* `skip` (ACL-3514): спрашивается перед самой заменой, вдруг человек начал вводить. Ответ: карта заменена. */
+  /* `skip` (ACL-3514): спрашивается перед самой заменой, вдруг человек начал вводить. Тогда же не ставится карта без
+     отметки аккаунтов: Hub не ответил, и она пустая. Ответ: отметка новой карты, если она заменена. */
   async function refreshMap(skip) {
     var slot = $('amap-slot'); if (!slot) return false;
     try {
       var r = await fetch(mapUrl(), { credentials: 'same-origin' });
       if (!r.ok) return false;
       var html = await r.text();
-      if (typeof skip === 'function' && skip()) return false;
+      var drawn = r.headers && r.headers.get('X-Accounts-Revision');
+      if (typeof skip === 'function' && (!drawn || skip())) return false;
       var root = $('ual-root');
       var keep = root ? { open: root.open, text: ($('ual-text') || {}).value || '', res: ($('ual-results') || {}).innerHTML || '',
                           msg: ($('ual-msg') || {}).textContent || '' } : null;
@@ -141,7 +143,7 @@
       if (avail && typeof window.amapAvailApplyInactive === 'function') window.amapAvailApplyInactive(avail);
       if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
       if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
-      return true;
+      return drawn || true;
     } catch (e) { /* карта обновится при следующем открытии страницы */ }
     return false;
   }

@@ -35,10 +35,9 @@
   function redrawHome() {
     if (!window.ACL_WEB || drawing || !latest || latest === window.ACL_ACCOUNTS_REVISION) return;
     if (typeof window.aclRefreshHomeMap !== 'function' || editing()) return;
-    var drawn = latest;
     drawing = true;
     Promise.resolve(window.aclRefreshHomeMap(editing))
-      .then(function (done) { if (done) window.ACL_ACCOUNTS_REVISION = drawn; }, function () {})
+      .then(function (done) { if (done) window.ACL_ACCOUNTS_REVISION = done; }, function () {})
       .then(function () { drawing = false; });
   }
 

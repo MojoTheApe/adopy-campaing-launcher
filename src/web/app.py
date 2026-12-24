@@ -1551,7 +1551,9 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
             if isinstance(recs, dict):
                 gone = _builder_access.not_on_home(country.get("country", ""))      # ACL-3514
                 country["open_recs"] = {k: v for k, v in recs.items()
-                                        if _opauth.account_key(k) in allowed and _opauth.account_key(k) not in gone}
+                                        if _opauth.account_key(k) in allowed
+                                        # statistics may use a longer name of the same account
+                                        and _opauth.account_key(allowed[_opauth.account_key(k)].account) not in gone}
             rows = country.get("account_rows")
             if isinstance(rows, list):
                 country["account_rows"] = [r for r in rows if isinstance(r, dict) and _opauth.account_key(r.get("account_label") or r.get("account") or "") in allowed]
@@ -8262,7 +8264,8 @@ def account_map_fragment(
     # Enrichment belongs to this response, never the shared workbook cache.
     report = deepcopy(report)
     _enrich_country_overview(report)
-    return templates.TemplateResponse(
+    seen = _builder_access.revision() if _builder_access.enabled() else ""      # ACL-3514: before the map is read
+    response = templates.TemplateResponse(
         request,
         "_account_map.html",
         {
@@ -8275,6 +8278,9 @@ def account_map_fragment(
             "compare_fragment_note": compare_note,
         },
     )
+    if _builder_access.enabled():
+        response.headers["X-Accounts-Revision"] = seen
+    return response
 
 
 @app.get("/builder-panel")

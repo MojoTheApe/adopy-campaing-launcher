@@ -70,7 +70,7 @@ def _placed():
 
 
 def _left():
-    """[account key, country] the person took out on Home."""
+    """[account key, country] the person took out on Home; "*" is every country."""
     rows = _document().get("left")
     return [r for r in rows if isinstance(r, list) and len(r) == 2] if isinstance(rows, list) else []
 
@@ -147,7 +147,6 @@ def left_home(accounts, country=None):
     """
     if not enabled():
         return
-    from src.web import account_links
     keys = {key(name) for name in accounts for key in (auth.account_key, auth.account_names.account_key)}
     with _doc_lock:
         saved, placed = _saved(), _placed()
@@ -155,10 +154,9 @@ def left_home(accounts, country=None):
             country is None or not (isinstance(entry, list) and len(entry) == 2) or _same_country(entry[1], country))}
         left = _left()
         for name in accounts:
-            for place in [country] if country is not None else account_links.values_for(name, "country"):
-                row = [auth.account_key(name), _country_code(place)]
-                if row not in left:
-                    left.append(row)
+            row = [auth.account_key(name), "*" if country is None else _country_code(country)]
+            if row not in left:
+                left.append(row)
         if leaving - placed or left != _left():
             _save(saved, placed | leaving, left)
 
@@ -167,7 +165,7 @@ def not_on_home(country):
     """Account keys taken out of this country on Home and not put back: their statistics alone do not list them."""
     from src.web import account_links
     code = _country_code(country)
-    return {key for key, place in _left() if place == code} - {
+    return {key for key, place in _left() if place in (code, "*")} - {
         auth.account_key(row["account_name"]) for row in account_links.load()
         if row["account_name"] and row["kind"] == "country" and _country_code(row["value"]) == code}
 
