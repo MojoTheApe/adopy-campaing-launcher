@@ -1,5 +1,15 @@
 # System history
 
+## ACL-3498 — Web: full Desktop workflow, limited only by visible accounts — 2026-12-23
+
+Web had the Desktop code, but a deny list closed ordinary operations for every role and Home hid the Desktop
+blocks. Each operation now checks the exact account against the current Hub scope instead. Home is laid out as in
+the application, with a lead's "My buyers" groups; the separate team tree is gone. A person can add an account by
+name through Multilogin, also one a colleague works with: one account may be with several people. The
+Builder offers only accounts in the person's scope. Status, bid and bulk edits work in Web and change live accounts
+after Confirm. RPA, Rules, app update and server sign-in stay unavailable. Needs Hub migration 0020 first.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2498).
+
 ## ACL-3234 — Missing Stories / Reels file in Check plan — 2026-12-22
 
 With a main file and Advantage+ or Feed-only placements, Check plan explains

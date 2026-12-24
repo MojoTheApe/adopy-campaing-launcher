@@ -89,9 +89,12 @@ Shared contract references retain canonical bodies; `_ACL` documents preserve th
 
 Use the exact published Task Tracker revision selected by
 [tracker/engine.json](../../tracker/engine.json) and
-[delivery.json](../../delivery.json). ACL-3297 selects published Tracker 3.29.1 at
-`c7dec42c80191f695995cee5ebeee077cd44bc95` for [active size warnings and
-archival of superseded cancelled batches](STATE_ARCHIVE.md).
+[delivery.json](../../delivery.json). [ACL-3519](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2519)
+selects published Tracker 3.29.2 at
+`375b17910a8adc63f89ef7693bab86ef7be54297` for [lossless rotation after
+verified partial delivery](STATE_ARCHIVE.md). Unfinished parents stay active.
+ACL-3297 introduced size warnings and archival of superseded cancelled batches
+with Tracker 3.29.1.
 ACL-2758's Tracker 3.28.3 fast archive writer, ACL-2512's Tracker3.28.1 signed
 partial-batch recovery/verified part-delivery selection on10 November2026,
 ACL-2421's Tracker3.27.3 selection and ACL-2417's Tracker3.26.0 recovery
@@ -107,7 +110,7 @@ The descriptor and template baseline retain the provider's audited Master 1.8.0 
 Use the exact official Tracker source and its isolated
 `scripts/workflow_provider.py` entry point for future supported rendering. Read
 [the local provider adoption](STANDALONE_PROVIDER_ACL.md) and
-[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/c7dec42c80191f695995cee5ebeee077cd44bc95/docs/STANDALONE_WORKFLOW_PROVIDER.md).
+[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/375b17910a8adc63f89ef7693bab86ef7be54297/docs/STANDALONE_WORKFLOW_PROVIDER.md).
 Preserve all local rules below, true pristine ancestry, independent review and
 full applicable checks. The native configuration, adopted execution3, capacities,
 target, required checks, IDs, existing owners and original task scope are unchanged.
