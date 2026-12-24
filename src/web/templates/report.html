@@ -19853,6 +19853,8 @@ function driveCatalog(data, tag) {
   // ACL-3521: Google opens in its own tab, so the drafts on this page stay as they are.
   async function cbMyDrive(disconnect) {
     var tab = null;
+    // A list requested before the change would bring the old state back.
+    var refresh = function() { return Promise.resolve(_cbCreativesInflight).then(function() { return window.cbRefreshCreatives(0); }); };
     if (disconnect) {
       if (!await window.aclConfirm('Creatives picked from your Google Drive cannot be published until you connect it again.',
           {title: 'Disconnect Google Drive', okLabel: 'Disconnect'})) return;
@@ -19864,14 +19866,17 @@ function driveCatalog(data, tag) {
     if (j.ok && tab) {
       tab.opener = null;
       tab.location.replace(j.url);
-      window.addEventListener('focus', function() { window.cbRefreshCreatives(0); }, {once: true});
+      window.addEventListener('focus', refresh, {once: true});
     } else if (j.ok && !disconnect) {
       j = {error: 'The browser blocked the Google page. Allow pop-ups for this site and try again.'};
     } else if (tab) {
       tab.close();
     }
     if (!j.ok) window.aclAlert(j.error || 'Google Drive could not be reached. Try again.');
-    if (disconnect) window.cbRefreshCreatives(0);
+    if (j.ok && disconnect && !j.revoked) {
+      window.aclAlert('Disconnected here, but Google did not confirm it. Remove this site in your Google Account, under third-party access.');
+    }
+    if (disconnect) refresh();
   }
   // Хук для тестов: «состарить» последний запрос, не ожидая 10 секунд.
   window.cbCreativesAge = function(ms) { _cbCreativesLastAt = Date.now() - ms; };
@@ -20039,7 +20044,7 @@ function driveCatalog(data, tag) {
      значение, положенное без ввода (Send-to-Builder, дубль объявления), не трогается. */
   window.cbSameCreativeFile = function(a, b) {
     function norm(value) { return String(value || '').trim().replace(/\\/g, '/').toLowerCase(); }
-    if (/^(drive|shared):/.test(a || '') || /^(drive|shared):/.test(b || '')) {
+    if (/^(g?drive|shared):/.test(a || '') || /^(g?drive|shared):/.test(b || '')) {
       return !!a && a === b && CREATIVES.some(function(f) { return f.selection === a; });
     }
     a = norm(a); b = norm(b);

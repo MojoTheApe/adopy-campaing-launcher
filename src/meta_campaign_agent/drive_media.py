@@ -274,9 +274,6 @@ class SharedDriveLibrary:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def _members(self, selected: Media) -> list[Media]:
-        return [item for item in self.discover().media if _pair_group(item) == _pair_group(selected)]
-
     def resolve_bundle(self, selection: str) -> Path:
         """Pin the selected media and its exact catalog-paired sibling versions.
 
@@ -284,7 +281,7 @@ class SharedDriveLibrary:
         changed sibling invalidates this selection; never substitute a new one.
         """
         selected = self._current(selection)
-        members = self._members(selected)
+        members = [item for item in self.discover().media if _pair_group(item) == _pair_group(selected)]
         if selected not in members:
             raise MediaChanged("Creative pair changed; select it again")
         # A Windows folder cannot represent ambiguous same-name sibling objects.

@@ -4854,6 +4854,8 @@ def _my_drive_rows() -> tuple[list[dict] | None, list[str], str]:
 
     state = my_drive.state()
     if state != "on":
+        if state == "connect":
+            my_drive.drop_copies(my_drive.KEEP_AFTER_DISCONNECT_S)      # what a running publish still held
         return [], [], state
     catalog, problem = my_drive.listing()
     if catalog is None:

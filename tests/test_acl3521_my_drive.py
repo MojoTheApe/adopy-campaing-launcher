@@ -1,6 +1,8 @@
 """ACL-3521: a person's own Google Drive on the site. No network: Google is replaced here."""
 import hashlib
 import json
+import logging
+import os
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -144,7 +146,7 @@ def test_a_wrong_sign_in_saves_nothing(site, monkeypatch, change, text):
     page = web.my_drive_callback.__wrapped__(state=start()["state"], code="code")
     assert page.status_code == 400 and text in page.body.decode()
     assert my_drive.state() == "connect"
-    assert site["revoked"] == ([] if "status" in change else ["refresh"])
+    assert site["revoked"] == []        # Google would end every access that person gave to this project
 
 
 def test_a_sign_in_works_once_and_only_from_this_workspace(site, monkeypatch):
@@ -178,6 +180,7 @@ def test_disconnect_removes_everything(drive, site):
     drive.file("f1", "one.mp4", shared=True)
     path = cf.find_creative_file("", rows()["one.mp4"]["selection"], fresh=True)
     assert path.exists()
+    os.utime(path.parent, (1, 1))
     assert json.loads(web.api_my_drive_disconnect.__wrapped__().body) == {"ok": True, "revoked": True}
     assert site["revoked"] == ["refresh"] and not path.exists()
     assert not (site["dir"] / my_drive.TOKEN_FILE).exists() and answer()["my_drive"] == "connect"
@@ -217,9 +220,10 @@ def test_shared_folders_and_their_subfolders_are_listed(drive):
     drive.file("f2", "alone.mp4", shared=True)
     drive.file("f3", "mine.mp4", "my-own-folder")
     drive.folder("old", "Old", shared=True, modifiedTime="2001-01-01T00:00:00Z")
-    drive.file("f4", "old.mp4", "old")
+    drive.file("f4", "new.mp4", "old")
+    drive.file("f5", "old.mp4", shared=True, modifiedTime="2001-01-01T00:00:00Z")
     found = rows()
-    assert set(found) == {"Brazil/Videos/one.mp4", "alone.mp4"}
+    assert set(found) == {"Brazil/Videos/one.mp4", "alone.mp4", "Old/new.mp4"}
     assert found["Brazil/Videos/one.mp4"]["selection"].startswith("gdrive:f1.")
 
 
@@ -293,6 +297,62 @@ def test_the_story_file_goes_with_the_post(drive):
     assert {p.name for p in path.parent.iterdir()} == {"campaign_123_post.mp4", "campaign_123_story.mp4"}
 
 
+def test_a_replaced_or_removed_story_does_not_stay_with_the_post(drive):
+    drive.folder("a", "Brazil", shared=True)
+    drive.file("f1", "campaign_123_post.mp4", "a")
+    drive.file("f2", "campaign_123_story.mp4", "a", data=MP4 + b"old")
+    post = rows()["Brazil/campaign_123_post.mp4"]["selection"]
+    story = lambda: cf.find_creative_file("", post, fresh=True).with_name("campaign_123_story.mp4")  # noqa: E731
+    assert story().read_bytes() == MP4 + b"old" == story().read_bytes()
+    drive.file("f2", "campaign_123_story.mp4", "a", data=MP4 + b"new")
+    assert story().read_bytes() == MP4 + b"new"
+    del drive.rows["f2"]
+    assert not story().exists()
+
+
+def test_a_comment_on_the_file_does_not_stop_publishing(drive, monkeypatch):
+    drive.file("f1", "one.mp4", shared=True)
+    chosen = rows()["one.mp4"]["selection"]
+    download = drive.download
+
+    def commented(file_id, sink):
+        download(file_id, sink)
+        drive.rows["f1"]["version"] = "2"
+
+    monkeypatch.setattr(drive, "download", commented)
+    assert cf.find_creative_file("", chosen, fresh=True).read_bytes() == MP4
+
+
+def test_a_file_whose_folder_cannot_be_listed_is_published(drive, monkeypatch):
+    drive.file("f1", "one.mp4", "hidden", shared=True)
+    monkeypatch.setattr(drive, "children", lambda folder, page: ([], None))
+    assert cf.find_creative_file("", rows()["one.mp4"]["selection"], fresh=True).exists()
+
+
+def test_disconnect_does_not_break_a_running_publish(drive, site):
+    drive.file("f1", "one.mp4", shared=True)
+    path = cf.find_creative_file("", rows()["one.mp4"]["selection"], fresh=True)
+    my_drive.disconnect()
+    assert path.exists()
+    os.utime(path.parent, (1, 1))
+    answer()
+    assert not path.exists()
+
+
+def test_disconnect_says_when_the_access_was_not_revoked(site):
+    (site["dir"] / my_drive.TOKEN_FILE).write_bytes(b"damaged")
+    assert my_drive.disconnect() is False and my_drive.disconnect() is True
+
+
+def test_the_sign_in_code_is_not_logged(caplog):
+    web_child.hide_sign_in_code()
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "ip", "GET", "/drive/callback?state=s&code=secret", "1.1", 200)
+        logging.getLogger("httpx").info("HTTP Request: %s %s", "GET", "http://127.0.0.1:1/drive/callback?code=secret")
+        logging.getLogger("httpx").info("HTTP Request: %s %s", "GET", "http://127.0.0.1:1/api?a=1")
+    assert "secret" not in caplog.text and "/drive/callback" in caplog.text and "/api?a=1" in caplog.text
+
+
 def test_a_slow_drive_keeps_the_page_working(drive, monkeypatch):
     hold = threading.Event()
     search = drive.search
@@ -310,6 +370,15 @@ def test_a_failing_drive_is_named(drive, monkeypatch):
     monkeypatch.setattr(drive, "search", lambda *a, **k: (_ for _ in ()).throw(MediaUnavailable("x")))
     got = answer()
     assert "does not answer" in got["unavailable"][0] and got["shared_loading"]
+
+
+def test_a_known_list_stays_while_drive_fails_and_says_so(drive, monkeypatch):
+    drive.file("f1", "one.mp4", shared=True)
+    assert set(rows()) == {"one.mp4"}
+    monkeypatch.setattr(my_drive, "FRESH_S", 0)
+    monkeypatch.setattr(drive, "search", lambda *a, **k: (_ for _ in ()).throw(MediaUnavailable("x")))
+    got = answer()
+    assert [f["filename"] for f in got["files"]] == ["one.mp4"] and "does not answer" in got["unavailable"][0]
 
 
 def test_a_list_of_the_previous_account_is_dropped(drive, monkeypatch):

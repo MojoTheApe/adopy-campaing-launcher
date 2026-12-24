@@ -74,6 +74,8 @@ def test_connect_then_pick_then_disconnect(opened):
     assert hidden.input_value() == FILE["selection"]
     assert row.locator(".cb-creative-search").input_value() == "Brazil/one.png"
 
+    assert page.evaluate("v => cbSameCreativeFile(v, v)", FILE["selection"]) is True
+
     state.update(files=[], shared_loading=True)       # Drive is slow: the picked file is not "missing"
     page.evaluate("cbRefreshCreatives(0)")
     assert row.locator(".cb-file-missing-note").count() == 0

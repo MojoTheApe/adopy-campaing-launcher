@@ -74,6 +74,9 @@ def setup_gateway_logging(web_root: Path) -> Path:
         root.addHandler(handler)
     if root.level == logging.NOTSET or root.level > logging.INFO:
         root.setLevel(logging.INFO)
+    from src.web.web_child import hide_sign_in_code
+
+    hide_sign_in_code()
     return path
 
 
