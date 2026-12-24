@@ -320,6 +320,10 @@ class BrowserConnection:
 
 def _check_buyer_hold(profile_id: str, what: str, *, provider: str = "multilogin") -> None:
     """ACL-3173 layer 2: start paths that do not go through `MultiloginLauncher.start_profile`."""
+    from src import adspower
+
+    if adspower.is_adspower(profile_id):
+        raise RuntimeError("AdsPower profiles are opened only through the AdsPower app. Nothing was started.")
     from src.web import buyer_holds
 
     buyer_holds.check_profile_id(profile_id, what, provider=provider)
@@ -3088,6 +3092,12 @@ def stop_profile_on_request(entry: AccountMapEntry, account_label: str) -> str:
     profile_id = (entry.profile_id or "").strip()
     if not profile_id:
         raise RuntimeError(f"{account_label}: profile_id is required")
+    from src import adspower
+
+    if adspower.is_adspower(profile_id) or entry.multilogin_instance == adspower.INSTANCE:
+        from src.adspower.opening import stop_adspower
+
+        return stop_adspower(profile_id)
     user_data_dir = _find_mlx_profile_dir(profile_id)
     udd = str(user_data_dir) if user_data_dir is not None else ""
     # ACL-2095 п. 8: stop, посланный, пока старт ещё не устоялся, MLX принимает и не

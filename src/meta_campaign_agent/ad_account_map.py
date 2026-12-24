@@ -6,6 +6,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from src import adspower
+
 _LOG = logging.getLogger(__name__)
 #: ACL-3225 review S1: accounts whose unreadable tracking_links cell was already logged (once per process)
 _UNREADABLE_LOGGED: set[str] = set()
@@ -239,7 +241,7 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
             out[name] = AccountMapEntry(
                 ad_account_id=act,
                 page_id=page_id,
-                multilogin_instance=ml_instance if ml_instance in ("A", "B") else "A",
+                multilogin_instance=ml_instance if ml_instance in ("A", "B", adspower.INSTANCE) else "A",
                 folder_id=(row.get("folder_id") or row.get("multilogin_folder_id") or "").strip() or None,
                 profile_id=(row.get("profile_id") or row.get("multilogin_profile_id") or "").strip() or None,
                 proxy_type=(row.get("proxy_type") or "").strip() or None,

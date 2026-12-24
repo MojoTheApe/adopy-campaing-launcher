@@ -531,6 +531,13 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
 
     operational_auth.verify_actual_profile(profile_id, folder_id, instance)
 
+    from src import adspower
+
+    if adspower.is_adspower(profile_id) or instance == adspower.INSTANCE:
+        from src.adspower.opening import open_adspower
+
+        return open_adspower(profile_id, folder_id, instance, on_wait=on_wait, sleep=sleep)
+
     # ACL-1138: профиль без прокси в Multilogin не открываем и не цепляемся —
     # он вышел бы в Facebook с настоящего IP машины. До процесса и до MLX.
     from types import SimpleNamespace
