@@ -1488,6 +1488,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cb-use-target > [class~="cb-sel-text"] { padding-right: 7.5rem; }
     .cb-targeting-note { color: var(--bad); font-size: var(--adopy-text-sm); margin-top: 0.15rem; }
     .cb-targeting-note[hidden] { display: none; }
+    /* Длинное имя переносится: папка, вес и Image / Video за ним не обрезаются. */
+    .cb-creative-sel-wrap .cb-sel-dropdown .cb-sel-opt { white-space: normal; overflow-wrap: anywhere; }
     .cb-file-type { color: var(--accent); font-size: var(--adopy-text-xs); font-weight: 600; }
     .cb-use-tag-x:focus-visible { outline: 2px solid var(--focus-ring); border-radius: 999px; }
     .cb-sel-text {

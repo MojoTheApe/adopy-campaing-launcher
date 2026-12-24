@@ -440,7 +440,8 @@ def test_confirmation_counts_only_campaigns_meta_really_checked(ui):
 
 FILES = [{"filename": n, "rel_path": d + "/" + n, "folder": d, "type": t, "size_bytes": 2_000_000, "story_label": ""}
          for d, n, t in [("MX", "2691_square.png", "Image"), ("MX", "2691_reel.mp4", "Video"), ("SA", "2700.png", "Image"),
-                         ("SA", "2700_story.png", "Image"), ("SA", "2701_story.mp4", "Video")]]
+                         ("SA", "2700_story.png", "Image"), ("SA", "2701_story.mp4", "Video"),
+                         ("SA", "2800_a_very_long_name_of_a_testimonial_video_v3_final_cut.mp4", "Video")]]
 HOST = ".cbd-host .cb-slot:not([hidden]) .cb-ad-row "
 TYPE = HOST + "input[name$='_creative_type']"
 MAIN = HOST + "input[type=hidden][name$='_creative_file']"
@@ -485,6 +486,9 @@ def test_one_file_search_finds_images_and_videos_and_sets_the_type(files_ui):
     assert p.locator(MAIN).first.input_value() == "2691_reel.mp4"
     _pick(p, ".cb-creative-search", "2700", "2700.png")
     assert p.locator(TYPE).first.input_value() == "Image" and "_Image_" in _name(p)
+    p.locator(HOST + ".cb-creative-search").first.fill("2800")
+    assert p.locator(".cbd-host .cb-sel-dropdown:not([hidden]) .cb-sel-opt").first.evaluate(
+        "e => e.scrollWidth <= e.clientWidth && e.querySelector('.cb-file-type').getBoundingClientRect().right <= e.getBoundingClientRect().right")
     p.locator(HOST + ".cb-creative-search").first.fill("nothing-like-this")
     assert _shown(p) == ["No files found"]
 
@@ -540,7 +544,7 @@ def test_copy_to_another_account_and_use_creative_keep_the_right_type(files_ui):
     p.evaluate("""() => { const i = document.querySelector('.cbd-host .cb-creative-search'); i.value = '2700.png'; cbCreativeTyped(i);
       i.closest('.cb-sel-wrap').querySelector('.cb-sel-opt[data-val]').dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true})); }""")
     assert p.locator(TYPE).first.input_value() == "Image"
-    assert p.evaluate("cbCreativeNames().length") == 5
+    assert p.evaluate("cbCreativeNames().length") == 6
 
 
 def test_the_builder_has_two_width_buttons_and_no_names_only(ui):
