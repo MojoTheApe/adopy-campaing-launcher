@@ -160,7 +160,7 @@ def test_a_renamed_shared_folder_keeps_its_references(disk):
 def test_only_the_exact_file_of_the_folder(disk):
     put(disk / "Secret.mp4")
     head = ref("Plain/both.mp4").rsplit("/", 1)[0]
-    for inside in ("none.mp4", "../Secret.mp4", "x/../both.mp4", "./both.mp4", "/both.mp4", "", "both.mp4:x", "C:/x.mp4", "a\\..\\both.mp4", "a\0b"):
+    for inside in ("none.mp4", "../Secret.mp4", "x/../both.mp4", "./both.mp4", "/both.mp4", "", "both.mp4:x", "C:/x.mp4", "a\\..\\both.mp4", "a\0b"):  # linux-ok: data only, every form is refused
         with pytest.raises(cf.CreativeNotFoundError):
             find(f"{head}/{inside}")
     with pytest.raises(cf.CreativeNotFoundError):
@@ -190,11 +190,11 @@ def test_the_story_pair_of_a_shared_folder(disk):
     assert rows()["Plain/S/2403_post.mp4"]["vertical_partner"] == ref("Plain/S/2403_story.mp4")
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows folder links")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows folder links")  # linux-ok: the one test with a Windows folder link is skipped elsewhere
 def test_a_link_out_of_the_folders_is_not_offered_and_refused(disk):
     put(disk / "Secret" / "s.mp4")
     head = ref("Plain/both.mp4").rsplit("/", 1)[0]
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(disk / "Plain" / "Link"), str(disk / "Secret")], check=True, capture_output=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(disk / "Plain" / "Link"), str(disk / "Secret")], check=True, capture_output=True)  # linux-ok: runs only on Windows, see the skipif
     assert not any("s.mp4" in p for p in rows())
     with pytest.raises(cf.CreativeNotFoundError):
         find(f"{head}/Link/s.mp4")
