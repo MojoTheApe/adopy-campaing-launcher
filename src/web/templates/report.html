@@ -8587,6 +8587,7 @@ window.cbLayout = (function () {
      дублируются: сервер решает, ошибка ли это (preview-publish и
      creator.plan_from_draft), а здесь только куда её показать. */
   var ROUTES = [
+    [/no facebook page is available/i, '.cb-page-select', 'campaign'],
     [/primary text 2/i, '.cb-text2-search', 'ad'],
     [/primary text [3-5]/i, '.cb-textx-search', 'ad'],
     [/ad titles?|ad texts?|text|copy|headline/i, '.cb-adtitle-search', 'ad', 'primary text [2-5]'],
@@ -12395,9 +12396,13 @@ window.cbTree = (function () {
       var slot = hit.c.slot, form = slot.closest('form'), route = L.routes(why)[0];
       var field = null;
       if (route) {
+        /* «Ad 2: …» открывает второе объявление и его набор, а не первое. */
+        var no = route.level === 'ad' && /\bAd (\d+)\b/.exec(why), rows = slot.querySelectorAll('.cb-ad-row');
+        var row = no ? rows[L.clampAd(rows.length, no[1] - 1)] : null;
+        if (row) { adIdx = L.clampAd(rows.length, no[1] - 1); if (window.cbRowSet) setIdx = window.cbRowSet(row); }
         setLevel(route.level === 'form' ? 'campaign' : route.level);
         cbMarkFields(slot, [why]);
-        field = slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
+        field = (row && row.querySelector(route.sel)) || slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
       }
       if (field) { window.cbHighlightField(field); field.focus(); return; }
       var panel = form && form.querySelector('.cb-status-panel');
@@ -26165,6 +26170,8 @@ function cbPublishFails(job, names) {
         + (p.action ? ' → ' + p.action : '');
     }).filter(Boolean).join('; ');
     why = why || String(r.error || '') || ((r.blocking_failures || []).length ? 'Do not publish: ' + r.blocking_failures.join(', ') : '');
+    /* У аккаунта нет Страницы: кампания создана без объявлений, причина лежит отдельным списком. */
+    why = [why].concat((r.manual_required || []).map(String)).filter(Boolean).join(' ');
     out.push({ name: String(r.campaign_name || ''), why: why || 'Finished with errors' });
   });
   /* Ошибка всего задания: до кампаний не дошло (или их итоги её не повторяют). */

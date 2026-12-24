@@ -169,6 +169,24 @@ def test_failed_publish_shows_the_whole_reason_and_opens_the_campaign(ui):
     assert _level(p) == "ad" and "cb-creative-search" in p.evaluate("document.activeElement.className")
 
 
+def test_no_facebook_page_is_the_reason_and_opens_the_page_field(ui):
+    from src.fb_api.creator import MANUAL_PAGE_NOTICE
+
+    p, fake = ui
+    _ready(p)
+    _job(p, fake, lambda ns: [{**_row(ns[0], False), "success": True, "manual_required": [MANUAL_PAGE_NOTICE]}])
+    _publish(p)
+    _settle(p)
+    p.locator("#sfc-ok").click()
+    line = p.locator(".cbd-q-fix")
+    line.wait_for()
+    assert MANUAL_PAGE_NOTICE in line.inner_text() and "Finished with errors" not in line.inner_text()
+    p.wait_for_timeout(500)
+    line.click()
+    page = p.locator(".cbd-host .cb-page-select.cb-field-warn")      # фокус снимает сама загрузка Страниц
+    assert _level(p) == "campaign" and page.is_visible()
+
+
 @pytest.mark.parametrize("payload", [{"error": LONG}, {"error": LONG, "code": "forbidden"}])
 def test_refused_request_shows_its_reason(ui, payload):
     p, fake = ui
@@ -508,6 +526,21 @@ def test_stories_file_follows_the_main_type_and_is_never_dropped_silently(files_
     assert [r.split(" ")[0] for r in _shown(p)] == ["2701_story.mp4"]
     _pick(p, ".cb-vertical-search", "2701", "2701_story.mp4")
     p.wait_for_function("!document.querySelector('.cbd-host [data-vertical-note]').textContent.includes('again')")
+
+
+def test_mixed_pair_refusal_opens_the_stories_field_of_that_ad(files_ui):
+    p, _ = files_ui
+    _pick(p, ".cb-creative-search", "2700", "2700.png")
+    p.evaluate("cbAddAd(document.querySelector('.cb-slot .cb-add-btn-sm'))")
+    why = "Ad 2: the main file is image and the Stories / Reels file is video; use two images or two videos"
+    key = p.evaluate("cbFormKey(document.querySelector('.cb-slot').closest('form'))")
+    p.evaluate("""([key, why]) => { const b = document.createElement('button');
+      b.dataset.act = 'open-failed'; b.dataset.key = key; b.dataset.name = ''; b.dataset.why = why;
+      document.querySelector('#cbd-foot').appendChild(b); b.click(); }""", [key, why])
+    assert _level(p) == "ad"
+    assert p.evaluate("""() => { const e = document.activeElement;
+      return [e.classList.contains('cb-vertical-search'),
+              [...e.closest('.cb-slot').querySelectorAll('.cb-ad-row')].indexOf(e.closest('.cb-ad-row'))]; }""") == [True, 1]
 
 
 def test_the_type_survives_reload_duplicate_and_a_missing_file(files_ui):
