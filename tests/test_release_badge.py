@@ -282,9 +282,11 @@ def test_a_second_call_while_fetching_does_not_start_another(repo, monkeypatch):
 
 # ── шапка ─────────────────────────────────────────────────────────────────
 
-def _header(stage_status):
+def _header(stage_status, role="", monkeypatch=None):
     from src.web.app import templates
 
+    if monkeypatch:
+        monkeypatch.setitem(templates.env.globals, "web_role", lambda *_: role)
     src = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
     head = src[src.index("<title>") - 80: src.index("</title>") + 8]
     meta = src[src.index("{%- set rel = installed_release or {} %}"): src.index("</dl>", src.index('id="acl-version"')) + 5]
@@ -314,6 +316,17 @@ def test_a_release_header_has_no_badge():
     title, meta = _header({"channel": "release"})
     assert "<title>Adopy</title>" in title
     assert 'id="acl-release-gap"' not in meta
+
+
+@pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
+def test_web_header_keeps_only_last_updated(monkeypatch, role):
+    """ACL-3526: in Web the server is updated for everybody, its version is not the person's concern."""
+    _, meta = _header({"channel": "source", "known": False, "text": "release unknown", "tooltip": "offline"},
+                      role, monkeypatch)
+    assert "Last updated:" in meta
+    for gone in ("<dt>Version:", 'id="acl-version"', "release unknown", 'id="acl-release-gap"'):
+        assert gone not in meta, gone
+    assert ("abc123def456" in meta) == (role == "admin"), "only an admin gets it, in the tooltip"
 
 
 def test_the_badge_template_has_no_stage_reference():

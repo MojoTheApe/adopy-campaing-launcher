@@ -33,7 +33,7 @@
       {% endif %}
       {% if av_shown or av_inactive %}
       <table class="amap-avail-table">
-        <thead><tr><th class="amap-avail-pickcol"></th><th>Account</th><th>Activity</th><th>Ad Asset</th></tr></thead>
+        <thead><tr><th class="amap-avail-pickcol"></th><th>Account</th><th>Activity</th><th>Ad Asset</th><th class="amap-avail-placecol">Country</th></tr></thead>
         <tbody>
         {% for r in av_shown + av_inactive %}
           <tr class="amap-avail-row{% if r.status == 'inactive' %} amap-avail-inactive{% endif %}" data-account="{{ r.account | e }}"{% if r.status == 'inactive' %} hidden{% endif %}>
@@ -46,10 +46,15 @@
               {%- else %}<span class="nodata">—</span>{% endif -%}
             </td>
             <td>{% if r.assets %}<span class="amap-tags">{% for a in r.assets %}<span class="amap-tag">{{ a }}</span>{% endfor %}</span>{% else %}<span class="nodata">—</span>{% endif %}</td>
+            {#- ACL-3526: страна прямо из строки. Список стран один на блок и вставляется при первом обращении к полю. -#}
+            <td class="amap-avail-placecol"><select class="amap-avail-place" data-account="{{ r.account | e }}" aria-label="Put {{ r.account | e }} in a country"
+                 onfocus="amapPlaceFill(this)" onpointerenter="amapPlaceFill(this)" onchange="amapAvailPlace(this)"><option value="">Put in country…</option></select></td>
           </tr>
         {% endfor %}
         </tbody>
       </table>
+      {%- set on_home = amap.countries | rejectattr('virtual') | map(attribute='country') | list if amap.countries else [] %}
+      <script type="application/json" class="amap-place-list">{{ {'home': on_home, 'all': place_countries(on_home) if place_countries is defined else []} | tojson }}</script>
       {% endif %}
       {% if not av_shown %}
       <div class="amap-empty amap-avail-empty">

@@ -520,3 +520,58 @@ def test_a_draw_resolves_each_name_once(monkeypatch):
     assert few["identity"] <= names
     double = draw_cost(monkeypatch, 120, 30)
     assert double["identity"] <= 2 * names and double["_number"] <= 2 * few["_number"], "linear in accounts"
+
+
+# ── ACL-3526: a Hub that does not answer is not "no accounts" ─────────────
+
+def hub_is_down(monkeypatch):
+    def down():
+        raise shared.auth.Denied(503, "timed out")
+    monkeypatch.setattr(shared.auth, "scope", down)
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", "/api/accounts-overview", None),
+    ("GET", "/api/account-notes", None),
+    ("GET", "/api/builder-state?name=queue", None),
+    ("POST", "/api/builder-state", {"name": "queue", "document": {"items": []}, "base": 0}),
+    ("GET", "/account-map/available", None),
+])
+def test_without_the_hub_an_answer_is_an_error_and_never_an_empty_list(monkeypatch, method, path, body):
+    links.link(ACCOUNT, "country", "Chile")
+    hub_is_down(monkeypatch)
+    answer = client_call(method, path, **({"json": body} if body else {}))
+    assert answer.status_code == 503, answer.text
+    assert on_home() == {"Chile": [ACCOUNT]}, "nothing was written"
+
+
+def test_home_says_the_accounts_cannot_be_loaded_and_shows_no_zeros(monkeypatch):
+    links.link(ACCOUNT, "country", "Chile")
+    monkeypatch.setattr(web, "get_cached_report", lambda: ({"countries": []}, None, []))
+    monkeypatch.setattr(web, "report_for_period", lambda r, df, a, b: r)
+    shown = client_call("GET", "/account-map").text
+    assert ACCOUNT in shown and "amap-unavailable" not in shown and "amap-no-accounts" not in shown
+    hub_is_down(monkeypatch)
+    shown = client_call("GET", "/account-map").text
+    assert "Accounts can't be loaded, try again." in shown and ">Try again</button>" in shown
+    for wrong in ("All accounts", "not covered", "amap-no-accounts", "Available accounts", "amap-new-country"):
+        assert wrong not in shown, wrong
+
+
+def test_a_person_without_accounts_gets_one_message(monkeypatch):
+    monkeypatch.setattr(web, "get_cached_report", lambda: ({"countries": []}, None, []))
+    monkeypatch.setattr(web, "report_for_period", lambda r, df, a, b: r)
+    assert "You have no accounts yet" not in client_call("GET", "/account-map").text
+    person_has(monkeypatch)
+    shown = client_call("GET", "/account-map").text
+    assert shown.count("You have no accounts yet. Ask your team lead to assign you one, or add it by name.") == 1
+    assert "amap-unavailable" not in shown and "All accounts" not in shown
+
+
+def test_an_account_placed_from_available_accounts_stands_on_home_and_in_the_builder(monkeypatch):
+    person_has(monkeypatch, "KLD B1")
+    answer = client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": "Chile", "account": "KLD B1"})
+    assert answer.status_code == 200 and answer.json()["ok"], answer.text
+    assert on_home() == {"Chile": ["KLD B1"]} and in_builder() == {"Chile": ["KLD B1"]}
+    foreign = client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": "Chile", "account": "Somebody else"})
+    assert foreign.status_code == 403 and on_home() == {"Chile": ["KLD B1"]}

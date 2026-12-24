@@ -1,31 +1,49 @@
+{#- ACL-3526: одна строка — цель на страну и маленькое окно правки рядом. Код и рынок не показываем, но сохраняем. -#}
 <section id="shared-goals" aria-label="Team KPI goals">
-  <header><strong>KPI goals</strong> <select aria-label="Manager"></select>
-    <button type="button" data-new disabled>Add country</button>
-    <span role="status">Loading goals…</span></header>
-  <div data-rows></div>
-  <form hidden>
-    <label>Country<input name="country" required maxlength="100"></label>
-    <label>Code<input name="code" maxlength="4"></label>
-    <label>Market<input name="market" maxlength="80"></label>
-    <label>FTDs<input name="ftd" type="number" min="0"></label>
-    <label>CPA<input name="cpa" type="number" min="0" step="any"></label>
-    <label>CR %<input name="cr" type="number" min="0" step="any"></label>
-    <label>Leads/day<input name="leads_per_day" type="number" min="0"></label>
-    <button>Save</button><button type="button" data-remove>Delete country</button>
-    <button type="button" data-close>Cancel</button>
+  <strong>KPI goals</strong>
+  <select aria-label="Manager" hidden></select>
+  <span data-rows></span>
+  <button type="button" class="sg-add" data-new hidden disabled>+ Add</button>
+  <span class="sg-status" role="status">Loading goals…</span>
+  <form role="dialog" aria-labelledby="sg-title" hidden>
+    <strong id="sg-title"></strong>
+    <label class="sg-country">Country<input name="country" required maxlength="100" autocomplete="off"></label>
+    <input type="hidden" name="code"><input type="hidden" name="market">
+    <div class="sg-grid">
+      <label>FTDs<input name="ftd" type="number" min="0"></label>
+      <label>CPA, $<input name="cpa" type="number" min="0" step="any"></label>
+      <label>CR, %<input name="cr" type="number" min="0" step="any"></label>
+      <label>Leads / day<input name="leads_per_day" type="number" min="0"></label>
+    </div>
+    <footer><button class="sg-save">Save</button><button type="button" data-close>Cancel</button><button type="button" data-remove>Delete</button></footer>
   </form>
 </section>
 <style>
-#shared-goals {margin:12px 0; padding:14px; border:1px solid var(--border,#ddd); border-radius:10px}
-#shared-goals header,#shared-goals form:not([hidden]),#shared-goals [data-rows] {display:flex; flex-wrap:wrap; gap:8px; align-items:center}
-#shared-goals [data-rows],#shared-goals form {margin-top:10px}
-#shared-goals label {display:grid;gap:3px;font-size:12px}
-#shared-goals input {width:110px}
-#shared-goals select {max-width:100%}
-#shared-goals button,#shared-goals input,#shared-goals select {font:inherit;color:inherit;background:transparent;padding:6px 9px;border:1px solid var(--border,#ccc);border-radius:7px}
-#shared-goals button:not(:disabled) {cursor:pointer}
-#shared-goals button:hover {border-color:var(--accent)}
-#shared-goals button:disabled {opacity:.5}
+#shared-goals {position:relative; display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 16px; font-size:var(--adopy-text-table,13px)}
+#shared-goals [hidden] {display:none}
+#shared-goals > strong {font-size:var(--adopy-text-body,14px)}
+#shared-goals [data-rows] {display:contents}
+#shared-goals button {font:inherit; color:inherit; background:none; border:0; border-radius:7px; padding:5px 8px; cursor:pointer}
+#shared-goals button:disabled {opacity:.5; cursor:default}
+#shared-goals :is(button,input,select):focus-visible {outline:2px solid var(--focus-ring,currentColor); outline-offset:2px}
+#shared-goals .sg-pill {max-width:100%; padding:5px 12px; border:1px solid var(--adopy-border-strong,#ccc); border-radius:999px; background:var(--adopy-surface,transparent); text-align:left}
+#shared-goals .sg-pill:hover {border-color:var(--accent)}
+#shared-goals .sg-pill span {margin-left:7px; color:var(--adopy-text-muted)}
+#shared-goals .sg-pill b {font-weight:600}
+#shared-goals .sg-add {color:var(--adopy-link)}
+#shared-goals .sg-status {color:var(--adopy-text-muted)}
+#shared-goals .sg-status.bad {color:var(--adopy-danger)}
+#shared-goals :is(input,select) {box-sizing:border-box; max-width:100%; font:inherit; color:var(--adopy-text,inherit); background:var(--adopy-surface,transparent); border:1px solid var(--adopy-control-border,#ccc); border-radius:7px; padding:6px 9px}
+#shared-goals form {position:absolute; z-index:var(--adopy-z-popover,20); box-sizing:border-box; width:330px; padding:16px; border:1px solid var(--adopy-border-strong,#ccc); border-radius:12px; background:var(--adopy-surface-raised,canvas); color:var(--adopy-text,inherit); box-shadow:var(--adopy-shadow-popover)}
+#shared-goals form strong {font-size:var(--adopy-text-body,14px)}
+#shared-goals label {display:grid; gap:4px; font-size:12px; color:var(--adopy-text-muted)}
+#shared-goals label input {width:100%; min-width:0; font-size:14px}
+#shared-goals .sg-country {margin-top:12px}
+#shared-goals .sg-grid {display:grid; grid-template-columns:1fr 1fr; gap:10px 12px; margin:12px 0 14px}
+#shared-goals footer {display:flex; align-items:center; gap:6px}
+#shared-goals footer button {color:var(--adopy-text-muted)}
+#shared-goals footer .sg-save {padding:7px 18px; background:var(--accent,#2563eb); color:var(--on-accent,#fff); font-weight:600}
+#shared-goals [data-remove] {margin-left:auto}
 </style>
 <script>
 (function(){
@@ -34,14 +52,34 @@
   const form = get('form'), rows = get('[data-rows]'), status = get('[role=status]');
   const select = get('select'), add = get('[data-new]'), remove = get('[data-remove]');
   let snapshot, draft, retry, tag = '', manager = '', generation = 0, reading = false, saving = false;
-  let delay = 7000;
-  const say = text => status.textContent = text;
+  let delay = 7000, opened = '', clean = '';
+  const say = (text, bad=false) => { status.textContent = text; status.classList.toggle('bad', bad); };
+  const typed = () => JSON.stringify([...new FormData(form)]);
   function close(){
+    // A field disabled while saving gives its focus to the page; that still counts as ours.
+    const back = !form.hidden && (form.contains(document.activeElement) || document.activeElement === document.body);
     form.reset(); form.hidden = true; draft = retry = null;
     select.disabled = false;
+    if (back) opener()?.focus();
+  }
+  // Pills are redrawn on every read, so the button is found again by its country.
+  function opener(){
+    return [...rows.children].find(pill => pill.dataset.country === opened) || (add.hidden ? null : add);
+  }
+  // Under its button, inside the window and left of an open Builder drawer.
+  function place(){
+    if (form.hidden) return;
+    const box = panel.getBoundingClientRect(), from = (opener() || panel).getBoundingClientRect();
+    const drawer = document.body.classList.contains('cbd-open') ? document.querySelector('.cbd-root') : null;
+    const edge = Math.min(box.right, document.documentElement.clientWidth - 8, drawer ? drawer.getBoundingClientRect().left - 8 : Infinity);
+    const width = Math.min(330, Math.max(220, edge - 8));
+    form.style.width = width + 'px';
+    form.style.left = Math.max(8, Math.min(from.left, edge - width)) - box.left + 'px';
+    form.style.top = from.bottom - box.top + 8 + 'px';
   }
   function clear(){
-    close(); snapshot = null; tag = ''; rows.replaceChildren(); select.replaceChildren(); add.disabled = true;
+    close(); snapshot = null; tag = ''; rows.replaceChildren(); select.replaceChildren(); select.hidden = true;
+    add.disabled = add.hidden = true;
   }
   function edit(goal){
     if (!snapshot || saving || draft) return;
@@ -50,25 +88,41 @@
     form.hidden = false;
     for (const field of form.querySelectorAll('input')) field.value = goal?.[field.name] ?? '';
     remove.hidden = !goal;
+    opened = goal ? goal.country : '';
+    get('#sg-title').textContent = goal ? goal.country : 'New goal';
+    get('.sg-country').hidden = !!goal;
     form.elements.country.readOnly = !!goal;
+    clean = typed();
+    place();
     form.elements[goal ? 'ftd' : 'country'].focus();
   }
   function render(data){
-    snapshot = data; manager = data.cm; add.disabled = false;
+    snapshot = data; manager = data.cm; add.disabled = add.hidden = false;
     select.replaceChildren(...data.managers.map(m=>new Option(m.name === m.cm ? m.cm : m.name + ' · ' + m.cm, m.cm)));
     select.value = data.cm;
+    select.hidden = data.managers.length < 2;
+    const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.country : null;
     rows.replaceChildren();
     for (const goal of data.goals) {
       const chip = document.createElement('button');
       chip.type = 'button';
-      chip.textContent = goal.country + ' · ' + goal.ftd + ' FTD · CPA ' + (goal.cpa ?? '—') +
-        ' · CR ' + (goal.cr ?? '—') + '% · Leads/day ' + (goal.leads_per_day ?? '—');
+      chip.className = 'sg-pill';
+      chip.dataset.country = goal.country;
+      const main = [goal.ftd && goal.ftd + ' FTD', goal.cpa != null && 'CPA $' + goal.cpa].filter(Boolean);
+      const rest = [goal.cr != null && 'CR ' + goal.cr + '%', goal.leads_per_day != null && goal.leads_per_day + ' leads / day'].filter(Boolean);
+      const name = document.createElement('b'), values = document.createElement('span');
+      name.textContent = goal.country;
+      values.textContent = (main.length ? main : rest).join(' · ');
+      chip.append(name, ' ', values);
+      chip.title = [...main, ...rest].join(' · ');
       chip.onclick = ()=>edit(goal);
       rows.append(chip);
+      if (goal.country === focused) chip.focus();
     }
+    place();
     if (draft && (draft.cm !== data.cm || draft.revision !== data.revision)) {
-      say('Goals changed. Cancel and reopen the latest version.');
-    } else say(data.goals.length ? 'Shared planning goals' : 'No saved goals yet');
+      say('Goals changed. Cancel and reopen the latest version.', true);
+    } else say('');
   }
   async function sync(full=false){
     if (document.hidden || saving || (reading && !full)) return;
@@ -90,7 +144,7 @@
       render(data);
     } catch (_) {
       if (id === generation) {
-        clear(); say('Goals unavailable. Rechecking access…');
+        clear(); say('Goals unavailable. Rechecking access…', true);
         delay = Math.min(60000, delay*2);
       }
     } finally { if (id === generation) reading = false; }
@@ -98,6 +152,12 @@
   async function save(action){
     if (!draft || saving || !snapshot) return;
     const goal = Object.fromEntries(new FormData(form));
+    goal.country = goal.country.trim();
+    // "+ Add" for a country that already has a goal would replace it unseen.
+    if (!opened && snapshot.goals.some(g => g.country.toLowerCase() === goal.country.toLowerCase())) {
+      say(goal.country + ' already has a goal. Cancel and open it here.', true);
+      return;
+    }
     const payload = {...draft, action, goal, country:goal.country};
     const key = JSON.stringify(payload);
     if (!retry || retry.key !== key) {
@@ -114,15 +174,16 @@
       if (response.ok && result.ok) {
         close(); refresh = true;
       } else if ([401,403].includes(response.status)) {
-        clear(); manager = ''; say('Access changed.');
+        clear(); manager = ''; say('Access changed.', true);
       } else {
-        say(result.error || 'Save not confirmed. Retry.');
+        say(result.error || 'Save not confirmed. Retry.', true);
         refresh = response.status === 409;
       }
-    } catch (_) { say('Save not confirmed. Retry to verify.'); }
+    } catch (_) { say('Save not confirmed. Retry to verify.', true); }
     finally {
       for (const field of form.elements) field.disabled = false;
       saving = false;
+      if (!form.hidden && document.activeElement === document.body) get('.sg-save').focus();
       if (refresh) sync(true);
     }
   }
@@ -130,6 +191,15 @@
   form.onsubmit = event => { event.preventDefault(); save('save'); };
   remove.onclick = ()=>{ if (confirm('Delete this planning goal?')) save('delete'); };
   get('[data-close]').onclick = ()=>{ close(); sync(true); };
+  form.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !saving) { event.stopPropagation(); close(); sync(true); }
+  });
+  // A click elsewhere closes an untouched form; typed values stay until Save or Cancel.
+  document.addEventListener('pointerdown', event => {
+    if (!form.hidden && !saving && !form.contains(event.target) && typed() === clean) close();
+  });
+  window.addEventListener('resize', place);
+  document.addEventListener('acl:builder-drawer', () => setTimeout(place, 300));
   select.onchange = ()=>{ manager = select.value; clear(); sync(true); };
   window.addEventListener('online', ()=>sync(true));
   document.addEventListener('visibilitychange', ()=>sync(true));

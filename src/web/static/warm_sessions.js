@@ -545,7 +545,10 @@
           document.querySelectorAll('#aov .aov-block').forEach(function (cur) {
             if (cur.getAttribute('data-aov-country') !== key) return;
             var a = cur.querySelectorAll('.aov-bh .aov-cnt'), b = blk.querySelectorAll('.aov-bh .aov-cnt');
-            if (a.length === b.length) a.forEach(function (n, i) { n.replaceWith(b[i].cloneNode(true)); });
+            var after = cur.querySelector('.aov-bh .aov-sp');    // нулевых счётчиков нет, число их меняется
+            if (!after) return;
+            a.forEach(function (n) { n.remove(); });
+            b.forEach(function (n) { after.before(n.cloneNode(true)); });
           });
         });
         if (typeof window.aovApply === 'function') window.aovApply();
