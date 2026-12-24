@@ -115,6 +115,7 @@ def child_env(cfg: GatewayConfig, *, email: str, config_dir: Path, secret: str, 
             and cfg.hub_url == "https://127.0.0.1:29560"
         ) else "0",
         "ACL_SHARED_ENV": str(cfg.shared_env),
+        "ACL_WEB_PUBLIC_ORIGIN": cfg.public_origin,       # ACL-3521: where Google sends the person back
         "ACL_SLOT_COORDINATOR_URL": slot_url,
         "ACL_SLOT_TOKEN": slot_token,
         "ACL_AUTO_REFRESH": "0",

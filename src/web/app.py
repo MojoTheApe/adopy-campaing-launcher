@@ -4791,16 +4791,21 @@ def api_creatives(request: Request = None) -> JSONResponse:
     from src.meta_campaign_agent import creative_folders
     root = Path(get_creatives_root())
     shared, unavailable, complete = creative_folders.listing()        # ACL-3517
+    mine, drive_note, drive_state = _my_drive_rows()        # ACL-3521
+    unavailable = [*unavailable, *drive_note]
     note = {"unavailable": unavailable} if unavailable else {}
-    if not complete:
+    if drive_state != "off":
+        note["my_drive"] = drive_state
+    if not complete or mine is None:
         note["shared_loading"] = True       # the page keeps the shared files it knows
+    mine = mine or []
     if not root.is_dir():
-        if not shared:
+        if not shared and drive_state == "off":
             return JSONResponse({"error": f"Creatives folder not found: {root}", "files": [], **note})
         if (os.environ.get("FB_CREATIVES_ROOT") or "").strip():
             # The page keeps the main folder's files it knows: the folder is offline, the files are not deleted.
             note = {**note, "unavailable": [f"Folder not available: {root.name}", *unavailable], "main_unavailable": True}
-        return JSONResponse({"files": _shared_creative_rows(shared), **note})
+        return JSONResponse({"files": _shared_creative_rows(shared) + mine, **note})
 
     files = []
     stats: dict[str, os.stat_result] = {}
@@ -4839,7 +4844,74 @@ def api_creatives(request: Request = None) -> JSONResponse:
             "size_bytes": size,
         })
     _add_story_labels(files, root, stats)
-    return JSONResponse({"files": files + _shared_creative_rows(shared), **note})
+    return JSONResponse({"files": files + _shared_creative_rows(shared) + mine, **note})
+
+
+def _my_drive_rows() -> tuple[list[dict] | None, list[str], str]:
+    """ACL-3521: (picker rows or None when not known now, notes for the person, state of the connection)."""
+    from src.meta_campaign_agent import my_drive
+    from src.meta_campaign_agent.drive_media import catalog_rows
+
+    state = my_drive.state()
+    if state != "on":
+        return [], [], state
+    catalog, problem = my_drive.listing()
+    if catalog is None:
+        return None, [problem], state
+    notes = [problem] if problem else []
+    if catalog.unverifiable:
+        notes.append("Google Drive has more folders shared with you than can be listed. Some are missing here.")
+    return catalog_rows(catalog), notes, state
+
+
+@app.post("/api/my-drive/connect")
+@_off_loop
+def api_my_drive_connect() -> JSONResponse:
+    """ACL-3521: the Google page where this person lets the site read their Drive."""
+    from src.meta_campaign_agent import my_drive
+    from src.web import drive_builder, operational_auth
+
+    try:
+        drive_builder.authorize()
+        return JSONResponse({"ok": True, "url": my_drive.sign_in_url()})
+    except operational_auth.Denied as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+    except my_drive.SignInError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+
+
+@app.post("/api/my-drive/disconnect")
+@_off_loop
+def api_my_drive_disconnect() -> JSONResponse:
+    from src.meta_campaign_agent import my_drive
+
+    if my_drive.state() == "off":
+        return JSONResponse({"ok": False, "error": "Google Drive is not set up on this site."}, status_code=409)
+    try:
+        revoked = my_drive.disconnect()
+    except OSError:
+        return JSONResponse({"ok": False, "error": "The saved access could not be removed. Try again."}, status_code=500)
+    return JSONResponse({"ok": True, "revoked": revoked})
+
+
+@app.get("/drive/callback", include_in_schema=False)
+@_off_loop
+def my_drive_callback(state: str = "", code: str = "", error: str = "") -> HTMLResponse:
+    """Google sends the person back here, in the tab opened by Connect Google Drive."""
+    import html
+
+    from src.meta_campaign_agent import my_drive
+    from src.web import drive_builder, operational_auth
+
+    title, text, status = "Google Drive is connected", "Close this tab and go back to the Builder.", 200
+    try:
+        drive_builder.authorize()
+        my_drive.finish_sign_in(state, code, error)
+    except (operational_auth.Denied, my_drive.SignInError) as exc:
+        title, text, status = "Google Drive is not connected", str(exc), 400
+    return HTMLResponse("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                        f"<title>{title}</title></head><body style='font-family:system-ui,sans-serif;max-width:36em;"
+                        f"margin:4em auto'><h1>{title}</h1><p>{html.escape(text)}</p></body></html>", status_code=status)
 
 
 def _shared_creative_rows(shared) -> list[dict]:
@@ -6483,7 +6555,7 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
             )
     # Drive selections must be resolved against the current provider catalog on
     # each request, even for a cached version or a conditional/range response.
-    if path.startswith("drive:"):
+    if path.startswith(("drive:", "gdrive:")):
         response.headers["Cache-Control"] = "private, no-store"
     return response
 
