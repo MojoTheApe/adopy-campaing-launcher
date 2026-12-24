@@ -10244,8 +10244,8 @@ async def targeting_resolver_confirm(request: Request) -> JSONResponse:
     term, cid, ctype = str(body.get("term") or ""), str(body.get("id") or ""), str(body.get("type") or "")
     cand = tr.candidate_for(term, cid, ctype)
     if cand is None:
-        return JSONResponse({"error": "That pick was not among the candidates of the last Check plan "
-                                      "for this term. Run Check plan and choose from its list."},
+        return JSONResponse({"error": "That pick was not among the candidates of the last Check with Meta "
+                                      "for this term. Press Check with Meta and choose from its list."},
                             status_code=400)
     try:
         # Имя и состав берутся у кандидата, который показал сервер, а не из запроса.

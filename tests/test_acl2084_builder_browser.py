@@ -46,8 +46,8 @@ def test_a_restored_video_ad_searches_videos_in_both_file_boxes(page):
     slot = page.locator(".cbd-host .cb-slot:not([hidden])")
     slot.evaluate("""slot => {
         const data = cbKeep.readSlot(slot);
-        const radio = slot.querySelector('input[type="radio"][name$="_creative_type"]');
-        data.fields[radio.name.replace(/^camp_\d+_/, '')] = 'Video';
+        const type = slot.querySelector('input[name$="_creative_type"]');
+        data.fields[type.name.replace(/^camp_\\d+_/, '')] = 'Video';
         cbKeep.writeSlot(slot, data);
     }""")
     row = _row(page)

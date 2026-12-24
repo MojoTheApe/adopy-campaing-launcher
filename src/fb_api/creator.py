@@ -1705,7 +1705,7 @@ class TargetingUnresolved(PlanError):
         if asks:
             msg.append("Detailed targeting needs your confirmation: "
                        + " | ".join(f"picked '{i['suggested']['name']}' [{i['suggested']['type']}] for '{i['term']}'?"
-                                    for i in asks) + " Confirm a candidate in Check plan")
+                                    for i in asks) + " Confirm a candidate in Check with Meta")
         if unknown:
             msg.append(_tr.UNKNOWN_MESSAGE)
         super().__init__(". ".join(msg))
@@ -6239,7 +6239,7 @@ class CampaignCreator:
             return
         step = self._form_steps.get(tpl["id"])
         if step is None:
-            raise PlanError("the form template was not checked before publishing; run Check plan")
+            raise PlanError("the form template was not checked before publishing; press Check with Meta")
         if not step.form_id:
             if step.existing_id:
                 step.form_id = step.existing_id

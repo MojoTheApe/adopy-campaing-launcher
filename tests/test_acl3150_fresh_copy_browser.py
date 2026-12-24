@@ -183,13 +183,6 @@ def test_select_edit_clears(page):
     assert _fresh(page, ".cb-ad-row") == [False, False]
 
 
-def test_radio_edit_clears(page):
-    _seed(page)
-    _card_dup(page)
-    _edit(page, "Array.from(" + SLOTS + "[1].querySelectorAll('.cb-ad-row')[0].querySelectorAll('input[type=radio][name$=\"_creative_type\"]')).find(r => !r.checked)", "", "change")
-    assert _fresh(page) == [False, False]
-
-
 def test_dropdown_pick_clears(page):
     _seed(page)
     _card_dup(page)
@@ -388,8 +381,8 @@ def test_name_param_change_drops_suffix(page, field):
     changed = page.evaluate(
         """(field) => { const s = """ + SLOTS + """[1], i = s.dataset.idx;
           if (field === 'ctype') {
-            const r = Array.from(s.querySelectorAll('input[type=radio][name="camp_' + i + '_ad_0_creative_type"]')).find(r => !r.checked);
-            if (!r) return false; r.checked = true;
+            const r = s.querySelector('input[name="camp_' + i + '_ad_0_creative_type"]');
+            if (!r) return false; r.value = 'Video';
           } else {
             const el = s.querySelector('[name="camp_' + i + '_' + field + '"]');
             if (!el) return false;

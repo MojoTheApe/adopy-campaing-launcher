@@ -200,12 +200,12 @@ RULES: list[dict[str, Any]] = [
     # ACL-3075: one account under two names (explicit name rule) whose map rows name different ad accounts.
     _r("account_identity", "One ad account in the account map", ERROR, "server",
        "this account is in the account map under two names with different ad accounts: keep one ad account "
-       "in both rows (Accounts page), then run Check plan again"),
+       "in both rows (Accounts page), then press Check with Meta again"),
     _r("page_ok", "Facebook Page", ERROR, "server",
        "choose a Facebook Page in this campaign or use Automatic; Refresh pages to retry loading"),
     _r("instagram_identity", "Instagram account of the Page", ERROR, "server",
        "the ad is set for Instagram placements: in Ads Manager press 'Use Facebook Page' for this Page "
-       "(or connect an Instagram account), then run Check plan again; or choose Manual Facebook-only placements"),
+       "(or connect an Instagram account), then press Check with Meta again; or choose Manual Facebook-only placements"),
     _r("pixel_ok", "Pixel for conversions", ERROR, "server",
        "website conversions need a pixel: choose it in the Pixel field of this campaign "
        "(Automatic works only when the ad account has exactly one)", sel=".cb-pixel-select",
@@ -237,7 +237,7 @@ RULES: list[dict[str, Any]] = [
        "Meta found no exact match for some terms: pick one of the candidates or fix the term in the library",
        sel=".cb-targeting-search", level="adset"),
     _r("interests_confirmed", "Detailed targeting picks confirmed", ERROR, "server",
-       "Meta has only a near match for some terms: Confirm the pick in Check plan (it is remembered)",
+       "Meta has only a near match for some terms: Confirm the pick in Check with Meta (it is remembered)",
        sel=".cb-targeting-search", level="adset"),
     _r("link_https", "Link https://", ERROR, "client", "enter the website URL, starting with https://",
        sel='input[name="tracking_link"]', level="campaign", applies="website"),

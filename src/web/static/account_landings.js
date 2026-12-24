@@ -409,8 +409,7 @@
     if (pre) pre.classList.remove('cb-preflight-collapsed');
     hideUseNote();
     root._landingsOpen(variant);
-    if (!root.getClientRects().length) useNote('Turn off «names only» in the builder to see the landing picker.');
-    else root.scrollIntoView({block: 'center'});
+    if (root.getClientRects().length) root.scrollIntoView({block: 'center'});
     return true;
   };
 
