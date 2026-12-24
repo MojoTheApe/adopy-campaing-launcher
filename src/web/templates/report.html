@@ -19829,7 +19829,10 @@ function driveCatalog(data, tag) {
         var files = d.files || [];
         if (d.main_unavailable) files = CREATIVES.filter(function(f){ return !f.selection; }).concat(files);
         _cbSharedLoading = !!d.shared_loading;
-        if (_cbSharedLoading) files = files.concat(CREATIVES.filter(function(f){ return /^shared:/.test(f.selection || ''); }));
+        if (_cbSharedLoading) {
+          var listed = new Set(files.map(function(f){ return f.selection; }));
+          files = files.concat(CREATIVES.filter(function(f){ return /^shared:/.test(f.selection || '') && !listed.has(f.selection); }));
+        }
         _cbCreativesUnavailable = d.unavailable || [];   // ACL-3517
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
