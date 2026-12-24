@@ -29934,7 +29934,7 @@ window.cwWorkbench = (function () {
   function wasText(c) {
     if (typeof aclSourceComparisonCell === 'function') c = aclSourceComparisonCell(c);
     if (!c) return '';
-    return ' <span class="cw-was">· was ' + esc(c.prev) + (c.delta && c.delta !== '—'
+    return ' <span class="cw-was">· was <span class="cmp-prev">' + esc(c.prev) + '</span>' + (c.delta && c.delta !== '—'
       ? ' · <span class="cmp-delta ' + esc(c.dir || '') + ' ' + esc(c.tone || '') + '">' + esc(c.delta) + '</span>' : '') + '</span>';
   }
 
