@@ -16750,7 +16750,7 @@ function amapPaintTree(row, s) {
   tr.className = 'amap-tree';
   tr.hidden = !wasOpen;
   var td = document.createElement('td');
-  td.colSpan = amapVisibleCells(row);
+  td.colSpan = row.querySelectorAll(':scope > td:not([hidden])').length;
   var box = document.createElement('div');
   box.className = 'amap-tree-inner';
 
@@ -17217,7 +17217,7 @@ function amapCampaignTree(grid, accounts) {
     var child = document.createElement('tr');
     child.className = 'hc-acct-child'; child.hidden = true;
     var td = document.createElement('td');
-    td.colSpan = amapVisibleCells(row);
+    td.colSpan = row.querySelectorAll(':scope > td:not([hidden])').length;   // спрятанная ячейка (снимок списка на Home) колонку не занимает
     td.innerHTML = '<div class="hc hc-embed"><div class="hc-frame"><div class="hc-top" aria-hidden="true"><div></div></div>' +
       '<div class="hc-scroll" tabindex="0" role="region"><table class="hc-table"></table></div></div></div>';
     child.appendChild(td);
@@ -17274,12 +17274,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && window.A
   /* `toggle` не всплывает — слушаем на погружении (так же, как раньше слушали ширины дерева). */
   document.addEventListener('toggle', function () { setTimeout(amapCampaignMountVisible, 0); }, true);
   document.addEventListener('acl:viewchange', function () { setTimeout(amapCampaignMountVisible, 0); });
-}
-
-/* ACL-3526: спрятанная ячейка (снимок списка на Home) не занимает колонку. С ней colSpan был на одну
-   больше сетки, и при раскрытии аккаунта все колонки меняли ширину. */
-function amapVisibleCells(row) {
-  return Array.prototype.filter.call(row.children, function (c) { return !c.hidden; }).length;
 }
 
 /* «Read campaigns in <Country>»: аккаунты страны по очереди, одним нажатием. */
@@ -18746,11 +18740,11 @@ function aclMlxExpiryPaint() {
   var label = (window.ACL_MLX_LABELS && window.ACL_MLX_LABELS[m.instance]) || m.instance;
   var when = aclMlxWhen(m.epoch);
   /* ACL-3526: в Web подключение меняет только админ, у остальных кнопки входа нет. */
-  var own = !!document.getElementById('mlx-expiry-signin') || !window.ACL_WEB, who = own ? 'you sign in' : 'an admin signs in';
+  var own = !!document.getElementById('mlx-expiry-signin') || !window.ACL_WEB;
   box.classList.toggle('mlx-expired', m.state === 'expired');
   text.textContent = m.state === 'expired'
-    ? 'Multilogin token expired at ' + when + ' (' + label + '). Profiles cannot start until ' + who + ' again.'
-    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. ' + (own ? 'Sign in again' : 'An admin signs in again') + ' to renew it.';
+    ? 'Multilogin token expired at ' + when + ' (' + label + '). ' + (own ? 'Profiles cannot start until you sign in again.' : 'Profiles cannot start until an admin signs in again.')
+    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. ' + (own ? 'Sign in again to renew it.' : 'An admin signs in again to renew it.');
   box.hidden = false;
 }
 function aclMlxExpiryRefresh() {
