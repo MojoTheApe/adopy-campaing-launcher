@@ -225,6 +225,14 @@ class Names(dict):
         return default if found is None else dict.__getitem__(self, found)
 
 
+def identity(accounts: dict, label):
+    """ACL-3514: чей это аккаунт — для сравнения имён из разных мест (Hub, связи Home, статистика) по правилам `Names`:
+    его рекламный кабинет и профиль; имя вне `accounts` остаётся самим собой."""
+    key = account_key(label)
+    binding = _binding(accounts.get(key))
+    return binding if all(binding) else key
+
+
 def _named(rows: list[dict], label: str) -> list[dict]:
     """Rows of the asked name; without them, those of the same account number (refused later if they are not one account)."""
     if not label:

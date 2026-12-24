@@ -321,3 +321,167 @@ def test_home_is_redrawn_in_place_when_accounts_differ():
         tab.evaluate("window.mapRev = undefined; 0")
         assert tab.evaluate(back) == [5, "d", ""]
         browser.close()
+
+
+# ── one account under several names ──────────────────────────────────────
+
+PAIRS = [("KLD B90", "KLD B90 CO"), ("FacebookDoc120 - Erik", "FacebookDoc120"), ("Elf191", "Elf191 CO")]
+
+
+def person_has(monkeypatch, *names):
+    """The person's scope and map hold these accounts, each with its own profile and ad account."""
+    from tests.profile_lease_fakes import fake_profile
+    scope = shared.auth.scope()
+    rows = [{**scope["accounts"][0], "account_name": name, "canonical_id": str(201 + i), "ad_account_id": f"act_{201 + i}",
+             "profile_id": fake_profile(name), "assignment_ref": str(i + 1) * 64} for i, name in enumerate(names)]
+    Path(web.get_ad_account_map_path()).write_text(
+        "account_name,ad_account_id,profile_id,folder_id,multilogin_instance\n"
+        + "".join(f"{r['account_name']},{r['ad_account_id']},{r['profile_id']},folder-test,A\n" for r in rows), encoding="utf-8")
+    monkeypatch.setattr(shared.auth, "scope", lambda: {**scope, "accounts": rows})
+
+
+def take_out(how, name, country="Chile"):
+    if how == "remove":
+        answer = client_call("POST", "/account-map-remove", json={"account_names": [name], "also_unlink": True})
+    else:
+        answer = client_call("POST", "/account-links", json={"action": how, "kind": "country", "value": country,
+                                                             "account": name if how == "unlink" else ""})
+    assert answer.status_code == 200 and answer.json()["ok"], answer.text
+
+
+@pytest.mark.parametrize("how", ["unlink", "close", "remove"])
+@pytest.mark.parametrize("home, statistics", PAIRS + [(b, a) for a, b in PAIRS])
+def test_taken_out_under_one_name_it_leaves_under_all(monkeypatch, home, statistics, how):
+    person_has(monkeypatch, next(hub for hub, other in PAIRS if home in (hub, other)), "KLD B91", "KLD B93")
+    links.link(home, "country", "Chile")
+    links.link("KLD B93", "country", "Peru")
+    assert statistics in with_statistics(statistics)["Chile"]
+    take_out(how, home)
+    assert "Chile" not in on_home() and "Chile" not in with_statistics(statistics)
+    assert with_statistics("KLD B91")["Chile"] == ["KLD B91"], "another account with a similar name stays"
+    assert in_builder() == {"Peru": ["KLD B93"]}
+
+
+@pytest.mark.parametrize("out, back", PAIRS + [(b, a) for a, b in PAIRS])
+def test_put_back_under_the_other_name_it_is_in_both(monkeypatch, out, back):
+    person_has(monkeypatch, next(hub for hub, other in PAIRS if out in (hub, other)))
+    links.link(out, "country", "Chile")
+    take_out("unlink", out)
+    assert with_statistics(back) == {}
+    assert client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": "CL",
+                                                       "account": back}).json()["changed"]
+    assert on_home() == {"CL": [back]}
+    assert with_statistics(back) == {"Chile": [back]}
+    assert out in with_statistics(out)["Chile"]
+
+
+def test_two_accounts_of_the_scope_that_differ_in_the_tail_stay_apart(monkeypatch):
+    person_has(monkeypatch, "Elf191 PE", "Elf191 CO")
+    links.link("Elf191 PE", "country", "Chile")
+    links.link("Elf191 CO", "country", "Chile")
+    take_out("unlink", "Elf191 PE")
+    assert on_home() == in_builder() == {"Chile": ["Elf191 CO"]}
+    assert with_statistics("Elf191 PE") == {"Chile": ["Elf191 CO"]}
+
+
+def test_a_builder_choice_follows_home_under_the_other_name(monkeypatch):
+    person_has(monkeypatch, "KLD B90")
+    links.link("KLD B90 CO", "country", "Chile")
+    shared.select("1" * 64, "Chile")
+    assert on_home() == {"Chile": ["KLD B90 CO"]}, "it stands there already: no second row"
+    assert "KLD B90" in in_builder()["Chile"], "the chosen name can be worked with"
+    take_out("unlink", "KLD B90 CO")
+    assert on_home() == in_builder() == with_statistics("KLD B90 CO") == {}
+
+
+def test_a_new_choice_shows_an_account_removed_under_the_other_name(monkeypatch):
+    person_has(monkeypatch, "KLD B90", "KLD B91")
+    for name in ("KLD B90 CO", "KLD B91 CO"):
+        hidden_accounts.set_hidden(name, True)
+        builder_hidden.hide(get_selected_cm(), "Chile", [name])
+    shared.select("1" * 64, "Chile")
+    assert hidden_accounts.load() == {"kld b91 co"}
+    assert builder_hidden.labels_in(get_selected_cm(), "Chile") == ["KLD B91 CO"]
+
+
+def test_a_removal_does_not_touch_an_earlier_choice_with_the_same_first_word(synced, monkeypatch):
+    person_has(monkeypatch, "KLD B90", "KLD B91")
+    shared._path().write_text(json.dumps({"actor": EMAIL, "accounts": {     # saved under the full name and the first word
+        "kld b90": ["1" * 64, "Chile"], "kld": ["2" * 64, "Chile"]}}), encoding="utf-8")
+    links.link("KLD B90 CO", "country", "Chile")
+    with monkeypatch.context() as down:         # the first placement fails
+        down.setattr(shared, "selected", lambda label=None: {})
+        shared.refresh()
+    take_out("unlink", "KLD B90 CO")
+    assert in_builder() == {"Chile": ["KLD B91"]}
+    shared.refresh()
+    assert on_home() == in_builder() == {"Chile": ["KLD B91"]}
+
+
+def test_an_earlier_choice_waits_while_the_hub_is_silent(synced, monkeypatch):
+    earlier()
+    with monkeypatch.context() as down:
+        down.setattr(shared.auth, "picker_grants", lambda: {})
+        shared.refresh()
+        assert on_home() == {}
+    shared.refresh()
+    assert on_home() == {"Chile": [ACCOUNT]}
+
+
+# ── removed from ACL ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("hidden, statistics", [("KLD B90", "KLD B90"), ("KLD B90", "KLD B90 CO"), ("KLD B90 CO", "KLD B90")])
+def test_statistics_do_not_list_a_hidden_account(monkeypatch, hidden, statistics):
+    person_has(monkeypatch, "KLD B90", "KLD B91")
+    assert client_call("POST", "/api/accounts-hidden", json={"label": hidden, "hidden": True}).json()["ok"]
+    assert with_statistics(statistics) == {}
+    assert with_statistics("KLD B91") == {"Chile": ["KLD B91"]}
+    links.link("KLD B90", "country", "Chile")
+    assert statistics in with_statistics(statistics)["Chile"], "Home shows it in this country, so does the Builder"
+
+
+def test_a_former_name_hidden_by_the_sync_does_not_hide_the_account(monkeypatch):
+    person_has(monkeypatch, "KLD B90")
+    hidden_accounts.set_hidden("KLD B90 CO", True)
+    assert with_statistics("KLD B90") == {}
+    state = user_accounts.load_state()
+    monkeypatch.setattr(user_accounts, "load_state", lambda: {**state, "sync_hidden": ["KLD B90 CO"]})
+    assert with_statistics("KLD B90") == {"Chile": ["KLD B90"]}
+
+
+def test_desktop_keeps_listing_as_before(monkeypatch):
+    hidden_accounts.set_hidden(ACCOUNT, True)
+    monkeypatch.delenv("ACL_WEB_USER")
+    report = {"countries": [{"country": "Chile", "open_recs": {ACCOUNT: []}}]}
+    _drop_other_buyers_builder_rows(report)
+    assert list(report["countries"][0]["open_recs"]) == [ACCOUNT]
+
+
+# ── the revision does not ask the Hub while a page is drawn ──────────────
+
+def test_the_revision_costs_the_map_no_hub_request(monkeypatch):
+    asked = []
+    scope = shared.auth.scope
+    monkeypatch.setattr(shared.auth, "scope", lambda: asked.append(1) or scope())
+    assert web._build_account_map_view({"countries": []})["accounts_revision"] == shared.revision()
+    assert len(asked) == 2, "one for the map, one for the tab's own question"
+
+
+def test_a_page_with_a_hanging_hub_waits_no_longer_for_the_revision(monkeypatch):
+    """Both draws of the map: the page and the fragment ask the Hub only for the accounts themselves."""
+    asked = []
+
+    def hangs():
+        asked.append(1)
+        raise shared.auth.Denied(503, "timed out")
+    monkeypatch.setattr(shared.auth, "scope", hangs)
+    monkeypatch.setattr(web, "get_cached_report", lambda: ({"countries": []}, None, []))
+    monkeypatch.setattr(web, "resolve_period", lambda df, a, b, c: (a, b))
+    monkeypatch.setattr(web, "report_for_period", lambda r, df, a, b: r)
+    monkeypatch.setattr(shared, "revision", lambda grants=None: "" if grants is not None else pytest.fail("one more request"))
+    answer = client_call("GET", "/account-map")
+    assert answer.status_code == 200 and answer.headers["X-Accounts-Revision"] == "" and len(asked) == 1
+    for name in ("_load_ref_options", "_load_draft_status", "_build_goals_view", "_installed_release"):
+        monkeypatch.setattr(web, name, lambda *a: {})
+    page = web._render_report(web.Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""}))
+    assert page.status_code == 200 and page.context["accounts_revision"] == ""
