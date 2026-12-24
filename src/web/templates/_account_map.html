@@ -96,7 +96,7 @@
         <span class="amap-cell-act">
           {%- if not mc.virtual %}
           <button type="button" class="amap-btn aov-rm"
-                  onclick="event.preventDefault();event.stopPropagation();amapClose('country',{{ mc.key | tojson | forceescape }},{{ mc.country | tojson | forceescape }},{{ mc.rows | length }})"
+                  onclick="event.preventDefault();event.stopPropagation();amapClose('country',{{ mc.key | tojson | forceescape }},{{ mc.country | tojson | forceescape }},{{ mc.rows | length }},{{ mc.elsewhere or 0 }},this)"
                   title="Take {{ mc.country | e }} off Home. Its accounts go to Available accounts, nothing is deleted.">Remove country</button>
           {%- endif %}</span>
       </summary>

@@ -26,10 +26,15 @@ def test_the_role_comes_from_the_gateway_and_an_unknown_one_is_a_buyer(monkeypat
         "admin", "team_lead", "buyer", "buyer", "buyer"]
 
 
-def test_a_country_that_is_on_home_is_not_offered_twice():
-    names = web._place_countries()
-    assert "Chile" in names and len(names) == len(set(names)) > 50
-    assert "Chile" not in web._place_countries(["CL"]) and "Peru" in web._place_countries(["CL"])
+def test_a_country_that_is_on_home_is_offered_once_under_its_stored_key():
+    everywhere = web._place_countries()
+    names = [name for _, name in everywhere["all"]]
+    assert everywhere["home"] == [] and "Chile" in names and len(names) == len(set(names)) > 50
+    offered = web._place_countries([{"key": "CL", "country": "Chile"}, {"key": "Chile", "country": "Chile"},
+                                    {"key": "", "country": "Peru", "virtual": True}])
+    assert offered["home"] == [["CL", "Chile"]]
+    others = [name for _, name in offered["all"]]
+    assert "Chile" not in others and "Peru" in others
 
 
 @pytest.fixture
@@ -87,6 +92,7 @@ def test_what_each_person_sees_in_the_header_and_on_accounts(page_of, role):
     assert (page.locator("#robot-health-link").count() == 1) == desktop
     assert (page.locator(".page-header [data-dashboard-performance]").count() == 1) == desktop
     assert (page.locator("#acl-version").count() == 1) == desktop
+    assert (page.locator("#acl-update-btn").count() == 1) == desktop
     assert not page.locator("#acl-source-info").is_visible() or desktop
     expect(page.locator("#acl-built-at")).to_be_visible()
     expect(page.locator("#report-problem-btn")).to_be_visible()
@@ -153,6 +159,30 @@ def test_remove_country_is_grey_and_says_where_the_accounts_go(page_of):
     box.get_by_role("button", name="Remove country").click()
     page.wait_for_timeout(200)
     assert page.posts == [{"action": "close", "kind": "country", "value": "Mexico"}]
+    expect(page.locator("#aov-expanded .aov-bh")).to_contain_text("refused")     # the reason stands next to the button
+    expect(button).to_be_enabled()
+
+
+@pytest.mark.parametrize("count, stay, text", [
+    (0, 0, "It has no accounts. Nothing is deleted."),
+    (2, 0, "2 accounts go to Available accounts. Nothing is deleted"),
+    (3, 1, "2 accounts go to Available accounts. 1 account stays in another country. Nothing is deleted"),
+    (1, 1, "1 account stays in another country. Nothing is deleted")])
+def test_the_window_counts_only_the_accounts_that_become_available(page_of, count, stay, text):
+    page = page_of("buyer")
+    page.evaluate("([count, stay]) => { amapClose('country', 'CL', 'Chile', count, stay); }", [count, stay])
+    box = page.locator("dialog[open], .acl-dialog").first
+    expect(box).to_contain_text("Remove Chile?")
+    expect(box).to_contain_text(text)
+
+
+@pytest.mark.parametrize("status, body, text", [
+    (503, {"detail": "Current Hub authorization is unavailable."}, "Accounts can't be loaded, try again."),
+    (403, {"detail": "This account is outside your current operational scope."}, "outside your current operational scope"),
+    (500, None, "Could not save. Try again. (HTTP 500)")])
+def test_a_failed_save_is_told_in_a_sentence(page_of, status, body, text):
+    page = page_of("buyer")
+    assert text in page.evaluate("([status, body]) => amapSaveError(status, body)", [status, body])
 
 
 def test_putting_an_account_in_a_country_uses_the_link_operation(page_of):
@@ -161,6 +191,7 @@ def test_putting_an_account_in_a_country_uses_the_link_operation(page_of):
     select = page.get_by_label("Put Free one in a country")
     select.focus()
     groups = select.locator("optgroup").evaluate_all("g => g.map(x => [x.label, x.children.length])")
+    assert select.locator("option", has_text="Mexico").get_attribute("value") == "Mexico"
     assert groups[0] == ["On Home", 1] and groups[1][0] == "Other countries" and groups[1][1] > 50
     select.select_option("Chile")
     expect(page.locator(".amap-available")).to_contain_text("refused")
@@ -222,6 +253,9 @@ def test_the_remove_buttons_of_a_country_are_on_the_screen(page_of):
     for cell in cells.all():
         assert cell.evaluate("""e => { const r = e.getBoundingClientRect(), s = e.closest('.amap-table-scroll').getBoundingClientRect();
           return r.right <= s.right + 1 && r.right <= innerWidth; }""")
+    leads = page.locator(".view-panel.active table.amap-grid thead th", has_text="Leads").first
+    assert leads.evaluate("""e => { const text = document.createRange(); text.selectNodeContents(e);
+      return text.getClientRects().length === 1 && e.scrollWidth <= e.clientWidth; }"""), "one word on one line"
     status = page.locator(".view-panel.active table.amap-grid thead th", has_text="Status").first
     assert status.evaluate("""e => { const text = document.createRange(); text.selectNodeContents(e);
       return text.getBoundingClientRect().right <= e.closest('tr').lastElementChild.getBoundingClientRect().left; }""")

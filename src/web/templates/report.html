@@ -2231,8 +2231,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       text-overflow: clip;
     }
     .amap table.amap-grid th {
-      white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+      white-space: normal; overflow-wrap: normal; text-overflow: clip;
     }
+    .amap table.amap-grid th.num { padding-left: 0.2rem; }  /* ACL-3526: «Leads» встаёт в свои 5% одним словом */
     .amap-caret {
       background: none; border: 0; color: var(--muted); cursor: pointer;
       font-size: var(--adopy-text-sm); padding: 0 0.3rem 0 0; line-height: 1;
@@ -4709,7 +4710,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
         с Refresh намеренно: беда случается на экране, и идти за ней в другое
         место человек не станет. -#}
     <button type="button" id="report-problem-btn" class="head-btn" title="Tell us what went wrong — ACM attaches the machine's own facts">Report a problem</button>
-    <button type="button" class="head-btn acl-update" id="acl-update-btn" hidden>Update</button>
+    {% if not wr %}<button type="button" class="head-btn acl-update" id="acl-update-btn" hidden>Update</button>{% endif %}
   </div>
   <div class="head-actions">
     {#- Переключатель, а не иконка. Иконка сообщала состояние одним знаком, и
@@ -6243,7 +6244,7 @@ function dashRefreshUpdateCheck() {
 {% if c.trend.has_date %}
 <div id="view-country-{{ cid }}-trend" class="view-panel" data-country="{{ cid }}">
 <h2 class="view-title">{{ c.country }}: {{ n_trend }} Recent Trend <span class="hint">{{ c.trend.period_label }}</span></h2>
-<p class="hint" style="margin:0.2rem 0 0">Every number: last {{ report.trend_days | default(7) | int }} days in bold, the whole period in grey underneath.</p>
+<p class="hint" style="margin:0.2rem 0 0">Every number: last {{ report.trend_days | int }} days in bold, the whole period in grey underneath.</p>
 {% for label, key in [('Trending up', 'trending_up'), ('Stable', 'stable'), ('Trending down', 'trending_down')] %}
   {% set rows = c.trend[key] %}
   {% if rows %}
@@ -6435,7 +6436,7 @@ function dashRefreshUpdateCheck() {
     return byMarket;
   })();
   var GRAND_FTD = {{ gv.target | int }};
-  var TREND_DAYS = {{ report.trend_days | default(7) | int }};
+  var TREND_DAYS = {{ report.trend_days | int }};
   var ACT_RAW = [
     {% for c in report.countries %}{% set my = c.cm_comparison | selectattr('is_me') | list %}{n:{{ c.country | tojson }},dep:{{ my|sum(attribute='deposits')|int }},leads:{{ my|sum(attribute='leads')|int }},spend:{{ my|sum(attribute='spend')|round(2) }}},
     {% endfor %}
@@ -17770,6 +17771,14 @@ async function goalSend(body) {
 // ── Account map: placing accounts in countries ───────────────────────
 // Одно хранилище, два экрана. Любое изменение здесь — одна связь, и после
 // перезагрузки её видят и карта на главной, и список аккаунтов внутри страны.
+/* ACL-3526: почему не сохранилось — фразой, а не кодом ответа. */
+function amapSaveError(status, data) {
+  if (data && data.error) return data.error;
+  if (status === 503) return "Accounts can't be loaded, try again.";
+  if (data && typeof data.detail === 'string') return data.detail;
+  return 'Could not save. Try again. (HTTP ' + status + ')';
+}
+
 async function amapSend(body, msgEl, errorAnchor, onOk) {
   if (msgEl) { msgEl.textContent = 'saving…'; msgEl.className = 'amap-msg'; }
   var r = await fetch('/account-links', {
@@ -17804,12 +17813,12 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     return false;
   }
   if (msgEl) {
-    msgEl.textContent = (data && data.error) ? data.error : ('error ' + r.status);
+    msgEl.textContent = amapSaveError(r.status, data);
     msgEl.className = 'amap-msg bad';
   } else if (errorAnchor) {
-    aclInlineError(errorAnchor, (data && data.error) ? data.error : ('HTTP ' + r.status));
+    aclInlineError(errorAnchor, amapSaveError(r.status, data));
   } else {
-    aclAlert((data && data.error) ? data.error : ('HTTP ' + r.status), { title: 'Could not save' });
+    aclAlert(amapSaveError(r.status, data), { title: 'Could not save' });
   }
   return false;
 }
@@ -18026,12 +18035,29 @@ async function amapRemoveFromAcl(account, anchor) {
 }
 
 
-function amapClose(kind, value, label, count) {
-  aclConfirm((count === 0 ? 'It has no accounts. Nothing is deleted.'
-    : (count === 1 ? '1 account goes' : (count ? count + ' accounts go' : 'Its accounts go'))
-      + ' to Available accounts. Nothing is deleted: accounts keep their Multilogin profile, proxy and history.'),
+/* count — аккаунты этой страны на экране, stay — сколько из них стоит ещё и в другой стране, anchor — кнопка:
+   отказ пишется рядом с ней (ACL-3526). */
+function amapClose(kind, value, label, count, stay, anchor) {
+  var text;
+  if (count === 0) text = 'It has no accounts.';
+  else if (!count) text = 'Its accounts go to Available accounts.';
+  else {
+    var free = count - (stay || 0);
+    text = free ? free + (free === 1 ? ' account goes' : ' accounts go') + ' to Available accounts.' : '';
+    if (stay) text += (text ? ' ' : '') + stay + (stay === 1 ? ' account stays' : ' accounts stay') + ' in another country.';
+  }
+  return aclConfirm(text + ' Nothing is deleted' + (count === 0 ? '.' : ': accounts keep their Multilogin profile, proxy and history.'),
     { title: 'Remove ' + (label || value) + '?', okLabel: 'Remove country' })
-    .then(function (yes) { if (yes) amapSend({ action: 'close', kind: kind, value: value }, null); });
+    .then(function (yes) {
+      if (!yes) return;
+      if (anchor) { anchor.disabled = true; aclInlineError(anchor, ''); }
+      return amapSend({ action: 'close', kind: kind, value: value }, null, anchor)
+        .catch(function () {
+          var failed = 'Could not save. Check the connection and try again.';
+          if (anchor) aclInlineError(anchor, failed); else aclAlert(failed);
+        })
+        .then(function () { if (anchor) anchor.disabled = false; });
+    });
 }
 
 // ── Available accounts: выбрать и убрать (ACL-1319) ───────────────────
@@ -18102,14 +18128,13 @@ function amapPlaceFill(sel) {
   if (sel.options.length > 1) return;
   var box = amapAvailBox(sel), src = box && box.querySelector('.amap-place-list'), data;
   try { data = JSON.parse(src.textContent); } catch (e) { return; }
-  var home = data.home || [], have = {};
-  home.forEach(function (n) { have[n.toLowerCase()] = 1; });
-  [['On Home', home], ['Other countries', (data.all || []).filter(function (n) { return !have[n.toLowerCase()]; })]]
+  // Страна с Home уходит под своим ключом («CL»), а показывается именем («Chile»).
+  [['On Home', data.home || []], ['Other countries', data.all || []]]
     .forEach(function (part) {
       if (!part[1].length) return;
       var g = document.createElement('optgroup');
       g.label = part[0];
-      part[1].forEach(function (n) { g.appendChild(new Option(n, n)); });
+      part[1].forEach(function (c) { g.appendChild(new Option(c[1], c[0])); });
       sel.appendChild(g);
     });
 }

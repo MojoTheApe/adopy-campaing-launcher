@@ -53,8 +53,7 @@
         {% endfor %}
         </tbody>
       </table>
-      {%- set on_home = amap.countries | rejectattr('virtual') | map(attribute='country') | list if amap.countries else [] %}
-      <script type="application/json" class="amap-place-list">{{ {'home': on_home, 'all': place_countries(on_home) if place_countries is defined else []} | tojson }}</script>
+      <script type="application/json" class="amap-place-list">{{ (place_countries(amap.countries) if place_countries is defined else {}) | tojson }}</script>
       {% endif %}
       {% if not av_shown %}
       <div class="amap-empty amap-avail-empty">
