@@ -2990,6 +2990,10 @@ async def _warm_on_startup() -> None:
         start_shipper()
     except Exception:  # noqa: BLE001 - журнал не должен мешать старту дешборда
         logging.getLogger(__name__).debug("Event log shipper did not start", exc_info=True)
+    # ACL-3532: записи о публикациях, не дошедшие до хаба до перезапуска.
+    from src.web import build_records
+
+    build_records.start()
     from src.analysis_agent import account_refresh, campaign_inventory
 
     if not _web_child.is_web_child() and campaign_inventory.backend_ready():
@@ -3820,8 +3824,23 @@ def _typed_texts_from_form(form, pfx: str) -> dict | None:
             "headlines": lines("thead"), "descriptions": lines("tdesc")}
 
 
-def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
+def _builder_forms(form) -> dict[str, dict]:
+    """ACL-3532: карточки билдера, как их ввели, по итоговым именам кампаний; сбой публикацию не останавливает."""
+    try:
+        from src.web import build_records
+
+        cards: dict[str, int] = {}
+        _parse_build_upload_form(form, cards)
+        return build_records.forms_from_post(form, cards)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).debug("Builder cards were not read for the build record", exc_info=True)
+        return {}
+
+
+def _parse_build_upload_form(form, cards: dict[str, int] | None = None) -> tuple[str, str, list[dict]]:
     """Parse campaign builder form.
+
+    `cards`, when given, receives {final campaign name: number N of its `camp_N_*` fields}.
 
     Each campaign card may contain multiple ad rows (camp_N_ad_M_*).
     All ads from the same campaign share the same name → group into one CampaignDraft.
@@ -3884,6 +3903,7 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
         }
 
     camp_spans: list[tuple[str, int, int, list[str]]] = []
+    card_at: dict[int, int] = {}                   # первый слот кампании -> номер её карточки
     for idx in range(camp_count):
         asset_val = _abbrev_asset((form.get(f"camp_{idx}_asset") or "").strip())
         budget    = (form.get(f"camp_{idx}_budget") or "").strip()
@@ -4056,6 +4076,7 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                         slot["schedule_by_hand"] = True
                 slots.append(slot)
         camp_spans.append((name, first_slot, len(slots), form_errors))
+        card_at[first_slot] = idx
     # ACL-3131 (было ACL-1768: отказ): две карточки с одним именем склеили бы наборы друг друга, а квитанция
     # имени отдала бы второй первую кампанию. Билдер сам нумерует вторую («X copy N») и сохраняет номер;
     # здесь - то же правило для старых черновиков, по порядку карточек (повтор даёт те же имена).
@@ -4070,6 +4091,8 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
     for name, start, end, errs in camp_spans:
         if errs and start < end:
             slots[start]["form_errors"] = list(dict.fromkeys(errs))
+    if cards is not None:
+        cards.update({slots[start]["name"]: idx for start, idx in card_at.items() if start < len(slots)})
     # Return the ISO code, not the raw form value ("Costa Rica"). Confirmed
     # live 2026-07-30: the full name leaked into draft.country, where both
     # the GCC/LatAm language rule and the Excel Countries lookup expect
@@ -9916,10 +9939,12 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
                 refused = [{"name": n, "code": _pr.CODE_STALE} for n in changed]
             if not frozen:
                 raise _pr.ReviewStale(changed)
+        cards = {} if dry_run else _builder_forms(form)
         job_id = start_job(
             account_label,
             country,
             slots,
+            **({"builder_forms": cards} if cards else {}),
             via_multilogin=via_ml,
             activate=False,
             dry_run=dry_run,
