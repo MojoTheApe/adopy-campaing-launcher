@@ -261,7 +261,9 @@ class MyDrive(SharedDriveLibrary):
         dated = [(max(str(r.get("sharedWithMeTime") or ""), str(r.get("modifiedTime") or "")), r) for r in shared]
         for date, row in sorted(dated, key=lambda item: item[0], reverse=True):     # a limit leaves out the oldest
             entry = self.provider._entry(row)
-            if entry.mime == FOLDER_MIME:
+            if entry.mime == FOLDER_MIME and len(names) >= MAX_FOLDERS // 2:
+                complete = False                # the other half is for the folders inside
+            elif entry.mime == FOLDER_MIME:
                 names[entry.file_id], parent[entry.file_id] = entry.name, ROOT
             elif _is_media(entry) and date >= since:
                 files[entry.file_id] = replace(entry, parents=(ROOT,))
