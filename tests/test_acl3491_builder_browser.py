@@ -73,8 +73,8 @@ def test_first_connection_and_reuse(browser, monkeypatch, country, empty):
 
     assert_selected()
     page.evaluate("cbDrawer.close()")
-    page.goto("http://acl.test/#accounts")
-    page.locator("#web-onboarding [data-builder-connect]").click()
+    tab.open_drawer()
+    trigger.click()
     dialog.get_by_label("Builder country").select_option("Chile")
     dialog.get_by_label("Find account").fill(account)
     dialog.locator("[data-add]").click()

@@ -10,6 +10,7 @@ from src.web import app, web_child, builder_access, operational_auth as auth, pu
 from tests.test_acl3369_operational_auth import ACCOUNT, EMAIL, scoped  # noqa: F401
 from tests.test_publish_history import _job
 from tests.test_acl1819_preflight_browser import browser  # noqa: F401
+from tests.profile_lease_fakes import fake_profile
 
 
 @pytest.fixture
@@ -47,8 +48,7 @@ def test_finished_job_round_trip(grant, tmp_path):
     assert detail["from_history"] and "web_binding" not in detail and "secret_value" not in str(detail)
     assert detail["error_details"][0]["code"] == 42
     assert get("/publish-jobs/mine/progress").status_code == 404
-    assert get("/publish-jobs/slots").status_code == 403
-    assert web_child.web_refusal("/publish-history", "POST", "admin")[0] == 403
+    assert get("/publish-jobs/slots").json()["accounts"] == []
 
 
 def test_no_fallback_for_missing_live_owner_or_modified_history(grant, tmp_path):
@@ -86,7 +86,8 @@ def test_recheck_each_read(grant, scoped, change):
     elif change == "revoked":
         scoped["accounts"].clear()
     elif change == "duplicate":
-        scoped["accounts"] *= 2
+        # The same account at two people is one account; rows that disagree about the profile are refused.
+        scoped["accounts"].append(scoped["accounts"][0] | {"profile_id": fake_profile("other")})
     elif change == "profile":
         scoped["accounts"][0]["folder_id"] = "changed"
     elif change == "identity":

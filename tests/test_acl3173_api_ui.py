@@ -33,8 +33,19 @@ def post(path, body, role="buyer"):
 
 
 @pytest.fixture
-def web(monkeypatch):
+def web(monkeypatch, tmp_path):
+    from config import paths
+    from src.web import operational_auth as auth
+
     monkeypatch.setenv(USER_ENV, BUYER)
+    amap = tmp_path / "map.csv"
+    amap.write_text("account_name,ad_account_id,profile_id,folder_id,multilogin_instance\n"
+                    f"Acc,act_101,{PID},folder-1,A\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "get_ad_account_map_path", lambda: str(amap))
+    monkeypatch.setattr(auth, "scope", lambda: {"actor": {"email": BUYER, "role": "buyer"}, "accounts": [{
+        "account_name": "Acc", "user_email": BUYER, "canonical_id": "101", "ad_account_id": "act_101",
+        "profile_id": PID, "folder_id": "folder-1", "multilogin_instance": "A", "assignment_ref": "1" * 64,
+        "ready": True}], "users": []})
     monkeypatch.setattr(pj, "account_profile_key", lambda account: PID if account == "Acc" else "")
     calls = []
 
@@ -88,7 +99,7 @@ def test_state_of_accounts_held_and_on_server(web):
 
 def test_return_through_the_route(web):
     put_hold()
-    assert post("/api/buyer-holds/return", {"account": "Unknown"}).status_code == 404
+    assert post("/api/buyer-holds/return", {"account": "Unknown"}).status_code == 403
     res = post("/api/buyer-holds/return", {"account": "Acc"})
     assert res.status_code == 200 and res.json()["held"] is False and bh.get(PID) is None
 
@@ -102,11 +113,8 @@ def test_admin_routes_refuse_non_admin_and_are_in_the_admin_list(web):
     put_hold(email="other@example.com")
     assert client().get("/api/buyer-holds/all", headers={"x-acl-web-role": "buyer"}).status_code == 403
     assert post("/api/buyer-holds/return-any", {"profile_key": PID}).status_code == 403 and bh.get(PID)
-    assert web_child.web_refusal("/api/buyer-holds/all", "GET", "buyer") == (403, web_child.UNSCOPED_WEB_MESSAGE)
     assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "buyer") == (403, web_child.ADMIN_ONLY_MESSAGE)
-    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "admin") == (403, web_child.UNSCOPED_WEB_MESSAGE)
-    # The inner legacy handler retains its role contract; a real child gateway
-    # separately refuses this unbound Web operation for every role below.
+    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "admin") is None
     listed = client().get("/api/buyer-holds/all", headers={"x-acl-web-role": "admin"}).json()["holds"]
     assert [h["profile_key"] for h in listed] == [PID] and listed[0]["by"] == "other"
     assert post("/api/buyer-holds/return-any", {"profile_key": "bad"}, role="admin").status_code == 400
@@ -114,21 +122,11 @@ def test_admin_routes_refuse_non_admin_and_are_in_the_admin_list(web):
     assert bh.get(PID) is None
 
 
-def test_legacy_buyer_holds_are_refused_before_the_child_handler(web):
-    put_hold()
-    secret = "synthetic-gateway-" + "g" * 32
-    child = TestClient(web_child.WebChildGuard(app, secret=secret, user=BUYER), base_url="http://127.0.0.1")
-    for role in ("buyer", "admin"):
-        headers = {"Origin": "http://127.0.0.1", "x-acl-gateway": secret,
-                   "x-acl-web-user": BUYER, "x-acl-web-role": role}
-        for method, path in (("get", "/api/buyer-holds"), ("get", "/api/buyer-holds/all"),
-                             ("post", "/api/buyer-holds/take"), ("post", "/api/buyer-holds/return"),
-                             ("post", "/api/buyer-holds/return-any")):
-            assert web_child.web_refusal(path, method.upper(), role)[0] == 403
-            payload = {"json": {"account": "Acc", "profile_key": PID}} if method == "post" else {}
-            denied = getattr(child, method)(path, headers=headers, **payload)
-            assert denied.status_code == 403
-    assert web == [] and bh.get(PID) is not None
+def test_holds_of_an_account_outside_the_scope_are_refused(web):
+    for path in ("/api/buyer-holds/take", "/api/buyer-holds/return"):
+        assert post(path, {"account": "Foreign"}).status_code == 403
+        assert post(path, {}).status_code == 403
+    assert web == []
 
 
 # ── the page ──

@@ -172,7 +172,7 @@ def test_complete_dashboard_in_both_modes(monkeypatch):
     for namespace in ("", "synthetic"):
         monkeypatch.setitem(web.templates.env.globals, "web_storage_ns", lambda: namespace)
         html = _render_html(_MOCK_REPORT, fb_backend="api")
-        assert 'id="shared-goals"' not in html
+        assert ('id="shared-goals"' in html) == bool(namespace)
         assert ('class="gstrip"' in html) == (not namespace)
         assert 'id="cbd-root"' in html and 'id="view-home"' in html
         empty = _render_html({**_MOCK_REPORT, "countries": []}, fb_backend="api")

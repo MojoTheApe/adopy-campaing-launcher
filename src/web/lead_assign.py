@@ -20,7 +20,7 @@ from http.client import HTTPException
 from typing import Callable
 from urllib.parse import quote
 
-from src.web import user_accounts, user_assign
+from src.web import user_accounts, user_assign, web_child
 
 log = logging.getLogger(__name__)
 
@@ -228,7 +228,8 @@ def send(body: dict, resolver: Callable[[str], list[dict]], http: "Http | None" 
     sent: list[str] = []
     for attempt in (1, 2):
         status, data = _call(http, "POST", "/api/assignments", key,
-                             {"user_email": target, "rows": [r["row"] for r in pending]})
+                             {"user_email": target, "rows": [r["row"] for r in pending],
+                              **({"share": True} if web_child.is_web_child() else {})})
         if status == 200:
             for r in pending:
                 r["sent"] = True

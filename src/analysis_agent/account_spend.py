@@ -2634,6 +2634,12 @@ def status_shot_path(shot_id: str) -> Path | None:
     return target
 
 
+def shot_belongs_to(shot_id: str, account: str) -> bool:
+    """Is this the account's own picture (the exact name, then the time)."""
+    head = f"{_STATUS_SHOT_PREFIX}{_safe_name(account)}__"
+    return bool(account) and shot_id.startswith(head) and bool(_SHOT_STAMP.fullmatch(shot_id[len(head):]))
+
+
 def _prune_status_shots(folder: Path, safe: str) -> None:
     """Оставить последние `STATUS_SHOTS_KEEP` снимков этого аккаунта.
 

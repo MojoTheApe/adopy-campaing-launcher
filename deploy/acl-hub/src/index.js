@@ -40,6 +40,7 @@ import { handleInventory } from "./inventory.js";
 import { onboarding } from "./web_onboarding.js";
 import { handleBuilderScope, handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
 import { handleOperationalFeed } from "./operational_feed.js";
+import { handleBinding } from "./binding.js";
 import { deviceExchange } from "./profile_devices.js";
 import { handleProfileOwnership } from "./profile_ownership.js";
 
@@ -88,6 +89,7 @@ export default {
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/add") return handleSelfAdd(request, env);
+    if (method === "POST" && url.pathname === "/v1/my-accounts/binding") return handleBinding(request, env);
     if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
