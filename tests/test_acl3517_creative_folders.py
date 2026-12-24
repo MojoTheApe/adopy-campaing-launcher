@@ -262,7 +262,7 @@ def test_the_picker_keeps_the_reference_and_shows_the_name(disk):
         tab.set_content("<div class=cb-creative-sel-wrap data-ctype=Video><input id=q><input id=h type=hidden><div class=cb-sel-dropdown hidden></div></div>")
         tab.evaluate("(d) => { window.data = d; }", {**answer(), "unavailable": ["Folder not available: Gone"]})
         tab.evaluate("""(code) => { new Function(`var CREATIVES = window.data.files, _cbCreativesUnavailable = window.data.unavailable, _cbMissLatched = false,
-                _cbCreativesLoaded = true, _cbSharedLoading = false, _cbMyDrive = '';
+                _cbCreativesLoaded = true, _cbSharedLoading = false;
             var aclEscHtml = (t) => String(t).replace(/</g, '&lt;'), cbSizeTag = () => '', cbUpdateName = () => {}, cbMarkMissingCreatives = () => {},
                 cbDropOldMainFromVertical = () => {}, cbPrefillVertical = () => {};` + code + 'window.matches = cbCreativeMatches; window.missing = (v, loading) => { _cbSharedLoading = loading; return cbCreativeMissing(v); };')(); }""", match + body)
         tab.fill("#q", "latam/cl")

@@ -58,10 +58,11 @@ def picker(page, text=""):
 def test_connect_then_pick_then_disconnect(opened):
     page, state, calls = opened
     row = picker(page)
-    button = row.locator(".cb-creative-sel-wrap .cb-my-drive").first
-    assert button.inner_text() == "Connect Google Drive"
+    assert row.locator(".cb-sel-dropdown .cb-my-drive").count() == 0        # beside the field, not inside its list
+    button = row.locator(".cb-my-drive:visible")
+    assert button.count() == 1 and button.inner_text() == "Connect Google Drive"
     with page.context.expect_page() as popup:
-        button.dispatch_event("mousedown")
+        button.click()
     popup.value.wait_for_url("https://accounts.google.com/**")
     assert popup.value.evaluate("window.opener") is None
     popup.value.close()
@@ -81,8 +82,9 @@ def test_connect_then_pick_then_disconnect(opened):
     assert row.locator(".cb-file-missing-note").count() == 0
 
     row = picker(page, "one")
-    row.locator(".cb-my-drive").first.dispatch_event("mousedown")
-    page.get_by_role("button", name="Disconnect", exact=True).click()
+    assert "Google Drive connected" in row.locator(".my-drive-line:visible").inner_text()
+    row.locator(".cb-my-drive:visible").click()
+    page.locator(".acl-dlg-primary").click()
     page.wait_for_function("window.CB_CREATIVES_REFRESH_COUNT > 0")
     page.wait_for_timeout(200)
     assert calls == ["connect", "disconnect"]
@@ -93,4 +95,4 @@ def test_no_button_where_it_is_not_set_up(opened):
     state.pop("my_drive")
     state["files"] = [FILE]
     page.evaluate("cbRefreshCreatives(0)")
-    assert picker(page).locator(".cb-my-drive").count() == 0
+    assert picker(page).locator(".my-drive-line:visible").count() == 0
