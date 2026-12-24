@@ -4788,8 +4788,10 @@ def api_creatives(request: Request = None) -> JSONResponse:
             }, request)
     except DriveMediaError:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
+    from src.meta_campaign_agent import creative_folders
     root = Path(get_creatives_root())
-    if not root.is_dir():
+    extra, unavailable = creative_folders.listing()     # ACL-3517
+    if not root.is_dir() and not extra:
         return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
 
     files = []
@@ -4797,7 +4799,8 @@ def api_creatives(request: Request = None) -> JSONResponse:
     # Directory enumeration identifies file entries without a separate Path.stat
     # per entry. An unreadable size must not abort the whole picker on Windows.
     paths = (Path(folder) / name for folder, _dirs, names in os.walk(root) for name in names)
-    for p in sorted(paths):
+    located = {path: (rel, st) for rel, path, st in extra}
+    for p in [*sorted(paths), *sorted(located)]:
         ext = p.suffix.lower()
         if ext in _IMAGE_EXTS:
             ftype = "Image"
@@ -4806,13 +4809,13 @@ def api_creatives(request: Request = None) -> JSONResponse:
         else:
             continue
         try:
-            rel = p.relative_to(root)
+            rel = Path(located[p][0]) if p in located else p.relative_to(root)
         except ValueError:
             rel = Path(p.name)
         folder = str(rel.parent) if rel.parent != Path(".") else ""
         try:
-            st = p.stat()
-            size = st.st_size
+            st = located[p][1] if p in located else p.stat()
+            size = st.st_size if st is not None else 0
         except OSError:
             st, size = None, 0
         rel_path = str(rel).replace("\\", "/")
@@ -4828,8 +4831,8 @@ def api_creatives(request: Request = None) -> JSONResponse:
             # они не отличались никак.
             "size_bytes": size,
         })
-    _add_story_labels(files, root, stats)
-    return JSONResponse({"files": files})
+    _add_story_labels(files, root, stats, {rel: path for path, (rel, _) in located.items()})
+    return JSONResponse({"files": files, **({"unavailable": unavailable} if unavailable else {})})
 
 
 # ACL-3104: reading pixel sizes may add at most this much to one /api/creatives call
@@ -4850,7 +4853,8 @@ def _safe_size(path: Path, budget, stat: os.stat_result | None):
 
 
 def _add_story_labels(files: list[dict], root: Path | None = None,
-                      stats: dict[str, os.stat_result] | None = None) -> None:
+                      stats: dict[str, os.stat_result] | None = None,
+                      places: dict[str, Path] | None = None) -> None:
     """ACL-1426: what goes on the Vertical (story) card of each file.
 
     Same rules as the robot (`creative_pairing.plan`): the pair is looked up by
@@ -4862,7 +4866,7 @@ def _add_story_labels(files: list[dict], root: Path | None = None,
     its pixel size. Sizes are read only for files whose number and media kind occur
     twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S` per call. A group
     with a file the budget left unread keeps the name-only result for this call.
-    `root=None` is the name-only rule.
+    `root=None` is the name-only rule. `places` (ACL-3517): where the files of further folders are.
     """
     from src.fb_ads_rpa import creative_pairing
 
@@ -4895,7 +4899,7 @@ def _add_story_labels(files: list[dict], root: Path | None = None,
         def size_of(name: str):
             rel = (folder + "/" if folder else "") + name
             if rel not in memo:
-                memo[rel] = _safe_size(Path(root) / rel, budget, stats.get(rel))
+                memo[rel] = _safe_size((places or {}).get(rel) or Path(root) / rel, budget, stats.get(rel))
             return memo[rel]
         return size_of
 

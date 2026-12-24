@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from config.paths import get_creatives_root
 from src.fb_ads_rpa.draft import CampaignDraft
 
 
@@ -15,10 +14,8 @@ def _creative_rel_path(creative_path: str | None) -> str | None:
     """
     if not creative_path:
         return None
-    try:
-        return str(Path(creative_path).relative_to(get_creatives_root())).replace("\\", "/")
-    except ValueError:
-        return Path(creative_path).name
+    from src.meta_campaign_agent.creative_folders import shown_path
+    return shown_path(creative_path)
 
 
 def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = False) -> list[dict[str, Any]]:

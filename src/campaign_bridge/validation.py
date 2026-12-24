@@ -36,10 +36,14 @@ def _creative_file_on_disk(filename: str, creatives_root: str) -> bool:
         return False
     if not filename or not creatives_root:
         return False
+    from src.meta_campaign_agent import creative_folders
+    target = unicodedata.normalize("NFC", filename.strip())
     root = Path(creatives_root)
+    if creative_folders._same(root, get_creatives_root()) and any(
+            unicodedata.normalize("NFC", path.name) == target for _, path, _ in creative_folders.listing()[0]):
+        return True
     if not root.is_dir():
         return False
-    target = unicodedata.normalize("NFC", filename.strip())
     for path in root.rglob("*"):
         if path.is_file() and unicodedata.normalize("NFC", path.name) == target:
             return True
