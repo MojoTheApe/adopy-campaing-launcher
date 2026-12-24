@@ -584,6 +584,8 @@ def _build_account_map_view(
     from src.web import account_links
 
     allowed = _opauth.visible_grants()
+    # ACL-3514: отметка состояния аккаунтов для вкладки — до чтения связей и по тому же ответу Hub, без ещё одного запроса.
+    accounts_revision = _builder_access.revision(allowed) if allowed is not None and not compare_only else ""
     try:
         if allowed is None:
             account_links.seed_from_account_map()
@@ -1020,6 +1022,7 @@ def _build_account_map_view(
 
     return {
         "countries": countries,
+        "accounts_revision": accounts_revision,
         "source_info": bi_compare.provenance(frame=period if period is not None else df) if df is not None else report.get("source_info"),
         # ACL-1654: строка Totals под странами.
         "totals": _amap_totals(countries, live),
@@ -1546,14 +1549,17 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
 
     allowed = _opauth.picker_grants()
     if allowed is not None:
+        home = _builder_access.Home(allowed)      # ACL-3514: один раз на отрисовку, не на каждую страну
         for country in report.get("countries", []):
             recs = country.get("open_recs")
             if isinstance(recs, dict):
-                country["open_recs"] = {k: v for k, v in recs.items() if _opauth.account_key(k) in allowed}
+                country["open_recs"] = {k: v for k, v in recs.items()
+                                        if _opauth.account_key(k) in allowed
+                                        and not home.off(k, country.get("country", ""))}
             rows = country.get("account_rows")
             if isinstance(rows, list):
                 country["account_rows"] = [r for r in rows if isinstance(r, dict) and _opauth.account_key(r.get("account_label") or r.get("account") or "") in allowed]
-        _builder_access.add_to_builder(report, _country_code)
+        _builder_access.add_to_builder(report, _country_code, home)
         return
     selected = (get_selected_cm() or "").strip()
     tag_map = _ab.tags()
@@ -3444,6 +3450,7 @@ def _render_report(
             "installed_release": _installed_release(),
             "release_badge": _release_badge(),
             "account_map": _account_map_view,
+            "accounts_revision": _account_map_view.get("accounts_revision", ""),
             "sidebar_countries": _sidebar_countries(report, _account_map_view),
             # ACL-1827: плитки «Вы / Другие» над картой аккаунтов на Home.
             "home_kpis": _home_kpis(report),
@@ -4251,11 +4258,21 @@ def _period_changed(inputs: dict) -> bool:
     return previous is not None and previous != period
 
 
+#: ACL-3514: how long the Web page waits for the Hub before it is drawn with the known accounts.
+ACCOUNTS_WAIT_S = 4.0
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(
     request: Request, date_from: str = "", date_to: str = "", span: str = "",
     compare: str = "", cmp_from: str = "", cmp_to: str = "",
 ) -> HTMLResponse:
+    if _builder_access.enabled() and not compare:
+        # ACL-3514: Home and the Builder are drawn once, so the assignments come first. A slow Hub does not hold the page.
+        try:
+            await asyncio.wait_for(asyncio.shield(asyncio.to_thread(_builder_access.refresh)), ACCOUNTS_WAIT_S)
+        except Exception:  # noqa: BLE001 - the page opens with what is known; the tab asks again itself
+            logging.getLogger(__name__).info("ACL-3514: accounts were not refreshed before the page")
     inputs = _store_inputs(date_from, date_to, span, compare, cmp_from, cmp_to)
     if _period_changed(inputs) and bi_stats.bi_enabled():
         # Смена периода — событие байера: спросить BI о новых данных в пуле
@@ -5987,7 +6004,11 @@ async def api_user_accounts_sync() -> JSONResponse:
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    return JSONResponse(await asyncio.to_thread(user_accounts.sync))
+    result = await asyncio.to_thread(user_accounts.sync)
+    if _builder_access.enabled():
+        # ACL-3514: the tab compares it with what it shows, so no change is missed, whoever fetched it.
+        result = {**result, "revision": await asyncio.to_thread(_builder_access.revision)}
+    return JSONResponse(result)
 
 
 # ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user
@@ -8244,19 +8265,21 @@ def account_map_fragment(
     # Enrichment belongs to this response, never the shared workbook cache.
     report = deepcopy(report)
     _enrich_country_overview(report)
-    return templates.TemplateResponse(
+    amap = _build_account_map_view(report, df, date_from.strip(), date_to.strip(), span.strip())
+    response = templates.TemplateResponse(
         request,
         "_account_map.html",
         {
             "request": request,
-            "amap": _build_account_map_view(
-                report, df, date_from.strip(), date_to.strip(), span.strip()
-            ),
+            "amap": amap,
             "mlx": mlx_instance_labels(),
             "compare": period_cmp,
             "compare_fragment_note": compare_note,
         },
     )
+    if _builder_access.enabled():
+        response.headers["X-Accounts-Revision"] = amap.get("accounts_revision", "")     # ACL-3514
+    return response
 
 
 @app.get("/builder-panel")
@@ -8609,11 +8632,16 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if action == "unlink":
                 if not account:
                     return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
-                return JSONResponse({"ok": True, "changed": account_links.unlink(account, kind, value)})
+                if kind == "country":
+                    _builder_access.left_home([account], value)
+                changed = account_links.unlink(account, kind, value)
+                return JSONResponse({"ok": True, "changed": changed})
 
             # «Изменилось» — про страну, а не про освобождённые аккаунты:
             # у пустой страны их нет, и ответ «ничего не поменялось» после
             # её удаления был бы неправдой.
+            if kind == "country":
+                _builder_access.left_home(closing, value)
             freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
                                                          only=None if allowed is None else set(closing))
             out = {"ok": True, "changed": bool(removed), "freed": freed}
@@ -8805,6 +8833,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
         if also_unlink:
             from src.web import account_links
 
+            _builder_access.left_home(wanted)
             for name in dict.fromkeys(wanted):
                 for kind in account_links.KINDS:
                     for place in account_links.values_for(name, kind):

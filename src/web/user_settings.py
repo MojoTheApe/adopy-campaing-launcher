@@ -259,6 +259,10 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
         changed = True
     for k in pl["pull_remove"]:
         name, kind, value = links[k]
+        if kind == "country":
+            from src.web import builder_access
+
+            builder_access.left_home([name], value)
         account_links.unlink(name, kind, value)
         new_links.discard(k)
         changed = True
