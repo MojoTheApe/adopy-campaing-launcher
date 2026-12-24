@@ -277,10 +277,21 @@ def pending(row, state):
     numbers = row.get('issues') or ([row.get('subject', {}).get('id')] if row.get('subject', {}).get('kind') == 'task' else [])
     expected = set(row.get('main_prs') or [row.get('finalization', {}).get('main_pr')]) - {None}
     if not numbers or not expected: return True
+    carried = (row.get('partial_recovery') or {}).get('carryovers')
+    carried = carried if isinstance(carried, dict) else {}
+    parts = row.get('member_receipts')
+    parts = parts if isinstance(parts, dict) else {}
     for number in numbers:
         receipt = get(state, ('delivery_workflow', 'tasks', str(number)), {})
-        if not any(r.get('state') == 'verified' and expected <= {s.get('pr') for s in r.get('sources', [])}
-                   for r in [receipt, *receipt.get('history', [])]):
+        candidates = [receipt, *receipt.get('history', [])]
+        # An owner-signed partial batch delivers only its part of a carried
+        # parent and records that receipt on the batch; the parent stays open.
+        part = parts.get(str(number)) if str(number) in carried else None
+        if isinstance(part, dict):
+            candidates += [part, *part.get('history', [])]
+        if not any(isinstance(r, dict) and r.get('state') == 'verified'
+                   and expected <= {s.get('pr') for s in r.get('sources', [])}
+                   for r in candidates):
             return True
     return False
 
