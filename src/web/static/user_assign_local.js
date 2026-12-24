@@ -137,6 +137,8 @@
         $('ual-root').open = keep.open; $('ual-text').value = keep.text;
         $('ual-results').innerHTML = keep.res; $('ual-msg').textContent = keep.msg;
       }
+      var avail = slot.querySelector('.amap-available');
+      if (avail && typeof window.amapAvailApplyInactive === 'function') window.amapAvailApplyInactive(avail);
       if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
       if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
       return true;

@@ -1549,7 +1549,9 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
         for country in report.get("countries", []):
             recs = country.get("open_recs")
             if isinstance(recs, dict):
-                country["open_recs"] = {k: v for k, v in recs.items() if _opauth.account_key(k) in allowed}
+                gone = _builder_access.not_on_home(country.get("country", ""))      # ACL-3514
+                country["open_recs"] = {k: v for k, v in recs.items()
+                                        if _opauth.account_key(k) in allowed and _opauth.account_key(k) not in gone}
             rows = country.get("account_rows")
             if isinstance(rows, list):
                 country["account_rows"] = [r for r in rows if isinstance(r, dict) and _opauth.account_key(r.get("account_label") or r.get("account") or "") in allowed]

@@ -69,16 +69,26 @@ def _placed():
     return set(names) if isinstance(names, list) else set()
 
 
-def _save(accounts, placed):
+def _left():
+    """[account key, country] the person took out on Home."""
+    rows = _document().get("left")
+    return [r for r in rows if isinstance(r, list) and len(r) == 2] if isinstance(rows, list) else []
+
+
+def _save(accounts, placed, left=None):
     from config.paths import _atomic_write
     _atomic_write(_path(), json.dumps(dict(actor=web_child.web_user(), accounts=accounts,
-                                           placed=sorted(set(placed) & set(accounts)))).encode())
+                                           placed=sorted(set(placed) & set(accounts)),
+                                           left=_left() if left is None else left)).encode())
+
+
+def _country_code(value):
+    from src.analysis_agent.country_names import COUNTRY_CODES
+    return COUNTRY_CODES.get(str(value).strip().lower(), str(value).strip().upper())
 
 
 def _same_country(one, other):
-    from src.analysis_agent.country_names import COUNTRY_CODES
-    a, b = (COUNTRY_CODES.get(str(v).strip().lower(), str(v).strip().upper()) for v in (one, other))
-    return a == b
+    return _country_code(one) == _country_code(other)
 
 
 def _link_on_home(account, country):
@@ -137,21 +147,42 @@ def left_home(accounts, country=None):
     """
     if not enabled():
         return
+    from src.web import account_links
     keys = {key(name) for name in accounts for key in (auth.account_key, auth.account_names.account_key)}
     with _doc_lock:
         saved, placed = _saved(), _placed()
         leaving = {name for name, entry in saved.items() if name in keys and (
             country is None or not (isinstance(entry, list) and len(entry) == 2) or _same_country(entry[1], country))}
-        if leaving - placed:
-            _save(saved, placed | leaving)
+        left = _left()
+        for name in accounts:
+            for place in [country] if country is not None else account_links.values_for(name, "country"):
+                row = [auth.account_key(name), _country_code(place)]
+                if row not in left:
+                    left.append(row)
+        if leaving - placed or left != _left():
+            _save(saved, placed | leaving, left)
+
+
+def not_on_home(country):
+    """Account keys taken out of this country on Home and not put back: their statistics alone do not list them."""
+    from src.web import account_links
+    code = _country_code(country)
+    return {key for key, place in _left() if place == code} - {
+        auth.account_key(row["account_name"]) for row in account_links.load()
+        if row["account_name"] and row["kind"] == "country" and _country_code(row["value"]) == code}
 
 
 def revision():
-    """Changes when the accounts, their countries or the removed ones change on this server."""
+    """Changes when the accounts this person sees, their countries or the removed ones change; "" when unknown."""
     from config import paths
     from src.web import account_links, hidden_accounts
     digest = hashlib.sha256()
-    for value in (sorted(sorted(row.items()) for row in account_links.load()), sorted(hidden_accounts.load())):
+    try:
+        rows = auth._rows(auth.scope())     # a lead's and an admin's Home follows the team, not only this server's files
+    except auth.Denied:
+        return ""
+    team = sorted((str(r.get("account_name")), str(r.get("assignment_ref")), r.get("ready") is True) for r in rows)
+    for value in (team, sorted(sorted(row.items()) for row in account_links.load()), sorted(hidden_accounts.load())):
         digest.update(repr(value).encode())
     try:
         digest.update(Path(paths.get_ad_account_map_path()).read_bytes())
@@ -238,11 +269,12 @@ def add_to_builder(report, country_code):
     except auth.Denied:
         return
     from src.web import account_links
-    placed = _placed()
+    placed, saved = _placed(), _saved()
     # ACL-3514: the countries are those of Home. Only a choice that is not there yet still names its own.
     wanted = [(grant, country) for key, (grant, _, chosen) in picks.items()
               for country in (account_links.values_for(grant.account, "country")
-                              if placed & {key, auth.account_names.account_key(grant.account)} else [chosen])]
+                              if (key if key in saved else auth.account_names.account_key(grant.account)) in placed
+                              else [chosen])]
     for grant, chosen in wanted:
         try:
             name = country_name(chosen)

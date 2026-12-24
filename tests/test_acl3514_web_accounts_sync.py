@@ -146,6 +146,39 @@ def test_a_removal_received_from_the_hub_leaves_the_builder(synced, monkeypatch)
     assert on_home() == in_builder() == {}
 
 
+def with_statistics():
+    """The statistics workbook has the account in Chile."""
+    report = {"countries": [{"country": "Chile", "open_recs": {ACCOUNT: []}, "account_rows": [{"account_label": ACCOUNT}]}]}
+    _add_linked_accounts_to_builder(report)
+    _drop_other_buyers_builder_rows(report)
+    assert report["countries"][0]["account_rows"], "the country overview keeps its statistics"
+    return {c["country"]: list(c["open_recs"]) for c in report["countries"] if c["open_recs"]}
+
+
+def test_statistics_do_not_keep_an_account_taken_out_on_home():
+    assert with_statistics() == {"Chile": [ACCOUNT]}, "never placed or removed: the statistics list it"
+    links.link(ACCOUNT, "country", "CL")
+    body = {"kind": "country", "value": "CL", "account": ACCOUNT}
+    assert client_call("POST", "/account-links", json={**body, "action": "unlink"}).json()["changed"]
+    assert with_statistics() == {}
+    links.link(ACCOUNT, "country", "Chile")
+    assert with_statistics() == {"Chile": [ACCOUNT]}, "put back in any way, it is listed again"
+
+
+def test_the_revision_follows_the_team(monkeypatch):
+    first = shared.revision()
+    scope = shared.auth.scope()
+    more = {**scope, "accounts": scope["accounts"] + [{**scope["accounts"][0], "account_name": "Team account",
+                                                       "assignment_ref": "7" * 64}]}
+    monkeypatch.setattr(shared.auth, "scope", lambda: more)
+    assert shared.revision() not in ("", first)
+
+    def down():
+        raise shared.auth.Denied(503, "down")
+    monkeypatch.setattr(shared.auth, "scope", down)
+    assert shared.revision() == "", "unknown is not a change"
+
+
 def test_removing_does_not_wait_for_a_running_sync():
     shared.select(ASSIGNMENT, "Chile")
     with user_accounts._lock:
@@ -235,7 +268,8 @@ def test_home_is_redrawn_in_place_when_accounts_differ():
         browser = p.chromium.launch()
         tab = browser.new_page()
         tab.route("**/*", lambda route: route.fulfill(content_type="text/html", body=
-                  "<div id=amap-slot><input id=q><input id=c type=checkbox></div>"))
+                  "<div id=amap-slot><input id=q><input id=c type=checkbox><input class=amap-avail-show-inactive type=checkbox>"
+                  "<select class=amap-known><option value=''><option value=x></select></div>"))
         tab.goto("http://acl.test/")
         tab.evaluate("""() => { window.ACL_WEB = true; window.ACL_ACCOUNTS_REVISION = 'a'; window.rev = 'b'; window.n = 0;
             window.during = () => {};
@@ -245,9 +279,15 @@ def test_home_is_redrawn_in_place_when_accounts_differ():
         back = """async () => { document.dispatchEvent(new Event('visibilitychange'));
             await new Promise(r => setTimeout(r, 60));
             return [window.n, (document.querySelector('#amap-slot i') || {}).textContent, document.getElementById('q').value]; }"""
+        tab.check(".amap-avail-show-inactive")      # a remembered view setting, ticked by a script
+        tab.select_option(".amap-known", "x")
+        tab.evaluate("document.activeElement.blur()")
         tab.add_script_tag(path=str(static / "user_assign_local.js"))
         tab.add_script_tag(path=str(static / "user_accounts_sync.js"))
-        tab.wait_for_function("document.querySelector('#amap-slot i')")
+        assert tab.evaluate(back)[0] == 0, "a chosen account stays"
+        tab.select_option(".amap-known", "")
+        tab.evaluate("document.activeElement.blur()")
+        assert tab.evaluate(back) == [1, "b", ""]
         assert tab.evaluate(back) == [1, "b", ""], "nothing new: no second redraw"
         tab.fill("#q", "Per")
         tab.evaluate("document.activeElement.blur(); window.rev = 'c'")

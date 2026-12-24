@@ -22,8 +22,13 @@
     var slot = document.getElementById('amap-slot'), on = document.activeElement;
     if (!slot) return true;
     if (on && slot.contains(on) && /^(INPUT|TEXTAREA|SELECT)$/.test(on.tagName)) return true;
-    return Array.prototype.some.call(slot.querySelectorAll('input, textarea'), function (el) {
-      if (el.id === 'ual-text' || el.type === 'hidden') return false;   // этот текст перерисовка переносит сама
+    return Array.prototype.some.call(slot.querySelectorAll('input, textarea, select'), function (el) {
+      // Этот текст перерисовка переносит сама; две галочки — запомненные настройки вида, их ставит скрипт.
+      if (el.id === 'ual-text' || el.type === 'hidden' || /amap-avail-show-inactive|warm-auto-reopen/.test(el.className)) return false;
+      if (el.tagName === 'SELECT') {
+        var o = el.options[el.selectedIndex];
+        return /amap-known/.test(el.className) || el.id === 'amap-new-country-acc' ? !!(o && el.selectedIndex > 0 && !o.defaultSelected) : false;
+      }
       return el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.value !== el.defaultValue;
     });
   }
