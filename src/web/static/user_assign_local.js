@@ -121,12 +121,14 @@
     }
     return '/account-map' + (q.length ? '?' + q.join('&') : '');
   }
-  async function refreshMap() {
-    var slot = $('amap-slot'); if (!slot) return;
+  /* `skip` (ACL-3514): спрашивается перед самой заменой, вдруг человек начал вводить. Ответ: карта заменена. */
+  async function refreshMap(skip) {
+    var slot = $('amap-slot'); if (!slot) return false;
     try {
       var r = await fetch(mapUrl(), { credentials: 'same-origin' });
-      if (!r.ok) return;
+      if (!r.ok) return false;
       var html = await r.text();
+      if (typeof skip === 'function' && skip()) return false;
       var root = $('ual-root');
       var keep = root ? { open: root.open, text: ($('ual-text') || {}).value || '', res: ($('ual-results') || {}).innerHTML || '',
                           msg: ($('ual-msg') || {}).textContent || '' } : null;
@@ -137,7 +139,9 @@
       }
       if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
       if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
+      return true;
     } catch (e) { /* карта обновится при следующем открытии страницы */ }
+    return false;
   }
   window.aclRefreshHomeMap = refreshMap;
 

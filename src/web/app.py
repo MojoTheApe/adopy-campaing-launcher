@@ -3395,6 +3395,7 @@ def _render_report(
     account_preflight = _build_account_preflight(all_account_labels)
     draft_status = _load_draft_status()
     # Один раз: карту читают и шаблон, и боковой список стран.
+    _accounts_revision = _builder_access.revision() if _builder_access.enabled() else ""  # before the map is read
     _account_map_view = _build_account_map_view(report, _df, date_from, date_to, span)
     # ACL-3248: снимки своих назначенных аккаунтов на хаб — в фоне, страница их не ждёт; без ключа ничего.
     try:
@@ -3444,6 +3445,7 @@ def _render_report(
             "installed_release": _installed_release(),
             "release_badge": _release_badge(),
             "account_map": _account_map_view,
+            "accounts_revision": _accounts_revision,
             "sidebar_countries": _sidebar_countries(report, _account_map_view),
             # ACL-1827: плитки «Вы / Другие» над картой аккаунтов на Home.
             "home_kpis": _home_kpis(report),
@@ -5997,7 +5999,11 @@ async def api_user_accounts_sync() -> JSONResponse:
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    return JSONResponse(await asyncio.to_thread(user_accounts.sync))
+    result = await asyncio.to_thread(user_accounts.sync)
+    if _builder_access.enabled():
+        # ACL-3514: the tab compares it with what it shows, so no change is missed, whoever fetched it.
+        result = {**result, "revision": await asyncio.to_thread(_builder_access.revision)}
+    return JSONResponse(result)
 
 
 # ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user
@@ -8619,18 +8625,18 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if action == "unlink":
                 if not account:
                     return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
-                changed = account_links.unlink(account, kind, value)
                 if kind == "country":
-                    await asyncio.to_thread(_builder_access.forget, [account], value)
+                    _builder_access.left_home([account], value)
+                changed = account_links.unlink(account, kind, value)
                 return JSONResponse({"ok": True, "changed": changed})
 
             # «Изменилось» — про страну, а не про освобождённые аккаунты:
             # у пустой страны их нет, и ответ «ничего не поменялось» после
             # её удаления был бы неправдой.
+            if kind == "country":
+                _builder_access.left_home(closing, value)
             freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
                                                          only=None if allowed is None else set(closing))
-            if kind == "country":
-                await asyncio.to_thread(_builder_access.forget, closing, value)
             out = {"ok": True, "changed": bool(removed), "freed": freed}
             if not removed:
                 out["reason"] = f"{value} is not on your account map, so there was nothing to close."
@@ -8820,12 +8826,12 @@ async def account_map_remove(request: Request) -> JSONResponse:
         if also_unlink:
             from src.web import account_links
 
+            _builder_access.left_home(wanted)
             for name in dict.fromkeys(wanted):
                 for kind in account_links.KINDS:
                     for place in account_links.values_for(name, kind):
                         if account_links.unlink(name, kind, place):
                             unlinked.append({"account": name, "kind": kind, "value": place})
-            await asyncio.to_thread(_builder_access.forget, wanted)
 
         # Remove means "remove from ACL": the account must also leave the
         # Accounts list. A row that comes from the shared sheet has nothing in

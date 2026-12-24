@@ -5,11 +5,16 @@ import hmac
 import json
 import os
 from pathlib import Path
+import threading
 import time
 
 from fastapi import HTTPException
 
 from src.web import operational_auth as auth, user_accounts, web_child
+
+
+# Guards builder_selections.json only. Never held during a Hub call, so removing an account does not wait for a sync.
+_doc_lock = threading.RLock()
 
 
 def enabled():
@@ -58,9 +63,16 @@ def _saved():
     return _document().get("accounts", {})
 
 
-def _save(accounts):
+def _placed():
+    """Choices that already have their country on Home; from then on only the country links count."""
+    names = _document().get("placed")
+    return set(names) if isinstance(names, list) else set()
+
+
+def _save(accounts, placed):
     from config.paths import _atomic_write
-    _atomic_write(_path(), json.dumps(dict(actor=web_child.web_user(), accounts=accounts, placed=True)).encode())
+    _atomic_write(_path(), json.dumps(dict(actor=web_child.web_user(), accounts=accounts,
+                                           placed=sorted(set(placed) & set(accounts)))).encode())
 
 
 def _same_country(one, other):
@@ -69,50 +81,83 @@ def _same_country(one, other):
     return a == b
 
 
-def _place_on_home(account, country):
-    """ACL-3514: Home groups accounts by their country links, so a Builder choice is a link too."""
-    from src.web import account_links, builder_hidden, hidden_accounts
+def _link_on_home(account, country):
+    from src.web import account_links
     from src.web.buyer import get_selected_cm
+    if any(_same_country(v, country) for v in account_links.values_for(account, "country")):
+        return
     group = next((v for v in account_links.all_values("country") if _same_country(v, country)), country)
     account_links.link(account, "country", group, buyer=get_selected_cm())
+
+
+def _show_again(account, country):
+    """A new explicit choice brings back an account the person removed before."""
+    from src.web import builder_hidden, hidden_accounts
+    from src.web.buyer import get_selected_cm
     builder_hidden.unhide(get_selected_cm(), country, [account])
     if hidden_accounts._key(account) in hidden_accounts.load():
         hidden_accounts.set_hidden(account, False)
 
 
-def _place_earlier_choices():
-    """Choices made before ACL-3514 get their country on Home once; later removals stay removed."""
-    doc = _document()
-    if not doc or doc.get("placed") is True:
+def _removed_by_person(account, country):
+    from src.web import builder_hidden, hidden_accounts
+    from src.web.buyer import get_selected_cm
+    return (hidden_accounts._key(account) in hidden_accounts.load()
+            or builder_hidden.is_hidden(get_selected_cm(), country, account))
+
+
+def place_earlier_choices():
+    """Choices made before ACL-3514 get their country on Home, each once. One the person removed since stays removed."""
+    if not set(_saved()) - _placed():
         return
-    for grant, _, country in selected().values():
-        _place_on_home(grant.account, country)
-    _save(doc["accounts"])
+    current = selected()        # asks the Hub: not under the lock
+    with _doc_lock:
+        saved, placed = _saved(), _placed()
+        for name, entry in saved.items():
+            item = next((i for i in current.values() if [i[0].assignment, i[2]] == entry), None)
+            if name in placed or item is None:
+                continue        # not confirmed right now: tried again at the next page
+            if not _removed_by_person(item[0].account, item[2]):
+                _link_on_home(item[0].account, item[2])
+            placed.add(name)
+        _save(saved, placed)
 
 
 def refresh():
     """Before the page is drawn: current Hub assignments, then earlier Builder choices."""
     user_accounts.sync()
-    with user_accounts._lock:
-        _place_earlier_choices()
+    place_earlier_choices()
 
 
-def forget(accounts, country=None):
-    """The accounts left a country (or ACL) on Home: they leave the Builder choices as well."""
-    if not _saved():
+def left_home(accounts, country=None):
+    """The accounts are leaving a country (or ACL): an earlier choice not yet on Home must not bring them back.
+
+    Local and short: it neither asks the Hub nor waits for a running sync. The choice itself stays, because it is the
+    access to the account and to its drafts.
+    """
+    if not enabled():
         return
     keys = {key(name) for name in accounts for key in (auth.account_key, auth.account_names.account_key)}
-    with user_accounts._lock:
-        doc = _document()
-        saved = doc.get("accounts", {})
-        kept = {name: entry for name, entry in saved.items() if name not in keys or country is not None
-                and not (isinstance(entry, list) and len(entry) == 2 and _same_country(entry[1], country))}
-        if len(kept) != len(saved):
-            try:
-                _place_earlier_choices()
-            except auth.Denied:
-                pass    # the Hub is down: the other earlier choices are placed at the next choice
-            _save(kept)
+    with _doc_lock:
+        saved, placed = _saved(), _placed()
+        leaving = {name for name, entry in saved.items() if name in keys and (
+            country is None or not (isinstance(entry, list) and len(entry) == 2) or _same_country(entry[1], country))}
+        if leaving - placed:
+            _save(saved, placed | leaving)
+
+
+def revision():
+    """Changes when the accounts, their countries or the removed ones change on this server."""
+    from config import paths
+    from src.web import account_links, hidden_accounts
+    digest = hashlib.sha256()
+    for value in (sorted(sorted(row.items()) for row in account_links.load()), sorted(hidden_accounts.load())):
+        digest.update(repr(value).encode())
+    try:
+        digest.update(Path(paths.get_ad_account_map_path()).read_bytes())
+    except OSError:
+        pass
+    return digest.hexdigest()[:16]
 
 
 def options():
@@ -144,14 +189,15 @@ def select(ref, country):
         if not auth.in_local_map(grant, local):
             user_accounts.merge_into_map([row], [], sync_hidden=[])
         auth._assert_projection(grant, grant.account)
-        saved = _saved()
         name = auth.account_key(grant.account)
         if _catalog().get(name, (None,))[0] != grant:
             raise auth.Denied(409, "Assignment changed. Refresh Builder.")
-        _place_earlier_choices()
-        _place_on_home(grant.account, country)
-        saved[name] = [ref, country.strip()]
-        _save(saved)
+        _show_again(grant.account, country)
+        with _doc_lock:
+            _link_on_home(grant.account, country)
+            saved = _saved()
+            saved[name] = [ref, country.strip()]
+            _save(saved, _placed() | {name})
     return {"ok": True}
 
 
@@ -191,7 +237,13 @@ def add_to_builder(report, country_code):
         picks = selected()
     except auth.Denied:
         return
-    for grant, _, chosen in picks.values():
+    from src.web import account_links
+    placed = _placed()
+    # ACL-3514: the countries are those of Home. Only a choice that is not there yet still names its own.
+    wanted = [(grant, country) for key, (grant, _, chosen) in picks.items()
+              for country in (account_links.values_for(grant.account, "country")
+                              if placed & {key, auth.account_names.account_key(grant.account)} else [chosen])]
+    for grant, chosen in wanted:
         try:
             name = country_name(chosen)
         except auth.Denied:

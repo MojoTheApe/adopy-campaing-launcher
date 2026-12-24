@@ -7,7 +7,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from src.web import account_links as links, app as web, builder_access as shared, hidden_accounts, user_accounts
+from src.web import account_links as links, app as web, builder_access as shared, builder_hidden, hidden_accounts, user_accounts
+from src.web.buyer import get_selected_cm
 from src.web.app import _add_linked_accounts_to_builder, _drop_other_buyers_builder_rows
 from tests.test_acl3369_operational_auth import client_call, scoped, ACCOUNT, EMAIL, ASSIGNMENT  # noqa: F401
 
@@ -60,7 +61,10 @@ def test_leaving_home_leaves_the_builder(path, body):
     shared.select(ASSIGNMENT, "Chile")
     answer = client_call("POST", path, json=body)
     assert answer.status_code == 200 and answer.json()["ok"], answer.text
-    assert on_home() == {} and in_builder() == {} and shared._saved() == {}
+    assert on_home() == {} and in_builder() == {}
+    assert shared.picker(), "the account stays allowed, so its drafts can still be saved"
+    links.link(ACCOUNT, "country", "Peru")
+    assert in_builder() == {"Peru": [ACCOUNT]}, "put back on Home, it is back in the Builder"
 
 
 def test_leaving_another_country_keeps_the_choice():
@@ -71,15 +75,106 @@ def test_leaving_another_country_keeps_the_choice():
     assert in_builder() == {"Chile": [ACCOUNT]}
 
 
-def test_earlier_choices_get_their_country_once(monkeypatch):
-    monkeypatch.setattr(user_accounts, "sync", lambda: {"ok": True})
+def earlier(country="Chile"):
+    """A choice as it was saved before ACL-3514."""
     shared._path().write_text(json.dumps({"actor": EMAIL, "accounts": {
-        shared.auth.account_key(ACCOUNT): [ASSIGNMENT, "Chile"]}}), encoding="utf-8")
+        shared.auth.account_key(ACCOUNT): [ASSIGNMENT, country]}}), encoding="utf-8")
+
+
+@pytest.fixture
+def synced(monkeypatch):
+    monkeypatch.setattr(user_accounts, "sync", lambda: {"ok": True})
+
+
+def test_earlier_choices_get_their_country_once(synced):
+    earlier()
+    assert in_builder() == {"Chile": [ACCOUNT]}
     shared.refresh()
-    assert on_home() == {"Chile": [ACCOUNT]}
+    assert on_home() == in_builder() == {"Chile": [ACCOUNT]}
     links.unlink(ACCOUNT, "country", "Chile")
     shared.refresh()
+    assert on_home() == in_builder() == {}
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/account-links", {"action": "unlink", "kind": "country", "value": "Chile", "account": ACCOUNT}),
+    ("/account-links", {"action": "close", "kind": "country", "value": "Chile"}),
+    ("/account-map-remove", {"account_names": [ACCOUNT], "also_unlink": True}),
+])
+def test_a_removal_before_the_first_refresh_is_final(synced, path, body):
+    earlier()
+    links.link(ACCOUNT, "country", "Chile")
+    assert client_call("POST", path, json=body).json()["ok"]
+    assert on_home() == in_builder() == {}
+    shared.refresh()
+    assert on_home() == in_builder() == {}
+
+
+@pytest.mark.parametrize("remove", [
+    lambda: hidden_accounts.set_hidden(ACCOUNT, True),
+    lambda: builder_hidden.hide(get_selected_cm(), "Chile", [ACCOUNT])])
+def test_an_account_the_person_removed_does_not_come_back(synced, remove):
+    remove()
+    before = hidden_accounts.load(), builder_hidden.load(get_selected_cm())
+    earlier()
+    shared.refresh()
     assert on_home() == {}
+    assert (hidden_accounts.load(), builder_hidden.load(get_selected_cm())) == before
+
+
+def test_an_earlier_choice_not_confirmed_yet_is_placed_later(synced, monkeypatch):
+    earlier()
+    with monkeypatch.context() as down:
+        down.setattr(shared, "selected", lambda label=None: {})
+        shared.refresh()
+    assert on_home() == {}
+    shared.refresh()
+    assert on_home() == {"Chile": [ACCOUNT]}
+
+
+def test_a_removal_received_from_the_hub_leaves_the_builder(synced, monkeypatch):
+    """Taken out of the country on the person's Desktop; the choice is still an earlier one here."""
+    from src.web import user_settings
+    earlier()
+    links.link(ACCOUNT, "country", "Chile")
+    monkeypatch.setattr(user_settings, "load_snapshot", lambda email: {
+        "hidden": set(), "links": {user_settings._link_key(ACCOUNT, "country", "Chile")}, "etag": ""})
+    empty = lambda method, url, headers, body: (200, {}, {"hidden": [], "links": []})  # noqa: E731
+    with user_accounts._lock:       # as inside a sync
+        assert user_settings.sync(empty, "k", EMAIL)["changed"]
+    shared.refresh()
+    assert on_home() == in_builder() == {}
+
+
+def test_removing_does_not_wait_for_a_running_sync():
+    shared.select(ASSIGNMENT, "Chile")
+    with user_accounts._lock:
+        answer = client_call("POST", "/account-links", json={"action": "unlink", "kind": "country", "value": "Chile",
+                                                             "account": ACCOUNT})
+    assert answer.json()["changed"] and in_builder() == {}
+
+
+def test_one_country_is_not_listed_twice():
+    links.link("Another account", "country", "CL")
+    links.link(ACCOUNT, "country", "Chile")
+    shared.select(ASSIGNMENT, "Chile")
+    assert links.values_for(ACCOUNT, "country") == ["Chile"]
+
+
+def test_the_revision_follows_the_accounts():
+    first = shared.revision()
+    assert shared.revision() == first
+    shared.select(ASSIGNMENT, "Chile")
+    assert shared.revision() != first
+
+
+def test_the_tab_gets_the_revision_even_while_a_sync_runs(monkeypatch):
+    with user_accounts._lock:
+        answer = client_call("POST", "/api/user-accounts/sync", json={}).json()
+    assert answer["status"] == "busy" and answer["revision"] == shared.revision()
+    monkeypatch.delenv("ACL_WEB_USER")
+    monkeypatch.setattr(user_accounts, "sync", lambda: {"ok": True})
+    assert client_call("POST", "/api/user-accounts/sync", json={}).json() == {"ok": True}
 
 
 def test_a_choice_outside_the_scope_is_never_placed(scoped, monkeypatch):
@@ -133,25 +228,37 @@ def test_desktop_page_does_not_ask(page, monkeypatch):
     assert page == ["page"]
 
 
-def test_home_is_redrawn_in_place_when_assignments_change():
+def test_home_is_redrawn_in_place_when_accounts_differ():
     from playwright.sync_api import sync_playwright
-    script = Path(web.__file__).with_name("static") / "user_accounts_sync.js"
+    static = Path(web.__file__).with_name("static")
     with sync_playwright() as p:
         browser = p.chromium.launch()
         tab = browser.new_page()
-        tab.route("**/*", lambda route: route.fulfill(content_type="text/html", body="<div id=amap-slot><input id=q></div>"))
+        tab.route("**/*", lambda route: route.fulfill(content_type="text/html", body=
+                  "<div id=amap-slot><input id=q><input id=c type=checkbox></div>"))
         tab.goto("http://acl.test/")
-        tab.evaluate("""() => { window.ACL_WEB = true; window.n = 0; window.changed = true;
-            window.aclRefreshHomeMap = () => { window.n += 1; };
-            window.fetch = async () => ({json: async () => ({ok: true, changed: window.changed})}); }""")
-        back = "async () => { document.dispatchEvent(new Event('visibilitychange')); await new Promise(r => setTimeout(r, 30)); return window.n; }"
-        tab.add_script_tag(path=str(script))
-        tab.wait_for_function("window.n === 1")
-        tab.evaluate("window.changed = false")
-        assert tab.evaluate(back) == 1
-        tab.focus("#q")
-        tab.evaluate("window.changed = true")
-        assert tab.evaluate(back) == 1, "typing on the map is not interrupted"
-        tab.evaluate("window.changed = false; document.getElementById('q').blur()")
-        assert tab.evaluate(back) == 2
+        tab.evaluate("""() => { window.ACL_WEB = true; window.ACL_ACCOUNTS_REVISION = 'a'; window.rev = 'b'; window.n = 0;
+            window.during = () => {};
+            window.fetch = async (url) => String(url).startsWith('/account-map')
+              ? (window.n += 1, window.during(), {ok: true, text: async () => '<input id=q><input id=c type=checkbox><i>' + window.rev + '</i>'})
+              : {json: async () => ({ok: true, changed: false, revision: window.rev})}; }""")
+        back = """async () => { document.dispatchEvent(new Event('visibilitychange'));
+            await new Promise(r => setTimeout(r, 60));
+            return [window.n, (document.querySelector('#amap-slot i') || {}).textContent, document.getElementById('q').value]; }"""
+        tab.add_script_tag(path=str(static / "user_assign_local.js"))
+        tab.add_script_tag(path=str(static / "user_accounts_sync.js"))
+        tab.wait_for_function("document.querySelector('#amap-slot i')")
+        assert tab.evaluate(back) == [1, "b", ""], "nothing new: no second redraw"
+        tab.fill("#q", "Per")
+        tab.evaluate("document.activeElement.blur(); window.rev = 'c'")
+        assert tab.evaluate(back) == [1, "b", "Per"], "typed text stays, focus or not"
+        tab.fill("#q", "")
+        tab.check("#c")
+        tab.evaluate("document.activeElement.blur()")
+        assert tab.evaluate(back) == [1, "b", ""], "a tick stays"
+        tab.uncheck("#c")
+        tab.evaluate("document.activeElement.blur(); window.during = () => { document.getElementById('q').value = 'Chi'; }; 0")
+        assert tab.evaluate(back) == [2, "b", "Chi"], "typed while the map was loading"
+        tab.evaluate("window.during = () => {}; document.getElementById('q').value = ''")
+        assert tab.evaluate(back) == [3, "c", ""]
         browser.close()
