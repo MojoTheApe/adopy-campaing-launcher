@@ -57,6 +57,7 @@
     // «PAUSED campaigns» вместо «drafts». Раньше любого кода билдера.
     try { window.ACL_FB_BACKEND = {{ (fb_backend or 'api') | tojson }}; } catch(e) {}
     try { window.ACL_WEB = {{ (true if web_storage_ns is defined and web_storage_ns() else false) | tojson }}; } catch(e) {}
+    try { window.ACL_ACCOUNTS_REVISION = {{ (accounts_revision or '') | tojson }}; } catch(e) {}
 /* ACL-3498: in Web one account may be with several people; the server names the other one. Not an error. */
 window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.shared_with + ' works with it too.' : ''; };
     // ACL-1819: таблица правил pre-flight audit — одна на сервер и страницу.

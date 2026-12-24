@@ -1534,7 +1534,11 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
         for country in report.get("countries", []):
             recs = country.get("open_recs")
             if isinstance(recs, dict):
-                country["open_recs"] = {k: v for k, v in recs.items() if _opauth.account_key(k) in allowed}
+                gone = _builder_access.not_on_home(country.get("country", ""))      # ACL-3514
+                country["open_recs"] = {k: v for k, v in recs.items()
+                                        if _opauth.account_key(k) in allowed
+                                        # statistics may use a longer name of the same account
+                                        and _opauth.account_key(allowed[_opauth.account_key(k)].account) not in gone}
             rows = country.get("account_rows")
             if isinstance(rows, list):
                 country["account_rows"] = [r for r in rows if isinstance(r, dict) and _opauth.account_key(r.get("account_label") or r.get("account") or "") in allowed]
@@ -3380,6 +3384,7 @@ def _render_report(
     account_preflight = _build_account_preflight(all_account_labels)
     draft_status = _load_draft_status()
     # Один раз: карту читают и шаблон, и боковой список стран.
+    _accounts_revision = _builder_access.revision() if _builder_access.enabled() else ""  # before the map is read
     _account_map_view = _build_account_map_view(report, _df, date_from, date_to, span)
     # ACL-3248: снимки своих назначенных аккаунтов на хаб — в фоне, страница их не ждёт; без ключа ничего.
     try:
@@ -3429,6 +3434,7 @@ def _render_report(
             "installed_release": _installed_release(),
             "release_badge": _release_badge(),
             "account_map": _account_map_view,
+            "accounts_revision": _accounts_revision,
             "sidebar_countries": _sidebar_countries(report, _account_map_view),
             # ACL-1827: плитки «Вы / Другие» над картой аккаунтов на Home.
             "home_kpis": _home_kpis(report),
@@ -4241,11 +4247,21 @@ def _period_changed(inputs: dict) -> bool:
     return previous is not None and previous != period
 
 
+#: ACL-3514: how long the Web page waits for the Hub before it is drawn with the known accounts.
+ACCOUNTS_WAIT_S = 4.0
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(
     request: Request, date_from: str = "", date_to: str = "", span: str = "",
     compare: str = "", cmp_from: str = "", cmp_to: str = "",
 ) -> HTMLResponse:
+    if _builder_access.enabled() and not compare:
+        # ACL-3514: Home and the Builder are drawn once, so the assignments come first. A slow Hub does not hold the page.
+        try:
+            await asyncio.wait_for(asyncio.shield(asyncio.to_thread(_builder_access.refresh)), ACCOUNTS_WAIT_S)
+        except Exception:  # noqa: BLE001 - the page opens with what is known; the tab asks again itself
+            logging.getLogger(__name__).info("ACL-3514: accounts were not refreshed before the page")
     inputs = _store_inputs(date_from, date_to, span, compare, cmp_from, cmp_to)
     if _period_changed(inputs) and bi_stats.bi_enabled():
         # Смена периода — событие байера: спросить BI о новых данных в пуле
@@ -5977,7 +5993,11 @@ async def api_user_accounts_sync() -> JSONResponse:
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    return JSONResponse(await asyncio.to_thread(user_accounts.sync))
+    result = await asyncio.to_thread(user_accounts.sync)
+    if _builder_access.enabled():
+        # ACL-3514: the tab compares it with what it shows, so no change is missed, whoever fetched it.
+        result = {**result, "revision": await asyncio.to_thread(_builder_access.revision)}
+    return JSONResponse(result)
 
 
 # ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user
@@ -8234,7 +8254,8 @@ def account_map_fragment(
     # Enrichment belongs to this response, never the shared workbook cache.
     report = deepcopy(report)
     _enrich_country_overview(report)
-    return templates.TemplateResponse(
+    seen = _builder_access.revision() if _builder_access.enabled() else ""      # ACL-3514: before the map is read
+    response = templates.TemplateResponse(
         request,
         "_account_map.html",
         {
@@ -8247,6 +8268,9 @@ def account_map_fragment(
             "compare_fragment_note": compare_note,
         },
     )
+    if _builder_access.enabled():
+        response.headers["X-Accounts-Revision"] = seen
+    return response
 
 
 @app.get("/builder-panel")
@@ -8599,11 +8623,16 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if action == "unlink":
                 if not account:
                     return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
-                return JSONResponse({"ok": True, "changed": account_links.unlink(account, kind, value)})
+                if kind == "country":
+                    _builder_access.left_home([account], value)
+                changed = account_links.unlink(account, kind, value)
+                return JSONResponse({"ok": True, "changed": changed})
 
             # «Изменилось» — про страну, а не про освобождённые аккаунты:
             # у пустой страны их нет, и ответ «ничего не поменялось» после
             # её удаления был бы неправдой.
+            if kind == "country":
+                _builder_access.left_home(closing, value)
             freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
                                                          only=None if allowed is None else set(closing))
             out = {"ok": True, "changed": bool(removed), "freed": freed}
@@ -8795,6 +8824,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
         if also_unlink:
             from src.web import account_links
 
+            _builder_access.left_home(wanted)
             for name in dict.fromkeys(wanted):
                 for kind in account_links.KINDS:
                     for place in account_links.values_for(name, kind):
