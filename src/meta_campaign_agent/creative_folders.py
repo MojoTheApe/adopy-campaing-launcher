@@ -5,15 +5,17 @@
 `shared:<folder id>/<path inside the folder>`. The reference names one file: it is never looked up by name, and a main
 folder name is never looked up here. So another file with the same name cannot take its place.
 
-Google Drive for desktop keeps the target of every folder shortcut in `.shortcut-targets-by-id/<id>/<name>`. When that
-directory is configured, each target is a folder of its own, so a folder from "Shared with me" needs only a shortcut in
-Drive: no setting and no restart.
+A folder from "Shared with me" has no path of its own. Google Drive for desktop shows a shortcut to it as a `.lnk` file
+and serves the target as `.shortcut-targets-by-id/<id>/<name>`. That directory lists a target only after something has
+opened it, so the shortcuts are read instead: every Drive shortcut inside a configured folder is one more folder, with no
+setting and no restart.
 """
 from __future__ import annotations
 
 import hashlib
 import logging
 import os
+import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as NotYet
@@ -26,6 +28,7 @@ log = logging.getLogger(__name__)
 
 EXTRA_ENV = "FB_CREATIVES_EXTRA"
 SHORTCUTS = ".shortcut-targets-by-id"
+_TARGET = re.compile(re.escape(SHORTCUTS).encode() + rb"[\\/]([\w-]+)[\\/]")
 PREFIX = "shared:"
 WAIT_S = 8.0        # a slow Drive must not hold the main folder's files
 KNOWN_S = 5.0       # previews ask for many files in a row
@@ -62,6 +65,25 @@ def _children(folder: Path) -> list[Path]:
         return sorted(Path(e.path) for e in entries if e.is_dir())
 
 
+def _shortcuts(folder: Path) -> list[Path]:
+    with os.scandir(folder) as entries:
+        return sorted(Path(e.path) for e in entries if e.name.lower().endswith(".lnk"))
+
+
+def _targets(shortcut: Path) -> list[tuple[str, Path]]:
+    """The folder a Drive shortcut leads to. Other shortcuts, and those to a file, lead nowhere."""
+    with open(shortcut, "rb", buffering=0) as handle:       # Drive refuses to read past the end of the shortcut
+        target = _TARGET.search(handle.read(4096))
+    if target is None:
+        return []
+    holder_id = target.group(1).decode("ascii")
+    # Only the id is taken from the shortcut, and only the same Drive is searched.
+    root = next((p / SHORTCUTS for p in shortcut.parents if (p / SHORTCUTS).is_dir()), None)
+    if root is None:
+        return []
+    return [(f"drive/{holder_id}", path) for path in _children(root / holder_id)[:1]]
+
+
 def folders() -> tuple[list[Folder], list[str]]:
     """The further folders, and what is configured but cannot be used."""
     settings = [s.strip().strip('"').strip() for s in os.environ.get(EXTRA_ENV, "").split(";")]
@@ -73,18 +95,16 @@ def folders() -> tuple[list[Folder], list[str]]:
     for path in map(Path, settings):
         shown = path.name or str(path)
         try:
-            if path.name != SHORTCUTS:
-                _children(path)     # readable
-                found.append((os.path.normcase(os.path.abspath(path)), path))
-                continue
-            for holder in _children(path):
-                try:
-                    targets = _children(holder)
-                    found += [(f"drive/{holder.name}" + (f"/{t.name}" if len(targets) > 1 else ""), t) for t in targets]
-                except OSError:
-                    problems.append("A shared Drive folder cannot be read")
+            shortcuts = _shortcuts(path)
+            found.append((os.path.normcase(os.path.abspath(path)), path))
         except OSError:
             problems.append(f"Folder not available: {shown}")
+            continue
+        for shortcut in shortcuts:
+            try:
+                found += _targets(shortcut)
+            except OSError:
+                problems.append(f"Shared folder not available: {shortcut.stem}")
     used = [_norm(get_creatives_root())]
     names: set[str] = set()
     result = []

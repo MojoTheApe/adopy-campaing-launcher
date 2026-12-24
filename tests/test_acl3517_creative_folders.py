@@ -1,4 +1,4 @@
-"""ACL-3517: creatives from several folders, one of them Google Drive's shortcut targets. Local files only."""
+"""ACL-3517: creatives from several folders, some of them behind Google Drive shortcuts. Local files only."""
 import json
 import shutil
 import subprocess
@@ -22,6 +22,14 @@ def put(path: Path, mark: bytes = b""):
     return path
 
 
+def share(disk, *ids):
+    """What Drive for desktop shows for a shortcut: a small Windows link with the target's path."""
+    for name in ids:
+        path = disk / "Drive" / "ACM creatives" / f"{name}.lnk"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"L\0\0\0" + b"\1" * 80 + b"G:\\" + folders.SHORTCUTS.encode() + b"\\" + name.encode() + b"\\Name\0")  # linux-ok: bytes of a link, no path is opened
+
+
 @pytest.fixture(autouse=True)
 def disk(tmp_path, monkeypatch):
     cf.reset_creative_index()
@@ -33,8 +41,9 @@ def disk(tmp_path, monkeypatch):
     put(shared / "id1" / "Latam" / "only_shared.mp4")
     put(shared / "id2" / "Arabs" / "both.mp4")
     put(tmp_path / "Plain" / "both.mp4")
+    share(tmp_path, "id1", "id2")
     monkeypatch.setenv("FB_CREATIVES_ROOT", str(main))
-    monkeypatch.setenv(folders.EXTRA_ENV, f'{shared};"{tmp_path / "Plain"}"')
+    monkeypatch.setenv(folders.EXTRA_ENV, f'{tmp_path / "Drive" / "ACM creatives"};"{tmp_path / "Plain"}"')
     yield tmp_path
     cf.reset_creative_index()
 
@@ -85,6 +94,7 @@ def test_a_name_is_never_looked_up_in_the_further_folders(disk):
 def test_a_saved_reference_never_moves_to_another_file(disk):
     saved, twin = ref("Latam/CL/one.mp4"), disk / "Drive" / folders.SHORTCUTS / "id0" / "Latam" / "CL" / "one.mp4"
     put(twin, b"other")
+    share(disk, "id0")
     put(disk / "Creatives" / "Latam" / "CL" / "one.mp4", b"other")
     names = {r["folder"] for r in rows().values() if r.get("selection", "").endswith("/CL/one.mp4")}
     assert names == {"Latam/CL", "Latam (2)/CL"}, "both are listed and told apart"
@@ -99,6 +109,7 @@ def test_story_pairs_stay_inside_one_folder(disk):
     shared = disk / "Drive" / folders.SHORTCUTS
     put(shared / "id5" / "Latam" / "2403_post.mp4")
     put(shared / "id6" / "Latam (2)" / "2403_story.mp4")
+    share(disk, "id5", "id6")
     assert len({f.name for f in folders.folders()[0]}) == len(folders.folders()[0])
     post = next(r for r in rows().values() if r["filename"] == "2403_post.mp4")
     assert "vertical_partner" not in post
@@ -169,7 +180,18 @@ def test_only_the_exact_file_of_the_folder(disk):
 
 def test_a_new_shared_folder_needs_no_restart(disk):
     put(disk / "Drive" / folders.SHORTCUTS / "id3" / "New" / "n.mp4")
+    assert "New/n.mp4" not in rows(), "only a folder with a shortcut here is used"
+    share(disk, "id3")
     assert find(ref("New/n.mp4")).is_file()
+
+
+def test_a_shortcut_that_does_not_open_is_named_and_others_are_ignored(disk):
+    before = set(rows())
+    share(disk, "gone")
+    (disk / "Drive" / "ACM creatives" / "Notes.lnk").write_bytes(b"L\0\0\0 some other Windows link")
+    put(disk / "Drive" / folders.SHORTCUTS / "file1" / "single.mp4")
+    share(disk, "file1")
+    assert answer()["unavailable"] == ["Shared folder not available: gone"] and set(rows()) == before
 
 
 def test_folders_that_cannot_be_used_are_named_and_hide_nothing(disk, monkeypatch):
