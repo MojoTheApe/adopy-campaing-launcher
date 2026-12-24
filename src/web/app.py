@@ -4796,14 +4796,16 @@ def api_creatives(request: Request = None) -> JSONResponse:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     from src.meta_campaign_agent import creative_folders
     root = Path(get_creatives_root())
-    shared, unavailable = creative_folders.listing()        # ACL-3517
+    shared, unavailable, complete = creative_folders.listing()        # ACL-3517
     note = {"unavailable": unavailable} if unavailable else {}
+    if not complete:
+        note["shared_loading"] = True       # the page keeps the shared files it knows
     if not root.is_dir():
         if not shared:
             return JSONResponse({"error": f"Creatives folder not found: {root}", "files": [], **note})
         if (os.environ.get("FB_CREATIVES_ROOT") or "").strip():
             # The page keeps the main folder's files it knows: the folder is offline, the files are not deleted.
-            note = {"unavailable": [f"Folder not available: {root.name}", *unavailable], "main_unavailable": True}
+            note = {**note, "unavailable": [f"Folder not available: {root.name}", *unavailable], "main_unavailable": True}
         return JSONResponse({"files": _shared_creative_rows(shared), **note})
 
     files = []
