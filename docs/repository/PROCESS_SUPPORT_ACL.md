@@ -1,5 +1,43 @@
 # ACL canonical support and the product boundary
 
+## ACL-3519 — Verified partial delivery and lossless rotation
+
+The [authenticated upgrade](STANDALONE_PROVIDER_ACL.md) preserves the 98-file
+baseline and changes only the provider revision among its inputs. All 30
+separated export hashes match. Only the archive helper changes among the
+exported scripts. The descriptor preserves every non-pin value. Tracker config,
+the guarded adapter and the separated layout remain byte-identical.
+The sole workflow edit replaces the official provider checkout ref in
+`.github/workflows/delivery-check.yml`.
+
+A read-only rotation plan on the 24 December snapshot after task registration
+reduced the projected active size from 1,048,533 to 755,471 bytes, leaving
+293,105 bytes under the existing limit. Both readers reconstructed the full
+state, including all 31 unfinished tasks and 10,304 events. The projection
+does not measure free space after a live write.
+
+A separate synthetic over-limit case compared the two exported helpers.
+3.29.1 refused the write. The new plan archived the delivered sibling and
+retained the parent in Review, its batch and a separate active claim. Both
+readers restored the original bytes. Missing or pending part receipts, an
+unrelated main PR, a receipt for a different carryover and an outstanding
+sibling delivery each kept the batch pending.
+
+Against ACL main `a55e986d5cd9bf70a42c502a9eeb9ddd3f635c98`, all 672 examined
+product, configuration, dependency, packaging, setup and runtime inputs are
+unchanged. Static traversal from the 386 Python files in that set found no
+import of the changed helper. Dynamic imports use `threading` and the smoke
+check's fixed package and module lists. The Windows PyInstaller entry point,
+hidden imports and data list exclude the changed files. The unchanged spec
+has SHA-256 `1514eb30bd5396f186dfa1d234220bb8182df8f112d9615585a4e594daa86247`.
+
+The release manifest parser and PR helper are unchanged. The delivery
+receipt writer still reaches the archive helper through delivery policy.
+Its rotation eligibility changes, while existing delivery obligations and
+the wire format remain intact. This evidence requires the ordinary canonical
+proof, independent source and combined review, frozen integration and all
+applicable checks. No application release or service change is included.
+
 ## ACL-3297 — Tracker state capacity
 
 The [provider upgrade](STANDALONE_PROVIDER_ACL.md) from 3.28.3 to 3.29.1
