@@ -298,7 +298,7 @@ def test_two_web_people_are_not_mixed(tmp_path, monkeypatch):
 
 DIRTY = ["go " + LINK, "track.example/click/abc123?sub1=secretsub", "x sub1=secretsub&fbclid=zzz999", TOKEN,
          "access_token=abcdefghijkl", "Bearer abc.def.ghi", KEY, ME, "https://u:pw@h.example:8/p", "user1:pass1@10.0.0.1:8080",
-         "10.0.0.1:8080:user1:pass1", r"C:\Users\me\My Files\1.png", "see C:/Users/me/1.png", r"\\nas\share\1.png",
+         "10.0.0.1:8080:user1:pass1", r"C:\Users\me\My Files\1.png", "see C:/Users/me/1.png", r"\\nas\share\1.png",   # linux-ok: paths as text to clean
          "/Users/me/1.png", "file:///C:/Users/me/1.png"]
 FORBIDDEN = ["secretsub", "zzz999", "abc123", TOKEN, "abcdefghijkl", "abc.def.ghi", "a" * 64, ME, "pw@", "pass1", "Users",
              "nas", "track.example/"]
@@ -317,7 +317,7 @@ def test_no_link_token_proxy_or_local_path_anywhere_in_the_record(queue, tmp_pat
     (rec,) = records(queue)
     text = json.dumps(rec, ensure_ascii=False)
     assert [w for w in FORBIDDEN if w in text] == []
-    assert str(tmp_path).split("\\")[-1] not in text and "proxy_user" not in text and '"short"' not in text
+    assert tmp_path.name not in text and "proxy_user" not in text and '"short"' not in text
     assert rec["form"]["fields"]["targeting"] == "Day trading, Swing trading"
     assert rec["form"]["fields"]["f11"] == "1.png"
     assert rec["campaign"]["id"].isdigit() and rec["ad_account_id"] == ACT
