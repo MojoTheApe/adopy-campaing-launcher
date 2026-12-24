@@ -177,7 +177,9 @@ class GitHubBackend:
             hint = f"repository {self.repo} was not found or the token cannot see it"
         else:
             hint = str(msg or f"HTTP {status}").replace(self.token, "[redacted]") if self.token else f"HTTP {status}"
-        return LibraryError(f"Could not {what} the team library: {hint}.")
+        error = LibraryError(f"Could not {what} the team library: {hint}.")
+        error.status = status
+        return error
 
     def check(self) -> None:
         """Одно чтение репозитория библиотеки: токен рабочий и может писать (ACL-2038)."""
