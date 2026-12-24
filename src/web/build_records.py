@@ -1,9 +1,11 @@
 """ACL-3532: полный состав каждой опубликованной кампании - одной записью на хаб («Best builds», часть 1).
 
-Публикация вызывает `save_published` после работы создателя: запись собирается, чистится и ложится файлом в папку
+Публикация вызывает `save_published` после работы создателя: запись собирается по списку полей
+(`build_fields.conform`) и ложится файлом в папку
 настроек человека (`build_records/`), дальше её отправляет фоновый поток. Ничто здесь не меняет итог публикации и
 не ждёт сети: ошибка уходит в лог. Файл удаляется, только когда хаб ответил 200; старый хаб (404), сеть, 5xx и
-отказ ключа - повтор позже, в том числе после перезапуска. Повтор безопасен: `build_id` зависит от созданных
+отказ ключа - повтор позже, в том числе после перезапуска. Отвергнутая хабом запись лежит в `refused/` и после
+обновления ACM пробуется ещё раз. Повтор безопасен: `build_id` зависит от созданных
 объектов, а хаб второй раз ту же запись не пишет.
 
 Человека в записи нет: хаб берёт его из ключа. В имени файла очереди - ничего личного; владелец лежит в конверте
@@ -16,13 +18,14 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from src.web import user_accounts as ua
+from src.web import build_fields, user_accounts as ua
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +37,12 @@ RETRY_MAX_S = 3600.0
 _FOLDER = "build_records"
 _REFUSED = "refused"
 #: Хаб прочёл запись и не принял её: повтор дал бы тот же ответ.
-_FINAL_STATUSES = (400, 409, 413, 422)
+_FINAL_STATUSES = (400, 409, 413)
+#: Ответ не про эту запись, а про хаб или ключ: остальные получили бы тот же.
+_STOP_STATUSES = (401, 404, 405, 429)
+#: Подряд отказов, после которых проход кончается: иначе лежащий хаб получал бы всю очередь каждый раз.
+_MAX_FAILURES = 5
+_KEY_POLL_S = 15.0
 _NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "acl-build-records")
 
 _lock = threading.Lock()
@@ -42,38 +50,8 @@ _start_lock = threading.Lock()
 _wake = threading.Event()
 _thread: threading.Thread | None = None
 _test_folder: Path | None = None
-
-
-# -- чистка -------------------------------------------------------------------
-
-# Длина кусков ограничена: чистка идёт в потоке публикации и должна быть линейной на любом тексте.
-_HIDDEN = "<hidden>"
-_SECRET_KEY_RE = re.compile(
-    r"(?:^|_)(?:access_?token|token|cookies?|password|passwd|proxy|secret|authorization|api_?key|user_?key|"
-    r"tracking_?link)(?:_|$)", re.I)
-_TOKEN_RE = re.compile(r"EAA[A-Za-z0-9]{20,}")
-_TOKEN_PARAM_RE = re.compile(r"access_token(?:=|%3D)[^&\"'\s<]*", re.I)
-_BEARER_RE = re.compile(r"\bBearer\s+\S+", re.I)
-_USER_KEY_RE = re.compile(r"[^\s@]{1,64}@[^\s@]{1,120}?\.\d{9,12}\.[0-9a-f]{64}\b", re.I)
-_URL_RE = re.compile(r"\bhttps?:/+[^\s\"'<>]*", re.I)
-_BARE_LINK_RE = re.compile(r"(?<![\w@/])((?:[a-z0-9-]{1,63}\.){1,6}[a-z]{2,24})(?::\d+)?(?:/[^\s?\"'<>]*)?\?[^\s\"'<>]+", re.I)
-_QUERY_RE = re.compile(r"[?&](?:sub[\w-]*|utm_\w+|\w*clid|click_?id|key|sig\w*|cid)=[^\s&\"'<>]*", re.I)
-_PROXY_RE = re.compile(r"[^\s:@/\"'<>]{1,64}:[^\s@/\"'<>]{1,64}@[\w.-]+(?::\d+)?")
-_IP_PROXY_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}(?::[^\s\"'<>]+)*")
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-_PATH = r"(?:file:/+|(?<![A-Za-z0-9])[A-Za-z]:[\\/](?=\S)|\\\\(?=[^\s\\]+\\)|(?<![\w.])/(?=(?:Users|home|root|var|tmp|srv|opt|mnt)/\S))"
-_WHOLE_PATH_RE = re.compile(r"\s*" + _PATH, re.I)
-_PATH_RE = re.compile(_PATH + r"[^\r\n\"'<>|]*", re.I)
-#: Последняя проверка: те же признаки, по которым запись отверг бы хаб (`PRIVATE_RES`).
-_PRIVATE_RES = tuple(re.compile(p, f) for p, f in (
-    (r"EAA[A-Za-z0-9]{20,}", 0),
-    (r"access_token(?:=|%3D)[^&\"'\s<]{8,}", re.I),
-    (r"\bhttps?://[^\s/?#\"'<>]+(?:/[^\s\"'<>]|[?#])", re.I),
-    (r"(?:^|[\s\"'(=])[A-Za-z]:[\\/][^\s]", 0),
-    (r"(?:^|[\s\"'(=])\\\\[^\s\\]+\\", 0),
-    (r"(?:^|[\s\"'(=])/(?:Users|home|root|var|tmp|srv|opt|mnt)/[^\s]", 0),
-    (r"\bfile://", re.I),
-))
+#: Сколько раз запись не принята в этом процессе: такие идут в конце и не держат новые.
+_tries: dict[str, int] = {}
 
 
 def _base_name(path: str) -> str:
@@ -85,62 +63,6 @@ def _host(url: str) -> str:
         return (urlsplit(str(url or "").strip()).hostname or "").lower()
     except ValueError:
         return ""
-
-
-def _site(match: "re.Match[str]") -> str:
-    host = _host(match.group(0))
-    return f"{match.group(0).split(':', 1)[0].lower()}://{host}" if host else ""
-
-
-def _clean_text(text: str, link_parts: tuple[str, ...]) -> str:
-    if text[:1] in "[{":                       # поле формы с JSON внутри (placements, schedule)
-        try:
-            value = json.loads(text)
-        except ValueError:
-            pass
-        else:
-            clean = _clean(value, link_parts)
-            return text if clean == value else json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
-    if _WHOLE_PATH_RE.match(text) and "\n" not in text:
-        text = _base_name(text)
-    for part in link_parts:
-        text = text.replace(part, "")
-    text = _USER_KEY_RE.sub(_HIDDEN, text)
-    text = _TOKEN_RE.sub(_HIDDEN, _TOKEN_PARAM_RE.sub(_HIDDEN, _BEARER_RE.sub(_HIDDEN, text)))
-    text = _URL_RE.sub(_site, text)
-    text = _BARE_LINK_RE.sub(r"\1", text)
-    text = _QUERY_RE.sub("", text)
-    text = _PATH_RE.sub(lambda m: _base_name(m.group(0)), text)
-    text = _IP_PROXY_RE.sub(_HIDDEN, _PROXY_RE.sub(_HIDDEN, text))
-    text = _EMAIL_RE.sub("<email>", text)
-    return _HIDDEN if any(r.search(text) for r in _PRIVATE_RES) else text
-
-
-def _clean(value: Any, link_parts: tuple[str, ...]) -> Any:
-    if isinstance(value, dict):
-        return {_clean_text(str(k), link_parts): _clean(v, link_parts) for k, v in value.items()
-                if not _SECRET_KEY_RE.search(str(k))}
-    if isinstance(value, (list, tuple)):
-        return [_clean(v, link_parts) for v in value]
-    if isinstance(value, str):
-        return _clean_text(value, link_parts)
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return _clean_text(str(value), link_parts)
-
-
-def clean(value: Any, link: str = "") -> Any:
-    """Копия без ссылок (остаётся сайт), токенов, прокси, почт и путей этого компьютера; id Meta не меняются.
-
-    `link` - ссылка кампании: её путь и параметры вырезаются отовсюду, даже отдельно от адреса.
-    """
-    parts: tuple[str, ...] = ()
-    try:
-        split = urlsplit(str(link or "").strip())
-        parts = tuple(p for p in (split.query, split.path) if len(p) > 4)
-    except ValueError:
-        pass
-    return _clean(value, parts)
 
 
 # -- запись -------------------------------------------------------------------
@@ -172,7 +94,7 @@ def _landing(account_label: str, link: str) -> dict:
 
         for row in get_landings(account_label)[:MAX_LANDINGS]:
             out["variants"].append({"variant": str(row.get("title") or ""),
-                                    "domain": str(row.get("domain") or "") or _host(str(row.get("url") or "")),
+                                    "domain": _host(str(row.get("url") or "")) or str(row.get("domain") or ""),
                                     "percent": row.get("percent")})
     except Exception:  # noqa: BLE001
         log.debug("landings of a build record were not read", exc_info=True)
@@ -282,11 +204,12 @@ def build(creator: Any, draft: Any, *, account_label: str, asset: str = "", form
         "ad_sets": ad_sets,
         "form": form or None,
     }
-    return clean(record, plan.link)
+    sites = {_host(plan.link), *(v["domain"] for v in record["landing"]["variants"])} - {""}
+    return build_fields.conform(record, frozenset(sites))
 
 
 def _bytes(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8", "replace")
 
 
 # -- форма карточки -----------------------------------------------------------
@@ -338,13 +261,26 @@ def folder() -> Path:
     return _test_folder if _test_folder is not None else ua._local(_FOLDER)
 
 
-def _owner() -> str:
-    """Чья это публикация: вошедший человек, иначе хозяин рабочего места; пусто - ещё никто не входил."""
+def _owner() -> dict:
+    """Чья это публикация. Пустой `owner` - ещё не известно; `grant` - вход Google, чей ключ хаб пока не выдал."""
     from src.web import web_child
 
     if web_child.is_web_child():
-        return web_child.web_user()
-    return ua._email_of(ua.load_key()) or ua._workspace_email(ua._read_key_record()).lower()
+        return {"owner": web_child.web_user()}
+    record = ua._read_key_record()
+    email, grant = ua._email_of(ua.load_key()), ua._google_binding()
+    if not email and grant and grant != record.get("google_binding"):
+        return {"owner": "", "grant": grant}         # вошёл уже другой человек: прежнему запись не отдаём
+    return {"owner": email or ua._email_of(str(record.get("key") or "")) or ua._workspace_email(record).lower()}
+
+
+def _may_send(envelope: dict, key: str, email: str) -> bool:
+    owner = str(envelope["owner"]).lower()
+    if owner:
+        return owner == email
+    if envelope.get("grant"):
+        return envelope["grant"] == ua._read_key_record().get("google_binding")
+    return not ua._uses_other_desktop_workspace(key)
 
 
 def _write(path: Path, envelope: dict) -> None:
@@ -369,68 +305,125 @@ def save_published(creator: Any, draft: Any, **about: Any) -> None:
             return
         if len(_bytes(record)) > MAX_BYTES:
             record["form"] = None
+        name = "".join(c for c in record["published_at"] if c.isdigit()) + f"-{record['build_id']}.json"
+        envelope = {**_owner(), "record": record}
         if len(_bytes(record)) > MAX_BYTES:
-            log.warning("Build record is over %s bytes and was not saved", MAX_BYTES)
+            _set_aside(folder() / name, envelope, 413)
             return
-        stamp = re.sub(r"\D", "", record["published_at"])
-        _write(folder() / f"{stamp}-{record['build_id']}.json", {"owner": _owner(), "record": record})
+        _write(folder() / name, envelope)
         start(new=True)
     except Exception as exc:  # noqa: BLE001 - запись не имеет права уронить публикацию
         log.warning("Build record was not saved (%s)", type(exc).__name__)
 
 
-def pending() -> list[Path]:
+def _files(where: Path) -> list[Path]:
     try:
-        return sorted(p for p in folder().glob("*.json") if p.is_file())
+        return sorted(p for p in where.glob("*.json") if p.is_file())
     except OSError:
         return []
 
 
-def _refuse(path: Path, status: int) -> None:
-    log.warning("The Hub refused a build record (HTTP %s); it is kept in %s", status, _REFUSED)
-    target = path.parent / _REFUSED / path.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(path, target)
+def pending() -> list[Path]:
+    return _files(folder())
+
+
+def _read(path: Path) -> dict | None:
+    try:
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+        return envelope if isinstance(envelope["record"], dict) and isinstance(envelope["owner"], str) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _set_aside(path: Path, envelope: dict, status: int, answer: Any = None) -> None:
+    """В `refused/`, целиком и с версией ACM: следующая версия попробует ещё раз (`requeue_refused`)."""
+    why = answer if isinstance(answer, dict) else {}
+    log.warning("The Hub did not take a build record (HTTP %s, %s, field %s); it is kept in %s", status,
+                str(why.get("error") or "")[:60], str(why.get("field") or "")[:120], _REFUSED)
+    _write(path.parent / _REFUSED / path.name, {**envelope, "refused": {"status": status, "version": _acm_version()}})
+    path.unlink(missing_ok=True)
+
+
+def requeue_refused() -> None:
+    """Отвергнутые прежней версией ACM - снова в очередь, по нынешним правилам; каждая версия пробует один раз."""
+    version = _acm_version()
+    for path in _files(folder() / _REFUSED):
+        envelope = _read(path)
+        if envelope is None or (envelope.get("refused") or {}).get("version") == version:
+            continue
+        envelope.pop("refused", None)
+        record = build_fields.conform(envelope["record"])
+        if len(_bytes(record)) > MAX_BYTES:
+            continue
+        _write(folder() / path.name, {**envelope, "record": record})
+        path.unlink(missing_ok=True)
 
 
 def send_pending(http: Callable[..., tuple] | None = None) -> bool:
-    """Один проход по очереди. True - хаб ответил на всё, что можно отправить сейчас; False - повторить позже."""
+    """Один проход по очереди. True - ждать больше нечего; False - повторить позже."""
     with _lock:
         paths = pending()
         if not paths:
             return True
         key = ua.load_key()
         email = ua._email_of(key)
-        if not email or ua._uses_other_desktop_workspace(key):
+        if not email:
             return False
-        waiting = False
-        for path in paths:
-            try:
-                envelope = json.loads(path.read_text(encoding="utf-8"))
-                owner, record = str(envelope["owner"]).lower(), envelope["record"]
-            except (OSError, ValueError, KeyError, TypeError):
-                _refuse(path, 0)
+        done, failures = True, 0
+        for path in sorted(paths, key=lambda p: _tries.get(p.name, 0)):
+            envelope = _read(path)
+            if envelope is None:
+                log.warning("A build record file is damaged; it is kept in %s", _REFUSED)
+                (path.parent / _REFUSED).mkdir(exist_ok=True)
+                os.replace(path, path.parent / _REFUSED / path.name)
                 continue
-            if owner and owner != email:
-                waiting = True                    # чужая запись ждёт входа своего человека
+            if not _may_send(envelope, key, email):
+                done = False                      # чужая запись ждёт входа своего человека
                 continue
-            if not owner:
-                _write(path, {"owner": email, "record": record})    # записано до входа: дальше только этот человек
+            if envelope["owner"] != email:
+                envelope = {"owner": email, "record": envelope["record"]}
+                _write(path, envelope)            # записано до входа: дальше только этот человек
             try:
-                status, _headers, body = (http or ua._urllib_http)(
+                status, _headers, answer = (http or ua._urllib_http)(
                     "POST", ua.hub_url() + "/v1/builds",
                     {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                     "User-Agent": "acl-dashboard"}, _bytes(record))
+                     "User-Agent": "acl-dashboard"}, _bytes(envelope["record"]))
             except OSError:
                 return False
-            newer = isinstance(body, dict) and body.get("error") == "unsupported_schema"
             if status == 200:
                 path.unlink(missing_ok=True)
-            elif status in _FINAL_STATUSES and not newer:
-                _refuse(path, status)
-            else:
-                return False                      # старый хаб (404), ключ (401), 5xx: тихо и позже
-        return not waiting
+                _tries.pop(path.name, None)
+                failures = 0
+            elif status in _FINAL_STATUSES:
+                _set_aside(path, envelope, status, answer)
+            elif status in _STOP_STATUSES:
+                return False                      # старый хаб (404) или ключ (401): тихо и позже
+            else:                                 # 5xx, 403, хаб старше записи (422): эта подождёт, остальные идут
+                done = False
+                _tries[path.name] = _tries.get(path.name, 0) + 1
+                failures += 1
+                if failures >= _MAX_FAILURES:
+                    break
+        return done
+
+
+def _key_stamp() -> int:
+    try:
+        return ua._local(ua._KEY_FILE).stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _wait(delay: float) -> bool:
+    """Пауза до повтора; True - ждать незачем: новая запись или новый ключ (человек вошёл)."""
+    stamp, until = _key_stamp(), time.monotonic() + delay
+    while (left := until - time.monotonic()) > 0:
+        if _wake.wait(min(left, _KEY_POLL_S)):
+            _wake.clear()
+            return True
+        if _key_stamp() != stamp:
+            return True
+    return False
 
 
 def _loop() -> None:
@@ -447,8 +440,7 @@ def _loop() -> None:
                 if not _wake.is_set():
                     _thread = None
                     return
-        if _wake.wait(delay):
-            _wake.clear()
+        if _wait(delay):
             delay = RETRY_FIRST_S
         else:
             delay = min(delay * 2, RETRY_MAX_S)
@@ -458,7 +450,11 @@ def start(new: bool = False) -> None:
     """Поднять отправку, если есть что отправлять; `new` - появилась запись, ждать паузу не нужно."""
     global _thread
     try:
-        if os.environ.get("PYTEST_CURRENT_TEST") or not pending():
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        if not new:
+            requeue_refused()
+        if not pending():
             return
         with _start_lock:
             if _thread is not None and _thread.is_alive():

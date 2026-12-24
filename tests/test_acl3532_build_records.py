@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 from src.fb_api import creator as cr
 from src.fb_ads_rpa import job_cancel
-from src.web import account_landings, build_records as br, user_accounts as ua
+from src.web import account_landings, build_fields as bf, build_records as br, user_accounts as ua
 from tests.test_acl1761_api_create import ACT, FakeMeta, _draft, _publisher
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +20,7 @@ ME, OTHER = "buyer.one@example.com", "buyer.two@example.com"
 KEY = ME + ".1999999999." + "a" * 64
 OTHER_KEY = OTHER + ".1999999999." + "b" * 64
 LINK = "https://track.example/click/abc123?sub1=secretsub&fbclid=zzz999"
-TOKEN = "EAA" + "b" * 40
+EXAMPLES = json.loads((ROOT / "deploy/acl-hub/test/build-examples.json").read_text("utf-8"))
 
 
 @pytest.fixture
@@ -172,7 +173,7 @@ def test_dry_run_and_a_refused_campaign_save_nothing(queue, tmp_path):
     assert records(queue) == []
 
 
-@pytest.mark.parametrize("status", [0, 401, 404, 429, 500, 503])
+@pytest.mark.parametrize("status", [0, 401, 403, 404, 429, 500, 503])
 def test_hub_down_or_old_keeps_the_record_until_it_answers(queue, tmp_path, status):
     res = _publisher(FakeMeta()).publish_draft(_draft(tmp_path, ads=1))
     assert res["publishable"] and not res["error"]
@@ -220,7 +221,7 @@ def test_a_refused_record_is_set_aside_and_does_not_block_the_next(queue, tmp_pa
     _publisher(meta).publish_draft(_draft(tmp_path, ads=1))
     assert br.send_pending(Hub(422, {"error": "unsupported_schema"})) is False     # хаб старше клиента
     assert len(records(queue)) == 1
-    assert br.send_pending(Hub(413)) is True
+    assert br.send_pending(Hub(400, {"error": "not_clean", "field": "form"})) is True
     assert records(queue) == [] and len(list((queue / "refused").glob("*.json"))) == 1
 
 
@@ -235,10 +236,65 @@ def test_oversized_record_loses_the_form_first(queue, tmp_path, monkeypatch):
     assert len(records(queue)) == 1
 
 
-@pytest.mark.parametrize("piece", ["a", "a.", "a:", "a@", "/a", "?a=", "C:/", "https:/", "EAA", "10.0.0.1:"])
+def _save(path, n, owner=ME, **fields):
+    build_id = f"00000000-0000-5000-8000-{n:012d}"
+    br._write(path / f"2026122500000{n}-{build_id}.json", {"owner": owner, "record": {"build_id": build_id, **fields}})
+
+
+@pytest.mark.parametrize("status", [403, 422, 500, 503])
+def test_a_record_the_hub_keeps_failing_on_does_not_hold_the_others(queue, status):
+    for n in range(1, 5):
+        _save(queue, n)
+    hub = Hub()
+
+    def http(method, url, headers, body):
+        if b"000000000001" in body:
+            return status, {}, {"error": "unknown_field"}
+        return hub(method, url, headers, body)
+
+    assert br.send_pending(http) is False
+    assert len(hub.rows) == 3 and len(records(queue)) == 1
+    assert br.send_pending(hub) is True and records(queue) == []
+
+
+def test_a_hub_that_fails_on_everything_is_not_sent_the_whole_queue(queue):
+    for n in range(1, 9):
+        _save(queue, n)
+    hub = Hub(503)
+    assert br.send_pending(hub) is False and hub.calls == br._MAX_FAILURES
+    assert len(records(queue)) == 8
+
+
+def test_a_refused_record_is_kept_whole_and_tried_once_by_every_next_version(queue, monkeypatch):
+    _save(queue, 1, campaign={"name": "a https://x.com/lp?a=1"}, novel="n")
+    monkeypatch.setattr(br, "_acm_version", lambda: "1.0")
+    br.send_pending(Hub(400))
+    (path,) = (queue / "refused").glob("*.json")
+    assert json.loads(path.read_text("utf-8"))["record"]["campaign"]["name"] == "a https://x.com/lp?a=1"
+    br.requeue_refused()
+    assert records(queue) == []                    # та же версия второй раз не пробует
+    monkeypatch.setattr(br, "_acm_version", lambda: "1.1")
+    br.requeue_refused()
+    (rec,) = records(queue)                        # по правилам новой версии
+    assert rec["campaign"]["name"] == "a https://x.com" and rec["altered_fields"] == ["campaign.name"]
+    assert rec["omitted_fields"] == ["novel"]
+    br.send_pending(Hub(400))
+    br.requeue_refused()
+    assert records(queue) == [] and len(list((queue / "refused").glob("*.json"))) == 1
+
+
+def test_a_damaged_file_does_not_hold_the_others(queue):
+    _save(queue, 1)
+    (queue / "0.json").write_text("{", encoding="utf-8")
+    hub = Hub()
+    assert br.send_pending(hub) is True and len(hub.rows) == 1 and (queue / "refused" / "0.json").exists()
+
+
+@pytest.mark.parametrize("piece", ["a", "a.", "a:", "a@", "/a", "?a=", "C:/", "https:/", "a.b/", "a.b/?", "%25", "//a", "=?", "я.",
+                                   "https://a@", "www.a.com:1/ ", "a.example/x "])
 def test_cleaning_a_long_text_does_not_hold_the_publish_thread(piece):
     began = time.monotonic()
-    br.clean((piece * 200_000)[:200_000], LINK)
+    bf.conform({"campaign": {"name": (piece * 200_000)[:200_000]}, "ad_sets": [{"ads": [{"file": piece * 50_000}]}]})
     assert time.monotonic() - began < 5
 
 
@@ -294,55 +350,157 @@ def test_two_web_people_are_not_mixed(tmp_path, monkeypatch):
         assert [(who, r["app"]) for who, r in hub.rows.values()] == [(email, "web")]
 
 
-# -- личное -------------------------------------------------------------------
+def test_a_record_goes_with_its_own_persons_key_on_a_pc_of_somebody_else(queue, monkeypatch):
+    """Рабочее место хозяина, а вошёл и публиковал другой: своё уходит его ключом, чужое и ничьё - нет."""
+    monkeypatch.setattr(ua, "load_key", lambda: OTHER_KEY)
+    monkeypatch.setattr(ua, "_read_key_record", lambda: {"key": OTHER_KEY, "workspace_email": ME})
+    assert br._owner() == {"owner": OTHER}
+    for n, owner in enumerate((OTHER, ME, ""), 1):
+        _save(queue, n, owner=owner)
+    hub = Hub()
+    assert br.send_pending(hub) is False
+    assert [(who, rec["build_id"][-1]) for who, rec in hub.rows.values()] == [(OTHER, "1")]
+    assert len(records(queue)) == 2
 
-DIRTY = ["go " + LINK, "track.example/click/abc123?sub1=secretsub", "x sub1=secretsub&fbclid=zzz999", TOKEN,
-         "access_token=abcdefghijkl", "Bearer abc.def.ghi", KEY, ME, "https://u:pw@h.example:8/p", "user1:pass1@10.0.0.1:8080",
-         "10.0.0.1:8080:user1:pass1", r"C:\Users\me\My Files\1.png", "see C:/Users/me/1.png", r"\\nas\share\1.png",   # linux-ok: paths as text to clean
-         "/Users/me/1.png", "file:///C:/Users/me/1.png"]
-FORBIDDEN = ["secretsub", "zzz999", "abc123", TOKEN, "abcdefghijkl", "abc.def.ghi", "a" * 64, ME, "pw@", "pass1", "Users",
-             "nas", "track.example/"]
+
+def test_a_publish_between_google_sign_in_and_the_key_waits_for_that_sign_in(queue, monkeypatch):
+    """Google уже другого человека, а ключа ещё нет: запись не достаётся ни прежнему, ни следующему."""
+    state = {"key": "", "record": {"key": KEY, "google_binding": "first"}}
+    monkeypatch.setattr(ua, "load_key", lambda: state["key"])
+    monkeypatch.setattr(ua, "_read_key_record", lambda: state["record"])
+    monkeypatch.setattr(ua, "_google_binding", lambda: "second")
+    br._write(queue / "1.json", {**br._owner(), "record": {"build_id": "1"}})
+    hub = Hub()
+    state["key"] = KEY
+    assert br.send_pending(hub) is False and hub.calls == 0
+    state.update(key=OTHER_KEY, record={"key": OTHER_KEY, "google_binding": "second", "workspace_email": ME})
+    assert br.send_pending(hub) is True and [who for who, _ in hub.rows.values()] == [OTHER]
 
 
-def test_no_link_token_proxy_or_local_path_anywhere_in_the_record(queue, tmp_path):
-    draft = _draft(tmp_path, ads=1)
-    draft.link = LINK
-    draft.ad_sets[0].ads[0].ad_body = "Body " + " ".join(DIRTY[:3])
+def test_the_sender_wakes_up_when_somebody_signs_in(tmp_path, monkeypatch):
+    key_file = tmp_path / "key.json"
+    monkeypatch.setattr(ua, "_local", lambda _n: key_file)
+    monkeypatch.setattr(br, "_KEY_POLL_S", 0.01)
+    assert br._wait(0.05) is False
+    threading.Timer(0.1, lambda: key_file.write_text("{}", encoding="utf-8")).start()
+    began = time.monotonic()
+    assert br._wait(30) is True and time.monotonic() - began < 10
+
+
+# -- состав записи ------------------------------------------------------------
+
+@pytest.mark.parametrize("case", EXAMPLES["links"], ids=lambda c: ascii(c["in"])[:40])
+def test_a_link_loses_its_path_and_the_field_is_named(case):
+    out = bf.conform({"ad_sets": [{"ads": [{"headlines": ["ok", case["in"]]}]}]})
+    assert out["ad_sets"][0]["ads"][0]["headlines"] == ["ok", case["out"]]
+    assert out["altered_fields"] == ["ad_sets[0].ads[0].headlines[1]"]
+    assert bf.cut_links(case["out"]) == case["out"]
+
+
+@pytest.mark.parametrize("text", EXAMPLES["same"], ids=lambda t: ascii(t)[:40])
+def test_any_other_text_is_kept_exactly_and_not_marked(text):
+    out = bf.conform({"campaign": {"name": text}, "form": {"fields": {"ad_0_tbody1": text}}}, frozenset({"land.example"}))
+    assert (out["campaign"]["name"], out["form"]["fields"]["ad_0_tbody1"]) == (text, text)
+    assert out["altered_fields"] == [] == out["omitted_fields"]
+
+
+def test_the_campaigns_own_site_is_a_link_whatever_its_ending():
+    assert bf.cut_links("go land.gold/lp", frozenset({"land.gold"})) == "go land.gold"
+    assert bf.cut_links("go land.gold/lp") == "go land.gold/lp"
+
+
+def test_file_paths_become_names_and_landings_become_sites():
+    for case in EXAMPLES["files"]:
+        assert bf.clean_file(case["in"]) == case["out"]
+    for case in EXAMPLES["domains"]:
+        assert bf.clean_domain(case["in"]) == case["out"]
+
+
+def test_card_fields_outside_the_list_are_left_out_and_named():
+    known, unknown = EXAMPLES["form_fields"]["known"], EXAMPLES["form_fields"]["unknown"]
+    out = bf.conform({"form": {"fields": dict.fromkeys(known + unknown, "v")}, "proxy": "10.0.0.1:80", "campaign": {"token": "t"}})
+    assert out["form"]["fields"] == dict.fromkeys(known, "v")
+    assert sorted(out["omitted_fields"]) == sorted(["proxy", "campaign.token", *(f"form.fields.{f}" for f in unknown)])
+    assert "proxy" not in out and out["campaign"] == {}
+
+
+def test_every_field_the_builder_posts_is_in_the_list():
+    """Поле карточки, забытое в списке, молча обеднило бы запись."""
+    import re
+
+    html = (ROOT / "src/web/templates/report.html").read_text("utf-8")
+    posted = {re.sub(r"' \+ \w+ \+ '", "0", n) for n in re.findall(r"""name="camp_' \+ \w+ \+ '_([^"]+)\"""", html)}
+    posted = {n for n in posted if re.fullmatch(r"[a-z]\w+", n)}
+    assert len(posted) > 8
+    skipped = {n for n in posted if not re.fullmatch(bf.FIELDS["form"]["fields"]["$keys"], n)}
+    assert skipped <= {"builder_id", "builder_card", "tracking_link"}, skipped
+
+
+def test_a_published_record_holds_nothing_private_and_nothing_is_changed_silently(queue, tmp_path):
+    draft = _two_sets(tmp_path)
+    draft.ad_sets[0].ads[0].ad_body = "Write to help@broker.com or " + LINK
     pub = _publisher(FakeMeta())
-    pub.builder_forms = {"MX Leads 1": {
-        "fields": {**{f"f{i}": v for i, v in enumerate(DIRTY)}, "placements": json.dumps({"deep": [{"x": DIRTY}]}),
-                   "proxy_user": "bob", "access_token": "short", "targeting": "Day trading, Swing trading"},
-        "shown": {"a": DIRTY[0]}, "hints": DIRTY}}
-    pub.publish_draft(draft)
+    pub.builder_forms = {"MX Leads 1": {"fields": {"proxy_user": "bob", "targeting": "Day trading, Swing trading",
+                                                   "ad_0_creative_file": "/home/me/pictures/1.png"}, "hints": ["see " + LINK]}}
+    assert pub.publish_draft(draft)["publishable"]
     (rec,) = records(queue)
     text = json.dumps(rec, ensure_ascii=False)
-    assert [w for w in FORBIDDEN if w in text] == []
-    assert tmp_path.name not in text and "proxy_user" not in text and '"short"' not in text
-    assert rec["form"]["fields"]["targeting"] == "Day trading, Swing trading"
-    assert rec["form"]["fields"]["f11"] == "1.png"
-    assert rec["campaign"]["id"].isdigit() and rec["ad_account_id"] == ACT
+    assert [w for w in ("secretsub", "zzz999", "abc123", "bob", "pictures", tmp_path.name, "/lp/9") if w in text] == []
+    assert rec["ad_sets"][0]["ads"][0]["primary_texts"] == ["Write to help@broker.com or https://track.example"]
+    assert rec["form"]["fields"] == {"targeting": "Day trading, Swing trading", "ad_0_creative_file": "1.png"}
+    assert set(rec["altered_fields"]) == {"ad_sets[0].ads[0].primary_texts[0]", "form.fields.ad_0_creative_file", "form.hints[0]"}
+    assert rec["omitted_fields"] == ["form.fields.proxy_user"]     # всё, что собрала публикация, в списке есть
 
 
-@pytest.mark.parametrize("text", ["Gain 5/10, 24/7 a/b?", "₹500 & more: 100%", "drive:0f3a/1000 1.mp4", "folder/1000.v2.png",
-                                  "120212345678901234", "Ratio 3:1 = win", '{"mode":"manual"}', "[AND] Forex | Gold"])
-def test_ordinary_text_is_left_alone(text):
-    assert br.clean(text, LINK) == text
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_the_hub_accepts_what_the_client_cleaned(queue, tmp_path):
-    """Обе стороны вместе: настоящий обработчик хаба на записи этой программы."""
-    draft = _two_sets(tmp_path)
-    draft.ad_sets[0].ads[0].ad_body = " ".join(DIRTY)
+def test_a_broken_character_does_not_lose_the_record(queue, tmp_path):
     pub = _publisher(FakeMeta())
-    pub.builder_forms = {"MX Leads 1": {"fields": {f"f{i}": v for i, v in enumerate(DIRTY)}}}
+    pub.builder_forms = {"MX Leads 1": {"fields": {"ad_0_tbody1": "Win \ud83d now"}}}
+    pub.publish_draft(_draft(tmp_path, ads=1))
+    (rec,) = records(queue)
+    assert rec["form"]["fields"]["ad_0_tbody1"] == "Win \ufffd now"
+    assert rec["altered_fields"] == ["form.fields.ad_0_tbody1"]
+
+
+# -- клиент и хаб вместе ------------------------------------------------------
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+def _node(tmp_path, code):
+    script = tmp_path / "check.mjs"
+    script.write_text(code, encoding="utf-8")
+    out = subprocess.run(["node", str(script)], capture_output=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@needs_node
+def test_the_hub_has_the_same_rules(tmp_path):
+    hub = _node(tmp_path, f"""
+import {{ PATTERNS, FIELDS }} from "{(ROOT / "deploy/acl-hub/src/build_fields.js").as_uri()}";
+console.log(JSON.stringify({{ PATTERNS, FIELDS }}));
+""")
+    assert hub["PATTERNS"] == {name: getattr(bf, name) for name in hub["PATTERNS"]}
+    assert {"LINK", "SITE", "TAIL", "ZONES"} <= set(hub["PATTERNS"])
+    assert hub["FIELDS"] == bf.FIELDS
+
+
+@needs_node
+def test_the_real_hub_stores_what_the_client_sends_letter_for_letter(queue, tmp_path):
+    """Обе стороны вместе: настоящий обработчик хаба на записях этой программы."""
+    texts = ["¿Quieres operar con oro? ¡Únete ya! 50/50 – año: 10@noche", "تداول الذهب 24/7، ابدأ الآن! ذهب/فضة", "今すぐ始めよう！金/銀のシグナル。無料：100%",
+             "Торгуй золотом/серебром: 10@ночь, пиши help@broker.com", "Win 😀👨‍👩‍👧\nSilver/gold signals"]
+    dirty = [c["in"] for c in EXAMPLES["links"]]
+    draft = _two_sets(tmp_path)
+    draft.ad_sets[0].ads[0].ad_body = " ".join(dirty)
+    pub = _publisher(FakeMeta())
+    pub.builder_forms = {"MX Leads 1": {"fields": {f"ad_{i}_tbody1": v for i, v in enumerate(texts + dirty)}, "hints": texts}}
     pub.publish_draft(draft)
     (rec,) = records(queue)
     body = tmp_path / "record.json"
-    body.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    body.write_bytes(br._bytes(rec))
     hub = (ROOT / "deploy" / "acl-hub").as_uri()
-    script = tmp_path / "check.mjs"
-    script.write_text(f"""
+    status, answer, back = _node(tmp_path, f"""
 import {{ readFileSync }} from "node:fs";
 import {{ FakeD1 }} from "{hub}/test/fake-d1.js";
 import {{ makeUserKey }} from "{hub}/src/users.js";
@@ -350,12 +508,17 @@ import worker from "{hub}/src/index.js";
 const env = {{ DB: new FakeD1().applyMigrations(new URL("{hub}/migrations/")), USER_KEY_SECRET: "s".repeat(32) }};
 await env.DB.prepare("INSERT INTO users (email, role, created_at) VALUES ('{ME}', 'buyer', 'x')").run();
 const {{ key }} = await makeUserKey(env, "{ME}", Math.floor(Date.now() / 1000));
-const res = await worker.fetch(new Request("https://hub/v1/builds", {{ method: "POST",
-  headers: {{ Authorization: `Bearer ${{key}}` }}, body: readFileSync({json.dumps(str(body))}) }}), env);
-console.log(res.status, await res.text());
-""", encoding="utf-8")
-    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60)
-    assert out.stdout.strip() == '200 {"ok":true,"stored":true}', out.stdout + out.stderr
+const headers = {{ Authorization: `Bearer ${{key}}` }};
+const sent = await worker.fetch(new Request("https://hub/v1/builds", {{ method: "POST", headers,
+  body: readFileSync({json.dumps(str(body))}) }}), env);
+const answer = await sent.json();
+const got = await worker.fetch(new Request("https://hub/v1/builds/{rec['build_id']}", {{ headers }}), env);
+console.log(JSON.stringify([sent.status, answer, await got.json()]));
+""")
+    assert (status, answer) == (200, {"ok": True, "stored": True})
+    assert back["build"] == rec
+    assert back["build"]["form"]["hints"] == texts
+    assert [back["build"]["form"]["fields"][f"ad_{i}_tbody1"] for i in range(len(texts))] == texts
 
 
 # -- карточка билдера ---------------------------------------------------------

@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_drawer_review_browser import browser, ui, add  # noqa: E402,F401
 
-from src.web import build_records as br  # noqa: E402
+from src.web import build_fields as bf, build_records as br  # noqa: E402
 
 FILL = """() => {
   window.ACL_FB_BACKEND = 'api';
@@ -34,7 +34,9 @@ def test_saved_card_refills_an_empty_one(ui):  # noqa: F811
     page.evaluate(FILL)
     before = page.evaluate("() => cbKeep.readSlot(document.querySelectorAll('.cb-slot')[0])")
     posted = dict(page.evaluate(POST))
-    card = br.clean(br.forms_from_post(posted, {"C": 0})["C"])
+    record = bf.conform({"form": br.forms_from_post(posted, {"C": 0})["C"]})
+    assert record["omitted_fields"] == [] == record["altered_fields"]     # всё, что шлёт карточка, в списке полей
+    card = record["form"]
     after = page.evaluate("""(card) => { const slot = document.querySelectorAll('.cb-slot')[1];
       cbKeep.writeSlot(slot, card); return cbKeep.readSlot(slot); }""", card)
     assert before["fields"]["ad_0_tbody1"] == "Typed body" and before["fields"]["adset_count"] == "2"

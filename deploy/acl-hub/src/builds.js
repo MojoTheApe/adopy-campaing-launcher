@@ -7,6 +7,7 @@
 // Запись не меняется после вставки. Дописанная позже частичная кампания — новая запись; список показывает последнюю.
 import { json } from "./respond.js";
 import { userFromRequest } from "./users.js";
+import { problem } from "./build_fields.js";
 
 export const SCHEMA_VERSION = 1;
 export const MAX_BYTES = 1_000_000;      // UTF-8; у клиента (src/web/build_records.py) тот же предел. Строка D1 — до 2 МБ.
@@ -14,32 +15,13 @@ export const MAX_PAGE = 100;
 const DEFAULT_PAGE = 50;
 const TEXT_MAX = 200;
 const NAME_MAX = 500;                    // имя кампании Meta — до 400 знаков
-const DEPTH_MAX = 24;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PERSON_KEYS = ["person", "buyer", "user", "user_email", "email"];
-// Клиент всё это уже вырезал; здесь второй замок, чтобы ошибка клиента не осела в базе, которую читают все.
-const PRIVATE_RES = [
-  /EAA[A-Za-z0-9]{20,}/,
-  /access_token(?:=|%3D)[^&"'\s<]{8,}/i,
-  /\bhttps?:\/\/[^\s/?#"'<>]+(?:\/[^\s"'<>]|[?#])/i,
-  /(?:^|[\s"'(=])[A-Za-z]:[\\/][^\s]/,
-  /(?:^|[\s"'(=])\\\\[^\s\\]+\\/,
-  /(?:^|[\s"'(=])\/(?:Users|home|root|var|tmp|srv|opt|mnt)\/[^\s]/,
-  /\bfile:\/\//i,
-];
 const NO_STORE = { "cache-control": "no-store" };
 const reply = (obj, status = 200) => json(obj, status, NO_STORE);
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = TEXT_MAX) => (typeof v === "string" && v.length <= max ? v.trim() : null);
-
-function hasPrivate(value, depth = 0) {
-  if (depth > DEPTH_MAX) return true;
-  if (typeof value === "string") return PRIVATE_RES.some((re) => re.test(value));
-  if (Array.isArray(value)) return value.some((v) => hasPrivate(v, depth + 1));
-  if (isObject(value)) return Object.entries(value).some(([k, v]) => hasPrivate(k, depth + 1) || hasPrivate(v, depth + 1));
-  return false;
-}
 
 function realDay(v) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
@@ -74,7 +56,9 @@ async function write(request, env, user) {
   for (const k of PERSON_KEYS) delete body[k];
   const c = columns(body);
   if (!c) return reply({ error: "bad body" }, 400);
-  if (hasPrivate(body)) return reply({ error: "private data" }, 400);
+  // Поле не из списка - клиент новее хаба (422, клиент повторит); ссылка или путь файла - ошибка клиента (400).
+  const bad = problem(body);
+  if (bad) return reply(bad, bad.error === "unknown_field" ? 422 : 400);
   const now = Date.now();
   const res = await env.DB.prepare(
     "INSERT INTO build_records (build_id, user_email, campaign_id, campaign_name, base_name, account_name, ad_account_id, country, "

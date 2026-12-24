@@ -1,0 +1,183 @@
+{
+ "links": [
+  {
+   "in": "https://x.com/lp?a=1",
+   "out": "https://x.com"
+  },
+  {
+   "in": "go https://track.example/click/abc?sub1=s&fbclid=z now",
+   "out": "go https://track.example now"
+  },
+  {
+   "in": "linkhttps://x.com/lp?tok=1",
+   "out": "linkhttps://x.com"
+  },
+  {
+   "in": "go_https://x.com/a.",
+   "out": "go_https://x.com."
+  },
+  {
+   "in": "https%3A%2F%2Fx.com%2Flp%3Fsub1%3D1 z",
+   "out": "https%3A%2F%2Fx.com z"
+  },
+  {
+   "in": "https%253A%252F%252Fx.com%252Flp%253Fa%253D1",
+   "out": "https%253A%252F%252Fx.com"
+  },
+  {
+   "in": "詳細はhttps://x.com/lpをご覧ください。50/50",
+   "out": "詳細はhttps://x.comをご覧ください。50/50"
+  },
+  {
+   "in": "Привет:https://x.com/путь?q=1 да",
+   "out": "Привет:https://x.com да"
+  },
+  {
+   "in": "詳細t.example/lp?x=1",
+   "out": "詳細t.example"
+  },
+  {
+   "in": "(see HTTPS://X.com/a).",
+   "out": "(see HTTPS://X.com)."
+  },
+  {
+   "in": "https://u:p@x.com/",
+   "out": "https://x.com/"
+  },
+  {
+   "in": "https://x.com?a=1",
+   "out": "https://x.com"
+  },
+  {
+   "in": "https://x.com#top",
+   "out": "https://x.com"
+  },
+  {
+   "in": "https:\\/\\/x.com\\/lp",
+   "out": "https:\\/\\/x.com"
+  },
+  {
+   "in": "track.example/click/abc?sub1=1",
+   "out": "track.example"
+  },
+  {
+   "in": "track.example%2Fclick%3Fsub1%3D1",
+   "out": "track.example"
+  },
+  {
+   "in": "www.site.example/lp",
+   "out": "www.site.example"
+  },
+  {
+   "in": "Shop.com/deal!",
+   "out": "Shop.com!"
+  },
+  {
+   "in": "//cdn.example.com/x",
+   "out": "//cdn.example.com"
+  },
+  {
+   "in": "ftp://h.example/f",
+   "out": "ftp://h.example"
+  },
+  {
+   "in": "زوروا https://x.com/عرض?q=1، الآن",
+   "out": "زوروا https://x.com، الآن"
+  },
+  {
+   "in": "a https://x.com/1 b http://y.net/2?z c",
+   "out": "a https://x.com b http://y.net c"
+  }
+ ],
+ "same": [
+  "Silver/gold signals",
+  "Price:10@night",
+  "Bearer of news",
+  "gold.Really?Yes",
+  "Gain 5/10, 24/7 a/b?",
+  "₹500 & more: 100%",
+  "Ratio 3:1 = win",
+  "Write to help@broker.com",
+  "¿Quieres operar? ¡Únete ya! 50/50 – año",
+  "تداول الذهب 24/7، ابدأ الآن!",
+  "今すぐ始めよう！金/銀のシグナル",
+  "Торгуй золотом/серебром: 10@ночь",
+  "https://x.com",
+  "https://x.com/",
+  "https://x.com.",
+  "Visit https://x.com?",
+  "Win 😀👨‍👩‍👧 now\nline 2\ttab",
+  "drive:0f3a/1000 1.mp4",
+  "folder/1000.v2.png",
+  "[AND] Forex | Gold",
+  "{\"mode\":\"manual\"}",
+  "120212345678901234",
+  "e.g./or",
+  "  spaces  kept  "
+ ],
+ "files": [
+  {
+   "in": "C:\\Users\\me\\My Files\\1.png",
+   "out": "1.png"
+  },
+  {
+   "in": "/Users/me/1.png",
+   "out": "1.png"
+  },
+  {
+   "in": "\\\\nas\\share\\1.png",
+   "out": "1.png"
+  },
+  {
+   "in": "file:///C:/Users/me/1.png",
+   "out": "1.png"
+  },
+  {
+   "in": "C%3A%5CUsers%5Cme%5C1.png",
+   "out": "1.png"
+  },
+  {
+   "in": "folder/1000 1.png",
+   "out": "folder/1000 1.png"
+  },
+  {
+   "in": "drive:0f3a/1.png",
+   "out": "drive:0f3a/1.png"
+  }
+ ],
+ "domains": [
+  {
+   "in": "https://land.example/lp/9?x=1",
+   "out": "land.example"
+  },
+  {
+   "in": "land.example/lp",
+   "out": "land.example"
+  },
+  {
+   "in": "land.example",
+   "out": "land.example"
+  }
+ ],
+ "form_fields": {
+  "known": [
+   "name",
+   "asset",
+   "schedule_on",
+   "adset_1_targeting",
+   "ad_0_tbody1",
+   "ad_12_creative_file",
+   "ad_0_form_template",
+   "placements"
+  ],
+  "unknown": [
+   "proxy_user",
+   "access_token",
+   "tracking_link",
+   "ad_0_cookie",
+   "token",
+   "adset_1_password",
+   "builder_id"
+  ]
+ }
+}

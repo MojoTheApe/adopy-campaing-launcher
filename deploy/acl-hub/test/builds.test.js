@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { FakeD1 } from "./fake-d1.js";
 import { makeUserKey } from "../src/users.js";
 import { MAX_BYTES, MAX_PAGE } from "../src/builds.js";
+import { cutLinks } from "../src/build_fields.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
@@ -141,16 +142,46 @@ test("malformed bodies are 400, a newer schema is told apart, an oversized one i
   assert.equal(await count(env), 0);
 });
 
-test("a record with a full link, a token or a local path is refused", async () => {
+const EXAMPLES = JSON.parse(readFileSync(new URL("./build-examples.json", import.meta.url), "utf8"));
+const withText = (headline) => build(1, { ad_sets: [{ id: "21", ads: [{ id: "31", headlines: [headline] }] }] });
+
+test("shared examples: a link with a path is refused with the field's name, its cleaned form and ordinary text pass", async () => {
   const env = await makeEnv();
   const key = await keyFor(env, A);
-  for (const value of ["https://t.example/click?sub=1", "https://t.example/lp", `EAA${"b".repeat(40)}`, "access_token=abcdefghijk",
-    "C:\\creatives\\1.png", "\\\\server\\share\\1.png", "/Users/me/1.png"]) {
-    const res = await post(env, key, build(1, { form: { nested: [{ v: value }] } }));
-    assert.equal(res.status, 400, value);
-    assert.ok(!(await res.text()).includes(value));
+  for (const e of EXAMPLES.links) {
+    assert.equal(cutLinks(e.in), e.out);
+    const res = await post(env, key, withText(e.in));
+    assert.equal(res.status, 400, e.in);
+    assert.deepEqual(await res.json(), { error: "not_clean", field: "ad_sets[0].ads[0].headlines[0]" });
+    assert.equal((await post(env, key, withText(e.out))).status, 200, e.out);
   }
-  assert.equal((await post(env, key, build(1, { form: { t: "Gain 5/10: a/b, 24/7 https://t.example" } }))).status, 200);
+  for (const [n, t] of EXAMPLES.same.entries()) {
+    const id = `00000000-0000-5000-8000-0000000001${String(n).padStart(2, "0")}`;
+    assert.equal((await post(env, key, { ...withText(t), build_id: id })).status, 200, t);
+    assert.equal((await (await get(env, key, `/${id}`)).json()).build.ad_sets[0].ads[0].headlines[0], t);
+  }
+});
+
+test("shared examples: file names, sites and Builder card fields", async () => {
+  const env = await makeEnv();
+  const key = await keyFor(env, A);
+  const file = (v) => build(1, { ad_sets: [{ id: "21", ads: [{ id: "31", file: v }] }] });
+  const site = (v) => build(1, { landing: { domain: v, variants: [] } });
+  for (const [make, list] of [[file, EXAMPLES.files], [site, EXAMPLES.domains]]) {
+    for (const e of list) {
+      assert.equal((await post(env, key, make(e.in))).status, e.in === e.out ? 200 : 400, e.in);
+      assert.equal((await post(env, key, make(e.out))).status, 200, e.out);
+    }
+  }
+  for (const f of EXAMPLES.form_fields.known) {
+    assert.equal((await post(env, key, build(1, { form: { fields: { [f]: "v" } } }))).status, 200, f);
+  }
+  for (const f of EXAMPLES.form_fields.unknown) {
+    const res = await post(env, key, build(1, { form: { fields: { [f]: "v" } } }));
+    assert.equal(res.status, 422, f);
+    assert.deepEqual(await res.json(), { error: "unknown_field", field: `form.fields.${f}` });
+  }
+  assert.equal((await post(env, key, build(1, { constructor: "x" }))).status, 422);
 });
 
 test("a publish time ahead of the Hub's clock is stored as the time of receipt", async () => {
