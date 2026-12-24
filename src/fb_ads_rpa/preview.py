@@ -80,7 +80,7 @@ def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = Fa
                 row[f"{prefix} — Body 2"] = ad.ad_body2[:80] + ("…" if len(ad.ad_body2) > 80 else "")
             raw = {
                 "creative_type": ad.creative_type,
-                "creative_rel_path": (ad.creative_filename if (ad.creative_filename or "").startswith("drive:")
+                "creative_rel_path": (ad.creative_filename if (ad.creative_filename or "").startswith(("drive:", "shared:"))
                                       else _creative_rel_path(ad.creative_path)),
                 "ad_title": ad.ad_title or "",
                 "ad_body": ad.ad_body or "",

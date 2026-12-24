@@ -1,0 +1,172 @@
+"""ACL-3517: creatives from several folders, one of them Google Drive's shortcut targets. Local files only."""
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from src.campaign_bridge.validation import _creative_file_on_disk
+from src.meta_campaign_agent import creative_finder as cf, creative_folders as folders
+from src.web import app as web
+
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+def put(path: Path, mark: bytes = b""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(MP4 + mark)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def disk(tmp_path, monkeypatch):
+    cf.reset_creative_index()
+    main = tmp_path / "Creatives"
+    put(main / "one.mp4", b"main")
+    put(main / "AR" / "two.mp4")
+    shared = tmp_path / "Drive" / folders.SHORTCUTS
+    put(shared / "id1" / "Latam" / "CL" / "one.mp4", b"latam")
+    put(shared / "id1" / "Latam" / "only_shared.mp4")
+    put(shared / "id2" / "Arabs" / "both.mp4")
+    put(tmp_path / "Plain" / "both.mp4")
+    monkeypatch.setenv("FB_CREATIVES_ROOT", str(main))
+    monkeypatch.setenv(folders.EXTRA_ENV, f'{shared};"{tmp_path / "Plain"}"')
+    yield tmp_path
+    cf.reset_creative_index()
+
+
+def find(name, fresh=True):
+    return cf.find_creative_file(web.get_creatives_root(), name, fresh=fresh)
+
+
+def answer():
+    return json.loads(web.api_creatives.__wrapped__().body)
+
+
+def rows():
+    return {f["rel_path"]: f for f in answer()["files"]}
+
+
+def ref(rel):
+    return rows()[rel]["selection"]
+
+
+def test_all_folders_are_listed_under_their_names():
+    assert set(rows()) == {"one.mp4", "AR/two.mp4", "Latam/CL/one.mp4", "Latam/only_shared.mp4", "Arabs/both.mp4", "Plain/both.mp4"}
+    row = rows()["Latam/CL/one.mp4"]
+    assert row["folder"] == "Latam/CL" and row["size_bytes"] == len(MP4) + 5 and row["type"] == "Video"
+    assert "selection" not in rows()["one.mp4"], "the main folder works as before"
+
+
+def test_the_reference_is_the_file_that_is_previewed_and_published():
+    for rel, row in rows().items():
+        if "selection" in row:
+            path = find(row["selection"])
+            assert path.name == row["filename"] and path.parent.name == row["folder"].rsplit("/", 1)[-1]
+            assert web._resolve_creative_for_serving(row["selection"])[0] == path
+            assert _creative_file_on_disk(row["selection"], web.get_creatives_root())
+    assert find(ref("Latam/CL/one.mp4")).read_bytes().endswith(b"latam")
+    assert find("one.mp4").read_bytes().endswith(b"main")
+
+
+def test_a_name_is_never_looked_up_in_the_further_folders(disk):
+    for name in ("only_shared.mp4", "both.mp4", "Latam/CL/one.mp4", "Latam/only_shared.mp4"):
+        with pytest.raises(cf.CreativeNotFoundError):
+            find(name)
+    (disk / "Creatives" / "one.mp4").unlink()
+    with pytest.raises(cf.CreativeNotFoundError):
+        find("one.mp4")
+
+
+def test_a_saved_reference_never_moves_to_another_file(disk):
+    saved, twin = ref("Latam/CL/one.mp4"), disk / "Drive" / folders.SHORTCUTS / "id0" / "Latam" / "CL" / "one.mp4"
+    put(twin, b"other")
+    put(disk / "Creatives" / "Latam" / "CL" / "one.mp4", b"other")
+    names = {r["folder"] for r in rows().values() if r.get("selection", "").endswith("/CL/one.mp4")}
+    assert names == {"Latam/CL", "Latam (2)/CL"}, "both are listed and told apart"
+    assert find(saved).read_bytes().endswith(b"latam")
+    shutil.rmtree(disk / "Drive" / folders.SHORTCUTS / "id1")
+    with pytest.raises(cf.CreativeNotFoundError):
+        find(saved)
+
+
+def test_a_renamed_shared_folder_keeps_its_references(disk):
+    saved = ref("Latam/CL/one.mp4")
+    holder = disk / "Drive" / folders.SHORTCUTS / "id1"
+    (holder / "Latam").rename(holder / "Latam 2027")
+    assert find(saved).read_bytes().endswith(b"latam")
+
+
+def test_only_the_exact_file_of_the_folder(disk):
+    put(disk / "Secret.mp4")
+    head = ref("Plain/both.mp4").rsplit("/", 1)[0]
+    for inside in ("none.mp4", "../Secret.mp4", "x/../both.mp4", "./both.mp4", "/both.mp4", "", "both.mp4:x", "C:/x.mp4", "a\\..\\both.mp4", "a\0b"):
+        with pytest.raises(cf.CreativeNotFoundError):
+            find(f"{head}/{inside}")
+    with pytest.raises(cf.CreativeNotFoundError):
+        find("shared:000000000000/both.mp4")
+
+
+def test_a_new_shared_folder_needs_no_restart(disk):
+    put(disk / "Drive" / folders.SHORTCUTS / "id3" / "New" / "n.mp4")
+    assert find(ref("New/n.mp4")).is_file()
+
+
+def test_folders_that_cannot_be_used_are_named_and_hide_nothing(disk, monkeypatch):
+    monkeypatch.setenv(folders.EXTRA_ENV, f"{disk / 'Gone'};{disk / 'Plain'};{disk / 'Plain'};{disk / 'Creatives' / 'AR'};{disk}")
+    assert answer()["unavailable"] == ["Folder not available: Gone", "Folder is inside another creatives folder: AR",
+                                       f"Folder is inside another creatives folder: {disk.name}"]
+    assert set(rows()) == {"one.mp4", "AR/two.mp4", "Plain/both.mp4"}
+
+
+def test_without_a_main_folder_the_shared_ones_work(disk, monkeypatch):
+    monkeypatch.setenv("FB_CREATIVES_ROOT", str(disk / "nowhere"))
+    assert find(ref("Latam/CL/one.mp4")).is_file()
+
+
+def test_the_story_pair_of_a_shared_folder(disk):
+    for name in ("2403_post.mp4", "2403_story.mp4"):
+        put(disk / "Plain" / "S" / name)
+    assert rows()["Plain/S/2403_post.mp4"]["vertical_partner"] == ref("Plain/S/2403_story.mp4")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows folder links")
+def test_a_link_out_of_the_folders_is_not_offered_and_refused(disk):
+    put(disk / "Secret" / "s.mp4")
+    head = ref("Plain/both.mp4").rsplit("/", 1)[0]
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(disk / "Plain" / "Link"), str(disk / "Secret")], check=True, capture_output=True)
+    assert not any("s.mp4" in p for p in rows())
+    with pytest.raises(cf.CreativeNotFoundError):
+        find(f"{head}/Link/s.mp4")
+
+
+def test_without_the_setting_nothing_changes(disk, monkeypatch):
+    monkeypatch.delenv(folders.EXTRA_ENV)
+    assert set(rows()) == {"one.mp4", "AR/two.mp4"} and set(answer()) == {"files"}
+    monkeypatch.setenv("FB_CREATIVES_ROOT", str(disk / "nowhere"))
+    assert "Creatives folder not found" in answer()["error"]
+
+
+def test_the_picker_keeps_the_reference_and_shows_the_name(disk):
+    """The real picker script: one visible result of a repeated name still saves the exact file."""
+    from playwright.sync_api import sync_playwright
+    html = (Path(web.__file__).with_name("templates") / "report.html").read_text(encoding="utf-8")
+    body = html[html.index("  window.cbCreativeSearch = function"):html.index("  /* ACL-1774: «Reuse creative_pairing»")]
+    match = html[html.index("  function cbCreativeMatches"):html.index("  function cbCreativeMissing")]
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page()
+        tab.set_content("<div class=cb-creative-sel-wrap data-ctype=Video><input id=q><input id=h type=hidden><div class=cb-sel-dropdown hidden></div></div>")
+        tab.evaluate("(d) => { window.data = d; }", {**answer(), "unavailable": ["Folder not available: Gone"]})
+        tab.evaluate("""(code) => { new Function(`var CREATIVES = window.data.files, _cbCreativesUnavailable = window.data.unavailable, _cbMissLatched = false;
+            var aclEscHtml = (t) => String(t).replace(/</g, '&lt;'), cbSizeTag = () => '', cbUpdateName = () => {}, cbMarkMissingCreatives = () => {},
+                cbDropOldMainFromVertical = () => {}, cbPrefillVertical = () => {};` + code + 'window.matches = cbCreativeMatches;')(); }""", match + body)
+        tab.fill("#q", "latam/cl")
+        tab.evaluate("cbCreativeSearch(document.getElementById('q'))")
+        assert tab.locator(".cb-sel-opt").count() == 1 and "Gone" in tab.inner_text(".cb-sel-note")
+        tab.locator(".cb-sel-opt").dispatch_event("mousedown")
+        assert tab.input_value("#h") == ref("Latam/CL/one.mp4") and tab.input_value("#q") == "Latam/CL/one.mp4"
+        assert tab.evaluate("data.files.filter(f => matches(f, document.getElementById('h').value)).length") == 1
+        browser.close()
