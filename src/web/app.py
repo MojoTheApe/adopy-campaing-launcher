@@ -394,7 +394,8 @@ def _workbench_goals(goals_view: dict) -> dict:
     for row in (goals_view or {}).get("rows", []):
         name = (row.get("country") or "").strip().casefold()
         if name:
-            out[name] = {"ftd": row.get("ftd") or None, "cpa": row.get("cpa"), "cr": row.get("cr")}
+            out[name] = {"ftd": row.get("ftd") or None, "cpa": row.get("cpa"), "cr": row.get("cr"),
+                         "leads_per_day": row.get("leads_per_day")}
     return out
 
 

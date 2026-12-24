@@ -76,7 +76,8 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   assert.equal(get('at-count').textContent, '3 texts');
 
   // Строка состояния говорит, откуда список и насколько он свежий.
-  assert(get('at-status').textContent.includes('refreshed 2026-09-18 10:05:00 UTC'), get('at-status').textContent);
+  assert.equal(get('at-status').textContent, '', 'всё в порядке — говорить нечего');
+  assert.equal(get('at-refresh-btn').title, 'Refreshed 2026-09-18 10:05:00 UTC');
   // Удалённое видно с автором, экранировано и восстанавливается.
   assert(get('at-deleted').innerHTML.includes('removed by Lee'), 'нет автора удаления');
   assert(!get('at-deleted').innerHTML.includes('Old <b>'), 'имя удалённого попало в разметку сырым');

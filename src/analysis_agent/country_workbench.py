@@ -677,7 +677,7 @@ def home_kpi_tiles(cmp_: Dict[str, Any], *, money=None) -> List[Dict[str, Any]]:
         elif st == "no_peers":
             text = "No comparable peer data"
         else:
-            text = "Others exclude your results"
+            text = ""
         return {"key": key, "label": label, "you": fmt(you[key]), "you_note": "",
                 "others": fmt(oth[key]), "others_note": "", "caption": text, "cls": ""}
 
