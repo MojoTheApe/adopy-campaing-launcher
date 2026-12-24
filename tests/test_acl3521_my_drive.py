@@ -227,6 +227,16 @@ def test_shared_folders_and_their_subfolders_are_listed(drive):
     assert found["Brazil/Videos/one.mp4"]["selection"].startswith("gdrive:f1.")
 
 
+def test_too_many_folders_leave_out_the_oldest(drive, monkeypatch):
+    monkeypatch.setattr(my_drive, "MAX_FOLDERS", 4)
+    for number in range(4):
+        drive.folder(f"o{number}", f"Old {number}", shared=True, modifiedTime="2001-01-01T00:00:00Z")
+    drive.folder("n", "New", shared=True)
+    drive.folder("t", "Task", "n")
+    drive.file("f1", "one.mp4", "t")
+    assert set(rows()) == {"New/Task/one.mp4"} and "Some are missing" in answer()["unavailable"][0]
+
+
 def test_a_folder_shared_twice_is_listed_once(drive):
     drive.folder("a", "Brazil", shared=True)
     drive.folder("b", "Videos", "a", shared=True)
