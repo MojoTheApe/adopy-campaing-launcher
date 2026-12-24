@@ -780,7 +780,14 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     /* ACL-1652: Trends — последние дни жирным, период серым под ним. */
     td.num.two { line-height: 1.25; }
     td.num.two b { display: block; font-weight: 600; }
-    td.num.two small { display: block; color: var(--muted); font-size: var(--adopy-text-xs); }
+    td.num.two small:not(.cmp) { display: block; color: var(--muted); font-size: var(--adopy-text-xs); }
+    /* Сравнение периодов под каждым из двух чисел: «было · изменение» в одну строку. */
+    td.num.two small.cmp { white-space: nowrap; }
+    td.num.two .cmp-delta::before { content: "·"; margin-right: 0.35rem; }
+    td.num.two small.cmp + small { margin-top: 0.25rem; }
+    /* Со сравнением таблица шире: сжимаем поля и имя креатива, чтобы на 1280 она помещалась без прокрутки. */
+    table:has(td.two small.cmp) :is(th, td) { padding-left: 0.4rem; padding-right: 0.4rem; }
+    table:has(td.two small.cmp) .tr-creative { max-width: 10rem; }
     /* ACL-1652: Combos — одна ячейка на комбинацию, значок категории. */
     td.combo-id { line-height: 1.3; min-width: 0; }
     td.combo-id .l1 { font-weight: 600; font-size: var(--adopy-text-table); }
@@ -4360,6 +4367,17 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cw-toggle { border: 0; background: transparent; color: var(--accent-strong); cursor: pointer; font: inherit; padding: 0; text-align: left; }
     .cw-empty { padding: 1.6rem 1rem; text-align: center; color: var(--muted); font-size: 0.8rem; }
     .cw-link { border: 0; background: transparent; color: var(--accent-strong); font: inherit; padding: 0; cursor: pointer; text-decoration: underline; }
+    /* Сравнение периодов: строка «Others’ spend $6,742 · was $5,573 · +21%» целиком помещается только в широкую плитку. */
+    @container cw (min-width: 641px) and (max-width: 1250px) {
+      .cw-kpis.cw-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .cw-compare .cw-kpi:nth-child(2n) { border-right: 0; }
+      .cw-compare .cw-kpi:nth-child(-n+2) { border-bottom: 1px solid var(--border); }
+    }
+    @container cw (max-width: 640px) {
+      .cw-kpis.cw-compare { grid-template-columns: minmax(0, 1fr); }
+      .cw-compare .cw-kpi { border-right: 0; }
+      .cw-compare .cw-kpi:not(:last-child) { border-bottom: 1px solid var(--border); }
+    }
     @container cw (max-width: 760px) {
       .cw-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .cw-kpi:nth-child(2n) { border-right: 0; }
@@ -6271,7 +6289,6 @@ function dashRefreshUpdateCheck() {
 window.aclCountryGoals = (function () {
   var goals = {{ gv.rows | tojson }};
   var note = window.ACL_WEB ? '' : 'No goal set';     // что сказать, когда цели страны нет
-  var TREND_DAYS = {{ report.trend_days | int }};
   var ACT_RAW = [
     {% for c in report.countries %}{% set my = c.cm_comparison | selectattr('is_me') | list %}{n:{{ c.country | tojson }},dep:{{ my|sum(attribute='deposits')|int }},leads:{{ my|sum(attribute='leads')|int }},spend:{{ my|sum(attribute='spend')|round(2) }}},
     {% endfor %}
@@ -6279,9 +6296,12 @@ window.aclCountryGoals = (function () {
   var ACT = {};
   for (var i = 0; i < ACT_RAW.length; i++) ACT[ACT_RAW[i].n.toLowerCase()] = ACT_RAW[i];
 
-  /* Лиды в ACT — за выбранный период, поэтому и делятся на его дни; без дат («Maximum») — на дни тренда. */
-  var FROM = Date.parse({{ pd.date_from | default('', true) | string | tojson }}), TO = Date.parse({{ pd.date_to | default('', true) | string | tojson }});
-  var DAYS = TO >= FROM ? Math.round((TO - FROM) / 86400000) + 1 : TREND_DAYS;
+  /* Лиды в ACT — за выбранный период, поэтому делятся на его дни, за которые есть статистика («Maximum» — на все).
+     Таких дней нет или они неизвестны — «—». */
+  var FROM = {{ pd.date_from | default('', true) | string | tojson }}, TO = {{ pd.date_to | default('', true) | string | tojson }};
+  var DAYS = JSON.parse((document.getElementById('amap-dates') || {}).textContent || '[]').filter(function (d) {
+    return (!FROM || d >= FROM) && (!TO || d <= TO);
+  }).length;
 
   function forCountry(name) {
     var cn = String(name || '').toLowerCase();
@@ -6289,6 +6309,7 @@ window.aclCountryGoals = (function () {
       return [g.country, g.code].some(function (v) { return v && String(v).toLowerCase() === cn; });
     })[0] || null;
   }
+  function count(n) { return Number(n).toLocaleString('en-US'); }
   function pctColor(pct) {
     return pct >= 80 ? 'var(--good)' : pct >= 40 ? 'var(--warn)' : 'var(--bad)';
   }
@@ -6317,11 +6338,13 @@ window.aclCountryGoals = (function () {
     var cpa = a.dep ? a.spend / a.dep : null;
     var cr  = a.leads ? a.dep / a.leads * 100 : null;
     var ld  = DAYS ? a.leads / DAYS : null;
-    var ftdPct = (g && g.ftd) ? Math.min(100, Math.round(a.dep / g.ftd * 100)) : null;
+    var ftdPct = (g && g.ftd) ? Math.min(100, Math.floor(a.dep / g.ftd * 100)) : null;
     var ftdClr = ftdPct !== null ? pctColor(ftdPct) : 'var(--muted)';
-    var cpaOk = g && g.cpa && cpa !== null ? cpa <= g.cpa : null;
-    var crOk  = g && g.cr && cr !== null ? cr >= g.cr : null;
-    var ldOk  = g && g.leads_per_day && ld !== null ? ld >= g.leads_per_day : null;
+    /* Сверяются те же округлённые числа, что на экране: иначе «$186» и «goal ≤ $186» могли бы стоять рядом с ✗. */
+    var cpaOk = g && g.cpa && cpa !== null ? Math.ceil(cpa) <= Math.ceil(g.cpa) : null;
+    var crOk  = g && g.cr && cr !== null ? Number(cr.toFixed(1)) >= g.cr : null;
+    var ldOk  = g && g.leads_per_day && ld !== null ? Number(ld.toFixed(1)) >= g.leads_per_day : null;
+    var ftdOk = g && g.ftd ? a.dep >= g.ftd : null;
     function metricBox(label, actual, goalLabel, ok, bar) {
       var cls = okClass(ok);
       var indicator = ok === true ? '✓' : ok === false ? '✗' : '';
@@ -6343,7 +6366,7 @@ window.aclCountryGoals = (function () {
     }
     slot.innerHTML = '<div class="goals-country-section">'
       + '<div class="goals-country-metrics">'
-      + metricBox('FTDs', '<span style="color:' + ftdClr + '">' + a.dep + (g && g.ftd ? ' / ' + g.ftd : '') + '</span>', g && g.ftd ? g.ftd + ' total' : null, ftdPct !== null ? ftdPct >= 80 : null, g && g.ftd ? ftdBar(a.dep, g.ftd) + '<div class="gcs-metric-pct" style="color:' + ftdClr + '">' + (ftdPct||0) + '%</div>' : '')
+      + metricBox('FTDs', '<span style="color:' + ftdClr + '">' + count(a.dep) + (g && g.ftd ? ' / ' + count(g.ftd) : '') + '</span>', g && g.ftd ? count(g.ftd) + ' total' : null, ftdOk, g && g.ftd ? ftdBar(a.dep, g.ftd) + '<div class="gcs-metric-pct" style="color:' + ftdClr + '">' + (ftdPct||0) + '%</div>' : '')
       + metricBox('CPA', fmtCpa(a.spend, a.dep), g && g.cpa ? '≤ ' + aclSourceMoney(g.cpa) : null, cpaOk, null)
       + metricBox('CR', fmtCr(a.dep, a.leads), g && g.cr ? '≥ ' + g.cr + '%' : null, crOk, null)
       + metricBox('L/Day', fmtLd(a.leads), g && g.leads_per_day ? '≥ ' + g.leads_per_day + ' / day' : null, ldOk, null)
@@ -29910,6 +29933,7 @@ window.cwWorkbench = (function () {
   }
   function money(v) { return typeof aclSourceMoney === 'function' ? aclSourceMoney(v) : (v == null ? '—' : '$' + (Math.ceil(v) || 0).toLocaleString('en-US')); }
   function pct(v) { return v == null ? '—' : v.toFixed(1) + '%'; }
+  function count(v) { return Number(v || 0).toLocaleString('en-US'); }
   function fmt(name, v) { return name === 'cr' ? pct(v) : money(v); }
 
   /* Одна ячейка значения когорты: число, либо честное «почему нет». */
@@ -29928,8 +29952,6 @@ window.cwWorkbench = (function () {
     return '';
   }
 
-  /* Плитка KPI: «Вы», «Другие», разница. Разница есть только при достаточных
-     когортах с обеих сторон; иначе строка объясняет, чего не хватает. */
   /* Сравнение периодов в плитке — в ту же строку: «36 · was 25 · +44%». */
   function wasText(c) {
     if (typeof aclSourceComparisonCell === 'function') c = aclSourceComparisonCell(c);
@@ -29938,6 +29960,8 @@ window.cwWorkbench = (function () {
       ? ' · <span class="cmp-delta ' + esc(c.dir || '') + ' ' + esc(c.tone || '') + '">' + esc(c.delta) + '</span>' : '') + '</span>';
   }
 
+  /* Плитка KPI: «Вы», «Другие», разница. Разница есть только при достаточных
+     когортах с обеих сторон; иначе строка объясняет, чего не хватает. */
   function kpiTile(name, cmp, period) {
     var m = cmp.metrics[name], th = cmp.thresholds, ix = { cpl: 3, cpa: 4, cr: 5 }[name];
     var you = valueText(name, m.you, m.you_state, cmp.you);
@@ -29965,17 +29989,17 @@ window.cwWorkbench = (function () {
 
   function volumeTile(cmp, period) {
     var y = cmp.you.ftds, o = cmp.others.ftds, n = cmp.others.buyers;
-    var attributed = 'of ' + (y + o) + ' attributed', line = function (html) { return '<div class="cw-kpi-peer"><span>' + html + '</span></div>'; };
+    var attributed = 'of ' + count(y + o) + ' attributed', line = function (html) { return '<div class="cw-kpi-peer"><span>' + html + '</span></div>'; };
     var h = '<div class="cw-kpi" data-kpi="ftds"><div class="cw-kpi-label"><span>FTDs</span></div>';
     if (period) {
-      h += '<div class="cw-kpi-you">' + y + wasText(period.you[2]) + '</div>'
+      h += '<div class="cw-kpi-you">' + count(y) + wasText(period.you[2]) + '</div>'
         + line(attributed + wasText(period.attributed))
-        + line('Others <b>' + o + '</b>' + wasText(period.others[2]))
+        + line('Others <b>' + count(o) + '</b>' + wasText(period.others[2]))
         + line('Your spend <b>' + money(cmp.you.spend) + '</b>' + wasText(period.you[0]))
         + line('Others’ spend <b>' + money(cmp.others.spend) + '</b>' + wasText(period.others[0]));
     } else {
-      h += '<div class="cw-kpi-you">' + y + '<small>' + attributed + '</small></div>'
-        + '<div class="cw-kpi-peer"><span>Others <b>' + o + '</b></span><span>' + money(cmp.you.spend) + ' you · ' + money(cmp.others.spend) + ' others</span></div>';
+      h += '<div class="cw-kpi-you">' + count(y) + '<small>' + attributed + '</small></div>'
+        + '<div class="cw-kpi-peer"><span>Others <b>' + count(o) + '</b></span><span>' + money(cmp.you.spend) + ' you · ' + money(cmp.others.spend) + ' others</span></div>';
     }
     /* Кто такие «Others», сказано один раз — здесь. */
     if (cmp.status !== 'no_buyer' && n) h += '<div class="cw-kpi-delta">Others: ' + n + ' other buyer' + (n === 1 ? '' : 's') + '</div>';
@@ -29989,10 +30013,10 @@ window.cwWorkbench = (function () {
   /* Цель человека и порог из настроек — разные числа, две колонки. */
   function goalText(goal, none) {
     var bits = [];
-    if (goal && goal.ftd) bits.push(goal.ftd + ' FTDs');
+    if (goal && goal.ftd) bits.push(count(goal.ftd) + ' FTDs');
     if (goal && goal.cpa != null) bits.push('CPA ≤ ' + money(goal.cpa));
     if (goal && goal.cr != null) bits.push('CR ≥ ' + pct(goal.cr));
-    if (goal && goal.leads_per_day) bits.push(goal.leads_per_day + ' leads / day');
+    if (goal && goal.leads_per_day) bits.push(count(goal.leads_per_day) + ' leads / day');
     return bits.join(' · ') || none || '';
   }
   function refsHtml(goal, ref, none) {
@@ -30243,13 +30267,14 @@ window.cwWorkbench = (function () {
     q(panel, 'chips').innerHTML = d.data.assets.map(function (a) {
       return '<button type="button" class="cw-chip" data-cw-asset="' + esc(a.name) + '" aria-pressed="' + (a.name === st.asset) + '">'
         + esc(a.label) + (a._period_ftds && a._period_ftds.state === 'new' ? '<span class="cmp-flag new">new</span>' : '')
-        + '<small>' + a.you_ftds + ' / ' + a.ftds + ' FTDs</small>' + periodCounts(a._period_ftds) + '</button>';
+        + '<small>' + count(a.you_ftds) + ' / ' + count(a.ftds) + ' FTDs</small>' + periodCounts(a._period_ftds) + '</button>';
     }).join('') + (d.data._period_assets_gone || []).map(function(a) {
       return '<span class="cw-sub cmp-readonly">' + esc(a.label) + ' · ' + esc(a.you_ftds) + ' / ' + esc(a.ftds) + ' earlier FTDs <span class="cmp-flag gone">gone</span></span>';
     }).join('') + (d.data.assets_total > d.data.assets.length - 1
       ? '<span class="cw-sub" style="align-self:center">Top ' + (d.data.assets.length - 1) + ' of ' + d.data.assets_total + ' assets by FTDs</span>' : '');
 
     var cmp = sl.compare;
+    q(panel, 'kpis').classList.toggle('cw-compare', !!sl._period_compare);
     q(panel, 'kpis').innerHTML = volumeTile(cmp, sl._period_compare) + kpiTile('cpl', cmp, sl._period_compare) + kpiTile('cpa', cmp, sl._period_compare) + kpiTile('cr', cmp, sl._period_compare)
       + refsHtml(goalOf(d, country), sl.reference, window.aclCountryGoals.note())
       + (cmp.status === 'ok' ? '' : '<div class="cw-notice">' + esc(cmp.status === 'no_buyer'
