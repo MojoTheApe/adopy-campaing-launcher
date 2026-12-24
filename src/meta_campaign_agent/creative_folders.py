@@ -89,7 +89,11 @@ def folders() -> tuple[list[Folder], list[str]]:
     names: set[str] = set()
     result = []
     for source, path in found:
-        real = _norm(path)
+        try:
+            real = _norm(path)
+        except OSError:
+            problems.append(f"Folder not available: {path.name or path}")
+            continue
         if any(_inside(u, real) or _inside(real, u) for u in used):
             if real not in used:        # exactly the same folder needs no message
                 problems.append(f"Folder is inside another creatives folder: {path.name or path}")
@@ -128,8 +132,8 @@ def find(selection: str) -> Path | None:
         path = look(known[2])       # an id means one folder, so a remembered list cannot name another one
         if path is not None:
             return path
-    current = folders()[0]
-    _known = (_settings(), now, current)
+    settings, current = _settings(), folders()[0]
+    _known = (settings, now, current)
     return look(current)
 
 
@@ -191,33 +195,41 @@ def _run(key: tuple, ready: list[Folder], done: Future) -> None:
         files = _walk(ready)
     except BaseException as exc:  # noqa: BLE001 - handed to the caller that waits
         with _lock:
-            _scan = None
+            if _scan is not None and _scan[1] is done:
+                _scan = None
         done.set_exception(exc)
         return
     with _lock:
-        _last, _scan = (key, files), None
+        if _scan is not None and _scan[1] is done:      # not when a newer set of folders is being read
+            _last, _scan = (key, files), None
     done.set_result(files)
 
 
-def listing() -> tuple[list[File], list[str]]:
-    """All files of the further folders, and what could not be used. A slow Drive gives the last known files."""
+def listing() -> tuple[list[File], list[str], bool]:
+    """All files of the further folders, what could not be used, and whether the list is complete. A slow or failing
+    Drive gives the last known files; without them the page keeps the ones it knows."""
     global _scan
     ready, problems = folders()
     if problems:
         log.warning("ACL-3517: %s", "; ".join(problems))
     if not ready:
-        return [], problems
+        return [], problems, True
     key = tuple(ready)
     with _lock:
         if _scan is None or _scan[0] != key:
-            _scan = (key, Future())
-            threading.Thread(target=_run, args=(key, ready, _scan[1]), name="acl-folders-scan", daemon=True).start()
+            started = (key, Future())
+            threading.Thread(target=_run, args=(key, ready, started[1]), name="acl-folders-scan", daemon=True).start()
+            _scan = started     # `_run` needs the lock to finish, so it cannot be done before this line
         done = _scan[1]
     try:
-        return done.result(WAIT_S), problems
+        return done.result(WAIT_S), problems, True
     except NotYet:
-        with _lock:
-            last = _last
-        if last is not None and last[0] == key:
-            return last[1], problems
-        return [], [*problems, "Shared folders are still loading. Open the list again in a minute."]
+        why = "Shared folders are still loading. Open the list again in a minute."
+    except Exception as exc:  # noqa: BLE001 - the main folder's files must still be listed
+        log.warning("ACL-3517: the shared folders could not be read: %s", type(exc).__name__)
+        why = "Shared folders cannot be read now. Open the list again in a minute."
+    with _lock:
+        last = _last
+    if last is not None and last[0] == key:
+        return last[1], problems, True
+    return [], [*problems, why], False

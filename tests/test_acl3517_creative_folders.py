@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -112,10 +113,28 @@ def test_a_slow_drive_gives_the_last_known_files(disk, monkeypatch):
         assert set(rows()) == first
         monkeypatch.setattr(folders, "_last", None)
         assert set(rows()) == {"one.mp4", "AR/two.mp4"} and "still loading" in answer()["unavailable"][0]
+        assert answer()["shared_loading"], "the page keeps the shared files it knows"
     finally:
         gate.set()
     monkeypatch.setattr(folders, "WAIT_S", 20)
     assert "Plain/late.mp4" in rows()
+
+
+def test_a_failing_drive_leaves_the_main_folder(disk, monkeypatch):
+    monkeypatch.setattr(folders, "_last", None)
+    monkeypatch.setattr(folders, "_walk", lambda ready: (_ for _ in ()).throw(OSError("device")))
+    got = answer()
+    assert {f["rel_path"] for f in got["files"]} == {"one.mp4", "AR/two.mp4"} and got["shared_loading"]
+    monkeypatch.undo()
+
+
+def test_an_old_scan_does_not_replace_a_newer_one(monkeypatch):
+    old, newer = Future(), ("new", Future())
+    monkeypatch.setattr(folders, "_scan", newer)
+    monkeypatch.setattr(folders, "_last", None)
+    monkeypatch.setattr(folders, "_walk", lambda ready: ["old"])
+    folders._run(("old",), [], old)
+    assert folders._scan is newer and folders._last is None and old.result(0) == ["old"]
 
 
 def test_an_offline_main_folder_is_named(disk, monkeypatch):
@@ -193,19 +212,21 @@ def test_the_picker_keeps_the_reference_and_shows_the_name(disk):
     from playwright.sync_api import sync_playwright
     html = (Path(web.__file__).with_name("templates") / "report.html").read_text(encoding="utf-8")
     body = html[html.index("  window.cbCreativeSearch = function"):html.index("  /* ACL-1774: «Reuse creative_pairing»")]
-    match = html[html.index("  function cbCreativeMatches"):html.index("  function cbCreativeMissing")]
+    match = html[html.index("  function cbCreativeMatches"):html.index("  // Имя остаётся в поле; рядом")]
     with sync_playwright() as p:
         browser = p.chromium.launch()
         tab = browser.new_page()
         tab.set_content("<div class=cb-creative-sel-wrap data-ctype=Video><input id=q><input id=h type=hidden><div class=cb-sel-dropdown hidden></div></div>")
         tab.evaluate("(d) => { window.data = d; }", {**answer(), "unavailable": ["Folder not available: Gone"]})
-        tab.evaluate("""(code) => { new Function(`var CREATIVES = window.data.files, _cbCreativesUnavailable = window.data.unavailable, _cbMissLatched = false;
+        tab.evaluate("""(code) => { new Function(`var CREATIVES = window.data.files, _cbCreativesUnavailable = window.data.unavailable, _cbMissLatched = false,
+                _cbCreativesLoaded = true, _cbSharedLoading = false;
             var aclEscHtml = (t) => String(t).replace(/</g, '&lt;'), cbSizeTag = () => '', cbUpdateName = () => {}, cbMarkMissingCreatives = () => {},
-                cbDropOldMainFromVertical = () => {}, cbPrefillVertical = () => {};` + code + 'window.matches = cbCreativeMatches;')(); }""", match + body)
+                cbDropOldMainFromVertical = () => {}, cbPrefillVertical = () => {};` + code + 'window.matches = cbCreativeMatches; window.missing = (v, loading) => { _cbSharedLoading = loading; return cbCreativeMissing(v); };')(); }""", match + body)
         tab.fill("#q", "latam/cl")
         tab.evaluate("cbCreativeSearch(document.getElementById('q'))")
         assert tab.locator(".cb-sel-opt").count() == 1 and "Gone" in tab.inner_text(".cb-sel-note")
         tab.locator(".cb-sel-opt").dispatch_event("mousedown")
         assert tab.input_value("#h") == ref("Latam/CL/one.mp4") and tab.input_value("#q") == "Latam/CL/one.mp4"
         assert tab.evaluate("data.files.filter(f => matches(f, document.getElementById('h').value)).length") == 1
+        assert tab.evaluate("[missing('shared:x/y.mp4', false), missing('shared:x/y.mp4', true), missing('gone.mp4', true)]") == [True, False, True]
         browser.close()

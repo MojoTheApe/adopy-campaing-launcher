@@ -19666,6 +19666,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   // пока не придёт новый, а запрос идёт в фоне — набор текста не блокируется.
   var CREATIVES = [];  // [{filename, rel_path, folder, type}]
   var _cbCreativesUnavailable = [];
+  var _cbSharedLoading = false;   // the list of shared files is not known yet: none of them is "missing"
   var CB_CREATIVES_THROTTLE_MS = 10000;
   var CB_CREATIVES_MISS_THROTTLE_MS = 2000;  // промах: свой, короткий порог
   var _cbMissLatched = false;  // защёлка: один запрос на серию промахов
@@ -19827,6 +19828,8 @@ function driveCatalog(data, tag) {
         if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
         if (d.main_unavailable) files = CREATIVES.filter(function(f){ return !f.selection; }).concat(files);
+        _cbSharedLoading = !!d.shared_loading;
+        if (_cbSharedLoading) files = files.concat(CREATIVES.filter(function(f){ return /^shared:/.test(f.selection || ''); }));
         _cbCreativesUnavailable = d.unavailable || [];   // ACL-3517
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
@@ -19876,6 +19879,7 @@ function driveCatalog(data, tag) {
     return f.selection ? f.selection === v : f.filename === v || f.rel_path === v;
   }
   function cbCreativeMissing(v) {
+    if (_cbSharedLoading && /^shared:/.test(v || '')) return false;   // the server checks the exact file before publishing
     return !!v && _cbCreativesLoaded && !CREATIVES.some(function(f) {
       return cbCreativeMatches(f, v);
     });
