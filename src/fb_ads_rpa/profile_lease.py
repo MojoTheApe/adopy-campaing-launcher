@@ -15,6 +15,7 @@ import time
 from uuid import UUID
 
 from config.paths import machine_file_lock
+from src import adspower
 from src.fb_ads_rpa import job_cancel
 
 
@@ -43,6 +44,12 @@ def physical_profile_key(profile_id: str, *, provider: str = "multilogin") -> st
     if provider not in {"multilogin", "multilogin_api", "multilogin_attach", "attach", "attach_only",
                         "multilogin_direct", "direct", "direct_cdp", "playwright_profile", "pw_profile"}:
         raise ProfileLeaseError("Unknown browser provider; profile ownership cannot be established.")
+    # An AdsPower id carries its provider in itself, so it can never share a lock with a Multilogin one.
+    if adspower.is_adspower(value):
+        key = adspower.canonical_id(value)
+        if not key:
+            raise ProfileLeaseError("AdsPower profile_id must be written as adspower:<id> in the account map.")
+        return key
     try:
         parsed = UUID(value)
         if not parsed.int:

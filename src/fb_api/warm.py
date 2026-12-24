@@ -2502,7 +2502,13 @@ def _default_start(profile_id: str, folder_id: str, instance: str) -> Any:
 
 
 def _default_lock_state(profile_id: str, instance: str) -> str | None:
+    from src import adspower
     from src.fb_api import profile as _p
+
+    if adspower.is_adspower(profile_id):
+        from src.adspower.client import AdsPowerClient
+
+        return "running" if AdsPowerClient().state(profile_id).active else "stopped"
 
     return _p._default_launcher(instance).profile_run_state(profile_id)
 

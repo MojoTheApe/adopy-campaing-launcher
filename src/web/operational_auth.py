@@ -13,6 +13,7 @@ import hashlib
 import json
 from uuid import UUID
 
+from src import adspower
 from src.analysis_agent.account_names import account_key
 from src.web import my_buyers, user_accounts, web_child
 
@@ -150,7 +151,7 @@ def _canonical(value) -> str:
 
 def _instance(value) -> str:
     instance = _text(value).upper() or "A"
-    return instance if instance in {"A", "B"} else ""
+    return instance if instance in {"A", "B", adspower.INSTANCE} else ""
 
 
 def _valid_binding(value) -> bool:
@@ -158,6 +159,8 @@ def _valid_binding(value) -> bool:
 
 
 def _profile_id(value) -> str:
+    if adspower.is_adspower(value):
+        return adspower.canonical_id(value)
     raw = _text(value).lower()
     if not re.fullmatch(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", raw):
         return ""
@@ -233,6 +236,7 @@ def _grant(data: dict, row: dict) -> Grant:
             or _canonical(row.get("ad_account_id")) != row.get("canonical_id")
             or not _profile_id(row.get("profile_id")) or not _valid_binding(row.get("folder_id"))
             or not _instance(row.get("multilogin_instance")) or not _text(row.get("user_email"))
+            or not adspower.binding_matches(row.get("profile_id"), row.get("multilogin_instance"))
             or not re.fullmatch(r"[0-9a-f]{64}", _text(row.get("assignment_ref")))):
         raise Denied(403, "The Hub account assignment needs review before operation.")
     actor = data["actor"]
