@@ -1,5 +1,13 @@
 # Repository process history
 
+## 2026-12-24 — ACL-3519 Delivered parts of partial batches
+
+[ACL-3519](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2519)
+updates Tracker to 3.29.2. A verified receipt for a carried member now allows
+other delivered records to move to history during rotation. The unfinished
+parent remains active. See [verification](PROCESS_SUPPORT_ACL.md) and
+[selection and rollback](STANDALONE_PROVIDER_ACL.md).
+
 ## 2026-12-22 — ACL-3297 Tracker state capacity
 
 Adopt [Tracker 3.29.1](STANDALONE_PROVIDER_ACL.md) through the authenticated

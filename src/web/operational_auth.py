@@ -200,14 +200,20 @@ class Names(dict):
     def __init__(self, items=(), known=()):
         super().__init__(items)
         self.known = set(known)
+        self._numbers: dict[str, str] = {}      # ACL-3514: номер ключа считается один раз, а не на каждый поиск
+
+    def _number(self, key):
+        if key not in self._numbers:
+            self._numbers[key] = _number(key)
+        return self._numbers[key]
 
     def _find(self, key):
         if dict.__contains__(self, key):
             return key
-        number = _number(key)
+        number = self._number(key)
         if key in self.known or not number:
             return None
-        found = [k for k in self if _number(k) == number]
+        found = [k for k in self if self._number(k) == number]
         bindings = {_binding(self[k]) for k in found}
         return found[0] if found and (len(found) == 1 or len(bindings) == 1 and all(next(iter(bindings)))) else None
 
@@ -223,6 +229,26 @@ class Names(dict):
     def get(self, key, default=None):
         found = self._find(key)
         return default if found is None else dict.__getitem__(self, found)
+
+
+def identity(accounts: dict, label):
+    """ACL-3514: чей это аккаунт — для сравнения имён из разных мест (Hub, связи Home, статистика) по правилам `Names`:
+    его рекламный кабинет и профиль; имя вне `accounts` остаётся самим собой."""
+    key = account_key(label)
+    binding = _binding(accounts.get(key))
+    return binding if all(binding) else key
+
+
+class Identities(dict):
+    """`identity` каждого имени, посчитанный один раз. Живёт одну отрисовку или одно действие, вместе со своим охватом."""
+
+    def __init__(self, accounts: dict):
+        super().__init__()
+        self.accounts = accounts
+
+    def __missing__(self, label):
+        self[label] = found = identity(self.accounts, label)
+        return found
 
 
 def _named(rows: list[dict], label: str) -> list[dict]:

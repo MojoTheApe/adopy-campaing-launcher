@@ -6,6 +6,23 @@ When account data has not loaded yet, each picker now points buyers to its Refre
 A completed lookup with no results still shows the empty list message.
 [Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2452).
 
+## ACL-3514 — Web: the same accounts on Home and in the Builder — 2026-12-24
+
+The Web Builder now takes an account's countries from Home, so an account added in one place is in the other, and one
+taken out on Home, or on the person's Desktop, leaves the Builder. New assignments are fetched before the page is drawn,
+so they are visible at the first load. Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2514).
+
+## ACL-3498 — Web: full Desktop workflow, limited only by visible accounts — 2026-12-23
+
+Web had the Desktop code, but a deny list closed ordinary operations for every role and Home hid the Desktop
+blocks. Each operation now checks the exact account against the current Hub scope instead. Home is laid out as in
+the application, with a lead's "My buyers" groups; the separate team tree is gone. A person can add an account by
+name through Multilogin, also one a colleague works with: one account may be with several people. The
+Builder offers only accounts in the person's scope. Status, bid and bulk edits work in Web and change live accounts
+after Confirm. RPA, Rules, app update and server sign-in stay unavailable. Needs Hub migration 0020 first.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2498).
+
 ## ACL-3234 — Missing Stories / Reels file in Check plan — 2026-12-22
 
 With a main file and Advantage+ or Feed-only placements, Check plan explains

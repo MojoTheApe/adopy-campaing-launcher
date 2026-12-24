@@ -584,6 +584,8 @@ def _build_account_map_view(
     from src.web import account_links
 
     allowed = _opauth.visible_grants()
+    # ACL-3514: отметка состояния аккаунтов для вкладки — до чтения связей и по тому же ответу Hub, без ещё одного запроса.
+    accounts_revision = _builder_access.revision(allowed) if allowed is not None and not compare_only else ""
     try:
         if allowed is None:
             account_links.seed_from_account_map()
@@ -1025,6 +1027,7 @@ def _build_account_map_view(
 
     return {
         "countries": countries,
+        "accounts_revision": accounts_revision,
         "source_info": bi_compare.provenance(frame=period if period is not None else df) if df is not None else report.get("source_info"),
         # ACL-1654: строка Totals под странами.
         "totals": _amap_totals(countries, live),
@@ -1531,18 +1534,17 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
 
     allowed = _opauth.picker_grants()
     if allowed is not None:
+        home = _builder_access.Home(allowed)      # ACL-3514: один раз на отрисовку, не на каждую страну
         for country in report.get("countries", []):
             recs = country.get("open_recs")
             if isinstance(recs, dict):
-                gone = _builder_access.not_on_home(country.get("country", ""))      # ACL-3514
                 country["open_recs"] = {k: v for k, v in recs.items()
                                         if _opauth.account_key(k) in allowed
-                                        # statistics may use a longer name of the same account
-                                        and _opauth.account_key(allowed[_opauth.account_key(k)].account) not in gone}
+                                        and not home.off(k, country.get("country", ""))}
             rows = country.get("account_rows")
             if isinstance(rows, list):
                 country["account_rows"] = [r for r in rows if isinstance(r, dict) and _opauth.account_key(r.get("account_label") or r.get("account") or "") in allowed]
-        _builder_access.add_to_builder(report, _country_code)
+        _builder_access.add_to_builder(report, _country_code, home)
         return
     selected = (get_selected_cm() or "").strip()
     tag_map = _ab.tags()
@@ -3384,7 +3386,6 @@ def _render_report(
     account_preflight = _build_account_preflight(all_account_labels)
     draft_status = _load_draft_status()
     # Один раз: карту читают и шаблон, и боковой список стран.
-    _accounts_revision = _builder_access.revision() if _builder_access.enabled() else ""  # before the map is read
     _account_map_view = _build_account_map_view(report, _df, date_from, date_to, span)
     # ACL-3248: снимки своих назначенных аккаунтов на хаб — в фоне, страница их не ждёт; без ключа ничего.
     try:
@@ -3434,7 +3435,7 @@ def _render_report(
             "installed_release": _installed_release(),
             "release_badge": _release_badge(),
             "account_map": _account_map_view,
-            "accounts_revision": _accounts_revision,
+            "accounts_revision": _account_map_view.get("accounts_revision", ""),
             "sidebar_countries": _sidebar_countries(report, _account_map_view),
             # ACL-1827: плитки «Вы / Другие» над картой аккаунтов на Home.
             "home_kpis": _home_kpis(report),
@@ -8361,22 +8362,20 @@ def account_map_fragment(
     # Enrichment belongs to this response, never the shared workbook cache.
     report = deepcopy(report)
     _enrich_country_overview(report)
-    seen = _builder_access.revision() if _builder_access.enabled() else ""      # ACL-3514: before the map is read
+    amap = _build_account_map_view(report, df, date_from.strip(), date_to.strip(), span.strip())
     response = templates.TemplateResponse(
         request,
         "_account_map.html",
         {
             "request": request,
-            "amap": _build_account_map_view(
-                report, df, date_from.strip(), date_to.strip(), span.strip()
-            ),
+            "amap": amap,
             "mlx": mlx_instance_labels(),
             "compare": period_cmp,
             "compare_fragment_note": compare_note,
         },
     )
     if _builder_access.enabled():
-        response.headers["X-Accounts-Revision"] = seen
+        response.headers["X-Accounts-Revision"] = amap.get("accounts_revision", "")     # ACL-3514
     return response
 
 
