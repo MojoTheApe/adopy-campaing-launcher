@@ -2273,6 +2273,12 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       .amap table.amap-grid tr > th:last-child { background: var(--bg); }
       .amap table.amap-grid tbody tr:hover > td.amap-actions { background: var(--bg-hover); }
     }
+    /* Тут таблица шире панели на полторы колонки: под липкой колонкой должна оказаться Note, а не Status. */
+    @media (min-width: 700px) and (max-width: 1359px) {
+      .amap table.amap-grid col:first-child { width: 25% !important; }
+      .amap table.amap-grid col:nth-child(10) { width: 13% !important; }
+      .amap table.amap-grid col:last-child { width: 12% !important; }
+    }
     .amap table.amap-grid td.amap-actions > button { margin: 0.05rem 0 0.05rem 0.2rem; }
     /* ACL-1266: подпись стала длиннее («Read all spend», «Reading spend 12 of
        15…»), и на 1280–1366px кнопка в шапке ломалась на две строки. Она

@@ -222,3 +222,6 @@ def test_the_remove_buttons_of_a_country_are_on_the_screen(page_of):
     for cell in cells.all():
         assert cell.evaluate("""e => { const r = e.getBoundingClientRect(), s = e.closest('.amap-table-scroll').getBoundingClientRect();
           return r.right <= s.right + 1 && r.right <= innerWidth; }""")
+    status = page.locator(".view-panel.active table.amap-grid thead th", has_text="Status").first
+    assert status.evaluate("""e => { const text = document.createRange(); text.selectNodeContents(e);
+      return text.getBoundingClientRect().right <= e.closest('tr').lastElementChild.getBoundingClientRect().left; }""")
