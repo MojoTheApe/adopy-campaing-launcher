@@ -114,7 +114,8 @@ test("period parsing", () => {
   assert.equal(operatorPeriod(NOW, "Samplova"), null);
 });
 
-test("via the bot: name by prefix, period as the last word, usage, unknown name; in the menu and /help", async () => {
+test("via the bot: name by prefix, period as the last word, usage, unknown name; in the menu and /help", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["Date"], now: NOW });   // бот берёт «сегодня» из часов
   const env = makeEnv();
   await seed(env);
   await hook(env, "/operator olga");
