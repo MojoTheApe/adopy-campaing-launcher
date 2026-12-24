@@ -19826,6 +19826,7 @@ function driveCatalog(data, tag) {
         // Ответ с ошибкой (папка недоступна) не затирает рабочий список.
         if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
+        if (d.main_unavailable) files = CREATIVES.filter(function(f){ return !f.selection; }).concat(files);
         _cbCreativesUnavailable = d.unavailable || [];   // ACL-3517
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
@@ -19888,6 +19889,9 @@ function driveCatalog(data, tag) {
       var picked = CREATIVES.find(function(f) { return cbCreativeMatches(f, chosen); });
       var visible = wrap.querySelector('.cb-creative-search');
       if (picked && picked.selection && visible && visible.value === picked.selection) visible.value = picked.rel_path;
+      var story = row.querySelector('.cb-vertical-search');
+      var pair = story && /^shared:/.test(story.value) && CREATIVES.find(function(f) { return f.selection === story.value; });
+      if (pair) story.value = pair.rel_path;
       var missing = cbCreativeMissing(chosen);
       row.classList.toggle('cb-file-missing', missing);
       var note = wrap.querySelector('.cb-file-missing-note');
@@ -19910,7 +19914,7 @@ function driveCatalog(data, tag) {
     (scope || document).querySelectorAll('.cb-ad-row.cb-file-missing').forEach(function(row) {
       var slot = row.closest('.cb-slot');
       out.push({slot: slot, ad: Array.prototype.indexOf.call(row.parentNode.querySelectorAll('.cb-ad-row'), row) + 1,
-                file: cbCreativeChosen(row)});
+                file: cbCreativeChosen(row).replace(/^shared:[^\/]*\//, '')});
     });
     return out;
   };
