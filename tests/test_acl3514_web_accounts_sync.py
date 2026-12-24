@@ -333,7 +333,7 @@ def person_has(monkeypatch, *names):
     from tests.profile_lease_fakes import fake_profile
     scope = shared.auth.scope()
     rows = [{**scope["accounts"][0], "account_name": name, "canonical_id": str(201 + i), "ad_account_id": f"act_{201 + i}",
-             "profile_id": fake_profile(name), "assignment_ref": str(i + 1) * 64} for i, name in enumerate(names)]
+             "profile_id": fake_profile(name), "assignment_ref": str(i + 1) * 64 if i < 9 else f"{i:064x}"} for i, name in enumerate(names)]
     Path(web.get_ad_account_map_path()).write_text(
         "account_name,ad_account_id,profile_id,folder_id,multilogin_instance\n"
         + "".join(f"{r['account_name']},{r['ad_account_id']},{r['profile_id']},folder-test,A\n" for r in rows), encoding="utf-8")
@@ -485,3 +485,38 @@ def test_a_page_with_a_hanging_hub_waits_no_longer_for_the_revision(monkeypatch)
         monkeypatch.setattr(web, name, lambda *a: {})
     page = web._render_report(web.Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""}))
     assert page.status_code == 200 and page.context["accounts_revision"] == ""
+
+
+# ── the cost of a draw ───────────────────────────────────────────────────
+
+def draw_cost(monkeypatch, accounts, countries):
+    """How often names are resolved in one draw: every fifth account stands on Home under another name, some have gone."""
+    names = sorted({c.title() for c in web._COUNTRY_CODES if len(c) > 3})[:countries]
+    person_has(monkeypatch, *(f"KLD B{i}" for i in range(accounts)))
+    links._write([{"account_name": f"KLD B{i}" + ("" if i % 5 else " CO"), "kind": "country", "value": names[i % countries]}
+                  for i in range(accounts)]
+                 + [{"account_name": f"Old Z{i}", "kind": "country", "value": names[i % countries]} for i in range(10)])
+    shared.left_home([f"KLD B{i} PE" for i in range(5)])
+    report = {"countries": [{"country": c, "open_recs": {f"KLD B{i}": [] for i in range(accounts)}, "account_rows": []}
+                            for c in names]}
+    done = {"identity": 0, "_number": 0}
+    with monkeypatch.context() as counted:
+        for name in done:
+            def count(*args, real=getattr(shared.auth, name), name=name):
+                done[name] += 1
+                return real(*args)
+            counted.setattr(shared.auth, name, count)
+        _add_linked_accounts_to_builder(report)
+        _drop_other_buyers_builder_rows(report)
+    assert sum(len(c["open_recs"]) for c in report["countries"]) > accounts
+    return done
+
+
+def test_a_draw_resolves_each_name_once(monkeypatch):
+    few = draw_cost(monkeypatch, 60, 2)
+    many = draw_cost(monkeypatch, 60, 30)
+    assert many == few, "the number of countries does not matter"
+    names = 60 + 12 + 10 + 5        # Hub names, other names on Home, unknown ones, taken out
+    assert few["identity"] <= names
+    double = draw_cost(monkeypatch, 120, 30)
+    assert double["identity"] <= 2 * names and double["_number"] <= 2 * few["_number"], "linear in accounts"

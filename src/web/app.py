@@ -1549,17 +1549,17 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
 
     allowed = _opauth.picker_grants()
     if allowed is not None:
+        home = _builder_access.Home(allowed)      # ACL-3514: один раз на отрисовку, не на каждую страну
         for country in report.get("countries", []):
             recs = country.get("open_recs")
             if isinstance(recs, dict):
-                gone = _builder_access.off_home(country.get("country", ""), allowed)      # ACL-3514
                 country["open_recs"] = {k: v for k, v in recs.items()
                                         if _opauth.account_key(k) in allowed
-                                        and _opauth.identity(allowed, k) not in gone}
+                                        and not home.off(k, country.get("country", ""))}
             rows = country.get("account_rows")
             if isinstance(rows, list):
                 country["account_rows"] = [r for r in rows if isinstance(r, dict) and _opauth.account_key(r.get("account_label") or r.get("account") or "") in allowed]
-        _builder_access.add_to_builder(report, _country_code, allowed)
+        _builder_access.add_to_builder(report, _country_code, home)
         return
     selected = (get_selected_cm() or "").strip()
     tag_map = _ab.tags()
