@@ -35,7 +35,7 @@ _FOLDER = "build_records"
 _REFUSED = "refused"
 #: Хаб прочёл запись и не принял её: повтор дал бы тот же ответ.
 _FINAL_STATUSES = (400, 409, 413, 422)
-_NAMESPACE = uuid.UUID("5f0c2a0e-3532-4d6b-9a51-0d6f5b1e3532")
+_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "acl-build-records")
 
 _lock = threading.Lock()
 _start_lock = threading.Lock()
