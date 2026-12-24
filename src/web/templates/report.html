@@ -30481,7 +30481,7 @@ window.cwWorkbench = (function () {
     var res = kind === 'target' ? applyTarget(active, ev) : applyCreative(active, ev, plan.field);
     stamp(active.slot, kind, plan.field, kind === 'target' ? ev.target : ev.pack + (ev.version ? ' v' + ev.version : ''), ctx, panel);
     if (window.cbTree && typeof window.cbTree.refreshEditor === 'function') window.cbTree.refreshEditor();
-    say(res.text, { warn: !res.done, link: 'Open “' + (active.name || 'Untitled campaign') + '” in the Builder' });
+    say(res.text, { warn: !res.done, link: 'Open “' + ((activeTarget() || active).name || 'Untitled campaign') + '” in the Builder' });
     return { ok: true, applied: !!res.done, destination: plan.destination, text: res.text };
   }
 

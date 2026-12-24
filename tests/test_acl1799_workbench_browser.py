@@ -164,7 +164,8 @@ def test_use_target_goes_to_the_selected_draft_and_not_to_the_last_one(page):
     assert _targeting(page, 1) == "", "улика попала в последнюю кампанию"
     toast = page.locator(TOAST)
     assert "FX" in toast.inner_text() and "Ad set 1" in toast.inner_text()
-    assert "in the Builder" in toast.get_by_role("button").inner_text()
+    # Имя собирается из полей, и таргет его меняет: в ссылке — нынешнее имя.
+    assert toast.get_by_role("button").inner_text() == "Open “%s” in the Builder" % page.evaluate("cbTree.active().name")
     # Провенанс записан на выбранном черновике.
     ev = page.evaluate("JSON.parse(cbTree.active().slot.dataset.cwEvidence)")
     assert ev[0]["kind"] == "target" and ev[0]["value"] == "FX" and ev[0]["from"] == "2026-06-01"
