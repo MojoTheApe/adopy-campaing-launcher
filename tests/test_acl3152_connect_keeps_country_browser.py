@@ -117,7 +117,13 @@ class Page:
 
     def open_drawer(self):
         self.page.evaluate('cbDrawer.open()')
-        self.page.wait_for_selector('#cbd-foot .cbd-pick-country')
+        self.page.wait_for_selector('#cbd-foot .cbd-pick-country', state='attached')
+        self.open_add()
+
+    def open_add(self):
+        """ACL-3527: the country and account pickers of the foot open with «+ Add»."""
+        self.page.evaluate('''() => { const b = document.querySelector("[data-act='foot-add']");
+          if (b.getAttribute('aria-expanded') !== 'true') b.click(); }''')
 
     def foot(self):
         return self.page.evaluate('''() => {
@@ -132,6 +138,7 @@ class Page:
         return self.page.evaluate("(document.querySelector('.view-panel.active') || {dataset: {}}).dataset.country || ''")
 
     def pick(self, country):
+        self.open_add()
         self.page.locator('#cbd-foot .cbd-pick-country').select_option(country)
 
     def connect_picked(self, next_html):

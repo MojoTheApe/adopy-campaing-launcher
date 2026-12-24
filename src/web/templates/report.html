@@ -4050,10 +4050,6 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-pf-foot { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-sm); flex-wrap: wrap; }
     .cbd-pf-when { color: var(--muted); font-size: var(--adopy-text-sm); }
     .cbd-pf-tree { color: var(--bad); font-weight: 700; white-space: nowrap; margin-left: var(--space-xs); }
-    .cbd-gate-reason + .cbd-publish-all[disabled] {
-      cursor: not-allowed; opacity: 1; background: var(--bg-hover); color: var(--muted);
-      border: 1px solid var(--border);
-    }
     .cbd-pf-tree[hidden] { display: none; }
     .cbd-gate-reason {
       margin-bottom: var(--space-xs); padding: 0.3rem 0.5rem; border-radius: var(--radius-sm);
@@ -4219,7 +4215,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-archive-message { margin: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
     .cbd-archive-message:empty { display: none; }
     .cbd-foot-add > .cbd-add { grid-column: 1 / -1; }
-    .cbd-foot-add .cbd-pick.cbd-newc { align-self: stretch; }
+    .cbd-foot-add .cbd-pick.cbd-newc { align-self: start; margin: 0; }
 
     @media (prefers-reduced-motion: reduce) {
       .cbd-acc-toggle { transition: none; }
@@ -14138,7 +14134,7 @@ window.cbMove = (function () {
     });
     document.body.appendChild(back);
     refresh();
-    giveBack = aclTrapTab(box);
+    giveBack = window.aclTrapTab ? window.aclTrapTab(box) : null;
     var first = box.querySelector('input:not([disabled])');
     if (first) first.focus();
   }
@@ -15124,7 +15120,7 @@ function _safeConfirm(title, bodyHtml, onConfirm, opts) {
   overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
   function onKey(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); } }
   document.addEventListener('keydown', onKey);
-  giveBack = aclTrapTab(box);
+  giveBack = window.aclTrapTab ? window.aclTrapTab(box) : null;
 }
 
 /* Tab не выходит из открытого окна: за последней кнопкой идёт первая. Фокус вне окна возвращается в него. */

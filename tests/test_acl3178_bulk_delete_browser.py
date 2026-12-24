@@ -425,6 +425,7 @@ def test_remove_account_hides_row_and_drafts(make):
     _remove_account(p, A2)
     _until(lambda: A2 not in _rows(p), p, what="account row gone")
     assert bh.labels_in(None, "Mexico") == [A2]
+    p.evaluate("() => { const b = document.querySelector(\"[data-act='foot-add']\"); if (b.getAttribute('aria-expanded') !== 'true') b.click(); }")
     note = p.locator("#cbd-foot .cbd-hidden-note")
     _until(lambda: note.is_visible(), p, what="hidden counter")
     assert "Hidden in builder: 1" in note.inner_text()
@@ -435,6 +436,7 @@ def test_remove_account_hides_row_and_drafts(make):
     assert not any(A2 in k for k, v in _server_ids().items() if v), "its drafts survived"
     assert "KLD_TST_902" not in p.evaluate("Array.from(document.querySelectorAll('#cbd-body .cbd-acc')).map(x => x.dataset.acc).join()")
     # «show» brings it back after the panel reloads.
+    p.evaluate("() => { const b = document.querySelector(\"[data-act='foot-add']\"); if (b.getAttribute('aria-expanded') !== 'true') b.click(); }")
     note = p.locator("#cbd-foot .cbd-hidden-note")
     _until(lambda: note.is_visible(), p, what="hidden counter after reload")
     with p.expect_navigation():
@@ -668,6 +670,7 @@ def test_empty_account_picker_remove_and_undo_without_meta(make):
     site = make()
     p = site.open()
     _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator("[data-act='foot-add']").click()
     p.locator('#cbd-foot .cbd-pick-country').select_option('mexico')
     p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
     site.requests.clear()
@@ -692,6 +695,7 @@ def test_empty_account_removal_cancel_keeps_row(make):
     site = make()
     p = site.open()
     _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator("[data-act='foot-add']").click()
     p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
     button = p.locator('#cbd-foot [data-act="remove-picked-empty"]')
     button.wait_for(timeout=2000)
@@ -706,6 +710,7 @@ def test_empty_account_gaining_campaign_during_confirmation_is_kept(make):
     site = make()
     p = site.open()
     _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator("[data-act='foot-add']").click()
     p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
     p.locator('#cbd-foot [data-act="remove-picked-empty"]').click()
     _dialog(p)
@@ -721,6 +726,7 @@ def test_empty_account_busy_is_kept(make):
     site = make()
     p = site.open()
     _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator("[data-act='foot-add']").click()
     p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
     p.evaluate("""a => { const key=cbFormKey((""" + FORM_JS + """)(a)); window.cbAccountBusy = k => k === key; }""", A2)
     p.locator('#cbd-foot [data-act="remove-picked-empty"]').click()

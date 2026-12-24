@@ -240,7 +240,7 @@ def test_published_label_carries_the_date_when_not_today(ui):
     day = datetime.now(timezone.utc) - timedelta(days=3)
     p.evaluate("""(at) => { const s = document.querySelector('.cb-slot');
       s.querySelector('.cb-pub').value = JSON.stringify({at: at, d: ''}); cbTree.paint(); }""", day.timestamp() * 1000)
-    assert re.fullmatch(r"Published \d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d", p.locator(".cbd-camp-pub").inner_text())
+    assert re.fullmatch(r"Published [0-9]{1,2} [A-Z][a-z]{2}( [0-9]{4})?, [0-9]{2}:[0-9]{2}", p.locator(".cbd-camp-pub").inner_text())
 
 
 def test_published_time_reaches_a_card_that_is_not_built_yet(ui):

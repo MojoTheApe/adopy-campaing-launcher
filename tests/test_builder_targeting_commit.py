@@ -60,5 +60,5 @@ def test_the_commit_runs_on_leaving_the_field():
     """Иначе правка живёт только в публикации, а имя собирается раньше."""
     tpl = TPL.read_text(encoding="utf-8")
     block = tpl[tpl.index("// Close targeting dropdown on blur"):]
-    block = block[: block.index("window.cbTypeChange")]
+    block = block[: block.index("ACL-1769")]
     assert "cbTargetingCommit(input)" in block
