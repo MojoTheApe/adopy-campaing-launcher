@@ -323,17 +323,21 @@ see saved changes on reopening or refreshing the section.
 To use the same library as the Desktop app instead, the server operator:
 
 1. backs up the shared directory;
-2. adds `ACL_LIBRARY_TOKEN` to the shared environment file: a GitHub token limited to the library repository, with
-   Contents: Read and write. `ACL_LIBRARY_REPO` and `ACL_LIBRARY_BRANCH` are optional;
-3. puts the exact text `github-v1` in `shared/team-library.enabled`.
+2. checks that the Hub of this server has the secret `LIBRARY_TOKEN` and the variable `LIBRARY_REPO`. The app already
+   gets its key this way. A separate Staging Hub needs its own secret;
+3. puts the exact text `github-v1` in `shared/team-library.enabled`. No key goes into a file on the Web server.
 
-The same key also lets each workspace send its event log to `ACL_EVENT_LOG_URL`, or to the production Hub when that is
-empty. On Staging, set `ACL_EVENT_LOG=0` in the shared environment file and restart the gateway before adding the key.
+Each workspace asks `GET /v1/library-access` with the employee's own Hub key on first use and keeps the answer in memory
+only. It asks again when GitHub refuses the key, so a replaced key needs no restart. A disabled employee gets no key.
+
+For a server whose Hub has no key, `ACL_LIBRARY_TOKEN` in the shared environment file still works and wins over the Hub;
+`ACL_LIBRARY_REPO` applies only together with it. That file key also lets each workspace send its event log to
+`ACL_EVENT_LOG_URL`, or to the production Hub when that is empty. On Staging, set `ACL_EVENT_LOG=0` first.
 
 Every employee then sees all Desktop records, and an edit in Web changes them for Desktop users too, including edits on
-a Staging server. Set `ACL_LIBRARY_REPO` to a separate repository when a test must not touch the team's records. If the
-key is missing or unreadable, the library reports an error and saves nothing. The marker is read on every request; a
-token change needs no restart. Records in `team-library.sqlite3` are not copied and stay in place.
+a Staging server. Point `LIBRARY_REPO` of the Staging Hub to a separate repository when a test must not touch the team's
+records. If the key is missing or unreadable, or the Hub cannot be reached, the library reports an error and saves
+nothing. The marker is read on every request. Records in `team-library.sqlite3` are not copied and stay in place.
 
 Without the marker, Web uses workspace-local editing and reports the disconnected state. Removing
 the marker leaves the shared database and workspace caches in place. Back up before switching
