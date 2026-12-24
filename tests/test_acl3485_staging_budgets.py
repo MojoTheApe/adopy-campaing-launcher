@@ -9,6 +9,7 @@ import pytest
 from src.web import staging_budgets as budgets
 from tests.test_acl3369_operational_auth import scoped  # noqa: F401
 from tests import test_acl1800_campaign_commands as single, test_acl2457_bulk_edit as bulk
+from tests.profile_lease_fakes import fake_profile
 
 
 @pytest.fixture
@@ -81,14 +82,12 @@ def test_revoke(env, tmp_path, change):
 def test_not_authorized(env, tmp_path, monkeypatch):
     setup, ctx = env
     w = setup(single.World(tmp_path))
-    for change in [dict(command="set_status"), dict(account="foreign"), dict(value=-1), dict(value=0)]:
+    for change in [dict(account="foreign"), dict(value=-1), dict(value=0)]:
         assert budgets.dispatch("preview", request() | change)[1] == 403
-    assert budgets.dispatch("bulk", dict(changes={"budget": 1, "age_min": 23}, account="Acc"))[1] == 403
+    assert budgets.dispatch("bulk", dict(changes={"budget": 1, "age_min": 23}, account="foreign"))[1] == 403
     ctx[0] = replace(ctx[0], owner="other@example.org")
     assert budgets.dispatch("preview", request())[1] == 403
     assert not w.sessions
-    monkeypatch.delenv("ACL_STAGING_BUDGETS")
-    assert budgets.web_child.web_refusal("/campaign-commands/preview", "POST", "admin")[0] == 403
 
 
 def test_revoke_queued(env, tmp_path, monkeypatch):
@@ -133,12 +132,37 @@ def test_revocation_before_second_post(env, tmp_path, monkeypatch):
     assert budgets.auth.current_grant() is None
 
 
-def test_routes(env):
-    for method, path in (("GET", "availability"), ("POST", "preview"), ("POST", "bulk/preview"),
-                         ("POST", "execute"), ("GET", "op_1234567890abcdef")):
-        assert budgets.web_child.web_refusal("/campaign-commands/" + path, method, "buyer") is None
-    for method, path in (("GET", "history"), ("POST", "run"), ("GET", "execute"), ("POST", "availability")):
-        assert budgets.web_child.web_refusal("/campaign-commands/" + path, method, "admin")[0] == 403
+def test_status_command_runs_under_the_same_grant(env, tmp_path):
+    """Status, bid and bulk edits use the Desktop runner; a revoked account stops them before the write."""
+    setup, ctx = env
+    w = setup(single.World(tmp_path))
+    body = dict(account=single.ACCOUNT, command="set_status", value="PAUSED", actor="spoof",
+                targets=[single.t("campaign", single.CAMP_CBO)])
+    op, code = budgets.dispatch("preview", body)
+    assert code == 200 and op["actor"] != "spoof" and not w.meta.posts
+    kept, ctx[0] = ctx[0], None
+    assert confirm(op)[1] == 403 and not w.meta.posts
+    ctx[0] = kept
+    confirm(op)
+    assert len(w.meta.posts) == 1 and w.meta.posts[0][1] == {"status": "PAUSED"}
+
+
+def test_status_command_stops_between_writes(env, tmp_path, monkeypatch):
+    setup, ctx = env
+    w = setup(bulk.World(tmp_path))
+    op, code = budgets.dispatch("preview", dict(account=single.ACCOUNT, command="set_status", value="ACTIVE",
+                                                targets=[single.t("campaign", bulk.C1), single.t("campaign", bulk.C2)]))
+    assert code == 200, op
+    original = budgets.GrantClient.post
+
+    def revoke(self, *args, **kwargs):
+        if w.meta.posts:
+            ctx[0] = None
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(budgets.GrantClient, "post", revoke)
+    confirm(op)
+    assert len(w.meta.posts) == 1
 
 
 def test_backend_guard(env, tmp_path, monkeypatch):
@@ -147,20 +171,6 @@ def test_backend_guard(env, tmp_path, monkeypatch):
     monkeypatch.setattr(budgets.api, "api_enabled", lambda: False)
     assert budgets.dispatch("preview", request())[1] == 409
     assert not w.sessions
-
-
-@pytest.mark.parametrize("change", [{}, {"public_host": "other.example.org"}, {"gateway_port": 29400},
-                                     {"hub_url": "https://other.example.org"}])
-def test_gateway_limits_rollout(tmp_path, change):
-    from src.web_gateway.children import child_env
-    from src.web_gateway.config import GatewayConfig
-
-    cfg = GatewayConfig(tmp_path, public_host="test-acm.mediaboard.cloud", gateway_port=29500,
-                        hub_url="https://127.0.0.1:29560")
-    data = child_env(replace(cfg, **change), email="buyer@example.org", config_dir=tmp_path,
-                     secret="synthetic", slot_url="http://127.0.0.1", slot_token="fixture",
-                     base={"ACL_STAGING_BUDGETS": "1"})
-    assert data["ACL_STAGING_BUDGETS"] == ("0" if change else "1")
 
 
 @pytest.mark.parametrize("defect", ["outside", "duplicate", "revoked", "stale", "role", "owner"])
@@ -176,7 +186,7 @@ def test_endpoint_checks_real_scope_before_graph(scoped, monkeypatch, defect):
     if defect == "outside":
         body["account"] = "Unassigned"
     elif defect == "duplicate":
-        scoped["accounts"].append(row.copy())
+        scoped["accounts"].append(row | {"profile_id": fake_profile("other")})
     elif defect == "revoked":
         scoped["status"] = 403
     elif defect == "stale":

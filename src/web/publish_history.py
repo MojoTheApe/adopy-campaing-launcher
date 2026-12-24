@@ -230,7 +230,7 @@ def _web_grants():
     for row in auth._rows(data):
         key = auth.account_key(row.get("account_name"))
         ordinary.setdefault(key, []).append(row)
-    grants = {}
+    grants = auth.Names(known=ordinary)
     for key, rows in ordinary.items():
         if key and len(rows) == 1:
             try:
@@ -266,7 +266,7 @@ def record_job(job: dict[str, Any], *, grant=None) -> bool:
         entry = entry_from_job(job)
         if grant is not None:
             from src.web import operational_auth as auth
-            if isinstance(grant, auth.Grant) and auth.account_key(grant.account) == auth.account_key(entry["account_label"]):
+            if isinstance(grant, auth.Grant) and auth.same_label(grant.account, entry["account_label"]):
                 entry["web_binding"] = _binding(entry, grant)
         line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
         path = get_publish_history_path()

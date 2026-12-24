@@ -17,7 +17,7 @@ def _hub(actor, key, payload):
     except (httpx.HTTPError, ValueError):
         raise auth.Denied(503, "Hub unavailable. Refresh the account list.") from None
     if response.status_code == 404:
-        raise auth.Denied(404, "No approved match. Ask an admin to verify the account, owner and Meta ID.")
+        raise auth.Denied(404, "Not in your accounts yet. Add it on Home first: Add accounts to my map.")
     if response.status_code in (403, 409) and isinstance(data, dict):
         raise auth.Denied(response.status_code, {
             "Open Builder in the approved country.": "Choose the approved country.",
@@ -54,7 +54,7 @@ def onboard(body, codes, search, extract):
     if not confirm:
         matches = [r for r in builder_access.options()
                    if (r["name"].casefold() == query.casefold() if " " in query
-                       else auth.account_key(r["name"]) == auth.account_key(query)
+                       else auth.same_label(r["name"], query)
                        or query.isdigit() and r["name"].split()[0].endswith(query))]
         if len(matches) > 1:
             raise auth.Denied(409, "Several accounts match. Enter the complete account key.")

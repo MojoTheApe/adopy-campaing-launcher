@@ -21,8 +21,9 @@ const CAMPAIGN_STATES = new Set(["ACTIVE", "PAUSED", "DELETED", "ARCHIVED", "IN_
 const OBJECT = (value) => value && typeof value === "object" && !Array.isArray(value);
 const keysAre = (value, allowed) => OBJECT(value) && Object.keys(value).every((key) => allowed.includes(key));
 
-export async function bindingOf(row) {
-  if (row.ready !== true || !canonicalId(row.canonical_id) || !profileId(row.profile_id)
+export async function bindingOf(row, { preparing = false } = {}) {
+  const known = row.ready === true && canonicalId(row.canonical_id);
+  if (!(known || (preparing && row.preparable === true)) || !profileId(row.profile_id)
       || typeof row.assigned_at !== "string" || !row.assigned_at
       || typeof row.folder_id !== "string" || !row.folder_id.trim()
       || typeof row.user_email !== "string" || !row.user_email.trim()) return null;
@@ -32,8 +33,12 @@ export async function bindingOf(row) {
   if (!["A", "B"].includes(value.multilogin_instance)) return null;
   value.binding_ref = await sha256hex(JSON.stringify([value.canonical_id, value.profile_id, value.folder_id,
     value.multilogin_instance, value.user_email, value.assigned_at]));
+  // Who holds the browser profile does not depend on the person: a shared account has one profile and one holder.
+  value.lease_ref = await sha256hex(JSON.stringify(["profile", value.profile_id, value.folder_id, value.multilogin_instance]));
   return value;
 }
+// Records written before ACL-3498 carry the person's own binding_ref; they stay valid for that person.
+export const holds = (ref, binding) => Boolean(ref) && (ref === binding.lease_ref || ref === binding.binding_ref);
 
 function canonicalTime(value) {
   if (typeof value !== "string") return null;

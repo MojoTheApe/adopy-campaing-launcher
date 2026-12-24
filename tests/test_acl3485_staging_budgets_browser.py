@@ -1,4 +1,4 @@
-"""Exercise the Home budget-only dialog with a synthetic Graph transport."""
+"""Exercise a Web budget change in the ordinary Home bulk dialog with a synthetic Graph transport."""
 import json
 from urllib.parse import urlparse
 
@@ -24,7 +24,7 @@ def test_staging_budget_dialog(open_page, world, env, monkeypatch):
         if denied:
             return route.fulfill(status=denied[0], json={"error": denied[1]})
         if path.endswith("/availability"):
-            return route.fulfill(json=dict(budgets.api.availability(), budget_only=True))
+            return route.fulfill(json=budgets.api.availability())
         name = path.rsplit("/", 1)[-1]
         action = "bulk" if path.endswith("/bulk/preview") else "status" if name.startswith("op_") else name
         data, code = budgets.dispatch(action, json.loads(req.post_data) if req.post_data else {"op_id": name})
@@ -35,7 +35,8 @@ def test_staging_budget_dialog(open_page, world, env, monkeypatch):
     tick(page, C1)
     tick(page, C2)
     page.click(".hc-bulk-go", timeout=5000)
-    assert page.locator("dialog.acm-edit [data-acm-field]").count() == 1
+    # Web offers the same bulk fields as Desktop; only the budget is changed here.
+    assert page.locator("dialog.acm-edit [data-acm-field]").count() > 1
     fill_panel(page, budget="60")
     page.wait_for_selector("dialog.acm-confirm[open]", timeout=5000)
     assert not world.meta.posts

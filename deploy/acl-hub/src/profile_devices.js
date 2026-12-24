@@ -2,7 +2,7 @@
 import { sha256hex } from "./auth.js";
 import { json } from "./respond.js";
 import { operationalScope } from "./operational_scope.js";
-import { bindingOf } from "./operational_state.js";
+import { bindingOf, holds } from "./operational_state.js";
 
 const reply = (data, status = 200) => json(data, status, { "cache-control": "no-store" });
 const denied = () => reply({error:"device not authorized"},403);
@@ -27,7 +27,7 @@ export async function deviceState(db, email, binding, record, input, now) {
     .bind(email,input.owner).first();
   const cmd = await db.prepare("SELECT * FROM profile_commands WHERE profile_id=?").bind(binding.profile_id).first();
   const local = record?.owner?.startsWith("device:");
-  const current = local && cmd && record.binding_ref === binding.binding_ref &&
+  const current = local && cmd && holds(record.binding_ref, binding) &&
     cmd.binding_ref === binding.binding_ref && cmd.epoch === record.epoch - Number(record.phase === "closing");
   const online = device && !device.revoked && device.last_seen > now - TTL;
   if (input.operation === "device") {
@@ -48,6 +48,7 @@ export async function deviceState(db, email, binding, record, input, now) {
   return denied();
 }
 
+// The command belongs to one person's assignment (binding_ref), the profile lease to the profile.
 // Executed inside the same transaction that confirms server closure.
 export function enqueue(db, employee, record, now) {
   return [
@@ -81,7 +82,7 @@ async function exchange(request, env) {
     await db.prepare("UPDATE profile_devices SET last_seen=? WHERE token_sha=? AND revoked=0").bind(now,hash).run();
   const candidates=await db.prepare(`SELECT c.*, p.epoch AS live_epoch,p.phase,p.expires_at,p.owner,
     p.target,p.revision,p.updated_at FROM profile_commands c JOIN profile_ownership p ON p.profile_id=c.profile_id
-    AND p.binding_ref=c.binding_ref AND p.owner=c.device
+    AND p.owner=c.device
     WHERE c.device=? AND c.token_sha=? AND (p.epoch=c.epoch OR p.epoch=c.epoch+1)
     ORDER BY p.updated_at`).bind(device.device,hash).all();
   for (const cmd of candidates.results) {
@@ -89,7 +90,7 @@ async function exchange(request, env) {
     const closing=cmd.phase === "closing" && cmd.live_epoch === cmd.epoch+1 && cmd.target?.startsWith("server:");
     if (!closing && (cmd.phase !== "owned" || cmd.epoch !== cmd.live_epoch || cmd.expires_at<=now)) continue;
     const rows=scope.accounts.filter(r=>r.user_email===device.employee);
-    const binding=(await Promise.all(rows.map(bindingOf))).find(b=>b?.binding_ref===cmd.binding_ref);
+    const binding=(await Promise.all(rows.map(row=>bindingOf(row)))).find(b=>b?.binding_ref===cmd.binding_ref);
     if (!binding || binding.profile_id !== cmd.profile_id) continue;
     const action=closing ? "close" : "open";
     const record={...cmd,epoch:cmd.live_epoch};

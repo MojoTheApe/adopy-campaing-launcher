@@ -1,13 +1,10 @@
 # Adopy Campaign Launcher — current system
 
-### ACL-3441 — Shared Web Builder
+### Web Builder accounts (ACL-3498)
 
-Set `WEB_BUILDER_ALL_ACCOUNTS=1` on both isolated Web and Hub to opt in.
-Use the matching HTTPS `WEB_ONBOARDING_HUB` and paired server-side
-`WEB_ONBOARDING_PROOF_KEY` from ACL-3438. Disable the flag on both sides to roll back.
-Named active buyers, team leads and admins can select ready assignments in Builder.
-The picker returns names and revision references. The server rechecks identity,
-assignment and local binding on use. Reporting and transfers retain ordinary role checks.
+The Builder offers the ready accounts of the person's own operational scope: a Buyer's own, a Team
+Lead's team, all for an Admin. The former cross-team list (ACL-3441, `WEB_BUILDER_ALL_ACCOUNTS`) is no
+longer read by the dashboard.
 Generate preserves the full assigned name locally and normalizes the provider payload.
 ACL-3433: Web Generate requires the current assignment, BI mapping and approved Limited QA requester.
 Keitaro manager selection, domain lookup and tracking links separately require an explicit route for the bound CM ID.
@@ -679,8 +676,8 @@ of up to 31 days. Missing metrics or an empty workbook do not block Open.
 Open, Prepare Builder and device transfers require the current assignment.
 [Status details](OPERATIONAL_STATUS.md) distinguish the last successful Hub
 check from an account observation. Manage campaigns opens the existing country
-workspace when one is available. Web Home omits the separate buyer feed and
-goal strip. The underlying reporting and goals APIs remain available.
+workspace when one is available. Since ACL-3498 Web Home shows the ordinary Desktop
+blocks to every role; the Hub list of team accounts follows them for Team Leads and Admins.
 
 ### Read-only buyer feed on Desktop
 
@@ -711,6 +708,8 @@ and uses the fresh Builder reference. Reporting and user roles stay unchanged.
 
 
 Accounts in Web mode uses a [scoped Hub inventory](../../deploy/acl-web/approved-onboarding.md).
+Since ACL-3498 a person also adds a free account by name on Home, without an approved row; see
+[Adding an account](../../deploy/acl-web/operational-scope.md#adding-an-account).
 A buyer searches approved rows for their own identity. A lead or admin can
 select an authorized buyer. Search previews the binding. Confirmation rechecks
 scope and records the assignment before fresh readback. A missing grant must

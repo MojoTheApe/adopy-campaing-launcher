@@ -13,7 +13,7 @@ import hashlib
 import json
 from uuid import UUID
 
-from src.analysis_agent.account_names import account_key
+from src.analysis_agent import account_names
 from src.web import my_buyers, user_accounts, web_child
 
 
@@ -35,6 +35,8 @@ class Grant:
     folder_id: str
     instance: str
     builder_only: bool = False
+    #: The profile is linked, the ad account number is not known yet: open the profile and read the number, nothing else.
+    prepare_only: bool = False
 
 
 _CURRENT: ContextVar[Grant | None] = ContextVar("web_operational_grant", default=None)
@@ -119,7 +121,8 @@ def verify_provider_account(expected_act: str) -> None:
     grant = _CURRENT.get()
     revalidate(grant, projection=False)
     assert grant is not None
-    if _canonical(expected_act) != grant.canonical_id:
+    # While a new account is prepared, the number Ads Manager opened is only used to list the profile's ad accounts.
+    if _canonical(expected_act) != grant.canonical_id and not (grant.prepare_only and _canonical(expected_act)):
         raise Denied(403, "The actual provider account differs from the authorized assignment.")
     from src.web.profile_ownership import authorize, require_dispatch_lease
     require_dispatch_lease(grant.profile_id)
@@ -130,7 +133,7 @@ def revalidate_profile_job(profile_id: str, folder_id: str, instance: str) -> No
     if not web_child.is_web_child():
         return
     expected = _CURRENT.get()
-    current = profile(profile_id, folder_id, instance)
+    current = profile(profile_id, folder_id, instance, prefer=expected.assignment if expected else "")
     if expected is None or current != expected:
         raise Denied(403, "The profile assignment or your role changed before execution.")
     from src.web.profile_ownership import authorize
@@ -163,6 +166,82 @@ def _profile_id(value) -> str:
         return ""
     parsed = UUID(raw)
     return str(parsed) if parsed.int else ""
+
+
+def account_key(name) -> str:
+    """The key of one account name: the whole name, or the common key of two names an explicit rule makes equal."""
+    return account_names.account_key(name) if account_names.rule_split(name) else " ".join(_text(name).split()).casefold()
+
+
+def _number(name) -> str:
+    """The name up to its account number: "Elf191 SA" -> "elf191", "KLD B90 CO" -> "kld b90", "KLD Media" -> ""."""
+    words = account_key(name).split(" ")
+    end = next((i for i, word in enumerate(words, 1) if any(ch.isdigit() for ch in word)), 0)
+    return " ".join(words[:end])
+
+
+def same_label(one, other) -> bool:
+    """Two labels that may mean one account: the same name, or the same account number with another tail."""
+    return account_key(one) == account_key(other) or bool(_number(one)) and _number(one) == _number(other)
+
+
+def _binding(value) -> tuple[str, str]:
+    while isinstance(value, (tuple, list)) and value:
+        value = value[0]
+    if isinstance(value, Grant):
+        return _canonical(value.canonical_id), _profile_id(value.profile_id)
+    return (_canonical(value.get("ad_account_id")), _profile_id(value.get("profile_id"))) if isinstance(value, dict) else ("", "")
+
+
+class Names(dict):
+    """Accounts by account_key. A report may call "Elf191" by "Elf191 CO": such a label finds the account only while
+    everything ready under that number is one account. A name of the scope itself (`known`) never answers for another one."""
+
+    def __init__(self, items=(), known=()):
+        super().__init__(items)
+        self.known = set(known)
+
+    def _find(self, key):
+        if dict.__contains__(self, key):
+            return key
+        number = _number(key)
+        if key in self.known or not number:
+            return None
+        found = [k for k in self if _number(k) == number]
+        bindings = {_binding(self[k]) for k in found}
+        return found[0] if found and (len(found) == 1 or len(bindings) == 1 and all(next(iter(bindings)))) else None
+
+    def __contains__(self, key):
+        return self._find(key) is not None
+
+    def __missing__(self, key):
+        found = self._find(key)
+        if found is None:
+            raise KeyError(key)
+        return dict.__getitem__(self, found)
+
+    def get(self, key, default=None):
+        found = self._find(key)
+        return default if found is None else dict.__getitem__(self, found)
+
+
+def _named(rows: list[dict], label: str) -> list[dict]:
+    """Rows of the asked name; without them, those of the same account number (refused later if they are not one account)."""
+    if not label:
+        return []
+    return ([row for row in rows if account_key(row.get("account_name")) == account_key(label)]
+            or [row for row in rows if same_label(row.get("account_name"), label)])
+
+
+def in_local_map(grant: Grant, local: dict) -> bool:
+    """True if this workspace already has the account's own row; False if it may be added; a conflict is refused."""
+    if any(account_key(name) == account_key(grant.account) for name in local):
+        return True
+    # Another name of this very account may hold the same profile and ad account; nothing else may.
+    if any((_canonical(entry.ad_account_id) == grant.canonical_id or _profile_id(entry.profile_id) == grant.profile_id)
+           and not (same_label(name, grant.account) and projection_matches(grant, entry)) for name, entry in local.items()):
+        raise Denied(409, "An existing local account binding requires review.")
+    return False
 
 
 def _named_key() -> tuple[str, str]:
@@ -204,24 +283,19 @@ def change_assignment(body: dict) -> tuple[int, dict]:
 def project_account(assignment_ref: str) -> dict:
     """Stage one current scoped Hub binding into this workspace without overwriting conflicts."""
     from config.paths import get_ad_account_map_path
-    from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
 
     with user_accounts._lock:
         data = scope()
-        candidates = [row for row in _rows(data) if row.get("assignment_ref") == assignment_ref]
+        candidates = [row for row in _all_rows(data) if row.get("assignment_ref") == assignment_ref]
         if len(candidates) != 1:
             raise Denied(403, "The account assignment is outside your current operational scope.")
         row = candidates[0]
         grant = _grant(data, row)
         local = load_ad_account_map(get_ad_account_map_path())
-        existing = resolve_account_entry(local, grant.account)
-        if existing is not None:
+        if in_local_map(grant, local):
             _assert_projection(grant, grant.account)
             return {"ok": True, "changed": False}
-        # Never create a second local row for an existing canonical account or profile.
-        if any(_canonical(entry.ad_account_id) == grant.canonical_id or _profile_id(entry.profile_id) == grant.profile_id
-               for entry in local.values()):
-            raise Denied(409, "An existing local account binding requires review.")
         revalidate(grant, projection=False)
         result = user_accounts.merge_into_map([row], [], sync_hidden=[])
         _assert_projection(grant, grant.account)
@@ -241,8 +315,45 @@ def _grant(data: dict, row: dict) -> Grant:
                  _text(row.get("folder_id")), _instance(row.get("multilogin_instance")))
 
 
-def _rows(data: dict) -> list[dict]:
+def _profile_grant(data: dict, row: dict) -> Grant:
+    """A ready account, or one whose linked profile may be opened only to read its ad account number."""
+    if row.get("ready") is True or row.get("preparable") is not True:
+        return _grant(data, row)
+    if (_text(row.get("ad_account_id")) or not _profile_id(row.get("profile_id"))
+            or not _valid_binding(row.get("folder_id")) or not _instance(row.get("multilogin_instance"))
+            or not _text(row.get("user_email")) or not re.fullmatch(r"[0-9a-f]{64}", _text(row.get("assignment_ref")))):
+        raise Denied(403, "The Hub account assignment needs review before operation.")
+    actor = data["actor"]
+    return Grant(actor["email"], actor["role"], _text(row.get("account_name")), row["user_email"],
+                 row["assignment_ref"], "", _profile_id(row["profile_id"]), _text(row.get("folder_id")),
+                 _instance(row.get("multilogin_instance")), prepare_only=True)
+
+
+def _all_rows(data: dict) -> list[dict]:
+    """Every assignment in the scope: a shared account has one row for each of its people."""
     return [row for row in data["accounts"] if isinstance(row, dict)]
+
+
+def _pick(data: dict, rows: list[dict], prefer: str = "", name: str = "") -> list[dict]:
+    """Rows of one account at several people are one account: the row of the running work, else a ready one, else the
+    person's own; of two own names of one account, the one that was asked for. Rows that contradict each other stay as they are, and the caller refuses them."""
+    if len(rows) < 2:
+        return rows
+    for value, field in ((_profile_id, "profile_id"), (_canonical, "ad_account_id")):
+        if len({value(row.get(field)) for row in rows} - {""}) > 1:
+            return rows
+    actor = data["actor"]["email"]
+    return [min(rows, key=lambda row: (not prefer or row.get("assignment_ref") != prefer, row.get("ready") is not True,
+                                       row.get("user_email") != actor, _text(row.get("account_name")).lower() != name.lower(),
+                                       _text(row.get("user_email"))))]
+
+
+def _rows(data: dict) -> list[dict]:
+    """One row for each account the person sees."""
+    groups: dict[str, list[dict]] = {}
+    for row in _all_rows(data):
+        groups.setdefault(account_key(row.get("account_name")), []).append(row)
+    return [row for rows in groups.values() for row in _pick(data, rows)]
 
 
 def _assert_projection(grant: Grant, account: str) -> None:
@@ -256,12 +367,12 @@ def _assert_projection(grant: Grant, account: str) -> None:
         raise Denied(409, "The account binding is not current in this workspace. Synchronize accounts first.")
 
 
-def account(account: str, *, projection: bool = True) -> Grant | None:
+def account(account: str, *, projection: bool = True, data: dict | None = None, prefer: str = "") -> Grant | None:
     if not web_child.is_web_child():
         return None
-    data = scope()
+    data = scope() if data is None else data
     label = _text(account)
-    matches = [row for row in _rows(data) if label and account_key(row.get("account_name")) == account_key(label)]
+    matches = _pick(data, _named(_all_rows(data), label), prefer, label)
     if len(matches) != 1:
         raise Denied(403, "This account is outside your current operational scope.")
     grant = _grant(data, matches[0])
@@ -270,14 +381,19 @@ def account(account: str, *, projection: bool = True) -> Grant | None:
     return grant
 
 
-def profile(profile_id: str, folder_id: str, instance: str) -> Grant | None:
+def _profile_rows(data: dict, profile_id: str, prefer: str = "") -> list[dict]:
+    wanted = _profile_id(profile_id)
+    return _pick(data, [row for row in _all_rows(data) if wanted and _profile_id(row.get("profile_id")) == wanted], prefer)
+
+
+def profile(profile_id: str, folder_id: str, instance: str, *, prefer: str = "") -> Grant | None:
     if not web_child.is_web_child():
         return None
     data = scope()
-    matches = [row for row in _rows(data) if _profile_id(profile_id) and _profile_id(row.get("profile_id")) == _profile_id(profile_id)]
+    matches = _profile_rows(data, profile_id, prefer)
     if len(matches) != 1:
         raise Denied(403, "This profile is outside your current operational scope.")
-    grant = _grant(data, matches[0])
+    grant = _profile_grant(data, matches[0])
     if (grant.folder_id, grant.instance) != (_text(folder_id), _instance(instance)):
         raise Denied(403, "The profile binding differs from the Hub assignment.")
     return grant
@@ -287,10 +403,10 @@ def profile_view(profile_id: str) -> Grant | None:
     if not web_child.is_web_child():
         return None
     data = scope()
-    matches = [row for row in _rows(data) if _profile_id(profile_id) and _profile_id(row.get("profile_id")) == _profile_id(profile_id)]
+    matches = _profile_rows(data, profile_id)
     if len(matches) != 1:
         raise Denied(403, "This profile is outside your current operational scope.")
-    return _grant(data, matches[0])
+    return _profile_grant(data, matches[0])
 
 
 def check_read(label: str) -> None:
@@ -302,13 +418,18 @@ def check_read(label: str) -> None:
         raise HTTPException(exc.status, str(exc)) from exc
 
 
-def allowed_labels() -> set[str] | None:
+def _keys(rows: list[dict]) -> set[str]:
+    return {account_key(row.get("account_name")) for row in rows}
+
+
+def allowed_labels() -> Names | None:
     from fastapi import HTTPException
 
     if not web_child.is_web_child():
         return None
     try:
-        return {account_key(row.get("account_name")) for row in _rows(scope()) if row.get("ready") is True}
+        rows = _rows(scope())
+        return Names({account_key(row.get("account_name")): row for row in rows if row.get("ready") is True}, _keys(rows))
     except Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 
@@ -321,14 +442,31 @@ def picker_grants() -> dict[str, Grant] | None:
         data = scope()
     except Denied:
         return {}
-    result = {}
-    for row in _rows(data):
+    rows = _rows(data)
+    result = Names(known=_keys(rows))
+    for row in rows:
         try:
             grant = _grant(data, row)
         except Denied:
             continue
         result[account_key(grant.account)] = grant
     return result
+
+
+def visible_grants() -> dict[str, Grant] | None:
+    """Every account the person sees in lists, also one that is not ready to work yet. Never authority for an operation."""
+    if not web_child.is_web_child():
+        return None
+    try:
+        data = scope()
+    except Denied:
+        return {}
+    actor = data["actor"]
+    return Names({account_key(row.get("account_name")): Grant(
+        actor["email"], actor["role"], _text(row.get("account_name")), _text(row.get("user_email")),
+        _text(row.get("assignment_ref")), _canonical(row.get("ad_account_id")), _profile_id(row.get("profile_id")),
+        _text(row.get("folder_id")), _instance(row.get("multilogin_instance")), prepare_only=row.get("ready") is not True)
+        for row in _rows(data) if account_key(row.get("account_name"))})
 
 
 def projection_matches(grant: Grant, entry) -> bool:
@@ -379,8 +517,12 @@ def revalidate(grant: Grant | None, *, label: str | None = None, projection: boo
     if grant.builder_only:
         from src.web import builder_access
         current = builder_access.account(label or grant.account, projection=projection)
+    elif grant.prepare_only:
+        if label is not None and not same_label(label, grant.account):
+            raise Denied(403, "The account differs from the profile being prepared.")
+        current = profile(grant.profile_id, grant.folder_id, grant.instance, prefer=grant.assignment)
     else:
-        current = account(label or grant.account, projection=projection)
+        current = account(label or grant.account, projection=projection, prefer=grant.assignment)
     if current != grant:
         raise Denied(403, "The account assignment or your role changed before execution.")
 
@@ -390,6 +532,16 @@ def run(grant: Grant | None, operation, *args, label: str | None = None, project
     with job_grant(grant):
         revalidate(grant, label=label, projection=projection)
         return operation(*args, **kwargs)
+
+
+def run_current(label: str, operation, *args, **kwargs):
+    """Queued work: take the person's authority at the moment of execution, not at the moment of the click."""
+    return run(account(label), operation, *args, label=label, **kwargs)
+
+
+def run_profile(profile_id: str, folder_id: str, instance: str, operation, *args, **kwargs):
+    """The same for work on a profile that may not have an ad account number yet."""
+    return run(profile(profile_id, folder_id, instance), operation, *args, projection=False, **kwargs)
 
 
 async def require_account(label: str, *, projection: bool = True) -> Grant | None:
@@ -402,6 +554,39 @@ async def require_account(label: str, *, projection: bool = True) -> Grant | Non
         return await asyncio.to_thread(account, label, projection=projection)
     except Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+
+
+async def require_accounts(labels: list[str]) -> None:
+    """Several accounts with one Hub read: all of them are in the scope, or nothing starts."""
+    if not web_child.is_web_child() or not labels:
+        return
+    import asyncio
+    from fastapi import HTTPException
+
+    def check() -> None:
+        data = scope()
+        for label in labels:
+            account(label, data=data)
+    try:
+        await asyncio.to_thread(check)
+    except Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+async def require_visible(*labels: str) -> None:
+    """For list settings of this workspace only (country, note, hide, remove): the account may still be unfinished."""
+    if not web_child.is_web_child():
+        return
+    import asyncio
+    from fastapi import HTTPException
+
+    try:
+        rows = _rows(await asyncio.to_thread(scope))
+    except Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    known = Names({account_key(row.get("account_name")): row for row in rows})
+    if any(not _text(label) or account_key(label) not in known for label in labels):
+        raise HTTPException(403, "This account is outside your current operational scope.")
 
 
 async def require_profile(profile_id: str, folder_id: str, instance: str) -> Grant | None:

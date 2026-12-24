@@ -3,6 +3,7 @@ import { json } from "./respond.js";
 import { conditionalJson } from "./conditional.js";
 import { sha256hex } from "./auth.js";
 import { userFromRequest } from "./users.js";
+import { bindingOf, holds } from "./operational_state.js";
 import { operationalScope } from "./operational_scope.js";
 
 const DAY = 86400000;
@@ -97,6 +98,7 @@ function hierarchy(scope, teamRows, accounts) {
       groups.push(group(`team:${team.id}`, team.label, "team", team.people));
     }
     if (scope.actor.role === "admin") { groups.push(admins); groups.push(without); }
+    else if (without.people.length) groups.push({ ...without, id: "my-buyers", label: "My buyers", kind: "watched" });
   }
   return groups.map((entry) => ({ ...entry, summary: totals(entry.people.flatMap((person) => person.accounts)),
     people: entry.people.map((person) => ({ ...person, summary: totals(person.accounts) })) }));
@@ -151,7 +153,7 @@ export async function handleOperationalFeed(request, env, url) {
       // Only report the location, never a device identifier or the previous assignee.
       let transfer = { phase: "uninitialized", epoch: 0 };
       if (lease) {
-        const phase = lease.binding_ref !== ref ? "attention"
+        const phase = !holds(lease.binding_ref, await bindingOf({ ...row, assigned_at }) || {}) ? "attention"
           : lease.phase === "closing" ? (lease.location === "local" ? "returning" : "taking")
           : lease.phase === "owned" && lease.expires_at > Date.now() ? lease.location : "attention";
         transfer = { phase, epoch: lease.epoch };
