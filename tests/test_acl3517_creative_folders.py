@@ -194,6 +194,27 @@ def test_a_shortcut_that_does_not_open_is_named_and_others_are_ignored(disk):
     assert answer()["unavailable"] == ["Shared folder not available: gone"] and set(rows()) == before
 
 
+def test_one_drive_id_never_means_two_folders(disk):
+    saved = ref("Latam/CL/one.mp4")
+    put(disk / "Drive" / folders.SHORTCUTS / "id1" / "Another" / "CL" / "one.mp4", b"other")
+    with pytest.raises(cf.CreativeNotFoundError):
+        find(saved)
+    assert answer()["unavailable"] == ["Shared folder not available: id1"]
+
+
+def test_an_offline_folder_is_not_an_empty_one(disk):
+    assert "shared_loading" not in answer()
+    shutil.rmtree(disk / "Drive" / folders.SHORTCUTS / "id1")
+    got = answer()
+    assert got["shared_loading"] and "Arabs/both.mp4" in {f["rel_path"] for f in got["files"]}
+
+
+def test_a_shortcut_written_in_utf16_is_followed(disk):
+    link = disk / "Drive" / "ACM creatives" / "id1.lnk"
+    link.write_bytes(b"L\0\0\0" + f"G:/{folders.SHORTCUTS}/id1/Латам".encode("utf-16-le"))
+    assert ref("Latam/CL/one.mp4")
+
+
 def test_folders_that_cannot_be_used_are_named_and_hide_nothing(disk, monkeypatch):
     monkeypatch.setenv(folders.EXTRA_ENV, f"{disk / 'Gone'};{disk / 'Plain'};{disk / 'Plain'};{disk / 'Creatives' / 'AR'};{disk}")
     assert answer()["unavailable"] == ["Folder not available: Gone", "Folder is inside another creatives folder: AR",

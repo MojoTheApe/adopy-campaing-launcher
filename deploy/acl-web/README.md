@@ -115,7 +115,8 @@ FB_CREATIVES_EXTRA=G:\My Drive\ACM creatives
 ```
 
 Restart the gateway once. Later folders need only a shortcut. Everybody who can open the site sees every folder that has
-a shortcut there. A shortcut to a folder inside an already shared folder brings that whole shared folder.
+a shortcut there, so use an account that holds only creatives, and let nobody else edit the folder with the shortcuts.
+A shortcut to a folder inside an already shared folder brings that whole shared folder.
 Do not combine it with `creative_drive.json`: while that file is present, the folders on the disk are
 not used.
 

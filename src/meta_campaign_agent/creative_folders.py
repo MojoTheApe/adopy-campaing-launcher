@@ -73,7 +73,8 @@ def _shortcuts(folder: Path) -> list[Path]:
 def _targets(shortcut: Path) -> list[tuple[str, Path]]:
     """The folder a Drive shortcut leads to. Other shortcuts, and those to a file, lead nowhere."""
     with open(shortcut, "rb", buffering=0) as handle:       # Drive refuses to read past the end of the shortcut
-        target = _TARGET.search(handle.read(4096))
+        # A path with other letters may be written in UTF-16 only: without the zero bytes both forms read the same.
+        target = _TARGET.search(handle.read(4096).replace(b"\0", b""))
     if target is None:
         return []
     holder_id = target.group(1).decode("ascii")
@@ -81,7 +82,10 @@ def _targets(shortcut: Path) -> list[tuple[str, Path]]:
     root = next((p / SHORTCUTS for p in shortcut.parents if (p / SHORTCUTS).is_dir()), None)
     if root is None:
         return []
-    return [(f"drive/{holder_id}", path) for path in _children(root / holder_id)[:1]]
+    children = _children(root / holder_id)
+    if len(children) > 1:       # never guess which one the reference means
+        raise OSError("more than one folder for one Drive id")
+    return [(f"drive/{holder_id}", path) for path in children]
 
 
 def folders() -> tuple[list[Folder], list[str]]:
@@ -225,6 +229,11 @@ def _run(key: tuple, ready: list[Folder], done: Future) -> None:
     done.set_result(files)
 
 
+def _offline(problems: list[str]) -> bool:
+    """A folder that does not open now is not a folder without files."""
+    return any("not available" in problem for problem in problems)
+
+
 def listing() -> tuple[list[File], list[str], bool]:
     """All files of the further folders, what could not be used, and whether the list is complete. A slow or failing
     Drive gives the last known files; without them the page keeps the ones it knows."""
@@ -233,7 +242,7 @@ def listing() -> tuple[list[File], list[str], bool]:
     if problems:
         log.warning("ACL-3517: %s", "; ".join(problems))
     if not ready:
-        return [], problems, True
+        return [], problems, not _offline(problems)
     key = tuple(ready)
     with _lock:
         if _scan is None or _scan[0] != key:
@@ -242,7 +251,7 @@ def listing() -> tuple[list[File], list[str], bool]:
             _scan = started     # `_run` needs the lock to finish, so it cannot be done before this line
         done = _scan[1]
     try:
-        return done.result(WAIT_S), problems, True
+        return done.result(WAIT_S), problems, not _offline(problems)
     except NotYet:
         why = "Shared folders are still loading. Open the list again in a minute."
     except Exception as exc:  # noqa: BLE001 - the main folder's files must still be listed
@@ -251,5 +260,5 @@ def listing() -> tuple[list[File], list[str], bool]:
     with _lock:
         last = _last
     if last is not None and last[0] == key:
-        return last[1], problems, True
+        return last[1], problems, not _offline(problems)
     return [], [*problems, why], False
