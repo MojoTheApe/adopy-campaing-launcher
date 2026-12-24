@@ -78,7 +78,7 @@ def test_duplicate_copies_actual_slot_and_ad_fields_and_keeps_the_next_slot(page
       // ACL-1344: «Primary text 2» заменил выбор CTA в карточке объявления.
       slot.querySelector('[name="camp_0_ad_0_copy2"]').value='Second title';
       slot.querySelector('.cb-text2-search').value='Second title';
-      slot.querySelector('[name="camp_0_ad_0_creative_type"][value="Video"]').checked=true;
+      slot.querySelector('[name="camp_0_ad_0_creative_type"]').value='Video';
       f.querySelector('[name="camp_1_budget"]').value='99';
       cbDuplicateSlot(slot.querySelector('.cb-dup-slot-btn'));
     }''')
@@ -272,7 +272,7 @@ def test_replacement_photo_is_found_after_immediate_post_refresh_miss(creatives_
     pg.locator('.cb-sel-dropdown:not([hidden]) .cb-sel-opt').first.dispatch_event('mousedown')
     assert pg.locator('[name="camp_0_ad_0_creative_file"]').input_value() == 'zz_replacement.jpg'
     assert pg.locator('[name="camp_0_budget"]').input_value() == '42'
-    assert pg.locator('[name="camp_0_ad_0_creative_type"][value="Image"]').is_checked()
+    assert pg.locator('[name="camp_0_ad_0_creative_type"]').input_value() == 'Image'
     assert pg.locator('.cb-sel-dropdown:not([hidden])').count() == 0
 
 

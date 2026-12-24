@@ -521,7 +521,7 @@ def test_a_grid_without_01_to_05_on_every_day_shows_account_time(lt):
 def test_the_preview_asks_to_wait_for_check_plan_when_the_account_zone_is_unknown(lt):
     lt.evaluate("document.querySelector('.cb-acc-row').dataset.accLabel = 'unknown-account'")
     _set_no_01_05(lt)
-    assert lt.inner_text("[data-lt-acc-preview]") == "Ads Manager hours appear after Check plan reads the account time zone"
+    assert lt.inner_text("[data-lt-acc-preview]") == "Ads Manager hours appear after Check with Meta reads the account time zone"
 
 
 def _set_no_01_05(lt):
@@ -670,7 +670,7 @@ def test_ads_manager_line_matches_what_publish_writes():
 def test_ads_manager_line_waits_for_the_zone_and_fills_in_place_after_check_plan(lt):
     lt.evaluate("document.querySelector('.cb-acc-row').dataset.accLabel = 'later-account'")
     wins = [_win([2], 1, 3)]
-    assert _ads_line(lt, wins) == "Ads Manager hours appear after Check plan reads the account time zone"
+    assert _ads_line(lt, wins) == "Ads Manager hours appear after Check with Meta reads the account time zone"
     lt.evaluate("""() => cbLifetime.ingestPlan(document.querySelector('.cb-acc-row'), {results: [
         {campaign_name: 'x', plan: {summary: {timezone_name: 'America/New_York', currency: 'USD'}}}]})""")
     assert lt.inner_text("[data-lt-acc-preview]") == "In Ads Manager (America/New_York): Mon 18–20"

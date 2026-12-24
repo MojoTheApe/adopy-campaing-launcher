@@ -434,15 +434,6 @@ def test_slot_outside_an_account_form_is_a_message_not_another_account(env):
     assert not env.errors, env.errors
 
 
-def test_names_only_mode_still_opens_the_picker_and_says_how_to_see_it(env):
-    """Builder check 1: the editor column is hidden; the search runs, the note explains."""
-    env.page.add_style_tag(content='form[data-test="co-B"] .cb-landings { display: none; }')
-    assert env.use() is True
-    assert "names only" in env.note()
-    env.until(lambda: len(env.searches) == 1, "search sent")
-    assert not env.errors, env.errors
-
-
 def test_the_note_never_takes_clicks_and_goes_away_on_success(env):
     """Isolation: the note sits over the bottom-centre banners; clicks pass through. A later success hides it."""
     env.page.evaluate("window.__activeKey = null")

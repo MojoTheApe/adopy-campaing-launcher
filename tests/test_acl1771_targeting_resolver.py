@@ -423,7 +423,7 @@ def test_unknown_blocks_with_the_press_check_plan_again_message(tmp_path, monkey
     monkeypatch.setattr(r.terms, "_find", _unknown_find)
     with pytest.raises(cr.TargetingUnresolved) as ei:
         r.interests([["Nothing close"]])
-    assert str(ei.value) == "Couldn't check all interests — press Check plan again"
+    assert str(ei.value) == "Couldn't check all interests — press Check with Meta again"
 
 
 def test_acl2668_the_resolver_does_not_stop_at_the_clients_call_ceiling(tmp_path):
@@ -542,8 +542,8 @@ def test_preflight_unknown_term_is_unknown_and_the_plan_still_blocks(tmp_path, m
     meta = TargetMeta()
     out, got = _audit(meta, tmp_path, "Nothing close", _store(tmp_path))
     assert got["interests_resolve"]["status"] == "unknown"
-    assert "press Check plan again" in got["interests_resolve"]["detail"]
-    assert out.stop_kind == "plan" and "press Check plan again" in out.error, "план с ошибкой: Publish не пройдёт"
+    assert "press Check with Meta again" in got["interests_resolve"]["detail"]
+    assert out.stop_kind == "plan" and "press Check with Meta again" in out.error, "план с ошибкой: Publish не пройдёт"
 
 
 def test_the_two_new_rules_are_in_the_table_and_are_server_errors():
@@ -777,7 +777,7 @@ def cr_budget():
 
 
 def test_acl2668_check_plan_checks_forty_missing_terms_in_one_pass(tmp_path):
-    # Прежний потолок задания (90 чтений) давал «press Check plan again»; теперь все 40 - за один проход.
+    # Прежний потолок задания (90 чтений) давал «press Check with Meta again»; теперь все 40 - за один проход.
     c = _client_with_budget(FakeSearch(), cr_budget())
     r = _resolver(c, tmp_path)
     terms = [f"Missing {i}" for i in range(40)]
@@ -848,7 +848,7 @@ def test_guard_reports_not_found_terms_even_when_another_term_is_unknown(tmp_pat
                         lambda self, term: _unknown_find(term) if term == "Also gone" else real(self, term))
     out, got = _audit(TargetMeta(), tmp_path, "Nothing close, Also gone", _store(tmp_path))
     v = got["interests_resolve"]
-    assert v["status"] == "unknown" and "press Check plan again" in v["detail"]
+    assert v["status"] == "unknown" and "press Check with Meta again" in v["detail"]
     assert out.stop_kind == "plan", "an unchecked term still blocks: a retry decides it"
 
 
