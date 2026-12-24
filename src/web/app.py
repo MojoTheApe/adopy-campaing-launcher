@@ -4799,9 +4799,11 @@ def api_creatives(request: Request = None) -> JSONResponse:
     shared, unavailable = creative_folders.listing()        # ACL-3517
     note = {"unavailable": unavailable} if unavailable else {}
     if not root.is_dir():
-        missing = f"Creatives folder not found: {root}"
         if not shared:
-            return JSONResponse({"error": missing, "files": [], **note})
+            return JSONResponse({"error": f"Creatives folder not found: {root}", "files": [], **note})
+        if (os.environ.get("FB_CREATIVES_ROOT") or "").strip():
+            # The page keeps the main folder's files it knows: the folder is offline, the files are not deleted.
+            note = {"unavailable": [f"Folder not available: {root.name}", *unavailable], "main_unavailable": True}
         return JSONResponse({"files": _shared_creative_rows(shared), **note})
 
     files = []
@@ -4847,22 +4849,22 @@ def api_creatives(request: Request = None) -> JSONResponse:
 def _shared_creative_rows(shared) -> list[dict]:
     """ACL-3517: picker rows of the further folders. `selection` is the exact reference a draft keeps, as for the
     shared Drive catalog; `rel_path` is only shown."""
-    rows, stats, places, references = [], {}, {}, {}
+    rows, stats, places, shown = [], {}, {}, {}
     for item in shared:
         ext = item.path.suffix.lower()
         if ext not in _IMAGE_EXTS and ext not in _VIDEO_EXTS:
             continue
-        rel = f"{item.folder}/{item.path.name}"
-        places[rel], references[rel] = item.path, item.selection
+        places[item.selection], shown[item.selection] = item.path, item.folder
         if item.stat is not None:
-            stats[rel] = item.stat
-        rows.append({"filename": item.path.name, "rel_path": rel, "folder": item.folder, "selection": item.selection,
+            stats[item.selection] = item.stat
+        # Pairs are made inside one real folder: until they are, `folder` is the reference's, not the name shown.
+        rows.append({"filename": item.path.name, "rel_path": f"{item.folder}/{item.path.name}",
+                     "folder": item.selection.rpartition("/")[0], "selection": item.selection,
                      "type": "Image" if ext in _IMAGE_EXTS else "Video",
                      "size_bytes": item.stat.st_size if item.stat is not None else 0})
     _add_story_labels(rows, Path(), stats, places)
     for row in rows:
-        if "vertical_partner" in row:
-            row["vertical_partner"] = references.get(row["vertical_partner"], "")
+        row["folder"] = shown[row["selection"]]
     return rows
 
 

@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,44 @@ def test_a_saved_reference_never_moves_to_another_file(disk):
     shutil.rmtree(disk / "Drive" / folders.SHORTCUTS / "id1")
     with pytest.raises(cf.CreativeNotFoundError):
         find(saved)
+
+
+def test_story_pairs_stay_inside_one_folder(disk):
+    """Two folders named Latam and one really named "Latam (2)"."""
+    shared = disk / "Drive" / folders.SHORTCUTS
+    put(shared / "id5" / "Latam" / "2403_post.mp4")
+    put(shared / "id6" / "Latam (2)" / "2403_story.mp4")
+    assert len({f.name for f in folders.folders()[0]}) == len(folders.folders()[0])
+    post = next(r for r in rows().values() if r["filename"] == "2403_post.mp4")
+    assert "vertical_partner" not in post
+
+
+def test_a_slow_drive_gives_the_last_known_files(disk, monkeypatch):
+    first, gate, real = set(rows()), threading.Event(), folders._walk
+    monkeypatch.setattr(folders, "WAIT_S", 0.05)
+    monkeypatch.setattr(folders, "_walk", lambda ready: gate.wait(20) and real(ready))
+    put(disk / "Plain" / "late.mp4")
+    try:
+        assert set(rows()) == first
+        monkeypatch.setattr(folders, "_last", None)
+        assert set(rows()) == {"one.mp4", "AR/two.mp4"} and "still loading" in answer()["unavailable"][0]
+    finally:
+        gate.set()
+    monkeypatch.setattr(folders, "WAIT_S", 20)
+    assert "Plain/late.mp4" in rows()
+
+
+def test_an_offline_main_folder_is_named(disk, monkeypatch):
+    monkeypatch.setenv("FB_CREATIVES_ROOT", str(disk / "offline"))
+    assert answer()["main_unavailable"] and answer()["unavailable"] == ["Folder not available: offline"]
+    monkeypatch.delenv("FB_CREATIVES_ROOT")
+    monkeypatch.setattr("config.paths.CREATIVES_ROOT_DEFAULT", str(disk / "none"))
+    assert "unavailable" not in answer(), "a server without a main folder has nothing to report"
+
+
+def test_the_main_folder_may_be_a_shared_one(disk, monkeypatch):
+    monkeypatch.setenv("FB_CREATIVES_ROOT", str(disk / "Drive" / folders.SHORTCUTS / "id1" / "Latam"))
+    assert "unavailable" not in answer() and {"CL/one.mp4", "Arabs/both.mp4"} <= set(rows())
 
 
 def test_a_renamed_shared_folder_keeps_its_references(disk):

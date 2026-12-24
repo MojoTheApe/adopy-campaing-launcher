@@ -14,7 +14,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as NotYet
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,6 +27,13 @@ log = logging.getLogger(__name__)
 EXTRA_ENV = "FB_CREATIVES_EXTRA"
 SHORTCUTS = ".shortcut-targets-by-id"
 PREFIX = "shared:"
+WAIT_S = 8.0        # a slow Drive must not hold the main folder's files
+KNOWN_S = 5.0       # previews ask for many files in a row
+
+_lock = threading.Lock()
+_scan: "tuple[tuple, Future] | None" = None
+_last: "tuple[tuple, list[File]] | None" = None
+_known: "tuple[tuple, float, list[Folder]] | None" = None
 
 
 class Folder(NamedTuple):
@@ -77,35 +86,65 @@ def folders() -> tuple[list[Folder], list[str]]:
         except OSError:
             problems.append(f"Folder not available: {shown}")
     used = [_norm(get_creatives_root())]
-    names: dict[str, int] = {}
+    names: set[str] = set()
     result = []
     for source, path in found:
         real = _norm(path)
         if any(_inside(u, real) or _inside(real, u) for u in used):
-            if real not in used[1:]:        # the same folder twice needs no message
+            if real not in used:        # exactly the same folder needs no message
                 problems.append(f"Folder is inside another creatives folder: {path.name or path}")
             continue
         used.append(real)
         name = (path.name or "Drive").replace("/", "_").replace("\\", "_")
-        names[name.casefold()] = count = names.get(name.casefold(), 0) + 1
-        result.append(Folder(hashlib.sha256(source.encode()).hexdigest()[:12], name if count == 1 else f"{name} ({count})", path))
+        shown, count = name, 1
+        while shown.casefold() in names:
+            count += 1
+            shown = f"{name} ({count})"
+        names.add(shown.casefold())
+        result.append(Folder(hashlib.sha256(source.encode()).hexdigest()[:12], shown, path))
     return result, problems
 
 
 def find(selection: str) -> Path | None:
     """The file of a reference, or None. Nothing similar is ever returned."""
+    global _known
     key, _, inside = selection.removeprefix(PREFIX).partition("/")
-    parts = inside.replace("\\", "/").split("/")
-    if not selection.startswith(PREFIX) or not all(p and p not in (".", "..") and ":" not in p for p in parts):
+    parts = inside.split("/")
+    if not selection.startswith(PREFIX) or not all(map(_plain, parts)):
         return None
-    folder = next((f for f in folders()[0] if f.id == key), None)
-    if folder is None:
-        return None
-    path = folder.path.joinpath(*parts)
-    try:
-        return path if path.is_file() and _inside(_norm(folder.path), _norm(path)) else None
-    except (OSError, ValueError):
-        return None
+
+    def look(among: list[Folder]) -> Path | None:
+        folder = next((f for f in among if f.id == key), None)
+        if folder is None:
+            return None
+        path = folder.path.joinpath(*parts)
+        try:
+            return path if path.is_file() and _inside(_norm(folder.path), _norm(path)) else None
+        except (OSError, ValueError):
+            return None
+
+    known, now = _known, time.monotonic()
+    if known is not None and known[0] == _settings() and now - known[1] < KNOWN_S:
+        path = look(known[2])       # an id means one folder, so a remembered list cannot name another one
+        if path is not None:
+            return path
+    current = folders()[0]
+    _known = (_settings(), now, current)
+    return look(current)
+
+
+def _plain(part: str) -> bool:
+    return bool(part) and part not in (".", "..") and not any(c in part for c in ":\\\0")
+
+
+def _settings() -> tuple:
+    return os.environ.get(EXTRA_ENV, ""), get_creatives_root()
+
+
+def shown(filename: str | None) -> str:
+    """A saved value for people: without the reference's folder id."""
+    text = filename or ""
+    return text.partition("/")[2] if text.startswith(PREFIX) else text
 
 
 def _files(folder: Folder) -> list[File]:
@@ -121,6 +160,8 @@ def _files(folder: Folder) -> list[File]:
         except OSError:
             continue
         for entry in entries:
+            if not _plain(entry.name):
+                continue        # `find` refuses such a name (macOS, Linux)
             rel = f"{inside}/{entry.name}" if inside else entry.name
             try:
                 linked = entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction())
@@ -138,13 +179,45 @@ def _files(folder: Folder) -> list[File]:
     return found
 
 
+def _walk(ready: list[Folder]) -> list[File]:
+    with ThreadPoolExecutor(max_workers=min(4, len(ready)), thread_name_prefix="acl-folders") as pool:
+        parts = list(pool.map(_files, ready))
+    return sorted((f for part in parts for f in part), key=lambda f: (f.folder, f.path.name))
+
+
+def _run(key: tuple, ready: list[Folder], done: Future) -> None:
+    global _scan, _last
+    try:
+        files = _walk(ready)
+    except BaseException as exc:  # noqa: BLE001 - handed to the caller that waits
+        with _lock:
+            _scan = None
+        done.set_exception(exc)
+        return
+    with _lock:
+        _last, _scan = (key, files), None
+    done.set_result(files)
+
+
 def listing() -> tuple[list[File], list[str]]:
-    """All files of the further folders, and what could not be used."""
+    """All files of the further folders, and what could not be used. A slow Drive gives the last known files."""
+    global _scan
     ready, problems = folders()
     if problems:
         log.warning("ACL-3517: %s", "; ".join(problems))
     if not ready:
         return [], problems
-    with ThreadPoolExecutor(max_workers=min(4, len(ready)), thread_name_prefix="acl-folders") as pool:
-        parts = list(pool.map(_files, ready))
-    return sorted((f for part in parts for f in part), key=lambda f: (f.folder, f.path.name)), problems
+    key = tuple(ready)
+    with _lock:
+        if _scan is None or _scan[0] != key:
+            _scan = (key, Future())
+            threading.Thread(target=_run, args=(key, ready, _scan[1]), name="acl-folders-scan", daemon=True).start()
+        done = _scan[1]
+    try:
+        return done.result(WAIT_S), problems
+    except NotYet:
+        with _lock:
+            last = _last
+        if last is not None and last[0] == key:
+            return last[1], problems
+        return [], [*problems, "Shared folders are still loading. Open the list again in a minute."]

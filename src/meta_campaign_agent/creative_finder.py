@@ -193,7 +193,7 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
         # ACL-3517: a file of a further folder. Exactly this one, or none.
         found = creative_folders.find(filename)
         if found is None:
-            raise CreativeNotFoundError(f"Creative not found in the shared folders: {filename.partition('/')[2]}")
+            raise CreativeNotFoundError(f"Creative not found in the shared folders: {creative_folders.shown(filename)}")
         return found
 
     root_path = Path(root)

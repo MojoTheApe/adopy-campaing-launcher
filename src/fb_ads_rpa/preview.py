@@ -7,6 +7,7 @@ from typing import Any
 
 from config.paths import get_creatives_root
 from src.fb_ads_rpa.draft import CampaignDraft
+from src.meta_campaign_agent.creative_folders import shown
 
 
 def _creative_rel_path(creative_path: str | None) -> str | None:
@@ -65,7 +66,7 @@ def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = Fa
             prefix = f"Ad {idx}"
             if many:
                 row[f"{prefix} — Ad set"] = draft.ad_sets[set_no - 1].name
-            creative_file = ad.creative_filename or "—"
+            creative_file = shown(ad.creative_filename) or "—"
             path_name = Path(ad.creative_path).name if ad.creative_path else "❌ file not mapped"
             row[f"{prefix} — Creative"] = ad.creative_type
             row[f"{prefix} — File"] = creative_file
