@@ -4790,17 +4790,20 @@ def api_creatives(request: Request = None) -> JSONResponse:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     from src.meta_campaign_agent import creative_folders
     root = Path(get_creatives_root())
-    extra, unavailable = creative_folders.listing()     # ACL-3517
-    if not root.is_dir() and not extra:
-        return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
+    shared, unavailable = creative_folders.listing()        # ACL-3517
+    note = {"unavailable": unavailable} if unavailable else {}
+    if not root.is_dir():
+        missing = f"Creatives folder not found: {root}"
+        if not shared:
+            return JSONResponse({"error": missing, "files": [], **note})
+        return JSONResponse({"files": _shared_creative_rows(shared), **note})
 
     files = []
     stats: dict[str, os.stat_result] = {}
     # Directory enumeration identifies file entries without a separate Path.stat
     # per entry. An unreadable size must not abort the whole picker on Windows.
     paths = (Path(folder) / name for folder, _dirs, names in os.walk(root) for name in names)
-    located = {path: (rel, st) for rel, path, st in extra}
-    for p in [*sorted(paths), *sorted(located)]:
+    for p in sorted(paths):
         ext = p.suffix.lower()
         if ext in _IMAGE_EXTS:
             ftype = "Image"
@@ -4809,13 +4812,13 @@ def api_creatives(request: Request = None) -> JSONResponse:
         else:
             continue
         try:
-            rel = Path(located[p][0]) if p in located else p.relative_to(root)
+            rel = p.relative_to(root)
         except ValueError:
             rel = Path(p.name)
         folder = str(rel.parent) if rel.parent != Path(".") else ""
         try:
-            st = located[p][1] if p in located else p.stat()
-            size = st.st_size if st is not None else 0
+            st = p.stat()
+            size = st.st_size
         except OSError:
             st, size = None, 0
         rel_path = str(rel).replace("\\", "/")
@@ -4831,8 +4834,30 @@ def api_creatives(request: Request = None) -> JSONResponse:
             # они не отличались никак.
             "size_bytes": size,
         })
-    _add_story_labels(files, root, stats, {rel: path for path, (rel, _) in located.items()})
-    return JSONResponse({"files": files, **({"unavailable": unavailable} if unavailable else {})})
+    _add_story_labels(files, root, stats)
+    return JSONResponse({"files": files + _shared_creative_rows(shared), **note})
+
+
+def _shared_creative_rows(shared) -> list[dict]:
+    """ACL-3517: picker rows of the further folders. `selection` is the exact reference a draft keeps, as for the
+    shared Drive catalog; `rel_path` is only shown."""
+    rows, stats, places, references = [], {}, {}, {}
+    for item in shared:
+        ext = item.path.suffix.lower()
+        if ext not in _IMAGE_EXTS and ext not in _VIDEO_EXTS:
+            continue
+        rel = f"{item.folder}/{item.path.name}"
+        places[rel], references[rel] = item.path, item.selection
+        if item.stat is not None:
+            stats[rel] = item.stat
+        rows.append({"filename": item.path.name, "rel_path": rel, "folder": item.folder, "selection": item.selection,
+                     "type": "Image" if ext in _IMAGE_EXTS else "Video",
+                     "size_bytes": item.stat.st_size if item.stat is not None else 0})
+    _add_story_labels(rows, Path(), stats, places)
+    for row in rows:
+        if "vertical_partner" in row:
+            row["vertical_partner"] = references.get(row["vertical_partner"], "")
+    return rows
 
 
 # ACL-3104: reading pixel sizes may add at most this much to one /api/creatives call

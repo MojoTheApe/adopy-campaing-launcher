@@ -19665,6 +19665,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   // поиска и при возврате в окно (тот же троттлинг). Старый список остаётся,
   // пока не придёт новый, а запрос идёт в фоне — набор текста не блокируется.
   var CREATIVES = [];  // [{filename, rel_path, folder, type}]
+  var _cbCreativesUnavailable = [];
   var CB_CREATIVES_THROTTLE_MS = 10000;
   var CB_CREATIVES_MISS_THROTTLE_MS = 2000;  // промах: свой, короткий порог
   var _cbMissLatched = false;  // защёлка: один запрос на серию промахов
@@ -19825,6 +19826,7 @@ function driveCatalog(data, tag) {
         // Ответ с ошибкой (папка недоступна) не затирает рабочий список.
         if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
+        _cbCreativesUnavailable = d.unavailable || [];   // ACL-3517
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
         _cbCreativesSig = sig;
@@ -20001,7 +20003,7 @@ function driveCatalog(data, tag) {
      значение, положенное без ввода (Send-to-Builder, дубль объявления), не трогается. */
   window.cbSameCreativeFile = function(a, b) {
     function norm(value) { return String(value || '').trim().replace(/\\/g, '/').toLowerCase(); }
-    if (/^drive:/.test(a || '') || /^drive:/.test(b || '')) {
+    if (/^(drive|shared):/.test(a || '') || /^(drive|shared):/.test(b || '')) {
       return !!a && a === b && CREATIVES.some(function(f) { return f.selection === a; });
     }
     a = norm(a); b = norm(b);
@@ -20102,6 +20104,9 @@ function driveCatalog(data, tag) {
            + label + cbSizeTag(f.size_bytes) + '</div>';
     }).join('');
     if (!html) html = '<div class="cb-sel-opt" style="color:var(--muted);font-size:var(--adopy-text-sm);pointer-events:none">No files found</div>';
+    html += _cbCreativesUnavailable.map(function(text) {
+      return '<div class="cb-sel-note" style="color:var(--bad);font-size:var(--adopy-text-sm);padding:4px 8px;pointer-events:none">' + aclEscHtml(text) + '</div>';
+    }).join('');
 
     dropdown.innerHTML = html;
     dropdown.hidden = false;

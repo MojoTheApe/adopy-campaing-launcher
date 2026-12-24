@@ -43,7 +43,7 @@ def _is_within(root_real: str, target_real: str) -> bool:
 # подменяет ссылку целиком, поэтому читатели не видят полупостроенный индекс.
 _RECHECK_SECONDS = 5.0  # как часто проверять mtime каталогов (stat без листинга)
 _FULL_REBUILD_SECONDS = 60.0  # страховка для ФС, где mtime каталога не меняется
-_MAX_ROOTS = 32  # корней в кэше: главная папка и дополнительные (ACL-3517)
+_MAX_ROOTS = 4  # корней в кэше; корень один, но тесты и смена настроек — нет
 
 
 class _Snapshot:
@@ -187,51 +187,20 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
     except DriveMediaError as exc:
         raise CreativeNotFoundError(str(exc)) from None
 
-    root_path = Path(root)
-    name = (filename or "").strip()
-    from config.paths import get_creatives_root
     from src.meta_campaign_agent import creative_folders
 
-    # ACL-3517: further folders belong to the configured main one only, not to a folder the caller chose.
-    extras = creative_folders.extra_folders() if creative_folders._same(root_path, get_creatives_root()) else []
-    if not extras:
-        return _find_in(root_path, name, fresh)
-    if not name:
-        raise CreativeNotFoundError("Creative filename is empty")
-    place = creative_folders.split(name, extras)
-    if place is not None:
-        return _find_exact(*place, name)
-    if root_path.is_dir():
-        try:
-            return _find_in(root_path, name, fresh)
-        except CreativeNotFoundError:
-            pass
-    found = []
-    for label, folder in extras:
-        try:
-            found.append((label, _find_in(folder, name, fresh)))
-        except FileNotFoundError:
-            continue
-    if not found:
-        raise CreativeNotFoundError(f"Creative not found in the creatives folders: {name}")
-    if len(found) > 1:
-        raise AmbiguousCreativeError(f"Several folders have a file named {name!r}: "
-                                     + ", ".join(label for label, _ in found[:5]))
-    return found[0][1]
+    if (filename or "").startswith(creative_folders.PREFIX):
+        # ACL-3517: a file of a further folder. Exactly this one, or none.
+        found = creative_folders.find(filename)
+        if found is None:
+            raise CreativeNotFoundError(f"Creative not found in the shared folders: {filename.partition('/')[2]}")
+        return found
 
-
-def _find_exact(folder: Path, inside: str, name: str) -> Path:
-    """The picker gives the full path, so this one file and no other: no index and no similar name."""
-    path = folder.joinpath(*inside.split("/"))
-    root_real, target_real = os.path.realpath(folder), os.path.realpath(path)
-    if not path.is_file() or not _is_within(root_real, target_real):
-        raise CreativeNotFoundError(f"Creative not found: {name}")
-    return path
-
-
-def _find_in(root_path: Path, name: str, fresh: bool) -> Path:
+    root_path = Path(root)
     if not root_path.is_dir():
         raise FileNotFoundError(f"Creatives root not found: {root_path}")
+
+    name = (filename or "").strip()
     if not name:
         raise CreativeNotFoundError("Creative filename is empty")
 

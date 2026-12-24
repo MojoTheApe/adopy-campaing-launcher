@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from config.paths import get_creatives_root
 from src.fb_ads_rpa.draft import CampaignDraft
 
 
@@ -14,8 +15,10 @@ def _creative_rel_path(creative_path: str | None) -> str | None:
     """
     if not creative_path:
         return None
-    from src.meta_campaign_agent.creative_folders import shown_path
-    return shown_path(creative_path)
+    try:
+        return str(Path(creative_path).relative_to(get_creatives_root())).replace("\\", "/")
+    except ValueError:
+        return Path(creative_path).name
 
 
 def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = False) -> list[dict[str, Any]]:
@@ -74,7 +77,7 @@ def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = Fa
                 row[f"{prefix} — Body 2"] = ad.ad_body2[:80] + ("…" if len(ad.ad_body2) > 80 else "")
             raw = {
                 "creative_type": ad.creative_type,
-                "creative_rel_path": (ad.creative_filename if (ad.creative_filename or "").startswith("drive:")
+                "creative_rel_path": (ad.creative_filename if (ad.creative_filename or "").startswith(("drive:", "shared:"))
                                       else _creative_rel_path(ad.creative_path)),
                 "ad_title": ad.ad_title or "",
                 "ad_body": ad.ad_body or "",
