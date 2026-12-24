@@ -1,5 +1,12 @@
 # System history
 
+## ACL-3514 — Web: the same accounts on Home and in the Builder — 2026-12-24
+
+The Web Builder now takes an account's countries from Home, so an account added in one place is in the other, and one
+taken out on Home, or on the person's Desktop, leaves the Builder. New assignments are fetched before the page is drawn,
+so they are visible at the first load. Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2514).
+
 ## ACL-3498 — Web: full Desktop workflow, limited only by visible accounts — 2026-12-23
 
 Web had the Desktop code, but a deny list closed ordinary operations for every role and Home hid the Desktop
