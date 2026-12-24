@@ -172,7 +172,7 @@ def _settings() -> tuple:
 def shown(filename: str | None) -> str:
     """A saved value for people: without the reference's folder id."""
     text = filename or ""
-    return text.partition("/")[2] if text.startswith(PREFIX) else text
+    return text.partition("/")[2] if text.startswith((PREFIX, "gdrive:")) else text
 
 
 def _files(folder: Folder) -> list[File]:
