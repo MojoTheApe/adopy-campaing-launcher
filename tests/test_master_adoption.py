@@ -240,6 +240,49 @@ def test_policy_candidate_cannot_select_its_own_new_admission_route(monkeypatch)
     assert selected == base and selected != candidate
 
 
+RENAMED = 'NewOwnerExample/adopy-campaing-launcher'
+FORMER = 'OldOwnerExample/adopy-campaing-launcher'
+
+
+def _checked_against_base(tmp_path, monkeypatch, **base_project):
+    """acl_pr_check in a checkout that was renamed FORMER -> RENAMED, for one PR base."""
+    config = json.loads((ROOT / 'tracker/config.json').read_text())
+    config['project'].update(repository=RENAMED, previous_repositories=[FORMER], repository_id=1346243985)
+    for name, text in (('tracker/config.json', json.dumps(config)),
+                       ('.workflow/adoption.json', (ROOT / '.workflow/adoption.json').read_text())):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    base = copy.deepcopy(config)
+    base['project'].pop('previous_repositories')
+    base['project'].update(base_project)
+    base['project'] = {k: v for k, v in base['project'].items() if v is not None}
+
+    def request(path):
+        assert path.startswith(f'repos/{RENAMED}/')
+        if '/pulls/' in path:
+            return {'base': {'sha': 'a' * 40, 'ref': 'main'}}
+        return {'content': base64.b64encode(json.dumps(base).encode()).decode(), 'encoding': 'base64'}
+    monkeypatch.setattr(acl_pr_check.shared, 'check_with_handoff_wait', lambda request, config, number: config)
+    return acl_pr_check.check(request, 930, tmp_path), base
+
+
+@pytest.mark.parametrize('project', [
+    {'repository': RENAMED}, {'repository': FORMER}, {'repository': FORMER, 'repository_id': None}])
+def test_a_pr_base_naming_the_current_or_a_previous_repository_is_ours(tmp_path, monkeypatch, project):
+    # ACL-3192: the flip PR itself is based on a main that still has the previous name.
+    selected, base = _checked_against_base(tmp_path, monkeypatch, **project)
+    assert selected == base  # the base config still selects the route, unchanged
+
+
+@pytest.mark.parametrize('project', [
+    {'repository': 'ThirdOwnerExample/adopy-campaing-launcher'}, {'repository': 'x' + FORMER},
+    {'repository': FORMER + '-fork'}, {'repository': 'OldOwnerExample/another'}, {'repository': None},
+    {'repository': FORMER, 'repository_id': 999}, {'repository': RENAMED, 'repository_id': 999}])
+def test_a_pr_base_of_another_project_is_refused(tmp_path, monkeypatch, project):
+    with pytest.raises(ValueError, match='official ACL project'):
+        _checked_against_base(tmp_path, monkeypatch, **project)
+
+
 def test_prepared_bootstrap_retains_strict_feedback_without_handoff_wait(prepared, monkeypatch):
     state = acl_adoption.read_state(prepared)
     config = json.loads((prepared / 'tracker/config.json').read_text())
