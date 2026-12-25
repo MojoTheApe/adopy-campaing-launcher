@@ -8508,7 +8508,7 @@ window.cbLayout = (function () {
     [/creative|file|image|video/i, '.cb-creative-search', 'ad', 'stories ?\/ ?reels|dynamic creative'],
     [/would all be named|names must differ/i, '.cb-creative-search, .cb-adtitle-search', 'ad'],
     [/budget/i, '[name$="_budget"]', 'campaign'],
-    [/detailed targeting|interest|target/i, '.cb-targeting-search', 'adset'],
+    [/detailed targeting|interest|target(?! cpa)/i, '.cb-targeting-search', 'adset'],
     [/language/i, '[name$="_language"]', 'adset'],
     [/instant form|page's forms|lead ads terms/i, '.cb-form-select', 'ad'],
     [/form template|template was not found|existing form or a template|form named|created the form|create forms|create a form|to create the form|creating the form|the form .* was read back/i,
@@ -13544,7 +13544,10 @@ window.cbMove = (function () {
     var slot = plan.slot, destForm = plan.destForm;
     var cross = slot.closest('form') !== destForm;
     var notes = [];
-    if (cross) notes.push('Budget unchanged — check it for ' + acctLabel(destForm) + '.');
+    if (cross) {
+      var target = slot.querySelector('[name$="_target_cpa"]');
+      notes.push((target && target.value ? 'Budget and Target CPA unchanged — check them for ' : 'Budget unchanged — check it for ') + acctLabel(destForm) + '.');
+    }
     var copy = window.cbDuplicateSlot(slot, destForm);
     if (!copy) return null;
     if (cross) $all(copy, 'input[name$="_form_id"]').forEach(function (h) { h.value = ''; });
@@ -14110,6 +14113,13 @@ window.cbMove = (function () {
         inp.value = String(amount);
         inp.dispatchEvent(new Event('input', { bubbles: true }));
         inp.dispatchEvent(new Event('change', { bubbles: true }));
+        /* Target CPA is money too: another or unknown currency empties it, and the publish check asks for it. */
+        var cpa = res.slot.querySelector('[name$="_target_cpa"]');
+        if (cpa && cpa.value) {
+          cpa.value = '';
+          if (window.cbBidStrategy) window.cbBidStrategy.sync(res.slot);
+          notes.push(r.label + ': enter the Target CPA in ' + (r.currency || 'the currency of this account') + '.');
+        }
       }
       if (twinClash(res.slot)) {
         notes.push(r.label + ' already has a campaign named “' + slotName(res.slot) + '”. ' + twinNumbered(res.slot) + '.');

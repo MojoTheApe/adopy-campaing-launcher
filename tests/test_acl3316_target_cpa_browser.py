@@ -47,3 +47,40 @@ def test_invalid_target_is_an_audit_blocker_and_old_drafts_stay_old(page):
     slot.evaluate("s => { const old = cbKeep.readSlot(s); delete old.fields.bid_strategy; delete old.fields.target_cpa; cbKeep.writeSlot(s, old); }")
     assert slot.locator('[name$="_bid_strategy"]').input_value() == "LOWEST_COST_WITHOUT_CAP"
     assert not slot.locator('[name$="_target_cpa"]').is_visible()
+
+
+def test_copy_to_another_currency_empties_the_target_and_keeps_it_in_the_same_one(browser):
+    import test_acl2456_copy_to_accounts as copying
+
+    fixture = copying.page.__wrapped__(browser)
+    p = next(fixture)
+    try:
+        copying._seed(p)
+        p.evaluate("""() => { const f = Array.from(document.querySelectorAll('form.open-account-form'))
+          .find(x => x.querySelector('[name="account_label"]').value === 'Src'), s = f.querySelector('.cb-slot');
+          s.querySelector('[name$="_bid_strategy"]').value = 'COST_CAP'; cbBidStrategy.sync(s);
+          s.querySelector('[name$="_target_cpa"]').value = '20'; cbBidStrategy.sync(s); }""")
+        copying._open_dialog(p)
+        for name in ("UsdTwo", "Eur"):
+            p.locator(".cbcp-row", has_text=name).locator("input[type=checkbox]").check()
+        p.locator(".cbcp-row", has_text="Eur").locator("input.cb-input").fill("45")
+        p.locator(".cbcp-btns button", has_text="Copy").click()
+        got = p.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll('form.open-account-form')).map(f => {
+          const s = f.querySelector('.cb-slot'), v = n => s.querySelector('[name$="_' + n + '"]').value;
+          return [f.querySelector('[name="account_label"]').value, [v('budget'), v('bid_strategy'), v('target_cpa'),
+            cbBidStrategy.lines(s, true).map(x => x.label)]]; }))""")
+        assert got["Src"] == ["50", "COST_CAP", "20", []]
+        assert got["UsdTwo"] == ["50", "COST_CAP", "20", []]
+        assert got["Eur"] == ["45", "COST_CAP", "", ["Enter a positive Target CPA"]]
+        assert "enter the Target CPA in EUR" in p.locator(".cbm-toast").inner_text()
+    finally:
+        fixture.close()
+
+
+def test_a_target_cpa_error_does_not_mark_the_targeting_search():
+    import re
+
+    page = (Path(__file__).resolve().parents[1] / "src/web/templates/report.html").read_text(encoding="utf-8")
+    rule = re.search(r"\[/(.+?)/i, '\.cb-targeting-search'", page).group(1)
+    assert not re.search(rule, "Enter a positive Target CPA", re.I)
+    assert re.search(rule, "Detailed targeting is missing", re.I) and re.search(rule, "Choose a target", re.I)
