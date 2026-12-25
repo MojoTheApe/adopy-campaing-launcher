@@ -339,7 +339,8 @@ const lastPost = () => requests.filter(r => r.body).pop();
   assert(list().includes('Demo &lt;&quot;form&quot;&gt;'));
   assert(list().includes('Name, Email · 1 question') && list().includes('Lee') && list().includes('EN_US'));
   assert.equal(get('fm-count').textContent, '2 templates');
-  assert(get('fm-status').textContent.includes('refreshed 2026-10-21 10:05:00 UTC'));
+  assert.equal(get('fm-status').textContent, '', 'всё в порядке — говорить нечего');
+  assert.equal(get('fm-refresh-btn').title, 'Refreshed 2026-10-21 10:05:00 UTC');
 
   // Битая запись: на месте, с бейджем и причиной; Duplicate ей не предлагается, Edit и Delete - да.
   const broken = list().slice(list().indexOf('Broken form') - 40);

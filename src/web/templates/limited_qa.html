@@ -38,26 +38,24 @@
   <header><img src="/static/logo.svg" alt=""><strong>Adopy Campaign Manager{% if integration.environment == "dev" %} <span class="dev">DEV</span>{% endif %}</strong><a href="/">Back to dashboard</a></header>
   <main>
     <h1>Duplicate landing pages</h1>
-    <p>Create unchanged copies on a root domain and follow the result here. Jira stays behind the scenes.</p>
+    <p>Create unchanged copies on a root domain and follow the result here.</p>
     {% if not integration.enabled %}<p class="notice" role="alert">{{ integration.reason }}</p>{% endif %}
     <div class="grid">
       <section class="card">
         <h2>New request</h2>
         <form id="limited-qa-form">
           <label for="campaign-manager">Campaign Manager</label>
-          <select id="campaign-manager" name="requester_id" required aria-describedby="cm-help"><option value="">Loading…</option></select>
-          <p class="help" id="cm-help">The Jira task is filed under this manager.</p>
+          <select id="campaign-manager" name="requester_id" required><option value="">Loading…</option></select>
           <label for="lp-urls">LP / LPs to duplicate</label>
           <textarea id="lp-urls" name="source_urls" required placeholder="One URL per line, up to 3" aria-describedby="lp-help"></textarea>
           <p class="help" id="lp-help">1–3 complete HTTP(S) URLs.</p>
           <label for="target-domain">Target root domain</label>
           <input id="target-domain" name="target_domain" required placeholder="domain.com" autocomplete="off">
-          <p class="help">Copies are created as domain.com/page. Legacy lpa. and lpr. targets are canonicalized to the root.</p>
+          <p class="help">Copies are created as domain.com/page.</p>
           <label for="country">Target country</label>
           <input id="country" name="country" required placeholder="Mexico" autocomplete="country-name">
           <label for="facebook-account">Facebook account <span class="optional">optional</span></label>
           <input id="facebook-account" name="facebook_account" placeholder="MKTO1234" autocomplete="off">
-          <p class="help">Leave this blank when no account applies. ACM will send <code>null</code>; no default is assigned.</p>
           <p id="form-error" class="error" role="alert" aria-live="polite"></p>
           <button id="submit-request" type="submit" {% if not integration.enabled %}disabled{% endif %}>Start duplication</button>
         </form>
