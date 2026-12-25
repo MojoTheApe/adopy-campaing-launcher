@@ -140,3 +140,40 @@ def test_running_web_identity_uses_verified_export_not_desktop_git(tmp_path, rel
     monkeypatch.setenv("ACL_WEB_USER", "buyer@example.invalid")
     monkeypatch.setattr(acl_update, "_installed", {"sha": "a" * 40, "tag": "desktop-test"})
     assert serve_gateway._version() == acl_update.installed()["tag"] == f"source-{sha}"
+
+
+@pytest.mark.parametrize("state", ["verified", "missing", "modified"])
+def test_web_zip_home_identity(tmp_path, released_tree, monkeypatch, state):
+    from zipfile import ZipFile
+
+    from scripts.acl_web_export import export_zip
+    from src.web import acl_update
+    from src.web.app import templates
+
+    checkout, sha, _ = released_tree
+    archive = tmp_path / "web.zip"
+    assert export_zip(checkout, sha, archive)["sha"] == sha
+    with pytest.raises(FileExistsError):
+        export_zip(checkout, sha, archive)
+    root = tmp_path / sha
+    with ZipFile(archive) as bundle:
+        bundle.extractall(root)
+    if state == "missing":
+        (root / identity.PROOF_FILE).unlink()
+    elif state == "modified":
+        (root / "serve.py").write_bytes(b"changed")
+
+    monkeypatch.setenv("ACL_WEB_USER", "buyer@example.invalid")
+    monkeypatch.setattr(acl_update, "_ROOT", root)
+    badge = acl_update.release_badge()
+    assert badge == {"channel": "web"}
+    source = (Path(__file__).parents[1] / "src/web/templates/report.html").read_text(encoding="utf-8")
+    start = source.index("{%- set rel = installed_release or {} %}")
+    end = source.index("</dl>", source.index('id="acl-version"'))
+    html = templates.env.from_string(source[start:end]).render(
+        installed_release=acl_update.installed(), release_badge=badge, report={"date": "2026-12-22"})
+    assert "unknown build" not in html and "acl-release-gap" not in html
+    if state == "verified":
+        assert f'title="source-{sha}">source-{sha[:12]}<' in html
+    else:
+        assert "Unverified Web build" in html and sha[:12] not in html

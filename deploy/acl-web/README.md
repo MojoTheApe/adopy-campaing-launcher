@@ -214,6 +214,20 @@ immutable, install its independent Python environment in `.venv`, and put writab
 Unknown files or directories, source links and Python bytecode caches invalidate the source proof.
 Use Python with bytecode writing disabled for the exported Web code.
 
+For archive-based Staging, run from the trusted checkout before transferring source:
+
+```sh
+python scripts/acl_web_export.py --commit <full-sha> --zip --output <new-web.zip>
+```
+
+Extract into a fresh directory including `acl-web-source-proof.json`. Start with Python
+`-B` and ensure children inherit `PYTHONDONTWRITEBYTECODE=1`. Home displays the first
+12 commit digits and the complete source identifier on hover. Compare it with
+`/health` and the trusted SHA. A plain Git archive lacks this proof, even with the
+SHA in its name. If Home says **Unverified Web build**, stop and rebuild from the
+trusted checkout, checking for changed files or generated caches before restarting.
+Web source has no Desktop release comparison.
+
 For a read-only synthetic inspection from a verified export, run there with an isolated Python environment and empty PYTHONPATH
 `python -B tests/web_staging_preview.py --expected <trusted-full-sha> --root <new-test-data-folder> --port 19400`.
 Open `http://127.0.0.1:19400` on that machine. The harness uses the real gateway and dashboard

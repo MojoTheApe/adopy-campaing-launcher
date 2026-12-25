@@ -298,6 +298,9 @@ def release_badge() -> dict[str, Any]:
     """
     if getattr(sys, "frozen", False):
         return {"channel": "release"}
+    if is_web_child():
+        # A Web export has its own proof and no Desktop release history.
+        return {"channel": "web"}
     with _badge_lock:
         last = _badge_state["last"]
         checked = _badge_state["checked"]

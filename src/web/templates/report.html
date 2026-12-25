@@ -4709,9 +4709,13 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       <div><dt>Figures:</dt>
       <dd id="acl-source-info" data-source-name="{{ report.source_info.description }}" data-source-currency="{{ report.source_info.currency_code }}" data-source-prev-currency="{{ source_comparison_info().currency_code }}" data-source-comparable="{{ 'true' if source_comparison_info().comparable else 'false' }}" title="{{ report.source_info.note }}">{{ report.source_info.source }} · {{ report.source_info.currency }}{% if report.source_info.assumed %} · incomplete metadata{% endif %}</dd></div>
       {%- endif %}
-      <div><dt>Version:</dt>
-      <dd id="acl-version" title="Installed ACM release. Restarting the dashboard does not change it — use the Update button, which appears when a newer release exists.">{{ rel.tag or rel.short or 'unknown build' }}</dd></div>
       {%- set st = release_badge or {} %}
+      <div><dt>Version:</dt>
+      {%- if st.channel == 'web' %}
+      <dd id="acl-version" title="{{ rel.tag or 'Source proof missing or invalid. Rebuild with acl_web_export.py --zip and restart with Python -B.' }}">{{ ('source-' ~ rel.short) if rel.sha else 'Unverified Web build' }}</dd></div>
+      {%- else %}
+      <dd id="acl-version" title="Installed ACM release. Restarting the dashboard does not change it — use the Update button, which appears when a newer release exists.">{{ rel.tag or rel.short or 'unknown build' }}</dd></div>
+      {%- endif %}
       {%- if st.channel == 'source' %}
       <div><dd id="acl-release-gap" class="acl-release-gap{% if not st.known %} unknown{% endif %}"
           title="{{ st.tooltip }}"><span class="acl-release-gap-text">{{ st.text }}</span></dd></div>
