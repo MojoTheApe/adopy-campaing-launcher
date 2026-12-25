@@ -83,7 +83,7 @@ def builds(answer):
 
 
 def test_answer_follows_the_contract(world):
-    world["data"]["records"] = [{"person": "Buyer One", "build": record()}, {"person": "Buyer Two", "build": record(2, "UA-2", "CL_Nvi_iOS_Image_T1_35_20.12 copy 2")}]
+    world["data"]["records"] = [{"person": "Buyer One", "build": record()}, {"person": "Buyer Two@example.com", "build": record(2, "UA-2", "CL_Nvi_iOS_Image_T1_35_20.12 copy 2")}]
     world["df"] = stats({"Date": "2026-12-05"}, {"Account Alias": "UA-2", "Adset Name": "CL_Nvi_iOS_Image_T1_35_20.12 copy 2", "# FTDs": 1},
                         {"Adset Name": "Unknown", "# FTDs": 9}, {"Country Final": "Peru", "# FTDs": 9})
     status, out = page.read("Chile")

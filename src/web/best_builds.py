@@ -112,7 +112,7 @@ def _launch(*, campaign_id: Any, account: Any, person: Any, published: Any, name
     day = _day(published)
     if not str(campaign_id or "").isdigit() or day is None or not any(s.ads for s in adsets):
         return None
-    return bb.Launch(campaign_id=str(campaign_id), account=str(account or ""), person=bb.norm(person), published=day,
+    return bb.Launch(campaign_id=str(campaign_id), account=str(account or ""), person=bb.norm(str(person or "").split("@")[0]), published=day,
                      name=str(name or ""), adsets=adsets, assets=tuple(str(a or "") for a in assets), restored=restored,
                      data=data)
 
@@ -504,7 +504,7 @@ def _own_records(email: str) -> list[dict]:
 
 def _launches(data: dict, own: list[dict], email: str, country: str) -> list[bb.Launch]:
     out = []
-    me = str(data.get("me") or email.split("@")[0])
+    me = str(data.get("me") or email)
     for person, record in [*((r.get("person"), r.get("build")) for r in _dicts(data.get("records"))), *((me, r) for r in own)]:
         try:
             if isinstance(record, dict) and link_country_key(record.get("country")) == country:
