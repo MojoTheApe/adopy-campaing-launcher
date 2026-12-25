@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeD1 } from "./fake-d1.js";
 import { makeUserKey } from "../src/users.js";
-import { MAX_CHARS, MAX_ROWS } from "../src/build_history.js";
+import { MAX_CHARS, MAX_ROWS, pick, SPEC as SPEC_FIELDS } from "../src/build_history.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
@@ -62,8 +62,9 @@ test("saved records of everyone and older campaigns of the country come in one a
   assert.deepEqual(data.records.map((r) => [r.person, r.build.campaign.id]), [[B, "1002"], ["Buyer One", "1001"]]);
   assert.equal(data.records[0].build.form.fields.asset, "Nvidia");
   assert.equal(data.truncated, false);
+  assert.equal(data.records[0].first_published_at, "2026-12-02T10:00:00.000Z");
   assert.deepEqual(data.specs, [{ person: "Blake", account_name: "UA-2", campaign_id: "77", name: "CL old copy 2",
-    published_at: "2026-11-10T10:00:00.000+00:00",
+    published_at: "2026-11-10T10:00:00.000+00:00", first_published_at: "2026-11-10T10:00:00.000+00:00",
     spec: { campaign_name: "CL old", country: "CL", daily_budget: 50, language: "es",
       adsets: [{ index: 1, name: "CL old", os: "iOS", interest_groups: [["Forex", "Trading"]] }],
       ads: [{ index: 1, name: "2175 1 - T", kind: "image", body: "See https://landing.example now", titles: ["H", "Go landing.example now"],
@@ -101,7 +102,7 @@ test("the period and the size of the answer are bounded", async () => {
   const day = await (await get(env, "?country=Chile&country=CL&from=2026-12-01&to=2026-12-01")).json();
   assert.deepEqual([day.records.length, day.specs.length], [1, 0]);
   for (const bad of ["", "?country=Chile", `?country=${PERIOD}`, "?country=CL&from=2026-02-31&to=2026-03-01", "?country=CL&from=2026-12-02&to=2026-12-01",
-    "?country=CL&from=2026-01-01&to=2026-12-01", `?country=a&country=b&country=c&country=d&country=e${PERIOD}`]) {
+    `?country=a&country=b&country=c&country=d&country=e${PERIOD}`]) {
     assert.equal((await get(env, bad)).status, 400, bad);
   }
   const big = "x".repeat(MAX_CHARS / 2);
@@ -109,6 +110,63 @@ test("the period and the size of the answer are bounded", async () => {
   const cut = await (await get(env)).json();
   assert.deepEqual(cut.records.map((r) => r.build.campaign.name), ["C 19", "C 18"]);
   assert.equal(cut.truncated, true);
+});
+
+test("a campaign completed later keeps the day of its first publication", async () => {
+  const env = await makeEnv();
+  await record(env, 1, { campaign: "5" }); await record(env, 9, { campaign: "5" });
+  await published(env, "j1", { id: "6", at: "2026-11-10T10:00:00.000+00:00" }); await record(env, 8, { campaign: "6" });   // начата ещё до записей
+  await published(env, "j2", { id: "7", at: "2026-11-11T10:00:00.000+00:00" }); await published(env, "j3", { id: "7", at: "2026-11-15T10:00:00.000+00:00" });
+  const data = await (await get(env)).json();
+  assert.deepEqual(data.records.map((r) => [r.build.campaign.id, r.build.published_at, r.first_published_at]), [
+    ["5", "2026-12-09T10:00:00.000Z", "2026-12-01T10:00:00.000Z"], ["6", "2026-12-08T10:00:00.000Z", "2026-11-10T10:00:00.000+00:00"]]);
+  assert.deepEqual(data.specs.map((s) => [s.published_at.slice(0, 10), s.first_published_at.slice(0, 10)]), [["2026-11-15", "2026-11-11"], ["2026-11-11", "2026-11-11"]]);
+});
+
+test("a long period is answered: only rows and size limit it", async () => {
+  const env = await makeEnv();
+  await record(env, 1); await published(env, "j1", { at: "2026-10-31T10:00:00.000+00:00" });
+  const data = await (await get(env, "?country=Chile&country=CL&from=2026-10-30&to=2027-12-20")).json();
+  assert.deepEqual([data.records.length, data.specs.length, data.truncated], [1, 1, false]);
+});
+
+test("old plans are measured before they are read, together with their files", async () => {
+  const env = await makeEnv();
+  const half = "x".repeat(MAX_CHARS / 2);
+  await published(env, "j1", { id: "71", at: "2026-11-10T10:00:00.000+00:00" });
+  await published(env, "j2", { id: "72", at: "2026-11-11T10:00:00.000+00:00", as: half });          // большой publish.stats
+  await published(env, "j3", { id: "73", at: "2026-11-12T10:00:00.000+00:00", spec: { ...SPEC, hidden: half } });
+  const read = [];
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    const st = prepare(sql);
+    if (!/^SELECT seq_id, .*FROM events/.test(sql)) return st;
+    const bind = st.bind.bind(st);
+    st.bind = (...a) => {
+      const bound = bind(...a);
+      const all = bound.all.bind(bound);
+      bound.all = async (...b) => { const out = await all(...b); read.push(out.results.reduce((n, r) => n + (r.payload || "").length, 0)); return out; };
+      return bound;
+    };
+    return st;
+  };
+  const data = await (await get(env)).json();
+  assert.deepEqual(data.specs.map((s) => s.campaign_id), ["73"]);
+  assert.equal(data.truncated, true);
+  assert.equal(read[0], 0);
+  assert.ok(Math.max(...read) <= MAX_CHARS, String(read));
+});
+
+test("a link of the campaign's site is cut with a port, encoded separators and any letter case", () => {
+  for (const site of ["landing.bet", "Landing.BET", "landing.bet:443"]) {
+    for (const tail of ["/secret?x=1", ":443/secret", "%2Fsecret", "%252fsecret", "%3Fx=secret", "%3A443%2Fsecret", ":443%2Fsecret"]) {
+      for (const text of [`Go landing.bet${tail} now`, `Go LANDING.bet${tail} now`]) {
+        const cut = pick({ campaign_name: text }, SPEC_FIELDS, site).campaign_name;
+        assert.equal(cut.toLowerCase(), "go landing.bet now", `${site} ${text}`);
+      }
+    }
+  }
+  assert.equal(pick({ campaign_name: "landing.bet: 50% off / now" }, SPEC_FIELDS, "landing.bet").campaign_name, "landing.bet: 50% off / now");
 });
 
 test("no more than the stated number of campaigns", async () => {

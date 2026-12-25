@@ -5,9 +5,8 @@
 // а ссылка внутри текста теряет путь (cutLinks). Миграции не нужно: runs_finished, events_job и idx_build_records_*.
 import { json } from "./respond.js";
 import { userFromRequest } from "./users.js";
-import { cutLinks } from "./build_fields.js";
+import { cutLinks, PATTERNS } from "./build_fields.js";
 
-export const MAX_DAYS = 120;
 export const MAX_ROWS = 600;              // на каждый вид, новые первыми
 export const MAX_CHARS = 8_000_000;       // сумма документов каждого вида; дальше truncated
 const MAX_COUNTRIES = 4;                  // имя и код одной страны
@@ -40,10 +39,13 @@ export const SPEC = {
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
-// Сайт кампании узнаём в тексте и без http, с любым окончанием: остаётся только он сам.
+// Сайт кампании узнаём в тексте и без http, с любым окончанием, портом и закодированными знаками: остаётся только он сам.
+const { COLON, BREAK } = PATTERNS;
 function siteOnly(text, site) {
-  if (!/^[a-z0-9.-]{4,253}$/.test(site)) return text;
-  return text.replace(new RegExp(`(${site.replaceAll(".", "\\.")})[\\\\/?#][^\\s"<>]*`, "gi"), "$1");
+  const host = site.trim().replace(/:\d+$/, "");
+  if (!/^[^\s\\/?#%:@"<>]{4,253}$/.test(host)) return text;
+  const name = host.replace(/[.*+?^${}()|[\]]/g, "\\$&");
+  return text.replace(new RegExp(`(${name})(?:${COLON}[0-9]{1,5})?${BREAK}[^\\s"<>]*`, "gi"), "$1");
 }
 
 // Только поля из списка; значение другого вида, чем в списке, не проходит.
@@ -67,6 +69,8 @@ const day = (v) => {
   const ms = /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(`${v}T00:00:00Z`) : NaN;
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === v ? ms : null;
 };
+
+const earliest = (a, b) => (b && Date.parse(b) < Date.parse(a) ? b : a);
 
 function media(raw) {
   const found = parse(raw || "");
@@ -97,7 +101,7 @@ export async function handleBuildHistory(request, env, url) {
   }
   const from = day(url.searchParams.get("from") || "");
   const to = day(url.searchParams.get("to") || "");
-  if (from === null || to === null || to < from || to - from >= MAX_DAYS * DAY) return reply({ error: "bad period" }, 400);
+  if (from === null || to === null || to < from) return reply({ error: "bad period" }, 400);
   const args = [...countries, new Date(from).toISOString(), new Date(to + DAY).toISOString()];
   const places = countries.map(() => "?").join(", ");
 
@@ -111,13 +115,15 @@ export async function handleBuildHistory(request, env, url) {
   const wanted = within(picked.results, "size");
   const last = wanted[wanted.length - 1];
   const records = last ? (await env.DB.prepare(
-    "SELECT b.record, COALESCE(NULLIF(u.name, ''), b.user_email) AS person FROM build_records b "
+    "SELECT b.record, b.campaign_id, COALESCE(NULLIF(u.name, ''), b.user_email) AS person, "
+    + "(SELECT MIN(f.published_at) FROM build_records f WHERE f.campaign_id = b.campaign_id) AS first FROM build_records b "
     + "LEFT JOIN users u ON u.email = b.user_email "
     + "WHERE b.build_id IN (SELECT value FROM json_each(?)) ORDER BY b.published_at DESC, b.build_id DESC")
     .bind(JSON.stringify(wanted.map((r) => r.build_id))).all()).results : [];
 
   const runs = await env.DB.prepare(
     "SELECT r.run_id, r.campaign_id, r.published_as, r.finished_at, r.account, r.manager, "
+    + "MIN(r.finished_at) OVER (PARTITION BY r.campaign_id) AS first, "
     + "(SELECT MAX(e.seq_id) FROM events e INDEXED BY events_job WHERE e.job_id = r.job_id AND e.campaign = r.campaign "
     + "AND e.type = 'publish.spec') AS spec_id, "
     + "(SELECT MAX(e.seq_id) FROM events e INDEXED BY events_job WHERE e.job_id = r.job_id AND e.campaign = r.campaign "
@@ -126,19 +132,26 @@ export async function handleBuildHistory(request, env, url) {
     + "AND r.campaign_id <> '' AND NOT EXISTS (SELECT 1 FROM build_records b WHERE b.campaign_id = r.campaign_id) "
     + `ORDER BY r.finished_at DESC, r.run_id DESC LIMIT ${MAX_ROWS + 1}`).bind(...args).all();
   const known = runs.results.filter((r) => r.spec_id !== null).slice(0, MAX_ROWS);
-  const { results: events } = await env.DB.prepare(
-    "SELECT seq_id, LENGTH(payload) AS size, payload FROM events WHERE seq_id IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(known.flatMap((r) => [r.spec_id, r.stats_id]).filter((x) => x !== null))).all();
-  const byId = new Map(events.map((e) => [e.seq_id, e]));
-  const sized = known.map((r) => ({ ...r, size: byId.get(r.spec_id)?.size || 0 }));
+  const eventsOf = async (rows, column) => new Map((await env.DB.prepare(
+    `SELECT seq_id, ${column} FROM events WHERE seq_id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(rows.flatMap((r) => [r.spec_id, r.stats_id]).filter((x) => x !== null))).all()).results.map((e) => [e.seq_id, e]));
+  const sizes = await eventsOf(known, "LENGTH(payload) AS size");
+  const sized = known.map((r) => ({ ...r, size: (sizes.get(r.spec_id)?.size || 0) + (sizes.get(r.stats_id)?.size || 0) }));
   const kept = within(sized, "size");
+  const byId = await eventsOf(kept, "payload");
+
+  // Первая публикация сохранённой кампании могла пройти ещё до записей: тогда о ней знают только прогоны.
+  const begun = new Map((await env.DB.prepare(
+    "SELECT campaign_id, MIN(finished_at) AS first FROM runs WHERE finished_at >= ? AND finished_at < ? "
+    + "AND campaign_id IN (SELECT value FROM json_each(?)) GROUP BY campaign_id")
+    .bind(...args.slice(-2), JSON.stringify(records.map((r) => r.campaign_id))).all()).results.map((r) => [r.campaign_id, r.first]));
 
   return reply({
     me: user.name || user.email,
-    records: records.map((r) => ({ person: r.person, build: pick(parse(r.record), RECORD) })).filter((r) => r.build),
+    records: records.map((r) => ({ person: r.person, first_published_at: earliest(r.first, begun.get(r.campaign_id)), build: pick(parse(r.record), RECORD) })).filter((r) => r.build),
     specs: kept.map((r) => ({
       person: r.manager || "", account_name: r.account || "", campaign_id: r.campaign_id, name: r.published_as || publishedAs(byId.get(r.stats_id)),
-      published_at: r.finished_at, spec: specOf(byId.get(r.spec_id)),
+      published_at: r.finished_at, first_published_at: r.first, spec: specOf(byId.get(r.spec_id)),
       media: media(byId.get(r.stats_id)?.payload),
     })).filter((r) => r.spec),
     truncated: wanted.length < picked.results.length || runs.results.length > MAX_ROWS || kept.length < sized.length,
