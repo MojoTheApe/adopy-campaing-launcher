@@ -8,6 +8,7 @@ import pytest
 from scripts.acl_ci_scope import select
 
 ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY = json.loads((ROOT / 'tracker/config.json').read_text())['project']['repository']
 
 
 @pytest.fixture
@@ -36,14 +37,14 @@ def project(tmp_path):
         return git('rev-parse', 'HEAD')
 
     def source(head, branch='codex/acl-1751-instructions', target='main'):
-        repo = {'full_name': 'MojoTheApe/adopy-campaing-launcher'}
+        repo = {'full_name': REPOSITORY}
         return {'pull_request': {'base': {'sha': base, 'ref': target, 'repo': dict(repo)},
                                  'head': {'sha': head, 'ref': branch, 'repo': dict(repo)}}}
 
     def push(head):
         git('update-ref', 'refs/remotes/origin/main', head)
         return {'before': base, 'after': head,
-                'repository': {'full_name': 'MojoTheApe/adopy-campaing-launcher'}}
+                'repository': {'full_name': REPOSITORY}}
     return tmp_path, base, git, change, source, push
 
 
