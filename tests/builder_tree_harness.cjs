@@ -433,7 +433,10 @@ t.p.forms[0].querySelectorAll('.cb-slot')[0].appendChild(adSection);
 t.api.refreshEditor();
 head = t.editor.children.find((c) => c.matches('.cbd-ed-head'));
 assert.ok(/class="cbd-lv-bad"[^>]*>Ad</.test(head.innerHTML), 'ошибка в разделе Ad не видна на вкладке');
-assert.ok(!/class="cbd-lv-bad"[^>]*>Campaign</.test(head.innerHTML), 'ошибка приписана не тому уровню');
+/* ACL-3527: вкладка отмечена ещё и тогда, когда подвал называет её уровень причиной «Publish is off» - и только тогда. */
+const held = t.sandbox.window.CB_PF_GATE.bad.flatMap((b) => b.fixes.map((x) => x.level));
+[['campaign', 'Campaign'], ['adset', 'Ad set']].forEach(([lv, label]) => assert.equal(
+  new RegExp('class="cbd-lv-bad"[^>]*>' + label + '<').test(head.innerHTML), held.includes(lv), 'ошибка приписана не тому уровню: ' + label));
 
 // Закрыли выбор — форма вернулась на страницу, справа снова пусто.
 t.api.close();
