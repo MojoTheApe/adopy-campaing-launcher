@@ -650,7 +650,7 @@ def test_the_campaign_status_of_a_country_leaves_out_accounts_that_are_not_ready
     ask = lambda *names: client_call("GET", "/campaign-inventory/status?" + "&".join("account=" + n for n in names))  # noqa: E731
     answer = ask("KLD B1", "KLD B2")
     assert answer.status_code == 200 and list(answer.json()["accounts"]) == ["KLD B2"], answer.text
-    assert ask("KLD B1").json()["accounts"] == {}
+    assert ask("KLD B1").json()["accounts"] == ask("KLD B1 CO").json()["accounts"] == {}
     assert ask("KLD B2", "Somebody else").status_code == 403
     hub_is_down(monkeypatch)
     assert ask("KLD B2").status_code == 503

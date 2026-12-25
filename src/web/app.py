@@ -8178,12 +8178,9 @@ def campaign_inventory_status(request: Request) -> JSONResponse:
 
     backend_ok = ci.backend_ready()
     accounts = [a for a in request.query_params.getlist("account") if a.strip()]
-    allowed = _opauth.picker_grants()
+    allowed = _opauth.allowed_labels()
     if allowed is not None:
-        visible = _opauth.visible_grants()
-        if _opauth.unavailable(allowed) or _opauth.unavailable(visible):
-            raise HTTPException(503, ACCOUNTS_UNAVAILABLE)
-        if any(_opauth.account_key(a) not in visible for a in accounts):
+        if any(not any(_opauth.same_label(a, name) for name in allowed.known) for a in accounts):
             raise HTTPException(403, "This account is outside your current operational scope.")
         # ACL-3526: Home asks about the whole country; an account that is not ready yet has nothing to tell.
         accounts = [a for a in accounts or ci.summaries([]) if _opauth.account_key(a) in allowed]

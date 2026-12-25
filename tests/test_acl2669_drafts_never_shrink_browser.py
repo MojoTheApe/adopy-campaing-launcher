@@ -172,6 +172,7 @@ def test_a_save_refused_by_a_short_outage_is_repeated_by_itself(make, busy):
     p.evaluate("cbKeep.save()")
     _until(lambda: not prof.busy[busy], p)
     _until(lambda: "Survives" in json.dumps((bd.load().get("keep") or {}).get("data")), p, 15)
+    p.wait_for_timeout(2000)        # последняя правка могла уйти отдельной записью
     sent = len(prof.posts)
     p.wait_for_timeout(4000)
     assert len(prof.posts) == sent, "сохранено — больше не повторяем"
