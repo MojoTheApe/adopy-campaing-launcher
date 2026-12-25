@@ -7252,7 +7252,8 @@ window.cbKeep = (function () {
       var f = field(hidden);
       if (f) shown[f] = text.value;
     });
-    if (!fields.bid_strategy || fields.bid_strategy === 'LOWEST_COST_WITHOUT_CAP') {
+    /* An empty choice (a restored build whose strategy is not known) stays empty: without it the draft would open as Highest volume. */
+    if (fields.bid_strategy === undefined || fields.bid_strategy === 'LOWEST_COST_WITHOUT_CAP') {
       delete fields.bid_strategy; delete fields.target_cpa;
     }
     /* ACL-1769: своё имя кампании — только в черновике, без `name`: форма

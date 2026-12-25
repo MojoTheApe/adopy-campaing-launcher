@@ -288,6 +288,71 @@ def test_the_budget_is_kept_only_in_the_same_known_currency(ui, build, account, 
     assert ("fill in budget" in note) is not kept and p.evaluate(MARKS) == [[] if kept else ["budget"]]
 
 
+def _bid(p):
+    return p.evaluate("""() => { const s = document.querySelector('.cb-slot'), v = n => s.querySelector('[name$="_' + n + '"]').value;
+      return [v('bid_strategy'), v('target_cpa')]; }""")
+
+
+def _capped(strategy="COST_CAP", target="20.5", currency="EUR", missing=()):
+    data, got = bb.answer(), bb.form("b1")
+    first = data["assets"][0]["builds"][0]
+    first["budget"].update(currency=currency)
+    first.update(bid_strategy=strategy or None, target_cpa=float(target) if target else None)
+    got["form"]["fields"].update(bid_strategy=strategy, target_cpa=target)
+    got["missing"] = list(missing)
+    return {"data": data, "form": got}
+
+
+BID_LINES = "cbTree.auditLines(document.querySelector('.cb-slot')).filter(l => l.rule === 'target_cpa').map(l => [l.label, l.status, l.field.sel])"
+BID_BLOCKS = "cbPreflight.blocks(cbTree.auditLines(document.querySelector('.cb-slot')).filter(l => l.rule === 'target_cpa'))"
+
+
+def test_use_build_restores_target_cpa_in_the_same_currency(ui):
+    p = ready(ui(**_capped()))
+    p.evaluate("a => { window.CB_ACCOUNT_FACTS = {[a]: {currency: 'EUR'}}; window.ACL_FB_BACKEND = 'api'; }", bb.ACCOUNT)
+    assert "Target CPA EUR 20.5" in p.locator('[data-bb-row="b1"]').first.inner_text()
+    assert "Target CPA" not in _use(p) and _bid(p) == ["COST_CAP", "20.5"]
+    assert p.evaluate(MARKS) == [[]] and p.evaluate(BID_LINES) == []
+
+
+@pytest.mark.parametrize("build, account", [("CLP", "EUR"), (None, "EUR"), ("EUR", "")])
+def test_target_cpa_of_another_or_unknown_currency_is_asked_for(ui, build, account):
+    p = ready(ui(**_capped(currency=build)))
+    p.evaluate("([a, c]) => { window.CB_ACCOUNT_FACTS = {[a]: {currency: c}}; window.ACL_FB_BACKEND = 'api'; }", [bb.ACCOUNT, account])
+    note = _use(p)
+    assert "Target CPA" in note and "budget" in note
+    assert _bid(p) == ["COST_CAP", ""] and p.evaluate(MARKS) == [["budget", "target_cpa"]]
+    assert p.evaluate(BID_LINES) == [["Enter a positive Target CPA", "error", '[name$="_target_cpa"]']] and p.evaluate(BID_BLOCKS)
+    _reopen(p)
+    p.evaluate("window.ACL_FB_BACKEND = 'api'")
+    assert _bid(p) == ["COST_CAP", ""] and p.evaluate(MARKS) == [["budget", "target_cpa"]]
+    p.locator('.cb-slot [name$="_target_cpa"]:visible').fill("15")
+    p.wait_for_function("!document.querySelector('.cb-slot [name$=\"_target_cpa\"]').classList.contains('cb-field-error')")
+    assert p.evaluate(MARKS) == [["budget"]] and p.evaluate(BID_LINES) == []
+
+
+def test_choosing_highest_volume_answers_a_missing_target(ui):
+    p = ready(ui(**_capped(target="", missing=["target_cpa"])))
+    assert "Target CPA" in _use(p) and "target_cpa" in p.evaluate(MARKS)[0]
+    p.locator('.cb-slot [name$="_bid_strategy"]:visible').select_option("LOWEST_COST_WITHOUT_CAP")
+    p.wait_for_function("!document.querySelector('.cb-slot [name$=\"_target_cpa\"]').classList.contains('cb-field-error')")
+    assert "target_cpa" not in p.evaluate(MARKS)[0]
+
+
+def test_an_unknown_strategy_blocks_publish_and_never_becomes_highest_volume(ui):
+    p = ready(ui(**_capped(strategy="", target="", currency="USD", missing=["bid_strategy"])))
+    assert "fill in bid strategy" in _use(p)
+    for _ in range(2):                                                       # и после перезагрузки черновика
+        p.evaluate("window.ACL_FB_BACKEND = 'api'")
+        assert _bid(p) == ["", ""] and p.evaluate(MARKS) == [["bid_strategy"]]
+        assert p.evaluate(BID_LINES) == [["Choose Highest volume or Target CPA", "error", '[name$="_bid_strategy"]']] and p.evaluate(BID_BLOCKS)
+        _reopen(p)
+    p.evaluate("window.ACL_FB_BACKEND = 'api'")
+    p.locator('.cb-slot [name$="_bid_strategy"]:visible').select_option("LOWEST_COST_WITHOUT_CAP")
+    p.wait_for_function("!document.querySelector('.cb-slot [name$=\"_bid_strategy\"]').classList.contains('cb-field-error')")
+    assert p.evaluate(BID_LINES) == [] and p.evaluate(MARKS) == [[]]
+
+
 def test_gaps_stay_after_a_reload_and_in_a_copy_until_they_are_filled(ui):
     p = ready(ui(form=_gap_form()))
     assert "fill in language (ad set 2), creative file (ad 2)" in _use(p)

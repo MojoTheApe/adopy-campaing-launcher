@@ -60,6 +60,13 @@ def test_two_assets_other_files_or_other_audience_are_other_builds():
     assert len({b.id for a in r.assets for b in a["early"]}) == 4
 
 
+def test_another_bid_strategy_is_another_build():
+    launches = [launch(strategy="COST_CAP"), launch("B", strategy="COST_CAP"), launch("C", strategy="LOWEST_COST_WITHOUT_CAP")]
+    found = rank(launches, [row(5, n, ftds=1, spend=1) for n in ("CL_NVD_1", "B", "C")]).assets[0]
+    assert sorted((b.shown.strategy, b.launches) for b in found["builds"] + found["early"]) == [("COST_CAP", 2), ("LOWEST_COST_WITHOUT_CAP", 1)]
+    assert len({b.id for b in found["builds"] + found["early"]}) == 2
+
+
 def test_two_creatives_of_one_campaign_are_part_of_the_build_in_any_order():
     ads = lambda *md5: [bb.AdSet(n, AUDIENCE, [bb.Ad(f"{m} - T", md5=m, label=m) for m in md5], {}) for n in ("X",)]  # noqa: E731
     launches = [launch("X", adsets=ads("aa", "bb")), launch("X", "UA-2", adsets=ads("bb", "aa")), launch("X", "UA-3", adsets=ads("aa"))]

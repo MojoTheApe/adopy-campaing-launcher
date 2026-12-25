@@ -32,6 +32,21 @@ def test_saved_card_refills_an_empty_one(ui):  # noqa: F811
     page, _ = ui
     add(page, count=2)
     page.evaluate(FILL)
+    _refilled(page)
+
+
+def test_saved_target_cpa_card_refills_an_empty_one(ui):  # noqa: F811
+    page, _ = ui
+    add(page, count=2)
+    page.evaluate(FILL)
+    page.evaluate("""() => { const slot = document.querySelector('.cb-slot');
+      slot.querySelector('[name$="_bid_strategy"]').value = 'COST_CAP'; cbBidStrategy.sync(slot);
+      slot.querySelector('[name$="_target_cpa"]').value = '20.5'; }""")
+    after = _refilled(page)
+    assert (after["fields"]["bid_strategy"], after["fields"]["target_cpa"]) == ("COST_CAP", "20.5")
+
+
+def _refilled(page):
     before = page.evaluate("() => cbKeep.readSlot(document.querySelectorAll('.cb-slot')[0])")
     posted = dict(page.evaluate(POST))
     record = bf.conform({"form": br.forms_from_post(posted, {"C": 0})["C"]})
@@ -45,3 +60,4 @@ def test_saved_card_refills_an_empty_one(ui):  # noqa: F811
     assert after["shown"] == before["shown"] and after["hints"] == before["hints"] and after["ads"] == before["ads"]
     lost = {k: (v, after["fields"].get(k)) for k, v in before["fields"].items() if after["fields"].get(k) != v}
     assert not lost, lost
+    return after

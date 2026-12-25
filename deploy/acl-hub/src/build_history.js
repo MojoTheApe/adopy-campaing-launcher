@@ -24,14 +24,14 @@ const FORM_TEMPLATE = some("id name");
 const ANY = "any";
 export const RECORD = {
   ...some("build_id published_at account_name ad_account_id country asset partial"), omitted_fields: [T],
-  campaign: { ...some("id name base_name builder_name"), budget: some("level type amount currency") },
+  campaign: { ...some("id name base_name builder_name bid_strategy target_cpa"), budget: some("level type amount currency") },
   ad_sets: [{ ...AUDIENCE, ...some("id page_id pixel_id language"), ads: [{
     ...some("id index name kind file file_ref file_md5 button"), primary_texts: [T], headlines: [T], descriptions: [T],
   }] }],
   form: { fields: ANY, shown: ANY, hint: T, hints: [T], ads: T },
 };
 export const SPEC = {
-  ...some("campaign_name daily_budget lifetime_budget budget_type country language currency"),
+  ...some("campaign_name daily_budget lifetime_budget budget_type bid_strategy target_cpa country language currency"),
   adsets: [AUDIENCE],
   ads: [{ ...some("index name kind title body description cta vertical"), titles: [T], bodies: [T], descriptions: [T],
     form_template: FORM_TEMPLATE }],

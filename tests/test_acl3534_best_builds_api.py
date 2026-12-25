@@ -36,7 +36,7 @@ def record(n=1, account="UA-1", name="CL_Nvi_iOS_Image_T1_35_20.12", form=FORM, 
             "headlines": [], "descriptions": [], "button": "LEARN_MORE"}]
     return {"schema_version": 1, "build_id": f"00000000-0000-5000-8000-{n:012d}", "published_at": "2026-12-05T10:00:00.000Z",
             "account_name": account, "ad_account_id": "act_1", "country": "Chile", "asset": "Nvi", "partial": False,
-            "campaign": {"id": str(1000 + n), "name": name, "budget": {"level": "campaign", "type": "daily", "amount": 50}},
+            "campaign": {"id": str(1000 + n), "name": name, "bid_strategy": "LOWEST_COST_WITHOUT_CAP", "budget": {"level": "campaign", "type": "daily", "amount": 50}},
             "ad_sets": [{"id": "3", "index": 1, "name": name, "interest_groups": [["Forex", "Trading"]], "age_min": 35, "age_max": 65,
                          "os": "iOS", "gender": "", "language": "Spanish", "languages": [], "destination": "website", "ads": ads}],
             "form": form, "omitted_fields": [], **kw}
@@ -46,7 +46,7 @@ def spec_row(n=50, name="CL_Nvi_iOS_Video_T1_35_2.12", published_as=None, **kw):
     ads = [{"index": 1, "name": "2543 1 - Story", "kind": "video", "body": "Old body", "titles": ["H1", "H2"], "bodies": ["Old body"],
             "descriptions": [], "description": "D", "cta": "LEARN_MORE", "vertical": False}]
     return {"person": "Blake", "account_name": "UA-9", "campaign_id": str(n), "name": published_as or name, "published_at": "2026-12-02T10:00:00+00:00",
-            "media": {}, "spec": {"campaign_name": name, "country": "CL", "daily_budget": 40, "language": "Spanish", "ads": ads,
+            "media": {}, "spec": {"campaign_name": name, "country": "CL", "bid_strategy": "LOWEST_COST_WITHOUT_CAP", "daily_budget": 40, "language": "Spanish", "ads": ads,
                                   "adsets": [{"index": 1, "name": name, "os": "iOS", "age_min": 35, "age_max": 65, "destination": "website",
                                               "interest_groups": [["Forex"], ["Trading", "Gold"]]}], **kw}}
 
@@ -139,6 +139,71 @@ def test_budget_currency_is_only_the_one_recorded_with_the_budget(world, kept, s
     world["data"].update(records=[{"person": "x", "build": saved}], specs=[old])
     world["df"] = stats({}, {"Account Alias": "UA-9", "Adset Name": "CL_Nvi_iOS_Video_T1_35_2.12"})     # статистика в USD
     assert [b["budget"]["currency"] for b in builds(page.read("Chile")[1])] == [shown, shown]
+
+
+def _capped(amount="20.5", other=None, **campaign):
+    """Две кампании одного билда с Target CPA; у второй больше FTD - показан её состав."""
+    out = []
+    for n, target in ((1, amount), (2, other or amount)):
+        rec = record(n, f"UA-{n}", form={**FORM, "fields": {**FORM["fields"], "bid_strategy": "COST_CAP", "target_cpa": target}})
+        rec["campaign"].update({"bid_strategy": "COST_CAP", "target_cpa": target, **campaign})
+        out.append({"person": "x", "build": rec})
+    return out
+
+
+def test_a_target_cpa_build_keeps_its_strategy_and_amount(world):
+    world["data"]["records"] = [*_capped(other="30"), {"person": "x", "build": record(3, "UA-3")}]
+    world["df"] = stats({}, {"Account Alias": "UA-2", "# FTDs": 3}, {"Account Alias": "UA-3"})
+    capped, plain = sorted(builds(page.read("Chile")[1]), key=lambda b: b["bid_strategy"])
+    assert (capped["bid_strategy"], capped["target_cpa"], capped["launches"]) == ("COST_CAP", 30.0, 2)      # сумма билд не делит
+    assert (plain["bid_strategy"], plain["target_cpa"], plain["launches"]) == ("LOWEST_COST_WITHOUT_CAP", None, 1)
+    out = page.read_form("Chile", capped["id"])[1]
+    assert (out["form"]["fields"]["bid_strategy"], out["form"]["fields"]["target_cpa"]) == ("COST_CAP", "30")
+    assert out["missing"] == ["ad_1_creative_file"]
+    # Highest volume: в карточке ни одного нового поля.
+    out = page.read_form("Chile", plain["id"])[1]
+    assert set(out["form"]["fields"]) == set(FORM["fields"]) and out["missing"] == plain["missing"] == ["ad_1_creative_file"]
+
+
+@pytest.mark.parametrize("campaign, form, fields, missing", [
+    ({"bid_strategy": "COST_CAP", "target_cpa": "20"}, None, ("COST_CAP", "20"), []),                       # форма не сохранилась
+    ({"bid_strategy": "COST_CAP", "target_cpa": None}, FORM, ("COST_CAP", ""), ["target_cpa"]),
+    ({"bid_strategy": "COST_CAP", "target_cpa": "0"}, FORM, ("COST_CAP", ""), ["target_cpa"]),
+    ({"bid_strategy": "LOWEST_COST_WITH_BID_CAP"}, FORM, ("", ""), ["bid_strategy"]),                         # билдер её не умеет
+    ({"bid_strategy": None}, None, ("", ""), ["bid_strategy"]),
+    ({"bid_strategy": None}, FORM, (None, None), [])])                                       # карточка без поля - Highest volume
+def test_a_strategy_is_never_replaced(world, campaign, form, fields, missing):
+    rec = record(form=form)
+    rec["campaign"].update(campaign)
+    world["data"]["records"] = [{"person": "x", "build": rec}]
+    b = builds(page.read("Chile")[1])[0]
+    out = page.read_form("Chile", b["id"])[1]
+    assert (out["form"]["fields"].get("bid_strategy"), out["form"]["fields"].get("target_cpa")) == fields
+    assert [k for k in b["missing"] if k in ("bid_strategy", "target_cpa")] == missing and out["missing"] == b["missing"]
+
+
+def test_a_strategy_left_out_of_an_older_record_is_not_guessed(world):
+    rec = record(omitted_fields=["form.fields.bid_strategy", "form.fields.target_cpa"])
+    world["data"]["records"] = [{"person": "x", "build": rec}]
+    assert builds(page.read("Chile")[1])[0]["missing"] == ["ad_1_creative_file"]           # известна из самой кампании
+    rec["campaign"].update(bid_strategy=None)
+    page._memory.clear()
+    assert builds(page.read("Chile")[1])[0]["missing"] == ["bid_strategy", "ad_1_creative_file"]
+
+
+@pytest.mark.parametrize("spec, shown, fields, missing", [
+    ({"bid_strategy": "COST_CAP"}, ("COST_CAP", None), ("COST_CAP", ""), ["page_id", "pixel_id", "target_cpa"]),
+    ({"bid_strategy": "COST_CAP", "target_cpa": "15"}, ("COST_CAP", 15.0), ("COST_CAP", "15"), ["page_id", "pixel_id"]),
+    ({"bid_strategy": ""}, (None, None), ("", ""), ["page_id", "pixel_id", "bid_strategy"])])
+def test_a_restored_campaign_names_the_target_it_does_not_know(world, spec, shown, fields, missing):
+    row = spec_row()
+    row["spec"].update(spec)
+    world["data"]["specs"] = [row]
+    world["df"] = stats({"Account Alias": "UA-9", "Adset Name": "CL_Nvi_iOS_Video_T1_35_2.12"})
+    b = builds(page.read("Chile")[1])[0]
+    assert ((b["bid_strategy"], b["target_cpa"]), b["missing"]) == (shown, missing)
+    f = page.read_form("Chile", b["id"])[1]["form"]["fields"]
+    assert (f["bid_strategy"], f["target_cpa"]) == fields
 
 
 def test_saved_form_has_no_dates_and_keeps_the_rest(world):
@@ -405,6 +470,23 @@ def test_library_uses_the_known_hash(tmp_path, monkeypatch):
     lib.left = 2
     assert lib.find("C/9_1.png", "9_1.png", "", md5(b"other")) == ("C/9_1.png", "9_1.png")
     assert page.Library([("drive:a", "9_1.png")]).find("", "9_1.png", "", md5(b"other")) == ("drive:a", "9_1.png")
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_personal_drive_file_is_never_replaced_by_one_of_the_same_name(world, monkeypatch, known):
+    mine = "gdrive:abc.0123456789abcdef/2175_1.png"
+    lib = page.Library([("MX/2175_1.png", "2175_1.png")])
+    assert lib.find(mine, "2175_1.png", "2175 1|image") is None and lib.find(mine, "", "") is None
+    if not known:
+        monkeypatch.setattr(page, "library", lambda: None)                 # библиотека не читается: ссылка тоже не остаётся
+    rec = record(form={**FORM, "fields": {**FORM["fields"], "ad_0_creative_file": mine, "ad_0_creative_file_vertical": mine}})
+    rec["ad_sets"][0]["ads"][0]["file_ref"] = mine
+    world["data"]["records"] = [{"person": "Buyer One", "build": rec}]
+    b = builds(page.read("Chile")[1])[0]
+    assert {"ad_0_creative_file", "ad_0_creative_file_vertical"} <= set(b["missing"])
+    creative = b["adsets"][0]["ads"][0]["creative"]
+    assert (creative["name"], creative["in_library"], creative["preview_url"]) == ("2175_1.png", False, None)
+    assert "gdrive:" not in json.dumps(page.read_form("Chile", b["id"])[1]["form"])
 
 
 def test_a_replaced_library_file_is_named_missing(world, tmp_path, monkeypatch):

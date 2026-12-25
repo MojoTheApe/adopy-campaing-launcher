@@ -89,6 +89,17 @@ test("a campaign with a record is not repeated from the events, and only its las
   assert.deepEqual(data.specs, []);
 });
 
+test("the bid strategy and its target come with a record, its card and an old plan", async () => {
+  const env = await makeEnv();
+  await record(env, 1, { extra: { campaign: { id: "5", name: "C", bid_strategy: "COST_CAP", target_cpa: "20.5" },
+    form: { fields: { bid_strategy: "COST_CAP", target_cpa: "20.5" }, shown: {}, hint: "", hints: [], ads: 1 } } });
+  await published(env, "j1", { spec: { ...SPEC, bid_strategy: "COST_CAP" } });
+  const data = await (await get(env)).json();
+  assert.deepEqual([data.records[0].build.campaign.bid_strategy, data.records[0].build.campaign.target_cpa], ["COST_CAP", "20.5"]);
+  assert.deepEqual(data.records[0].build.form.fields, { bid_strategy: "COST_CAP", target_cpa: "20.5" });
+  assert.equal(data.specs[0].spec.bid_strategy, "COST_CAP");
+});
+
 test("a run without a campaign or without its plan is left out; an unknown final name is empty", async () => {
   const env = await makeEnv();
   await published(env, "j1", { id: null }); await published(env, "j2", { id: "78", spec: null }); await published(env, "j3", { id: "79", as: "" });

@@ -436,6 +436,24 @@ def test_every_field_the_builder_posts_is_in_the_list():
     assert skipped <= {"builder_id", "builder_card", "tracking_link"}, skipped
 
 
+def test_a_target_cpa_record_keeps_the_strategy_and_the_chosen_amount(queue, tmp_path):
+    draft = _two_sets(tmp_path)
+    draft.bid_strategy, draft.target_cpa = "COST_CAP", "20.35"
+    assert not _publisher(FakeMeta()).publish_draft(draft)["error"]
+    (rec,) = records(queue)
+    # В Meta сумма уходит в наборах и в младших единицах, в записи - как выбрана, рядом с валютой бюджета.
+    assert (rec["campaign"]["bid_strategy"], rec["campaign"]["target_cpa"]) == ("COST_CAP", "20.35")
+    assert rec["campaign"]["budget"]["currency"] and [s["sent"]["bid_amount"] for s in rec["ad_sets"]] == [2035, 2035]
+
+
+@pytest.mark.parametrize("posted, kept", [
+    ({"bid_strategy": "LOWEST_COST_WITHOUT_CAP"}, {}), ({"bid_strategy": "COST_CAP", "target_cpa": "20"}, {"bid_strategy": "COST_CAP", "target_cpa": "20"}),
+    ({"bid_strategy": ""}, {"bid_strategy": ""}), ({}, {})])
+def test_the_card_keeps_every_strategy_but_the_default(posted, kept):
+    form = br.forms_from_post({f"camp_0_{k}": v for k, v in {"budget": "50", **posted}.items()}, {"C": 0})["C"]
+    assert {k: v for k, v in form["fields"].items() if k in ("bid_strategy", "target_cpa")} == kept and form["fields"]["budget"] == "50"
+
+
 def test_a_published_record_holds_nothing_private_and_nothing_is_changed_silently(queue, tmp_path):
     draft = _two_sets(tmp_path)
     draft.ad_sets[0].ads[0].ad_body = "Write to help@broker.com or " + LINK

@@ -1,6 +1,7 @@
 """ACL-3534: лучшие билды страны - чистый расчёт, без чтения, сети и часов.
 
 Билд - одна страна, один ассет, те же креативы и та же аудитория (интересы, возраст, пол, ОС, устройство, языки).
+Другая стратегия ставки - другой билд, другая сумма Target CPA - нет.
 Плейсменты, тексты, бюджет и место конверсии билд не делят. `rank` получает запуски (`Launch`) и строки статистики
 (`Row`) страны и складывает все запуски билда по аккаунтам и людям.
 
@@ -75,6 +76,8 @@ class Launch:
     data: Any = None
     #: День первой публикации, если кампанию потом дозаливали; `published` - день этого состава.
     first: date | None = None
+    #: Стратегия ставки, как её записала публикация; "" - не записана.
+    strategy: str = ""
 
 
 @dataclass
@@ -323,7 +326,7 @@ def rank(launches: Iterable[Launch], rows: Iterable[Row], today: date, *, countr
         label = _asset_of(x, flat, names, by_code)
         asset = label.casefold()
         labels.setdefault(asset, names.get(asset, label))
-        key = (asset, frozenset(creative(ad) for s in x.adsets for ad in s.ads), frozenset(s.audience for s in x.adsets))
+        key = (asset, frozenset(creative(ad) for s in x.adsets for ad in s.ads), frozenset(s.audience for s in x.adsets), x.strategy)
         if matched is None:
             unclear[key] = min(x.published, unclear.get(key, x.published))
         elif flat:

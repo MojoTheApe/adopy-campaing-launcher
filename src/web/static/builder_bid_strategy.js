@@ -47,7 +47,7 @@
       : !Number.isFinite(n) || n <= 0 || n > 1000000000 ? 'Enter a positive Target CPA' : '';
     if (!error) return [];
     return [{ rule: 'target_cpa', label: error, hint: '', status: 'error', detail: '', ads: [], sets: [],
-      field: {sel: '[name$="_target_cpa"]', level: 'campaign'}, side: 'client', severity: 'error', topic: 'budget' }];
+      field: {sel: choice.value === CAP ? '[name$="_target_cpa"]' : '[name$="_bid_strategy"]', level: 'campaign'}, side: 'client', severity: 'error', topic: 'budget' }];
   }
   window.cbBidStrategy = { html: html, sync: sync, lines: lines };
 })();

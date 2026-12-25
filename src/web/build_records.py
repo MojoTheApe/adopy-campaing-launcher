@@ -196,7 +196,7 @@ def build(creator: Any, draft: Any, *, account_label: str, asset: str = "", form
             "budget": {"level": "campaign", "type": plan.budget_type, "amount": plan.budget_amount,
                        "currency": getattr(facts, "currency", "")},
             "bid_strategy": sent_campaign.get("bid_strategy"),
-            "target_cpa": sent_campaign.get("bid_amount"),
+            "target_cpa": getattr(plan, "target_cpa", "") or None,
             "sent": _sent(sent_campaign),
         },
         "landing": _landing(account_label, plan.link),
@@ -234,6 +234,9 @@ def forms_from_post(posted: Any, cards: dict[str, int]) -> dict[str, dict]:
         hints = extra.get("hints") if isinstance(extra.get("hints"), list) else []
         if isinstance(extra.get("name_override"), str):
             fields["name_override"] = extra["name_override"]
+        if fields.get("bid_strategy") == "LOWEST_COST_WITHOUT_CAP":      # как cbKeep.readSlot: обычная стратегия не хранится
+            fields.pop("bid_strategy")
+            fields.pop("target_cpa", None)
         if fields.get("budget_type") == "lifetime":
             fields["schedule_on"] = "1" if fields.get("schedule") not in (None, "", "[]") else ""
         try:

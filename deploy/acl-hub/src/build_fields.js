@@ -28,7 +28,7 @@ const LIST = ["text"];
 const PICK = [{ id: "text", name: "text" }];
 const SCHEDULE = [{ days: LIST, ...names("start_minute end_minute timezone_type") }];
 const FORM = {
-  $keys: String.raw`^(?:adset_count|asset|budget|budget_type|start_time|end_time|schedule|schedule_hand|schedule_on|page_id|pixel_id|name|name_override|ad_count|creative_id|creative_file|copy|(?:adset_[0-9]{1,3}_)?(?:name|pixel|targeting|os|age|language|languages|gender|device|os_min|destination|placements|placements_manual|start_time)|ad_[0-9]{1,3}_(?:adset|text_mode|creative_type|creative_file|creative_file_vertical|copy[2-5]?|t(?:body|head|desc)[1-5]|tname|cta|form_source|form_id|form_template))$`,
+  $keys: String.raw`^(?:adset_count|asset|budget|budget_type|bid_strategy|target_cpa|start_time|end_time|schedule|schedule_hand|schedule_on|page_id|pixel_id|name|name_override|ad_count|creative_id|creative_file|copy|(?:adset_[0-9]{1,3}_)?(?:name|pixel|targeting|os|age|language|languages|gender|device|os_min|destination|placements|placements_manual|start_time)|ad_[0-9]{1,3}_(?:adset|text_mode|creative_type|creative_file|creative_file_vertical|copy[2-5]?|t(?:body|head|desc)[1-5]|tname|cta|form_source|form_id|form_template))$`,
   $files: String.raw`^(?:ad_[0-9]{1,3}_)?creative_file(?:_vertical)?$`,
 };
 // "text" - любое простое значение, "file" - имя файла или место в библиотеке, "domain" - только сайт.

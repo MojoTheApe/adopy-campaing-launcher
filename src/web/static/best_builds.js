@@ -34,7 +34,7 @@
     return t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Learn more';
   }
   var WORDS = { creative_file: 'creative file', creative_file_vertical: 'Stories / Reels file', copy: 'ad text', adset: 'ad set of the ad',
-    form_id: 'Instant Form', form_template: 'form template', budget: 'budget', end_time: 'end date', start_time: 'start date',
+    form_id: 'Instant Form', form_template: 'form template', budget: 'budget', bid_strategy: 'bid strategy', target_cpa: 'Target CPA', end_time: 'end date', start_time: 'start date',
     targeting: 'targeting', age: 'age', language: 'language', placements: 'placements', os: 'devices' };
   /* The Page and the pixel belong to an account and are Automatic in every copy, so they are never "missing". */
   function realMissing(keys) {
@@ -156,7 +156,8 @@
     }
     function budget(b) {
       var m = b.budget || {};
-      return m.amount == null ? '' : ' · ' + ownMoney(m.amount, m.currency) + (m.type === 'lifetime' ? ' lifetime' : ' / day');
+      return (m.amount == null ? '' : ' · ' + ownMoney(m.amount, m.currency) + (m.type === 'lifetime' ? ' lifetime' : ' / day'))
+        + (b.bid_strategy === 'COST_CAP' ? ' · Target CPA' + (b.target_cpa == null ? '' : ' ' + ownMoney(b.target_cpa, m.currency)) : '');
     }
     function fold(key, label) {
       return '<button type="button" class="bb-fold" data-bb-open="' + esc(key) + '" aria-expanded="' + !!open[key] + '" aria-label="' + esc(label)
@@ -430,6 +431,7 @@
     Object.keys(fields).forEach(function (k) {
       if (/^(?:page_id|pixel_id|adset_\d+_pixel|copy_n|twin_n|twin_was|sent_as|sent_d|pub|unfilled)$/.test(k)) fields[k] = '';
       else if (/^(?:adset_\d+_)?budget$/.test(k)) { if (!how.budget) { fields[k] = ''; lost(k); } }
+      else if (k === 'target_cpa' && fields.bid_strategy === 'COST_CAP') { if (!how.budget) { fields[k] = ''; lost(k); } }     // money too
       else if (/^ad_\d+_form_id$/.test(k) && fields[k]) {
         fields[k] = '';
         if (usesForm(saved.fields, k, '')) lost(k);
@@ -479,7 +481,10 @@
   }
   function gapsOf(slot) {
     var gaps = read(slot);
-    return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return !f || f.value === gaps[k]; });
+    return Object.keys(gaps).filter(function (k) {
+      if (k === 'target_cpa' && (field(slot, 'bid_strategy') || {}).value !== 'COST_CAP') return false;       // another strategy has no target
+      var f = field(slot, k); return !f || f.value === gaps[k];
+    });
   }
   function box(slot, key) {
     var f = field(slot, key);

@@ -21,6 +21,7 @@ from urllib.parse import quote, urlencode
 
 from src.analysis_agent import best_builds as bb
 from src.analysis_agent.country_names import COUNTRY_CODES, link_country_key
+from src.fb_ads_rpa.bid_strategy import HIGHEST_VOLUME, TARGET_CPA, parse_bid
 
 log = logging.getLogger(__name__)
 
@@ -110,14 +111,40 @@ def _audience(s: dict, language: str = "", unknown: bool = False) -> tuple:
             ("unknown", languages) if unknown else languages)
 
 
+def _strategy(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _record_strategy(record: dict) -> str:
+    """Что ушло в Meta, иначе - из карточки: её Highest volume поля не имеет, пока поле не названо пропущенным."""
+    campaign, form = (record.get(k) if isinstance(record.get(k), dict) else {} for k in ("campaign", "form"))
+    fields = form.get("fields") if isinstance(form.get("fields"), dict) else {}
+    said = _strategy(campaign.get("bid_strategy") or fields.get("bid_strategy"))
+    if said or not fields or "form.fields.bid_strategy" in _texts(record.get("omitted_fields")):
+        return said
+    return HIGHEST_VOLUME
+
+
+def _target_cpa(x: bb.Launch) -> str:
+    """Сумма Target CPA в валюте бюджета; "" - не записана или не сумма."""
+    if x.strategy != TARGET_CPA:
+        return ""
+    fields = (_saved_form(x) or {}).get("fields") or {}
+    held = x.data.get("spec" if x.restored else "campaign")
+    try:
+        return parse_bid(TARGET_CPA, fields.get("target_cpa") or (held or {}).get("target_cpa"))[1]
+    except ValueError:
+        return ""
+
+
 def _launch(*, campaign_id: Any, account: Any, person: Any, published: Any, name: Any, adsets: list[bb.AdSet],
-            assets: tuple, restored: bool, data: dict, first: Any = None) -> bb.Launch | None:
+            assets: tuple, restored: bool, data: dict, first: Any = None, strategy: str = "") -> bb.Launch | None:
     day = _day(published)
     if not str(campaign_id or "").isdigit() or day is None or not any(s.ads for s in adsets):
         return None
     return bb.Launch(campaign_id=str(campaign_id), account=str(account or ""), person=bb.norm(str(person or "").split("@")[0]), published=day,
                      name=str(name or ""), adsets=adsets, assets=tuple(str(a or "") for a in assets), restored=restored,
-                     data=data, first=_day(first))
+                     data=data, first=_day(first), strategy=strategy)
 
 
 def from_record(person: str, record: dict, first: Any = None) -> bb.Launch | None:
@@ -132,7 +159,8 @@ def from_record(person: str, record: dict, first: Any = None) -> bb.Launch | Non
         adsets.append(bb.AdSet(str(s.get("name") or ""), _audience(s), ads, s))
     return _launch(campaign_id=campaign.get("id"), account=record.get("account_name"), person=person,
                    published=record.get("published_at"), name=campaign.get("name"), adsets=adsets,
-                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first)
+                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first,
+                   strategy=_record_strategy(record))
 
 
 def from_spec(row: dict) -> bb.Launch | None:
@@ -160,7 +188,7 @@ def from_spec(row: dict) -> bb.Launch | None:
     return _launch(campaign_id=row.get("campaign_id"), account=row.get("account_name"), person=row.get("person") or "",
                    published=row.get("published_at"), name=final or planned, adsets=adsets,
                    assets=(code[1] if len(code) > 2 else "",), restored=True, data=row,
-                   first=row.get("first_published_at"))
+                   first=row.get("first_published_at"), strategy=_strategy(spec.get("bid_strategy")))
 
 
 # -- библиотека креативов -------------------------------------------------------
@@ -225,6 +253,8 @@ class Library:
 
     def find(self, value: str, file: str, label: str, md5: str = "") -> tuple[str, str] | None:
         """(значение, имя) единственного подходящего файла; два подходящих - ни одного, если хэш не назвал свой."""
+        if value.startswith(PERSONAL):
+            return None
         exact = self.exact(value)
         name = _file_name(file or ("" if value.startswith("drive:") else value))
         named = self.names.get(name.casefold(), []) if name else self._by_label(label)
@@ -240,6 +270,8 @@ class Library:
         return exact if exact in left else left[0] if len(left) == 1 else None
 
 
+#: ACL-3521: файл личного Drive - либо он сам, либо никакой: одноимённый файл библиотеки его не заменяет.
+PERSONAL = "gdrive:"
 _ONLINE_ONLY = 0x1000 | 0x400000         # FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
 #: (путь, время, размер) -> (md5, в Meta уходит преобразованная копия)
 _hashes: dict[tuple[str, int, int], tuple[str, bool]] = {}
@@ -397,6 +429,15 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
     else:
         form, missing = _composed(x, asset)
         fields = form["fields"]
+    missing = [k for k in missing if k not in ("bid_strategy", "target_cpa")]
+    if x.strategy == HIGHEST_VOLUME:
+        fields.pop("bid_strategy", None)
+        fields.pop("target_cpa", None)
+    else:                                              # неизвестная или незнакомая билдеру стратегия не становится Highest volume
+        fields["bid_strategy"] = x.strategy if x.strategy == TARGET_CPA else ""
+        fields["target_cpa"] = _target_cpa(x)
+        if not fields["target_cpa"]:
+            missing.append("target_cpa" if x.strategy == TARGET_CPA else "bid_strategy")
     shown = form.get("shown") if isinstance(form.get("shown"), dict) else {}
     ads = [ad for s in x.adsets for ad in s.ads]
     # Номер объявления в карточке - порядковый в кампании; у записи он сохранён (`index`), даже если создались не все.
@@ -409,14 +450,14 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
             value = str(fields.get(key) or "")
             if not value and not wanted:
                 continue
-            if files is None:
+            if files is None and not value.startswith(PERSONAL):
                 if not value:
                     missing.append(key)
                 continue
             ref = _file_ref(ad, value) if ad is not None and wanted else (value, "", "", "")
             if not wanted and ad is not None:
                 ref = value, str(ad.data.get("vertical_file") or ""), "", ""
-            found = files.find(*ref)
+            found = files.find(*ref) if files is not None else None
             if found is None:
                 missing.append(key)
                 fields[key] = ""
@@ -486,6 +527,7 @@ def _view(b: bb.Build, files: Library | None) -> dict:
                        "type": kind if amount and kind in ("daily", "lifetime") else None,
                        # Только записанная с самим бюджетом: валюта статистики и USD по умолчанию сюда не идут.
                        "currency": currency_code(currency) or None if amount else None},
+            "bid_strategy": x.strategy or None, "target_cpa": float(_target_cpa(x) or 0) or None,      # сумма - в валюте бюджета
             "partly_restored": x.restored, "missing": missing, "totals": b.totals.as_dict(), "adsets": adsets}
 
 

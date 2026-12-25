@@ -163,6 +163,8 @@
   "known": [
    "name",
    "asset",
+   "bid_strategy",
+   "target_cpa",
    "schedule_on",
    "adset_1_targeting",
    "ad_0_tbody1",
@@ -172,6 +174,7 @@
   ],
   "unknown": [
    "proxy_user",
+   "adset_1_target_cpa",
    "access_token",
    "tracking_link",
    "ad_0_cookie",
