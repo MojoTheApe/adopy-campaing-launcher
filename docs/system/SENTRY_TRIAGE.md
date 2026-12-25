@@ -184,7 +184,7 @@ closed), the session (cloud routine: see the prompt for the cloud-specific comma
    re-runs the script for that window with
    `--attachments-dir "%LOCALAPPDATA%\ACL\sentry_triage"` to save the files.
 2. Checks the tracker for an existing task (GitHub Issues in
-   `MojoTheApe/adopy-campaing-launcher`, `python scripts/task_tracker.py guide`).
+   `maragents/adopy-campaing-launcher`, `python scripts/task_tracker.py guide`).
    Files a new task (English, per repo rules) with: what broke, since which release,
    on how many machines/accounts, the Sentry links, the snapshot outline, the
    suspected cause — or adds a comment with the new evidence to the existing one.
