@@ -355,6 +355,8 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
         own = by_name.get(_name_key(name))
         if own is not None:
             return own, False
+        if _web_child() and not _rule_split(name):
+            return None, False      # ACL-3498: in Web "Elf191 PE" may be another account than "Elf191": a row of its own
         alias = map_name_for(row_names, name)
         return (by_name.get(_name_key(alias)), True) if alias else (None, False)
 
@@ -632,7 +634,13 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         break
     if status in (200, 304):
         _ensure_library(http, key)  # ACL-2915: вход в Google подключает и общую библиотеку
-        flushed = _flush_step(http, key)
+        # A Web workspace may have retained Desktop self-add proposals. Keep them
+        # on disk; only the reviewed named Hub assignment workflow may import them.
+        if web:
+            pending = [r["account_name"] for r in load_pending(_email_of(key))]
+            flushed = {"queued": pending, "sent": 0, "left": pending, "taken": [], "refused": 0}
+        else:
+            flushed = _flush_step(http, key)
     if status == 304:
         # ACL-2950: страны ставим и когда список не менялся: так подтягиваются аккаунты, синхронизированные раньше
         out = {"ok": True, "status": "not_modified", "changed": False, **_flush_out(flushed)}
@@ -707,6 +715,8 @@ def _ensure_library(http: Http, key: str) -> None:
     добавление недостающего с этой машины: ничего не перезаписывается и не удаляется), плюс
     шаблоны форм. Уже стоящий токен не заменяется. Тихо: любой сбой повторится при следующей
     синхронизации. Токен не пишется ни в лог, ни в ответ страницы: наружу только факт подключения."""
+    if _web_child():
+        return
     if (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip():
         # Токен уже есть. Если прошлое подключение донесло не всё, добираем недостающее (ревью ACL-2915).
         try:
@@ -954,7 +964,8 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
     if _uses_other_desktop_workspace(key):
         return {"status": "refused", "email": email, "error": "This account map belongs to another workspace."}
     http = http or _urllib_http
-    body = json.dumps({"rows": [_add_row(r) for r in rows]}).encode("utf-8")
+    # ACL-3498: in Web an account may be with several people; two Desktop computers have no common profile guard.
+    body = json.dumps({"rows": [_add_row(r) for r in rows], **({"share": True} if _web_child() else {})}).encode("utf-8")
     try:
         status, _h, data = http("POST", hub_url() + "/v1/my-accounts/add",
                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
@@ -968,7 +979,8 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
         for item in results:
             if isinstance(item, dict) and isinstance(item.get("account_name"), str):
                 out[_name_key(item["account_name"])] = {"status": str(item.get("status") or ""),
-                                                        "by_name": item.get("by_name")}
+                                                        "by_name": item.get("by_name"),
+                                                        **({"shared": True} if item.get("shared") is True else {})}
         return {"status": "ok", "email": email, "results": out}
     if status >= 500 or status in _RETRY_STATUSES or status == 200:
         log.info("Hub add: hub answered %s.", status)

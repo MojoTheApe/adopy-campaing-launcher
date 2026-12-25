@@ -21,7 +21,9 @@ MASTER = 'MojoTheApe/master-repo'
 BASELINE = '.workflow/template-base.json'
 LAYOUT = {'schema_version': 1, 'repository': 'docs/repository/',
           'system': 'docs/system/', 'runtime': 'docs/runtime/', 'tools': '.workflow/tools/'}
+PR_TEMPLATE = '.github/pull_request_template.md'
 KIND = 'canonical-process-support'
+TESTS = 'accepted-test-maintenance'
 VERIFICATION = 'isolated-process-verification'
 RETENTION = 'artifact-retention-verification'
 GOVERNANCE = 'acl-delivery-governance'
@@ -411,7 +413,7 @@ def published_provider(request, descriptor, require_capability=False):
     contract, raw = provider_export(request, root, files, revision)
     if require_capability and contract['contracts'].get('process_support') != [1]: return None
     return dict(standard=standard, engine=contract['engine'], contract=contract, contract_text=raw,
-                helpers=contract['layouts']['separated'], release=release['id'], provider=selected)
+                helpers=contract['layouts']['separated'], release=release['id'], provider=selected, provider_files=files)
 
 
 def descriptor_without_pins(value):
@@ -434,6 +436,81 @@ def pin_workflow(before, after, old, new):
     return count == 1 and replaced == after
 
 
+def render_pr_template(config, *, engine=False):
+    execution = rules.execution_policy(config)
+    version = execution['schema_version'] if execution else 0
+    main = config['project']['base_branch']
+    docs = '../docs/'
+    guide = '../tracker/AGENT_WORKFLOW.md' if engine else docs + 'TRACKER_AGENT_WORKFLOW.md'
+    route = (('One tracked source has exactly one actual Issue. Direct source/promotion retains that same singleton, with no Approved/batch. ' if execution and execution.get('route') == 'direct' else 'Ordinary tracked sources are approval-only; real batch/promotion keeps every frozen member and its Tracker batch line. ') + 'For explicitly permitted capture, replace the Issue line entirely with exactly Tracker capture: PUBLIC32HEX; title [Capture PUBLIC32HEX] Summary. Never include both lines or use a fake Issue. Read the actual capture runbook.'
+             if version == 4 else
+             f'A normal source PR links exactly one task and targets `{main}` for approval; keep it unmerged. '
+             'A reserved combined integration or promotion PR lists every frozen member, with its identical real '
+             '`Tracker batch: BATCH_ID` line. Singleton source identity does not restrict frozen batch membership.'
+             if version in (2, 3) else
+             'Source and promotion PRs link exactly the same single task. Keep the actual review/integration lane through main.'
+             if version == 1 else
+             'List the actually reviewed local task set; related tasks may share a legacy PR. Any Stage promotion retains that same set.')
+    return f'''Describe the concrete problem and resulting behavior.
+
+Tracker issues: #ISSUE
+
+Replace the placeholder with actual local Issue IDs before making this PR ready.
+{route}
+
+Validation: actual commands, results, environment and outstanding checks.
+Independent review: report reference and exact reviewed head/base/tree.
+
+Read the [selected local workflow]({guide}) and current config before code.
+{'Tracked engineering needs a real task and verified In Progress; explicitly permitted ordinary capture needs its genuine owned operation before PR creation.' if version == 4 else 'Every implementation needs a real task and verified In Progress.'} Author a filled
+Description and Specifications; preserve original requirements and dated history.
+Use `check-pr` for early linkage feedback; use `check-merge PR_NUMBER` once for final
+admission immediately before merge. Keep actual ownership, independent review,
+required CI, configured Stage and target acceptance. Changed content/base/scope
+needs fresh relevant approval. Do not use automatic Issue-closing keywords.
+
+{'The explicitly selected instruction-only exception still needs one genuine eligible task, actual classification and its retained source Reviewer ownership.' if config.get('process_instructions') else ''}
+After actual main integration, preview `merged` for the complete reviewed scope;
+apply only with `--reviewed-complete`. A partial PR never completes its parent;
+pending/failed delivery stays unfinished. Source merge is not publication.
+'''.rstrip() + '\n'
+
+
+def provider_pr_template(request, selected, config):
+    """Render only the known published renderer revisions, without executing GitHub source."""
+    files = selected.get('provider_files')
+    if not files:
+        raise ValueError('PR template proof requires official standalone providers')
+    root = 'repos/MojoTheApe/task-tracker'
+    module = read(request, root, files, 'tracker/instructions.py')
+    # Recent providers share the renderer with this portable classifier.
+    if 'from .process_support import render_pr_template' in module.splitlines():
+        module = read(request, root, files, 'tracker/process_support.py')
+    functions = [f for f in ast.parse(module).body if isinstance(f, ast.FunctionDef) and f.name == 'render_pr_template']
+    if len(functions) != 1:
+        raise ValueError('Unknown published PR template renderer')
+    signature = hashlib.sha256(ast.get_source_segment(module, functions[0]).encode()).hexdigest()
+    text = render_pr_template(config)
+    if signature == '4e8dea7aa5afe0f168bb1d514bcc8c5def23a06841f663c5f358848f7596b693':
+        text = text.replace('use `check-merge PR_NUMBER` once', 'use `check-merge` once')
+    elif signature != '22aaa4ba069944fbed9dbf939d9650da3831e2b17e50fb7deae87c337685d0c7':
+        raise ValueError('Unknown published PR template renderer')
+    suffix = read(request, root, files, 'tracker/provider/templates/workflow/PULL_REQUEST_TEMPLATE.md')
+    return text + '\n\n' + suffix
+
+
+def template_change(actual_old, actual_new, pristine_old, pristine_new):
+    if (actual_old, actual_new) == (pristine_old, pristine_new):
+        return True
+    # A project may retain its local PR wording and add just the new verification sentence.
+    guidance = 'Use `check-pr` for early linkage and `check-merge PR_NUMBER` once for final admission immediately before merge.'
+    return (isinstance(actual_old, str) and isinstance(actual_new, str)
+            and pristine_old.count('`check-merge` once for final') == 1
+            and pristine_old.replace('`check-merge` once for final', '`check-merge PR_NUMBER` once for final') == pristine_new
+            and actual_new.count(guidance + '\n\n') == 1 and guidance not in actual_old
+            and actual_new.replace(guidance + '\n\n', '') == actual_old)
+
+
 def instructions(name, text):
     if git_proof.instruction_path(name) or name in ('tracker/AGENT_WORKFLOW.md', 'tracker/task-template.md'):
         return True
@@ -441,7 +518,7 @@ def instructions(name, text):
     return bool(match and text == '# Moved\n\nSee [' + match[1] + '](repository/' + match[1] + ').\n')
 
 
-def classify(request, config, pr):
+def classify(request, config, pr, *, standalone_upgrade=False):
     """Content proof only. It grants no ownership, admission or task completion."""
     root = 'repos/' + config['project']['repository']
     if any((pr[side].get('repo') or {}).get('full_name', '').lower() != config['project']['repository'].lower()
@@ -470,7 +547,7 @@ def classify(request, config, pr):
     if not changed or not set(changed) & bridge or any(name not in before or name not in after
             for name in ('delivery.json', 'tracker/config.json', BASELINE, '.workflow/layout.json')):
         return None
-    possible = bridge | {'.github/workflows/delivery-check.yml'}
+    possible = bridge | {'.github/workflows/delivery-check.yml', PR_TEMPLATE}
     if any(not (name in possible or git_proof.instruction_path(name)
                 or name.startswith(('scripts/tracker_', '.workflow/tools/tracker_'))
                 or name in ('scripts/task_tracker.py', '.workflow/tools/task_tracker.py',
@@ -483,6 +560,12 @@ def classify(request, config, pr):
             raise ValueError('Process support requires regular immutable text files')
     old_descriptor = document(read(request, root, before, 'delivery.json'))
     new_descriptor = document(read(request, root, after, 'delivery.json'))
+    if standalone_upgrade:
+        previous = old_descriptor.get('workflow_provider')
+        target = new_descriptor.get('workflow_provider')
+        if (not isinstance(previous, dict) or not isinstance(target, dict)
+                or previous.get('revision') == target.get('revision')):
+            return None
     if digest(descriptor_without_pins(old_descriptor)) != digest(descriptor_without_pins(new_descriptor)):
         return None
     if (before['tracker/config.json'] != after['tracker/config.json']
@@ -518,6 +601,14 @@ def classify(request, config, pr):
                 raise ValueError('Template helper ancestry differs from the published canonical closure')
         if selected.get('provider') and baseline['inputs'].get('workflow_provider') != selected['provider']:
             raise ValueError('Template inputs differ from the published provider identity')
+    old_template = old_base['files'].get(PR_TEMPLATE)
+    new_template = new_base['files'].get(PR_TEMPLATE)
+    if PR_TEMPLATE in changed or old_template != new_template:
+        if (not old_template or not new_template
+                or old_template != provider_pr_template(request, old, config)
+                or new_template != provider_pr_template(request, new, config)):
+            raise ValueError('PR template baseline differs from the official published provider')
+
     def inputs(value):
         result = document(json.dumps(value))
         if isinstance(result.get('workflow_provider'), dict): result['workflow_provider'].pop('revision', None)
@@ -525,6 +616,8 @@ def classify(request, config, pr):
     if digest(inputs(old_base['inputs'])) != digest(inputs(new_base['inputs'])):
         return None
     def allowed(name, old_text, new_text):
+        if name == PR_TEMPLATE:
+            return template_change(old_text, new_text, old_template, new_template)
         if name in new['helpers'] or name in old['helpers']:
             return ((old_text is None or name in old['helpers'] and hashlib.sha256(old_text.encode()).hexdigest() == old['helpers'][name])
                     and (new_text is None or name in new['helpers'] and hashlib.sha256(new_text.encode()).hexdigest() == new['helpers'][name]))
@@ -960,11 +1053,27 @@ def record_outcome(api, config, store, number, value, apply=False, *,
             or not original.get('reviewer') or original.get('reviewer') == original.get('implementer')):
         raise ValueError('Retain the genuine independent source/combined review for this whole outcome')
     from . import acceptance
-    if acceptance.criteria(issue.get('body')):
+    if evidence_kind == 'independent-accepted-source':
+        section = state.get('execution') or {}
+        batch_id = admission.get('batch_id')
+        archive = section.get('batches', {}).get(batch_id, {})
+        if (admission.get('route') != 'batch' or not batch_id or archive.get('id') != batch_id
+                or archive.get('state') != 'merged' or archive.get('issues') != numbers
+                or archive.get('main_prs') != [number] or (section.get('integration') or {}).get('id') == batch_id
+                or (section.get('review') or {}).get('batch_id') == batch_id):
+            raise ValueError('Retrospective source completion requires the exact finished, archived singleton batch')
+        if not acceptance.criteria(issue.get('body')):
+            raise ValueError('Retrospective source completion requires a batch with retained post-main acceptance')
+        disposition = acceptance.verify(api, config, store, issue, [number])
+        if disposition['partial']:
+            raise ValueError('Partial acceptance cannot complete an entire source task')
+    elif acceptance.criteria(issue.get('body')):
         acceptance.verify(api, config, store, issue, [number])
     proof = proof_factory(api.request, config, pr)
     if not proof:
         raise ValueError('This is not a supported isolated manual verification candidate')
+    if kind is None:
+        kind = proof['kind']
     if current_check is not None:
         current_check(api, config, proof)
     authors = {original.get('implementer')}
@@ -979,8 +1088,10 @@ def record_outcome(api, config, store, number, value, apply=False, *,
             or not isinstance(value.get('report'), str) or not value['report'].strip() or len(value['report']) > 32768
             or not valid_assessment(value.get('process_support'), assessment(proof, scopes))):
         raise ValueError('An actual independent assessor must verify the exact immutable proof and whole original outcome')
+    if proof['tree_sha'] != source['tree_sha']:
+        raise ValueError('The proof must cover precisely the admitted reviewed tree')
     previous = row.get('verification', {})
-    if (kind == RETENTION and row.get('process') and row.get('state') == 'verified'
+    if ((kind == RETENTION or evidence_kind == 'independent-accepted-source') and row.get('process') and row.get('state') == 'verified'
             and rules.summary(row).get('verified') and previous.get('kind') == kind
             and previous.get('support_proof') == proof and previous.get('supplemental_review') == value):
         # A real verified receipt is durable after temporary artifacts expire.
@@ -1007,17 +1118,8 @@ def record_outcome(api, config, store, number, value, apply=False, *,
     return dict(applied=apply, issues=numbers, result='process-verified')
 
 
-def valid_retention_receipt(proof, sources):
-    """Portable conservative reader; never executes the source-only operator."""
-    canonical = proof.get('support_proof') or {}
-    native = proof.get('workflow_run') or {}
-    extra = proof.get('supplemental_review') or {}
-    authority = proof.get('operator_authority') or {}
-    if not all(isinstance(v, dict) for v in (canonical, native, extra, authority)) or len(sources) != 1:
-        return False
-    artifact = native.get('artifact') or {}
-    upload = canonical.get('upload') or {}
-    if not isinstance(artifact, dict) or not isinstance(upload, dict) or set(authority) != {'operator', 'selected_provider'}:
+def valid_operator_authority(authority):
+    if not isinstance(authority, dict) or set(authority) != {'operator', 'selected_provider'}:
         return False
     for key in ('operator', 'selected_provider'):
         identity = authority[key]
@@ -1029,6 +1131,39 @@ def valid_retention_receipt(proof, sources):
             return False
     if any(not re.fullmatch(r'[a-f0-9]{64}', str(authority['selected_provider'].get(k, '')))
            for k in ('descriptor_sha256', 'config_sha256')):
+        return False
+    return True
+
+
+def valid_accepted_source_receipt(proof, sources):
+    supplemental = proof.get('supplemental_review')
+    run = proof.get('workflow_run')
+    return (valid_operator_authority(proof.get('operator_authority')) and proof.get('kind') in (KIND, TESTS)
+            and proof['admission'].get('route') == 'batch'
+            and isinstance(supplemental, dict) and isinstance(run, dict)
+            and supplemental.get('kind') == 'independent-accepted-source'
+            and isinstance(supplemental.get('reviewer'), str) and bool(supplemental['reviewer'].strip())
+            and isinstance(supplemental.get('implementer'), str) and bool(supplemental['implementer'].strip())
+            and supplemental['reviewer'] != supplemental['implementer']
+            and digest(supplemental) == proof['review_sha256']
+            and supplemental.get('process_support') == proof.get('assessment')
+            and all(type(run.get(k)) is int and run[k] > 0 for k in ('id', 'attempt', 'job_id'))
+            and isinstance(run.get('check'), str) and bool(run['check'].strip())
+            and run.get('head_sha') == sources[0]['merge_sha'] and run.get('result') == 'passed'
+            and supplemental.get('workflow_run') == {k: run[k] for k in ('id', 'attempt', 'check')})
+
+
+def valid_retention_receipt(proof, sources):
+    """Portable conservative reader; never executes the source-only operator."""
+    canonical = proof.get('support_proof') or {}
+    native = proof.get('workflow_run') or {}
+    extra = proof.get('supplemental_review') or {}
+    authority = proof.get('operator_authority') or {}
+    if not all(isinstance(v, dict) for v in (canonical, native, extra, authority)) or len(sources) != 1:
+        return False
+    artifact = native.get('artifact') or {}
+    upload = canonical.get('upload') or {}
+    if not isinstance(artifact, dict) or not isinstance(upload, dict) or not valid_operator_authority(authority):
         return False
     from datetime import datetime
     try:

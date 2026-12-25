@@ -128,7 +128,7 @@ def create_slots_app(coordinator: SlotCoordinator, token: str) -> FastAPI:
 
 def start_hold_sweeper(stop: threading.Event, every_s: float = HOLD_SWEEP_S, *,
                        sweep: Any = None) -> threading.Thread:
-    """ACL-3173 D8: every `every_s`, delete expired buyer holds (under their lease) and audit `expire`.
+    """ACL-3173 D8: every `every_s`, audit expired buyer holds under their lease without releasing them.
 
     Only the gateway sweeps; children never do. An error in one round is logged and the next one runs.
     """

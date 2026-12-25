@@ -170,18 +170,44 @@ def _env(*names: str) -> tuple[str, str]:
     return "", ""
 
 
+def _web_shared_values() -> dict | None:
+    from src.web import web_child
+    if not web_child.is_web_child():
+        return None
+    from dotenv import dotenv_values
+    path = os.environ.get("ACL_SHARED_ENV", "").strip()
+    try:
+        if not path:
+            raise OSError
+        with open(path, encoding="utf-8-sig") as stream:
+            return dict(dotenv_values(stream=stream, interpolate=False))
+    except (OSError, UnicodeError, ValueError):
+        raise LimitedQaConfigError("LP duplication is disabled: shared server configuration is unavailable.") from None
+
+
 def load_config() -> LimitedQaConfig:
     # ACL-3019: DEV machines were provisioned with ACM_LIMITED_QA_URL and
     # ACM_DEV_TOKEN; those names are accepted for the URL and token, but DEV
     # is never implied — ACL_LIMITED_QA_ENV=dev stays required (fail closed).
     # ACL-3189: ``prod`` is the other explicit choice. Each environment reads only its own
     # variables, so a DEV token never goes to PROD and a PROD token never goes to DEV.
-    environment = os.environ.get("ACL_LIMITED_QA_ENV", "").strip().lower()
+    shared = _web_shared_values()
+    environment = ((shared.get("ACL_LIMITED_QA_ENV") or "") if shared is not None
+                   else os.environ.get("ACL_LIMITED_QA_ENV", "")).strip().lower()
+    if shared is not None and environment != "prod":
+        raise LimitedQaConfigError("LP duplication is disabled: Web requires approved PROD configuration.")
     env = _ENVS.get(environment)
     if env is None:
         raise LimitedQaConfigError("LP duplication is disabled: ACL_LIMITED_QA_ENV must be dev or prod.")
     intake_url, _ = _env(*env.url_vars)
     token, _ = _env(*env.token_vars)
+    if shared is not None:
+        from config.token_vault import decode_env_value, VaultError
+        intake_url = (shared.get("ACM_PROD_LIMITED_QA_URL") or "").strip()
+        try:
+            token = decode_env_value((shared.get("ACM_PROD_TOKEN") or "").strip())
+        except VaultError:
+            raise LimitedQaConfigError("LP duplication is disabled: the PROD integration token is invalid.") from None
     if env.name == "dev":
         if not _valid_dev_webhook_url(intake_url):
             raise LimitedQaConfigError("LP duplication is disabled: the DEV n8n webhook URL is not trusted.")
@@ -396,7 +422,14 @@ def prod_requesters() -> dict[str, str]:
     Stat on every call, read only when the file changed (the sidebar asks on every render).
     A problem is logged once per file state, naming the file and the problem, never its content."""
     global _prod_requesters_cache, _prod_requesters_warned
-    path = Path(get_limited_qa_prod_requesters_path())
+    from src.web import web_child
+    if web_child.is_web_child():
+        shared = os.environ.get("ACL_SHARED_ENV", "").strip()
+        if not shared:
+            raise LimitedQaConfigError(_PROD_LIST_INVALID)
+        path = Path(shared).parent / "limited_qa_prod_requesters.json"
+    else:
+        path = Path(get_limited_qa_prod_requesters_path())
     problem = ""
     try:
         st = path.stat()
@@ -947,7 +980,8 @@ def reserve_submission(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
             (_expire_unsent(row) for row in rows
              if account and _account_key(row.get("facebook_account")) == account
              and country_key(row.get("country")) == country
-             and row_environment(row) == environment),
+             and row_environment(row) == environment
+             and (safe.get("web_binding") is None or row.get("web_binding") == safe["web_binding"])),
             key=lambda row: str(row.get("created_at") or ""), reverse=True)
         original = next((row for row in same_account
                          if row.get("status") != "failed" and _same_copy(row, safe)), None)

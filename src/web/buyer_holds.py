@@ -1,7 +1,7 @@
 """ACL-3173: buyer holds ("with the buyer on their own PC").
 
 A buyer takes an account's Multilogin profile to their own PC. The server stops the profile and writes a
-hold here; until the buyer returns it (or it expires) no server operation may open that profile.
+hold here; until confirmed return, no server operation may open that profile.
 
 The store sits next to the profile leases (`profile_lease._lease_root() / "holds"`), with the same
 contract: same OS user, same machine. One file per profile, `<sha256(profile key)>.json`, plus
@@ -10,8 +10,8 @@ contract: same OS user, same machine. One file per profile, `<sha256(profile key
 Rules:
 - Hold writes and deletions share the profile lease file. Damaged-record recovery locks it by filename.
   A refused server operation ("skip") only appends to the audit (ACL-3173 B1).
-- Expiry is decided when the file is read (absolute UTC `expires_at`). The sweeper only tidies up
-  and writes the `expire` audit line.
+- Expiry is an attention deadline, never proof the local profile closed. The sweeper records
+  `expire` and preserves the blocking record for reconciliation.
 - Fail closed: a hold file that exists but cannot be read, parsed or understood counts as held,
   for that profile only. Only a missing file means "not held".
 - Not the same thing as ACL-2091 account-block holds (`src/fb_api/account_blocks.py`), which are
@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import threading
 from typing import Any, Iterator
+from uuid import uuid4
 
 from src.fb_ads_rpa import profile_lease
 from src.fb_ads_rpa.profile_lease import ProfileLeaseError
@@ -103,6 +104,8 @@ class Hold:
     def message(self) -> str:
         if self.damaged:
             return DAMAGED_MESSAGE
+        if self.expired():
+            return "The buyer hold expired. Confirm that the profile is closed before returning it."
         return (f"This account is with buyer {self.name} on their own PC until {self.until()}. "
                 "The server will not open it until it is returned.")
 
@@ -116,7 +119,7 @@ class Hold:
         """What the UI may show (no email)."""
         return {"held": True, "account": self.account, "by": self.name, "until": self.until(),
                 "expires_at": self.expires_at, "taken_at": self.taken_at, "problem": self.problem,
-                "profile": dict(self.profile), "damaged": self.damaged}
+                "profile": dict(self.profile), "damaged": self.damaged, "expired": self.expired()}
 
 
 class ProfileHeld(ProfileLeaseError):
@@ -193,11 +196,8 @@ def _read(path: Path, key: str | None) -> Hold | None:
 
 
 def get(key: str) -> Hold | None:
-    """The active hold of a profile key (canonical), or None. Expired = None; damaged = held."""
-    hold = _read(_path(key), key)
-    if hold is None or hold.expired():
-        return None
-    return hold
+    """A hold remains blocking through expiry until confirmed return."""
+    return _read(_path(key), key)
 
 
 def _require_lease(key: str) -> None:
@@ -205,17 +205,38 @@ def _require_lease(key: str) -> None:
         raise RuntimeError("A buyer hold is written or deleted only while holding the profile lease")
 
 
-def put(hold: Hold) -> None:
-    """Atomic write (tmp + replace). The caller holds the profile lease."""
-    _require_lease(hold.profile_key)
-    path = _path(hold.profile_key)
+def _replace_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(json.dumps(hold.to_json(), ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def close_revision(profile_id: str) -> str | None:
+    """The last buyer handoff's revision, shared by all processes on the server."""
+    try:
+        key = profile_lease.physical_profile_key(profile_id)
+    except ProfileLeaseError:
+        return ""
+    try:
+        return _path(key).with_suffix(".close-revision").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError):
+        return None  # Cannot prove a deferred close still belongs to this opening.
+
+
+def put(hold: Hold) -> None:
+    """Save a hold after the profile was stopped. The caller holds the profile lease."""
+    _require_lease(hold.profile_key)
+    path = _path(hold.profile_key)
+    # Keep the revision after return or expiry. A process can miss the entire hold
+    # interval, but cannot adopt or execute a deferred close of the stopped window.
+    _replace_text(path.with_suffix(".close-revision"), uuid4().hex)
+    _replace_text(path, json.dumps(hold.to_json(), ensure_ascii=False, indent=1))
 
 
 def delete(key: str) -> bool:
@@ -260,7 +281,7 @@ def active() -> list[Hold]:
     out = []
     for path in _files():
         hold = _read(path, None)
-        if hold is not None and not hold.expired():
+        if hold is not None:
             out.append(hold)
     return out
 
@@ -338,6 +359,8 @@ def check(key: str, what: str = "") -> None:
         return
     hold = get(key)
     if hold is None:
+        from src.web import profile_ownership
+        profile_ownership.check_profile(key)
         return
     record_skip(hold, what or threading.current_thread().name)
     raise ProfileHeld(hold)
@@ -353,7 +376,10 @@ def check_profile_id(profile_id: str, what: str = "", *, provider: str = "multil
 
 
 def delete_damaged(file_id: str) -> bool:
-    """Remove an unreadable hold under the same OS lock used by normal profile leases."""
+    """Remove an unreadable legacy hold under the same OS lock."""
+    from src.web import profile_ownership
+    if profile_ownership.enabled():
+        return False  # An unknown physical profile cannot be centrally reconciled by file id.
     name = str(file_id or "").strip().lower()
     try:
         lock = profile_lease.lock_profile_file(name)
@@ -382,7 +408,7 @@ def held_profile_id(profile_id: str) -> Hold | None:
 
 
 def sweep() -> list[Hold]:
-    """Delete expired holds under their lease and audit `expire` once each (B2). Busy lease: next round."""
+    """Audit expired holds under their lease; preserve them until closure is reconciled."""
     gone = []
     for path in _files():
         hold = _read(path, None)
@@ -399,11 +425,18 @@ def sweep() -> list[Hold]:
                 again = _read(path, hold.profile_key)
                 if again is None or again.damaged or again.taken_at != hold.taken_at or not again.expired():
                     continue
+                marker = path.with_suffix(".expire-revision")
+                revision = close_revision(again.profile_key) or again.taken_at
                 try:
-                    path.unlink(missing_ok=True)
-                except OSError as exc:
-                    # One stuck file never stops the round; it is tried again next round.
-                    log.warning("Could not delete an expired buyer hold (errno %s)", getattr(exc, "errno", None))
+                    try:
+                        if marker.read_text(encoding="utf-8") == revision:
+                            continue
+                    except FileNotFoundError:
+                        pass
+                    _replace_text(marker, revision)
+                except (OSError, UnicodeError) as exc:
+                    # One damaged marker never stops the round or removes its hold.
+                    log.warning("Could not mark an expired buyer hold (errno %s)", getattr(exc, "errno", None))
                     continue
                 audit("expire", hold=again)
                 gone.append(again)

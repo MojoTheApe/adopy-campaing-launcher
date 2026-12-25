@@ -94,7 +94,7 @@ def test_one_form_moves_to_the_account_being_connected(browser):
         assert p.locator('.amap-add').nth(1).locator('.amap-ml-pass').is_visible()
         assert p.locator('.amap-ml-pass').input_value() == ''
         p.get_by_role('button', name='RPA help').first.click()
-        assert p.get_by_role('heading', name='How to run the RPA').count() == 1
+        assert p.get_by_role('heading', name='How to create PAUSED campaigns').count() == 1
         assert p.locator('#amap-rpa-help').is_visible()
         assert not errors
     finally: ctx.close()

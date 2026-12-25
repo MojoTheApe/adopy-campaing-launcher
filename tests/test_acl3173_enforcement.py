@@ -89,12 +89,13 @@ def test_other_profiles_unaffected_and_desktop_creates_nothing(tmp_path):
         pass
 
 
-def test_expired_hold_lets_the_lease_through(monkeypatch):
+def test_expired_hold_still_blocks_lease(monkeypatch):
     hold()
     later = bh.now() + timedelta(hours=9)
     monkeypatch.setattr(bh, "now", lambda: later)
-    with profile_lease.profile_lock(PID):
-        pass
+    with pytest.raises(bh.ProfileHeld):
+        with profile_lease.profile_lock(PID):
+            pass
 
 
 def test_launcher_start_refuses_held_profile_without_any_request(monkeypatch):

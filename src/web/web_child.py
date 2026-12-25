@@ -67,7 +67,16 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     # ACL-3173: returning any buyer's hold. (Listing them, GET /api/buyer-holds/all, checks the role
     # itself: this table closes changes only, reading stays open by its rule.)
     "/api/buyer-holds/return-any": POST,
+    # Shared connection values of the whole team.
+    "/api/connections/publish": POST,
 }
+# Not part of the Web version. RPA drives a visible browser on the server, a direct profile start names no account,
+# and Rules act on a schedule. Every other operation is open to every role: its handler checks the exact account
+# against the current Hub scope (operational_auth), and the Hub itself decides team and assignment changes.
+UNAVAILABLE_WEB_PREFIXES = ("/rpa-", "/rules/")
+UNAVAILABLE_WEB_EXACT = frozenset({"/multilogin-start-direct"})
+UNAVAILABLE_WEB_MESSAGE = "This is not available in the web version."
+
 WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
 ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."
 
@@ -131,6 +140,8 @@ def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
+    if path in UNAVAILABLE_WEB_EXACT or path.startswith(UNAVAILABLE_WEB_PREFIXES):
+        return 403, UNAVAILABLE_WEB_MESSAGE
     return None
 
 
@@ -205,6 +216,8 @@ def install(app: Any) -> bool:
     secret = os.environ.pop(SECRET_ENV, "")
     if not secret and not web_user():
         return False
+    # The Web child and its browser helpers must never inherit the legacy owner credential.
+    os.environ.pop("ACL_HUB_OWNER_KEY", None)
     if not secret:
         # Веб-режим без секрета — сбой запуска, а не «десктоп»: охрана ставится и закрывает всё, кроме /health.
         log.error("Web workspace started without its gateway secret; every request is refused")

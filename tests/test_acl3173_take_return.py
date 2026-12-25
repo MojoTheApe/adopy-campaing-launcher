@@ -297,7 +297,7 @@ def test_admin_return_any_and_damaged_hold(rig):
     assert not bh._path(PID).exists()
 
 
-def test_after_return_or_expiry_next_job_opens_normally(rig, monkeypatch):
+def test_only_return_allows_next_open_expiry_keeps_it_blocked(rig, monkeypatch):
     take()
     with pytest.raises(bh.ProfileHeld):
         with profile_lease.profile_lock(PID):
@@ -308,8 +308,9 @@ def test_after_return_or_expiry_next_job_opens_normally(rig, monkeypatch):
     take()
     later = bh.now() + timedelta(hours=9)
     monkeypatch.setattr(bh, "now", lambda: later)
-    with profile_lease.profile_lock(PID):
-        pass
+    with pytest.raises(bh.ProfileHeld):
+        with profile_lease.profile_lock(PID):
+            pass
 
 
 def test_mark_taken_sets_notice_once_per_job(rig):
@@ -418,3 +419,42 @@ def test_dolphin_account_refused_plainly(rig, monkeypatch):
     monkeypatch.setattr(pj, "profile_key_for", lambda label: "dolphin:42")
     status, body = take()
     assert (status, body["code"]) == (409, "unsupported") and rig.calls == []
+
+
+@pytest.fixture
+def coordinated(rig, monkeypatch):
+    from src.web import operational_auth, profile_ownership
+    grant = SimpleNamespace(actor=BUYER, owner=BUYER)
+    monkeypatch.setattr(profile_ownership, "enabled", lambda: True)
+    monkeypatch.setattr(operational_auth, "current_grant", lambda: grant)
+    monkeypatch.setattr(operational_auth, "verify_entry", lambda *args: rig.calls.append(("authorize",)))
+    def begin(actual, target):
+        assert actual is grant and target == "device:fixture"
+        assert profile_lease.profile_lock(PID).held_by_current_thread()
+        rig.calls.append(("begin",))
+        return 2
+    def finish(actual, epoch, target):
+        assert actual is grant and epoch == 2 and target == "device:fixture"
+        assert bh.get(PID) is not None
+        rig.calls.append(("finish",))
+        return 3
+    monkeypatch.setattr(profile_ownership, "begin_handoff", begin)
+    monkeypatch.setattr(profile_ownership, "confirm_server_close", finish)
+    return rig
+
+
+def test_managed_handoff_requires_device_and_proves_stop_before_grant(coordinated):
+    assert take()[0] == 409
+    assert coordinated.calls == []
+    status, body = take(trusted_device_owner="device:fixture")
+    assert status == 200 and body["ownership_epoch"] == 3
+    assert names(coordinated.calls) == [
+        "status", "authorize", "begin", "stop", "record_stop", "probe", "drop", "put", "audit", "finish"]
+    assert pj.return_hold(PID, email=BUYER)[0] == 409
+    assert bh.get(PID) is not None
+
+
+def test_managed_ambiguous_stop_never_grants_recipient(coordinated):
+    coordinated.gone = False
+    assert take(trusted_device_owner="device:fixture")[0] == 502
+    assert names(coordinated.calls) == ["status", "authorize", "begin", "stop", "record_stop", "probe"]

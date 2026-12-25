@@ -34,6 +34,14 @@ def _log_once(state: str, message: str, level: int = logging.INFO) -> None:
 
 def map_state(path: Optional[Union[str, Path]] = None) -> str:
     """"ok", "missing" or "unusable" (exists but unreadable, broken or an example). Never raises."""
+    if path is None:
+        from src.analysis_agent import web_bi_mapping
+        try:
+            shared = web_bi_mapping.load()
+        except (OSError, ValueError):
+            return "unusable"
+        if shared is not None:
+            return "ok" if shared.names else "missing"
     target = Path(path) if path is not None else Path(paths.get_bi_cm_map_path())
     if read_bi_cm_map_file(target) is not None:
         return "ok"
@@ -59,6 +67,15 @@ def load_cm_map(path: Optional[Union[str, Path]] = None) -> Dict[str, str]:
     manager, exactly like an empty map. Logs the state once per process, with
     no names.
     """
+    if path is None:
+        from src.analysis_agent import web_bi_mapping
+        try:
+            shared = web_bi_mapping.load()
+        except (OSError, ValueError):
+            _log_once("web-unusable", "Shared Web BI map is unusable", logging.WARNING)
+            return {}
+        if shared is not None:
+            return shared.names
     target = Path(path) if path is not None else Path(paths.get_bi_cm_map_path())
     codes = read_bi_cm_map_file(target)
     if codes is None:

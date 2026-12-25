@@ -55,6 +55,10 @@
     // ACL-1761: создатель кампаний через Graph API — «Check plan (no writes)» и
     // «PAUSED campaigns» вместо «drafts». Раньше любого кода билдера.
     try { window.ACL_FB_BACKEND = {{ (fb_backend or 'api') | tojson }}; } catch(e) {}
+    try { window.ACL_WEB = {{ (true if web_storage_ns is defined and web_storage_ns() else false) | tojson }}; } catch(e) {}
+    try { window.ACL_ACCOUNTS_REVISION = {{ (accounts_revision or '') | tojson }}; } catch(e) {}
+/* ACL-3498: in Web one account may be with several people; the server names the other one. Not an error. */
+window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.shared_with + ' works with it too.' : ''; };
     // ACL-1819: таблица правил pre-flight audit — одна на сервер и страницу.
     try { window.CB_PREFLIGHT_RULES = {{ (preflight_rules_json or {}) | tojson }}; } catch(e) {}
     try { window.CB_ACCOUNT_FACTS = {{ (account_facts_json or {}) | tojson }}; } catch(e) {}
@@ -3148,6 +3152,15 @@
       transition: right 220ms var(--ease-out);
     }
     .cbd-root[data-open="1"] { right: 0; }
+    body:not([data-drive="upload"]) .drive-open, body:not([data-drive="offline"]) .drive-offline { display:none; }
+    .drive-open { color:var(--accent); background:none; cursor:pointer; border:none; }
+    .drive-dialog { width:min(390px,80vw); padding:22px; border:none; border-radius:14px; }
+    .drive-dialog::backdrop { background:#10182770; }
+    .drive-dialog label { display:block; margin-top:14px; }
+    .drive-dialog input,.drive-dialog select,.drive-dialog progress { width:100%; box-sizing:border-box; padding:6px; margin-top:5px; }
+    .drive-dialog footer { display:flex; justify-content:flex-end; gap:10px; margin-top:14px; }
+    .drive-dialog button { border:none; border-radius:7px; padding:8px 16px; cursor:pointer; }
+    .drive-dialog button:last-child { background:#2356bf; color:white; }
     .cbd-root > * { pointer-events: auto; }
     /* Мягкий спад страницы слева от панели. Рисуется отдельным слоем, чтобы
        ширина тени не зависела от размера панели; без blur и backdrop-filter —
@@ -3926,6 +3939,7 @@
     .cbd-pf {
       margin: var(--space-md); padding: var(--space-md);
       background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-md);
+      min-width: 0; overflow-wrap: anywhere;
     }
     .cbd-pf[hidden] { display: none; }
     .cbd-pf-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs) var(--space-sm); }
@@ -3974,15 +3988,18 @@
     }
     /* Полоса проверки с Meta: что нашла последняя проверка, слева; кнопка — справа. */
     .cbd-pf-meta {
-      display: flex; align-items: center; gap: var(--space-sm); margin: var(--space-sm) 0;
+      display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-sm); margin: var(--space-sm) 0;
       padding: 0.45rem 0.6rem; border-radius: var(--radius-sm); background: var(--bg-hover);
+      min-width: 0;
     }
-    .cbd-pf-meta .cbd-pf-when { flex: 1; min-width: 0; line-height: 1.4; }
+    .cbd-pf-meta .cbd-pf-when { flex: 1 1 16rem; min-width: 0; max-width: 100%; line-height: 1.4; }
+    .cbd-pf-meta > .acl-bh-slot { flex: 1 1 13rem; min-width: 0; max-width: 100%; }
     .cbd-pf-meta .cbd-pf-when strong { color: var(--text); }
     .cbd-pf-meta-stale, .cbd-pf-meta-failed { background: var(--warn-soft); }
     .cbd-pf-meta-stale .cbd-pf-when, .cbd-pf-meta-failed .cbd-pf-when { color: var(--text); }
     .cbd-pf-check {
-      flex: none; padding: 0.3rem 0.7rem; border-radius: var(--radius-sm); white-space: nowrap; cursor: pointer;
+      flex: none; padding: 0.3rem 0.7rem; border-radius: var(--radius-sm); white-space: normal; cursor: pointer;
+      max-width: 100%; overflow-wrap: anywhere;
       border: 1px solid var(--accent); color: var(--accent); background: var(--bg-elev);
       font: inherit; font-size: var(--adopy-text-sm); font-weight: 600;
     }
@@ -4016,7 +4033,7 @@
     .cbd-pf-text { flex: 1; min-width: 0; line-height: 1.4; }
     .cbd-pf-hint { color: var(--muted); }
     /* Статус словом: цвет — не единственный носитель (красный и зелёный путают). */
-    .cbd-pf-state { flex: none; color: var(--muted); font-size: var(--adopy-text-sm); }
+    .cbd-pf-state { flex: none; max-width: 40%; color: var(--muted); font-size: var(--adopy-text-sm); }
     .cbd-pf-error .cbd-pf-state { color: var(--bad); font-weight: 700; }
     .cbd-pf-foot { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-sm); flex-wrap: wrap; }
     .cbd-pf-when { color: var(--muted); font-size: var(--adopy-text-sm); }
@@ -5071,6 +5088,9 @@ function dashRefreshUpdateCheck() {
   {% else %}
   <p style="color: var(--muted)">No country data found. Check the period and the filters.</p>
   {% endif %}
+  {% if not report.countries and shared_builder_enabled is defined and shared_builder_enabled() %}
+    <button type="button" class="acc-btn" data-builder-connect>+ Account in Builder</button>
+  {% endif %}
   {% if not report.countries %}<div id="amap-slot">{% include "_account_map.html" %}</div>{% endif %}
 </div>
 {% endif %}
@@ -5091,7 +5111,9 @@ function dashRefreshUpdateCheck() {
   {% if limited_qa_enabled() %}
   <a class="sidebar-link" href="/limited-qa"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h11v11H8z"/><path d="M5 4h11v3M5 4v11h3"/></svg><span>LP duplication</span></a>
   {% endif %}
+  {% if web_storage_ns is not defined or not web_storage_ns() %}
   <button type="button" class="sidebar-link" data-view="rules"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h11M9 12h11M9 19h11M3 5h1M3 12h1M3 19h1"/></svg><span>Rules</span> <span class="sidebar-badge" id="rl-nav-badge" hidden></span></button>
+  {% endif %}
 
   <div class="sidebar-label sb-head"><span>Countries</span><span title="FTDs: yours / everyone's in the selected period">You / all FTDs</span></div>
   <label class="sb-find"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
@@ -5480,6 +5502,9 @@ function dashRefreshUpdateCheck() {
 <div id="view-home" class="view-panel active">
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
+  {% if web_storage_ns is defined and web_storage_ns() %}
+  {% include "_shared_goals.html" %}
+  {% else %}
   <div class="gstrip">
     <div class="gstrip-total">
       <span>FTD</span>
@@ -5499,6 +5524,7 @@ function dashRefreshUpdateCheck() {
     {% endfor %}
     <button type="button" class="gchip gchip-add" onclick="goalEdit(null)">+ country</button>
   </div>
+  {% endif %}
   {#- ACL-1827: «Вы / Другие» по всем странам, над картой аккаунтов. Числа
       приходят готовыми из app.py (`home_kpis`, формулы те же, что у Workbench
       страны: взвешенные, пиры без выбранного байера, мало данных — подпись).
@@ -5892,9 +5918,10 @@ function dashRefreshUpdateCheck() {
       {# Landings row (ACL-2852): pick up to 3 landings from JCloudFront for this account #}
       <div class="cb-preflight-row cb-landings" data-landings-account="{{ acc_label | e }}"
            data-landings-country="{{ c.country | e }}" data-landings-country-key="{{ ck | e }}"
+           data-workspace-revision="{{ (pf.workspace_revision or '') | e }}"
            data-landings-domain="{{ (pf.domain or '') | e }}"
            data-landings-domain-source="{{ (pf.domain_source or '') | e }}"
-           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}"
+           data-lqa-enabled="{{ '1' if limited_qa_enabled() else '' }}" {% if limited_qa_web() %}data-lqa-web{% endif %}
            data-keitaro-enabled="{{ '1' if keitaro_enabled() else '' }}">
         <span class="cb-preflight-label">Landings</span>
         <div class="cb-preflight-val cb-landings-val">
@@ -6572,6 +6599,12 @@ function dashRefreshUpdateCheck() {
       <button type="button" class="cbd-close" id="cbd-close"
               title="Close the builder" aria-label="Close the builder">×</button>
     </div>
+    {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+    <div style="padding:6px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="cbd-add" data-builder-connect>+ Account</button>
+      <span class="hint">Choose a country and account</span>
+    </div>
+    {% endif %}
     {#- ACL-1769: две колонки. Слева дерево «страна → аккаунт → кампании»
         (только имена), справа редактор выбранного. Форма аккаунта — по-прежнему
         единственный источник данных: редактор лишь показывает её нужный
@@ -6585,6 +6618,23 @@ function dashRefreshUpdateCheck() {
       <section class="cbd-col cbd-col-edit" id="cbd-editor" aria-label="Campaign editor"></section>
     </div>
     <div class="cbd-foot" id="cbd-foot" hidden></div>
+    {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+    <dialog id="builder-account-dialog" aria-labelledby="builder-account-title"
+            style="padding:20px;border:1px solid currentColor;border-radius:12px;width:min(430px,90vw);box-sizing:border-box;max-height:90vh;overflow:auto;overflow-wrap:anywhere">
+      <form method="dialog"><button style="float:right" aria-label="Close">×</button></form>
+      <h3 id="builder-account-title">Use an account in Builder</h3>
+      <p>All teams · Ownership and reporting access stay unchanged.</p>
+      <div data-country-field></div>
+      <label for="builder-account-search">Account number or exact name</label>
+      <input id="builder-account-search" type="search" maxlength="140" placeholder="Find account" aria-label="Find account" style="width:100%">
+      <select size="8" aria-label="Assigned accounts" style="display:block;width:100%;margin:10px 0"></select>
+      <p role="status"></p>
+      <button type="button" data-use disabled>Use in Builder</button>
+      <button type="button" data-add disabled>+ Add account</button>
+    </dialog>
+    <script type="application/json" id="builder-country-codes">{{ builder_country_codes|default({})|tojson }}</script>
+    <script defer src="/static/builder_accounts.js"></script>
+    {% endif %}
   </aside>
 </div>
 
@@ -6615,12 +6665,16 @@ window.cbSrv = (function () {
   var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
+  var COMMIT_TIMEOUT_MS = 15000;
+  var MAX_COMMIT_POSTS = 6;
   var regs = {};          // имя → {snapshot, legacyAt, apply}
   var last = {};          // имя → последний замеченный снимок (строкой)
   var dirty = {};         // имя → ждёт отправки
   var timers = {};
   var generations = {};   // имя → поколение локального изменения
   var inFlight = {};      // обычные записи последовательны; token отсекает старые ответы
+  var acknowledged = {}; // exact local generation confirmed after the latest response
+  var committing = {};   // one explicit confirmation per document
   var ready = false;      // серверные копии получены и сверены
   var docs = {};          // что ответил сервер (модуль может зарегистрироваться позже ответа)
   var pulling = false;
@@ -6650,10 +6704,11 @@ window.cbSrv = (function () {
     var at = stamp(name);
     var generation = generations[name] || 0;
     var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
-    var request = {};
+    var request = { controller: new AbortController() };
     inFlight[name] = request;
     dirty[name] = false;
-    return fetch(URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: !!keepalive })
+    request.promise = fetch(URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
+      keepalive: !!keepalive, signal: request.controller.signal })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (inFlight[name] !== request) return;
@@ -6661,21 +6716,36 @@ window.cbSrv = (function () {
         /* Ответ подтверждает серверную базу именно этой записи. Он не меняет
            метку и содержимое более нового локального поколения. */
         meta.base[name] = j.doc.saved_at; persist();
-        if (j.accepted || (generations[name] || 0) !== generation) return;
-        /* Сервер новее (писали с другого адреса/вкладки): берём его. */
-        reg.apply(j.doc);
-        afterApply(name, j.doc);
+        if (!j.accepted && (generations[name] || 0) === generation) {
+          /* Сервер новее (писали с другого адреса/вкладки): берём его. */
+          reg.apply(j.doc);
+          afterApply(name, j.doc);
+        }
+        request.confirmed = true;
+        // A rejected save only confirms the local snapshot if applying the
+        // server copy actually reconciled it. A repeated conflicting server
+        // response can suppress repost without making local content durable.
+        request.accepted = j.accepted === true || canon(reg.snapshot()) === canon(j.doc.data);
       })
-      .catch(function () { if (inFlight[name] === request) dirty[name] = true; })
+      .catch(function () {
+        request.confirmed = false;
+        if (inFlight[name] === request) dirty[name] = true;
+      })
       .then(function () {
-        if (inFlight[name] !== request) return;
+        if (inFlight[name] !== request) return 'superseded';
         inFlight[name] = false;
+        if (request.confirmed && !dirty[name] && (generations[name] || 0) === generation) {
+          if (request.accepted) acknowledged[name] = generation;
+          else { dirty[name] = true; request.confirmed = false; }
+        }
         /* Дебаунс мог истечь, пока ждали ответ. Отправляем только последний
            снимок, уже с подтверждённой базой; отказ сети сам себя не повторяет. */
         if (dirty[name] && (generations[name] || 0) !== generation && !timers[name]) {
           post(name);
         }
+        return request.confirmed ? 'confirmed' : 'failed';
       });
+    return request.promise;
   }
 
   /* Ключи по алфавиту: сервер отдаёт документ с отсортированными ключами, а
@@ -6784,10 +6854,48 @@ window.cbSrv = (function () {
     ready: function () { return ready; },
     commit: function (name) {
       if (!ready || !regs[name]) return Promise.reject(new Error('Wait for the draft server connection, then try again.'));
-      if (timers[name]) { clearTimeout(timers[name]); timers[name] = null; }
-      return post(name, true).then(function () {
-        if (dirty[name]) throw new Error('The draft could not be confirmed. Save it before changing the archive.');
+      if (committing[name]) return committing[name];
+
+      var failure = 'The draft could not be confirmed. Save it before changing the archive.';
+      var timedOut = false;
+      var timeoutId;
+      function drain(remaining, first) {
+        if (timedOut) return Promise.reject(new Error(failure));
+        if (name === "keep" && window.cbKeep) window.cbKeep.flushPendingSave();
+        if (timers[name]) { clearTimeout(timers[name]); timers[name] = null; }
+        if (!first && !inFlight[name] && !dirty[name] &&
+            acknowledged[name] === (generations[name] || 0)) return Promise.resolve();
+        if (!remaining) return Promise.reject(new Error(failure));
+
+        // Await the existing save instead of superseding it with the same
+        // generation. A successful old response still needs the newer edit
+        // confirmed; a real save failure must block the archive operation.
+        var pending = inFlight[name] ? inFlight[name].promise : post(name, true);
+        return pending.then(function (result) {
+          if (result === 'failed') throw new Error(failure);
+          return drain(remaining - 1, false);
+        });
+      }
+
+      var timeout = new Promise(function (_, reject) {
+        timeoutId = setTimeout(function () {
+          timedOut = true;
+          // Invalidate the active token before aborting. A late response from
+          // the expired attempt cannot confirm or discard the local draft.
+          var active = inFlight[name];
+          if (active) {
+            inFlight[name] = false;
+            dirty[name] = true;
+            active.controller.abort();
+          }
+          reject(new Error(failure));
+        }, COMMIT_TIMEOUT_MS);
       });
+      committing[name] = Promise.race([drain(MAX_COMMIT_POSTS, true), timeout]).finally(function () {
+        clearTimeout(timeoutId);
+        delete committing[name];
+      });
+      return committing[name];
     },
     apply: function (name, doc) {
       if (!regs[name] || !doc) return;
@@ -7876,16 +7984,19 @@ window.cbKeep = (function () {
   }
   var dirtyForms = new Set();
   var saveAllPending = false;
+  function flushPendingSave() {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (!saveAllPending && !dirtyForms.size) return;
+    var changed = saveAllPending ? null : dirtyForms;
+    dirtyForms = new Set(); saveAllPending = false;
+    save(changed);
+  }
   function saveSoon(form) {
     if (form && form.matches && form.matches('form.open-account-form')) dirtyForms.add(form);
     else saveAllPending = true;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () {
-      timer = null;
-      var changed = saveAllPending ? null : dirtyForms;
-      dirtyForms = new Set(); saveAllPending = false;
-      save(changed);
-    }, 400);
+    timer = setTimeout(flushPendingSave, 400);
   }
 
   /* Слушаем ввод на документе, а не на каждой форме: формы приезжают и
@@ -8036,6 +8147,7 @@ window.cbKeep = (function () {
     slotId: slotId,
     migrate: migrate,
     saveSoon: saveSoon,
+    flushPendingSave: flushPendingSave,
     restore: restore,
     restoreForms: restoreForms,
     draftCountries: draftCountries,
@@ -9018,11 +9130,26 @@ window.cbPreflight = (function () {
         });
         out.push(v(id, bad.length ? 'warning' : 'ok', notes.join('; '), bad));
       } else if (id === 'adset_names_unique') {
-        var names = sets.map(function (st) { return s(st.name).toLowerCase(); }), badSets = [];
-        names.forEach(function (nm, i) {
-          if (nm && names.filter(function (x) { return x === nm; }).length > 1) badSets.push(i + 1);
+        /* ACL-3049: повтор имени набора - warning; зеркало unique_adset_names / adset_rename_note в preflight_rules.py. */
+        var fallback = s(inp.campaign_name) || 'Ad set';
+        var clean = sets.map(function (st) { return s(st.name) || fallback; });
+        var firstAt = {}, usedNames = {}, cnt = {}, laterSets = [], asNotes = [];
+        clean.forEach(function (nm, i) {
+          var key = nm.toLowerCase();
+          usedNames[key] = true;
+          if (!Object.prototype.hasOwnProperty.call(firstAt, key)) firstAt[key] = i + 1;
         });
-        out.push(v(id, badSets.length ? 'error' : 'ok', badSets.length ? 'Ad set ' + badSets.join(', ') : '', [], badSets));
+        clean.forEach(function (nm, i) {
+          var key = nm.toLowerCase();
+          if (firstAt[key] === i + 1) return;
+          var n = cnt[key] || 1, cand;
+          do { n += 1; cand = (nm + ' ' + n).trim(); } while (usedNames[cand.toLowerCase()]);
+          cnt[key] = n;
+          usedNames[cand.toLowerCase()] = true;
+          laterSets.push(i + 1);
+          asNotes.push('Ad set ' + (i + 1) + " will be named '" + cand + "' because Ad set " + firstAt[key] + ' has the same name');
+        });
+        out.push(v(id, laterSets.length ? 'warning' : 'ok', asNotes.join('; '), [], laterSets));
       } else if (id === 'adset_has_ads') {
         var empty = [];
         sets.forEach(function (st, i) { if (!(st.ads || []).length) empty.push(i + 1); });
@@ -10369,7 +10496,7 @@ window.cbTree = (function () {
     // K — сколько кампаний уйдёт сейчас: отмеченные у идущей формы не едут
     // (их пропустит и подтверждение), и считать их было бы неправдой.
     // ACL-1761: через Graph API создаются кампании на паузе, а не черновики.
-    var what = window.ACL_FB_BACKEND === 'api' ? 'PAUSED campaigns' : 'drafts';
+    var what = window.ACL_FB_BACKEND === 'api' ? 'PAUSED campaigns' : 'Graph API required';
     return t.some ? 'Publish selected → ' + what + ' (' + t.send.length + ')'
                   : 'Publish all → ' + what + ' (' + t.open.length + ')';
   }
@@ -10692,6 +10819,36 @@ window.cbTree = (function () {
     });
   }
 
+  // ACL-3188: empty accounts are absent from the rail; use its account picker.
+  function emptyPickedAccount(cid, account) {
+    var panel = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"]');
+    var row = panel && panel.querySelector('.cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
+    var form = row && accountForm(row);
+    if (!row || !form || form.querySelector('.cb-slot') || tickLocked({ form: form })) return null;
+    return { row: row, form: form, cid: cid, account: account, country: realCountryName(cid, form) };
+  }
+
+  function removePickedEmpty() {
+    if (removing) return;
+    var c = foot.querySelector('.cbd-pick-country'), a = foot.querySelector('.cbd-pick-account');
+    if (!c || !a || !a.value) return;
+    var cid = c.value, account = a.value;
+    whenBuilt(cid, function () {
+      var chosen = emptyPickedAccount(cid, account);
+      if (!chosen) { removeMsg('Pick an empty account that is not being built. Accounts with campaigns use Remove selected.'); return; }
+      removing = true;
+      window.aclConfirm(account + ' — ' + chosen.country + '\n\nRemove this empty account from the builder? Statistics, the account map and Meta stay unchanged.', {
+        title: 'Remove 1 account from the builder?', okLabel: 'Remove account', danger: true
+      }).then(function (yes) {
+        if (!yes) return;
+        var current = emptyPickedAccount(cid, account);
+        if (!current) { removeMsg('Nothing was removed: the account changed or is being built.'); return; }
+        applyRemoval({ camps: [], accounts: [current], emptyAccount: true }, true);
+      }).catch(function (err) { removeMsg('Could not remove the account: ' + ((err && err.message) || err)); })
+      .then(function () { removing = false; refreshRemove(); });
+    });
+  }
+
   function applyRemoval(plan, withAccounts) {
     /* За время вопросов дерево могли перерисовать и запустить сборку: берём только то,
        что ещё на странице и не заперто сейчас. */
@@ -10699,7 +10856,8 @@ window.cbTree = (function () {
       return c.slot && c.slot.isConnected && c.form && !tickLocked({ form: c.form });
     });
     var accounts = withAccounts ? plan.accounts.filter(function (a) {
-      return a.row && a.row.isConnected && a.country && !tickLocked({ form: a.form });
+      return a.row && a.row.isConnected && a.country && !tickLocked({ form: a.form })
+        && (!plan.emptyAccount || !a.form.querySelector('.cb-slot'));
     }) : [];
     if (!camps.length && !accounts.length) { say('Nothing was removed: the selection changed.'); return; }
     var hiddenForms = accounts.map(function (a) { return a.form; });
@@ -10710,7 +10868,7 @@ window.cbTree = (function () {
        ещё не пришёл); accounts — строки, которые на самом деле сняты со страницы. */
     var entry = { camps: [], accounts: [], targets: accounts.map(function (a) {
       return { country: a.country, account: a.account };
-    }), hidePromise: Promise.resolve(true), used: false };
+    }), hidePromise: Promise.resolve(true), used: false, emptyAccount: !!plan.emptyAccount };
     var failed = 0;
     camps.forEach(function (c) {
       var form = c.slot.closest('form') || c.form;
@@ -10731,7 +10889,7 @@ window.cbTree = (function () {
     keepTicks();
     paint();
     var nc = entry.camps.length, na = accounts.length;
-    var head = 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder';
+    var head = nc ? 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder' : 'Removing 1 empty account from the builder';
     removeToast(head, entry, { notes: na ? ['Hiding ' + na + (na === 1 ? ' account' : ' accounts') + '…'] : [] });
     if (na) {
       entry.hidePromise = hideAccounts(accounts, entry).then(function (ok) {
@@ -10864,7 +11022,7 @@ window.cbTree = (function () {
     });
     if (forms.length) settleForms(forms, entry, notes);
     var back = entry.camps.length - lost.length;
-    var campText = 'Restored ' + back + (back === 1 ? ' campaign' : ' campaigns');
+    var campText = entry.emptyAccount ? 'Restoring the account' : 'Restored ' + back + (back === 1 ? ' campaign' : ' campaigns');
     if (!entry.targets.length) {
       if (lost.length) notes.push(lost.length + (lost.length === 1 ? ' campaign' : ' campaigns')
         + ' could not be restored: the account was reloaded meanwhile.');
@@ -10905,7 +11063,7 @@ window.cbTree = (function () {
       if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
       loadHidden();
       var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
-      removeToast('Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
+      removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
         + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
         null, { warn: notes.length > 0, notes: notes });
       return true;
@@ -11348,6 +11506,21 @@ window.cbTree = (function () {
   function takePick() {
     if (!pendingPick) return null;
     var hit = resolvePick(pendingPick, places(), Date.now());
+    if (typeof pendingPick.builderName === 'string' && Date.now() - pendingPick.at <= PICK_TTL_MS) {
+      // Reports may use a country code or alias. The same account can appear in other countries.
+      var source = document.getElementById('builder-country-codes');
+      var codes = source ? JSON.parse(source.textContent) : {};
+      var countryKey = function (name) {
+        var key = name.trim().toLowerCase();
+        return codes[key] || key.toUpperCase();
+      };
+      var chosen = countryKey(pendingPick.builderName);
+      var match = places().find(function (p) {
+        return countryKey(p.name) === chosen
+          && p.accounts.indexOf(pendingPick.account) !== -1;
+      });
+      if (match) hit = { country: match.country, account: pendingPick.account };
+    }
     // ACL-3152: applied only when the connect brought an account (here or elsewhere);
     // a pick that brought nothing must not hold the foot against the page's country.
     if (hit && (hit.account || hit.elsewhere)) pickApplied = hit.country;
@@ -11415,6 +11588,7 @@ window.cbTree = (function () {
       + '</select></div>'
       + '<select class="cbd-pick-account" aria-label="Account"></select>'
       + '<button type="button" class="cbd-add" data-act="add-picked">+ Campaign</button>'
+      + '<button type="button" class="cbd-add" data-act="remove-picked-empty">Remove empty account</button>'
       + '</div>'
       + '<div class="cbd-pick cbd-newc">'
       + '<input type="text" class="cbd-new-country" placeholder="new country…" autocomplete="off">'
@@ -11528,7 +11702,6 @@ window.cbTree = (function () {
             }).join('') + '</select></div>';
       }
     } else if (level === 'adset') {
-      var atMax = sets.length >= 10;
       pick = '<div class="cbd-ed-pick"><label for="cbd-ed-set">Ad set</label>'
         + '<select id="cbd-ed-set" class="cbd-ed-set">'
         + sets.map(function (st) {
@@ -11539,8 +11712,8 @@ window.cbTree = (function () {
         /* Кнопки набора в одной строке с выбором набора: столбец кнопок на всю ширину
            занимал полэкрана и прятал форму набора. */
         + '<span class="cbd-ed-actions">'
-        + '<button type="button" class="cbd-add" data-act="add-adset"' + (atMax ? ' disabled title="A campaign can have at most 10 ad sets."' : ' title="Add an ad set to this campaign"') + '>+ Ad set</button>'
-        + '<button type="button" class="cbd-add" data-act="copy-adset"' + (atMax ? ' disabled title="A campaign can have at most 10 ad sets."' : ' title="Copy this ad set with its ads"') + '>Copy ad set</button>'
+        + '<button type="button" class="cbd-add" data-act="add-adset"' + ' title="Add an ad set to this campaign"' + '>+ Ad set</button>'
+        + '<button type="button" class="cbd-add" data-act="copy-adset"' + ' title="Copy this ad set with its ads"' + '>Copy ad set</button>'
         + '<button type="button" class="cbd-add" data-act="remove-adset"'
         + (setIdx === 0 ? ' disabled title="The first ad set stays; remove the campaign instead"' : ' title="Remove this ad set and its ads"')
         + '>Remove ad set</button></span>';
@@ -11552,8 +11725,7 @@ window.cbTree = (function () {
         }
       });
       pick += '<span class="cbd-ed-inset"><span class="cbd-ed-inset-label">Ads in this ad set</span>'
-        + (mine.length ? mine.join('') : '<span class="cbd-ed-inset-label">none yet</span>') + '</span></div>'
-        + (atMax ? '<div class="cbd-ed-note" role="note">A campaign can have at most 10 ad sets.</div>' : '');
+        + (mine.length ? mine.join('') : '<span class="cbd-ed-inset-label">none yet</span>') + '</span></div>';
     }
     return '<div class="cbd-ed-crumb" title="' + aclEscHtml(found.account.account + ' › ' + (c.name || 'Untitled campaign')) + '">'
       + '<strong>' + aclEscHtml(found.account.account) + '</strong> › ' + aclEscHtml(c.name || 'Untitled campaign') + '</div>'
@@ -11755,7 +11927,7 @@ window.cbTree = (function () {
       };
     });
     var out = {
-      objective: 'leads',
+      objective: 'leads', campaign_name: campName,
       link: val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
       budget: budget === '' ? null : budget, ad_sets: sets,
       /* ACL-3044: «сейчас» Daily - часы кабинета, если пояс известен, иначе часы браузера
@@ -12654,8 +12826,14 @@ window.cbTree = (function () {
     } else if (act === 'connect' || act === 'connect-picked') {
       var picked = foot.querySelector('.cbd-pick-country');
       var country = act === 'connect-picked' ? (picked && picked.value) : hit.dataset.country;
+      if (!country && window.aclPickBuilderAccount) { window.aclPickBuilderAccount(''); return; }
       if (!country) return;
       var chosenCountryName = act === 'connect-picked' ? countryName(country) : hit.dataset.countryName;
+      if (window.aclPickBuilderAccount) {
+        window.aclPickBuilderAccount(chosenCountryName || country);
+        return;
+      }
+      if (document.getElementById('builder-account-dialog')) return;
       if (openConnect === country) { openConnect = ''; releaseConnect(); forgetPick(); paint(); return; }
       openConnect = country;
       paint();
@@ -12669,6 +12847,10 @@ window.cbTree = (function () {
       paint();
     } else if (act === 'add-country') {
       var input = foot.querySelector('.cbd-new-country');
+      if (document.getElementById('builder-account-dialog')) {
+        if (window.aclPickBuilderAccount) window.aclPickBuilderAccount(input && input.value.trim());
+        return;
+      }
       var msg = foot.querySelector('.cbd-new-msg');
       var name = input ? (input.value || '').trim() : '';
       if (!name) { if (msg) { msg.textContent = 'name the country'; msg.className = 'cbd-new-msg bad'; } return; }
@@ -12688,6 +12870,8 @@ window.cbTree = (function () {
       if (t.every) setTicks(t.all, false); else setTicks(t.open, true);
     } else if (act === 'tick-none') {
       setTicks(ticks().all, false);
+    } else if (act === 'remove-picked-empty') {
+      removePickedEmpty();
     } else if (act === 'add-picked') {
       var countrySel = foot.querySelector('.cbd-pick-country');
       var accountSel = foot.querySelector('.cbd-pick-account');
@@ -17943,6 +18127,12 @@ document.addEventListener('DOMContentLoaded', function () {
 var _mlxCache = {};   // инстанс -> массив профилей
 var _mlxLoading = {}; // инстанс -> Promise
 
+// Web: the server searches Multilogin only from 3 characters; before that the person sees a hint, not an error.
+var ACL_MLX_HINT = 'Type at least 3 characters of the account name.';
+function aclMlxTooShort(text) {
+  return typeof window !== 'undefined' && !!window.ACL_WEB && String(text || '').trim().length < 3;
+}
+
 /* Спрашиваем ровно то, что набрано, а не всё рабочее пространство.
 
    Раньше список тянулся один раз на инстанс — «чтобы Multilogin не дёргался
@@ -17999,6 +18189,11 @@ function amapFilter(input, reload) {
   hits.hidden = true; hits.innerHTML = '';
   function current() { return box._amapGeneration === generation && (box.querySelector('.amap-inst').value || 'A') === inst; }
 
+  if (aclMlxTooShort(q)) {
+    clearTimeout(box._amapTypeTimer);
+    msg.className = 'amap-msg'; msg.textContent = ACL_MLX_HINT;
+    return;
+  }
   if (!q) { hits.hidden = true; hits.innerHTML = ''; msg.textContent = ''; return; }
   msg.className = 'amap-msg';
   msg.textContent = _mlxCache[inst + '\0' + q.toLowerCase()] ? ''
@@ -18741,8 +18936,12 @@ async function amapConnect(box, profile, instance, btn, opened) {
     msg.textContent = 'Connected: ' + name + ' (saved with its profile). ' + AMAP_OPEN_TIMEOUT_MSG;
     await new Promise(function (r) { setTimeout(r, 6000); });
   }
+  if (pd.shared_with) {
+    msg.className = 'amap-msg'; msg.textContent = aclSharedNote(pd);
+    await new Promise(function (r) { setTimeout(r, 4000); });
+  }
   if (!(country || '').trim()) {
-    if (!profile._openTimedOut) { msg.className = 'amap-msg'; msg.textContent = 'Connected: ' + name; }
+    if (!profile._openTimedOut && !pd.shared_with) { msg.className = 'amap-msg'; msg.textContent = 'Connected: ' + name; }
     location.reload();
     return;
   }
@@ -18876,10 +19075,31 @@ function mlProfileRowsHtml(profiles, folderMap, instance) {
   }).join('');
 }
 
+function mlNameSearchHtml(cid, instance) {
+  return '<div style="margin-top:0.5rem">'
+    // ACL-1342 S01 (PR #343 ревью, раунды 1–2): cid не попадает ни в
+    // JS-текст атрибутов on*, ни в атрибуты без экранирования — id
+    // через aclEscHtml, значение для обработчика через data-* +
+    // this.dataset. См. коммент в mlTokenFirst выше.
+    + '<input id="ml-search-manual-' + aclEscHtml(cid) + '" type="text" class="cb-input" placeholder="Search a profile by name…" style="width:100%;font-size:var(--adopy-text-sm)">'
+    + '<button type="button" class="ml-connect-btn" data-cid="' + aclEscHtml(cid) + '" data-instance="' + aclEscHtml(instance) + '"'
+    + ' style="margin-top:0.35rem;font-size:var(--adopy-text-sm)"'
+    + ' onclick="mlSearchByTerm(this.dataset.cid, this.dataset.instance)">🔍 Search</button></div>';
+}
+
+// Web: a neutral status line and the name search box (mlSearchByTerm).
+function mlShowNameSearch(cid, instance, text) {
+  var statusEl = document.getElementById('ml-status-' + cid);
+  var profilesDiv = document.getElementById('ml-profiles-' + cid);
+  if (statusEl) statusEl.innerHTML = '<span style="color:var(--muted)">' + aclEscHtml(text) + '</span>';
+  if (profilesDiv) profilesDiv.innerHTML = mlNameSearchHtml(cid, instance);
+}
+
 function mlListProfiles(cid) {
   var instance = _mlInstance[cid] || 'A';
   var profilesDiv = document.getElementById('ml-profiles-' + cid);
   var statusEl = document.getElementById('ml-status-' + cid);
+  if (typeof aclMlxTooShort === 'function' && aclMlxTooShort('')) { mlShowNameSearch(cid, instance, ACL_MLX_HINT); return; }
   if (statusEl) statusEl.innerHTML = '<span style="color:var(--muted)">Loading profiles…</span>';
   fetch('/multilogin-search', {
     method: 'POST',
@@ -18900,15 +19120,7 @@ function mlListProfiles(cid) {
     if (!profilesDiv) return;
     if (!profiles.length) {
       profilesDiv.innerHTML = '<span style="color:var(--muted);font-size:var(--adopy-text-sm)">No profiles found.</span>'
-        + '<div style="margin-top:0.5rem">'
-        // ACL-1342 S01 (PR #343 ревью, раунды 1–2): cid не попадает ни в
-        // JS-текст атрибутов on*, ни в атрибуты без экранирования — id
-        // через aclEscHtml, значение для обработчика через data-* +
-        // this.dataset. См. коммент в mlTokenFirst выше.
-        + '<input id="ml-search-manual-' + aclEscHtml(cid) + '" type="text" class="cb-input" placeholder="Search a profile by name…" style="width:100%;font-size:var(--adopy-text-sm)">'
-        + '<button type="button" class="ml-connect-btn" data-cid="' + aclEscHtml(cid) + '" data-instance="' + aclEscHtml(instance) + '"'
-        + ' style="margin-top:0.35rem;font-size:var(--adopy-text-sm)"'
-        + ' onclick="mlSearchByTerm(this.dataset.cid, this.dataset.instance)">🔍 Search</button></div>';
+        + mlNameSearchHtml(cid, instance);
       return;
     }
     // Фильтр ищет свой список по id через getElementById(… + dataset.cid),
@@ -19166,6 +19378,12 @@ function mlManualSave(cid) {
 function mlSearchByTerm(cid, instance) {
   var input = document.getElementById('ml-search-manual-' + cid);
   var term = input ? input.value.trim() : '';
+  if (aclMlxTooShort(term)) {
+    aclInlineError(input, '');
+    var hintEl = document.getElementById('ml-status-' + cid);
+    if (hintEl) hintEl.innerHTML = '<span style="color:var(--muted)">' + aclEscHtml(ACL_MLX_HINT) + '</span>';
+    return;
+  }
   if (!term) { aclInlineError(input, 'Type something to search for'); return; }
   aclInlineError(input, '');
   var profilesDiv = document.getElementById('ml-profiles-' + cid);
@@ -19274,6 +19492,7 @@ function mlTestToken(cid) {
   .then(function(r) { return r.json(); })
   .then(function(d) {
     if (!d.ok) { if (statusEl) statusEl.innerHTML = '<span style="color:var(--bad)">⚠ ' + aclEscHtml(d.error||'Error') + '</span>'; return; }
+    if (aclMlxTooShort('')) { mlShowNameSearch(cid, instance, 'Token saved in the machine settings. ' + ACL_MLX_HINT); return; }
     if (statusEl) statusEl.innerHTML = '<span style="color:var(--muted)">Token saved in the machine settings — loading profiles…</span>';
     return fetch('/multilogin-search', {
       method: 'POST',
@@ -19446,7 +19665,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     });
     // Flash confirmation in ML status line
     document.querySelectorAll('[id^="ml-status-"]').forEach(function(s) {
-      s.innerHTML += ' <span style="color:var(--good)">· saved to ' + aclEscHtml(accLabel) + ' ✓</span>';
+      s.innerHTML += ' <span style="color:var(--good)">· saved to ' + aclEscHtml(accLabel) + ' ✓</span>'
+        + (data.shared_with ? ' <span style="color:var(--muted)">' + aclEscHtml(aclSharedNote(data)) + '</span>' : '');
     });
     return true;
   })
@@ -19492,6 +19712,134 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   var _cbCreativesInflight = null;
   var _cbCreativesMissPending = null;
   var _cbCreativesLastAt = 0;
+// Included inside Campaign Builder. Share the picker's single in-flight read.
+var driveTag = '', driveActive = false, driveFolders = [], driveDelay = 7000;
+function driveOffline() {
+  if (!driveActive) return;
+  driveDelay = Math.min(60000, driveDelay * 2);
+  driveTag = '';
+  document.body.dataset.drive = 'offline';
+  driveFolders = [];
+  document.querySelectorAll('.drive-dialog select').forEach(s=>s.replaceChildren());
+}
+function driveCatalog(data, tag) {
+  if (data.source !== 'drive' && !driveActive) return;
+  driveActive = true;
+  if (data.error || data.source !== 'drive') {
+    driveOffline();
+    data.files = [];
+    data.source = 'drive';
+    return;
+  }
+  driveDelay = 7000;
+  driveTag = tag || '';
+  driveFolders = data.folders || [];
+  document.body.dataset.drive = data.can_upload ? 'upload' : 'read';
+}
+(function(){
+
+  function refresh(full) {
+    if (!driveActive || document.hidden || !document.body.classList.contains('cbd-open')) return;
+    if (full) driveTag = '';
+    window.cbRefreshCreatives(0).then(cbCreativesRedraw);
+  }
+  function poll() {
+    refresh(false);
+    setTimeout(poll, driveDelay);
+  }
+  setTimeout(poll, driveDelay);
+  document.addEventListener('visibilitychange', function(){ refresh(true); });
+  window.addEventListener('online', function(){ refresh(true); });
+  document.addEventListener('click', function(e){
+    if (!(e.target instanceof Element) || !e.target.closest('.drive-open') || document.body.dataset.drive !== 'upload') return;
+    var box = document.createElement('dialog');
+    box.className = 'drive-dialog';
+    box.setAttribute('aria-label', 'Upload creative');
+    box.innerHTML = '<strong>Upload creative to Drive</strong>' +
+      '<label>Find folder<input type="search"></label><label>Destination<select></select></label>' +
+      '<label>Creative<input type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm"></label>' +
+      '<label>Filename<input type="text" maxlength="180"></label>' +
+      '<progress max="1" value="0"></progress><div role="status"></div>' +
+      '<footer><button type="button">Close</button><button type="button">Upload</button></footer>';
+    document.body.append(box);
+    var [filter, file, name] = box.querySelectorAll('input');
+    var dest = box.querySelector('select'), status = box.querySelector('[role=status]');
+    var [cancel, submit] = box.querySelectorAll('button'), progress = box.querySelector('progress');
+    var controller, intent, last, confirm;
+    function folders(){
+      dest.replaceChildren();
+      driveFolders.forEach(function(item){
+        var label = item.folder || 'Shared library';
+        if (label.toLowerCase().includes(filter.value.toLowerCase())) dest.add(new Option(label, item.selection));
+      });
+    }
+    folders();
+    filter.oninput = folders;
+    file.onchange = function(){ name.value = file.files[0]?.name || ''; last = null; };
+    function close(){
+      if (controller) {
+        controller.abort();
+        if (!confirm) fetch('/api/drive-upload', {method:'POST', headers:{
+          'X-Drive-Intent':intent, 'X-Drive-Offset':'0', 'X-Drive-Cancel':'1'
+        }}).catch(function(){});
+      } else { box.close(); box.remove(); }
+    }
+    cancel.onclick = close;
+    box.oncancel = function(event){ event.preventDefault(); close(); };
+    submit.onclick = async function(){
+      var asset = file.files[0];
+      if (!asset || !asset.size || !dest.value || !name.value || asset.size > 2147483648) {
+        status.textContent = 'Choose a folder, filename and file up to 2 GiB.';
+        return;
+      }
+      var key = JSON.stringify([name.value, dest.value]);
+      if (key !== last) {
+        last = key;
+        var data = JSON.stringify({id:Array.from(crypto.getRandomValues(new Uint8Array(16)), b=>b.toString(16).padStart(2,'0')).join(''), name:name.value,
+                                   size:asset.size, folder:dest.value});
+        intent = Array.from(new TextEncoder().encode(data), b=>b.toString(16).padStart(2,'0')).join('');
+      }
+      var controls = [file, name, filter, dest, submit];
+      controls.forEach(c=>c.disabled=true);
+      controller = new AbortController();
+      cancel.textContent = 'Cancel';
+      progress.value = 0;
+      var message = '', watchdog, timedOut = false;
+      try {
+        for (var offset = 0; offset < asset.size; offset += 1048576) {
+          var end = Math.min(asset.size, offset + 1048576);
+          confirm = end === asset.size;
+          status.textContent = confirm ? 'Waiting for Drive confirmation…' : 'Uploading…';
+          watchdog = setTimeout(()=>{ timedOut = true; controller.abort(); }, 180000);
+          var response = await fetch('/api/drive-upload', {method:'POST',
+            body:asset.slice(offset, end), signal:controller.signal,
+            headers:{'X-Drive-Intent':intent, 'X-Drive-Offset':String(offset)}});
+          var result = await response.json();
+          clearTimeout(watchdog);
+          if (!response.ok || result.state !== (confirm ? 'confirmed' : 'pending')) {
+            message = result.error;
+            throw new Error();
+          }
+          progress.value = end / asset.size;
+        }
+        status.textContent = 'Uploaded. Search for the new file in the picker.';
+        driveTag = '';
+        Promise.resolve(_cbCreativesInflight).then(()=>window.cbRefreshCreatives(0)).then(cbCreativesRedraw);
+        controls = [];
+      } catch (_) {
+        status.textContent = message || (!timedOut && controller.signal.aborted && !confirm ?
+          'Cancelled. Retry to start over.' : 'Upload not confirmed. Retry to check and finish.');
+        submit.textContent = 'Retry';
+      } finally {
+        clearTimeout(watchdog);
+        controls.forEach(c=>c.disabled=false);
+        cancel.textContent = 'Close';
+        controller = null;
+      }
+    };
+    box.showModal();
+  });
+})();
   var _cbCreativesSig = '';
   var _cbCreativesLoaded = false;  // ACL-1668: список пришёл — «файла нет» можно утверждать
   window.CB_CREATIVES_REFRESH_COUNT = 0;  // счётчик запросов (для тестов)
@@ -19505,11 +19853,18 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     }
     _cbCreativesLastAt = now;
     window.CB_CREATIVES_REFRESH_COUNT++;
-    _cbCreativesInflight = fetch('/api/creatives', {cache: 'no-store'})
-      .then(function(r){ return r.json(); })
+    _cbCreativesInflight = fetch('/api/creatives', {cache: 'no-store',
+        headers: driveTag ? {'If-None-Match': driveTag} : {}, signal: AbortSignal.timeout(30000)})
+      .then(async function(r){
+        if (r.status === 304) return null;
+        var d = await r.json();
+        driveCatalog(d, r.headers.get('etag'));
+        return d;
+      })
       .then(function(d){
+        if (!d) return false;
         // Ответ с ошибкой (папка недоступна) не затирает рабочий список.
-        if (d.error && !(d.files || []).length && CREATIVES.length) return false;
+        if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
@@ -19521,7 +19876,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         cbMarkMissingCreatives();
         return changed;
       })
-      .catch(function(){ return false; })
+      .catch(function(){ driveOffline(); return false; })
       .then(function(changed){ _cbCreativesInflight = null; return changed; });
     return _cbCreativesInflight;
   };
@@ -19555,9 +19910,12 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     var hid = row.querySelector('input[type="hidden"][name$="_creative_file"]');
     return ((hid && hid.value) || '').trim();
   }
+  function cbCreativeMatches(f, v) {
+    return f.selection ? f.selection === v : f.filename === v || f.rel_path === v;
+  }
   function cbCreativeMissing(v) {
     return !!v && _cbCreativesLoaded && !CREATIVES.some(function(f) {
-      return f.filename === v || f.rel_path === v;
+      return cbCreativeMatches(f, v);
     });
   }
   // Имя остаётся в поле; рядом появляется надпись цветом ошибки темы.
@@ -19565,7 +19923,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     (scope || document).querySelectorAll('.cb-ad-row').forEach(function(row) {
       var wrap = row.querySelector('.cb-creative-sel-wrap');
       if (!wrap) return;
-      var missing = cbCreativeMissing(cbCreativeChosen(row));
+      var chosen = cbCreativeChosen(row);
+      var picked = CREATIVES.find(function(f) { return cbCreativeMatches(f, chosen); });
+      var visible = wrap.querySelector('.cb-creative-search');
+      if (picked && picked.selection && visible && visible.value === picked.selection) visible.value = picked.rel_path;
+      var missing = cbCreativeMissing(chosen);
       row.classList.toggle('cb-file-missing', missing);
       var note = wrap.querySelector('.cb-file-missing-note');
       if (missing && !note) {
@@ -19615,14 +19977,14 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   };
 
   function cbCreativeSig(f) {
-    return f ? [f.rel_path, f.type, f.size_bytes, f.story_label, f.square_file, f.vertical_partner] : null;
+    return f ? [f.rel_path, f.selection || '', f.type, f.size_bytes, f.story_label, f.square_file, f.vertical_partner] : null;
   }
 
   // Карточки перерисовываем только там, где изменился выбранный файл:
   // иначе играющее превью-видео перезапускается от чужого файла в папке.
   function cbpRenderChangedSlots(prev, next) {
     function find(list, v) {
-      return list.find(function(f) { return f.filename === v || f.rel_path === v; });
+      return list.find(function(f) { return cbCreativeMatches(f, v); });
     }
     document.querySelectorAll('.cb-slot').forEach(function(slot) {
       var dirty = false;
@@ -19680,6 +20042,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
      значение, положенное без ввода (Send-to-Builder, дубль объявления), не трогается. */
   window.cbSameCreativeFile = function(a, b) {
     function norm(value) { return String(value || '').trim().replace(/\\/g, '/').toLowerCase(); }
+    if (/^drive:/.test(a || '') || /^drive:/.test(b || '')) {
+      return !!a && a === b && CREATIVES.some(function(f) { return f.selection === a; });
+    }
     a = norm(a); b = norm(b);
     if (!a || !b) return false;
     /* Как creative_finder: регистр и разделитель не меняют файл; путь ищется
@@ -19687,6 +20052,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     function key(value) {
       var hasPath = value.indexOf('/') !== -1;
       var matches = CREATIVES.filter(function(f) {
+        if (f.selection) return false;
         return hasPath ? norm(f.rel_path || f.filename).endsWith(value) : norm(f.filename) === value;
       });
       return matches.length === 1 ? norm(matches[0].rel_path || matches[0].filename) : '';
@@ -19702,7 +20068,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
        Если возвращённый текст — ровно имя одного файла из папки, выбор возвращается вместе с ним. */
     if (hidden && !hidden.value && ev && /^history/.test(ev.inputType || '')) {
       var t = input.value.trim();
-      var hits = t ? CREATIVES.filter(function(f) { return f.filename === t || f.rel_path === t; }) : [];
+      var hits = t ? CREATIVES.filter(function(f) { return cbCreativeMatches(f, t); }) : [];
       var okType = hits.length === 1 && hits[0].type === (wrap.dataset.ctype || 'Image');
       if (okType && (hits[0].rel_path === t || CREATIVES.filter(function(f) { return f.filename === t; }).length === 1)) {
         hidden.value = t;
@@ -19711,7 +20077,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         return;
       }
     }
-    if (hidden && hidden.value && input.value.trim() !== hidden.value) {
+    var selected = hidden && CREATIVES.find(function(f) { return cbCreativeMatches(f, hidden.value); });
+    var heldText = selected && selected.selection ? selected.rel_path : hidden && hidden.value;
+    if (hidden && hidden.value && input.value.trim() !== hidden.value && input.value.trim() !== heldText) {
       /* ACL-2084: основной файл снят поиском - его копия в Stories / Reels снимается тоже. */
       if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, '');
       hidden.value = '';
@@ -19736,7 +20104,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       if (!isVideo && f.type !== 'Image') return false;
       if (!query) return true;
       return f.filename.toLowerCase().indexOf(query) >= 0
-          || (f.rel_path && f.rel_path.toLowerCase().indexOf(query) >= 0);
+          || (f.rel_path && f.rel_path.toLowerCase().indexOf(query) >= 0)
+          || (f.selection && f.selection.toLowerCase() === query);
     }).slice(0, 60);
 
     if (!matches.length && !query) {
@@ -19766,11 +20135,11 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
 
     var html = matches.map(function(f) {
       var isDup = basenameCounts[f.filename.toLowerCase()] > 1;
-      var val   = isDup ? f.rel_path : f.filename;
+      var val   = f.selection || (isDup ? f.rel_path : f.filename);
       var label = isDup
         ? aclEscHtml(f.filename) + ' <span style="color:var(--accent);font-size:var(--adopy-text-xs)">(' + aclEscHtml(f.folder) + ')</span>'
         : (f.folder ? aclEscHtml(f.filename) + ' <span style="color:var(--muted);font-size:var(--adopy-text-sm)">(' + aclEscHtml(f.folder) + ')</span>' : aclEscHtml(f.filename));
-      return '<div class="cb-sel-opt" data-val="' + aclEscHtml(val) + '" style="font-size:var(--adopy-text-sm)">'
+      return '<div class="cb-sel-opt" data-val="' + aclEscHtml(val) + '" data-display="' + aclEscHtml(f.selection ? f.rel_path : val) + '" style="font-size:var(--adopy-text-sm)">'
            + label + cbSizeTag(f.size_bytes) + '</div>';
     }).join('');
     if (!html) html = '<div class="cb-sel-opt" style="color:var(--muted);font-size:var(--adopy-text-sm);pointer-events:none">No files found</div>';
@@ -19783,7 +20152,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
         e.preventDefault();
         var val = opt.dataset.val || '';
         cbDropOldMainFromVertical(wrap, hidden ? hidden.value : input.value, val);
-        input.value = val;
+        input.value = opt.dataset.display || val;
         if (hidden) hidden.value = val;
         dropdown.hidden = true;
         var slot = wrap.closest('.cb-slot');
@@ -19827,28 +20196,28 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       return h && h.value.trim();
     });
     if (more) return;
-    var f = CREATIVES.filter(function (c) { return c.filename === picked || c.rel_path === picked; })[0];
+    var f = CREATIVES.filter(function (c) { return cbCreativeMatches(c, picked); })[0];
     var partner = f && f.vertical_partner;
     if (!partner) return;
-    var pf = CREATIVES.filter(function (c) { return c.rel_path === partner; })[0];
+    var pf = CREATIVES.filter(function (c) { return cbCreativeMatches(c, partner); })[0];
     if (!pf || pf.type !== f.type) return;
     var dup = CREATIVES.filter(function (c) { return c.filename.toLowerCase() === pf.filename.toLowerCase(); }).length > 1;
-    var v = dup ? pf.rel_path : pf.filename;
-    if (vt) vt.value = v;
+    var v = pf.selection || (dup ? pf.rel_path : pf.filename);
+    if (vt) vt.value = pf.selection ? pf.rel_path : v;
     if (vh) vh.value = v;
   };
 
   /* «Use» из Country Workbench: вертикальная пара файла и имена файлов выбранного типа
      (CREATIVES виден только этому блоку). Только чтение. */
   window.cbVerticalPartnerOf = function (picked) {
-    var f = CREATIVES.filter(function (c) { return c.filename === picked || c.rel_path === picked; })[0];
-    var pf = f && f.vertical_partner ? CREATIVES.filter(function (c) { return c.rel_path === f.vertical_partner; })[0] : null;
+    var f = CREATIVES.filter(function (c) { return cbCreativeMatches(c, picked); })[0];
+    var pf = f && f.vertical_partner ? CREATIVES.filter(function (c) { return cbCreativeMatches(c, f.vertical_partner); })[0] : null;
     if (!pf || pf.type !== f.type) return '';
     var dup = CREATIVES.filter(function (c) { return c.filename.toLowerCase() === pf.filename.toLowerCase(); }).length > 1;
-    return dup ? pf.rel_path : pf.filename;
+    return pf.selection || (dup ? pf.rel_path : pf.filename);
   };
   window.cbCreativeNames = function (ctype) {
-    return CREATIVES.filter(function (c) { return c.type === ctype; }).map(function (c) { return c.rel_path || c.filename; });
+    return CREATIVES.filter(function (c) { return c.type === ctype; }).map(function (c) { return c.selection || c.rel_path || c.filename; });
   };
 
   // close creative dropdown on blur
@@ -19987,9 +20356,9 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       var media, story = '';
       if (fileVal) {
         var cr = CREATIVES.find(function(f) {
-          return f.filename === fileVal || f.rel_path === fileVal;
+          return cbCreativeMatches(f, fileVal);
         });
-        var path = cr ? (cr.rel_path || cr.filename) : fileVal;
+        var path = cr ? (cr.selection || cr.rel_path || cr.filename) : fileVal;
         var url = '/creative-file?path=' + encodeURIComponent(path);
         // ACL-1426: what the robot puts on the Vertical (story) card.
         if (cr && cr.story_label) {
@@ -21486,7 +21855,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
       '<label><input type="radio" name="' + pfx + 'creative_type" value="Image" checked onchange="cbAdTypeChange(this)"> Image</label>' +
       '<label><input type="radio" name="' + pfx + 'creative_type" value="Video" onchange="cbAdTypeChange(this)"> Video</label>' +
       '</div>' +
-      '<span class="cb-label">File</span>' +
+      '<span class="cb-label">File <button type="button" class="drive-open">Upload</button><small class="drive-offline">Drive unavailable</small></span>' +
       '<div class="cb-sel-wrap cb-creative-sel-wrap" data-ctype="Image">' +
       '<input type="text" class="cb-sel-text cb-creative-search" placeholder="— type to search file —" autocomplete="off" value="" oninput="cbCreativeTyped(this, event)">' +
       '<div class="cb-sel-dropdown" hidden></div>' +
@@ -21994,9 +22363,6 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     if (c) c.value = slot.querySelectorAll('.cb-adset-sec').length || 1;
   }
 
-  /* ACL-1768: не больше 10 наборов в кампании (как MAX_AD_SETS на сервере). */
-  var CB_MAX_ADSETS = 10;
-
   /* Новый набор в конец кампании. `noAd`: без объявления (его положит вызывающий). */
   window.cbAddAdset = function (slot, opts) {
     opts = opts || {};
@@ -22004,7 +22370,6 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     if (!wrap) return null;
     var idx = slot.dataset.idx;
     var k = wrap.querySelectorAll('.cb-adset-sec').length;
-    if (k >= CB_MAX_ADSETS) return null;     /* потолок: и кнопки, и восстановление черновика */
     wrap.insertAdjacentHTML('beforeend', buildAdsetSectionHTML(idx, k));
     var sec = wrap.lastElementChild;
     initAllSelects(sec);
@@ -23289,14 +23654,15 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     .then(function(d) {
       btn.disabled = false;
       if (d.ok) {
-        if (statusEl) { statusEl.textContent = '✓ Saved'; statusEl.style.color = 'var(--good)'; }
+        if (statusEl) { statusEl.textContent = (d.shared_with && aclSharedNote(d)) || '✓ Saved'; statusEl.style.color = 'var(--good)'; }
         input.style.borderColor = 'var(--good)';
         btn.style.background = '#16a34a';
         // For profile_id: replace the whole row with a clean OK badge
         if (fieldName === 'profile_id' && fieldRow) {
           var lbl = fieldRow.querySelector('.cb-map-field-label');
           fieldRow.innerHTML = (lbl ? lbl.outerHTML : '<span class="cb-map-field-label">profile_id</span>')
-            + '<span class="cb-pf-ok" style="font-size:var(--adopy-text-sm)">✓ set</span>';
+            + '<span class="cb-pf-ok" style="font-size:var(--adopy-text-sm)">✓ set</span>'
+            + (d.shared_with ? ' <span style="color:var(--muted)">' + aclEscHtml(aclSharedNote(d)) + '</span>' : '');
           // Also update the accordion header warning badge
           var panel = fieldRow.closest('.view-panel');
           if (panel) {
@@ -23338,7 +23704,7 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     .then(function(d) {
       btn.disabled = false;
       if (d.ok) {
-        if (statusEl) { statusEl.textContent = '✓ Saved'; statusEl.style.color = 'var(--good)'; }
+        if (statusEl) { statusEl.textContent = (d.shared_with && aclSharedNote(d)) || '✓ Saved'; statusEl.style.color = 'var(--good)'; }
         // Hide missing-field warning
         var errSpan = row ? row.querySelector('.cb-pf-err') : null;
         if (errSpan) errSpan.textContent = '✓ Config saved — refresh page to verify';
@@ -24233,7 +24599,7 @@ window.cbPublishAll = function (onProgress, picked, onlyKeys) {
 
   var parts = cbPublishConfirmParts({
     verb: cbApiMode() ? 'Publish' : 'Build',
-    targetText: cbApiMode() ? 'campaign PAUSED, ad sets and ads active' : 'drafts only, nothing is published in Facebook',
+    targetText: cbApiMode() ? 'campaign PAUSED, ad sets and ads active' : 'Graph API required; no campaign can be created in this configuration',
     accounts: forms.map(function (f) {
       var picked = only ? cbPickedIn(f, only) : Array.prototype.slice.call(f.querySelectorAll('.cb-slot'));
       return { name: cbFormTitle(f), camps: picked.map(cbSlotTitle) };
@@ -24241,8 +24607,8 @@ window.cbPublishAll = function (onProgress, picked, onlyKeys) {
     skipped: running,
     modeHtml: cbApiMode()
       ? '<b>' + aclEscHtml(cbPublishMode().split(' — ')[0]) + '</b> ' + aclEscHtml(cbPublishMode().split(' — ').slice(1).join(' — '))
-      // Режим робота — дословно здесь: вопрос обязан сказать «черновик» и «Publish не нажимается».
-      : '<b>Draft</b> — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook',
+      // Legacy configuration explicitly explains the Graph-only requirement.
+      : '<b>Graph API required</b> — RPA campaign creation is retired',
     noticesHtml: (window.cbMissingCreativesHtml ? window.cbMissingCreativesHtml(missingFiles) : '')
       + (pfBlocksHtml ? pfBlocksHtml : '')
       + (typeof window.cbPreflightWarnHtml === 'function' ? window.cbPreflightWarnHtml() : '')
@@ -25371,8 +25737,8 @@ function cbPostPublish(fd, onPrepared) {
   // even while its original job holds the profile lease.
   var key = typeof fd.get === 'function' ? fd.get('request_id') : '';
   var prepared = window.CB_CONNECTION_PREPARED || (window.CB_CONNECTION_PREPARED = Object.create(null));
-  // Managed preparation exists only on the API backend; the RPA backend answers
-  // /connection/prepare with 409 rpa_backend, so an RPA submission goes straight on.
+  // Managed preparation exists only on the API backend. An obsolete configuration
+  // receives an explicit refusal from the server before any campaign job is created.
   var apiPath = window.ACL_FB_BACKEND === 'api';
   var prepare = !apiPath || (key && prepared[key]) ? Promise.resolve() :
     (window.aclPrepareConnection ? window.aclPrepareConnection(fd.get('account_label')) : Promise.resolve());
@@ -26218,11 +26584,11 @@ function cbSayAlreadyBuilding(labels) {
  * в этом комментарии не писать — срез ищет их по тексту. */
 /* ACL-1761: что создаёт Publish — черновики робота или кампании на паузе через API. */
 function cbApiMode() { return typeof window !== 'undefined' && window.ACL_FB_BACKEND === 'api'; }
-function cbPublishTarget() { return cbApiMode() ? 'PAUSED campaigns' : 'drafts'; }
+function cbPublishTarget() { return cbApiMode() ? 'PAUSED campaigns' : 'Graph API required'; }
 function cbPublishMode() {
   return cbApiMode()
     ? 'Campaign PAUSED — ad sets and ads are active and start when you turn the campaign on (created through the Graph API)'
-    : 'Draft — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook';
+    : 'Graph API required — RPA campaign creation is retired';
 }
 
 window.cbPublish = function(form) {
@@ -26250,9 +26616,9 @@ window.cbPublish = function(form) {
         + aclEscHtml(ticked.map(cbSlotTitle).join(', ')) + '</div>'
       : '<br>')
     + '<br>'
-    + '<span style="color:var(--muted);font-size:var(--adopy-text-body)">The RPA attaches to the Multilogin profile through MLX automation '
-    + '(no need to open the profile first; a window opened by hand is closed through Multilogin '
-    + 'and reopened with automation).</span><br>'
+    + '<span style="color:var(--muted);font-size:var(--adopy-text-body)">Graph API uses the authorized Multilogin profile through MLX automation '
+    + '(no need to open the profile first; a manually opened profile requires the existing connection checks, '
+    + 'and may need manual reconciliation).</span><br>'
     // Заблокированный экран останавливает страницу так же, как свёрнутое
     // окно, только сильнее: система уходит на защищённый рабочий стол, и
     // загрузка встаёт. 10 сентября так вышло 42 минуты на файл, который
@@ -26262,7 +26628,7 @@ window.cbPublish = function(form) {
     + 'creative uploads stall on a locked screen.</span><br><br>'
     + 'Mode: <span style="background:#143d1b;color:var(--good);padding:0.1rem 0.45rem;border-radius:3px">'
     + (cbApiMode() ? aclEscHtml(cbPublishMode())
-       : 'Draft — the RPA fills the campaign in and leaves a draft in Ads Manager (it never clicks Publish in Facebook)')
+       : 'Graph API required — RPA campaign creation is retired')
     + '</span>';
 
   // Таргетинг, набранный руками и не доведённый до выбора, — это кампания
@@ -27448,8 +27814,9 @@ function cbPollJob(jobId, statusPanel, publishBtn, done, onTick) {
 
   function renderStatus(job) {
     cbDetailsJobId = job.job_id || jobId;  // ACL-2392: the "Details in Recent runs" link targets this job
-    var done = job.done_count || 0;
-    var total = job.total || 0;
+    var campaignProgress = window.aclBuyerHold && job.campaign_progress;
+    var done = campaignProgress ? campaignProgress.attempted : (job.done_count || 0);
+    var total = campaignProgress ? campaignProgress.total : (job.total || 0);
     var hasFatal = (job.errors || []).length > 0;
     var jobPublishable = job.publishable === true;
     var isCancelled = job.status === 'cancelled';
@@ -27486,6 +27853,10 @@ function cbPollJob(jobId, statusPanel, publishBtn, done, onTick) {
             : 'draft blocked — do not publish'))
         : 'running… (can take 1–3 min)'));
     var html = '<div class="cb-status-title">' + statusIcon + ' ' + done + '/' + total + ' — ' + doneLabel + '</div>';
+    if (campaignProgress) {
+      var campaignCounts = window.aclBuyerHold.campaignProgressHtml(campaignProgress);
+      if (campaignCounts) html += '<div class="cb-status-campaign-counts">' + campaignCounts + '</div>';
+    }
     // ACL-1761: шаг создателя кампаний через API (профиль, проверка, запись, сверка).
     if (isRunning && job.fb_backend === 'api' && job.progress) {
       html += '<div class="cb-status-steps" style="font-size:var(--adopy-text-sm);color:var(--muted)">API: '
@@ -27836,6 +28207,7 @@ function aclPickerSearchAll(text, insts) {
 // профиля. Ручной ввод остаётся, но убран с глаз: он нужен, только когда
 // вывести не удалось.
 (function () {
+  if (document.getElementById('web-onboarding')) return;
   var loaded = false, openProfiles = [], knownLabels = [], showHidden = false, loading = false;
   /* ACL-1202: найденное поиском по имени, по строке; и сам аккаунт строки. */
   var rowExtras = {}, accByLabel = {};
@@ -27956,9 +28328,10 @@ function aclPickerSearchAll(text, insts) {
     var text = (input.value || '').trim();
     var gen = input._gen = (input._gen || 0) + 1;
     clearTimeout(input._timer);
-    if (text.length < FIND_MIN_CHARS) {
+    var webShort = aclMlxTooShort(text);
+    if (webShort || text.length < FIND_MIN_CHARS) {
       rowExtras[label] = [];
-      if (note) { note.style.color = ''; note.textContent = ''; }
+      if (note) { note.style.color = webShort ? 'var(--muted)' : ''; note.textContent = webShort ? ACL_MLX_HINT : ''; }
       repaintRow(row, label);
       return;
     }
@@ -28025,7 +28398,7 @@ function aclPickerSearchAll(text, insts) {
       .then(function (d) {
         if (btn) btn.disabled = false;
         if (!d.ok) { say(d.error || 'failed', 'err'); return; }
-        say('Connected: ' + name, 'ok');
+        say((d.shared_with && aclSharedNote(d)) || 'Connected: ' + name, 'ok');
         ['ac-new-label', 'ac-new-adid', 'ac-new-country'].forEach(function (id) {
           var f = el(id); if (f) { f.value = ''; delete f.dataset.touched; }
         });
@@ -28203,6 +28576,7 @@ function aclPickerSearchAll(text, insts) {
         btn.disabled = false;
         if (!d.ok) { if (msg) { msg.style.color = 'var(--bad)'; msg.textContent = d.error || 'error'; } return; }
         if (msg) { msg.style.color = 'var(--good)'; msg.textContent = '✓'; }
+        if (d.shared_with) say(aclSharedNote(d), 'ok');
         load(true);
         aclRefreshBuilderConfig();
       })
@@ -28526,7 +28900,7 @@ function aclPickerSearchAll(text, insts) {
       .then(function (d) {
         btn.disabled = false;
         if (!d.ok) { show(d.error || 'failed', 'err'); return; }
-        show('✓ ' + label + ' → ' + country, 'ok');
+        show((d.shared_with && aclSharedNote(d)) || '✓ ' + label + ' → ' + country, 'ok');
         box.querySelector('.acq-label').value = '';
         box.querySelector('.acq-adid').value = '';
         loaded = false;
@@ -28606,6 +28980,7 @@ function aclPickerSearchAll(text, insts) {
 // ── Пути этой машины: папка Creatives и имя (ACL-3094: без книги статистики) ──
 // Machine paths UI.
 (function () {
+  if (document.getElementById('web-onboarding')) return;
   var pending = false, loaded = {};
   function el(id) { return document.getElementById(id); }
   function say(text, error) { el('mp-msg').textContent = text || ''; el('mp-msg').style.color = error ? 'var(--danger)' : 'var(--muted)'; }
@@ -28656,6 +29031,7 @@ function aclPickerSearchAll(text, insts) {
 
 // ── ACL-2293: лимиты запуска (потолок профилей, доля памяти; лимит тяжёлых действий убран в ACL-2668) ──
 (function () {
+  if (document.getElementById('web-onboarding')) return;
   var pending = false, loaded = {};
   function el(id) { return document.getElementById(id); }
   function say(text, error) { el('rl-msg').textContent = text || ''; el('rl-msg').style.color = error ? 'var(--danger)' : 'var(--muted)'; }
@@ -28716,6 +29092,9 @@ function aclPickerSearchAll(text, insts) {
 // Токен живёт только в поле ввода: после отправки поле очищается, сервер его не
 // возвращает, в текст страницы, адрес и консоль он не попадает.
 window.aclTeamLibrary = (function () {
+  if (document.querySelector('script[data-acl-web-storage]')) {
+    return { managed: true, decorate: function () {}, open: function () {} };
+  }
   function post(url, body) {
     return fetch(url, { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
@@ -28841,6 +29220,8 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека: общая и свежая, общая, но недоступная, или только на машине.
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
@@ -29025,6 +29406,8 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека — та же строка состояния, что у таргетов.
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
@@ -29177,6 +29560,8 @@ window.aclTeamLibrary = (function () {
 
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Templates stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
@@ -29655,9 +30040,9 @@ window.aclTeamLibrary = (function () {
   </div>
 </template>
 <dialog id="amap-rpa-help">
-  <h3>How to run the RPA</h3>
-  <p>Connect Multilogin and link the account to its profile here. Then open Campaign Builder, preview the campaign and confirm the draft run.</p>
-  <p>The RPA needs a profile with CDP access. It leaves the Multilogin window open so you can check the draft and the selected Facebook account. Keep it open during the run.</p>
+  <h3>How to create PAUSED campaigns</h3>
+  <p>Connect Multilogin and link the account to its profile here. Then open Campaign Builder, preview the campaign and confirm Graph API creation.</p>
+  <p>Graph API uses the authorized profile and verifies the PAUSED campaign. Keep the profile available during the run to review the confirmed result.</p>
   <button type="button" onclick="this.closest('dialog').close()">Close</button>
 </dialog>
 <script id="cw-script">

@@ -45,9 +45,11 @@ READINESS = ("/preview-publish",)
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
     """Only the local Playwright driver pipe and asyncio's loopback pair; no DNS, no hosts."""
+    attempts = []
     real_connect = socket.socket.connect
 
     def refuse(*a, **k):
+        attempts.append("network attempt")
         raise AssertionError("network access attempted in an ACL-3178 test")
 
     def loopback_only(self, address, *a, **k):
@@ -58,6 +60,10 @@ def _no_network(monkeypatch):
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket.socket, "connect", loopback_only)
+    import requests
+    monkeypatch.setattr(requests.sessions.Session, "request", refuse)
+    yield
+    assert attempts == [], "unexpected network attempt including swallowed failures"
 
 
 @pytest.fixture(autouse=True)
@@ -656,3 +662,68 @@ def test_undo_with_hung_hide_restores_cards_at_once(make):
     _until(lambda: "and 1 account" in _toast(p), p, what="accounts back")
     assert A2 in _rows(p) and len(_cards(p, A2)) == 1
     assert bh.labels_in(None, "Mexico") == []
+
+
+def test_empty_account_picker_remove_and_undo_without_meta(make):
+    site = make()
+    p = site.open()
+    _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator('#cbd-foot .cbd-pick-country').select_option('mexico')
+    p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
+    site.requests.clear()
+    button = p.locator('#cbd-foot [data-act="remove-picked-empty"]')
+    button.wait_for(timeout=2000)
+    button.click()
+    d = _dialog(p)
+    assert A2 in d['body'] and 'Mexico' in d['body']
+    _answer(p, True)
+    _until(lambda: A2 not in _rows(p), p, what='empty row hidden')
+    assert bh.labels_in(None, 'Mexico') == [A2]
+    assert len(_cards(p, A1)) == 1
+    _undo(p)
+    _until(lambda: A2 in _rows(p) and bh.labels_in(None, 'Mexico') == [], p, what='empty row restored')
+    _until(lambda: 'Restored 1 account' in _toast(p), p, what='account-only undo message')
+    paths = [urlparse(u).path for _, u in site.requests]
+    assert not [x for x in paths if x.startswith(FORBIDDEN)]
+    assert {urlparse(u).hostname for _, u in site.requests} <= {'127.0.0.1'}
+
+
+def test_empty_account_removal_cancel_keeps_row(make):
+    site = make()
+    p = site.open()
+    _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
+    button = p.locator('#cbd-foot [data-act="remove-picked-empty"]')
+    button.wait_for(timeout=2000)
+    button.click()
+    _dialog(p)
+    _answer(p, False)
+    assert A2 in _rows(p)
+    assert bh.labels_in(None, 'Mexico') == []
+
+
+def test_empty_account_gaining_campaign_during_confirmation_is_kept(make):
+    site = make()
+    p = site.open()
+    _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
+    p.locator('#cbd-foot [data-act="remove-picked-empty"]').click()
+    _dialog(p)
+    _seed(p, 'mexico', {A2: ['Beta']})
+    _answer(p, True)
+    assert A2 in _rows(p)
+    assert len(_cards(p, A2)) == 1
+    assert bh.labels_in(None, 'Mexico') == []
+    assert 'Nothing was removed' in p.locator('#cbd-foot .cbd-remove-msg').inner_text()
+
+
+def test_empty_account_busy_is_kept(make):
+    site = make()
+    p = site.open()
+    _seed(p, 'mexico', {A1: ['Alpha']})
+    p.locator('#cbd-foot .cbd-pick-account').select_option(A2)
+    p.evaluate("""a => { const key=cbFormKey((""" + FORM_JS + """)(a)); window.cbAccountBusy = k => k === key; }""", A2)
+    p.locator('#cbd-foot [data-act="remove-picked-empty"]').click()
+    p.wait_for_function("document.querySelector('#cbd-foot .cbd-remove-msg').textContent.includes('not being built')")
+    assert A2 in _rows(p)
+    assert bh.labels_in(None, 'Mexico') == []

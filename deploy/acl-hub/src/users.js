@@ -1,5 +1,6 @@
 // Юзеры и их аккаунты (ACL-2898): вход через Google, ключ юзера, «мои аккаунты», назначения админом.
 // Токен Google нигде не хранится и не логируется: он живёт только внутри handleSession.
+import { shareRows } from "./self_assign.js";
 import { json } from "./respond.js";
 import { bearer, isOwner, sameSecret, sha256hex } from "./auth.js";
 import { verifyAccessJwt } from "./cf_access.js";
@@ -341,13 +342,21 @@ async function assign(env, admin, body) {
   const v = validRows(body.rows);
   if (v.error) return json({ error: v.error }, 400);
   const list = v.rows.map((r) => r.account_name);
+  if (body.share !== undefined && typeof body.share !== "boolean") return json({ error: "bad share" }, 400);
+  const share = body.share === true;      // ACL-3498: Web gives the account to one more person, nobody loses it
   try {
     const existing = await env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email).first();
     if (!existing && !allowedDomains(env).includes(domainOf(email))) return json({ error: "domain not allowed" }, 400);
-    const taken = await takenElsewhere(env, admin, email, list);
+    const sharing = share ? await shareRows(env, email, v.rows, true) : null;
+    if (share) v.rows = sharing.list.map((s) => s.row);
+    const conflicts = share ? sharing.list.filter((s) => s.conflict) : [];
+    if (conflicts.length) return takenReply(await Promise.all(conflicts.map(async ({ row, conflict }) => ({ account_name: row.account_name,
+      ...(conflict.account_name.toLowerCase() === row.account_name.toLowerCase() && await canManage(env, admin, conflict.user_email)
+        ? { now_at: conflict.holder || conflict.user_email } : {}) }))));
+    const taken = share ? [] : await takenElsewhere(env, admin, email, list);
     if (taken.length) return takenReply(taken);
     const nowIso = new Date().toISOString();
-    const stmts = [env.DB.prepare(TAKEN_GUARD).bind(email, JSON.stringify(list)),
+    const stmts = [share ? sharing.guard : env.DB.prepare(TAKEN_GUARD).bind(email, JSON.stringify(list)),
       env.DB.prepare("INSERT OR IGNORE INTO users (email, name, created_at) VALUES (?, ?, ?)").bind(email, name, nowIso)];
     if (name) {
       stmts.push(env.DB.prepare("UPDATE users SET name = ? WHERE email = ? AND (name IS NULL OR name = '')").bind(name, email));
@@ -371,6 +380,10 @@ async function assign(env, admin, body) {
       await env.DB.batch(stmts);
     } catch (err) {
       // Сработал TAKEN_GUARD (аккаунт у другого юзера, в том числе занятый параллельным запросом) — всё откатилось.
+      if (share) {
+        if (/malformed JSON/i.test(String(err?.message))) return json({ error: "changed; try again" }, 503);
+        throw err;
+      }
       const late = await takenElsewhere(env, admin, email, list);
       if (late.length) return takenReply(late);
       if (/malformed JSON/i.test(String(err?.message))) return takenReply(list.map((n) => ({ account_name: n })));
@@ -407,13 +420,25 @@ async function removeAssignments(env, actor, body) {
 }
 
 // POST /api/users/role {email, role}: OWNER_KEY (так задаётся первый админ) или админ (ACL-3242).
-async function setRole(env, body) {
+async function setRole(env, actor, body) {
   const email = String(body?.email || "").trim().toLowerCase();
   if (!email.includes("@") || !ROLES.includes(body?.role)) {
     return json({ error: `email and role (${ROLES.join("|")}) required` }, 400);
   }
-  const r = await env.DB.prepare("UPDATE users SET role = ? WHERE email = ?").bind(body.role, email).run();
-  if (!r.meta.changes) return json({ error: "unknown user" }, 404);
+  const serviceOwner = actor.email === "owner";
+  const allowed = serviceOwner ? "1" : "EXISTS (SELECT 1 FROM users WHERE email = ? AND role = 'admin' AND disabled = 0)";
+  const scope = serviceOwner ? [] : [actor.email];
+  const [authority, target] = await env.DB.batch([
+    env.DB.prepare("SELECT CASE WHEN " + allowed + " THEN 1 ELSE 0 END AS allowed").bind(...scope),
+    env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email),
+    env.DB.prepare("INSERT INTO team_audit (at, actor_email, action, user_email, old_value, new_value) "
+      + "SELECT ?, ?, 'role_change', email, role, ? FROM users WHERE email = ? AND role <> ? AND " + allowed)
+      .bind(new Date().toISOString(), actor.by, body.role, email, body.role, ...scope),
+    env.DB.prepare("UPDATE users SET role = ? WHERE email = ? AND role <> ? AND " + allowed)
+      .bind(body.role, email, body.role, ...scope),
+  ]);
+  if (!authority.results[0].allowed) return json({ error: "forbidden" }, 403);
+  if (!target.results.length) return json({ error: "unknown user" }, 404);
   return json({ ok: true });
 }
 
@@ -452,7 +477,7 @@ export async function handleUserApi(request, env, url) {
     }
     if (url.pathname === "/api/assignments") return await assign(env, actor, body);
     if (url.pathname === "/api/assignments/remove") return await removeAssignments(env, actor, body);
-    return await setRole(env, body);
+    return await setRole(env, actor, body);
   } catch (err) {
     console.error(`user API ${method} ${url.pathname} by ${actor.by}: ${err?.message || err}`);
     return json({ error: "unavailable" }, 503);

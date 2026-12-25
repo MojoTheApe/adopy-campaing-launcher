@@ -193,7 +193,7 @@ def test_cancel_confirmation_and_active_queue_survive_repaint(ui):
     p.once('dialog', lambda d: (native.append(d.message), d.accept()))
     p.evaluate('cbTree.paint(); cbPublishAll()')
     expect(p.locator('.cbd-publish-all')).to_be_disabled()
-    expect(p.locator('.cbd-publish-all')).to_have_text('Publish all → drafts (0)')
+    expect(p.locator('.cbd-publish-all')).to_have_text('Publish all → Graph API required (0)')
     expect(p.locator('#sfc-ok')).to_have_count(0)
     # ACL-141: отказ — окно страницы, а не alert браузера.
     said = p.locator('dialog.acl-dlg')

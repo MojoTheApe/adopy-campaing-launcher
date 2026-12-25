@@ -164,4 +164,9 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   click('at-add-btn'); await flush();
   assert(get('at-msg').textContent.includes('on this computer only'), get('at-msg').textContent);
   assert(!get('at-msg').textContent.includes('Everyone'));
+
+  // Web users get an actionable server message even when the library is disabled.
+  context.window = {aclTeamLibrary: {managed:true, decorate(){}}};
+  click('at-refresh-btn'); await flush();
+  assert.match(get('at-status').textContent, /Ask an administrator to enable Team Library on the Web server/);
 })().catch(e => { console.error(e); process.exitCode = 1; });

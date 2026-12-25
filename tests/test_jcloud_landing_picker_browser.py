@@ -49,8 +49,10 @@ def page(browser, monkeypatch, tmp_path):
         if "multipart" in (r.request.headers.get("content-type") or ""):
             f = dict(re.findall(r'name="([^"]+)"\r\n\r\n(.*?)\r\n--', r.request.post_data or "", re.S))
         if url.endswith("/api/jcloud/stocks/search"):
+            assert f["account_label"] == "Demo"
             body = {"ok": True, "stocks": [{"id": 418, "name": "A.I."}]}
         elif url.endswith("/api/jcloud/landings/search"):
+            assert f["account_label"] == "Demo"
             searches.append(f)
             body = {"ok": True, "state": "ready", "searched_as": "path", "page": 1, "items": pages["1"],
                     "total": 4, "matching_landings": 9, "has_more": False, "snapshot_id": "s", "complete": True, "unclassified_count": 0}

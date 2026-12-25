@@ -253,13 +253,15 @@ def test_the_job_thread_names_its_job_before_the_robot_runs(monkeypatch):
     monkeypatch.setattr("src.fb_ads_rpa.rpa_publisher.load_ad_account_map", lambda _: {
         "Demo": SimpleNamespace(profile_id=fake_profile("Demo"))})
     seen = {}
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")
     monkeypatch.setattr(pj, "use_rpa_publish", lambda: True)
-    monkeypatch.setattr(pj, "_run_rpa", lambda job_id, *a, **k: seen.update(job=rt.current_job_id()))
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(pj, "_run_api", lambda job_id, *a, **k: seen.update(job=rt.current_job_id()))
     monkeypatch.setattr(pj, "keep_display_awake", lambda *a, **k: __import__("contextlib").nullcontext())
     monkeypatch.setattr(pj, "_watch_screen_lock", lambda *a, **k: __import__("contextlib").nullcontext())
     job_id = "acl-1315-thread"
     with pj._jobs_lock:
-        pj._jobs[job_id] = {"job_id": job_id, "account_label": "Demo", "status": "pending",
+        pj._jobs[job_id] = {"job_id": job_id, "account_label": "Demo", "status": "pending", "fb_backend": "api",
                             "results": [], "errors": [], "cancelled": False}
     try:
         import threading

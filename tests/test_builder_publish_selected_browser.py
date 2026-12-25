@@ -2,9 +2,9 @@
 
 Владелец хочет выбирать, что собирать, а не собирать всё. У каждой строки
 кампании в ящике — настоящий чекбокс; отмечено что-то — нижняя кнопка
-читается «Publish selected → drafts (K)» и шлёт только отмеченное, по
+читается «Publish selected → Graph API required (K)» и шлёт только отмеченное, по
 заданию на аккаунт; «Select all» сверху отмечает всё, и кнопка снова
-«Publish all → drafts (N)», а сам переключатель — «Clear selection».
+«Publish all → Graph API required (N)», а сам переключатель — «Clear selection».
 Кампании аккаунта, который сейчас собирается, отметить нельзя. Отметки
 переживают F5 и снимаются с кампаний, ушедших роботу.
 
@@ -24,7 +24,7 @@ from test_builder_multi_publish_browser import (  # noqa: F401 — фиксту�
 )
 from acl_dialog_capture import capture_dialogs
 
-ALL_RE = r'^Publish all → drafts \((\d+)\)$'
+ALL_RE = r'^Publish all → Graph API required \((\d+)\)$'
 
 
 def box(page, account, slot=0):
@@ -64,17 +64,17 @@ def test_ticked_campaigns_only_are_sent_one_job_per_account(ui):
     expect(p.locator('.cbd-camp input[type="checkbox"]')).to_have_count(4)
     for a, s in ((0, 0), (0, 1), (1, 0), (1, 1)):
         expect(box(p, a, s)).not_to_be_checked()
-    expect(publish_button(p)).to_have_text('Publish all → drafts (4)')
+    expect(publish_button(p)).to_have_text('Publish all → Graph API required (4)')
     # Галочки у кампаний и у аккаунтов (ACL-2658) — не у объявлений.
     expect(p.locator('.cbd-account input[type="checkbox"]')).to_have_count(2)  # ACL-2658: по галочке на аккаунт
 
     # Одна — мышью, вторая — с клавиатуры: настоящий чекбокс, Space его ставит.
     box(p, 0, 1).click()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
     box(p, 1, 0).focus()
     p.keyboard.press('Space')
     expect(box(p, 1, 0)).to_be_checked()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (2)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (2)')
     # ACL-1628: подпись берётся из отрисовки ящика — ждём её, а не читаем сразу.
     expect(box(p, 1, 0)).to_have_attribute('aria-label', 'Select %s to publish' % other_a)
 
@@ -102,7 +102,7 @@ def test_ticked_campaigns_only_are_sent_one_job_per_account(ui):
         expect(box(p, a, s)).to_be_disabled()
     title = box(p, 0, 0).evaluate('b => b.closest("label").title')
     assert 'being built' in title, title
-    expect(publish_button(p)).to_have_text('Publish all → drafts (0)')
+    expect(publish_button(p)).to_have_text('Publish all → Graph API required (0)')
     expect(publish_button(p)).to_be_disabled()
     assert p.evaluate("JSON.stringify(cbKeep.all())").count('"picked":true') == 0
 
@@ -123,24 +123,24 @@ def test_select_all_returns_publish_all_and_clear_selection_resets(ui):
     control.click()
     for a, s in ((0, 0), (0, 1), (1, 0)):
         expect(box(p, a, s)).to_be_checked()
-    expect(publish_button(p)).to_have_text('Publish all → drafts (3)')
+    expect(publish_button(p)).to_have_text('Publish all → Graph API required (3)')
     expect(control).to_have_text('Clear selection')
 
     control.click()
     for a, s in ((0, 0), (0, 1), (1, 0)):
         expect(box(p, a, s)).not_to_be_checked()
     expect(control).to_have_text('Select all')
-    expect(publish_button(p)).to_have_text('Publish all → drafts (3)')
+    expect(publish_button(p)).to_have_text('Publish all → Graph API required (3)')
 
     # Отмечено не всё — «Select all» остаётся, рядом — «Clear selection».
     box(p, 0, 0).click()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
     expect(control).to_have_text('Select all')
     clear = p.locator('.cbd-tick-none')
     expect(clear).to_have_text('Clear selection')
     clear.click()
     expect(box(p, 0, 0)).not_to_be_checked()
-    expect(publish_button(p)).to_have_text('Publish all → drafts (3)')
+    expect(publish_button(p)).to_have_text('Publish all → Graph API required (3)')
 
     # Всё отмечено — «Publish all» шлёт все кампании, как раньше.
     control.click()
@@ -159,7 +159,7 @@ def test_running_account_cannot_be_ticked_and_selection_survives_reload(ui):
     add(p, 1, count=2)
     ready(p)
     box(p, 1, 1).click()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
 
     publish_one(p, state, 0)          # Publish у карточки Demo — аккаунт собирается
     expect(box(p, 0, 0)).to_be_disabled(timeout=6000)
@@ -174,14 +174,14 @@ def test_running_account_cannot_be_ticked_and_selection_survives_reload(ui):
     expect(p.locator('.cbd-tick-all')).to_have_text('Clear selection')
     p.locator('.cbd-tick-all').click()
     box(p, 1, 1).click()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
 
     p.reload()
     p.evaluate('cbDrawer.open()')
     expect(box(p, 1, 1)).to_be_checked(timeout=6000)
     expect(box(p, 1, 0)).not_to_be_checked()
     expect(box(p, 0, 0)).to_be_disabled(timeout=6000)
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
 
     finish(p, state, 'Demo')
     # Страница узнаёт о конце сборки из опроса: раз в POLL_MS (3 с), после
@@ -208,7 +208,7 @@ def test_selection_storage_failure_never_breaks_the_drawer(ui):
     p.evaluate('''() => { Storage.prototype.setItem = () => { throw new Error('quota'); }; }''')
     box(p, 0, 0).click()
     expect(box(p, 0, 0)).to_be_checked()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
 
 
 def test_one_account_in_two_countries_is_ticked_and_locked_per_country(browser, two_country_html):
@@ -244,10 +244,10 @@ def test_one_account_in_two_countries_is_ticked_and_locked_per_country(browser, 
               }
               f.dispatchEvent(new Event('input',{bubbles:true})); }''', [c, i])
         ready(page)
-        expect(page.locator('.cbd-publish-all')).to_have_text('Publish all → drafts (4)')
+        expect(page.locator('.cbd-publish-all')).to_have_text('Publish all → Graph API required (4)')
 
         twin_box('Chile', 1).click()
-        expect(page.locator('.cbd-publish-all')).to_have_text('Publish selected → drafts (1)')
+        expect(page.locator('.cbd-publish-all')).to_have_text('Publish selected → Graph API required (1)')
         want = twin_name('Chile', 1)
         page.locator('.cbd-publish-all').click()
         modal = page.locator('#safe-confirm-modal')
@@ -264,7 +264,7 @@ def test_one_account_in_two_countries_is_ticked_and_locked_per_country(browser, 
         expect(twin_box('Peru', 0)).to_be_enabled()
         twin_box('Peru', 0).click()
         want = twin_name('Peru', 0)
-        expect(page.locator('.cbd-publish-all')).to_have_text('Publish selected → drafts (1)')
+        expect(page.locator('.cbd-publish-all')).to_have_text('Publish selected → Graph API required (1)')
         page.locator('.cbd-publish-all').click()
         page.locator('#sfc-ok').click()
         wait_posts(state, 2, page)
@@ -318,12 +318,12 @@ def test_the_count_is_what_goes_and_a_ticked_card_of_a_running_form_can_be_untic
     ready(p)
     box(p, 0, 1).click()
     box(p, 1, 0).click()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (2)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (2)')
 
     publish_one(p, state, 0, slot=0)          # Demo собирается; её отмеченная карточка 1 — нет
     expect(box(p, 0, 0)).to_be_disabled(timeout=6000)
     # K — только то, что уйдёт: отмеченная карточка идущей Demo не считается.
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
     expect(box(p, 0, 1)).to_be_checked()
     expect(box(p, 0, 1)).to_be_enabled()      # снять можно, серой-отмеченной не висит
     assert 'untick' in box(p, 0, 1).evaluate('b => b.closest("label").title')
@@ -384,7 +384,7 @@ def test_deleting_a_neighbour_keeps_the_tick_on_its_card(ui):
     assert camp_name(p, 0, 1) == want
     expect(box(p, 0, 1)).to_be_checked()
     expect(box(p, 0, 0)).not_to_be_checked()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
     publish_button(p).click()
     p.locator('#sfc-ok').click()
     wait_posts(state, 1, p)
@@ -409,7 +409,7 @@ def test_duplicates_are_unticked_and_the_tick_survives_reload(ui):
     p.wait_for_function("document.querySelectorAll('.cbd-camp').length === 4")
     assert picks(p, 0) == [False, False, True, False]
     ready(p)
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
     publish_button(p).click()
     p.locator('#sfc-ok').click()
     wait_posts(state, 1, p)
@@ -431,7 +431,7 @@ def test_of_two_cards_with_one_name_only_the_ticked_goes(ui):
     first = p.evaluate("(" + FORM_JS + ")('Demo').querySelector('.cb-name-hidden').value")
     p.wait_for_function("Array.from(document.querySelectorAll('.cb-slot')).every(s => s._drawerResult && s._drawerResult.state !== 'wait')")
     p.locator('.cbd-camp input[type=checkbox]').nth(1).click()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
     publish_button(p).click()
     p.locator('#sfc-ok').click()
     wait_posts(state, 1, p)

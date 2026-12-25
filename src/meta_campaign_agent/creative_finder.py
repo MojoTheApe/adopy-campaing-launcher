@@ -18,6 +18,10 @@ class CreativeNotFoundError(FileNotFoundError):
     pass
 
 
+class CreativeUnavailableError(FileNotFoundError):
+    pass
+
+
 class AmbiguousCreativeError(ValueError):
     pass
 
@@ -167,6 +171,22 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
 
     Raises CreativeNotFoundError or AmbiguousCreativeError.
     """
+    from src.meta_campaign_agent.drive_media import DriveMediaError, MediaUnavailable
+    from src.meta_campaign_agent.web_drive_library import web_library
+
+    try:
+        library = web_library()
+        if library is not None:
+            if not (filename or "").startswith("drive:"):
+                raise CreativeNotFoundError("Select the current creative version from the shared Drive library")
+            return library.resolve_bundle(filename) if fresh else library.resolve(filename)
+        if (filename or "").startswith("drive:"):
+            raise CreativeNotFoundError("The shared Drive creative library is unavailable")
+    except MediaUnavailable as exc:
+        raise CreativeUnavailableError(str(exc)) from None
+    except DriveMediaError as exc:
+        raise CreativeNotFoundError(str(exc)) from None
+
     root_path = Path(root)
     if not root_path.is_dir():
         raise FileNotFoundError(f"Creatives root not found: {root_path}")

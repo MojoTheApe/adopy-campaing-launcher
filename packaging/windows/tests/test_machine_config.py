@@ -22,7 +22,7 @@ class MachineConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)
             (config / ".env").write_text(
-                "KEEP_ME=unchanged\nFB_RPA_ENGINE=unsafe\n"
+                "KEEP_ME=unchanged\nFB_RPA_ENGINE=unsafe\nACL_FB_BACKEND=rpa\n"
                 'MULTILOGIN_AUTOMATION_TOKEN_A="saved-by-the-dashboard"\n',
                 encoding="utf-8")
             configuration = MachineConfiguration(
@@ -39,6 +39,8 @@ class MachineConfigTests(unittest.TestCase):
             env = (config / ".env").read_text(encoding="utf-8")
             self.assertIn("KEEP_ME=unchanged", env)
             self.assertIn('FB_RPA_ENGINE="recorded_flow"', env)
+            self.assertIn('ACL_FB_BACKEND="api"', env)
+            self.assertNotIn("ACL_FB_BACKEND=rpa", env)
             self.assertIn('FB_BROWSER_PROVIDER="multilogin_attach"', env)
             # ACL-1447: имя менеджера — и подпись событий Sentry этой машины.
             self.assertIn('ACL_MACHINE_LABEL="Lee Smith"', env)

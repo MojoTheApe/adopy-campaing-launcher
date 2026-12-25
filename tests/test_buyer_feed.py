@@ -1,4 +1,5 @@
 import asyncio
+import os
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,6 +27,7 @@ def feed(monkeypatch):
     active = {"email": LEAD, "role": "team_lead", "calls": [], "bi": []}
     monkeypatch.setattr(buyer_feed.user_accounts, "load_key", lambda: active["email"] + KEY)
     monkeypatch.setattr(buyer_feed.web_child, "web_user", lambda: active["email"])
+    monkeypatch.setattr(buyer_feed.web_child, "is_web_child", lambda: False)
     monkeypatch.setattr(buyer_feed, "_codes", lambda: {ALICE: "101", BOB: "102", INACTIVE: "105"})
 
     def http(method, url, headers, body):
@@ -184,7 +186,7 @@ def test_browser_filter_uses_feed_only_and_keeps_verified_header():
     js = (web / "static/buyer_feed.js").read_text(encoding="utf-8")
     with playwright.sync_playwright() as worker:
         try:
-            browser = worker.chromium.launch()
+            browser = worker.chromium.launch(executable_path=os.environ.get("ACL_BROWSER_EXECUTABLE") or None)
         except playwright.Error as exc:
             pytest.skip(f"Chromium unavailable: {exc}")
         with browser:

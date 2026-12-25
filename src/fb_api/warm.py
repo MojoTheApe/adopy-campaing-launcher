@@ -2517,8 +2517,7 @@ def _default_pending_close(profile_id: str) -> Any:
     """Забрать у чтения отложенное закрытие профиля (`CLOSE_GRACE_S`) и вернуть его запись."""
     from src.analysis_agent import account_spend as _as
 
-    with _as._PENDING_LOCK:
-        return _as._PENDING_CLOSE.pop(profile_id, None)
+    return _as.take_pending_close(profile_id)
 
 
 def _default_pending_restore(profile_id: str, prev: Any) -> None:

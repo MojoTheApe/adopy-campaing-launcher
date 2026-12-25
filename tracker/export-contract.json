@@ -24,6 +24,9 @@
     ]
   },
   "contracts": {
+    "accepted_source_operator": [
+      1
+    ],
     "artifact_retention_operator": [
       1
     ],
@@ -81,7 +84,7 @@
   },
   "engine": {
     "repository": "MojoTheApe/task-tracker",
-    "revision": "0f38be0711f3c614d356b006f5e61790fb26ae66"
+    "revision": "375b17910a8adc63f89ef7693bab86ef7be54297"
   },
   "format_version": 1,
   "layouts": {
@@ -92,14 +95,14 @@
       "scripts/tracker_ci_evidence.py": "a35c57b079c6774662c9e15a2f033bf605df6b166c71d65a7f67c9f5b9cdf230",
       "scripts/tracker_ci_gate.py": "f5e1eed16cf1552c9888fcbe97ac3ed5ddaa57f99875f684b8024227361bb43a",
       "scripts/tracker_ci_retry.py": "058d385513827e96f2d7b968af27af16cf56b7fe5b6df73952db2d88af168d86",
-      "scripts/tracker_delivery_policy.py": "8f0984ea7a636f915a9c19658486d6497d26511d70b85a01f5c23265be28ae09",
+      "scripts/tracker_delivery_policy.py": "7d16a89323642fc4ace7f593a53e2e278d687debad46535a9ada2bfb81c4e893",
       "scripts/tracker_delivery_receipt.py": "36e0dbe9c940d0727ef2ad4c45c96623c5a87c64f3fd974db7e4e054ef5ed74d",
       "scripts/tracker_direct_policy.py": "7b263533dc011d9ba07f4e80fda98ea1c231eaa1fe7e723344249a9e733f5c29",
       "scripts/tracker_pause_policy.py": "c5a8ae75d56e437750fb4c3dfb26a1652a83a3854e45f488e72187dac020df17",
       "scripts/tracker_pr_check.py": "f6f9a81710eaec75598496f7d2fa1ab3e2fe14763e28f04ea40a16047f0d4a93",
       "scripts/tracker_process_instructions.py": "e0c56729f0567956175e017c3c9f1fb0ea2e7c68947764befa4a1a5374cd589d",
-      "scripts/tracker_process_support.py": "683c7236ee1cb131cf3f9147c584c0a40434740170a23748ce4cd866b9868c17",
-      "scripts/tracker_state_archive.py": "ce7f6367aced77086c73b2c1ac3cfd049b787d77d360dad6111d50203c52db95",
+      "scripts/tracker_process_support.py": "f41d3978a5cc9565e423f9427edc977a5cb878cee28694de5078ab54f88a0759",
+      "scripts/tracker_state_archive.py": "3f49156177f166d4443c210e8b144965d04931dd7cb79ee9375764521dbb0a1a",
       "scripts/tracker_task_context.py": "11daf45783f55a08e7b5ff8048fe8e6bd2f5f6babe7556c61dbb13911d55ebcf"
     },
     "separated": {
@@ -109,14 +112,14 @@
       ".workflow/tools/tracker_ci_evidence.py": "a35c57b079c6774662c9e15a2f033bf605df6b166c71d65a7f67c9f5b9cdf230",
       ".workflow/tools/tracker_ci_gate.py": "f5e1eed16cf1552c9888fcbe97ac3ed5ddaa57f99875f684b8024227361bb43a",
       ".workflow/tools/tracker_ci_retry.py": "058d385513827e96f2d7b968af27af16cf56b7fe5b6df73952db2d88af168d86",
-      ".workflow/tools/tracker_delivery_policy.py": "8f0984ea7a636f915a9c19658486d6497d26511d70b85a01f5c23265be28ae09",
+      ".workflow/tools/tracker_delivery_policy.py": "7d16a89323642fc4ace7f593a53e2e278d687debad46535a9ada2bfb81c4e893",
       ".workflow/tools/tracker_delivery_receipt.py": "36e0dbe9c940d0727ef2ad4c45c96623c5a87c64f3fd974db7e4e054ef5ed74d",
       ".workflow/tools/tracker_direct_policy.py": "7b263533dc011d9ba07f4e80fda98ea1c231eaa1fe7e723344249a9e733f5c29",
       ".workflow/tools/tracker_pause_policy.py": "c5a8ae75d56e437750fb4c3dfb26a1652a83a3854e45f488e72187dac020df17",
       ".workflow/tools/tracker_pr_check.py": "4fc8a55b2a71b393bb3bd1f483de26e42d3d22733bd663f64d558a6e4ba4dc76",
       ".workflow/tools/tracker_process_instructions.py": "e0c56729f0567956175e017c3c9f1fb0ea2e7c68947764befa4a1a5374cd589d",
-      ".workflow/tools/tracker_process_support.py": "683c7236ee1cb131cf3f9147c584c0a40434740170a23748ce4cd866b9868c17",
-      ".workflow/tools/tracker_state_archive.py": "ce7f6367aced77086c73b2c1ac3cfd049b787d77d360dad6111d50203c52db95",
+      ".workflow/tools/tracker_process_support.py": "f41d3978a5cc9565e423f9427edc977a5cb878cee28694de5078ab54f88a0759",
+      ".workflow/tools/tracker_state_archive.py": "3f49156177f166d4443c210e8b144965d04931dd7cb79ee9375764521dbb0a1a",
       ".workflow/tools/tracker_task_context.py": "11daf45783f55a08e7b5ff8048fe8e6bd2f5f6babe7556c61dbb13911d55ebcf",
       "scripts/task_tracker.py": "404a87faf60b4daec1965c7ff5bd34e0da11215b53cc6dfa5216c9e205e55887",
       "scripts/tracker_batch_policy.py": "fcd088bcfc2d282f4a8e6d6daee22dbce6e780c29e484090f00f7cac8020240e",

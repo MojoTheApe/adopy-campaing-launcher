@@ -62,13 +62,12 @@ os.environ["FB_RPA_ENGINE"] = _engine
 _backend = (os.environ.get("FB_PUBLISH_BACKEND") or "rpa").strip().lower()
 if _backend != "rpa":
     raise SystemExit(
-        "[serve] Refusing to start: FB_PUBLISH_BACKEND must be 'rpa'. "
-        "The legacy live Meta API backend is disabled."
+        "[serve] Refusing to start: FB_PUBLISH_BACKEND must be 'rpa' (legacy dashboard safety marker). "
+        "The legacy live Meta API backend is disabled. Campaign creation requires ACL_FB_BACKEND=api."
     )
 
-# Experimental engines remain available to developers from the terminal, but
-# a campaign-manager launcher must not silently switch ten machines away from
-# the only end-to-end flow with production evidence.
+# Retain the established profile-tooling compatibility gate. Campaign creation
+# is independently restricted to PAUSED Graph API in the dashboard.
 _allow_experimental = (os.environ.get("ACL_ALLOW_EXPERIMENTAL_RPA") or "").strip().lower()
 if _engine != "recorded_flow" and _allow_experimental not in {"1", "true", "yes"}:
     raise SystemExit(

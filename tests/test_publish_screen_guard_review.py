@@ -25,7 +25,9 @@ def job(monkeypatch):
     from src.web import profile_slots as ps
     monkeypatch.setattr(pj, '_slots', ps.ProfileSlots(
         memory=lambda: ps.MemoryReading(total_mb=65536, available_mb=49152)))
-    monkeypatch.setenv('ACL_FB_BACKEND', 'rpa')  # ACL-2785: RPA-ветка задания выбирается явно
+    monkeypatch.setenv('ACL_FB_BACKEND', 'api')
+    from contextlib import nullcontext
+    monkeypatch.setattr('src.fb_api.warm.job_wait', lambda *a, **k: nullcontext())
     key = pj.create_job('Offline', 'Test', [{}])
     yield key
     with pj._jobs_lock:
@@ -45,7 +47,7 @@ def test_watcher_start_failure_does_not_strand_the_job(job, monkeypatch):
     def run(key, *a, **kw):
         calls.append(key)
         pj._finish(key)
-    monkeypatch.setattr(pj, '_run_rpa', run)
+    monkeypatch.setattr(pj, '_run_api', run)
     run_job(job)
     assert calls == [job]
     assert pj.get_job(job)['status'] == 'done'
@@ -94,12 +96,12 @@ def test_real_runner_holds_guard_inside_queue_and_releases(job, monkeypatch, out
     def run(key, *a, **kw):
         assert acquired.is_set()
         assert gate.locked()
-        assert kw['activate'] is False and kw['hand_off'] is True
+        assert pj._jobs[key]['activate'] is False and pj._jobs[key]['hand_off'] is True
         if outcome == 'fatal': pj._fatal(key, 'synthetic failure')
         elif outcome == 'cancelled': pj._finish(key, cancelled=True)
         elif outcome == 'exception': raise RuntimeError('synthetic exception')
         else: pj._finish(key)
-    monkeypatch.setattr(pj, '_run_rpa', run)
+    monkeypatch.setattr(pj, '_run_api', run)
     def worker():
         try: run_job(job)
         except RuntimeError as e: errors.append(str(e))
@@ -120,7 +122,7 @@ def test_cancelled_queued_job_never_acquires_guard(job, monkeypatch):
     setter = Mock()
     runner = Mock()
     monkeypatch.setattr(ka, '_set', setter)
-    monkeypatch.setattr(pj, '_run_rpa', runner)
+    monkeypatch.setattr(pj, '_run_api', runner)
     pj.cancel_job(job)
     run_job(job)
     assert pj.get_job(job)['status'] == 'cancelled'

@@ -36,11 +36,11 @@ export const logRemove = (env, at, actor, user, account) => env.DB.prepare(
   + "WHERE user_email = ? AND account_name = ? AND removed_at IS NULL LIMIT 1").bind(at, actor, user, account);
 
 // self_add: то же условие, что у вставки в selfAddStatements (ни у кого другого не активен, у себя не активен).
-export const logSelfAdd = (env, at, user, account) => logIf(env,
+// `free` — это условие вставки со своими значениями ({ sql, values }), чтобы журнал и запись не расходились.
+export const logSelfAdd = (env, at, user, account, free) => logIf(env,
   { at, actor: user, action: "self_add", user, account },
-  "NOT EXISTS (SELECT 1 FROM account_assignments WHERE account_name = ? COLLATE NOCASE AND user_email <> ? "
-  + "AND removed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM account_assignments WHERE user_email = ? "
-  + "AND account_name = ? AND removed_at IS NULL)", [account, user, user, account]);
+  `${free.sql} AND NOT EXISTS (SELECT 1 FROM account_assignments WHERE user_email = ? `
+  + "AND account_name = ? AND removed_at IS NULL)", [...free.values, user, account]);
 
 // transfer: только если аккаунт ещё активен у from (то же условие, что у обеих команд передачи).
 export const logTransfer = (env, at, actor, from, to, account) => env.DB.prepare(

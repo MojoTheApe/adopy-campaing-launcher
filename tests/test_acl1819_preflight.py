@@ -314,7 +314,9 @@ def _multi(*sets: dict, **over) -> dict:
 CLIENT_CASES.update({
     "adset_names_ok": (_with(), "adset_names_unique", "ok", []),
     "adset_names_two_ok": (_multi(_set("A"), _set("B")), "adset_names_unique", "ok", []),
-    "adset_names_dup": (_multi(_set("A"), _set(" a ")), "adset_names_unique", "error", []),
+    "adset_names_dup": (_multi(_set("A"), _set(" a ")), "adset_names_unique", "warning", []),
+    "adset_names_dup_three": (_multi(_set("A"), _set("a"), _set("A 2"), _set("A")), "adset_names_unique", "warning", []),
+    "adset_names_empty_twice": (_multi(_set(""), _set(""), campaign_name="Camp"), "adset_names_unique", "warning", []),
     "adset_has_ads_ok": (_with(), "adset_has_ads", "ok", []),
     "adset_empty": (_multi(_set("A"), _set("B", ads=[])), "adset_has_ads", "error", []),
     "second_set_age_bad": (_multi(_set("A"), _set("B", age_min=17, age_max=17)), "age_range", "error", []),
@@ -995,3 +997,14 @@ def test_resolve_page_sets_the_account_default_source():
     facts = cr.AccountFacts(act=ACT, currency="USD", pages=["111", "222"], pixels=[])
     cr.resolve_page(plan, facts)
     assert (plan.page_id, plan.page_source) == ("111", "account default")
+
+
+def test_adset_name_verdict_names_the_new_name_and_the_server_agrees():
+    """ACL-3049: page note = server note (tense aside); empty names count as the campaign name."""
+    v = {x["rule"]: x for x in pf.evaluate_client(
+        _multi(_set("A"), _set(" a "), _set("A 2"), _set(""), _set(""), campaign_name="Camp"))}["adset_names_unique"]
+    assert v["status"] == "warning" and v["sets"] == [2, 5]
+    assert "Ad set 2 will be named 'a 3' because Ad set 1 has the same name" in v["detail"]
+    assert "Ad set 5 will be named 'Camp 2' because Ad set 4 has the same name" in v["detail"]
+    assert pf.unique_adset_names(["A", " a ", "A 2", "", ""]) == [("A", 0), ("a 3", 1), ("A 2", 0), ("", 0), (" 2".strip(), 4)]
+    assert pf.RULE_BY_ID["adset_names_unique"]["severity"] == pf.WARNING

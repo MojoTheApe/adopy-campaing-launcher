@@ -33,8 +33,19 @@ def post(path, body, role="buyer"):
 
 
 @pytest.fixture
-def web(monkeypatch):
+def web(monkeypatch, tmp_path):
+    from config import paths
+    from src.web import operational_auth as auth
+
     monkeypatch.setenv(USER_ENV, BUYER)
+    amap = tmp_path / "map.csv"
+    amap.write_text("account_name,ad_account_id,profile_id,folder_id,multilogin_instance\n"
+                    f"Acc,act_101,{PID},folder-1,A\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "get_ad_account_map_path", lambda: str(amap))
+    monkeypatch.setattr(auth, "scope", lambda: {"actor": {"email": BUYER, "role": "buyer"}, "accounts": [{
+        "account_name": "Acc", "user_email": BUYER, "canonical_id": "101", "ad_account_id": "act_101",
+        "profile_id": PID, "folder_id": "folder-1", "multilogin_instance": "A", "assignment_ref": "1" * 64,
+        "ready": True}], "users": []})
     monkeypatch.setattr(pj, "account_profile_key", lambda account: PID if account == "Acc" else "")
     calls = []
 
@@ -88,7 +99,7 @@ def test_state_of_accounts_held_and_on_server(web):
 
 def test_return_through_the_route(web):
     put_hold()
-    assert post("/api/buyer-holds/return", {"account": "Unknown"}).status_code == 404
+    assert post("/api/buyer-holds/return", {"account": "Unknown"}).status_code == 403
     res = post("/api/buyer-holds/return", {"account": "Acc"})
     assert res.status_code == 200 and res.json()["held"] is False and bh.get(PID) is None
 
@@ -102,8 +113,7 @@ def test_admin_routes_refuse_non_admin_and_are_in_the_admin_list(web):
     put_hold(email="other@example.com")
     assert client().get("/api/buyer-holds/all", headers={"x-acl-web-role": "buyer"}).status_code == 403
     assert post("/api/buyer-holds/return-any", {"profile_key": PID}).status_code == 403 and bh.get(PID)
-    assert web_child.web_refusal("/api/buyer-holds/all", "GET", "buyer") is None      # the route checks it
-    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "buyer")[0] == 403
+    assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "buyer") == (403, web_child.ADMIN_ONLY_MESSAGE)
     assert web_child.web_refusal("/api/buyer-holds/return-any", "POST", "admin") is None
     listed = client().get("/api/buyer-holds/all", headers={"x-acl-web-role": "admin"}).json()["holds"]
     assert [h["profile_key"] for h in listed] == [PID] and listed[0]["by"] == "other"
@@ -112,9 +122,11 @@ def test_admin_routes_refuse_non_admin_and_are_in_the_admin_list(web):
     assert bh.get(PID) is None
 
 
-def test_buyer_routes_are_not_admin_only():
+def test_holds_of_an_account_outside_the_scope_are_refused(web):
     for path in ("/api/buyer-holds/take", "/api/buyer-holds/return"):
-        assert web_child.web_refusal(path, "POST", "buyer") is None
+        assert post(path, {"account": "Foreign"}).status_code == 403
+        assert post(path, {}).status_code == 403
+    assert web == []
 
 
 # ── the page ──
@@ -167,12 +179,14 @@ def test_partial_texts():
 STATE = {"server": {"account": "Acc", "known": True, "held": False}}
 TAKEN = {"ok": True, "held": True,
          "hold": {"held": True, "account": "Acc", "by": "buyer", "until": "17:00", "problem": {
-             "problem_reason": "Meta asked to confirm", "done": 1, "total": 3}},
+             "problem_reason": "Meta asked to confirm", "created": 1, "total": 3, "attempted": 1, "pending": 2}},
          "profile": {"account": "Acc", "profile_id": PID, "folder_id": "folder-1", "workspace": "A"}}
 
 
 @pytest.fixture
 def page(monkeypatch):
+    import os
+
     sync_api = pytest.importorskip("playwright.sync_api")
     script = render(monkeypatch, BUYER)
     answers = {"take": (200, TAKEN), "return": (200, {"ok": True, "held": False})}
@@ -193,7 +207,7 @@ def page(monkeypatch):
 
     with sync_api.sync_playwright() as p:
         try:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(executable_path=os.environ.get("ACL_BROWSER_EXECUTABLE") or None)
         except Exception as exc:  # pragma: no cover
             pytest.skip(f"Chromium is not available: {exc}")
         context = browser.new_context()
@@ -219,6 +233,30 @@ def test_slot_shows_on_server_then_take_shows_the_panel(page):
     assert ("POST", "/take", json.dumps({"account": "Acc", "job_id": "job-1"}).replace(" ", "")) in [
         (m, u, (d or "").replace(" ", "")) for m, u, d in seen]
     assert pg.inner_text("[data-bh-act=return]") == "Return to server"
+
+
+def test_mixed_verified_campaign_outcomes_are_separate_in_handoff(page):
+    pg, answers, _ = page
+    mixed = json.loads(json.dumps(TAKEN))
+    mixed["hold"]["problem"] = {"created": 1, "reused": 1, "failed": 1, "partial": 1, "pending": 1,
+                                  "attempted": 4, "total": 5}
+    answers["take"] = (200, mixed)
+    pg.click("[data-bh-act=take]")
+    pg.wait_for_selector(".acl-bh-panel")
+    panel = pg.inner_text(".acl-bh-panel")
+    assert "Created 1 of 5, reused 1, failed 1, partial 1, pending 1" in panel
+
+
+def test_legacy_hold_does_not_label_an_unverified_processed_count_as_created(page):
+    pg, answers, _ = page
+    older = json.loads(json.dumps(TAKEN))
+    older["hold"]["problem"] = {"done": 1, "total": 3}
+    answers["take"] = (200, older)
+    pg.click("[data-bh-act=take]")
+    pg.wait_for_selector(".acl-bh-panel")
+    panel = pg.inner_text(".acl-bh-panel")
+    assert "Verified created count unavailable. Total 3, processed 1" in panel
+    assert "Created 1 of 3" not in panel
 
 
 def test_take_refusal_shows_the_plain_text_and_allows_retry(page):

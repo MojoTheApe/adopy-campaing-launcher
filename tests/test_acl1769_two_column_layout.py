@@ -76,8 +76,8 @@ def test_publish_all_check_plan_and_the_mode_texts_are_kept_verbatim():
     page = _page()
     run = page[page.index("window.cbPublishAll = function"):]
     run = run[: run.index("\nfunction cbPlanFormData")]
-    assert "Draft — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook" in page
-    assert "Draft — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook" in (
+    assert "Graph API required — RPA campaign creation is retired" in page
+    assert "Graph API required — RPA campaign creation is retired" in (
         page[page.index("function cbPublishMode"):]
     ), "текст режима RPA пропал"
     assert "'Publish selected → ' + what" in page and "'Publish all → ' + what" in page

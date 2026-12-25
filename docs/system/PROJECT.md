@@ -1,11 +1,26 @@
 # Adopy Campaign Launcher — current system
 
+### Web Builder accounts (ACL-3498)
+
+The Builder offers the ready accounts of the person's own operational scope: a Buyer's own, a Team
+Lead's team, all for an Admin. The former cross-team list (ACL-3441, `WEB_BUILDER_ALL_ACCOUNTS`) is no
+longer read by the dashboard.
+Generate preserves the full assigned name locally and normalizes the provider payload.
+ACL-3433: Web Generate requires the current assignment, BI mapping and approved Limited QA requester.
+Keitaro manager selection, domain lookup and tracking links separately require an explicit route for the bound CM ID.
+
 ACL is a Windows desktop-installed application with a local web dashboard for
 campaign managers. It reads performance data, prepares campaigns and drives
 Multilogin's browser through controlled automation. It is not the shared Task
 Tracker server, even though a legacy Tracker implementation remains in this repo.
 
 ## Components and current behavior
+
+Campaign creation from ACM Web and Desktop exclusively uses Graph API and creates
+PAUSED campaigns with verified readback (owner decision 2026-12-19, ACL-3398).
+Explicit legacy RPA configuration refuses campaign creation. Graph failure or
+uncertainty never dispatches to RPA. The RPA implementation remains for potential
+authorized non-creation and account verification work.
 
 - `campaign_bridge/meta_rules.py` carries the sourced ACL-2125 URL, Instant Form
   CTA and conditional placement checks through the existing API pre-upload
@@ -648,7 +663,23 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
   robot's pair can be decided by size even when the builder label was still name-only. The API
   publish path still re-checks every pair with `creator.pair_problems`.
 
-### Read-only buyer feed
+### Web Home account map
+
+The account map shows current Hub assignments by country, including assignments
+without a country. Buyers see their own rows. Leads can expand their teams and
+buyers. Administrators also see admin accounts and people without a team.
+Search and current status filters narrow the same rows in Expanded and Compact.
+Country, team and buyer summaries include only matching accounts. Spending
+stays grouped by currency. Daily snapshots cover the selected dates for ranges
+of up to 31 days. Missing metrics or an empty workbook do not block Open.
+
+Open, Prepare Builder and device transfers require the current assignment.
+[Status details](OPERATIONAL_STATUS.md) distinguish the last successful Hub
+check from an account observation. Manage campaigns opens the existing country
+workspace when one is available. Since ACL-3498 Web Home shows the ordinary Desktop
+blocks to every role; the Hub list of team accounts follows them for Team Leads and Admins.
+
+### Read-only buyer feed on Desktop
 
 The dashboard header shows the work account verified by the web gateway and ACL Hub.
 On an installed dashboard, the current Google account must match the stored Hub user
@@ -665,3 +696,46 @@ appears in the roster with a mapping message. A mapped buyer can have BI rows wi
 no operational accounts assigned in Hub. The feed exposes aliases, countries and
 period totals, with spend grouped by currency. The dashboard still needs its BI
 connection to query these totals.
+
+
+### Web account onboarding
+
+The shared Builder picker offers **+ Add account** for all three roles. Existing
+assignments are reused without transfer. With Builder onboarding enabled, a
+fresh dynamic grant supplies the approved owner, country and Meta ID. Preview
+shows the owner. Confirmation verifies the binding again, registers it in Hub
+and uses the fresh Builder reference. Reporting and user roles stay unchanged.
+
+
+Accounts in Web mode uses a [scoped Hub inventory](../../deploy/acl-web/approved-onboarding.md).
+Since ACL-3498 a person also adds a free account by name on Home, without an approved row; see
+[Adding an account](../../deploy/acl-web/operational-scope.md#adding-an-account).
+A buyer searches approved rows for their own identity. A lead or admin can
+select an authorized buyer. Search previews the binding. Confirmation rechecks
+scope and records the assignment before fresh readback. A missing grant must
+be reviewed by a lead or admin. No browser profile is launched by this flow.
+For an approved dynamic row, an admin can resolve the exact Multilogin key
+for a buyer. ACM Web searches all connected slots, verifies the folder and
+repeats the lookup at confirmation. Hub checks the signed result.
+Desktop keeps its existing connection panel.
+
+### Web Campaign Builder Generate
+
+The gateway's approved shared environment must explicitly select the PROD LP
+duplication integration and contain its server token and Keitaro API settings.
+Keep these settings in deployment configuration. Place the approved
+`limited_qa_prod_requesters.json` and the verified `web_bi_mapping.json` next to
+the shared environment file. The manager's explicit BI code, email, display
+label and requester ID must correspond. Named users can generate, track and
+create tracking links only for current self-assigned accounts. Reassigning
+an account invalidates access to its previous Generate records. The desktop
+configuration continues to work as before.
+
+### Web Builder landing authorization (ACL-3434)
+
+An explicit Workspace buyer selection resolves through the shared BI mapping.
+Only a current Hub Admin may delegate to another active buyer. The Hub account
+binding must match the prepared local account. Limited QA and Keitaro resolve
+the buyer's manager while request bindings retain the Admin, owner and Hub
+assignment revision. Re-prepare a changed account before using Builder.
+An empty selection retains the signed-in user's own scope.

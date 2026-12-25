@@ -30,6 +30,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
 
+from config import paths
+
 # ACL-3162: one loader for BI and Keitaro (pandas-free); callers use the module attribute.
 from src.analysis_agent.cm_map import load_cm_map  # noqa: F401
 
@@ -208,6 +210,15 @@ def assign_cm(df: pd.DataFrame, cm_map: Dict[str, str], *, keep_unmapped: bool =
     df = df.copy()
     codes = df.pop("CM_ID").fillna(UNKNOWN).astype(str).str.strip()
     names = codes.map(cm_map)
+
+    if paths.is_web_child():
+        # The archive spans teams and dates. An alias cannot establish ownership,
+        # and a global exclusion count cannot describe a Web report selection.
+        mapped = names.notna() & codes.ne("") & codes.str.casefold().ne(UNKNOWN.casefold())
+        result = df.loc[mapped].copy()
+        result["CM"] = names.loc[mapped]
+        result.attrs.pop("unmapped_cm_rows", None)
+        return result
 
     known = pd.DataFrame({"alias": df["Account Alias"], "cm": names}).dropna()
     if not known.empty:

@@ -90,6 +90,8 @@
     openBtn.disabled = false;
     openBtn.title = "Create landing pages on this account's domain from the source landings";
     var account = root.getAttribute('data-landings-account') || '';
+    var revision = root.getAttribute('data-workspace-revision') || '';
+    if (!/^[a-f0-9]{64}$/.test(revision)) revision = '';
     var country = root.getAttribute('data-landings-country') || '';
     // ACL-3225: requests are per account + country; the server gives each row its country_key.
     var countryKey = root.getAttribute('data-landings-country-key') || '';
@@ -116,7 +118,7 @@
     function loadManagers() {
       if (managersLoaded) return managersLoaded;
       // The same CM list the LP duplication page shows; the logged-in buyer is preselected.
-      managersLoaded = fetch('/api/buyers').then(readJson).then(function (x) {
+      managersLoaded = fetch(root.hasAttribute('data-lqa-web') ? '/api/limited-qa/managers?account=' + encodeURIComponent(account) + '&revision=' + encodeURIComponent(revision) : '/api/buyers').then(readJson).then(function (x) {
         var names = x[1].buyers || [];
         if (!x[0] || !names.length) throw new Error(x[1].error || 'No Campaign Managers found in the stats.');
         names.forEach(function (n) { var o = el('option', null, n); o.value = n; manager.appendChild(o); });
@@ -403,7 +405,7 @@
       domain.value = domain.value || root.getAttribute('data-landings-domain') || '';
       paintTargetNote();
       // Источники — лендинги, уже выбранные на аккаунте; руками можно дописать любые.
-      var body = new FormData(); body.append('account_label', account); body.append('op', 'get');
+      var body = new FormData(); body.append('account_label', account); if (revision) body.append('workspace_revision', revision); body.append('op', 'get');
       fetch('/api/account-landings', {method: 'POST', body: body}).then(function (r) { return r.json(); }).then(function (d) {
         if (urls.value.trim()) return;
         urls.value = ((d && d.landings) || []).map(function (l) { return l.url; }).filter(Boolean).join('\n');
@@ -421,7 +423,7 @@
       sending = true; go.disabled = true; say('Sending…');
       var typedDomain = domain.value;  // review N3: what was sent is what gets saved, not text typed meanwhile
       fetch('/api/limited-qa/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
-        source_urls: list, target_domain: typedDomain, country: country, facebook_account: account, requester_id: manager.value})})
+        workspace_revision: revision || undefined, source_urls: list, target_domain: typedDomain, country: country, facebook_account: account, requester_id: manager.value})})
         .then(readJson)
         .then(function (x) {
           if (x[0]) {
@@ -430,7 +432,7 @@
             // The row only takes the domain once the save answered ok, so a failed save is tried again next time.
             if (sentDomain !== (root.getAttribute('data-landings-domain') || '').toLowerCase() ||
                 root.getAttribute('data-landings-domain-source') === 'history') {
-              var save = new FormData(); save.append('account_label', account); save.append('domain', typedDomain);
+              var save = new FormData(); save.append('account_label', account); if (revision) save.append('workspace_revision', revision); save.append('domain', typedDomain);
               fetch('/api/account-domain', {method: 'POST', body: save}).then(function (r) { return r.json(); }).then(function (d) {
                 if (!(d && d.ok)) throw new Error((d && (d.error || d.message)) || 'not saved');
                 root.setAttribute('data-landings-domain', String(d.domain || sentDomain).toLowerCase());  // review N1: the canonical root

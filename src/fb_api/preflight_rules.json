@@ -692,10 +692,10 @@
         "level": "adset",
         "sel": ".cb-adset-name"
       },
-      "hint": "give every ad set of the campaign its own name",
+      "hint": "ad sets with the same name get '2', '3'... added to the later names",
       "id": "adset_names_unique",
       "label": "Ad set names are unique",
-      "severity": "error",
+      "severity": "warning",
       "side": "client",
       "topic": "names",
       "unit": "campaign"

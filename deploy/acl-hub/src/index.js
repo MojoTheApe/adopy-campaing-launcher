@@ -27,12 +27,22 @@ import { digestPreview, runScheduled } from "./alerts.js";
 import { handleLibraryAccess, handleMyAccounts, handleMySettings, handleMySettingsWrite, handleSeed, handleSession, handleUserApi } from "./users.js";
 import { handleRefresh } from "./legacy.js";
 import { handleMySnapshots, pruneSnapshots } from "./snapshots.js";
+import { handleOperationalState, handleOperationalEvent, handleOperationalAudit, pruneOperationalState } from "./operational_state.js";
 import { handleSelfAdd } from "./self_assign.js";
 import { handleBiPush } from "./bi.js";
 import { handleAdminWatch, handleCompanyBuyers, handleMyWatch } from "./watch.js";
 import { handleTransfer } from "./transfer.js";
+import { handleJCloud } from "./jcloud.js";
 import { handleTeamAccounts, handleTeamCampaigns, handleTeamOverview } from "./team.js";
 import { handleAssignmentLog } from "./assignment_log.js";
+import { handleExplicitTeams } from "./team_memberships.js";
+import { handleInventory } from "./inventory.js";
+import { onboarding } from "./web_onboarding.js";
+import { handleBuilderScope, handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
+import { handleOperationalFeed } from "./operational_feed.js";
+import { handleBinding } from "./binding.js";
+import { deviceExchange } from "./profile_devices.js";
+import { handleProfileOwnership } from "./profile_ownership.js";
 
 const html = (body, status = 200, headers = {}) => new Response(body, { status,
   headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY",
@@ -69,14 +79,28 @@ export default {
       const sent = await digestPreview(env);
       return json({ ok: sent > 0, sent }, sent > 0 ? 200 : 502);   // Telegram не принял ни в один чат — не «ok»
     }
+    if (method === "POST" && url.pathname === "/v1/jcloud/search") return handleJCloud(request, env);
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
+    if (method === "POST" && url.pathname === "/v1/web-onboarding") return onboarding(request, env);
+    if (method === "GET" && url.pathname === "/v1/builder-scope") return handleBuilderScope(request, env);
+    if (method === "GET" && url.pathname === "/v1/operational-scope") return handleOperationalScope(request, env);
+    if (method === "GET" && url.pathname === "/v1/operational-feed") return handleOperationalFeed(request, env, url);
+    if (method === "POST" && url.pathname === "/v1/operational-assignment") return handleOperationalAssignment(request, env);
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/add") return handleSelfAdd(request, env);
+    if (method === "POST" && url.pathname === "/v1/my-accounts/binding") return handleBinding(request, env);
     if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
     if (method === "POST" && url.pathname === "/v1/my-snapshots") return handleMySnapshots(request, env);
+    if (method === "GET" && url.pathname === "/v1/operational-state") return handleOperationalState(request, env);
+    if (method === "POST" && url.pathname === "/v1/operational-state/events") return handleOperationalEvent(request, env);
+    if (method === "GET" && url.pathname === "/v1/operational-state/audit") return handleOperationalAudit(request, env);
+    if (method === "POST" && url.pathname === "/v1/profile-device") return deviceExchange(request, env);
+    if (method === "POST" && url.pathname === "/v1/profile-ownership") return handleProfileOwnership(request, env);
+    if ((method === "GET" && ["/v1/teams", "/api/teams/migration-preview"].includes(url.pathname))
+        || (method === "POST" && url.pathname === "/api/teams/memberships")) return handleExplicitTeams(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/overview") return handleTeamOverview(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/accounts") return handleTeamAccounts(request, env, url);
     if (method === "GET" && url.pathname === "/v1/team/campaigns") return handleTeamCampaigns(request, env, url);
@@ -84,6 +108,7 @@ export default {
     if (method === "GET" && url.pathname === "/v1/company-buyers") return handleCompanyBuyers(request, env);
     if ((method === "GET" || method === "POST") && url.pathname === "/api/watch") return handleAdminWatch(request, env, url);
     if (method === "POST" && url.pathname === "/api/assignments/transfer") return handleTransfer(request, env);
+    if (method === "POST" && ["/api/inventory/reconcile", "/api/inventory/import"].includes(url.pathname)) return handleInventory(request, env, url.pathname.endsWith("/import"));
     if (method === "GET" && url.pathname === "/api/assignment-log") return handleAssignmentLog(request, env, url);
     if (url.pathname.startsWith("/api/")) {
       const res = await handleUserApi(request, env, url);
@@ -99,6 +124,7 @@ export default {
   async scheduled(event, env, ctx) {
     const now = event.scheduledTime || Date.now();
     try { await pruneSnapshots(env, now); } catch (err) { console.error(`snapshots prune: ${err?.message || err}`); }
+    try { await pruneOperationalState(env, now); } catch (_) { console.error("operational state prune failed"); }
     await runScheduled(env, event.cron, now);
   },
 };

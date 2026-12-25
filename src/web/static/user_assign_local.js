@@ -40,6 +40,8 @@
       }
       else if (r.state === 'taken') extra = esc(r.error || 'Already at another buyer');
       else if (r.error) extra = esc(r.error);
+      // ACL-3498: in Web a colleague may have the same account. It was added; this is only a note.
+      if (r.shared_with) extra += (extra ? ' · ' : '') + esc('Added. ' + r.shared_with + ' works with it too.');
       var label = r.state === 'add' ? (r.added ? 'Added to ' : 'Will be added to ') + (r.country || '')
         : r.state === 'not_found' ? 'Not found:' : (STATES[r.state] || r.state);
       var ready = (r.state === 'add' && r.added) || r.state === 'found';
@@ -119,12 +121,16 @@
     }
     return '/account-map' + (q.length ? '?' + q.join('&') : '');
   }
-  async function refreshMap() {
-    var slot = $('amap-slot'); if (!slot) return;
+  /* `skip` (ACL-3514): спрашивается перед самой заменой, вдруг человек начал вводить. Тогда же не ставится карта без
+     отметки аккаунтов: Hub не ответил, и она пустая. Ответ: отметка новой карты, если она заменена. */
+  async function refreshMap(skip) {
+    var slot = $('amap-slot'); if (!slot) return false;
     try {
       var r = await fetch(mapUrl(), { credentials: 'same-origin' });
-      if (!r.ok) return;
+      if (!r.ok) return false;
       var html = await r.text();
+      var drawn = r.headers && r.headers.get('X-Accounts-Revision');
+      if (typeof skip === 'function' && (!drawn || skip())) return false;
       var root = $('ual-root');
       var keep = root ? { open: root.open, text: ($('ual-text') || {}).value || '', res: ($('ual-results') || {}).innerHTML || '',
                           msg: ($('ual-msg') || {}).textContent || '' } : null;
@@ -133,9 +139,13 @@
         $('ual-root').open = keep.open; $('ual-text').value = keep.text;
         $('ual-results').innerHTML = keep.res; $('ual-msg').textContent = keep.msg;
       }
+      var avail = slot.querySelector('.amap-available');
+      if (avail && typeof window.amapAvailApplyInactive === 'function') window.amapAvailApplyInactive(avail);
       if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
       if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
+      return drawn || true;
     } catch (e) { /* карта обновится при следующем открытии страницы */ }
+    return false;
   }
   window.aclRefreshHomeMap = refreshMap;
 

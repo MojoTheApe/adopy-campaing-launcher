@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from src.web import buyer_holds, web_child
+from src.web import buyer_holds, operational_auth, web_child
 
 router = APIRouter()
 
@@ -42,8 +42,11 @@ async def _body(request: Request) -> dict[str, Any]:
 
 def account_state(account: str) -> dict[str, Any]:
     """One account: held (by whom, until when, what was left) or on the server."""
-    from src.web import publish_jobs
+    from src.web import profile_ownership, publish_jobs
 
+    if profile_ownership.enabled():
+        # Legacy holds do not prove a managed launch or safe expiry.
+        return {"account": account, "known": False, "coordinated": True}
     key = publish_jobs.account_profile_key(account)
     if not key:
         return {"account": account, "known": False, "held": False}
@@ -55,6 +58,18 @@ def account_state(account: str) -> dict[str, Any]:
     return out
 
 
+def _transfers() -> dict[str, dict[str, Any]]:
+    """With central coordination: the current note and buttons of each account. Nothing to press when it is unread."""
+    from src.web import feed_handoff, profile_ownership
+
+    if not profile_ownership.enabled():
+        return {}
+    try:
+        return feed_handoff.slots()
+    except operational_auth.Denied:
+        return {}
+
+
 @router.get("/api/buyer-holds")
 async def holds_state(request: Request) -> JSONResponse:
     refused = _not_web()
@@ -62,7 +77,13 @@ async def holds_state(request: Request) -> JSONResponse:
         return refused
     raw = request.query_params.get("accounts") or request.query_params.get("account") or ""
     names = [a.strip() for a in raw.split(",") if a.strip()][:MAX_ACCOUNTS]
-    states = await asyncio.to_thread(lambda: {a: account_state(a) for a in names})
+    allowed = await asyncio.to_thread(operational_auth.allowed_labels) or set()
+    transfers = await asyncio.to_thread(_transfers)
+    # An account outside the scope answers exactly like an unknown one.
+    states = await asyncio.to_thread(lambda: {
+        a: account_state(a) | transfers.get(operational_auth.account_key(a), {})
+        if operational_auth.account_key(a) in allowed
+        else {"account": a, "known": False, "held": False} for a in names})
     return JSONResponse({"accounts": states})
 
 
@@ -74,8 +95,10 @@ async def take(request: Request) -> JSONResponse:
     from src.web import publish_jobs
 
     body = await _body(request)
-    status, out = await asyncio.to_thread(
-        publish_jobs.take_over, str(body.get("account") or ""), email=web_child.web_user(), role=_role(request),
+    account = str(body.get("account") or "").strip()
+    grant = await operational_auth.require_account(account)
+    status, out = await operational_auth.execute(
+        grant, publish_jobs.take_over, account, email=web_child.web_user(), role=_role(request),
         job_id=str(body.get("job_id") or ""))
     return JSONResponse(out, status_code=status)
 
@@ -87,8 +110,12 @@ async def give_back(request: Request) -> JSONResponse:
         return refused
     from src.web import publish_jobs
 
-    account = str((await _body(request)).get("account") or "")
+    account = str((await _body(request)).get("account") or "").strip()
     key = await asyncio.to_thread(publish_jobs.account_profile_key, account)
+    hold = await asyncio.to_thread(buyer_holds.get, key) if key else None
+    if hold is None or hold.by_email != web_child.web_user():
+        # The person who took the profile can always give it back, also after the account went to somebody else.
+        await operational_auth.require_account(account)
     if not key:
         return JSONResponse({"ok": False, "code": "unknown", "error": UNKNOWN_ACCOUNT}, status_code=404)
     status, out = await asyncio.to_thread(publish_jobs.return_hold, key, email=web_child.web_user(),

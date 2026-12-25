@@ -30,15 +30,17 @@ from pathlib import Path
 from typing import Any, Dict
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from src.web import account_notes as _account_notes
+from src.web import operational_auth as _opauth
 from src.web import builder_drafts as _builder_drafts
 from src.web import landing_check as _landing_check
 from src.web import buyer_holds as _buyer_holds
 from src.web import limited_qa as _limited_qa
+from src.web import limited_qa_scope as _lqa_scope
 from src.keitaro import client as _keitaro
 from src.web import keitaro_links as _keitaro_links
 
@@ -50,10 +52,7 @@ if str(_PROJ_ROOT) not in sys.path:
 from src.analysis_agent.morning_drilldown import get_underlying_rows
 from src.analysis_agent.morning_report import _my_cm_totals
 from src.campaign_bridge.assembly import assemble_account_upload, assemble_from_form_slots
-from src.campaign_bridge.dashboard_publisher import preview_jobs
-from src.fb_ads_rpa.config import use_rpa_publish
 from src.fb_ads_rpa.preview import preview_campaign_drafts
-from src.fb_ads_rpa.rpa_publisher import RpaPublisher
 from src.fb_api.connection import user_started_action
 from src.web.publish_jobs import (DuplicateJobError, get_job, job_review_refused, known_request_job, request_guard,
                                  start_job, cancel_job)
@@ -107,6 +106,7 @@ from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alia
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
     CreativeNotFoundError,
+    CreativeUnavailableError,
     AmbiguousCreativeError,
 )
 
@@ -338,6 +338,11 @@ def _build_goals_view(report: dict, seed_countries: list[str] | None = None) -> 
     data still appears, at zero, instead of vanishing on the day it matters most.
     """
     from src.web import goals as goals_store
+
+    if _web_child.is_web_child():
+        # Never cache a manager's private KPIs in a reusable report. The
+        # scoped panel fetches its own fresh goals independently of view filters.
+        return {"cm": "", "rows": [], "target": 0, "deposits": 0, "pct": None, "team_lead": False}
 
     cm = (report.get("my_cm") or os.environ.get("MY_CM_NAME") or "").strip()
     actual: dict[str, dict] = {}
@@ -578,8 +583,12 @@ def _build_account_map_view(
     """
     from src.web import account_links
 
+    allowed = _opauth.visible_grants()
+    # ACL-3514: отметка состояния аккаунтов для вкладки — до чтения связей и по тому же ответу Hub, без ещё одного запроса.
+    accounts_revision = _builder_access.revision(allowed) if allowed is not None and not compare_only else ""
     try:
-        account_links.seed_from_account_map()
+        if allowed is None:
+            account_links.seed_from_account_map()
     except Exception:  # pragma: no cover - a missing map must not blank the page
         pass
 
@@ -642,6 +651,7 @@ def _build_account_map_view(
 
     map_path = get_ad_account_map_path()
     map_entries = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
+    map_entries = _opauth.scoped_projection(map_entries, allowed)
     # Per-buyer map: only the selected buyer's accounts are listed. The entries
     # stay whole (profiles, ids) for lookups; only the lists below are narrowed.
     from src.web import account_buyer as _ab
@@ -649,9 +659,10 @@ def _build_account_map_view(
     from src.web.buyer import get_selected_cm as _selected_cm
 
     _tags = _ab.tags()
-    _mine = lambda label: _ab.is_visible(label, tag_map=_tags)  # noqa: E731
+    _mine = lambda label: _ab.is_visible(label, tag_map=_tags) if allowed is None else _opauth.account_key(label) in allowed  # noqa: E731
     known = [k for k in map_entries if _mine(k)]
-    all_known = sorted({a for a in (set(known) | labels_in_report) if _mine(a)}, key=str.casefold)
+    candidates = set(known) | labels_in_report if allowed is None else {grant.account for grant in allowed.values()}
+    all_known = sorted({a for a in candidates if _mine(a)}, key=str.casefold)
 
     # Названия стран и имена аккаунтов берём из самой книги, а не только из
     # отчёта. Отчёт строится за сегодня: 8 сентября книга заканчивалась 7-м, в
@@ -1011,6 +1022,7 @@ def _build_account_map_view(
 
     return {
         "countries": countries,
+        "accounts_revision": accounts_revision,
         "source_info": bi_compare.provenance(frame=period if period is not None else df) if df is not None else report.get("source_info"),
         # ACL-1654: строка Totals под странами.
         "totals": _amap_totals(countries, live),
@@ -1311,7 +1323,11 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
 
     ref = _get_upload_ref_cached()
     map_path = get_ad_account_map_path()
+    allowed = _builder_access.picker()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
+    account_map = _opauth.scoped_projection(account_map, allowed)
+    if allowed is not None:
+        account_labels = [label for label in account_labels if _opauth.account_key(label) in allowed]
 
     result: dict[str, dict] = {}
     targets = _lqa_last_targets() if account_labels else {}
@@ -1343,7 +1359,14 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
         if "ad_account_id" in missing and excel_act_id:
             prefill["ad_account_id"] = excel_act_id
 
-        domain, domain_source = _account_domain_source(label, info, targets)
+        grant = allowed[_opauth.account_key(label)] if allowed is not None else None
+        revision = grant.assignment if grant and grant.owner != grant.actor else ""
+        if revision:
+            from src.web import account_landings
+            domain = account_landings.get_domain("web:" + revision)
+            domain_source = "saved" if domain else ""
+        else:
+            domain, domain_source = _account_domain_source(label, info, targets)
         # ACL-3225: the map row's own link per country ({country_key: url}); the template picks its block's one.
         links = dict(getattr(entry, "tracking_links", None) or {}) if entry else {}
         links_status = {key: classify_link(url) for key, url in links.items()}
@@ -1353,6 +1376,7 @@ def _build_account_preflight(account_labels: list[str]) -> dict[str, dict]:
         if link_status != "tracking" and "tracking" in links_status.values():
             link_status = "tracking"
         result[label] = {
+            "workspace_revision": revision,
             "link": link,
             "link_status": link_status,
             "account_link_status": account_link_status,  # the legacy link's own status (a block falls back to it)
@@ -1523,6 +1547,20 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
     from src.web import account_buyer as _ab
     from src.web.buyer import get_selected_cm
 
+    allowed = _opauth.picker_grants()
+    if allowed is not None:
+        home = _builder_access.Home(allowed)      # ACL-3514: один раз на отрисовку, не на каждую страну
+        for country in report.get("countries", []):
+            recs = country.get("open_recs")
+            if isinstance(recs, dict):
+                country["open_recs"] = {k: v for k, v in recs.items()
+                                        if _opauth.account_key(k) in allowed
+                                        and not home.off(k, country.get("country", ""))}
+            rows = country.get("account_rows")
+            if isinstance(rows, list):
+                country["account_rows"] = [r for r in rows if isinstance(r, dict) and _opauth.account_key(r.get("account_label") or r.get("account") or "") in allowed]
+        _builder_access.add_to_builder(report, _country_code, home)
+        return
     selected = (get_selected_cm() or "").strip()
     tag_map = _ab.tags()
     for country in report.get("countries", []):
@@ -1598,7 +1636,9 @@ def _add_linked_accounts_to_builder(report: dict) -> int:
     """
     from src.web import account_links
 
-    account_links.seed_from_account_map()
+    allowed = _opauth.picker_grants()
+    if allowed is None:
+        account_links.seed_from_account_map()
     from src.web import account_buyer as _ab
 
     _tags = _ab.tags()
@@ -1606,7 +1646,7 @@ def _add_linked_accounts_to_builder(report: dict) -> int:
     for stored in account_links.all_values("country"):
         by_key.setdefault(stored.casefold(), []).extend(
             a for a in account_links.accounts_for("country", stored)
-            if _ab.is_visible(a, tag_map=_tags)
+            if (_ab.is_visible(a, tag_map=_tags) if allowed is None else _opauth.account_key(a) in allowed)
         )
 
     # A newly linked country can have no statistics at all, including no report
@@ -1727,6 +1767,10 @@ templates.env.globals["compare_state"] = period_compare.state_for
 SHOW_COPY_FOR_GROUP = False
 templates.env.globals["SHOW_COPY_FOR_GROUP"] = SHOW_COPY_FOR_GROUP
 # ACL-3019: the sidebar shows LP duplication only while its config (DEV or PROD, ACL-3189) is complete.
+from src.web import builder_access as _builder_access
+templates.env.globals["shared_builder_enabled"] = _builder_access.enabled
+templates.env.globals["builder_country_codes"] = _COUNTRY_CODES
+templates.env.globals["limited_qa_web"] = lambda: _lqa_scope.web_child.is_web_child()
 templates.env.globals["limited_qa_enabled"] = lambda: _limited_qa.availability()["enabled"]
 # ACL-3177: the Keitaro link block follows Keitaro's own config, never LP duplication's.
 templates.env.globals["keitaro_enabled"] = lambda: _keitaro.is_configured()
@@ -1773,6 +1817,11 @@ _NCOLS_BY_SECTION = {
 }
 
 app = FastAPI(title="Adopy Campaign Manager")
+
+
+@app.exception_handler(_lqa_scope.ScopeDenied)
+async def _limited_qa_scope_error(request: Request, exc: _lqa_scope.ScopeDenied) -> JSONResponse:
+    return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 # Предел тела проверяется до чтения (ACL-1356, аудит S04). Прослойка
 # добавлена раньше local_dashboard_boundary, значит, стоит внутри неё:
 # отказ 413 тоже получает защитные заголовки.
@@ -1796,7 +1845,7 @@ def _limited_qa_public(record: dict, environment: Any = _LQA_ENV_UNREAD) -> dict
     """Browser-safe view: no webhook token, idempotency key, or replay payload.
 
     ``environment`` is the configured one (None: unreadable config), when the caller already read it."""
-    hidden = {"payload", "idempotency_key", "token"}
+    hidden = {"payload", "idempotency_key", "token", "web_binding"}
     try:
         if environment is _LQA_ENV_UNREAD:
             environment = _lqa_check_environment()
@@ -1837,7 +1886,8 @@ def _lqa_now() -> datetime:
 
 
 def _lqa_landing_on() -> bool:
-    return os.environ.get("ACL_LQA_LANDING_CHECK", "1").strip() != "0"
+    from src.web import web_child
+    return not web_child.is_web_child() and os.environ.get("ACL_LQA_LANDING_CHECK", "1").strip() != "0"
 
 
 def _lqa_landing_result(value: Any) -> dict | None:
@@ -2058,8 +2108,10 @@ async def _lqa_read_status(rid: str, key: tuple[int, str]) -> dict:
 
     try:
         try:
-            value = await loop.run_in_executor(
-                _LQA_UPSTREAM_POOL, lambda: _limited_qa_client().status(rid))
+            def read_scoped_status():
+                _lqa_scope.verify_request_id(rid)
+                return _limited_qa_client().status(rid)
+            value = await loop.run_in_executor(_LQA_UPSTREAM_POOL, read_scoped_status)
         except _limited_qa.LimitedQaUpstreamError as exc:
             cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "answer"
             _lqa_log.warning("Limited_QA status of %s could not be read from the automation (%s): %s",
@@ -2118,13 +2170,22 @@ async def limited_qa_page(request: Request) -> HTMLResponse:
     )
 
 
+@app.get("/api/limited-qa/managers")
+async def limited_qa_managers(account: str = "", revision: str = "") -> JSONResponse:
+    grant = await _in_lqa_pool(_lqa_scope.manager_scope, account, revision)
+    if grant is None:
+        return JSONResponse({"error": "This manager list is for named Web sessions."}, status_code=403)
+    label = grant[0]
+    return JSONResponse({"buyers": [label], "selected": label, "default": label})
+
+
 @app.get("/api/limited-qa/requests")
 async def limited_qa_requests() -> JSONResponse:
     state = _limited_qa.availability()
     if not state["enabled"]:
         return JSONResponse({"error": state["reason"]}, status_code=503)
     # ACL-3148: buyer_code/buyer_name for the "Show" filter, mapped in the pool (code_for reads a file)
-    rows = await _in_lqa_pool(lambda: _limited_qa.with_buyers(_limited_qa.list_requests()))
+    rows = await _in_lqa_pool(lambda: _limited_qa.with_buyers(_lqa_scope.list_visible(_limited_qa.list_requests())))
     return JSONResponse({"requests": [
         _limited_qa_public(_lqa_with_estimate(_lqa_other_env_view(row, state["environment"]), rows),
                            state["environment"])
@@ -2159,8 +2220,11 @@ async def _limited_qa_answer(record: dict) -> dict:
 
     It runs after the request was sent and saved: a failed history read only drops the estimate.
     """
+    await _in_lqa_pool(_lqa_scope.verify, record)
     try:
-        rows = await _in_lqa_pool(_limited_qa.list_requests)
+        rows = await _in_lqa_pool(lambda: _lqa_scope.list_visible(_limited_qa.list_requests()))
+    except HTTPException:
+        raise
     except Exception:  # noqa: BLE001 — logged; the sent request is still reported as sent
         _lqa_log.exception("Limited_QA history could not be read for the estimate of %s", record.get("request_id"))
         rows = []
@@ -2174,15 +2238,32 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         raw = await request.json()
         config = _limited_qa.load_config()  # fail closed before reading the stats
         config_token = _LQA_CONFIG.set(config)
+        grant = await _in_lqa_pool(_lqa_scope.authorize, str(raw.get("facebook_account") or "")) if isinstance(raw, dict) else None
         try:
-            known = await asyncio.to_thread(_limited_qa_known_cms)
+            if grant is not None:
+                _lqa_scope.check_revision(grant[2], raw.pop("workspace_revision", ""))
+                if str(raw.get("requester_id") or "") not in (grant[0], grant[1]):
+                    raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
+                raw = {**raw, "requester_id": grant[0]}
+                known = [grant[0]]
+            else:
+                known = await asyncio.to_thread(_limited_qa_known_cms)
+        except HTTPException:
+            raise
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "Campaign Managers are not loaded yet. Try again in a moment."}, status_code=503)
         label = _limited_qa.normalize_submission(raw, known_requesters=known, environment=config.environment)
+        provider_account = label["facebook_account"]
+        if grant is not None:
+            # Keep the exact authorized display name for polling, retries and ownership.
+            # Only the provider receives the normalized name without the Facebook prefix.
+            if raw["facebook_account"] != grant[2][1]:
+                raise _lqa_scope.ScopeDenied(403, "The account label must match its current assignment.")
+            label = {**label, "facebook_account": grant[2][1]}
         # ACL-3100: n8n gets the BI account name; the record keeps the dashboard label (busy
         # guard, the panel's own requests, Keitaro). ``payload`` is exactly what was sent, and
         # Retry resends it unchanged.
-        payload = {**label, "facebook_account": _limited_qa.n8n_account_name(label["facebook_account"])}
+        payload = {**label, "facebook_account": _limited_qa.n8n_account_name(provider_account)}
         if payload["facebook_account"] != label["facebook_account"]:
             _lqa_log.info("Limited_QA %s: n8n gets account %r", label["request_id"], payload["facebook_account"])
         now = datetime.now(timezone.utc).isoformat()
@@ -2198,6 +2279,8 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
             "updated_at": now,
             "completed_at": None,
         }
+        if grant is not None:
+            record["web_binding"] = grant[2]
         if config.environment != "dev":
             # ACL-3189: PROD rows are tagged (DEV rows stay as they were) and keep the CM name, because
             # the Keitaro manager is found by name when a PROD requester_id is not a known form (R6).
@@ -2206,6 +2289,7 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
         # ACL-3073: a repeated press continues the original request instead of sending a copy.
         original, duplicate = await _in_lqa_pool(_limited_qa.reserve_submission, record)
         if duplicate:
+            await _in_lqa_pool(_lqa_scope.verify, original)
             resend_error = None
             if original.get("status") == "unknown":
                 try:
@@ -2217,7 +2301,16 @@ async def limited_qa_submit(request: Request) -> JSONResponse:
                 body["resend_error"] = resend_error
             return JSONResponse(body)
         try:
-            upstream = await _in_pool(_LQA_SUBMIT_POOL, _limited_qa_client().submit, payload)
+            client = _limited_qa_client()
+            def submit_scoped():
+                _lqa_scope.verify(record)
+                return client.submit(payload)
+            upstream = await _in_pool(_LQA_SUBMIT_POOL, submit_scoped)
+        except HTTPException:
+            record["status"] = "failed"
+            record["error"] = "The account assignment is no longer authorized."
+            _limited_qa.save_request(record)
+            raise
         except _limited_qa.LimitedQaUpstreamError:
             raise
         except BaseException as exc:
@@ -2264,6 +2357,8 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
         local, rows = await _in_lqa_pool(_limited_qa.request_and_history, request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
+        await _in_lqa_pool(_lqa_scope.verify, local)
+        rows = await _in_lqa_pool(_lqa_scope.list_visible, rows)
         environment = _limited_qa.load_config().environment
         if _limited_qa.row_environment(local) != environment:
             # ACL-3189 (R3): the other environment does not know this ID; no upstream call.
@@ -2274,6 +2369,7 @@ async def limited_qa_status(request_id: str) -> JSONResponse:
             _lqa_landing_start_safely(local)
             return JSONResponse(_limited_qa_public(_lqa_with_estimate(local, rows), environment))
         upstream = await _lqa_status_upstream(local["request_id"])
+        await _in_lqa_pool(_lqa_scope.verify, local)
         record = _limited_qa.merge_status(local, upstream)
         record["sent_at"] = record.get("sent_at") or datetime.now(timezone.utc).isoformat()  # the automation knows it
         if _lqa_landing_on() and _landing_check.ready(record) and not record.get("ready_seen_at"):
@@ -2304,13 +2400,20 @@ def _keitaro_error(exc: Exception) -> JSONResponse:
 
 
 @app.get("/api/keitaro/domains")
-async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse:  # noqa: A002 — the query name
+async def keitaro_domains(requester_id: str = "", all: str = "", account: str = "", revision: str = "") -> JSONResponse:  # noqa: A002 — the query name
     """ACL-3045: active tracking domains of the manager's Keitaro group.
 
     ACL-3111 [Q8-A]: ``all=1`` lists every active non-admin domain, the manager's team first."""
     try:
         # ACL-3177 (R2): gated only by Keitaro's own config (NotConfigured -> 503 naming Keitaro)
-        if all == "1":
+        if (grant := await _in_pool(_KT_POOL, _lqa_scope.manager_scope, account, revision)) is not None:
+            if requester_id != grant[2]:
+                raise _lqa_scope.ScopeDenied(403, "Choose your approved Campaign Manager.")
+            _lqa_scope.require_tracking(grant[2])
+            domains = await _in_pool(_KT_POOL, _keitaro.list_tracking_domains, grant[2])
+            if await _in_pool(_KT_POOL, _lqa_scope.manager_scope, account, revision) != grant:
+                raise _lqa_scope.ScopeDenied(403, "The selected workspace changed.")
+        elif all == "1":
             domains = await _in_pool(_KT_POOL, functools.partial(_keitaro.list_tracking_domains, scope="all"),
                                      requester_id)
         else:
@@ -2321,12 +2424,18 @@ async def keitaro_domains(requester_id: str = "", all: str = "") -> JSONResponse
 
 
 @app.get("/api/keitaro/managers")
-def keitaro_managers(requester_id: str = "") -> JSONResponse:
+def keitaro_managers(requester_id: str = "", account: str = "", revision: str = "") -> JSONResponse:
     """ACL-3111: the Keitaro managers, Logged as and the record's requester as codes.
 
     Local only (R2): no Keitaro call, no key, no Limited_QA config."""
     from src.web.buyer import get_selected_cm
 
+    grant = _lqa_scope.manager_scope(account, revision)
+    if grant is not None:
+        label, _, code = grant
+        _lqa_scope.require_tracking(code)
+        return JSONResponse({"managers": [{**row, "name": label} for row in _keitaro.managers() if row["id"] == code],
+                             "logged_as": code, "requester": code})
     try:
         logged_as = get_selected_cm()
     except Exception as exc:  # noqa: BLE001 — the list still works; the browser falls back to the requester
@@ -2345,6 +2454,7 @@ async def limited_qa_landing_check(request_id: str) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     if local is None:
         return JSONResponse({"error": "Request not found."}, status_code=404)
+    await _in_lqa_pool(_lqa_scope.verify, local)
     if not _lqa_landing_on():
         return JSONResponse({"error": "The landing check is turned off on this machine."}, status_code=409)
     if not _landing_check.ready(local):
@@ -2385,6 +2495,9 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
         return JSONResponse({"error": "A JSON request is required."}, status_code=400)
     try:
         # ACL-3177 (R2): the stored record is enough; LP duplication need not be configured any more
+        from src.web import web_child
+        if web_child.is_web_child():
+            raise _lqa_scope.ScopeDenied(403, "Use the scoped Builder tracking link action.")
         record = await _in_pool(
             _KT_POOL, _limited_qa.create_tracking_link, request_id, data.get("brand"), data.get("domain_id"),
             data.get("requester_id"))
@@ -2395,7 +2508,15 @@ async def limited_qa_tracking_link(request_id: str, request: Request) -> JSONRes
 
 def _keitaro_link_and_record(data: dict) -> dict:
     """ACL-3177: one link core for typed URLs and a Generate record's landings."""
-    created = _keitaro_links.create_link(data)
+    revision = data.pop("workspace_revision", "")
+    binding = _lqa_scope.validate_link(data)
+    _lqa_scope.check_revision(binding, revision)
+    if binding is not None:
+        _lqa_scope.validate_domain(data, binding)
+        created = _keitaro_links.create_link(data, web_binding=binding)
+        _lqa_scope.validate_link(data, binding)
+    else:
+        created = _keitaro_links.create_link(data)
     if created.get("source") == "generated" and created.get("request_id"):
         try:
             _limited_qa.attach_link(created["request_id"], created)
@@ -2455,7 +2576,10 @@ async def _limited_qa_resend(local: dict) -> dict:
         client = _limited_qa_client()
     finally:
         _LQA_CONFIG.reset(config_token)
-    upstream = await _in_pool(_LQA_SUBMIT_POOL, client.submit, payload)
+    def resend_scoped():
+        _lqa_scope.verify(local)
+        return client.submit(payload)
+    upstream = await _in_pool(_LQA_SUBMIT_POOL, resend_scoped)
     record = _limited_qa.merge_status(local, upstream)
     record["payload"] = payload
     record["idempotency_key"] = payload["idempotency_key"]
@@ -2471,6 +2595,7 @@ async def limited_qa_retry(request_id: str) -> JSONResponse:
         local = _limited_qa.get_request(request_id)
         if local is None:
             return JSONResponse({"error": "Request not found."}, status_code=404)
+        await _in_lqa_pool(_lqa_scope.verify, local)
         _lqa_same_environment(local)
         if local.get("status") != "unknown":
             return JSONResponse({"error": "Only an unknown request can be retried."}, status_code=409)
@@ -2594,6 +2719,8 @@ async def local_dashboard_boundary(request: Request, call_next):
         and request.method.upper() in {"GET", "HEAD"}
         and response.status_code in (200, 206, 304)
     )
+    if request.url.path == "/api/operational-events" and response.status_code == 200:
+        keep = True
     return _secure_headers(response, keep_cache_control=keep)
 
 
@@ -2845,7 +2972,7 @@ async def _warm_on_startup() -> None:
     try:
         from src.web import campaign_commands, rules_runtime
 
-        if campaign_commands.api_enabled():
+        if not _web_child.is_web_child() and campaign_commands.api_enabled():
             rules_runtime.install()
     except Exception:  # noqa: BLE001 - Rules не должны мешать старту дешборда
         logging.getLogger(__name__).exception("Rules could not subscribe to triggers")
@@ -2865,12 +2992,13 @@ async def _warm_on_startup() -> None:
         logging.getLogger(__name__).debug("Event log shipper did not start", exc_info=True)
     from src.analysis_agent import account_refresh, campaign_inventory
 
-    if campaign_inventory.backend_ready():
+    if not _web_child.is_web_child() and campaign_inventory.backend_ready():
         account_refresh.queue().start()
     # ACL-3052: аккаунты, добавленные списком под книжным именем, получают свой профиль KLD_BFL_… (один раз)
     # ссылку держим: asyncio хранит задачи слабо, без неё сборщик мусора может прервать лечение посреди работы
-    _HEAL_TASKS.add(task := asyncio.get_running_loop().create_task(_heal_rule_profiles_once()))
-    task.add_done_callback(_HEAL_TASKS.discard)
+    if not _web_child.is_web_child():
+        _HEAL_TASKS.add(task := asyncio.get_running_loop().create_task(_heal_rule_profiles_once()))
+        task.add_done_callback(_HEAL_TASKS.discard)
 
 
 _HEAL_TASKS: "set[asyncio.Task]" = set()
@@ -3322,6 +3450,7 @@ def _render_report(
             "installed_release": _installed_release(),
             "release_badge": _release_badge(),
             "account_map": _account_map_view,
+            "accounts_revision": _account_map_view.get("accounts_revision", ""),
             "sidebar_countries": _sidebar_countries(report, _account_map_view),
             # ACL-1827: плитки «Вы / Другие» над картой аккаунтов на Home.
             "home_kpis": _home_kpis(report),
@@ -3773,10 +3902,6 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
             adset_count = 1
         # Ошибки формы этой кампании: уходят в слот и становятся ошибками черновика (отказ вслух).
         form_errors: list[str] = []
-        from src.fb_ads_rpa.draft import MAX_AD_SETS, MAX_AD_SETS_ERROR
-        if adset_count > MAX_AD_SETS:
-            form_errors.append(MAX_AD_SETS_ERROR)
-            adset_count = MAX_AD_SETS
         first_slot = len(slots)
         # ACL-1443 (только API-бэкенд): lifetime-бюджет, срок и расписание кампании. Нет поля или пусто - daily,
         # и слоты остаются прежними ни байтом. ACL-1448: время и сетка - по поясу команды (Израиль), в пояс
@@ -4082,7 +4207,7 @@ def _store_inputs(date_from: str, date_to: str, span: str, compare: str,
 def _stored_page(inputs: dict):
     """The saved page for this view with what changed since, or None. Pool thread only."""
     try:
-        if not report_store.enabled():
+        if _web_child.is_web_child() or not report_store.enabled():
             return None
         return report_store.load(inputs, _store_key(verified_source_key()))
     except Exception:  # noqa: BLE001 - a damaged store must never block the page
@@ -4092,7 +4217,7 @@ def _stored_page(inputs: dict):
 def _render_and_remember(request: Request, inputs: dict, **kwargs) -> HTMLResponse:
     """Render the live page and keep it on disk if it was built from one state."""
     try:
-        before = _store_key(entry_source_key())
+        before = None if _web_child.is_web_child() else _store_key(entry_source_key())
     except Exception:  # noqa: BLE001
         before = None
     from src.web.buyer import rendering_cm
@@ -4133,11 +4258,21 @@ def _period_changed(inputs: dict) -> bool:
     return previous is not None and previous != period
 
 
+#: ACL-3514: how long the Web page waits for the Hub before it is drawn with the known accounts.
+ACCOUNTS_WAIT_S = 4.0
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(
     request: Request, date_from: str = "", date_to: str = "", span: str = "",
     compare: str = "", cmp_from: str = "", cmp_to: str = "",
 ) -> HTMLResponse:
+    if _builder_access.enabled() and not compare:
+        # ACL-3514: Home and the Builder are drawn once, so the assignments come first. A slow Hub does not hold the page.
+        try:
+            await asyncio.wait_for(asyncio.shield(asyncio.to_thread(_builder_access.refresh)), ACCOUNTS_WAIT_S)
+        except Exception:  # noqa: BLE001 - the page opens with what is known; the tab asks again itself
+            logging.getLogger(__name__).info("ACL-3514: accounts were not refreshed before the page")
     inputs = _store_inputs(date_from, date_to, span, compare, cmp_from, cmp_to)
     if _period_changed(inputs) and bi_stats.bi_enabled():
         # Смена периода — событие байера: спросить BI о новых данных в пуле
@@ -4639,14 +4774,37 @@ _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 
 
+@app.post("/api/drive-upload")
+async def drive_upload(request: Request):
+    from src.web.drive_builder import receive
+    return await _in_report_pool(receive, request.headers, await request.body())
+
+
 @app.get("/api/creatives")
 @_off_loop
-def api_creatives() -> JSONResponse:
+def api_creatives(request: Request = None) -> JSONResponse:
     """Scan FB_CREATIVES_ROOT recursively and return all creative files.
 
     Returns [{filename, rel_path, folder, type}] sorted by filename.
     Used by Campaign Builder for direct file search (no Excel lookup).
     """
+    from src.web import drive_builder, operational_auth
+    try:
+        drive_builder.authorize()
+    except operational_auth.Denied as exc:
+        return JSONResponse({"source": "drive", "files": [], "error": str(exc)}, status_code=exc.status)
+    from src.meta_campaign_agent.drive_media import DriveMediaError, catalog_rows
+    from src.meta_campaign_agent.web_drive_library import web_library
+    try:
+        library = web_library()
+        if library is not None:
+            catalog = library.discover()
+            return drive_builder.catalog_response({
+                "files": catalog_rows(catalog), "source": "drive", "omitted": catalog.omitted,
+                "unverifiable": catalog.unverifiable, **drive_builder.metadata(catalog, library),
+            }, request)
+    except DriveMediaError:
+        return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
     root = Path(get_creatives_root())
     if not root.is_dir():
         return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
@@ -4918,6 +5076,22 @@ def api_accounts_overview() -> JSONResponse:
     )
     from src.web.buyer import get_selected_cm
 
+    if _web_child.is_web_child():
+        allowed = _opauth.visible_grants() or {}
+        path = get_ad_account_map_path()
+        local = load_ad_account_map(path) if os.path.isfile(path) else {}
+        rows = []
+        for grant in allowed.values():
+            entry = resolve_account_entry(local, grant.account)
+            connected = not grant.prepare_only and _opauth.projection_matches(grant, entry)
+            missing = [name for name, value in (("ad_account_id", grant.canonical_id), ("profile_id", grant.profile_id),
+                                                ("folder_id", grant.folder_id)) if not value]
+            rows.append({"label": grant.account, "account_name": grant.account, "connected": connected,
+                         "ad_account_id": grant.canonical_id, "profile_id": grant.profile_id,
+                         "folder_id": grant.folder_id, "multilogin_instance": grant.instance,
+                         "assignment_ref": grant.assignment, "country": str(getattr(entry, "country", "") or "") if connected else "",
+                         "missing": [] if connected else missing or ["local_projection"], "local_only": False})
+        return JSONResponse({"ok": True, "accounts": rows, "open_profiles": []}, headers={"Cache-Control": "no-store"})
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
 
@@ -5380,7 +5554,8 @@ def _local_add_hub_rows(results: list[dict]) -> list[dict]:
         if r.get("state") != "add":
             continue
         row = {"account_name": r["account_name"], "country": r.get("country", "")}
-        if (r.get("row") or {}).get("ad_account_id"):
+        # Web: the ad account is bound afterwards, where the Hub checks that nobody else uses it.
+        if (r.get("row") or {}).get("ad_account_id") and not _web_child.is_web_child():
             row["ad_account_id"] = r["row"]["ad_account_id"]
         rows.append(row)
     return rows
@@ -5402,9 +5577,13 @@ def _local_add_apply_hub(results: list[dict], answer: dict) -> None:
         if res.get("status") == "taken":
             by_name = str(res.get("by_name") or "").strip()
             r.update(state="taken", by_name=by_name or None, row=None,
-                     error=f"Already at {by_name or 'another buyer'}")
+                     error=f"{by_name or 'Another person'} has a different account with this name or profile."
+                     if _web_child.is_web_child()
+                     else f"Already at {by_name or 'another buyer'}")
         elif res.get("status") in ("added", "already_mine"):
             r["hub"] = "sent"
+            if res.get("shared"):
+                r["shared_with"] = str(res.get("by_name") or "").strip() or "another person"
         else:
             r["hub"] = "pending"        # retry или строки нет в ответе: дошлём при следующей синхронизации
 
@@ -5526,7 +5705,7 @@ def _bulk_ready_row(name: str) -> "dict | None":
     return next((r for r in rows if alias and (r.get("account_name") or "").strip() == alias), None)
 
 
-def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
+def _bulk_ready_search(name: str, *, transport=None) -> "tuple[list[dict], str]":
     """ACL-3031: профили каталога Multilogin с этим названием во всех подключённых слотах. Ничего не открывает."""
     import requests as _req
 
@@ -5540,7 +5719,7 @@ def _bulk_ready_search(name: str) -> "tuple[list[dict], str]":
         asked += 1
         headers = {"Accept": "application/json", "Content-Type": "application/json",
                    "Authorization": f"Bearer {token}"}
-        profiles, error = _mlx_search_all(_req, headers, name)
+        profiles, error = _mlx_search_all(transport or _req, headers, name)
         if error:
             label = mlx_instance_labels().get(inst, inst)
             errors.append(f"{label}: " + ("the token has expired, sign in again" if error.startswith("HTTP 401")
@@ -5564,21 +5743,33 @@ def _bulk_ready_open(profile_id: str, folder_id: str, instance: str, label: str)
     if pending is not None and not pending.done():
         return False, OPEN_ALREADY_MESSAGE
     with user_started_action():      # the person pressed Add
-        return account_spend.open_profile_for_automation(profile_id, folder_id, instance, label)
+        return _opauth.run_profile(profile_id, folder_id, instance, account_spend.open_profile_for_automation,
+                                   profile_id, folder_id, instance, label)
 
 
 def _bulk_ready_list(name: str, act_hint: str) -> list[dict]:
     from src.analysis_agent import account_spend_api
 
-    return account_spend_api.ad_accounts_in_profile(name, act_hint)
+    if not _web_child.is_web_child():
+        return account_spend_api.ad_accounts_in_profile(name, act_hint)
+    row = _bulk_ready_row(name) or {}
+    return _opauth.run_profile(row.get("profile_id") or "", row.get("folder_id") or "",
+                               row.get("multilogin_instance") or "A",
+                               account_spend_api.ad_accounts_in_profile, name, act_hint)
+
+
+def _bulk_ready_default(profile_id: str, folder_id: str, instance: str) -> dict:
+    from src.analysis_agent import account_spend
+
+    return _opauth.run_profile(profile_id, folder_id, instance, account_spend.read_ad_account,
+                               profile_id, folder_id, instance)
 
 
 def _bulk_ready_steps():
-    from src.analysis_agent import account_spend
     from src.web import bulk_ready
 
     return bulk_ready.Steps(search=_bulk_ready_search, patch=_bulk_ready_patch, open_profile=_bulk_ready_open,
-                            read_default=account_spend.read_ad_account, list_accounts=_bulk_ready_list)
+                            read_default=_bulk_ready_default, list_accounts=_bulk_ready_list)
 
 
 @app.post("/api/user-assign/local-ready")
@@ -5729,6 +5920,8 @@ async def api_team_library_connect(request: Request) -> JSONResponse:
     Значение токена нигде не логируется и в ответ не возвращается: ни при успехе,
     ни при ошибке. Любая неожиданная ошибка отвечает фиксированным текстом.
     """
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": "Team Library is managed on the Web server."}, status_code=403)
     from src.analysis_agent import team_library_connect as tlc
 
     try:
@@ -5748,6 +5941,8 @@ async def api_team_library_connect(request: Request) -> JSONResponse:
 @app.post("/api/team-library/disconnect")
 async def api_team_library_disconnect() -> JSONResponse:
     """Убрать токен из настроек машины; локальные цели и тексты остаются."""
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": "Team Library is managed on the Web server."}, status_code=403)
     from src.analysis_agent import team_library_connect as tlc
 
     try:
@@ -5809,7 +6004,11 @@ async def api_user_accounts_sync() -> JSONResponse:
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    return JSONResponse(await asyncio.to_thread(user_accounts.sync))
+    result = await asyncio.to_thread(user_accounts.sync)
+    if _builder_access.enabled():
+        # ACL-3514: the tab compares it with what it shows, so no change is missed, whoever fetched it.
+        result = {**result, "revision": await asyncio.to_thread(_builder_access.revision)}
+    return JSONResponse(result)
 
 
 # ACL-3246 (T8): «Мои байеры» — the lead's picker and the admin people table. Proxies to the hub with the user
@@ -6136,6 +6335,8 @@ def _resolve_creative_for_serving(path: str) -> tuple[Path | None, str | None, J
     байт) — выполняется в потоке, а не в цикле событий."""
     try:
         resolved = _find_creative_file_scoped(get_creatives_root(), path)
+    except CreativeUnavailableError:
+        return None, None, JSONResponse({"error": "Shared Drive creative unavailable"}, status_code=503)
     except CreativeNotFoundError:
         return None, None, JSONResponse({"error": "Creative not found"}, status_code=404)
     except AmbiguousCreativeError as e:
@@ -6263,6 +6464,11 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
     каждый предпросмотр блокировал все остальные запросы на 10-30 с). Range
     для видео отдаёт сам FileResponse.
     """
+    from src.web import drive_builder, operational_auth
+    try:
+        await _in_report_pool(drive_builder.authorize)
+    except operational_auth.Denied as exc:
+        return JSONResponse({"source": "drive", "files": [], "error": str(exc)}, status_code=exc.status)
     if not path.strip():
         return JSONResponse({"error": "path is required"}, status_code=400)
     loop = asyncio.get_running_loop()
@@ -6271,18 +6477,22 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
         _CREATIVE_POOL, functools.partial(ctx.run, _resolve_creative_for_serving, path)
     )
     if error is not None:
-        return error
-    not_modified = await loop.run_in_executor(_CREATIVE_POOL, _creative_not_modified, request, resolved)
-    if not_modified is not None:
-        return not_modified
-    ranged = _creative_range_response(request, resolved, media_type)
-    if ranged is not None:
-        return ranged
-    return FileResponse(
-        resolved,
-        media_type=media_type,
-        headers={"Cache-Control": _CREATIVE_CACHE_CONTROL, "Accept-Ranges": "bytes"},
-    )
+        response = error
+    else:
+        response = await loop.run_in_executor(_CREATIVE_POOL, _creative_not_modified, request, resolved)
+        if response is None:
+            response = _creative_range_response(request, resolved, media_type)
+        if response is None:
+            response = FileResponse(
+                resolved,
+                media_type=media_type,
+                headers={"Cache-Control": _CREATIVE_CACHE_CONTROL, "Accept-Ranges": "bytes"},
+            )
+    # Drive selections must be resolved against the current provider catalog on
+    # each request, even for a cached version or a conditional/range response.
+    if path.startswith("drive:"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @app.get("/api/account-facts")
@@ -6300,6 +6510,8 @@ def api_account_facts(account: str = "") -> JSONResponse:
     from src.fb_api.creator import ZERO_DECIMAL
 
     label = (account or "").strip()
+    if label:
+        _opauth.check_read(label)
     reading = account_spend.latest_readings().get(label) if label else None
     facts = _facts_of_reading(reading) if reading is not None else {}
     return JSONResponse({
@@ -6325,20 +6537,222 @@ async def api_copy_to_accounts_targets(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Expected {source, targets: [...]}"}, status_code=400)
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
-    facts = _account_facts_for_page()
+    grants = {}
+    if _web_child.is_web_child():
+        labels = [body.get("source"), *body["targets"]]
+        if not all(isinstance(name, str) and name.strip() == name and name for name in labels):
+            raise HTTPException(400, "Exact source and target accounts are required.")
+        selected = {}
+        for name in dict.fromkeys(labels):
+            grant = await _builder_access.require(name)
+            entry = account_map.get(name)
+            if grant is None or grant.account != name or not _opauth.projection_matches(grant, entry):
+                raise HTTPException(403, "Select current assigned Builder accounts.")
+            selected[name] = entry
+            grants[name] = grant
+        account_map = selected
+        facts = {}  # Desktop reading history has no assignment provenance.
+    else:
+        facts = _account_facts_for_page()
     try:
         out = _cta.describe_targets(str(body.get("source") or ""), [str(t) for t in body["targets"]],
                                     account_map=account_map, facts_for=lambda label: facts.get(label),
                                     api_backend=publish_api.api_enabled())
     except _cta.CopyRefused as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    if grants:
+        try:
+            await asyncio.to_thread(_builder_access.revalidate_copy, grants)
+        except _opauth.Denied as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
     return JSONResponse(out)
+
+
+@app.post("/api/operational-handoff")
+async def web_operational_handoff(request: Request) -> JSONResponse:
+    from src.web import feed_handoff
+
+    if not _web_child.is_web_child():
+        return JSONResponse({"error": "Web workspace required."}, status_code=403)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return JSONResponse({"error": "JSON required."}, status_code=415)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Invalid request."}, status_code=400)
+    try:
+        status, result = await asyncio.to_thread(feed_handoff.perform, body)
+    except _opauth.Denied as exc:
+        status, result = exc.status, {"error": str(exc)}
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/operational-feed")
+async def web_operational_feed(request: Request) -> Response:
+    from src.web import operational_feed
+
+    try:
+        status, result = await asyncio.to_thread(operational_feed.read,
+            request.query_params.get("from", ""), request.query_params.get("to", ""))
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    headers = {"Cache-Control": "private, no-store"}
+    if status == 200:
+        from src.web import feed_push
+        if feed_push.enabled() and request.headers.get("x-acl-access-exp"):
+            headers["X-ACL-Feed-Push"] = "sse"
+        headers["ETag"] = operational_feed.validator(result)
+        headers["X-ACL-Synced-At"] = datetime.now(timezone.utc).isoformat()
+        if request.headers.get("If-None-Match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+    return JSONResponse(result, status_code=status, headers=headers)
+
+
+@app.get("/api/operational-events")
+async def web_operational_events(request: Request) -> Response:
+    from src.web import feed_push
+    return await feed_push.open_stream(request)
+
+
+@app.get("/api/operational-scope")
+async def web_operational_scope() -> JSONResponse:
+    if not _web_child.is_web_child():
+        return JSONResponse({"error": "Web workspace required"}, status_code=403)
+    try:
+        return JSONResponse(await asyncio.to_thread(_opauth.scope), headers={"Cache-Control": "no-store"})
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+
+
+@app.post("/api/web-onboarding")
+async def web_onboarding(request: Request) -> JSONResponse:
+    """Use only a named Hub user's approved bindings, never Desktop search."""
+    def response(data, status=200):
+        return JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
+
+    if not _web_child.is_web_child():
+        return response({"error": "Web workspace required."}, 403)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if (not isinstance(body, dict) or set(body) - {"action", "query", "instance", "ref", "target"}
+            or ("instance" in body and body["instance"] not in ("A", "B")) or body.get("action") not in ("preview", "confirm")):
+        return response({"error": "Invalid request."}, 400)
+    try:
+        email, key = _opauth._named_key()
+    except _opauth.Denied as exc:
+        return response({"error": str(exc)}, exc.status)
+    env = os.environ.get("WEB_ONBOARDING_ENV", "").strip()
+    expected = os.environ.get("WEB_ONBOARDING_HUB", "").strip().rstrip("/")
+    if not env or not expected or not os.environ.get("ACL_HUB_URL") or _opauth.user_accounts.hub_url() != expected:
+        return response({"error": "Web onboarding is not configured for this Hub. Ask an admin."}, 503)
+
+    def call(payload):
+        return _opauth.my_buyers._call(_opauth.my_buyers._transport(), "POST",
+                                       "/v1/web-onboarding", key, {**payload, "environment": env})
+
+    target = body.get("target", email)
+    if target != email:
+        try:
+            scope = await asyncio.to_thread(_opauth.scope)
+        except _opauth.Denied as exc:
+            return response({"error": str(exc)}, exc.status)
+        if (scope["actor"]["role"] not in ("admin", "team_lead")
+                or not any(u.get("email") == target and u.get("role") == "buyer" for u in scope.get("users", []))):
+            return response({"error": "Access denied."}, 403)
+    preview = {"action": "preview", "query": body.get("query"), "target": target}
+    if "instance" in body:
+        preview["instance"] = body["instance"]
+    status, data = await asyncio.to_thread(call, preview if body["action"] == "preview" else {**body, "action": "check"})
+    if status != 200 or not isinstance(data, dict):
+        if isinstance(data, dict) and status in (400, 403, 404, 409, 503) and isinstance(data.get("error"), str):
+            return response({"error": data["error"]}, status)
+        return response({"error": "Hub unavailable."}, 503)
+    if data.get("target") != target:
+        return response({"error": "Wrong Hub binding."}, 403)
+    if "challenge" in data:
+        if target == email or scope["actor"]["role"] != "admin" or "instance" in body:
+            return response({"error": "Admin approval required."}, 403)
+        from src.web.approved_provider import attest
+        try:
+            proof = await asyncio.to_thread(attest, data, body["action"], body.get("ref", ""),
+                                            _bulk_ready_search, _mlx_extract_profiles)
+        except Exception:
+            return response({"error": "Cannot verify a unique profile. Check connected workspaces and folders."}, 409)
+        status, data = await asyncio.to_thread(call, {**body, "proof": proof})
+        if status != 200 or not isinstance(data, dict):
+            return response({"error": "Hub could not verify this binding. Search again."}, 409)
+        if body["action"] == "confirm":
+            if data.get("ok") is not True or not data.get("assignment_ref"):
+                return response({"error": "Assignment not confirmed."}, 409)
+            return response({"ok": True})
+        if data.get("target") != target or not data.get("ref"):
+            return response({"error": "Wrong Hub binding."}, 403)
+    slot = data.get("instance")
+    if slot not in ("A", "B") or body.get("instance", slot) != slot:
+        return response({"error": "Wrong Hub binding."}, 403)
+    provider = json.loads((await multilogin_token_status(slot)).body)
+    if not provider.get("alive"):
+        return response({"error": "Provider disconnected. Ask an admin to reconnect this workspace."}, 503)
+    if not data.get("workspace") or provider.get("workspace") != data["workspace"]:
+        return response({"error": "Wrong provider workspace. Ask an admin."}, 409)
+    if body["action"] == "preview":
+        return response({k: data.get(k) for k in ("target", "instance", "account_name", "country", "alias", "ref")})
+    status, result = await asyncio.to_thread(call, body)
+    if status != 200 or not isinstance(result, dict) or result.get("ok") is not True:
+        return response({"error": "Assignment could not be confirmed. Refresh Home."}, 409)
+    # Delegation never writes a buyer's binding into the acting manager's local map.
+    if target != email:
+        return response({"ok": True})
+    try:
+        await asyncio.to_thread(_opauth.project_account, result["assignment_ref"])
+    except (_opauth.Denied, KeyError):
+        return response({"error": "Hub acknowledged the request. Refresh Home and check the binding."}, 409)
+    return response({"ok": True})
+
+
+@app.post("/api/operational-projection")
+async def web_operational_projection(request: Request) -> JSONResponse:
+    if not _web_child.is_web_child():
+        return JSONResponse({"error": "Web workspace required"}, status_code=403)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"assignment_ref"} or not isinstance(body["assignment_ref"], str):
+            return JSONResponse({"error": "Invalid projection request"}, status_code=400)
+        result = await asyncio.to_thread(_opauth.project_account, body["assignment_ref"])
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "Invalid projection request"}, status_code=400)
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/operational-assignment")
+async def web_operational_assignment(request: Request) -> JSONResponse:
+    if not _web_child.is_web_child():
+        return JSONResponse({"error": "Web workspace required"}, status_code=403)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Invalid assignment operation"}, status_code=400)
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "Invalid assignment operation"}, status_code=400)
+    try:
+        status, result = await asyncio.to_thread(_opauth.change_assignment, body)
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/account-notes")
 def api_account_notes_get() -> JSONResponse:
     """Все заметки менеджера: аккаунты и страны (ACL-1620, ACL-1633)."""
-    return JSONResponse({"ok": True, "notes": _account_notes.load(),
+    allowed = _opauth.visible_grants()
+    notes = _account_notes.load()
+    if allowed is not None:
+        notes = {a: value for a, value in notes.items() if _opauth.account_key(a) in allowed}
+    return JSONResponse({"ok": True, "notes": notes,
                          "countries": _account_notes.load_countries()})
 
 
@@ -6362,6 +6776,8 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"{kind} is required"}, status_code=400)
     if not isinstance(text, str):
         return JSONResponse({"ok": False, "error": "text must be a string"}, status_code=400)
+    if kind == "account":
+        await _opauth.require_visible(label)
     aside: dict = {}
     try:
         notes = _account_notes.set_note(label, text, kind, if_empty=body.get("if_empty") is True, report=aside)
@@ -6381,6 +6797,42 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
     return JSONResponse(out)
 
 
+@app.post("/api/builder/onboard")
+async def builder_onboard(request: Request):
+    from src.web.builder_onboarding import onboard
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    try:
+        result = await asyncio.to_thread(onboard, data, _COUNTRY_CODES, _bulk_ready_search, _mlx_extract_profiles)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except _opauth.Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@app.get("/api/builder/accounts")
+async def builder_options():
+    try:
+        rows = await asyncio.to_thread(_builder_access.options)
+        return JSONResponse({"accounts": rows}, headers={"Cache-Control": "no-store"})
+    except _opauth.Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@app.post("/api/builder/accounts")
+async def select_builder_account(request: Request):
+    try:
+        data = await request.json()
+        if not isinstance(data, dict) or set(data) != {"ref", "country"}:
+            raise ValueError
+        return JSONResponse(await asyncio.to_thread(_builder_access.select, data["ref"], data["country"]))
+    except _opauth.Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    except ValueError:
+        raise HTTPException(400, "Invalid selection.") from None
+
+
 @app.get("/api/builder-state")
 def api_builder_state_get(buyer: str | None = None) -> JSONResponse:
     """Серверная копия черновиков билдера (ACL-1681): {name: {saved_at, data}}.
@@ -6389,7 +6841,11 @@ def api_builder_state_get(buyer: str | None = None) -> JSONResponse:
     страница (вкладка могла остаться от прежнего байера); нет — выбранный сейчас."""
     from src.web.builder_lifecycle import Conflict
     try:
-        return JSONResponse({"ok": True, "docs": _builder_drafts.load(buyer)})
+        docs = _builder_drafts.load(buyer)
+        allowed = _builder_access.picker()
+        if allowed is not None:
+            docs = {name: _opauth.scoped_builder_document(name, doc, allowed) for name, doc in docs.items() if name != "jobs"}
+        return JSONResponse({"ok": True, "docs": docs})
     except Conflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
 
@@ -6402,6 +6858,14 @@ async def api_builder_lifecycle(request: Request) -> JSONResponse:
         body = await request.json()
         if not isinstance(body, dict):
             raise ValueError("Expected a JSON object.")
+        if _web_child.is_web_child():
+            refs = body.get("campaigns")
+            if not isinstance(refs, list):
+                raise ValueError("Expected campaign references.")
+            for ref in refs:
+                if not isinstance(ref, dict):
+                    raise ValueError("Invalid campaign reference.")
+                await _builder_access.require(_opauth.builder_key_account(ref.get("key")), projection=False)
         doc = await asyncio.to_thread(builder_lifecycle.change, body.get("buyer"),
                                       body.get("campaigns"), body.get("state"), is_busy=publishing_busy)
     except builder_lifecycle.Conflict as exc:
@@ -6410,6 +6874,9 @@ async def api_builder_lifecycle(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except OSError:
         return JSONResponse({"ok": False, "error": "Could not save archive state. Try again."}, status_code=503)
+    allowed = _builder_access.picker()
+    if allowed is not None:
+        doc = _opauth.scoped_builder_document("keep", doc, allowed)
     return JSONResponse({"ok": True, "doc": doc})
 
 
@@ -6427,6 +6894,15 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Expected JSON"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
+    allowed = _builder_access.picker()
+    if allowed is not None:
+        name = body.get("name")
+        data = body.get("data")
+        if name not in {"keep", "ui"} or not isinstance(data, dict):
+            return JSONResponse({"ok": False, "error": "Unbound job snapshots are not stored by Web."}, status_code=403)
+        projected = _opauth.scoped_builder_document(name, {"saved_at": body.get("saved_at"), "data": data}, allowed)
+        if data != projected.get("data"):
+            return JSONResponse({"ok": False, "error": "Draft document includes data outside your current operational scope."}, status_code=403)
     try:
         accepted, doc = await asyncio.to_thread(_builder_drafts.save, body.get("name"), body.get("saved_at"),
                                                body.get("data"), body.get("base"),
@@ -6437,6 +6913,10 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except OSError:
         return JSONResponse({"ok": False, "error": "Could not save the draft. Try again."}, status_code=500)
+    if allowed is not None:
+        # Merge may retain former assignments on disk. The response is projected again under fresh authority.
+        doc = _opauth.scoped_builder_document(body.get("name"), doc, _builder_access.picker() or {})
+        accepted = doc.get("data") == body.get("data")
     return JSONResponse({"ok": True, "accepted": accepted, "doc": doc})
 
 
@@ -6467,6 +6947,7 @@ async def api_accounts_hidden(request: Request) -> JSONResponse:
     if not isinstance(hide, bool):
         return JSONResponse({"ok": False, "error": "hidden must be a boolean"}, status_code=400)
     label = label.strip()
+    await _opauth.require_visible(label)
     try:
         keys = _hidden.set_hidden(label, hide)
     except OSError:
@@ -6493,6 +6974,9 @@ async def api_builder_hidden_list(country: str = "") -> JSONResponse:
     except OSError:
         return JSONResponse({"ok": False, "error": "Could not read the builder's hidden accounts."},
                             status_code=500)
+    allowed = await asyncio.to_thread(_opauth.allowed_labels)
+    if allowed is not None:
+        labels = [label for label in labels if _opauth.account_key(label) in allowed]
     return JSONResponse({"ok": True, "country": country, "accounts": labels})
 
 
@@ -6526,6 +7010,8 @@ async def api_builder_hidden_edit(request: Request) -> JSONResponse:
     if len(accounts) > _BUILDER_HIDDEN_MAX:
         return JSONResponse({"ok": False, "error": f"At most {_BUILDER_HIDDEN_MAX} accounts at a time"},
                             status_code=400)
+    for label in accounts:
+        await _opauth.require_account(label, projection=False)
     fn = builder_hidden.hide if action == "hide" else builder_hidden.unhide
     try:
         changed = await _in_report_pool(fn, get_selected_cm(), country.strip(), accounts)
@@ -6553,6 +7039,19 @@ async def account_map_patch(request: Request) -> JSONResponse:
     if not account_name:
         return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
 
+    if _web_child.is_web_child():
+        from src.web import web_bindings
+
+        if (data.get("ad_account_id") or "").strip():
+            act = normalise_ad_account_id(str(data["ad_account_id"]).strip())
+            if not act:
+                return JSONResponse({"ok": False, "error": "Could not read the ad_account_id. Paste the link from "
+                                     "Ads Manager, or the ad account number."}, status_code=400)
+            data = {**data, "ad_account_id": act}
+        try:
+            return JSONResponse(await asyncio.to_thread(web_bindings.save, account_name, data))
+        except _opauth.Denied as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
     map_path = Path(get_ad_account_map_path())
     _FIELDNAMES = [
         "account_name", "ad_account_id", "page_id", "multilogin_instance",
@@ -6832,6 +7331,7 @@ async def account_spend_read(request: Request) -> JSONResponse:
     account = (form.get("account") or "").strip()
     if not account:
         return JSONResponse({"ok": False, "error": "account is required"}, status_code=400)
+    await _opauth.require_account(account)
     skipped = _mlx_batch_refusal(form, account)
     if skipped is not None:
         return skipped
@@ -6852,6 +7352,19 @@ async def account_spend_read(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "reading": reading.to_dict()})
 
 
+async def _shot_in_scope(shot_id: str) -> bool:
+    """Web: the picture belongs to an account the person sees now."""
+    from src.analysis_agent import account_spend
+
+    if not _web_child.is_web_child():
+        return True
+    try:
+        rows = _opauth._rows(await asyncio.to_thread(_opauth.scope))
+    except _opauth.Denied:
+        return False
+    return any(account_spend.shot_belongs_to(shot_id, str(r.get("account_name") or "")) for r in rows)
+
+
 @app.get("/account-spend/status-shot/{shot_id}")
 async def account_spend_status_shot(shot_id: str) -> Response:
     """Снимок проблемного состояния кабинета (ACL-1430) — только по его id.
@@ -6862,7 +7375,7 @@ async def account_spend_status_shot(shot_id: str) -> Response:
     from src.analysis_agent import account_spend
 
     path = account_spend.status_shot_path(shot_id)
-    if path is None:
+    if path is None or not await _shot_in_scope(shot_id):
         return JSONResponse({"error": "Screenshot not found"}, status_code=404)
     return FileResponse(str(path), media_type="image/png")
 
@@ -6875,7 +7388,7 @@ async def account_spend_status_shot_view(shot_id: str) -> Response:
 
     from src.analysis_agent import account_spend
 
-    if account_spend.status_shot_path(shot_id) is None:
+    if account_spend.status_shot_path(shot_id) is None or not await _shot_in_scope(shot_id):
         return JSONResponse({"error": "Screenshot not found"}, status_code=404)
     src = escape(f"/account-spend/status-shot/{shot_id}")
     return HTMLResponse(
@@ -6904,6 +7417,7 @@ async def account_spend_read_countries(request: Request) -> JSONResponse:
     account = (form.get("account") or "").strip()
     if not account:
         return JSONResponse({"ok": False, "error": "account is required"}, status_code=400)
+    await _opauth.require_account(account)
     skipped = _mlx_batch_refusal(form, account)
     if skipped is not None:
         return skipped
@@ -6949,7 +7463,13 @@ def account_spend_countries(
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
-    totals = country_split.totals_by_country(date_from, date_to)
+    allowed = _opauth.allowed_labels()
+
+    def visible(label: str) -> bool:
+        return allowed is None or _opauth.account_key(label) in allowed
+
+    splits = {k: v for k, v in country_split.all_splits(date_from, date_to).items() if visible(k)}
+    totals = country_split.totals_by_country(date_from, date_to, only=None if allowed is None else set(splits))
 
     known: set[str] = set()
     note = ""
@@ -6970,9 +7490,9 @@ def account_spend_countries(
         "ok": True,
         "date_from": date_from,
         "date_to": date_to,
-        "running": country_split.running_now(),
+        "running": [a for a in country_split.running_now() if visible(a)],
         "countries": totals,
-        "splits": country_split.all_splits(date_from, date_to),
+        "splits": splits,
         "note": note,
     })
 
@@ -7062,12 +7582,15 @@ async def account_spend_turn_off(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "account and object_id are required"}, status_code=400)
     if level not in ("campaign", "ad"):
         return JSONResponse({"ok": False, "error": "level must be campaign or ad"}, status_code=400)
+    grant = await _opauth.require_account(account)
     from src.analysis_agent import account_spend_api
 
     if account_spend_api.api_enabled():
         # ACL-1945: под `ACL_FB_BACKEND=api` выключаем по id через Graph API из профиля,
         # а не кликом по тумблеру; период тут ни к чему — таблицу никто не читает.
-        return await _turn_off_via_api(form, account, level, object_id)
+        return await _turn_off_via_api(form, account, level, object_id, grant)
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": _web_child.UNAVAILABLE_WEB_MESSAGE}, status_code=403)
     try:
         date_from, date_to = _spend_period(str(form.get("date_from") or ""), str(form.get("date_to") or ""), str(form.get("span") or ""))
     except ValueError as exc:
@@ -7096,7 +7619,7 @@ async def account_spend_turn_off(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "result": result.to_dict()})
 
 
-async def _turn_off_via_api(form, account: str, level: str, object_id: str) -> JSONResponse:
+async def _turn_off_via_api(form, account: str, level: str, object_id: str, grant=None) -> JSONResponse:
     """Выключение по id через Graph API (ACL-1945). Тот же ответ, что у RPA-пути."""
     from datetime import datetime, timezone
     from starlette.concurrency import run_in_threadpool
@@ -7104,7 +7627,7 @@ async def _turn_off_via_api(form, account: str, level: str, object_id: str) -> J
     from src.analysis_agent import account_spend, account_spend_api
     from src.web import publish_jobs
 
-    requester = (os.environ.get("MY_CM_NAME") or "").strip()
+    requester = _web_child.web_user() or (os.environ.get("MY_CM_NAME") or "").strip()
     name = str(form.get("name") or "").strip()
     parent_id = (form.get("parent_id") or "").strip()
     # Робот строит кампании в этом профиле — отказ сразу, а не очередь за замком профиля.
@@ -7123,10 +7646,12 @@ async def _turn_off_via_api(form, account: str, level: str, object_id: str) -> J
                              "result": result.to_dict()}, status_code=409)
     try:
         result = await run_in_threadpool(
-            account_spend_api.turn_off, account, level, object_id,
+            _opauth.run, grant, account_spend_api.turn_off, account, level, object_id, label=account,
             parent_id=parent_id, expected_name=name, requester=requester,
             profile_busy=lambda key: publish_jobs.profile_in_use(key, since=since),
         )
+    except _opauth.Denied as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
     except Exception:
         return JSONResponse({"ok": False, "error": "Could not reach the account. Check the launcher window."}, status_code=503)
     body = {"ok": True, "result": result.to_dict()}
@@ -7153,6 +7678,7 @@ async def account_spend_turn_off_history(request: Request) -> JSONResponse:
     account = (request.query_params.get("account") or "").strip()
     if not account:
         return JSONResponse({"ok": False, "error": "account is required"}, status_code=400)
+    await _opauth.require_account(account, projection=False)
     try:
         limit = max(1, min(200, int(request.query_params.get("limit") or 20)))
     except ValueError:
@@ -7189,7 +7715,8 @@ async def account_spend_open_profile(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "account is required"}, status_code=400)
     # to_thread, а не starlette: свежая установка не должна зависеть от
     # пакета, которого нет в requirements.txt
-    ok, message = await asyncio.to_thread(account_spend.open_for_automation, account)
+    grant = await _opauth.require_account(account)
+    ok, message = await _opauth.execute(grant, account_spend.open_for_automation, account, label=account)
     # ACL-1518: окно, открытое руками, теперь переоткрывается путём Publish.
     # ACL-1562: сразу, без условий. Мягкая остановка не закрыла окно — это
     # не конфликт, а простой ответ строке, как у чтения: не 409.
@@ -7223,6 +7750,11 @@ async def mlx_profile_open(request: Request) -> JSONResponse:
     profile_id = (form.get("profile_id") or "").strip()
     if not profile_id:
         return JSONResponse({"ok": False, "error": "profile_id is required"}, status_code=400)
+    grant = await _opauth.require_profile(profile_id, (form.get("folder_id") or "").strip(),
+                                           (form.get("instance") or "A").strip())
+    assignment_ref = (form.get("assignment_ref") or "").strip()
+    if grant is not None and assignment_ref and grant.assignment != assignment_ref:
+        return JSONResponse({"ok": False, "error": "The account assignment changed. Refresh the Feed."}, status_code=403)
     # ACL-1588: один открывающий вызов на profile_id. Клиент перестаёт ждать по
     # таймауту, а поток открытия живёт дальше; без этой защиты «press Connect
     # again» запускал второе открытие того же профиля.
@@ -7230,12 +7762,13 @@ async def mlx_profile_open(request: Request) -> JSONResponse:
     if existing is not None and not existing.done():
         return JSONResponse({"ok": False, "already_opening": True,
                              "message": OPEN_ALREADY_MESSAGE}, status_code=409)
-    task = asyncio.ensure_future(asyncio.to_thread(
-        account_spend.open_profile_for_automation,
+    task = asyncio.ensure_future(_opauth.execute(
+        grant, account_spend.open_profile_for_automation,
         profile_id,
         (form.get("folder_id") or "").strip(),
         (form.get("instance") or "A").strip(),
-        (form.get("name") or "").strip(),
+        grant.account if grant else (form.get("name") or "").strip(),
+        projection=False,
     ))
     _OPEN_INFLIGHT[profile_id] = task
 
@@ -7270,11 +7803,14 @@ async def account_probe_ad_account(request: Request) -> JSONResponse:
     profile_id = (form.get("profile_id") or "").strip()
     if not profile_id:
         return JSONResponse({"ok": False, "error": "profile_id is required"}, status_code=400)
-    found = await asyncio.to_thread(
-        account_spend.read_ad_account,
+    grant = await _opauth.require_profile(profile_id, (form.get("folder_id") or "").strip(),
+                                          (form.get("instance") or "A").strip())
+    found = await _opauth.execute(
+        grant, account_spend.read_ad_account,
         profile_id,
         (form.get("folder_id") or "").strip(),
         (form.get("instance") or "A").strip(),
+        projection=False,
     )
     return JSONResponse(found)
 
@@ -7290,6 +7826,7 @@ async def account_spend_status(
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     if account.strip():
+        await _opauth.require_account(account.strip(), projection=False)
         # Пострановое чтение отдаётся здесь же, а не отдельным маршрутом.
         # Оба показания живут в одной клетке строки и снимаются за один и тот
         # же период; второй опрос ходил бы за тем же аккаунтом в те же
@@ -7312,15 +7849,17 @@ async def account_spend_status(
             answer["plan"] = _split_plan(account.strip(), date_from, date_to,
                                          reading=reading, split=answer["split"])
         return JSONResponse(answer)
+    allowed = await asyncio.to_thread(_opauth.allowed_labels)
     return JSONResponse(
         {
             "ok": True,
             "date_from": date_from,
             "date_to": date_to,
-            "running": account_spend.running_now(),
+            "running": [a for a in account_spend.running_now() if allowed is None or _opauth.account_key(a) in allowed],
             "readings": {
                 a: r.to_dict()
                 for a, r in account_spend.all_readings(date_from, date_to).items()
+                if allowed is None or _opauth.account_key(a) in allowed
             },
         }
     )
@@ -7345,7 +7884,9 @@ async def account_refresh_page_open(request: Request) -> JSONResponse:
     try:
         q = refresh.queue()
         result = await run_in_threadpool(q.page_open, port=request.url.port or 80,
-                                        view_only=str(form.get("view_only") or "").lower() in {"1", "true"})
+                                        # Web never reads accounts on a schedule: only a person's own action.
+                                        view_only=_web_child.is_web_child()
+                                        or str(form.get("view_only") or "").lower() in {"1", "true"})
         q.start()
     except (OSError, RuntimeError, ValueError):
         return JSONResponse({"ok": False, "error": "Account refresh could not start. Check saved settings and retry."}, status_code=503)
@@ -7366,6 +7907,7 @@ async def account_refresh_request(request: Request) -> JSONResponse:
     account = refresh.resolve_account(str(form.get("account") or ""))
     if account is None:
         return JSONResponse({"ok": False, "error": "This account is no longer on the dashboard."}, status_code=404)
+    await _opauth.require_account(account)
     refused = _mlx_batch_refusal(form, account)
     if refused is not None:
         return refused
@@ -7407,10 +7949,22 @@ def account_refresh_state() -> JSONResponse:
 
     try:
         accounts = refresh.dashboard_accounts()
+        allowed = _opauth.allowed_labels()
+        if allowed is not None:
+            accounts = [a for a in accounts if _opauth.account_key(a) in allowed]
         state = refresh.queue().state()
     except (OSError, RuntimeError, ValueError):
         return JSONResponse({"ok": False, "error": "Saved account refresh state is unavailable. Check the settings backup."}, status_code=503)
     state["rows"] = {a: value for a, value in state["rows"].items() if a in accounts}
+    if allowed is not None:
+        def shown(a) -> bool:
+            return _opauth.account_key(a) in allowed
+
+        state["reading"] = [a for a in state["reading"] if shown(a)]
+        state["running"] = state["reading"][0] if state["reading"] else None
+        state["queued"] = [q for q in state["queued"] if shown(q["account"])]
+        if (state.get("halt") or {}).get("account") and not shown(state["halt"]["account"]):
+            state["halt"] = {**state["halt"], "account": ""}
     return JSONResponse({"ok": True, **state, "holds": _account_holds(accounts), "locks": _lock_holds(accounts),
                          "accounts": ci.summaries(accounts),
                          "needs_api": not ci.backend_ready()})
@@ -7522,6 +8076,7 @@ async def campaign_inventory_read(request: Request) -> JSONResponse:
     account = (form.get("account") or "").strip()
     if not account:
         return JSONResponse({"ok": False, "error": "account is required"}, status_code=400)
+    await _opauth.require_account(account)
     skipped = _mlx_batch_refusal(form, account)
     if skipped is not None:
         return skipped
@@ -7550,13 +8105,19 @@ def campaign_inventory_status(request: Request) -> JSONResponse:
 
     backend_ok = ci.backend_ready()
     accounts = [a for a in request.query_params.getlist("account") if a.strip()]
+    allowed = _opauth.allowed_labels()
+    for account in accounts:
+        _opauth.check_read(account)
+    if allowed is not None and not accounts:
+        accounts = [a for a in ci.summaries([]) if _opauth.account_key(a) in allowed]
     return JSONResponse({
         "ok": True,
         "backend": "api" if backend_ok else "rpa",
         "needs_api": not backend_ok,
         "message": "" if backend_ok else ci.NEEDS_API_MESSAGE,
-        "running": ci.running_now(),
-        "accounts": ci.summaries(accounts),
+        "running": [a for a in ci.running_now() if allowed is None or _opauth.account_key(a) in allowed],
+        "accounts": {a: value for a, value in ci.summaries(accounts).items()
+                     if allowed is None or _opauth.account_key(a) in allowed},
     })
 
 
@@ -7569,6 +8130,7 @@ def campaign_inventory_tree(request: Request) -> JSONResponse:
     account = request.query_params.get("account", "").strip()
     if not account:
         return JSONResponse({"ok": False, "error": "account is required"}, status_code=400)
+    _opauth.check_read(account)
     snap, joined, bi_summary, _x = _inventory_context(request, account)
     if snap is None:
         return JSONResponse({"ok": True, "has_snapshot": False, "summary": ci.summary(None, ci.get_attempt(account)),
@@ -7594,6 +8156,7 @@ def campaign_inventory_children(request: Request) -> JSONResponse:
     if not account or not parent or level not in ("adset", "ad"):
         return JSONResponse({"ok": False, "error": "account, parent and level (adset|ad) are required"},
                             status_code=400)
+    _opauth.check_read(account)
     snap, joined, _bi_summary, _x = _inventory_context(request, account)
     if snap is None:
         return JSONResponse({"ok": True, "state": "not_read", "rows": [],
@@ -7618,6 +8181,7 @@ def account_attribution(
     account, country = account.strip(), country.strip()
     if not account or not country:
         return JSONResponse({"ok": False, "error": "account and country are required"}, status_code=400)
+    _opauth.check_read(account)
     try:
         _report, df, _warnings = get_cached_report()
     except Exception as exc:
@@ -7701,19 +8265,21 @@ def account_map_fragment(
     # Enrichment belongs to this response, never the shared workbook cache.
     report = deepcopy(report)
     _enrich_country_overview(report)
-    return templates.TemplateResponse(
+    amap = _build_account_map_view(report, df, date_from.strip(), date_to.strip(), span.strip())
+    response = templates.TemplateResponse(
         request,
         "_account_map.html",
         {
             "request": request,
-            "amap": _build_account_map_view(
-                report, df, date_from.strip(), date_to.strip(), span.strip()
-            ),
+            "amap": amap,
             "mlx": mlx_instance_labels(),
             "compare": period_cmp,
             "compare_fragment_note": compare_note,
         },
     )
+    if _builder_access.enabled():
+        response.headers["X-Accounts-Revision"] = amap.get("accounts_revision", "")     # ACL-3514
+    return response
 
 
 @app.get("/builder-panel")
@@ -7789,6 +8355,13 @@ def account_map_available_fragment(
             f'<div class="amap-empty">Could not rebuild Available accounts: {_html.escape(str(exc))}</div>',
             status_code=503,
         )
+    if _web_child.is_web_child():
+        # A report refresh can overlap a reassignment. Filter the rendered rows again.
+        current = _opauth.visible_grants() or {}
+        for section in ("available", "available_inactive", "available_hidden"):
+            view[section] = [row for row in view[section]
+                             if (grant := current.get(_opauth.account_key(row["account"])))
+                             and grant.account == row["account"]]
     return templates.TemplateResponse(
         request,
         "_account_map_available.html", {"request": request, "amap": view}
@@ -7815,7 +8388,11 @@ def _goal_countries_now(who: str) -> list[str]:
 
 
 @app.get("/goals")
-async def goals_read(cm: str = "") -> JSONResponse:
+async def goals_read(cm: str = "", request: Request = None) -> JSONResponse:
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        tag = request.headers.get("if-none-match", "") if request else ""
+        return await _in_report_pool(shared_goals.endpoint, cm, etag=tag)
     from src.web import goals as goals_store
 
     from starlette.concurrency import run_in_threadpool
@@ -7842,6 +8419,10 @@ async def goals_overview() -> JSONResponse:
 
     Same agreement as editing: the flag keeps the UI honest, it is not a lock.
     """
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        return await _in_report_pool(shared_goals.endpoint, overview=True)
+
     from src.web import goals as goals_store
 
     if not goals_store.is_team_lead():
@@ -7867,6 +8448,10 @@ async def goals_write(request: Request) -> JSONResponse:
         data = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+
+    if _web_child.is_web_child():
+        from src.web import shared_goals
+        return await _in_report_pool(shared_goals.endpoint, body=data if isinstance(data, dict) else {})
 
     me = (os.environ.get("MY_CM_NAME") or "").strip()
     who = (data.get("cm") or "").strip() or me
@@ -7912,6 +8497,10 @@ async def mlx_profile_details(profile_id: str = "", name: str = "") -> JSONRespo
     pid = (profile_id or "").strip()
     if not pid:
         return JSONResponse({"ok": False, "error": "profile_id is required"}, status_code=400)
+    try:
+        await asyncio.to_thread(_opauth.profile_view, pid)
+    except _opauth.Denied as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
     try:
         act = mlx_profiles.ad_account_id_for(pid)
     except Exception:
@@ -7978,6 +8567,8 @@ async def account_links_edit(request: Request) -> JSONResponse:
     value = (data.get("value") or "").strip()
     account = (data.get("account") or "").strip()
     confirm = bool(data.get("confirm"))
+    if account:
+        await _opauth.require_visible(account)
 
     if kind not in account_links.KINDS:
         return JSONResponse({"ok": False, "error": f"Unknown kind {kind!r}"}, status_code=400)
@@ -8020,10 +8611,13 @@ async def account_links_edit(request: Request) -> JSONResponse:
             return JSONResponse({"ok": True, "changed": bool(added or shown)})
 
         if action in ("unlink", "close"):
+            allowed = await asyncio.to_thread(_opauth.allowed_labels) if action == "close" else None
+            closing = [] if action == "unlink" else [
+                a for a in account_links.accounts_visible_for(kind, value, get_selected_cm())
+                if allowed is None or _opauth.account_key(a) in allowed]
             spending = await _in_report_pool(
                 _accounts_spending_today,
-                [account] if action == "unlink"
-                else account_links.accounts_visible_for(kind, value, get_selected_cm()),
+                [account] if action == "unlink" else closing,
             )
             if spending and not confirm:
                 names = ", ".join(spending[:4]) + ("…" if len(spending) > 4 else "")
@@ -8038,12 +8632,18 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if action == "unlink":
                 if not account:
                     return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
-                return JSONResponse({"ok": True, "changed": account_links.unlink(account, kind, value)})
+                if kind == "country":
+                    _builder_access.left_home([account], value)
+                changed = account_links.unlink(account, kind, value)
+                return JSONResponse({"ok": True, "changed": changed})
 
             # «Изменилось» — про страну, а не про освобождённые аккаунты:
             # у пустой страны их нет, и ответ «ничего не поменялось» после
             # её удаления был бы неправдой.
-            freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm())
+            if kind == "country":
+                _builder_access.left_home(closing, value)
+            freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
+                                                         only=None if allowed is None else set(closing))
             out = {"ok": True, "changed": bool(removed), "freed": freed}
             if not removed:
                 out["reason"] = f"{value} is not on your account map, so there was nothing to close."
@@ -8092,6 +8692,13 @@ async def api_available_accounts_hidden(request: Request) -> JSONResponse:
     if len(names) > _AVAILABLE_HIDE_MAX:
         return JSONResponse({"ok": False, "error": "Too many accounts in one request"}, status_code=400)
 
+    visible = None
+    if _web_child.is_web_child():
+        allowed = await asyncio.to_thread(_opauth.visible_grants)
+        visible = {grant.account for grant in (allowed or {}).values()}
+        if not set(names).issubset(visible):
+            raise HTTPException(403, "Select accounts in your current scope.")
+
     skipped: list[str] = []
     try:
         if hide:
@@ -8100,7 +8707,11 @@ async def api_available_accounts_hidden(request: Request) -> JSONResponse:
             changed = account_links.hide_accounts([n for n in names if n not in skipped])
         else:
             changed = account_links.restore_accounts(names)
-        count = len(account_links.hidden_accounts())
+        hidden_accounts = account_links.hidden_accounts()
+        if visible is not None:
+            changed = [name for name in changed if name in visible]
+            hidden_accounts = [name for name in hidden_accounts if name in visible]
+        count = len(hidden_accounts)
     except OSError:
         return JSONResponse(
             {"ok": False, "error": "Could not save this machine's hidden accounts. Try again."},
@@ -8166,6 +8777,8 @@ async def account_map_remove(request: Request) -> JSONResponse:
     else:
         one = (data.get("account_name") or "").strip()
         wanted = [one] if one else []
+    if wanted:
+        await _opauth.require_visible(*wanted)
 
     if not wanted:
         return JSONResponse(
@@ -8220,6 +8833,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
         if also_unlink:
             from src.web import account_links
 
+            _builder_access.left_home(wanted)
             for name in dict.fromkeys(wanted):
                 for kind in account_links.KINDS:
                     for place in account_links.values_for(name, kind):
@@ -8278,6 +8892,7 @@ async def account_link_patch(request: Request) -> JSONResponse:
     link = _fq.with_fb_query((data.get("link") or "").strip())
     if not account_name:
         return JSONResponse({"ok": False, "error": "account_name is required"}, status_code=400)
+    await _opauth.require_account(account_name)
     country = data.get("country") if isinstance(data.get("country"), str) else None
     key = _limited_qa.country_key(country) if country else ""
     shared_note = ("This account is only in Upload FB.xlsx: its link is shared by all countries. "
@@ -8371,6 +8986,9 @@ async def rpa_takeover(request: Request) -> JSONResponse:
         request_takeover()
         return JSONResponse({"ok": True, "status": "paused"})
     else:
+        from src.web.publish_jobs import has_legacy_campaign_job
+        if has_legacy_campaign_job():
+            return JSONResponse({"ok": False, "error": "RPA campaign creation is retired. Reconcile the previous job."}, status_code=409)
         release_takeover()
         return JSONResponse({"ok": True, "status": "resumed"})
 
@@ -8481,6 +9099,9 @@ async def rpa_teach_resume(job_id: str = "") -> JSONResponse:
         job_id = waiting[0] if waiting else ""
     if not job_id or job_id not in waiting:
         return JSONResponse({"ok": False, "error": "Not in teach-mode wait"}, status_code=400)
+    from src.web.publish_jobs import has_legacy_campaign_job
+    if has_legacy_campaign_job(job_id):
+        return JSONResponse({"ok": False, "error": "RPA campaign creation is retired. Reconcile the previous job."}, status_code=409)
     end_teach_wait(job_id=job_id)
     return JSONResponse({"ok": True, "message": "RPA resumed — capturing locator"})
 
@@ -8747,14 +9368,19 @@ async def api_account_pages(request: Request) -> JSONResponse:
 
     form = await request.form()
     account = str(form.get("account_label") or "").strip()
+    grant = await _builder_access.require(account) if account else None
     if not account:
         return JSONResponse({"ok": False, "state": "failed", "message": "account is required"}, status_code=400)
     if str(form.get("cached") or "") == "1":
+        if grant is not None:
+            return JSONResponse({"ok": True, "state": "not_loaded", "pages": [], "account": account})
         # Отрисовка билдера: только кэш на машине, профиль не открывается.
         return JSONResponse(await _in_cached_pool(cached_only, account))
     # Без force — ответ из кэша на машине (12 ч): лишний запуск профиля ради списка Страниц не нужен.
     force = str(form.get("force") or "") == "1"
-    return JSONResponse(await asyncio.to_thread(read_pages, account, force=force))
+    if not _web_child.is_web_child():
+        return JSONResponse(await asyncio.to_thread(read_pages, account, force=force))
+    return JSONResponse(await _opauth.execute(grant, read_pages, account, label=account, force=True))
 
 
 @app.post("/api/account-pixels")
@@ -8764,9 +9390,12 @@ async def api_account_pixels(request: Request) -> Response:
 
     form = await request.form()
     account = str(form.get("account_label") or "").strip()
+    grant = await _builder_access.require(account) if account else None
     if not account:
         return JSONResponse({"ok": False, "state": "failed", "message": "account is required"}, status_code=400)
     if str(form.get("cached") or "") == "1":
+        if grant is not None:
+            return JSONResponse({"ok": True, "state": "not_loaded", "pixels": [], "account": account})
         return JSONResponse(await _in_cached_pool(cached_only, account))
     force = str(form.get("force") or "") == "1"
     if str(form.get("stream") or "") == "1":
@@ -8776,10 +9405,32 @@ async def api_account_pixels(request: Request) -> Response:
 
         def lines():
             import json as _json
+            if grant is not None:
+                try:
+                    result = _opauth.run(grant, read_pixels, account, label=account, force=True)
+                except _opauth.Denied as exc:
+                    result = {"ok": False, "state": "failed", "pixels": [], "message": str(exc)}
+                yield _json.dumps({"result": result}, ensure_ascii=False) + "\n"
+                return
             for item in stream_pixels(account, force=force):
                 yield _json.dumps(item, ensure_ascii=False) + "\n"
         return StreamingResponse(lines(), media_type="application/x-ndjson")
-    return JSONResponse(await asyncio.to_thread(read_pixels, account, force=force))
+    if not _web_child.is_web_child():
+        return JSONResponse(await asyncio.to_thread(read_pixels, account, force=force))
+    return JSONResponse(await _opauth.execute(grant, read_pixels, account, label=account, force=True))
+
+
+async def _landing_access(account, revision, expected=None):
+    """Retain the original delegation across slow lookups and local writes."""
+    from src.jcloud import client as jcloud
+
+    snapshot = await asyncio.to_thread(jcloud.account_snapshot, account)
+    if isinstance(snapshot, str):
+        status = 403 if snapshot in ("hub_session", "workspace_denied") else 503
+        return None, JSONResponse(jcloud._error(snapshot), status_code=status)
+    if (snapshot.assignment if snapshot else "") != revision or (expected is not None and expected != snapshot):
+        return None, JSONResponse(jcloud._error("workspace_denied"), status_code=403)
+    return snapshot, None
 
 
 @app.post("/api/jcloud/landings/search")
@@ -8791,6 +9442,11 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
+    account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
+    if refused is not None:
+        return refused
     try:
         page = int(str(form.get("page") or "1"))
     except ValueError:
@@ -8803,6 +9459,10 @@ async def api_jcloud_landings_search(request: Request) -> JSONResponse:
         jcloud.search, str(form.get("query") or ""), page=page,
         snapshot_id=str(form.get("snapshot_id") or "") or None,
         mode=str(form.get("mode") or "") or None, stock_id=stock_id)
+    if snapshot is not None:
+        _, refused = await _landing_access(account, revision, snapshot)
+        if refused is not None:
+            return refused
     return JSONResponse(result)
 
 
@@ -8812,7 +9472,17 @@ async def api_jcloud_stocks_search(request: Request) -> JSONResponse:
     from src.jcloud import client as jcloud
 
     form = await request.form()
-    return JSONResponse(await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or "")))
+    account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
+    if refused is not None:
+        return refused
+    result = await asyncio.to_thread(jcloud.find_stocks, str(form.get("query") or ""))
+    if snapshot is not None:
+        _, refused = await _landing_access(account, revision, snapshot)
+        if refused is not None:
+            return refused
+    return JSONResponse(result)
 
 
 @app.post("/api/account-domain")
@@ -8822,9 +9492,23 @@ async def api_account_domain(request: Request) -> JSONResponse:
 
     form = await request.form()
     account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
+    if refused is not None:
+        return refused
+    if account:
+        grant = await _builder_access.require(account)
+        if snapshot is not None:
+            _, refused = await _landing_access(account, revision, snapshot)
+            if refused is not None:
+                return refused
+            if grant != snapshot:
+                from src.jcloud import client as jcloud
+                return JSONResponse(jcloud._error("workspace_denied"), status_code=403)
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
-    return JSONResponse(await asyncio.to_thread(store.set_domain, account, form.get("domain")))
+    key = "web:" + snapshot.assignment if snapshot else account
+    return JSONResponse(await asyncio.to_thread(store.set_domain, key, form.get("domain")))
 
 
 @app.post("/api/account-landings")
@@ -8834,21 +9518,39 @@ async def api_account_landings(request: Request) -> JSONResponse:
 
     form = await request.form()
     account = str(form.get("account_label") or "").strip()
+    revision = str(form.get("workspace_revision") or "")
+    snapshot, refused = await _landing_access(account, revision)
+    if refused is not None:
+        return refused
+    if account:
+        grant = await _builder_access.require(account)
+        if snapshot is not None:
+            _, refused = await _landing_access(account, revision, snapshot)
+            if refused is not None:
+                return refused
+            if grant != snapshot:
+                from src.jcloud import client as jcloud
+                return JSONResponse(jcloud._error("workspace_denied"), status_code=403)
     if not account:
         return JSONResponse({"ok": False, "message": "account is required"}, status_code=400)
+    key = "web:" + snapshot.assignment if snapshot else account
     op = str(form.get("op") or "get")
     if op == "add":
         try:
             landing = json.loads(str(form.get("landing") or ""))
         except ValueError:
             landing = None
-        result = await asyncio.to_thread(store.add_landing, account, landing)
+        result = await asyncio.to_thread(store.add_landing, key, landing)
     elif op == "remove":
-        result = await asyncio.to_thread(store.remove_landing, account, form.get("id"))
+        result = await asyncio.to_thread(store.remove_landing, key, form.get("id"))
     elif op == "percent":
-        result = await asyncio.to_thread(store.set_percent, account, form.get("id"), form.get("percent"))
+        result = await asyncio.to_thread(store.set_percent, key, form.get("id"), form.get("percent"))
     else:
-        result = {"ok": True, "landings": await asyncio.to_thread(store.get_landings, account)}
+        result = {"ok": True, "landings": await asyncio.to_thread(store.get_landings, key)}
+    if snapshot is not None:
+        _, refused = await _landing_access(account, revision, snapshot)
+        if refused is not None:
+            return refused
     return JSONResponse(result)
 
 
@@ -8867,6 +9569,9 @@ async def api_page_forms(request: Request) -> JSONResponse:
     if not publish_api.api_enabled():
         return JSONResponse({"ok": False, "error": "Instant Forms need the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
+    if _web_child.is_web_child():
+        selected = str(form.get("page_id") or "").strip() if "page_id" in form else None
+        return await _web_builder_read(account, page_forms.read_forms, account, selected)
     if "page_id" in form:
         return JSONResponse(await asyncio.to_thread(page_forms.read_forms, account, str(form.get("page_id") or "").strip()))
     return JSONResponse(await asyncio.to_thread(page_forms.read_forms, account))
@@ -8890,6 +9595,8 @@ async def api_page_photos(request: Request) -> JSONResponse:
     if not publish_api.api_enabled():
         return JSONResponse({"ok": False, "error": "Background images need the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
+    if _web_child.is_web_child():
+        return await _web_builder_read(account, page_forms.read_photos, account, page_id)
     return JSONResponse(await asyncio.to_thread(page_forms.read_photos, account, page_id))
 
 
@@ -8917,6 +9624,8 @@ async def api_form_photo_upload(request: Request) -> JSONResponse:
     if not publish_api.api_enabled():
         return JSONResponse({"ok": False, "error": "Background images need the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
+    if _web_child.is_web_child():
+        return await _web_builder_read(account, page_forms.upload_photo, account, page_id, data)
     return JSONResponse(await asyncio.to_thread(page_forms.upload_photo, account, page_id, data))
 
 
@@ -9085,6 +9794,8 @@ async def preview_publish(request: Request) -> JSONResponse:
     """Dry-run: convert form slots → PublishJob plan, return JSON (no Meta API calls)."""
     form = await read_form(request, BUILDER_FORM)
     country, account_label, slots = _parse_build_upload_form(form)
+    if account_label:
+        await _builder_access.require(account_label)
     refused = (_multi_adset_refusal(slots) or _instant_form_refusal(slots)
                or _api_only_fields_refusal(slots))
     if refused is not None:
@@ -9095,31 +9806,19 @@ async def preview_publish(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Account label not set — check form."}, status_code=400)
     if not slots:
         return JSONResponse({"error": "No campaign slots found. Make sure the form has at least one campaign."}, status_code=400)
-    def plan_for() -> list:
-        if use_rpa_publish():
-            pub = RpaPublisher(dry_run=True)
-            drafts = pub.build_drafts(
-                slots,
-                account_label=account_label,
-                country=country,
-                preview_mode=True,
-            )
-            return preview_campaign_drafts(drafts)
-        return preview_jobs(slots, account_label=account_label, country=country)
-
-    def review_for() -> dict[str, str]:
-        # ACL-2353: отпечаток каждой кампании (те же черновики, что получит задание). Только при Graph API.
+    def preview_for() -> tuple[list, dict[str, str]]:
         from src.web import publish_api, publish_review
+        from src.web.publish_jobs import require_graph_creation
 
-        if not publish_api.api_enabled():
-            return {}
-        return publish_review.fingerprints(
-            publish_api.build_drafts(slots, account_label=account_label, country=country))
+        require_graph_creation()
+        drafts = publish_api.build_drafts(slots, account_label=account_label, country=country)
+        return preview_campaign_drafts(drafts, graph_api=True), publish_review.fingerprints(drafts)
 
     try:
         # ACL-1399: превью тянет библиотеки и книгу — в потоке, не в цикле.
-        plan = await asyncio.to_thread(plan_for)
-        review = await asyncio.to_thread(review_for)
+        plan, review = await asyncio.to_thread(preview_for)
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     body: dict[str, Any] = {"plan": plan, "account": account_label, "country": country}
@@ -9137,6 +9836,8 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
     """
     form = await read_form(request, BUILDER_FORM)
     country, account_label, slots = _parse_build_upload_form(form)
+    if account_label:
+        await _builder_access.require(account_label)
     refused = (_multi_adset_refusal(slots) or _instant_form_refusal(slots)
                or _api_only_fields_refusal(slots))
     if refused is not None:
@@ -9158,6 +9859,11 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
         )
     if not country or not account_label or not slots:
         return JSONResponse({"error": "Missing country, account or slots."}, status_code=400)
+    from src.web.publish_jobs import require_graph_creation
+    try:
+        require_graph_creation()
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     skipped = _mlx_batch_refusal(form, account_label)
     if skipped is not None:
         body = json.loads(skipped.body)
@@ -9193,7 +9899,10 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
         # carries the refused rows of the first request, so the screen is the same as after the first answer.
         again = known_request_job(request_id)
         if again:
-            return again, int((get_job(again) or {}).get("total") or len(slots)), job_review_refused(again)
+            existing = get_job(again) or {}
+            from src.web.publish_jobs import authorize_job
+            authorize_job(again, account_label)
+            return again, int(existing.get("total") or len(slots)), job_review_refused(again)
         from src.web.builder_lifecycle import check_publication
         check_publication(form, account_label, country)
         if review is not None:
@@ -9234,6 +9943,8 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
     from src.web.builder_lifecycle import Conflict as BuilderLifecycleConflict
     try:
         job_id, total, refused_rows = await asyncio.to_thread(launch)
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     except BuilderLifecycleConflict as exc:
         return JSONResponse({"error": str(exc), "code": "builder_lifecycle_changed"}, status_code=409)
     except _pr.ReviewStale as exc:
@@ -9284,6 +9995,24 @@ async def publish_review_event(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+async def _web_builder_read(account, operation, *args, cached=False, **kwargs):
+    """Run a read in the checked account context, discarding results after reassignment."""
+    grant = await _builder_access.require(account)
+    if grant is None or grant.account != account:
+        raise HTTPException(403, "Select the exact assigned Builder account.")
+
+    def read():
+        result = operation(*args, **kwargs)
+        _opauth.revalidate(grant, label=account)
+        return result
+
+    pool = _in_cached_pool if cached else asyncio.to_thread
+    try:
+        return JSONResponse(await pool(_opauth.run, grant, read, label=account))
+    except _opauth.Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
 @app.post("/publish-plan")
 async def publish_plan(request: Request) -> JSONResponse:
     """ACL-1761: «Check plan (no writes)» — предпроверка и план, ни одной записи.
@@ -9301,12 +10030,17 @@ async def publish_plan(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Check plan needs the Graph API backend (ACL_FB_BACKEND=api)."},
                             status_code=409)
     country, account_label, slots = _parse_build_upload_form(form)
+    if account_label and not _web_child.is_web_child():
+        await _builder_access.require(account_label)
     if not country or not account_label or not slots:
         return JSONResponse({"error": "Missing country, account or slots."}, status_code=400)
     from src.fb_api.connection import confirmed_reopen
     # ACL-2266: force=1 («Re-check all») не читает кэш вердиктов сервера.
     force = (form.get("force") or "").strip() == "1"
     with confirmed_reopen((form.get("confirm_reopen") or "").strip() == "1"):
+        if _web_child.is_web_child():
+            return await _web_builder_read(account_label, publish_api.check_plan, slots,
+                                           account_label=account_label, country=country, force=force)
         result = await asyncio.to_thread(publish_api.check_plan, slots, account_label=account_label,
                                          country=country, force=force)
     return JSONResponse(result)
@@ -9327,6 +10061,9 @@ async def publish_plan_cached(request: Request) -> JSONResponse:
     country, account_label, slots = _parse_build_upload_form(form)
     if not country or not account_label or not slots:
         return JSONResponse({"error": "Missing country, account or slots."}, status_code=400)
+    if _web_child.is_web_child():
+        return await _web_builder_read(account_label, publish_api.cached_plan, slots,
+                                       account_label=account_label, country=country, cached=True)
     return JSONResponse(await _in_cached_pool(publish_api.cached_plan, slots, account_label=account_label,
                                               country=country))
 
@@ -9361,6 +10098,8 @@ async def publish_plan_waiting(request: Request) -> JSONResponse:
     from src.analysis_agent import account_spend
 
     labels = [a.strip() for a in request.query_params.getlist("account") if a.strip()][:50]
+    for label in labels:
+        await _builder_access.require(label, projection=False)
     notes = {label: account_spend.hand_wait_note(label) for label in labels}
     return JSONResponse({"waiting": {k: v for k, v in notes.items() if v}})
 
@@ -9369,29 +10108,41 @@ async def publish_plan_waiting(request: Request) -> JSONResponse:
 # при ACL_FB_BACKEND=api, только по клику человека и с подтверждением превью.
 @app.post("/campaign-commands/preview")
 async def campaign_commands_preview(request: Request) -> JSONResponse:
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
     body = await _campaign_commands_body(request)
-    data, code = await asyncio.to_thread(campaign_commands.run_preview, body)
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "preview", body)
+    else:
+        data, code = await asyncio.to_thread(campaign_commands.run_preview, body)
     return JSONResponse(data, status_code=code)
 
 
 @app.post("/campaign-commands/bulk/preview")
 async def campaign_commands_bulk_preview(request: Request) -> JSONResponse:
     """ACL-2457: bulk edit preview; confirming it goes through `/campaign-commands/execute`."""
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
     body = await _campaign_commands_body(request)
-    data, code = await asyncio.to_thread(campaign_commands.run_bulk_preview, body)
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "bulk", body)
+    else:
+        data, code = await asyncio.to_thread(campaign_commands.run_bulk_preview, body)
     return JSONResponse(data, status_code=code)
 
 
 @app.post("/campaign-commands/execute")
 async def campaign_commands_execute(request: Request) -> JSONResponse:
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
     body = await _campaign_commands_body(request)
-    data, code = await asyncio.to_thread(campaign_commands.run_execute, body)
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "execute", body)
+    else:
+        data, code = await asyncio.to_thread(campaign_commands.run_execute, body)
     return JSONResponse(data, status_code=code)
 
 
@@ -9399,7 +10150,8 @@ async def campaign_commands_execute(request: Request) -> JSONResponse:
 async def campaign_commands_availability() -> JSONResponse:
     from src.web import campaign_commands
 
-    return JSONResponse(campaign_commands.availability())
+    data = campaign_commands.availability()
+    return JSONResponse(data)
 
 
 @app.get("/campaign-commands/history")
@@ -9411,16 +10163,23 @@ async def campaign_commands_history(request: Request) -> JSONResponse:
         limit = int(request.query_params.get("limit") or 20)
     except ValueError:
         limit = 20
-    data, code = await asyncio.to_thread(
-        campaign_commands.account_history, request.query_params.get("account") or "", limit)
+    account = (request.query_params.get("account") or "").strip()
+    if account:
+        await _opauth.require_account(account, projection=False)
+    data, code = await asyncio.to_thread(campaign_commands.account_history, account, limit)
     return JSONResponse(data, status_code=code)
 
 
 @app.get("/campaign-commands/{op_id}")
 async def campaign_commands_status(op_id: str) -> JSONResponse:
-    from src.web import campaign_commands
+    from src.web import campaign_commands, web_child
 
-    data, code = campaign_commands.get_status(op_id)
+    body = {"op_id": op_id}
+    if web_child.is_web_child():
+        from src.web import staging_budgets
+        data, code = await asyncio.to_thread(staging_budgets.dispatch, "status", body)
+    else:
+        data, code = campaign_commands.get_status(op_id)
     return JSONResponse(data, status_code=code)
 
 
@@ -9634,7 +10393,19 @@ async def warm_state(request: Request) -> JSONResponse:
     from src.web import warm_api
 
     labels = request.query_params.getlist("account")
+    allowed = await asyncio.to_thread(_opauth.allowed_labels)
+    if allowed is not None:
+        labels = [a for a in labels if _opauth.account_key(a) in allowed]
     return JSONResponse(await asyncio.to_thread(warm_api.state, labels))
+
+
+async def _require_labels(labels: list[str]) -> None:
+    """Web: every named account is in the person's scope, or nothing starts for any of them."""
+    from src.web import warm_api
+
+    if _web_child.is_web_child() and len(labels) > warm_api.MAX_ACCOUNTS:
+        raise HTTPException(400, f"Choose at most {warm_api.MAX_ACCOUNTS} accounts at a time.")
+    await _opauth.require_accounts(labels)
 
 
 @app.post("/warm/open")
@@ -9642,6 +10413,7 @@ async def warm_open(request: Request) -> JSONResponse:
     from src.web import warm_api
 
     body = await _campaign_commands_body(request)
+    await _require_labels(warm_api._clean_labels(body.get("accounts")))
     data, code = await asyncio.to_thread(warm_api.start_open, body.get("accounts"), body.get("confirm_reopen") is True)
     return JSONResponse(data, status_code=code)
 
@@ -9652,6 +10424,7 @@ async def warm_ensure(request: Request) -> JSONResponse:
     from src.web import warm_api
 
     body = await _campaign_commands_body(request)
+    await _require_labels(warm_api._clean_labels(body.get("accounts")))
     data, code = await asyncio.to_thread(warm_api.ensure_open, body.get("accounts"), body.get("trigger"),
                                          body.get("campaigns"))
     return JSONResponse(data, status_code=code)
@@ -9661,6 +10434,10 @@ async def warm_ensure(request: Request) -> JSONResponse:
 async def connection_prepare(request: Request) -> JSONResponse:
     from src.web import warm_api
     body = await _campaign_commands_body(request)
+    if _web_child.is_web_child():
+        label = str(body.get("account") or "")
+        await _builder_access.require(label)
+        return JSONResponse({"ok": True, "account": label, "code": "deferred_to_authorized_job", "skipped": True})
     data,code = await asyncio.to_thread(warm_api.prepare_connection,str(body.get("account") or ""),body.get("confirm_reopen") is True)
     return JSONResponse(data,status_code=code)
 
@@ -9703,6 +10480,7 @@ async def warm_close(request: Request) -> JSONResponse:
     from src.web import warm_api
 
     body = await _campaign_commands_body(request)
+    await _require_labels(warm_api._clean_labels(body.get("accounts")))
     data, code = await asyncio.to_thread(warm_api.close_profiles, body.get("accounts"),
                                          body.get("confirm") is True)
     return JSONResponse(data, status_code=code)
@@ -9715,7 +10493,11 @@ async def publish_history_recent(limit: int = 50) -> JSONResponse:
 
     from src.web.publish_history import recent
 
-    return JSONResponse({"runs": await run_in_threadpool(recent, limit)})
+    try:
+        runs = await run_in_threadpool(recent, limit, web=_web_child.is_web_child())
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    return JSONResponse({"runs": runs})
 
 
 @app.get("/publish-jobs/slots")
@@ -9727,7 +10509,14 @@ async def publish_jobs_slots() -> JSONResponse:
     """
     from src.web.publish_jobs import slots_snapshot
 
-    return JSONResponse(slots_snapshot())
+    snap = slots_snapshot()
+    allowed = await asyncio.to_thread(_opauth.allowed_labels)
+    if allowed is not None:
+        # A reassigned account leaves the list even while its last job is still ending.
+        gone = {a.get("job_id") for a in snap["accounts"] if _opauth.account_key(a["account"]) not in allowed}
+        snap = {**snap, "accounts": [a for a in snap["accounts"] if _opauth.account_key(a["account"]) in allowed],
+                **{k: [j for j in snap.get(k) or [] if j.get("job_id") not in gone] for k in ("running", "waiting")}}
+    return JSONResponse(snap)
 
 
 @app.get("/api/publish-preflight")
@@ -9743,14 +10532,27 @@ async def api_publish_preflight(accounts: str = "") -> JSONResponse:
 
     names = [a.strip() for a in (accounts or "").split(",") if a.strip()][:60]
 
+    grants = [await _builder_access.require(name) for name in names]
+
     def run() -> dict:
         map_path = get_ad_account_map_path()
         amap = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
+        if _web_child.is_web_child():
+            resolved = {}
+            for name, grant in zip(names, grants):
+                entry = resolve_account_entry(amap, name)
+                with _opauth.job_grant(grant):
+                    _opauth.verify_entry(entry, name)
+                resolved[name] = entry
+            amap = resolved
         result = pf.summary(pf.preflight(names, amap=amap))
         pf.record(result)
         return result
 
-    return JSONResponse(await asyncio.to_thread(run))
+    try:
+        return JSONResponse(await asyncio.to_thread(run))
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
 
 
 @app.get("/api/meta-rules/capabilities")
@@ -9785,6 +10587,8 @@ async def api_publish_preflight_decision(request: Request) -> JSONResponse:
         return [str(x)[:80] for x in raw][:60] if isinstance(raw, list) else []
 
     queued, skipped, anyway = names("queued"), names("skipped"), names("run_anyway")
+    for name in queued + skipped + anyway:
+        await _builder_access.require(name, projection=False)
     pf.record({"accounts": [], "ready": queued, "not_ready": skipped + anyway},
               step="publish_preflight_decision",
               extra={"queued": len(queued), "skipped": skipped, "run_anyway": anyway})
@@ -9801,7 +10605,9 @@ async def publish_jobs_release_kept(request: Request) -> JSONResponse:
     form = await read_form(request)
     from src.web.publish_jobs import release_kept
 
-    got = release_kept(str(form.get("account") or ""))
+    account = str(form.get("account") or "")
+    await _opauth.require_account(account)
+    got = release_kept(account)
     return JSONResponse(got, status_code=200 if got.get("ok") else 404)
 
 
@@ -9811,12 +10617,12 @@ async def publish_jobs_close_kept(request: Request) -> JSONResponse:
 
     Declared before `/publish-jobs/{job_id}/…`. Runs off the event loop: the stop waits for Multilogin.
     """
-    from starlette.concurrency import run_in_threadpool
-
     form = await read_form(request)
     from src.web.publish_jobs import close_kept_window
 
-    got = await run_in_threadpool(close_kept_window, str(form.get("account") or ""))
+    account = str(form.get("account") or "")
+    grant = await _opauth.require_account(account)
+    got = await _opauth.execute(grant, close_kept_window, account, label=account)
     if got.get("ok"):
         return JSONResponse(got)
     status = {"not_found": 404, "busy": 409}.get(str(got.get("code")), 502)
@@ -9826,6 +10632,12 @@ async def publish_jobs_close_kept(request: Request) -> JSONResponse:
 @app.post("/publish-jobs/{job_id}/cancel")
 async def publish_jobs_cancel(job_id: str) -> JSONResponse:
     """Stop a running publish/RPA job; Multilogin window stays open."""
+    if _web_child.is_web_child():
+        from src.web.publish_jobs import authorize_job
+        try:
+            await asyncio.to_thread(authorize_job, job_id)
+        except _opauth.Denied as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
     result = cancel_job(job_id)
     if not result.get("ok"):
         return JSONResponse(result, status_code=404 if result.get("error") == "Job not found" else 400)
@@ -9844,7 +10656,19 @@ async def publish_jobs_close_profile(job_id: str) -> JSONResponse:
 
     from src.web.publish_jobs import close_profile
 
-    result = await run_in_threadpool(close_profile, job_id)
+    if _web_child.is_web_child():
+        from src.web.publish_jobs import authorize_job
+
+        def close_in_scope() -> dict:
+            authorize_job(job_id)
+            label = str((get_job(job_id) or {}).get("account_label") or "")
+            return _opauth.run_current(label, close_profile, job_id)
+        try:
+            result = await run_in_threadpool(close_in_scope)
+        except _opauth.Denied as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    else:
+        result = await run_in_threadpool(close_profile, job_id)
     if result.get("ok"):
         return JSONResponse(result)
     status = {"not_found": 404, "busy": 409}.get(str(result.get("code")), 502)
@@ -9854,12 +10678,21 @@ async def publish_jobs_close_profile(job_id: str) -> JSONResponse:
 @app.get("/publish-jobs/{job_id}")
 async def publish_jobs_status(job_id: str) -> JSONResponse:
     """Poll publish job progress. Returns status + results so far."""
-    job = get_job(job_id)
-    if job is None:
-        # ACL-2292: a finished job from before a restart is read from publish_history.jsonl.
-        from src.web.publish_history import find_job
+    from src.web.publish_history import find_job
 
-        job = find_job(job_id)
+    web = _web_child.is_web_child()
+    try:
+        if web:
+            from src.web.publish_jobs import authorize_job, has_live_job
+            if has_live_job(job_id):
+                await asyncio.to_thread(authorize_job, job_id)
+                job = get_job(job_id)
+            else:
+                job = await asyncio.to_thread(find_job, job_id, web=True)
+        else:
+            job = get_job(job_id) or find_job(job_id)
+    except _opauth.Denied as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     if job is None:
         return JSONResponse({"error": "Job not found."}, status_code=404)
     return JSONResponse(job)
@@ -9875,6 +10708,12 @@ async def publish_jobs_progress(job_id: str) -> JSONResponse:
     """
     from src.web.publish_progress import job_progress
 
+    if _web_child.is_web_child():
+        from src.web.publish_jobs import authorize_job
+        try:
+            await asyncio.to_thread(authorize_job, job_id)
+        except _opauth.Denied as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
     job = get_job(job_id)
     if job is None:
         return JSONResponse({"error": "Job not found."}, status_code=404)
@@ -9886,6 +10725,8 @@ async def build_upload(request: Request) -> Response:
     """Build Upload FB xlsx from campaign builder slots for one account."""
     form = await read_form(request, BUILDER_FORM)
     country, account_label, slots = _parse_build_upload_form(form)
+    if account_label:
+        await _opauth.require_account(account_label)
     if _several_adsets(slots):
         # ACL-1768: таблица Upload FB знает один набор на кампанию - не отбрасывать лишние молча.
         return await _in_report_pool(
@@ -10054,6 +10895,9 @@ async def multilogin_search(request: Request) -> JSONResponse:
 
     search_text = (data.get("search_text") or "").strip()
     instance = (data.get("instance") or "A").strip().upper()
+    if _web_child.is_web_child() and len(search_text) < 3:
+        # The workspace is shared by the team: a search by name, never a list of everybody's profiles.
+        return JSONResponse({"ok": False, "error": "Type at least 3 characters of the account name."})
     if instance not in ("A", "B"):
         instance = "A"
 

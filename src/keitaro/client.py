@@ -10,7 +10,7 @@ import os
 import re
 import secrets
 import string
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import requests
@@ -28,6 +28,10 @@ TIMEOUT_S = 30
 
 class KeitaroError(RuntimeError):
     pass
+
+
+class CampaignUnconfirmed(KeitaroError):
+    """The campaign POST may have committed before the response was lost."""
 
 
 class NotConfigured(KeitaroError):
@@ -309,8 +313,24 @@ def geo_for(country: Any) -> tuple[str, str, str]:
 # --------------------------------------------------------------------- HTTP --
 
 def _config() -> tuple[str, str]:
-    url = (os.environ.get(URL_ENV) or "").strip().rstrip("/")
-    key = (os.environ.get(KEY_ENV) or "").strip()
+    from config.paths import is_web_child
+
+    values = os.environ
+    if is_web_child():
+        from dotenv import dotenv_values
+        from config.token_vault import decode_env_value, VaultError
+        try:
+            with open(os.environ.get("ACL_SHARED_ENV", ""), encoding="utf-8-sig") as stream:
+                values = dotenv_values(stream=stream, interpolate=False)
+            key = decode_env_value((values.get(KEY_ENV) or "").strip())
+            parsed = urlsplit(values.get(URL_ENV) or "")
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError
+        except (OSError, UnicodeError, ValueError, VaultError):
+            raise NotConfigured("Keitaro shared server configuration is unavailable.") from None
+    else:
+        key = (values.get(KEY_ENV) or "").strip()
+    url = (values.get(URL_ENV) or "").strip().rstrip("/")
     if not url or not key:
         raise NotConfigured("Keitaro is not configured on this machine.")
     return url, key
@@ -325,21 +345,37 @@ def is_configured() -> bool:
 
 
 def _call(method: str, path: str, *, params: dict | None = None, body: dict | None = None) -> Any:
+    from config.paths import is_web_child
+
     url, key = _config()
+    options = {"allow_redirects": False} if is_web_child() else {}
     try:
         resp = requests.request(method, f"{url}{path}", params=params, json=body, headers={"Api-Key": key},
-                                timeout=TIMEOUT_S)
+                                timeout=TIMEOUT_S, **options)
     except requests.RequestException as exc:
+        if method == "POST" and path == "/campaigns":
+            raise CampaignUnconfirmed("Keitaro did not confirm campaign creation.") from None
         raise KeitaroError(f"Keitaro is unreachable ({type(exc).__name__}).") from None  # без url/ключа в тексте
     try:
         data = resp.json()
     except ValueError:
         data = None
+    if method == "POST" and path == "/campaigns" and (
+        resp.status_code >= 500 or resp.status_code == 408
+        or (200 <= resp.status_code < 300 and (not isinstance(data, dict) or not data.get("id")))
+    ):
+        raise CampaignUnconfirmed("Keitaro did not confirm campaign creation.")
+    if is_web_child() and 300 <= resp.status_code < 400:
+        raise KeitaroError("Keitaro redirect was refused.")
     if resp.status_code >= 400:
+        if is_web_child():
+            # Provider error bodies can include arbitrary nested or escaped credential values.
+            # The browser receives only the HTTP status; Desktop keeps its legacy diagnostics.
+            raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}).")
         message = data.get("error") or data.get("message") or data.get("errors") if isinstance(data, dict) else data
         if message is None or message == "" or message == []:
             message = (resp.text or "").strip()
-        detail = " ".join(str(message).split())[:400] if message else ""
+        detail = " ".join(str(message).replace(key, "<hidden>").split())[:400] if message else ""
         raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}): {detail or 'no details'}")
     return data
 
@@ -392,7 +428,7 @@ def remove(kind: str, object_id: int) -> None:
 
 
 def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls: Any, account: Any,
-                         domain_id: int) -> dict[str, Any]:
+                         domain_id: int, *, verify_current: Callable[[], None] | None = None) -> dict[str, Any]:
     """Офферы (по одному на лендинг) -> кампания -> один поток с равными долями.
     Возвращает ссылку кампании на выбранном трекинговом домене."""
     m = manager(requester_id)
@@ -402,24 +438,35 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
     bodies = [offer_body(m["id"], region, name if i == 0 else f"{name} v{i + 1}", u, account)
               for i, u in enumerate(urls)]  # у офферов имена уникальны, у кампании — имя первого
     # ACL-3111 [Q8-A]: any active non-admin domain; the browser only proposes, this check decides (R9)
-    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"], scope="all")}
+    domain_scope = "team" if verify_current is not None else "all"
+    if verify_current is not None:
+        verify_current()
+    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"], scope=domain_scope)}
     if int(domain_id) not in domains:
         raise ValidationError("This tracking domain is not an active Keitaro domain.")
+    if verify_current is not None:
+        verify_current()
     source = traffic_source_id(m["id"], region)
     offers: list[dict[str, Any]] = []
     campaign = None
     alias = new_alias()
     try:
         for body in bodies:
+            if verify_current is not None:
+                verify_current()
             offers.append(_call("POST", "/offers", body=body))
         for attempt in range(3):  # алиас случайный: при совпадении с чужим берём другой
             try:
+                if verify_current is not None:
+                    verify_current()
                 campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source, alias))
                 break
             except KeitaroError as exc:
                 if attempt == 2 or "alias" not in str(exc).lower():
                     raise
                 alias = new_alias()
+        if verify_current is not None:
+            verify_current()
         _call("POST", "/streams", body=stream_body(campaign["id"], [o["id"] for o in offers]))
     except Exception as exc:
         # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку
@@ -430,6 +477,8 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
             except Exception as failed:  # noqa: BLE001 — откат best effort, но не молчаливый
                 _log.warning("Keitaro rollback failed for %s %s (%s)", kind, oid, type(failed).__name__)
                 left.append(f"{kind[:-1]} {oid}")
+        if isinstance(exc, CampaignUnconfirmed):
+            raise
         if left:
             reason = str(exc) if isinstance(exc, KeitaroError) else f"Keitaro setup failed ({type(exc).__name__})."
             raise KeitaroError(f"{reason} Could not remove: {', '.join(left)}. Remove them in Keitaro.") from exc

@@ -18,6 +18,10 @@ FEED_ROLES = {"admin", "team_lead"}
 
 
 def _codes() -> dict[str, str]:
+    from src.analysis_agent import web_bi_mapping
+    central = web_bi_mapping.load()
+    if central is not None:
+        return central.emails
     shared = os.environ.get("ACL_SHARED_ENV", "").strip() if web_child.is_web_child() else ""
     folder = Path(shared).parent if shared else Path(get_local_config_dir())
     try:
@@ -56,8 +60,38 @@ def _identity():
     return (email, key) if current == email else ("", "")
 
 
+def _web_scope(http, key: str) -> tuple[str, list[dict], int]:
+    status, data = my_buyers._call(http, "GET", "/v1/teams", key)
+    if status != 200 or not isinstance(data, dict):
+        return "", [], 401 if status == 401 else 503
+    email = web_child.web_user()
+    roster = data.get("users")
+    if not isinstance(roster, list) or not isinstance(data.get("teams"), list):
+        return "", [], 503
+    actor = next((user for user in roster if isinstance(user, dict) and user.get("email") == email), None)
+    if actor is None or actor.get("active") is not True or actor.get("role") not in {"admin", "team_lead", "buyer"}:
+        return "", [], 401
+    role = actor["role"]
+    if role == "admin":
+        return role, [user for user in roster if isinstance(user, dict) and user.get("active") is True], 200
+    if role == "buyer":
+        return role, [], 200
+    people = []
+    for team in data["teams"]:
+        if not isinstance(team, dict) or team.get("archived_at") or not isinstance(team.get("members"), list):
+            continue
+        members = [member for member in team["members"] if isinstance(member, dict) and member.get("active") is True]
+        if any(member.get("email") == email and member.get("team_role") == "lead" for member in members):
+            people.extend({**member, "manageable": True} for member in members if member.get("role") in {"buyer", "team_lead"})
+    return role, people, 200
+
+
 def _scope(key: str) -> tuple[str, list[dict], int]:
     http = my_buyers._transport()
+    # Web First reporting follows explicit Hub membership even when its BI
+    # map is missing. The legacy watch-list remains a Desktop contract.
+    if web_child.is_web_child():
+        return _web_scope(http, key)
     status, data = my_buyers._call(http, "GET", "/v1/my-watch", key)
     if status == 200 and data is not None:
         return "team_lead", data.get("buyers") or [], 200

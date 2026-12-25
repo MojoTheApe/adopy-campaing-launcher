@@ -14,6 +14,33 @@
     try { return new URLSearchParams(location.search).has('compare'); } catch (e) { return false; }
   }
 
+  // ACL-3514: на сайте Home показывает новые аккаунты на месте. Сервер отдаёт отметку состояния аккаунтов; если она не
+  // та, что у страницы, карта перечитывается. Пока человек что-то вводит на карте, её не трогаем: перерисуем при
+  // следующем возврате на вкладку.
+  var latest = '', drawing = false, retries = 0;
+  function editing() {
+    var slot = document.getElementById('amap-slot'), on = document.activeElement;
+    if (!slot) return true;
+    if (on && slot.contains(on) && /^(INPUT|TEXTAREA|SELECT)$/.test(on.tagName)) return true;
+    return Array.prototype.some.call(slot.querySelectorAll('input, textarea, select'), function (el) {
+      // Этот текст перерисовка переносит сама; две галочки — запомненные настройки вида, их ставит скрипт.
+      if (el.id === 'ual-text' || el.type === 'hidden' || /amap-avail-show-inactive|warm-auto-reopen/.test(el.className)) return false;
+      if (el.tagName === 'SELECT') {
+        var o = el.options[el.selectedIndex];
+        return /amap-known/.test(el.className) || el.id === 'amap-new-country-acc' ? !!(o && el.selectedIndex > 0 && !o.defaultSelected) : false;
+      }
+      return el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.value !== el.defaultValue;
+    });
+  }
+  function redrawHome() {
+    if (!window.ACL_WEB || drawing || !latest || latest === window.ACL_ACCOUNTS_REVISION) return;
+    if (typeof window.aclRefreshHomeMap !== 'function' || editing()) return;
+    drawing = true;
+    Promise.resolve(window.aclRefreshHomeMap(editing))
+      .then(function (done) { if (done) window.ACL_ACCOUNTS_REVISION = done; }, function () {})
+      .then(function () { drawing = false; });
+  }
+
   function sync() {
     if (busy || readOnlyView()) return;
     busy = true;
@@ -23,6 +50,10 @@
       .then(function (j) {
         if (!j) return;
         if (j.status === 'signin_required' && j.prompt && window.aclConnections) window.aclConnections.open();
+        latest = j.revision || '';
+        redrawHome();
+        // Сервер ещё получает назначения для этой страницы: спросить ещё раз, недолго.
+        if (window.ACL_WEB && j.status === 'busy' && retries < 5) { retries += 1; setTimeout(sync, 3000); }
         // Карта изменилась: если открыта вкладка Accounts, пусть перечитает себя на месте, без перезагрузки страницы
         if (j.changed && location.hash === '#accounts') {
           document.dispatchEvent(new CustomEvent('acl:viewchange', { detail: { view: 'accounts' } }));

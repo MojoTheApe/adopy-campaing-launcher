@@ -312,8 +312,9 @@ RULES: list[dict[str, Any]] = [
     _r("ad_names_unique", "Ad names are unique", WARNING, "client",
        "ads with the same creative file and the same text get '2', '3'... added to their names",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
-    _r("adset_names_unique", "Ad set names are unique", ERROR, "client",
-       "give every ad set of the campaign its own name", sel=".cb-adset-name", level="adset"),
+    _r("adset_names_unique", "Ad set names are unique", WARNING, "client",
+       "ad sets with the same name get '2', '3'... added to the later names",
+       sel=".cb-adset-name", level="adset"),
     _r("adset_has_ads", "Every ad set has an ad", ERROR, "client",
        "add an ad to the ad set or remove the ad set", sel="", level="ad"),
     _r("existing_diffs", "Campaign name is free, or gets a copy 1, copy 2 counter", ERROR, "server",
@@ -581,6 +582,44 @@ def _per_set_graded(rule: str, inp: dict, check) -> dict[str, Any]:
     return _v(rule, OK)
 
 
+def unique_adset_names(names: list[str]) -> list[tuple[str, int]]:
+    """ACL-3049: имена наборов кампании без повторов, как у объявлений (ACL-2538) и кампаний (ACL-2250).
+
+    Повтор (без учёта регистра, пробелы по краям не в счёт; пустое имя - тоже имя) у более позднего набора
+    получает " 2", " 3"...; номер не занимает имя, которое уже есть у другого набора. Возвращает
+    (итоговое имя, номер первого набора с таким именем - 0, если набор не переименован). Номера 1-based.
+    Зеркало `uniqueAdsetNames` на странице; сервер (`creator.plan_from_draft`) зовёт эту же функцию.
+    """
+    clean = [str(n or "").strip() for n in names]
+    first: dict[str, int] = {}
+    for i, nm in enumerate(clean, start=1):
+        first.setdefault(nm.casefold(), i)
+    used = {nm.casefold() for nm in clean}
+    counts: dict[str, int] = {}
+    out: list[tuple[str, int]] = []
+    for i, nm in enumerate(clean, start=1):
+        key = nm.casefold()
+        if first[key] == i:
+            out.append((nm, 0))
+            continue
+        n = counts.get(key, 1)
+        while True:
+            n += 1
+            cand = f"{nm} {n}".strip()
+            if cand.casefold() not in used:
+                break
+        counts[key] = n
+        used.add(cand.casefold())
+        out.append((cand, first[key]))
+    return out
+
+
+def adset_rename_note(index: int, new_name: str, first: int, *, future: bool = True) -> str:
+    """Одна фраза для страницы (будущее время) и сервера (прошедшее): сверка не расходится."""
+    return (f"Ad set {index} {'will be named' if future else 'named'} '{new_name}' "
+            f"because Ad set {first} has the same name")
+
+
 def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
     """Клиентские вердикты в порядке таблицы. Зеркало `cbPreflight.evaluate` в report.html.
 
@@ -754,10 +793,12 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
                                  "same creative and text")
             out.append(_v(rid, WARNING if later else OK, "; ".join(notes), later))
         elif rid == "adset_names_unique":
-            names = [_s(st.get("name")).casefold() for st in sets]
-            bad_sets = [i + 1 for i, nm in enumerate(names) if nm and names.count(nm) > 1]
-            out.append(_v(rid, ERROR if bad_sets else OK,
-                          ("Ad set " + ", ".join(map(str, bad_sets))) if bad_sets else "", sets=bad_sets))
+            # ACL-3049: повтор имени набора - не ошибка: сервер назовёт поздние "Имя 2", "Имя 3"...
+            fallback = _s(inp.get("campaign_name")) or "Ad set"
+            renamed = unique_adset_names([_s(st.get("name")) or fallback for st in sets])
+            later = [i for i, (_n, f) in enumerate(renamed, start=1) if f]
+            notes = [adset_rename_note(i, n, f) for i, (n, f) in enumerate(renamed, start=1) if f]
+            out.append(_v(rid, WARNING if later else OK, "; ".join(notes), sets=later))
         elif rid == "adset_has_ads":
             empty = [i + 1 for i, st in enumerate(sets) if not (st.get("ads") or [])]
             out.append(_v(rid, ERROR if empty else OK, ("Ad set " + ", ".join(map(str, empty))) if empty else "",

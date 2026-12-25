@@ -13,6 +13,12 @@ class FakeStatement {
     const info = this._stmt().run(...this.args);
     return { success: true, meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } };
   }
+  _batch() {
+    if (/^\s*SELECT\b/i.test(this.sql)) {
+      return { success: true, results: this._stmt().all(...this.args).map((r) => ({ ...r })), meta: { changes: 0 } };
+    }
+    return this._run();
+  }
   async run() { return this._run(); }
   async all() { return { success: true, results: this._stmt().all(...this.args).map((r) => ({ ...r })) }; }
   async first(column) {
@@ -37,7 +43,7 @@ export class FakeD1 {
   async batch(statements) {
     this.raw.exec("BEGIN");
     try {
-      const out = statements.map((s) => s._run());
+      const out = statements.map((s) => s._batch());
       this.raw.exec("COMMIT");
       return out;
     } catch (err) {

@@ -78,6 +78,15 @@ def env(monkeypatch, request):
         tick_s=0.02, usage=probe)
     monkeypatch.setattr(pj, "_slots", slots)
     monkeypatch.setattr(pj, "RpaPublisher", FakePublisher)
+    def fake_historical_runner(job_id, slots, *, account_label, country, dry_run=False, **kwargs):
+        with pj._jobs_lock:
+            pj._jobs[job_id]["fb_backend"] = "rpa"
+        pj._run_rpa(job_id, slots, account_label=account_label, country=country,
+                         activate=False, dry_run=dry_run, hand_off=True)
+
+    # Keep the historical synthetic cancellation/result tests exercised without exposing a product RPA route.
+    monkeypatch.setattr(pj, "_run_api", fake_historical_runner)
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(pj, "use_rpa_publish", lambda: True)
     monkeypatch.setattr(pj, "_clear_inherited_asyncio_loop", lambda: None)
     monkeypatch.setattr(pj, "keep_display_awake", lambda *a, **k: contextlib.nullcontext())
@@ -775,6 +784,5 @@ def test_a_job_queued_before_the_abandon_gives_its_slot_back(env):
 
 
 @pytest.fixture(autouse=True)
-def _rpa_backend_explicit(monkeypatch):
-    """ACL-2785: по умолчанию теперь api; эти тесты проверяют ветку RPA, поэтому выбирают её явно."""
-    monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
+def _graph_backend_explicit(monkeypatch):
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")

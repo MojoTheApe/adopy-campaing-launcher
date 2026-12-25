@@ -42,20 +42,34 @@
       + ' <button type="button" class="acl-bh-copy" data-bh-copy="' + esc(value) + '">Copy</button></div>';
   }
 
+  function campaignProgressHtml(p) {
+    if (!p || !p.total) return '';
+    if (typeof p.created !== 'number') {
+      return 'Verified created count unavailable. Total ' + esc(p.total)
+        + (p.done != null ? ', processed ' + esc(p.done) : '') + (p.failed ? ', failed ' + esc(p.failed) : '');
+    }
+    var counts = 'Created ' + esc(p.created) + ' of ' + esc(p.total);
+    ['reused', 'failed', 'partial', 'pending'].forEach(function (kind) {
+      if (p[kind]) counts += ', ' + kind + ' ' + esc(p[kind]);
+    });
+    return counts;
+  }
+
   function problemHtml(p) {
     if (!p) return '';
     var lines = [];
     if (p.problem_reason) lines.push('Why the window was kept: ' + esc(p.problem_reason));
     if (p.problem_next) lines.push('Next: ' + esc(p.problem_next));
     if (p.step) lines.push('Last step: ' + esc(p.step));
-    if (p.total) lines.push('Created ' + esc(p.done || 0) + ' of ' + esc(p.total) + (p.failed ? ', failed ' + esc(p.failed) : ''));
+    var counts = campaignProgressHtml(p);
+    if (counts) lines.push(counts);
     return lines.length ? '<div class="acl-bh-problem">' + lines.join('<br>') + '</div>' : '';
   }
 
   function panelHtml(st) {
     var p = st.profile || {};
     return '<div class="acl-bh-panel" role="group" aria-label="Taken to your PC">'
-      + '<div class="acl-bh-title">Open it in your own Multilogin. The server will not open it until you return it'
+      + '<div class="acl-bh-title">Reserved only. No automatic launch. Open it in your own Multilogin. The server will not open it until you return it'
       + (st.until ? ' (at the latest ' + esc(st.until) + ')' : '') + '.</div>'
       + copyRow('Account', p.account || st.account) + copyRow('Workspace', p.workspace)
       + copyRow('Profile name', p.name) + copyRow('Profile ID', p.profile_id) + copyRow('Folder ID', p.folder_id)
@@ -68,17 +82,41 @@
   function render(el, st) {
     var account = el.getAttribute('data-bh-account');
     el.setAttribute('data-bh-state', st && st.known ? (st.held ? 'held' : 'server') : 'unknown');
+    if (st && st.coordinated) {
+      el.setAttribute('data-bh-state', st.handoff || 'unknown');
+      el.innerHTML = '<span class="acl-bh-chip">' + esc(st.handoff ? st.note
+          : 'The server coordinates this profile. Its status is not confirmed yet. Do not open it on your PC.') + '</span> '
+        + (st.buttons || []).map(function (b) {
+          return '<button type="button" class="acl-bh-btn" data-bh-move="' + esc(b.action) + '"'
+            + (moving[account] ? ' disabled' : '') + '>' + esc(b.label) + '</button>';
+        }).join(' ') + '<small class="acl-bh-msg" role="status" aria-live="polite"></small>';
+      return;
+    }
     if (!st || !st.known) { el.innerHTML = ''; return; }
     var job = el.getAttribute('data-bh-job') || '';
+    var active = el.contains(document.activeElement) ? document.activeElement : null;
+    var focused = active ? Array.prototype.indexOf.call(el.querySelectorAll('button'), active) : -1;
+    var action = active && active.getAttribute('data-bh-act');
+    var copy = active && active.getAttribute('data-bh-copy');
     var button = st.held
       ? (st.mine ? '<button type="button" class="acl-bh-btn" data-bh-act="return">Return to server</button>'
           + ' <button type="button" class="acl-bh-btn acl-bh-quiet" data-bh-act="details">'
           + (el.getAttribute('data-bh-open') === '1' ? 'Hide details' : 'Details') + '</button>' : '')
-      : '<button type="button" class="acl-bh-btn" data-bh-act="take">Open on my PC</button>';
+      : '<button type="button" class="acl-bh-btn" data-bh-act="take">Open on my PC (manual)</button>';
     el.innerHTML = '<span class="acl-bh-chip' + (st.held ? ' acl-bh-held' : '') + '">' + esc(chipText(st)) + '</span> '
       + button + '<small class="acl-bh-msg" role="status" aria-live="polite"></small>'
       + (st.held && st.mine && el.getAttribute('data-bh-open') === '1' ? panelHtml(st) : '');
     el.setAttribute('data-bh-for', account + '\u0000' + job);
+    if (focused >= 0) {
+      var buttons = Array.prototype.slice.call(el.querySelectorAll('button'));
+      var replacement = buttons[focused];
+      if (!replacement || replacement.getAttribute('data-bh-act') !== action || replacement.getAttribute('data-bh-copy') !== copy) {
+        replacement = buttons.find(function (b) {
+          return b.getAttribute('data-bh-act') === action && b.getAttribute('data-bh-copy') === copy;
+        }) || buttons[0];
+      }
+      if (replacement && !replacement.disabled) replacement.focus({preventScroll: true});
+    }
   }
 
   function slots() { return Array.prototype.slice.call(document.querySelectorAll('.acl-bh-slot')); }
@@ -99,11 +137,15 @@
       .then(function (r) { return r.ok ? r.json() : { accounts: {} }; })
       .then(function (data) {
         var got = (data && data.accounts) || {};
-        Object.keys(got).forEach(function (a) { states[a] = got[a]; });
+        list.forEach(function (a) { states[a] = got[a] || {known:false}; });
         paint();
         return states;
       })
-      .catch(function () { return states; });
+      .catch(function () {
+        list.forEach(function (a) { states[a] = {known:false}; });
+        paint();
+        return states;
+      });
   }
 
   function later() {
@@ -124,6 +166,29 @@
       .then(function (r) {
         return r.json().catch(function () { return { ok: false, error: 'The server did not answer (HTTP ' + r.status + ').' }; });
       });
+  }
+
+  // Central coordination: the server checks the owner, the assignment and the epoch of every step again.
+  var moving = {};
+  function move(el, kind) {
+    var account = el.getAttribute('data-bh-account'), st = states[account] || {};
+    var button = (st.buttons || []).filter(function (b) { return b.action === kind; })[0];
+    if (!button || moving[account]) return Promise.resolve(null);
+    var body = { account: account, assignment_ref: st.assignment_ref, action: kind, epoch: st.epoch };
+    if (button.managed) body.managed = true;
+    moving[account] = true;
+    paint();
+    say(el, kind === 'take' ? 'Requesting server stop…' : 'Checking transfer…');
+    var text = 'Transfer unconfirmed. Check ownership before opening or returning the profile.', bad = true;
+    return fetch('/api/operational-handoff', { method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (data) {
+        bad = !(r.ok && data.ok);
+        text = bad ? data.error || text : data.message || '';
+      }); })
+      .catch(function () {})
+      .then(function () { delete moving[account]; return refresh(); })
+      .then(function () { say(el, text, bad); });
   }
 
   function act(el, kind) {
@@ -150,11 +215,11 @@
           return data;
         }
         if (btn) btn.disabled = false;
-        say(el, (data && data.error) || 'Something went wrong. Nothing was changed.', true);
+        say(el, (data && data.error) || 'Transfer unconfirmed. Refresh and check ownership before continuing.', true);
         return data;
       }, function () {
         if (btn) btn.disabled = false;
-        say(el, 'The server did not answer. Nothing was changed.', true);
+        say(el, 'Transfer unconfirmed. Refresh and check ownership before continuing.', true);
         return null;
       });
     });
@@ -167,6 +232,11 @@
     if (copy) {
       var value = copy.getAttribute('data-bh-copy');
       if (navigator.clipboard) navigator.clipboard.writeText(value).then(function () { copy.textContent = 'Copied'; });
+      return;
+    }
+    var step = t.closest('[data-bh-move]');
+    if (step) {
+      if (!step.disabled && step.closest('.acl-bh-slot')) move(step.closest('.acl-bh-slot'), step.getAttribute('data-bh-move'));
       return;
     }
     var b = t.closest('[data-bh-act]');
@@ -200,16 +270,22 @@
   else watch();
 
   root.aclBuyerHold = { slot: slot, slotHtml: slotHtml, chipText: chipText, panelHtml: panelHtml, render: render,
-                        refresh: refresh, act: act, states: states };
+                        refresh: refresh, act: act, states: states, campaignProgressHtml: campaignProgressHtml };
 })(window);
 </script>
 <style>
-.acl-bh-slot { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.acl-bh-slot { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.acl-bh-slot > * { min-width: 0; max-width: 100%; }
+.acl-bh-slot button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.acl-bh-slot button:focus-visible { outline: 2px solid var(--focus-ring, currentColor); outline-offset: 1px; }
 .acl-bh-chip { font-size: 12px; padding: 1px 6px; border-radius: 8px; background: var(--surface-2, #eef1f4); }
 .acl-bh-chip.acl-bh-held { background: var(--warn-bg, #fff3d6); }
 .acl-bh-msg.acl-bh-bad { color: var(--danger, #b42318); }
-.acl-bh-panel { flex-basis: 100%; margin-top: 6px; padding: 8px; border: 1px solid var(--border, #d0d5dd); border-radius: 6px; }
-.acl-bh-row { margin: 2px 0; }
+.acl-bh-panel { flex: 1 1 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+  margin-top: 6px; padding: 8px; border: 1px solid var(--border, #d0d5dd); border-radius: 6px; }
+.acl-bh-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; margin: 2px 0; }
+.acl-bh-row code { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .acl-bh-k { color: var(--muted, #667085); }
 .acl-bh-problem, .acl-bh-skips { margin-top: 6px; }
 </style>

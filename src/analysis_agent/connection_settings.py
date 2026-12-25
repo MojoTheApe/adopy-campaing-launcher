@@ -454,6 +454,17 @@ def refresh_on_start() -> dict | None:
 # -- checks (one read per connection) ----------------------------------------
 
 def check_library() -> dict:
+    if paths.is_web_child():
+        from src.analysis_agent import team_library as tl
+        configured = tl.configured()
+        try:
+            for kind in ("targets", "ad_texts"):
+                tl.fetch(kind)
+        except tl.LibraryError:
+            return {"name": "Team library", "ok": False, "configured": configured,
+                    "line": "Check Team Library storage on the Web server."}
+        return {"name": "Team library", "ok": True, "configured": True,
+                "line": "Team library connected on the Web server"}
     token = (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip()
     if not token or _signed_out():
         return {"name": "Team library", "ok": False, "configured": False,
