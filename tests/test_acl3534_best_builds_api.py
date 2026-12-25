@@ -304,7 +304,7 @@ def test_name_without_its_date(name, plain):
 def test_library_gives_only_the_one_file_that_fits():
     lib = page.Library([("A/x.png", "x.png"), ("B/x.png", "x.png"), ("A/2175_1.png", "2175_1.png"), ("B/2175_1.mp4", "2175_1.mp4"),
                         ("drive:s1", "y.png")])
-    assert lib.find("a\\X.png", "", "") == ("A/x.png", "x.png")
+    assert lib.find("a\\X.png", "", "") == ("A/x.png", "x.png")      # linux-ok: a saved reference, not a path on disk
     assert lib.find("x.png", "", "") is None and lib.find("C/x.png", "x.png", "") is None
     assert lib.find("drive:old", "y.png", "") == ("drive:s1", "y.png")
     assert lib.find("", "", "2175 1|video") == ("B/2175_1.mp4", "2175_1.mp4")
