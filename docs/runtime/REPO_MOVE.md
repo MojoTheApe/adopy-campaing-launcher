@@ -34,6 +34,10 @@ Accounts are named only by the roles OLD and NEW.
   Making Source private is a separate later decision.
 - **Releases must stay public.** An installed app follows the redirect from the
   old address without its token. A private repository would refuse it.
+- **Update checks may fail now and then until the bridge release.** Without the
+  token GitHub allows 60 requests per hour for one internet address, and an open
+  app may check once a minute. Several PCs in one office share that limit. The
+  app shows an error and tries again later. Installing the bridge release ends it.
 
 | Wave | Repositories | When |
 |---|---|---|
@@ -77,7 +81,10 @@ Do not start the move until every line is true.
   source-install PC** shows that release or a newer one in its badge. A PC without
   it can never update after the move.
 - [ ] The switch PR (ACL-3192) is prepared and checked, but not merged. It sets
-  NEW as the current name and OLD as a previous name.
+  NEW as the current name and OLD as a previous name. Its `tracker-link` check
+  stays red until the Source is transferred and ACL-3202 is in `main`.
+- [ ] The ACL row on the tracker board already names the repository id
+  `1346243985` (TT-282 describes this).
 - [ ] A rehearsal with a throw-away repository passed. It moved from OLD to NEW
   **and back**. See "Check in the rehearsal" at the end. It does not prove a
   transfer back of the real Source.
@@ -170,8 +177,9 @@ way out is forward.
       with write access (`ACL_RELEASES_TOKEN`), one read-only
       (`ACL_UPDATE_TOKEN`). Save them in the password manager. Put them into the
       Source's Actions secrets. Set the variable `ACL_RELEASES_REPO` to
-      `NEW/acl-releases`. Do **not** change `ACL_RELEASE_SIGNING_KEY`. Do **not**
-      revoke any OLD token.
+      `NEW/acl-releases`; no release may be in progress then, because its final
+      check compares this name exactly. Do **not** change
+      `ACL_RELEASE_SIGNING_KEY`. Do **not** revoke any OLD token.
     - Expected: the secrets and the variable show a new "updated" time.
     - Stop: a token cannot be issued for NEW's repository.
 11. **Merge the switch PR.**
@@ -185,7 +193,9 @@ way out is forward.
     - Who: each developer. The Owner changes agent rules and automations.
     - Do: `git remote set-url origin https://github.com/NEW/adopy-campaing-launcher.git`.
       Also change extra push addresses, the Web host clone, Claude permission
-      rules and the Codex automation.
+      rules and the Codex automation. In the cloud Sentry task select the
+      repository again and paste the prompt from
+      `docs/system/ROUTINE_SENTRY_PROMPT.md`.
     - Expected: `git remote -v` shows no OLD address for the Source.
     - Stop: none. The old address redirects. Finish the list later.
 13. **Resume and test.**
