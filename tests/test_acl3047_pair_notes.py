@@ -292,13 +292,21 @@ def test_mixed_kinds_with_advantage_publish_the_main_file(tmp_path):
     assert cr.MSG_PAIR_ADVANTAGE.format(i=1) in plan.warnings
 
 
-def test_mixed_kinds_stories_only_publish_the_vertical_file(tmp_path):
-    d = _ad_with(tmp_path)
-    video = tmp_path / "x.mp4"
-    d.ad_sets[0].ads[0].vertical_path = str(video)
-    d.ad_sets[0].placements = dict(STORIES_ONLY)
-    ad = cr.plan_from_draft(d).ad_sets[0].ads[0]
-    assert ad.path == str(video) and ad.kind == "video" and ad.vertical_path == ""
+def test_mixed_kinds_stories_only_are_refused_like_both_groups_before_any_write(tmp_path):
+    """ACL-3527: the old Stories / Reels file of the other type never goes live alone."""
+    said = []
+    for n, placements in enumerate((BOTH, STORIES_ONLY)):
+        d = _ad_with(_sub(tmp_path, str(n)))
+        video = tmp_path / "x.mp4"
+        video.write_bytes(b"0" * 64)
+        d.ad_sets[0].ads[0].vertical_path = str(video)
+        d.ad_sets[0].placements = dict(placements)
+        meta = FakeMeta()
+        with pytest.raises(cr.PlanError) as err:
+            _run(meta, d)
+        said.append(str(err.value))
+        assert meta.posts == [] and d.ad_sets[0].ads[0].vertical_path == str(video)
+    assert said[0] == said[1] and "the main file is image and the Stories / Reels file is video" in said[1], said
 
 
 # ───────────────────────── Task 3: page and server agree ─────────────────────────

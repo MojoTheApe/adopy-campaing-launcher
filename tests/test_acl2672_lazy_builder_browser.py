@@ -285,6 +285,7 @@ def test_the_overlay_adds_a_campaign_in_a_country_that_was_not_built(make):
     p = prof.open()
     p.evaluate("cbDrawer.open()")
     p.wait_for_function("document.querySelector('.cbd-pick-country')")
+    p.locator("[data-act='foot-add']").click()
     p.select_option(".cbd-pick-country", "chile")
     p.wait_for_function("document.querySelector('.cbd-pick-account').value === 'Other'")
     p.locator("[data-act='add-picked']").click()

@@ -164,7 +164,7 @@ def test_action_names_and_nesting():
             assert blocks.current_action() == "Publish"
     assert blocks.current_action() == "a read"
     assert [blocks.ACTION_TEXT[k] for k in ("schedule", "action", "retry", "check_plan", "command")] == [
-        "a scheduled read", "a refresh after your action", "Retry", "Check plan", "a campaign change"]
+        "a scheduled read", "a refresh after your action", "Retry", "Check with Meta", "a campaign change"]
     assert blocks.action_for_trigger("open") == "open" and blocks.action_for_trigger("schedule:08:00".split(":")[0]) == "schedule"
 
 

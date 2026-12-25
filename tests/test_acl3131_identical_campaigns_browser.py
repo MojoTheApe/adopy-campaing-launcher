@@ -289,7 +289,7 @@ def test_texts_no_longer_say_check_plan_refuses_both():
     html = REPORT.read_text(encoding="utf-8")
     for gone in ("Check plan refuses both", "Check plan refuses campaigns with the same name"):
         assert gone not in html, gone
-    assert "on Check plan or Publish one of them gets “" in html
+    assert "on Check with Meta or Publish one of them gets “" in html
 
 
 def test_an_unnumbered_twin_shows_the_warning_with_the_outcome(page):

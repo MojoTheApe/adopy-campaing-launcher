@@ -47,8 +47,7 @@ function slot(idx, values = {}) {
     el('input', { classes: ['cb-name-override'], value: values.override || '' }),
     // ACL-3085: номер копии — тоже без `name`, только в черновике
     el('input', { classes: ['cb-copy-n'], value: values.copyN || '' }),
-    input('camp_' + idx + '_ad_0_creative_type', 'Image', { type: 'radio', checked: true }),
-    input('camp_' + idx + '_ad_0_creative_type', 'Video', { type: 'radio' }),
+    input('camp_' + idx + '_ad_0_creative_type', 'Image', { type: 'hidden' }),
     input('camp_' + idx + '_ad_0_copy', values.copy || ''),
     // ACL-1767: поля набора и кнопка объявления (необязательные, как name_override)
     input('camp_' + idx + '_gender', values.gender || ''),
