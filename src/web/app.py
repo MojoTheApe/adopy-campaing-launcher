@@ -3625,14 +3625,11 @@ def _rows_counted_once(rows: list) -> list:
     алиасу книги и показывают одни и те же числа. Строки остаются обе, а в
     итог страны идёт только одна — предпочтительно та, что названа алиасом.
     """
-    from src.web.available_accounts import alias_key
-
     seen: dict = {}
     for r in rows:
         if not r.get("has_data"):
             continue
-        # ACL-3526: «KLD B88» и «KLD B91» — два аккаунта, в итоге нужны оба.
-        key = _account_key(alias_key(r.get("workbook_alias") or r.get("account")).replace(" ", "_"))
+        key = _account_key(r.get("workbook_alias") or r.get("account"))
         cur = seen.get(key)
         if cur is None or (cur.get("workbook_alias") and not r.get("workbook_alias")):
             seen[key] = r

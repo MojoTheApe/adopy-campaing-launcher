@@ -178,6 +178,25 @@ def test_a_save_refused_by_a_short_outage_is_repeated_by_itself(make, busy):
     assert len(prof.posts) == sent, "сохранено — больше не повторяем"
 
 
+def test_many_edits_during_an_outage_keep_one_read_retry(make):
+    prof = make()
+    p = prof.page
+    asked = []
+    p.on("request", lambda r: asked.append(r.method) if "/api/builder-state" in r.url else None)
+    prof.busy["GET"] = 10 ** 6
+    p.goto(prof.origin + "/")
+    add(p)
+    for i in range(20):
+        edit_first_asset(p, f"e{i}")
+        p.evaluate("cbKeep.save()")
+        p.wait_for_timeout(50)
+    p.wait_for_timeout(4000)                    # сразу, через 3 с и дальше через 6 с
+    assert 1 <= asked.count("GET") <= 2 and "POST" not in asked, asked
+    prof.busy["GET"] = 0
+    _until(lambda: "e19" in json.dumps((bd.load().get("keep") or {}).get("data")), p, 15)
+    assert asked.count("GET") <= 3, asked
+
+
 def test_a_fifteen_day_old_draft_survives_reload(make):
     old = int(time.time() * 1000) - 15 * DAY
     seed_keep({FORM_KEY: ["Ancient"]}, touched=old)

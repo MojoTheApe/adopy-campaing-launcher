@@ -628,6 +628,27 @@ def test_a_placed_account_hides_no_other_one_in_available(monkeypatch, names):
     assert hidden["skipped"] == names[:1] and hidden["changed"] == names[1:2]
 
 
+def test_a_country_total_adds_every_statistics_row_once(monkeypatch):
+    """Statistics find a row by the first word, so both rows hold the sum of both: the total takes it once."""
+    import pandas as pd
+    person_has(monkeypatch, "KLD B88", "KLD B91")
+    for name in ("KLD B88", "KLD B91"):
+        links.link(name, "country", "Chile")
+    frame = pd.DataFrame([{"Account Alias": name, "Country Final": "Chile", "$ Spend": spend, "# Leads": 1, "# FTDs": 0,
+                           "Date": pd.Timestamp("2026-12-20"), "CM": "X"} for name, spend in (("KLD B88", 10.0), ("KLD B91", 20.0))])
+    country = web._build_account_map_view({"countries": []}, frame, "", "", "all")["countries"][0]
+    assert (country["spend"], country["leads"]) == (30.0, 2)
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+def test_available_accounts_name_this_machine_only_on_desktop(monkeypatch, desktop):
+    person_has(monkeypatch, "KLD B1")
+    if desktop:
+        monkeypatch.delenv("ACL_WEB_USER")
+    page = home_page(monkeypatch)
+    assert "Remove selected" in page and ("from this list on this machine" in page) is desktop
+
+
 def test_an_account_placed_under_its_other_name_is_not_available(monkeypatch):
     person_has(monkeypatch, "KLD B88", "KLD B91")
     links.link("KLD B88 CO", "country", "Chile")
