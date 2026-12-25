@@ -12,6 +12,82 @@ compatible publication alongside other reviewed shared work.
 **Live ACL execution now uses schema 3 with five Workers, five source reviews and
 batches of five; the separate integration review capacity remains one.**
 
+## Cross-machine dispatch (ACL-3476)
+
+Use one real release coordinator for the current selection across all machines.
+Before dispatch, confirm that executor is available in the shared release thread
+and match its actor and session against the shared execution board. Registration
+alone does not establish liveness. Use the same reviewed ACL checkout on both
+machines. The ACL adapter checks the registered Coordinator role and nonempty
+session on each `start`, `work` and `execution review-acquire`. For a queued
+source PR, the review coordinator must match the task coordinator.
+If the read fails, retry after checking the shared board. Never invent an actor
+or reuse another session. This is a scheduling check, not a grant of authority.
+
+Before selecting reviews, after each main change and before changing machines,
+run `python scripts/acl_task_tracker.py coordination-check` from the repository
+root. It reads the shared execution snapshot and GitHub main without changing
+either. Exit zero means no warnings. On nonzero inspect the messages. A changed
+approval baseline needs a native compatibility check. A missing registration
+does not mean the old executor stopped. These findings do not authorize editing
+the board or block unrelated work. Recheck the actual board before admission.
+
+For handover, record the outgoing and incoming coordinator, selection, exact
+main and PR heads, current claims, review states and unfinished checks in the
+shared release thread. Confirm the incoming session before new dispatches.
+Keep existing ownership until the recorded coordinator or actual intake/batch
+owner completes a native return or authorized takeover. For an unregistered
+coordinator on an Approved task follow [TT-209](BATCH_INTEGRATION.md#owner-authorized-unregistered-coordinator-recovery--tt-209)
+only when its prerequisites hold. Otherwise escalate with the task ID and
+reason. Do not bypass recovery or reset claims.
+
+## Final review for the next batch
+
+This standing ACL scheduling instruction applies to every coordinator and
+reviewer before dispatch, acquisition, resumption and approval. The shared
+Tracker still enforces its native claims and checks. A scheduling decision
+grants no authority to change a task.
+
+1. Keep up to five implementation slots busy independently. Workers may
+   implement, test, check conflicts, open PRs and hand off later work into
+   the normal review queue. Leave it queued without a reviewer claim.
+   Preliminary feedback does not count as final approval.
+2. One release coordinator records one ordered selection in the shared
+   release coordination thread before dispatch. Include the coordinator,
+   current main SHA, one to five task IDs, PRs, head SHAs and any existing
+   approvals. Give urgent owner priorities first, then dependency order,
+   priority and queue age. Use a smaller batch when necessary. Share the
+   same selection with every reviewer. Conflicting or missing selections
+   block new final reviews until reconciled by that coordinator.
+3. Each reviewer checks live Tracker execution and GitHub against that
+   selection before taking a slot. Count distinct selected tasks across
+   queued, reviewing, returned for fixes and approved states. An approval
+   releases a reviewer slot but keeps its batch place. Never admit a sixth
+   task by replacing a completed review. Leave existing approvals and
+   active claims intact. Reconcile prior work before opening another group.
+4. During frozen intake, integration or pending main confirmation, defer
+   other batches. Only review required repairs of the current batch through
+   the existing return and refresh procedure. For an urgent change before
+   freeze, the coordinator may replace an unreviewed, unclaimed entry and
+   must publish the revised selection before dispatch. Once frozen, follow
+   native recovery rules. Never silently change membership.
+5. Recheck main, PR tips, scope, ownership, policy, required CI and current
+   approvals before explicit intake of the selected IDs. Stop on drift.
+   Reuse only evidence accepted by the current engine. Return stale work
+   through its authorized coordinator for author checks and independent
+   review. Never copy approvals, impersonate a prior owner or reset claims.
+6. After the merge is recorded, the line is free and the new main is
+   confirmed, resolve the next group against that main. Schedule direct
+   instruction-only reviews separately between groups because they also
+   change main. Keep the existing independent integration review and all
+   deployment gates.
+
+With 15 queued tasks and stable inputs, select 1–5, then 6–10 against the
+new main, then 11–15. If 2 needs changes, its place remains reserved.
+If main changes before intake, pause admission and revalidate the group
+before proceeding. The limit counts tasks, including those with multiple
+review attempts. It does not promise a fixed number of CI runs.
+
 The original ACL-1875 cutover selected reviewed, merged Tracker
 `46283b8a6fe444065838e136c89ef4ed64bd1528` ([TT-97 / PR98](https://github.com/MojoTheApe/task-tracker/pull/98)).
 Its portable read-only helpers were exported from that exact clean official checkout;

@@ -311,7 +311,7 @@ def _set_last_upload_diag(diag: dict) -> None:
 #: `ad_creative_reuse`), а строка `ad2_creative_upload` была пустой — PYTHON-14
 #: `ad2_creative_upload: silent`, 14 событий с 16.09. Хуже того, отказ
 #: объявления 1 брал причину из той же строки помощника, уже перезаписанной
-#: объявлением 2 (DAN-LT25, 28.09: у `ad_creative_upload` стояло
+#: объявлением 2 (ALEX-LT25, 28.09: у `ad_creative_upload` стояло
 #: `same-file-already-failed-this-run` — причина второго объявления, не первого).
 _upload_why_tls = threading.local()
 
@@ -11447,7 +11447,7 @@ def _upload_ad_creative_with_retry(
     if not last_upload_why():
         _set_upload_why("upload_failed_unnamed")
     # ACL-1348: запоминаем файл, только если его действительно подавали Meta.
-    # DAN-LT25, 28.09: объявление 1 не дошло до шага Media — файл не
+    # ALEX-LT25, 28.09: объявление 1 не дошло до шага Media — файл не
     # предлагали ни разу, — а объявление 2 получило
     # `same_file_already_failed_this_run` и не попробовало ничего. Приговор
     # файлу за отказ мастера несправедлив: у следующего объявления свой
@@ -13202,7 +13202,7 @@ def upload_ad_creative(
     # action instead of an unknown number of Nexts — and keep trusted Next
     # clicks as the fallback.
     #
-    # ACL-1348 (28.09 DAN-LT25, PYTHON-14): байер видел, что по шагу Media
+    # ACL-1348 (28.09 ALEX-LT25, PYTHON-14): байер видел, что по шагу Media
     # кликнуть нельзя, а отказ уходил без причины. Мастер может стоять и
     # ПОСЛЕ Media («Creative setup ✓ · Media ✓ · ◐ Text»): Next ведёт только
     # вперёд, от Media. Шаг ищется по подписи в строке шагов; если дойти
@@ -17118,7 +17118,7 @@ _FRESH_AD_NAME = "New Leads Ad"
 
 # ── ACL-1371: почему не вписалось имя объявления ───────────────────────────
 #
-# Sentry PYTHON-1W: `ad_name` / `ad2_name: silent` — у байера (DAN-LT25,
+# Sentry PYTHON-1W: `ad_name` / `ad2_name: silent` — у байера (ALEX-LT25,
 # 5844A, 28.09) в обеих кампаниях прогонов cf1cb2c3e8f0 / f8fe9cf36d08, у нас
 # — 37e397574548 (6540, вкладка не отвечала). Снимка у байера нет, а строка
 # шага не несла ничего: `_fill` глотает исключения. Теперь отказ имени

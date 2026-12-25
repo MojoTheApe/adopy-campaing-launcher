@@ -134,6 +134,8 @@ function itemsFor(slots, form) { return [{ form: form, slots: slots }]; }
   {
     const reply = { results: [{ campaign_name: 'C1', error: null, audit: [
       { rule: 'media_vertical', status: 'warning', detail: 'Ad 1', ads: [1] },
+      // ACL-3048: a dropped language is a warning row - it never blocks Publish
+      { rule: 'language_resolves', status: 'warning', detail: "Ad set 'S1': removed language 'Klingon'", ads: [] },
       { rule: 'page_ok', status: 'ok', detail: '', ads: [] }] }] };
     const { w, log } = world('api', reply);
     const form = {}, inp = okInput(); inp.ads[0].headline = 'h'.repeat(50);
@@ -143,6 +145,7 @@ function itemsFor(slots, form) { return [{ form: form, slots: slots }]; }
     assert.equal(log.proceeded, 1, 'только предупреждения: Publish не пошёл');
     const warn = w.cbPreflightWarnHtml();
     assert.ok(/Pre-flight warnings/.test(warn) && /Headline up to 40/.test(warn) && /Vertical file/.test(warn), warn);
+    assert.ok(/Language found in Meta targeting/.test(warn), 'ACL-3048: the language warning is named: ' + warn);
     assert.equal(w.cbPreflightWarnHtml(), '', 'предупреждения читаются один раз');
     w.cbPreflightGate(itemsFor([s], form), () => { log.proceeded += 1; });
     await new Promise((r) => setTimeout(r, 30));

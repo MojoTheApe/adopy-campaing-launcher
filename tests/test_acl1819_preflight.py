@@ -314,7 +314,9 @@ def _multi(*sets: dict, **over) -> dict:
 CLIENT_CASES.update({
     "adset_names_ok": (_with(), "adset_names_unique", "ok", []),
     "adset_names_two_ok": (_multi(_set("A"), _set("B")), "adset_names_unique", "ok", []),
-    "adset_names_dup": (_multi(_set("A"), _set(" a ")), "adset_names_unique", "error", []),
+    "adset_names_dup": (_multi(_set("A"), _set(" a ")), "adset_names_unique", "warning", []),
+    "adset_names_dup_three": (_multi(_set("A"), _set("a"), _set("A 2"), _set("A")), "adset_names_unique", "warning", []),
+    "adset_names_empty_twice": (_multi(_set(""), _set(""), campaign_name="Camp"), "adset_names_unique", "warning", []),
     "adset_has_ads_ok": (_with(), "adset_has_ads", "ok", []),
     "adset_empty": (_multi(_set("A"), _set("B", ads=[])), "adset_has_ads", "error", []),
     "second_set_age_bad": (_multi(_set("A"), _set("B", age_min=17, age_max=17)), "age_range", "error", []),
@@ -343,6 +345,26 @@ CLIENT_CASES.update({
     "mixed_destinations_forms_only_for_forms": (
         _multi(_set("A"), _set("B", destination="instant_form", ads=_ad(0, form_id="7"))),
         "form_chosen", "error", [4]),
+    # ACL-3123: the 125/40 note looks at every text line, not only line 1.
+    "primary_line3_126_warns": (_with(ads=_ad(0, bodies=["a", "b", "y" * 126])), "primary_len", "warning", [1]),
+    "primary_lines_all_short_ok": (_with(ads=_ad(0, bodies=["a", "b", "y" * 125])), "primary_len", "ok", []),
+    "primary_line1_only_keeps_old_detail": (_with(ads=_ad(1, body="y" * 126, bodies=["y" * 126, "b"])),
+                                            "primary_len", "warning", [2]),
+    "primary_two_ads_line1_keep_old_detail": (
+        _with(ads=[{**a, "body": "y" * 126} for a in _ok_input()["ads"]]), "primary_len", "warning", [1, 2]),
+    # Mixed detail on the page too: line 1 and line 3 of Ad 1, line 1 alone of Ad 2.
+    "primary_mixed_lines_1_and_3_and_ad_2": (
+        _with(ads=[{**_ok_input()["ads"][0], "bodies": ["y" * 126, "b", "y" * 126]},
+                   {**_ok_input()["ads"][1], "body": "y" * 126}]), "primary_len", "warning", [1, 2]),
+    # Length counts characters, not UTF-16 units: 124 letters + 1 emoji is 125 on both sides.
+    "primary_line2_emoji_125_ok": (_with(ads=_ad(0, bodies=["a", "y" * 124 + "\U0001F600"])),
+                                   "primary_len", "ok", []),
+    "headline_line2_41_warns": (_with(ads=_ad(0, headlines=["H", "x" * 41])), "headline_len", "warning", [1]),
+    "headline_lines_all_short_ok": (_with(ads=_ad(0, headlines=["H", "x" * 40])), "headline_len", "ok", []),
+    # BC-13: Ad 2 inherits Ad 1's typed headlines and is not marked; only Ad 1 is.
+    "headline_line2_shared_skipped": (
+        _with(ads=[{**_ok_input()["ads"][0], "typed": True, "headlines": ["H", "x" * 41]}, _ok_input()["ads"][1]]),
+        "headline_len", "warning", [1]),
 })
 
 
@@ -574,7 +596,7 @@ def test_country_language_and_interests_need_exact_matches(tmp_path):
     d = _draft(tmp_path, ads=1)
     got = _by(_audit(AuditMeta(geo=False), d))
     assert got["country_resolves"]["status"] == "error" and "not found" in got["country_resolves"]["detail"]
-    assert _by(_audit(AuditMeta(locale=False), d))["language_resolves"]["status"] == "error"
+    assert _by(_audit(AuditMeta(locale=False), d))["language_resolves"]["status"] == "warning"   # ACL-3048
     got = _by(_audit(AuditMeta(bad_interests=True), d))
     # ACL-2925: a term Meta does not know is removed from the request, not an error
     assert got["interests_resolve"]["status"] == "ok" and "Removed '" in got["interests_resolve"]["detail"]
@@ -892,7 +914,7 @@ def test_the_publish_buttons_are_wrapped_by_the_gate_and_the_originals_are_untou
     # серверные проверки идут только по кнопке и перед Publish: ни таймера, ни события ввода
     run = page[page.index("window.cbPreflightRun = function"):page.index("window.cbPreflightRun = function") + 1200]
     assert "setTimeout" not in run and "setInterval" not in run and "addEventListener" not in run
-    block = page[page.index("/* ── Pre-flight audit (ACL-1819)"):page.index("  function paintEditor() {")]
+    block = page[page.index("/* ── Pre-flight audit (ACL-1819)"):page.index("  function paintEditor(")]
     block = re.sub(r"/\*.*?\*/", "", block, flags=re.S)       # в комментариях эти слова упомянуты
     assert "setInterval" not in block and "/publish-plan" not in block, "карточка сама в сеть не ходит"
     assert "setTimeout" not in block
@@ -975,3 +997,14 @@ def test_resolve_page_sets_the_account_default_source():
     facts = cr.AccountFacts(act=ACT, currency="USD", pages=["111", "222"], pixels=[])
     cr.resolve_page(plan, facts)
     assert (plan.page_id, plan.page_source) == ("111", "account default")
+
+
+def test_adset_name_verdict_names_the_new_name_and_the_server_agrees():
+    """ACL-3049: page note = server note (tense aside); empty names count as the campaign name."""
+    v = {x["rule"]: x for x in pf.evaluate_client(
+        _multi(_set("A"), _set(" a "), _set("A 2"), _set(""), _set(""), campaign_name="Camp"))}["adset_names_unique"]
+    assert v["status"] == "warning" and v["sets"] == [2, 5]
+    assert "Ad set 2 will be named 'a 3' because Ad set 1 has the same name" in v["detail"]
+    assert "Ad set 5 will be named 'Camp 2' because Ad set 4 has the same name" in v["detail"]
+    assert pf.unique_adset_names(["A", " a ", "A 2", "", ""]) == [("A", 0), ("a 3", 1), ("A 2", 0), ("", 0), (" 2".strip(), 4)]
+    assert pf.RULE_BY_ID["adset_names_unique"]["severity"] == pf.WARNING

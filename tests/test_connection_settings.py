@@ -289,8 +289,8 @@ class ChecksTests(Base):
 
         os.environ.update(BI_MYSQL_HOST="h.example.invalid", BI_MYSQL_USER="u", BI_MYSQL_PASSWORD="p")
         with mock.patch.object(bi_stats, "_connect", return_value=Conn()), \
-                mock.patch.object(bi_stats, "load_cm_map", return_value={"1107": "Yotam B", "9": "Other"}):
-            self.assertEqual(cs.bi_accounts_for_manager("yotam b"), ["alpha", "Beta"])
+                mock.patch.object(bi_stats, "load_cm_map", return_value={"1107": "Blake B", "9": "Other"}):
+            self.assertEqual(cs.bi_accounts_for_manager("blake b"), ["alpha", "Beta"])
             self.assertEqual(seen["params"], ["1107"])
             self.assertEqual(cs.bi_accounts_for_manager("Nobody"), [])
 
@@ -333,7 +333,7 @@ class WizardTests(Base):
         self.assertIn(FAKE_TOKEN, self.env_text())
         # ACL-2867: мастер больше не просит книгу Excel ни с BI, ни без него.
         self.assertFalse(hasattr(sw, "validate_stats_workbook"))
-        self.assertEqual(sw.build_manual_setup(campaign_manager_name="Anna Smith").accounts, ())
+        self.assertEqual(sw.build_manual_setup(campaign_manager_name="Lee Smith").accounts, ())
 
     def test_wizard_no_access_shows_reason(self):
         import setup_wizard as sw
@@ -349,10 +349,10 @@ class WizardTests(Base):
         import setup_wizard as sw
         from machine_config import apply_machine_configuration
 
-        config = sw.build_bi_setup(campaign_manager_name="Yotam B", accounts_for=lambda n: ["Beta", "alpha"])
+        config = sw.build_bi_setup(campaign_manager_name="Blake B", accounts_for=lambda n: ["Beta", "alpha"])
         self.assertEqual([a.account_name for a in config.accounts], ["alpha", "Beta"])
         with self.assertRaises(sw.WizardValidationError):
-            sw.build_bi_setup(campaign_manager_name="Yotam B", accounts_for=lambda n: [])
+            sw.build_bi_setup(campaign_manager_name="Blake B", accounts_for=lambda n: [])
         out = Path(self.tmp.name) / "setup"
         out.mkdir()
         apply_machine_configuration(config, out, creatives_directory=str(out))
@@ -460,12 +460,14 @@ class StatusTests(Base):
 
         def fake(path, token, timeout_seconds=None, **_kw):
             seen["t"] = timeout_seconds
+            seen["force_login"] = _kw.get("force_login")
             raise RuntimeError("timed out")
 
         with mock.patch.object(ga, "_build_sheets_service_oauth", fake),                 mock.patch.object(cs.paths, "get_google_oauth_client_path", return_value=str(client)):
             with self.assertRaises(cs.SettingsError) as ctx:
                 cs.sign_in()
         self.assertEqual(seen["t"], cs.SIGN_IN_TIMEOUT_SECONDS)
+        self.assertIs(seen["force_login"], True)
         self.assertEqual(str(ctx.exception), "Sign-in was not finished. Try again.")
 
     def test_invalid_client_gives_a_clear_message_without_starting_sign_in(self):

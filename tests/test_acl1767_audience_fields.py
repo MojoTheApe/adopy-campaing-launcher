@@ -136,15 +136,17 @@ def test_several_languages_are_resolved_exactly_and_shown_as_picked(tmp_path):
     assert any(c["field"] == "languages" and c["expected"] == [23, 31] for c in out.readback["checks"])
 
 
-def test_an_unknown_extra_language_stops_the_plan_and_the_audit_names_it(tmp_path):
+def test_an_unknown_extra_language_is_dropped_and_the_audit_names_it(tmp_path):
+    # ACL-3048: was a stop; now the language is dropped with a note and the plan goes on.
     meta = AudienceMeta()
     creator, _ = _creator(meta)
     d = _with_fields(tmp_path, languages=["Klingon"])
     d.language = "Spanish"
     out = creator.plan_only(cr.plan_from_draft(d))
-    assert out.stop_kind == "plan" and "Klingon" in out.error and meta.posts == []
+    assert out.error == "" and meta.posts == []
+    assert out.plan["ad_sets"][0]["targeting"]["locales"] == [23]
     verdict = next(v for v in out.audit if v["rule"] == "language_resolves")
-    assert verdict["status"] == "error" and "Klingon" in verdict["detail"]
+    assert verdict["status"] == "warning" and "Klingon" in verdict["detail"]
 
 
 # ───────────────────────── устройства и ОС ─────────────────────────
@@ -719,7 +721,7 @@ def test_the_page_plan_view_shows_the_new_fields():
 
 def test_the_audit_input_carries_the_new_fields_to_the_rules():
     page = _page()
-    audit = _extract(page, "function auditInput(slot)", "function auditLines(slot)")
+    audit = _extract(page, "function auditInput(slot)", "function auditLines(")
     for key in ("os:", "device:", "os_min:", "start_time:",
                 # ACL-3044: «сейчас» Daily - часы кабинета, иначе часы браузера.
                 "now: (window.cbLifetime && window.cbLifetime.nowForSlot(slot)) || cbNowLocal()", "select[name$=\"_cta\"]"):

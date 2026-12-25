@@ -1,0 +1,46 @@
+{# ACL-3246 (T8 of ACL-3163): «Мои байеры». A team lead picks the buyers they watch; the admin sees one row per
+   person (variant 1 «Таблица людей»): role, the lead's buyers as chips, «в списке у» for a buyer, account count,
+   «Открыть». The block starts hidden: /static/my_buyers.js asks /api/my-buyers/state and shows it only for a team
+   lead or the admin (a buyer gets 403 and the block is removed). Data comes from the hub through the dashboard;
+   nothing here writes to this machine's account map. #}
+<details class="amap-assign mb-root" id="mb-root" hidden>
+  <summary><h3 style="display:inline" id="mb-title">My buyers</h3>
+    <span class="amap-note" id="mb-note"></span></summary>
+  <div class="mb-body" id="mb-body"></div>
+  <span class="amap-msg" id="mb-msg" role="status"></span>
+</details>
+<style>
+  .mb-root .mb-body{display:flex;flex-direction:column;gap:var(--space-sm,8px);margin-top:var(--space-sm,8px)}
+  .mb-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .mb-tools input[type=search]{font:inherit;font-size:13px;border:1px solid var(--border-strong,#7c899d);border-radius:6px;padding:4px 8px;min-width:220px;background:var(--bg-elev,#fff);color:var(--text,#202a39)}
+  .mb-box{border:1px solid var(--border,#dfe3ea);border-radius:8px;overflow:hidden}
+  .mb-hd,.mb-r{display:grid;align-items:center;gap:10px;padding:8px 14px}
+  .mb-hd{background:var(--bg-subtle,#f7f8fa);font-size:12px;color:var(--muted,#606c80);font-weight:600}
+  .mb-r{border-top:1px solid var(--border,#eef0f4);font-size:13px;color:var(--text,#202a39)}
+  .mb-r.mb-gone{opacity:.6}
+  .mb-r small{display:block;font-size:11px;color:var(--muted,#606c80);overflow-wrap:anywhere}
+  .mb-lead .mb-hd,.mb-lead .mb-r{grid-template-columns:24px minmax(0,1fr) auto}
+  .mb-admin .mb-hd,.mb-admin .mb-r{grid-template-columns:minmax(0,1.2fr) 130px minmax(0,2fr) 90px 80px}
+  .mb-account-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+  .mb-account-actions .mb-btn{white-space:nowrap}
+  .mb-err{grid-column:1/-1;font-size:12px;color:var(--bad,#b42318)}
+  .mb-av{width:24px;height:24px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;flex:none}
+  .mb-who{display:flex;align-items:center;gap:8px;min-width:0}
+  .mb-sel{font:inherit;font-size:12px;border:1px solid var(--border-strong,#7c899d);border-radius:6px;padding:4px 8px;background:var(--bg-elev,#fff);color:var(--text,#202a39)}
+  .mb-chips{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+  .mb-chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;border-radius:999px;padding:2px 8px;background:var(--accent-soft,#edf3ff);color:var(--accent,#245ace);border:1px solid var(--border,#c9d8f7)}
+  .mb-chip.mb-gone{background:var(--bg-subtle,#f2f3f5);color:var(--muted,#606c80);border-color:var(--border,#dfe3ea)}
+  .mb-chip button,.mb-x{font:inherit;font-size:12px;border:0;background:none;color:inherit;cursor:pointer;padding:0 2px}
+  .mb-add{font:inherit;font-size:12px;border:1px dashed var(--border-strong,#7c899d);border-radius:999px;padding:2px 9px;background:var(--bg-elev,#fff);color:var(--accent,#245ace);cursor:pointer}
+  .mb-btn{font:inherit;font-size:12px;border:1px solid var(--border,#c6cfdc);border-radius:6px;padding:4px 10px;background:var(--bg-elev,#fff);color:var(--accent,#245ace);cursor:pointer}
+  .mb-btn[disabled],.mb-add[disabled],.mb-sel[disabled]{opacity:.5;cursor:default}
+  .mb-in{font-size:12px;color:var(--muted,#606c80)}
+  .mb-gone-note{font-size:12px;color:var(--muted,#606c80)}
+  @media (max-width:760px){
+    .mb-admin .mb-hd{display:none}
+    .mb-admin .mb-r{grid-template-columns:minmax(0,1fr) auto}
+    .mb-admin .mb-r>.mb-cell-watch{grid-column:1/-1}
+    .mb-admin [data-mb-accounts]::after{content:" accounts";color:var(--muted,#606c80)}
+  }
+</style>
+<script src="/static/my_buyers.js" defer></script>

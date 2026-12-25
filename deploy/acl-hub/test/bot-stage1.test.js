@@ -8,7 +8,7 @@ import { ingestEvents } from "../src/ingest.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
-const YOTAM = JSON.parse(readFileSync(new URL("./fixtures-yotam-h23.json", import.meta.url), "utf8"));
+const BUYER_EVENTS = JSON.parse(readFileSync(new URL("./fixtures-buyer-h23.json", import.meta.url), "utf8"));
 const TOKEN = ["lib", "token", "x".repeat(20)].join("_");
 const HOOK = "hook_" + "s".repeat(30);
 const OWNER_CHAT = 555;
@@ -31,12 +31,12 @@ const makeEnv = () => ({ DB: new FakeD1().applyMigrations(MIGRATIONS), OWNER_KEY
   HUB_URL: "https://hub.example" });
 const messages = () => calls.filter((c) => c.method === "sendMessage").map((c) => c.body);
 const isoAgo = (min) => new Date(Date.now() - min * 60000).toISOString().replace("Z", "+00:00");
-const failed = () => YOTAM.find((e) => e.type === "publish.result" && e.campaign.endsWith("_45_16.11"));
+const failed = () => BUYER_EVENTS.find((e) => e.type === "publish.result" && e.campaign.endsWith("_45_16.11"));
 const single = (i, minAgo, extra = {}) => ({ ...failed(), event_id: `f:${i}`, job_id: `j${i}`, ts: isoAgo(minAgo), ...extra });
 
 let n = 0;
 function post(env, events) {
-  const headers = { "X-ACL-Machine": "m-yotam", "X-ACL-Batch": `s${++n}-1-1`, Authorization: `Bearer ${TOKEN}` };
+  const headers = { "X-ACL-Machine": "m-blake", "X-ACL-Batch": `s${++n}-1-1`, Authorization: `Bearer ${TOKEN}` };
   return worker.fetch(new Request("https://hub/v1/batch", { method: "POST", headers,
     body: gzipSync(events.map((e) => JSON.stringify(e)).join("\n") + "\n") }), env);
 }
@@ -88,9 +88,9 @@ test("Mute 24h button mutes and answers the button", async () => {
 test("Explain shows error, steps, what is left in Meta and the known fix", async () => {
   const env = makeEnv();
   const fail = single(1, 2, { payload: { ...failed().payload, created: { campaign: 1, adsets: 1 } } });
-  const step = { ...YOTAM[1], event_id: "st:1", type: "raw.run", ts: isoAgo(3), job_id: "j1",
+  const step = { ...BUYER_EVENTS[1], event_id: "st:1", type: "raw.run", ts: isoAgo(3), job_id: "j1",
     payload: { step: "api_create_step", ok: false, diag: { step: "ad 2: video upload timing" } } };
-  const spec = { ...YOTAM.find((e) => e.type === "publish.spec"), event_id: "sp:1", job_id: "j1", ts: isoAgo(5) };
+  const spec = { ...BUYER_EVENTS.find((e) => e.type === "publish.spec"), event_id: "sp:1", job_id: "j1", ts: isoAgo(5) };
   await post(env, [spec, step, fail]);
   const explain = buttons(messages()[0]).find((b) => b.text === "Explain");
   await press(env, explain.callback_data);
@@ -150,10 +150,10 @@ test("/unfinished lists partly created campaigns until a later success", async (
 test("/buyer and /machine find by name prefix", async () => {
   const env = makeEnv();
   await ingestEvents(env, [single(1, 10)], { batchId: "b" });
-  await say(env, "/buyer yot");
-  assert.match(messages().at(-1).text, /Yotam Balteriski/);
+  await say(env, "/buyer bla");
+  assert.match(messages().at(-1).text, /Blake Bravo/);
   assert.match(messages().at(-1).text, /Last runs/);
-  await say(env, "/machine yot");
+  await say(env, "/machine bla");
   assert.match(messages().at(-1).text, /Version/);
   await say(env, "/buyer nobody");
   assert.match(messages().at(-1).text, /No buyer/);
@@ -199,9 +199,9 @@ test("NEW stays for a new error repeated inside one job", async () => {
 
 test("Explain shows only this campaign's steps and survives bad data", async () => {
   const env = makeEnv();
-  const other = { ...YOTAM[1], event_id: "o:1", type: "raw.run", ts: isoAgo(30), job_id: "j1",
+  const other = { ...BUYER_EVENTS[1], event_id: "o:1", type: "raw.run", ts: isoAgo(30), job_id: "j1",
     payload: { step: "api_create_step", ok: true, diag: { step: "OTHER CAMPAIGN STEP" } } };
-  const spec = { ...YOTAM.find((e) => e.type === "publish.spec"), event_id: "sp:1", job_id: "j1", ts: isoAgo(10) };
+  const spec = { ...BUYER_EVENTS.find((e) => e.type === "publish.spec"), event_id: "sp:1", job_id: "j1", ts: isoAgo(10) };
   const mine = { ...other, event_id: "o:2", ts: isoAgo(5), payload: { step: "api_create_step", ok: false, diag: { step: "MY STEP" } } };
   await post(env, [other, spec, mine, single(1, 2)]);
   await env.DB.prepare("UPDATE events SET payload = '{broken' WHERE event_id = 'o:2'").run();

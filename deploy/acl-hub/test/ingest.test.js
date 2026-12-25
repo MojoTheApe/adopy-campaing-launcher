@@ -7,7 +7,7 @@ import { FakeD1 } from "./fake-d1.js";
 import worker from "../src/index.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
-export const YOTAM = JSON.parse(readFileSync(new URL("./fixtures-yotam-h23.json", import.meta.url), "utf8"));
+export const BUYER_EVENTS = JSON.parse(readFileSync(new URL("./fixtures-buyer-h23.json", import.meta.url), "utf8"));
 const TOKEN = ["lib", "token", "x".repeat(20)].join("_");
 const BATCH = "a".repeat(32) + "-1-7";
 
@@ -24,7 +24,7 @@ afterEach(() => { globalThis.fetch = realFetch; });
 const makeEnv = () => ({ DB: new FakeD1().applyMigrations(MIGRATIONS), OWNER_KEY: "owner_key_" + "z".repeat(20) });
 const ndjson = (events) => gzipSync(events.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") + "\n");
 
-function post(env, { events = YOTAM, body, token = TOKEN, machine = "m-yotam", batch = BATCH } = {}) {
+function post(env, { events = BUYER_EVENTS, body, token = TOKEN, machine = "m-blake", batch = BATCH } = {}) {
   const headers = { "X-ACL-Machine": machine, "X-ACL-Batch": batch, "Content-Encoding": "gzip" };
   if (token) headers.Authorization = `Bearer ${token}`;
   return worker.fetch(new Request("https://hub/v1/batch", { method: "POST", headers, body: body ?? ndjson(events) }), env);
@@ -38,7 +38,7 @@ test("accepts batch and stores events", async () => {
   assert.deepEqual(await res.json(), { ok: true, accepted: 7, duplicates: 0, rejected: 0 });
   assert.equal(await count(env, "events"), 7);
   const row = await env.DB.prepare("SELECT * FROM events WHERE type='publish.stats'").first();
-  assert.equal(row.machine, "Yotam Balteriski");
+  assert.equal(row.machine, "Blake Bravo");
   assert.equal(row.batch_id, BATCH);
   assert.equal(JSON.parse(row.payload).calls, 85);
 });
@@ -53,11 +53,11 @@ test("duplicate batch adds nothing", async () => {
 
 test("heartbeat updates machine but is not stored", async () => {
   const env = makeEnv();
-  const beat = { ...YOTAM[0], event_id: "s:99", type: "heartbeat", ts: "2026-11-17T07:43:20.967+00:00",
+  const beat = { ...BUYER_EVENTS[0], event_id: "s:99", type: "heartbeat", ts: "2026-11-17T07:43:20.967+00:00",
     job_id: null, payload: { outbox_bytes: 14922, dropped: 2, streams: {} } };
   await post(env, { events: [beat] });
   assert.equal(await count(env, "events"), 0);
-  const m = await env.DB.prepare("SELECT * FROM machines WHERE machine_id='m-yotam'").first();
+  const m = await env.DB.prepare("SELECT * FROM machines WHERE machine_id='m-blake'").first();
   assert.equal(m.last_heartbeat_at, beat.ts);
   assert.equal(m.outbox_bytes, 14922);
   assert.equal(m.dropped_total, 2);
@@ -65,15 +65,15 @@ test("heartbeat updates machine but is not stored", async () => {
 
 test("bad lines are skipped", async () => {
   const env = makeEnv();
-  const noId = { ...YOTAM[1] }; delete noId.event_id;
-  const res = await post(env, { events: ['{"event_id": "x", "type"', noId, YOTAM[1]] });
+  const noId = { ...BUYER_EVENTS[1] }; delete noId.event_id;
+  const res = await post(env, { events: ['{"event_id": "x", "type"', noId, BUYER_EVENTS[1]] });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true, accepted: 1, duplicates: 0, rejected: 2 });
 });
 
 test("secret-looking payload is rejected", async () => {
   const env = makeEnv();
-  const bad = { ...YOTAM[1], event_id: "s:98", payload: { url: "https://x/?access_token=abcdef0123456789" } };
+  const bad = { ...BUYER_EVENTS[1], event_id: "s:98", payload: { url: "https://x/?access_token=abcdef0123456789" } };
   const res = await post(env, { events: [bad] });
   assert.equal((await res.json()).rejected, 1);
   assert.equal(await count(env, "events"), 0);
@@ -103,14 +103,14 @@ test("github down without record is 503", async () => {
 
 test("storage failure is 503", async () => {
   const env = makeEnv();
-  await post(env, { events: [YOTAM[1]] });                 // запись о токене уже есть
+  await post(env, { events: [BUYER_EVENTS[1]] });                 // запись о токене уже есть
   env.DB.batch = async () => { throw new Error("D1_ERROR"); };
   assert.equal((await post(env, { batch: "b".repeat(32) + "-1-1" })).status, 503);
 });
 
 // ── Task 6: перенос истории владельцем ──
 const OWNER = "owner_key_" + "z".repeat(20);
-function backfill(env, { key = OWNER, events = YOTAM, batch = "backfill-1-7" } = {}) {
+function backfill(env, { key = OWNER, events = BUYER_EVENTS, batch = "backfill-1-7" } = {}) {
   const headers = { "X-ACL-Batch": batch };
   if (key) headers.Authorization = `Bearer ${key}`;
   return worker.fetch(new Request("https://hub/v1/backfill", { method: "POST", headers, body: ndjson(events) }), env);
@@ -125,19 +125,19 @@ test("backfill requires owner key", async () => {
 
 test("backfill keeps each event's machine", async () => {
   const env = makeEnv();
-  const gil = { ...YOTAM[1], event_id: "g:1", machine_id: "m-gil", machine: "Gil Zangi", manager: "Gil Zangi", job_id: "jg" };
-  const res = await backfill(env, { events: [YOTAM[1], gil] });
+  const emery = { ...BUYER_EVENTS[1], event_id: "g:1", machine_id: "m-emery", machine: "Emery Echo", manager: "Emery Echo", job_id: "jg" };
+  const res = await backfill(env, { events: [BUYER_EVENTS[1], emery] });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true, accepted: 2, duplicates: 0, rejected: 0 });
   const { results } = await env.DB.prepare("SELECT machine_id, machine FROM machines ORDER BY machine_id").all();
-  assert.deepEqual(results.map((r) => r.machine), ["Gil Zangi", "Yotam Balteriski"]);
+  assert.deepEqual(results.map((r) => r.machine), ["Blake Bravo", "Emery Echo"]);
   assert.equal((await env.DB.prepare("SELECT batch_id FROM events WHERE event_id='g:1'").first()).batch_id, "backfill-1-7");
 });
 
 // ── Финальное ревью: исправления ──
 test("cleaned token forms are accepted, raw tokens rejected", async () => {
   const env = makeEnv();
-  const mk = (id, url) => ({ ...YOTAM[1], event_id: id, payload: { next: url } });
+  const mk = (id, url) => ({ ...BUYER_EVENTS[1], event_id: id, payload: { next: url } });
   const res = await post(env, { events: [
     mk("c:1", "https://graph.facebook.com/v21.0/act_1/ads?access_token=<hidden>&after=x"),
     mk("c:2", "https://graph.facebook.com/v21.0/act_1/ads?access_token=<v>&limit=25"),
@@ -150,13 +150,13 @@ test("cleaned token forms are accepted, raw tokens rejected", async () => {
 
 test("secret outside payload is rejected too", async () => {
   const env = makeEnv();
-  const res = await post(env, { events: [{ ...YOTAM[1], event_id: "c:6", campaign: "EAA" + "C".repeat(30) }] });
+  const res = await post(env, { events: [{ ...BUYER_EVENTS[1], event_id: "c:6", campaign: "EAA" + "C".repeat(30) }] });
   assert.equal((await res.json()).rejected, 1);
 });
 
 test("derive failure is repaired on redelivery", async () => {
   const env = makeEnv();
-  await post(env, { events: [YOTAM[1]] });               // запись о токене уже есть
+  await post(env, { events: [BUYER_EVENTS[1]] });               // запись о токене уже есть
   const realBatch = env.DB.batch.bind(env.DB);
   let calls = 0;
   env.DB.batch = async (stmts) => {                         // первый batch (вставка) проходит, второй (выводы) падает
@@ -176,7 +176,7 @@ test("derive failure is repaired on redelivery", async () => {
 
 test("heartbeat redelivery does not double dropped, older beat does not win", async () => {
   const env = makeEnv();
-  const beat = (id, ts, dropped, bytes) => ({ ...YOTAM[0], event_id: id, type: "heartbeat", ts, job_id: null,
+  const beat = (id, ts, dropped, bytes) => ({ ...BUYER_EVENTS[0], event_id: id, type: "heartbeat", ts, job_id: null,
     payload: { outbox_bytes: bytes, dropped } });
   const newer = beat("h:2", "2026-11-17T08:00:00.000+00:00", 3, 100);
   await post(env, { events: [newer] });
@@ -191,7 +191,7 @@ test("heartbeat redelivery does not double dropped, older beat does not win", as
 
 test("big raw batch fits D1 limits", async () => {
   const env = makeEnv();
-  const raws = Array.from({ length: 2500 }, (_, i) => ({ ...YOTAM[1], event_id: `r:${i}`, type: "raw.run",
+  const raws = Array.from({ length: 2500 }, (_, i) => ({ ...BUYER_EVENTS[1], event_id: `r:${i}`, type: "raw.run",
     job_id: null, payload: { step: "api_read", ok: true } }));
   let statements = 0;
   const realBatch = env.DB.batch.bind(env.DB);
@@ -207,7 +207,7 @@ test("big raw batch fits D1 limits", async () => {
 
 test("lowercase hex hashes starting with eaa are not tokens", async () => {
   const env = makeEnv();
-  const ev = { ...YOTAM[1], event_id: "hx:1", payload: { spec_hash: "eaa7292eb4f071" + "0".repeat(50), plan_hash: "EAA" } };
+  const ev = { ...BUYER_EVENTS[1], event_id: "hx:1", payload: { spec_hash: "eaa7292eb4f071" + "0".repeat(50), plan_hash: "EAA" } };
   const res = await post(env, { events: [ev] });
   assert.deepEqual(await res.json(), { ok: true, accepted: 1, duplicates: 0, rejected: 0 });
 });

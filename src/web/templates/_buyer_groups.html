@@ -1,0 +1,43 @@
+{#- ACL-3252 (T7): a team lead's watched buyers under each country (variant 1, Expanded and Compact). Behaviour is in
+    static/buyer_groups.js; the rows come only from the hub (/api/buyer-groups/*), never from the local map. Everything
+    here sits outside #aov, so a buyer's or an empty list's Home keeps today's account map as it is. -#}
+<script type="application/json" id="bg-own">{
+  {%- for mc in amap.countries %}{{ (mc.key or mc.country) | tojson }}: {"spend": {{ (mc.spend or 0) | tojson }}, "leads": {{ (mc.leads or 0) | tojson }}}{{ ", " if not loop.last }}{% endfor -%}
+}</script>
+<p class="bg-quiet" id="bg-quiet" role="status" hidden></p>
+<style>
+  .bg-quiet { margin: 0 0 8px; font-size: 12px; color: var(--adopy-text-muted, #6b7280); }
+  .bg-total { font-size: 12px; color: var(--adopy-text-muted, #6b7280); margin-left: 8px; white-space: nowrap; }
+  .bg-group { border-top: 1px solid var(--adopy-border); }
+  .bg-group[hidden] { display: none; }
+  .bg-gh { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 16px; background: none; border: 0;
+           font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  .bg-gh.bg-static { cursor: default; }
+  .bg-gh:hover:not(.bg-static) { background: var(--adopy-surface-2, rgba(0,0,0,.03)); }
+  .bg-caret { width: 12px; color: var(--adopy-text-muted, #6b7280); }
+  .bg-av { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 4px;
+           border-radius: 11px; color: #fff; font-size: 11px; font-weight: 600; }
+  .bg-av.bg-me { background: var(--adopy-text-muted, #6b7280); }
+  .bg-name { font-weight: 600; }
+  .bg-meta { color: var(--adopy-text-muted, #6b7280); font-size: 12px; }
+  .bg-coll { color: var(--adopy-text-muted, #6b7280); font-size: 11px; font-style: italic; }
+  .bg-body[hidden] { display: none; }
+  .bg-msg:empty { display: none; }
+  .bg-msg { padding: 4px 16px 8px; font-size: 12px; color: var(--adopy-danger, #b42318); }
+  .bg-ph { display: block; margin: 6px 16px 10px; padding: 8px 12px; border: 1px dashed var(--adopy-border); border-radius: var(--adopy-radius-md, 6px);
+           background: none; font: inherit; color: var(--adopy-text-muted, #6b7280); cursor: pointer; text-align: left; }
+  .bg-ph-tile { display: inline-flex; align-items: center; width: 128px; height: 62px; margin: 0; }
+  .bg-camp-btn { border: 0; background: none; padding: 0 4px 0 0; cursor: pointer; color: var(--adopy-text-muted, #6b7280); font: inherit; }
+  .bg-acts .bg-open { margin-left: 6px; }
+  .bg-open-msg { margin-left: 6px; font-size: 11px; color: var(--adopy-text-muted, #6b7280); }
+  .bg-camps { padding: 6px 12px 8px 28px; font-size: 12px; color: var(--adopy-text-muted, #6b7280); }
+  .bg-camp-list { margin: 0; padding-left: 16px; }
+  .aov-tiles.bg-laned { display: block; }
+  .bg-lane { border-top: 0; }
+  .bg-lane > .bg-gh { padding: 4px 0; }
+  .bg-tiles { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 8px; }
+  .bg-fold > .bg-body { padding-left: 16px; }
+  .bg-lane.bg-fold > .bg-body { padding-left: 12px; display: block; }
+  .bg-lane.bg-fold > .bg-body[hidden] { display: none; }
+</style>
+<script src="/static/buyer_groups.js" defer></script>

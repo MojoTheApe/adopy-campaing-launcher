@@ -1,5 +1,22 @@
 # Repository process history
 
+## 2026-12-24 — ACL-3519 Delivered parts of partial batches
+
+[ACL-3519](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2519)
+updates Tracker to 3.29.2. A verified receipt for a carried member now allows
+other delivered records to move to history during rotation. The unfinished
+parent remains active. See [verification](PROCESS_SUPPORT_ACL.md) and
+[selection and rollback](STANDALONE_PROVIDER_ACL.md).
+
+## 2026-12-22 — ACL-3297 Tracker state capacity
+
+Adopt [Tracker 3.29.1](STANDALONE_PROVIDER_ACL.md) through the authenticated
+provider upgrade. Reads and planned writes warn from 80% of 1 MiB. On rotation,
+cancelled batches can move to immutable history when all members are terminal
+and no live claim, PR, capture or recovery requires them. The 1 MiB limit,
+workflow settings and product inputs stay unchanged.
+See the [capacity and isolation checks](PROCESS_SUPPORT_ACL.md).
+
 ## 2026-11-17 — ACL-2758 fast archive writer
 
 Select published Tracker3.28.3 at `0f38be0711f3c614d356b006f5e61790fb26ae66`

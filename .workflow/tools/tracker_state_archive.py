@@ -11,10 +11,12 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 
 WIRE = 9
 LIMIT = 1024 * 1024
+WARN = (LIMIT * 80 + 99) // 100
 ROTATE = 750 * 1024
 MAX_ARCHIVE = 48 * 1024 * 1024
 MAPS = (('execution', 'tasks'), ('execution', 'approvals'), ('execution', 'batches'),
@@ -179,10 +181,22 @@ def archive_bytes(request, repo, selected):
     return value
 
 
+def pressure(wire):
+    """Measure the active representation, excluding immutable history."""
+    return len(raw(wire))
+
+
+def warn(size):
+    if size >= WARN:
+        print(f'Warning: active Tracker state uses {size} of {LIMIT} bytes '
+              f'({size * 100 // LIMIT}% of the 1 MiB limit).', file=sys.stderr)
+
+
 def hydrate(wire, repo, snapshot_sha, request):
     repository(repo)
     if not isinstance(wire, dict):
         raise ValueError('State archive needs an object state')
+    warn(pressure(wire))
     context = {'snapshot_sha': snapshot_sha, 'wire': copy.deepcopy(wire), 'archive': None}
     if wire.get('schema_version') != WIRE:
         return copy.deepcopy(wire), context
@@ -263,12 +277,38 @@ def pending(row, state):
     numbers = row.get('issues') or ([row.get('subject', {}).get('id')] if row.get('subject', {}).get('kind') == 'task' else [])
     expected = set(row.get('main_prs') or [row.get('finalization', {}).get('main_pr')]) - {None}
     if not numbers or not expected: return True
+    carried = (row.get('partial_recovery') or {}).get('carryovers')
+    carried = carried if isinstance(carried, dict) else {}
+    parts = row.get('member_receipts')
+    parts = parts if isinstance(parts, dict) else {}
     for number in numbers:
         receipt = get(state, ('delivery_workflow', 'tasks', str(number)), {})
-        if not any(r.get('state') == 'verified' and expected <= {s.get('pr') for s in r.get('sources', [])}
-                   for r in [receipt, *receipt.get('history', [])]):
+        candidates = [receipt, *receipt.get('history', [])]
+        # An owner-signed partial batch delivers only its part of a carried
+        # parent and records that receipt on the batch; the parent stays open.
+        part = parts.get(str(number)) if str(number) in carried else None
+        if isinstance(part, dict):
+            candidates += [part, *part.get('history', [])]
+        if not any(isinstance(r, dict) and r.get('state') == 'verified'
+                   and expected <= {s.get('pr') for s in r.get('sources', [])}
+                   for r in candidates):
             return True
     return False
+
+
+def superseded(row, state):
+    """Only terminal, unclaimed members can outlive a cancelled batch."""
+    if (row.get('state') not in ('cancelled', 'cancelled-before-merge')
+            or pending(row, state) or 'merged_recovery' in row or 'partial_recovery' in row):
+        return False
+    numbers = row.get('issues')
+    execution = state.get('execution', {})
+    tasks = execution.get('tasks', {})
+    claims = execution.get('claims', {})
+    return isinstance(numbers, list) and bool(numbers) and all(
+        type(n) is int and str(n) not in claims
+        and tasks.get(str(n), {}).get('state') in ('merged', 'archived')
+        for n in numbers)
 
 
 def extract(state, repo, source, tail=32, completion=None):
@@ -313,9 +353,11 @@ def extract(state, repo, source, tail=32, completion=None):
                     eligible = eligible and (row.get('state') == 'verified' or completion == 'reviewed-merge'
                         or get(state, ('execution', 'tasks', key), {}).get('state') == 'archived')
                 else: eligible = eligible and terminal
+            elif path == ('execution', 'batches') and row.get('state') in ('cancelled', 'cancelled-before-merge'):
+                eligible = superseded(row, state) and not (row_prs & prs or row_captures & captures)
             elif path in (('execution', 'batches'), ('execution', 'completed')):
                 eligible = eligible and (path == ('execution', 'completed') or
-                    row.get('state') in ('merged', 'completed', 'cancelled', 'cancelled-before-merge')) and not pending(row, state)
+                    row.get('state') in ('merged', 'completed')) and not pending(row, state)
             elif path == ('execution', 'captures', 'operations'):
                 eligible = eligible and key not in captures and row.get('state') in ('completed', 'cancelled-before-merge')
             else:
@@ -350,7 +392,9 @@ def plan(state, repo, expected_sha, context=None, activation=None, completion=No
     if context is not None and context['snapshot_sha'] != expected_sha:
         raise ValueError('Archive codec context belongs to a different state snapshot')
     if context is None or context['archive'] is None:
-        if activation is None: return {'wire': state, 'archive_bytes': None}
+        if activation is None:
+            warn(pressure(state))
+            return {'wire': state, 'archive_bytes': None}
     else:
         archive = context['archive']; partial = copy.deepcopy(state); overrides, deleted = [], []
         for row in archive['records']:
@@ -372,7 +416,10 @@ def plan(state, repo, expected_sha, context=None, activation=None, completion=No
         # ROTATE is the compaction target, not the next rotation trigger. Active
         # records may stay above that target even after a complete extraction;
         # rotating them on every write would upload the entire archive again.
-        if len(raw(wire)) <= LIMIT: return {'wire': wire, 'archive_bytes': None}
+        size = pressure(wire)
+        if size <= LIMIT:
+            warn(size)
+            return {'wire': wire, 'archive_bytes': None}
         activation = context['wire']['activation']
     if not identity(expected_sha) or not isinstance(activation, dict) or not activation:
         raise ValueError('Archive activation needs exact owned snapshot evidence')
@@ -382,8 +429,10 @@ def plan(state, repo, expected_sha, context=None, activation=None, completion=No
         data = raw(archive)
         if len(data) > MAX_ARCHIVE: raise ValueError('Complete state archive exceeds the 48 MiB Git blob bound')
         wire = envelope(live, repo, pointer(data, archive), activation)
-        if len(raw(wire)) <= ROTATE: break
-    if len(raw(wire)) > LIMIT:
+        size = pressure(wire)
+        if size <= ROTATE: break
+    warn(size)
+    if size > LIMIT:
         raise ValueError('Non-archivable active state exceeds 1 MiB; no records were discarded')
     return {'wire': wire, 'archive_bytes': data}
 

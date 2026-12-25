@@ -7,7 +7,7 @@ import { ingestEvents } from "../src/ingest.js";
 import { classify, fingerprint, normalizeReason } from "../src/derive.js";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
-const YOTAM = JSON.parse(readFileSync(new URL("./fixtures-yotam-h23.json", import.meta.url), "utf8"));
+const BUYER_EVENTS = JSON.parse(readFileSync(new URL("./fixtures-buyer-h23.json", import.meta.url), "utf8"));
 const makeEnv = () => ({ DB: new FakeD1().applyMigrations(MIGRATIONS) });
 const all = async (env, sql) => (await env.DB.prepare(sql).all()).results;
 
@@ -41,13 +41,13 @@ test("same failure same fingerprint", async () => {
   assert.notEqual(a, c);
 });
 
-test("yotam H23 sequence", async () => {
+test("blake H23 sequence", async () => {
   const env = makeEnv();
-  await ingestEvents(env, YOTAM, { batchId: "b1" });
+  await ingestEvents(env, BUYER_EVENTS, { batchId: "b1" });
   const runs = await all(env, "SELECT * FROM runs ORDER BY run_id");
   assert.equal(runs.length, 2);
   const [r45, r50] = runs;
-  assert.equal(r45.run_id, "job-yotam-h23|CL_ML_All_Video_CL_HV_TRD_45_16.11");
+  assert.equal(r45.run_id, "job-blake-h23|CL_ML_All_Video_CL_HV_TRD_45_16.11");
   assert.equal(r45.outcome, "failed");
   assert.equal(r45.stop_kind, "checkpoint");
   assert.equal(r45.calls, 85);
@@ -55,7 +55,7 @@ test("yotam H23 sequence", async () => {
   assert.equal(r45.duration_s, 344.6);
   assert.match(r45.fingerprint, /^[0-9a-f]{12}$/);
   assert.match(r45.error, /checkpoint/);
-  assert.equal(r45.manager, "Yotam Balteriski");
+  assert.equal(r45.manager, "Blake Bravo");
   assert.equal(r45.account, "KLD_BFL_H23");
   assert.equal(r45.country, "CL");
   assert.equal(r45.n_ads, JSON.parse(r45.ad_names).length);
@@ -63,7 +63,7 @@ test("yotam H23 sequence", async () => {
   assert.equal(r50.outcome, "not_started");
   assert.equal(r50.fingerprint, null);
   const [job] = await all(env, "SELECT * FROM jobs");
-  assert.equal(job.job_id, "job-yotam-h23");
+  assert.equal(job.job_id, "job-blake-h23");
   assert.equal(job.n_planned, 4);
   assert.equal(job.n_ok, 0);
   assert.equal(job.n_failed, 1);
@@ -74,15 +74,15 @@ test("yotam H23 sequence", async () => {
   assert.equal(job.dry_run, 0);
   assert.equal(job.account, "KLD_BFL_H23");
   const [m] = await all(env, "SELECT * FROM machines");
-  assert.equal(m.machine, "Yotam Balteriski");
-  assert.equal(m.last_event_at, YOTAM.at(-1).ts);
-  assert.equal(m.first_seen_at, YOTAM[0].ts);
+  assert.equal(m.machine, "Blake Bravo");
+  assert.equal(m.last_event_at, BUYER_EVENTS.at(-1).ts);
+  assert.equal(m.first_seen_at, BUYER_EVENTS[0].ts);
 });
 
 test("duplicate batch does not double counters", async () => {
   const env = makeEnv();
-  await ingestEvents(env, YOTAM, { batchId: "b1" });
-  await ingestEvents(env, YOTAM, { batchId: "b1" });
+  await ingestEvents(env, BUYER_EVENTS, { batchId: "b1" });
+  await ingestEvents(env, BUYER_EVENTS, { batchId: "b1" });
   const [job] = await all(env, "SELECT * FROM jobs");
   assert.equal(job.n_failed, 1);
   assert.equal(job.n_not_started, 1);
@@ -90,8 +90,8 @@ test("duplicate batch does not double counters", async () => {
 
 test("derive is order-independent", async () => {
   const fwd = makeEnv(); const rev = makeEnv();
-  await ingestEvents(fwd, YOTAM, { batchId: "b" });
-  for (const ev of [...YOTAM].reverse()) await ingestEvents(rev, [ev], { batchId: "b" });
+  await ingestEvents(fwd, BUYER_EVENTS, { batchId: "b" });
+  for (const ev of [...BUYER_EVENTS].reverse()) await ingestEvents(rev, [ev], { batchId: "b" });
   for (const sql of ["SELECT * FROM runs ORDER BY run_id", "SELECT * FROM jobs", "SELECT * FROM machines"]) {
     assert.deepEqual(await all(rev, sql), await all(fwd, sql), sql);
   }
@@ -99,7 +99,7 @@ test("derive is order-independent", async () => {
 
 test("stats without load", async () => {
   const env = makeEnv();
-  const stats = YOTAM.find((e) => e.type === "publish.stats");
+  const stats = BUYER_EVENTS.find((e) => e.type === "publish.stats");
   assert.equal(stats.payload.load, undefined);
   await ingestEvents(env, [stats], { batchId: "b" });
   const [r] = await all(env, "SELECT * FROM runs");
@@ -113,9 +113,9 @@ test("stats without load", async () => {
 
 test("success result is ok and counted", async () => {
   const env = makeEnv();
-  const ok = { ...YOTAM[4], event_id: "x:2", campaign: "C_ok",
+  const ok = { ...BUYER_EVENTS[4], event_id: "x:2", campaign: "C_ok",
     payload: { campaign_name: "C_ok", success: true, campaign_id: "1000000000000001", created: { campaign: 1 }, reused: {} } };
-  await ingestEvents(env, [YOTAM[0], ok], { batchId: "b" });
+  await ingestEvents(env, [BUYER_EVENTS[0], ok], { batchId: "b" });
   const r = await env.DB.prepare("SELECT * FROM runs WHERE campaign = 'C_ok'").first();
   assert.equal(r.outcome, "ok");
   assert.equal(r.created_any, 1);
@@ -126,12 +126,12 @@ test("success result is ok and counted", async () => {
 
 test("publish event without job id derives nothing", async () => {
   const env = makeEnv();
-  await ingestEvents(env, [{ ...YOTAM[3], event_id: "x:3", job_id: null }], { batchId: "b" });
+  await ingestEvents(env, [{ ...BUYER_EVENTS[3], event_id: "x:3", job_id: null }], { batchId: "b" });
   assert.equal((await all(env, "SELECT * FROM runs")).length, 0);
 });
 
 test("repeated result for the same run: latest ts wins in any order", async () => {
-  const base = YOTAM.find((e) => e.type === "publish.result" && e.campaign.endsWith("_45_16.11"));
+  const base = BUYER_EVENTS.find((e) => e.type === "publish.result" && e.campaign.endsWith("_45_16.11"));
   const failed = { ...base, event_id: "rr:1", ts: "2026-11-16T16:00:00.000+00:00" };
   const ok = { ...base, event_id: "rr:2", ts: "2026-11-16T16:10:00.000+00:00",
     payload: { campaign_name: base.campaign, success: true, created: {}, reused: { campaign: 1 } } };
@@ -146,7 +146,7 @@ test("repeated result for the same run: latest ts wins in any order", async () =
 
 test("older machine profile does not overwrite newer", async () => {
   const env = makeEnv();
-  const p = (id, ts, ram) => ({ ...YOTAM[1], event_id: id, type: "machine.profile", ts, job_id: null, payload: { ram_gb: ram } });
+  const p = (id, ts, ram) => ({ ...BUYER_EVENTS[1], event_id: id, type: "machine.profile", ts, job_id: null, payload: { ram_gb: ram } });
   await ingestEvents(env, [p("p:2", "2026-11-17T09:00:00.000+00:00", 32)], { batchId: "b" });
   await ingestEvents(env, [p("p:1", "2026-11-16T09:00:00.000+00:00", 8)], { batchId: "b" });
   assert.deepEqual(JSON.parse((await env.DB.prepare("SELECT profile FROM machines").first()).profile), { ram_gb: 32 });
@@ -154,7 +154,7 @@ test("older machine profile does not overwrite newer", async () => {
 
 test("non-finite numbers become null", async () => {
   const env = makeEnv();
-  const stats = YOTAM.find((e) => e.type === "publish.stats");
+  const stats = BUYER_EVENTS.find((e) => e.type === "publish.stats");
   await ingestEvents(env, [{ ...stats, event_id: "nf:1", payload: { ...stats.payload, duration_s: "Infinity" } }], { batchId: "b" });
   assert.equal((await env.DB.prepare("SELECT duration_s FROM runs").first()).duration_s, null);
 });

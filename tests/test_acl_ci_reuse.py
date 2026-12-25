@@ -183,6 +183,15 @@ def test_untrustworthy_candidate_run_is_refused(promotion, field, value):
     assert decide(promotion, api)["windows"] is True
 
 
+def test_the_scope_job_list_is_the_full_layout():
+    # ACL-3097: scope builds its own list (required_jobs); it must hold every shard, not only REQUIRED_JOBS.
+    assert reuse.required_jobs("ci.yml") == set(reuse.REQUIRED_JOBS["ci.yml"]) - {"ACL verification"}
+    for p in reuse.CI_LINUX_PYTHONS:
+        assert reuse.required_jobs("ci.yml", (p,), windows=False) == {
+            reuse.ci_linux_job(p, s) for s in reuse.CI_LINUX_SHARDS}
+        assert reuse.ci_linux_job(p, 6) in reuse.required_jobs("ci.yml", (p,), windows=False)
+
+
 @pytest.mark.parametrize("mutate", [
     lambda jobs: jobs.pop(1),                                             # a shard is missing
     lambda jobs: jobs[1].update(conclusion="skipped"),                    # the run itself reused
@@ -190,7 +199,7 @@ def test_untrustworthy_candidate_run_is_refused(promotion, field, value):
     lambda jobs: jobs[3].update(conclusion="failure"),
     lambda jobs: jobs[4].update(status="in_progress", conclusion=None),
     lambda jobs: jobs[4].update(status="queued"),                         # R15: success but not completed
-    lambda jobs: jobs[-1].update(conclusion="skipped"),                   # ACL verification
+    lambda jobs: next(j for j in jobs if j["name"] == "ACL verification").update(conclusion="skipped"),
     lambda jobs: jobs[1].update(run_id=1),                                # a job of another run
     lambda jobs: jobs.append(dict(jobs[1], conclusion="failure")),        # duplicate name failed
     # ACL-1582: the Windows job of the new layout is required like any shard.
@@ -199,6 +208,10 @@ def test_untrustworthy_candidate_run_is_refused(promotion, field, value):
     lambda jobs: next(j for j in jobs if j["name"] == "windows tests (3.13)").update(conclusion="failure"),
     # A green job of the old layout next to the new ones makes the run doubtful.
     lambda jobs: jobs.append(dict(jobs[1], name="test (3.13, 1)")),
+    # ACL-3097: a green run of the three-shard layout (shards 4-6 never ran) is not full.
+    lambda jobs: [jobs.remove(j) for j in list(jobs) if j["name"] in {
+        f"linux tests ({p}, {s})" for p in ("3.11", "3.13") for s in (4, 5, 6)}],
+    lambda jobs: next(j for j in jobs if j["name"] == "linux tests (3.13, 6)").update(conclusion="cancelled"),
 ])
 def test_partial_cancelled_or_failed_matrix_is_refused(promotion, mutate):
     api, push = green_api(promotion["stage"])
@@ -220,7 +233,7 @@ def test_a_green_full_run_of_the_old_layout_is_never_reused(promotion):
 
 def test_the_ci_layout_requires_every_linux_shard_and_the_windows_job():
     required = set(reuse.REQUIRED_JOBS["ci.yml"])
-    assert {f"linux tests ({p}, {s})" for p in ("3.11", "3.13") for s in (1, 2, 3)} <= required
+    assert {f"linux tests ({p}, {s})" for p in ("3.11", "3.13") for s in reuse.CI_LINUX_SHARDS} <= required
     assert "windows tests (3.13)" in required and "ACL verification" in required
     assert not any(reuse.LEGACY_CI_JOB.fullmatch(name) for name in required)
     assert reuse.legacy_layout({"test (3.11, 1)": []}, "ci.yml")
@@ -303,7 +316,7 @@ def test_required_ci_jobs_match_the_real_test_matrix():
     expected |= {reuse.ci_windows_job(p) for p in windows["python-version"]}
     expected.add(ci["jobs"]["admission"]["name"])
     assert set(reuse.REQUIRED_JOBS["ci.yml"]) == expected
-    assert len(reuse.REQUIRED_JOBS["ci.yml"]) == 8
+    assert len(reuse.REQUIRED_JOBS["ci.yml"]) == 2 * len(reuse.CI_LINUX_SHARDS) + 2
     assert ci["jobs"]["test-linux"]["name"] == "linux tests (${{ matrix.python-version }}, ${{ matrix.shard }})"
     assert ci["jobs"]["test-windows"]["name"] == "windows tests (${{ matrix.python-version }})"
 
@@ -311,15 +324,15 @@ def test_required_ci_jobs_match_the_real_test_matrix():
 # --- ACL-1581: a one-Python PR run is never a proof -------------------------------------------------
 
 def one_python(jobs, run_id):
-    """Задания PR-прогона ACL-1581: Linux только 3.13 × 3 шарда, Windows 3.13 и агрегат."""
+    """Задания PR-прогона ACL-1581: Linux только 3.13 × все шарды, Windows 3.13 и агрегат."""
     jobs["jobs"] = [dict(j, run_id=run_id) for j in jobs["jobs"] if not j["name"].startswith("linux tests (3.11")]
-    assert sum(j["name"].startswith("linux tests (3.13") for j in jobs["jobs"]) == 3
+    assert sum(j["name"].startswith("linux tests (3.13") for j in jobs["jobs"]) == len(reuse.CI_LINUX_SHARDS)
     return jobs
 
 
 def test_a_one_python_pr_run_is_never_a_proof(promotion):
     api, push = green_api(promotion["stage"])
-    # Остаётся только pull_request-запуск с тремя заданиями 3.13 — как настоящий PR после ACL-1581.
+    # Остаётся только pull_request-запуск только с заданиями 3.13 — как настоящий PR после ACL-1581.
     api.runs_by_sha[promotion["stage"]] = [r for r in api.runs_by_sha[promotion["stage"]] if r["event"] == "pull_request"]
     pull = api.runs_by_sha[promotion["stage"]][0]
     one_python(api.jobs_by_run[pull["id"]], pull["id"])

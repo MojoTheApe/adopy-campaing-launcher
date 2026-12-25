@@ -476,7 +476,7 @@ def test_helper_start_failure_is_not_alerted_a_second_time(tmp_path, monkeypatch
 # ── ACL-3145: где запущенная копия ─────────────────────────────────────────
 
 def _foreign_exe(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Users" / "anna" / "AppData" / "Local"))  # linux-ok: fake env
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Users" / "lee" / "AppData" / "Local"))  # linux-ok: fake env
     exe = tmp_path / "Users" / "olduser" / "AppData" / "Local" / "Programs" / "ACL" / "versions" / "2026-09-03e" / "ACL.exe"
     exe.parent.mkdir(parents=True)
     exe.write_text("old")
@@ -493,7 +493,7 @@ def test_running_copy_is_reported_only_for_the_installed_exe(github, tmp_path, m
     copy = state["running_copy"]
     assert copy["kind"] == "other_profile"
     assert copy["running"] == os.path.realpath(exe)
-    assert copy["own_folder"] == os.path.realpath(tmp_path / "Users" / "anna" / "AppData" / "Local" / "Programs" / "ACL")
+    assert copy["own_folder"] == os.path.realpath(tmp_path / "Users" / "lee" / "AppData" / "Local" / "Programs" / "ACL")
     # Не кэшируется: каждый check считает заново, в check.json путей нет.
     assert "running_copy" not in (tmp_path / "updates" / "check.json").read_text(encoding="utf-8")
     assert "olduser" not in (tmp_path / "updates" / "check.json").read_text(encoding="utf-8")

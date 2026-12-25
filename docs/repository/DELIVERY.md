@@ -82,6 +82,10 @@ Merged records inclusion in main. A local manual-pull project completes at that
 verified merge. For product/application tasks, VPS/n8n/package profiles require
 their actual delivery and checks,
 recorded with `record-delivery`. Failed or pending delivery remains unfinished.
+After the delivery readback, the Release Lead closes the GitHub Issues of tasks that
+are now merged, complete and delivered (`verified` or `not-required`) with the
+ordinary Issue-close convention, in the same pass. The exact sequence is in
+[ISSUE_CLOSE_ACL-3132.md](ISSUE_CLOSE_ACL-3132.md#release-lead-step-after-every-delivery).
 The explicitly selected n8n-source profile completes the Git source task after
 the admitted main merge. n8n transfer/publication is a separate process and must
 never be claimed from Git evidence. Existing runtime acceptance criteria survive

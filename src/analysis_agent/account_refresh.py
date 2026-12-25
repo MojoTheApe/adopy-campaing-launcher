@@ -40,6 +40,8 @@ def current_window(now: datetime) -> str | None:
 
 
 def auto_refresh_enabled(port: int) -> bool:
+    if (os.environ.get("ACL_WEB_USER") or "").strip():
+        return False   # ACL-3098 M7: в ребёнке веб-режима кабинеты читаются только по запросу
     value = os.environ.get("ACL_AUTO_REFRESH", "").strip().lower()
     if value:
         return value in {"1", "true", "yes", "on"}
@@ -116,8 +118,17 @@ def _profile_held(account: str) -> bool:
         from src.analysis_agent import account_spend
         from src.fb_api import account_blocks
 
-        return account_blocks.is_held(account_spend._profile_key(account))  # noqa: SLF001
+        key = account_spend._profile_key(account)  # noqa: SLF001
+        if account_blocks.is_held(key):
+            return True
     except Exception:  # noqa: BLE001 — an unreadable hold file never stops the queue
+        return False
+    try:
+        # ACL-3173: the account is with a buyer on their own PC; the tick skips it quietly.
+        from src.web import buyer_holds
+
+        return buyer_holds.get(key) is not None
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -689,6 +700,8 @@ class RefreshQueue:
         return None
 
     def _read(self, account: str, trigger: str) -> Snapshot:
+        # In Web a queued read uses the person's current scope: a removed or reassigned account is not read.
+        from src.web import operational_auth
         try:
             if not self._known_account(account):
                 return Snapshot(account=account, state="failed", error="This account was removed from the dashboard.")
@@ -698,7 +711,7 @@ class RefreshQueue:
                 own_recovery = self._machine.stop_generation(key)
                 with self._machine.run(key, self._owner, trigger) as token:
                     try:
-                        snap = self._reader(account, trigger)
+                        snap = operational_auth.run_current(account, self._reader, account, trigger)
                     except Exception as exc:
                         stamp = datetime.fromtimestamp(self._clock(), timezone.utc)
                         snap = Snapshot(account=account, state="failed", error=f"{type(exc).__name__}: {exc}",
@@ -707,7 +720,7 @@ class RefreshQueue:
                     self._publish_result(snap, force=trigger.split(":")[0] in {"action", "retry"},
                                          recovery=(self._halt or {}).get("machine_generation"), own_recovery=own_recovery, token=token)
                     return snap
-            snap = self._reader(account, trigger)
+            snap = operational_auth.run_current(account, self._reader, account, trigger)
             self._publish_result(snap, force=trigger.split(":")[0] in {"action", "retry"},
                                  recovery=(self._halt or {}).get("machine_generation"))
             return snap
@@ -737,7 +750,12 @@ class RefreshQueue:
         try:
             stack.enter_context(browser_operation.reading())
             physical = account_spend._lock_for(account)
-            if not physical.acquire(blocking=False):
+            from src.web.buyer_holds import ProfileHeld
+            try:
+                got = physical.acquire(blocking=False)
+            except ProfileHeld:
+                got = False                  # ACL-3173: with a buyer; the skip is in the hold audit
+            if not got:
                 yield False
                 return
             stack.callback(physical.release)
@@ -868,7 +886,21 @@ class RefreshQueue:
                 return "done"
             return "paused"
 
+    def _refuse(self, account: str, trigger: str, reason: str) -> None:
+        """Web: the person lost the account while it waited. The row says so, the request does not come back."""
+        with self._state_guard():
+            if account in self._reading:
+                self._reading.remove(account)
+            self._rows[account] = {"list_at": self._rows.get(account, {}).get("list_at", ""), "state": "failed",
+                                   "error": reason}
+            self._sweep_complete(account, trigger)
+        try:
+            self._machine.withdraw(binding(account), self._owner)
+        except (ValueError, CoordinationError, OSError):
+            log.warning("Could not withdraw the refused read of %s", account, exc_info=True)
+
     def _drain_machine(self) -> int:
+        from src.web import operational_auth
         if not self._drain_lock.acquire(blocking=False):
             return 0
         local = self._store.dispatch_lock.holding(timeout=0)
@@ -880,7 +912,11 @@ class RefreshQueue:
         def work(account: str, trigger: str, force: bool, bypassed: bool) -> None:
             outcome = "yield"
             try:
-                outcome = self._dispatch_one(account, trigger, force, bypassed)
+                # The profile lease is taken inside: in Web it needs the person's current grant already.
+                outcome = operational_auth.run_current(account, self._dispatch_one, account, trigger, force, bypassed)
+            except operational_auth.Denied as exc:
+                outcome = "skipped"
+                self._refuse(account, trigger, str(exc))
             except Exception:  # noqa: BLE001 - сбой одного чтения не роняет диспетчер
                 log.exception("Account refresh read of %s failed", account)
             finally:

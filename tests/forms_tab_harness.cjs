@@ -44,7 +44,7 @@ if (scenario === 'logic') {
 if (scenario === 'cover' || scenario === 'cover-pending') Object.assign(VALID, {intro: 'Tell us more.', cover_photo_id: '111', cover_page_id: '222'});
 const rows = [
   {id: 'aaaaaaaaaaaa', name: 'Demo <"form">', locale: 'EN_US', summary: 'Name, Email · 1 question',
-   author: 'Anna', changed_at: '2026-10-21 10:00:00 UTC', revision: 'revision-opened-by-anna', invalid: false, errors: [], template: VALID},
+   author: 'Lee', changed_at: '2026-10-21 10:00:00 UTC', revision: 'revision-opened-by-lee', invalid: false, errors: [], template: VALID},
   {id: 'bbbbbbbbbbbb', name: 'Broken form', locale: 'EN_US', summary: 'Name · no questions',
    author: 'Boris', changed_at: '', revision: 'broken-row-revision', invalid: true, errors: ['Privacy policy URL must start with https://'],
    template: {id: 'bbbbbbbbbbbb', name: 'Broken form', headline: 'H', privacy_url: 'http://x.example.com',
@@ -104,7 +104,7 @@ const context = {
     requests.push({url, body: null});
     return {ok: true, json: async () => ({
       ok: true, rows, templates: [VALID], library, migration,
-      deleted: [{id: 'cccccccccccc', name: 'Old <b>', deleted_by: 'Anna', deleted_at: '2026-10-20 09:00:00 UTC',
+      deleted: [{id: 'cccccccccccc', name: 'Old <b>', deleted_by: 'Lee', deleted_at: '2026-10-20 09:00:00 UTC',
                  summary: 'Name · no questions'}],
     })};
   },
@@ -244,7 +244,7 @@ const lastPost = () => requests.filter(r => r.body).pop();
     type('fm-headline', 'Only the headline changed');
     click('fm-save-btn'); await flush();
     assert.deepEqual(lastPost().body.contact_fields, VALID.contact_fields, 'Headline edit rewrote contacts');
-    assert.equal(lastPost().body._expected_revision, 'revision-opened-by-anna');
+    assert.equal(lastPost().body._expected_revision, 'revision-opened-by-lee');
     for (const k of ['intro_title', 'questions_first', 'follow_up_action_url', 'form_type',
                      'privacy_link_text', 'thank_you_title', 'button_text', 'future_field']) {
       assert.deepEqual(lastPost().body[k], VALID[k], 'Lost retained field ' + k);
@@ -302,7 +302,7 @@ const lastPost = () => requests.filter(r => r.body).pop();
     click('fm-save-btn'); await flush();
     assert(lastPost(), 'Saved legacy locale was blocked: ' + get('fm-editor-msg').textContent);
     assert.equal(lastPost().body.locale, 'UK_UA');
-    assert.equal(lastPost().body._expected_revision, 'revision-opened-by-anna');
+    assert.equal(lastPost().body._expected_revision, 'revision-opened-by-lee');
     click('', {'data-fm-edit': VALID.id});
     type('fm-locale', 'ZZ_ZZ');
     let n = requests.filter(r => r.body).length;
@@ -337,7 +337,7 @@ const lastPost = () => requests.filter(r => r.body).pop();
   // Список: имя, автор, время, язык, состав; имя экранировано.
   assert(!list().includes('<"form">'), 'имя попало в разметку сырым: ' + list().slice(0, 200));
   assert(list().includes('Demo &lt;&quot;form&quot;&gt;'));
-  assert(list().includes('Name, Email · 1 question') && list().includes('Anna') && list().includes('EN_US'));
+  assert(list().includes('Name, Email · 1 question') && list().includes('Lee') && list().includes('EN_US'));
   assert.equal(get('fm-count').textContent, '2 templates');
   assert(get('fm-status').textContent.includes('refreshed 2026-10-21 10:05:00 UTC'));
 
@@ -358,7 +358,7 @@ const lastPost = () => requests.filter(r => r.body).pop();
   assert(get('fm-migrate').innerHTML.includes('Old local') && !get('fm-migrate').innerHTML.includes('Already in'));
 
   // Удалённое: автор, экранирование, Restore.
-  assert(get('fm-deleted').innerHTML.includes('removed by Anna'));
+  assert(get('fm-deleted').innerHTML.includes('removed by Lee'));
   assert(!get('fm-deleted').innerHTML.includes('Old <b>'));
 
   // Поиск.
@@ -395,7 +395,7 @@ const lastPost = () => requests.filter(r => r.body).pop();
   const saved = lastPost();
   assert.equal(saved.url, '/api/form-templates');
   assert.equal(saved.body.id, 'aaaaaaaaaaaa');
-  assert.equal(saved.body._expected_revision, 'revision-opened-by-anna');
+  assert.equal(saved.body._expected_revision, 'revision-opened-by-lee');
   assert.equal(saved.body.headline, 'New headline');
   assert.equal(saved.body.questions[0].label, 'Budget?');
   assert.deepEqual(saved.body.questions[0].options, ['Low', 'High']);
@@ -425,7 +425,7 @@ const lastPost = () => requests.filter(r => r.body).pop();
   click('fm-save-btn'); await flush();
   assert(get('fm-editor-msg').textContent.includes('changed since you opened'));
   assert.equal(get('fm-headline').value, 'Keep this unsaved headline');
-  assert.equal(lastPost().body._expected_revision, 'revision-opened-by-anna');
+  assert.equal(lastPost().body._expected_revision, 'revision-opened-by-lee');
   assert.equal(get('fm-editor').hidden, false);
   saveOk = true;
   click('fm-cancel-btn');

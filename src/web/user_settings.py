@@ -127,6 +127,30 @@ def _post(http: Http, key: str, hidden: list[dict], links: list[dict]) -> bool:
     return True
 
 
+def _local_name_in(names: list[str]):
+    """ACL-3062: a pulled name is the map row it belongs to — its own, else the single row equal to it by an
+    explicit name rule (`FacebookMKTOBFM901` → `KLD_BFM_901`), so the hub's other name never splits the account."""
+    from src.meta_campaign_agent.ad_account_map import map_name_for
+
+    return lambda name: (map_name_for(names, name.strip()) if names else "") or name
+
+
+def _map_names() -> list[str]:
+    from config.paths import get_ad_account_map_path
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
+
+    try:
+        return list(load_ad_account_map(get_ad_account_map_path()).keys())
+    except Exception:  # noqa: BLE001 - an unreadable map keeps the hub's names as they are
+        log.warning("ACL-3062: account map not read; settings from the hub keep their own account names",
+                    exc_info=True)
+        return []
+
+
+def _local_name(name: str) -> str:
+    return _local_name_in(_map_names())(name)
+
+
 def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
     """Ответ хаба -> (скрытые {ключ: имя}, привязки {ключ: тройка}, имена всех строк хаба). None — ответ не тот."""
     from src.web import hidden_accounts
@@ -136,13 +160,15 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
     hidden: dict = {}
     links: dict = {}
     names: list[str] = []
+    local = _local_name_in(_map_names())
     for r in data["hidden"]:
         name = r.get("account_name") if isinstance(r, dict) else None
         if not isinstance(name, str) or not name.strip():
             continue
         names.append(name)
+        # ACL-3062: compared under the local row's name; the value keeps the hub's spelling for pushes
         if r.get("hidden"):
-            hidden[hidden_accounts._key(name)] = name
+            hidden[hidden_accounts._key(local(name))] = name
     for r in data["links"]:
         if not isinstance(r, dict):
             continue
@@ -151,7 +177,7 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
             continue
         names.append(name)
         if not r.get("removed_at"):
-            links[_link_key(name, kind, value)] = (name.strip(), kind.strip().lower(), value.strip())
+            links[_link_key(local(name), kind, value)] = (name.strip(), kind.strip().lower(), value.strip())
     return hidden, links, names
 
 
@@ -211,7 +237,7 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
     for k in ph["pull_add"]:
         if k in ours:
             continue  # уже скрыт самой синхронизацией; в снимок не кладём, иначе следующая сверка вернёт его на хабе
-        hidden_accounts.set_hidden(r_hidden[k], True)
+        hidden_accounts.set_hidden(k, True)  # the key is the local row's name (ACL-3062)
         new_hidden.add(k)
         changed = True
     for k in ph["pull_remove"]:
@@ -225,7 +251,7 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
     for k in pl["pull_add"]:
         name, kind, value = r_links[k]
         try:
-            account_links.link(name, kind, value, buyer=buyer)
+            account_links.link(_local_name(name), kind, value, buyer=buyer)
         except ValueError:
             failed = True  # не применилось: ETag не сохраняем, повтор при следующей сверке
             continue
@@ -233,6 +259,10 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
         changed = True
     for k in pl["pull_remove"]:
         name, kind, value = links[k]
+        if kind == "country":
+            from src.web import builder_access
+
+            builder_access.left_home([name], value)
         account_links.unlink(name, kind, value)
         new_links.discard(k)
         changed = True

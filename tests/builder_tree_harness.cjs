@@ -162,6 +162,7 @@ function boot(spec, opts = {}) {
       innerHeight: 900,
       addEventListener() {},
       cbDrawer: { setCount: (n) => counts.push(n) },
+      cbKeep: { archived: () => [], save() {}, slotId: (s) => s.dataset.cbdId || (s.dataset.cbdId = 'test-' + Math.random()) },
       confirm: (m) => { confirms.push(m); return opts.confirm !== false; },
       aclFindAccountRow: (country, label) => {
         const panel = p.panels.find((x) => x.dataset.country === country);

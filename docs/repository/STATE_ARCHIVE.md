@@ -40,6 +40,20 @@ fail rather than returning partial or empty state.
 
 ## Size, cache and writes
 
+Hydration and write planning report compact active JSON bytes on stderr from
+80% of 1 MiB. The warning leaves stdout and the rotation threshold unchanged.
+
+A cancelled or cancelled-before-merge batch can move to history despite shared
+Issue numbers when all members are merged or archived and none holds a claim.
+Approved members, pending work, merged or partial recovery records and live PR
+or capture references keep the batch live. The outstanding delivery stays live
+and hydration restores the cancelled batch in full.
+
+A merged batch's delivery is pending until each member has a verified receipt
+for the batch's main PRs. For a member carried by the batch's signed partial
+recovery, the verified batch-part receipt in `member_receipts` also counts; a
+part receipt of any other member does not.
+
 The encoder reuses the immutable archive while the live representation fits
 within1MiB. Rotation targets750KiB; active records may legitimately keep the result
 above that target, so it is not the next rotation trigger. Ordinary writes upload

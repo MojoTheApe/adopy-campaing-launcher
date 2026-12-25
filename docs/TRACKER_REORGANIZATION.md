@@ -484,7 +484,7 @@ UI при изменении его кода опубликованы. Прош�
 | [#25 · acl-117](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/25) | Every open and close leaves a record |
 | [#26 · acl-114](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/26) | Stop-loss rule written at campaign creation |
 | [#27 · acl-115](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/27) | Try Meta's official MCP on one test account |
-| [#39 · acl-303](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/39) | Yotam's second supervised run |
+| [#39 · acl-303](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/39) | Blake's second supervised run |
 | [#40 · acl-348](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/40) | The builder belongs to an account, not to a recommendation |
 | [#41 · acl-347](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/41) | A missing tracking link warns before upload, it does not forbid |
 | [#42 · acl-342](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/42) | Publishing no longer needs `Upload FB.xlsx` |

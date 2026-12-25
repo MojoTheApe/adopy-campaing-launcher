@@ -14,7 +14,8 @@ except ImportError:  # запуск как python3 scripts/acl_ci_scope.py
     import acl_ci_reuse as reuse
 
 ROOT_DOCS = {"README.md", "AGENTS.md", "CLAUDE.md", "AGENT_CONTEXT.md", "CHANGELOG.md"}
-TRACKER_METADATA = {"tracker/config.json", "tracker/engine.json"}
+# ACL-3209: tracker/config.json and tracker/engine.json are NOT documentation: tests read them
+# (repository id, master adoption), so a change to them runs the test shards.
 
 # ACL-1581: PR проверяется на одной версии Python, полный набор — push-прогоны
 # (stage/main/master) и ручной запуск, они же доказательство для ACL-1565 и релиза.
@@ -39,7 +40,6 @@ INSTALLER_FILES = {
 BUNDLED_FILES = {
     ".env.example", "config/account_name_rules.json", "config/ad_account_map.example.csv", "config/ads_manager_selectors.yaml",
     "config/analysis_reading_rules.json", "config/benchmarks.json", "config/content_plan_week.example.json",
-    "config/bi_cm_map.json",
     "config/connection_file.json",
     "config/knowledge_base.json", "config/rpa_forbidden_zones.yaml",
 }
@@ -96,7 +96,7 @@ def python_versions(paths, event_name, base_ref=None, branch=None):
 
 
 def is_documentation(name):
-    return name in ROOT_DOCS or name.startswith("docs/") and name.endswith(".md") or name in TRACKER_METADATA
+    return name in ROOT_DOCS or name.startswith("docs/") and name.endswith(".md")
 
 
 def classify(paths, event_name, base_ref=None, branch=None):
@@ -108,7 +108,7 @@ def classify(paths, event_name, base_ref=None, branch=None):
     if not all(is_documentation(name) for name in paths):
         return {"windows": True, "linux": True, "reason": "product-build-or-unknown-change", "python": python}
     # Тесты не запускаются; список версий полный, чтобы матрица никогда не была пустой.
-    return {"windows": False, "linux": False, "reason": "documentation-and-tracker-metadata-only",
+    return {"windows": False, "linux": False, "reason": "documentation-only",
             "python": list(reuse.FULL_PYTHON_VERSIONS)}
 
 

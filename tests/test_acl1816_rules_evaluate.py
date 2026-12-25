@@ -439,7 +439,7 @@ def make_sources(*, df=DF, snap=None, calls=None, goals=None, current_names=None
 
 def make_rule(st, *, mode="suggest", objects=None, accounts=("Acc",), preset="stop_loss_new_tests", **over):
     objects = objects if objects is not None else [{"account": "Acc", "level": "adset", "id": "11"}]
-    rule = st.create_from_preset(preset, "Dan", by="t", scope={"accounts": list(accounts), "objects": objects,
+    rule = st.create_from_preset(preset, "Alex", by="t", scope={"accounts": list(accounts), "objects": objects,
                                                              "country": "BR", "asset": ""}, **over)
     return st.set_mode(rule["id"], mode, by="t")
 
@@ -782,13 +782,13 @@ def test_cache_listener_fires_only_for_a_new_workbook(monkeypatch):
     monkeypatch.setattr(cache, "_CACHE", {"key": None, "reports": {}, "df": None, "warnings": [], "built_at": None,
                                           "source_key": None, "source_df": None, "entry": None})
     monkeypatch.setattr(cache, "load_morning_report", lambda enriched_df=None, my_cm=None: ({}, pd.DataFrame(), []))
-    cache._build_locked(("bi", "r1"), "Dan")  # noqa: SLF001
+    cache._build_locked(("bi", "r1"), "Alex")  # noqa: SLF001
     cache._build_locked(("bi", "r1"), "Eve")  # noqa: SLF001 - тот же ключ: другой менеджер
     assert seen == [("bi", "r1")]
-    cache._build_locked(("bi", "r2"), "Dan")  # noqa: SLF001
+    cache._build_locked(("bi", "r2"), "Alex")  # noqa: SLF001
     assert seen == [("bi", "r1"), ("bi", "r2")]
     monkeypatch.setattr(cache, "_BUILD_LISTENERS", [lambda k: 1 / 0])
-    cache._build_locked(("bi", "r3"), "Dan")  # сбой слушателя не ломает сборку  # noqa: SLF001
+    cache._build_locked(("bi", "r3"), "Alex")  # сбой слушателя не ломает сборку  # noqa: SLF001
 
 
 def test_read_campaigns_listener_fires_after_a_successful_read_only(monkeypatch, tmp_path):

@@ -36,7 +36,7 @@ class DiagnosticsTests(unittest.TestCase):
             logs.mkdir(parents=True)
             secret = "ey" + "LocalSecretValue123456789"
             (config / ".env").write_text(
-                f"MULTILOGIN_AUTOMATION_TOKEN_A={secret}\nFB_RPA_ENGINE=recorded_flow\n",
+                f"MULTILOGIN_AUTOMATION_TOKEN_A={secret}\nFB_RPA_ENGINE=recorded_flow\nACL_FB_BACKEND=rpa\n",
                 encoding="utf-8",
             )
             (logs / "server.log").write_text(f"failed Authorization: Bearer {secret}\n", encoding="utf-8")
@@ -47,6 +47,8 @@ class DiagnosticsTests(unittest.TestCase):
             with zipfile.ZipFile(output) as archive:
                 names = set(archive.namelist())
                 combined = b"\n".join(archive.read(name) for name in names).decode("utf-8")
+                summary = json.loads(archive.read("summary.json"))
+            self.assertFalse(summary["configuration"]["safety_backend_ok"])
 
             self.assertIn("summary.json", names)
             self.assertNotIn(".env", names)
@@ -80,6 +82,7 @@ class DiagnosticsTests(unittest.TestCase):
                 result = json.loads(archive.read("summary.json").decode("utf-8"))
             self.assertIn("configuration", result)
             self.assertNotIn("stats_path_configured", result["configuration"])
+            self.assertTrue(result["configuration"]["safety_backend_ok"])
 
 
 if __name__ == "__main__":

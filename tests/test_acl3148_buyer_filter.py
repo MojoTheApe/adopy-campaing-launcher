@@ -20,6 +20,10 @@ sys.path.insert(0, str(ROOT))
 from src.keitaro import client as keitaro  # noqa: E402
 from src.web import app as web_app  # noqa: E402
 from src.web import limited_qa  # noqa: E402
+from tests.conftest import GENERIC_CM_NAMES, write_cm_map
+
+# ACL-3164: names come from the generic BI manager map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 
 LINK = {"offer_id": 1, "campaign_id": 2, "alias": "AbCd1234", "tracking_url": "https://tkr.example.com/AbCd1234",
         "name": "Campaign name"}
@@ -45,6 +49,7 @@ def _no_network(monkeypatch):
 @pytest.fixture
 def config(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    write_cm_map(GENERIC_CM_NAMES)  # ACL-3164: the map lives in the per-test config folder
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "dev")
     monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", "https://n8n.maragents.cloud/webhook/acm-dev-0123456789abcdef")
     monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", "t" * 48)
@@ -52,7 +57,7 @@ def config(monkeypatch, tmp_path):
 
 
 def _name(code):
-    return keitaro.MANAGERS[code]["name"]
+    return GENERIC_CM_NAMES[code]
 
 
 def test_buyer_code_prefers_the_link_manager():

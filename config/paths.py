@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -25,7 +26,7 @@ from pathlib import Path
 # приходит только из BI и локального архива (bi_archive), книги больше нет.
 #
 # Defaults are built from the CURRENT user's Desktop, not a literal
-# C:\Users\EvgeniSedin\... — on this machine they resolve to exactly the same
+# C:\Users\<owner>\... — on this machine they resolve to exactly the same
 # paths as before, but on a media buyer's machine running ACL they point at
 # that buyer's own Desktop instead of at a stranger's, which cannot exist. A
 # missing file is then an honest "your file isn't there" rather than a
@@ -53,7 +54,7 @@ def get_creatives_root() -> str:
 def get_local_config_dir() -> str:
     """Per-machine config that must NEVER travel with the code.
 
-    ACL is moving from "one repo on Evgeni's machine" to a launcher installed
+    ACL is moving from "one repo on the owner's machine" to a launcher installed
     on every media buyer's computer, updated from the shared work repo. That
     only works if the repo carries code and the machine carries its own
     accounts: ten buyers have ten different account maps, and a file living in
@@ -317,9 +318,21 @@ def get_obsidian_dashboard_dir() -> Path | None:
 OBSIDIAN_MISSING_WARNING = "Obsidian vault not found; set ACL_OBSIDIAN_DIR"
 
 
+WEB_USER_ENV = "ACL_WEB_USER"
+SHARED_ENV_ENV = "ACL_SHARED_ENV"
+
+
+def is_web_child() -> bool:
+    """ACL-3098: процесс — ребёнок веб-шлюза одного сотрудника (шлюз задал ACL_WEB_USER)."""
+    return bool((os.environ.get(WEB_USER_ENV) or "").strip())
+
+
 def get_runtime_workspace() -> Path:
     """Writable runtime data survives replacement of a frozen installation."""
     import sys
+    if is_web_child():
+        # ACL-3098 M7: телеметрия, снимки и ранги вариаций — свои у каждого сотрудника.
+        return Path(get_local_config_dir()) / "runtime"
     if getattr(sys, "frozen", False):
         return Path(get_local_config_dir()) / "workspace"
     return PROJECT_ROOT
@@ -616,15 +629,29 @@ def get_ad_account_map_path() -> str:
     the file is meant to be created there, so callers' "not found" errors point
     a new install at the right place instead of back into git.
     """
+    local = os.path.join(get_local_config_dir(), "ad_account_map.csv")
+    if is_web_child():
+        # ACL-3098: карта сотрудника — только в его папке; ни общий путь из .env, ни карта checkout.
+        return local
     explicit = os.environ.get("META_AD_ACCOUNT_MAP_PATH", "").strip()
     if explicit:
         return explicit
-    local = os.path.join(get_local_config_dir(), "ad_account_map.csv")
     if os.path.exists(local):
         return local
     if os.path.exists(AD_ACCOUNT_MAP_DEFAULT):
         return AD_ACCOUNT_MAP_DEFAULT
     return local
+
+
+def get_account_collapse_journal_path() -> str:
+    """ACL-3062: journal of map rows joined under an explicit name rule (resumable after a crash)."""
+    return os.path.join(get_local_config_dir(), "account_collapse.json")
+
+
+def get_account_map_backup_path() -> str:
+    """ACL-3062: copy of the account map taken once, before the first join of rule-equal rows."""
+    return os.path.join(os.path.dirname(get_ad_account_map_path()) or get_local_config_dir(),
+                        "ad_account_map.before-acl3062.csv")
 
 
 def migrate_legacy_account_map() -> str:
@@ -671,6 +698,160 @@ def migrate_legacy_account_map() -> str:
     except Exception as exc:  # never block start-up over a convenience move
         return f"could not copy the account map to {local}: {exc}"
     return f"validated account map copied out of the checkout to {local}"
+
+
+BI_CM_MAP_NAME = "bi_cm_map.json"
+#: ACL-3162: where the map lived before; read only as a one-time migration source.
+BI_CM_MAP_LEGACY = str(PROJECT_ROOT / "config" / BI_CM_MAP_NAME)
+_BI_CM_MAP_GIT_PATH = "config/" + BI_CM_MAP_NAME
+_BI_CM_MAP_GIT_TIMEOUT = 10
+
+
+def get_bi_cm_map_path() -> str:
+    """ACL-3162: BI manager map (CM_ID -> name), machine-local only.
+
+    Employee names are not shipped in the repo or the installer. The file is
+    written by the one-time migration (``migrate_legacy_bi_cm_map``) and by the
+    team connection sheet refresh; the repo's ``bi_cm_map.example.json`` is never
+    read as data.
+    """
+    return os.path.join(get_local_config_dir(), BI_CM_MAP_NAME)
+
+
+def parse_bi_cm_map(data: bytes | str) -> dict[str, str] | None:
+    """Codes -> names of a map file, or None when it is not a usable real map.
+
+    None for bad JSON, a non-object, an example-marked file (``"_example": true``)
+    or a map with no non-empty name.
+    """
+    try:
+        if isinstance(data, bytes):
+            data = data.decode("utf-8-sig")
+        parsed = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("_example"):
+        return None
+    codes = parsed.get("codes", parsed)
+    if not isinstance(codes, dict):
+        return None
+    out = {
+        str(k).strip(): v.strip()
+        for k, v in codes.items()
+        if not str(k).startswith("_") and str(k).strip() and isinstance(v, str) and v.strip()
+    }
+    return out or None
+
+
+def _bi_cm_map_git_source(repo: str | Path, *, run=None) -> bytes | None:
+    """The map as it was before git deleted it (source installs only), or None.
+
+    A source install's update merges the deletion of the tracked file before the
+    new code's migration runs, so the checkout file is gone by then. History is
+    read with ``git show <deleting commit>^:config/bi_cm_map.json``; the bytes go
+    straight into the migration (no temp file). Any failure means "no source".
+    """
+    repo = Path(repo)
+    if not (repo / ".git").exists():
+        return None
+    run = run or subprocess.run
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        found = run(["git", "-C", str(repo), "log", "-1", "--diff-filter=D", "--format=%H", "--", _BI_CM_MAP_GIT_PATH],
+                    capture_output=True, timeout=_BI_CM_MAP_GIT_TIMEOUT, creationflags=flags)
+        commit = (found.stdout or b"").decode("ascii", "replace").strip() if found.returncode == 0 else ""
+        if not re.fullmatch(r"[0-9a-fA-F]{4,64}", commit):
+            return None
+        shown = run(["git", "-C", str(repo), "show", f"{commit}^:{_BI_CM_MAP_GIT_PATH}"],
+                    capture_output=True, timeout=_BI_CM_MAP_GIT_TIMEOUT, creationflags=flags)
+        return shown.stdout if shown.returncode == 0 and shown.stdout else None
+    except Exception:
+        return None
+
+
+def _version_sort_key(folder: Path) -> tuple:
+    parts = re.findall(r"\d+", folder.name)
+    if parts:
+        return (1, tuple(int(p) for p in parts), 0.0, folder.name)
+    try:
+        mtime = folder.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (0, (), mtime, folder.name)
+
+
+def _bi_cm_map_version_sources(executable: str, frozen: bool) -> list[Path]:
+    """Packaged builds: the map of older version folders, newest first, running one excluded.
+
+    Layout ``.../Programs/ACL/versions/<v>/ACL.exe``; old folders stay after an
+    update and still hold the map the older builds shipped.
+    """
+    if not frozen:
+        return []
+    try:
+        running = Path(executable).resolve().parent
+        versions = running.parent
+        if versions.name.lower() != "versions":
+            return []
+        folders = [f for f in versions.iterdir() if f.is_dir() and f.resolve() != running]
+    except OSError:
+        return []
+    folders.sort(key=_version_sort_key, reverse=True)
+    return [f / "_internal" / "config" / BI_CM_MAP_NAME for f in folders]
+
+
+def _bi_cm_map_sources_default() -> list:
+    frozen = bool(getattr(sys, "frozen", False))
+    sources: list = [Path(BI_CM_MAP_LEGACY)]
+    if frozen:
+        sources += _bi_cm_map_version_sources(sys.executable, True)
+    else:
+        # Lazy: git runs only when the checkout file is not a valid source.
+        sources.append(lambda: _bi_cm_map_git_source(PROJECT_ROOT))
+    return sources
+
+
+def _bi_cm_map_sources() -> list:
+    """Migration sources in order (Path, bytes, or a callable returning bytes/None). Tests replace this with ``[]``."""
+    return _bi_cm_map_sources_default()
+
+
+def migrate_legacy_bi_cm_map(sources: list | None = None) -> str:
+    """ACL-3162: copy the BI manager map into the machine folder, once.
+
+    Shaped like ``migrate_legacy_account_map``: nothing happens when the machine
+    file exists (valid or not); it is never overwritten or merged. The first
+    valid source wins (an example-marked or broken one is skipped); the source
+    is left in place. Never raises: start-up must not depend on it. Returns a
+    note without any names, or "" when there was nothing to do.
+    """
+    try:
+        local = Path(get_bi_cm_map_path())
+        if local.exists():
+            try:
+                valid = parse_bi_cm_map(local.read_bytes()) is not None
+            except OSError:
+                valid = False
+            return "" if valid else "machine BI manager map (bi_cm_map.json) needs attention; left untouched"
+        for source in (_bi_cm_map_sources() if sources is None else sources):
+            if callable(source):
+                source = source()
+                if not source:
+                    continue
+            if isinstance(source, (bytes, bytearray)):
+                data, origin = bytes(source), "git history"
+            else:
+                try:
+                    data, origin = Path(source).read_bytes(), "an older install"
+                except OSError:
+                    continue
+            if parse_bi_cm_map(data) is None:
+                continue
+            _atomic_write(local, data)
+            return f"BI manager map (bi_cm_map.json) copied to the machine folder from {origin}"
+        return ""
+    except Exception as exc:  # never block start-up over a convenience copy
+        return f"could not copy the BI manager map (bi_cm_map.json): {type(exc).__name__}"
 
 
 _ENV_KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -1050,6 +1231,11 @@ def get_env_files() -> list[str]:
     checkout silently fill keys that an operator deliberately removed locally.
     """
     local = get_machine_env_path()
+    if is_web_child():
+        # ACL-3098 B3: свой `.env` сотрудника, затем общий файл команды (ACL_SHARED_ENV). `.env`
+        # checkout в веб-режиме не читается никогда. load_dotenv не перезаписывает — первый выигрывает.
+        shared = (os.environ.get(SHARED_ENV_ENV) or "").strip()
+        return [f for f in (local, shared) if f and os.path.isfile(f)]
     if os.path.exists(local):
         return [local]
     files = []
@@ -1152,6 +1338,33 @@ def get_hidden_accounts_path() -> str:
     файл в гите означал бы, что вид одного человека становится видом всех.
     """
     return os.path.join(get_local_config_dir(), "hidden_accounts.json")
+
+
+def get_limited_qa_prod_requesters_path() -> str:
+    """ACL-3189: the PROD Campaign Manager list for LP duplication — only on THIS machine.
+
+    Maps each CM name (as the stats show it) to the ``requester_id`` the PROD
+    backend accepts. The owner installs it; it is never in git or the installer.
+    """
+    return os.path.join(get_local_config_dir(), "limited_qa_prod_requesters.json")
+
+
+def get_limited_qa_dev_requesters_path() -> str:
+    """ACL-3164: an optional DEV Campaign Manager list for LP duplication — only on THIS machine.
+
+    Same schema as the PROD list. Without it the DEV list is derived from the BI manager map.
+    """
+    return os.path.join(get_local_config_dir(), "limited_qa_dev_requesters.json")
+
+
+def get_builder_hidden_path() -> str:
+    """ACL-3178: accounts a buyer removed from the Builder of one country on THIS machine.
+
+    A view setting of the Builder only: the account map, the Accounts tab, the
+    statistics workbook and Meta keep the account. Per machine, like the hidden
+    accounts of the Accounts tab, because each buyer builds on their own set.
+    """
+    return os.path.join(get_local_config_dir(), "builder_hidden_accounts.json")
 
 
 def get_account_notes_path() -> str:

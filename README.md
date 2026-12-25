@@ -149,11 +149,11 @@ python run.py --help
 **CLI (Markdown):**
 
 ```bash
-python run_morning.py [-e path/to/stats.xlsx] [--cm "Evgeni Sedin"] [--trend-days 7] [--country UAE] [--no-gsheet] [-o output/morning.md]
+python run_morning.py [-e path/to/stats.xlsx] [--cm "Alex Alpha"] [--trend-days 7] [--country UAE] [--no-gsheet] [-o output/morning.md]
 ```
 
 - `-e` / `--excel` — путь к Excel (по умолчанию `FB_STATS_EXCEL`).
-- `--cm` — CM, чью строку подсвечивать в блоке сравнения (по умолчанию `MY_CM_NAME` из `.env` или `Evgeni Sedin`).
+- `--cm` — CM, чью строку подсвечивать в блоке сравнения (по умолчанию `MY_CM_NAME` из `.env`; без него ни одна строка не подсвечивается).
 - `--trend-days` — окно тренда в днях (по умолчанию 7).
 - `--country` — ограничить одной страной.
 - `--no-gsheet` — не читать Google Sheet со списком аккаунтов.

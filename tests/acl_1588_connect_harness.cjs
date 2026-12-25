@@ -142,7 +142,7 @@ const ok = body => Promise.resolve({json: async () => body});
   {
     const f = fixture(() => ok({}), []);
     const esc = v => String(v);
-    assert.match(f.ctx.amapOwnerHint({owner_hint: 'owner in stats: Dan Dicker'}, esc), /owner in stats: Dan Dicker/);
+    assert.match(f.ctx.amapOwnerHint({owner_hint: 'owner in stats: Alex Alpha'}, esc), /owner in stats: Alex Alpha/);
     assert.equal(f.ctx.amapOwnerHint({owner_hint: ''}, esc), '');
   }
 })().catch(e => { console.error(e); process.exit(1); });

@@ -38,7 +38,7 @@ MAX_TTL_MIN = 24 * 60.0
 #: Потолок записей: старые (по времени записи) вытесняются первыми.
 MAX_ENTRIES = 300
 #: Поднимать при любом изменении содержимого вердикта или правил проверки (защита горячей перезагрузки).
-SCHEMA = 3
+SCHEMA = 5
 #: Шаг, без которого строка не считается пройденной предпроверкой (creator.py, пробный прогон).
 PASSED_STEP = "dry run: preflight passed, nothing was written"
 #: Начало текста правила, которое не удалось прочитать в Meta (preflight_rules.server_verdicts).
@@ -119,8 +119,21 @@ def unique_names(drafts: list[Any]) -> bool:
     return bool(names) and all(names) and len(set(names)) == len(names)
 
 
+def scoped_digest(digest: str) -> str:
+    """Never share plan results or in-flight checks across Web assignment changes."""
+    from src.web import operational_auth, web_child
+
+    if not web_child.is_web_child():
+        return digest
+    grant = operational_auth.current_grant()
+    if grant is None:
+        raise operational_auth.Denied(403, "A current Builder assignment is required.")
+    import hashlib
+    return hashlib.sha256(repr(grant).encode("utf-8")).hexdigest() + ":" + digest
+
+
 def key_for(account: str, country: str, act: str, digest: str, today: str | None = None) -> tuple:
-    return (_acct(account), str(country or "").strip().upper(), str(act or "").strip().lower(), digest,
+    return (_acct(account), str(country or "").strip().upper(), str(act or "").strip().lower(), scoped_digest(digest),
             today or date.today().isoformat(), SCHEMA)
 
 

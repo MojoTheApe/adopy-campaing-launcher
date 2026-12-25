@@ -18,6 +18,8 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from src.web import operational_auth as _operational_auth, web_child
+
 log = logging.getLogger(__name__)
 
 #: Сколько аккаунтов принимает одно действие (страна обычно — десяток).
@@ -273,7 +275,7 @@ def _auto_worker(label: str) -> None:
         while _manual_job_running() and waited < 600:
             _sleep(1.0)
             waited += 1
-        _auto_one(label)
+        _operational_auth.run_current(label, _auto_one, label)
     except Exception as exc:  # noqa: BLE001 - one account must not break the others
         log.exception("Automatic warm-up of %s failed", label)
         _finish(label, "start_failed", started=False, error=type(exc).__name__)
@@ -372,9 +374,15 @@ def _auto_one(label: str) -> None:
 
     _auto_set(label, "opening")
     reg = _registry()
+    from src.web.buyer_holds import ProfileHeld
+
     try:
         with profile_lock(pid).holding(timeout=0):
             code, started, numbers = _under_lease(label, entry, pid, reg)
+    except ProfileHeld:
+        # ACL-3173: with a buyer on their own PC. Not busy: no retry, the skip is in the hold audit.
+        _finish(label, "held", started=False)
+        return
     except ProfileLeaseError:
         with _AUTO_LOCK:
             retried = bool(_AUTO.get(label, {}).get("retried"))
@@ -389,7 +397,7 @@ def _auto_one(label: str) -> None:
     _finish(label, code, started=started, **numbers)
 
 
-_WARM_CODES = {"memory_low": "memory", "profile_closing": "closing", "busy": "busy", "profile_lease": "busy",
+_WARM_CODES = {"memory_low": "memory", "profile_closing": "closing", "busy": "busy", "profile_lease": "busy", "held": "held",
                "restart_cooldown": "cooldown", "open_by_hand": "open_by_hand",
                "mlx_not_running": "mlx_not_running"}
 
@@ -498,7 +506,17 @@ def _run_open(job_id: str, labels: list[str], confirm_reopen: bool = False) -> N
     try:
         from src.fb_api.connection import confirmed_reopen
         with confirmed_reopen(confirm_reopen):
-            reg.open_many(items, job_id=job_id, on_result=lambda l, r: _on_open_result(job_id, l, r))
+            if web_child.is_web_child():
+                # One account at a time, as open_many does: the grant belongs to one account.
+                for label, entry in items:
+                    try:
+                        _operational_auth.run_current(
+                            label, reg.open_many, [(label, entry)], job_id=job_id,
+                            on_result=lambda l, r: _on_open_result(job_id, l, r))
+                    except _operational_auth.Denied as exc:
+                        _set_result(job_id, label, {"ok": False, "code": "denied", "message": str(exc)})
+            else:
+                reg.open_many(items, job_id=job_id, on_result=lambda l, r: _on_open_result(job_id, l, r))
     except Exception:  # noqa: BLE001 — задание не должно умереть молча
         log.exception("Opening profiles failed")
     finally:
@@ -695,7 +713,9 @@ def close_profiles(labels: Any, confirm: bool) -> tuple[dict, int]:
                               "message": "This account is not in the account map."}
             continue
         try:
-            results[label] = reg.close_one(label, entry)
+            results[label] = _operational_auth.run_current(label, reg.close_one, label, entry)
+        except _operational_auth.Denied as exc:
+            results[label] = {"ok": False, "code": "denied", "message": str(exc)}
         except Exception as exc:  # noqa: BLE001
             log.exception("Closing the profile of %s failed", label)
             results[label] = {"ok": False, "code": "error", "message": f"{type(exc).__name__}"}
@@ -719,6 +739,9 @@ def login_refusal(label: str) -> str:
 
 def prepare_connection(label: str, confirm_reopen: bool = False) -> tuple[dict,int]:
     """Prepare only the physical profile; the original read/write action has not started."""
+    from src.web import web_child
+    if web_child.is_web_child():
+        return {"ok": False, "error": "Web preparation runs only through the named authorized job."}, 403
     refused = _guard()
     if refused:
         return refused
@@ -754,6 +777,10 @@ def prepare_connection(label: str, confirm_reopen: bool = False) -> tuple[dict,i
         from src.fb_ads_rpa.profile_lease import ProfileLeaseError
         if memory_deferred(getattr(exc,"code","") or ""):
             return {"ok":True,"account":label,"code":"memory_deferred","skipped":True},200
+        from src.web.buyer_holds import ProfileHeld
+        if isinstance(exc,ProfileHeld):
+            # ACL-3173: the account is with a buyer on their own PC; say so, nothing queues for it.
+            return {"ok":False,"account":label,"code":"held","error":str(exc)},409
         if isinstance(exc,ProfileLeaseError):
             # Held by a read or by the account's own job: the action queues or dedupes itself.
             return {"ok":True,"account":label,"code":"busy","skipped":True},200

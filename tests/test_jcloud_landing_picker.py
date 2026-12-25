@@ -13,6 +13,7 @@ TOKEN = "tok-SECRET-1234567890abcdef"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
+    monkeypatch.setenv("JCLOUD_LOCAL_MCP", "1")
     monkeypatch.setenv("JCLOUD_MCP_URL", "http://127.0.0.1:18765/mcp")
     monkeypatch.setenv("JCLOUD_MCP_TOKEN", TOKEN)
     monkeypatch.setattr(store, "_path", lambda: tmp_path / "account_landings.json")
@@ -320,3 +321,97 @@ def test_account_card_has_the_landings_row_and_script():
     tpl = (Path(webapp.__file__).parent / "templates" / "report.html").read_text(encoding="utf-8")
     assert "data-landings-account" in tpl and "/static/account_landings.js" in tpl
     assert (Path(webapp.__file__).parent / "static" / "account_landings.js").is_file()
+
+
+def test_web_picker_requires_fresh_named_account_and_uses_existing_hub(monkeypatch, tmp_path):
+    import httpx
+    from src.web import app as webapp, my_buyers, user_accounts
+    from config import paths
+    from tests.profile_lease_fakes import fake_profile
+
+    user = "buyer@example.org"
+    key = user + ".123.fixture"
+    shared = tmp_path / "shared.env"
+    shared.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ACL_WEB_USER", user)
+    monkeypatch.setenv("ACL_SHARED_ENV", str(shared))
+    monkeypatch.setattr(user_accounts, "load_key", lambda: key)
+    monkeypatch.setattr(user_accounts, "hub_url", lambda: "https://hub.example")
+    state = {"status": 200, "removed": None, "catalog_status": 200, "scope_status": 200}
+    calls = []
+    profile_id = fake_profile("Acc")
+    account_map = tmp_path / "authorized-map.csv"
+    account_map.write_text("account_name,ad_account_id,profile_id,folder_id,multilogin_instance\n"
+                           f"Acc,act_101,{profile_id},folder-test,A\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "get_ad_account_map_path", lambda: str(account_map))
+    monkeypatch.setattr(webapp, "get_ad_account_map_path", lambda: str(account_map))
+    monkeypatch.setattr(store, "_domain_path", lambda: tmp_path / "account_domains.json")
+    monkeypatch.setattr(my_buyers, "_transport", lambda: None)
+
+    def scope(_http, method, path, identity, body=None):
+        assert method == "GET" and path == "/v1/operational-scope" and identity == key
+        row = {"account_name": "Acc", "user_email": user, "canonical_id": "101", "ad_account_id": "act_101",
+               "profile_id": profile_id, "folder_id": "folder-test", "multilogin_instance": "A",
+               "assignment_ref": "1" * 64, "ready": True}
+        return state["scope_status"], {"actor": {"email": user, "role": "buyer"},
+                                      "accounts": [row] if not state["removed"] else []}
+
+    monkeypatch.setattr(my_buyers, "_call", scope)
+
+    def get(url, **kwargs):
+        assert url == "https://hub.example/v1/my-accounts"
+        assert kwargs["headers"]["Authorization"] == "Bearer " + key
+        assert kwargs["follow_redirects"] is False
+        return httpx.Response(state["status"], json={"accounts": [
+            {"user_email": user, "account_name": "Acc", "removed_at": state["removed"]}]})
+
+    def post(url, **kwargs):
+        assert url == "https://hub.example/v1/jcloud/search"
+        assert kwargs["headers"]["Authorization"] == "Bearer " + key
+        calls.append(kwargs["json"])
+        if state["catalog_status"] != 200:
+            return httpx.Response(state["catalog_status"], text="private provider error")
+        if kwargs["json"]["tool"] == "find_stocks":
+            return httpx.Response(200, json={"stocks": [{"id": 7, "name": "Asset"}]})
+        return httpx.Response(200, json=_ready([_landing()]))
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(jc._worker, "call", lambda *_: pytest.fail("local fallback is forbidden"))
+    c = _client()
+    fields = {"account_label": "Acc", "query": "/x", "page": 2, "snapshot_id": "snap"}
+    response = c.post("/api/jcloud/landings/search", headers=HDR, data=fields)
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["url"] == _landing()["url"]
+    assert key not in response.text
+    assert calls[-1]["args"]["snapshot_id"] == "snap"
+    assert c.post("/api/account-landings", headers=HDR,
+                  data={"account_label": "Acc", "op": "add", "landing": json.dumps(item)}).json()["ok"]
+    assert c.post("/api/jcloud/stocks/search", headers=HDR, data=fields).json()["stocks"]
+    assert c.post("/api/account-domain", headers=HDR,
+                  data={"account_label": "Acc", "domain": "initial.example"}).json()["ok"]
+    # The merged JCloud self-account admission and current operational binding must both pass.
+    # An unavailable/revoked named scope cannot mutate the local saved selection.
+    for status in (403, 503):
+        state["scope_status"] = status
+        blocked = c.post("/api/account-landings", headers=HDR,
+                         data={"account_label": "Acc", "op": "remove", "id": item["id"]})
+        assert blocked.status_code == status
+        blocked_domain = c.post("/api/account-domain", headers=HDR,
+                                data={"account_label": "Acc", "domain": "synthetic.example"})
+        assert blocked_domain.status_code == status
+        assert store.get_domain("Acc") == "initial.example"
+    state["scope_status"] = 200
+    assert c.post("/api/account-landings", headers=HDR, data={"account_label": "Acc"}).json()["landings"]
+    state["catalog_status"] = 503
+    assert c.post("/api/jcloud/landings/search", headers=HDR, data=fields).json()["code"] == "hub_setup"
+    state["catalog_status"] = 200
+    assert c.post("/api/jcloud/landings/search", headers=HDR, data=fields).json()["ok"]
+    before = len(calls)
+    for account, status, removed, expected in (("Other", 200, None, 403), ("Acc", 200, "now", 403),
+                                                ("Acc", 401, None, 403), ("Acc", 503, None, 503)):
+        state.update(status=status, removed=removed)
+        r = c.post("/api/jcloud/landings/search", headers=HDR, data={**fields, "account_label": account})
+        assert r.status_code == expected
+        assert len(calls) == before

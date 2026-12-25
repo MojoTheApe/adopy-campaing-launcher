@@ -4,7 +4,7 @@ Environment variables (from .env):
     GSHEET_ACCOUNTS_ID      — Google Sheet ID from the spreadsheet URL
     GSHEET_ACCOUNTS_SHEET   — Tab name, or "auto_last" for the **rightmost** tab
                              (by `SheetProperties.index`, i.e. left-to-right order in the UI)
-    MY_CM_NAME              — Your CM name as it appears in column A (default: Evgeni Sedin)
+    MY_CM_NAME              — Your CM name as it appears in column A (default: empty = all CMs)
     GSHEET_OAUTH_CLIENT     — Optional override for the machine-local OAuth client JSON
     GSHEET_OAUTH_TOKEN      — Optional override for the machine-local saved OAuth token
     GOOGLE_CREDENTIALS_JSON — Path to service-account JSON (fallback if OAuth client not found)
@@ -106,7 +106,7 @@ def token_has_identity_scopes(info: dict) -> bool:
 
 
 def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout_seconds: Optional[int] = None,
-                                require_identity: bool = False):
+                                require_identity: bool = False, force_login: bool = False):
     """Create Google Sheets API service via OAuth2 user login.
 
     First run: opens browser so the user logs in with their Google account.
@@ -136,7 +136,7 @@ def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout
     creds = None
 
     # Load saved token if it exists
-    if token_file.is_file():
+    if token_file.is_file() and not force_login:
         try:
             from config import token_vault
 
@@ -156,6 +156,12 @@ def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout
                 creds = None
 
         if not creds:
+            from config.paths import is_web_child
+
+            if is_web_child():
+                # ACL-3183 M8: вход Google открыл бы браузер на общем сервере, где его никто не видит.
+                print("[gsheet_accounts] Google sign-in is not available in web mode.", file=sys.stderr)
+                return None
             if not client_path.is_file():
                 print(
                     f"[gsheet_accounts] ERROR: OAuth client file not found: {client_path}",
@@ -167,7 +173,8 @@ def _build_sheets_service_oauth(oauth_client_path: str, token_path: str, timeout
                 file=sys.stderr,
             )
             flow = InstalledAppFlow.from_client_secrets_file(str(client_path), _SCOPES)
-            creds = flow.run_local_server(port=0, timeout_seconds=timeout_seconds)
+            options = {"prompt": "select_account consent"} if force_login else {}
+            creds = flow.run_local_server(port=0, timeout_seconds=timeout_seconds, **options)
 
         # Save token for future runs
         token_file.parent.mkdir(parents=True, exist_ok=True)

@@ -62,8 +62,11 @@ BASE_PYTHON_VERSIONS = ("3.13",)
 # заданием на Windows. Имена заданий заданы в ci.yml явно (`name:`), а тесты
 # (tests/test_acl_ci_reuse.py, tests/test_ci_layout.py) сверяют этот список с
 # workflow, чтобы новая версия Python или шард не сделали «полным» прогон без них.
+# ACL-3097: шесть шардов. У приватного репозитория раннеры с 2 vCPU, и при трёх
+# шардах задание шло 25-33 мин при потолке 32; при шести ~15-19 мин. Матрица
+# `shard:` в ci.yml и число в шаге тестов обязаны совпадать с этим кортежем.
 CI_LINUX_PYTHONS = FULL_PYTHON_VERSIONS
-CI_LINUX_SHARDS = (1, 2, 3)
+CI_LINUX_SHARDS = (1, 2, 3, 4, 5, 6)
 CI_WINDOWS_PYTHONS = ("3.13",)
 
 

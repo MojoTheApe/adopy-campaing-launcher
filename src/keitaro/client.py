@@ -5,14 +5,12 @@
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
 import secrets
 import string
-from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import requests
@@ -32,6 +30,10 @@ class KeitaroError(RuntimeError):
     pass
 
 
+class CampaignUnconfirmed(KeitaroError):
+    """The campaign POST may have committed before the response was lost."""
+
+
 class NotConfigured(KeitaroError):
     pass
 
@@ -42,31 +44,32 @@ class ValidationError(ValueError):
 
 # Код менеджера (параметр M в ссылке оффера) -> группы Keitaro и сети.
 # Сети названы в Keitaro неоднородно, поэтому id хранятся явно.
+# ACL-3164: имён здесь нет — имя кода читается из карты BI этой машины (``manager_name``).
 MANAGERS: dict[str, dict[str, Any]] = {
-    "1005": {"name": "Dan Dicker", "initials": "DD", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1005": {"initials": "DD", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 8, "GCC": 9}},
     # ACL-3111: 1106 is not a Wolves buyer (owner, 2026-12-08); add back with the real groups.
-    "1107": {"name": "Yotam Balteriski", "initials": "YB", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1107": {"initials": "YB", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 6, "GCC": 7}},
-    "1108": {"name": "Udi Levin", "initials": "UL", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1108": {"initials": "UL", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 52, "GCC": 53}},
-    "1109": {"name": "Daniel Tyukavkin", "initials": "DT", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
+    "1109": {"initials": "DT", "offer_group": 4, "campaign_group": 1, "team": "Wolves",
              "networks": {"LATAM": 102, "GCC": 104}},
-    "1003": {"name": "Gil Zangi", "initials": "GZ", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
+    "1003": {"initials": "GZ", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
              "networks": {"LATAM": 3, "GCC": 2}},
-    "4006": {"name": "Yinon Avraham", "initials": "YA", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
+    "4006": {"initials": "YA", "offer_group": 6, "campaign_group": 3, "team": "Tigers",
              "networks": {"LATAM": 5, "GCC": 4}},
-    "1101": {"name": "Dudi Rali", "initials": "DR", "offer_group": 18, "campaign_group": 16, "team": "Lions",
+    "1101": {"initials": "DR", "offer_group": 18, "campaign_group": 16, "team": "Lions",
              "networks": {"LATAM": 93, "GCC": 93},  # у Lions одна сеть Facebook_DR_AR
-             # ACL-3073: источник трафика назван иначе, чем сеть (Facebook-Dudi), поэтому id задан явно.
+             # ACL-3073: источник трафика назван иначе, чем сеть (по имени менеджера), поэтому id задан явно.
              "traffic_sources": {"LATAM": 87, "GCC": 87}},
     # Pumas: на Facebook работают только по GCC (Latam у них нативная Taboola — сюда не входит);
     # у кампаний Pumas тип weight, а не position.
-    "2101": {"name": "Julia Orlitsa", "initials": "JO", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
+    "2101": {"initials": "JO", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 113}},
-    "2102": {"name": "Karin Shwartz", "initials": "KS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
+    "2102": {"initials": "KS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 111}},
-    "1104": {"name": "Sara Salmo", "initials": "SS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
+    "1104": {"initials": "SS", "offer_group": 5, "campaign_group": 2, "team": "Pumas",
              "campaign_type": "weight", "networks": {"GCC": 112}},
 }
 
@@ -97,28 +100,53 @@ CAMPAIGN_PARAMETERS: dict[str, dict[str, str]] = {
 }
 
 _CODE_RE = re.compile(r"^[A-Za-z]{2,3}$")
-_BI_CM_MAP = Path(__file__).resolve().parents[2] / "config" / "bi_cm_map.json"
+
+
+def _cm_names() -> dict[str, str]:
+    """ACL-3164: code -> name from the machine's BI manager map (ACL-3162); {} without a usable map.
+
+    Never raises: a broken map must not break Generate link, the picker or LP duplication."""
+    try:
+        from src.analysis_agent import cm_map
+
+        codes = cm_map.load_cm_map() or {}
+        return {str(code): str(name) for code, name in codes.items()}
+    except Exception as exc:  # noqa: BLE001 — file problems are handled (and logged) by load_cm_map
+        if type(exc).__name__ not in _CM_MAP_FAILED:  # once per kind of fault, with its frames
+            _CM_MAP_FAILED.append(type(exc).__name__)
+            _log.warning("ACL-3164: the BI manager map could not be read (%s); manager names and "
+                         "name-to-code matching are off", type(exc).__name__, exc_info=True)
+        return {}
+
+
+_CM_MAP_FAILED: list[str] = []
+_NO_MAP_NAME = ("Choose the Campaign Manager: names cannot be matched to a Keitaro manager "
+                "without the BI manager map on this computer.")
+
+
+def manager_name(code: Any) -> str:
+    """ACL-3164: the name of a Keitaro manager code from the BI map; "" when the map has none."""
+    return _cm_names().get(str(code if code is not None else "").strip(), "")
 
 
 def _code_for_name(name: str) -> str:
-    """Имя из статистики (колонка CM) или requester_id backend (`evgeni.sedin`) -> код M:
-    сперва карта BI, затем таблица выше."""
+    """Имя из статистики (колонка CM) или requester_id backend (`first.last`) -> код M по карте BI
+    (локальный файл машины, ACL-3162). ACL-3164: другой таблицы имён нет; без карты — ""."""
     wanted = " ".join(name.replace(".", " ").split()).casefold()
-    try:
-        codes = json.loads(_BI_CM_MAP.read_text(encoding="utf-8")).get("codes") or {}
-    except (OSError, ValueError, AttributeError):
-        codes = {}
-    pairs = list(codes.items()) + [(code, m["name"]) for code, m in MANAGERS.items()]
-    return next((str(code) for code, known in pairs if str(known).casefold() == wanted), "")
+    return next((code for code, known in _cm_names().items() if " ".join(known.split()).casefold() == wanted), "")
 
 
 def manager(requester_id: Any) -> dict[str, Any]:
     key = str(requester_id if requester_id is not None else "").strip()
     if key and key not in MANAGERS:
+        names = _cm_names()
+        if not names:  # review F2: "no Keitaro setup" would blame the manager, not the missing map
+            _log.warning("ACL-3164: a Keitaro manager was asked by name without a BI manager map")
+            raise ValidationError(_NO_MAP_NAME)
         key = _code_for_name(key)
     if key not in MANAGERS:
         raise ValidationError("This Campaign Manager has no Keitaro setup.")
-    return {"id": key, **MANAGERS[key]}
+    return {"id": key, **MANAGERS[key], "name": manager_name(key)}
 
 
 def code_for(requester_id: Any) -> str:
@@ -130,9 +158,11 @@ def code_for(requester_id: Any) -> str:
 
 
 def managers() -> list[dict[str, str]]:
-    """ACL-3111: the managers with a Keitaro setup, by name. Pure: no network, no config."""
-    rows = [{"id": code, "name": str(m["name"]), "team": str(m["team"])} for code, m in MANAGERS.items()]
-    return sorted(rows, key=lambda m: (m["name"].casefold(), m["id"]))
+    """ACL-3111: the managers with a Keitaro setup, by name. No network; names from the BI map (ACL-3164),
+    read once per call. Codes without a name ("" without the map) come last, by code."""
+    names = _cm_names()
+    rows = [{"id": code, "name": names.get(code, ""), "team": str(m["team"])} for code, m in MANAGERS.items()]
+    return sorted(rows, key=lambda m: (m["name"].casefold() or "\uffff", m["id"]))
 
 
 _ALIAS_RE = re.compile(r"[A-Za-z0-9_]{2,60}")
@@ -283,8 +313,24 @@ def geo_for(country: Any) -> tuple[str, str, str]:
 # --------------------------------------------------------------------- HTTP --
 
 def _config() -> tuple[str, str]:
-    url = (os.environ.get(URL_ENV) or "").strip().rstrip("/")
-    key = (os.environ.get(KEY_ENV) or "").strip()
+    from config.paths import is_web_child
+
+    values = os.environ
+    if is_web_child():
+        from dotenv import dotenv_values
+        from config.token_vault import decode_env_value, VaultError
+        try:
+            with open(os.environ.get("ACL_SHARED_ENV", ""), encoding="utf-8-sig") as stream:
+                values = dotenv_values(stream=stream, interpolate=False)
+            key = decode_env_value((values.get(KEY_ENV) or "").strip())
+            parsed = urlsplit(values.get(URL_ENV) or "")
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError
+        except (OSError, UnicodeError, ValueError, VaultError):
+            raise NotConfigured("Keitaro shared server configuration is unavailable.") from None
+    else:
+        key = (values.get(KEY_ENV) or "").strip()
+    url = (values.get(URL_ENV) or "").strip().rstrip("/")
     if not url or not key:
         raise NotConfigured("Keitaro is not configured on this machine.")
     return url, key
@@ -299,21 +345,37 @@ def is_configured() -> bool:
 
 
 def _call(method: str, path: str, *, params: dict | None = None, body: dict | None = None) -> Any:
+    from config.paths import is_web_child
+
     url, key = _config()
+    options = {"allow_redirects": False} if is_web_child() else {}
     try:
         resp = requests.request(method, f"{url}{path}", params=params, json=body, headers={"Api-Key": key},
-                                timeout=TIMEOUT_S)
+                                timeout=TIMEOUT_S, **options)
     except requests.RequestException as exc:
+        if method == "POST" and path == "/campaigns":
+            raise CampaignUnconfirmed("Keitaro did not confirm campaign creation.") from None
         raise KeitaroError(f"Keitaro is unreachable ({type(exc).__name__}).") from None  # без url/ключа в тексте
     try:
         data = resp.json()
     except ValueError:
         data = None
+    if method == "POST" and path == "/campaigns" and (
+        resp.status_code >= 500 or resp.status_code == 408
+        or (200 <= resp.status_code < 300 and (not isinstance(data, dict) or not data.get("id")))
+    ):
+        raise CampaignUnconfirmed("Keitaro did not confirm campaign creation.")
+    if is_web_child() and 300 <= resp.status_code < 400:
+        raise KeitaroError("Keitaro redirect was refused.")
     if resp.status_code >= 400:
+        if is_web_child():
+            # Provider error bodies can include arbitrary nested or escaped credential values.
+            # The browser receives only the HTTP status; Desktop keeps its legacy diagnostics.
+            raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}).")
         message = data.get("error") or data.get("message") or data.get("errors") if isinstance(data, dict) else data
         if message is None or message == "" or message == []:
             message = (resp.text or "").strip()
-        detail = " ".join(str(message).split())[:400] if message else ""
+        detail = " ".join(str(message).replace(key, "<hidden>").split())[:400] if message else ""
         raise KeitaroError(f"Keitaro refused the request (HTTP {resp.status_code}): {detail or 'no details'}")
     return data
 
@@ -366,7 +428,7 @@ def remove(kind: str, object_id: int) -> None:
 
 
 def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls: Any, account: Any,
-                         domain_id: int) -> dict[str, Any]:
+                         domain_id: int, *, verify_current: Callable[[], None] | None = None) -> dict[str, Any]:
     """Офферы (по одному на лендинг) -> кампания -> один поток с равными долями.
     Возвращает ссылку кампании на выбранном трекинговом домене."""
     m = manager(requester_id)
@@ -376,24 +438,35 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
     bodies = [offer_body(m["id"], region, name if i == 0 else f"{name} v{i + 1}", u, account)
               for i, u in enumerate(urls)]  # у офферов имена уникальны, у кампании — имя первого
     # ACL-3111 [Q8-A]: any active non-admin domain; the browser only proposes, this check decides (R9)
-    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"], scope="all")}
+    domain_scope = "team" if verify_current is not None else "all"
+    if verify_current is not None:
+        verify_current()
+    domains = {d["id"]: d["name"] for d in list_tracking_domains(m["id"], scope=domain_scope)}
     if int(domain_id) not in domains:
         raise ValidationError("This tracking domain is not an active Keitaro domain.")
+    if verify_current is not None:
+        verify_current()
     source = traffic_source_id(m["id"], region)
     offers: list[dict[str, Any]] = []
     campaign = None
     alias = new_alias()
     try:
         for body in bodies:
+            if verify_current is not None:
+                verify_current()
             offers.append(_call("POST", "/offers", body=body))
         for attempt in range(3):  # алиас случайный: при совпадении с чужим берём другой
             try:
+                if verify_current is not None:
+                    verify_current()
                 campaign = _call("POST", "/campaigns", body=campaign_body(m["id"], name, domain_id, source, alias))
                 break
             except KeitaroError as exc:
                 if attempt == 2 or "alias" not in str(exc).lower():
                     raise
                 alias = new_alias()
+        if verify_current is not None:
+            verify_current()
         _call("POST", "/streams", body=stream_body(campaign["id"], [o["id"] for o in offers]))
     except Exception as exc:
         # не оставляем в Keitaro сирот: снимаем то, что успели создать, и отдаём исходную ошибку
@@ -404,6 +477,8 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
             except Exception as failed:  # noqa: BLE001 — откат best effort, но не молчаливый
                 _log.warning("Keitaro rollback failed for %s %s (%s)", kind, oid, type(failed).__name__)
                 left.append(f"{kind[:-1]} {oid}")
+        if isinstance(exc, CampaignUnconfirmed):
+            raise
         if left:
             reason = str(exc) if isinstance(exc, KeitaroError) else f"Keitaro setup failed ({type(exc).__name__})."
             raise KeitaroError(f"{reason} Could not remove: {', '.join(left)}. Remove them in Keitaro.") from exc

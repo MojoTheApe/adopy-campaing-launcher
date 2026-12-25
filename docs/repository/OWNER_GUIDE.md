@@ -72,6 +72,9 @@ tools; the board does not offer direct status-edit buttons.
 
 - **Work 2/5** means two recorded implementation assignments out of five available
   slots. It is not a live measurement of two running agents.
+- [Final review](SOURCE_REVIEWS.md#final-review-for-the-next-batch) is
+  reserved for the next batch of up to five tasks. Later work can be ready
+  and queued while review slots appear free. Development continues.
 - **Source review 0/5** means no source-review slots are held out of five.
 - **Review queue 6** means six tasks are waiting in the review queue. This is a task
   count, not six occupied reviewer slots.

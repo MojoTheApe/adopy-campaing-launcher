@@ -175,10 +175,10 @@ def test_connect_adds_local_items_and_a_second_connect_adds_none(fake_lib, monke
     ar.add("ES how much", "Head", "Body")
     monkeypatch.setattr(tl, "backend", lambda: fake_lib)
     first = tlc.connect(TOKEN)
-    assert first["added"] == {"targets": 2, "ad_texts": 1}
+    assert first["added"] == {"targets": 2, "ad_texts": 1, "ad_text_sets": 0}
     assert "2 targets and 1 ad text added" in tlc.summary(first["added"])
     second = tlc.connect(TOKEN)
-    assert second["added"] == {"targets": 0, "ad_texts": 0}
+    assert second["added"] == {"targets": 0, "ad_texts": 0, "ad_text_sets": 0}
     assert "Nothing from this machine needed adding" in tlc.summary(second["added"])
 
 

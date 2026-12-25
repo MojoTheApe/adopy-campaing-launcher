@@ -2,7 +2,7 @@
 
 **Date:** 2026-05-28  
 **Status:** Draft (awaiting review)  
-**Owner:** Evgeni Sedin  
+**Owner:** product owner  
 **Approach:** Hybrid — publish agent in `fb_agents`; `media-buyer-local` for costs, allowlist, Write approval (UI later)
 
 ---

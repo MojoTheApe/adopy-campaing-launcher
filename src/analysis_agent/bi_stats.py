@@ -12,26 +12,33 @@ ACL-103 / ACL-3094. BI отдаёт строки статистики с код�
   экран входа (адрес и логин в репо не храним);
 - ``BI_MYSQL_PORT`` / ``BI_MYSQL_DATABASE`` / ``BI_MYSQL_TABLE`` — по
   умолчанию 3306 / BI_Export / UF.Export;
-- ``BI_STATS_ALL_CMS=1`` — оставить менеджеров вне config/bi_cm_map.json.
+- ``BI_STATS_ALL_CMS=1`` — оставить менеджеров вне карты менеджеров BI.
+
+Карта ``CM_ID`` → имя менеджера лежит только в папке машины
+(``bi_cm_map.json``, см. ``src/analysis_agent/cm_map.py``, ACL-3162): имён
+сотрудников нет ни в репо, ни в установщике.
 
 Доступ только на чтение: сессия открывается ``READ ONLY``, запросы — SELECT.
 """
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
-from pathlib import Path
+from datetime import date
 from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
+
+from config import paths
+
+# ACL-3162: one loader for BI and Keitaro (pandas-free); callers use the module attribute.
+from src.analysis_agent.cm_map import load_cm_map  # noqa: F401
 
 DEFAULT_PORT = 3306
 DEFAULT_DATABASE = "BI_Export"
 DEFAULT_TABLE = "UF.Export"
 
-CM_MAP_PATH = Path(__file__).resolve().parents[2] / "config" / "bi_cm_map.json"
 
 # BI-колонка → колонка книги.
 COLUMN_MAP = {
@@ -100,17 +107,6 @@ def _connect(cfg: Dict[str, Any]):
     return conn
 
 
-def load_cm_map(path: Optional[Path] = None) -> Dict[str, str]:
-    """CM_ID → имя менеджера из config/bi_cm_map.json (ключи строками)."""
-    path = path or CM_MAP_PATH
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    codes = data.get("codes", data) if isinstance(data, dict) else {}
-    return {str(k).strip(): str(v).strip() for k, v in codes.items() if str(v).strip()}
-
-
 def fetch_raw(cfg: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
     cfg = cfg or _settings()
     conn = _connect(cfg)
@@ -135,6 +131,55 @@ def fetch_raw(cfg: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
         conn.close()
     frame = pd.DataFrame(list(rows), columns=cols)
     return frame.rename(columns={name: name.upper() for name in optional})
+
+
+class FeedUnavailable(RuntimeError):
+    """The separate read-only feed could not load scoped BI totals."""
+
+
+def read_feed(codes: list[str], first: date, last: date) -> dict[str, list[dict]]:
+    """Return totals by allowed CM, alias, country and currency over one period."""
+    from src.analysis_agent import bi_compare
+
+    if not codes:
+        return {}
+    if not bi_enabled():
+        raise FeedUnavailable("BI is not configured")
+    cfg = _settings()
+    unit = bi_compare.configured_metadata("bi")["currency_code"] or bi_compare.DEFAULT_SOURCE_CURRENCY
+    placeholders = ", ".join("%s" for _ in codes)
+    try:
+        conn = _connect(cfg)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s "
+                            "AND TABLE_NAME = %s AND COLUMN_NAME = 'STATS_CURRENCY'",
+                            (cfg["database"], cfg["table"]))
+                currency_sql = "%s"
+                if cur.fetchone():
+                    value = "UPPER(TRIM(`STATS_CURRENCY`))"
+                    currency_sql = f"CASE WHEN {value} REGEXP '^[A-Z]{{3}}$' THEN {value} ELSE %s END"
+                cur.execute(
+                    "SELECT `CM_ID`, TRIM(`ACCOUNT_ALIAS`) AS account, UPPER(TRIM(`COUNTRY`)) AS country, "
+                    f"{currency_sql} AS currency, SUM(`SPEND`), SUM(`LEADS`), SUM(`FTDS`) "
+                    f"FROM {_table_ref(cfg)} WHERE `CM_ID` IN ({placeholders}) "
+                    "AND `DATE` >= %s AND `DATE` < DATE_ADD(%s, INTERVAL 1 DAY) AND TRIM(`ACCOUNT_ALIAS`) <> '' "
+                    "GROUP BY `CM_ID`, account, country, currency ORDER BY account, country, currency",
+                    (unit, *codes, first, last),
+                )
+                rows = cur.fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        raise FeedUnavailable("Scoped BI totals could not be read") from exc
+
+    result: dict[str, list[dict]] = {code: [] for code in codes}
+    for code, account, country, currency, spend, leads, ftd in rows:
+        matching = result.get(str(code).strip())
+        if matching is not None:
+            matching.append({"account": str(account), "country": str(country or ""), "currency": str(currency),
+                             "spend": float(spend or 0), "leads": int(leads or 0), "ftd": int(ftd or 0)})
+    return result
 
 
 def normalize(raw: pd.DataFrame) -> pd.DataFrame:
@@ -165,6 +210,15 @@ def assign_cm(df: pd.DataFrame, cm_map: Dict[str, str], *, keep_unmapped: bool =
     df = df.copy()
     codes = df.pop("CM_ID").fillna(UNKNOWN).astype(str).str.strip()
     names = codes.map(cm_map)
+
+    if paths.is_web_child():
+        # The archive spans teams and dates. An alias cannot establish ownership,
+        # and a global exclusion count cannot describe a Web report selection.
+        mapped = names.notna() & codes.ne("") & codes.str.casefold().ne(UNKNOWN.casefold())
+        result = df.loc[mapped].copy()
+        result["CM"] = names.loc[mapped]
+        result.attrs.pop("unmapped_cm_rows", None)
+        return result
 
     known = pd.DataFrame({"alias": df["Account Alias"], "cm": names}).dropna()
     if not known.empty:

@@ -194,7 +194,7 @@ def test_removing_the_last_campaign_stays_removed_after_reload(make):
     prof = make()
     p = prof.open()
     p.wait_for_function("document.querySelectorAll('.cb-slot').length === 1", polling=100)
-    p.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    p.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: FORM_KEY not in server_keep()["forms"], p)
     # R11: надгробие формы целиком не пишется, только кампании
     assert FORM_KEY not in server_keep()["removed"]
@@ -216,7 +216,7 @@ def test_removing_a_campaign_is_tombstoned_and_an_older_copy_cannot_bring_it_bac
     _until(lambda: all(c.get("id") for c in server_keep()["forms"][FORM_KEY]["campaigns"]), p)
     full = json.loads(json.dumps(server_keep()))
     gone = full["forms"][FORM_KEY]["campaigns"][1]
-    p.evaluate("cbRemoveSlot(document.querySelectorAll('.cb-remove-btn')[1])")
+    p.evaluate("cbRemoveSlot(document.querySelectorAll('.cb-slot')[1])")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 1, p)
     assert f"{FORM_KEY}#{gone['id']}" in server_keep()["removed"]
     # старая копия с обоими кампаниями приходит позже и новее по saved_at
@@ -247,7 +247,7 @@ def test_duplicated_campaign_gets_its_own_id_and_ids_survive_reload(make):
     prof = make()
     p = prof.open()
     p.wait_for_function("document.querySelectorAll('.cb-slot').length === 1", polling=100)
-    p.evaluate("cbDuplicateCampaign(document.querySelector('.cb-dup-slot-btn'))")
+    p.evaluate("() => { cbEditors.mount(document.querySelector('.cb-slot')); cbDuplicateCampaign(document.querySelector('.cb-dup-slot-btn')); }")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 2, p)
     ids = [c["id"] for c in server_keep()["forms"][FORM_KEY]["campaigns"]]
     assert len(set(ids)) == 2
@@ -270,7 +270,7 @@ def test_moving_the_last_campaign_to_another_form_tombstones_only_the_source(mak
     p.evaluate("""() => {
       const forms = document.querySelectorAll('form.open-account-form');
       const copy = cbDuplicateSlot(forms[0].querySelector('.cb-slot'), forms[1]);
-      cbRemoveSlot(forms[0].querySelector('.cb-remove-btn'));
+      cbRemoveSlot(forms[0].querySelector('.cb-slot'));
     }""")
     _until(lambda: FORM_KEY not in server_keep()["forms"] and other in server_keep()["forms"], p)
     assert any(k.startswith(FORM_KEY + "#") for k in server_keep()["removed"])
@@ -471,7 +471,7 @@ def test_form_tombstone_is_never_written_and_a_second_tab_campaign_survives(make
     b.wait_for_function("document.querySelectorAll('.cb-slot').length === 1", polling=100)
     add(b)
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 2, b)
-    a.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    a.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: any(k.startswith(FORM_KEY + "#") for k in (server_keep().get("removed") or {})), a)
     assert FORM_KEY not in server_keep()["removed"]
     assert len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 1
@@ -486,7 +486,7 @@ def test_stale_tab_editing_another_campaign_does_not_bring_a_removed_one_back(ma
     a.wait_for_function("document.querySelectorAll('.cb-slot').length === 2", polling=100)
     b = make("http://127.0.0.1:8001").open()
     b.wait_for_function("document.querySelectorAll('.cb-slot').length === 2", polling=100)
-    a.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    a.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 1, a)
     # B ничего не знает о снятии; правит вторую кампанию (его touched новее надгробия)
     b.evaluate("() => { const x = document.querySelectorAll('.cb-slot [name$=\"_asset\"]')[1]; x.value = 'Y edited';"
@@ -547,7 +547,7 @@ def test_removing_a_campaign_of_a_stored_idless_copy_survives_reload(make):
         camps = post["data"]["forms"][FORM_KEY]["campaigns"]
         assert len(camps) == 3 and all(c.get("id") for c in camps)
         assert not post["data"].get("removed")
-    p.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    p.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 2, p)
     assert "X" not in json.dumps(server_keep()["forms"])
     p.reload()
@@ -569,7 +569,7 @@ def test_stale_tab_editing_y_does_not_undo_the_newer_edits_of_x_in_the_same_form
     b = make("http://127.0.0.1:8001").open()
     b.wait_for_function("document.querySelectorAll('.cb-slot').length === 2", polling=100)
     # вкладка A: переименовала X и убрала у него объявление
-    a.evaluate("() => { const x = document.querySelectorAll('.cb-slot [name$=\"_asset\"]')[0]; x.value = 'X renamed';"
+    a.evaluate("() => { cbEditors.mount(document.querySelector('.cb-slot')); const x = document.querySelectorAll('.cb-slot [name$=\"_asset\"]')[0]; x.value = 'X renamed';"
                " x.dispatchEvent(new Event('input', {bubbles: true}));"
                " const rows = document.querySelectorAll('.cb-slot')[0].querySelectorAll('.cb-remove-ad-btn');"
                " cbRemoveAd(rows[rows.length - 1]); }")

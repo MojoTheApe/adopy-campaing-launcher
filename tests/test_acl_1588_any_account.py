@@ -26,13 +26,13 @@ from src.web.app import _add_linked_accounts_to_builder, _build_account_map_view
 TEMPLATE = ROOT / "src" / "web" / "templates" / "report.html"
 HARNESS = ROOT / "tests" / "acl_1588_connect_harness.cjs"
 
-BUYER = "Evgeni Sedin"
+BUYER = "Kai Kilo"
 HEADER = "account_name,ad_account_id,profile_id,folder_id,multilogin_instance,country\n"
 
 
 @pytest.fixture
 def machine(monkeypatch, tmp_path):
-    """Карта машины: FacebookDoc30 подключён, в статистике он у Dan Dicker."""
+    """Карта машины: FacebookDoc30 подключён, в статистике он у Alex Alpha."""
     map_csv = tmp_path / "map.csv"
     map_csv.write_text(
         HEADER + "FacebookDoc30,act_30,prof-30,fold-30,A,Saudi Arabia\n", encoding="utf-8")
@@ -48,10 +48,10 @@ def machine(monkeypatch, tmp_path):
                          {"account_label": "FacebookOther77", "account_status": "Active"}])
     monkeypatch.setattr("src.fb_ads_rpa.mlx_profiles.open_profiles_detailed", lambda: [])
     df = pd.DataFrame([
-        {"Account Alias": "FacebookDoc30", "CM": "Dan Dicker", "Country": "Saudi Arabia"},
-        {"Account Alias": "FacebookOther77", "CM": "Dan Dicker", "Country": "Saudi Arabia"},
+        {"Account Alias": "FacebookDoc30", "CM": "Alex Alpha", "Country": "Saudi Arabia"},
+        {"Account Alias": "FacebookOther77", "CM": "Alex Alpha", "Country": "Saudi Arabia"},
         {"Account Alias": "FacebookMine1", "CM": BUYER, "Country": "Saudi Arabia"},
-        {"Account Alias": "FacebookTheirs9", "CM": "Dan Dicker", "Country": "Saudi Arabia"},
+        {"Account Alias": "FacebookTheirs9", "CM": "Alex Alpha", "Country": "Saudi Arabia"},
     ])
     monkeypatch.setattr(web_app, "get_cached_report", lambda *a, **k: ({}, df, []))
     return tmp_path
@@ -75,17 +75,17 @@ def test_accounts_lists_a_connected_account_whatever_the_stats_cm(machine):
     # возвращал аккаунт через local_only без статуса.
     assert by_label["FacebookDoc30"]["status"] == "Active"
     assert not by_label["FacebookDoc30"].get("local_only")
-    assert by_label["FacebookDoc30"]["owner_hint"] == "owner in stats: Dan Dicker"
+    assert by_label["FacebookDoc30"]["owner_hint"] == "owner in stats: Alex Alpha"
 
 
 def test_a_local_only_account_is_not_hidden_either(machine):
     (machine / "map.csv").write_text(
         HEADER + "FacebookLocalZ,act_5,prof-5,fold-5,A,\n", encoding="utf-8")
-    web_app_df = pd.DataFrame([{"Account Alias": "FacebookLocalZ", "CM": "Dan Dicker", "Country": "X"}])
+    web_app_df = pd.DataFrame([{"Account Alias": "FacebookLocalZ", "CM": "Alex Alpha", "Country": "X"}])
     web_app.get_cached_report = lambda *a, **k: ({}, web_app_df, [])
     data = _overview()
     row = {a["label"]: a for a in data["accounts"]}["FacebookLocalZ"]
-    assert row["local_only"] and row["owner_hint"] == "owner in stats: Dan Dicker"
+    assert row["local_only"] and row["owner_hint"] == "owner in stats: Alex Alpha"
 
 
 def test_suggestions_include_other_managers_accounts(machine):
@@ -102,7 +102,7 @@ def test_the_buyer_no_longer_narrows_account_visibility(machine):
     from src.web.app import _owner_hint
     assert _owner_hint(BUYER, BUYER) == ""
     assert _owner_hint("", BUYER) == ""
-    assert _owner_hint("Dan Dicker", BUYER) == "owner in stats: Dan Dicker"
+    assert _owner_hint("Alex Alpha", BUYER) == "owner in stats: Alex Alpha"
 
 
 def test_home_map_shows_a_connected_account_of_another_stats_cm(machine):

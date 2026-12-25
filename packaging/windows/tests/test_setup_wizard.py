@@ -57,12 +57,12 @@ class SetupWizardTests(unittest.TestCase):
     def test_campaign_manager_name_rejects_example_and_accepts_real_name(self):
         with self.assertRaises(WizardValidationError):
             validate_campaign_manager_name("Campaign Manager Name")
-        self.assertEqual(validate_campaign_manager_name("  Anna Smith  "), "Anna Smith")
+        self.assertEqual(validate_campaign_manager_name("  Lee Smith  "), "Lee Smith")
 
     def test_manual_setup_needs_no_workbook(self):
         # ACL-2867: без BI мастер не читает Excel, аккаунты подключаются позже.
-        configuration = build_manual_setup(campaign_manager_name="  Anna Smith ")
-        self.assertEqual(configuration.campaign_manager_name, "Anna Smith")
+        configuration = build_manual_setup(campaign_manager_name="  Lee Smith ")
+        self.assertEqual(configuration.campaign_manager_name, "Lee Smith")
         self.assertEqual(configuration.accounts, ())
         with self.assertRaises(WizardValidationError):
             build_manual_setup(campaign_manager_name="x")

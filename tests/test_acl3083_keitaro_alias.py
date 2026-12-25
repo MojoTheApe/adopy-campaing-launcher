@@ -6,7 +6,12 @@ import uuid
 from pathlib import Path
 
 import pytest
+
+from tests.conftest import GENERIC_CM_NAMES, write_cm_map
 from fastapi.testclient import TestClient
+
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -215,6 +220,7 @@ def test_offers_url_and_campaign_carry_the_same_alias(monkeypatch):
 @pytest.fixture
 def config(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    write_cm_map(GENERIC_CM_NAMES)  # ACL-3164: the map lives in the per-test config folder
     monkeypatch.setenv("ACL_LIMITED_QA_ENV", "dev")
     monkeypatch.setenv("ACL_LIMITED_QA_INTAKE_URL", "https://n8n.maragents.cloud/webhook/acm-dev-0123456789abcdef")
     monkeypatch.setenv("ACL_LIMITED_QA_TOKEN", "t" * 48)
@@ -223,7 +229,7 @@ def config(monkeypatch, tmp_path):
 def _record(rid=RID, created_at="2026-12-02T10:00:00+00:00", **changes):
     row = {"request_id": rid, "status": "succeeded", "result_urls": ["https://domain.com/a", "https://domain.com/b"],
            "target_domain": "domain.com", "country": "Chile", "facebook_account": "Doc659 - Jane Roe",
-           "requester_id": "Dan Dicker", "created_at": created_at}
+           "requester_id": "Alex Alpha", "created_at": created_at}
     row.update(changes)
     return limited_qa.save_request(row)
 
@@ -306,7 +312,8 @@ def test_generate_reports_a_keitaro_refusal_and_can_be_retried(config, monkeypat
     monkeypatch.setattr(k, "create_tracking_link", create)
     _record()
     first = _post(RID)
-    assert first.status_code == 502 and "name already exists" in first.json()["error"]
+    # ACL-3225 (D6): a used name is said plainly (400) and the request can still be retried
+    assert first.status_code == 400 and "already has a campaign or offer named" in first.json()["error"]
     assert not limited_qa.get_request(RID).get("keitaro") and RID not in limited_qa._KEITARO_BUSY
     second = _post(RID)
     assert second.status_code == 200 and second.json()["keitaro"]["campaign_id"] == 2

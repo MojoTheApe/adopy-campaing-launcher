@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""PoC: RPA publish one campaign tree via Multilogin/Dolphin + Playwright.
+"""Legacy campaign PoC: offline Graph draft preview only.
 
-Usage:
-  python scripts/run_rpa_publish.py --account "EC Fav" --country MX --dry-run
-  python scripts/run_rpa_publish.py --account "EC Fav" --country MX --slots-json path.json
+ACM campaign creation uses Graph API in the dashboard, always PAUSED. The
+retired RPA source remains for potential authorized non-creation development.
 """
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ from config.paths import load_env
 load_env()
 
 from src.fb_ads_rpa.preview import preview_campaign_drafts
-from src.fb_ads_rpa.rpa_publisher import RpaPublisher
+from src.web import publish_api
 
 
 def _demo_slots() -> list[dict]:
@@ -51,48 +50,25 @@ def _demo_slots() -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="RPA publish PoC (Playwright + antidetect)")
+    p = argparse.ArgumentParser(description="Legacy RPA command: offline Graph draft preview only")
     p.add_argument("--account", required=True, help="Account label from ad_account_map.csv")
     p.add_argument("--country", default="MX", help="Country code")
     p.add_argument("--slots-json", help="JSON file with dashboard slot list")
-    p.add_argument("--dry-run", action="store_true", help="Open Ads Manager, stop before Publish")
+    p.add_argument("--dry-run", action="store_true", help="Retired browser execution option; create drafts in the Graph dashboard")
     p.add_argument("--preview-only", action="store_true", help="No browser — validate drafts only")
-    p.add_argument("--browser", choices=("multilogin", "dolphin"), help="Override FB_BROWSER_PROVIDER")
+    p.add_argument("--browser", choices=("multilogin", "dolphin"), help="Retained legacy argument; no browser execution")
     args = p.parse_args(argv)
+
+    if not args.preview_only or args.dry_run:
+        print("RPA campaign creation is retired. Use the Graph API dashboard to create PAUSED campaigns.", file=sys.stderr)
+        return 2
 
     slots = _demo_slots()
     if args.slots_json:
         slots = json.loads(Path(args.slots_json).read_text(encoding="utf-8"))
-
-    publisher = RpaPublisher(browser_provider=args.browser, dry_run=args.dry_run or args.preview_only)
-
-    if args.preview_only:
-        drafts = publisher.build_drafts(
-            slots,
-            account_label=args.account,
-            country=args.country,
-            activate=False,
-            preview_mode=True,
-        )
-        print(json.dumps(preview_campaign_drafts(drafts), indent=2, ensure_ascii=False))
-        has_err = any(d.errors for d in drafts)
-        return 1 if has_err else 0
-
-    results = publisher.publish_slots(
-        slots,
-        account_label=args.account,
-        country=args.country,
-        activate=False,
-    )
-    for r in results:
-        print(json.dumps(r.to_job_dict(), indent=2, ensure_ascii=False))
-    if any(not r.success for r in results):
-        return 1
-    # A draft was created but must not be treated as a successful operator
-    # outcome.  Keep this distinct from execution failure for support scripts.
-    if any(not r.publishable for r in results):
-        return 2
-    return 0
+    drafts = publish_api.build_drafts(slots, account_label=args.account, country=args.country)
+    print(json.dumps(preview_campaign_drafts(drafts, graph_api=True), indent=2, ensure_ascii=False))
+    return 1 if any(d.errors for d in drafts) else 0
 
 
 if __name__ == "__main__":

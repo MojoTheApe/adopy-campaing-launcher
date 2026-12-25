@@ -314,10 +314,10 @@
         "level": "adset",
         "sel": "[name$=\"_language\"]"
       },
-      "hint": "Meta found no exact match for the language: pick it from the list or clear the field",
+      "hint": "Meta has no match for the language: the ad set runs without it; pick the language from the list to restrict the audience",
       "id": "language_resolves",
       "label": "Language found in Meta targeting",
-      "severity": "error",
+      "severity": "warning",
       "side": "server",
       "topic": "audience",
       "unit": "campaign"
@@ -454,10 +454,10 @@
         "level": "ad",
         "sel": ".cb-vertical-search"
       },
-      "hint": "with a Stories / Reels file the main file must be 1:1 or 4:5, the Stories / Reels one 9:16 or 1:1, both images or both videos, and the size must be readable (JPG/PNG, MP4/MOV)",
+      "hint": "other ratios publish; Meta crops or pads them per placement. Use a 1:1 or 4:5 main file and a 9:16 or 1:1 Stories / Reels file, both images or both videos (an image with a video is an error)",
       "id": "vertical_ratio",
       "label": "Aspect ratios: main 1:1 or 4:5, Stories / Reels 9:16 or 1:1",
-      "severity": "error",
+      "severity": "warning",
       "side": "server",
       "topic": "creative",
       "unit": "ad"
@@ -692,10 +692,10 @@
         "level": "adset",
         "sel": ".cb-adset-name"
       },
-      "hint": "give every ad set of the campaign its own name",
+      "hint": "ad sets with the same name get '2', '3'... added to the later names",
       "id": "adset_names_unique",
       "label": "Ad set names are unique",
-      "severity": "error",
+      "severity": "warning",
       "side": "client",
       "topic": "names",
       "unit": "campaign"

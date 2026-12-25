@@ -9,6 +9,7 @@ DSN — `example.invalid`, а транспорт не умеет ничего, �
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -62,8 +63,16 @@ class FakeTransport(Transport):
         return None
 
 
+def _clear_breadcrumbs():
+    """ACL-3294: breadcrumbs live on the process scopes and survive `init`; an earlier test's HTTP requests
+    (a Limited_QA fake webhook whose made-up path holds 123456789) used to ride on this file's events."""
+    for scope in (sentry_sdk.get_isolation_scope(), sentry_sdk.get_current_scope(), sentry_sdk.get_global_scope()):
+        scope.clear_breadcrumbs()
+
+
 @pytest.fixture
 def sentry(monkeypatch):
+    _clear_breadcrumbs()
     transport = FakeTransport()
     real_init = sentry_sdk.init
 
@@ -73,7 +82,7 @@ def sentry(monkeypatch):
 
     monkeypatch.setenv("ACL_SENTRY_DSN", "https://public@o1.ingest.example.invalid/1")
     monkeypatch.setenv("ACL_SENTRY_RUN_SUMMARY", "1")
-    monkeypatch.setenv("ACL_MACHINE_LABEL", "Dan")
+    monkeypatch.setenv("ACL_MACHINE_LABEL", "Alex")
     monkeypatch.setattr(acl_sentry, "_started", False)
     monkeypatch.setattr(acl_sentry, "_machine_tags", {})
     monkeypatch.setattr(sentry_sdk, "init", init_with_fake_transport)
@@ -93,6 +102,7 @@ def sentry(monkeypatch):
     # подписал бы события следующих файлов.
     for key in ("machine", "machine_id"):
         sentry_sdk.get_global_scope().remove_tag(key)
+    _clear_breadcrumbs()
 
 
 def _steps(run_id: str, *, simple: bool = False) -> None:
@@ -133,7 +143,7 @@ def test_each_result_kind_is_one_grouped_event(sentry, stopped_at, failures, res
     assert event["release"] == "v99+0@abc1234"
     tags = event["tags"]
     assert tags["result"] == result and tags["editor"] == "classic"
-    assert tags["manager"] == "Dan" and tags["machine"] == "Dan"
+    assert tags["manager"] == "Alex" and tags["machine"] == "Alex"
     ctx = event["contexts"]["run_summary"]
     assert ctx["ads"] == 3 and ctx["attempts"] == 2
     assert 41 <= ctx["duration_s"] <= 60
@@ -154,6 +164,24 @@ def test_the_single_screen_editor_is_named(sentry):
     _steps("run00000002", simple=True)
     run_summary.report_finished(campaign=CAMPAIGN, account=ACCOUNT, ads=1, background=False)
     assert _only(sentry)["tags"]["editor"] == "single-screen"
+
+
+@pytest.fixture
+def leftover_breadcrumb():
+    """ACL-3294: what an earlier test on the same worker leaves behind. The `sentry` teardown keeps a
+    client without an address, so the stdlib integration records every later HTTP request (a Limited_QA
+    fake webhook in CI) as a breadcrumb on the process scopes."""
+    real = sentry_sdk.init
+    real(dsn="")
+    sentry_sdk.add_breadcrumb(category="httplib", message="POST http://127.0.0.1:1/webhook/acm-dev-leftover0000")
+    yield
+    _clear_breadcrumbs()
+
+
+def test_an_earlier_tests_breadcrumbs_never_reach_the_event(leftover_breadcrumb, sentry):
+    _steps("run00000009")
+    run_summary.report_finished(campaign=CAMPAIGN, account=ACCOUNT, ads=1, background=False)
+    assert "leftover0000" not in json.dumps(_only(sentry), ensure_ascii=False)
 
 
 # ── имена едут, номера и адреса — нет ──────────────────────────────────────
@@ -195,11 +223,11 @@ def test_every_event_carries_the_manager_label(sentry, monkeypatch):
     acl_sentry.report_step_failure("ad_copy", "copy_fields_not_revealed", kind="blocking")
     acl_sentry.report_problem("the page froze")
     assert len(sentry.events) == 2
-    assert all(e["tags"]["manager"] == "Dan" for e in sentry.events)
+    assert all(e["tags"]["manager"] == "Alex" for e in sentry.events)
     # Имя, исправленное в настройках, едет без перезапуска.
-    monkeypatch.setenv("ACL_MACHINE_LABEL", "Yotam")
+    monkeypatch.setenv("ACL_MACHINE_LABEL", "Blake")
     acl_sentry.report_problem("again")
-    assert sentry.events[-1]["tags"]["manager"] == "Yotam"
+    assert sentry.events[-1]["tags"]["manager"] == "Blake"
 
 
 def test_the_label_falls_back_to_the_dashboard_name(sentry, monkeypatch):
@@ -218,7 +246,7 @@ def test_every_summary_from_a_job_thread_carries_the_machine(sentry, monkeypatch
     тег пропадал, и `run_summaries.machines()` складывал всё в «unknown»."""
     from src.fb_ads_rpa import telemetry_sync
 
-    monkeypatch.setattr(telemetry_sync, "machine_identity", lambda: ("Dan", "a1b2c3d4e5f6"))
+    monkeypatch.setattr(telemetry_sync, "machine_identity", lambda: ("Alex", "a1b2c3d4e5f6"))
     # `init` не зовём заранее: его зовёт первый итог из своего потока — как на
     # машине байера, где до первой кампании Sentry никто не поднимал.
 
@@ -241,13 +269,13 @@ def test_every_summary_from_a_job_thread_carries_the_machine(sentry, monkeypatch
     summaries = [e for e in sentry.events if (e.get("tags") or {}).get("kind") == "run_summary"]
     assert len(summaries) == 2, sentry.events
     for event in summaries:
-        assert event["tags"]["machine"] == "Dan"
+        assert event["tags"]["machine"] == "Alex"
         assert event["tags"]["machine_id"] == "a1b2c3d4e5f6"
-        assert event["tags"]["manager"] == "Dan"
+        assert event["tags"]["manager"] == "Alex"
 
 
 def test_a_tag_already_on_the_event_is_not_overridden(monkeypatch):
-    monkeypatch.setattr(acl_sentry, "_machine_tags", {"machine": "Dan", "machine_id": "a1b2c3"})
+    monkeypatch.setattr(acl_sentry, "_machine_tags", {"machine": "Alex", "machine_id": "a1b2c3"})
     event = {"tags": {"machine": "Other"}}
     acl_sentry._tag_machine(event)
     assert event["tags"] == {"machine": "Other", "machine_id": "a1b2c3"}
@@ -256,7 +284,7 @@ def test_a_tag_already_on_the_event_is_not_overridden(monkeypatch):
     assert ["machine", "Other"] in listed["tags"] and ["machine_id", "a1b2c3"] in listed["tags"]
     bare: dict = {}
     acl_sentry._tag_machine(bare)
-    assert bare["tags"] == {"machine": "Dan", "machine_id": "a1b2c3"}
+    assert bare["tags"] == {"machine": "Alex", "machine_id": "a1b2c3"}
 
 
 # ── выключатель и сеть ─────────────────────────────────────────────────────
@@ -354,3 +382,68 @@ def test_a_stop_while_connecting_the_profile_is_summarised(sentry, monkeypatch):
     ctx = _only(sentry)["contexts"]["run_summary"]
     assert ctx["result"] == "stopped" and ctx["steps"] == [] and ctx["editor"] == "unknown"
     assert ctx["run_id"] == ""
+
+
+def test_before_send_hides_ad_account_numbers_in_breadcrumbs_and_text():
+    # ACL-3294: the shared scrubber hid `act=` and bare 10+ digit runs, but not `act_<number>` glued to a word
+    # character: a Graph URL in an HTTP breadcrumb or a log line reached Sentry with the account number.
+    event = acl_sentry._before_send({
+        "message": "failed on act_123456789",
+        "breadcrumbs": {"values": [
+            {"type": "http", "category": "httplib",
+             "data": {"url": "https://graph.example.invalid/v19.0/act_1234567890123456/campaigns", "http.query": "fields=id"}},
+            {"category": "log", "message": "GET /v19.0/act_987654321/insights"},
+        ]},
+    }, {})
+    blob = json.dumps(event, ensure_ascii=False)
+    for number in ("123456789", "1234567890123456", "987654321"):
+        assert number not in blob, number
+    # No raw account id anywhere. The Graph URL in the HTTP breadcrumb may already be cut by ACL-3296
+    # (`/v19.0/<hidden>`), so only the text the URL filter leaves alone must show the scrubber's own mark.
+    assert not re.search("act_[0-9]", blob, re.I), blob
+    assert "failed on act_<hidden>" in blob and "GET /v19.0/act_<hidden>/insights" in blob, blob
+
+
+# A Facebook login redirect carries the Ads Manager address percent-encoded in `next=` (made-up numbers).
+LOGIN_REDIRECT = ("https://www.facebook.com/login/?next=https%3A%2F%2Fadsmanager.facebook.com%2Fadsmanager%2Fmanage"
+                  "%2Fcampaigns%3Fact%3D1234567890123456%26nav_source%3Dx%2Fact_7654321%2F")
+
+
+def test_before_send_hides_percent_encoded_account_numbers():
+    # ACL-3294 review F1: `%2Fact_<n>`, `act%3D<n>` and `act%5F<n>` passed the scrubber unchanged.
+    event = acl_sentry._before_send({
+        "message": f"checkpoint redirect to {LOGIN_REDIRECT}",
+        "breadcrumbs": {"values": [
+            {"type": "http", "category": "httplib", "data": {"url": LOGIN_REDIRECT}},
+            {"category": "navigation", "data": {"from": "about:blank", "to": LOGIN_REDIRECT}},
+            {"category": "log", "message": "next=%2Fact%5F2345678%2Fads and url=%252Fact_3456789"},
+        ]},
+    }, {})
+    blob = json.dumps(event, ensure_ascii=False)
+    for number in ("1234567890123456", "7654321", "2345678", "3456789"):
+        assert number not in blob, number
+    assert "facebook.com" in blob  # the scrubber hides the numbers, not the whole address
+
+
+@pytest.mark.parametrize("text, hidden, kept", [
+    # `act_` glued to `_` is what the lookbehind is for (ad_act_…); a letter before it is not an account token.
+    ("ad_act_12345 id_act_123", ("12345", "123"), ("ad_act_<hidden>", "id_act_<hidden>")),
+    ("xact_123456 acts_1234567", (), ("xact_123456", "acts_1234567")),
+    # Upper case and short numbers are account numbers too.
+    ("ACT_99887766 and Act_12345", ("99887766", "12345"), ()),
+    ("act_12345", ("12345",), ("act_<hidden>",)),
+    # Percent-encoded forms of `/act_`, `act=` and `act_`, also double-encoded.
+    ("%2Fact_1234567%2F %2fact_7654321", ("1234567", "7654321"), ()),
+    ("act%3D1234567890123456 act%3d2345678", ("1234567890123456", "2345678"), ("act%3D<hidden>",)),
+    ("act%5F1234567 %252Fact_3456789", ("1234567", "3456789"), ()),
+    # A long number right after a percent escape, also double-encoded.
+    ("id%3D1234567890123 next%253D2345678901234", ("1234567890123", "2345678901234"), ("id%3D<digits>",)),
+    # Glued to a word, a long number stays: report ids and picture file names are read when debugging.
+    ("r11111111111111 111111_2222222222_3333333333_n", (), ("r11111111111111", "111111_2222222222_3333333333_n")),
+])
+def test_scrub_hides_account_number_shapes(text, hidden, kept):
+    out = rt.scrub(text)
+    for number in hidden:
+        assert number not in out, (number, out)
+    for piece in kept:
+        assert piece in out, (piece, out)
