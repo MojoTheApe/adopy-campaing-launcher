@@ -6073,6 +6073,30 @@ async def api_buyer_feed(request: Request) -> JSONResponse:
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 
+# ACL-3534: best builds of a country and the Builder card of one of them (page: ACL-3535).
+@app.get("/api/best-builds")
+async def api_best_builds(country: str = "") -> JSONResponse:
+    from src.web import best_builds
+
+    return await _best_builds_answer(best_builds.read, country)
+
+
+@app.get("/api/best-builds/form")
+async def api_best_build_form(country: str = "", id: str = "") -> JSONResponse:  # noqa: A002 - имя параметра в адресе
+    from src.web import best_builds
+
+    return await _best_builds_answer(best_builds.read_form, country, id)
+
+
+async def _best_builds_answer(fn, *args) -> JSONResponse:
+    try:
+        status, data = await _in_report_pool(fn, *args)
+    except Exception:  # noqa: BLE001 - человеку - понятная строка, причина - в лог
+        logging.getLogger(__name__).exception("best builds were not read")
+        status, data = 500, {"error": "Best builds could not be read. Try again in a minute."}
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
 # ACL-3252 (T7): a team lead's watched buyers under each country on Home. Read-only proxies to the hub (T5) with the
 # user key; buyers' accounts are never written to the local map.
 @app.get("/api/buyer-groups/overview")
