@@ -182,7 +182,12 @@ def test_the_window_counts_only_the_accounts_that_become_available(page_of, coun
     (500, None, "Could not save. Try again. (HTTP 500)")])
 def test_a_failed_save_is_told_in_a_sentence(page_of, status, body, text):
     page = page_of("buyer")
-    assert text in page.evaluate("([status, body]) => amapSaveError(status, body)", [status, body])
+    shown = page.evaluate("""async ([status, body]) => {
+      window.fetch = async () => ({ status, json: async () => { if (!body) throw new Error('no body'); return body; } });
+      const line = document.createElement('span');
+      await amapSend({ action: 'link' }, line);
+      return line.textContent; }""", [status, body])
+    assert text in shown
 
 
 def test_putting_an_account_in_a_country_uses_the_link_operation(page_of):

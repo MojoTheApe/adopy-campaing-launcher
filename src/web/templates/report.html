@@ -6436,7 +6436,7 @@ function dashRefreshUpdateCheck() {
     return byMarket;
   })();
   var GRAND_FTD = {{ gv.target | int }};
-  var TREND_DAYS = {{ report.trend_days | int }};
+  var TREND_DAYS = {{ report.trend_days | default(7) | int }};
   var ACT_RAW = [
     {% for c in report.countries %}{% set my = c.cm_comparison | selectattr('is_me') | list %}{n:{{ c.country | tojson }},dep:{{ my|sum(attribute='deposits')|int }},leads:{{ my|sum(attribute='leads')|int }},spend:{{ my|sum(attribute='spend')|round(2) }}},
     {% endfor %}
@@ -17771,14 +17771,6 @@ async function goalSend(body) {
 // ── Account map: placing accounts in countries ───────────────────────
 // Одно хранилище, два экрана. Любое изменение здесь — одна связь, и после
 // перезагрузки её видят и карта на главной, и список аккаунтов внутри страны.
-/* ACL-3526: почему не сохранилось — фразой, а не кодом ответа. */
-function amapSaveError(status, data) {
-  if (data && data.error) return data.error;
-  if (status === 503) return "Accounts can't be loaded, try again.";
-  if (data && typeof data.detail === 'string') return data.detail;
-  return 'Could not save. Try again. (HTTP ' + status + ')';
-}
-
 async function amapSend(body, msgEl, errorAnchor, onOk) {
   if (msgEl) { msgEl.textContent = 'saving…'; msgEl.className = 'amap-msg'; }
   var r = await fetch('/account-links', {
@@ -17789,6 +17781,9 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   });
   var data = null;
   try { data = await r.json(); } catch (e) { data = null; }
+  // ACL-3526: почему не сохранилось — фразой, а не кодом ответа.
+  var failed = (data && data.error) || (r.status === 503 ? "Accounts can't be loaded, try again." : '')
+    || (data && typeof data.detail === 'string' && data.detail) || 'Could not save. Try again. (HTTP ' + r.status + ')';
   if (data && data.ok && data.changed === false && data.reason) {
     /* ACL-2853: добавление ничего не изменило — причина рядом с кнопкой, без перезагрузки того же экрана */
     if (msgEl) { msgEl.textContent = data.reason; msgEl.className = 'amap-msg bad'; }
@@ -17813,12 +17808,12 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     return false;
   }
   if (msgEl) {
-    msgEl.textContent = amapSaveError(r.status, data);
+    msgEl.textContent = failed;
     msgEl.className = 'amap-msg bad';
   } else if (errorAnchor) {
-    aclInlineError(errorAnchor, amapSaveError(r.status, data));
+    aclInlineError(errorAnchor, failed);
   } else {
-    aclAlert(amapSaveError(r.status, data), { title: 'Could not save' });
+    aclAlert(failed, { title: 'Could not save' });
   }
   return false;
 }
