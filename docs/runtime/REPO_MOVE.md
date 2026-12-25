@@ -42,6 +42,30 @@ Accounts are named only by the roles OLD and NEW.
 
 This checklist covers wave 1.
 
+## Known risk: the old Source name may be retired
+
+GitHub may retire a public `owner/name` for good when it had 100 or more clones
+in the week before a transfer. The Source meets this condition. Measured on
+25 December 2026:
+
+| Repository | Clones |
+|---|---|
+| Source | about 30,700 in the current week, 87,000 in 14 days (mostly CI and agents) |
+| Releases | 12 |
+
+So GitHub may retire `OLD/adopy-campaing-launcher`. A retired name cannot be used
+to create a repository. The documentation does not say whether a transfer back to
+it works. A small rehearsal repository cannot prove it.
+
+The redirects from the old address are documented to work as long as nobody
+creates a repository or a fork there.
+
+What follows from this:
+
+- The **go / no-go point is right before step 5**, the Source transfer.
+- After step 5 the plan is to **go forward**: finish the switch and fix problems
+  under NEW. A transfer back may not be possible.
+
 ## Before the day
 
 Do not start the move until every line is true.
@@ -55,7 +79,8 @@ Do not start the move until every line is true.
 - [ ] The switch PR (ACL-3192) is prepared and checked, but not merged. It sets
   NEW as the current name and OLD as a previous name.
 - [ ] A rehearsal with a throw-away repository passed. It moved from OLD to NEW
-  **and back**. See "Check in the rehearsal" at the end.
+  **and back**. See "Check in the rehearsal" at the end. It does not prove a
+  transfer back of the real Source.
 - [ ] The OLD holder confirms that a copy of `ACL_RELEASE_SIGNING_KEY` exists
   outside GitHub. GitHub never shows a saved secret again. A new key would make
   installed apps refuse releases.
@@ -65,14 +90,18 @@ Do not start the move until every line is true.
   and no fork of either one. NEW has two-factor sign-in on.
 - [ ] The Owner can sign in to NEW and read its email. The acceptance expires
   after one day.
-- [ ] The Owner read the warning about retired names under "Rollback".
+- [ ] The OLD holder asked GitHub Support two questions: would
+  `OLD/adopy-campaing-launcher` be retired, and would a transfer back stay
+  possible. The answer is written down.
+- [ ] The Owner read "Known risk" above and accepts it.
 - [ ] A time is agreed. Plan 1 to 2 hours (an estimate). The OLD holder, the Owner
   and an agent are all available.
 
 ## Move checklist
 
 Do the steps in this order, in one sitting. If a step reaches its **Stop** line,
-do not continue. Go to "Rollback".
+do not continue. Go to "Rollback". Up to step 4 stopping is safe. From step 5 the
+way out is forward.
 
 1. **Freeze.**
    - Who: Owner.
@@ -93,6 +122,7 @@ do not continue. Go to "Rollback".
      Save the release files. Write down the numbers of branches, tags, Issues,
      pull requests, releases and release files. Write down the settings.
    - Expected: the company copies match the originals. The numbers are saved.
+     The mirror clone and the exports open from disk.
    - Stop: a mismatch, or a backup that did not finish.
 4. **Mirror off.**
    - Who: OLD holder.
@@ -101,12 +131,13 @@ do not continue. Go to "Rollback".
      repository when branches diverge.
    - Expected: no new mirror run for these two repositories.
    - Stop: the mirror cannot be switched off.
-5. **Transfer the Source.**
+5. **Transfer the Source.** This is the **go / no-go point**.
    - Who: OLD holder starts. Owner accepts from the email sent to NEW.
-   - Do: transfer `adopy-campaing-launcher` from OLD to NEW. Keep it public.
-     Keep its name.
+   - Do: first confirm that every line of "Before the day" is proved and that
+     steps 1 to 4 passed. The Owner says "go". Then transfer
+     `adopy-campaing-launcher` from OLD to NEW. Keep it public. Keep its name.
    - Expected: the repository opens under NEW. The old address redirects.
-   - Stop: no email, or GitHub refuses the transfer.
+   - Stop: any line is not proved, no email, or GitHub refuses the transfer.
 6. **Check the Source.**
    - Who: Agent.
    - Do: compare with step 3. Open some old Issues and pull requests. Check the
@@ -185,25 +216,28 @@ do not continue. Go to "Rollback".
 
 ## Rollback
 
-A transfer back is started by the Owner (NEW) and accepted by the OLD holder.
+Before step 5 nothing has moved, so stopping is safe.
 
-**Warning about retired names.** GitHub may retire a public `owner/name` for good
-when it had more than 100 clones in the week before a transfer. A retired name
-cannot be used for a new repository. The documentation does not say whether a
-transfer back to it works. Look at Insights, Traffic before the day. A transfer
-back is therefore likely but **not guaranteed**.
+After step 5 the **main way is forward**: keep the repositories under NEW, fix the
+problem there and finish the switch. A transfer back may not be possible, because
+the old Source name may be retired (see "Known risk"). Try it only if going
+forward cannot work and the written answer of GitHub Support allows it. The Owner
+starts it and the OLD holder accepts it.
 
-| Stage that failed | What to do |
-|---|---|
-| Steps 1 to 4, nothing moved yet | Switch the mirror on. `maintenance resume`. Turn automations on. |
-| Steps 5 to 7, only Source moved | Transfer Source back to OLD. Compare settings and numbers. Then switch the mirror on and resume. |
-| Steps 8 and 9, both moved | Transfer Releases back, then Source. Check "Check for updates" on one PC. |
-| Step 10, new tokens saved | Transfer both back. Put working OLD tokens back into the two secrets and set the variable to the OLD name. A saved secret cannot be read, so use the password manager or issue new tokens in OLD. |
-| Steps 11 to 13, switch PR merged | As above, and merge a reverse switch: OLD is the current name, NEW is a previous name. Reverse the tracker board row. Issues and commits made under NEW stay in the repository. |
-| Step 14, bridge release installed anywhere | Do **not** move Releases back and do not revoke the NEW update token: updated apps use both. Source may move back; keep the release write token of NEW. |
-| Later, a secret or variable is missing | Enter it again. Until then a release fails before publishing. |
-| Later, a PC refuses every release | It missed ACL-3191. Run the packaged installer on it. |
-| Later, an app says "token missing or expired" | Its update token was revoked or expired. Issue a new token, publish a release with it, reinstall on that PC. |
+| Stage that failed | Main action: go forward | Only if a transfer back is possible |
+|---|---|---|
+| Steps 1 to 4, nothing moved yet | Stop. Switch the mirror on. `maintenance resume`. Turn automations on. | Not needed. |
+| Steps 5 to 7, only Source moved | Keep the freeze. Restore settings, secrets and access under NEW. Then continue. | Transfer Source back. Compare settings and numbers. Switch the mirror on and resume. |
+| Steps 8 and 9, both moved | Keep Releases public under NEW. Fix and check again. If a file is missing, upload it from the backup. | Transfer Releases back, then Source. Check "Check for updates" on one PC. |
+| Step 10, new tokens | Issue the token again in NEW and save it. Publish nothing until it works. | Put working OLD tokens back into the two secrets and set the variable to the OLD name. A saved secret cannot be read, so use the password manager or issue new tokens in OLD. |
+| Steps 11 to 13, switch | Fix the switch PR, CI or the tracker under NEW. Keep maintenance until the tracker reads its state. | As above, and merge a reverse switch: OLD is the current name, NEW is a previous name. Reverse the tracker board row. |
+| Step 14, bridge release | Fix it and publish a newer release under NEW. | Do **not** move Releases back and do not revoke the NEW update token: updated apps use both. |
+| Later, a secret or variable is missing | Enter it again. Until then a release fails before publishing. | Not needed. |
+| Later, a PC refuses every release | It missed ACL-3191. Run the packaged installer on it. | Not needed. |
+| Later, an app says "token missing or expired" | Its update token was revoked or expired. Issue a new token, publish a release with it, reinstall on that PC. | Not needed. |
+
+If Source cannot be used at all and a transfer back fails, the backup of step 3
+holds the code, the exports and the release files.
 
 ## Per-PC checks
 
@@ -308,6 +342,7 @@ does not state these points:
   GitHub App installations move;
 - API calls and release download addresses redirect;
 - the old update token still reads after the transfer;
-- a transfer back works, without a waiting period;
+- a transfer back works, without a waiting period (the rehearsal cannot prove it
+  for a retired name);
 - the tracker works under the new name, and the switch PR can be merged while
   maintenance is reserved.

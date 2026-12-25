@@ -77,6 +77,34 @@ def test_the_rollback_is_a_table_that_covers_every_stage():
         assert stage in stages, stage
 
 
+def test_the_retired_name_risk_is_stated_with_its_numbers_and_date():
+    risk = _flat(_section("Known risk: the old Source name may be retired").replace("**", ""))
+    for fact in ("100 or more clones", "25 December 2026", "30,700", "87,000", "| 12 |",
+                 "may retire", "cannot be used to create a repository",
+                 "does not say whether a transfer back", "creates a repository or a fork",
+                 "go / no-go point is right before step 5", "go forward"):
+        assert fact in risk, fact
+
+
+def test_support_is_asked_and_a_backup_is_made_before_the_source_moves():
+    before = _flat(_section("Before the day"))
+    assert "GitHub Support" in before and "written down" in before
+    steps = {body.splitlines()[0].split(".")[0].strip("* "): (n, _flat(body)) for n, body in _steps()}
+    backup_number, backup = steps["Last backup and counts"]
+    transfer_number, transfer = steps["Transfer the Source"]
+    for item in ("full mirror clone", "Export Issues and pull requests", "release files"):
+        assert item in backup, item
+    assert backup_number < transfer_number and "go / no-go point" in transfer.replace("**", "")
+
+
+def test_going_forward_is_the_main_rollback_after_the_source_moves():
+    rollback = _section("Rollback")
+    assert "main way is forward" in _flat(rollback.replace("**", ""))
+    assert "may not be possible" in _flat(rollback)
+    header = next(line for line in rollback.splitlines() if line.startswith("|"))
+    assert header.index("go forward") < header.index("transfer back")
+
+
 def test_each_kind_of_pc_has_a_check():
     checks = _section("Per-PC checks")
     for kind in ("Packaged install", "Source install", "Developer PC", "Web host"):
