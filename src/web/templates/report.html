@@ -7246,6 +7246,9 @@ window.cbKeep = (function () {
     if (twas && /^[1-9]\d{0,5}$/.test(twas.value)) fields.twin_was = twas.value;
     var sa = slot.querySelector('.cb-sent-as');
     if (sa && sa.value) fields.sent_as = sa.value;
+    /* ACL-3535: fields a restored build does not know and nobody has filled yet; only when there are some. */
+    var uf = slot.querySelector('.cb-unfilled');
+    if (uf && uf.value) fields.unfilled = uf.value;
     /* Опубликовано (и отпечаток карточки на момент отправки): тоже только непустые. */
     Object.keys(RECEIPT).forEach(function (k) {
       var el = slot.querySelector(RECEIPT[k]);
@@ -7374,6 +7377,8 @@ window.cbKeep = (function () {
     if (twas) twas.value = typeof data.fields.twin_was === 'string' && /^[1-9]\d{0,5}$/.test(data.fields.twin_was) ? data.fields.twin_was : '';
     var sa = slot.querySelector('.cb-sent-as');
     if (sa) sa.value = typeof data.fields.sent_as === 'string' ? data.fields.sent_as : '';
+    var uf = slot.querySelector('.cb-unfilled');
+    if (uf) uf.value = typeof data.fields.unfilled === 'string' ? data.fields.unfilled : '';
     Object.keys(RECEIPT).forEach(function (k) {
       var el = slot.querySelector(RECEIPT[k]);
       if (el) el.value = typeof data.fields[k] === 'string' ? data.fields[k] : '';
@@ -7403,6 +7408,7 @@ window.cbKeep = (function () {
     });
     if (window.cbSyncDestination) window.cbSyncDestination(slot);
     if (window.cbUpdateName) window.cbUpdateName(slot);
+    if (window.cbMarkRestored) window.cbMarkRestored(slot);          // ACL-3535
   }
 
   function forms() {
@@ -7426,7 +7432,7 @@ window.cbKeep = (function () {
   }
   /* Отпечаток того, что человек настроил на карточке. Имя и служебные номера не в счёт: имя собирается
      само и содержит дату. Пустое поле равно отсутствующему. */
-  var NOT_CONTENT = /^(name|copy_n|twin_n|twin_was|sent_as|sent_d|pub)$/;
+  var NOT_CONTENT = /^(name|copy_n|twin_n|twin_was|sent_as|sent_d|pub|unfilled)$/;
   function digest(ref) {
     var record = recordOf(ref);
     if (!record) return '';
@@ -11965,6 +11971,7 @@ window.cbTree = (function () {
     /* ACL-1443: сроки и расписание Lifetime (клиентская предпроверка). */
     var haveRules = window.cbPreflight.table().some(function (r) { return r.id === 'end_time_valid'; });
     var result = window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
+    if (window.cbUnfilled) result = result.concat(window.cbUnfilled.lines(slot));      // ACL-3535
     auditDisplay.set(slot, result);
     if (pass) pass.set(slot, result);
     return result;
@@ -22345,6 +22352,7 @@ function driveCatalog(data, tag) {
   // another freshly-built row — shared by the ad-level and campaign-level
   // duplicate buttons below.
   function _copyAdRowValues(srcRow, newRow) {
+    if (window.cbUnfilled) window.cbUnfilled.copyAd(srcRow, newRow);
     var srcType = srcRow.querySelector('input[name$="_creative_type"]');
     var newType = newRow.querySelector('input[name$="_creative_type"]');
     if (srcType && newType) newType.value = srcType.value;
@@ -22688,6 +22696,7 @@ function driveCatalog(data, tag) {
       _copyAdRowValues(srcRow, newAdRows.lastElementChild);
     });
     cbRenumberAds(newSlot);
+    if (window.cbUnfilled) window.cbUnfilled.copy(srcSlot, newSlot);
     cbUpdateAdCount(newSlot);
     cbUpdateAdLabels(newSlot);
 
@@ -22764,6 +22773,7 @@ function driveCatalog(data, tag) {
     });
     var sh = src.querySelector('.cb-targeting-hint'), dh = dst.querySelector('.cb-targeting-hint');
     if (sh && dh) dh.textContent = sh.textContent;
+    if (window.cbUnfilled) window.cbUnfilled.copySet(slot, k, nk);
     var copied = 0, madeRows = [];
     Array.prototype.slice.call(slot.querySelectorAll('.cb-ad-row')).forEach(function (row) {
       if (rowSet(row) !== k) return;
@@ -22811,6 +22821,7 @@ function driveCatalog(data, tag) {
       var names = secs[j].querySelectorAll('.cb-adset-name');
       names.forEach(function (el) { el.name = 'camp_' + idx + '_adset_' + (j - 1) + '_name'; });
     }
+    if (window.cbUnfilled) window.cbUnfilled.removeSet(slot, k);
     updateAdsetCount(slot);
     if (!slot.querySelectorAll('.cb-ad-row').length) addAdRow(slot, 0);
     cbRenumberAds(slot);
@@ -22823,6 +22834,7 @@ function driveCatalog(data, tag) {
 
   function cbRenumberAds(slot) {
     var cIdx = slot.dataset.idx;
+    if (window.cbUnfilled) window.cbUnfilled.renumberAds(slot);      // reads the old numbers, so before the names change
     var named = Array.from(slot.querySelectorAll('.cb-ad-row [name]'));
     named.forEach(function(el) { el.dataset.renumberName = el.name; el.removeAttribute('name'); });
     slot.querySelectorAll('.cb-ad-row').forEach(function(row, aIdx) {
@@ -23814,6 +23826,7 @@ function driveCatalog(data, tag) {
       /* ACL-3131: номер ⧉, который номер двойника заменил, - вернётся при снятии. */
       '<input type="hidden" data-keep="twin_was" class="cb-twin-was" value="">' +
       '<input type="hidden" data-keep="sent_as" class="cb-sent-as" value="">' +
+      '<input type="hidden" data-keep="unfilled" class="cb-unfilled" value="">' +
       '<input type="hidden" data-keep="sent_d" class="cb-sent-d" value="">' +
       '<input type="hidden" data-keep="pub" class="cb-pub" value="">' +
       /* ACL-2393: имя и таргетинг называют разные пресеты (только предупреждение). */

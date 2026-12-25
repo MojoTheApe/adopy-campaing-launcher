@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -24,7 +25,8 @@ def ad(name, image, total, text, headline, *, kind="image", in_library=True):
 
 def build(bid, name, groups, launches, people, total, ads, *, budget=50, restored=False, missing=(), summary="Broad · 35-65 · Spanish"):
     return {"id": bid, "name": name, "groups": groups, "launches": launches, "people": people,
-            "budget": {"amount": budget, "level": "campaign" if budget else None}, "partly_restored": restored,
+            "budget": {"amount": budget, "level": "campaign" if budget else None, "type": "daily" if budget else None,
+                       "currency": "USD" if budget else None}, "partly_restored": restored,
             "missing": list(missing), "totals": total, "adsets": [{"name": name, "summary": summary, "totals": total, "ads": ads}]}
 
 
@@ -94,7 +96,9 @@ def page_html(accounts=(ACCOUNT, OTHER)) -> str:
     from test_web_drill import _MOCK_REPORT, _render_html
 
     country = {**_MOCK_REPORT["countries"][0], "country": COUNTRY, "open_recs": {a: [] for a in accounts}, "close_recs": {}}
-    return _render_html({**_MOCK_REPORT, "countries": [country], "is_fallback_mode": False})
+    facts = json.dumps({a: {"currency": "USD"} for a in accounts})
+    return _render_html({**_MOCK_REPORT, "countries": [country], "is_fallback_mode": False}).replace(
+        "</body>", f"<script>window.CB_ACCOUNT_FACTS = {facts};</script></body>")
 
 
 def _svg(name: str) -> str:
@@ -108,6 +112,7 @@ class Double:
 
     def __init__(self, html: str):
         self.html, self.data, self.status, self.form_status, self.form = html, answer(), 200, 200, None
+        self.templates: list[dict] | None = []
         self.asked: list[str] = []
         self.writes: list[str] = []
 
@@ -133,6 +138,8 @@ class Double:
             if self.form_status != 200 or got is None:
                 return r.fulfill(status=404, json={"error": "This build is no longer in the list. Refresh the page."})
             return r.fulfill(json=got)
+        if url.path == "/api/form-templates":
+            return r.fulfill(status=500, json={}) if self.templates is None else r.fulfill(json={"templates": self.templates})
         if url.path == "/creative-file":
             return r.fulfill(content_type="image/svg+xml", body=_svg(query["path"][0]))
         files = [{"filename": n + ".png", "rel_path": n + ".png", "folder": "", "type": "Image", "size_bytes": 1} for n in COLORS]

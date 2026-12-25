@@ -1,6 +1,7 @@
 """ACL-3535: страница Best builds на данных контракта ACL-3534 (двойник в best_builds_double)."""
 from __future__ import annotations
 
+import json
 import sys
 from datetime import date
 from pathlib import Path
@@ -27,7 +28,7 @@ def ui(browser, html):  # noqa: F811
 
     def make(**kw):
         double = bb.Double(kw.pop("html", html))
-        for k in ("status", "data", "form_status", "form"):
+        for k in ("status", "data", "form_status", "form", "templates"):
             if k in kw:
                 setattr(double, k, kw.pop(k))
         page = bb.open_page(browser, double, **kw)
@@ -231,6 +232,200 @@ def test_a_build_of_another_account_brings_no_ids_and_keeps_its_button_and_gaps(
     p.reload()
     p.wait_for_function("document.querySelectorAll('.cb-slot').length === 1")
     assert dict(p.evaluate(SLOTS))[bb.ACCOUNT][0]["ad_1_cta"] == "SEE_DETAILS"
+
+
+MARKS = """(() => Array.from(document.querySelectorAll('.cb-slot')).map(s => Array.from(s.querySelectorAll('.cb-field-error'))
+  .map(e => (e.name || e.className).replace(/^camp_\\d+_/, '').replace(/ ?cb-field-error/, '')).sort()))()"""
+RULES = "(cta) => { window.ACL_FB_BACKEND = 'api'; window.CB_PREFLIGHT_RULES = {consts: {allowed_cta: cta}, rules: []}; }"
+LINES = "(i) => cbTree.auditLines(document.querySelectorAll('.cb-slot')[i]).filter(x => /language/i.test(x.label)).map(x => [x.label, x.status])"
+
+
+def _use(p, bid="b1", account=bb.ACCOUNT, link=None):
+    p.click(f'[data-bb-show="{bid}"]')
+    p.select_option('[data-bb-act="account"]', account)
+    if link:
+        p.locator(".bb-link").first.fill(link)
+    p.click(".bb-use")
+    p.wait_for_selector(".bb-note.bb-good, .bb-note.bb-bad")
+    return p.locator(".bb-panel [role=status]").inner_text()
+
+
+def _cards(p, account=bb.ACCOUNT):
+    return dict(p.evaluate(SLOTS))[account]
+
+
+def _gap_form(**fields):
+    got = bb.form("b1")
+    got["form"]["fields"].update({"adset_count": "2", "adset_1_language": "", "adset_1_targeting": "Broad", "ad_1_adset": "1", **fields})
+    got["form"]["shown"]["adset_1_targeting"] = "Broad"
+    got["missing"] = ["adset_1_language", "ad_1_creative_file"]
+    got["form"]["fields"]["ad_1_creative_file"] = ""
+    return got
+
+
+def _reopen(p, count=1):
+    """The draft is saved and the page starts again; the first campaign is opened."""
+    p.wait_for_timeout(500)
+    p.evaluate("cbKeep.save()")
+    p.reload()
+    p.wait_for_function(f"document.querySelectorAll('.cb-slot').length === {count}")
+    p.evaluate("cbDrawer.open(); cbTree.open(document.querySelector('.cb-slot').dataset.cbdId)")
+
+
+@pytest.mark.parametrize("build, account, kept", [("USD", "USD", True), ("EUR", "EUR", True), ("CLP", "USD", False), (None, "USD", False), ("USD", "", False)])
+def test_the_budget_is_kept_only_in_the_same_known_currency(ui, build, account, kept):
+    data = bb.answer()
+    data["assets"][0]["builds"][0]["budget"].update(amount=200000, currency=build)
+    got = bb.form("b1")
+    got["form"]["fields"].update(budget="200000", adset_1_budget="70000", adset_count="2")
+    p = ready(ui(data=data, form=got))
+    p.evaluate("([a, c]) => { window.CB_ACCOUNT_FACTS = {[a]: {currency: c}}; }", [bb.ACCOUNT, account])
+    shown = {"USD": "$200,000 / day", None: "· 200,000 / day"}.get(build, f"{build} 200,000 / day")
+    assert shown in p.locator('[data-bb-row="b1"]').first.inner_text()
+    note = _use(p)
+    assert _cards(p)[0]["budget"] == ("200000" if kept else "")
+    assert "70000" not in str(_cards(p)) or kept
+    assert ("fill in budget" in note) is not kept and p.evaluate(MARKS) == [[] if kept else ["budget"]]
+
+
+def test_gaps_stay_after_a_reload_and_in_a_copy_until_they_are_filled(ui):
+    p = ready(ui(form=_gap_form()))
+    assert "fill in language (ad set 2), creative file (ad 2)" in _use(p)
+    gaps = ["adset_1_language", "cb-sel-text cb-creative-search"]
+    assert p.evaluate(MARKS) == [gaps]
+    whole = p.evaluate("cbKeep.digest(cbKeep.reference(document.querySelector('.cb-slot')))")
+    _reopen(p)
+    assert p.evaluate(MARKS) == [gaps]
+    p.evaluate("cbDuplicateSlot(document.querySelector('.cb-slot'))")
+    p.wait_for_function("document.querySelectorAll('.cb-slot').length === 2")
+    p.evaluate("cbTree.open(document.querySelectorAll('.cb-slot')[1].dataset.cbdId)")
+    p.wait_for_function("document.querySelectorAll('.cb-slot')[1].querySelectorAll('.cb-field-error').length === 2")
+    assert p.evaluate(MARKS)[1] == gaps
+    # filling the copy leaves the original's gaps alone; an emptied field is a gap again while the person is in it
+    lang = "document.querySelectorAll('.cb-slot')[1].querySelector('[name$=\"_adset_1_language\"]')"
+    put = "([v, n]) => { const e = %s; e.value = v; e.dispatchEvent(new Event(n, {bubbles: true})); }" % lang
+    for text, marked in (("Span", False), ("", True), ("Spanish", False)):
+        p.evaluate(put, [text, "input"])
+        p.wait_for_function(f"{lang}.classList.contains('cb-field-error') === {str(marked).lower()}")
+    p.evaluate(put, ["Spanish", "change"])
+    p.wait_for_function("!cbKeep.readSlot(document.querySelectorAll('.cb-slot')[1]).fields.unfilled.includes('language')")
+    first, second = _cards(p)
+    assert "adset_1_language" in first["unfilled"] and list(json.loads(second["unfilled"])) == ["ad_1_creative_file"]
+    assert p.evaluate("cbKeep.digest(cbKeep.reference(document.querySelector('.cb-slot')))") == whole, "the note about gaps is not content"
+    _reopen(p, 2)
+    assert p.evaluate("cbUnfilled.lines(document.querySelectorAll('.cb-slot')[1]).length") == 0
+
+
+def test_a_card_without_gaps_keeps_the_same_draft_record(ui):
+    p = ready(ui())
+    _use(p)
+    p.evaluate("cbKeep.save()")
+    assert "unfilled" not in _cards(p)[0]
+    assert "unfilled" not in p.evaluate("Object.values(localStorage).join('')")
+
+
+def test_an_unknown_language_is_a_line_of_the_publish_check(ui):
+    p = ready(ui(form=_gap_form()))
+    _use(p)
+    p.evaluate(RULES, {})
+    assert p.evaluate(LINES, 0) == [["Language of ad set 2", "error"]]
+    assert p.evaluate("cbPreflight.blocks(cbTree.auditLines(document.querySelector('.cb-slot')))")
+    posted = p.evaluate("Array.from(new FormData(document.querySelector('.cb-slot').closest('form')).keys()).filter(k => /unfilled/.test(k))")
+    assert posted == [], "the note does not go to the server with the campaign"
+    p.evaluate("(() => { const e = document.querySelector('[name$=\"_adset_1_language\"]'); e.value = 'Spanish'; e.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    assert p.evaluate(LINES, 0) == []
+
+
+def test_gaps_follow_their_ad_and_their_ad_set(ui):
+    p = ready(ui(form=_gap_form()))
+    _use(p)
+    keys = "Object.keys(JSON.parse(document.querySelector('.cb-slot .cb-unfilled').value || '{}')).sort()"
+    p.evaluate("cbDuplicateAd(document.querySelectorAll('.cb-slot .cb-ad-row')[1].firstElementChild)")
+    assert p.evaluate(keys) == ["ad_1_creative_file", "ad_2_creative_file", "adset_1_language"]
+    p.evaluate("cbRemoveAd(document.querySelectorAll('.cb-slot .cb-ad-row')[0].firstElementChild)")
+    assert p.evaluate(keys) == ["ad_0_creative_file", "ad_1_creative_file", "adset_1_language"], "another ad was removed: the marks move with theirs"
+    p.wait_for_function("document.querySelectorAll('.cb-slot .cb-creative-search.cb-field-error').length === 2")
+    p.evaluate("cbRemoveAd(document.querySelectorAll('.cb-slot .cb-ad-row')[1].firstElementChild)")
+    assert p.evaluate(keys) == ["ad_0_creative_file", "adset_1_language"]
+    p.evaluate("cbCopyAdset(document.querySelector('.cb-slot'), 1)")
+    assert p.evaluate(keys) == ["ad_0_creative_file", "ad_1_creative_file", "adset_1_language", "adset_2_language"]
+    p.evaluate("cbRemoveAdset(document.querySelector('.cb-slot'), 1)")
+    assert p.evaluate(keys) == ["ad_0_creative_file", "adset_1_language"], "ad set 3 became ad set 2"
+    assert p.evaluate("cbUnfilled.lines(document.querySelector('.cb-slot')).map(x => x.label)") == ["Language of ad set 2"]
+
+
+@pytest.mark.parametrize("key, value", [("b1", None), ("b1", 11)])
+def test_a_list_that_arrives_while_a_link_is_typed_leaves_the_caret(ui, key, value):
+    p = ready(ui())
+    p.check(f'[data-bb-tick="{key}"]')
+    p.evaluate("""() => { const n = Date.now, f = window.fetch; Date.now = () => n() + 11 * 60000;
+      window.fetch = (u, o) => String(u).startsWith('/api/best-builds') ? new Promise(go => { window.__go = () => go(f(u, o)); }) : f(u, o); }""")
+    p.click(f'.sidebar-link[data-view="country-{bb.CID}-workbench"]')
+    p.click(f'.sidebar-link[data-view="country-{bb.CID}-builds"]')
+    p.click('[data-bb-link="PeF"]')
+    p.keyboard.type("https://ab.example")
+    if value is not None:
+        p.evaluate("v => document.activeElement.setSelectionRange(v - 1, v)", value)
+    asked = len(p.double.asked)
+    p.evaluate("window.__old = document.querySelector('.bb-table'); window.__go()")
+    p.wait_for_function("document.querySelector('.bb-table') !== window.__old")
+    p.keyboard.type("cd")
+    assert len(p.double.asked) == asked + 1
+    assert p.input_value('[data-bb-link="PeF"]') == ("https://ab.examplecd" if value is None else "https://abcdexample")
+
+
+def test_another_account_starts_without_the_link(ui):
+    p = ready(ui())
+    _two(p)                                                # typed before an account is chosen: kept for the first one
+    p.select_option('[data-bb-act="account"]', bb.ACCOUNT)
+    assert p.input_value('[data-bb-link="PeF"]') == PEMEX
+    p.select_option('[data-bb-act="account"]', bb.OTHER)
+    assert p.input_value('[data-bb-link="PeF"]') == p.input_value('[data-bb-link="ArF"]') == ""
+    p.click(".bb-use")
+    p.wait_for_selector(".bb-note.bb-good")
+    assert [c.get("tracking_link") for c in _cards(p, bb.OTHER)] == [None, None]
+
+
+def _template_form(source="template"):
+    got = bb.form("b1")
+    got["form"]["fields"].update({"destination": "instant_form", "ad_0_form_source": "template", "ad_0_form_template": "mine",
+                                  "ad_1_form_source": source, "ad_1_form_template": "theirs"})
+    return got
+
+
+@pytest.mark.parametrize("source, named", [("template", True), ("existing", False)])
+def test_a_form_template_of_another_library_is_asked_for(ui, source, named):
+    p = ready(ui(form=_template_form(source), templates=[{"id": "mine", "name": "Mine"}]))
+    note = _use(p)
+    [card] = _cards(p)
+    assert (card["ad_0_form_template"], card["ad_1_form_template"]) == ("mine", "")
+    assert ("form template (ad 2)" in note) is named and "(ad 1)" not in note
+    marked = p.locator(".cb-slot .cb-form-template-select").evaluate_all("els => els.map(e => e.classList.contains('cb-field-error'))")
+    assert marked == [False, named]
+
+
+def test_an_unreadable_template_library_adds_nothing(ui):
+    p = ready(ui(form=_template_form(), templates=None))
+    assert "Your form templates could not be read. Try again." in _use(p) and _cards(p) == []
+
+
+@pytest.mark.parametrize("broken", ["writeSlot", "cbAddSlot"])
+def test_a_card_that_fails_is_named_and_a_retry_adds_only_it(ui, broken):
+    p = ready(ui())
+    _two(p)
+    p.select_option('[data-bb-act="account"]', bb.ACCOUNT)
+    p.evaluate("""(what) => { const host = what === 'writeSlot' ? cbKeep : window, real = host[what]; let n = 0;
+      host[what] = function () { n += 1; if (what === 'cbAddSlot') real.apply(this, arguments);
+        if (n === 2) { host[what] = real; throw new Error('boom'); } if (what !== 'cbAddSlot') return real.apply(this, arguments); }; }""", broken)
+    p.click(".bb-use")
+    p.wait_for_selector(".bb-note.bb-bad")
+    note = p.locator(".bb-panel [role=status]").inner_text()
+    assert f"Not added: MX_ArF_All_Image_Investors_40_{TODAY}. Try again." in note and "Added 1 campaign to" in note
+    assert [c["ad_0_creative_file"] for c in _cards(p)] == ["calc_01.png"], "no half-filled card stays"
+    assert p.evaluate("Array.from(document.querySelectorAll('[data-bb-tick]:checked')).map(e => e.dataset.bbTick)") == ["b4"]
+    p.click(".bb-use")
+    p.wait_for_function("!document.querySelector('.bb-note.bb-bad') && document.querySelector('.bb-note.bb-good')")
+    assert [c["ad_0_creative_file"] for c in _cards(p)] == ["calc_01.png", "inv.png"]
 
 
 def test_statistics_still_loading_keeps_the_choice_and_the_same_button_repeats(ui):
