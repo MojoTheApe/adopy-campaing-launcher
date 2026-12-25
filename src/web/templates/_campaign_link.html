@@ -1,0 +1,46 @@
+<script>
+/* ACL-3535: a campaign may hold its own tracking link (`camp_N_tracking_link`). Without one it uses the account's
+   link, and the card has no such field at all: old drafts and the submitted form stay byte for byte the same. */
+window.cbCampLink = (function () {
+  'use strict';
+  var marked = null;
+  function input(slot) { return slot ? slot.querySelector('.cb-camp-link') : null; }
+  function own(slot) { var el = input(slot); return el ? el.value.trim() : ''; }
+  function accountInput(slot) {
+    var form = slot && slot.closest ? slot.closest('form') : null;
+    return form ? form.querySelector('input[name="tracking_link"]') : null;
+  }
+  /* The link this campaign is published with. */
+  function value(slot) { var el = accountInput(slot); return own(slot) || (el ? el.value.trim() : ''); }
+  /* The field a message about the link belongs to. */
+  function field(slot) { return own(slot) ? input(slot) : accountInput(slot); }
+  function set(slot, url) {
+    var el = input(slot);
+    if (!url) {
+      if (el) { var row = el.closest('.cb-camp-link-row'); if (row) { row.previousElementSibling.remove(); row.remove(); } else el.remove(); }
+      return;
+    }
+    if (!el) {
+      var name = slot.querySelector('.cb-lvl-campaign .cb-name-hidden');
+      if (!name) return;
+      name.insertAdjacentHTML('beforebegin', '<span class="cb-label">Link for this campaign</span>'
+        + '<div class="cb-camp-link-row"><input type="url" name="camp_' + slot.dataset.idx + '_tracking_link" class="cb-input cb-camp-link"'
+        + ' aria-label="Link for this campaign"><div class="cb-camp-link-note">Empty: the account’s tracking link is used.</div></div>');
+      el = input(slot);
+    }
+    el.value = url;
+  }
+  /* The link field the person chose last; a created link goes there. */
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (!t || !t.matches) return;
+    if (t.matches('.cb-camp-link, .bb-link')) marked = t;
+    else if (t.matches('input[name="tracking_link"]')) marked = null;
+  });
+  function markedIn(form) {
+    return marked && marked.isConnected && form && (form.contains(marked) || marked._bbForm === form)
+      && marked.getClientRects().length ? marked : null;
+  }
+  return { input: input, own: own, value: value, field: field, set: set, markedIn: markedIn };
+}());
+</script>

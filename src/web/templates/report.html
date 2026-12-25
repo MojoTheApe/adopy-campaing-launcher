@@ -3659,6 +3659,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-host .cb-acc-header, .cbd-host .cb-slot-header, .cbd-host .cb-slot-name { display: none; }
     .cbd-host .cb-slot { border: none; padding: var(--space-sm); margin: 0; }
     .cbd-host .warm-auto-line { padding: 0 var(--space-sm); }
+    .cb-camp-link { width: 100%; box-sizing: border-box; }
+    .cb-camp-link-note { font-size: var(--adopy-text-xs); color: var(--muted); }
     .cbd-host .cb-page-choice select { text-overflow: ellipsis; padding-right: 1.5rem; }
     .cbd-host .cb-slot-grid { grid-template-columns: 1fr; column-gap: 0; }
     .cbd-host .cb-preview-col, .cbd-host .cb-preview-btn,
@@ -4367,6 +4369,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       работает и без сети, и до первой отрисовки); значения — только в
       adopy-tokens.css рядом с шаблонами. -#}
   <style id="adopy-tokens">{% autoescape false %}{% include "adopy-tokens.css" %}{% endautoescape %}</style>
+  <link rel="stylesheet" href="/static/best_builds.css">
   <style id="cw-styles">
     /* ── ACL-1799: Country Workbench ─────────────────────────────────────
        ОДИН блок стилей этого вида. Каждый селектор начинается с `.cw-`, чтобы
@@ -4440,6 +4443,14 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cw-use:hover { background: var(--bg-hover); }
     .cw-toggle { border: 0; background: transparent; color: var(--accent-strong); cursor: pointer; font: inherit; padding: 0; text-align: left; }
     .cw-empty { padding: 1.6rem 1rem; text-align: center; color: var(--muted); font-size: 0.8rem; }
+    .cw-part { padding: 0.8rem 1rem 1rem; overflow-x: auto; }
+    .cw-part[hidden], .cw-part [hidden] { display: none; }
+    .cw-part-title { margin: 0 0 0.6rem; font-size: 0.9rem; font-weight: 600; }
+    .cw-whole { margin-left: 0.5rem; font-size: 0.75rem; font-weight: 400; color: var(--muted); }
+    .cw-group-title { margin: 1rem 0 0.4rem; font-size: 0.8rem; font-weight: 600; }
+    .cw-full { border-top: 1px solid var(--border); padding-bottom: 0.8rem; }
+    .cw-full > summary { cursor: pointer; font-size: 0.8rem; color: var(--accent-strong); min-height: 28px; }
+    .cw-full[open] > summary { margin-bottom: 0.5rem; }
     .cw-link { border: 0; background: transparent; color: var(--accent-strong); font: inherit; padding: 0; cursor: pointer; text-decoration: underline; }
     /* Сравнение периодов: строка «Others’ spend $6,742 · was $5,573 · +21%» целиком помещается только в широкую плитку. */
     @container cw (min-width: 641px) and (max-width: 1250px) {
@@ -4499,32 +4510,18 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .sidebar-country[hidden] { display: none; }
     .sidebar-country-btn { font-weight: var(--adopy-weight-regular); font-size: var(--adopy-text-body); padding-right: 4.5rem; }
     .sidebar-country-btn.live { font-weight: var(--adopy-weight-regular); }
-    .sidebar-country.expanded { background: var(--adopy-selected-bg); }
-    .sidebar-country.expanded .sidebar-country-btn { color: var(--adopy-link); font-weight: var(--adopy-weight-semibold); }
+    /* ACL-3535: открытая страна в рамке, линия слева от её пунктов. */
+    .sidebar-country.expanded { background: var(--adopy-surface-raised); border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md);
+      margin: var(--adopy-space-1) 0; }
+    .sidebar-country.expanded .sidebar-country-btn { color: var(--adopy-text); font-weight: var(--adopy-weight-semibold); }
+    .sidebar-country.expanded .sidebar-country-btn::after { content: "\25BE"; margin-left: var(--adopy-space-2); font-size: var(--adopy-text-sm); }
+    .sidebar-country.expanded .sidebar-country-btn.live::before { display: none; }
+    .sidebar-country.expanded .sidebar-sections { margin: 0 var(--adopy-space-2) var(--adopy-space-2) var(--adopy-space-5); padding: 0 0 0 var(--adopy-space-2);
+      border-left: 2px solid var(--adopy-primary); }
+    .sidebar-sections .sidebar-link { padding-left: var(--adopy-space-3); font-size: var(--adopy-text-body); }
+    .sidebar-sections .sidebar-link.active { background: var(--adopy-selected-bg); color: var(--adopy-link); box-shadow: none; }
     .sb-ftd { font-size: var(--adopy-text-sm); color: var(--adopy-text-muted); font-variant-numeric: tabular-nums lining-nums; white-space: nowrap; }
     .sb-ftd-country { position: absolute; right: var(--adopy-space-3); top: 0; height: 40px; display: flex; align-items: center; pointer-events: none; }
-    .sidebar-country.expanded .sb-ftd-country { color: var(--adopy-link); }
-    .sb-assets { padding: 0 var(--adopy-space-1) var(--adopy-space-1); }
-    .sb-asset { display: flex; align-items: center; justify-content: space-between; gap: var(--adopy-space-2); width: 100%;
-      text-align: left; background: none; border: 0; border-radius: var(--adopy-radius-sm); cursor: pointer; color: var(--adopy-text);
-      font: inherit; font-size: var(--adopy-text-table);
-      padding: var(--adopy-space-2) var(--adopy-space-3) var(--adopy-space-2) var(--adopy-space-5); min-height: 36px; }
-    .sb-asset:hover { background: var(--adopy-surface-hover); }
-    .sb-asset:focus-visible, .sb-more summary:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: 1px; }
-    .sb-asset-name { overflow-wrap: anywhere; }
-    .sb-asset.sb-asset-compare { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-    .sb-asset-compare > .cmp { grid-column: 1 / -1; margin: 0; text-align: right; white-space: normal; }
-    .sb-asset.active { color: var(--adopy-link); font-weight: var(--adopy-weight-semibold); background: var(--adopy-surface);
-      box-shadow: inset 2px 0 0 var(--adopy-primary); }
-    .sb-asset.active .sb-ftd { color: var(--adopy-link); }
-    .sb-more > summary { cursor: pointer; list-style: none; font-size: var(--adopy-text-sm); color: var(--adopy-text-muted);
-      padding: var(--adopy-space-2) var(--adopy-space-3) var(--adopy-space-2) var(--adopy-space-5); border-radius: var(--adopy-radius-sm); }
-    .sb-more > summary::-webkit-details-marker { display: none; }
-    .sb-more > summary::before { content: "\25B8"; display: inline-block; margin-right: var(--adopy-space-2);
-      font-size: var(--adopy-text-xs); transition: transform 120ms var(--ease-out); }
-    .sb-more[open] > summary::before { transform: rotate(90deg); }
-    .sb-assets-brands { margin-top: var(--adopy-space-2); padding-top: var(--adopy-space-2); border-top: 1px solid var(--adopy-border); }
-    .sb-more > summary:hover { color: var(--adopy-text); background: var(--adopy-surface-hover); }
     .sb-empty { margin: var(--adopy-space-3) var(--adopy-space-3) 0; font-size: var(--adopy-text-sm);
       color: var(--adopy-text-muted); line-height: var(--adopy-leading-ui); }
     .sb-empty[hidden] { display: none; }
@@ -5153,16 +5150,6 @@ function dashRefreshUpdateCheck() {
   {% for s in scs %}
   {% set c = s.c %}
   {% set cid = c.country | anchor_slug %}
-  {#- Тот же счёт, что и у панелей ниже. Их два, и разойдясь, они дали бы в
-      списке одни номера, а в заголовках другие. -#}
-  {% set sec = namespace(n=0) %}
-  {% if c.asset_summary %}{% set sec.n = sec.n + 1 %}{% set n_assets = sec.n %}{% endif %}
-  {% if c.variants %}{% set sec.n = sec.n + 1 %}{% set n_landings = sec.n %}{% endif %}
-  {% if c.trend.has_date %}{% set sec.n = sec.n + 1 %}{% set n_trend = sec.n %}{% endif %}
-  {% set sec.n = sec.n + 1 %}{% set n_combos = sec.n %}
-  {% if c.targeting %}{% set sec.n = sec.n + 1 %}{% set n_targeting = sec.n %}{% endif %}
-  {% set sec.n = sec.n + 1 %}{% set n_creatives = sec.n %}
-  {% set sec.n = sec.n + 1 %}{% set n_optimization = sec.n %}
   <div class="sidebar-country" data-country="{{ cid }}" data-name="{{ c.country | lower }}">
     {#- Имя страны читает билдер из textContent кнопки — счётчик поэтому лежит
         рядом, а не внутри, и не ловит клики (pointer-events: none). -#}
@@ -5170,40 +5157,11 @@ function dashRefreshUpdateCheck() {
             {% if s.active %}title="{% if s.spend %}spending{% else %}opened in the account map, nothing spent yet{% endif %}"{% endif %}>{% set fc = c.country | flag_code %}{% if fc %}<img class="cflag" src="/static/flags/{{ fc }}.svg" alt="">{% endif %}{{ c.country }}</button>
     {%- if s.ftds %}<span class="sb-ftd sb-ftd-country" title="FTDs: yours / everyone's in the selected period">{{ s.ftds.you }} / {{ s.ftds.all }}</span>{% endif %}
     {% if compare and s.ftds %}<div style="margin:0 var(--space-sm) var(--space-sm);text-align:right">{{ mx.ftd_pair(compare.asset_counts(c.country, {'name':'', 'you_ftds':s.ftds.you, 'ftds':s.ftds.all})) }}</div>{% endif %}
+    {#- ACL-3535: три пункта. Ассет выбирают внутри страниц; прежние разделы страны - вкладки Workbench. -#}
     <div class="sidebar-sections">
-      {#- 22.10 (владелец): сверху «All assets», под ним виды страны (Workbench, Manage, 1 Assets…),
-          ниже — ассеты по брендам. Виды интереснее списка брендов, поэтому они выше и не свёрнуты. -#}
-      {% set wb_assets = (c.workbench.assets if c.workbench and c.workbench.assets else []) %}
-      {% if wb_assets %}
-      <div class="sb-assets" role="group" aria-label="All assets in {{ c.country }}">
-        {% for a in wb_assets[:1] %}
-        <button type="button" class="sb-asset{% if compare %} sb-asset-compare{% endif %}" data-country="{{ cid }}" data-asset="{{ a.name }}" title="FTDs: yours / everyone's">
-          <span class="sb-asset-name">{{ a.label }}{% if compare %}{{ mx.flag(compare.asset_counts(c.country, a).state) }}{% endif %}</span><span class="sb-ftd">{{ a.you_ftds }} / {{ a.ftds }}</span>{% if compare %}{{ mx.ftd_pair(compare.asset_counts(c.country, a)) }}{% endif %}</button>
-        {% endfor %}
-      </div>
-      {% endif %}
-      <div class="sb-views">
-      {#- Одна дверь вместо четырёх. My Goals, CM, Accounts и Campaign Builder
-          отвечали на один вопрос — как идёт страна и что с этим делать, — и
-          стоили четырёх кликов по экранам, которые никогда не видны рядом. -#}
-      {% if c.workbench %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-workbench">Workbench</button>{% endif %}
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-manage">Manage</button>
-      {% if c.asset_summary %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-assets">{{ n_assets }} Assets</button>{% endif %}
-      {% if c.variants %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-landings">{{ n_landings }} Landings</button>{% endif %}
-      {% if c.trend.has_date %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-trend">{{ n_trend }} Trend</button>{% endif %}
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-combos">{{ n_combos }} Combos</button>
-      {% if c.targeting %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-targeting">{{ n_targeting }} Targeting</button>{% endif %}
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-creatives">{{ n_creatives }} Creatives</button>
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-optimization">{{ n_optimization }} Optimization</button>
-      </div>
-      {% if wb_assets | length > 1 %}
-      <div class="sb-assets sb-assets-brands" role="group" aria-label="Assets in {{ c.country }}">
-        {% for a in wb_assets[1:] %}
-        <button type="button" class="sb-asset{% if compare %} sb-asset-compare{% endif %}" data-country="{{ cid }}" data-asset="{{ a.name }}" title="FTDs: yours / everyone's">
-          <span class="sb-asset-name">{{ a.label }}{% if compare %}{{ mx.flag(compare.asset_counts(c.country, a).state) }}{% endif %}</span><span class="sb-ftd">{{ a.you_ftds }} / {{ a.ftds }}</span>{% if compare %}{{ mx.ftd_pair(compare.asset_counts(c.country, a)) }}{% endif %}</button>
-        {% endfor %}
-      </div>
-      {% endif %}
+      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-workbench">Workbench</button>
+      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-builds">Best builds</button>
+      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-manage">Accounts</button>
     </div>
   </div>
   {% endfor %}
@@ -5574,19 +5532,6 @@ function dashRefreshUpdateCheck() {
 
 {% for c in report.countries %}
 {% set cid = c.country | anchor_slug %}
-{#- Номера тратятся только на то, что осталось в левой панели. Слитые в
-    Manage разделы номера не занимают: иначе список читался бы «2, 3, 4, 5, 6,
-    7, 9» — дыра, за которой человек будет искать пропавший пункт. -#}
-{% set sec = namespace(n=0) %}
-{% set n_cm = 0 %}{% set n_accounts = 0 %}{% set n_builder = 0 %}
-{% if c.asset_summary %}{% set sec.n = sec.n + 1 %}{% set n_assets = sec.n %}{% endif %}
-{% if c.variants %}{% set sec.n = sec.n + 1 %}{% set n_landings = sec.n %}{% endif %}
-{% if c.trend.has_date %}{% set sec.n = sec.n + 1 %}{% set n_trend = sec.n %}{% endif %}
-{% set sec.n = sec.n + 1 %}{% set n_combos = sec.n %}
-{% if c.targeting %}{% set sec.n = sec.n + 1 %}{% set n_targeting = sec.n %}{% endif %}
-{% set sec.n = sec.n + 1 %}{% set n_creatives = sec.n %}
-{% set sec.n = sec.n + 1 %}{% set n_optimization = sec.n %}
-
 {# ── My Goals view ── #}
 {#- Считается до Manage, а не после: билдер переехал вверх, а этот расчёт
     остался внизу — и `has_open` было ложным, отчего билдер молча рисовал
@@ -5600,11 +5545,10 @@ function dashRefreshUpdateCheck() {
     Период отвечает на вопрос «как шли дела», билдер — на «что запускаем». -#}
 {% set has_open = (c.open_recs | length > 0) if c.open_recs else false %}
 {# ── ACL-1799: Country Workbench (Country > Asset > Campaigns / Winning setups / Landings / Targets / Creatives / Buyers) ──
-   Данные страны лежат в JSON ниже, рисует их JS (`window.cwWorkbench`). Прежние разделы страны (Manage, Assets, Landings,
-   Trend, Combos, Targeting, Creatives, Optimization) остаются на своих адресах, на них ведёт боковое меню. #}
-{% if c.workbench %}
+   Данные страны лежат в JSON ниже, рисует их JS (`window.cwWorkbench`). Прежние разделы страны
+   (Assets, Landings, Trend, Combos, Targeting, Creatives, Optimization) - внутри вкладок, их адреса открывают вкладку. #}
 <div id="view-country-{{ cid }}-workbench" class="view-panel cw-panel" data-country="{{ cid }}" data-cw-country="{{ c.country }}" data-cw-from="{{ (period or {}).date_from }}" data-cw-to="{{ (period or {}).date_to }}">
-  <script type="application/json" id="cw-data-{{ cid }}">{{ (compare.workbench(c.country, c.workbench) if compare else c.workbench) | tojson }}</script>
+  <script type="application/json" id="cw-data-{{ cid }}">{{ ((compare.workbench(c.country, c.workbench) if compare else c.workbench) if c.workbench else {}) | tojson }}</script>
   <script type="application/json" id="cw-goal-{{ cid }}">{{ ((cw_goals or {}).get(c.country | lower)) | tojson }}</script>
   <header class="cw-head">
     <h2 class="cw-title" data-cw="title">{{ c.country }}</h2>
@@ -5614,9 +5558,239 @@ function dashRefreshUpdateCheck() {
   <section class="cw-box">
     <div class="cw-tabs" role="tablist" aria-label="Breakdown" data-cw="tabs"></div>
     <div data-cw="view"></div>
-  </section>
+{#- ACL-3535: прежние разделы страны. assets, trend и optimization - целые вкладки; остальные четыре - полная таблица
+    страны одной свёрнутой строкой под такой же вкладкой: там все строки, а не первые 15 выбранного ассета. -#}
+{# ── Asset summary ── #}
+{% if c.asset_summary %}
+<div id="view-country-{{ cid }}-assets" class="cw-part" data-cw-part="assets" hidden>
+<h3 class="cw-part-title">Assets
+  <a href="/export/assets" style="margin-left:0.75rem;font-size:var(--adopy-text-sm);color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0.15rem 0.5rem;text-decoration:none;" title="Download Excel">⬇ xlsx</a>
+</h3>
+{% if c.asset_variants %}
+{# tojson is already HTML-safe (escapes < > & to \uXXXX); `safe` stops the
+   autoescaper from entity-encoding the quotes, which broke JSON.parse. #}
+<script type="application/json" id="asset-variants-{{ cid }}">{{ (compare.asset_variants(c.country, c.asset_variants) if compare else c.asset_variants) | tojson }}</script>
+{% endif %}
+<table>
+  <thead><tr>
+    <th>Ad Asset</th>
+    {{ mx.headers() }}
+    <th class="num">Player Value</th>
+  </tr></thead>
+  <tbody id="asset-tbody-{{ cid }}">
+  {% for row in c.asset_summary %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'asset_summary', row) if compare else false %}
+    <tr class="asset-row" onclick="assetVariantToggle(this, '{{ cid }}')" data-offer="{{ row.offer | e }}"
+        title="Show the breakdown by landing page">
+      <td>{{ row.offer }} <span class="asset-caret">▸</span>{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
 </div>
 {% endif %}
+
+{# ── Landings (Variant) ── #}
+{% if c.variants %}
+<details id="view-country-{{ cid }}-landings" class="cw-part cw-full" data-cw-part="landings" hidden>
+<summary>All landings in {{ c.country }}, with Net ({{ c.variants | length }})</summary>
+<table>
+  <thead><tr>
+    <th>Landing</th>
+    {{ mx.headers() }}
+    <th class="num">Net</th>
+  </tr></thead>
+  <tbody>
+  {% for row in c.variants %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'variants', row) if compare else false %}
+    <tr{% if row.is_untagged %} class="lp-untagged" title="Landings are recorded since 30 July. Earlier results are in this row."{% endif %}>
+      <td>{% if row.is_untagged %}<span style="color:var(--muted);font-style:italic">— (no landing)</span>{% else %}{{ row.variant }}{% if c.open_recs %} <button type="button" class="cb-field-save-btn" style="margin-left:0.4rem"
+          onclick="cbUseLandingFromStats({{ cid | tojson | forceescape }}, {{ row.variant | tojson | forceescape }})">Use landing</button>{% endif %}{% endif %}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, 'good' if row.deposits > 0 else ('bad' if row.spend > 0 else ''), prev=breakdown_prev) }}
+      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</details>
+{% endif %}
+
+{# ── Trend ── #}
+{% if c.trend.has_date %}
+<div id="view-country-{{ cid }}-trend" class="cw-part" data-cw-part="trend" hidden>
+<h3 class="cw-part-title">Trend</h3>
+<p class="hint" style="margin:0.2rem 0 0">Bold: {{ c.trend.period_label }}. Grey: the whole period.</p>
+{% for label, key in [('Trending up', 'trending_up'), ('Stable', 'stable'), ('Trending down', 'trending_down')] %}
+  {% set rows = c.trend[key] %}
+  {% if rows %}
+    <div data-cw-group>
+    <h4 class="cw-group-title">{{ label }} (<span data-cw-count>{{ rows|length }}</span>)</h4>
+    <table>
+      <thead><tr>
+        <th>Offer</th>
+        <th>Device</th>
+        <th>Interest</th>
+        <th>Creative</th>
+        {{ mx.headers() }}
+      </tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr data-offer="{{ row.offer | e }}">
+          <td>{{ row.offer or '—' }}</td>
+          <td>{{ row.device or '—' }}</td>
+          <td>{{ row.interest or '—' }}</td>
+          <td class="tr-creative" title="{{ row.creative or '' }}">{{ row.creative or '—' }}</td>
+          {{ mx.pair_cells(metric_values(row.spend_recent, row.leads_recent, row.deposits_recent), metric_values(row.spend_total, row.leads_total, row.deposits_total), recent_compare=(metric_compare({'spend': row.spend_recent, 'leads': row.leads_recent, 'deposits': row.deposits_recent}, compare.trend_metrics(c.country, row, '_recent')) if compare else none), period_compare=(metric_compare({'spend': row.spend_total, 'leads': row.leads_total, 'deposits': row.deposits_total}, compare.trend_metrics(c.country, row, '_total')) if compare else none)) }}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% endif %}
+{% endfor %}
+<p class="cw-empty" data-cw-none hidden>No trend for this asset.</p>
+</div>
+{% endif %}
+
+{# ── Top combos ── #}
+<details id="view-country-{{ cid }}-combos" class="cw-part cw-full" data-cw-part="setups" hidden>
+<summary>Top combos in {{ c.country }}, Strong and Interesting ({{ (c.top_combos or []) | length }})</summary>
+<table>
+  <thead><tr>
+    <th>Combo</th>
+    {{ mx.headers() }}
+  </tr></thead>
+  <tbody>
+  {% for row in c.top_combos %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'top_combos', row) if compare else false %}
+    <tr>
+      {#- ACL-1652 (вариант A): одна ячейка на всю комбинацию, чтобы шесть метрик
+          встали в стандартные колонки. Cat — значок рядом с именем. -#}
+      <td class="combo-id" title="{{ row.category }}">
+        <div class="l1">{{ row.offer or '—' }} · {{ row.device or '—' }} · {{ row.age or '—' }}
+          <span class="combo-chip {{ 'cat-strong' if row.category == 'Strong' else 'cat-interesting' }}">{{ row.category }}</span></div>
+        <div class="l2">{{ row.interest or '—' }} · {{ row.creative or '—' }}</div>
+      {% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</details>
+
+{# ── Targeting ── #}
+{% if c.targeting %}
+<details id="view-country-{{ cid }}-targeting" class="cw-part cw-full" data-cw-part="targets" hidden>
+<summary>All targets in {{ c.country }} ({{ c.targeting | length }})</summary>
+<table class="table-targeting">
+  <thead><tr>
+    <th>Target</th>
+    {{ mx.headers() }}
+  </tr></thead>
+  <tbody>
+  {% for row in c.targeting %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'targeting', row) if compare else false %}
+    <tr>
+      <td class="interest-cell" title="{{ row.interest }}">{{ row.interest }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</details>
+{% endif %}
+
+{# ── Creatives ── #}
+<details id="view-country-{{ cid }}-creatives" class="cw-part cw-full" data-cw-part="creatives" hidden>
+<summary>All creatives in {{ c.country }}, with texts ({{ (c.creatives or []) | length }})</summary>
+{% if c.creatives %}
+<table>
+  <thead><tr>
+    <th>Creative</th>
+    <th>Text</th>
+    {{ mx.headers() }}
+  </tr></thead>
+  <tbody>
+  {% for row in c.creatives %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'creatives', row) if compare else false %}
+    {# ACL-1593: группа раскрывается в строки вариантов (сумма = строка группы). #}
+    <tr title="{{ row.ad_title }}"{% if row.has_variants %} class="creative-group" style="cursor:pointer" onclick="var n=this.nextElementSibling;while(n&&n.classList.contains('creative-variant')){n.hidden=!n.hidden;n=n.nextElementSibling;}"{% endif %}>
+      <td>{% if row.has_variants %}&#9656; {% endif %}{{ row.creative_id or row.ad_title }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      <td>{{ row.text_name or '—' }}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+    </tr>
+    {% if row.has_variants %}
+    {% for v in row.variants %}
+    {% set variant_prev = compare.creative_variant(c.country, row, v) if compare else false %}
+    <tr class="creative-variant" hidden>
+      <td style="padding-left:1.5em">{{ v.label }}{% if compare %}{{ mx.flag(compare_state(v, variant_prev)) }}{% endif %}</td>
+      <td>{{ row.text_name or '—' }}</td>
+      {{ mx.cells(v.spend, v.leads, v.deposits, prev=variant_prev) }}
+    </tr>
+    {% endfor %}
+    {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p><em>No creative data.</em></p>
+{% endif %}
+</details>
+
+
+{% set close_accounts = compare.close_accounts(c.country, c.close_recs or {}) if compare else (c.close_recs or {}).keys() | sort %}
+{% set has_close = close_accounts | length > 0 if compare else (c.close_recs.values() | map('length') | sum > 0 if c.close_recs else false) %}
+<div id="view-country-{{ cid }}-optimization" class="cw-part" data-cw-part="optimization" hidden>
+<h3 class="cw-part-title">Optimization <span class="cw-whole">Whole country, all assets</span></h3>
+{% if has_close %}
+{% for label in close_accounts %}
+  {% set recs = (c.close_recs or {}).get(label, []) %}
+  {% if recs or (compare and compare.adset_gone(c.country, label, [])) %}
+    <p><strong>{{ label }}</strong></p>
+    <table>
+      <thead><tr>
+        <th>Ad set name</th>
+        {{ mx.headers() }}
+        <th>Reason</th>
+      </tr></thead>
+      <tbody>
+      {% for r in recs | sort(attribute='spend', reverse=True) %}
+        <tr class="drillable"
+            data-drill="optimization"
+            {% if r.aggregate_key is defined %}
+            hx-get="/details?{{ r.aggregate_key | agg_qs }}"
+            hx-target="closest tr"
+            hx-swap="afterend"
+            hx-trigger="click"
+            {% endif %}>
+          {%- set apv = compare.adset(c.country, label, r.adset_name) if compare else false %}
+          <td class="adset">{{ r.adset_name[:60] }}{% if compare %}{{ mx.flag(compare_state(r, apv), 'the close recommendations of the earlier period') }}{% endif %}</td>
+          {{ mx.cells(r.spend, r.leads, r.deposits, 'bad' if (r.deposits == 0 and r.spend > 0) else ('good' if r.deposits > 0 else ''), prev=apv) }}
+          <td class="{% if r.reason %}bad{% endif %}">{{ r.reason or '' }}</td>
+        </tr>
+      {% endfor %}
+      {#- ACL-110: ad sets, которые просили закрыть в прошлом периоде и которых нет в этом. -#}
+      {% if compare %}{% for g in compare.adset_gone(c.country, label, recs | map(attribute='adset_name')) %}
+        <tr class="cmp-gone-row">
+          <td class="adset">{{ g.adset_name[:60] }}{{ mx.flag('gone', 'the close recommendations of the earlier period') }}</td>
+          {{ mx.cells(0, 0, 0, prev=g, gone=true) }}
+          <td></td>
+        </tr>
+      {% endfor %}{% endif %}
+      </tbody>
+    </table>
+  {% endif %}
+{% endfor %}
+{% else %}
+<p class="empty-hint">No ad sets to optimize in this country — none of the accounts has enough data to fall under the closing rules. If that looks wrong, check the accounts are on the GSheet tab and press <strong>Refresh</strong>.</p>
+{% endif %}
+</div>
+  </section>
+</div>
+
+{% include "_best_builds.html" %}
 
 <div id="view-country-{{ cid }}-manage" class="view-panel" data-country="{{ cid }}">
 {#- Manage: одна страница вместо четырёх. Читается сверху вниз так, как
@@ -6144,233 +6318,6 @@ function dashRefreshUpdateCheck() {
 
 
 {# ── CM comparison ─────────────────────────────── #}
-
-
-{# ── Section {{ n_assets }}: Asset summary ─────────────────────────── #}
-{% if c.asset_summary %}
-<div id="view-country-{{ cid }}-assets" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_assets }} Assets
-  <a href="/export/assets" style="margin-left:0.75rem;font-size:var(--adopy-text-sm);color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0.15rem 0.5rem;text-decoration:none;" title="Download Excel">⬇ xlsx</a>
-</h2>
-{% if c.asset_variants %}
-{# tojson is already HTML-safe (escapes < > & to \uXXXX); `safe` stops the
-   autoescaper from entity-encoding the quotes, which broke JSON.parse. #}
-<script type="application/json" id="asset-variants-{{ cid }}">{{ (compare.asset_variants(c.country, c.asset_variants) if compare else c.asset_variants) | tojson }}</script>
-{% endif %}
-<table>
-  <thead><tr>
-    <th>Ad Asset</th>
-    {{ mx.headers() }}
-    <th class="num">Player Value</th>
-  </tr></thead>
-  <tbody id="asset-tbody-{{ cid }}">
-  {% for row in c.asset_summary %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'asset_summary', row) if compare else false %}
-    <tr class="asset-row" onclick="assetVariantToggle(this, '{{ cid }}')" data-offer="{{ row.offer | e }}"
-        title="Show the breakdown by landing page">
-      <td>{{ row.offer }} <span class="asset-caret">▸</span>{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% endif %}
-
-{# ── Section {{ n_landings }}: Landings (Variant) ───────────────────── #}
-{% if c.variants %}
-<div id="view-country-{{ cid }}-landings" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_landings }} Landings</h2>
-<table>
-  <thead><tr>
-    <th>Landing</th>
-    {{ mx.headers() }}
-    <th class="num">Net</th>
-  </tr></thead>
-  <tbody>
-  {% for row in c.variants %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'variants', row) if compare else false %}
-    <tr{% if row.is_untagged %} class="lp-untagged" title="Landings are recorded since 30 July. Earlier results are in this row."{% endif %}>
-      <td>{% if row.is_untagged %}<span style="color:var(--muted);font-style:italic">— (no landing)</span>{% else %}{{ row.variant }}{% if c.open_recs %} <button type="button" class="cb-field-save-btn" style="margin-left:0.4rem"
-          onclick="cbUseLandingFromStats({{ cid | tojson | forceescape }}, {{ row.variant | tojson | forceescape }})">Use landing</button>{% endif %}{% endif %}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, 'good' if row.deposits > 0 else ('bad' if row.spend > 0 else ''), prev=breakdown_prev) }}
-      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% endif %}
-
-{# ── Section {{ n_trend }}: Trend ───────────────────────────────────── #}
-{% if c.trend.has_date %}
-<div id="view-country-{{ cid }}-trend" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_trend }} Recent Trend</h2>
-<p class="hint" style="margin:0.2rem 0 0">Bold: {{ c.trend.period_label }}. Grey: the whole period.</p>
-{% for label, key in [('Trending up', 'trending_up'), ('Stable', 'stable'), ('Trending down', 'trending_down')] %}
-  {% set rows = c.trend[key] %}
-  {% if rows %}
-    <h3 class="section" style="margin-top:0.8rem">↪ {{ label }} ({{ rows|length }})</h3>
-    <table>
-      <thead><tr>
-        <th>Offer</th>
-        <th>Device</th>
-        <th>Interest</th>
-        <th>Creative</th>
-        {{ mx.headers() }}
-      </tr></thead>
-      <tbody>
-      {% for row in rows %}
-        <tr>
-          <td>{{ row.offer or '—' }}</td>
-          <td>{{ row.device or '—' }}</td>
-          <td>{{ row.interest or '—' }}</td>
-          <td class="tr-creative" title="{{ row.creative or '' }}">{{ row.creative or '—' }}</td>
-          {{ mx.pair_cells(metric_values(row.spend_recent, row.leads_recent, row.deposits_recent), metric_values(row.spend_total, row.leads_total, row.deposits_total), recent_compare=(metric_compare({'spend': row.spend_recent, 'leads': row.leads_recent, 'deposits': row.deposits_recent}, compare.trend_metrics(c.country, row, '_recent')) if compare else none), period_compare=(metric_compare({'spend': row.spend_total, 'leads': row.leads_total, 'deposits': row.deposits_total}, compare.trend_metrics(c.country, row, '_total')) if compare else none)) }}
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  {% endif %}
-{% endfor %}
-</div>
-{% endif %}
-
-{# ── Section {{ n_combos }}: Top combos ────────────────────────────── #}
-<div id="view-country-{{ cid }}-combos" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_combos }} Top Combos</h2>
-<table>
-  <thead><tr>
-    <th>Combo</th>
-    {{ mx.headers() }}
-  </tr></thead>
-  <tbody>
-  {% for row in c.top_combos %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'top_combos', row) if compare else false %}
-    <tr>
-      {#- ACL-1652 (вариант A): одна ячейка на всю комбинацию, чтобы шесть метрик
-          встали в стандартные колонки. Cat — значок рядом с именем. -#}
-      <td class="combo-id" title="{{ row.category }}">
-        <div class="l1">{{ row.offer or '—' }} · {{ row.device or '—' }} · {{ row.age or '—' }}
-          <span class="combo-chip {{ 'cat-strong' if row.category == 'Strong' else 'cat-interesting' }}">{{ row.category }}</span></div>
-        <div class="l2">{{ row.interest or '—' }} · {{ row.creative or '—' }}</div>
-      {% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-
-{# ── Section {{ n_targeting }}: Targeting ──────────────────────────── #}
-{% if c.targeting %}
-<div id="view-country-{{ cid }}-targeting" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_targeting }} Targeting</h2>
-<table class="table-targeting">
-  <thead><tr>
-    <th>Target</th>
-    {{ mx.headers() }}
-  </tr></thead>
-  <tbody>
-  {% for row in c.targeting %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'targeting', row) if compare else false %}
-    <tr>
-      <td class="interest-cell" title="{{ row.interest }}">{{ row.interest }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% endif %}
-
-{# ── Section {{ n_creatives }}: Creatives ──────────────────────────── #}
-<div id="view-country-{{ cid }}-creatives" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_creatives }} Creative breakdown</h2>
-{% if c.creatives %}
-<table>
-  <thead><tr>
-    <th>Creative</th>
-    <th>Text</th>
-    {{ mx.headers() }}
-  </tr></thead>
-  <tbody>
-  {% for row in c.creatives %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'creatives', row) if compare else false %}
-    {# ACL-1593: группа раскрывается в строки вариантов (сумма = строка группы). #}
-    <tr title="{{ row.ad_title }}"{% if row.has_variants %} class="creative-group" style="cursor:pointer" onclick="var n=this.nextElementSibling;while(n&&n.classList.contains('creative-variant')){n.hidden=!n.hidden;n=n.nextElementSibling;}"{% endif %}>
-      <td>{% if row.has_variants %}&#9656; {% endif %}{{ row.creative_id or row.ad_title }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      <td>{{ row.text_name or '—' }}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-    </tr>
-    {% if row.has_variants %}
-    {% for v in row.variants %}
-    {% set variant_prev = compare.creative_variant(c.country, row, v) if compare else false %}
-    <tr class="creative-variant" hidden>
-      <td style="padding-left:1.5em">{{ v.label }}{% if compare %}{{ mx.flag(compare_state(v, variant_prev)) }}{% endif %}</td>
-      <td>{{ row.text_name or '—' }}</td>
-      {{ mx.cells(v.spend, v.leads, v.deposits, prev=variant_prev) }}
-    </tr>
-    {% endfor %}
-    {% endif %}
-  {% endfor %}
-  </tbody>
-</table>
-{% else %}
-<p><em>No creative data.</em></p>
-{% endif %}
-</div>
-
-
-{% set close_accounts = compare.close_accounts(c.country, c.close_recs or {}) if compare else (c.close_recs or {}).keys() | sort %}
-{% set has_close = close_accounts | length > 0 if compare else (c.close_recs.values() | map('length') | sum > 0 if c.close_recs else false) %}
-<div id="view-country-{{ cid }}-optimization" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_optimization }} Optimization</h2>
-{% if has_close %}
-{% for label in close_accounts %}
-  {% set recs = (c.close_recs or {}).get(label, []) %}
-  {% if recs or (compare and compare.adset_gone(c.country, label, [])) %}
-    <p><strong>{{ label }}</strong></p>
-    <table>
-      <thead><tr>
-        <th>Ad set name</th>
-        {{ mx.headers() }}
-        <th>Reason</th>
-      </tr></thead>
-      <tbody>
-      {% for r in recs | sort(attribute='spend', reverse=True) %}
-        <tr class="drillable"
-            data-drill="optimization"
-            {% if r.aggregate_key is defined %}
-            hx-get="/details?{{ r.aggregate_key | agg_qs }}"
-            hx-target="closest tr"
-            hx-swap="afterend"
-            hx-trigger="click"
-            {% endif %}>
-          {%- set apv = compare.adset(c.country, label, r.adset_name) if compare else false %}
-          <td class="adset">{{ r.adset_name[:60] }}{% if compare %}{{ mx.flag(compare_state(r, apv), 'the close recommendations of the earlier period') }}{% endif %}</td>
-          {{ mx.cells(r.spend, r.leads, r.deposits, 'bad' if (r.deposits == 0 and r.spend > 0) else ('good' if r.deposits > 0 else ''), prev=apv) }}
-          <td class="{% if r.reason %}bad{% endif %}">{{ r.reason or '' }}</td>
-        </tr>
-      {% endfor %}
-      {#- ACL-110: ad sets, которые просили закрыть в прошлом периоде и которых нет в этом. -#}
-      {% if compare %}{% for g in compare.adset_gone(c.country, label, recs | map(attribute='adset_name')) %}
-        <tr class="cmp-gone-row">
-          <td class="adset">{{ g.adset_name[:60] }}{{ mx.flag('gone', 'the close recommendations of the earlier period') }}</td>
-          {{ mx.cells(0, 0, 0, prev=g, gone=true) }}
-          <td></td>
-        </tr>
-      {% endfor %}{% endif %}
-      </tbody>
-    </table>
-  {% endif %}
-{% endfor %}
-{% else %}
-<p class="empty-hint">No ad sets to optimize in this country — none of the accounts has enough data to fall under the closing rules. If that looks wrong, check the accounts are on the GSheet tab and press <strong>Refresh</strong>.</p>
-{% endif %}
-</div>
-
 
 
 {% endfor %}
@@ -7125,6 +7072,7 @@ window.cbDrawer = (function () {
 })();
 </script>
 
+{% include '_campaign_link.html' %}
 <script>
 /* Набранное переживает перезагрузку.
  *
@@ -7285,6 +7233,7 @@ window.cbKeep = (function () {
       if (!f) return;
       if (TYPED_FIELD.test(f) && !el.value) return;
       if (TYPED_MODE_FIELD.test(f) && el.value !== 'typed') return;
+      if (f === 'tracking_link' && !el.value.trim()) return;      // ACL-3535: only a campaign with its own link keeps one
       if (el.type === 'radio') { if (el.checked) fields[f] = el.value; }
       else fields[f] = el.value;
     });
@@ -7318,6 +7267,9 @@ window.cbKeep = (function () {
     if (twas && /^[1-9]\d{0,5}$/.test(twas.value)) fields.twin_was = twas.value;
     var sa = slot.querySelector('.cb-sent-as');
     if (sa && sa.value) fields.sent_as = sa.value;
+    /* ACL-3535: fields a restored build does not know and nobody has filled yet; only when there are some. */
+    var uf = slot.querySelector('.cb-unfilled');
+    if (uf && uf.value) fields.unfilled = uf.value;
     /* Опубликовано (и отпечаток карточки на момент отправки): тоже только непустые. */
     Object.keys(RECEIPT).forEach(function (k) {
       var el = slot.querySelector(RECEIPT[k]);
@@ -7383,6 +7335,7 @@ window.cbKeep = (function () {
     var addAd = slot.querySelector('.cb-add-btn-sm');
     for (var i = have; i < (data.ads || 1) && addAd; i += 1) window.cbAddAd(addAd);
 
+    if (window.cbCampLink) window.cbCampLink.set(slot, data.fields.tracking_link || '');
     slot.querySelectorAll('[name]').forEach(function (el) {
       var f = field(el);
       /* ACL-3080 (BC-5): нет ключа Type в копии - поле пустое, режим Library (обновление на месте,
@@ -7399,6 +7352,12 @@ window.cbKeep = (function () {
       if (f !== 'start_time' && LT_KEYS.indexOf(f) !== -1 && data.fields.budget_type !== 'lifetime') return;
       if (el.type === 'radio') el.checked = (el.value === data.fields[f]);
       else el.value = data.fields[f];
+      /* ACL-3535: the button list still belongs to the previous destination ("See details" exists only for an Instant
+         Form), so the saved button is added; cbSyncDestination below builds the right list around it. */
+      if (el.classList.contains('cb-cta') && data.fields[f]) {
+        if (el.value !== data.fields[f]) { el.add(new Option(data.fields[f], data.fields[f])); el.value = data.fields[f]; }
+        delete el.dataset.dest;
+      }
     });
     var schedOn = slot.querySelector('.cb-sched-on');
     if (schedOn) schedOn.checked = data.fields.budget_type === 'lifetime' && data.fields.schedule_on === '1';
@@ -7442,6 +7401,8 @@ window.cbKeep = (function () {
     if (twas) twas.value = typeof data.fields.twin_was === 'string' && /^[1-9]\d{0,5}$/.test(data.fields.twin_was) ? data.fields.twin_was : '';
     var sa = slot.querySelector('.cb-sent-as');
     if (sa) sa.value = typeof data.fields.sent_as === 'string' ? data.fields.sent_as : '';
+    var uf = slot.querySelector('.cb-unfilled');
+    if (uf) uf.value = typeof data.fields.unfilled === 'string' ? data.fields.unfilled : '';
     Object.keys(RECEIPT).forEach(function (k) {
       var el = slot.querySelector(RECEIPT[k]);
       if (el) el.value = typeof data.fields[k] === 'string' ? data.fields[k] : '';
@@ -7471,6 +7432,7 @@ window.cbKeep = (function () {
     });
     if (window.cbSyncDestination) window.cbSyncDestination(slot);
     if (window.cbUpdateName) window.cbUpdateName(slot);
+    if (window.cbMarkRestored) window.cbMarkRestored(slot);          // ACL-3535
   }
 
   function forms() {
@@ -7494,7 +7456,7 @@ window.cbKeep = (function () {
   }
   /* Отпечаток того, что человек настроил на карточке. Имя и служебные номера не в счёт: имя собирается
      само и содержит дату. Пустое поле равно отсутствующему. */
-  var NOT_CONTENT = /^(name|copy_n|twin_n|twin_was|sent_as|sent_d|pub)$/;
+  var NOT_CONTENT = /^(name|copy_n|twin_n|twin_was|sent_as|sent_d|pub|unfilled)$/;
   function digest(ref) {
     var record = recordOf(ref);
     if (!record) return '';
@@ -10888,8 +10850,8 @@ window.cbTree = (function () {
 
   // ACL-3188: empty accounts are absent from the rail; use its account picker.
   function emptyPickedAccount(cid, account) {
-    var panel = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"]');
-    var row = panel && panel.querySelector('.cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
+    /* ACL-3535: у страны несколько панелей, блоки аккаунтов - в одной из них. */
+    var row = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"] .cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
     var form = row && accountForm(row);
     if (!row || !form || form.querySelector('.cb-slot') || tickLocked({ form: form })) return null;
     return { row: row, form: form, cid: cid, account: account, country: realCountryName(cid, form) };
@@ -12013,7 +11975,7 @@ window.cbTree = (function () {
     });
     var out = {
       objective: 'leads', campaign_name: campName,
-      link: val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
+      link: (window.cbCampLink && window.cbCampLink.own(slot)) || val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
       budget: budget === '' ? null : budget, ad_sets: sets,
       /* ACL-3044: «сейчас» Daily - часы кабинета, если пояс известен, иначе часы браузера
          (прошедший старт - только warning, ошибкой не бывает). Lifetime перекрывает ниже (Израиль). */
@@ -12049,6 +12011,7 @@ window.cbTree = (function () {
     /* ACL-1443: сроки и расписание Lifetime (клиентская предпроверка). */
     var haveRules = window.cbPreflight.table().some(function (r) { return r.id === 'end_time_valid'; });
     var result = window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
+    if (window.cbUnfilled) result = result.concat(window.cbUnfilled.lines(slot));      // ACL-3535
     auditDisplay.set(slot, result);
     if (pass) pass.set(slot, result);
     return result;
@@ -12342,7 +12305,8 @@ window.cbTree = (function () {
     var slot = found.camp.slot, root = slot, el = null;
     if (line.field.level === 'ad') root = slot.querySelectorAll('.cb-ad-row')[adIdx] || slot;
     if (line.field.level === 'adset') root = slot.querySelectorAll('.cb-adset-sec')[setIdx] || slot;
-    el = root.querySelector(line.field.sel) || (BORROWED ? BORROWED.form.querySelector(line.field.sel) : null);
+    var linkEl = line.field.sel.indexOf('"tracking_link"') !== -1 && window.cbCampLink ? window.cbCampLink.field(slot) : null;
+    el = linkEl || root.querySelector(line.field.sel) || (BORROWED ? BORROWED.form.querySelector(line.field.sel) : null);
     if (!el) return;
     if (window.cbHighlightField) window.cbHighlightField(el);
     if (el.focus) el.focus();
@@ -12377,7 +12341,8 @@ window.cbTree = (function () {
         if (row) { adIdx = L.clampAd(rows.length, no[1] - 1); if (window.cbRowSet) setIdx = window.cbRowSet(row); }
         setLevel(route.level === 'form' ? 'campaign' : route.level);
         cbMarkFields(slot, [why]);
-        field = (row && row.querySelector(route.sel)) || slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
+        var linkEl = route.level === 'form' && window.cbCampLink ? window.cbCampLink.field(slot) : null;
+        field = linkEl || (row && row.querySelector(route.sel)) || slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
       }
       if (field) { window.cbHighlightField(field); field.focus(); return; }
       var panel = form && form.querySelector('.cb-status-panel');
@@ -14801,8 +14766,12 @@ function aclCountryBuilder(country) {
      пустой вид. */
   var MERGED_INTO_MANAGE = ['goals', 'cm', 'accounts', 'open'];
 
+  /* ACL-3535: разделы страны стали вкладками Workbench; их адреса открывают вкладку. */
+  var TABS_OF_WORKBENCH = ['assets', 'landings', 'trend', 'combos', 'targeting', 'creatives', 'optimization'];
+
   function resolveView(viewId) {
     var m = /^country-(.+)-([a-z]+)$/.exec(viewId || '');
+    if (m && TABS_OF_WORKBENCH.indexOf(m[2]) !== -1) return 'country-' + m[1] + '-workbench';
     if (m && MERGED_INTO_MANAGE.indexOf(m[2]) !== -1) {
       return 'country-' + m[1] + '-manage';
     }
@@ -14813,6 +14782,7 @@ function aclCountryBuilder(country) {
      listeners that move a user's choice can tell it from a navigation. */
   function showView(viewId, pushHash, restore) {
     var revealBuilder = /^country-.+-open$/.test(viewId || '');
+    var asked = viewId;
     viewId = resolveView(viewId);
     var panel = document.getElementById('view-' + viewId);
     if (!panel) return false;
@@ -14838,9 +14808,9 @@ function aclCountryBuilder(country) {
         builder.scrollIntoView({ block: 'start' });
       }
     }
-    document.dispatchEvent(new CustomEvent('acl:viewchange', {
-      detail: { view: viewId, country: panel.dataset.country || '', restore: restore === true }
-    }));
+    var detail = { view: viewId, country: panel.dataset.country || '', restore: restore === true };
+    if (asked !== viewId && /-workbench$/.test(viewId)) detail.asked = asked;      // ACL-3535: an earlier section, now a tab of Workbench
+    document.dispatchEvent(new CustomEvent('acl:viewchange', { detail: detail }));
     return true;
   }
 
@@ -22529,6 +22499,7 @@ function driveCatalog(data, tag) {
   // another freshly-built row — shared by the ad-level and campaign-level
   // duplicate buttons below.
   function _copyAdRowValues(srcRow, newRow) {
+    if (window.cbUnfilled) window.cbUnfilled.copyAd(srcRow, newRow);
     var srcType = srcRow.querySelector('input[name$="_creative_type"]');
     var newType = newRow.querySelector('input[name$="_creative_type"]');
     if (srcType && newType) newType.value = srcType.value;
@@ -22831,6 +22802,8 @@ function driveCatalog(data, tag) {
     // Пропускаются только те, у которых своя логика: имя собирается само,
     // счётчик объявлений ставится при их копировании, а таргетинг и ОС уже
     // скопированы выше вместе со своим видимым текстом.
+    /* ACL-3535: like the account's link, the campaign's own link stays with its account. */
+    if (window.cbCampLink && form === srcSlot.closest('form')) window.cbCampLink.set(newSlot, window.cbCampLink.own(srcSlot));
     var SKIP_FIELDS = { name: 1, ad_count: 1, targeting: 1, os: 1, page_id: 1, pixel_id: 1 };
     var prefix = 'camp_' + srcIdx + '_';
     srcSlot.querySelectorAll('[name^="' + prefix + '"]').forEach(function(srcInput) {
@@ -22871,6 +22844,7 @@ function driveCatalog(data, tag) {
       _copyAdRowValues(srcRow, newAdRows.lastElementChild);
     });
     cbRenumberAds(newSlot);
+    if (window.cbUnfilled) window.cbUnfilled.copy(srcSlot, newSlot);
     cbUpdateAdCount(newSlot);
     cbUpdateAdLabels(newSlot);
 
@@ -22947,6 +22921,7 @@ function driveCatalog(data, tag) {
     });
     var sh = src.querySelector('.cb-targeting-hint'), dh = dst.querySelector('.cb-targeting-hint');
     if (sh && dh) dh.textContent = sh.textContent;
+    if (window.cbUnfilled) window.cbUnfilled.copySet(slot, k, nk);
     var copied = 0, madeRows = [];
     Array.prototype.slice.call(slot.querySelectorAll('.cb-ad-row')).forEach(function (row) {
       if (rowSet(row) !== k) return;
@@ -22994,6 +22969,7 @@ function driveCatalog(data, tag) {
       var names = secs[j].querySelectorAll('.cb-adset-name');
       names.forEach(function (el) { el.name = 'camp_' + idx + '_adset_' + (j - 1) + '_name'; });
     }
+    if (window.cbUnfilled) window.cbUnfilled.removeSet(slot, k);
     updateAdsetCount(slot);
     if (!slot.querySelectorAll('.cb-ad-row').length) addAdRow(slot, 0);
     cbRenumberAds(slot);
@@ -23006,6 +22982,7 @@ function driveCatalog(data, tag) {
 
   function cbRenumberAds(slot) {
     var cIdx = slot.dataset.idx;
+    if (window.cbUnfilled) window.cbUnfilled.renumberAds(slot);      // reads the old numbers, so before the names change
     var named = Array.from(slot.querySelectorAll('.cb-ad-row [name]'));
     named.forEach(function(el) { el.dataset.renumberName = el.name; el.removeAttribute('name'); });
     slot.querySelectorAll('.cb-ad-row').forEach(function(row, aIdx) {
@@ -23997,6 +23974,7 @@ function driveCatalog(data, tag) {
       /* ACL-3131: номер ⧉, который номер двойника заменил, - вернётся при снятии. */
       '<input type="hidden" data-keep="twin_was" class="cb-twin-was" value="">' +
       '<input type="hidden" data-keep="sent_as" class="cb-sent-as" value="">' +
+      '<input type="hidden" data-keep="unfilled" class="cb-unfilled" value="">' +
       '<input type="hidden" data-keep="sent_d" class="cb-sent-d" value="">' +
       '<input type="hidden" data-keep="pub" class="cb-pub" value="">' +
       /* ACL-2393: имя и таргетинг называют разные пресеты (только предупреждение). */
@@ -24760,6 +24738,8 @@ function cbMarkFields(slot, errors) {
     window.cbLayout.routes(e).forEach(function (r) {
       var scope = r.level === 'form' ? form : slot;
       if (!scope) return;
+      var ownLink = r.level === 'form' && window.cbCampLink && window.cbCampLink.own(slot) ? window.cbCampLink.input(slot) : null;
+      if (ownLink) { ownLink.classList.add('cb-field-error'); ownLink.setAttribute('aria-invalid', 'true'); return; }
       /* ACL-3080: у объявления в режиме Type поля библиотеки спрятаны - ошибка текстов ложится на его списки. */
       var sel = /cb-(adtitle|text2|textx)-search/.test(r.sel) ? r.sel + ', [data-text-mode="typed"] .cb-typed-input' : r.sel;
       scope.querySelectorAll(sel).forEach(function (el) {
@@ -24784,6 +24764,7 @@ function cbApplyPlanResults(form, data) {
 function cbDrawerClearFields(form) {
   form.querySelectorAll('.cb-field-error').forEach(function(el) { el.classList.remove('cb-field-error'); el.removeAttribute('aria-invalid'); });
   form.querySelectorAll('.cb-check-message').forEach(function(el) { el.remove(); });
+  if (window.cbMarkRestored) form.querySelectorAll('.cb-slot').forEach(window.cbMarkRestored);   // ACL-3535: gaps of a restored build stay marked until filled
 }
 function cbDrawerApplyPlan(form, plan, error) {
   cbDrawerClearFields(form);
@@ -27072,6 +27053,12 @@ window.cbTrackingWarning = function(form) {
      аккаунте нет ни одного сайтового набора. */
   var dests = form.querySelectorAll('.cb-destination');
   if (dests.length && Array.prototype.every.call(dests, function (d) { return d.value === 'instant_form'; })) return null;
+  /* ACL-3535: a campaign with its own link does not use the account's one. */
+  var camps = window.cbCampLink ? Array.from(form.querySelectorAll('.cb-slot')) : [];
+  if (camps.length && camps.every(function (s) {
+    var d = Array.from(s.querySelectorAll('.cb-destination'));
+    return window.cbCampLink.own(s) || (d.length && d.every(function (x) { return x.value === 'instant_form'; }));
+  })) return null;
   var typed = (input.value || '').trim();
   var acc = ((form.querySelector('[name="account_label"]') || {}).value || '').trim();
   var pf = (typeof ACCOUNT_PREFLIGHT !== 'undefined' && ACCOUNT_PREFLIGHT[acc]) || {};
@@ -27489,7 +27476,7 @@ function _doCbPublish(form) {
     var out = [];
     var lines = [];
     try { lines = window.cbTree.auditLines(c.slot); } catch (err) { lines = []; }
-    var trackingText = perAccount.tracking;
+    var trackingText = window.cbCampLink && window.cbCampLink.own(c.slot) ? '' : perAccount.tracking;
     lines.forEach(function (x) {
       if (x.status !== 'warning') return;
       if (x.rule === 'link_tracking' && trackingText) return;            // W3c: только если W3b молчит
@@ -30714,8 +30701,15 @@ window.cwWorkbench = (function () {
     { id: 'landings', label: 'Landings' },
     { id: 'targets', label: 'Targets' },
     { id: 'creatives', label: 'Creatives' },
-    { id: 'buyers', label: 'Buyers' }
+    { id: 'buyers', label: 'Buyers' },
+    { id: 'assets', label: 'Assets' },
+    { id: 'trend', label: 'Trend' },
+    { id: 'optimization', label: 'Optimization' }
   ];
+  /* Прежний адрес раздела -> вкладка. */
+  var OLD_VIEWS = { assets: 'assets', landings: 'landings', trend: 'trend', combos: 'setups', targeting: 'targets',
+    creatives: 'creatives', optimization: 'optimization' };
+  var WHOLE_TABS = ['assets', 'trend', 'optimization'];     // готовая разметка страны, а не срез из JSON
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -31040,14 +31034,45 @@ window.cwWorkbench = (function () {
     return h + '</table></div>';
   }
 
+  function stateOf(cid) { return states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} }); }
+  function part(panel, tab) { return panel.querySelector('[data-cw-part="' + tab + '"]'); }
+  function paintTabs(panel, st) {
+    var shown = TABS.filter(function (t) { return WHOLE_TABS.indexOf(t.id) === -1 || part(panel, t.id); });
+    if (!shown.some(function (t) { return t.id === st.tab; })) st.tab = 'campaigns';
+    q(panel, 'tabs').innerHTML = shown.map(function (t) {
+      return '<button type="button" role="tab" class="cw-tab" data-cw-tab="' + t.id + '" aria-selected="' + (t.id === st.tab) + '">' + t.label + '</button>';
+    }).join('');
+  }
+  /* Готовые таблицы страны: видна часть своей вкладки. Trend и Assets знают ассет строки и показывают выбранный. */
+  function paintParts(panel, st) {
+    panel.querySelectorAll('[data-cw-part]').forEach(function (el) { el.hidden = el.dataset.cwPart !== st.tab; });
+    var el = part(panel, st.tab);
+    if (!el || (st.tab !== 'assets' && st.tab !== 'trend')) return;
+    var left = 0;
+    el.querySelectorAll('.asset-variant-detail').forEach(function (d) { d.previousElementSibling.classList.remove('asset-open'); d.remove(); });
+    el.querySelectorAll('tr[data-offer]').forEach(function (tr) {
+      tr.hidden = !!st.asset && tr.dataset.offer !== st.asset;
+      if (!tr.hidden) left += 1;
+    });
+    el.querySelectorAll('[data-cw-group]').forEach(function (g) {
+      var n = g.querySelectorAll('tr[data-offer]:not([hidden])').length;
+      g.hidden = !n;
+      g.querySelector('[data-cw-count]').textContent = n;
+    });
+    var none = el.querySelector('[data-cw-none]');
+    if (none) none.hidden = left > 0;
+  }
+
   function render(panel) {
     var cid = panel.dataset.country;
     var d = dataOf(panel);
+    var st = stateOf(cid);
     if (!d.data || !d.data.slices) {
-      q(panel, 'view').innerHTML = '<div class="cw-empty">No workbench data for this country.</div>';
+      paintTabs(panel, st);
+      q(panel, 'view').innerHTML = WHOLE_TABS.indexOf(st.tab) !== -1 ? '' : '<div class="cw-empty">No workbench data for this country.</div>';
+      paintParts(panel, st);
       return;
     }
-    var st = states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} });
     if (!d.data.slices[st.asset]) st.asset = '';
     var sl = d.data.slices[st.asset];
     var country = panel.dataset.cwCountry;
@@ -31073,19 +31098,18 @@ window.cwWorkbench = (function () {
         : cmp.status === 'no_peers' ? 'No comparable peer data: nobody else has results in this slice.'
           : 'You have no results in this slice.') + '</div>');
 
-    q(panel, 'tabs').innerHTML = TABS.map(function (t) {
-      return '<button type="button" role="tab" class="cw-tab" data-cw-tab="' + t.id + '" aria-selected="' + (t.id === st.tab) + '">' + t.label + '</button>';
-    }).join('');
-
-    var tabLabel = TABS.filter(function (t) { return t.id === st.tab; })[0].label;
-    q(panel, 'view').innerHTML = '<div class="cw-ctx"><h3>' + esc(tabLabel) + '</h3><p>Top ' + (sl[st.tab] || []).length + ' by FTDs</p></div>'
-      + tabHtml(sl, st.tab, st) + periodGoneTable(sl._period_gone && sl._period_gone[st.tab], tabLabel)
-      + Object.keys(d.data._period_earlier_slices || {}).map(function(asset) {
-          return periodGoneTable(d.data._period_earlier_slices[asset][st.tab], asset + ' · ' + tabLabel);
-        }).join('');
+    paintTabs(panel, st);
+    if (WHOLE_TABS.indexOf(st.tab) !== -1) q(panel, 'view').innerHTML = '';
+    else {
+      var tabLabel = TABS.filter(function (t) { return t.id === st.tab; })[0].label;
+      q(panel, 'view').innerHTML = '<div class="cw-ctx"><h3>' + esc(tabLabel) + '</h3><p>Top ' + (sl[st.tab] || []).length + ' by FTDs</p></div>'
+        + tabHtml(sl, st.tab, st) + periodGoneTable(sl._period_gone && sl._period_gone[st.tab], tabLabel)
+        + Object.keys(d.data._period_earlier_slices || {}).map(function(asset) {
+            return periodGoneTable(d.data._period_earlier_slices[asset][st.tab], asset + ' · ' + tabLabel);
+          }).join('');
+    }
+    paintParts(panel, st);
     refreshUse(panel);
-    /* ACL-1827: боковая колонка подсвечивает выбранный ассет. */
-    document.dispatchEvent(new CustomEvent('acl:cwasset', { detail: { country: cid, asset: st.asset } }));
   }
 
   /* Выбор ассета снаружи (строки ассетов в боковой колонке). Неизвестное имя —
@@ -31093,7 +31117,7 @@ window.cwWorkbench = (function () {
   function selectAsset(cid, asset) {
     var panel = document.querySelector('.cw-panel[data-country="' + cid + '"]');
     if (!panel) return false;
-    var st = states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} });
+    var st = stateOf(cid);
     st.asset = asset || '';
     st.open = {};
     render(panel);
@@ -31318,10 +31342,17 @@ window.cwWorkbench = (function () {
   function onClick(e) {
     var panel = e.target.closest('.cw-panel');
     if (!panel) return;
-    var cid = panel.dataset.country, st = states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} });
+    var cid = panel.dataset.country, st = stateOf(cid);
     var el;
     if ((el = e.target.closest('[data-cw-asset]'))) { st.asset = el.dataset.cwAsset; st.open = {}; render(panel); return; }
-    if ((el = e.target.closest('[data-cw-tab]'))) { st.tab = el.dataset.cwTab; render(panel); return; }
+    if ((el = e.target.closest('[data-cw-tab]'))) {
+      st.tab = el.dataset.cwTab;
+      render(panel);
+      panel.querySelector('[data-cw-tab="' + st.tab + '"]').focus();
+      /* Assets, Trend и Optimization были отдельными экранами: их адрес, как и раньше, переживает перезагрузку. */
+      history.replaceState(null, '', '#country-' + cid + '-' + (WHOLE_TABS.indexOf(st.tab) !== -1 ? st.tab : 'workbench'));
+      return;
+    }
     if ((el = e.target.closest('[data-cw-toggle]'))) { st.open[el.dataset.cwToggle] = !st.open[el.dataset.cwToggle]; render(panel); return; }
     if ((el = e.target.closest('[data-cw-use]'))) {
       var d = dataOf(panel), sl = d.data.slices[st.asset] || d.data.slices[''];
@@ -31330,9 +31361,22 @@ window.cwWorkbench = (function () {
     }
   }
 
+  /* Адрес прежнего раздела: вкладка, а у четырёх - ещё и раскрытая полная таблица. */
+  function openOldView(view) {
+    var m = /^country-(.+)-([a-z]+)$/.exec(view || ''), tab = m && OLD_VIEWS[m[2]];
+    var panel = tab && document.getElementById('view-country-' + m[1] + '-workbench');
+    if (!panel) return;
+    stateOf(m[1]).tab = tab;
+    var el = part(panel, tab);
+    if (el && el.tagName === 'DETAILS') el.open = true;
+    render(panel);
+  }
+
   function init() {
     document.addEventListener('click', onClick);
     document.querySelectorAll('.cw-panel').forEach(render);
+    openOldView(location.hash.slice(1));
+    document.addEventListener('acl:viewchange', function (e) { openOldView(e.detail && e.detail.asked); });
     /* Выбор в билдере меняется без нашего участия — подсказки кнопок Use
        обновляются, пока Workbench открыт (раз в секунду, не чаще). */
     setInterval(function () {
@@ -31363,7 +31407,7 @@ window.cwWorkbench = (function () {
 })();
 </script>
 <script id="shell-1827-script">
-/* ACL-1827: поиск страны и строки ассетов в боковой колонке, панель Robot health.
+/* ACL-1827: поиск страны в боковой колонке, панель Robot health.
    Прежние обработчики колонки не трогаются: здесь только добавки. */
 (function () {
   'use strict';
@@ -31387,45 +31431,6 @@ window.cwWorkbench = (function () {
       if (e.key === 'Escape' && find.value) { find.value = ''; applyFind(); }
     });
   }
-
-  /* ── Строки ассетов под выбранной страной ───────────────────────── */
-  function markAssets(country, asset) {
-    document.querySelectorAll('.sb-asset').forEach(function (b) {
-      var on = b.dataset.country === country && b.dataset.asset === asset;
-      b.classList.toggle('active', on);
-      if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
-    });
-  }
-  function currentWorkbench() {
-    var p = document.querySelector('.view-panel.active.cw-panel');
-    return p ? p.dataset.country : '';
-  }
-  document.addEventListener('click', function (e) {
-    var b = e.target.closest ? e.target.closest('.sb-asset') : null;
-    if (!b) return;
-    var cid = b.dataset.country, asset = b.dataset.asset;
-    var link = document.querySelector('.sidebar-link[data-view="country-' + cid + '-workbench"]');
-    if (link) link.click();
-    if (window.cwWorkbench && window.cwWorkbench.select) window.cwWorkbench.select(cid, asset);
-    markAssets(cid, asset);
-  });
-  document.addEventListener('acl:cwasset', function (e) {
-    if (currentWorkbench() === e.detail.country) markAssets(e.detail.country, e.detail.asset);
-  });
-  /* Выбор подсвечивается, только пока открыт Workbench этой страны; вид из
-     «More country views» раскрывает свой список, чтобы активный пункт был виден. */
-  document.addEventListener('acl:viewchange', function (e) {
-    var d = e.detail || {};
-    if (/-workbench$/.test(d.view || '')) {
-      var asset = window.cwWorkbench && window.cwWorkbench.selected ? window.cwWorkbench.selected(d.country) : '';
-      markAssets(d.country, asset || '');
-    } else {
-      markAssets('', '\u0000');
-      var active = document.querySelector('.sidebar-sections .sidebar-link.active');
-      var det = active && active.closest('details');
-      if (det) det.open = true;
-    }
-  });
 
   /* ── Robot health: панель ───────────────────────────────────────── */
   var link = document.getElementById('robot-health-link');
@@ -31534,6 +31539,7 @@ window.cwWorkbench = (function () {
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
 {% include '_builder_editors.html' %}
+<script src="/static/best_builds.js"></script>
 {% include '_dashboard_performance.html' %}
 </body>
 </html>

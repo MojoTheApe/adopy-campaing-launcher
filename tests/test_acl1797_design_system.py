@@ -186,7 +186,7 @@ def test_the_shell_type_and_surfaces_follow_the_tokens(browser, page_html, theme
             mainMin: cs('.main-content', 'minWidth'),
             body: cs('body', 'backgroundColor'), bodyColor: cs('body', 'color'),
             bodySize: cs('body', 'fontSize'), bodyFont: cs('body', 'fontFamily'),
-            title: cs('#view-country-mexico-assets h2.view-title', 'fontSize'),
+            title: cs('#view-country-mexico-manage h2.view-title', 'fontSize'),
             td: cs('#view-country-mexico-assets td', 'fontSize'),
             th: cs('#view-country-mexico-assets th', 'fontSize'),
             tableBg: cs('#view-country-mexico-assets table', 'backgroundColor'),

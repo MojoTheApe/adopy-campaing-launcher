@@ -55,7 +55,7 @@ def _open(browser, html, view, width=1280, theme="dark"):  # noqa: F811
     p.route("**/*", lambda r: r.fulfill(content_type="text/html", body=html) if r.request.resource_type == "document"
             else r.fulfill(json={"files": [], "texts": [], "rows": [], "profiles": [], "waiting": False}))
     p.goto("http://acl.test/#country-costa-rica-" + view)
-    p.wait_for_selector(f"#view-country-costa-rica-{view}.active")
+    p.wait_for_selector(f".view-panel.active #view-country-costa-rica-{view}, #view-country-costa-rica-{view}.active")
     return p
 
 

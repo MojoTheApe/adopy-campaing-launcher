@@ -272,7 +272,8 @@ def test_only_the_load_time_restore_is_marked(make):
     assert p.views()[1:] == [
         {'view': f'country-{B_ID}-manage', 'country': B_ID, 'restore': False},
         {'view': f'country-{A_ID}-manage', 'country': A_ID, 'restore': False},
-        {'view': f'country-{B_ID}-manage', 'country': B_ID, 'restore': False},
+        # ACL-3535: every country has a Workbench, so the country button opens it
+        {'view': f'country-{B_ID}-workbench', 'country': B_ID, 'restore': False},
         {'view': f'country-{A_ID}-manage', 'country': A_ID, 'restore': False},
         {'view': 'home', 'country': '', 'restore': False},
     ]

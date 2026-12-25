@@ -146,12 +146,14 @@ COUNTRY_TABLES = {
 def _section(title: str) -> str:
     """Кусок report.html от заголовка раздела до следующего `view-title` страны."""
     heading = {
-        "Assets": "{{ n_assets }} Assets", "Landings": "{{ n_landings }} Landings",
-        "Trend": "{{ n_trend }} Recent Trend", "Top Combos": "{{ n_combos }} Top Combos",
-        "Targeting": "{{ n_targeting }} Targeting", "Creatives": "{{ n_creatives }} Creative breakdown",
-        "Optimization": "{{ n_optimization }} Optimization",
-    }.get(title, title)
-    i = REPORT.index('<h2 class="view-title">{{ c.country }}: ' + heading)
+        # ACL-3535: разделы страны живут во вкладках Workbench
+        "Assets": '<h3 class="cw-part-title">Assets', "Landings": "<summary>All landings in {{ c.country }}",
+        "Trend": '<h3 class="cw-part-title">Trend</h3>', "Top Combos": "<summary>Top combos in {{ c.country }}",
+        "Targeting": "<summary>All targets in {{ c.country }}", "Creatives": "<summary>All creatives in {{ c.country }}",
+        "Optimization": '<h3 class="cw-part-title">Optimization',
+    }.get(title, '<h2 class="view-title">{{ c.country }}: ' + title)
+    assert REPORT.count(heading) == 1, title
+    i = REPORT.index(heading)
     j = REPORT.find('<h2 class="view-title">', i + len(title))
     return REPORT[i: j if j != -1 else len(REPORT)]
 
