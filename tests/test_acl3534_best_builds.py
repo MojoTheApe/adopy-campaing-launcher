@@ -177,6 +177,29 @@ def test_campaign_id_in_statistics_wins_over_the_name():
     assert sorted(x.totals.ftds for part in ("builds", "early") for x in r.assets[0][part]) == [1, 3]
 
 
+def test_an_unknown_ad_set_is_skipped_with_a_campaign_id_too():
+    x = launch()
+    rows = [row(5, ftds=1, leads=10, spend=5, campaign_id=x.campaign_id), row(5, "Unknown", ftds=9, campaign_id=x.campaign_id)]
+    assert only(rank([x], rows)).totals.ftds == 1
+
+
+def test_rows_without_an_id_join_the_rows_with_one_by_the_name_rules():
+    x = launch(published=12)
+    own, nameless = row(5, ftds=1, spend=5, campaign_id=x.campaign_id), row(9, ftds=5, spend=5)
+    assert only(rank([x], [own, nameless])).totals.ftds == 6
+    assert rank([x, launch(md5="bb")], [own, nameless]).assets == []      # чьи строки без id - не ясно
+    # Строки без id раньше публикации - не его: найденным по id они не мешают.
+    assert only(rank([x], [own, row(14, ftds=5, spend=5)])).totals.ftds == 1
+    assert only(rank([x, launch(md5="bb")], [own])).totals.ftds == 1
+
+
+def test_a_campaign_completed_later_counts_from_its_first_publication():
+    rows = [row(13, leads=3, spend=20), row(5, ftds=5, leads=10, spend=100)]
+    assert rank([launch(published=10)], rows).assets == []
+    b = only(rank([launch(published=10, first=day(14))], rows))
+    assert (b.totals.leads, b.shown.published) == (13, day(14))
+
+
 def test_a_campaign_from_both_sources_is_counted_once():
     saved = launch()
     old = launch(restored=True)
@@ -197,6 +220,17 @@ def test_numbers_that_are_not_known_are_empty():
     assert b.totals.spend is None
     mixed = [row(5, ftds=1, spend=9), bb.Row(day(6), "UA-1", "CL_NVD_1", "", "Nvidia", spend=5, currency="EUR")]
     assert only(rank([launch()], mixed)).totals.spend is None
+
+
+def test_money_in_different_currencies_is_not_added_across_launches():
+    launches = [launch(), launch("B"), launch("C", md5="cc")]
+    rows = [row(5, ftds=2, leads=10, spend=100), bb.Row(day(5), "UA-1", "B", "2175 1 - T", "Nvidia", 10, 2, 90000.0, "CLP"),
+            row(5, "C", ftds=2, leads=9, spend=50)]
+    mixed = next(b for b in rank(launches, rows).assets[0]["builds"] if b.launches == 2)
+    assert mixed.totals.as_dict() == {"ftds": 4, "leads": 20, "spend": None, "cpa": None, "cpl": None, "cr": 20.0}
+    assert mixed.adset_totals[0].spend is None and mixed.ad_totals[0][0].spend is None
+    # Запуск без расхода в периоде валюту не меняет.
+    assert only(rank(launches[:2], [rows[0], row(5, "B", leads=1, spend=7)])).totals.spend == 107
 
 
 def test_asset_comes_from_statistics_then_from_the_card_or_an_only_code():

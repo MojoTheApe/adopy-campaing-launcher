@@ -15,6 +15,7 @@ import re
 import threading
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -23,8 +24,8 @@ from src.analysis_agent.country_names import COUNTRY_CODES, link_country_key
 
 log = logging.getLogger(__name__)
 
-HISTORY_DAYS = 90                    # запуски старше к последним 30 дням уже не относятся
-HISTORY_START = date(2026, 10, 30)   # раньше состав публикаций не писался
+HISTORY_START = date(2026, 10, 30)   # раньше состав публикаций не писался; объём ответа ограничивает хаб
+HASH_BYTES = 200_000_000             # столько файлов библиотеки сверяется по содержимому за одно открытие списка
 FRESH_S = 600.0
 RETRY_S = 60.0
 _FOLDER = "best_builds"
@@ -100,24 +101,26 @@ def _languages(s: dict, campaign: str = "") -> list[str]:
     return list(dict.fromkeys(x for x in out if x))
 
 
-def _audience(s: dict, language: str = "") -> tuple:
+def _audience(s: dict, language: str = "", unknown: bool = False) -> tuple:
+    """`unknown`: язык набора не записан - такая аудитория не равна ни одной с известным языком."""
+    languages = frozenset(x.casefold() for x in _languages(s, language))
     return (frozenset(frozenset(bb.norm(x).casefold() for x in g) for g in _groups_of(s)),
             _number(s.get("age_min")), _number(s.get("age_max")), _all(s.get("gender")), _all(s.get("os")),
             _number(s.get("os_min")), _all(s.get("device")),
-            frozenset(x.casefold() for x in _languages(s, language)))
+            ("unknown", languages) if unknown else languages)
 
 
 def _launch(*, campaign_id: Any, account: Any, person: Any, published: Any, name: Any, adsets: list[bb.AdSet],
-            assets: tuple, restored: bool, data: dict) -> bb.Launch | None:
+            assets: tuple, restored: bool, data: dict, first: Any = None) -> bb.Launch | None:
     day = _day(published)
     if not str(campaign_id or "").isdigit() or day is None or not any(s.ads for s in adsets):
         return None
     return bb.Launch(campaign_id=str(campaign_id), account=str(account or ""), person=bb.norm(str(person or "").split("@")[0]), published=day,
                      name=str(name or ""), adsets=adsets, assets=tuple(str(a or "") for a in assets), restored=restored,
-                     data=data)
+                     data=data, first=_day(first))
 
 
-def from_record(person: str, record: dict) -> bb.Launch | None:
+def from_record(person: str, record: dict, first: Any = None) -> bb.Launch | None:
     campaign = record.get("campaign") if isinstance(record.get("campaign"), dict) else {}
     form = record.get("form") if isinstance(record.get("form"), dict) else {}
     fields = form.get("fields") if isinstance(form.get("fields"), dict) else {}
@@ -129,7 +132,7 @@ def from_record(person: str, record: dict) -> bb.Launch | None:
         adsets.append(bb.AdSet(str(s.get("name") or ""), _audience(s), ads, s))
     return _launch(campaign_id=campaign.get("id"), account=record.get("account_name"), person=person,
                    published=record.get("published_at"), name=campaign.get("name"), adsets=adsets,
-                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record)
+                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first)
 
 
 def from_spec(row: dict) -> bb.Launch | None:
@@ -142,8 +145,10 @@ def from_spec(row: dict) -> bb.Launch | None:
     n = name_copy_number(final, planned)
     clear = bool(final) and (n > 0 or final == planned)
     sets, ads = _dicts(spec.get("adsets")), _dicts(spec.get("ads"))
-    adsets = [bb.AdSet(copy_name(str(s.get("name") or ""), n) if clear else "", _audience(s, spec.get("language") or ""),
-                       [], {**s, "language": spec.get("language") or ""}) for s in sets]
+    # Событие хранит язык кампании, он же - первого набора; свой язык второго и следующих в нём не записан.
+    language = str(spec.get("language") or "")
+    adsets = [bb.AdSet(copy_name(str(s.get("name") or ""), n) if clear else "", _audience(s, language, unknown=k > 0),
+                       [], {**s, "language": "" if k else language, "language_unknown": k > 0}) for k, s in enumerate(sets)]
     placed = len(sets) == 1 or len(ads) == len(sets)
     for i, a in enumerate(ads):
         known = media.get(str(a.get("index"))) if isinstance(media.get(str(a.get("index"))), dict) else {}
@@ -154,15 +159,18 @@ def from_spec(row: dict) -> bb.Launch | None:
     code = re.split(r"[_\s]+", planned)
     return _launch(campaign_id=row.get("campaign_id"), account=row.get("account_name"), person=row.get("person") or "",
                    published=row.get("published_at"), name=final or planned, adsets=adsets,
-                   assets=(code[1] if len(code) > 2 else "",), restored=True, data=row)
+                   assets=(code[1] if len(code) > 2 else "",), restored=True, data=row,
+                   first=row.get("first_published_at"))
 
 
 # -- библиотека креативов -------------------------------------------------------
 
 class Library:
-    """Файлы библиотеки по имени. `rows`: (значение для карточки, имя файла)."""
+    """Файлы библиотеки по имени. `rows`: (значение для карточки, имя файла); `root` - папка, если файлы на диске."""
 
-    def __init__(self, rows: list[tuple[str, str]]):
+    def __init__(self, rows: list[tuple[str, str]], root: Any = None):
+        self.root = Path(root) if root else None
+        self.left: float = HASH_BYTES
         self.values = {v.replace("\\", "/").casefold(): (v, n) for v, n in rows}
         self.names: dict[str, list[tuple[str, str]]] = {}
         for value, name in rows:
@@ -183,14 +191,56 @@ class Library:
                         self._labels.setdefault(_label(AdDraft(creative_filename=name).ad_name(), kind), []).append((value, name))
         return self._labels.get(label, [])
 
-    def find(self, value: str, file: str, label: str) -> tuple[str, str] | None:
-        """(значение, имя) единственного подходящего файла; два подходящих - ни одного."""
-        exact = self.values.get(value.replace("\\", "/").casefold()) if value else None
-        if exact:
-            return exact
+    def exact(self, value: str) -> tuple[str, str] | None:
+        return self.values.get(value.replace("\\", "/").casefold()) if value else None
+
+    def _same(self, value: str, md5: str, choosing: bool) -> bool | None:
+        """Тот ли это файл; None - не доказать: не с диска, слишком большой или в Meta уходит его изменённая копия."""
+        from src.fb_ads_rpa.creative_compress import DEFAULT_LIMIT_MB
+        from src.fb_api import image_convert
+
+        if self.root is None:
+            return None
+        path = self.root / value
+        try:
+            stat = path.stat()
+            as_is = stat.st_size <= DEFAULT_LIMIT_MB * 1048576           # больше - видео могли сжать
+            if not as_is and not choosing:
+                return None
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+            if key not in _hashes:
+                if stat.st_size > self.left:
+                    return None
+                self.left -= stat.st_size
+                with path.open("rb") as fh:
+                    head = fh.read(4096)
+                    fh.seek(0)
+                    digest = hashlib.file_digest(fh, "md5").hexdigest()
+                _hashes[key] = digest, bool(image_convert.needs_conversion(str(path), head))
+        except OSError:
+            return None
+        found, converted = _hashes[key]
+        return True if found == md5 else None if converted or not as_is else False
+
+    def find(self, value: str, file: str, label: str, md5: str = "") -> tuple[str, str] | None:
+        """(значение, имя) единственного подходящего файла; два подходящих - ни одного, если хэш не назвал свой."""
+        exact = self.exact(value)
         name = _file_name(file or ("" if value.startswith("drive:") else value))
-        found = self.names.get(name.casefold(), []) if name else self._by_label(label)
-        return found[0] if len(found) == 1 else None
+        named = self.names.get(name.casefold(), []) if name else self._by_label(label)
+        if not md5:
+            return exact or (named[0] if len(named) == 1 else None)
+        left = []
+        for found in dict.fromkeys([exact, *named] if exact else named):
+            same = self._same(found[0], md5, len(named) > 1)
+            if same:
+                return found
+            if same is None:
+                left.append(found)
+        return exact if exact in left else left[0] if len(left) == 1 else None
+
+
+#: (путь, время, размер) -> (md5, в Meta уходит преобразованная копия)
+_hashes: dict[tuple[str, int, int], tuple[str, bool]] = {}
 
 
 _library: dict[str, Any] = {"at": 0.0, "value": None, "drive": False}
@@ -212,7 +262,8 @@ def library() -> Library | None:
                 rows = [(m.selection, m.entry.name) for m in drive.discover().media]
                 _library.update(at=time.monotonic(), value=Library(rows))
             return _library["value"]
-        return Library(creative_finder.library_files(get_creatives_root()))
+        root = get_creatives_root()
+        return Library(creative_finder.library_files(root), root)
     except (DriveMediaError, operational_auth.Denied, OSError):
         return None
 
@@ -223,9 +274,9 @@ def _prefix(k: int) -> str:
     return "" if k == 0 else f"adset_{k}_"
 
 
-def _file_ref(ad: bb.Ad, saved: str = "") -> tuple[str, str, str]:
+def _file_ref(ad: bb.Ad, saved: str = "") -> tuple[str, str, str, str]:
     data = ad.data if isinstance(ad.data, dict) else {}
-    return saved or str(data.get("file_ref") or ""), str(data.get("file") or ""), ad.label
+    return saved or str(data.get("file_ref") or ""), str(data.get("file") or ""), ad.label, ad.md5
 
 
 def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
@@ -253,6 +304,9 @@ def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
         d, pre = s.data, _prefix(k)
         targeting = " [AND] ".join(", ".join(g) for g in _groups_of(d))
         languages = _languages(d)
+        if d.get("language_unknown"):
+            languages = ["", *languages]
+            missing.append(f"{pre}language")
         fields.update({
             f"{pre}targeting": targeting, f"{pre}os": str(d.get("os") or "All"), f"{pre}age": _number(d.get("age_min")),
             f"{pre}language": languages[0] if languages else "", f"{pre}languages": ", ".join(languages[1:]),
@@ -357,14 +411,14 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
                 if not value:
                     missing.append(key)
                 continue
-            ref = _file_ref(ad, value) if ad is not None and wanted else (value, "", "")
+            ref = _file_ref(ad, value) if ad is not None and wanted else (value, "", "", "")
             if not wanted and ad is not None:
-                ref = value, str(ad.data.get("vertical_file") or ""), ""
+                ref = value, str(ad.data.get("vertical_file") or ""), "", ""
             found = files.find(*ref)
             if found is None:
                 missing.append(key)
                 fields[key] = ""
-            elif not value or files.find(value, "", "") is None:
+            elif files.exact(value) != found:
                 fields[key] = found[0]
             if key in shown:
                 shown[key] = fields[key]
@@ -475,9 +529,8 @@ def _history(email: str, key: str, country: str, asked: str, today: date) -> tup
         # В записях страна - имя, как его знает страница, в старых событиях бывает и код.
         names = list(dict.fromkeys([asked.casefold(), country.casefold(),
                                     *(n for n, code in COUNTRY_CODES.items() if code == country)]))
-        first = max(HISTORY_START, today - timedelta(days=HISTORY_DAYS))
         query = urlencode([("country", n) for n in names[:4]]
-                          + [("from", first.isoformat()), ("to", (today + timedelta(days=1)).isoformat())])
+                          + [("from", HISTORY_START.isoformat()), ("to", (today + timedelta(days=1)).isoformat())])
         status, data = my_buyers._call(my_buyers._transport(), "GET", f"/v1/build-history?{query}", key)
         if status == 401:
             _forget(email)
@@ -508,10 +561,11 @@ def _own_records(email: str) -> list[dict]:
 def _launches(data: dict, own: list[dict], email: str, country: str) -> list[bb.Launch]:
     out = []
     me = str(data.get("me") or email)
-    for person, record in [*((r.get("person"), r.get("build")) for r in _dicts(data.get("records"))), *((me, r) for r in own)]:
+    for person, record, first in [*((r.get("person"), r.get("build"), r.get("first_published_at")) for r in _dicts(data.get("records"))),
+                                  *((me, r, None) for r in own)]:
         try:
             if isinstance(record, dict) and link_country_key(record.get("country")) == country:
-                out.append(from_record(str(person or ""), record))
+                out.append(from_record(str(person or ""), record, first))
         except (TypeError, ValueError, KeyError, AttributeError):
             log.debug("a build record was not read", exc_info=True)
     for row in _dicts(data.get("specs")):
@@ -610,5 +664,8 @@ def read_form(country: str, build_id: str) -> tuple[int, dict]:
     build = ranking.find(str(build_id or ""))
     if build is None:
         return 404, {"error": "This build is no longer in the list. Refresh the page."}
-    form, missing = form_of(build.shown, build.label, library())
+    files = library()
+    if files is not None:
+        files.left = float("inf")               # один билд: его файлы сверяются все
+    form, missing = form_of(build.shown, build.label, files)
     return 200, {"id": build.id, "form": form, "missing": missing}

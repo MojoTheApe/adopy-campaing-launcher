@@ -5,7 +5,7 @@
 (`Row`) страны и складывает все запуски билда по аккаунтам и людям.
 
 Запуск находит свои строки по id кампании, если он есть в строках, иначе по аккаунту, итоговому имени набора и датам.
-Имя, которое подходит двум кампаниям или встречается в статистике раньше публикации, не отдаётся никому. Число, которого
+Строки без id добавляются к строкам с id по тем же правилам имени. Имя, которое подходит двум кампаниям или встречается в статистике раньше публикации, не отдаётся никому. Число, которого
 статистика не знает, - None, а не ноль.
 """
 from __future__ import annotations
@@ -73,6 +73,8 @@ class Launch:
     assets: tuple[str, ...] = ()
     restored: bool = False
     data: Any = None
+    #: День первой публикации, если кампанию потом дозаливали; `published` - день этого состава.
+    first: date | None = None
 
 
 @dataclass
@@ -80,6 +82,7 @@ class Totals:
     ftds: int | None = None
     leads: int | None = None
     spend: float | None = None
+    currencies: frozenset = frozenset()
 
     def as_dict(self) -> dict:
         def per(a: float | None, b: int | None) -> float | None:
@@ -146,15 +149,17 @@ def _sum(rows: Iterable[Row], first: date, last: date) -> Totals | None:
     ftds, leads = sum(r.ftds for r in inside), sum(r.leads for r in inside)
     spent = [r for r in rows if r.spend]
     unknown = ((ftds or leads) and not spent) or len({r.currency for r in spent}) > 1
-    return Totals(ftds, leads, None if unknown else sum(r.spend for r in inside))
+    return Totals(ftds, leads, None if unknown else sum(r.spend for r in inside),
+                  frozenset(r.currency for r in inside if r.spend))
 
 
 def _add(parts: Iterable[Totals | None]) -> Totals | None:
     parts = [p for p in parts if p is not None]
     if not parts:
         return None
+    currencies = frozenset().union(*(p.currencies for p in parts))       # деньги в разных валютах не складываются
     return Totals(sum(p.ftds or 0 for p in parts), sum(p.leads or 0 for p in parts),
-                  None if any(p.spend is None for p in parts) else sum(p.spend for p in parts))
+                  None if len(currencies) > 1 or any(p.spend is None for p in parts) else sum(p.spend for p in parts), currencies)
 
 
 # -- чей файл -----------------------------------------------------------------
@@ -206,18 +211,20 @@ class _Matcher:
     def rows(self, x: Launch) -> dict[str, list[Row]] | None:
         """{имя набора: строки} или None, когда чьи строки - не ясно."""
         out: dict[str, list[Row]] = {norm(s.name): [] for s in x.adsets}
-        if x.campaign_id in self.by_id:
-            for r in self.by_id[x.campaign_id]:
-                out.setdefault(norm(r.adset), []).append(r)
-            return out
-        for name in out:
+        begins = x.published - timedelta(days=1)     # день запаса: публикация в UTC, статистика - в поясе источника
+        with_id = x.campaign_id in self.by_id
+        for name in list(out):
             key = self.account[x.account], name
-            if not known(name) or len(self.owners[key]) > 1:
+            nameless = self.by_name.get(key, [])
+            # Свои строки уже найдены по id: строки без id важны, только если они могли бы быть его.
+            if with_id and not any(r.day >= begins for r in nameless):
+                continue
+            if not known(name) or len(self.owners[key]) > 1 or any(r.day < begins for r in nameless):
                 return None
-            out[name] = self.by_name.get(key, [])
-            # День запаса: публикация в UTC, статистика - в поясе источника.
-            if any(r.day < x.published - timedelta(days=1) for r in out[name]):
-                return None
+            out[name] = list(nameless)
+        for r in self.by_id.get(x.campaign_id, ()):
+            if known(r.adset):
+                out.setdefault(norm(r.adset), []).append(r)
         return out
 
 
@@ -254,8 +261,7 @@ def merge(launches: Iterable[Launch]) -> list[Launch]:
     out: dict[str, Launch] = {}
     for x in sorted(launches, key=lambda x: (not x.restored, x.published)):
         was = out.get(x.campaign_id)
-        if was is not None:
-            x.published = min(x.published, was.published)
+        x.published = min(x.published, x.first or x.published, was.published if was else x.published)
         out[x.campaign_id] = x
     return list(out.values())
 
@@ -336,7 +342,8 @@ def rank(launches: Iterable[Launch], rows: Iterable[Row], today: date, *, countr
                     + ([unclear[key]] if key in unclear else []))
         weeks = {_week(r.day) for f in flat for r in f if r.ftds > 0 and first <= r.day <= last}
         groups = _groups(totals, len(weeks), began >= today - timedelta(days=NEW_DAYS), total)
-        shown = min(live, key=lambda v: (-(v[2].ftds or 0), v[2].cpa, -v[0].published.toordinal(), v[0].campaign_id))[0]
+        mixed = len(totals.currencies) > 1               # CPA в разных валютах не сравнить
+        shown = min(live, key=lambda v: (-(v[2].ftds or 0), 0 if mixed else v[2].cpa, -v[0].published.toordinal(), v[0].campaign_id))[0]
         asset = key[0]
         sets, ads = _details(shown, [(x, m) for x, m, _t in live], first, last)
         build = Build(_build_id(country, key), asset, labels[asset], groups, len(live),

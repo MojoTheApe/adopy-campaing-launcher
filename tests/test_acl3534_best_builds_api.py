@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 import subprocess
@@ -174,6 +175,41 @@ def test_old_campaign_is_partly_restored_and_names_what_is_missing(world):
     assert f["ads"] == 1 and f["shown"]["targeting"] == f["hint"] == "Forex [AND] Trading, Gold"
 
 
+def test_language_of_the_second_ad_set_of_an_old_campaign_is_not_known(world):
+    row = spec_row()
+    row["spec"]["adsets"].append({**row["spec"]["adsets"][0], "index": 2, "name": "Second", "languages": ["German"]})
+    row["spec"]["ads"].append({**row["spec"]["ads"][0], "index": 2})
+    world["data"]["specs"] = [row]
+    world["df"] = stats({"Account Alias": "UA-9", "Adset Name": "Second"})
+    b = builds(page.read("Chile")[1])[0]
+    assert b["missing"] == ["page_id", "pixel_id", "adset_1_language"]
+    assert [s["summary"].rsplit(" · ", 1)[1] for s in b["adsets"]] == ["Spanish", "German"]
+    f = page.read_form("Chile", b["id"])[1]["form"]["fields"]
+    assert (f["language"], f["adset_1_language"], f["adset_1_languages"]) == ("Spanish", "", "German")
+    first, second = (s.audience for s in page.from_spec(row).adsets)
+    s = row["spec"]["adsets"][1]
+    assert first == page._audience(row["spec"]["adsets"][0], "Spanish")
+    assert second not in (page._audience(s, "Spanish"), page._audience(s))
+
+
+def test_the_first_publication_of_a_completed_campaign_is_used(world):
+    saved = {"person": "x", "build": record()}
+    world["data"]["records"], world["data"]["specs"] = [saved], [spec_row()]
+    world["df"] = stats({"Date": "2026-12-01"}, {}, {"Account Alias": "UA-9", "Adset Name": "CL_Nvi_iOS_Video_T1_35_2.12", "Date": "2026-11-28"},
+                        {"Account Alias": "UA-9", "Adset Name": "CL_Nvi_iOS_Video_T1_35_2.12"})
+    assert builds(page.read("Chile")[1]) == []                 # строки раньше дозаливки
+    page._memory.clear()
+    saved["first_published_at"] = "2026-12-01T10:00:00.000Z"
+    world["data"]["specs"][0]["first_published_at"] = "2026-11-28T10:00:00.000+00:00"
+    assert [b["totals"]["ftds"] for b in builds(page.read("Chile")[1])] == [4, 4]
+
+
+def test_a_launch_of_any_age_is_asked_for(world, monkeypatch):
+    monkeypatch.setattr(page, "_today", lambda _df: date(2027, 6, 1))
+    page.read("Chile")
+    assert world["calls"][0].endswith("&from=2026-10-30&to=2027-06-02")
+
+
 def test_old_campaign_without_file_or_ad_set_of_an_ad(world, monkeypatch):
     row = spec_row(name="My offer 2.12.2026")
     row["spec"]["adsets"].append({**row["spec"]["adsets"][0], "index": 2, "name": "Second", "age_max": 50, "destination": "instant_form"})
@@ -181,7 +217,7 @@ def test_old_campaign_without_file_or_ad_set_of_an_ad(world, monkeypatch):
     world["data"]["specs"] = [row]
     world["df"] = stats({"Account Alias": "UA-9", "Adset Name": "My offer 2.12.2026", "Ad Title": "2543 1 - Story"})
     b = builds(page.read("Chile")[1])[0]
-    assert b["missing"] == ["page_id", "pixel_id", "adset_1_age", "ad_0_adset", "ad_1_adset", "ad_2_adset", "ad_1_creative_file", "ad_2_creative_file"]
+    assert b["missing"] == ["page_id", "pixel_id", "adset_1_language", "adset_1_age", "ad_0_adset", "ad_1_adset", "ad_2_adset", "ad_1_creative_file", "ad_2_creative_file"]
     assert b["totals"]["ftds"] == 2 and b["adsets"][0]["ads"][0]["totals"] is None       # набор объявления не известен
     f = page.read_form("Chile", b["id"])[1]["form"]["fields"]
     assert (f["name_override"], f["adset_0_name"], f["adset_1_name"]) == ("My offer", "", "Second")
@@ -275,7 +311,7 @@ def test_routes_are_get_only_and_answer_in_plain_words(world, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_a_published_campaign_restored_from_events_is_the_same_build_and_has_no_link(world, queue, tmp_path, monkeypatch):  # noqa: F811
+def test_a_published_campaign_restored_from_events_has_the_same_composition_and_no_link(world, queue, tmp_path, monkeypatch):  # noqa: F811
     """Настоящий план публикации: запись ACL-3532 и событие publish.spec, прошедшее отбор полей хаба, дают один билд."""
     draft = _two_sets(tmp_path)
     draft.ad_sets[0].ads[0].ad_body = f"Go {LINK} token"
@@ -301,8 +337,12 @@ console.log(JSON.stringify([pick(x[0], SPEC, x[0].link.domain), pick(x[1], RECOR
     world["df"] = stats(*({**at, "Account Alias": a, "Adset Name": n} for a in ("Test", "Other") for n in names))
     monkeypatch.setattr(page, "_today", lambda _df: date.today() + timedelta(days=5))
     out = page.read("Mexico")[1]
-    (b,) = builds(out)
-    assert (b["launches"], b["totals"]["ftds"], [s["totals"]["ftds"] for s in b["adsets"]]) == (2, 8, [4, 4])
+    # Язык второго набора в событии не записан: наборов два, поэтому это не доказанно тот же билд.
+    found = builds(out)
+    assert sorted((b["partly_restored"], b["launches"], b["totals"]["ftds"]) for b in found) == [(False, 1, 4), (True, 1, 4)]
+    one, two = page.from_record("x", kept), page.from_spec(old)
+    assert one.adsets[0].audience == two.adsets[0].audience and one.adsets[1].audience != two.adsets[1].audience
+    assert [ad.md5 for s in one.adsets for ad in s.ads] == [ad.md5 for s in two.adsets for ad in s.ads]
     br._files(queue)[0].unlink()
     page._memory.clear()
     world["data"]["records"] = []
@@ -329,6 +369,42 @@ def test_library_gives_only_the_one_file_that_fits():
     assert lib.find("drive:old", "y.png", "") == ("drive:s1", "y.png")
     assert lib.find("", "", "2175 1|video") == ("B/2175_1.mp4", "2175_1.mp4")
     assert lib.find("", "", "2175|image") is None
+
+
+def _on_disk(root, files):
+    for name, data in files.items():
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_bytes(data)
+    return page.Library([(n, n.rsplit("/", 1)[-1]) for n in files], root)
+
+
+def test_library_uses_the_known_hash(tmp_path, monkeypatch):
+    md5 = lambda data: hashlib.md5(data).hexdigest()  # noqa: E731, S324
+    lib = _on_disk(tmp_path, {"A/2543_1.mp4": b"one", "B/2543_1.mp4": b"two", "C/9_1.png": b"nine", "D/w.webp": b"RIFF0000WEBPVP8 "})
+    label = "2543 1|video"
+    assert lib.find("", "", label) is None
+    assert lib.find("", "", label, md5(b"two")) == ("B/2543_1.mp4", "2543_1.mp4")
+    assert lib.find("A/2543_1.mp4", "2543_1.mp4", "", md5(b"two")) == ("B/2543_1.mp4", "2543_1.mp4")     # по пути теперь другой файл
+    assert lib.find("", "", label, md5(b"other")) is None
+    assert lib.find("C/9_1.png", "9_1.png", "", md5(b"other")) is None                 # единственный, но доказанно не тот
+    assert lib.find("D/w.webp", "w.webp", "", md5(b"sent as png")) == ("D/w.webp", "w.webp")   # в Meta ушла копия: не доказать
+    # Прочитать за раз больше предела нельзя: файл остаётся найденным по имени.
+    page._hashes.clear()
+    lib.left = 2
+    assert lib.find("C/9_1.png", "9_1.png", "", md5(b"other")) == ("C/9_1.png", "9_1.png")
+    assert page.Library([("drive:a", "9_1.png")]).find("", "9_1.png", "", md5(b"other")) == ("drive:a", "9_1.png")
+
+
+def test_a_replaced_library_file_is_named_missing(world, tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    root.mkdir()
+    lib = _on_disk(root, {"MX/2175_1.png": b"replaced"})
+    monkeypatch.setattr(page, "library", lambda: lib)
+    world["data"]["records"] = [{"person": "x", "build": record()}]
+    b = builds(page.read("Chile")[1])[0]
+    assert b["missing"] == ["ad_0_creative_file", "ad_1_creative_file"] and not b["adsets"][0]["ads"][0]["creative"]["in_library"]
+    out = page.read_form("Chile", b["id"])[1]
+    assert out["form"]["fields"]["ad_0_creative_file"] == "" and out["missing"] == b["missing"]
 
 
 def test_library_lists_the_creatives_folder(tmp_path, monkeypatch):

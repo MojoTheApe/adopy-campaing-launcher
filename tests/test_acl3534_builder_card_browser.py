@@ -47,7 +47,7 @@ def test_form_of_an_old_campaign_refills_an_empty_card(ui):  # noqa: F811
     row["spec"]["adsets"].append({**row["spec"]["adsets"][0], "index": 2, "name": "Second", "age_min": 40, "destination": "instant_form"})
     row["spec"]["ads"].append({**row["spec"]["ads"][0], "index": 2, "name": "coffee - Own", "kind": "image", "cta": "SIGN_UP"})
     form, missing = page_code.form_of(page_code.from_spec(row), "Nvidia", page_code.Library([("V/1_es_2543_story.mp4", "1_es_2543_story.mp4")]))
-    assert missing == ["page_id", "pixel_id", "ad_1_form_id", "ad_1_creative_file"]
+    assert missing == ["page_id", "pixel_id", "adset_1_language", "ad_1_form_id", "ad_1_creative_file"]
     after = page.evaluate(WRITE, form)
     assert not lost(form, after), lost(form, after)
     assert (after["ads"], after["fields"]["ad_1_adset"], after["fields"]["ad_1_tname"]) == (2, "1", "Own")
