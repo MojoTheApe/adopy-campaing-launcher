@@ -116,7 +116,9 @@ def _number(value, project):
     if prefix and re.fullmatch(re.escape(prefix) + r'-[1-9]\d*', raw, re.I):
         legacy = {v.upper(): int(k) for k, v in project.get('legacy_task_ids', {}).items()}
         return legacy.get(raw.upper(), int(raw.split('-')[1]) - project.get('id_offset', 0))
-    url = r'https://github\.com/' + re.escape(project['repository']) + r'/issues/([1-9]\d*)'
+    # ACL-3192: a transfer keeps Issue numbers, so a link under a previous name is the same Issue.
+    names = '|'.join(re.escape(name) for name in (project['repository'], *project.get('previous_repositories', [])))
+    url = r'https://github\.com/(?:' + names + r')/issues/([1-9]\d*)'
     match = re.fullmatch(url, raw)
     if match:
         return int(match.group(1))

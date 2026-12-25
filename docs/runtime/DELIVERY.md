@@ -5,11 +5,15 @@ the stable ACL installer/update channel. Neither Git storage nor a source merge
 changes employee installations. See the [current ACL workflow](../repository/WORKFLOW.md#current-workflow)
 for the active integration route.
 
+Moving the source and release repositories to the company GitHub account follows
+the [repository-move runbook](REPO_MOVE.md): move-day checklist, rollback, per-PC
+checks, update-token ownership and CI-minutes decision.
+
 ## Existing maintained mechanism
 
 Use the [Windows packaging guide](../../packaging/windows/README.md) and the
 [installation instructions](../SETUP-NEW-PC.md). The
-[stable release channel](https://github.com/MojoTheApe/acl-releases/releases/latest)
+[stable release channel](https://github.com/maragents/acl-releases/releases/latest)
 is the current distribution record.
 Packaged ACL.exe uses src/web/release_updates.py and packaging/windows/updater.py:
 validate manifest/version/size/hash, serialize an update, avoid active campaign
@@ -54,7 +58,7 @@ replace releases, accept stale evidence or treat a merge waiver as release autho
 The release workflow builds/tests the package, stages its assets as a draft and
 publishes only verified complete artifacts. Preserve the existing checks.
 
-The verified release repository is `MojoTheApe/acl-releases`; the source Actions
+The verified release repository is `maragents/acl-releases`; the source Actions
 variable `ACL_RELEASES_REPO` selects it. On 2026-10-15, read-only setup inspection
 confirmed the names `ACL_RELEASES_TOKEN`, `ACL_RELEASE_SIGNING_KEY` and
 `ACL_UPDATE_TOKEN` exist; no secret values were read. Existing stable publications

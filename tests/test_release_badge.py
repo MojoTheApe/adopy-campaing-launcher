@@ -62,7 +62,8 @@ def test_the_project_remote_is_found_by_its_url_not_its_name(repo):
 
 
 @pytest.mark.parametrize("url", [
-    "git@github.com:MojoTheApe/adopy-campaing-launcher.git",
+    "git@github.com:maragents/adopy-campaing-launcher.git",
+    "https://github.com/MojoTheApe/adopy-campaing-launcher.git",  # a clone made before the transfer (ACL-3192)
     "https://github.com/mojotheape/Adopy-Campaing-Launcher/",
 ])
 def test_the_remote_is_found_in_other_url_forms(repo, url):

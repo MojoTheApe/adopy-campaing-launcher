@@ -23,6 +23,14 @@ def prepared(tmp_path):
     (tmp_path / 'tracker').mkdir()
     for name in ['.workflow/adoption.json', '.workflow/legacy/tracker-config.json', 'tracker/config.json']:
         (tmp_path / name).write_text((ROOT / name).read_text())
+    # The prepared bootstrap ran before the ACL-3192 rename: its candidate and the
+    # audited legacy config (kept as retained evidence) name the same repository.
+    legacy = json.loads((ROOT / '.workflow/legacy/tracker-config.json').read_text())
+    path = tmp_path / 'tracker/config.json'
+    config = json.loads(path.read_text())
+    config['project']['repository'] = legacy['project']['repository']
+    config['project'].pop('previous_repositories', None)
+    path.write_text(json.dumps(config))
     path = tmp_path / '.workflow/adoption.json'
     state = json.loads(path.read_text())
     state.update(state='prepared', evidence={})
@@ -110,8 +118,8 @@ def bootstrap(prepared):
     legacy = json.loads((prepared / '.workflow/legacy/tracker-config.json').read_text())
     pr = {'number': 999, 'state': 'open', 'draft': True, 'title': '[ACL-1248] Adopt workflow',
           'body': 'Tracker issues: ACL-1248',
-          'base': {'ref': 'master', 'sha': 'a' * 40, 'repo': {'full_name': acl_adoption.REPOSITORY}},
-          'head': {'ref': 'codex/acl-1248-master-adoption', 'repo': {'full_name': acl_adoption.REPOSITORY}}}
+          'base': {'ref': 'master', 'sha': 'a' * 40, 'repo': {'full_name': legacy['project']['repository']}},
+          'head': {'ref': 'codex/acl-1248-master-adoption', 'repo': {'full_name': legacy['project']['repository']}}}
     calls = []
 
     def request(path):
@@ -166,7 +174,11 @@ def test_newest_failed_ci_is_not_hidden_by_older_success(prepared):
 def test_existing_ids_and_modules_are_preserved():
     old = json.loads((ROOT / '.workflow/legacy/tracker-config.json').read_text())
     new = json.loads((ROOT / 'tracker/config.json').read_text())
-    assert new['project'] == dict(old['project'], base_branch='main')
+    # ACL-3203 adds the numeric repository id for the rename-aware engine; ACL-3192
+    # changes the name and keeps the old one. Nothing else in the identity moves.
+    assert new['project'] == dict(old['project'], base_branch='main', repository_id=new['project']['repository_id'],
+                                  repository=acl_adoption.REPOSITORY,
+                                  previous_repositories=[old['project']['repository']])
     assert new['modules'] == old['modules']
     assert new['workflow'] == old['workflow'][:-1] + ['approved', 'merged']
     assert new['execution_policy'] == {'schema_version':3, 'implementation_limit':5, 'review_limit':5, 'batch_limit':5}
@@ -237,6 +249,49 @@ def test_policy_candidate_cannot_select_its_own_new_admission_route(monkeypatch)
     monkeypatch.setattr(acl_pr_check.shared, 'check_with_handoff_wait', lambda request, config, number: config)
     selected = acl_pr_check.check(request, 930)
     assert selected == base and selected != candidate
+
+
+RENAMED = 'NewOwnerExample/adopy-campaing-launcher'
+FORMER = 'OldOwnerExample/adopy-campaing-launcher'
+
+
+def _checked_against_base(tmp_path, monkeypatch, **base_project):
+    """acl_pr_check in a checkout that was renamed FORMER -> RENAMED, for one PR base."""
+    config = json.loads((ROOT / 'tracker/config.json').read_text())
+    config['project'].update(repository=RENAMED, previous_repositories=[FORMER], repository_id=1346243985)
+    for name, text in (('tracker/config.json', json.dumps(config)),
+                       ('.workflow/adoption.json', (ROOT / '.workflow/adoption.json').read_text())):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    base = copy.deepcopy(config)
+    base['project'].pop('previous_repositories')
+    base['project'].update(base_project)
+    base['project'] = {k: v for k, v in base['project'].items() if v is not None}
+
+    def request(path):
+        assert path.startswith(f'repos/{RENAMED}/')
+        if '/pulls/' in path:
+            return {'base': {'sha': 'a' * 40, 'ref': 'main'}}
+        return {'content': base64.b64encode(json.dumps(base).encode()).decode(), 'encoding': 'base64'}
+    monkeypatch.setattr(acl_pr_check.shared, 'check_with_handoff_wait', lambda request, config, number: config)
+    return acl_pr_check.check(request, 930, tmp_path), base
+
+
+@pytest.mark.parametrize('project', [
+    {'repository': RENAMED}, {'repository': FORMER}, {'repository': FORMER, 'repository_id': None}])
+def test_a_pr_base_naming_the_current_or_a_previous_repository_is_ours(tmp_path, monkeypatch, project):
+    # ACL-3192: the flip PR itself is based on a main that still has the previous name.
+    selected, base = _checked_against_base(tmp_path, monkeypatch, **project)
+    assert selected == base  # the base config still selects the route, unchanged
+
+
+@pytest.mark.parametrize('project', [
+    {'repository': 'ThirdOwnerExample/adopy-campaing-launcher'}, {'repository': 'x' + FORMER},
+    {'repository': FORMER + '-fork'}, {'repository': 'OldOwnerExample/another'}, {'repository': None},
+    {'repository': FORMER, 'repository_id': 999}, {'repository': RENAMED, 'repository_id': 999}])
+def test_a_pr_base_of_another_project_is_refused(tmp_path, monkeypatch, project):
+    with pytest.raises(ValueError, match='official ACL project'):
+        _checked_against_base(tmp_path, monkeypatch, **project)
 
 
 def test_prepared_bootstrap_retains_strict_feedback_without_handoff_wait(prepared, monkeypatch):

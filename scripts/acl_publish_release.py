@@ -13,6 +13,7 @@ try:
 except ImportError:  # запуск как python scripts/acl_publish_release.py
     import acl_ci_reuse as reuse
     import acl_complete_delivery as continuation
+from src import github_repos  # acl_complete_delivery has put the repository root on sys.path
 
 
 def _git(*args: str) -> str:
@@ -40,7 +41,11 @@ def verify_promotion(tag: str, source_repo: str, report=print) -> str:
     annotation = _git("cat-file", "-p", ref)
     if not re.search(r"\bsuccess\b", annotation, re.I):
         raise ValueError("Tag annotation must record successful CI")
-    match = re.search(r"https://github\.com/" + re.escape(source_repo) + r"/actions/runs/(\d+)\b", annotation)
+    # ACL-3192: a tag made before a repository transfer links its run under the previous
+    # name. The run itself is always read from source_repo, so its id decides.
+    names = github_repos.accepted_sources() if source_repo == github_repos.SOURCE else (source_repo,)
+    match = re.search(r"https://github\.com/(?:" + "|".join(re.escape(name) for name in names)
+                      + r")/actions/runs/(\d+)\b", annotation)
     if not match:
         raise ValueError("Tag annotation must link to this repository's successful CI run")
     run = json.loads(_gh("api", f"repos/{source_repo}/actions/runs/{match[1]}"))

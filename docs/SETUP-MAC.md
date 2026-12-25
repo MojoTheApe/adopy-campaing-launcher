@@ -18,7 +18,7 @@ About 15 minutes. Windows: see
 
 Same list as Windows. They are deliberately not in GitHub.
 
-- [ ] GitHub access to `MojoTheApe/adopy-campaing-launcher`
+- [ ] GitHub access to `maragents/adopy-campaing-launcher`
 - [ ] **Your CM name** — exact spelling from the stats workbook
 - [ ] **`oauth_client.json`**
 - [ ] **Multilogin** login and the automation token (Multilogin **for Mac** must be installed)

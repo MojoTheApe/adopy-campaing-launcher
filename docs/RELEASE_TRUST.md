@@ -19,12 +19,13 @@ update is requested. The gate is `scripts/acl_update_gate.py` (and its PowerShel
 `Get-AclRelease` in `Install ACL.bat`).
 
 The candidate must be the exact target of an annotated `acl-release-*` tag
-whose annotation links to a run in `MojoTheApe/adopy-campaing-launcher`, and
+whose annotation links to a run in `maragents/adopy-campaing-launcher` (or under its previous
+name `MojoTheApe/adopy-campaing-launcher`), and
 the GitHub API must confirm that run:
 
 | Field | Required value |
 |---|---|
-| `repository.full_name` | `MojoTheApe/adopy-campaing-launcher` |
+| `repository` | id `1346243985`, or `full_name` = `maragents/adopy-campaing-launcher` or the previous name |
 | `path` | `.github/workflows/ci.yml` |
 | `head_sha` | the tagged commit |
 | `head_branch` | `main` |
@@ -71,12 +72,12 @@ In warn mode such a machine still updates; its dashboard note says "This
 machine could not verify its CI result (…)". To make it verify (and before
 switching to enforce), give it a token:
 
-1. Create a fine-grained token for `MojoTheApe/adopy-campaing-launcher` with
+1. Create a fine-grained token for `maragents/adopy-campaing-launcher` with
    `Actions: read` and `Metadata: read`, with an expiry.
 2. Add `ACL_UPDATE_GATE_TOKEN=<token>` to `%LOCALAPPDATA%\ACL\.env` on that
    machine (never to the checkout's `.env`, never to git).
 3. Or fix the Git credential instead: switch the remote to HTTPS
-   (`git remote set-url origin https://github.com/MojoTheApe/adopy-campaing-launcher.git`)
+   (`git remote set-url origin https://github.com/maragents/adopy-campaing-launcher.git`)
    and sign in once with `git fetch`; with several GCM accounts, run
    `git config --global credential.https://github.com.username <account>`.
 4. Check: `.venv\Scripts\python.exe scripts\acl_update_gate.py` prints
@@ -168,8 +169,8 @@ The audit saw `master.protected=false` and no environments. Check each item
 with the commands at the end.
 
 **Plan** — do this first
-- [ ] `MojoTheApe` is a personal account on GitHub Free with a private
-  repository: `GET /repos/.../rulesets` answers 403 "Upgrade to GitHub Pro".
+- [ ] `maragents` is a personal account. On GitHub Free with a private
+  repository, `GET /repos/.../rulesets` answers 403 "Upgrade to GitHub Pro".
   Branch protection, rulesets and protected environments for a *private*
   repository need a paid plan (Pro for a personal account, Team for an
   organization). Upgrade the plan; do not make the source public to get them.
@@ -225,10 +226,10 @@ with the commands at the end.
 
 **Verify**
 ```
-gh api repos/MojoTheApe/adopy-campaing-launcher/branches/main/protection
-gh api repos/MojoTheApe/adopy-campaing-launcher/rulesets
-gh api repos/MojoTheApe/adopy-campaing-launcher/environments
-gh api repos/MojoTheApe/adopy-campaing-launcher/actions/permissions/workflow
+gh api repos/maragents/adopy-campaing-launcher/branches/main/protection
+gh api repos/maragents/adopy-campaing-launcher/rulesets
+gh api repos/maragents/adopy-campaing-launcher/environments
+gh api repos/maragents/adopy-campaing-launcher/actions/permissions/workflow
 ```
 Acceptance (S06): a writer without the required reviews and checks cannot
 produce a trusted update, and the client refuses a replaced artifact or

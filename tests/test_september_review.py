@@ -81,7 +81,7 @@ def test_parent_is_merged_when_all_children_are_in_master():
 def test_branch_link_escapes_the_url_attribute():
     task = board.Task("acl-001", "Demo", status="review", explicit=True)
     html = board._where(task, {"acl-001": {"branch": 'feature/a"onmouseover="alert(1)', "sha": "abc1234"}})
-    assert 'href="https://github.com/MojoTheApe/adopy-campaing-launcher/tree/feature/a"' not in html
+    assert 'href="https://github.com/maragents/adopy-campaing-launcher/tree/feature/a"' not in html
     assert "%22" in html
 
 

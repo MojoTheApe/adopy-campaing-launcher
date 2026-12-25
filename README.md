@@ -3,7 +3,7 @@
 For development, start with the [current ACL workflow](docs/repository/WORKFLOW.md)
 and the [project reading map](AGENTS.md). For the application, see the
 [system overview](docs/system/PROJECT.md) and the
-[current stable Windows release](https://github.com/MojoTheApe/acl-releases/releases/latest).
+[current stable Windows release](https://github.com/maragents/acl-releases/releases/latest).
 
 # fb_agents
 

@@ -37,7 +37,13 @@ def check(request, number, root=ROOT):
     # the separately guarded live transition has happened.
     base = request(f"repos/{repo}/contents/tracker/config.json?ref={pr['base']['sha']}")
     admitted_config = json.loads(shared.delivery_policy.file_bytes(request, f'repos/{repo}', base))
-    if admitted_config.get('project', {}).get('repository') != repo:
+    admitted, project = admitted_config.get('project', {}), config['project']
+    # ACL-3192: right after a repository transfer the base still names a previous
+    # repository; only the exact names this project declares are accepted, and a
+    # base declaring another GitHub id is another project. The base config is
+    # passed on unchanged: it alone selects the route.
+    if (admitted.get('repository') not in (repo, *project.get('previous_repositories', []))
+            or 'repository_id' in admitted and admitted['repository_id'] != project.get('repository_id')):
         raise ValueError('PR base does not describe the official ACL project')
     return shared.check_with_handoff_wait(request, admitted_config, number)
 

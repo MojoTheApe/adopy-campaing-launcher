@@ -1,6 +1,6 @@
 # Selected Tracker workflow
 
-Repository: `MojoTheApe/adopy-campaing-launcher`; integration branch: `main`.
+Repository: `maragents/adopy-campaing-launcher`; integration branch: `main`.
 Read [actual config](../../tracker/config.json), AGENTS and relevant local product/check/delivery
 instructions. This guide describes the selected process; installation selects no policy.
 Use `python scripts/acl_task_tracker.py guide` to render the same selected daily path locally.

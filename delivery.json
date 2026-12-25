@@ -44,7 +44,7 @@
   ],
   "project": {
     "name": "Adopy Campaign Launcher",
-    "repository": "https://github.com/MojoTheApe/adopy-campaing-launcher"
+    "repository": "https://github.com/maragents/adopy-campaing-launcher"
   },
   "completion": "verified-stable-package",
   "workflow": {
