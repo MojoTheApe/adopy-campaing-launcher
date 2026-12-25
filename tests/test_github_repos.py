@@ -27,7 +27,7 @@ from scripts import acl_update_gate as gate  # noqa: E402
 # Today's values. A rename changes them on purpose (ACL-3192: MojoTheApe -> maragents).
 TODAY = {
     "SOURCE": "maragents/adopy-campaing-launcher",
-    "RELEASES": "MojoTheApe/acl-releases",
+    "RELEASES": "maragents/acl-releases",
     "LIBRARY": "MojoTheApe/acl-lib",
     "TRACKER_ENGINE": "MojoTheApe/task-tracker",
 }

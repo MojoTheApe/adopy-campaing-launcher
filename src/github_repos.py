@@ -22,7 +22,7 @@ SOURCE = "maragents/adopy-campaing-launcher"
 #: project's remote and in release-tag CI links.
 PREVIOUS_SOURCES: tuple[str, ...] = ("MojoTheApe/adopy-campaing-launcher",)
 #: Published releases of the packaged app (release badge).
-RELEASES = "MojoTheApe/acl-releases"
+RELEASES = "maragents/acl-releases"
 #: Team library (targets, ad texts, form templates).
 LIBRARY = "MojoTheApe/acl-lib"
 #: Shared tracker engine (process tooling; pinned elsewhere, listed for reference).

@@ -11,7 +11,7 @@
   disabled. Its branch is retained, and `master` serves legacy source installs.
   Eligible repository instructions use the [short reviewed route](PROCESS_INSTRUCTIONS_ACL.md).
 - **Deliver and record.** For product changes, publish the Windows package
-  built from the verified revision to the [stable release channel](https://github.com/MojoTheApe/acl-releases/releases/latest).
+  built from the verified revision to the [stable release channel](https://github.com/maragents/acl-releases/releases/latest).
   Done follows the [published-package verification](../runtime/DELIVERY.md) and
   its Tracker record. The release history and the version tested are separate
   from the merge status.
