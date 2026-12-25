@@ -1,4 +1,5 @@
 """ACL-3526: Home, Accounts, the header and the menu — who sees what, and that it fits. Offline, synthetic data."""
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -259,11 +260,15 @@ def test_save_and_remove_stay_on_the_screen_beside_the_open_builder(page_of):
     page.route("**/accounts-overview*", lambda r: r.fulfill(json={"ok": True, "accounts": [account], "open_profiles": []}))
     page.evaluate("cbDrawer.open()")
     page.locator('.sidebar-link[data-view="accounts"]').click()
+    expect(page.locator("#ac-list .ac-drop")).to_have_attribute("title", re.compile("stays assigned and in this list"))
     for button in (page.locator("#ac-list .ac-save"), page.locator("#ac-list .ac-drop")):
         expect(button).to_be_visible()
         assert button.evaluate("""e => { const r = e.getBoundingClientRect(), s = e.closest('.table-scroll');
           return s.scrollWidth > s.clientWidth && r.right <= s.getBoundingClientRect().right
             && e.contains(document.elementFromPoint(r.left + 5, r.top + 5)); }""")
+    page.locator("#ac-list .ac-drop").click()
+    window = page.get_by_role("dialog").inner_text()
+    assert "stays assigned and in this list" in window and "computer" not in window and "sheet" not in window
 
 
 @pytest.mark.parametrize("role, shown", [("buyer", 0), ("", 1)])
@@ -274,6 +279,16 @@ def test_the_question_about_hand_opened_windows_is_only_on_desktop(page_of, role
     page.locator("#aov [data-aov-go]").first.click()
     expect(page.locator(".view-panel.active .warm-open-all").first).to_be_visible()
     assert bool(page.locator(".warm-auto-reopen").count()) == bool(shown)
+
+
+@pytest.mark.parametrize("role, text", [("buyer", "stays assigned and moves to Available accounts"), ("", "on this computer")])
+def test_remove_from_acl_says_what_happens_there(page_of, role, text):
+    page = page_of(role)
+    page.locator("#aov [data-aov-go]").first.click()
+    button = page.locator(".view-panel.active .amap-x-acl").first
+    button.click()
+    for said in (button.get_attribute("title"), page.get_by_role("dialog").inner_text()):
+        assert text in said and ("computer" in said) == (not role), said
 
 
 def test_the_remove_buttons_of_a_country_are_on_the_screen(page_of):

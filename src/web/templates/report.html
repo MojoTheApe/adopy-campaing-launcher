@@ -6735,7 +6735,7 @@ window.cbSrv = (function () {
   var committing = {};   // one explicit confirmation per document
   var ready = false;      // серверные копии получены и сверены
   var docs = {};          // что ответил сервер (модуль может зарегистрироваться позже ответа)
-  var pulling = false;
+  var pulling = false, pullTimer = 0;
   var meta = { at: {}, base: {} };
 
   try {
@@ -6866,7 +6866,7 @@ window.cbSrv = (function () {
   }
 
   function pull() {
-    if (pulling || ready) return;
+    if (pulling || ready || pullTimer) return;      // ACL-3526: повтор уже ждёт — правка второго не заводит
     pulling = true;
     var unavailable = false;
     fetch(URL, { cache: 'no-store' }).then(function (r) { unavailable = r.status === 503; return r.json(); }).then(function (j) {
@@ -6877,7 +6877,7 @@ window.cbSrv = (function () {
       retries = 0;
       docs = j.docs;
       Object.keys(regs).forEach(function (name) { reconcile(name, docs[name] || null); });
-    }).catch(function () { pulling = false; if (unavailable) setTimeout(pull, retryDelay()); });
+    }).catch(function () { pulling = false; if (unavailable) pullTimer = setTimeout(function () { pullTimer = 0; pull(); }, retryDelay()); });
   }
 
   function retryDelay() { return Math.min(RETRY_MAX_MS, RETRY_MS * Math.pow(2, retries++)); }
@@ -18025,7 +18025,12 @@ async function amapUnlink(account, kind, value, anchor, onOk) {
 
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL на этой машине. */
 async function amapRemoveFromAcl(account, anchor) {
-  if (!await aclConfirm('Remove ' + account + ' from ACL on this computer?\n\n'
+  /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
+  if (!await aclConfirm(typeof window !== 'undefined' && window.ACL_WEB ? 'Remove ' + account + ' from ACL?\n\n'
+    + 'This takes it out of every country and disconnects it. It also leaves your countries and the Accounts list in Desktop ACL.\n\n'
+    + 'It stays assigned and moves to Available accounts; Save on Accounts connects it again. '
+    + 'Its history, its campaigns in Meta and its Multilogin profile stay as they are.'
+    : 'Remove ' + account + ' from ACL on this computer?\n\n'
     + 'This deletes its row in this computer\'s account map (the Multilogin profile link and '
     + 'the ad account number) and takes it out of every country.\n\n'
     + 'Nothing is deleted anywhere else: the shared sheet, the account\'s history, its '
@@ -18187,8 +18192,10 @@ function amapAvailRemove(btn) {
     .map(function (cb) { return cb.value; });
   if (!names.length) return;
   if (names.length < 2) return amapAvailSave(box, names, true);
-  return aclConfirm('They are only hidden from this list on this machine. Nothing is deleted — '
-      + 'profiles, the account map, placements and history stay. '
+  return aclConfirm((typeof window !== 'undefined' && window.ACL_WEB
+      ? 'They are only hidden from this list. Nothing is deleted — profiles, placements and history stay. '
+      : 'They are only hidden from this list on this machine. Nothing is deleted — '
+      + 'profiles, the account map, placements and history stay. ')
       + 'You can bring them back from "Hidden accounts".',
     { title: 'Remove ' + names.length + ' accounts from Available accounts?', okLabel: 'Remove' })
     .then(function (yes) { if (yes) return amapAvailSave(box, names, true); });
@@ -28651,7 +28658,7 @@ function aclPickerSearchAll(text, insts) {
               + ' title="Bring it back into the list">Unhide</button>'
             : ' <button type="button" class="acc-btn danger ac-drop" data-removable="'
               + (removable ? '1' : '0') + '" title="'
-              + (removable
+              + (window.ACL_WEB ? WEB_REMOVE : removable
                   ? 'Removes the account from ACL on this machine. The shared sheet keeps it.'
                   : 'Comes from the shared sheet — it leaves the list on this machine. The shared sheet keeps it.')
               + '">Remove</button>')
@@ -28766,6 +28773,9 @@ function aclPickerSearchAll(text, insts) {
   /* Группой — то же, что по одной: у кого есть запись на машине, у того
      она убирается; остальные уходят с глаз. Выбирают их вперемешку, и
      разбираться, какой строке что положено, человек не должен. */
+  /* ACL-3526: что делает Remove в Web — строка остаётся, потому что аккаунт назначен человеку. */
+  var WEB_REMOVE = 'ACL disconnects the account. It stays assigned and in this list; press Save to connect it again. '
+    + 'It leaves the Accounts list in Desktop ACL.';
   async function removeMany(picked) {
     if (!picked.length) return;
     var labels = picked.map(function (x) { return x.label; });
@@ -28774,10 +28784,12 @@ function aclPickerSearchAll(text, insts) {
     var sheet = picked.filter(function (x) { return !x.removable; }).map(function (x) { return x.label; });
     if (!await aclConfirm('Remove ' + labels.length + ' account(s) from ACL?'
         + String.fromCharCode(10, 10) + list + String.fromCharCode(10, 10)
-        + (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
+        + (window.ACL_WEB ? 'ACL disconnects them. They stay assigned and in this list; press Save on an account to connect it again. '
+            + 'They leave the Accounts list in Desktop ACL.' :
+          (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
         + (sheet.length ? sheet.length + ' came from the shared sheet with nothing stored here — '
             + 'they leave the list on this computer and can be brought back.' + String.fromCharCode(10) : '')
-        + String.fromCharCode(10) + 'Nothing in the shared sheet changes.',
+        + String.fromCharCode(10) + 'Nothing in the shared sheet changes.'),
         { okLabel: 'Remove', danger: true })) return;
 
     var btn = el('ac-bulk-drop');
@@ -28843,7 +28855,7 @@ function aclPickerSearchAll(text, insts) {
     var hasRow = btn.dataset.removable === '1';
     if (!await aclConfirm('Remove "' + label + '" from ACL?'
         + String.fromCharCode(10, 10)
-        + (hasRow
+        + (window.ACL_WEB ? WEB_REMOVE : hasRow
             ? 'This computer drops its row for the account and the account leaves '
               + 'the Accounts list. It stays in the shared sheet with all its '
               + 'history; add it again any time.'

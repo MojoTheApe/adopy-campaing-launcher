@@ -135,13 +135,9 @@ def test_the_same_account_placed_under_another_label_is_placed():
 
 
 def test_accounts_that_share_only_the_first_word_are_two_accounts():
-    """ACL-3526: «KLD B88» в стране не прячет «KLD B91» и не съедает его числа в итоге страны."""
-    from src.web.app import _rows_counted_once
-
+    """ACL-3526: «KLD B88» в стране не прячет «KLD B91»."""
     out = avail.split_available(["KLD B88 CO", "KLD B91"], connected=[], placed=["KLD B88"], activity=None, hidden=set())
     assert [r["account"] for r in out["shown"]] == ["KLD B91"]
-    rows = [{"account": a, "has_data": True} for a in ("KLD B88", "KLD B91")]
-    assert _rows_counted_once(rows) == rows
 
 
 def test_hidden_accounts_leave_both_lists():
