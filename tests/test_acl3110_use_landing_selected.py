@@ -337,6 +337,7 @@ def test_search_button_and_retries_are_not_blocked_by_the_repeat_guard(env):
     form = env.page.locator('form[data-test="co-B"]')
     form.locator("[data-landings-go]").click()
     env.until(lambda: len(env.searches) == 2, "Search button searches")
+    env.results_shown("co-B")   # ACL-3537: пока тот же поиск идёт, повторное нажатие не начинает второй
     env.q("co-B").press("Enter")
     env.until(lambda: len(env.searches) == 3, "Enter searches")
     form.locator("[data-landings-close]").click()

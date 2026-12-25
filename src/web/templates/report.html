@@ -1011,6 +1011,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cb-landing-chosen .cb-landing-pct { width: 4rem; flex: 0 0 4rem; text-align: right; }
     .cb-landing-remove { background: none; border: none; color: var(--bad); cursor: pointer; font-size: var(--adopy-text-sm); }
     .cb-landings-actions, .cb-landing-search-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    /* ACL-3537: ожидание поиска внутри кнопки Search; спиннер — .cbd-pf-spin. */
+    [data-landings-go][aria-busy="true"] { cursor: progress; font-variant-numeric: tabular-nums; }
+    .cb-landing-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .cb-landing-secondary { background: transparent; color: var(--text); border: 1px solid var(--border-strong); }
     .cb-landing-secondary:hover { background: var(--bg-elev); }
     .cb-lqa { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }
