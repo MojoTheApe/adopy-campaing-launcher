@@ -613,6 +613,49 @@ def test_an_account_of_two_countries_is_counted_as_staying(monkeypatch):
     assert "&#34;Chile&#34;,2,1,this)" in page and "&#34;Peru&#34;,1,1,this)" in page
 
 
+def available(monkeypatch):
+    import re
+    return sorted(set(re.findall(r'amap-avail-pick" value="([^"]*)"', home_page(monkeypatch))))
+
+
+@pytest.mark.parametrize("names", [["KLD B88", "KLD B91", "KLD B98"], ["Elf191 PE", "Elf191 CO", "Doc120"]])
+def test_a_placed_account_hides_no_other_one_in_available(monkeypatch, names):
+    person_has(monkeypatch, *names)
+    assert available(monkeypatch) == sorted(names)
+    assert put(names[0], "Chile")
+    assert available(monkeypatch) == sorted(names[1:])
+    hidden = client_call("POST", "/api/available-accounts/hidden", json={"accounts": names[:2], "hidden": True}).json()
+    assert hidden["skipped"] == names[:1] and hidden["changed"] == names[1:2]
+
+
+def test_an_account_placed_under_its_other_name_is_not_available(monkeypatch):
+    person_has(monkeypatch, "KLD B88", "KLD B91")
+    links.link("KLD B88 CO", "country", "Chile")
+    assert available(monkeypatch) == ["KLD B91"]
+
+
+def test_an_account_under_both_spellings_does_not_stay_in_another_country(monkeypatch):
+    person_has(monkeypatch, "KLD B1")
+    for country in ("CL", "Chile"):
+        links.link("KLD B1", "country", country)
+    page = home_page(monkeypatch)
+    assert ",1,1,this)" in page and "in another country" not in page
+    assert client_call("POST", "/account-links", json={"action": "close", "kind": "country", "value": "CL"}).json()["changed"]
+    assert on_home() == {"Chile": ["KLD B1"]}, "it stays elsewhere on Home, as the window says"
+
+
+def test_the_campaign_status_of_a_country_leaves_out_accounts_that_are_not_ready(monkeypatch):
+    person_has(monkeypatch, "KLD B1", "KLD B2")
+    not_ready(monkeypatch, "KLD B1")
+    ask = lambda *names: client_call("GET", "/campaign-inventory/status?" + "&".join("account=" + n for n in names))  # noqa: E731
+    answer = ask("KLD B1", "KLD B2")
+    assert answer.status_code == 200 and list(answer.json()["accounts"]) == ["KLD B2"], answer.text
+    assert ask("KLD B1").json()["accounts"] == ask("KLD B1 CO").json()["accounts"] == {}
+    assert ask("KLD B2", "Somebody else").status_code == 403
+    hub_is_down(monkeypatch)
+    assert ask("KLD B2").status_code == 503
+
+
 def put(account, country):
     answer = client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": country, "account": account})
     assert answer.status_code == 200, answer.text

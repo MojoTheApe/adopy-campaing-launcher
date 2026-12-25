@@ -166,8 +166,8 @@ def test_remove_country_is_grey_and_says_where_the_accounts_go(page_of):
 @pytest.mark.parametrize("count, stay, text", [
     (0, 0, "It has no accounts. Nothing is deleted."),
     (2, 0, "2 accounts go to Available accounts. Nothing is deleted"),
-    (3, 1, "2 accounts go to Available accounts. 1 account stays in another country. Nothing is deleted"),
-    (1, 1, "1 account stays in another country. Nothing is deleted")])
+    (3, 1, "2 accounts go to Available accounts. 1 account stays elsewhere on Home. Nothing is deleted"),
+    (1, 1, "1 account stays elsewhere on Home. Nothing is deleted")])
 def test_the_window_counts_only_the_accounts_that_become_available(page_of, count, stay, text):
     page = page_of("buyer")
     page.evaluate("([count, stay]) => { amapClose('country', 'CL', 'Chile', count, stay); }", [count, stay])
@@ -226,6 +226,8 @@ def test_the_menu_folds_on_a_phone_and_a_choice_shows_its_section(page_of):
     expect(item).to_be_hidden()
     toggle.click()
     expect(toggle).to_have_attribute("aria-expanded", "true")
+    tab, heading = page.locator(".cbd-tab").bounding_box(), page.locator(".sb-head span").last.bounding_box()
+    assert heading["x"] + heading["width"] <= tab["x"], "the Builder tab stands beside the menu, not on it"
     item.click()
     expect(item).to_be_hidden()
     expect(page.locator("#sb-current")).to_have_text("Accounts")
@@ -248,6 +250,30 @@ def test_the_menu_starts_under_the_header_and_scrolls_to_its_last_item(page_of):
         page.locator(".sidebar").evaluate("e => { e.scrollTop = e.scrollHeight; }")
         box = last.bounding_box()
         assert box["y"] + box["height"] <= 421, (scroll, box)
+
+
+def test_save_and_remove_stay_on_the_screen_beside_the_open_builder(page_of):
+    page = page_of("buyer", width=1536)
+    account = {"label": "KLD_BFL_X84_a_long_account_name", "connected": True, "missing": [], "countries": ["Chile"],
+               "country": "Chile", "ad_account_id": "act_1", "profile_id": "p", "local_only": False}
+    page.route("**/accounts-overview*", lambda r: r.fulfill(json={"ok": True, "accounts": [account], "open_profiles": []}))
+    page.evaluate("cbDrawer.open()")
+    page.locator('.sidebar-link[data-view="accounts"]').click()
+    for button in (page.locator("#ac-list .ac-save"), page.locator("#ac-list .ac-drop")):
+        expect(button).to_be_visible()
+        assert button.evaluate("""e => { const r = e.getBoundingClientRect(), s = e.closest('.table-scroll');
+          return s.scrollWidth > s.clientWidth && r.right <= s.getBoundingClientRect().right
+            && e.contains(document.elementFromPoint(r.left + 5, r.top + 5)); }""")
+
+
+@pytest.mark.parametrize("role, shown", [("buyer", 0), ("", 1)])
+def test_the_question_about_hand_opened_windows_is_only_on_desktop(page_of, role, shown):
+    page = page_of(role)
+    page.route("**/warm/state*", lambda r: r.fulfill(json={"available": True, "accounts": {}}))
+    page.reload()
+    page.locator("#aov [data-aov-go]").first.click()
+    expect(page.locator(".view-panel.active .warm-open-all").first).to_be_visible()
+    assert bool(page.locator(".warm-auto-reopen").count()) == bool(shown)
 
 
 def test_the_remove_buttons_of_a_country_are_on_the_screen(page_of):

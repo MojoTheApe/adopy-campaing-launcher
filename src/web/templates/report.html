@@ -359,6 +359,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       }
       .sidebar:not(.sb-open) > :not(.sidebar-toggle) { display: none; }
       .sidebar.sb-open { padding-bottom: var(--space-md); }
+      /* ACL-3526: язычок закрытого билдера висит над страницей — открытое меню ему уступает, как и .main-content. */
+      body:not(.cbd-open) .sidebar.sb-open { padding-right: calc(var(--cbd-handle-w) + var(--space-sm)); }
       .sidebar-toggle {
         display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 var(--space-sm);
         position: sticky; top: 0; z-index: 1;
@@ -3076,6 +3078,13 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     .acc-table .col-pick { width: 2rem; }
     .acc-table .col-act  { text-align: right; white-space: nowrap; }
+    /* ACL-3526: рядом с открытым билдером таблица едет вбок, а Save и Remove остаются на виду. */
+    @media (min-width: 700px) {
+      .acc-table { overflow: visible; }
+      .acc-table .col-act { position: sticky; right: 0; z-index: 1; background: var(--bg-elev); box-shadow: -1px 0 0 var(--border); }
+      .acc-table th.col-act { background: var(--bg); }
+      .acc-table tbody tr:hover > .col-act { background: var(--bg-hover); }
+    }
 
     .acc-pill {
       display: inline-block; font-size: var(--adopy-text-xs); font-weight: 600;
@@ -5317,7 +5326,7 @@ function dashRefreshUpdateCheck() {
       <p class="acc-note">
         Name and ad account come from the profile you find above: the name from its title,
         the ad account from that profile's own history. A profile that has never been opened
-        on this machine has no history to read — open it, and it will.
+        here has no history to read — open it, and it will.
       </p>
       <div class="acc-msg" id="ac-msg"></div>
     </div>
@@ -6599,6 +6608,7 @@ window.cbSrv = (function () {
   var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
+  var RETRY_MS = 3000, RETRY_MAX_MS = 60000, retries = 0;   // ACL-3526: сервер ответил 503 — повторяем сами, всё реже
   var COMMIT_TIMEOUT_MS = 15000;
   var MAX_COMMIT_POSTS = 6;
   var regs = {};          // имя → {snapshot, legacyAt, apply}
@@ -6643,10 +6653,11 @@ window.cbSrv = (function () {
     dirty[name] = false;
     request.promise = fetch(URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
       keepalive: !!keepalive, signal: request.controller.signal })
-      .then(function (r) { return r.json(); })
+      .then(function (r) { request.unavailable = r.status === 503; return r.json(); })
       .then(function (j) {
         if (inFlight[name] !== request) return;
         if (!j || j.ok !== true || !j.doc) { dirty[name] = true; return; }
+        retries = 0;
         /* Ответ подтверждает серверную базу именно этой записи. Он не меняет
            метку и содержимое более нового локального поколения. */
         meta.base[name] = j.doc.saved_at; persist();
@@ -6676,6 +6687,8 @@ window.cbSrv = (function () {
            снимок, уже с подтверждённой базой; отказ сети сам себя не повторяет. */
         if (dirty[name] && (generations[name] || 0) !== generation && !timers[name]) {
           post(name);
+        } else if (dirty[name] && request.unavailable && !timers[name]) {
+          schedule(name, retryDelay());
         }
         return request.confirmed ? 'confirmed' : 'failed';
       });
@@ -6741,18 +6754,23 @@ window.cbSrv = (function () {
   function pull() {
     if (pulling || ready) return;
     pulling = true;
-    fetch(URL, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+    var unavailable = false;
+    fetch(URL, { cache: 'no-store' }).then(function (r) { unavailable = r.status === 503; return r.json(); }).then(function (j) {
       pulling = false;
+      if (unavailable) throw new Error('503');
       if (!j || j.ok !== true || !j.docs || typeof j.docs !== 'object') return;
       ready = true;
+      retries = 0;
       docs = j.docs;
       Object.keys(regs).forEach(function (name) { reconcile(name, docs[name] || null); });
-    }).catch(function () { pulling = false; });
+    }).catch(function () { pulling = false; if (unavailable) setTimeout(pull, retryDelay()); });
   }
 
-  function schedule(name) {
+  function retryDelay() { return Math.min(RETRY_MAX_MS, RETRY_MS * Math.pow(2, retries++)); }
+
+  function schedule(name, delay) {
     if (timers[name]) clearTimeout(timers[name]);
-    timers[name] = setTimeout(function () { timers[name] = null; if (ready && regs[name]) post(name); }, DEBOUNCE_MS);
+    timers[name] = setTimeout(function () { timers[name] = null; if (ready && regs[name]) post(name); }, delay || DEBOUNCE_MS);
   }
 
   return {
@@ -18249,7 +18267,7 @@ async function amapRemoveFromAcl(account, anchor) {
 }
 
 
-/* count — аккаунты этой страны на экране, stay — сколько из них стоит ещё и в другой стране, anchor — кнопка:
+/* count — аккаунты этой страны на экране, stay — сколько из них стоит на Home ещё где-то, anchor — кнопка:
    отказ пишется рядом с ней (ACL-3526). */
 function amapClose(kind, value, label, count, stay, anchor) {
   var text;
@@ -18258,7 +18276,7 @@ function amapClose(kind, value, label, count, stay, anchor) {
   else {
     var free = count - (stay || 0);
     text = free ? free + (free === 1 ? ' account goes' : ' accounts go') + ' to Available accounts.' : '';
-    if (stay) text += (text ? ' ' : '') + stay + (stay === 1 ? ' account stays' : ' accounts stay') + ' in another country.';
+    if (stay) text += (text ? ' ' : '') + stay + (stay === 1 ? ' account stays' : ' accounts stay') + ' elsewhere on Home.';
   }
   return aclConfirm(text + ' Nothing is deleted' + (count === 0 ? '.' : ': accounts keep their Multilogin profile, proxy and history.'),
     { title: 'Remove ' + (label || value) + '?', okLabel: 'Remove country' })

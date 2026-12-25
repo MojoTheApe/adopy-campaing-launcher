@@ -997,6 +997,7 @@ def _build_account_map_view(
         placed=[a for a, _v in account_links.all_pairs("country") if _mine(a)],
         activity=activity,
         hidden=hidden,
+        who=_account_identities(allowed),
     )
 
     from src.analysis_agent import bi_compare
@@ -1761,6 +1762,18 @@ templates.env.globals["SHOW_COPY_FOR_GROUP"] = SHOW_COPY_FOR_GROUP
 from src.web import builder_access as _builder_access
 templates.env.globals["shared_builder_enabled"] = _builder_access.enabled
 templates.env.globals["builder_country_codes"] = _COUNTRY_CODES
+
+
+def _account_identities(allowed):
+    """ACL-3526: which names are one account: by the person's scope in Web, by this machine's map on Desktop."""
+    from src.web.available_accounts import identities
+
+    if allowed is not None:
+        return identities(allowed)
+    path = get_ad_account_map_path()
+    entries = load_ad_account_map(path) if os.path.isfile(path) else {}
+    return identities({_opauth.account_key(name): {"ad_account_id": entry.ad_account_id, "profile_id": entry.profile_id}
+                       for name, entry in entries.items()})
 
 
 #: ACL-3526: the Hub did not answer. Never answer with an empty list instead: a client would take it for the truth.
@@ -3612,11 +3625,14 @@ def _rows_counted_once(rows: list) -> list:
     алиасу книги и показывают одни и те же числа. Строки остаются обе, а в
     итог страны идёт только одна — предпочтительно та, что названа алиасом.
     """
+    from src.web.available_accounts import alias_key
+
     seen: dict = {}
     for r in rows:
         if not r.get("has_data"):
             continue
-        key = _account_key(r.get("workbook_alias") or r.get("account"))
+        # ACL-3526: «KLD B88» и «KLD B91» — два аккаунта, в итоге нужны оба.
+        key = _account_key(alias_key(r.get("workbook_alias") or r.get("account")).replace(" ", "_"))
         cur = seen.get(key)
         if cur is None or (cur.get("workbook_alias") and not r.get("workbook_alias")):
             seen[key] = r
@@ -8261,17 +8277,18 @@ def campaign_inventory_status(request: Request) -> JSONResponse:
     backend_ok = ci.backend_ready()
     accounts = [a for a in request.query_params.getlist("account") if a.strip()]
     allowed = _opauth.allowed_labels()
-    for account in accounts:
-        _opauth.check_read(account)
-    if allowed is not None and not accounts:
-        accounts = [a for a in ci.summaries([]) if _opauth.account_key(a) in allowed]
+    if allowed is not None:
+        if any(not any(_opauth.same_label(a, name) for name in allowed.known) for a in accounts):
+            raise HTTPException(403, "This account is outside your current operational scope.")
+        # ACL-3526: Home asks about the whole country; an account that is not ready yet has nothing to tell.
+        accounts = [a for a in accounts or ci.summaries([]) if _opauth.account_key(a) in allowed]
     return JSONResponse({
         "ok": True,
         "backend": "api" if backend_ok else "rpa",
         "needs_api": not backend_ok,
         "message": "" if backend_ok else ci.NEEDS_API_MESSAGE,
         "running": [a for a in ci.running_now() if allowed is None or _opauth.account_key(a) in allowed],
-        "accounts": {a: value for a, value in ci.summaries(accounts).items()
+        "accounts": {a: value for a, value in (ci.summaries(accounts) if accounts or allowed is None else {}).items()
                      if allowed is None or _opauth.account_key(a) in allowed},
     })
 
@@ -8843,7 +8860,6 @@ async def api_available_accounts_hidden(request: Request) -> JSONResponse:
     Body JSON: {accounts: [str, ...], hidden: bool}
     """
     from src.web import account_links
-    from src.web.available_accounts import alias_key
 
     try:
         body = await request.json()
@@ -8863,7 +8879,7 @@ async def api_available_accounts_hidden(request: Request) -> JSONResponse:
     if len(names) > _AVAILABLE_HIDE_MAX:
         return JSONResponse({"ok": False, "error": "Too many accounts in one request"}, status_code=400)
 
-    visible = None
+    visible = allowed = None
     if _web_child.is_web_child():
         allowed = await asyncio.to_thread(_opauth.visible_grants)
         visible = {grant.account for grant in (allowed or {}).values()}
@@ -8873,8 +8889,9 @@ async def api_available_accounts_hidden(request: Request) -> JSONResponse:
     skipped: list[str] = []
     try:
         if hide:
-            placed = {alias_key(a) for a, _v in account_links.all_pairs("country") if alias_key(a)}
-            skipped = [n for n in names if alias_key(n) in placed]
+            who = _account_identities(allowed)
+            placed = {who(a) for a, _v in account_links.all_pairs("country")}
+            skipped = [n for n in names if who(n) in placed]
             changed = account_links.hide_accounts([n for n in names if n not in skipped])
         else:
             changed = account_links.restore_accounts(names)
