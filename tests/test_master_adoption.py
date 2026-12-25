@@ -23,6 +23,14 @@ def prepared(tmp_path):
     (tmp_path / 'tracker').mkdir()
     for name in ['.workflow/adoption.json', '.workflow/legacy/tracker-config.json', 'tracker/config.json']:
         (tmp_path / name).write_text((ROOT / name).read_text())
+    # The prepared bootstrap ran before the ACL-3192 rename: its candidate and the
+    # audited legacy config (kept as retained evidence) name the same repository.
+    legacy = json.loads((ROOT / '.workflow/legacy/tracker-config.json').read_text())
+    path = tmp_path / 'tracker/config.json'
+    config = json.loads(path.read_text())
+    config['project']['repository'] = legacy['project']['repository']
+    config['project'].pop('previous_repositories', None)
+    path.write_text(json.dumps(config))
     path = tmp_path / '.workflow/adoption.json'
     state = json.loads(path.read_text())
     state.update(state='prepared', evidence={})
@@ -110,8 +118,8 @@ def bootstrap(prepared):
     legacy = json.loads((prepared / '.workflow/legacy/tracker-config.json').read_text())
     pr = {'number': 999, 'state': 'open', 'draft': True, 'title': '[ACL-1248] Adopt workflow',
           'body': 'Tracker issues: ACL-1248',
-          'base': {'ref': 'master', 'sha': 'a' * 40, 'repo': {'full_name': acl_adoption.REPOSITORY}},
-          'head': {'ref': 'codex/acl-1248-master-adoption', 'repo': {'full_name': acl_adoption.REPOSITORY}}}
+          'base': {'ref': 'master', 'sha': 'a' * 40, 'repo': {'full_name': legacy['project']['repository']}},
+          'head': {'ref': 'codex/acl-1248-master-adoption', 'repo': {'full_name': legacy['project']['repository']}}}
     calls = []
 
     def request(path):
@@ -166,8 +174,11 @@ def test_newest_failed_ci_is_not_hidden_by_older_success(prepared):
 def test_existing_ids_and_modules_are_preserved():
     old = json.loads((ROOT / '.workflow/legacy/tracker-config.json').read_text())
     new = json.loads((ROOT / 'tracker/config.json').read_text())
-    # ACL-3203 adds only the numeric repository id for the rename-aware engine.
-    assert new['project'] == dict(old['project'], base_branch='main', repository_id=new['project']['repository_id'])
+    # ACL-3203 adds the numeric repository id for the rename-aware engine; ACL-3192
+    # changes the name and keeps the old one. Nothing else in the identity moves.
+    assert new['project'] == dict(old['project'], base_branch='main', repository_id=new['project']['repository_id'],
+                                  repository=acl_adoption.REPOSITORY,
+                                  previous_repositories=[old['project']['repository']])
     assert new['modules'] == old['modules']
     assert new['workflow'] == old['workflow'][:-1] + ['approved', 'merged']
     assert new['execution_policy'] == {'schema_version':3, 'implementation_limit':5, 'review_limit':5, 'batch_limit':5}
