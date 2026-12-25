@@ -1,156 +1,313 @@
-# Moving the source repository to the company organization
+# Moving ACL to the company account: move-day checklist
 
-ACL-3138 / ACL-3176. This runbook moves the ACL **source** repository from the
-current personal owner account to the company organization, and then makes it
-private. In this document **OLD** is the current owner account and **ORG** is the
-company organization. Accounts are named only by these roles.
+ACL-3138 / ACL-3176. This is the checklist for moving the ACL source repository
+and the release repository to the company GitHub account.
 
-Agents prepare code and documents only. Every GitHub account, billing, secret,
-collaborator, transfer and visibility step is done by the owner or by the OLD
-repository holder. The code acceptance of ACL tasks never includes these steps.
+## Words used here
 
-What moves now: only `adopy-campaing-launcher`. `acl-releases`, the shared tracker
-engine, the master repository and the team library stay with OLD in this step
-(phase 2 is a separate task, together with replacing the update token).
+| Word | Meaning |
+|---|---|
+| **OLD** | The GitHub account that owns the repositories today. |
+| **NEW** | The **personal** GitHub account of the company. It is not an organization. |
+| **Owner** | The person who decides and who controls NEW. |
+| **OLD holder** | The person who controls OLD. |
+| **Agent** | A coding agent. It prepares code and checks results. It does not change accounts. |
+| **Source** | The repository `adopy-campaing-launcher`. |
+| **Releases** | The repository `acl-releases`. |
+| **Company copies** | The `migration-staging-*` repositories in NEW. |
 
-## Why the order matters
+Only the Owner and the OLD holder do account steps: transfers, secrets, tokens,
+collaborators, Apps and settings. Accepting an ACL task never includes them.
 
-- **Tracker.** The pinned tracker engine compares the repository name exactly, in
-  its state envelope, batch routing and CI evidence. From the moment of the transfer
-  the tracker stops until the engine supports a renamed repository *and* ACL has
-  flipped its configuration. The engine change is a separate task in the tracker
-  engine repository; ACL pins its release before the transfer.
-- **Source installs.** A clone (or a desktop copy of `Install ACL.bat`) accepts a
-  release only when the release's CI run belongs to the ACL source repository.
-  After a transfer GitHub reports every run, old ones included, under the ORG name.
-  ACL-3191 makes the check use the repository id, which a transfer does not change.
-  It must be released and installed on every source PC **before** the transfer:
-  a clone without it can never reach the release that contains it.
-- **Open recovery.** The pending recovery of batch #2171 must be signed by an admin
-  of the repository and routed under the name the tracker knows. Before the
-  transfer that is OLD. After it the recovery deadlocks (see the ACL-3176 plan, §4).
+Accounts are named only by the roles OLD and NEW.
+
+## The decisions
+
+- **Target.** NEW, a personal account. Only NEW itself is an administrator there.
+  Everybody else is a collaborator with write access.
+- **Later organization.** A move to an organization may come later. It needs a
+  second change of addresses and new tokens.
+- **Method.** GitHub **Transfer** of the original repositories. The company copies
+  hold code only: no Issues, no pull requests, no releases. They are a backup. Do
+  not rename them. Do not use them as the source.
+- **Visibility.** Source and Releases stay **public** during and after this move.
+  Making Source private is a separate later decision.
+- **Releases must stay public.** An installed app follows the redirect from the
+  old address without its token. A private repository would refuse it.
+
+| Wave | Repositories | When |
+|---|---|---|
+| 1 | Source first. Then Releases, after Source passed its checks. | One sitting. |
+| 2 | `acl-lib`, `task-tracker`, `master-repo`, `ai-skills` | Later, as a separate task. Other projects use some of them. |
+
+This checklist covers wave 1.
+
+## Before the day
+
+Do not start the move until every line is true.
+
+- [ ] The tracker engine with rename support (TT-282) is released. ACL-3202 has
+  pinned it in `tracker/engine.json`.
+- [ ] ACL-3203 (repository id in the tracker settings) is released.
+- [ ] ACL-3191 (release check by repository id) is released. **Every
+  source-install PC** shows that release or a newer one in its badge. A PC without
+  it can never update after the move.
+- [ ] The switch PR (ACL-3192) is prepared and checked, but not merged. It sets
+  NEW as the current name and OLD as a previous name.
+- [ ] A rehearsal with a throw-away repository passed. It moved from OLD to NEW
+  **and back**. See "Check in the rehearsal" at the end.
+- [ ] The OLD holder confirms that a copy of `ACL_RELEASE_SIGNING_KEY` exists
+  outside GitHub. GitHub never shows a saved secret again. A new key would make
+  installed apps refuse releases.
+- [ ] The values of the other four secrets are in a password manager, or the
+  person who can issue them again is named. See "Settings to compare".
+- [ ] NEW has no repository named `adopy-campaing-launcher` or `acl-releases`,
+  and no fork of either one. NEW has two-factor sign-in on.
+- [ ] The Owner can sign in to NEW and read its email. The acceptance expires
+  after one day.
+- [ ] The Owner read the warning about retired names under "Rollback".
+- [ ] A time is agreed. Plan 1 to 2 hours (an estimate). The OLD holder, the Owner
+  and an agent are all available.
 
 ## Move checklist
 
-Do the steps in this order. Steps 6 to 8 run back to back in one sitting.
+Do the steps in this order, in one sitting. If a step reaches its **Stop** line,
+do not continue. Go to "Rollback".
 
-1. **#2171 recovery.** The OLD repository holder signs and applies the #2171
-   partial-batch recovery as already instructed, and its delivery completes.
-2. **Copies of the Actions settings.** The owner stores the values of the five
-   Actions secrets (`ACL_RELEASE_SIGNING_KEY`, `ACL_OAUTH_CLIENT_JSON`,
-   `ACL_RELEASES_TOKEN`, `ACL_UPDATE_TOKEN`, `TRACKER_PROVIDER_READ_KEY`) and the
-   `ACL_RELEASES_REPO` variable in a password manager. GitHub's documentation does
-   not confirm that they move with the repository.
-3. **Gate: code ready.** ACL-3176 and ACL-3191 (transfer-safe release verification)
-   are released, and every source-install PC shows that release in its badge. The
-   tracker engine release with rename support is pinned in ACL (`tracker/engine.json`).
-4. **Quiet window.** No batch in integration, no pending delivery or promotion, no
-   paused task. The tracker board shows nothing in Integrating.
-5. **Organization setup.** In ORG: Actions enabled; a spending budget for Actions
-   with an alert at 75%; repository role Admin for the release operator account.
-6. **Transfer.** The OLD holder transfers the repository OLD → ORG. It **stays
-   public**. The update token issued by OLD is **not** revoked and the OLD account is
-   **not** deleted. Never create a new repository with the old name under OLD: that
-   breaks GitHub's redirects.
-7. **Check secrets.** In ORG: Settings → Secrets and variables → Actions. The five
-   secrets and `ACL_RELEASES_REPO` are present; re-enter any missing value from
-   step 2. Re-check collaborators and their roles.
-8. **Agent flip.** The flip PR (the ORG name as the source, OLD as a previous name)
-   is merged through the normal batch route. Hosted CI in ORG is green, including
-   `tracker-link` and `descriptor`.
-9. **Developer remotes.** On each developer PC, after the flip is in its clone:
-   `git remote set-url origin https://github.com/ORG/adopy-campaing-launcher.git`.
-   Until then the old URL keeps working through the redirect.
-10. **Private.** The owner sets the repository to Private (Settings → Danger Zone →
-    Change visibility). `acl-releases` stays public.
+1. **Freeze.**
+   - Who: Owner.
+   - Do: ask everybody to push their work and stop. Pause the Codex release
+     automation, the cloud Sentry task and other agents. Let running work finish.
+   - Expected: no batch in integration, no release, no pending delivery, no
+     running CI.
+   - Stop: something is still running or cannot be paused.
+2. **Reserve maintenance in the tracker.**
+   - Who: Agent (the tracker coordinator).
+   - Do: `maintenance reserve`. It does not block a plain `git push`, so step 1
+     must hold.
+   - Expected: the tracker shows maintenance. No new work is admitted.
+   - Stop: the reservation is refused.
+3. **Last backup and counts.**
+   - Who: OLD holder runs the last mirror sync. Agent takes the backup.
+   - Do: full mirror clone of both repositories. Export Issues and pull requests.
+     Save the release files. Write down the numbers of branches, tags, Issues,
+     pull requests, releases and release files. Write down the settings.
+   - Expected: the company copies match the originals. The numbers are saved.
+   - Stop: a mismatch, or a backup that did not finish.
+4. **Mirror off.**
+   - Who: OLD holder.
+   - Do: switch off the mirror on the OLD holder's computer for Source and
+     Releases only. It runs every 30 minutes and only one way. It stops for a
+     repository when branches diverge.
+   - Expected: no new mirror run for these two repositories.
+   - Stop: the mirror cannot be switched off.
+5. **Transfer the Source.**
+   - Who: OLD holder starts. Owner accepts from the email sent to NEW.
+   - Do: transfer `adopy-campaing-launcher` from OLD to NEW. Keep it public.
+     Keep its name.
+   - Expected: the repository opens under NEW. The old address redirects.
+   - Stop: no email, or GitHub refuses the transfer.
+6. **Check the Source.**
+   - Who: Agent.
+   - Do: compare with step 3. Open some old Issues and pull requests. Check the
+     `tracker-state` branch.
+   - Expected: repository id `1346243985` is the same. All numbers match.
+   - Stop: any number or the id differs.
+7. **Check the Source settings.**
+   - Who: Owner.
+   - Do: compare with "Settings to compare". Re-enter what is missing. Check that
+     Actions are on. Install the two GitHub Apps for NEW. Invite collaborators.
+   - Expected: everything in the table is present. OLD is listed as a
+     collaborator.
+   - Stop: a secret is missing and nobody has its value.
+8. **Transfer Releases.**
+   - Who: OLD holder starts. Owner accepts from the email.
+   - Do: transfer `acl-releases` from OLD to NEW. Keep it public. Keep its name.
+   - Expected: the repository opens under NEW.
+   - Stop: GitHub refuses, or step 6 or 7 is not finished.
+9. **Check Releases.**
+   - Who: Agent, then the Owner on one installed PC.
+   - Do: count releases and files. There were 252 releases and 1000 files on
+     25 December 2026; compare with the numbers of step 3. Download one file
+     through the **OLD** address. On the installed PC press "Check for updates".
+   - Expected: the numbers match, the file downloads, the app answers without an
+     error.
+   - Stop: a release or file is missing, or the old address does not work.
+10. **New tokens.**
+    - Who: Owner, signed in to NEW.
+    - Do: issue two new fine-grained tokens in NEW, for `acl-releases` only: one
+      with write access (`ACL_RELEASES_TOKEN`), one read-only
+      (`ACL_UPDATE_TOKEN`). Save them in the password manager. Put them into the
+      Source's Actions secrets. Set the variable `ACL_RELEASES_REPO` to
+      `NEW/acl-releases`. Do **not** change `ACL_RELEASE_SIGNING_KEY`. Do **not**
+      revoke any OLD token.
+    - Expected: the secrets and the variable show a new "updated" time.
+    - Stop: a token cannot be issued for NEW's repository.
+11. **Merge the switch PR.**
+    - Who: Agent. The tracker server owner updates the board.
+    - Do: merge ACL-3192 by the route that passed the rehearsal. Update the ACL
+      row and webhook on the tracker board.
+    - Expected: CI under NEW is green, including `tracker-link` and `descriptor`.
+      The tracker reads its state.
+    - Stop: CI stays red, or the tracker cannot read its state.
+12. **Change the addresses.**
+    - Who: each developer. The Owner changes agent rules and automations.
+    - Do: `git remote set-url origin https://github.com/NEW/adopy-campaing-launcher.git`.
+      Also change extra push addresses, the Web host clone, Claude permission
+      rules and the Codex automation.
+    - Expected: `git remote -v` shows no OLD address for the Source.
+    - Stop: none. The old address redirects. Finish the list later.
+13. **Resume and test.**
+    - Who: Agent.
+    - Do: `maintenance resume`. Turn the automations back on. Take one small task
+      from Issue to merge.
+    - Expected: Issue, branch, pull request, review, batch, CI and merge all work.
+    - Stop: any part fails.
+14. **Publish the bridge release.**
+    - Who: Agent publishes. Owner tests.
+    - Do: release a build made with the new `ACL_RELEASES_REPO` and
+      `ACL_UPDATE_TOKEN`. On a PC with an **older** installed version, check for
+      updates and install it. Then check for updates again.
+    - Expected: the old version finds and installs the bridge release. The new
+      version checks without an error.
+    - Stop: the older version cannot update. Publish nothing else until fixed.
+
+## After the day
+
+- Run the "Per-PC checks" on every PC. Keep a list of confirmed PCs.
+- Keep OLD, and its update token, for **at least 90 days** and until every PC is
+  confirmed on the bridge release or newer. Only then decide about the token.
+- **Never** create a repository named `adopy-campaing-launcher` or `acl-releases`
+  under OLD. That permanently breaks the redirects.
+- Keep the company copies. Their mirror stays off for the two moved repositories.
+- Read Source and Releases with an account that has no access to OLD. This finds
+  hidden dependencies.
 
 ## Rollback
 
-| What went wrong | What to do |
+A transfer back is started by the Owner (NEW) and accepted by the OLD holder.
+
+**Warning about retired names.** GitHub may retire a public `owner/name` for good
+when it had more than 100 clones in the week before a transfer. A retired name
+cannot be used for a new repository. The documentation does not say whether a
+transfer back to it works. Look at Insights, Traffic before the day. A transfer
+back is therefore likely but **not guaranteed**.
+
+| Stage that failed | What to do |
 |---|---|
-| Anything breaks after step 10 (private) | Make the repository public again. It is immediate and changes nothing else. |
-| The tracker or CI fails after step 6, before the flip | Finish step 8 (the flip). If that is blocked, transfer the repository back ORG → OLD; the old name is still free because OLD never reused it. |
-| A secret or the variable is missing after step 6 | Re-enter it from the copies of step 2. Until then a release run fails before publishing; nothing reaches the managers. |
-| The Actions budget is used up | Raise the budget in ORG billing. While CI cannot run, delivery is blocked, installed apps are not affected. |
-| A source PC refuses every release after step 6 | It missed ACL-3191. Run the packaged installer on it, or update the clone by hand from a PC that has the release. |
-| A packaged app reports "token missing or expired" | The OLD-issued update token was revoked or the OLD account removed. Issue a new token with the same read access, publish a release with it, and reinstall on each PC. |
+| Steps 1 to 4, nothing moved yet | Switch the mirror on. `maintenance resume`. Turn automations on. |
+| Steps 5 to 7, only Source moved | Transfer Source back to OLD. Compare settings and numbers. Then switch the mirror on and resume. |
+| Steps 8 and 9, both moved | Transfer Releases back, then Source. Check "Check for updates" on one PC. |
+| Step 10, new tokens saved | Transfer both back. Put working OLD tokens back into the two secrets and set the variable to the OLD name. A saved secret cannot be read, so use the password manager or issue new tokens in OLD. |
+| Steps 11 to 13, switch PR merged | As above, and merge a reverse switch: OLD is the current name, NEW is a previous name. Reverse the tracker board row. Issues and commits made under NEW stay in the repository. |
+| Step 14, bridge release installed anywhere | Do **not** move Releases back and do not revoke the NEW update token: updated apps use both. Source may move back; keep the release write token of NEW. |
+| Later, a secret or variable is missing | Enter it again. Until then a release fails before publishing. |
+| Later, a PC refuses every release | It missed ACL-3191. Run the packaged installer on it. |
+| Later, an app says "token missing or expired" | Its update token was revoked or expired. Issue a new token, publish a release with it, reinstall on that PC. |
 
 ## Per-PC checks
 
-Run after step 8 and again after step 10.
+Run these after step 14.
 
 ### Packaged install
-- In ACL, "Check for updates" answers without "token missing or expired".
-- The next release installs by itself. Packaged apps read `acl-releases`, which does
-  not move, so nothing changes for them.
+- "Check for updates" answers without an error.
+- The badge shows the bridge release or newer.
 
 ### Source install
-- The badge in the header names the current release, not "release unknown".
-- After step 10 a source clone needs a GitHub credential to fetch. Either sign in to
-  GitHub on that PC (Git Credential Manager) or switch it to the packaged installer
-  before step 10. Delete old copies of `Install ACL.bat` kept on desktops.
+- The badge names the current release, not "release unknown".
+- A new update arrives. The old address redirects, so nothing must be changed by
+  hand.
 
 ### Developer PC
-- `git fetch` works; after step 9 `git remote -v` names ORG.
-- The release badge still names the current release.
+- `git remote -v` names NEW for the Source. This includes every extra push
+  address and every separate clone.
+- `git fetch` and `git push --dry-run` work.
 
-### GitHub
-- The last CI run in ORG is green; Complete authorized delivery and Tracker linkage
-  passed.
+### Web host
+- The `/health` page shows a commit that was built from the Source under NEW.
+
+## What stays with OLD
+
+- `acl-lib`, `task-tracker`, `master-repo` and `ai-skills` (wave 2). Their mirror
+  keeps running.
+- The library token used by the Hub and the PCs.
+- The read key on `task-tracker` that `TRACKER_PROVIDER_READ_KEY` matches.
+- The old update token. Installed apps use it until they update.
+- The OLD account itself. Do not delete or rename it.
+
+## Settings to compare
+
+State on 25 December 2026. Take it again in step 3.
+
+| Item | Source `adopy-campaing-launcher` | Releases `acl-releases` |
+|---|---|---|
+| Webhooks | 1, events: issues, label, milestone, push, workflow_job, workflow_run | none |
+| Actions secrets | `ACL_RELEASE_SIGNING_KEY`, `ACL_OAUTH_CLIENT_JSON`, `ACL_RELEASES_TOKEN`, `ACL_UPDATE_TOKEN`, `TRACKER_PROVIDER_READ_KEY` | none |
+| Actions variables | `ACL_RELEASES_REPO` | none |
+| Deploy keys | none | none |
+| Protected branches | none | none |
+
+GitHub Apps on OLD: the ChatGPT Codex Connector and the tracker checks app. Both
+must be installed for NEW.
+
+After a transfer from a personal account, GitHub adds OLD as a collaborator and
+keeps the other collaborators. GitHub documents that webhooks, secrets and deploy
+keys stay with the repository. It does not say that for variables. Check them.
 
 ## Update-token ownership
 
-`ACL_UPDATE_TOKEN` is the read token embedded in every packaged installer
-(`packaging/windows/build_manifest.py`). Packaged apps use it to read the releases
-of `acl-releases`. It is shipped to every PC, so treat it as public.
+`ACL_UPDATE_TOKEN` is the read token built into every packaged installer
+(`packaging/windows/build_manifest.py`). Packaged apps use it to read the
+releases. It is on every PC, so treat it as public.
 
-| Fact | Value | Status |
-|---|---|---|
-| Kind | Fine-grained personal access token | checked (ACL-3138) |
-| Issued by | The OLD account | to confirm by the owner |
-| Expiry | None | to confirm by the owner |
-| Access | Read of `acl-releases` releases | to confirm by the owner |
-| Who reads it | The release operator stores it as an Actions secret; release builds embed it | checked (ACL-3138) |
+| Fact | Today | After step 10 | Status |
+|---|---|---|---|
+| Kind | Fine-grained token | Fine-grained token | checked (ACL-3138) |
+| Issued by | The OLD account | The NEW account | OLD holder, 25 December 2026 |
+| Expiry | None | Owner chooses; an expired token stops updates | OLD holder, 25 December 2026 |
+| Access | Read of `acl-releases` | Read of `acl-releases` only | today's scope: to confirm by the OLD holder |
 
-What breaks if it is revoked, expires or OLD is deleted: every installed packaged
-app answers "token missing or expired" and stops updating. There is no anonymous
-fallback. Moving the source repository does not touch this token, because
-`acl-releases` stays with OLD. Therefore: never revoke it during the move, never
-delete the OLD account, and copy the secret before the transfer (step 2).
-Replacing it with an ORG-issued token that has an expiry and a rotation date is
-part of phase 2 (see [release trust](../RELEASE_TRUST.md)).
+A fine-grained token covers one account's repositories only. So the old release
+token cannot write to NEW. The old update token should still read Releases,
+because every such token can read public repositories. Check this in the
+rehearsal. Never revoke the old token during the move.
+See also [release trust](../RELEASE_TRUST.md).
 
 ## CI-minutes decision
 
-Pricing as of 2026-12-09 (GitHub-hosted runners, private repositories):
-Linux $0.006 per minute, Windows $0.010 per minute. Included per month: about
-2,000 minutes on the Free plan, about 3,000 on Team. Public repositories are free,
-so the cost starts at step 10.
+Source stays public, and standard runners are free for public repositories. So the
+move adds no CI bill.
 
-Measured use (last 10 days before 2026-12-09, `scripts/acl_ci_minutes.py`): about
-16,000 Linux and 3,200 Windows minutes, which is about 48,000 Linux and 9,500 Windows
-minutes a month, roughly **$370 a month**.
+This matters only if Source is made private later. Pricing as of 2026-12-09:
+Linux $0.006 per minute, Windows $0.010 per minute. Measured use in the 10 days
+before that date (`scripts/acl_ci_minutes.py`) gives about **$370 a month**.
 
-| Option | What it means |
-|---|---|
-| **Option A: pay** | Keep CI as it is. Set an Actions budget with an alert at 75% (step 5). |
-| Option B: self-hosted runner on an office PC | Not recommended: code from any branch runs next to ACL working data, and CI stops when the PC sleeps. |
-| Option C: a dedicated CI machine | Cheaper, but needs upkeep. Revisit if the bill is high. |
-| Option D: trim CI | A separate task can cut roughly half without weakening the required checks. |
-
-Decision: **Option A** — pay, with a budget and an alert at 75%. Status: default,
-to confirm by the owner. The plan stays Free: Team adds little for CI and branch
-protection is not used today.
+Option A (default, to confirm by the owner when Source is made private): pay, with
+an Actions budget and an alert at 75%. Check the storage cost of build files then
+too.
 
 ## What the code already handles
 
-- `src/github_repos.py` holds the source name and its previous names; every Python
-  caller reads them from there and the installers keep one bound literal each.
-- A clone whose origin names the project under a previous name, in any letter
-  case, is still recognised: the release badge, `Install ACL.bat`,
-  `Install ACL.command` and the batch Coordinator's origin check
-  (`scripts/acl_batch.py`).
-- The stored Git credential is looked up for each accepted name, current first,
-  in the update gate and in `Install ACL.bat`.
-- `Install ACL.command` escapes dots in names with `sed`, which behaves the same
-  under macOS bash 3.2 and bash 5.
+- `src/github_repos.py` holds the Source name and its previous names. The
+  installers keep one literal each.
+- A clone whose origin uses a previous name is still recognised, in any letter
+  case: release badge, `Install ACL.bat`, `Install ACL.command` and the batch
+  check in `scripts/acl_batch.py`.
+- The saved Git sign-in is looked up for each accepted name, current first.
+- `Install ACL.command` escapes dots in names the same way under macOS bash 3.2
+  and bash 5.
+
+## Check in the rehearsal
+
+The GitHub documentation
+([Transferring a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/transferring-a-repository))
+does not state these points:
+
+- releases and release files move with the repository;
+- Actions variables, protected branches, rulesets, Actions run history and
+  GitHub App installations move;
+- API calls and release download addresses redirect;
+- the old update token still reads after the transfer;
+- a transfer back works, without a waiting period;
+- the tracker works under the new name, and the switch PR can be merged while
+  maintenance is reserved.
