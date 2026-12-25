@@ -139,12 +139,12 @@ def test_order_of_builds_assets_and_the_early_list():
     def stable(name, spend, asset="Nvidia"):
         return [row(d, name, ftds=1, leads=1, spend=spend, asset=asset) for d in weeks]
 
-    rows = [*stable("cheap", 10), *stable("two", 100), *stable("dear", 50), *stable("tesla", 1, "Tesla"), row(4, "tesla", ftds=9, asset="Tesla"),
+    rows = [*stable("cheap", 10), *stable("two", 100), *stable("dear", 50), *stable("tesla", 1, "Tesla"), row(4, "tesla", ftds=12, asset="Tesla"),
             *[row(d, "blank", ftds=1, leads=1) for d in weeks], row(4, "few", ftds=2, spend=1),
             *[row(38, n, spend=1) for n in names if n not in ("two", "blank")]]
     r = rank(launches, rows)
-    assert [(a["label"], a["ftds"]) for a in r.assets] == [("Tesla", 12), ("Nvidia", 14)][::-1]
-    nvidia = r.assets[0]
+    assert [(a["label"], a["ftds"]) for a in r.assets] == [("Tesla", 15), ("Nvidia", 14)]     # не по алфавиту
+    nvidia = r.assets[1]
     assert [b.shown.name for b in nvidia["builds"]] == ["two", "cheap", "dear", "blank"]      # без CPA - последним
     assert nvidia["builds"][0].groups == ["stable", "new"]
     assert [b.shown.name for b in nvidia["early"]] == ["few"]
@@ -229,6 +229,9 @@ def test_money_in_different_currencies_is_not_added_across_launches():
     mixed = next(b for b in rank(launches, rows).assets[0]["builds"] if b.launches == 2)
     assert mixed.totals.as_dict() == {"ftds": 4, "leads": 20, "spend": None, "cpa": None, "cpl": None, "cr": 20.0}
     assert mixed.adset_totals[0].spend is None and mixed.ad_totals[0][0].spend is None
+    # Показан поздний из равных по FTD: 45000 CLP и 50 USD за депозит не сравнить.
+    late = [launch(published=40), launch("B", published=20)]
+    assert only(rank(late, rows[:2])).shown.name == "B"
     # Запуск без расхода в периоде валюту не меняет.
     assert only(rank(launches[:2], [rows[0], row(5, "B", leads=1, spend=7)])).totals.spend == 107
 

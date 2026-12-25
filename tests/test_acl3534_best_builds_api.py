@@ -9,6 +9,7 @@ import subprocess
 import time
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -95,7 +96,7 @@ def test_answer_follows_the_contract(world):
     assert (asset["label"], asset["ftds"], len(asset["builds"]), asset["early"]) == ("Nvidia", 3, 1, [])
     b = asset["builds"][0]
     assert {p["id"] for p in out["people"]} == set(b["people"]) and [p["name"] for p in out["people"]] == ["Buyer One", "Buyer Two"]
-    assert (b["name"], b["launches"], b["partly_restored"], b["budget"]) == ("CL_Nvi_iOS_Image_T1_35", 2, False, {"amount": 50.0, "level": "campaign", "type": "daily"})
+    assert (b["name"], b["launches"], b["partly_restored"], b["budget"]) == ("CL_Nvi_iOS_Image_T1_35", 2, False, {"amount": 50.0, "level": "campaign", "type": "daily", "currency": None})
     assert b["totals"] == {"ftds": 3, "leads": 20, "spend": 200.0, "cpa": 66.67, "cpl": 10.0, "cr": 15.0}
     assert b["missing"] == ["ad_1_creative_file"]
     s = b["adsets"][0]
@@ -116,19 +117,28 @@ def test_budget_type_of_a_saved_build(world, saved, amount, kind):
     rec = record()
     rec["campaign"]["budget"] = {"level": "campaign", "type": saved, "amount": amount}
     world["data"]["records"] = [{"person": "x", "build": rec}]
-    assert builds(page.read("Chile")[1])[0]["budget"] == {"amount": amount, "level": "campaign" if amount else None, "type": kind}
+    assert builds(page.read("Chile")[1])[0]["budget"] == {"amount": amount, "level": "campaign" if amount else None, "type": kind, "currency": None}
 
 
 @pytest.mark.parametrize("spec, budget", [
-    ({}, {"amount": 40.0, "level": "campaign", "type": "daily"}),
-    ({"budget_type": "lifetime", "daily_budget": 0, "lifetime_budget": 300}, {"amount": 300.0, "level": "campaign", "type": "lifetime"}),
-    ({"daily_budget": 0}, {"amount": None, "level": None, "type": None})])
+    ({}, {"amount": 40.0, "level": "campaign", "type": "daily", "currency": None}),
+    ({"budget_type": "lifetime", "daily_budget": 0, "lifetime_budget": 300}, {"amount": 300.0, "level": "campaign", "type": "lifetime", "currency": None}),
+    ({"daily_budget": 0}, {"amount": None, "level": None, "type": None, "currency": None})])
 def test_budget_type_of_an_old_campaign(world, spec, budget):
     row = spec_row()
     row["spec"].update(spec)
     world["data"]["specs"] = [row]
     world["df"] = stats({"Account Alias": "UA-9", "Adset Name": "CL_Nvi_iOS_Video_T1_35_2.12"})
     assert builds(page.read("Chile")[1])[0]["budget"] == budget
+
+
+@pytest.mark.parametrize("kept, shown", [("EUR", "EUR"), ("clp", "CLP"), ("", None), (None, None), ("$", None)])
+def test_budget_currency_is_only_the_one_recorded_with_the_budget(world, kept, shown):
+    saved, old = record(), spec_row()
+    saved["campaign"]["budget"]["currency"] = old["spec"]["currency"] = kept
+    world["data"].update(records=[{"person": "x", "build": saved}], specs=[old])
+    world["df"] = stats({}, {"Account Alias": "UA-9", "Adset Name": "CL_Nvi_iOS_Video_T1_35_2.12"})     # статистика в USD
+    assert [b["budget"]["currency"] for b in builds(page.read("Chile")[1])] == [shown, shown]
 
 
 def test_saved_form_has_no_dates_and_keeps_the_rest(world):
@@ -312,7 +322,9 @@ def test_routes_are_get_only_and_answer_in_plain_words(world, monkeypatch):
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_a_published_campaign_restored_from_events_has_the_same_composition_and_no_link(world, queue, tmp_path, monkeypatch):  # noqa: F811
-    """Настоящий план публикации: запись ACL-3532 и событие publish.spec, прошедшее отбор полей хаба, дают один билд."""
+    """Настоящий план публикации: запись ACL-3532 и событие publish.spec, прошедшее отбор полей хаба, дают один состав.
+
+    Билдов при этом два: наборов несколько, а язык второго в событии не записан."""
     draft = _two_sets(tmp_path)
     draft.ad_sets[0].ads[0].ad_body = f"Go {LINK} token"
     pub = _publisher(FakeMeta())
@@ -405,6 +417,47 @@ def test_a_replaced_library_file_is_named_missing(world, tmp_path, monkeypatch):
     assert b["missing"] == ["ad_0_creative_file", "ad_1_creative_file"] and not b["adsets"][0]["ads"][0]["creative"]["in_library"]
     out = page.read_form("Chile", b["id"])[1]
     assert out["form"]["fields"]["ad_0_creative_file"] == "" and out["missing"] == b["missing"]
+
+
+def test_only_a_file_that_goes_out_unchanged_is_refused(tmp_path, monkeypatch):
+    lib = _on_disk(tmp_path, {"V/9_1.mp4": b"nine"})
+    assert lib.find("", "9_1.mp4", "", "0" * 32) is None
+    monkeypatch.setenv("ACL_VIDEO_COMPRESS_ABOVE_MB", "0.000001")        # порог сжатия - из настройки, не постоянный
+    assert lib.find("", "9_1.mp4", "", "0" * 32) == ("V/9_1.mp4", "9_1.mp4")
+
+
+@pytest.mark.parametrize("attribute, read", [(0x1000, False), (0x400000, False), (0x20, True)])
+def test_a_file_that_is_only_online_is_not_read(tmp_path, monkeypatch, attribute, read):
+    lib = _on_disk(tmp_path, {"V/9_1.mp4": b"nine"})
+    page._hashes.clear()
+    opened = []
+    real = Path.open
+    monkeypatch.setattr(Path, "stat", lambda self, **_kw: SimpleNamespace(st_size=4, st_mtime_ns=1, st_file_attributes=attribute))
+    monkeypatch.setattr(Path, "open", lambda self, *a, **kw: opened.append(self) or real(self, *a, **kw))
+    found = lib.find("", "9_1.mp4", "", "0" * 32)
+    monkeypatch.undo()
+    page._hashes.clear()
+    assert (bool(opened), found) == (read, None if read else ("V/9_1.mp4", "9_1.mp4"))
+
+
+def test_the_form_checks_every_file_of_its_build(world, tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    root.mkdir()
+    lib = _on_disk(root, {"MX/2175_1.png": b"replaced"})
+    lib.left = 0
+    monkeypatch.setattr(page, "library", lambda: lib)
+    world["data"]["records"] = [{"person": "x", "build": record()}]
+    b = builds(page.read("Chile")[1])[0]
+    assert b["missing"] == ["ad_1_creative_file"]              # список свой предел чтения исчерпал: файл - по имени
+    assert page.read_form("Chile", b["id"])[1]["missing"] == ["ad_0_creative_file", "ad_1_creative_file"]
+
+
+def test_a_row_without_a_currency_is_in_the_usual_one(world):
+    world["data"]["records"] = [{"person": "x", "build": record()}]
+    world["df"] = stats({"_stats_currency_code": ""}, {"_stats_currency_code": None}, {})
+    assert builds(page.read("Chile")[1])[0]["totals"]["spend"] == 300.0
+    world["df"] = stats({"_stats_currency_code": ""}, {"_stats_currency_code": "EUR"})
+    assert builds(page.read("Chile")[1])[0]["totals"]["spend"] is None
 
 
 def test_library_lists_the_creatives_folder(tmp_path, monkeypatch):

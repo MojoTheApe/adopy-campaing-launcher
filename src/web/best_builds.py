@@ -195,21 +195,22 @@ class Library:
         return self.values.get(value.replace("\\", "/").casefold()) if value else None
 
     def _same(self, value: str, md5: str, choosing: bool) -> bool | None:
-        """Тот ли это файл; None - не доказать: не с диска, слишком большой или в Meta уходит его изменённая копия."""
-        from src.fb_ads_rpa.creative_compress import DEFAULT_LIMIT_MB
+        """Тот ли это файл; None - не доказать: не на диске, слишком большой или в Meta уходит его изменённая копия."""
         from src.fb_api import image_convert
+        from src.fb_api.creator import video_compress_limit_mb
 
         if self.root is None:
             return None
         path = self.root / value
         try:
             stat = path.stat()
-            as_is = stat.st_size <= DEFAULT_LIMIT_MB * 1048576           # больше - видео могли сжать
+            as_is = stat.st_size <= video_compress_limit_mb() * 1048576           # больше - видео могли сжать
             if not as_is and not choosing:
                 return None
             key = (str(path), stat.st_mtime_ns, stat.st_size)
             if key not in _hashes:
-                if stat.st_size > self.left:
+                # Файл OneDrive, которого нет на диске: чтение скачало бы его.
+                if stat.st_size > self.left or getattr(stat, "st_file_attributes", 0) & _ONLINE_ONLY:
                     return None
                 self.left -= stat.st_size
                 with path.open("rb") as fh:
@@ -239,6 +240,7 @@ class Library:
         return exact if exact in left else left[0] if len(left) == 1 else None
 
 
+_ONLINE_ONLY = 0x1000 | 0x400000         # FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
 #: (путь, время, размер) -> (md5, в Meta уходит преобразованная копия)
 _hashes: dict[tuple[str, int, int], tuple[str, bool]] = {}
 
@@ -449,15 +451,17 @@ def _summary(d: dict) -> str:
 
 
 def _view(b: bb.Build, files: Library | None) -> dict:
+    from src.analysis_agent.bi_compare import currency_code
+
     x = b.shown
     _form, missing = form_of(x, b.label, files)
     if x.restored:
         spec = x.data["spec"]
         kind = "lifetime" if spec.get("budget_type") == "lifetime" else "daily"      # у дневного плана вида в событии нет
-        amount = spec.get(f"{kind}_budget")
+        amount, currency = spec.get(f"{kind}_budget"), spec.get("currency")
     else:
         budget = (x.data.get("campaign") or {}).get("budget") or {}
-        kind, amount = budget.get("type"), budget.get("amount")
+        kind, amount, currency = budget.get("type"), budget.get("amount"), budget.get("currency")
     amount = float(amount) if isinstance(amount, (int, float)) and amount > 0 else None
     adsets = []
     for s, total, ad_totals in zip(x.adsets, b.adset_totals, b.ad_totals):
@@ -479,7 +483,9 @@ def _view(b: bb.Build, files: Library | None) -> dict:
     return {"id": b.id, "name": dateless(x.name), "groups": b.groups, "launches": b.launches,
             "people": sorted({_person_id(p) for p in b.people}),
             "budget": {"amount": amount, "level": "campaign" if amount else None,
-                       "type": kind if amount and kind in ("daily", "lifetime") else None},
+                       "type": kind if amount and kind in ("daily", "lifetime") else None,
+                       # Только записанная с самим бюджетом: валюта статистики и USD по умолчанию сюда не идут.
+                       "currency": currency_code(currency) or None if amount else None},
             "partly_restored": x.restored, "missing": missing, "totals": b.totals.as_dict(), "adsets": adsets}
 
 
@@ -580,7 +586,9 @@ _ID_COLUMNS = ("Campaign ID", "campaign_id")
 
 
 def rows_of(df: Any, country: str) -> list[bb.Row]:
-    """Строки страны из статистики дешборда."""
+    """Строки страны из статистики дешборда; валюта не указана - обычная валюта источника, как при сверке с BI."""
+    from src.analysis_agent.bi_compare import DEFAULT_SOURCE_CURRENCY, currency_code
+
     names = [c for c in df["Country Final"].unique() if link_country_key(c) == country]
     part = df[df["Country Final"].isin(names)]
     part = part[part["Date"].notna()]
@@ -597,7 +605,8 @@ def rows_of(df: Any, country: str) -> list[bb.Row]:
     return [bb.Row(d.date(), account, adset, ad, asset, int(round(leads)), int(round(ftds)), spend, currency, campaign)
             for d, account, adset, ad, asset, leads, ftds, spend, currency, campaign in zip(
                 part["Date"].tolist(), text("Account Alias"), text("Adset Name"), text("Ad Title"), text("Offer"),
-                number("# Leads"), number("# FTDs"), number("$ Spend"), text("_stats_currency_code"), text(ids))]
+                number("# Leads"), number("# FTDs"), number("$ Spend"),
+                [currency_code(c) or DEFAULT_SOURCE_CURRENCY for c in text("_stats_currency_code")], text(ids))]
 
 
 def _today(df: Any) -> date:
