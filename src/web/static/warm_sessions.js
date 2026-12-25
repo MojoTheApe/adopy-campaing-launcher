@@ -106,7 +106,7 @@
     automatic.className = 'warm-auto-reopen';
     policy.appendChild(automatic);
     policy.appendChild(document.createTextNode(' Reopen hand-opened profiles automatically on this computer'));
-    bar.appendChild(policy);
+    if (!window.ACL_WEB) bar.appendChild(policy);   // ACL-3526: in Web nobody opens a window by hand on the server
     fetch('/warm/settings', {credentials: 'same-origin'}).then(function (r) { return r.json(); })
       .then(function (v) { automatic.checked = v.auto_reopen_manual === true; }).catch(function () {});
     automatic.addEventListener('change', function () {
