@@ -52,7 +52,7 @@ def test_the_open_country_is_framed_with_a_line_and_plain_items(browser, html): 
     p.context.close()
 
 
-ITEMS = ["Workbench", "Accounts"]
+ITEMS = ["Workbench", "Best builds", "Accounts"]
 
 
 @pytest.mark.parametrize("old,tab,folded", [

@@ -4361,6 +4361,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       работает и без сети, и до первой отрисовки); значения — только в
       adopy-tokens.css рядом с шаблонами. -#}
   <style id="adopy-tokens">{% autoescape false %}{% include "adopy-tokens.css" %}{% endautoescape %}</style>
+  <link rel="stylesheet" href="/static/best_builds.css">
   <style id="cw-styles">
     /* ── ACL-1799: Country Workbench ─────────────────────────────────────
        ОДИН блок стилей этого вида. Каждый селектор начинается с `.cw-`, чтобы
@@ -5148,6 +5149,7 @@ function dashRefreshUpdateCheck() {
     {#- ACL-3535: три пункта. Ассет выбирают внутри страниц; прежние разделы страны - вкладки Workbench. -#}
     <div class="sidebar-sections">
       <button type="button" class="sidebar-link" data-view="country-{{ cid }}-workbench">Workbench</button>
+      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-builds">Best builds</button>
       <button type="button" class="sidebar-link" data-view="country-{{ cid }}-manage">Accounts</button>
     </div>
   </div>
@@ -5776,6 +5778,8 @@ function dashRefreshUpdateCheck() {
 </div>
   </section>
 </div>
+
+{% include "_best_builds.html" %}
 
 <div id="view-country-{{ cid }}-manage" class="view-panel" data-country="{{ cid }}">
 {#- Manage: одна страница вместо четырёх. Читается сверху вниз так, как
@@ -24592,6 +24596,7 @@ function cbApplyPlanResults(form, data) {
 function cbDrawerClearFields(form) {
   form.querySelectorAll('.cb-field-error').forEach(function(el) { el.classList.remove('cb-field-error'); el.removeAttribute('aria-invalid'); });
   form.querySelectorAll('.cb-check-message').forEach(function(el) { el.remove(); });
+  if (window.cbMarkRestored) form.querySelectorAll('.cb-slot').forEach(window.cbMarkRestored);   // ACL-3535: gaps of a restored build stay marked until filled
 }
 function cbDrawerApplyPlan(form, plan, error) {
   cbDrawerClearFields(form);
@@ -31334,6 +31339,7 @@ window.cwWorkbench = (function () {
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
 {% include '_builder_editors.html' %}
+<script src="/static/best_builds.js"></script>
 {% include '_dashboard_performance.html' %}
 </body>
 </html>

@@ -1,0 +1,21 @@
+{#- ACL-3535: Best builds of one country. The rows come from GET /api/best-builds when the page is opened. -#}
+<div id="view-country-{{ cid }}-builds" class="view-panel bb" data-country="{{ cid }}" data-bb-country="{{ c.country | e }}">
+  <div class="bb-head">
+    <div><h2 class="view-title">Best builds · {{ c.country }}</h2><p class="bb-sub" data-bb="period"></p></div>
+    <div class="bb-filters">
+      <select class="bb-select" data-bb="asset" aria-label="Asset"><option value="">All assets</option></select>
+      <select class="bb-select" data-bb="person" aria-label="Launched by"><option value="">Everyone</option></select>
+    </div>
+  </div>
+  <div class="bb-tabs" role="group" aria-label="Show builds">
+    <button type="button" data-bb-tab="" aria-pressed="true">All</button>
+    <button type="button" data-bb-tab="stable" aria-pressed="false">Stable</button>
+    <button type="button" data-bb-tab="new" aria-pressed="false">New</button>
+    <button type="button" data-bb-tab="high_cr" aria-pressed="false">High CR</button>
+  </div>
+  <div data-bb="state" role="status"></div>
+  <div class="bb-cols" data-bb="cols" hidden>
+    <div data-bb="lists"></div>
+    <aside class="bb-panel" data-bb="panel" aria-label="Selected builds"></aside>
+  </div>
+</div>

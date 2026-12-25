@@ -197,7 +197,7 @@ def test_the_sidebar_has_no_emoji_and_the_new_label():
     assert 'id="view-targets"' in page
 
 
-MENU = [("workbench", "Workbench"), ("manage", "Accounts")]
+MENU = [("workbench", "Workbench"), ("builds", "Best builds"), ("manage", "Accounts")]
 
 
 def test_an_open_country_has_its_menu_items_and_no_numbers():
