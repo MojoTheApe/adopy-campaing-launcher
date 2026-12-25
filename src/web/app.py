@@ -3945,6 +3945,7 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
         asset_val = _abbrev_asset((form.get(f"camp_{idx}_asset") or "").strip())
         budget    = (form.get(f"camp_{idx}_budget") or "").strip()
         name      = (form.get(f"camp_{idx}_name") or "").strip()
+        camp_link = (form.get(f"camp_{idx}_tracking_link") or "").strip()    # ACL-3535: the campaign's own link
         first_set = _set_fields(idx, 0)
         targeting, os_val, age_val = first_set["targeting"], first_set["os"], first_set["age"]
 
@@ -4019,8 +4020,8 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                     "age": sf["age"],
                     "budget": budget,
                     "asset": asset_val,
-                    "tracking_link": tracking_link,
-                    "tracking_link_provided": "tracking_link" in form,
+                    "tracking_link": camp_link or tracking_link,
+                    "tracking_link_provided": bool(camp_link) or "tracking_link" in form,
                     "language": sf["language"],
                     "language_provided": sf["language_provided"],
                 }

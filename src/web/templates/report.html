@@ -3651,6 +3651,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-host .cb-acc-header, .cbd-host .cb-slot-header, .cbd-host .cb-slot-name { display: none; }
     .cbd-host .cb-slot { border: none; padding: var(--space-sm); margin: 0; }
     .cbd-host .warm-auto-line { padding: 0 var(--space-sm); }
+    .cb-camp-link { width: 100%; box-sizing: border-box; }
+    .cb-camp-link-note { font-size: var(--adopy-text-xs); color: var(--muted); }
     .cbd-host .cb-page-choice select { text-overflow: ellipsis; padding-right: 1.5rem; }
     .cbd-host .cb-slot-grid { grid-template-columns: 1fr; column-gap: 0; }
     .cbd-host .cb-preview-col, .cbd-host .cb-preview-btn,
@@ -7048,6 +7050,7 @@ window.cbDrawer = (function () {
 })();
 </script>
 
+{% include '_campaign_link.html' %}
 <script>
 /* Набранное переживает перезагрузку.
  *
@@ -7208,6 +7211,7 @@ window.cbKeep = (function () {
       if (!f) return;
       if (TYPED_FIELD.test(f) && !el.value) return;
       if (TYPED_MODE_FIELD.test(f) && el.value !== 'typed') return;
+      if (f === 'tracking_link' && !el.value.trim()) return;      // ACL-3535: only a campaign with its own link keeps one
       if (el.type === 'radio') { if (el.checked) fields[f] = el.value; }
       else fields[f] = el.value;
     });
@@ -7303,6 +7307,7 @@ window.cbKeep = (function () {
     var addAd = slot.querySelector('.cb-add-btn-sm');
     for (var i = have; i < (data.ads || 1) && addAd; i += 1) window.cbAddAd(addAd);
 
+    if (window.cbCampLink) window.cbCampLink.set(slot, data.fields.tracking_link || '');
     slot.querySelectorAll('[name]').forEach(function (el) {
       var f = field(el);
       /* ACL-3080 (BC-5): нет ключа Type в копии - поле пустое, режим Library (обновление на месте,
@@ -11915,7 +11920,7 @@ window.cbTree = (function () {
     });
     var out = {
       objective: 'leads', campaign_name: campName,
-      link: val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
+      link: (window.cbCampLink && window.cbCampLink.own(slot)) || val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
       budget: budget === '' ? null : budget, ad_sets: sets,
       /* ACL-3044: «сейчас» Daily - часы кабинета, если пояс известен, иначе часы браузера
          (прошедший старт - только warning, ошибкой не бывает). Lifetime перекрывает ниже (Израиль). */
@@ -12236,7 +12241,8 @@ window.cbTree = (function () {
     var slot = found.camp.slot, root = slot, el = null;
     if (line.field.level === 'ad') root = slot.querySelectorAll('.cb-ad-row')[adIdx] || slot;
     if (line.field.level === 'adset') root = slot.querySelectorAll('.cb-adset-sec')[setIdx] || slot;
-    el = root.querySelector(line.field.sel) || (BORROWED ? BORROWED.form.querySelector(line.field.sel) : null);
+    var linkEl = line.field.sel.indexOf('"tracking_link"') !== -1 && window.cbCampLink ? window.cbCampLink.field(slot) : null;
+    el = linkEl || root.querySelector(line.field.sel) || (BORROWED ? BORROWED.form.querySelector(line.field.sel) : null);
     if (!el) return;
     if (window.cbHighlightField) window.cbHighlightField(el);
     if (el.focus) el.focus();
@@ -12271,7 +12277,8 @@ window.cbTree = (function () {
         if (row) { adIdx = L.clampAd(rows.length, no[1] - 1); if (window.cbRowSet) setIdx = window.cbRowSet(row); }
         setLevel(route.level === 'form' ? 'campaign' : route.level);
         cbMarkFields(slot, [why]);
-        field = (row && row.querySelector(route.sel)) || slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
+        var linkEl = route.level === 'form' && window.cbCampLink ? window.cbCampLink.field(slot) : null;
+        field = linkEl || (row && row.querySelector(route.sel)) || slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
       }
       if (field) { window.cbHighlightField(field); field.focus(); return; }
       var panel = form && form.querySelector('.cb-status-panel');
@@ -22629,6 +22636,8 @@ function driveCatalog(data, tag) {
     // Пропускаются только те, у которых своя логика: имя собирается само,
     // счётчик объявлений ставится при их копировании, а таргетинг и ОС уже
     // скопированы выше вместе со своим видимым текстом.
+    /* ACL-3535: like the account's link, the campaign's own link stays with its account. */
+    if (window.cbCampLink && form === srcSlot.closest('form')) window.cbCampLink.set(newSlot, window.cbCampLink.own(srcSlot));
     var SKIP_FIELDS = { name: 1, ad_count: 1, targeting: 1, os: 1, page_id: 1, pixel_id: 1 };
     var prefix = 'camp_' + srcIdx + '_';
     srcSlot.querySelectorAll('[name^="' + prefix + '"]').forEach(function(srcInput) {
@@ -24557,6 +24566,8 @@ function cbMarkFields(slot, errors) {
     window.cbLayout.routes(e).forEach(function (r) {
       var scope = r.level === 'form' ? form : slot;
       if (!scope) return;
+      var ownLink = r.level === 'form' && window.cbCampLink && window.cbCampLink.own(slot) ? window.cbCampLink.input(slot) : null;
+      if (ownLink) { ownLink.classList.add('cb-field-error'); ownLink.setAttribute('aria-invalid', 'true'); return; }
       /* ACL-3080: у объявления в режиме Type поля библиотеки спрятаны - ошибка текстов ложится на его списки. */
       var sel = /cb-(adtitle|text2|textx)-search/.test(r.sel) ? r.sel + ', [data-text-mode="typed"] .cb-typed-input' : r.sel;
       scope.querySelectorAll(sel).forEach(function (el) {
@@ -26852,6 +26863,12 @@ window.cbTrackingWarning = function(form) {
      аккаунте нет ни одного сайтового набора. */
   var dests = form.querySelectorAll('.cb-destination');
   if (dests.length && Array.prototype.every.call(dests, function (d) { return d.value === 'instant_form'; })) return null;
+  /* ACL-3535: a campaign with its own link does not use the account's one. */
+  var camps = window.cbCampLink ? Array.from(form.querySelectorAll('.cb-slot')) : [];
+  if (camps.length && camps.every(function (s) {
+    var d = Array.from(s.querySelectorAll('.cb-destination'));
+    return window.cbCampLink.own(s) || (d.length && d.every(function (x) { return x.value === 'instant_form'; }));
+  })) return null;
   var typed = (input.value || '').trim();
   var acc = ((form.querySelector('[name="account_label"]') || {}).value || '').trim();
   var pf = (typeof ACCOUNT_PREFLIGHT !== 'undefined' && ACCOUNT_PREFLIGHT[acc]) || {};
@@ -27269,7 +27286,7 @@ function _doCbPublish(form) {
     var out = [];
     var lines = [];
     try { lines = window.cbTree.auditLines(c.slot); } catch (err) { lines = []; }
-    var trackingText = perAccount.tracking;
+    var trackingText = window.cbCampLink && window.cbCampLink.own(c.slot) ? '' : perAccount.tracking;
     lines.forEach(function (x) {
       if (x.status !== 'warning') return;
       if (x.rule === 'link_tracking' && trackingText) return;            // W3c: только если W3b молчит
