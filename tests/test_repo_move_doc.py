@@ -134,7 +134,7 @@ def test_the_target_is_a_personal_account_and_releases_stay_public():
     flat = _flat(_text().replace("**", ""))
     assert "personal GitHub account of the company. It is not an organization" in flat
     assert "Source and Releases stay public" in flat
-    assert not re.search(r"\bORG\b", flat)
+    assert not re.search(r"\bORG\b", flat)  # linux-ok: a regular expression, not a path
     # The reason Releases must stay public: the updater drops its token on a redirect.
     updater = (ROOT / "src/web/release_updates.py").read_text(encoding="utf-8")
     assert "a redirect to storage is followed WITHOUT the token" in updater
