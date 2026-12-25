@@ -6,7 +6,7 @@ workers and their ``wrangler.toml``) keep one literal each, and
 ``tests/test_github_repos.py`` checks them against this module and fails on any
 new hard-coded name.
 
-To rename the source repository (for example, a move to an organization), set
+To rename the source repository (for example, a transfer to another owner), set
 ``SOURCE`` to the new name and add the old one to ``PREVIOUS_SOURCES``: existing
 clones and release tags that link CI runs under the old name stay valid.
 
@@ -17,10 +17,10 @@ Existing machine overrides keep their own place and precedence:
 from __future__ import annotations
 
 #: The source code repository (this project).
-SOURCE = "MojoTheApe/adopy-campaing-launcher"
+SOURCE = "maragents/adopy-campaing-launcher"
 #: Earlier names of the source repository, newest first. Still accepted as the
 #: project's remote and in release-tag CI links.
-PREVIOUS_SOURCES: tuple[str, ...] = ()
+PREVIOUS_SOURCES: tuple[str, ...] = ("MojoTheApe/adopy-campaing-launcher",)
 #: Published releases of the packaged app (release badge).
 RELEASES = "MojoTheApe/acl-releases"
 #: Team library (targets, ad texts, form templates).

@@ -543,6 +543,14 @@ def test_origin_under_the_current_name_in_any_letter_case_is_official(fixture, u
 
 
 @pytest.mark.parametrize("url", ["https://github.com/{}.git", "git@github.com:{}"])
+def test_a_clone_made_before_the_transfer_is_official(fixture, url):
+    # ACL-3192, no patched names: an origin that was never re-pointed.
+    root, _, _, _, assemble = fixture
+    _with_origin(root, url.format("MojoTheApe/adopy-campaing-launcher"))
+    assert assemble()["applied"] is False
+
+
+@pytest.mark.parametrize("url", ["https://github.com/{}.git", "git@github.com:{}"])
 def test_origin_under_a_previous_name_is_official_only_after_a_rename(fixture, monkeypatch, url):
     from src import github_repos
     root, _, _, _, assemble = fixture

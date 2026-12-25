@@ -24,14 +24,16 @@ from src import github_repos  # noqa: E402
 from src.web import acl_update  # noqa: E402
 from scripts import acl_update_gate as gate  # noqa: E402
 
-# Today's values. PR B (the move to the organization) changes them on purpose.
+# Today's values. A rename changes them on purpose (ACL-3192: MojoTheApe -> maragents).
 TODAY = {
-    "SOURCE": "MojoTheApe/adopy-campaing-launcher",
+    "SOURCE": "maragents/adopy-campaing-launcher",
     "RELEASES": "MojoTheApe/acl-releases",
     "LIBRARY": "MojoTheApe/acl-lib",
     "TRACKER_ENGINE": "MojoTheApe/task-tracker",
 }
 NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+")
+# The real previous name of the source repository (ACL-3192).
+FORMER = "MojoTheApe/adopy-campaing-launcher"
 # A renamed owner for the "previous name" cases; not a real account.
 PREVIOUS = "OldOwnerExample/adopy-campaing-launcher"
 
@@ -60,7 +62,7 @@ def _text(name: str) -> str:
 
 def test_defaults_are_todays_names():
     assert {key: getattr(github_repos, key) for key in TODAY} == TODAY
-    assert github_repos.PREVIOUS_SOURCES == ()
+    assert github_repos.PREVIOUS_SOURCES == (FORMER,)
 
 
 def test_every_name_is_owner_slash_repo():
@@ -124,7 +126,7 @@ def test_scripts_find_the_module_when_run_directly(tmp_path, script, name):
 
 
 def test_process_settings_name_the_same_source():
-    # Read by the tracker CI gate and delivery: PR B must change them together.
+    # Read by the tracker CI gate and delivery: a rename must change them together.
     import json
 
     config = json.loads((ROOT / "tracker/config.json").read_text(encoding="utf-8"))
@@ -186,9 +188,18 @@ def test_the_remote_match_ignores_case(checkout):
     "https://someone@git.example.com/" + TODAY["SOURCE"] + ".git",
     "https://github.com.example.com/" + TODAY["SOURCE"] + ".git",
     "https://github.com/ThirdOwnerExample/adopy-campaing-launcher.git",
+    "https://github.com/x" + FORMER + ".git",
+    "https://github.com/" + FORMER + "-fork.git",
+    "https://git.example.com/" + FORMER + ".git",
 ])
 def test_other_repositories_are_not_the_project_remote(renamed, checkout, url):
     assert _remote_for(checkout, url) == ""
+
+
+@pytest.mark.parametrize("url", ["https://github.com/{}.git", "https://github.com/{}", "git@github.com:{}.git"])
+def test_a_clone_made_before_the_transfer_is_still_the_project(checkout, url):
+    # ACL-3192, no patched names: an origin that was never re-pointed.
+    assert _remote_for(checkout, url.format(FORMER)) == "work"
 
 
 def test_without_a_rename_the_previous_name_is_not_accepted(checkout):
@@ -241,6 +252,18 @@ def test_a_tag_linking_a_run_under_the_previous_name_is_verified(renamed, monkey
     ok, detail = gate.validate_candidate("origin/main")
     assert ok is True, detail
     assert asked == ["12345"]
+
+
+@pytest.mark.parametrize("answer,verified", [
+    ({"id": 1346243985, "full_name": TODAY["SOURCE"]}, True),  # GitHub's answer after the transfer
+    ({"id": 999, "full_name": "ThirdOwnerExample/adopy-campaing-launcher"}, False),
+])
+def test_a_tag_made_before_the_transfer_still_verifies(monkeypatch, answer, verified):
+    # ACL-3192, no patched names: the tag links the run under the old owner.
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://github.com/{FORMER}/actions/runs/12345"), answer)
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is verified and asked == ["12345"], detail
 
 
 def test_a_tag_linking_the_current_name_is_verified(renamed, monkeypatch):
@@ -379,6 +402,7 @@ def test_a_credential_stored_for_a_previous_name_is_used_after_a_rename(renamed,
 
 
 def test_without_a_rename_only_the_current_name_is_asked(monkeypatch):
+    monkeypatch.setattr(github_repos, "PREVIOUS_SOURCES", ())
     asked = _credential_answers(monkeypatch, {f"{PREVIOUS}.git": "previous"})
     assert gate._git_credential_token() == ""
     assert asked == [f"{TODAY['SOURCE']}.git"]
@@ -477,17 +501,18 @@ def test_install_command_has_one_repo_literal_equal_to_the_source():
 _BASH = shutil.which("bash")
 
 
-def _command_names(previous: str) -> str:
-    """The .command's name block, with PREVIOUS_REPO_NAMES set to `previous`."""
+def _command_names(previous: str | None) -> str:
+    """The .command's name block, with PREVIOUS_REPO_NAMES set to `previous` (None: as shipped)."""
     text = _text("Install ACL.command")
     start = text.index('REPO_NAME="')
     end = text.index('TARGET="$HOME/Documents/ACL"\n')
     block = text[start:end]
-    assert 'PREVIOUS_REPO_NAMES=""\n' in block
-    return block.replace('PREVIOUS_REPO_NAMES=""', f'PREVIOUS_REPO_NAMES="{previous}"')
+    shipped = f'PREVIOUS_REPO_NAMES="{" ".join(github_repos.PREVIOUS_SOURCES)}"\n'
+    assert shipped in block
+    return block if previous is None else block.replace(shipped, f'PREVIOUS_REPO_NAMES="{previous}"\n')
 
 
-def _command_origin_ok(remote: str, previous: str = "") -> bool:
+def _command_origin_ok(remote: str, previous: str | None = "") -> bool:
     text = _text("Install ACL.command")
     start = text.index("    OURS=0\n")
     end = text.index("\n", text.index('[ "$OURS" = "1" ] || fail')) + 1
@@ -509,6 +534,16 @@ def test_install_command_origin_accepts_current_and_previous_names(remote):
     assert not _command_origin_ok(remote.format("x" + TODAY["SOURCE"]), previous=PREVIOUS)
     assert not _command_origin_ok(remote.format("ThirdOwnerExample/adopy-campaing-launcher"), previous=PREVIOUS)
     assert not _command_origin_ok(remote.format(TODAY["SOURCE"] + "-fork"), previous=PREVIOUS)
+
+
+@needs_bash
+@pytest.mark.parametrize("remote", ["https://github.com/{}.git", "git@github.com:{}.git"])
+def test_the_shipped_install_command_updates_a_clone_made_before_the_transfer(remote):
+    # ACL-3192: the file exactly as shipped.
+    assert _command_origin_ok(remote.format(FORMER), previous=None)
+    assert _command_origin_ok(remote.format(TODAY["SOURCE"]), previous=None)
+    for other in ("ThirdOwnerExample/adopy-campaing-launcher", "x" + FORMER, FORMER + "-fork"):
+        assert not _command_origin_ok(remote.format(other), previous=None)
 
 
 @needs_bash
@@ -558,6 +593,8 @@ def test_install_command_escapes_dots_without_pattern_substitution():
     (PREVIOUS, "", False),
     (PREVIOUS, PREVIOUS, True),
     ("x" + TODAY["SOURCE"], PREVIOUS, False),
+    (FORMER, None, True),  # ACL-3192: as shipped, a tag made before the transfer
+    ("ThirdOwnerExample/adopy-campaing-launcher", None, False),
 ])
 def test_install_command_picks_a_release_linking_an_accepted_name(tmp_path, owner, previous, picked):
     _git(tmp_path, "init", "-q")

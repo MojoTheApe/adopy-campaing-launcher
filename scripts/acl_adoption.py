@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 # Standalone: copied and run without src/ (tests/test_master_adoption.py), so the
 # name stays a literal; tests/test_github_repos.py keeps it equal to github_repos.SOURCE.
-REPOSITORY = 'MojoTheApe/adopy-campaing-launcher'
+REPOSITORY = 'maragents/adopy-campaing-launcher'
 # These commands cannot change Issues, queue state, labels or delivery receipts.
 READ_ONLY_TRACKER = {'guide', 'check-pr', 'check-merge'}
 ACTIVATION_EVIDENCE = ('open_prs', 'historical_completion', 'branch_transition',
