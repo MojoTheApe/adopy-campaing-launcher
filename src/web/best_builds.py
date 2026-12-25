@@ -399,9 +399,11 @@ def _view(b: bb.Build, files: Library | None) -> dict:
     _form, missing = form_of(x, b.label, files)
     if x.restored:
         spec = x.data["spec"]
-        amount = spec.get("lifetime_budget") if spec.get("budget_type") == "lifetime" else spec.get("daily_budget")
+        kind = "lifetime" if spec.get("budget_type") == "lifetime" else "daily"      # у дневного плана вида в событии нет
+        amount = spec.get(f"{kind}_budget")
     else:
-        amount = ((x.data.get("campaign") or {}).get("budget") or {}).get("amount")
+        budget = (x.data.get("campaign") or {}).get("budget") or {}
+        kind, amount = budget.get("type"), budget.get("amount")
     amount = float(amount) if isinstance(amount, (int, float)) and amount > 0 else None
     adsets = []
     for s, total, ad_totals in zip(x.adsets, b.adset_totals, b.ad_totals):
@@ -422,7 +424,8 @@ def _view(b: bb.Build, files: Library | None) -> dict:
                        "totals": total.as_dict() if total else None, "ads": ads})
     return {"id": b.id, "name": dateless(x.name), "groups": b.groups, "launches": b.launches,
             "people": sorted({_person_id(p) for p in b.people}),
-            "budget": {"amount": amount, "level": "campaign" if amount else None},
+            "budget": {"amount": amount, "level": "campaign" if amount else None,
+                       "type": kind if amount and kind in ("daily", "lifetime") else None},
             "partly_restored": x.restored, "missing": missing, "totals": b.totals.as_dict(), "adsets": adsets}
 
 

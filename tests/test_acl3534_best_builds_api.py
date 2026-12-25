@@ -94,7 +94,7 @@ def test_answer_follows_the_contract(world):
     assert (asset["label"], asset["ftds"], len(asset["builds"]), asset["early"]) == ("Nvidia", 3, 1, [])
     b = asset["builds"][0]
     assert {p["id"] for p in out["people"]} == set(b["people"]) and [p["name"] for p in out["people"]] == ["Buyer One", "Buyer Two"]
-    assert (b["name"], b["launches"], b["partly_restored"], b["budget"]) == ("CL_Nvi_iOS_Image_T1_35", 2, False, {"amount": 50.0, "level": "campaign"})
+    assert (b["name"], b["launches"], b["partly_restored"], b["budget"]) == ("CL_Nvi_iOS_Image_T1_35", 2, False, {"amount": 50.0, "level": "campaign", "type": "daily"})
     assert b["totals"] == {"ftds": 3, "leads": 20, "spend": 200.0, "cpa": 66.67, "cpl": 10.0, "cr": 15.0}
     assert b["missing"] == ["ad_1_creative_file"]
     s = b["adsets"][0]
@@ -108,6 +108,26 @@ def test_answer_follows_the_contract(world):
     page.read("Chile"), page.read_form("Chile", b["id"])
     assert len(world["calls"]) == 1
     assert world["calls"][0] == "/v1/build-history?country=chile&country=cl&from=2026-10-30&to=2026-12-25"
+
+
+@pytest.mark.parametrize("saved, amount, kind", [("daily", 50, "daily"), ("lifetime", 50, "lifetime"), ("", 50, None), ("lifetime", None, None)])
+def test_budget_type_of_a_saved_build(world, saved, amount, kind):
+    rec = record()
+    rec["campaign"]["budget"] = {"level": "campaign", "type": saved, "amount": amount}
+    world["data"]["records"] = [{"person": "x", "build": rec}]
+    assert builds(page.read("Chile")[1])[0]["budget"] == {"amount": amount, "level": "campaign" if amount else None, "type": kind}
+
+
+@pytest.mark.parametrize("spec, budget", [
+    ({}, {"amount": 40.0, "level": "campaign", "type": "daily"}),
+    ({"budget_type": "lifetime", "daily_budget": 0, "lifetime_budget": 300}, {"amount": 300.0, "level": "campaign", "type": "lifetime"}),
+    ({"daily_budget": 0}, {"amount": None, "level": None, "type": None})])
+def test_budget_type_of_an_old_campaign(world, spec, budget):
+    row = spec_row()
+    row["spec"].update(spec)
+    world["data"]["specs"] = [row]
+    world["df"] = stats({"Account Alias": "UA-9", "Adset Name": "CL_Nvi_iOS_Video_T1_35_2.12"})
+    assert builds(page.read("Chile")[1])[0]["budget"] == budget
 
 
 def test_saved_form_has_no_dates_and_keeps_the_rest(world):
