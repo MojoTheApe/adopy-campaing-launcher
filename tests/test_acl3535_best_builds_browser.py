@@ -316,6 +316,83 @@ def test_gaps_stay_after_a_reload_and_in_a_copy_until_they_are_filled(ui):
     assert p.evaluate("cbUnfilled.lines(document.querySelectorAll('.cb-slot')[1]).length") == 0
 
 
+def test_a_currency_is_shown_as_text(ui):
+    data = bb.answer()
+    data["assets"][0]["builds"][0]["budget"]["currency"] = '<img src=x onerror="window.__x=1">'
+    p = ready(ui(data=data))
+    row = p.locator('[data-bb-row="b1"]').first
+    assert "<img src=x" in row.inner_text() and row.locator('img[src="x"]').count() == 0 and p.evaluate("window.__x") is None
+
+
+def test_an_unknown_language_does_not_promise_the_one_of_ad_set_1(ui):
+    p = ready(ui(form=_gap_form()))
+    _use(p)
+    lang = "document.querySelector('[name$=\"_adset_1_language\"]')"
+    look = f"[{lang}.placeholder, {lang}.title]"
+    unknown = ["Unknown, fill in", "The saved build does not have the language of this ad set. Fill it in."]
+    assert p.evaluate(look) == unknown
+    p.evaluate("(() => { const id = cbTree.active().id; cbTree.close(); cbTree.open(id); })()")
+    assert p.evaluate(look) == unknown
+    p.evaluate("(() => { const e = %s; e.value = 'Spanish'; e.dispatchEvent(new Event('change', {bubbles: true})); })()" % lang)
+    p.wait_for_function(f"{lang}.placeholder === 'Same as ad set 1' && {lang}.title.includes('Leave empty to skip the Language step')")
+
+
+def test_a_right_value_is_confirmed_by_typing_it_again_or_leaving_the_field(ui):
+    got = _gap_form()
+    got["missing"] = ["age", "budget", "adset_1_language", "ad_0_creative_file_vertical"]
+    got["form"]["fields"]["ad_0_creative_file_vertical"] = ""
+    p = ready(ui(form=got))
+    p.evaluate(RULES, {})
+    _use(p)
+    left = "Object.keys(JSON.parse(document.querySelector('.cb-slot .cb-unfilled').value || '{}')).sort().join()"
+    assert p.evaluate(left) == "ad_0_creative_file_vertical,adset_1_language,age,budget"
+    level = lambda name: p.locator(f'[data-act="level"][data-level="{name}"]:visible').first.click()  # noqa: E731
+    level("adset")
+    p.click('.cb-slot [name="camp_0_age"]')                       # shown right and left as it is
+    level("campaign")
+    p.wait_for_function(left + " === 'ad_0_creative_file_vertical,adset_1_language,budget'")
+    p.click('.cb-slot [name="camp_0_budget"]')
+    p.keyboard.press("Control+A")
+    p.keyboard.type("50")                                          # the same value again
+    level("adset")
+    p.wait_for_function(left + " === 'ad_0_creative_file_vertical,adset_1_language'")
+    p.locator('[data-act="pick-set"][data-set="1"]:visible').first.click()
+    p.click('.cb-slot [name="camp_0_adset_1_language"]')          # left empty: still unknown
+    p.locator('[data-act="pick-set"][data-set="0"]:visible').first.click()
+    level("ad")
+    p.locator(".cb-slot .cb-vertical-search:visible").first.click()
+    level("adset")                                                 # an optional file may stay empty
+    p.wait_for_function(left + " === 'adset_1_language'")
+    assert p.evaluate(MARKS) == [["adset_1_language"]]
+
+
+def test_damaged_and_fieldless_gaps_do_not_break_or_block_a_card(ui):
+    p = ready(ui())
+    _use(p)
+    p.evaluate(RULES, {})
+    p.evaluate("""() => { const s = document.querySelector('.cb-slot'), d = cbKeep.readSlot(s);
+      d.fields.unfilled = JSON.stringify({'a"] , [x\\\\': '', adset_7_language: '', ad_9_creative_file: '', budget: 3}); cbKeep.writeSlot(s, d); }""")
+    assert p.evaluate(LINES, 0) == [] and p.evaluate(MARKS) == [[]]
+    p.evaluate("cbDuplicateSlot(document.querySelector('.cb-slot'))")
+    assert p.evaluate("document.querySelectorAll('.cb-slot').length") == 2
+
+
+@pytest.mark.parametrize("kind", ["daily", "lifetime"])
+def test_an_emptied_budget_is_asked_for_by_the_real_publish_check(ui, kind):
+    from src.fb_api import preflight_rules as pf
+
+    data = bb.answer()
+    data["assets"][0]["builds"][0]["budget"].update(currency="EUR", type=kind)
+    p = ready(ui(data=data, form=_gap_form(budget_type=kind)))
+    p.evaluate("r => { window.ACL_FB_BACKEND = 'api'; window.CB_PREFLIGHT_RULES = r; }", pf.export_rules())
+    assert "budget" in _use(p)
+    p.evaluate("cbTree.refreshAudit()")
+    p.wait_for_selector(".cbd-gate-fix")
+    fixes = p.locator(".cbd-gate-fix").all_inner_texts()
+    assert "Enter a budget" in fixes and "Fill in the language of ad set 2" in fixes, fixes
+    assert p.evaluate("cbPreflight.blocks(cbTree.auditLines(document.querySelector('.cb-slot')))")
+
+
 def test_a_card_without_gaps_keeps_the_same_draft_record(ui):
     p = ready(ui())
     _use(p)
@@ -328,7 +405,7 @@ def test_an_unknown_language_is_a_line_of_the_publish_check(ui):
     p = ready(ui(form=_gap_form()))
     _use(p)
     p.evaluate(RULES, {})
-    assert p.evaluate(LINES, 0) == [["Language of ad set 2", "error"]]
+    assert p.evaluate(LINES, 0) == [["Fill in the language of ad set 2", "error"]]
     assert p.evaluate("cbPreflight.blocks(cbTree.auditLines(document.querySelector('.cb-slot')))")
     posted = p.evaluate("Array.from(new FormData(document.querySelector('.cb-slot').closest('form')).keys()).filter(k => /unfilled/.test(k))")
     assert posted == [], "the note does not go to the server with the campaign"
@@ -351,7 +428,7 @@ def test_gaps_follow_their_ad_and_their_ad_set(ui):
     assert p.evaluate(keys) == ["ad_0_creative_file", "ad_1_creative_file", "adset_1_language", "adset_2_language"]
     p.evaluate("cbRemoveAdset(document.querySelector('.cb-slot'), 1)")
     assert p.evaluate(keys) == ["ad_0_creative_file", "adset_1_language"], "ad set 3 became ad set 2"
-    assert p.evaluate("cbUnfilled.lines(document.querySelector('.cb-slot')).map(x => x.label)") == ["Language of ad set 2"]
+    assert p.evaluate("cbUnfilled.lines(document.querySelector('.cb-slot')).map(x => x.label)") == ["Fill in the language of ad set 2"]
 
 
 @pytest.mark.parametrize("key, value", [("b1", None), ("b1", 11)])
@@ -407,6 +484,14 @@ def test_a_form_template_of_another_library_is_asked_for(ui, source, named):
 def test_an_unreadable_template_library_adds_nothing(ui):
     p = ready(ui(form=_template_form(), templates=None))
     assert "Your form templates could not be read. Try again." in _use(p) and _cards(p) == []
+
+
+def test_a_template_library_that_never_answers_gives_the_button_back(ui):
+    p = ready(ui(form=_template_form()))
+    p.evaluate("() => { const real = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = () => real(300); }")
+    p.route("**/api/form-templates", lambda r: None)
+    assert "Your form templates could not be read. Try again." in _use(p) and _cards(p) == []
+    assert p.locator(".bb-use").is_enabled()
 
 
 @pytest.mark.parametrize("broken", ["writeSlot", "cbAddSlot"])

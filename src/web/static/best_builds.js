@@ -6,12 +6,13 @@
   var STALE_MS = 10 * 60 * 1000;
   var lastAccount = Object.create(null);      // country -> account chosen here
   var esc = function (v) { return window.aclEscHtml(v); };
+  var TEMPLATES_MS = 20 * 1000;               // no answer by then = could not be read
   var DASH = '—';
 
   function money(v) { return v == null ? DASH : window.aclSourceMoney(v); }
-  /* A budget is in the currency of its own account, not in that of the statistics; unknown = the bare number. */
+  /* HTML. A budget is in the currency of its own account, not in that of the statistics; unknown = the bare number. */
   function ownMoney(v, currency) {
-    return (currency === 'USD' ? '$' : currency ? currency + ' ' : '') + Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    return (currency === 'USD' ? '$' : currency ? esc(currency) + ' ' : '') + Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
   }
   function count(v) { return v == null ? DASH : Number(v).toLocaleString('en-US'); }
   function pct(v) { return v == null ? DASH : Number(v).toFixed(1) + '%'; }
@@ -324,7 +325,7 @@
     }
     /* A form template lives in one person's library, so a build of somebody else can name one that is not here. */
     function templates() {
-      return fetch('/api/form-templates', { credentials: 'same-origin', cache: 'no-store' })
+      return fetch('/api/form-templates', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(TEMPLATES_MS) })
         .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }).then(function (d) {
           if (!d || !Array.isArray(d.templates)) throw new Error('Your form templates could not be read. Try again.');
           window.cbFormTemplates = d.templates;
@@ -464,7 +465,7 @@
   // -- fields a restored build does not know ---------------------------------------------------
   /* Kept in the card's hidden .cb-unfilled as {field: value it had}, so they live in the draft record, in the parked
      card and in its copies. A field that got another value is filled. */
-  function field(slot, key) { return slot.querySelector('[name="camp_' + slot.dataset.idx + '_' + key + '"]'); }
+  function field(slot, key) { return slot.querySelector('[name="' + CSS.escape('camp_' + slot.dataset.idx + '_' + key) + '"]'); }
   function read(slot) {
     var h = slot && slot.querySelector('.cb-unfilled'), o = null;
     try { o = h && h.value ? JSON.parse(h.value) : null; } catch (e) { o = null; }
@@ -503,24 +504,34 @@
       n.classList.remove('cb-field-error');
       n.removeAttribute('aria-invalid');
       if (n.matches('.cb-ad-row-label')) n.title = '';
+      if (n._bbWas) { n.placeholder = n._bbWas[0]; n.title = n._bbWas[1]; n._bbWas = null; }
     });
     now.forEach(function (x) {
       x[1].setAttribute('data-bb-gap', '');
       x[1].classList.add('cb-field-error');
       x[1].setAttribute('aria-invalid', 'true');
       if (/^ad_\d+_adset$/.test(x[0])) x[1].title = 'Check that this ad is in the right ad set. Click to confirm.';
+      if (/^adset_\d+_language$/.test(x[0]) && !x[1]._bbWas) {           // an empty field here usually means "same as ad set 1"
+        x[1]._bbWas = [x[1].placeholder, x[1].title];
+        x[1].placeholder = 'Unknown, fill in';
+        x[1].title = 'The saved build does not have the language of this ad set. Fill it in.';
+      }
     });
   }
   window.cbMarkRestored = markMissing;
+  var OPTIONAL = /(?:^|_)(?:creative_file_vertical|gender|languages|device|os_min)$/;
   function edited(e) {
     var t = e.target, slot = t && t.closest ? t.closest('.cb-slot') : null;
     if (!slot || !Object.keys(read(slot)).length) return;
-    /* Leaving a field with a value in it, or a click on the ad, confirms even the same value. */
+    /* Leaving a field that shows a value, or a click on the ad, confirms it as it is. An optional field may be right empty. */
     var sure = Object.keys(read(slot)).filter(function (k) {
-      return box(slot, k) === t && (e.type === 'change' ? !!t.value && !t.matches('.cb-sel-text') : e.type === 'click' && /^ad_\d+_adset$/.test(k));
+      if (box(slot, k) !== t) return false;
+      if (/^ad_\d+_adset$/.test(k)) return e.type === 'click';
+      if (e.type !== 'change' && e.type !== 'focusout') return false;
+      return t.value ? !!field(slot, k).value : e.type === 'focusout' && OPTIONAL.test(k);
     });
     setTimeout(function () {                                                 // a list choice writes its value on click
-      if (!slot.isConnected) return;
+      if (!slot.isConnected || e.type === 'focusout' && !t.isConnected) return;       // the editor was rebuilt, nobody left the field
       if (e.type !== 'input') {                                              // while typing, an emptied field is a gap again
         var gaps = read(slot), left = {};
         gapsOf(slot).forEach(function (k) { if (sure.indexOf(k) === -1) left[k] = gaps[k]; });
@@ -529,7 +540,7 @@
       markMissing(slot);
     }, 0);
   }
-  ['input', 'change', 'click'].forEach(function (n) { document.addEventListener(n, edited, true); });
+  ['input', 'change', 'click', 'focusout'].forEach(function (n) { document.addEventListener(n, edited, true); });
   function adNumber(row) {
     var f = row.querySelector('[name*="_ad_"]'), m = f && /^camp_\d+_ad_(\d+)_/.exec(f.name);
     return m ? m[1] : '';
@@ -578,9 +589,9 @@
     },
     /* Line of the publish check. Without it an ad set with an unknown language would run with the language of ad set 1. */
     lines: function (slot) {
-      return gapsOf(slot).filter(function (k) { return /^(?:adset_\d+_)?language$/.test(k); }).map(function (k) {
+      return gapsOf(slot).filter(function (k) { return /^(?:adset_\d+_)?language$/.test(k) && field(slot, k); }).map(function (k) {
         var n = +(/^adset_(\d+)_/.exec(k) || [0, 0])[1] + 1;
-        return { rule: 'restored_' + k, label: 'Language of ad set ' + n, hint: 'the saved build does not have it: fill in the Language field', status: 'error', detail: '',
+        return { rule: 'restored_' + k, label: 'Fill in the language of ad set ' + n, hint: 'the saved build does not have it', status: 'error', detail: '',
           ads: [], sets: [n], field: { sel: '[name$="' + (n > 1 ? '_' + k : '_language') + '"]', level: 'adset' }, side: 'client', severity: 'error', topic: 'audience' };
       });
     }
