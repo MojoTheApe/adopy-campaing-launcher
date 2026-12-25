@@ -42,8 +42,8 @@ def _scope(**kw):
 
 def _auto_rule(st):
     """Правило S1, готовое к гранту Automatic."""
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
-    return st.grant_automatic(r["id"], by="dan")
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
+    return st.grant_automatic(r["id"], by="alex")
 
 
 # --- схема и валидация --------------------------------------------------------
@@ -77,9 +77,9 @@ def test_validation_rejects(patch, needle):
 
 def test_create_rejects_invalid_and_never_creates_automatic(st):
     with pytest.raises(model.RuleValidationError):
-        st.create_rule("Dan", {"name": ""})
+        st.create_rule("Alex", {"name": ""})
     with pytest.raises(model.RuleValidationError):
-        st.create_rule("Dan", {"name": "x"}, mode="automatic")
+        st.create_rule("Alex", {"name": "x"}, mode="automatic")
     assert st.list_rules() == []
 
 
@@ -162,52 +162,52 @@ def test_use_goal_false_without_override_is_no_target():
 # --- версии и грант -------------------------------------------------------------
 
 def test_edit_creates_new_version_and_keeps_old(st):
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", scope=_scope())
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", scope=_scope())
     assert r["current_version"] == 1 and r["mode"] == "observe"
-    r2 = st.edit_rule(r["id"], {"name": "Renamed", "priority": 5}, by="dan")
+    r2 = st.edit_rule(r["id"], {"name": "Renamed", "priority": 5}, by="alex")
     assert r2["current_version"] == 2 and len(r2["versions"]) == 2
     assert r2["versions"][0]["name"] == "Stop-loss · new tests"
-    assert r2["versions"][1]["name"] == "Renamed" and r2["versions"][1]["created_by"] == "dan"
+    assert r2["versions"][1]["name"] == "Renamed" and r2["versions"][1]["created_by"] == "alex"
     assert st.get_rule(r["id"])["current_version"] == 2
 
 
 def test_edit_without_changes_makes_no_version(st):
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", scope=_scope())
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", scope=_scope())
     r2 = st.edit_rule(r["id"], {"name": r["versions"][0]["name"]})
     assert r2["current_version"] == 1
 
 
 def test_edit_invalid_leaves_rule_untouched(st):
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", scope=_scope())
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", scope=_scope())
     with pytest.raises(model.RuleValidationError):
         st.edit_rule(r["id"], {"caps": {"per_rule_day": -5}})
     assert st.get_rule(r["id"])["current_version"] == 1
 
 
 def test_expected_version_conflict(st):
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", scope=_scope())
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", scope=_scope())
     st.edit_rule(r["id"], {"priority": 1})
     with pytest.raises(store_mod.VersionConflict):
         st.edit_rule(r["id"], {"priority": 2}, expected_version=1)
 
 
 def test_grant_requires_blockers_cleared(st):
-    r = st.create_from_preset("scale_proven", "Dan", scope=_scope(objects=[
+    r = st.create_from_preset("scale_proven", "Alex", scope=_scope(objects=[
         {"account": "act_1", "level": "campaign", "id": "5"}]))
     with pytest.raises(model.RuleValidationError, match="max_daily_budget"):
-        st.grant_automatic(r["id"], by="dan")  # budget_up без потолка
+        st.grant_automatic(r["id"], by="alex")  # budget_up без потолка
     r = st.edit_rule(r["id"], {"caps": {"max_daily_budget": 100}})
-    g = st.grant_automatic(r["id"], by="dan")
-    assert g["mode"] == "automatic" and g["grant"]["by"] == "dan"
+    g = st.grant_automatic(r["id"], by="alex")
+    assert g["mode"] == "automatic" and g["grant"]["by"] == "alex"
     assert g["grant"]["version"] == r["current_version"]
     # alert не пишет в Meta
-    a = st.create_rule("Dan", {"name": "a", "scope": _scope()})
+    a = st.create_rule("Alex", {"name": "a", "scope": _scope()})
     with pytest.raises(model.RuleValidationError):
-        st.grant_automatic(a["id"], by="dan")
+        st.grant_automatic(a["id"], by="alex")
     # и S5 не поддерживается
-    s5 = st.create_rule("Dan", {"name": "s5", "strategy": 5, "action": {"kind": "pause"}, "scope": _scope()})
+    s5 = st.create_rule("Alex", {"name": "s5", "strategy": 5, "action": {"kind": "pause"}, "scope": _scope()})
     with pytest.raises(model.RuleValidationError, match="strategy"):
-        st.grant_automatic(s5["id"], by="dan")
+        st.grant_automatic(s5["id"], by="alex")
 
 
 @pytest.mark.parametrize("changes", [
@@ -222,7 +222,7 @@ def test_grant_requires_blockers_cleared(st):
 def test_grant_revoked_on_guarded_edit(st, changes):
     r = _auto_rule(st)
     assert st.active_grant(r) is not None
-    r2 = st.edit_rule(r["id"], changes, by="dan")
+    r2 = st.edit_rule(r["id"], changes, by="alex")
     assert r2["grant"] is None and r2["mode"] == "suggest"
     assert r2["grant_revoked"]["reason"] == "edit"
     assert st.active_grant(r2) is None
@@ -255,15 +255,15 @@ def test_set_mode_cannot_grant_and_leaving_automatic_revokes(st):
         st.set_mode(r["id"], "automatic")
     r2 = st.set_mode(r["id"], "suggest")
     assert r2["mode"] == "suggest" and r2["grant"] is None
-    r3 = st.grant_automatic(r["id"], by="dan")
-    r4 = st.revoke_grant(r3["id"], by="dan")
+    r3 = st.grant_automatic(r["id"], by="alex")
+    r4 = st.revoke_grant(r3["id"], by="alex")
     assert r4["mode"] == "suggest" and r4["grant"] is None
 
 
 def test_duplicate_is_disabled_without_grant(st):
     r = _auto_rule(st)
     st.edit_rule(r["id"], {"priority": 2})
-    d = st.duplicate(r["id"], by="dan")
+    d = st.duplicate(r["id"], by="alex")
     assert d["id"] != r["id"] and d["mode"] == "disabled" and d["grant"] is None
     assert d["current_version"] == 1 and len(d["versions"]) == 1
     assert d["versions"][0]["name"].endswith("(copy)") and d["versions"][0]["priority"] == 2
@@ -276,12 +276,12 @@ def test_duplicate_is_disabled_without_grant(st):
 def test_kill_switch_defaults_off_and_persists(tmp_path):
     s = RulesStore(tmp_path)
     assert s.load_settings()["automatic_enabled"] is False
-    s.set_automatic_enabled(True, by="dan")
+    s.set_automatic_enabled(True, by="alex")
     s2 = RulesStore(tmp_path)  # «рестарт»
     cur = s2.load_settings()
-    assert cur["automatic_enabled"] is True and cur["changed_by"] == "dan"
+    assert cur["automatic_enabled"] is True and cur["changed_by"] == "alex"
     assert cur["limits"]["per_machine_day"] == 10
-    s2.set_automatic_enabled(False, by="dan")
+    s2.set_automatic_enabled(False, by="alex")
     assert RulesStore(tmp_path).load_settings()["automatic_enabled"] is False
 
 
@@ -295,7 +295,7 @@ def test_garbage_settings_mean_switched_off(tmp_path):
 def test_default_dir_is_local_config_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
     s = RulesStore()
-    s.create_rule("Dan", {"name": "x"})
+    s.create_rule("Alex", {"name": "x"})
     assert (tmp_path / "rules.json").is_file()
 
 
@@ -310,7 +310,7 @@ def test_jsonl_append_and_indexes(st):
     assert st.last_action_for("111")["state"] == "verified" and st.last_action_for("x") is None
     st.add_hold("111", "manual change")
     assert "111" in st.active_holds()
-    st.release_hold("111", by="dan")
+    st.release_hold("111", by="alex")
     assert st.active_holds() == {}
 
 
@@ -335,7 +335,7 @@ def test_complete_record_missing_only_newline_is_kept(st):
 
 
 def test_torn_rules_json_recovers_from_backup(st):
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", scope=_scope())
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", scope=_scope())
     st.edit_rule(r["id"], {"priority": 2})  # теперь есть .bak с версией 1
     path = st.directory / "rules.json"
     path.write_text('{"rules": {"rule_', "utf-8")  # битый файл
@@ -348,7 +348,7 @@ def test_torn_rules_json_without_backup_is_empty_not_crash(tmp_path):
     (tmp_path / "rules.json").write_text("{nope", "utf-8")
     s = RulesStore(tmp_path)
     assert s.list_rules() == []
-    s.create_rule("Dan", {"name": "x"})
+    s.create_rule("Alex", {"name": "x"})
     assert len(s.list_rules()) == 1
 
 
@@ -397,7 +397,7 @@ def test_concurrent_processes_append_under_lock(tmp_path):
 
 def test_restore_from_bak_never_rearms_grant(st):
     r = _auto_rule(st)
-    st.revoke_grant(r["id"], by="dan")           # .bak теперь хранит версию с грантом
+    st.revoke_grant(r["id"], by="alex")           # .bak теперь хранит версию с грантом
     (st.directory / "rules.json").write_text("{torn", "utf-8")
     got = RulesStore(st.directory).get_rule(r["id"])
     assert got["mode"] == "suggest" and got["grant"] is None
@@ -418,10 +418,10 @@ def test_restore_from_bak_strips_grant_and_persists(st):
 
 def test_settings_fallback_forces_automatic_off_and_persists(tmp_path):
     s = RulesStore(tmp_path)
-    s.set_automatic_enabled(True, by="dan")
-    s.set_automatic_enabled(False, by="dan")
-    s.set_automatic_enabled(True, by="dan")
-    s.set_automatic_enabled(True, by="dan")       # .bak хранит True
+    s.set_automatic_enabled(True, by="alex")
+    s.set_automatic_enabled(False, by="alex")
+    s.set_automatic_enabled(True, by="alex")
+    s.set_automatic_enabled(True, by="alex")       # .bak хранит True
     (tmp_path / "rules_settings.json").write_text("{torn", "utf-8")
     assert RulesStore(tmp_path).load_settings()["automatic_enabled"] is False
     saved = json.loads((tmp_path / "rules_settings.json").read_text("utf-8"))
@@ -431,8 +431,8 @@ def test_settings_fallback_forces_automatic_off_and_persists(tmp_path):
 
 def test_settings_bak_true_is_ignored_when_main_missing_content(tmp_path):
     s = RulesStore(tmp_path)
-    s.set_automatic_enabled(True, by="dan")
-    s.set_automatic_enabled(True, by="dan")       # .bak = True
+    s.set_automatic_enabled(True, by="alex")
+    s.set_automatic_enabled(True, by="alex")       # .bak = True
     (tmp_path / "rules_settings.json").write_bytes(bytes([0, 0]))
     assert RulesStore(tmp_path).load_settings()["automatic_enabled"] is False
 
@@ -460,7 +460,7 @@ def test_load_normalises_automatic_with_hash_mismatch(st):
 
 
 def test_bak_is_written_atomically(st, monkeypatch):
-    r = st.create_rule("Dan", {"name": "x"})
+    r = st.create_rule("Alex", {"name": "x"})
     seen = []
     real = store_mod.os.replace
     monkeypatch.setattr(store_mod.os, "replace", lambda a, b: (seen.append(Path(b).name), real(a, b))[1])
@@ -475,24 +475,24 @@ def test_gate_is_closed_by_default_in_code():
 
 
 def test_gate_refuses_grant(st, gate_off):
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
     with pytest.raises(model.RuleValidationError, match="Automatic mode is not available yet."):
-        st.grant_automatic(r["id"], by="dan")
+        st.grant_automatic(r["id"], by="alex")
     got = st.get_rule(r["id"])
     assert got["mode"] != "automatic" and got["grant"] is None
 
 
 def test_gate_refuses_enable_flag_but_allows_disable(st, gate_off):
     with pytest.raises(store_mod.RulesStoreError, match="Automatic mode is not available yet."):
-        st.set_automatic_enabled(True, by="dan")
+        st.set_automatic_enabled(True, by="alex")
     assert st.load_settings()["automatic_enabled"] is False
-    assert st.set_automatic_enabled(False, by="dan")["automatic_enabled"] is False
+    assert st.set_automatic_enabled(False, by="alex")["automatic_enabled"] is False
 
 
 def test_gate_env_value_must_be_exactly_one(st, gate_off, monkeypatch):
     monkeypatch.setenv(store_mod.AUTOMATIC_ENV, "true")
     with pytest.raises(store_mod.RulesStoreError):
-        st.set_automatic_enabled(True, by="dan")
+        st.set_automatic_enabled(True, by="alex")
 
 
 def test_stored_automatic_loads_as_suggest_while_gate_off(st, monkeypatch):
@@ -504,7 +504,7 @@ def test_stored_automatic_loads_as_suggest_while_gate_off(st, monkeypatch):
 
 
 def test_stored_automatic_flag_reads_off_while_gate_off(st, monkeypatch):
-    st.set_automatic_enabled(True, by="dan")
+    st.set_automatic_enabled(True, by="alex")
     monkeypatch.delenv(store_mod.AUTOMATIC_ENV)
     assert st.load_settings()["automatic_enabled"] is False
 
@@ -512,15 +512,15 @@ def test_stored_automatic_flag_reads_off_while_gate_off(st, monkeypatch):
 # --- schema_version -----------------------------------------------------------
 
 def test_files_get_schema_version_on_save(st):
-    st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
-    st.update_settings({"limits": {"per_rule_day": 4}}, by="dan")
+    st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
+    st.update_settings({"limits": {"per_rule_day": 4}}, by="alex")
     assert json.loads((st.directory / "rules.json").read_text("utf-8"))["schema_version"] == 1
     assert json.loads((st.directory / "rules_settings.json").read_text("utf-8"))["schema_version"] == 1
     assert st.load_settings()["schema_version"] == 1
 
 
 def test_rules_without_schema_version_are_persisted_as_1(st):
-    r = st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
+    r = st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
     path = st.directory / "rules.json"
     data = json.loads(path.read_text("utf-8"))
     del data["schema_version"]
@@ -547,7 +547,7 @@ def test_settings_without_schema_version_are_persisted_as_1(tmp_path):
 
 
 def test_newer_rules_schema_is_refused_and_never_overwritten(st):
-    st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
+    st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
     path = st.directory / "rules.json"
     data = json.loads(path.read_text("utf-8"))
     data["schema_version"] = 2
@@ -556,7 +556,7 @@ def test_newer_rules_schema_is_refused_and_never_overwritten(st):
     with pytest.raises(store_mod.SchemaTooNew, match="schema_version 2"):
         st.list_rules()
     with pytest.raises(store_mod.SchemaTooNew):
-        st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
+        st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
     assert path.read_bytes() == before
     assert not list(st.directory.glob("rules.json.corrupt-*"))
 
@@ -569,7 +569,7 @@ def test_newer_settings_schema_is_refused_and_never_overwritten(tmp_path):
     with pytest.raises(store_mod.SchemaTooNew):
         s.load_settings()
     with pytest.raises(store_mod.SchemaTooNew):
-        s.update_settings({"limits": {"per_rule_day": 1}}, by="dan")
+        s.update_settings({"limits": {"per_rule_day": 1}}, by="alex")
     assert path.read_bytes() == before
 
 
@@ -598,8 +598,8 @@ def _break(st, rule_id, **changes):
 @pytest.mark.parametrize("changes", [{"versions": KeyError}, {"current_version": 99},
                                      {"versions": []}, {"current_version": KeyError}])
 def test_malformed_rule_is_quarantined_not_fatal(st, caplog, changes):
-    good = st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
-    bad = st.create_from_preset("scale_proven", "Dan", by="dan", scope=_scope())
+    good = st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
+    bad = st.create_from_preset("scale_proven", "Alex", by="alex", scope=_scope())
     _break(st, bad["id"], **changes)
     with caplog.at_level("WARNING"):
         listed = st.list_rules()
@@ -611,13 +611,13 @@ def test_malformed_rule_is_quarantined_not_fatal(st, caplog, changes):
     with pytest.raises(store_mod.RulesStoreError, match=bad["id"]):
         st.get_rule(bad["id"])
     # битое правило остаётся на диске для разбора, новые правила создаются как обычно
-    st.create_from_preset("stop_loss_new_tests", "Dan", by="dan", scope=_scope())
+    st.create_from_preset("stop_loss_new_tests", "Alex", by="alex", scope=_scope())
     assert bad["id"] in json.loads((st.directory / "rules.json").read_text("utf-8"))["rules"]
 
 
 def test_update_settings_refuses_automatic_true_while_gate_closed(st, gate_off, tmp_path):
     with pytest.raises(store_mod.RulesStoreError, match="Automatic mode is not available yet."):
-        st.update_settings({"automatic_enabled": True}, by="dan")
+        st.update_settings({"automatic_enabled": True}, by="alex")
     # nothing True ever reaches the disk, so a later gate flip cannot switch it on
     path = tmp_path / "rules_settings.json"
     assert not path.exists() or json.loads(path.read_text("utf-8")).get("automatic_enabled") is not True
@@ -632,4 +632,4 @@ def test_non_object_rule_entries_are_quarantined(tmp_path):
         s.get_rule("x")
     with pytest.raises(store_mod.RuleNotFound):  # null entry reads as missing
         s.get_rule("y")
-    assert s.create_rule("Dan", {"name": "ok"})["id"]
+    assert s.create_rule("Alex", {"name": "ok"})["id"]

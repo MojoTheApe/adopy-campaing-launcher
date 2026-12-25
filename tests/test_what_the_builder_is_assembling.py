@@ -63,11 +63,12 @@ def test_a_broken_store_never_takes_the_page_down():
     assert "try { parsed = JSON.parse" in block
 
 
-def test_nothing_here_talks_to_the_server():
-    """Собранное живёт в браузере. Не «пока живёт» — по замыслу: у десяти
-    байеров десять разных наборов, и общего места для них нет."""
+def test_store_network_is_limited_to_explicit_archive_transitions():
+    """Ordinary draft synchronization uses cbSrv; archive has its own endpoint."""
     block = _block()
-    for forbidden in ("fetch(", "XMLHttpRequest", "hx-post", "/publish"):
+    assert block.count("fetch(") == 1
+    assert "fetch('/api/builder-lifecycle'," in block
+    for forbidden in ("XMLHttpRequest", "hx-post", "/publish"):
         assert forbidden not in block, f"хранилище полезло наружу: {forbidden}"
 
 

@@ -1,0 +1,197 @@
+<script>
+/* One complete editor. Inactive campaigns retain only the native control
+   projection required by the existing draft, audit and submission contracts.
+   No detached editor, HTML snapshot or dropdown listeners are retained. */
+window.cbEditors = (function () {
+  var active = null, changing = false, timer = 0;
+  var archivedPanels = new Map();
+  function archiveKey(slot) { var ref = window.cbKeep.reference(slot); return ref.key + '#' + ref.id; }
+  function rememberArchived(slot) {
+    // A remote archive can arrive while this tab has a local, unsaved form.
+    // Retain only its small live panel/row identity, never the complete editor.
+    park(slot);
+    var saved = [];
+    Array.from(slot.querySelectorAll('.cb-ad-row')).forEach(function (row, index) {
+      var panel = row.querySelector('.cb-form-create');
+      if (!panel || (!panel._cover && panel.hidden)) return;
+      row.remove(); row.replaceChildren(panel);
+      saved.push({index:index,row:row,panel:panel});
+    });
+    if (saved.length) archivedPanels.set(archiveKey(slot), saved);
+  }
+  function restoreArchived(slot) {
+    var key = archiveKey(slot), saved = archivedPanels.get(key);
+    if (!saved) return;
+    var rows = Array.from(slot.querySelectorAll('.cb-ad-row'));
+    saved.forEach(function (s) {
+      var fresh = rows[s.index]; if (!fresh) return;
+      s.row.replaceChildren.apply(s.row, Array.from(fresh.childNodes));
+      Array.from(fresh.attributes).forEach(function (a) { s.row.setAttribute(a.name,a.value); });
+      fresh.replaceWith(s.row);
+      var panel = s.row.querySelector('.cb-form-create');
+      if (panel) panel.replaceWith(s.panel);
+      var main = s.row.querySelector('.cb-form-templatebox');
+      if (main) main.hidden = !s.panel.hidden;
+    });
+    archivedPanels.delete(key);
+  }
+  var containers = '.cb-adset-sec,.cb-ad-row,.cb-sel-wrap,.cb-typed-list,.cb-typed-row,.cb-adsets,.cb-ads,.cb-lvl-adset,.cb-lvl-ad,.cb-lvl-campaign';
+  var text = '.cb-targeting-hint';
+  function compact(slot) { return !!(slot && slot.hasAttribute('data-cb-compact')); }
+  function cloneControl(el) {
+    var copy = el.cloneNode(true);
+    if (el.type === 'file') copy.files = el.files;
+    else copy.value = el.value;
+    if ('checked' in el) copy.checked = el.checked;
+    if (el.tagName === 'SELECT') Array.from(copy.options).forEach(function (o, i) { o.selected = el.options[i].selected; });
+    // Inline event attributes belong to the editable view, not the projection.
+    Array.from(copy.attributes).forEach(function (a) { if (/^on/i.test(a.name)) copy.removeAttribute(a.name); });
+    return copy;
+  }
+  function project(node, swaps) {
+    var out = document.createDocumentFragment();
+    Array.from(node.children).forEach(function (el) {
+      // An unfinished Create form is a separate user draft, with a live local
+      // file picker and possibly a pending save. Preserve that small panel in
+      // the connected projection; never copy or discard its file selection.
+      if (el.matches('.cb-form-create')) {
+        if (el._cover || !el.hidden) {
+          var marker = document.createElement('div');
+          swaps.push({ old: el, next: marker, whole: true }); out.appendChild(marker);
+        }
+        return;
+      }
+      if (el.matches('input,select,textarea')) { out.appendChild(cloneControl(el)); return; }
+      if (el.matches(text)) { out.appendChild(el.cloneNode(true)); return; }
+      var children = project(el, swaps);
+      if (!children.childNodes.length) return;
+      if (el.matches(containers)) {
+        // Keep structural identities used by drag/Undo and freshness groups.
+        var copy = el.cloneNode(false);
+        copy.replaceChildren(children); out.appendChild(copy);
+        if (el.matches('.cb-ad-row,.cb-adset-sec')) swaps.push({ old: el, next: copy });
+      } else out.appendChild(children);
+    });
+    return out;
+  }
+  function rebind(slot) { if (window.cbFresh && window.cbFresh.rebind) window.cbFresh.rebind(slot); }
+  function park(slot) {
+    return window.cbKeep.withViewChange(function () { return parkView(slot); });
+  }
+  function parkView(slot) {
+    if (!slot || compact(slot) || changing) return;
+    changing = true;
+    try {
+      slot.querySelectorAll('video,audio').forEach(function (m) { m.pause(); m.removeAttribute('src'); m.load(); });
+      var swaps = [], projected = project(slot, swaps);
+      // Build everything before touching the live editor. Commit inner nodes
+      // first so structural references remain valid without retaining editors.
+      swaps.forEach(function (s) {
+        if (!s.whole) s.old.replaceChildren.apply(s.old, Array.from(s.next.childNodes));
+        s.next.replaceWith(s.old);
+      });
+      var box = document.createElement('div'); box.hidden = true; box.className = 'cb-control-projection';
+      box.appendChild(projected);
+      var button = document.createElement('button'); button.type = 'button'; button.className = 'cb-open-editor';
+      button.textContent = (slot.querySelector('.cb-name-hidden') || {}).value || 'Edit campaign';
+      button.addEventListener('click', function () { window.cbTree.open(window.cbKeep.slotId(slot)); });
+      slot.replaceChildren(box, button);
+      slot.setAttribute('data-cb-compact', '');
+      rebind(slot);
+    } finally { changing = false; }
+  }
+  function mount(slot) {
+    return window.cbKeep.withViewChange(function () { return mountView(slot); });
+  }
+  function mountView(slot) {
+    if (!compact(slot) || changing) return slot;
+    changing = true;
+    try {
+      var data = window.cbKeep.readSlot(slot);
+      var numberKey = slot._cbNumKey;
+      var scheduleOn = slot.querySelector('.cb-sched-on');
+      var scheduleChecked = scheduleOn && scheduleOn.checked;
+      var dates = Array.from(slot.querySelectorAll('[data-lt-part]')).map(function (el) {
+        return { part: el.dataset.ltPart, value: el.value };
+      });
+      // Daily drafts intentionally omit Lifetime fields. Keep the in-session
+      // values too, so Daily -> another editor -> Lifetime retains the schedule.
+      var runtime = Array.from(slot.querySelectorAll('[name]')).map(function (el) {
+        return { name: el.name, value: el.value, checked: el.checked, disabled: el.disabled, type: el.type };
+      });
+      var rows = Array.from(slot.querySelectorAll('.cb-ad-row'));
+      var panels = rows.map(function (r) { return r.querySelector('.cb-form-create'); });
+      var sets = Array.from(slot.querySelectorAll('.cb-adset-sec'));
+      var temp = document.createElement('div');
+      temp.innerHTML = window.cbMoveParts.buildBlankSlotHTML(slot.dataset.idx);
+      slot.replaceChildren.apply(slot, Array.from(temp.firstElementChild.childNodes));
+      slot.removeAttribute('data-cb-compact');
+      window.cbMoveParts.initAllSelects(slot);
+      window.cbKeep.writeSlot(slot, data);
+      // Preserve structural object identity for an outstanding copy/Undo.
+      [['.cb-ad-row', rows], ['.cb-adset-sec', sets]].forEach(function (pair) {
+        Array.from(slot.querySelectorAll(pair[0])).forEach(function (newNode, i) {
+          var old = pair[1][i]; if (!old) return;
+          var fresh = old.classList.contains('cb-fresh');
+          old.replaceChildren.apply(old, Array.from(newNode.childNodes));
+          Array.from(newNode.attributes).forEach(function (a) { old.setAttribute(a.name, a.value); });
+          if (fresh) old.classList.add('cb-fresh');
+          newNode.replaceWith(old);
+          if (pair[0] === '.cb-ad-row' && panels[i]) {
+            var panel = old.querySelector('.cb-form-create');
+            if (panel) panel.replaceWith(panels[i]);
+            var main = old.querySelector('.cb-form-templatebox');
+            if (main) main.hidden = !panels[i].hidden;
+          }
+        });
+      });
+      var named = Array.from(slot.querySelectorAll('[name]'));
+      runtime.forEach(function (r) {
+        var el = named.find(function (x) { return x.name === r.name && (x.type !== 'radio' || x.value === r.value); });
+        if (!el) return; el.value = r.value; el.disabled = r.disabled;
+        if (r.type === 'radio' || r.type === 'checkbox') el.checked = r.checked;
+      });
+      slot.querySelectorAll('.cb-sel-wrap').forEach(function (wrap) {
+        var h = wrap.querySelector('[name]'), t = wrap.querySelector('.cb-sel-text');
+        var key = h && h.name.replace(/^camp_\d+_/, '');
+        if (t && key in data.shown) t.value = data.shown[key];
+      });
+      var checkbox = slot.querySelector('.cb-sched-on');
+      if (checkbox) checkbox.checked = !!scheduleChecked;
+      dates.forEach(function (d) {
+        var el = Array.from(slot.querySelectorAll('[data-lt-part]')).find(function (x) { return x.dataset.ltPart === d.part; });
+        if (el) el.value = d.value;
+      });
+      slot._cbNumKey = numberKey;
+      if (window.cbLifetime) window.cbLifetime.sync(slot);
+      rebind(slot);
+    } finally { changing = false; }
+    return slot;
+  }
+  function select(slot) {
+    active = slot || null;
+    document.querySelectorAll('.cb-slot').forEach(function (s) { if (s !== active) park(s); });
+    if (active) mount(active);
+  }
+  function settle() {
+    timer = 0;
+    if (window.cbMove && window.cbMove.dragging()) return;
+    if (active && !active.isConnected) active = null;
+    document.querySelectorAll('.cb-slot').forEach(function (s) { if (s !== active) park(s); });
+  }
+  function schedule() { if (!timer) timer = setTimeout(settle, 0); }
+  var observer = new MutationObserver(function (records) {
+    if (records.some(function (r) { return Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some(function (n) {
+      return n.nodeType === 1 && (n.matches('.cb-slot') || n.querySelector('.cb-slot'));
+    }); })) schedule();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  document.addEventListener('acl:builder-hydrated', schedule);
+  document.addEventListener('dragend', schedule);
+  var opened = window.cbTree && window.cbTree.active();
+  active = opened ? opened.slot : null;
+  schedule();
+  return { mount: mount, park: park, select: select, compact: compact, schedule: schedule,
+    rememberArchived: rememberArchived, restoreArchived: restoreArchived };
+})();
+</script>

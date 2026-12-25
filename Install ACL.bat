@@ -120,6 +120,53 @@ function Invoke-AclGit([string]$Git, [string]$Target, [string[]]$GitArgs) {
     return ($output -join "`n").Trim()
 }
 
+function Invoke-AclGitNoPrompt([string]$Git, [string]$Target, [string[]]$GitArgs) {
+    # Every network git call (clone, fetch) goes through here and can never ask
+    # for a login (ACL-3221, same rules as ACL-3205/ACL-3211 and
+    # scripts/acl_update_gate.py): GIT_TERMINAL_PROMPT=0 closes the console
+    # prompt, GCM_INTERACTIVE=never keeps Git Credential Manager to stored
+    # logins, the askpass programs are dropped and core.askPass emptied, and ssh
+    # runs in BatchMode (the user's own ssh command is kept, picked the way git
+    # picks it; a bare GIT_SSH such as plink is left alone). The settings live
+    # only for this one call. A refusal ends in one plain message; nothing is
+    # changed by a failed download.
+    $names = @('GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_SSH_COMMAND')
+    $saved = @{}
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    $oldPreference = $ErrorActionPreference
+    $lines = @()
+    $code = 1
+    try {
+        $ErrorActionPreference = 'Continue'
+        $where = @()
+        if ($Target) { $where = @('-C', $Target) }
+        $ssh = [string]$saved['GIT_SSH_COMMAND']
+        if (!$ssh) {
+            $configured = & $Git @where config --get core.sshCommand 2>$null
+            if ($LASTEXITCODE -eq 0 -and $configured) { $ssh = (@($configured) -join ' ').Trim() }
+        }
+        if (!$ssh -and ![Environment]::GetEnvironmentVariable('GIT_SSH', 'Process')) { $ssh = 'ssh' }
+        $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never'
+        [Environment]::SetEnvironmentVariable('GIT_ASKPASS', $null, 'Process')
+        [Environment]::SetEnvironmentVariable('SSH_ASKPASS', $null, 'Process')
+        if ($ssh) { $env:GIT_SSH_COMMAND = "$ssh -o BatchMode=yes" }
+        $output = & $Git @where -c 'core.askPass=' @GitArgs 2>&1
+        $code = $LASTEXITCODE
+        $lines = @($output | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    } finally {
+        $ErrorActionPreference = $oldPreference
+        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
+    if ($code -ne 0) {
+        $detail = ''
+        if ($lines.Count) { $detail = ' Git said: ' + $lines[-1] }
+        throw ("Could not download the ACL release from GitHub: access was refused or the connection failed (git $($GitArgs[0]), exit $code).$detail " +
+            'No sign-in window was opened and nothing was changed; an existing ACL install is untouched. ' +
+            'Sign in to GitHub on this PC (Git Credential Manager) or check the connection, then run this file again.')
+    }
+    return ($lines -join "`n")
+}
+
 # The project's repository; keep equal to SOURCE in src/github_repos.py (a test
 # compares them). Get-AclAcceptedRepos adds its previous names (PREVIOUS_SOURCES
 # there), so a clone made before a rename still updates and release tags made
@@ -282,9 +329,12 @@ function Get-AclRelease([string]$Git, [string]$Target, [bool]$FreshInstall) {
     throw "Production has no verified annotated ACL release tag with a successful CI run$detail. Nothing will be installed from an unverified commit."
 }
 
+# The install folder; a function so the harness can point it at a scratch folder.
+function Get-AclInstallFolder { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ACL' }
+
 function Install-Acl {
     $repo = 'https://github.com/' + (Get-AclRepoName) + '.git'
-    $target = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ACL'
+    $target = Get-AclInstallFolder
     Write-Host "Adopy Campaign Manager - installing into $target"
     Assert-AclStopped
     $tools = Get-AclTools
@@ -297,15 +347,14 @@ function Install-Acl {
     try {
         if ($fresh) {
             # Start from production even though GitHub's default is a feature.
-            & $tools.Git clone --quiet --no-checkout --branch main $repo $checkout
-            if ($LASTEXITCODE -ne 0) { throw 'Download failed. Check GitHub access and connection.' }
+            Invoke-AclGitNoPrompt $tools.Git $null @('clone', '--quiet', '--no-checkout', '--branch', 'main', $repo, $checkout) | Out-Null
         } else {
             $remote = Invoke-AclGit $tools.Git $checkout @('remote', 'get-url', 'origin')
             if (!(Test-AclOrigin $remote)) {
                 throw 'This folder has a different Git origin; refusing to update it.'
             }
         }
-        Invoke-AclGit $tools.Git $checkout @('fetch', '--quiet', 'origin', 'main:refs/remotes/origin/main', '--tags') | Out-Null
+        Invoke-AclGitNoPrompt $tools.Git $checkout @('fetch', '--quiet', 'origin', 'main:refs/remotes/origin/main', '--tags') | Out-Null
         $release = Get-AclRelease $tools.Git $checkout $fresh
         Assert-AclStopped
         Write-Host "Installing release $($release.Tag) ($($release.Sha))"

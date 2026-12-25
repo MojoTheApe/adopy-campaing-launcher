@@ -21,6 +21,13 @@ from src.web.ad_copy import lookup_ad_copy_by_title
 from src.fb_ads_rpa.draft import share_first_headline
 
 
+#: ACL-3048: метка таргетинга, которую библиотека не может разобрать, снимается с набора.
+MSG_LABEL_DROPPED = ("Ad set {set!r}: targeting {label!r} could not be used ({why}); "
+                     "the ad set runs without detailed targeting")
+#: ACL-3048: сохранённого текста 2-5 нет в библиотеке - он пропускается (текст 1 обязателен).
+MSG_TEXT_SKIPPED = "Ad {ad!r}: primary text {n} {name!r} is not in the text library ({why}); it is skipped"
+
+
 def _interest_names_from_targeting(ref: dict, targeting_name: str) -> str:
     """Resolve a named targeting profile (e.g. "Day") to a comma-separated
     list of real Meta interest/behavior names, for typing one at a time into
@@ -170,6 +177,16 @@ def enrich_campaign_drafts(
     account_map = load_ad_account_map(map_path)
     entry = resolve_account_entry(account_map, account_label)
     account_info = get_account_info(ref, account_label, account_map=account_map)
+    country_infos: dict[str, dict] = {}
+
+    def _link_info(country: Any) -> dict:
+        """ACL-3225: the account's link for this draft's country (its own, or the account link)."""
+        key = str(country or "").strip()
+        if not key:
+            return account_info
+        if key not in country_infos:
+            country_infos[key] = get_account_info(ref, account_label, account_map=account_map, country=key)
+        return country_infos[key]
 
     # A publish must see changes made since the builder opened, even inside
     # the per-ad read throttle. Refresh each needed registry once per batch.
@@ -191,8 +208,10 @@ def enrich_campaign_drafts(
                 "form_templates", form_templates.pull, info)))
 
     for draft in drafts:
+        stale_libraries = set()     # ACL-3048: командная библиотека не синхронизировалась - копия могла устареть
         for label, state in library_states:
             if state.get("connected") and not state.get("ok"):
+                stale_libraries.add(label)
                 stamp = state.get("synced_at") or "unknown time"
                 draft.warnings.append(f"{label}: team library unavailable; using the saved copy from {stamp}. "
                                       + state.get("error", ""))
@@ -212,7 +231,7 @@ def enrich_campaign_drafts(
         draft.link = str(draft.link or "").strip()
         if not draft.link and not getattr(draft, "link_provided", False):
             # ACL-3124: the workbook may hold a bare Keitaro link; the RPA backend publishes draft.link as it is.
-            workbook_link = str(account_info.get("link") or "").strip()
+            workbook_link = str(_link_info(getattr(draft, "country", None)).get("link") or "").strip()
             draft.link = with_fb_query(workbook_link)
             if draft.link != workbook_link and ADDED_NOTE not in draft.warnings:
                 draft.warnings.append(ADDED_NOTE)   # Check plan says so (review R1209D F1)
@@ -256,6 +275,7 @@ def enrich_campaign_drafts(
             else:
                 draft.errors.append("profile_id missing in ad_account_map.csv (browser session)")
 
+        ad_index = 0
         for ad_set in draft.ad_sets:
             if getattr(ad_set, "targeting_label", ""):
                 # Источник один — библиотека таргетов на этой машине. Книга
@@ -263,24 +283,40 @@ def enrich_campaign_drafts(
                 # которых человек не выбирал, и делала это предупреждением, а
                 # не вопросом. Не нашлось — так и сказать; кампания при этом
                 # поднимается, просто без детального таргетинга.
+                # ACL-3048: метку переименовали / удалили / её нет в копии библиотеки (TargetingError) -
+                # набор идёт без детального таргетинга с заметкой. Сбой самой библиотеки (сеть, файл) -
+                # по-прежнему ошибка. Ни то ни другое не пропускает объявления набора (без `continue`).
+                # Если синхронизация командной библиотеки не удалась, «нет в копии» может быть просто
+                # старой копией: тогда это ошибка (повторить позже), а не публикация без таргетинга.
+                from src.analysis_agent.targeting_registry import TargetingLabelUnavailable
+
                 resolved = ""
                 try:
-                    from src.analysis_agent.targeting_registry import resolve_interests
+                    from src.analysis_agent import targeting_registry as _reg
 
-                    resolved = resolve_interests(ad_set.targeting_label)
+                    resolved = _reg.resolve_interests(ad_set.targeting_label)
+                except TargetingLabelUnavailable as exc:
+                    if "Targeting" in stale_libraries:
+                        draft.errors.append(f"Targeting library could not resolve {ad_set.targeting_label!r}: {exc}")
+                    else:
+                        draft.warnings.append(MSG_LABEL_DROPPED.format(
+                            set=ad_set.name or draft.name, label=ad_set.targeting_label, why=exc))
+                        ad_set.targeting_label = ""
                 except Exception as exc:
+                    # Ошибка остаётся ошибкой (Check plan остановится), но объявления набора разбираются ниже.
                     draft.errors.append(f"Targeting library could not resolve {ad_set.targeting_label!r}: {exc}")
-                    continue
-                if resolved:
-                    ad_set.targeting_label = resolved
                 else:
-                    draft.warnings.append(
-                        f"targeting {ad_set.targeting_label!r} is not in the library — "
-                        "the campaign will be raised without detailed targeting"
-                    )
-                    ad_set.targeting_label = ""
+                    if resolved:
+                        ad_set.targeting_label = resolved
+                    else:
+                        draft.warnings.append(
+                            f"targeting {ad_set.targeting_label!r} is not in the library — "
+                            "the campaign will be raised without detailed targeting"
+                        )
+                        ad_set.targeting_label = ""
 
             for ad in ad_set.ads:
+                ad_index += 1
                 # If creative_filename was set directly from folder scan — skip Excel lookup
                 if not ad.creative_filename:
                     if ref:
@@ -328,13 +364,26 @@ def enrich_campaign_drafts(
                 # той же библиотеки. Нет записи — ошибка до открытия браузера,
                 # как у первого текста; пустой или повтор первого — предупреждение,
                 # и объявление идёт с одним текстом, как раньше.
+                copy2 = None
                 if ad.copy2_name:
-                    from src.analysis_agent.ad_text_registry import AdTextError
+                    from src.analysis_agent.ad_text_registry import AdTextError, AdTextMissing
                     try:
                         copy2 = lookup_ad_copy_by_title(ad.copy2_name)
+                    except AdTextMissing as exc:
+                        if "Ad texts" in stale_libraries:
+                            draft.errors.append(f"Primary text 2 {ad.copy2_name!r}: {exc}")
+                            continue
+                        # ACL-3048: текста 2 нет в библиотеке - он пропускается с заметкой (текст 1 обязателен).
+                        # copy2_name чистится, чтобы цикл вариантов ниже не искал и не называл его второй раз.
+                        draft.warnings.append(MSG_TEXT_SKIPPED.format(
+                            ad=ad.ad_name() or ad.creative_filename, n=2, name=ad.copy2_name, why=exc))
+                        ad.copy2_name = ""
+                        ad.ad_body2 = ""
                     except AdTextError as exc:
+                        # Неоднозначное название или нечитаемая библиотека - по-прежнему ошибка.
                         draft.errors.append(f"Primary text 2 {ad.copy2_name!r}: {exc}")
                         continue
+                if copy2 is not None:
                     ad.ad_body2 = (copy2.get("body") or "").strip()
                     if ad.ad_body2 and not ad.ad_body:
                         # Ревью PR #346: без основного текста второй вариант
@@ -365,9 +414,18 @@ def enrich_campaign_drafts(
                 wanted = ([(2, ad.copy2_name)] if ad.copy2_name else []) + [
                     (3 + i, n) for i, n in enumerate(ad.more_copy_names) if str(n).strip()]
                 for slot_no, vname in wanted:
-                    from src.analysis_agent.ad_text_registry import AdTextError
+                    from src.analysis_agent.ad_text_registry import AdTextError, AdTextMissing
                     try:
                         rec = lookup_ad_copy_by_title(vname)
+                    except AdTextMissing as exc:
+                        # ACL-3048: тексты 3-5 без записи в библиотеке пропускаются с заметкой
+                        # (при неудачной синхронизации копия могла устареть - тогда ошибка).
+                        if "Ad texts" in stale_libraries:
+                            draft.errors.append(f"Primary text {slot_no} {vname!r}: {exc}")
+                        else:
+                            draft.warnings.append(MSG_TEXT_SKIPPED.format(
+                                ad=ad.ad_name() or ad.creative_filename, n=slot_no, name=vname, why=exc))
+                        continue
                     except AdTextError as exc:
                         draft.errors.append(f"Primary text {slot_no} {vname!r}: {exc}")
                         continue
@@ -388,7 +446,16 @@ def enrich_campaign_drafts(
                 if ad.vertical_filename and not preview_mode:
                     try:
                         ad.vertical_path = str(find_creative_file(root, ad.vertical_filename, fresh=True))
-                    except (CreativeNotFoundError, AmbiguousCreativeError, FileNotFoundError) as exc:
+                    except CreativeNotFoundError as exc:
+                        from src.fb_api.creator import missing_stories_note
+
+                        ad.vertical_path = ""
+                        note = missing_stories_note(ad_set, ad_index) if ad.creative_filename else ""
+                        if note:
+                            draft.warnings.append(note)
+                        else:
+                            draft.errors.append(f"Stories / Reels file: {exc}")
+                    except (AmbiguousCreativeError, FileNotFoundError) as exc:
                         draft.errors.append(f"Stories / Reels file: {exc}")
                 elif ad.vertical_filename:
                     ad.vertical_path = str(Path(root) / ad.vertical_filename)

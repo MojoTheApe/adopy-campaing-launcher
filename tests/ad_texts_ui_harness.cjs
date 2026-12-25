@@ -44,7 +44,7 @@ const context = {
     return {ok:true, json:async()=>({
       ok:true, texts:rows, duplicates:{names:[], texts:[]},
       library:library,
-      deleted:[{name:'Old <b>', deleted_by:'Anna', deleted_at:'2026-09-18 10:00:00 UTC', item:{headline:'H', body:'B'}}],
+      deleted:[{name:'Old <b>', deleted_by:'Lee', deleted_at:'2026-09-18 10:00:00 UTC', item:{headline:'H', body:'B'}}],
     })};
   },
 };
@@ -78,7 +78,7 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   // Строка состояния говорит, откуда список и насколько он свежий.
   assert(get('at-status').textContent.includes('refreshed 2026-09-18 10:05:00 UTC'), get('at-status').textContent);
   // Удалённое видно с автором, экранировано и восстанавливается.
-  assert(get('at-deleted').innerHTML.includes('removed by Anna'), 'нет автора удаления');
+  assert(get('at-deleted').innerHTML.includes('removed by Lee'), 'нет автора удаления');
   assert(!get('at-deleted').innerHTML.includes('Old <b>'), 'имя удалённого попало в разметку сырым');
 
   // Поиск идёт по всем полям, включая тело.
@@ -164,4 +164,9 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   click('at-add-btn'); await flush();
   assert(get('at-msg').textContent.includes('on this computer only'), get('at-msg').textContent);
   assert(!get('at-msg').textContent.includes('Everyone'));
+
+  // Web users get an actionable server message even when the library is disabled.
+  context.window = {aclTeamLibrary: {managed:true, decorate(){}}};
+  click('at-refresh-btn'); await flush();
+  assert.match(get('at-status').textContent, /Ask an administrator to enable Team Library on the Web server/);
 })().catch(e => { console.error(e); process.exitCode = 1; });

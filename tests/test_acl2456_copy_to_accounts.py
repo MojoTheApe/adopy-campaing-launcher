@@ -223,6 +223,7 @@ def _open_dialog(p):
 
 def test_with_the_rpa_backend_the_control_is_disabled_with_the_reason(page):
     _seed(page, api=False)
+    page.evaluate("cbEditors.select(document.querySelector('.cb-slot'))")
     btn = page.locator(".cb-slot [data-copy-to]").first
     assert btn.is_disabled() and btn.get_attribute("title") == "API backend only"
     page.evaluate("cbMove.copyTo(document.querySelector('.cb-slot'))")

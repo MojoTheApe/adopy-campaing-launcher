@@ -64,6 +64,13 @@ def alias_key(label: str) -> str:
     return normalize_account_alias(label).casefold()
 
 
+def _rule_key(label: str) -> str:
+    """ACL-3062: the comparison key of a name under an explicit rule, "" outside the rules."""
+    from src.analysis_agent.account_names import account_key, rule_split
+
+    return account_key(label) if rule_split(label) else ""
+
+
 #: Последний ответ `workbook_activity`: книга (слабая ссылка на тот же
 #: DataFrame), её длина, окно — и ответ.
 _ACTIVITY_CACHE: dict = {"ref": None, "rows": None, "days": None, "value": None}
@@ -171,12 +178,14 @@ def split_available(
     from src.web.account_links import hidden_key
 
     placed_keys = {alias_key(p) for p in placed if alias_key(p)}
+    # ACL-3062: `FacebookMKTOBFM901` from the workbook is placed when `KLD_BFM_901` is (explicit name rule).
+    placed_rule = {_rule_key(p) for p in placed} - {""}
     connected_keys = {hidden_key(c) for c in connected}
     shown: list[dict] = []
     inactive: list[dict] = []
     hidden_rows: list[dict] = []
     for label in candidates:
-        if alias_key(label) in placed_keys:
+        if alias_key(label) in placed_keys or (_rule_key(label) and _rule_key(label) in placed_rule):
             continue
         if hidden_key(label) in hidden:
             hidden_rows.append({"account": label})

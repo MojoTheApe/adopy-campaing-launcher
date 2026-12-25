@@ -27,7 +27,7 @@ def test_cm_section_returns_one_row_per_account_and_adset(enriched_df: pd.DataFr
     """
     rows = get_underlying_rows(
         enriched_df, section="cm_comparison",
-        country="Mexico", cm="Evgeni Sedin",
+        country="Mexico", cm="Kai Kilo",
     )
     keys = [(r["account"], r["adset"]) for r in rows]
     assert len(keys) == len(set(keys)), "одна пара аккаунт+адсет попала в дрилл дважды"
@@ -104,7 +104,7 @@ def test_optimization_drill_dedupes_same_ad_title(enriched_df: pd.DataFrame) -> 
 def test_return_columns_are_fixed(enriched_df: pd.DataFrame) -> None:
     rows = get_underlying_rows(
         enriched_df, section="cm_comparison",
-        country="Mexico", cm="Evgeni Sedin",
+        country="Mexico", cm="Kai Kilo",
     )
     assert rows
     for r in rows:
@@ -114,7 +114,7 @@ def test_return_columns_are_fixed(enriched_df: pd.DataFrame) -> None:
 def test_return_is_list_of_dicts(enriched_df: pd.DataFrame) -> None:
     rows = get_underlying_rows(
         enriched_df, section="cm_comparison",
-        country="Mexico", cm="Evgeni Sedin",
+        country="Mexico", cm="Kai Kilo",
     )
     assert isinstance(rows, list)
     assert all(isinstance(r, dict) for r in rows)
@@ -154,7 +154,7 @@ def test_no_pandas_native_types_in_output(enriched_df: pd.DataFrame) -> None:
     badly through Jinja2 filters. Output should be Python native types."""
     rows = get_underlying_rows(
         enriched_df, section="cm_comparison",
-        country="Mexico", cm="Evgeni Sedin",
+        country="Mexico", cm="Kai Kilo",
     )
     def _native(v) -> bool:
         # `variants` is a list of small dicts, which Jinja2 handles fine. The

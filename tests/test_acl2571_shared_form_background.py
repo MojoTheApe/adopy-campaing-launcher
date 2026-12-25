@@ -158,7 +158,7 @@ def test_remove_drops_the_hash_from_the_record():
 
 def test_the_team_library_never_holds_image_bytes(team, _config):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = save_with_picture()
     blob = "".join(text for text, _sha in backend.files.values())
     record = json.loads(backend.files["form_templates.json"][0])["templates"][saved["id"]]
@@ -175,7 +175,7 @@ def test_the_team_library_never_holds_image_bytes(team, _config):
 
 def test_a_template_edited_on_another_machine_keeps_the_hash_but_has_no_file(team, tmp_path):
     backend, on = team
-    on("Anna")
+    on("Lee")
     saved = save_with_picture()
     on("Boris")                                    # another computer: its own config folder, no picture file
     ft.pull(force=True)                            # ACL-2668: its copy refreshes on an event

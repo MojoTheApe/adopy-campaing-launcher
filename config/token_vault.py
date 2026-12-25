@@ -1,8 +1,10 @@
 """Machine secrets in Windows protected storage (DPAPI, current user) - ACL-1358.
 
 What is protected:
-  * ``MULTILOGIN_AUTOMATION_TOKEN_*``, ``ACL_LIBRARY_TOKEN`` (team library) and
-    ``BI_MYSQL_PASSWORD`` (BI statistics) lines of the machine ``.env`` - the
+  * ``MULTILOGIN_AUTOMATION_TOKEN_*``, ``ACL_LIBRARY_TOKEN`` (team library),
+    ``BI_MYSQL_PASSWORD`` (BI statistics) and the Limited_QA tokens
+    (``ACM_DEV_TOKEN``, ``ACL_LIMITED_QA_TOKEN``, ACL-3189 ``ACM_PROD_TOKEN``)
+    lines of the machine ``.env`` - the
     value becomes ``dpapi:v1:<base64>``; the process environment still holds the
     plain value after ``load_env`` so no reader has to change (ACL-2318).
     A clear-text value of an older install is moved once by ``load_env`` ->
@@ -42,7 +44,7 @@ ENV_PREFIX = "dpapi:v1:"
 FILE_MAGIC = b"ACLDPAPI1\n"
 SECRET_ENV_KEY = re.compile(
     r"^(?:MULTILOGIN_AUTOMATION_TOKEN_[A-Z0-9]+|ACL_LIBRARY_TOKEN|BI_MYSQL_PASSWORD"
-    r"|ACM_DEV_TOKEN|ACL_LIMITED_QA_TOKEN)$")
+    r"|ACM_DEV_TOKEN|ACL_LIMITED_QA_TOKEN|ACM_PROD_TOKEN)$")
 TOKEN_FILES = ("token_accounts.json", "token_telemetry.json")
 BACKUP_DIR_NAME = "protected-backup"
 TOKEN_LOCK_NAME = ".tokens.lock"

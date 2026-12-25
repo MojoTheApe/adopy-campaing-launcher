@@ -6,7 +6,7 @@ product
 
 ## Users
 
-Campaign managers (CMs) running Facebook acquisition, starting with Evgeni Sedin. They open the dashboard each morning with fresh Excel stats and GSheet account statuses. Context: time-pressed, scanning many countries, deciding what to scale, pause, or launch.
+Campaign managers (CMs) running Facebook acquisition, starting with the product owner. They open the dashboard each morning with fresh Excel stats and GSheet account statuses. Context: time-pressed, scanning many countries, deciding what to scale, pause, or launch.
 
 ## Product Purpose
 

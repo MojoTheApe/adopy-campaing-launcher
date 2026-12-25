@@ -39,6 +39,9 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
     monkeypatch.setattr(paths, "get_machine_env_path", lambda: str(env_file))
     monkeypatch.setattr(hidden_accounts, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
+    google_grant = local / "google.json"
+    google_grant.write_text(json.dumps({"refresh_token": "test-google-grant"}), encoding="utf-8")
+    monkeypatch.setattr(paths, "get_google_oauth_token_path", lambda: str(google_grant))
     monkeypatch.setattr(ua, "token_status", lambda: "ok")
     monkeypatch.setattr(token_vault, "available", lambda: True)
     monkeypatch.setattr(token_vault, "protect_bytes", lambda b: b"SEAL" + bytes(x ^ 0x5A for x in b))
@@ -300,7 +303,7 @@ def test_failed_auto_connect_does_not_change_the_button_path(fake_lib, machine, 
     run(Hub({"repo": REPO, "token": "ghp_" + "z" * 30 + "BAD"}))      # check() отвергает токен
     assert stored_token(machine) == ""
     out = tlc.connect(OWN_TOKEN)                                      # кнопка
-    assert out["ok"] and set(out["added"]) == {"targets", "ad_texts"}
+    assert out["ok"] and set(out["added"]) == {"targets", "ad_texts", "ad_text_sets"}  # ACL-3115
     forms = tl._parse("form_templates", fake_lib.get(tl.FILES["form_templates"][0]))
     assert forms["templates"] == {}                                   # формы кнопкой не перенесены
     assert "Local only" in tl._parse("targets", fake_lib.get(tl.FILES["targets"][0]))["targets"]

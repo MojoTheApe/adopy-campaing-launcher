@@ -1,4 +1,6 @@
-# Agent 10 — Facebook Ads RPA Publish
+# Agent 10 — Facebook Ads RPA Publish (historical)
+
+Owner decision 2026-12-19, ACL-3398: Graph API is the only campaign creation backend. The commands and architecture below describe the retained historical implementation. The legacy command allows only an offline Graph draft preview. Use the current ACM Builder for PAUSED campaign creation and readback.
 
 Playwright automation of Ads Manager UI via antidetect browser (Multilogin or Dolphin).
 No Marketing API / business token required — session cookies live in the browser profile.

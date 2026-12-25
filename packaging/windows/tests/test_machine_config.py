@@ -22,11 +22,11 @@ class MachineConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)
             (config / ".env").write_text(
-                "KEEP_ME=unchanged\nFB_RPA_ENGINE=unsafe\n"
+                "KEEP_ME=unchanged\nFB_RPA_ENGINE=unsafe\nACL_FB_BACKEND=rpa\n"
                 'MULTILOGIN_AUTOMATION_TOKEN_A="saved-by-the-dashboard"\n',
                 encoding="utf-8")
             configuration = MachineConfiguration(
-                "Anna Smith",
+                "Lee Smith",
                 (AccountAssignment("FacebookAnna1", "act_" + ("8" * 15)),),
             )
 
@@ -39,9 +39,11 @@ class MachineConfigTests(unittest.TestCase):
             env = (config / ".env").read_text(encoding="utf-8")
             self.assertIn("KEEP_ME=unchanged", env)
             self.assertIn('FB_RPA_ENGINE="recorded_flow"', env)
+            self.assertIn('ACL_FB_BACKEND="api"', env)
+            self.assertNotIn("ACL_FB_BACKEND=rpa", env)
             self.assertIn('FB_BROWSER_PROVIDER="multilogin_attach"', env)
             # ACL-1447: имя менеджера — и подпись событий Sentry этой машины.
-            self.assertIn('ACL_MACHINE_LABEL="Anna Smith"', env)
+            self.assertIn('ACL_MACHINE_LABEL="Lee Smith"', env)
             # ACL-1303: мастер больше не получает токен — его сохраняет
             # дешборд, когда человек входит в Multilogin. Повторный проход
             # установки обязан оставить эту строку в покое: затерев её, мы
@@ -63,7 +65,7 @@ class MachineConfigTests(unittest.TestCase):
             config = Path(tmp)
             (config / ".env").write_text("FB_STATS_EXCEL=C:/old.xlsx\n", encoding="utf-8")
             configuration = MachineConfiguration(
-                "Anna Smith", (AccountAssignment("FacebookAnna1", "act_" + ("8" * 15)),))
+                "Lee Smith", (AccountAssignment("FacebookAnna1", "act_" + ("8" * 15)),))
             apply_machine_configuration(configuration, config, creatives_directory=r"C:\Data\Creatives")
             env = (config / ".env").read_text(encoding="utf-8")
             self.assertIn("FB_STATS_EXCEL=C:/old.xlsx", env)

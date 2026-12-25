@@ -4,7 +4,7 @@ r"""Профиль, поднятый самим роботом, — «свой»
 
 27.09 на stage 47152af 6540 и 9943 были открыты роботом с портами 59860 и
 53503, но в командной строке процессов папка профиля стояла как
-C:\Users\EVGENI~1\mlx\profiles\B18D03~1\…, а робот ждал длинный путь. Пути не
+C:\Users\KAI~1\mlx\profiles\B18D03~1\…, а робот ждал длинный путь. Пути не
 совпали, и аккаунт остановился с «профиль открыт руками».
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ def _provider(monkeypatch, procs):
 def test_a_short_path_in_the_command_line_names_the_same_profile(monkeypatch, tmp_path):
     long_dir = tmp_path / "b18d0399-profiles-long-name" / "5d508a9c-82ac-profile"
     long_dir.mkdir(parents=True)
-    short_form = r"C:\Users\EVGENI~1\mlx\profiles\B18D03~1\5D508A~1"
+    short_form = r"C:\Users\KAI~1\mlx\profiles\B18D03~1\5D508A~1"
     real = os.path.realpath
 
     def fake_realpath(value, *a, **kw):

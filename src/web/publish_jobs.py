@@ -4,10 +4,10 @@ Keeps an in-memory dict of running/completed publish jobs.
 Each job runs in a daemon thread so the web server stays responsive.
 Progress is streamed by appending to job["results"] as campaigns complete.
 
-The campaign-manager dashboard is draft-only and uses RPA (Playwright + Ads
-Manager UI).  The former Marketing API backend is intentionally not reachable
-from this module: it could create live ACTIVE objects from client-controlled
-form fields and violated the product's manual-final-publish boundary.
+The campaign-manager dashboard creates PAUSED campaigns exclusively through Graph API.
+The historical RPA implementation is retained for non-creation research; no current
+campaign creation entry point dispatches to it. The old direct Marketing API
+backend remains disabled.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from collections.abc import Callable
 from typing import Any
 
 from config.paths import get_draft_status_path
@@ -31,13 +32,15 @@ from src.fb_ads_rpa.rpa_publisher import RpaPublisher, profile_key_for
 from src.fb_ads_rpa.operations import publish_lease
 from src.fb_ads_rpa.profile_lease import ProfileLeaseError
 from src.web.keep_awake import keep_display_awake
-from src.web.profile_slots import KEPT_CONVENIENCE, KEPT_PROBLEM, KEPT_REVIEW, ProfileSlots
+from src.web.profile_slots import KEPT_CONVENIENCE, KEPT_PROBLEM, KEPT_REVIEW, ProfileSlots, remote_slots_from_env
 from src.web import draft_status
 from src.fb_api import telemetry as _tm
 from src.analysis_agent.account_refresh_state import target_activity
 
 # ── In-memory job store ────────────────────────────────────────────────
 _jobs: dict[str, dict[str, Any]] = {}
+# Kept separately from public job snapshots and persistent history. Older jobs lack a named grant.
+_job_grants: dict[str, Any] = {}
 _jobs_lock = threading.Lock()
 _update_reserved = False
 # Serialises publishing PER PROFILE — see _run_job. Two accounts on two
@@ -48,8 +51,17 @@ _active_publishers: dict[str, RpaPublisher] = {}
 # Сколько профилей публикуют разом — по свободной памяти машины (ACL-1321).
 # Задания сверх решения ждут в «queued» в порядке отправки; см. profile_slots.
 # ACL-2113: окна, оставленные «для удобства», уступают место простоем (`_evict_kept_window`).
-_slots = ProfileSlots(
-    evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s))
+# ACL-3098: в ребёнке веб-режима (ACL_SLOT_COORDINATOR_URL) место выдаёт машинный координатор шлюза.
+def _make_slots(remote: "Any" = None) -> ProfileSlots:
+    """Очередь профилей этого процесса (фабрика — чтобы тесты проверяли настоящую проводку)."""
+    return ProfileSlots(
+        evictor=lambda job_id, label, profile, idle_s=0.0: _evict_kept_window(job_id, label, profile, idle_s),
+        remote=remote,
+        canceller=lambda job_id, why="ceiling": stop_job_and_close_profile(job_id, why),
+        on_gone=lambda job_id, why="taken": _mark_taken(job_id))
+
+
+_slots = _make_slots(remote_slots_from_env())
 # ACL-1399: ключ отправки со страницы → задание. Publish, чей ответ потерялся
 # (сервер был занят, «Failed to fetch»), страница повторяет с тем же ключом —
 # и получает то же задание, а не второе на тот же аккаунт.
@@ -115,7 +127,9 @@ def _record_history(job_id: str) -> None:
 
         snap = get_job(job_id)
         if snap is not None:
-            publish_history.record_job(snap)
+            with _jobs_lock:
+                grant = _job_grants.get(job_id)
+            publish_history.record_job(snap, grant=grant)
     except Exception:
         logging.getLogger(__name__).warning("ACL-2292: publish history was not written", exc_info=True)
 
@@ -205,14 +219,21 @@ def create_job(
     reviewed: bool = False,
     review_refused: list[dict[str, Any]] | None = None,
     request_id: str = "",
+    operational_grant=None,
 ) -> str:
     """Create a new publish job, store it, return its job_id."""
     if activate:
         raise ValueError("ACM is draft-only: live activation is disabled")
-    if not use_rpa_publish():
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child() and not use_rpa_publish():
         raise RuntimeError(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
+    require_graph_creation()
+    if web_child.is_web_child():
+        from src.web import builder_access
+        operational_grant = operational_grant or builder_access.account(account_label)
+        operational_auth.revalidate(operational_grant, label=account_label)
     # Campaign-manager jobs always leave the verified draft open for a human.
     hand_off = True
     job_id = str(uuid.uuid4())
@@ -226,6 +247,8 @@ def create_job(
             if (other.get("status") in _LIVE_STATUSES
                     and _norm_account(other.get("account_label")) == _norm_account(account_label)):
                 raise DuplicateJobError(account_label, str(other.get("job_id") or ""))
+        if operational_grant is not None:
+            _job_grants[job_id] = operational_grant
         _jobs[job_id] = {
             "job_id": job_id,
             "plan_revision": hashlib.sha256(json.dumps(
@@ -240,9 +263,8 @@ def create_job(
             "hand_off": hand_off,
             #: ACL-1856: the page's submit key; the durable operation journal binds it to the plan revision.
             "request_id": request_id,
-            "backend": "rpa" if use_rpa_publish() else "api",
-            # ACL-1761: чем создаются кампании — роботом или Graph API (PAUSED).
-            "fb_backend": _fb_backend(),
+            "backend": "api",
+            "fb_backend": "api",
             # ACL-2353: задание создано из ревью (замороженные черновики); без ревью - False.
             "reviewed": bool(reviewed),
             # ACL-2562: campaigns refused by the review at the first request (name, code); a resend with the
@@ -269,6 +291,7 @@ def create_job(
     if error:
         with _jobs_lock:
             _jobs.pop(job_id)
+            _job_grants.pop(job_id, None)
         raise RuntimeError(error)
     try:
         from src.acl_event_log.clean import plan_hash
@@ -283,6 +306,42 @@ def create_job(
     except Exception:
         pass
     return job_id
+
+
+def stop_job_and_close_profile(job_id: str, why: str = "ceiling", *, wait_s: float | None = None,
+                               poll_s: float = 1.0,
+                               run: "Callable[[Callable[[], None]], None] | None" = None) -> None:
+    """ACL-3199 N1: место задания координатор не принял обратно — задание останавливается, а когда его
+    поток вышел, профиль закрывается (обычная отмена окно оставляет). Закрытие — в своём потоке.
+
+    `why == "profile_busy"`: тот же профиль уже ведёт другой сотрудник — окно не закрываем, иначе
+    оборвали бы его работу; только останавливаем своё задание."""
+    stopped = cancel_job(job_id)
+    if not stopped.get("ok"):
+        logging.getLogger(__name__).error(
+            "Slot of %s was refused but it could not be stopped (%s); it runs outside the machine slot count",
+            job_id, stopped.get("error"))
+        return
+    if why == "profile_busy":
+        return
+    deadline = time.monotonic() + (CANCEL_DEADLINE_S + 30.0 if wait_s is None else wait_s)
+
+    def close_when_done() -> None:
+        while time.monotonic() < deadline:
+            with _jobs_lock:
+                job = _jobs.get(job_id)
+                active = job is not None and job.get("status") in _ACTIVE_STATUSES
+            if not active:
+                break
+            time.sleep(poll_s)
+        res = close_profile(job_id)
+        if not res.get("ok"):
+            logging.getLogger(__name__).error(
+                "Could not close the profile of job %s after its slot was refused: %s", job_id,
+                      res.get("code") or res.get("error"))
+
+    (run or (lambda fn: threading.Thread(target=fn, daemon=True, name=f"slot-refused-{job_id[:8]}").start()))(
+        close_when_done)
 
 
 def cancel_job(job_id: str) -> dict[str, Any]:
@@ -638,6 +697,27 @@ def _teach_of(job_id: str, account_label: Any) -> dict[str, Any]:
     }
 
 
+def has_live_job(job_id: str) -> bool:
+    with _jobs_lock:
+        return job_id in _jobs
+
+
+def authorize_job(job_id: str, account_label: str = ""):
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child():
+        return None
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        grant = _job_grants.get(job_id)
+        label = str((job or {}).get("account_label") or "")
+    if not label or grant is None:
+        raise operational_auth.Denied(404, "No current named authorization for this job.")
+    if account_label and operational_auth.account_key(account_label) != operational_auth.account_key(label):
+        raise operational_auth.Denied(403, "The saved request belongs to another account.")
+    operational_auth.revalidate(grant, label=label, projection=False)
+    return grant
+
+
 def get_job(job_id: str) -> dict[str, Any] | None:
     with _jobs_lock:
         job = _jobs.get(job_id)
@@ -656,6 +736,8 @@ def get_job(job_id: str) -> dict[str, Any] | None:
         # ACL-1142: ждёт ли ЭТО задание клика человека (teach) и чей аккаунт.
         snap["teach"] = _teach_of(job_id, snap.get("account_label"))
         expected = int(snap.get("total") or 0)
+        if snap.get("fb_backend") == "api":
+            snap["campaign_progress"] = _verified_campaign_progress(snap)
         snap["publishable"] = (
             snap.get("status") == "done"
             and expected > 0
@@ -768,12 +850,13 @@ def _run_job(job_id: str, slots: list[dict[str, Any]], **kwargs: Any) -> None:
     ACL-1614: обёртка отмечает конец потока (по нему сторож срока Stop понимает,
     что бросать нечего) и ловит `JobCancelled`, долетевший до самого верха.
     """
+    from src.web import operational_auth
     ended = _job_ended.setdefault(job_id, threading.Event())
     try:
         # ACL-2790: Publish стоит в очереди на аккаунте с отправки — профиль после чтения не закрывается.
         from src.analysis_agent import account_spend as _as
 
-        with _as.action_queued(str(kwargs.get("account_label") or "")):
+        with operational_auth.job_grant(kwargs.pop("operational_grant", None)), _as.action_queued(str(kwargs.get("account_label") or "")):
             _run_job_inner(job_id, slots, **kwargs)
     except job_cancel.JobCancelled:
         with _jobs_lock:
@@ -782,6 +865,8 @@ def _run_job(job_id: str, slots: list[dict[str, Any]], **kwargs: Any) -> None:
                 _jobs[job_id]["errors"].append("Stopped by the user")
         if live:
             _finish(job_id, cancelled=True)
+    except operational_auth.Denied as exc:
+        _fatal(job_id, str(exc))
     except ProfileLeaseError as exc:
         _fatal(job_id, str(exc), exc)
     finally:
@@ -806,6 +891,17 @@ def _run_job_inner(
     # Must be first: clear any asyncio event loop inherited from the parent
     # async handler (Python 3.14+ ContextVar propagation via threading.Thread).
     _clear_inherited_asyncio_loop()
+    from src.web import operational_auth
+    if activate:
+        raise operational_auth.Denied(403, "ACM is draft-only: live activation is disabled.")
+    require_graph_creation()
+    operational_auth.revalidate_job(account_label)
+
+    # An old queue entry must never be reinterpreted as authorization for a new Graph write.
+    with _jobs_lock:
+        backend = _jobs[job_id].get("fb_backend")
+    if backend != "api":
+        raise operational_auth.Denied(409, "Legacy or unknown campaign job; reconcile its result before creating a new draft.")
 
     # One publish at a time PER PROFILE. Until 2026-09-16 this was one at a
     # time per process (2026-07-31: "parallel profiles are a later,
@@ -824,6 +920,9 @@ def _run_job_inner(
             job["status"] = "queued"
         job["queued_at"] = _now_iso()
         first_campaign = next(iter(job.get("campaign_names") or []), "")
+        queued_snapshot = _status_snapshot_locked(job) if job_id in _job_grants else None
+    if queued_snapshot is not None:
+        _record_operational_job(queued_snapshot)
     # Каждая строка телеметрии этого потока несёт номер задания — по нему
     # точка сборки берёт только свои строки (ACL-1315). С начала ожидания:
     # строка очереди тоже его.
@@ -870,6 +969,7 @@ def _run_job_inner(
             continue
         break
     try:
+        operational_auth.revalidate_job(account_label)
         with _jobs_lock:
             _jobs[job_id].pop("queue", None)
             _jobs[job_id]["slot_wait_s"] = grant["waited_s"]
@@ -906,11 +1006,13 @@ def _run_job_inner(
                     return
                 _jobs[job_id]["status"] = "running"
                 _jobs[job_id]["started_at"] = _now_iso()
+                running_snapshot = _status_snapshot_locked(_jobs[job_id]) if job_id in _job_grants else None
+            operational_auth.revalidate_job(account_label)
+            if running_snapshot is not None:
+                _record_operational_job(running_snapshot)
             _start_stuck_watch(job_id, account_label)
 
-            if activate or not use_rpa_publish():
-                _fatal(job_id, "ACM safety gate: only draft-only RPA jobs are allowed")
-                return
+            require_graph_creation()
             # Заблокированный экран останавливает сборку: система уходит на
             # защищённый рабочий стол, браузер перестаёт получать время, и
             # креатив, который грузится 74 секунды, грузился 42 минуты. Пока
@@ -919,28 +1021,17 @@ def _run_job_inner(
             # не вокруг шага: прерывать нельзя всю. Очередь в это время ждёт
             # снаружи — держать экран ради ожидания незачем.
             with keep_display_awake(account_label), _watch_screen_lock(job_id):
-                if _fb_backend() == "api":
-                    # ACL-1761: Graph API в профиле, всё на паузе.
-                    # ACL-2278: short memory / a busy account gate keep the job queued, not failed.
-                    from src.fb_api import warm as _warm
+                # ACL-1761: Graph API only; everything is created PAUSED.
+                from src.fb_api import warm as _warm
 
-                    with _warm.job_wait(lambda: _is_cancelled(job_id),
-                                        lambda view: _show_resource_wait(job_id, account_label, view)):
-                        from src.fb_api import account_blocks as _blocks
+                with _warm.job_wait(lambda: _is_cancelled(job_id),
+                                    lambda view: _show_resource_wait(job_id, account_label, view)):
+                    from src.fb_api import account_blocks as _blocks
 
-                        with _blocks.problem_action("publish"):
-                            _run_api(job_id, slots, account_label=account_label, country=country,
-                                     dry_run=dry_run, frozen_drafts=frozen_drafts, review=review)
-                    return
-                _run_rpa(
-                    job_id,
-                    slots,
-                    account_label=account_label,
-                    country=country,
-                    activate=False,
-                    dry_run=dry_run,
-                    hand_off=True,
-                )
+                    with _blocks.problem_action("publish"):
+                        _run_api(job_id, slots, account_label=account_label, country=country,
+                                 dry_run=dry_run, frozen_drafts=frozen_drafts, review=review)
+                return
     finally:
         # ACL-1603: окно профиля, оставленное открытым на проверку, продолжает
         # держать место, пока его не закроют (`close_profile`, кнопка Close
@@ -987,7 +1078,9 @@ def _publish_pending(job_id: str, publisher: Any, account_label: str, pending: l
     resumed = False         # ACL-2345: one automatic resume per job
     requeues = 0
     clean = True            # ACL-2250: no campaign of the job stopped or failed
+    from src.web import operational_auth
     while pending:
+        operational_auth.revalidate_job(account_label)
         if _is_cancelled(job_id):
             raise job_cancel.JobCancelled()
         draft = pending[0]
@@ -1089,6 +1182,8 @@ def _auto_resume(job_id: str, publisher: Any, account_label: str, res: dict[str,
     publisher decides, `auto_resume_refusal`). Nothing is resent: the rerun reuses what exists. A refusal or a wait
     that ran out leaves the stop exactly as it was, so the job ends with its normal stop text.
     """
+    from src.web import operational_auth
+    operational_auth.revalidate_job(account_label)
     refusal_of = getattr(publisher, "auto_resume_refusal", None)
     if refusal_of is None:
         return False
@@ -1228,7 +1323,9 @@ def _open_with_load_requeue(job_id: str, publisher: Any, account_label: str) -> 
     from src.web import publish_api
 
     attempt = 0
+    from src.web import operational_auth
     while True:
+        operational_auth.revalidate_job(account_label)
         try:
             publisher.open(account_label)
             return
@@ -1605,6 +1702,58 @@ def _result_is_publishable(result: dict[str, Any]) -> bool:
     )
 
 
+def _graph_campaign_outcome(result: dict[str, Any]) -> str:
+    if result.get("not_started") or result.get("dry_run"):
+        return "pending"
+    readback = result.get("readback") or {}
+    paused = any(isinstance(check, dict) and check.get("object") == "campaign" and check.get("field") == "status"
+                 and check.get("expected") == "PAUSED" and check.get("actual") == "PAUSED"
+                 and check.get("ok") is True for check in (readback.get("checks") or []))
+    if (result.get("backend") == "api" and result.get("campaign_id") and result.get("status") == "PAUSED"
+            and _result_is_publishable(result) and readback.get("ok") is True
+            and not readback.get("mismatches") and paused):
+        if (result.get("created") or {}).get("campaign") == 1:
+            return "created"
+        if (result.get("reused") or {}).get("campaign") == 1:
+            return "reused"
+    if result.get("campaign_id") or result.get("created"):
+        return "partial"
+    return "failed"
+
+
+def _verified_campaign_progress(job: dict) -> dict[str, int]:
+    """Count actual verified Graph results, once per requested campaign and provider identity."""
+    total = max(0, int(job.get("total") or 0))
+    counts = {"total": total, "attempted": 0, "created": 0, "reused": 0, "failed": 0,
+              "partial": 0, "pending": total}
+    priority = {"pending": 0, "failed": 1, "partial": 2, "reused": 3, "created": 4}
+    candidates = []
+    planned = set(job.get("campaign_names") or [])
+    for result in job.get("results") or []:
+        name = str(result.get("campaign_name") or "")
+        identity = str(result.get("campaign_id") or "")
+        if planned and name not in planned:
+            continue
+        candidates.append((name, identity, _graph_campaign_outcome(result)))
+    names, identities = set(), set()
+    # A verified result supersedes a failed/partial earlier receipt for the same campaign.
+    for name, identity, kind in sorted(candidates, key=lambda row: priority[row[2]], reverse=True):
+        if kind == "pending" or not (name or identity):
+            continue
+        if counts["attempted"] >= total:
+            break
+        if (name and name in names) or (identity and identity in identities):
+            continue
+        if name:
+            names.add(name)
+        if identity:
+            identities.add(identity)
+        counts[kind] += 1
+        counts["attempted"] += 1
+    counts["pending"] = total - counts["attempted"]
+    return counts
+
+
 def _summarize_results(
     results: list[dict],
     errors: list[str] | None = None,
@@ -1673,7 +1822,21 @@ def _write_draft_status(
 def _status_snapshot_locked(job: dict) -> dict:
     """Number updates under _jobs_lock; storage I/O happens outside that lock."""
     job["status_revision"] = job.get("status_revision", 0) + 1
-    return {**job, "results": list(job["results"]), "errors": list(job["errors"])}
+    snapshot = {**job, "results": list(job["results"]), "errors": list(job["errors"])}
+    if job.get("job_id") in _job_grants:
+        snapshot["operational_source_at"] = _now_iso()
+    return snapshot
+
+
+def _record_operational_job(job: dict) -> None:
+    with _jobs_lock:
+        grant = _job_grants.get(job["job_id"])
+    if grant is not None:
+        try:
+            from src.web import operational_state
+            operational_state.publish_job(grant, job)
+        except Exception:
+            logging.getLogger(__name__).warning("Operational job observation failed")
 
 
 def _persist_job(job: dict, *, state: str = "", begin: bool = False) -> str | None:
@@ -1690,6 +1853,8 @@ def _persist_job(job: dict, *, state: str = "", begin: bool = False) -> str | No
             if (current and current.get("status_revision") == job["status_revision"]
                     and error not in current["errors"]):
                 current["errors"].append(error)
+    else:
+        _record_operational_job(job)
     return error
 
 
@@ -1737,6 +1902,9 @@ def _run_rpa(
     dry_run: bool = False,
     hand_off: bool = False,
 ) -> None:
+    from src.web import operational_auth, web_child
+    if web_child.is_web_child():
+        raise operational_auth.Denied(403, "RPA campaign creation is disabled in Web mode.")
     publisher = RpaPublisher(dry_run=dry_run, hand_off=hand_off)
     with _jobs_lock:
         _active_publishers[job_id] = publisher
@@ -1834,8 +2002,10 @@ def _run_rpa(
         return
 
     cancelled = False
+    from src.web import operational_auth
     try:
         for draft in ready:
+            operational_auth.revalidate_job(account_label)
             if _is_cancelled(job_id):
                 cancelled = True
                 break
@@ -1875,10 +2045,29 @@ def _run_rpa(
 
 
 def _fb_backend() -> str:
-    """`api` — создавать кампании через Graph API (ACL-1761), иначе `rpa`."""
+    """Read the configured backend; an obsolete RPA selection never permits creation."""
     from src.web import publish_api
 
     return publish_api.backend()
+
+
+def has_legacy_campaign_job(job_id: str = "") -> bool:
+    """Prevent recovery controls from releasing historical RPA campaign work."""
+    with _jobs_lock:
+        if job_id:
+            job = _jobs.get(job_id)
+            return bool(job and job.get("fb_backend") != "api")
+        return any(job.get("status") in _LIVE_STATUSES and job.get("fb_backend") != "api"
+                   for job in _jobs.values())
+
+
+def require_graph_creation() -> None:
+    from src.web import operational_auth, web_child
+
+    if _fb_backend() != "api":
+        raise operational_auth.Denied(403 if web_child.is_web_child() else 409,
+            "Campaign creation requires the PAUSED Graph API backend (ACL_FB_BACKEND=api). "
+            "RPA creation is retired. Nothing was created by this request.")
 
 
 def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, country: str,
@@ -1889,6 +2078,9 @@ def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, co
     Место по памяти и замок профиля уже взяты (`_run_job_inner`). Итоги — в том
     же виде, что у робота; профиль отпускается тем же `_let_go_of_profile`.
     """
+    from src.web import operational_auth
+    require_graph_creation()
+    operational_auth.revalidate_job(account_label)
     from src.web import publish_api
 
     def progress(text: str) -> None:
@@ -2438,8 +2630,15 @@ def _stop_idle_profile(account_label: str, profile: str, *, busy_msg: str,
     """
     from src.fb_ads_rpa import rpa_publisher as _rp
 
+    from src.web.buyer_holds import ProfileHeld
+
     lease = _publish_serial(profile)
-    if not lease.acquire(blocking=False):
+    try:
+        got = lease.acquire(blocking=False)
+    except ProfileHeld:
+        # ACL-3173: the account is with a buyer — its profile was closed on the server by the take.
+        return {"ok": True, "held": True}
+    if not got:
         return {"ok": False, "code": "busy", "error": busy_msg}
     try:
         try:
@@ -2583,6 +2782,9 @@ def start_job(
     `request_id` — ключ отправки со страницы (ACL-1399): повтор с тем же
     ключом возвращает уже созданное задание, второго не будет.
     """
+    if activate:
+        raise ValueError("ACM is draft-only: live activation is disabled")
+    require_graph_creation()
     request_id = (request_id or "").strip()[:100]
     if not request_id:
         return _start_job(account_label, country, slots, via_multilogin=via_multilogin,
@@ -2601,8 +2803,10 @@ def start_job(
                 known = _request_jobs.get(request_id)
             if known is not None:
                 with _jobs_lock:
-                    if known in _jobs:
-                        return known
+                    previous = _jobs.get(known)
+                if previous is not None:
+                    authorize_job(known, account_label)
+                    return known
             job_id = _start_job(account_label, country, slots, via_multilogin=via_multilogin,
                                 activate=activate, dry_run=dry_run, hand_off=hand_off,
                                 reviewed=reviewed, frozen_drafts=frozen_drafts,
@@ -2622,6 +2826,17 @@ def start_job(
                 _request_locks.pop(request_id, None)
 
 
+def _refuse_held_account(account_label: str) -> None:
+    """ACL-3173: a publish of an account that is with a buyer is refused before any job exists."""
+    from src.web import buyer_holds
+
+    try:
+        profile = profile_key_for(account_label)
+    except ProfileLeaseError:
+        return                               # an unresolved label is refused later, as before
+    buyer_holds.check(profile, "publish start")
+
+
 def _start_job(
     account_label: str,
     country: str,
@@ -2638,11 +2853,16 @@ def _start_job(
 ) -> str:
     if activate:
         raise ValueError("ACM is draft-only: live activation is disabled")
-    if not use_rpa_publish():
+    from src.web import operational_auth, web_child
+    if not web_child.is_web_child() and not use_rpa_publish():
         raise RuntimeError(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
+    require_graph_creation()
+    from src.web import builder_access
+    operational_grant = builder_access.account(account_label)
     hand_off = True
+    _refuse_held_account(account_label)
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
 
     # ACL-2353: из ревью число и имена кампаний берутся из замороженных черновиков (часть уже могла быть отказана).
@@ -2663,6 +2883,7 @@ def _start_job(
         reviewed=reviewed is not None,
         review_refused=review_refused,
         request_id=request_id,
+        **({"operational_grant": operational_grant} if operational_grant is not None else {}),
     )
     # Event конца потока заводится здесь, прямо перед потоком: у задания, чей
     # поток не стартовал, он не остаётся навсегда.
@@ -2679,6 +2900,7 @@ def _start_job(
             "hand_off": hand_off,
             "frozen_drafts": list(frozen_drafts) if frozen_drafts is not None else None,
             "review": reviewed,
+            **({"operational_grant": operational_grant} if operational_grant is not None else {}),
         },
         daemon=True,
         name=f"publish-{job_id[:8]}",
@@ -2690,3 +2912,283 @@ def _start_job(
         _fatal(job_id, "Build worker could not start; no campaigns were sent.")
         raise
     return job_id
+
+
+# ── ACL-3173: «Открыть у себя» / «Вернуть на сервер» (an account taken to the buyer's own PC) ──
+
+TAKEN_NOTICE = "Closed on the server — taken to the buyer's own PC."
+TAKE_BUSY = "A run is using this account — wait until it finishes or stop it, then try again."
+TAKE_QUEUE_DOWN = "The server queue is not answering, try again in a minute."
+TAKE_NOT_MINE = "Only the account's buyer or an admin can do this."
+TAKE_STOP_FAILED = ("Multilogin could not close the profile on the server. Nothing was changed — "
+                    "try again, or tell the admin.")
+TAKE_STILL_RUNNING = ("The profile is still running on the server. Nothing was changed — "
+                      "try again, or tell the admin.")
+TAKE_SLOT_RELEASE_FAILED = "The profile was closed, but the server did not confirm releasing its slot. Try again."
+TAKE_SAVE_FAILED = "The profile was closed on the server, but the hold could not be saved. Try again."
+TAKE_MULTI_NODE = "Taking an account to your PC is not available yet with two servers. Tell the admin."
+TAKE_DOLPHIN = "Taking an account to your PC works with Multilogin profiles only."
+RETURN_NOT_YOURS = "Only the buyer who took this account, or an admin, can return it."
+
+
+def _mark_taken(job_id: str) -> None:
+    """A kept window of this job was closed because the account went to the buyer's own PC."""
+    with _jobs_lock:
+        if job_id not in _jobs or _abandoned(job_id):
+            return
+        _jobs[job_id]["profile_closed"] = True
+    _append_creative_notice(job_id, TAKEN_NOTICE)       # the notice is added once (take or the coordinator's "gone")
+
+
+def _take_entry(account_label: str) -> Any:
+    from src.fb_ads_rpa.rpa_publisher import _resolve_account
+
+    try:
+        return _resolve_account(account_label)
+    except Exception:
+        return None
+
+
+def _coordinator() -> Any:
+    """The machine slot coordinator client of this child (None outside web mode)."""
+    return getattr(_slots, "_remote", None)
+
+
+def _running_profile_name(profile_id: str) -> str:
+    from src.fb_ads_rpa.mlx_profiles import open_profiles_detailed
+
+    try:
+        for profile in open_profiles_detailed():
+            if str(profile.get("profile_id") or "").casefold() == profile_id.casefold():
+                return str(profile.get("name") or "").strip()
+    except Exception:
+        log_take.warning("Could not read the running Multilogin profile name", exc_info=True)
+    return ""
+
+
+def _profile_gone_on_server(entry: Any) -> bool:
+    """ACL-3173 M1: Multilogin itself says the profile is stopped (any other answer = not proven)."""
+    from src.fb_api import warm as _warm
+
+    try:
+        return _warm._default_lock_state(str(entry.profile_id), str(entry.multilogin_instance or "A")) == "stopped"
+    except Exception:
+        log_take.exception("Could not ask Multilogin whether the profile stopped")
+        return False
+
+
+import logging as _logging  # noqa: E402
+
+log_take = _logging.getLogger(__name__ + ".take")
+
+
+def _kept_job_of(account_label: str, profile: str, job_id: str = "") -> str:
+    """A finished job of this account whose window is still kept open here (its problem travels)."""
+    with _jobs_lock:
+        candidates = [(jid, j) for jid, j in _jobs.items()
+                      if (not job_id or jid == job_id) and j.get("kept_kind") and not j.get("profile_closed")
+                      and j.get("status") not in _ACTIVE_STATUSES]
+    for jid, j in reversed(candidates):
+        if _same_profile(str(j.get("account_label") or ""), profile):
+            return jid
+    return ""
+
+
+def _problem_of(job_id: str) -> dict | None:
+    """What the buyer needs to finish by hand: the kept problem plus the job's last step and counts."""
+    if not job_id:
+        return None
+    with _jobs_lock:
+        job = dict(_jobs.get(job_id) or {})
+        if job:
+            job["results"] = list(job.get("results") or [])
+    if not job:
+        return None
+    problem = dict(job.get("profile_problem") or {})
+    out: dict[str, Any] = {"kind": str(job.get("kept_kind") or ""), "job_id": job_id}
+    for key in ("kind", "reason", "next"):
+        if problem.get(key):
+            out["problem_" + key] = str(problem[key])
+    step = job.get("step") or job.get("progress")
+    if step:
+        out["step"] = step
+    if job.get("fb_backend") == "api":
+        progress = _verified_campaign_progress(job)
+        out.update(progress, done=progress["created"])
+    else:
+        for key in ("done", "total", "failed"):
+            if job.get(key) not in (None, ""):
+                out[key] = job[key]
+    return out
+
+
+def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "",
+              trusted_device_owner: str = "") -> tuple[int, dict]:
+    """«Открыть у себя»: stop the profile on the server, then hold it for this buyer (ACL-3173 D3/B3).
+
+    Order, all under the profile lease taken without waiting: checks → strict stop (MLX says
+    "closed" AND the launcher says "stopped") → drop the coordinator's warm windows → write the hold →
+    close the kept job here → audit. A hold never exists for a profile that may still run here.
+    """
+    from src.fb_ads_rpa import rpa_publisher as _rp
+    from src.fb_ads_rpa.profile_lease import physical_profile_key, profile_lock
+    from src.fb_api import stop_log as _stop_log
+    from src.web import buyer_holds, operational_auth, profile_ownership
+
+    coordinated = profile_ownership.enabled()
+    grant = operational_auth.current_grant()
+    if coordinated and (not trusted_device_owner or grant is None):
+        return 409, {"ok": False, "code": "device_required", "error": "An authenticated buyer device is required."}
+
+    label, email = str(account_label or "").strip(), str(email or "").strip().lower()
+    if not email or (coordinated and (grant.actor != email or grant.owner != email)):
+        return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
+    if os.environ.get("ACL_MULTI_NODE", "").strip() == "1":
+        return 409, {"ok": False, "code": "multi_node", "error": TAKE_MULTI_NODE}
+    entry = _take_entry(label)
+    pid = str(getattr(entry, "profile_id", "") or "").strip() if entry is not None else ""
+    if not pid:
+        # M2: only accounts in the caller's own (Hub-assigned) map, admins included.
+        return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
+    try:
+        profile = profile_key_for(label)
+    except ProfileLeaseError:
+        return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
+    if profile.startswith("dolphin:"):
+        return 409, {"ok": False, "code": "unsupported", "error": TAKE_DOLPHIN}
+    profile_view = {"account": label, "profile_id": pid, "folder_id": str(entry.folder_id or ""),
+                    "workspace": str(entry.multilogin_instance or "")}
+    lease = profile_lock(profile)
+    with buyer_holds.bypass():
+        if not lease.acquire(blocking=False):
+            return 409, {"ok": False, "code": "busy", "error": TAKE_BUSY}
+    try:
+        existing = buyer_holds.get(profile)
+        if existing is not None:
+            if coordinated:
+                return 409, {"ok": False, "code": "reconcile", "error": "Reconcile the existing profile hold first."}
+            if not existing.damaged and existing.by_email == email:
+                return 200, {"ok": True, "held": True, "hold": existing.public(), "profile": profile_view}
+            if existing.damaged:
+                return 409, {"ok": False, "code": "held", "error": existing.message()}
+            return 409, {"ok": False, "code": "held",
+                         "error": f"Already with buyer {existing.name} until {existing.until()}."}
+        with _jobs_lock:
+            others = [(str(j.get("account_label") or ""), j.get("status")) for j in _jobs.values()]
+        if any(status in _ACTIVE_STATUSES and _same_profile(other, profile) for other, status in others):
+            return 409, {"ok": False, "code": "busy", "error": TAKE_BUSY}
+        coordinator = _coordinator()
+        status = coordinator.profile_status(pid) if coordinator is not None else None
+        if not isinstance(status, dict) or not all(isinstance(status.get(k), int) for k in ("running", "waiting")):
+            # Fail closed: without the queue's answer nothing proves no other job will start it.
+            return 503, {"ok": False, "code": "queue_down", "error": TAKE_QUEUE_DOWN}
+        if int(status.get("running") or 0) or int(status.get("waiting") or 0):
+            waiting = int(status.get("waiting") or 0)
+            text = TAKE_BUSY + (f" ({waiting} waiting)" if waiting else "")
+            return 409, {"ok": False, "code": "busy", "error": text}
+        closing_epoch = None
+        if coordinated:
+            try:
+                operational_auth.verify_entry(entry, label)
+                closing_epoch = profile_ownership.begin_handoff(grant, trusted_device_owner)
+            except operational_auth.Denied as exc:
+                return exc.status, {"ok": False, "code": "ownership", "error": str(exc)}
+        profile_name = _running_profile_name(pid)
+        if profile_name:
+            profile_view["name"] = profile_name
+        try:
+            stopped = _rp.close_account_profile(label)
+        except Exception as exc:
+            from src.fb_ads_rpa.run_telemetry import scrub
+
+            log_take.warning("Take-over stop of %s failed: %s", label, scrub(str(exc))[:200])
+            return 502, {"ok": False, "code": "stop_failed", "error": TAKE_STOP_FAILED}
+        finally:
+            try:
+                _stop_log.record_stop(profile)
+            except Exception:
+                log_take.exception("Could not record the stop of %s", label)
+        if stopped != "closed" or not _profile_gone_on_server(entry):
+            return 502, {"ok": False, "code": "stop_failed", "error": TAKE_STILL_RUNNING}
+        kept = _kept_job_of(label, profile, job_id)
+        hold = buyer_holds.new_hold(profile_key=profile, account=label, email=email, role=str(role or ""),
+                                    node_id=os.environ.get("ACL_NODE_ID", ""), problem=_problem_of(kept),
+                                    job_id=kept, profile=profile_view)
+        try:
+            released = coordinator.drop_profile(pid, "taken")
+        except Exception:
+            log_take.exception("Could not release the slot before taking %s", label)
+            released = False
+        if not released:
+            return 503, {"ok": False, "code": "queue_down", "error": TAKE_SLOT_RELEASE_FAILED}
+        try:
+            buyer_holds.put(hold)
+        except Exception:
+            log_take.exception("Could not save the buyer hold of %s", label)
+            return 500, {"ok": False, "code": "save_failed", "error": TAKE_SAVE_FAILED}
+        with _jobs_lock:
+            kept_here = [(jid, str(j.get("account_label") or "")) for jid, j in _jobs.items()
+                         if j.get("kept_kind") and not j.get("profile_closed")]
+        for jid in {kept} | {jid for jid, other in kept_here if _same_profile(other, profile)}:
+            if jid:
+                _slots.release(jid)
+                _mark_taken(jid)
+        buyer_holds.audit("take", hold=hold, role=str(role or ""), job_id=kept)
+        out = {"ok": True, "held": True, "hold": hold.public(), "profile": profile_view}
+        if coordinated:
+            try:
+                out["ownership_epoch"] = profile_ownership.confirm_server_close(grant, closing_epoch,
+                                                                                  trusted_device_owner)
+            except operational_auth.Denied as exc:
+                return exc.status, {"ok": False, "code": "reconcile", "error": str(exc)}
+        return 200, out
+    finally:
+        lease.release()
+
+
+def return_hold(profile_key: str, *, email: str, role: str = "", any_holder: bool = False) -> tuple[int, dict]:
+    """«Вернуть на сервер» (ACL-3173 D4). Nothing is reopened: the next job opens the profile normally.
+
+    `any_holder` — the admin's return-any; otherwise only the buyer who took it (Q1) or role admin.
+    """
+    from src.fb_ads_rpa.profile_lease import profile_lock
+    from src.web import buyer_holds, profile_ownership
+
+    if profile_ownership.enabled():
+        return 409, {"ok": False, "code": "device_required",
+                     "error": "Return requires confirmed closure from the authenticated recipient device."}
+
+    email = str(email or "").strip().lower()
+    hold = buyer_holds.get(profile_key)
+    if hold is None:
+        return 200, {"ok": True, "held": False}
+    is_admin = str(role or "").strip().lower() == "admin"
+    if not (any_holder and is_admin) and not is_admin and (hold.damaged or hold.by_email != email):
+        return 403, {"ok": False, "code": "forbidden", "error": RETURN_NOT_YOURS}
+    lease = profile_lock(profile_key)
+    with buyer_holds.bypass():
+        if not lease.acquire(blocking=False):
+            return 409, {"ok": False, "code": "busy", "error": TAKE_BUSY}
+    try:
+        again = buyer_holds.get(profile_key)
+        if again is None:
+            return 200, {"ok": True, "held": False}
+        if not is_admin and (again.damaged or again.by_email != email):
+            return 403, {"ok": False, "code": "forbidden", "error": RETURN_NOT_YOURS}
+        buyer_holds.delete(profile_key)
+        buyer_holds.audit("return", hold=again, returned_by=email, role=str(role or ""))
+        return 200, {"ok": True, "held": False}
+    finally:
+        lease.release()
+
+
+def account_profile_key(account_label: str) -> str:
+    """The physical profile key of an account in this child's map ("" when it is not there)."""
+    from src.fb_ads_rpa.profile_lease import physical_profile_key
+
+    entry = _take_entry(account_label)
+    pid = str(getattr(entry, "profile_id", "") or "").strip() if entry is not None else ""
+    try:
+        return physical_profile_key(pid) if pid else ""
+    except ProfileLeaseError:
+        return ""

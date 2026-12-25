@@ -88,8 +88,8 @@ class OwnDashboardTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.mine = Path(self.tmp.name) / "anna" / "ACL"
-        self.theirs = Path(self.tmp.name) / "dan" / "ACL"
+        self.mine = Path(self.tmp.name) / "lee" / "ACL"
+        self.theirs = Path(self.tmp.name) / "alex" / "ACL"
         self.mine.mkdir(parents=True)
         self.theirs.mkdir(parents=True)
         self.ports = _free_ports(4)
@@ -226,7 +226,7 @@ class UpdaterTests(unittest.TestCase):
         import updater
 
         with tempfile.TemporaryDirectory() as tmp:
-            mine, theirs = Path(tmp) / "anna", Path(tmp) / "dan"
+            mine, theirs = Path(tmp) / "lee", Path(tmp) / "alex"
             ports = _free_ports(2)
             with mock.patch.object(local_dashboard, "PORTS", ports):
                 neighbour = _Dashboard(ports[0], {"app": "ACL", "ok": True,
@@ -265,7 +265,7 @@ class UpdaterTests(unittest.TestCase):
                     mock.patch.object(local_dashboard, "PORTS", ports):
                 self.assertEqual(updater.main(args, local), 0)
                 neighbour = _Dashboard(ports[0], {"app": "ACL", "ok": True, "version": "v1",
-                                                  "config": config_identity(Path(tmp) / "dan")})
+                                                  "config": config_identity(Path(tmp) / "alex")})
                 own = _Dashboard(ports[1], {"app": "ACL", "ok": True, "version": "v2",
                                             "config": config_identity(local)})
                 try:
@@ -292,8 +292,8 @@ class IdentityTests(unittest.TestCase):
 
     def test_two_people_on_one_machine_are_told_apart(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertNotEqual(config_identity(Path(tmp) / "anna" / "ACL"),
-                                config_identity(Path(tmp) / "dan" / "ACL"))
+            self.assertNotEqual(config_identity(Path(tmp) / "lee" / "ACL"),
+                                config_identity(Path(tmp) / "alex" / "ACL"))
 
     def test_the_identity_does_not_give_away_the_path(self):
         """/health слышит любой процесс на машине. Путь выдал бы имя чужой
@@ -304,7 +304,7 @@ class IdentityTests(unittest.TestCase):
 
 
 class _SharedMachine(unittest.TestCase):
-    """Общая машина в миниатюре: двое — Анна и Дан, — у каждого свой каталог
+    """Общая машина в миниатюре: двое — Ли и Алекс, — у каждого свой каталог
     настроек, общий ряд портов и общий реестр закреплённых портов.
 
     Порты берём у системы, реестр — во временной папке: тест не зависит от
@@ -318,15 +318,15 @@ class _SharedMachine(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        self.anna = root / "anna" / "ACL"
-        self.dan = root / "dan" / "ACL"
-        self.anna.mkdir(parents=True)
-        self.dan.mkdir(parents=True)
+        self.lee = root / "lee" / "ACL"
+        self.alex = root / "alex" / "ACL"
+        self.lee.mkdir(parents=True)
+        self.alex.mkdir(parents=True)
         self.registry = root / "registry"
         self.ports = _free_ports(self.PORT_COUNT)
         for patcher in (mock.patch.object(local_dashboard, "PORTS", self.ports),
                         mock.patch.dict(os.environ, {"ACL_PORT_REGISTRY_DIR": str(self.registry),
-                                                     "ACL_CONFIG_DIR": str(self.anna)})):
+                                                     "ACL_CONFIG_DIR": str(self.lee)})):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -350,13 +350,13 @@ class LauncherOnASharedMachineTests(_SharedMachine):
 
     def _launch(self):
         """Запуск лаунчера; «сервер», который он поднимает, — наш стаб с
-        отпечатком Анны на том порту, который лаунчер ему назвал."""
+        отпечатком Ли на том порту, который лаунчер ему назвал."""
         started: list[int] = []
 
         def popen(command, **_):
             port = int(command[command.index("--port") + 1])
             started.append(port)
-            self._serve(port, self._acl(self.anna))
+            self._serve(port, self._acl(self.lee))
             process = mock.Mock()
             process.poll.return_value = None
             return process
@@ -371,19 +371,19 @@ class LauncherOnASharedMachineTests(_SharedMachine):
     def test_someone_elses_dashboard_is_left_alone_and_mine_starts_beside_it(self):
         """Ровно 24.09: на первом порту работал дешборд владельца, и лаунчер
         второго человека открыл его как свой. Теперь свой встаёт рядом."""
-        self._serve(self.ports[0], self._acl(self.dan))
+        self._serve(self.ports[0], self._acl(self.alex))
 
         result, started, browser_open, _ = self._launch()
 
         self.assertEqual(result, 0)
         self.assertEqual(started, [self.ports[1]], "свой дешборд не поднят рядом с чужим")
         browser_open.assert_called_once_with(f"http://127.0.0.1:{self.ports[1]}/")
-        self.assertEqual(local_dashboard.health(self.ports[0]), self._acl(self.dan),
+        self.assertEqual(local_dashboard.health(self.ports[0]), self._acl(self.alex),
                          "чужой дешборд тронут")
 
     def test_my_dashboard_is_opened_where_it_actually_runs(self):
-        self._serve(self.ports[0], self._acl(self.dan))
-        self._serve(self.ports[2], self._acl(self.anna))
+        self._serve(self.ports[0], self._acl(self.alex))
+        self._serve(self.ports[2], self._acl(self.lee))
 
         result, started, browser_open, _ = self._launch()
 
@@ -436,7 +436,7 @@ class SetupOnASharedMachineTests(_SharedMachine):
         return run_setup, launch
 
     def test_someone_elses_dashboard_does_not_skip_my_setup(self):
-        self._serve(self.ports[0], self._acl(self.dan))
+        self._serve(self.ports[0], self._acl(self.alex))
         run_setup, _ = self._first_launch()
         run_setup.assert_called_once()
 
@@ -445,7 +445,7 @@ class SetupOnASharedMachineTests(_SharedMachine):
         run_setup.assert_called_once()
 
     def test_my_own_running_dashboard_is_opened_without_setup(self):
-        self._serve(self.ports[1], self._acl(self.anna))
+        self._serve(self.ports[1], self._acl(self.lee))
         run_setup, launch = self._first_launch()
         run_setup.assert_not_called()
         launch.assert_called_once()
@@ -461,13 +461,13 @@ class SetupOnASharedMachineTests(_SharedMachine):
             return launcher._run_setup(), wizard
 
     def test_setup_runs_while_someone_elses_dashboard_holds_the_port(self):
-        self._serve(self.ports[0], self._acl(self.dan))
+        self._serve(self.ports[0], self._acl(self.alex))
         ok, wizard = self._run_setup()
         self.assertTrue(ok)
         wizard.assert_called_once()
 
     def test_setup_does_not_write_while_my_dashboard_runs(self):
-        self._serve(self.ports[0], self._acl(self.anna))
+        self._serve(self.ports[0], self._acl(self.lee))
         ok, wizard = self._run_setup()
         self.assertFalse(ok)
         wizard.assert_not_called()
@@ -482,10 +482,10 @@ class ServerStartRaceTests(_SharedMachine):
             started.append(port)
             process = mock.Mock()
             if len(started) == 1:
-                self._serve(port, self._acl(self.dan))
+                self._serve(port, self._acl(self.alex))
                 process.poll.return_value = 73  # child reports a real bind collision
             else:
-                self._serve(port, self._acl(self.anna))
+                self._serve(port, self._acl(self.lee))
                 process.poll.return_value = None
             return process
 
@@ -498,8 +498,8 @@ class ServerStartRaceTests(_SharedMachine):
         self.assertEqual(started, self.ports[:2])
         opened.assert_called_once_with(f"http://127.0.0.1:{self.ports[1]}/")
         message.assert_not_called()
-        self.assertEqual(local_dashboard.health(self.ports[0]), self._acl(self.dan))
-        self.assertEqual(local_dashboard.remembered_port(self.anna), self.ports[0])
+        self.assertEqual(local_dashboard.health(self.ports[0]), self._acl(self.alex))
+        self.assertEqual(local_dashboard.remembered_port(self.lee), self.ports[0])
 
     def test_collision_retries_are_bounded_and_do_not_reuse_failed_candidates(self):
         child = mock.Mock()
@@ -518,10 +518,10 @@ class ServerStartRaceTests(_SharedMachine):
         released = mock.Mock()
 
         def collide():
-            state = json.loads((self.anna / "server.json").read_text(encoding="utf-8"))
+            state = json.loads((self.lee / "server.json").read_text(encoding="utf-8"))
             self.assertEqual(state["port"], self.ports[0])
             self.assertEqual(state["pid"], os.getpid())
-            self._serve(self.ports[0], self._acl(self.dan))
+            self._serve(self.ports[0], self._acl(self.alex))
             raise SystemExit(1)
 
         fake = SimpleNamespace(main=collide, _pick_port=lambda *args, **kwargs: self.ports[0])
@@ -529,13 +529,13 @@ class ServerStartRaceTests(_SharedMachine):
                 mock.patch.object(launcher, "_acquire_server_mutex", return_value=True), \
                 mock.patch.object(launcher, "_release_server_mutex", released), \
                 mock.patch.object(launcher, "_ensure_server_streams"), \
-                mock.patch.object(launcher, "_runtime_workdir", return_value=self.anna), \
+                mock.patch.object(launcher, "_runtime_workdir", return_value=self.lee), \
                 mock.patch.object(launcher.os, "chdir"), \
                 mock.patch.object(sys, "argv", ["ACL.exe"]), \
                 mock.patch.dict(os.environ):
             self.assertEqual(launcher._run_server(["--server", "--port", str(self.ports[0])]), 73)
-        self.assertFalse((self.anna / "server.json").exists())
-        self.assertEqual(local_dashboard.health(self.ports[0]), self._acl(self.dan))
+        self.assertFalse((self.lee / "server.json").exists())
+        self.assertEqual(local_dashboard.health(self.ports[0]), self._acl(self.alex))
         released.assert_called_once_with()
 
 
@@ -548,57 +548,57 @@ class StickyPortTests(_SharedMachine):
     """
 
     def test_the_first_launch_takes_the_first_free_port_and_keeps_it(self):
-        self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[0])
-        self.assertEqual(local_dashboard.remembered_port(self.anna), self.ports[0])
-        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.anna))
+        self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[0])
+        self.assertEqual(local_dashboard.remembered_port(self.lee), self.ports[0])
+        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.lee))
 
     def test_a_newcomer_does_not_take_the_port_of_someone_who_is_asleep(self):
-        """Анна закрепила первый порт и выключила дешборд. Дан запускается
-        впервые — первый порт свободен, но он Аннин."""
-        local_dashboard.choose_port(self.anna)
-        self.assertEqual(local_dashboard.choose_port(self.dan), self.ports[1])
+        """Ли закрепила первый порт и выключила дешборд. Алекс запускается
+        впервые — первый порт свободен, но он за Ли."""
+        local_dashboard.choose_port(self.lee)
+        self.assertEqual(local_dashboard.choose_port(self.alex), self.ports[1])
 
     def test_whoever_starts_first_everyone_keeps_their_own_port(self):
-        anna_port = local_dashboard.choose_port(self.anna)
-        dan_port = local_dashboard.choose_port(self.dan)
-        # Следующее утро: Дан включился раньше Анны — и встал на свой порт.
-        self.assertEqual(local_dashboard.choose_port(self.dan), dan_port)
-        self._serve(dan_port, self._acl(self.dan))
-        self.assertEqual(local_dashboard.choose_port(self.anna), anna_port)
-        self.assertEqual((anna_port, dan_port), (self.ports[0], self.ports[1]))
+        lee_port = local_dashboard.choose_port(self.lee)
+        alex_port = local_dashboard.choose_port(self.alex)
+        # Следующее утро: Алекс включился раньше Ли — и встал на свой порт.
+        self.assertEqual(local_dashboard.choose_port(self.alex), alex_port)
+        self._serve(alex_port, self._acl(self.alex))
+        self.assertEqual(local_dashboard.choose_port(self.lee), lee_port)
+        self.assertEqual((lee_port, alex_port), (self.ports[0], self.ports[1]))
 
     def test_without_the_shared_registry_my_own_memory_keeps_my_port(self):
         """Реестр недоступен — человек всё равно помнит свой порт сам."""
         with mock.patch.dict(os.environ, {"ACL_PORT_REGISTRY_DIR": ""}):
-            (self.anna / local_dashboard.MEMORY_FILE).write_text(
+            (self.lee / local_dashboard.MEMORY_FILE).write_text(
                 json.dumps({"port": self.ports[2]}), encoding="utf-8")
-            self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[2])
+            self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[2])
 
     def test_my_port_held_by_another_program_is_a_detour_not_a_move(self):
         """Мой порт занят посторонней программой: на этот раз встаю рядом, но
         закреплённый порт остаётся моим — и я на него вернусь."""
-        local_dashboard.choose_port(self.anna)
-        local_dashboard.choose_port(self.dan)
+        local_dashboard.choose_port(self.lee)
+        local_dashboard.choose_port(self.alex)
         squatter = self._serve(self.ports[0], None)
 
-        self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[2],
-                         "встал на порт Дана или на занятый")
-        self.assertEqual(local_dashboard.remembered_port(self.anna), self.ports[0])
+        self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[2],
+                         "встал на порт Алекса или на занятый")
+        self.assertEqual(local_dashboard.remembered_port(self.lee), self.ports[0])
         squatter.close()
-        self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[0])
+        self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[0])
 
     def test_two_first_launches_in_the_same_second_do_not_share_a_port(self):
-        """Ревью ACL-1309: Анна и Дан впервые запускаются одновременно, оба
+        """Ревью ACL-1309: Ли и Алекс впервые запускаются одновременно, оба
         видят первый порт свободным и оба записывают его себе в память; в
-        реестре успевает отметиться только Анна. Память Дана, которой
+        реестре успевает отметиться только Ли. Память Алекса, которой
         противоречит реестр, не в счёт — иначе они менялись бы портом."""
-        local_dashboard.choose_port(self.anna)
-        (self.dan / local_dashboard.MEMORY_FILE).write_text(
+        local_dashboard.choose_port(self.lee)
+        (self.alex / local_dashboard.MEMORY_FILE).write_text(
             json.dumps({"port": self.ports[0]}), encoding="utf-8")
 
-        self.assertEqual(local_dashboard.choose_port(self.dan), self.ports[1])
-        self.assertEqual(local_dashboard.remembered_port(self.dan), self.ports[1])
-        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.anna))
+        self.assertEqual(local_dashboard.choose_port(self.alex), self.ports[1])
+        self.assertEqual(local_dashboard.remembered_port(self.alex), self.ports[1])
+        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.lee))
 
     def test_competing_first_allocations_return_their_actual_exclusive_claims(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -617,17 +617,17 @@ class StickyPortTests(_SharedMachine):
             with ThreadPoolExecutor(max_workers=2) as workers:
                 # Both callers already observed a free socket. The barrier
                 # forces their actual exclusive-file attempts to compete.
-                anna = workers.submit(local_dashboard.choose_port, self.anna, in_use=lambda _: False)
-                dan = workers.submit(local_dashboard.choose_port, self.dan, in_use=lambda _: False)
-                selected = [anna.result(timeout=10), dan.result(timeout=10)]
+                lee = workers.submit(local_dashboard.choose_port, self.lee, in_use=lambda _: False)
+                alex = workers.submit(local_dashboard.choose_port, self.alex, in_use=lambda _: False)
+                selected = [lee.result(timeout=10), alex.result(timeout=10)]
 
         self.assertEqual(set(selected), set(self.ports[:2]))
-        for directory, port in zip((self.anna, self.dan), selected):
+        for directory, port in zip((self.lee, self.alex), selected):
             self.assertEqual(local_dashboard.claim_owner(port), config_identity(directory))
             self.assertEqual(local_dashboard.remembered_port(directory), port)
 
     def test_a_lost_remembered_claim_is_replaced_instead_of_returned(self):
-        (self.anna / local_dashboard.MEMORY_FILE).write_text(
+        (self.lee / local_dashboard.MEMORY_FILE).write_text(
             json.dumps({"port": self.ports[0]}), encoding="utf-8")
         remember = local_dashboard._remember
 
@@ -635,26 +635,26 @@ class StickyPortTests(_SharedMachine):
             if port == self.ports[0]:
                 self.registry.mkdir(exist_ok=True)
                 (self.registry / f"{port}.json").write_text(
-                    json.dumps({"config": config_identity(self.dan)}), encoding="utf-8")
+                    json.dumps({"config": config_identity(self.alex)}), encoding="utf-8")
             return remember(directory, port)
 
         with mock.patch.object(local_dashboard, "_remember", side_effect=lose_first):
-            self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[1])
-        self.assertEqual(local_dashboard.remembered_port(self.anna), self.ports[1])
-        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.dan))
+            self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[1])
+        self.assertEqual(local_dashboard.remembered_port(self.lee), self.ports[1])
+        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.alex))
 
     def test_an_incomplete_mark_is_not_an_unclaimed_port_or_a_fallback(self):
         self.registry.mkdir()
         mark = self.registry / f"{self.ports[0]}.json"
         mark.write_text('{"config":', encoding="utf-8")
 
-        self.assertEqual(local_dashboard.choose_port(self.anna, remember=False), self.ports[1])
-        self.assertFalse((self.anna / local_dashboard.MEMORY_FILE).exists())
-        self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[1])
+        self.assertEqual(local_dashboard.choose_port(self.lee, remember=False), self.ports[1])
+        self.assertFalse((self.lee / local_dashboard.MEMORY_FILE).exists())
+        self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[1])
         self.assertEqual(mark.read_text(encoding="utf-8"), '{"config":')
 
         with mock.patch.object(local_dashboard, "PORTS", self.ports[:1]):
-            self.assertIsNone(local_dashboard.choose_port(self.dan))
+            self.assertIsNone(local_dashboard.choose_port(self.alex))
 
     def test_exclusive_create_loser_does_not_borrow_the_same_just_claimed_port(self):
         remember = local_dashboard._remember
@@ -662,48 +662,48 @@ class StickyPortTests(_SharedMachine):
         def lose(directory, port):
             self.registry.mkdir(exist_ok=True)
             (self.registry / f"{port}.json").write_text(
-                json.dumps({"config": config_identity(self.dan)}), encoding="utf-8")
+                json.dumps({"config": config_identity(self.alex)}), encoding="utf-8")
             return remember(directory, port)
 
         with mock.patch.object(local_dashboard, "PORTS", self.ports[:1]), \
                 mock.patch.object(local_dashboard, "_remember", side_effect=lose):
-            self.assertIsNone(local_dashboard.choose_port(self.anna))
-        self.assertFalse((self.anna / local_dashboard.MEMORY_FILE).exists())
+            self.assertIsNone(local_dashboard.choose_port(self.lee))
+        self.assertFalse((self.lee / local_dashboard.MEMORY_FILE).exists())
 
     def test_a_registry_that_cannot_be_created_keeps_local_memory_fallback(self):
         # A file instead of a directory is genuinely unavailable, rather than
         # an existing port mark whose concurrent writer has not finished yet.
         self.registry.write_text("unavailable", encoding="utf-8")
-        self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[0])
-        self.assertEqual(local_dashboard.remembered_port(self.anna), self.ports[0])
+        self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[0])
+        self.assertEqual(local_dashboard.remembered_port(self.lee), self.ports[0])
         self.assertEqual(self.registry.read_text(encoding="utf-8"), "unavailable")
 
     def test_a_neighbours_mark_is_never_overwritten(self):
         """Когда встать больше некуда, можно постоять на месте спящего соседа,
         но отметка в реестре остаётся его."""
-        local_dashboard.choose_port(self.dan)  # Дан — первый порт
+        local_dashboard.choose_port(self.alex)  # Алекс — первый порт
         for port in self.ports[1:]:
             self._serve(port, None)
-        self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[0])
-        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.dan))
+        self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[0])
+        self.assertEqual(local_dashboard.claim_owner(self.ports[0]), config_identity(self.alex))
 
     def test_the_wizard_names_the_port_the_launcher_will_take_and_claims_nothing(self):
         import setup_wizard
 
-        local_dashboard.choose_port(self.dan)  # первый порт закреплён за Даном
-        checks = {c.label: c for c in setup_wizard.system_readiness(self.anna)}
+        local_dashboard.choose_port(self.alex)  # первый порт закреплён за Алексом
+        checks = {c.label: c for c in setup_wizard.system_readiness(self.lee)}
 
         check = checks["Local dashboard port"]
         self.assertTrue(check.ok, check.detail)
         self.assertIn(str(self.ports[1]), check.detail)
-        self.assertIsNone(local_dashboard.remembered_port(self.anna),
+        self.assertIsNone(local_dashboard.remembered_port(self.lee),
                           "проверка мастера закрепила порт")
-        self.assertEqual(local_dashboard.choose_port(self.anna), self.ports[1])
+        self.assertEqual(local_dashboard.choose_port(self.lee), self.ports[1])
 
     def test_the_launcher_starts_my_dashboard_on_my_port(self):
-        """Сквозная проверка: лаунчер Анны, первый порт закреплён за спящим
-        Даном — Анна встаёт на второй, и завтра снова на второй."""
-        local_dashboard.choose_port(self.dan)
+        """Сквозная проверка: лаунчер Ли, первый порт закреплён за спящим
+        Алексом — Ли встаёт на второй, и завтра снова на второй."""
+        local_dashboard.choose_port(self.alex)
         ports = []
         for _ in range(2):
             with mock.patch.object(launcher.subprocess, "Popen") as popen, \

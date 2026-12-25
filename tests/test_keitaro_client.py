@@ -1,6 +1,9 @@
 """Keitaro: имена, ссылка оффера и порядок создания оффер -> кампания -> поток (без сети)."""
 import pytest
 
+# ACL-3164: Keitaro and DEV Campaign Manager names come from the generic BI map of tests/conftest.py.
+pytestmark = pytest.mark.usefixtures("generic_cm_map")
+
 from src.keitaro import client as k
 from src.keitaro.fb_query import FB_QUERY
 
@@ -84,17 +87,17 @@ def test_create_links_offer_campaign_and_stream_in_order(monkeypatch):
 
 
 def test_lions_traffic_source_is_explicit_because_its_name_differs(monkeypatch):
-    """ACL-3073: Keitaro calls Dudi's network Facebook_DR_AR and its traffic source Facebook-Dudi (id 87)."""
+    """ACL-3073: Keitaro calls Gray's network Facebook_DR_AR and its traffic source Facebook-Gray (id 87)."""
     def fake(method, path, *, params=None, body=None):
         if path == "/affiliate_networks":
             return [{"id": 93, "name": "Facebook_DR_AR"}, {"id": 5, "name": "Facebook_YA_Latam"}]
         if path == "/traffic_sources":
-            return [{"id": 87, "name": "Facebook-Dudi"}, {"id": 5, "name": "Facebook_YA_Latam"}]
+            return [{"id": 87, "name": "Facebook-Gray"}, {"id": 5, "name": "Facebook_YA_Latam"}]
         raise AssertionError(path)
 
     monkeypatch.setattr(k, "_call", fake)
     assert k.traffic_source_id("1101", "LATAM") == 87
-    assert k.traffic_source_id("dudi.rali", "GCC") == 87
+    assert k.traffic_source_id("gray.golf", "GCC") == 87
     assert k.traffic_source_id("4006", "LATAM") == 5  # остальные по-прежнему по имени сети
 
 
@@ -170,8 +173,8 @@ def test_not_configured_without_key(monkeypatch):
 
 
 @pytest.mark.parametrize("who, team", [
-    ("Gil Zangi", "Tigers"), ("dudi.rali", "Lions"),
-    ("julia.orlitsa", "Pumas"), ("daniel.tyukavkin", "Wolves"), ("Yotam Balteriski", "Wolves"),
+    ("Emery Echo", "Tigers"), ("gray.golf", "Lions"),
+    ("harper.hotel", "Pumas"), ("drew.delta", "Wolves"), ("Blake Bravo", "Wolves"),
 ])
 def test_domains_are_the_managers_team_without_admin_domains(monkeypatch, who, team):
     def row(i, name, group):

@@ -229,8 +229,9 @@ RULES: list[dict[str, Any]] = [
        sel="", level="campaign"),
     _r("country_resolves", "Country found in Meta targeting", ERROR, "server",
        "Meta found no exact match for the country: check its name or ISO code"),
-    _r("language_resolves", "Language found in Meta targeting", ERROR, "server",
-       "Meta found no exact match for the language: pick it from the list or clear the field",
+    _r("language_resolves", "Language found in Meta targeting", WARNING, "server",
+       "Meta has no match for the language: the ad set runs without it; "
+       "pick the language from the list to restrict the audience",
        sel='[name$="_language"]', level="adset"),
     _r("interests_resolve", "Detailed targeting found in Meta", ERROR, "server",
        "Meta found no exact match for some terms: pick one of the candidates or fix the term in the library",
@@ -258,9 +259,9 @@ RULES: list[dict[str, Any]] = [
     _r("vertical_needs_main", "Main file next to the Stories / Reels file", ERROR, "client",
        "choose the main (1:1 or 4:5) file too, or clear the Stories / Reels file",
        sel=".cb-creative-search", level="ad", unit="ad"),
-    _r("vertical_ratio", "Aspect ratios: main 1:1 or 4:5, Stories / Reels 9:16 or 1:1", ERROR, "server",
-       "with a Stories / Reels file the main file must be 1:1 or 4:5, the Stories / Reels one 9:16 or 1:1, both images "
-       "or both videos, and the size must be readable (JPG/PNG, MP4/MOV)",
+    _r("vertical_ratio", "Aspect ratios: main 1:1 or 4:5, Stories / Reels 9:16 or 1:1", WARNING, "server",
+       "other ratios publish; Meta crops or pads them per placement. Use a 1:1 or 4:5 main file and a 9:16 or 1:1 "
+       "Stories / Reels file, both images or both videos (an image with a video is an error)",
        sel=".cb-vertical-search", level="ad", unit="ad"),
     _r("texts_limit", "Up to 5 texts per field", ERROR, "client",
        "an ad takes up to 5 primary texts, 5 headlines and 5 descriptions: remove the extra ones",
@@ -311,8 +312,9 @@ RULES: list[dict[str, Any]] = [
     _r("ad_names_unique", "Ad names are unique", WARNING, "client",
        "ads with the same creative file and the same text get '2', '3'... added to their names",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
-    _r("adset_names_unique", "Ad set names are unique", ERROR, "client",
-       "give every ad set of the campaign its own name", sel=".cb-adset-name", level="adset"),
+    _r("adset_names_unique", "Ad set names are unique", WARNING, "client",
+       "ad sets with the same name get '2', '3'... added to the later names",
+       sel=".cb-adset-name", level="adset"),
     _r("adset_has_ads", "Every ad set has an ad", ERROR, "client",
        "add an ad to the ad set or remove the ad set", sel="", level="ad"),
     _r("existing_diffs", "Campaign name is free, or gets a copy 1, copy 2 counter", ERROR, "server",
@@ -366,6 +368,8 @@ def load_json() -> dict[str, Any]:
 #             "vertical_file": str, ACL-3080: "typed": bool (тексты набраны в карточке, режим Type)}],
 #    ACL-3080 (необязательный, набор): "placement_one_group": bool - ручные площадки только Feed или только
 #    Stories / Reels (у ленты не будет второго правила).
+#    ACL-3047 (необязательный, набор): "placement_auto": bool - площадки Advantage+ (`mode == "advantage_plus"`;
+#    пусто = прежний полный ручной список, не auto). С auto или одной группой вертикальный файл не уходит.
 #    ACL-1767 (необязательные): "os": "All"|"iOS"|"Android", "device": ""|"mobile"|"desktop",
 #    "os_min": str, "start_time": "YYYY-MM-DDTHH:MM", "now": "YYYY-MM-DDTHH:MM" (часы страницы)}
 #    ACL-1443 (необязательные, уровень кампании): "budget_type": "daily"|"lifetime" (нет = daily),
@@ -376,6 +380,15 @@ def _multi_text(a: dict) -> bool:
     return any(len(_distinct(a.get(k))) > 1 for k in ("bodies", "headlines", "descriptions"))
 
 
+def _vertical_used(a: dict, st: dict) -> bool:
+    """ACL-3047: вертикальный файл реально уходит в Meta (`creator._drop_unused_pair_file`).
+
+    С площадками Advantage+ или ручными одной группы лишний файл пары снимается - объявление однофайловое.
+    `vertical_needs_main` читает сырое поле: вертикальный файл без основного - по-прежнему ошибка.
+    """
+    return bool(_s(a.get("vertical_file"))) and not st.get("placement_auto") and not st.get("placement_one_group")
+
+
 def _feed_missing_text(a: dict, st: dict) -> bool:
     """Instant Form: несколько текстов с вертикальным файлом, а заголовка нет (уходит один пустой заголовок).
 
@@ -383,7 +396,7 @@ def _feed_missing_text(a: dict, st: dict) -> bool:
     с одним пустым заголовком с обеими метками, как Ads Manager (HAR ACL-2584). Instant Form - прежнее предупреждение.
     ACL-2474: без основного текста, но с заголовком Meta принимает (живой прогон 08.11) - это предупреждение `primary_text`.
     """
-    if _dest_of(st) != "instant_form" or not (_multi_text(a) and _s(a.get("vertical_file"))):
+    if _dest_of(st) != "instant_form" or not (_multi_text(a) and _vertical_used(a, st)):
         return False
     has_title = bool(_s(a.get("headline"))) or bool(_distinct(a.get("headlines")))
     return not has_title
@@ -398,7 +411,7 @@ def _stories_first(a: dict, st: dict) -> bool:
     """
     if not _multi_text(a):
         return False
-    return bool(_s(a.get("vertical_file"))) or _dest_of(st) == "instant_form" or len(st.get("ads") or []) > 1
+    return _vertical_used(a, st) or _dest_of(st) == "instant_form" or len(st.get("ads") or []) > 1
 
 
 def _feed_texts_verdict(inp: dict) -> dict[str, Any]:
@@ -508,6 +521,31 @@ def _per_ad(rule: str, inp: dict, bad, status: str = ERROR, only_dest: str = "")
     return _v(rule, status if ads else OK, ("Ad " + ", ".join(map(str, ads))) if ads else "", ads)
 
 
+def _lines(a: dict[str, Any], many: str, one: str) -> list[str]:
+    """ACL-3123: the text lines that go to Meta (`bodies`/`headlines`); an input without a list uses `body`/`headline`."""
+    vals = a.get(many)
+    return [_s(x) for x in vals] if isinstance(vals, list) and vals else [_s(a.get(one))]
+
+
+def _per_ad_lines(rule: str, inp: dict, lines_of, limit: int, noun: str, status: str = WARNING) -> dict[str, Any]:
+    """ACL-3123: like `_per_ad`, but names the long lines: "Ad 1: primary text 2, 4; Ad 2".
+
+    Line 1 alone keeps the old detail ("Ad 1, 2"). Mirror of `perAdLines` on the page."""
+    bad: list[tuple[int, list[int]]] = []
+    for _si, n, st, ad in _numbered(inp):
+        lines = lines_of(ad, st)
+        long = [k for k, line in enumerate(lines or [], start=1) if len(line) > limit]
+        if long:
+            bad.append((n, long))
+    if not bad:
+        return _v(rule, OK)
+    ads = [n for n, _ in bad]
+    if all(long == [1] for _, long in bad):
+        return _v(rule, status, "Ad " + ", ".join(map(str, ads)), ads)
+    parts = [f"Ad {n}" if long == [1] else f"Ad {n}: {noun} " + ", ".join(map(str, long)) for n, long in bad]
+    return _v(rule, status, "; ".join(parts), ads)
+
+
 def _per_set(rule: str, inp: dict, check) -> dict[str, Any]:
     """Правило уровня набора: `check(набор)` -> код ошибки или пустая строка."""
     bad: list[tuple[int, str]] = []
@@ -542,6 +580,44 @@ def _per_set_graded(rule: str, inp: dict, check) -> dict[str, Any]:
             return _v(rule, WARNING, warns[0][1])
         return _v(rule, WARNING, "; ".join(f"Ad set {i}: {t}" for i, t in warns), sets=[i for i, _ in warns])
     return _v(rule, OK)
+
+
+def unique_adset_names(names: list[str]) -> list[tuple[str, int]]:
+    """ACL-3049: имена наборов кампании без повторов, как у объявлений (ACL-2538) и кампаний (ACL-2250).
+
+    Повтор (без учёта регистра, пробелы по краям не в счёт; пустое имя - тоже имя) у более позднего набора
+    получает " 2", " 3"...; номер не занимает имя, которое уже есть у другого набора. Возвращает
+    (итоговое имя, номер первого набора с таким именем - 0, если набор не переименован). Номера 1-based.
+    Зеркало `uniqueAdsetNames` на странице; сервер (`creator.plan_from_draft`) зовёт эту же функцию.
+    """
+    clean = [str(n or "").strip() for n in names]
+    first: dict[str, int] = {}
+    for i, nm in enumerate(clean, start=1):
+        first.setdefault(nm.casefold(), i)
+    used = {nm.casefold() for nm in clean}
+    counts: dict[str, int] = {}
+    out: list[tuple[str, int]] = []
+    for i, nm in enumerate(clean, start=1):
+        key = nm.casefold()
+        if first[key] == i:
+            out.append((nm, 0))
+            continue
+        n = counts.get(key, 1)
+        while True:
+            n += 1
+            cand = f"{nm} {n}".strip()
+            if cand.casefold() not in used:
+                break
+        counts[key] = n
+        used.add(cand.casefold())
+        out.append((cand, first[key]))
+    return out
+
+
+def adset_rename_note(index: int, new_name: str, first: int, *, future: bool = True) -> str:
+    """Одна фраза для страницы (будущее время) и сервера (прошедшее): сверка не расходится."""
+    return (f"Ad set {index} {'will be named' if future else 'named'} '{new_name}' "
+            f"because Ad set {first} has the same name")
 
 
 def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
@@ -601,13 +677,15 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
         elif rid == "headline":
             out.append(_per_ad(rid, inp, lambda a, st: not a.get("shared_headline") and not _s(a.get("headline")), WARNING))
         elif rid == "headline_len":
-            out.append(_per_ad(rid, inp, lambda a, st: not a.get("shared_headline") and len(_s(a.get("headline"))) > MAX_HEADLINE, WARNING))
+            out.append(_per_ad_lines(rid, inp, lambda a, st: [] if a.get("shared_headline") else _lines(
+                a, "headlines", "headline"), MAX_HEADLINE, "headline"))
         elif rid == "feed_texts":
             out.append(_feed_texts_verdict(inp))
         elif rid == "texts_stories_first":
             out.append(_per_ad(rid, inp, _stories_first, WARNING))
         elif rid == "primary_len":
-            out.append(_per_ad(rid, inp, lambda a, st: len(_s(a.get("body"))) > MAX_PRIMARY_VISIBLE, WARNING))
+            out.append(_per_ad_lines(rid, inp, lambda a, st: _lines(a, "bodies", "body"), MAX_PRIMARY_VISIBLE,
+                                     "primary text"))
         elif rid == "cta_allowed":
             objective = _s(inp.get("objective")).lower() or DEFAULT_OBJECTIVE
 
@@ -715,10 +793,12 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
                                  "same creative and text")
             out.append(_v(rid, WARNING if later else OK, "; ".join(notes), later))
         elif rid == "adset_names_unique":
-            names = [_s(st.get("name")).casefold() for st in sets]
-            bad_sets = [i + 1 for i, nm in enumerate(names) if nm and names.count(nm) > 1]
-            out.append(_v(rid, ERROR if bad_sets else OK,
-                          ("Ad set " + ", ".join(map(str, bad_sets))) if bad_sets else "", sets=bad_sets))
+            # ACL-3049: повтор имени набора - не ошибка: сервер назовёт поздние "Имя 2", "Имя 3"...
+            fallback = _s(inp.get("campaign_name")) or "Ad set"
+            renamed = unique_adset_names([_s(st.get("name")) or fallback for st in sets])
+            later = [i for i, (_n, f) in enumerate(renamed, start=1) if f]
+            notes = [adset_rename_note(i, n, f) for i, (n, f) in enumerate(renamed, start=1) if f]
+            out.append(_v(rid, WARNING if later else OK, "; ".join(notes), sets=later))
         elif rid == "adset_has_ads":
             empty = [i + 1 for i, st in enumerate(sets) if not (st.get("ads") or [])]
             out.append(_v(rid, ERROR if empty else OK, ("Ad set " + ", ".join(map(str, empty))) if empty else "",
@@ -924,13 +1004,17 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
     guarded("country_resolves", lambda: (resolver.country(plan.country), put("country_resolves", OK)))
 
     def languages() -> None:
-        resolver.locale(plan.language)
-        for s in plan.ad_sets:          # ACL-1767: дополнительные языки - тоже только точные совпадения
-            if s.language:              # ACL-1768: свой язык набора
-                resolver.locale(s.language)
-            for extra in s.languages:
-                resolver.locale(extra)
-        put("language_resolves", OK)
+        # ACL-3048: язык без совпадения снимается с заметкой о наборе (как в targeting_for) - warning;
+        # нормализованно равное имя берётся само - ok со строкой info. Язык кампании проверяется
+        # по каждому набору, чтобы заметка называла набор. Ошибка Graph - unknown (guarded).
+        for s in plan.ad_sets:
+            resolver.locale(s.language or plan.language, s.name, drop=True)   # ACL-1768: свой язык набора
+            for extra in s.languages:   # ACL-1767: дополнительные языки
+                resolver.locale(extra, s.name, drop=True)
+        nf = getattr(resolver, "language_notes_list", None)
+        notes = list(nf()) if nf else []
+        removed = any("removed language '" in n for n in notes)
+        put("language_resolves", WARNING if removed else OK, "; ".join(notes))
     guarded("language_resolves", languages)
 
     def interests() -> None:
@@ -998,6 +1082,7 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
     readable: list[int] = []
     problems: dict[str, list[tuple[int, str]]] = {"media_readable": [], "media_limits": []}
     ratio_bad: list[tuple[int, str]] = []
+    kind_bad: list[tuple[int, str]] = []        # ACL-3047: картинка + видео - ошибка, соотношения - предупреждение
     vertical_bad: list[int] = []
     vertical_unknown: list[int] = []
     long_video: list[int] = []
@@ -1034,7 +1119,7 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
                 if vdata and len(vdata) > vlimit:
                     problems["media_limits"].append((ad.index, f"Ad {ad.index}: Stories / Reels file is larger than {vlimit // (1024 * 1024)} MB"))
                 if vdata and ad.vertical_kind != ad.kind:
-                    ratio_bad.append((ad.index, f"Ad {ad.index}: the main file is {ad.kind} and the Stories / Reels file is {ad.vertical_kind}"))
+                    kind_bad.append((ad.index, f"Ad {ad.index}: the main file is {ad.kind} and the Stories / Reels file is {ad.vertical_kind}"))
                 elif vdata:
                     ratio_bad += [(ad.index, m) for m in cr.pair_problems(ad.index, ad.kind, data, vdata)]
             if ad.kind == "video":
@@ -1056,8 +1141,11 @@ def server_verdicts(creator: Any, plan: Any, *, existing: list[dict] | None = No
                     vertical_bad.append(ad.index)
             else:
                 vertical_unknown.append(ad.index)
-    if ratio_bad:
-        put("vertical_ratio", ERROR, "; ".join(m for _, m in ratio_bad), sorted({i for i, _ in ratio_bad}))
+    if kind_bad:
+        put("vertical_ratio", ERROR, "; ".join(m for _, m in kind_bad), sorted({i for i, _ in kind_bad}))
+    elif ratio_bad:
+        # ACL-3047: соотношения и нечитаемый размер - предупреждение, пара публикуется (заметка на объявлении).
+        put("vertical_ratio", WARNING, "; ".join(m for _, m in ratio_bad), sorted({i for i, _ in ratio_bad}))
     else:
         put("vertical_ratio", OK)
     for rid in ("media_readable", "media_limits"):

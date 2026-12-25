@@ -38,7 +38,7 @@ def history_frame(monkeypatch, tmp_path):
     _saved_history([(datetime(2026, 1, 5), 7.0)])
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
     report, frame, _ = morning_service.load_morning_report(
-        my_cm="Evgeni Sedin", skip_gsheet=True)
+        my_cm="Kai Kilo", skip_gsheet=True)
     return report, frame
 
 
@@ -119,7 +119,7 @@ def test_legacy_archive_additive_migration_preserves_history_and_unknown_units(m
             "Variant" TEXT, "CM" TEXT, "# Leads" REAL, "# FTDs" REAL, "$ Spend" REAL,
             "$ Net" REAL, "CM_ID" TEXT, source TEXT NOT NULL)''')
         conn.execute('''INSERT INTO stats_rows ("Date", "Account Alias", "CM", "$ Spend", source)
-            VALUES ('2026-01-05', 'FacebookDoc101', 'Evgeni Sedin', 7, 'workbook')''')
+            VALUES ('2026-01-05', 'FacebookDoc101', 'Kai Kilo', 7, 'workbook')''')
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN]))
     rows, _, _ = morning_service._read_stats_rows()
     historic = rows[rows.Date == pd.Timestamp("2026-01-05")]
@@ -270,7 +270,7 @@ def test_unknown_cm_coverage_is_visible_without_taking_other_teams(monkeypatch, 
     from tests.test_acl103_bi_stats import ROW_FOREIGN
     monkeypatch.setattr(bi_stats, "fetch_raw", lambda cfg=None: _raw([ROW_KNOWN, ROW_FOREIGN]))
     report, frame, warnings = morning_service.load_morning_report(
-        my_cm="Evgeni Sedin", skip_gsheet=True)
+        my_cm="Kai Kilo", skip_gsheet=True)
     assert list(frame["Account Alias"]) == ["FacebookDoc101"]
     assert any("coverage is incomplete" in note for note in warnings)
 

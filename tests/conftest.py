@@ -61,6 +61,12 @@ for _name in ("ACL_LIBRARY_REPO", "ACL_LIBRARY_TOKEN", "ACL_LIBRARY_BRANCH"):
 # ACL-103: с паролем BI из машинного .env тесты отчёта читали бы живую базу
 # вместо своих книг. Тесты BI включают его сами через monkeypatch.
 os.environ["BI_MYSQL_PASSWORD"] = ""
+# ACL-3189: LP duplication PROD never comes from the machine `.env` during tests: no PROD
+# token, no PROD URL, and no environment chosen. Tests that need one set it via monkeypatch.
+for _name in ("ACM_PROD_TOKEN", "ACM_PROD_LIMITED_QA_URL", "ACL_LIMITED_QA_ENV"):
+    os.environ[_name] = ""
+# ACL-3102 (B1): the landing check is off in every test; only its own modules turn it on.
+os.environ["ACL_LQA_LANDING_CHECK"] = "0"
 
 # Тесты не спрашивают MLX API про прокси профиля (ACL-1138).
 #
@@ -118,6 +124,84 @@ def _profile_ceiling_not_from_the_test_machine(monkeypatch):
 def _machine_config_off_the_live_folder(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path_factory.mktemp("acl_config")))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _bi_cm_map_migration_sources_off():
+    # ACL-3162 (R9): the map migration's default sources are the checkout file, git history and the
+    # real Programs\ACL version folders. Tests never read them; migration tests pass their own sources.
+    # A private patch, like `_account_refresh_off_the_live_machine`: the shared monkeypatch here moved
+    # its undo after the RPA reset below, and a patched missing TLS field then aborted the undo of
+    # every other mock (Linux shard 1, telemetry and lease tests).
+    from config import paths
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(paths, "_bi_cm_map_sources", lambda: [])
+        yield
+
+
+#: ACL-3164: generic stand-ins for the people of the Keitaro table (codes as in ``keitaro.MANAGERS``, plus 1106
+#: which has a BI code but no Keitaro setup). Tests never use real names; the names reach the app only from
+#: the machine's BI manager map, which ``generic_cm_map`` writes into the per-test config folder.
+GENERIC_CM_NAMES = {
+    "1005": "Alex Alpha", "1107": "Blake Bravo", "1108": "Casey Charlie", "1109": "Drew Delta",
+    "1003": "Emery Echo", "4006": "Finley Foxtrot", "1101": "Gray Golf", "2101": "Harper Hotel",
+    "2102": "Indy India", "1104": "Jordan Juliet", "1106": "Kai Kilo",
+}
+
+
+def write_cm_map(codes: dict) -> dict:
+    """ACL-3164: write ``codes`` as this test's machine BI manager map; returns them."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from config import paths
+
+    target = _Path(paths.get_bi_cm_map_path())
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(_json.dumps({"_comment": "test", "codes": codes}), encoding="utf-8")
+    return dict(codes)
+
+
+@pytest.fixture(autouse=True)
+def _dev_requesters_cache_per_test(monkeypatch):
+    """ACL-3164: the DEV Campaign Manager list cache and its log marks start empty in every test."""
+    from src.web import limited_qa
+
+    monkeypatch.setattr(limited_qa, "_dev_requesters_cache", None)
+    monkeypatch.setattr(limited_qa, "_dev_requesters_warned", None)
+    monkeypatch.setattr(limited_qa, "_dev_skipped_logged", None)
+    monkeypatch.setattr(limited_qa, "_dev_map_failed", set())
+
+
+@pytest.fixture
+def generic_cm_map():
+    """ACL-3164: the machine BI manager map with ``GENERIC_CM_NAMES`` (per-test config folder)."""
+    return write_cm_map(GENERIC_CM_NAMES)
+
+
+@pytest.fixture(autouse=True)
+def _rules_triggers_not_inherited(monkeypatch):
+    # ACL-3167: the dashboard startup subscribes the real rules engine to every saved inventory
+    # snapshot and new workbook (`rules_runtime.install()`), process-wide and for good. A later
+    # test in the same xdist worker that saved a snapshot then queued a real evaluation into its
+    # own store (ACL-1822 rules page on Linux CI). Each test starts unsubscribed; install()
+    # inside a test still works and is undone afterwards. The engine singleton is per test too:
+    # its store follows ACL_CONFIG_DIR, so a job left in its queue would write into the next
+    # test's folder. A real engine the test created is stopped here. A module- or session-scoped
+    # server started with lifespan on would subscribe outside this reset; none exists today.
+    from src.analysis_agent import campaign_inventory
+    from src.analysis_agent.rules.engine import RulesEngine
+    from src.web import cache, rules_runtime
+
+    monkeypatch.setattr(campaign_inventory, "_RESULT_LISTENERS", [])
+    monkeypatch.setattr(cache, "_BUILD_LISTENERS", [])
+    monkeypatch.setattr(rules_runtime, "_INSTALLED", False)
+    monkeypatch.setattr(rules_runtime, "_ENGINE", None)
+    yield
+    created = rules_runtime._ENGINE
+    if isinstance(created, RulesEngine):
+        created.stop()
 
 
 @pytest.fixture(autouse=True)
@@ -284,18 +368,18 @@ def enriched_df() -> pd.DataFrame:
         return today - timedelta(days=days_ago)
 
     rows = [
-        # ── Mexico — Evgeni Sedin — trader_pro — all device — interest=trading ──
+        # ── Mexico — Kai Kilo — trader_pro — all device — interest=trading ──
         # 3 ads, 2 of them with 1 deposit each (Strong combo: 2+ deposits)
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 100, 1, 50.0, 80.0, d(0)),
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 90, 1, 45.0, 70.0, d(1)),
-        _row("Mexico", "MX-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Mexico", "MX-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Make money fast", 80, 0, 40.0, 0.0, d(2)),
 
-        # ── Mexico — Evgeni Sedin — trader_pro — ios device — interest=trading ──
+        # ── Mexico — Kai Kilo — trader_pro — ios device — interest=trading ──
         # 1 ad, 1 deposit, high CR (Interesting combo: 1 deposit + CR > 5%)
-        _row("Mexico", "MX-acc-2", "Evgeni Sedin", "trader_pro", "ios", "trading",
+        _row("Mexico", "MX-acc-2", "Kai Kilo", "trader_pro", "ios", "trading",
              "35+", "iOS exclusive offer", 10, 1, 30.0, 60.0, d(0)),
 
         # ── Mexico — Other CM — crypto_invest — all device — interest=crypto ──
@@ -314,11 +398,11 @@ def enriched_df() -> pd.DataFrame:
         _row("Mexico", "MX-acc-4", None, "trader_pro", "all", None,
              "25", "Generic offer", 30, 0, 15.0, 0.0, d(5)),
 
-        # ── Brazil — Evgeni Sedin — trader_pro — all device — interest=trading ──
+        # ── Brazil — Kai Kilo — trader_pro — all device — interest=trading ──
         # 2 ads, 1 deposit each (2 deposits → Strong)
-        _row("Brazil", "BR-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Brazil", "BR-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Brazilian special", 70, 1, 35.0, 50.0, d(0)),
-        _row("Brazil", "BR-acc-1", "Evgeni Sedin", "trader_pro", "all", "trading",
+        _row("Brazil", "BR-acc-1", "Kai Kilo", "trader_pro", "all", "trading",
              "25", "Brazilian special", 60, 1, 30.0, 45.0, d(2)),
 
         # ── Brazil — Other CM — crypto_invest — ios device — interest=crypto ──
@@ -410,7 +494,7 @@ def _static_scripts_come_from_disk(monkeypatch):
     static = _PROJ_ROOT / "src" / "web" / "static"
 
     def wrap(handler):
-        if not callable(handler):
+        if not callable(handler) or getattr(handler, "acl_static_scripts_from_disk", True) is False:
             return handler
 
         def serve_or_stub(route, *rest):
@@ -432,7 +516,12 @@ def _static_scripts_come_from_disk(monkeypatch):
         original = cls.route
 
         def patched(self, url, handler, *args, _orig=original, **kwargs):
-            return _orig(self, url, wrap(handler), *args, **kwargs)
+            # A named script route is an explicit test stub, not a catch-all.
+            # Broad routes keep the default disk fallback; a broad opt-out can
+            # set handler.acl_static_scripts_from_disk = False before registration.
+            script = urlsplit(url).path.rsplit("/static/", 1)[-1] if isinstance(url, str) and "/static/" in url else ""
+            explicit_script = script.endswith(".js") and not any(ch in script for ch in "*?[")
+            return _orig(self, url, handler if explicit_script else wrap(handler), *args, **kwargs)
 
         patched.static_wrap = wrap       # для test_static_scripts_from_disk
         monkeypatch.setattr(cls, "route", patched)

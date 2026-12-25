@@ -43,21 +43,21 @@ def names(kind="targets"):
 
 def test_a_target_added_on_one_machine_reaches_the_other(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance, Trading")
     on("Boris")
     assert names() == []
     tr.pull(force=True)
     assert names() == ["Invest"]
-    assert tr.lookup("Invest").added_by == "Anna"
-    assert backend.commits == ["Add target Invest — Anna"]
+    assert tr.lookup("Invest").added_by == "Lee"
+    assert backend.commits == ["Add target Invest — Lee"]
 
 
 def test_resolving_reads_the_copy_and_the_publish_start_refreshes_it(team, monkeypatch):
     """ACL-2668: разрешение цели на каждое объявление в сеть не ходит; копию
     обновляет событие — запуск публикации (`enrich_draft` тянет с force)."""
     _, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance", "Owners")
     on("Boris")
     hits = []
@@ -73,12 +73,12 @@ def test_resolving_reads_the_copy_and_the_publish_start_refreshes_it(team, monke
 
 def test_a_deletion_reaches_everyone_and_says_who_and_when(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance")
     on("Boris")
     tr.pull(force=True)
     tr.remove("Invest")
-    on("Anna")
+    on("Lee")
     tr.pull(force=True)
     assert names() == []
     [gone] = tr.recently_deleted()
@@ -90,12 +90,12 @@ def test_a_deletion_reaches_everyone_and_says_who_and_when(team):
 
 def test_a_restore_reaches_everyone(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance")
     tr.remove("Invest")
     on("Boris")
     tr.restore("Invest")
-    on("Anna")
+    on("Lee")
     tr.pull(force=True)
     assert names() == ["Invest"] and tr.recently_deleted() == []
     assert tr.lookup("Invest").updated_by == "Boris"
@@ -103,7 +103,7 @@ def test_a_restore_reaches_everyone(team):
 
 def test_adding_the_same_name_again_brings_it_back_from_deleted(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance")
     tr.remove("Invest")
     tr.add("Invest", "Crypto")
@@ -112,11 +112,11 @@ def test_adding_the_same_name_again_brings_it_back_from_deleted(team):
 
 def test_an_edit_reaches_everyone_and_a_rename_is_named_at_publish(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance")
     on("Boris")
     tr.update("Invest", "Invest Pro", "Finance, Stocks")
-    on("Anna")
+    on("Lee")
     tr.pull(force=True)
     assert names() == ["Invest Pro"] and tr.recently_deleted() == []
     with pytest.raises(tr.TargetingError, match="renamed to “Invest Pro”"):
@@ -128,7 +128,7 @@ def test_the_duplicate_check_sees_what_others_added_since_the_last_refresh(team)
     _, on = team
     on("Boris")
     tr.pull(force=True)
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance, Trading")
     on("Boris")
     with pytest.raises(tr.TargetingError, match="already exists as “Invest”"):
@@ -139,11 +139,11 @@ def test_the_duplicate_check_sees_what_others_added_since_the_last_refresh(team)
 
 def test_editing_something_removed_elsewhere_is_refused_by_name(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance")
     on("Boris")
     tr.pull(force=True)
-    on("Anna")
+    on("Lee")
     tr.remove("Invest")
     on("Boris")
     with pytest.raises(tr.TargetingError, match="removed on another machine"):
@@ -227,12 +227,12 @@ def test_without_github_nothing_is_saved_and_the_copy_still_publishes(tmp_path, 
 
 def test_ad_texts_travel_the_same_way(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     ar.add("ES how much", "¿Cómo funciona?", "Cuánto dinero\n\ntienes hoy", language="es")
     on("Boris")
     assert [t.body for t in ar.builder_texts(force=True)] == ["Cuánto dinero\n\ntienes hoy"]
     ar.remove("ES how much")
-    on("Anna")
+    on("Lee")
     ar.pull(force=True)
     assert names("ad_texts") == [] and ar.recently_deleted()[0]["deleted_by"] == "Boris"
     ar.restore("ES how much")
@@ -241,7 +241,7 @@ def test_ad_texts_travel_the_same_way(team):
 
 def test_a_damaged_library_file_changes_nothing(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Finance")
     backend.files["targets.json"] = ("{not json", "broken")
     with pytest.raises(tr.TargetingError, match="damaged"):
@@ -267,7 +267,7 @@ def test_seeding_uploads_this_machines_library_once(team):
     from scripts import seed_team_library as seed
     backend, on = team
     tl.use_backend(None)
-    on("Evgeni")
+    on("Kai")
     tr.add("Invest", "Finance")
     ar.add("ES how much", "H", "B")
     tl.use_backend(backend)
@@ -275,7 +275,7 @@ def test_seeding_uploads_this_machines_library_once(team):
     assert seed.seed("ad_texts", add_missing=False, dry_run=False) == (1, [])
     n, skipped = seed.seed("targets", add_missing=False, dry_run=False)
     assert n == 0 and "already has 1" in skipped[0]
-    on("Anna")
+    on("Lee")
     tr.pull(force=True)
     assert names() == ["Invest"]
 
@@ -283,12 +283,12 @@ def test_seeding_uploads_this_machines_library_once(team):
 def test_add_missing_skips_taken_names_deleted_names_and_same_values(team):
     from scripts import seed_team_library as seed
     backend, on = team
-    on("Evgeni")
+    on("Kai")
     tr.add("Invest", "Finance")
     tr.add("Old", "Travel")
     tr.remove("Old")
     tl.use_backend(None)
-    on("Anna")
+    on("Lee")
     tr.add("Invest", "Other")        # имя занято
     tr.add("Old", "Travel, Hotels")  # имя в Recently deleted
     tr.add("Money", "Finance")       # тот же набор под другим именем
@@ -332,7 +332,7 @@ def test_github_stale_sha_is_a_conflict(monkeypatch):
 @pytest.mark.parametrize("kind", ["targets", "ad_texts"])
 def test_missing_remote_file_preserves_the_pre_migration_library(team, kind):
     backend, on = team
-    on("Anna")
+    on("Lee")
     registry = tr if kind == "targets" else ar
     if kind == "targets":
         tr.add("Keep", "Finance")
@@ -356,7 +356,7 @@ def test_missing_remote_file_preserves_the_pre_migration_library(team, kind):
 ])
 def test_invalid_remote_rows_do_not_replace_a_good_read_copy(team, kind, broken):
     backend, on = team
-    on("Anna")
+    on("Lee")
     registry = tr if kind == "targets" else ar
     if kind == "targets":
         tr.add("Keep", "Finance")
@@ -374,7 +374,7 @@ def test_invalid_remote_rows_do_not_replace_a_good_read_copy(team, kind, broken)
 
 def test_invalid_deleted_record_does_not_poison_the_read_copy(team):
     backend, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Keep", "Finance")
     before = tr._store().read_bytes()
     data = tl.fetch("targets")
@@ -387,7 +387,7 @@ def test_invalid_deleted_record_does_not_poison_the_read_copy(team):
 def test_migration_keeps_original_data_for_later_add_missing(team):
     backend, on = team
     tl.use_backend(None)
-    on("Anna")
+    on("Lee")
     tr.add("Local-only", "Finance")
     before = tr._store().read_bytes()
     data = tl.empty("targets")
@@ -405,7 +405,7 @@ def test_migration_keeps_original_data_for_later_add_missing(team):
 def test_a_repository_without_a_token_is_local_and_not_connected(team, monkeypatch):
     """ACL-2038: репозиторий по умолчанию есть всегда, подключение — это токен."""
     _, on = team
-    on("Anna")
+    on("Lee")
     tl.use_backend(None)
     monkeypatch.setenv("ACL_LIBRARY_REPO", "example/library")
     monkeypatch.setenv("ACL_LIBRARY_TOKEN", "")
@@ -417,7 +417,7 @@ def test_a_repository_without_a_token_is_local_and_not_connected(team, monkeypat
 
 def test_confirmed_remote_save_survives_a_local_disk_error(team, monkeypatch):
     backend, on = team
-    on("Anna")
+    on("Lee")
     def fail(_):
         raise OSError("disk full")
     monkeypatch.setattr(tr, "_save_raw", fail)
@@ -430,7 +430,7 @@ def test_confirmed_remote_save_survives_a_local_disk_error(team, monkeypatch):
 
 def test_an_uncertain_put_is_confirmed_by_readback_without_repeating(team, monkeypatch):
     backend, on = team
-    on("Anna")
+    on("Lee")
     put = backend.put
     def lose_response(*args):
         put(*args)
@@ -442,7 +442,7 @@ def test_an_uncertain_put_is_confirmed_by_readback_without_repeating(team, monke
 
 def test_unconfirmed_save_does_not_claim_nothing_was_saved(team, monkeypatch):
     backend, on = team
-    on("Anna")
+    on("Lee")
     def fail(*args):
         raise tl.WriteUncertain("response lost")
     monkeypatch.setattr(backend, "put", fail)
@@ -456,7 +456,7 @@ def test_a_delayed_pull_cannot_overwrite_a_newer_successful_save(team, monkeypat
     import threading
     from concurrent.futures import ThreadPoolExecutor
     backend, on = team
-    on("Anna")
+    on("Lee")
     tr.add("Old", "Finance")
     fetched, release, writing = threading.Event(), threading.Event(), threading.Event()
     get = backend.get
@@ -494,7 +494,7 @@ def test_default_seed_does_not_resurrect_a_previously_emptied_library():
     from scripts.seed_team_library import plan
     remote = tl.empty("targets")
     remote["deleted"]["Removed"] = {"data": tr.Target("Removed", "Travel").to_dict(),
-                                     "deleted_by": "Anna", "deleted_at": "earlier"}
+                                     "deleted_by": "Lee", "deleted_at": "earlier"}
     local = tl.empty("targets")
     local["targets"]["Old alias"] = tr.Target("Old alias", "Travel").to_dict()
     items, skipped = plan("targets", remote, local, False)
@@ -504,7 +504,7 @@ def test_default_seed_does_not_resurrect_a_previously_emptied_library():
 @pytest.mark.parametrize("kind", ["targets", "ad_texts"])
 def test_cache_age_survives_restart_during_an_outage(team, monkeypatch, kind):
     backend, on = team
-    on("Anna")
+    on("Lee")
     registry = tr if kind == "targets" else ar
     registry.pull(force=True)
     stamp = tl.status(kind)["synced_at"]
@@ -517,7 +517,7 @@ def test_cache_age_survives_restart_during_an_outage(team, monkeypatch, kind):
 
 def test_unknown_team_target_cannot_silently_become_broad_targeting(team):
     _, on = team
-    on("Anna")
+    on("Lee")
     with pytest.raises(tr.TargetingError, match="not available"):
         tr.resolve_interests("Missing")
 
@@ -530,7 +530,7 @@ def test_publish_refreshes_recent_builder_data_and_reports_offline_copy(team, mo
     # Память «стянуто меньше минуты назад» — на процесс: другой тест мог
     # стянуть targets только что, и тогда первый запуск здесь не тянет.
     monkeypatch.setattr(en, "_forced_pull_at", {})
-    on("Anna")
+    on("Lee")
     tr.add("Keep", "Old interests")
     data = tl.fetch("targets")
     data["targets"]["Keep"]["interests"] = "Latest interests"
@@ -578,7 +578,7 @@ def test_unreadable_github_response_is_a_named_library_error(monkeypatch):
 def test_api_save_reports_its_actual_scope(team):
     from src.web import app as web
     backend, on = team
-    on("Anna")
+    on("Lee")
     target = json.loads(web._edit_targeting_profile({"name": "Team", "interests": "Finance"}).body)
     text = json.loads(web._edit_ad_text({"name": "Team", "headline": "Headline"}).body)
     assert target["scope"] == text["scope"] == "team"
@@ -591,7 +591,7 @@ def test_api_save_reports_its_actual_scope(team):
 def test_publish_reads_per_ad_never_go_to_the_network(team, monkeypatch):
     """ACL-2668: между событиями — ни одного похода в GitHub, даже без связи."""
     backend, on = team
-    on('Anna')
+    on('Lee')
     tr.add('Keep', 'Finance')
     calls = []
     def offline(path):

@@ -81,7 +81,7 @@ def test_the_owner_is_asked_once_and_told_what_will_happen():
     ask = block[block.index("window.cbPublishAll"):]
     ask = ask[: ask.index("function _runPublishQueue")]
     assert "_safeConfirm(" in ask
-    assert "Draft" in ask and "never clicks Publish" in ask, "в вопросе не сказано, что это черновик"
+    assert "Graph API required" in ask and "RPA campaign creation is retired" in ask
     # ACL-2118: абзац про блокировку экрана переехал в подсказку ⓘ помощника окна.
     src = TPL.read_text(encoding="utf-8")
     helper = src[src.index("/* ACL-2118 begin */"): src.index("/* ACL-2118 end */")]

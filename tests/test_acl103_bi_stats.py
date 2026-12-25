@@ -33,7 +33,7 @@ ROW_UNKNOWN_CM = ["Unknown", date(2026, 10, 18), "FacebookDoc101", "Unknown", "U
 ROW_FOREIGN = ["2101", date(2026, 10, 18), "Taboola_1", "Unknown", "Unknown", "Unknown",
                "Chile", "Unknown", 0, 0, Decimal("9.99"), None]
 
-CM_MAP = {"1106": "Evgeni Sedin"}
+CM_MAP = {"1106": "Kai Kilo"}
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,7 @@ def test_rows_take_workbook_schema_and_types():
 
     assert set(STATS_REQUIRED_COLUMNS) <= set(df.columns)
     row = df.iloc[0]
-    assert row["CM"] == "Evgeni Sedin"
+    assert row["CM"] == "Kai Kilo"
     assert row["Account Alias"] == "FacebookDoc101"
     assert row["Ad Asset"] == "Amazon"
     assert row["$ Spend"] == pytest.approx(12.5)
@@ -72,10 +72,10 @@ def test_unknown_cm_inherits_account_manager_and_foreign_teams_are_dropped():
     raw = _raw([ROW_KNOWN, ROW_UNKNOWN_CM, ROW_FOREIGN])
 
     # Как в книге: только менеджеры из карты (плюс Unknown их аккаунтов).
-    assert list(bi_stats.to_workbook_frame(raw, CM_MAP)["CM"]) == ["Evgeni Sedin", "Evgeni Sedin"]
+    assert list(bi_stats.to_workbook_frame(raw, CM_MAP)["CM"]) == ["Kai Kilo", "Kai Kilo"]
 
     df = bi_stats.to_workbook_frame(raw, CM_MAP, keep_unmapped=True)
-    assert list(df["CM"]) == ["Evgeni Sedin", "Evgeni Sedin", "CM 2101"]
+    assert list(df["CM"]) == ["Kai Kilo", "Kai Kilo", "CM 2101"]
     # Пустой NET — ноль, а не NaN: иначе итоги страны становятся NaN.
     assert df["$ Net"].iloc[2] == 0.0
 
@@ -83,33 +83,16 @@ def test_unknown_cm_inherits_account_manager_and_foreign_teams_are_dropped():
 def test_foreign_code_on_shared_account_is_not_ours():
     foreign_on_ours = ["2101", *ROW_KNOWN[1:]]
     df = bi_stats.to_workbook_frame(_raw([ROW_KNOWN, foreign_on_ours]), CM_MAP)
-    assert list(df["CM"]) == ["Evgeni Sedin"]
+    assert list(df["CM"]) == ["Kai Kilo"]
 
 
 def test_cm_map_file_is_codes_to_names(tmp_path: Path):
     path = tmp_path / "map.json"
-    path.write_text('{"_comment": "x", "codes": {"1106": "Evgeni Sedin", "9": ""}}', encoding="utf-8")
-    assert bi_stats.load_cm_map(path) == {"1106": "Evgeni Sedin"}
+    path.write_text('{"_comment": "x", "codes": {"1106": "Kai Kilo", "9": ""}}', encoding="utf-8")
+    assert bi_stats.load_cm_map(path) == {"1106": "Kai Kilo"}
     assert bi_stats.load_cm_map(tmp_path / "missing.json") == {}
-    # Карта в репо покрывает менеджеров команды.
-    assert "Evgeni Sedin" in bi_stats.load_cm_map().values()
-
-
-def test_shipped_cm_map_keeps_added_manager_rows():
-    rows = [[code, *ROW_KNOWN[1:]] for code in ("1101", "1104", "1109", "2101", "2102", "1106", "9999")]
-    df = bi_stats.to_workbook_frame(_raw(rows), bi_stats.load_cm_map())
-    added = ["Dudi Rali", "Sara Salmo", "Daniel Tyukavkin", "Julia Orlitsa", "Karin Shwartz"]
-    assert list(df["CM"]) == [*added, "Evgeni Sedin"]
-    assert known_cms(df) == sorted([*added, "Evgeni Sedin"])
-    mapping = bi_stats.load_cm_map()
-    assert {code: mapping[code] for code in ("1003", "1005", "1106", "1107", "1108", "4006")} == {
-        "1003": "Gil Zangi",
-        "1005": "Dan Dicker",
-        "1106": "Evgeni Sedin",
-        "1107": "Yotam Balteriski",
-        "1108": "Udi Levin",
-        "4006": "Yinon Avraham",
-    }
+    # ACL-3162: без локальной карты машины — пусто (карты в репо нет).
+    assert bi_stats.load_cm_map() == {}
 
 
 def test_bi_enabled_needs_host_user_password_and_ignores_excel_override(monkeypatch):
@@ -131,7 +114,7 @@ def _saved_history(days_spend) -> None:
     """Строки, которые старая версия ACL импортировала из книги (source='workbook')."""
     book = pd.DataFrame([
         ["Mexico", "FacebookDoc101", "MX_AMZ_All_Image_134_HV_40_22.10", "Image 134",
-         1, 0, spend, "Evgeni Sedin", "Amazon", 0.0, day]
+         1, 0, spend, "Kai Kilo", "Amazon", 0.0, day]
         for day, spend in days_spend
     ], columns=STATS_REQUIRED_COLUMNS + ["Date"])
     with closing(bi_archive._connect()) as conn, conn:
@@ -243,7 +226,7 @@ def test_archive_keeps_days_that_left_the_bi_window(monkeypatch, tmp_path):
     assert by_day == {pd.Timestamp("2026-10-13"): 5.0, pd.Timestamp("2026-10-14"): 9.0,
                       pd.Timestamp("2026-10-15"): 7.0}
     assert source == "bi" and note is None
-    assert set(rows["CM"]) == {"Evgeni Sedin"}
+    assert set(rows["CM"]) == {"Kai Kilo"}
 
 
 def test_bi_window_replaces_saved_history_for_its_days(monkeypatch, tmp_path):
@@ -267,9 +250,9 @@ def test_cm_map_change_applies_to_archived_days(monkeypatch, tmp_path):
     monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: {})
     rows, _, _ = morning_service._read_stats_rows()
     assert rows.empty  # код ещё не в карте — строка не наша
-    monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: {"4006": "Yinon Avraham"})
+    monkeypatch.setattr(bi_stats, "load_cm_map", lambda path=None: {"4006": "Finley Foxtrot"})
     rows, _, _ = morning_service._read_stats_rows()
-    assert list(rows["CM"]) == ["Yinon Avraham"]
+    assert list(rows["CM"]) == ["Finley Foxtrot"]
 
 
 # --- Review of PR #1031, B1: BI host / login never reach logs, page, error.html or Sentry ---

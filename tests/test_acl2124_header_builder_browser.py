@@ -45,8 +45,10 @@ def test_header_controls_and_calendar_remain_clickable_across_drawer_layouts(bro
         p.evaluate("""() => {
             document.getElementById('amap-dates').textContent = JSON.stringify(['2026-10-01', '2026-10-02']);
             document.querySelector('#buyer-select option').textContent = 'Demo Buyer';
+            document.getElementById('work-identity').textContent = 'workspace-operator@example.com · Team lead';
+            document.getElementById('work-google').hidden = false;
         }""")
-        for width in (390, 1024, 1440):
+        for width in (320, 390, 1024, 1440):
             p.set_viewport_size({'width': width, 'height': 900})
             for theme in ('light', 'dark'):
                 p.evaluate('theme => document.documentElement.dataset.theme = theme', theme)
@@ -65,7 +67,7 @@ def test_header_controls_and_calendar_remain_clickable_across_drawer_layouts(bro
                         assert abs(bounds['y'] - expected_top) <= 1, (label, bounds, bottom)
                         assert abs(bounds['y'] + bounds['height'] - 900) <= 1, (label, bounds)
                         assert _hit(p.locator('#cbd-close'))['ok'], (label, 'close button blocked')
-                    for selector in ('#period-btn', '#buyer-select', '#theme-toggle', '#dash-refresh-btn'):
+                    for selector in ('#period-btn', '#buyer-select', '#work-google', '#theme-toggle', '#dash-refresh-btn'):
                         result = _hit(p.locator(selector))
                         assert result['ok'], (label, selector, result)
                     p.locator('#period-btn').click(timeout=2000)

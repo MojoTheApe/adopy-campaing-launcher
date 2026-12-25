@@ -29,12 +29,14 @@ def test_the_two_values_are_labelled():
 
 
 def test_the_manager_is_not_part_of_the_product_name():
-    """Под логотипом стояло «CM Evgeni Sedin» — положение зрителя, а не свойство
+    """Под логотипом стояло «CM Kai Kilo» — положение зрителя, а не свойство
     продукта. Осталось отдельным элементом сбоку."""
     h = _header()
     brand = h[h.index('class="head-meta"'): h.index("</dl>", h.index('class="brand-meta"'))]
     assert "my_cm" not in brand, "имя менеджера вернулось под логотип"
-    assert "Logged as" in h, "исчезла подпись у выбора менеджера"
+    assert 'id="work-identity"' in h
+    assert '<label for="buyer-select">Workspace buyer</label>' in h
+    assert 'Logged as' not in h
     assert ">Buyer<" not in h, "вернулась подпись Buyer"
 
 
@@ -94,7 +96,7 @@ def _render_header(**ctx):
 
     t = TPL.read_text(encoding="utf-8")
     frag = t[t.index("{%- set rel = installed_release or {} %}"): t.index("</header>") + 9]
-    base = {"report": {"date": "2026-10-10", "source_excel": "x.xlsx", "my_cm": "Evgeni"},
+    base = {"report": {"date": "2026-10-10", "source_excel": "x.xlsx", "my_cm": "Kai"},
             "installed_release": {"short": "abc123"}, "built_at": "2026-10-10 20:29:11"}
     base.update(ctx)
     return templates.env.from_string(frag).render(**base)
@@ -135,7 +137,7 @@ def test_last_updated_is_not_the_period():
 def test_every_header_control_keeps_its_id():
     """Скрипты страницы находят кнопки шапки по id — новая раскладка их не меняет."""
     h = _header()
-    for ident in ("period-btn", "amap-dates", "buyer-select", "buyer-msg", "robot-health-link",
+    for ident in ("period-btn", "amap-dates", "work-identity", "work-google", "buyer-select", "buyer-msg", "robot-health-link",
                   "report-problem-btn", "acl-update-btn", "theme-toggle", "dash-refresh-btn",
                   "acl-version"):
         assert f'id="{ident}"' in h, ident

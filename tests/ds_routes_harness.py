@@ -60,7 +60,7 @@ def render() -> str:
 
 TARGET_PROFILES = {"ok": True, "profiles": [
     {"name": f"FX interests {i}", "interests": "Forex trading, Online trading, Stock market, Investment",
-     "narrow": "Frequent travelers", "added_by": "Evgeni", "added_at": "2026-10-01", "updated_at": "2026-10-05",
+     "narrow": "Frequent travelers", "added_by": "Kai", "added_at": "2026-10-01", "updated_at": "2026-10-05",
      "scope": "team"} for i in range(4)], "deleted": []}
 
 AD_TEXTS = {"ok": True, "texts": [
@@ -70,7 +70,7 @@ AD_TEXTS = {"ok": True, "texts": [
 
 ACCOUNTS = {"ok": True, "accounts": [], "stats": {}, "machine": {}}
 MACHINE_PATHS = {"ok": True, "creatives_folder": "C:/data/creatives",
-                 "manager_name": "Evgeni Sedin"}
+                 "manager_name": "Kai Kilo"}
 
 
 def make_route(html: str):

@@ -106,7 +106,7 @@ run_update() {
     head_before="$(git rev-parse HEAD 2>/dev/null)"
 
     # fetch, not pull: downloads without touching the working tree.
-    if ! git fetch --quiet origin main --tags; then
+    if ! sh scripts/acl_launcher_git_fetch.sh; then
         echo "  could not reach GitHub - continuing with the installed version."
         return 0
     fi

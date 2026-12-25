@@ -29,7 +29,7 @@ FIX = ROOT / "tests" / "fixtures" / "robot_health"
 def chile_df() -> pd.DataFrame:
     r = lambda cm, spend, leads, ftds: [  # noqa: E731
         "Chile", "Alpha", cm, "A9", "CL_Alpha_FX", "All", "35+", "FX", "1121 1 - Story14", "LP1", spend, leads, ftds]
-    return pd.DataFrame([r("Eva", 100, 20, 1), r("Dan", 300, 50, 3)], columns=COLS)
+    return pd.DataFrame([r("Eva", 100, 20, 1), r("Alex", 300, 50, 3)], columns=COLS)
 
 
 def countries(my_cm="Eva"):
@@ -45,7 +45,7 @@ def test_home_totals_are_weighted_sums_over_all_countries():
     cmp_ = cw.home_you_vs_others(countries(), "Eva")
     # Eva: Colombia 650/70/5 + Chile 100/20/1
     assert (cmp_["you"]["spend"], cmp_["you"]["leads"], cmp_["you"]["ftds"]) == (750, 90, 6)
-    # Другие: Colombia (Bob 440/58/2 + Carl 200/30/4) + Chile (Dan 300/50/3); строки без CM не в счёт
+    # Другие: Colombia (Bob 440/58/2 + Carl 200/30/4) + Chile (Alex 300/50/3); строки без CM не в счёт
     assert (cmp_["others"]["spend"], cmp_["others"]["leads"], cmp_["others"]["ftds"]) == (940, 138, 9)
     assert cmp_["unattributed"]["spend"] == 999
     m = cmp_["metrics"]
@@ -66,9 +66,9 @@ def test_home_equals_the_country_formulas_for_one_country():
 
 
 def test_the_selected_buyer_is_never_in_others():
-    cmp_ = cw.home_you_vs_others(countries("Dan"), "Dan")
+    cmp_ = cw.home_you_vs_others(countries("Alex"), "Alex")
     assert cmp_["you"]["spend"] == 300
-    # Dan есть только в Chile; «Другие» — Eva, Bob, Carl в Colombia (650+440+200) и Eva в Chile (100)
+    # Alex есть только в Chile; «Другие» — Eva, Bob, Carl в Colombia (650+440+200) и Eva в Chile (100)
     assert cmp_["others"]["spend"] == 650 + 440 + 200 + 100
 
 

@@ -26,6 +26,14 @@ def resolve_account_sheet_name(ref: dict, account_label: str) -> str | None:
 
 
 def _creative_file_on_disk(filename: str, creatives_root: str) -> bool:
+    from src.meta_campaign_agent.drive_media import DriveMediaError
+    from src.meta_campaign_agent.web_drive_library import web_library
+    try:
+        library = web_library()
+        if library is not None:
+            return any(item.selection == filename for item in library.discover().media)
+    except DriveMediaError:
+        return False
     if not filename or not creatives_root:
         return False
     root = Path(creatives_root)
@@ -44,15 +52,22 @@ def validate_plan_rows(
     *,
     account_label: str,
     creatives_root: str | None = None,
+    country: str | None = None,
 ) -> list[str]:
-    """Return blocking error messages; empty list means OK."""
+    """Return blocking error messages; empty list means OK.
+
+    ACL-3225: the link is checked for ``country`` (else the rows' country): a country with its own link
+    is checked by that link, the others by the account link.
+    """
     errors: list[str] = []
     sheet_name = resolve_account_sheet_name(ref, account_label)
     if not sheet_name:
         errors.append("Account not found in Upload FB")
         return errors
 
-    account_info = get_account_info(ref, account_label)
+    if not country:
+        country = next((str(r.get("country") or "").strip() for r in plan_rows if str(r.get("country") or "").strip()), None)
+    account_info = get_account_info(ref, account_label, country=country or None)
     link_status = classify_link(account_info.get("link"))
     link_msg = link_error_message(link_status)
     if link_msg:

@@ -262,6 +262,7 @@ def _builder(p, ads=3, sets=2):
     p.wait_for_function("document.querySelectorAll('.cbd-camp-row').length >= 1")
     p.evaluate("""([ads, sets]) => {
       const slot = document.querySelector('form.open-account-form .cb-slot');
+      cbEditors.mount(slot);
       for (let i = 1; i < ads; i++) cbAddAd(slot);
       for (let k = 1; k < sets; k++) cbAddAdset(slot);
     }""", [ads, sets])

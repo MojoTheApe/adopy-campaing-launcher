@@ -1,0 +1,15 @@
+<section class="acc-connect" id="web-onboarding">
+  {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+  <button type="button" class="acc-btn" data-builder-connect>+ Account in Builder</button>
+  {% endif %}
+  <h2>Connect an approved account</h2>
+  <p>Search approved accounts by name or number. Ask your team lead or admin for missing access.</p>
+  <form>
+    <label hidden>Assign to <select name="target"><option value="">My accounts</option></select></label>
+    <label>Account <input name="query" required minlength="2" maxlength="100" autocomplete="off"></label>
+    <button type="submit" class="acc-submit">Search</button>
+    <button type="button" class="acc-btn" hidden>Confirm assignment</button>
+    <p role="status" aria-live="polite"></p>
+  </form>
+</section>
+<script defer src="/static/web_onboarding.js"></script>

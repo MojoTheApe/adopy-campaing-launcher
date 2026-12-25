@@ -132,7 +132,7 @@
       if (!d.ok) { msg(d.error || 'Could not check the lines.', true); return; }
       msg(''); render(d.results);
     } else if (btn.id === 'ua-send') {
-      if (!who) { msg('Pick a buyer in "Logged as" first.', true); return; }
+      if (!who) { msg('Pick a workspace buyer first.', true); return; }
       btn.disabled = true; msg('Sending…');
       try {
         var s = await post('/api/user-assign/send', { buyer: who, user_email: typedEmail(), text: text });
@@ -145,7 +145,7 @@
       } finally { btn.disabled = false; }
     } else {
       var name = btn.getAttribute('data-ua-remove');
-      if (!who) { msg('Pick a buyer in "Logged as" first.', true); return; }
+      if (!who) { msg('Pick a workspace buyer first.', true); return; }
       btn.disabled = true;
       var rm = await post('/api/user-assign/remove', { buyer: who, user_email: typedEmail(), account_names: [name] });
       if (rm.need_email) { btn.disabled = false; askEmail(); msg(rm.error || 'Enter the buyer\'s email.', true); return; }

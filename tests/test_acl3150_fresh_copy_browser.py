@@ -89,6 +89,7 @@ def _seed(p, account=0, count=1, ads=1):
         """([account, ads]) => {
           const f = document.querySelectorAll('form.open-account-form')[account];
           f.querySelectorAll('.cb-slot').forEach((s, c) => {
+            cbEditors.mount(s);
             for (let i = 1; i < ads; i++) cbAddAd(s.querySelector('.cb-add-btn-sm'));
             s.querySelectorAll('.cb-ad-row').forEach((r, a) => {
               r.querySelector('input[name$="_creative_file"]').value = 'offline-' + (c * 10 + a) + '.png';
@@ -115,19 +116,19 @@ def _fresh(p, sel=".cb-slot"):
 
 
 def _card_dup(p, n=0):
-    p.evaluate("(n) => cbDuplicateCampaign(" + SLOTS + "[n].querySelector('.cb-dup-slot-btn'))", n)
+    p.evaluate("(n) => { const s=" + SLOTS + "[n]; cbEditors.mount(s); cbDuplicateCampaign(s.querySelector('.cb-dup-slot-btn')); }", n)
     _settle(p)
 
 
 def _ad_dup(p, slot=0, row=0):
-    p.evaluate("([s, r]) => cbDuplicateAd(" + SLOTS + "[s].querySelectorAll('.cb-ad-row')[r].querySelector('.cb-dup-ad-btn'))", [slot, row])
+    p.evaluate("([s, r]) => { const slot=" + SLOTS + "[s]; cbEditors.mount(slot); cbDuplicateAd(slot.querySelectorAll('.cb-ad-row')[r].querySelector('.cb-dup-ad-btn')); }", [slot, row])
     _settle(p)
 
 
 def _edit(p, js_target, value, event="input"):
     """Правка поля так, как её видят слушатели страницы: значение + событие (не доверенное)."""
     p.evaluate(
-        """([expr, value, event]) => { const el = eval(expr);
+        """([expr, value, event]) => { const slot=eval(expr).closest('.cb-slot'); if(slot) cbEditors.mount(slot); const el = eval(expr);
           if (el.type === 'radio' || el.type === 'checkbox') el.checked = true; else el.value = value;
           el.dispatchEvent(new Event(event, { bubbles: true })); }""",
         [js_target, value, event],
@@ -194,7 +195,8 @@ def test_dropdown_pick_clears(page):
     _card_dup(page)
     picked = page.evaluate(
         """() => { const s = """ + SLOTS + """[1];
-          const wrap = s.querySelector('input[name$="_os"]').closest('.cb-sel-wrap');
+              cbEditors.mount(s);
+              const wrap = s.querySelector('input[name$="_os"]').closest('.cb-sel-wrap');
           const cur = wrap.querySelector('input[type=hidden]').value;
           const opt = Array.from(wrap.querySelectorAll('.cb-sel-opt')).find(o => o.dataset.val && o.dataset.val !== cur);
           opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
@@ -499,13 +501,13 @@ def test_trusted_typing_in_unnamed_search_then_escape_clears(page):
 def test_lifetime_timer_keeps_tint(page):
     """Таймер Lifetime (раз в минуту) сдвигает start_time и шлёт input - это не правка; дату меняет человек - правка."""
     _seed(page)
-    page.evaluate("cbLtType(" + SLOTS + "[0].querySelector('[data-budget-type=\"lifetime\"]'))")
+    page.evaluate("() => { window.ACL_FB_BACKEND='api'; const s=" + SLOTS + "[0]; cbEditors.mount(s); cbLifetime.sync(s); cbLtType(s.querySelector('[data-budget-type=\"lifetime\"]')); }")
     _card_dup(page)
     assert page.evaluate(SLOTS + "[1].querySelector('[name$=\"_budget_type\"]').value") == "lifetime"
     assert _fresh(page) == [False, True]
     # Как setInterval в cbLifetime: новое значение start_time и fire(input), без человека.
     page.evaluate("""() => { const s = """ + SLOTS + """[1].querySelector('input[name$="_start_time"]');
-      s.value = s.value ? s.value.replace(/T.*$/, 'T23:59') + 'x' : '2026-12-10T00:00:00+02:00';
+      s.value = s.value ? s.value.replace(/T.*$/, 'T23:59') : '2026-12-10T00:00:00+02:00';
       s.dispatchEvent(new Event('input', { bubbles: true })); }""")
     page.mouse.click(5, 5)
     _settle(page)
@@ -513,8 +515,10 @@ def test_lifetime_timer_keeps_tint(page):
     # Пара: человек меняет первый день Lifetime - подсветка снимается.
     _open_copy(page, 1)
     date = page.locator(".cbd-host .cb-slot.cb-fresh:not([hidden]) .cb-lt-date[data-lt-part=start]").first
-    date.click()
-    page.keyboard.press("ArrowUp")
+    assert date.input_value(), "Restored Lifetime start must be a valid date"
+    date.focus()
+    date.press("ArrowRight")
+    date.press("ArrowUp")
     _settle(page)
     assert _fresh(page) == [False, False]
 
@@ -572,7 +576,7 @@ def test_drawer_borrow_return_and_deleting_an_ad_above_keep_tint(page):
     page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-row").click()   # закрыть - карточка вернулась
     _settle(page)
     assert _fresh(page, ".cb-ad-row") == [False, False, True]
-    page.evaluate("cbRemoveAd(" + SLOTS + "[0].querySelectorAll('.cb-ad-row')[0].querySelector('.cb-remove-ad-btn'))")
+    page.evaluate("() => { const s=" + SLOTS + "[0]; cbEditors.mount(s); cbRemoveAd(s.querySelectorAll('.cb-ad-row')[0].querySelector('.cb-remove-ad-btn')); }")
     page.mouse.click(5, 5)
     _settle(page)
     assert _fresh(page, ".cb-ad-row") == [False, True]
@@ -585,5 +589,20 @@ def test_build_receipt_keeps_number_on_targeting_change(page):
     copy_name = _names(page)[1]
     page.evaluate("(nm) => { window.cbBuild.dot = (slot, name) => name === nm; }", copy_name)
     _set_targeting(page, 1, "Zebra")
+    # A background preview/name refresh may run again before the assertion.
+    # Make that second pass deterministic instead of depending on CI timing.
+    page.evaluate("cbUpdateName(" + SLOTS + "[1])")
     assert _names(page)[1].endswith(" copy 1"), _names(page)
     assert page.evaluate(SLOTS + "[1].querySelector('.cb-sent-as').value") == ""
+
+
+def test_build_receipt_latch_survives_multi_adset_editor_remount(page):
+    _seed(page)
+    _card_dup(page)
+    page.evaluate("() => { const s=" + SLOTS + "[1]; cbEditors.mount(s); cbAddAdset(s); }")
+    copy_name = _names(page)[1]
+    page.evaluate("nm => { cbBuild.dot=(slot,name)=>name===nm; }", copy_name)
+    _set_targeting(page, 1, 'Zebra')
+    page.evaluate("() => { const s=" + SLOTS + "[1]; cbEditors.park(s); cbEditors.mount(s); }")
+    _set_targeting(page, 1, 'Changed again')
+    assert _names(page)[1].endswith(' copy 1')

@@ -138,14 +138,19 @@ def test_pair_rules_use_only_selected_positions_and_read_back(tmp_path):
     assert all('instagram_positions' not in rule['customization_spec'] for rule in rules)
 
 
-@pytest.mark.parametrize('selection', [manual(facebook=['feed']), manual(facebook=['story']), {'mode': 'advantage_plus'}])
-def test_unverified_two_file_mapping_refuses_explicitly(tmp_path, selection):
+@pytest.mark.parametrize('selection,message', [(manual(facebook=['feed']), 'MSG_PAIR_FEED_ONLY'),
+                                               (manual(facebook=['story'], instagram=['story']), 'MSG_PAIR_STORIES_ONLY'),
+                                               ({'mode': 'advantage_plus'}, 'MSG_PAIR_ADVANTAGE')])
+def test_two_file_pair_with_one_used_group_drops_the_unused_file_with_a_note(tmp_path, selection, message):
+    """ACL-3047 (was: refused explicitly): the file with no placement is dropped and the ad publishes with a note."""
     from tests.test_acl1774_texts_vertical import _ad_with
     d = _ad_with(tmp_path)
     d.ad_sets[0].placements = selection
-    with pytest.raises(cr.PlanError, match='two-file pair|two files'):
-        cr.plan_from_draft(d)
-    assert d.ad_sets[0].ads[0].vertical_path
+    plan = cr.plan_from_draft(d)
+    ad = plan.ad_sets[0].ads[0]
+    assert ad.vertical_path == '' and ad.vertical_kind == '' and ad.path
+    assert getattr(cr, message).format(i=1) in plan.warnings
+    assert d.ad_sets[0].ads[0].vertical_path, 'the draft itself is not changed'
 
 
 def test_readback_reports_changed_placements(tmp_path):

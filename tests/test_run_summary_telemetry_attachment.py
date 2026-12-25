@@ -87,7 +87,7 @@ def sentry(monkeypatch):
 
     monkeypatch.setenv("ACL_SENTRY_DSN", "https://public@o1.ingest.example.invalid/1")
     monkeypatch.setenv("ACL_SENTRY_RUN_SUMMARY", "1")
-    monkeypatch.setenv("ACL_MACHINE_LABEL", "Dan")
+    monkeypatch.setenv("ACL_MACHINE_LABEL", "Alex")
     monkeypatch.setattr(acl_sentry, "_started", False)
     monkeypatch.setattr(acl_sentry, "_machine_tags", {})
     monkeypatch.setattr(sentry_sdk, "init", init_with_fake_transport)

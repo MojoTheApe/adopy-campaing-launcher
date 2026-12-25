@@ -22,6 +22,8 @@ last line, which readers skip. The file rotates at 20 MB, keeping 3 old files
 """
 from __future__ import annotations
 
+from dataclasses import asdict
+import hashlib
 import json
 import logging
 import os
@@ -213,7 +215,47 @@ def _rotate_locked(path: str) -> None:
         log.warning("ACL-2292: publish history rotation failed", exc_info=True)
 
 
-def record_job(job: dict[str, Any]) -> bool:
+def _binding(entry, grant):
+    """Bind the redacted record to the original actor and full assignment without storing identities."""
+    payload = json.dumps([entry, asdict(grant)], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _web_grants():
+    """One current snapshot per request, with the same unique-label rule as authorize_job."""
+    from src.web import builder_access, operational_auth as auth
+
+    data = auth.scope()
+    ordinary = {}
+    for row in auth._rows(data):
+        key = auth.account_key(row.get("account_name"))
+        ordinary.setdefault(key, []).append(row)
+    grants = auth.Names(known=ordinary)
+    for key, rows in ordinary.items():
+        if key and len(rows) == 1:
+            try:
+                grants[key] = [auth._grant(data, rows[0])]
+            except auth.Denied:
+                continue
+    for key, (grant, _, _) in builder_access.selected().items():
+        grants.setdefault(key, []).append(grant)
+    return grants
+
+
+def _visible(entry, grants):
+    from src.web.operational_auth import account_key
+
+    binding = entry.pop("web_binding", None)
+    if grants is None:
+        return True
+    label = entry.get("account_label")
+    if (not binding or not isinstance(label, str) or not entry.get("finished_at")
+            or entry.get("status") not in ("done", "failed", "cancelled")):
+        return False
+    return any(binding == _binding(entry, grant) for grant in grants.get(account_key(label), ()))
+
+
+def record_job(job: dict[str, Any], *, grant=None) -> bool:
     """Append one line for an ended job. Returns False when nothing was written."""
     job_id = str(job.get("job_id") or "")
     if not job_id:
@@ -221,7 +263,12 @@ def record_job(job: dict[str, Any]) -> bool:
     with _lock:
         if job_id in _written:
             return False
-        line = json.dumps(entry_from_job(job), ensure_ascii=False, separators=(",", ":"))
+        entry = entry_from_job(job)
+        if grant is not None:
+            from src.web import operational_auth as auth
+            if isinstance(grant, auth.Grant) and auth.same_label(grant.account, entry["account_label"]):
+                entry["web_binding"] = _binding(entry, grant)
+        line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
         path = get_publish_history_path()
         try:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -291,16 +338,17 @@ def _files_newest_first(path: str) -> list[str]:
     return [p for p in [path] + [_old(path, n) for n in range(1, KEEP_OLD + 1)] if os.path.exists(p)]
 
 
-def find_job(job_id: str) -> dict[str, Any] | None:
+def find_job(job_id: str, *, web: bool = False) -> dict[str, Any] | None:
     """The stored result of `job_id` in job-status shape, or None."""
     job_id = str(job_id or "")
     if not job_id:
         return None
+    grants = _web_grants() if web else None
     with _lock:
         for path in _files_newest_first(get_publish_history_path()):
             for entry in reversed(_read_entries(path)):
                 if entry.get("job_id") == job_id:
-                    return _as_status(entry)
+                    return _as_status(entry) if _visible(entry, grants) else None
     return None
 
 
@@ -314,19 +362,21 @@ def _as_status(entry: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def recent(limit: int = RECENT_LIMIT) -> list[dict[str, Any]]:
+def recent(limit: int = RECENT_LIMIT, *, web: bool = False) -> list[dict[str, Any]]:
     """Last `limit` finished jobs, newest first, as short summaries."""
     limit = max(1, min(int(limit or RECENT_LIMIT), 200))
     found: list[dict[str, Any]] = []
+    grants = _web_grants() if web else None
     seen: set[str] = set()
     with _lock:
         for i, path in enumerate(_files_newest_first(get_publish_history_path())):
             for entry in reversed(_read_entries(path, tail_bytes=_TAIL_BYTES if i == 0 else None)):
                 jid = entry.get("job_id")
-                if jid in seen:
+                if not isinstance(jid, str) or jid in seen:
                     continue
                 seen.add(jid)
-                found.append(_summary(entry))
+                if _visible(entry, grants):
+                    found.append(_summary(entry))
                 if len(found) >= limit:
                     return found
     return found

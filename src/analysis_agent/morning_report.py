@@ -274,7 +274,7 @@ def build_cm_comparison(df: pd.DataFrame, country: str, my_cm: str) -> List[Dict
         rows.append(
             {
                 "cm": cm_name,
-                "is_me": cm_name.strip().lower() == my_cm.strip().lower(),
+                "is_me": bool(my_cm.strip()) and cm_name.strip().lower() == my_cm.strip().lower(),
                 "deposits": _safe_int(r.get("Deposits")),
                 "leads": _safe_int(r.get("Leads")),
                 "spend": _safe_float(r.get("Spend")),
@@ -2007,7 +2007,7 @@ def build_morning_report(
     account_rows: Optional[List[Dict[str, Any]]] = None,
     *,
     df: pd.DataFrame,
-    my_cm: str = "Evgeni Sedin",
+    my_cm: str = "",
     trend_days: int = 7,
     country_filter: Optional[str] = None,
     top_combos_n: int = 5,

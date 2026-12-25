@@ -89,9 +89,13 @@ Shared contract references retain canonical bodies; `_ACL` documents preserve th
 
 Use the exact published Task Tracker revision selected by
 [tracker/engine.json](../../tracker/engine.json) and
-[delivery.json](../../delivery.json). ACL-2758 selects published Tracker3.28.3 at
-`0f38be0711f3c614d356b006f5e61790fb26ae66` for fast archive writes through the
-authenticated previous-provider upgrade. ACL-2512's Tracker3.28.1 signed
+[delivery.json](../../delivery.json). [ACL-3519](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2519)
+selects published Tracker 3.29.2 at
+`375b17910a8adc63f89ef7693bab86ef7be54297` for [lossless rotation after
+verified partial delivery](STATE_ARCHIVE.md). Unfinished parents stay active.
+ACL-3297 introduced size warnings and archival of superseded cancelled batches
+with Tracker 3.29.1.
+ACL-2758's Tracker 3.28.3 fast archive writer, ACL-2512's Tracker3.28.1 signed
 partial-batch recovery/verified part-delivery selection on10 November2026,
 ACL-2421's Tracker3.27.3 selection and ACL-2417's Tracker3.26.0 recovery
 support remain history. The previous ACL-2351 selection of
@@ -106,7 +110,7 @@ The descriptor and template baseline retain the provider's audited Master 1.8.0 
 Use the exact official Tracker source and its isolated
 `scripts/workflow_provider.py` entry point for future supported rendering. Read
 [the local provider adoption](STANDALONE_PROVIDER_ACL.md) and
-[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/0f38be0711f3c614d356b006f5e61790fb26ae66/docs/STANDALONE_WORKFLOW_PROVIDER.md).
+[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/375b17910a8adc63f89ef7693bab86ef7be54297/docs/STANDALONE_WORKFLOW_PROVIDER.md).
 Preserve all local rules below, true pristine ancestry, independent review and
 full applicable checks. The native configuration, adopted execution3, capacities,
 target, required checks, IDs, existing owners and original task scope are unchanged.
@@ -195,7 +199,10 @@ Existing queued stage-targeted PRs become approval-only after the supported migr
 The active schema-3 policy permits five source Reviewer runs independently of
 five Workers, one integration Coordinator and one combined-batch Reviewer. Use the
 PR/claim to identify each source lane; returning, resuming or approving one source
-preserves all other owners. Source review/approval may continue during batch review.
+preserves all other owners. The engine allows concurrent review.
+ACL schedules final source reviews only for the
+[next named batch](SOURCE_REVIEWS.md#final-review-for-the-next-batch).
+During integration, continue implementation and preliminary checks for later batches.
 Instruction-only reviews consume source capacity and still block new intake/batch
 creation; their main admission waits for existing intake/integration/stage ownership.
 See [SOURCE_REVIEWS.md](SOURCE_REVIEWS.md) for the completed ACL-1874/1875 source,
@@ -216,7 +223,9 @@ must approve. Do not fabricate a second identity for one run.
 
 On an authorized ship request, the Coordinator freezes the current eligible
 Approved intake, then selects sequential batches of up to five. New approvals wait
-for another intake. One urgent task is valid; the Approved backlog has no size cap.
+for another intake. One urgent task is valid. The engine can retain older approvals.
+Check them against the current main before counting them as eligible. Schedule
+one batch at a time and do not backfill released review slots with later work.
 One separate Coordinator claim holds the frozen batch through integration review,
 checks and the configured integration route. Preserve every source author, tip, review and member ID.
 Follow [BATCH_INTEGRATION.md](BATCH_INTEGRATION_ACL.md) and the exact pinned guide for
@@ -354,7 +363,7 @@ CI (`.github/workflows/ci.yml`, ACL-1582) splits the suite by platform:
 
 | Job name (exact) | Runner | Python | Files |
 |---|---|---|---|
-| `linux tests (<py>, <k>)` | ubuntu-latest | 3.11 and 3.13 on pushes and manual runs, 3.13 on most PRs (below); shards k = 1..3 | every `tests/test_*.py` without the `windows_only` marker: `python scripts/acl_test_shard.py --platform linux <k> 3` |
+| `linux tests (<py>, <k>)` | ubuntu-latest | 3.11 and 3.13 on pushes and manual runs, 3.13 on most PRs (below); shards k = 1..6 | every `tests/test_*.py` without the `windows_only` marker: `python scripts/acl_test_shard.py --platform linux <k> 6` |
 | `windows tests (<py>)` | windows-2022; actual Server 2022/build 20348 checked before tests | 3.13 | the complete `windows_only` + Windows smoke selection (`--platform windows 1 1`), after secret scan and startup smoke; checked each-once phases: general files in parallel, then ACL-1309, ACL-2063 and lock stress separately below |
 | `ACL verification` | ubuntu-latest | - | aggregates `scope`, both Linux and Windows test jobs |
 
@@ -374,7 +383,13 @@ that hides the Windows behaviour. `python scripts/acl_test_platform.py report`
 prints the split and every reason. Without `--platform`, `acl_test_shard.py`
 shards all files as before; the shards together are exactly the platform's
 selection (`tests/test_acl_test_shard.py`). The hosted runners of this private
-repository have two CPUs, so xdist alone did not shorten CI.
+repository have two CPUs, so xdist alone did not shorten CI. On them three
+shards took 25-33 minutes against the 32-minute limit, so there are six
+(ACL-3097, about 15-19 minutes each). The count lives in one place,
+`CI_LINUX_SHARDS` in `scripts/acl_ci_reuse.py`; `ci.yml` spells the matrix
+out and `tests/test_ci_layout.py` keeps the two equal.
+The Linux job limit stays 32 minutes; the shard-1 timing quoted with it below
+(20-22 min, longest 29.2) is from the three-shard layout on four CPUs.
 
 The job names are fixed with `name:` because `scripts/acl_ci_reuse.py`
 (`REQUIRED_JOBS`) and the release gate (`scripts/acl_publish_release.py`) look
@@ -399,6 +414,11 @@ A new push to a PR branch cancels that PR's superseded CI and installer runs;
 stage/main/master pushes and manual runs retain their own run identities.
 The installer build/install job stops at 20 minutes.
 The Chromium install step (Linux and Windows) runs through `scripts/ci_retry.sh`: 3 attempts, each cut at 300 s (Linux) or 180 s (Windows), apt sources switched off the stalling Azure mirror, apt locks cleaned between attempts, the browser download cached by Playwright version, and a hard step limit (16 min Linux, 12 min Windows). The Linux test job stops at 32 minutes (shard 1 normally takes 20-22 min, the longest green run was 29.2), the Windows one at 30 (ACL-1710: an `apt-get update` hang used to burn 35 minutes per job).
+Every full-history checkout in `ci.yml` and `windows-installer.yml` is blobless
+(`fetch-depth: 0` with `filter: blob:none`, ACL-3194): commits and tags stay for
+`flow_version`, merge-base and the scope diff, old file contents are fetched only
+when read. A local clone took 7 s and 26 MB instead of 59 s and 916 MB;
+`tests/test_acl_ci_workflows.py` keeps every such checkout blobless.
 `--dist loadfile` keeps every test file on one worker: more than 80 files start
 their own Chromium in a module fixture, and spreading one file over all workers
 starts that browser once per worker (on the owner's laptop the test-by-test
@@ -434,8 +454,9 @@ file alone before suspecting the code, and lower `-n`.
 
 Required admission names: `descriptor`, `tracker-link`, `ACL verification`,
 `Installer verification`. Aggregates require all applicable underlying jobs; a
-metadata-only PR may skip the Linux and Windows test jobs only through the existing
-closed classification.
+documentation-only PR (Markdown only) may skip the Linux and Windows test jobs only
+through the existing closed classification; `tracker/config.json` and
+`tracker/engine.json` are not documentation, tests read them (ACL-3209).
 Combined batch, actual stage, promotion/main and manual contexts require complete
 applicable checks. A push or PR may reuse successful applicable jobs of the exact
 same Git tree (ACL-1565/1649, `scripts/acl_ci_reuse.py`); the run summary links

@@ -1,7 +1,7 @@
 """«Publish selected» через Graph API в профиле — кампании на паузе (ACL-1761).
 
-По умолчанию (ACL-2785) работает API; `ACL_FB_BACKEND=rpa` в `.env` машины включает RPA вручную. Тогда
-задание публикации (`publish_jobs._run_job_inner`) вместо робота Ads Manager
+ACL-3398: создание кампаний выполняет только Graph API; устаревший
+`ACL_FB_BACKEND=rpa` не разрешает создание. `publish_jobs._run_job_inner`
 зовёт `ApiPublisher`: тот же черновик билдера (`slots_to_campaign_drafts` →
 `enrich_campaign_drafts`), та же очередь мест по памяти и замок профиля (их
 берёт `_run_job_inner` до вызова), тот же вид итогов задания.
@@ -518,6 +518,9 @@ class ApiPublisher:
         self.account_label = account_label
         self._load_before = None        # ACL-2283: a sample from an earlier attempt must not count
         entry = _resolve_entry(account_label)
+        from src.web import operational_auth
+
+        operational_auth.verify_entry(entry, account_label)
         if entry is None:
             raise ApiPublishError(f"{account_label} is not in the account map", stage="while looking up the account")
         try:
@@ -578,7 +581,10 @@ class ApiPublisher:
         self._session_profile_id = profile_id
         from src.fb_api import profile as _fb_profile
 
-        if self._open_warm(account_label, profile_id):
+        operational_auth.verify_entry(entry, account_label)
+        from src.web import web_child
+
+        if not web_child.is_web_child() and self._open_warm(account_label, profile_id):
             return
         if frozen_probe:
             raise frozen_error()      # not the warm path: nothing replaces the hung tab, the hold stands
@@ -592,6 +598,7 @@ class ApiPublisher:
             if not getattr(self, "_mlx_batch", ""):
                 self._mlx_batch = f"publish-{uuid.uuid4().hex[:12]}"
             with _mlx.scope(account=account_label, batch=self._mlx_batch), _stop_log.cancel_scope(self.cancelled):
+                operational_auth.verify_entry(entry, account_label)
                 earlier = self._opened
                 self._opened = _open_profile(profile_id, (getattr(entry, "folder_id", "") or "").strip(),
                                              (getattr(entry, "multilogin_instance", "") or "A").strip() or "A")
@@ -604,12 +611,15 @@ class ApiPublisher:
             raise ApiPublishError(f"{account_label}: the profile could not be opened with automation: "
                                   f"{_tm.scrub(str(exc))}", stage="while opening the Multilogin profile") from exc
         self.progress("profile attached")
+        operational_auth.verify_entry(entry, account_label)
         self._tab = _open_tab(self._opened.cdp_url)
         graph = _make_graph(self._tab, self.act, writes=not self.dry_run)
         from src.fb_api.graph import page_state_stop
 
         try:
             graph.install()
+            operational_auth.verify_entry(entry, account_label)
+            operational_auth.verify_provider_account(self.act)
             graph.navigate(self.act, timeout=60.0)
             state = graph.wait_ready(timeout=READY_TIMEOUT_S)
         except GraphStop as exc:
@@ -638,10 +648,26 @@ class ApiPublisher:
             from src.fb_api import account_blocks as _blocks
 
             _blocks.lift_after_probe(self._probe_key)     # ACL-2668: страница здорова — пауза снята
+        from src.web import operational_auth, web_child
+
+        authorize = None
+        if web_child.is_web_child():
+            entry = self._entry
+
+            def authorize():
+                try:
+                    operational_auth.verify_entry(entry, account_label)
+                    operational_auth.verify_provider_account(self.act)
+                except operational_auth.Denied as exc:
+                    raise GraphStop(str(exc)) from exc
+
+            authorize()
+            if not self.dry_run:
+                operational_auth.verify_provider_account(str(getattr(graph, "write_act", "") or ""))
         self._client = GraphClient(
             graph, allow_writes=not self.dry_run,
             min_interval_s=_env_number(MIN_INTERVAL_ENV, 1.0, 0.5, 10.0),
-            max_calls=PREFLIGHT_MAX_CALLS)
+            max_calls=PREFLIGHT_MAX_CALLS, authorize=authorize)
         self.progress("Ads Manager session ready")
         _note_tab_recovered(account_label)     # ACL-2652: the fresh tab answers: a frozen-tab hold (only that kind) ends
         try:
@@ -691,6 +717,9 @@ class ApiPublisher:
         try:
             # ACL-2262: Check plan and Publish may bring up a closed profile (not earlier than the first campaign).
             with opening_closed_profile():
+                from src.web import operational_auth
+
+                operational_auth.verify_entry(self._entry, account_label)
                 managed = prepare_existing(reg, self._entry, account_label)
         except _warm.WarmError as exc:
             self._requeue_if_closed(exc)
@@ -701,6 +730,9 @@ class ApiPublisher:
         mode = "read" if dry else f"create:{act}"
 
         def make(tab):
+            from src.web import operational_auth
+
+            operational_auth.verify_entry(self._entry, account_label)
             return _make_graph(tab, act, writes=not dry)
 
         _release_frozen_tab_cooldown(account_label)
@@ -788,6 +820,9 @@ class ApiPublisher:
 
     # -- одна кампания
     def publish_draft(self, draft: Any) -> dict[str, Any]:
+        from src.web import operational_auth
+
+        operational_auth.verify_draft(draft)
         began = time.monotonic()
         name = str(getattr(draft, "name", "") or "")
         if self.stop is not None:
@@ -1104,7 +1139,13 @@ class ApiPublisher:
             _record("profile_closed_after_job", None, diag={"note": "kept"})
             return ""
         from src.fb_api import stop_log as _stop_log
+        from src.web import operational_auth, web_child
 
+        if web_child.is_web_child():
+            try:
+                operational_auth.verify_entry(self._entry, account_label)
+            except operational_auth.Denied:
+                return ""  # Do not close a reassigned profile using an older job grant.
         try:
             _stop_profile(self._entry, account_label)
         except Exception as exc:  # noqa: BLE001
@@ -1346,7 +1387,8 @@ def _plan_flight_key(slots: list[dict[str, Any]], account_label: str, country: s
     except (TypeError, ValueError):
         body = repr(slots)
     # ACL-2266: «Re-check all» не сливается с обычной проверкой.
-    return (str(account_label or "").strip().casefold(), str(country or "").strip().casefold(), body,
+    from src.web.plan_cache import scoped_digest
+    return (str(account_label or "").strip().casefold(), str(country or "").strip().casefold(), scoped_digest(body),
             bool(force))
 
 

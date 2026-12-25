@@ -4,19 +4,21 @@
 
 The current provider is the exact published revision in
 [delivery.json](../../delivery.json) and [tracker/engine.json](../../tracker/engine.json).
-ACL-2758 selects published [Tracker3.28.3](https://github.com/MojoTheApe/task-tracker/releases/tag/v3.28.3)
-at `0f38be0711f3c614d356b006f5e61790fb26ae66` (stable release448972235).
-Provider, engine and trusted private-checkout workflow use that same exact source.
-The released provider's isolated `upgrade --previous-provider` command authenticates
-the exact old official3.28.1 checkout and reproduces all98 retained pristine files.
-Its maintained renderer and three-way writer update the coherent pins, archive
-helper, manifest and genuine baseline without conflicts. TT-276 reuses the existing
-archive while its live envelope fits the unchanged1MiB limit; TT-278 supplies this
-authenticated cross-version upgrade. Neither changes state format, policy or defaults.
-Daily instructions retain the guarded ACL adapter, actual package target and all
-four required native checks.
+[ACL-3519](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2519)
+selects published [Tracker 3.29.2](https://github.com/MojoTheApe/task-tracker/releases/tag/v3.29.2)
+at `375b17910a8adc63f89ef7693bab86ef7be54297` (stable release 496007584).
+The provider, engine and trusted private checkout use the same exact source.
+The isolated provider upgrade authenticated the official 3.29.1 checkout and
+all 98 retained pristine files. Preview and application agreed on seven generated
+changes without conflicts. The only workflow change is the provider checkout ref.
 
-Use the [immutable provider procedure](https://github.com/MojoTheApe/task-tracker/blob/0f38be0711f3c614d356b006f5e61790fb26ae66/docs/STANDALONE_WORKFLOW_PROVIDER.md).
+[TT-289](https://github.com/MojoTheApe/task-tracker/issues/289) lets rotation
+recognize a verified batch-part receipt for the corresponding carried member
+and main PRs. The parent stays open until its remaining work is accepted.
+See the [archive rules](STATE_ARCHIVE.md) and [checks](PROCESS_SUPPORT_ACL.md).
+Selecting this pin does not force a rotation.
+
+Use the [immutable provider procedure](https://github.com/MojoTheApe/task-tracker/blob/375b17910a8adc63f89ef7693bab86ef7be54297/docs/STANDALONE_WORKFLOW_PROVIDER.md).
 The descriptor and pristine baseline retain audited Master1.8.0 ancestry; current
 shared author/reviewer guidance remains Master1.11.0 in [AGENTS.md](../../AGENTS.md).
 Native config and every non-pin descriptor choice remain unchanged, including
@@ -32,11 +34,15 @@ and its explicitly requested package retain their actual acceptance and native
 receipt obligations. The canonical process proof, independent whole-outcome and
 import-isolation assessment, genuine source/batch admission and every applicable
 check remain required for this support task's own completion. Rollback uses a
-reviewed revert of the complete canonical adoption change, restoring3.28.1 at
-`6e8dce91d1696f8f24e50deaf03dcff04703303c` with its actual helpers, manifest,
-workflow and baseline together; never replace individual pins or hashes manually.
+reviewed revert of the complete canonical adoption change, restoring 3.29.1 at
+`c7dec42c80191f695995cee5ebeee077cd44bc95` with its actual helpers, manifest,
+workflow and baseline together. Never replace individual pins or hashes manually.
+The old reader can restore the same archive, but the old writer may run out
+of space again when a rotation is needed.
 
-ACL-2512's3.28.1 partial-batch recovery client, ACL-2421's3.27.3 universal process support, ACL-2417's3.26.0 recovery/handoff and
+ACL-3297 adopted 3.29.1 (release 492975169) from 3.28.3, adding the 80% warning
+and archival of superseded cancelled batches through TT-284.
+ACL-2758's 3.28.3 fast archive writer, ACL-2512's3.28.1 partial-batch recovery client, ACL-2421's3.27.3 universal process support, ACL-2417's3.26.0 recovery/handoff and
 ACL-2351's3.24.1 selection remain historical adoptions. ACL-2423's exact existing
 process declaration, TT-188's guarded lossless archive activation, ACL-2424's
 original-product continuation and ACL-2425's instruction schema2 selection remain

@@ -46,7 +46,7 @@ def app_client(monkeypatch, tmp_path):
 
     df = pd.DataFrame([
         {"Account Alias": a, "Date": "2026-09-20", "$ Spend": s, "# Leads": 0, "# FTDs": 0,
-         "$ Net": 0.0, "CM": "Evgeni Sedin", "Country Final": "Mexico"}
+         "$ Net": 0.0, "CM": "Kai Kilo", "Country Final": "Mexico"}
         for a, s in [("FacebookAA1", 10.0), ("FacebookBB2", 20.0), ("FacebookCC3", 30.0),
                      ("FacebookZZ9", 0.0)]
     ])

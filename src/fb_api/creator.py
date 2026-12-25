@@ -636,7 +636,6 @@ LIVE_STATES = ["ACTIVE", "PAUSED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED
                "WITH_ISSUES"]
 
 
-from src.fb_ads_rpa.draft import MAX_AD_SETS, MAX_AD_SETS_ERROR  # noqa: E402
 from src.fb_ads_rpa.draft import share_first_headline as _share_first_headline  # noqa: E402
 
 #: Id-пустышка формы для проверки политики и показа плана (формы ещё нет; 5-25 цифр).
@@ -872,7 +871,9 @@ def _near(ratio: float, target: float) -> bool:
 def pair_problems(index: int, kind: str, main: bytes, vertical: bytes) -> list[str]:
     """Основной файл 1:1 или 4:5, Stories / Reels 9:16 или 1:1 — проверка ДО любой загрузки (ACL-1774, ACL-2084).
 
-    Не прочитали размер — тоже отказ: пару, которую нельзя проверить, Meta обрежет молча.
+    ACL-3047 (правило владельца: публикация важнее блокировки): это заметки на объявлении, не отказ. Meta не
+    требует соотношений у размеченных файлов ленты - другие соотношения она обрезает или дополняет по площадке.
+    Нечитаемый размер - тоже заметка. Картинка с видео в паре - по-прежнему ошибка (`plan_from_draft`).
     """
     out: list[str] = []
     m, v = media_size(kind, main), media_size(kind, vertical)
@@ -921,8 +922,9 @@ def _same_media_file(main: str, vertical: str) -> bool:
 
 
 def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, problems: list[str],
-                             warnings: list[str] | None = None) -> None:
+                             warnings: list[str] | None = None) -> bool:
     """Тексты 1-5 и вертикальный файл объявления (ACL-1774). Только правила плана, без чтения файлов."""
+    # True when a missing secondary file has already been dropped with a note.
     i = plan_ad.index
     variants = [dict(v) for v in (getattr(src, "text_variants", None) or []) if isinstance(v, dict)]
     body2 = str(getattr(src, "ad_body2", "") or "").strip()
@@ -973,15 +975,79 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
     # ACL-2528 (owner decision 2026-11-12): an empty or title-only Primary text 1 never blocks. `bodies` already
     # holds only the non-empty texts in order; with none, the ad goes without a primary text (warning only).
     if not vertical and not same_file and str(getattr(src, "vertical_filename", "") or "").strip():
+        note = missing_stories_note(plan_set, i) if plan_ad.path else None
+        if note:
+            if warnings is not None and note not in warnings:
+                warnings.append(note)
+            return True
         problems.append(f"Ad {i}: the Stories / Reels file was not found")
     if vertical:
         plan_ad.vertical_path = vertical
         plan_ad.vertical_kind = _kind_of(vertical, "")
         if not plan_ad.path:
             problems.append(f"Ad {i}: a Stories / Reels file needs the main file too")
-        elif plan_ad.vertical_kind != plan_ad.kind:
-            problems.append(f"Ad {i}: the main file is {plan_ad.kind} and the Stories / Reels file is "
-                            f"{plan_ad.vertical_kind}; use two images or two videos")
+        # ACL-3047: картинка + видео проверяется в `plan_from_draft` ПОСЛЕ `_drop_unused_pair_file` - пара, второй
+        # файл которой не используется площадками, публикуется одним файлом.
+    return False
+
+
+def _pair_kind_problem(plan_ad: AdPlan) -> str:
+    """Картинка с видео в паре: наша лента с правилами берёт один вид файлов (ACL-1774) - ошибка."""
+    if plan_ad.path and plan_ad.vertical_path and plan_ad.vertical_kind != plan_ad.kind:
+        return (f"Ad {plan_ad.index}: the main file is {plan_ad.kind} and the Stories / Reels file is "
+                f"{plan_ad.vertical_kind}; use two images or two videos")
+    return ""
+
+
+#: ACL-3047 (Q1-A, решение владельца по умолчанию): Advantage+ площадки сами выбирают места - вертикальный файл
+#: не используется, основной идёт везде.
+MSG_PAIR_ADVANTAGE = ("Ad {i}: Advantage+ placements choose positions themselves, so the Stories / Reels file is not "
+                      "used; the main file runs everywhere (Meta crops it for Stories and Reels). Choose Manual "
+                      "placements to use both files")
+MSG_PAIR_FEED_ONLY = "Ad {i}: only Feed placements are selected, so the Stories / Reels file is not used"
+MSG_PAIR_STORIES_ONLY = ("Ad {i}: only Stories / Reels placements are selected, so the Stories / Reels file runs as "
+                         "the only file and the main file is not used")
+
+
+def _unused_vertical_note(placements: dict | None) -> str | None:
+    if not placement_targeting(placements):
+        return MSG_PAIR_ADVANTAGE
+    main, vertical = CampaignCreator.rule_positions(placements)
+    return MSG_PAIR_FEED_ONLY if main and not vertical else None
+
+
+def missing_stories_note(ad_set: Any, index: int) -> str:
+    """Only valid placements may excuse a missing secondary file during enrichment."""
+    problems = []
+    placements = _plan_placements(ad_set, problems, "")
+    note = None if problems else _unused_vertical_note(placements)
+    return note.format(i=index) + ". The Stories / Reels file was not found." if note else ""
+
+
+def _drop_unused_pair_file(ad: AdPlan, placements: dict | None, warnings: list[str]) -> bool:
+    """ACL-3047: пара файлов, а площадки берут только один - лишний файл снимается с заметкой (публикация важнее отказа).
+
+    Advantage+ (пустой таргетинг площадок): вертикальный файл снимается, основной идёт везде (Q1-A).
+    Ручные площадки одной группы: второе правило было бы пустым `{}`, Meta отказывает ленте с одним правилом -
+    только Feed: снимается вертикальный; только Stories / Reels: вертикальный становится единственным файлом.
+    Объявление после этого - обычное однофайловое (`vertical_path == vertical_kind == ""`). True, если изменено.
+    `placements=None` - прежний полный ручной список: обе группы, оба файла.
+    """
+    if not ad.vertical_path or not ad.path:
+        return False
+    i = ad.index
+    note = _unused_vertical_note(placements)
+    if note:
+        ad.vertical_path = ad.vertical_kind = ""
+        warnings.append(note.format(i=i))
+        return True
+    main_pos, vert_pos = CampaignCreator.rule_positions(placements)
+    if vert_pos and not main_pos:
+        ad.path, ad.kind = ad.vertical_path, ad.vertical_kind
+        ad.vertical_path = ad.vertical_kind = ""
+        warnings.append(MSG_PAIR_STORIES_ONLY.format(i=i))
+        return True
+    return False
 
 
 def _plan_one_file_labelled(plan_set: AdSetPlan, warnings: list[str]) -> None:
@@ -1214,8 +1280,8 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
         link = fixed
     if not ad_sets_src:
         problems.append("No ad sets in the campaign")
-    if len(ad_sets_src) > MAX_AD_SETS:
-        problems.append(MAX_AD_SETS_ERROR)      # ACL-1768: потолок наборов
+    # ACL-3049: числа наборов в кампании не ограничиваем (ACL-1768 привязывал потолок 10 к бюджету вызовов,
+    # ACL-2687 бюджеты снял); подтверждённого лимита Meta, ниже которого мы бы упёрлись, нет.
     budget = getattr(ad_sets_src[0], "daily_budget", None) if ad_sets_src else None
     lifetime = (str(getattr(ad_sets_src[0], "budget_type", "") or "").strip().lower() == BUDGET_LIFETIME
                 if ad_sets_src else False)
@@ -1258,34 +1324,33 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
                 description=str(ad.ad_link_description or "").strip(),
                 form_id=(str(getattr(ad, "lead_form_id", "") or "").strip() if plan_set.instant else ""),
                 cta=_plan_cta(ad, plan_set, i, problems)))
-            _plan_texts_and_vertical(plan_set.ads[-1], ad, plan_set, problems, warnings)
             planned_ad = plan_set.ads[-1]
+            missing_dropped = _plan_texts_and_vertical(planned_ad, ad, plan_set, problems, warnings)
             planned_ad.placements = plan_set.placements
+            # ACL-3047: лишний файл пары снимается ДО всех решений по площадкам и набору (Instant Form одной группы,
+            # `_plan_one_file_labelled`, Dynamic Creative) - набор строится под то, что реально уйдёт.
+            dropped = missing_dropped or _drop_unused_pair_file(planned_ad, plan_set.placements, warnings)
+            kind_problem = _pair_kind_problem(planned_ad)
+            if kind_problem:
+                problems.append(kind_problem)
             if plan_set.placements is not None:
                 targets = placement_targeting(plan_set.placements)
                 has_vertical = not targets or any(
                     x in targets.get("facebook_positions", []) for x in VERTICAL_FACEBOOK) or any(
                     x in targets.get("instagram_positions", []) for x in VERTICAL_INSTAGRAM)
-                if has_vertical and not planned_ad.vertical_path:
+                # Снятый файл назван своей заметкой (Advantage+ сама про обрезку; Stories-only - единственный файл
+                # и есть вертикальный): «обрежет основной файл» рядом была бы лишней или ложной.
+                if has_vertical and not planned_ad.vertical_path and not dropped:
                     warnings.append(f"Ad {i}: no separate vertical Stories / Reels file; Meta will crop the main file")
-                if planned_ad.vertical_path:
-                    main_pos, vert_pos = CampaignCreator.rule_positions(plan_set.placements)
-                    if not targets:
-                        problems.append(f"Ad {i}: Advantage+ placements with two files is not supported; use one file or Manual placements")
-                    elif not main_pos or not vert_pos:
-                        # Один тип площадок не требует непроверенных правил для пустой второй группы.
-                        problems.append(f"Ad {i}: the current app mapping for a two-file pair needs both Feed and Stories / Reels placements; clear the unused file and use the required file as main")
             if (plan_set.instant and planned_ad.uses_feed and plan_set.placements is not None
                     and plan_set.placements.get("mode") == "manual"):
                 # The main rule is an empty catch-all now: test the real placement groups.
                 feed_pos, vert_pos = CampaignCreator.rule_positions(plan_set.placements)
-                if (not feed_pos or not vert_pos) and not planned_ad.vertical_path:
+                if not feed_pos or not vert_pos:
                     # ACL-3080 Q4: one placement group shows one text anyway; publish the first texts with a note.
+                    # ACL-3047: a two-file pair here has already lost its unused file (one file left).
                     _first_texts_only(planned_ad)
                     warnings.append(MSG_ONE_GROUP_FIRST_TEXTS.format(i=i))
-                elif not feed_pos or not vert_pos:
-                    problems.append(f"Ad {i}: several texts on an Instant Form use two placement rules (Feed and "
-                                    "Stories / Reels); select both Feed and Stories / Reels placements, or use one text")
             template_id = (str(getattr(ad, "lead_form_template", "") or "").strip() if plan_set.instant else "")
             if template_id and plan_set.ads[-1].form_id:
                 problems.append(f"Ad {i}: choose either an existing form or a template, not both")
@@ -1318,11 +1383,13 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
                                 "or a template)")
         _plan_one_file_labelled(plan_set, warnings)
         ad_sets.append(plan_set)
-    # Ревью M2: одинаковые имена схлопнули бы объявления (поиск, сверка, повтор).
-    # ACL-1768: сравнение без учёта регистра и пробелов по краям - Meta ищет наборы по имени.
-    set_names = [x.name.casefold() for x in ad_sets]
-    for dup in sorted({x.name for x in ad_sets if set_names.count(x.name.casefold()) > 1}):
-        problems.append(f"Two ad sets are named {dup!r}; ad set names in a campaign must differ")
+    # ACL-3049: повтор имени набора (без учёта регистра; пустое имя - имя кампании) не блокирует: поздние наборы
+    # получают " 2", " 3"... (как объявления и кампании). Имена меняются ДО плана, поэтому поиск, сверка,
+    # отпечаток и повторный запуск видят одни и те же итоговые имена. Те же правила считает страница.
+    for i, (x, (new_name, first)) in enumerate(zip(ad_sets, _pf.unique_adset_names([x.name for x in ad_sets])), start=1):
+        if first:
+            x.name = new_name
+            warnings.append(_pf.adset_rename_note(i, new_name, first, future=False))
     for x in ad_sets:
         # ACL-2538: the same file with the same text twice is not a buyer error:
         # the later ads get " 2", " 3"... and Check plan shows a note.
@@ -1644,6 +1711,13 @@ class TargetingUnresolved(PlanError):
         super().__init__(". ".join(msg))
 
 
+#: ACL-3048: язык, которого Meta не нашла, снимается; набор идёт без ограничения по языку.
+MSG_LANGUAGE_REMOVED = ("Ad set {set!r}: removed language '{lang}': Meta has no match on this account, "
+                        "so the ad set runs without this language restriction")
+#: ACL-3048: имя совпало после нормализации (регистр, пробелы, разделители) - взято само.
+MSG_LANGUAGE_USED = "Ad set {set!r}: used '{name}' for language '{lang}'"
+
+
 class TargetingResolver:
     """Гео, языки, интересы → id Meta. Кэш на задание; только чтения."""
 
@@ -1666,6 +1740,22 @@ class TargetingResolver:
         #: ACL-1907: группа «X (All)» -> локали, на которые её раскрывает Meta (из того же поиска
         #: adlocale, без зашитых id). Пусто = состав неизвестен, сверка остаётся строгой.
         self.locale_groups: dict[int, dict[int, str]] = {}
+        #: ACL-3048: заметки о языках (снят / взят по нормализованному имени), по одной на набор;
+        #: отдельно от `targeting_notes()`, чтобы не попадать в строку детального таргетинга.
+        self.language_notes: list[str] = []
+        #: Языки, которых Meta не нашла в этой кампании: второй набор не ищет их снова.
+        self._locale_miss: set[str] = set()
+
+    def _language_note(self, line: str) -> None:
+        if line not in self.language_notes:
+            self.language_notes.append(line)
+
+    def language_notes_list(self) -> list[str]:
+        return list(self.language_notes)
+
+    def dropped_languages(self) -> set[str]:
+        """ACL-3048: языки этой кампании, которые Meta не нашла и которые сняты с запроса."""
+        return set(self._locale_miss)
 
     def country(self, value: str) -> str:
         key = (value or "").strip()
@@ -1722,12 +1812,21 @@ class TargetingResolver:
         st["targeting_reads"] = self.terms.reads
         return st
 
-    def locale(self, language: str) -> int | None:
+    def locale(self, language: str, label: str = "", *, drop: bool = False) -> int | None:
+        """Язык -> id локали Meta. Строго по умолчанию: нет совпадения - `PlanError` (живая правка,
+        bulk_edit, не должна молча расширять аудиторию). ACL-3048: `drop=True` (план публикации и аудит)
+        - нормализованно равное имя берётся с заметкой, неизвестный язык снимается с заметкой о наборе
+        `label` и даёт `None`. Ошибка Graph - не «нет совпадения»: бросается в обоих режимах."""
         lang = (language or "").strip()
         if not lang:
             return None
         if lang in self._locale:
+            if drop:
+                self._note_loose_name(lang, label)
             return self._locale[lang]
+        if drop and lang in self._locale_miss:
+            self._language_note(MSG_LANGUAGE_REMOVED.format(set=label, lang=lang))
+            return None
         wkey = self._facts.term_key("locale", _tr.norm(lang))
         warm = self._facts.get_term(wkey)
         if warm and re.fullmatch(r"[0-9]+", str(warm.get("id") or "")):
@@ -1740,6 +1839,8 @@ class TargetingResolver:
                 # группа «X (All)» без известных членов тоже группа: без пометки сравнение станет нестрогим
                 self.locale_groups[self._locale[lang]] = {int(k): str(v) for k, v in groups.items()
                                                           if re.fullmatch(r"[0-9]+", str(k))}
+            if drop:
+                self._note_loose_name(lang, label)
             return self._locale[lang]
         rows = _tr.named_search("adlocale", lambda: self.client.get_all(
             "/search", {"type": "adlocale", "q": lang, "limit": 25}, max_pages=1))
@@ -1748,7 +1849,18 @@ class TargetingResolver:
             pick = next((r for r in rows if str(r.get("name") or "").casefold() == want.casefold()), None)
             if pick:
                 break
+        if not pick and drop:
+            # ACL-3048 (как ACL-2925): берётся только имя, равное после norm() - никогда «похожее».
+            for want in (f"{lang} (All)", lang):
+                pick = next((r for r in rows if _tr.norm(str(r.get("name") or "")) == _tr.norm(want)), None)
+                if pick:
+                    break
         if not pick:
+            if drop:
+                # Промах не кэшируется: следующий прогон ищет снова (исправленное имя, новое знание Meta).
+                self._locale_miss.add(lang)
+                self._language_note(MSG_LANGUAGE_REMOVED.format(set=label, lang=lang))
+                return None
             raise PlanError(f"Audience language {lang!r} was not found by Meta targeting search", key="targeting_term")
         self._locale[lang] = int(pick["key"])
         self.locale_names[lang] = str(pick.get("name") or lang)
@@ -1765,7 +1877,15 @@ class TargetingResolver:
                                     "groups": {str(k): v for k, v in
                                                self.locale_groups.get(self._locale[lang], {}).items()}})
         self._touched.add(wkey)
+        if drop:
+            self._note_loose_name(lang, label)
         return self._locale[lang]
+
+    def _note_loose_name(self, lang: str, label: str) -> None:
+        """ACL-3048: имя Meta совпало только после нормализации - сказать, что взято (на каждый набор)."""
+        name = self.locale_names.get(lang, "")
+        if name and name.casefold() not in (f"{lang} (All)".casefold(), lang.casefold()):
+            self._language_note(MSG_LANGUAGE_USED.format(set=label, name=name, lang=lang))
 
     def interests(self, groups: list[list[str]], label: str = "") -> list[dict]:
         """Группы имён → `flexible_spec` (interests/behaviors/work_*/education_* с id).
@@ -1811,6 +1931,8 @@ class TargetingResolver:
     def reset_targeting_notes(self) -> None:
         """ACL-2932: заметки таргетинга принадлежат одной кампании, а не всему прогону на аккаунте."""
         self.terms.reset_notes()
+        self.language_notes = []
+        self._locale_miss = set()
 
     def targeting_warnings(self) -> list[str]:
         """ACL-1920: необязательные поиски, в которых Meta отказала (имя поиска в тексте)."""
@@ -1832,11 +1954,12 @@ def targeting_for(plan: CampaignPlan, ad_set: AdSetPlan, resolver: TargetingReso
         # Возраст и интересы — как в билдере; Meta не расширяет аудиторию сама.
         "targeting_automation": {"advantage_audience": 0},
     }
-    loc = resolver.locale(ad_set.language or plan.language)
+    # ACL-3048: язык без совпадения в Meta снимается с заметкой о наборе - набор идёт без него.
+    loc = resolver.locale(ad_set.language or plan.language, ad_set.name, drop=True)
     locales = [loc] if loc is not None else []
     for extra in ad_set.languages:
-        # Язык кампании остаётся первым; дополнительные - только точные совпадения /search.
-        got = resolver.locale(extra)
+        # Язык кампании остаётся первым; дополнительные - точные (или нормализованно равные) совпадения.
+        got = resolver.locale(extra, ad_set.name, drop=True)
         if got is not None and got not in locales:
             locales.append(got)
     if locales:
@@ -3256,7 +3379,7 @@ class CampaignCreator:
         тратить деньги. Подтверждение одно на запуск; найденные (reused) объекты сюда не
         попадают - их статус мы не пишем.
         """
-        if out.campaign_confirmed_paused:
+        if out.campaign_confirmed_paused and not getattr(self.client, "requires_current_authorization", False):
             return True
         row = self.client.get(f"/{out.campaign_id}", {"fields": "status"})
         got = row.get("status")
@@ -5815,9 +5938,10 @@ class CampaignCreator:
                         out.warnings.append(f"Ad {ad.index}: the same file was selected as main and Stories / Reels; "
                                             "it will be used once as the main file.")
                         continue
-                    bad = pair_problems(ad.index, ad.kind, data, vdata)
-                    if bad:
-                        raise PlanError("; ".join(bad))
+                    # ACL-3047: соотношения и нечитаемый размер - заметки, пара публикуется (Meta обрежет/дополнит).
+                    for note in pair_problems(ad.index, ad.kind, data, vdata):
+                        if note not in out.warnings:
+                            out.warnings.append(note)
                     files[ad.vertical_path] = vdata
         self._step(out, "preflight: creatives read")
         # ACL-1891: куски большого видео должны влезть в бюджет вызовов - иначе отказ до записи.
@@ -6368,14 +6492,22 @@ class CampaignCreator:
 
     def _note_targeting_warnings(self, out: Outcome) -> None:
         """ACL-1920: отказ Meta в необязательном поиске - предупреждение, а не ошибка (без дублей)."""
-        fn = getattr(self.resolver, "targeting_warnings", None)
-        try:
-            notes = getattr(self.resolver, "targeting_notes", None)
-            for w in (fn() if fn else []) + (notes() if notes else []):
+        # ACL-3048: каждый источник читается отдельно и сбой пишется в лог - при Publish это единственный
+        # путь заметки о снятом языке к человеку (аудит идёт только в Check plan).
+        for attr in ("language_notes_list", "targeting_warnings", "targeting_notes"):
+            fn = getattr(self.resolver, attr, None)
+            if not fn:
+                continue
+            try:
+                lines = list(fn())
+            except Exception:  # noqa: BLE001 — предупреждения вспомогательные, план от них не зависит
+                import logging
+
+                logging.getLogger(__name__).exception("targeting notes %s failed", attr)
+                continue
+            for w in lines:
                 if w not in out.warnings:
                     out.warnings.append(w)
-        except Exception:  # noqa: BLE001 — предупреждения вспомогательные
-            pass
 
     def _targeting_report(self) -> list:
         fn = getattr(self.resolver, "targeting_report", None)
@@ -6412,7 +6544,9 @@ class CampaignCreator:
             row["gender"] = GENDER_LABELS[ad_set.gender]
         if ad_set.languages:
             names = self.resolver.locale_names
-            row["languages_picked"] = [names.get(x, x) for x in [ad_set.language or plan.language, *ad_set.languages] if x]
+            # ACL-3048: снятый язык (Meta его не нашла) в списке не показывается - его нет в запросе.
+            row["languages_picked"] = [names[x] for x in [ad_set.language or plan.language, *ad_set.languages]
+                                       if x and x in names]
         if ad_set.device:
             row["devices"] = f"{ad_set.device} only"
         if ad_set.os_min:
@@ -6451,10 +6585,15 @@ class CampaignCreator:
         for ad_set, t in zip(plan.ad_sets, targetings):
             interests = [[i.get("name") or i.get("id") for bucket in g.values() if isinstance(bucket, list)
                           for i in bucket] for g in (t.get("flexible_spec") or [])]
+            # ACL-3048: снятый язык (Meta его не нашла) в сводке не показывается - его нет в запросе.
+            lang = ad_set.language or plan.language
+            dropped = getattr(self.resolver, "dropped_languages", None)
+            if lang and dropped and lang in dropped():
+                lang = ""
             sets.append({
                 "name": ad_set.name, "status": CHILD_STATUS,
                 "countries": list((t.get("geo_locations") or {}).get("countries") or []),
-                "language": ad_set.language or plan.language, "locales": list(t.get("locales") or []),
+                "language": lang, "locales": list(t.get("locales") or []),
                 "age": f"{ad_set.age_min}-{ad_set.age_max}",
                 "interests": interests,
                 "os": ad_set.os or "All",

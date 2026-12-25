@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+import json
+import logging
+from dataclasses import dataclass, field
 from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
+#: ACL-3225 review S1: accounts whose unreadable tracking_links cell was already logged (once per process)
+_UNREADABLE_LOGGED: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,63 @@ class AccountMapEntry:
     domain: str | None = None
     # Distinguishes a deliberately cleared local link from an unconfigured one.
     tracking_link_set: bool = False
+    # ACL-3225: a tracking link per country of the account ({country_key: url}, the local
+    # ``tracking_links`` column). A country without its own entry reads ``tracking_link`` as before.
+    tracking_links: dict = field(default_factory=dict, hash=False, compare=False)
+    # ACL-3225 review S1: the cell was there but could not be read, so every country falls back to
+    # ``tracking_link``; the builder block says so instead of "✓ Saved tracking link".
+    tracking_links_unreadable: bool = field(default=False, hash=False, compare=False)
+
+
+def parse_tracking_links(cell) -> dict | None:
+    """ACL-3225: the ``tracking_links`` cell as ``{country_key: url}``; ``{}`` when empty, ``None`` when unreadable.
+
+    Review S2: two entries that name one country with different links are unreadable too — keeping one
+    would let the next rewrite (a save, the link repair) drop the other for good."""
+    text = (cell or "").strip() if isinstance(cell, str) or cell is None else None
+    if text is None:
+        return None
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        return None
+    from src.analysis_agent.country_names import link_country_key
+
+    # keys are read as country keys, so a hand-edited {"mx": …} or {"Mexico": …} is still found (review F5)
+    out: dict = {}
+    for k, v in value.items():
+        key = link_country_key(k)
+        if not key:
+            continue
+        if key in out and out[key] != v.strip():
+            _LOG.warning("ACL-3225: two tracking_links entries name country %s with different links; the cell "
+                         "is treated as unreadable", key)
+            return None
+        out.setdefault(key, v.strip())
+    return out
+
+
+def own_country_link(entry, country) -> str | None:
+    """ACL-3225: the row's own link for ``country`` (``""`` = cleared on purpose), or None when it has none."""
+    links = (getattr(entry, "tracking_links", None) or {}) if entry is not None else {}
+    if not (country and links):
+        return None
+    from src.analysis_agent.country_names import link_country_key
+
+    return links.get(link_country_key(country))
+
+
+def link_for_country(entry, country) -> str | None:
+    """ACL-3225 (D3): the country's own link when the row has one (``""`` = cleared on purpose),
+    otherwise the account's legacy ``tracking_link``, exactly as it was read before."""
+    if entry is None:
+        return None
+    own = own_country_link(entry, country)
+    return own if own is not None else getattr(entry, "tracking_link", None)
 
 
 def _rule_split(name: str):
@@ -165,6 +228,14 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
             ml_instance = (row.get("multilogin_instance") or row.get("ml_instance") or "A").strip().upper()
             link_set = (row.get("tracking_link_set") or "").strip().lower() in {"1", "true"}
             tracking_link = (row.get("tracking_link") if link_set else row.get("tracking_link") or row.get("link")) or ""
+            links = parse_tracking_links(row.get("tracking_links"))
+            links_unreadable = links is None
+            if links_unreadable:
+                if name not in _UNREADABLE_LOGGED:
+                    _UNREADABLE_LOGGED.add(name)
+                    _LOG.warning("ACL-3225: the tracking_links cell of %s cannot be read; every country uses the "
+                                 "account link until it is fixed", name)
+                links = {}
             out[name] = AccountMapEntry(
                 ad_account_id=act,
                 page_id=page_id,
@@ -182,6 +253,8 @@ def load_ad_account_map(path: str | Path) -> dict[str, AccountMapEntry]:
                 pixel_id=(row.get("pixel_id") or row.get("pixel") or "").strip() or None,
                 domain=(row.get("domain") or "").strip() or None,
                 tracking_link_set=link_set,
+                tracking_links=links,
+                tracking_links_unreadable=links_unreadable,
             )
     return out
 

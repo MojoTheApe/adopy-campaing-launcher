@@ -21,6 +21,11 @@ def lookup_ad_copy_by_title(ad_title: Optional[str]) -> dict[str, str]:
         return {"headline": "", "body": "", "description": ""}
     matches = [entry for name, entry in load_ad_copy().items()
                if registry.normalise_one(name) == key]
+    if not matches:
+        # ACL-3048: «нет записи» - отдельный класс: тексты 2-5 тогда пропускаются с заметкой.
+        raise registry.AdTextMissing(
+            f"The ad text “{ad_title}” is missing or its title is ambiguous. Choose a text from the library."
+        )
     if len(matches) != 1:
         raise registry.AdTextError(
             f"The ad text “{ad_title}” is missing or its title is ambiguous. Choose a text from the library."

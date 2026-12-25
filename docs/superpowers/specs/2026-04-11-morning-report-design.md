@@ -2,7 +2,7 @@
 
 **Date:** 2026-04-11  
 **Status:** Approved  
-**Owner:** Evgeni Sedin
+**Owner:** product owner
 
 ---
 
@@ -65,7 +65,7 @@ Each country section in `morning_report.md` contains:
 
 | # | Section | Data source | Notes |
 |---|---------|-------------|-------|
-| 1 | **Evgeni vs team** | Stats Excel, `CM` column | Table: CM / Deposits / Leads / Spend / CPA / ROI; Evgeni row marked |
+| 1 | **My accounts vs team** | Stats Excel, `CM` column | Table: CM / Deposits / Leads / Spend / CPA / ROI; the `MY_CM_NAME` row marked |
 | 2 | **Recent trend (7 days)** | Stats Excel, `Date` column | What gained or lost deposits in last 7 days vs overall |
 | 3 | **Top combos** | `aggregate_combos()` output | Device + Interest + Creative → Deposits / ROI, top 5 Strong-first |
 | 4 | **Targeting breakdown** | Stats Excel, `Interest` parsed field | Interest code → Deposits / Leads / Spend / CPA |
@@ -88,7 +88,7 @@ Reuses `_build_sheets_service()` pattern from `scripts/sync_targets_from_gsheet.
 ```
 GSHEET_ACCOUNTS_ID=<sheet-id>          # from spreadsheet URL
 GSHEET_ACCOUNTS_SHEET=auto_last        # "auto_last" = rightmost tab (today's data)
-MY_CM_NAME=Evgeni Sedin                # your name as it appears in CM column
+MY_CM_NAME=Alex Alpha                # your name as it appears in CM column
 ```
 
 ### Last-tab resolution

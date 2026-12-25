@@ -198,7 +198,7 @@ def test_the_card_uses_the_shared_hit_mapping():
     # The gate harness replaces cbTree.auditLines with a stub; this pins the real card to the same mapping,
     # so a hand-copied field list without planRefusal cannot come back unnoticed.
     html = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
-    start = html.index("  function auditLines(slot) {")
+    start = html.index("  function auditLines(")
     body = html[start:html.index("\n  }\n", start)]
     assert "if (pfApi() && hit) Object.assign(opts, window.cbPfHitOpts(hit, pfRev(slot)));" in body
     assert "planError" not in body, "the card copies hit fields by hand again"

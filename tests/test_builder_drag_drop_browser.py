@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
@@ -57,6 +57,7 @@ def _seed(p, account=0, count=2, ads=1):
         """([account, ads]) => {
           const f = document.querySelectorAll('form.open-account-form')[account];
           f.querySelectorAll('.cb-slot').forEach((s, c) => {
+            cbEditors.mount(s);
             for (let i = 1; i < ads; i++) cbAddAd(s.querySelector('.cb-add-btn-sm'));
             s.querySelectorAll('.cb-ad-row').forEach((r, a) => {
               r.querySelector('input[name$="_creative_file"]').value = 'offline-' + (c * 10 + a) + '.png';
@@ -215,6 +216,35 @@ def test_undo_of_a_campaign_copy_repaints_the_tree(page):
     assert _snapshot(page)["slots"] == 2
     _toast(page).locator(".cbm-undo").click()
     assert _snapshot(page) == before
+
+
+@pytest.mark.parametrize('edited', [False, True, 'unfinished'])
+def test_campaign_copy_undo_resolves_remounted_identity_and_preserves_edits(page, edited):
+    _seed(page, account=0, count=1)
+    page.evaluate('''async () => {
+      const fs=document.querySelectorAll('form.open-account-form');
+      await cbMove.run({kind:'camp',slot:fs[0].querySelector('.cb-slot'),destForm:fs[1]});
+      const copy=fs[1].querySelector('.cb-slot');
+      cbEditors.park(copy); cbEditors.mount(copy);
+    }''')
+    if edited == 'unfinished':
+        page.evaluate('''() => {
+          const f=Array.from(document.querySelectorAll('form.open-account-form'))
+            .find(f=>f.querySelector('[name=account_label]').value==='Other');
+          const x=f.querySelector('.cb-sel-text'); x.value='Unfinished search';
+          x.dispatchEvent(new Event('input',{bubbles:true}));
+        }''')
+    elif edited:
+        page.evaluate('''() => {
+          const f=Array.from(document.querySelectorAll('form.open-account-form'))
+            .find(f=>f.querySelector('[name=account_label]').value==='Other');
+          const x=f.querySelector('[name$="_asset"]'); x.value='User changed copy';
+          x.dispatchEvent(new Event('input',{bubbles:true}));
+        }''')
+    _toast(page).locator('.cbm-undo').click()
+    assert _snapshot(page)['slots'] == (2 if edited else 1)
+    if edited is True:
+        assert page.evaluate("Array.from(document.querySelectorAll('[name$=\"_asset\"]')).some(x=>x.value==='User changed copy')")
 
 
 def test_stacked_drags_toast_undo_removes_only_its_own_copy(page):
@@ -589,8 +619,9 @@ def test_drop_on_a_campaign_card_of_another_account_adds_one_more_campaign(page)
     _seed(page, account=1, count=2)
     before = _count(page, "Other")
     grip = page.locator(".cbd-acc").first.locator(".cbd-camp-head .cbm-grip").first
-    target = page.locator(".cbd-acc").nth(1).locator(".cbd-camp-row").first
-    grip.drag_to(target)
+    destination_rows = page.locator(".cbd-acc").nth(1).locator(".cbd-camp-row")
+    grip.drag_to(destination_rows.first)
+    expect(destination_rows).to_have_count(before + 1)
     assert _count(page, "Other") == before + 1, "копия не добавилась как ещё одна кампания"
     assert _count(page, "Demo") == 1, "оригинал тронут"
     assert "Copied campaign" in _toast(page).inner_text()
@@ -673,6 +704,10 @@ def test_a_country_without_other_accounts_shows_a_note_instead_of_an_empty_list(
 @pytest.mark.parametrize("width", [1280, 800, 370, 320])
 def test_campaign_head_controls_do_not_cover_each_other(page, width):
     _seed(page, account=0, count=2)
+    page.evaluate("""() => {
+        document.getElementById('work-identity').textContent = 'workspace-operator@example.com · Team lead';
+        document.getElementById('work-google').hidden = false;
+    }""")
     page.set_viewport_size({"width": width, "height": 900})
     res = page.evaluate(
         """() => {

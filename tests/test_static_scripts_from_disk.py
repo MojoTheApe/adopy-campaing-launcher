@@ -52,3 +52,37 @@ def test_everything_else_goes_to_the_test_stub(url):
     r = FakeRoute(url)
     wrapped(r)
     assert stub_calls == [url] and r.answers == []
+
+
+@pytest.mark.parametrize('target', ['page', 'context'])
+def test_explicit_script_stub_executes_instead_of_disk(target):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context = browser.new_context()
+        page = context.new_page()
+        router = page if target == 'page' else context
+        router.route('http://fixture.test/**', lambda route: route.fulfill(content_type='text/html', body='<script src="/static/acm_commands.js"></script>'))
+        router.route('http://fixture.test/static/acm_commands.js', lambda route: route.fulfill(content_type='application/javascript', body='window.explicitStubExecuted = true;'))
+        page.goto('http://fixture.test/')
+        assert page.evaluate('window.explicitStubExecuted === true')
+        assert page.evaluate('typeof window.acmCommands') == 'undefined'
+        browser.close()
+
+
+@pytest.mark.parametrize('opt_out', [False, True])
+def test_real_browser_default_and_explicit_opt_out(opt_out):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        def stub(route):
+            if route.request.url.endswith('.js'):
+                return route.fulfill(content_type='application/javascript', body='')
+            return route.fulfill(content_type='text/html', body='<script src="/static/acm_commands.js"></script>')
+        if opt_out:
+            stub.acl_static_scripts_from_disk = False
+        page.route('http://fixture.test/**', stub)
+        page.goto('http://fixture.test/')
+        assert page.evaluate('typeof window.acmCommands') == ('undefined' if opt_out else 'object')
+        browser.close()

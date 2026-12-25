@@ -36,17 +36,17 @@ def _health() -> httpx.Response:
 def test_the_dashboard_reports_whose_configuration_it_serves(monkeypatch, tmp_path):
     import local_dashboard
 
-    anna = tmp_path / "anna" / "ACL"
-    dan = tmp_path / "dan" / "ACL"
-    monkeypatch.setenv("ACL_CONFIG_DIR", str(anna))
+    lee = tmp_path / "lee" / "ACL"
+    alex = tmp_path / "alex" / "ACL"
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(lee))
     answer = _health().json()
 
     assert answer["app"] == "ACL" and answer["ok"] is True
-    assert local_dashboard.is_mine(answer, local_dashboard.identity(anna)), (
-        "лаунчер Анны не узнаёт её собственный дешборд — каждый запуск поднимал бы новый"
+    assert local_dashboard.is_mine(answer, local_dashboard.identity(lee)), (
+        "лаунчер Ли не узнаёт её собственный дешборд — каждый запуск поднимал бы новый"
     )
-    assert not local_dashboard.is_mine(answer, local_dashboard.identity(dan)), (
-        "лаунчер Дана принял бы дешборд Анны за свой — ровно то, что случилось 24.09"
+    assert not local_dashboard.is_mine(answer, local_dashboard.identity(alex)), (
+        "лаунчер Алекса принял бы дешборд Ли за свой — ровно то, что случилось 24.09"
     )
 
 
