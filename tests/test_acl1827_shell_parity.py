@@ -197,17 +197,16 @@ def test_the_sidebar_has_no_emoji_and_the_new_label():
     assert 'id="view-targets"' in page
 
 
-def test_every_old_sidebar_link_is_still_there_and_in_the_same_order():
-    html = render()
-    side = sidebar(html)
+MENU = [("workbench", "Workbench"), ("manage", "Accounts")]
+
+
+def test_an_open_country_has_its_menu_items_and_no_numbers():
+    """ACL-3535: пункты страны и только они; прежние разделы живут вкладками Workbench."""
+    side = sidebar(render())
     main = re.findall(r'class="sidebar-link[^"]*" data-view="([a-z0-9-]+)"', side)
     assert main[:4] == ["home", "targets", "ad-texts", "accounts"]
-    for view in ("workbench", "manage", "assets", "landings", "trend", "combos", "targeting", "creatives", "optimization"):
-        # у фикстуры может не быть части разделов; важно, что ни один ранее существовавший не пропал
-        had = f'data-view="country-colombia-{view}"' in html
-        assert had == (f'data-view="country-colombia-{view}"' in side)
-    assert 'data-view="country-colombia-workbench"' in side and 'data-view="country-colombia-manage"' in side
-
+    items = re.findall(r'data-view="country-colombia-([a-z]+)">([^<]+)<', side)
+    assert items == MENU
 
 def test_countries_carry_you_over_all_ftd_counters_next_to_the_button():
     side = sidebar(render())
@@ -219,22 +218,11 @@ def test_countries_carry_you_over_all_ftd_counters_next_to_the_button():
     assert sorted(names) == ["Chile", "Colombia"]
 
 
-def test_asset_rows_sit_under_their_country_with_you_over_all_counts():
-    side = sidebar(render())
-    colombia = block(side, "colombia")
-    assets = re.findall(r'data-asset="([^"]*)"', colombia)
-    assert assets == ["", "Alpha", "Beta"]
-    assert re.search(r'data-asset="Alpha"[^>]*>\s*<span class="sb-asset-name">Alpha</span><span class="sb-ftd">4 / 19<', colombia)
-    assert 'aria-label="Assets in Colombia"' in colombia
-    # ACL-2119: «All assets», затем виды страны (не свёрнуты), затем ассеты по брендам
-    assert "sb-more" not in colombia and "More country views" not in colombia
-    all_at = colombia.index('aria-label="All assets in Colombia"')
-    views_at = colombia.index('class="sb-views"')
-    brands_at = colombia.index('class="sb-assets sb-assets-brands"')
-    assert all_at < views_at < brands_at
-    assert views_at < colombia.index('data-view="country-colombia-workbench"') < brands_at
-    assert colombia.index('data-view="country-colombia-optimization"') < brands_at
-
+def test_assets_are_chosen_inside_the_page_not_in_the_menu():
+    html = render()
+    assert "data-asset=" not in sidebar(html) and "Alpha" not in sidebar(html)
+    data = re.search(r'id="cw-data-colombia">(.*?)</script>', html, re.S).group(1)
+    assert '"name": "Alpha"' in data and '"you_ftds": 4' in data
 
 def test_find_country_search_is_there_and_names_are_searchable():
     side = sidebar(render())

@@ -211,12 +211,14 @@ def render_page(country="Colombia", with_workbench=True):
     return _render_html({**_MOCK_REPORT, "countries": [c]})
 
 
-def test_every_existing_analytics_view_is_still_rendered_and_linked():
+def test_every_earlier_country_view_is_a_part_of_the_workbench():
     html = render_page()
-    for view in ("manage", "assets", "landings", "trend", "combos", "targeting", "creatives", "optimization"):
-        assert f'id="view-country-colombia-{view}"' in html, view
-        assert f'data-view="country-colombia-{view}"' in html, view
-
+    assert 'data-view="country-colombia-manage"' in html
+    bench = html[html.index('id="view-country-colombia-workbench"'): html.index('id="view-country-colombia-manage"')]
+    for view, tab in (("assets", "assets"), ("landings", "landings"), ("trend", "trend"), ("combos", "setups"),
+                      ("targeting", "targets"), ("creatives", "creatives"), ("optimization", "optimization")):
+        assert f'id="view-country-colombia-{view}" class="cw-part' in bench, view
+        assert f'data-cw-part="{tab}"' in bench, tab
 
 def test_the_workbench_view_is_added_with_its_data():
     html = render_page()
@@ -227,11 +229,10 @@ def test_the_workbench_view_is_added_with_its_data():
     assert [a["name"] for a in data["assets"]] == ["", "Alpha", "Beta"]
 
 
-def test_a_report_without_workbench_data_renders_the_old_views_only():
+def test_a_report_without_workbench_data_still_opens_its_ready_tables():
     html = render_page(with_workbench=False)
-    assert "view-country-colombia-workbench" not in html
-    assert 'id="view-country-colombia-manage"' in html
-
+    assert 'id="cw-data-colombia">{}</script>' in html
+    assert 'id="view-country-colombia-optimization"' in html and 'id="view-country-colombia-manage"' in html
 
 def test_workbench_styles_are_one_block_and_every_selector_is_cw_prefixed():
     page = TPL.read_text(encoding="utf-8")
