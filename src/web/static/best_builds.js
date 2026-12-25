@@ -312,9 +312,9 @@
         var notes = [], bare = [], slots = picked.map(function (x, i) {
           var link = String(links[x.a.asset] || '').trim();
           if (!link && bare.indexOf(x.a.label) === -1) bare.push(x.a.label);
-          var words = missingWords(got[i + 1].missing);
+          var slot = addCard(form, got[i + 1], link), words = missingWords(slot._bbMissing.map(function (m) { return m.key; }));
           if (words) notes.push({ text: dated(x.b.name) + ': fill in ' + words + '.' });
-          return addCard(form, got[i + 1], link);
+          return slot;
         });
         busy = false;
         if (window.cbFresh) window.cbFresh.mark(slots);
@@ -367,13 +367,21 @@
     function input(e) { if (e.target.dataset.bbLink !== undefined) links[e.target.dataset.bbLink] = e.target.value; }
   }
 
+  /* The ad runs an existing Instant Form (a website ad may still remember an old one). */
+  function usesForm(f, key) {
+    var ad = key.replace(/form_id$/, ''), k = +f[ad + 'adset'] || 0;
+    return f[(k ? 'adset_' + k + '_' : '') + 'destination'] === 'instant_form' && f[ad + 'form_source'] !== 'template';
+  }
   /* One new card at the end of the account's list, filled the way a saved draft is. Account-bound fields follow the
      rules of Copy to accounts: Page and pixel Automatic, Instant Form chosen again, the link typed for this asset. */
   function addCard(form, got, link) {
     var saved = got.form, fields = Object.assign({}, saved.fields), missing = realMissing(got.missing);
     Object.keys(fields).forEach(function (k) {
-      if (/^(?:page_id|pixel_id|adset_\d+_pixel)$/.test(k)) fields[k] = '';
-      else if (/^ad_\d+_form_id$/.test(k) && fields[k]) { fields[k] = ''; if (missing.indexOf(k) === -1) missing.push(k); }
+      if (/^(?:page_id|pixel_id|adset_\d+_pixel|copy_n|twin_n|twin_was|sent_as|sent_d|pub)$/.test(k)) fields[k] = '';
+      else if (/^ad_\d+_form_id$/.test(k) && fields[k]) {
+        fields[k] = '';
+        if (usesForm(saved.fields, k) && missing.indexOf(k) === -1) missing.push(k);
+      }
       else if (/^(?:name_override|adset_\d+_name)$/.test(k) && fields[k]) fields[k] = dated(fields[k]);
     });
     fields.tracking_link = link;
@@ -384,6 +392,7 @@
     if (window.cbFillFormSelects) window.cbFillFormSelects(slot);
     if (window.cbNumberTwins) { try { window.cbNumberTwins(form, slot); } catch (e) { console.warn('ACL-3535 twin names: ' + (e && e.message || e)); } }
     var idx = slot.dataset.idx;
+    slot._bbAds = slot.querySelectorAll('.cb-ad-row').length;
     slot._bbMissing = missing.map(function (k) {
       var f = slot.querySelector('[name="camp_' + idx + '_' + k + '"]');
       return { key: k, was: f ? f.value : '' };
@@ -396,6 +405,10 @@
   function box(slot, key) {
     var f = slot.querySelector('[name="camp_' + slot.dataset.idx + '_' + key + '"]');
     if (key === 'end_time' || key === 'start_time') return slot.querySelector('[data-lt-part="' + key.slice(0, -5) + '"]');
+    if (/^ad_\d+_adset$/.test(key)) {                 // the ad set of an ad is not a field on screen: the ad itself is marked
+      var own = f && f.closest('.cb-ad-row');
+      return own && own.querySelector('.cb-ad-row-label');
+    }
     var wrap = f && f.closest('.cb-sel-wrap');
     if (wrap) return wrap.querySelector('.cb-sel-text');
     if (/_form_id$/.test(key) && f) { var row = f.closest('.cb-ad-row'); return row && row.querySelector('.cb-form-select'); }
@@ -404,12 +417,15 @@
   /* Called again when the Builder rebuilds the card's editor (_builder_editors.html). */
   function markMissing(slot) {
     if (!slot || !slot._bbMissing) return;
+    var rows = slot.querySelectorAll('.cb-ad-row').length;
     slot._bbMissing = slot._bbMissing.filter(function (m) {
+      if (rows < slot._bbAds && /^ad_/.test(m.key)) return false;          // an ad was removed: the numbers name other ads now
       var f = slot.querySelector('[name="camp_' + slot.dataset.idx + '_' + m.key + '"]'), at = box(slot, m.key);
       var same = !m.done && (!f || f.value === m.was);
       if (at) {
         at.classList.toggle('cb-field-error', same);
         if (same) at.setAttribute('aria-invalid', 'true'); else at.removeAttribute('aria-invalid');
+        if (/_adset$/.test(m.key)) at.title = same ? 'Check that this ad is in the right ad set. Click to confirm.' : '';
       }
       return same;
     });
@@ -418,7 +434,8 @@
   function edited(e) {
     var slot = e.target && e.target.closest ? e.target.closest('.cb-slot') : null;
     if (!slot || !slot._bbMissing) return;
-    if (e.type !== 'click') slot._bbMissing.forEach(function (m) { if (box(slot, m.key) === e.target) m.done = !!e.target.value; });
+    if (e.type === 'click') slot._bbMissing.forEach(function (m) { if (/_adset$/.test(m.key) && box(slot, m.key) === e.target) m.done = true; });
+    else slot._bbMissing.forEach(function (m) { if (box(slot, m.key) === e.target) m.done = !!e.target.value; });
     setTimeout(function () { markMissing(slot); }, 0);                       // a list choice writes its value on click
   }
   ['input', 'change', 'click'].forEach(function (n) { document.addEventListener(n, edited, true); });

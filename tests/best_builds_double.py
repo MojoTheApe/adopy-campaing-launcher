@@ -76,6 +76,20 @@ def form(build_id: str) -> dict | None:
     return None
 
 
+def form_instant() -> dict:
+    """Сохранённая форма другого аккаунта: два набора, Instant Form, Lifetime, своё имя, следы публикации."""
+    fields = {"asset": "PeF", "adset_count": "2", "ad_count": "2", "budget": "500", "budget_type": "lifetime", "start_time": "", "end_time": "",
+              "page_id": "PAGE_OF_ANOTHER_ACCOUNT", "pixel_id": "PIXEL_OF_ANOTHER_ACCOUNT", "name_override": "Winter push", "adset_1_name": "Forms",
+              "sent_as": "Winter push_01.12", "copy_n": "2", "os": "All", "age": "35", "language": "Spanish", "targeting": "Broad",
+              "destination": "website", "adset_1_destination": "instant_form", "adset_1_targeting": "Broad", "adset_1_os": "All", "adset_1_age": "35"}
+    for i, (kset, cta) in enumerate((("0", "SHOP_NOW"), ("1", "SEE_DETAILS"))):
+        fields.update({f"ad_{i}_adset": kset, f"ad_{i}_creative_type": "Image", f"ad_{i}_creative_file": "calc_01.png", f"ad_{i}_cta": cta,
+                       f"ad_{i}_form_id": f"FORM_OF_ANOTHER_ACCOUNT_{i}", f"ad_{i}_form_source": "existing", f"ad_{i}_text_mode": "typed",
+                       f"ad_{i}_tbody1": "Texto", f"ad_{i}_thead1": "Titulo", f"ad_{i}_tname": "Text 1"})
+    return {"id": "b1", "missing": ["page_id", "pixel_id", "end_time", "adset_1_language", "ad_1_adset"],
+            "form": {"fields": fields, "shown": {"targeting": "Broad"}, "hint": "", "hints": ["", ""], "ads": 2}}
+
+
 def page_html(accounts=(ACCOUNT, OTHER)) -> str:
     from test_web_drill import _MOCK_REPORT, _render_html
 
@@ -93,7 +107,7 @@ class Double:
     """Routes of one page. `status`/`data` are what the list answers, `form_status` is the answer of the form call."""
 
     def __init__(self, html: str):
-        self.html, self.data, self.status, self.form_status = html, answer(), 200, 200
+        self.html, self.data, self.status, self.form_status, self.form = html, answer(), 200, 200, None
         self.asked: list[str] = []
         self.writes: list[str] = []
 
@@ -113,7 +127,9 @@ class Double:
                 return r.fulfill(status=self.status, json={"error": "Best builds could not be read. Try again in a minute."})
             return r.fulfill(json=copy.deepcopy(self.data))
         if url.path == "/api/best-builds/form":
-            got = form(query["id"][0])
+            got = self.form or form(query["id"][0])
+            if self.form_status == 503:
+                return r.fulfill(status=503, json={"error": "Statistics are still loading. Try again in a minute."})
             if self.form_status != 200 or got is None:
                 return r.fulfill(status=404, json={"error": "This build is no longer in the list. Refresh the page."})
             return r.fulfill(json=got)

@@ -27,7 +27,7 @@ def ui(browser, html):  # noqa: F811
 
     def make(**kw):
         double = bb.Double(kw.pop("html", html))
-        for k in ("status", "data", "form_status"):
+        for k in ("status", "data", "form_status", "form"):
             if k in kw:
                 setattr(double, k, kw.pop(k))
         page = bb.open_page(browser, double, **kw)
@@ -197,6 +197,54 @@ def test_a_build_that_cannot_be_read_adds_nothing_and_keeps_the_choice(ui):
     assert "no longer in the list" in p.locator(".bb-panel").inner_text()
     assert p.evaluate("document.querySelectorAll('.cb-slot').length") == 0
     assert p.is_checked('[data-bb-tick="b1"]') and p.input_value('[data-bb-link="PeF"]') == PEMEX and p.locator(".bb-use").is_enabled()
+
+
+def test_a_build_of_another_account_brings_no_ids_and_keeps_its_button_and_gaps(ui):
+    from src.fb_api.preflight_rules import ALLOWED_CTA
+
+    p = ready(ui(form=bb.form_instant()))
+    p.evaluate("(cta) => { window.ACL_FB_BACKEND = 'api'; window.CB_PREFLIGHT_RULES = {consts: {allowed_cta: cta}}; }",
+               {k: list(v) for k, v in ALLOWED_CTA.items()})
+    p.click('[data-bb-show="b1"]')
+    p.select_option('[data-bb-act="account"]', bb.ACCOUNT)
+    p.click(".bb-use")
+    p.wait_for_selector(".bb-note.bb-good")
+    [card] = dict(p.evaluate(SLOTS))[bb.ACCOUNT]
+    assert "ANOTHER_ACCOUNT" not in str(card), card
+    assert (card["page_id"], card["pixel_id"], card["ad_1_form_id"]) == ("", "", "")
+    assert card["name"] == card["name_override"] == f"Winter push_{TODAY}" and card["adset_1_name"] == f"Forms_{TODAY}"
+    assert "sent_as" not in card and card.get("copy_n", "") == ""
+    assert (card["ad_0_cta"], card["ad_1_cta"]) == ("SHOP_NOW", "SEE_DETAILS")
+    assert (card["budget_type"], card["end_time"]) == ("lifetime", "")
+    note = p.locator(".bb-panel").inner_text()
+    assert "fill in end date, language (ad set 2), ad set of the ad (ad 2), Instant Form (ad 2)." in note
+    end, label = p.locator('.cb-slot [data-lt-part="end"]'), p.locator(".cb-slot .cb-ad-row-label").nth(1)
+    assert "cb-field-error" in end.get_attribute("class") and "cb-field-error" in label.get_attribute("class")
+    assert "cb-field-error" in p.locator(".cb-slot .cb-form-select").nth(1).get_attribute("class")
+    marked = p.evaluate("Array.from(document.querySelectorAll('.cb-slot .cb-adset-sec')).map(s => Array.from(s.querySelectorAll('.cb-field-error')).filter(e => /language/.test(e.name + e.className + (e.closest('.cb-sel-wrap') || {innerHTML: ''}).innerHTML)).length)")
+    assert marked == [0, 1], "the language of ad set 2 is asked for, the known one of ad set 1 is not"
+    p.evaluate("([d]) => { const e = document.querySelector('.cb-slot [data-lt-part=\"end\"]'); e.value = d; ['input', 'change'].forEach(n => e.dispatchEvent(new Event(n, {bubbles: true}))); }", ["2031-01-15"])
+    p.evaluate("document.querySelectorAll('.cb-slot .cb-ad-row-label')[1].click()")
+    p.wait_for_function("!document.querySelector('.cb-slot [data-lt-part=\"end\"]').classList.contains('cb-field-error') && !document.querySelectorAll('.cb-slot .cb-ad-row-label')[1].classList.contains('cb-field-error')")
+    # сохранённый черновик возвращает ту же кнопку после перезагрузки
+    p.evaluate("cbKeep.save()")
+    p.reload()
+    p.wait_for_function("document.querySelectorAll('.cb-slot').length === 1")
+    assert dict(p.evaluate(SLOTS))[bb.ACCOUNT][0]["ad_1_cta"] == "SEE_DETAILS"
+
+
+def test_statistics_still_loading_keeps_the_choice_and_the_same_button_repeats(ui):
+    p = ready(ui(form_status=503))
+    _two(p)
+    p.select_option('[data-bb-act="account"]', bb.ACCOUNT)
+    p.click(".bb-use")
+    p.wait_for_selector(".bb-note.bb-bad")
+    assert "Statistics are still loading. Try again in a minute." in p.locator(".bb-panel").inner_text()
+    assert p.evaluate("document.querySelectorAll('.cb-slot').length") == 0 and p.input_value('[data-bb-link="ArF"]') == ARAMCO
+    p.double.form_status = 200
+    p.click(".bb-use")
+    p.wait_for_selector(".bb-note.bb-good")
+    assert p.evaluate("document.querySelectorAll('.cb-slot').length") == 2
 
 
 def _state(p, want):

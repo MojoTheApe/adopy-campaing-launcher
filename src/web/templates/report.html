@@ -7326,6 +7326,12 @@ window.cbKeep = (function () {
       if (f !== 'start_time' && LT_KEYS.indexOf(f) !== -1 && data.fields.budget_type !== 'lifetime') return;
       if (el.type === 'radio') el.checked = (el.value === data.fields[f]);
       else el.value = data.fields[f];
+      /* ACL-3535: the button list still belongs to the previous destination ("See details" exists only for an Instant
+         Form), so the saved button is added; cbSyncDestination below builds the right list around it. */
+      if (el.classList.contains('cb-cta') && data.fields[f]) {
+        if (el.value !== data.fields[f]) { el.add(new Option(data.fields[f], data.fields[f])); el.value = data.fields[f]; }
+        delete el.dataset.dest;
+      }
     });
     var schedOn = slot.querySelector('.cb-sched-on');
     if (schedOn) schedOn.checked = data.fields.budget_type === 'lifetime' && data.fields.schedule_on === '1';
@@ -10801,8 +10807,8 @@ window.cbTree = (function () {
 
   // ACL-3188: empty accounts are absent from the rail; use its account picker.
   function emptyPickedAccount(cid, account) {
-    var panel = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"]');
-    var row = panel && panel.querySelector('.cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
+    /* ACL-3535: у страны несколько панелей, блоки аккаунтов - в одной из них. */
+    var row = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"] .cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
     var form = row && accountForm(row);
     if (!row || !form || form.querySelector('.cb-slot') || tickLocked({ form: form })) return null;
     return { row: row, form: form, cid: cid, account: account, country: realCountryName(cid, form) };
@@ -14748,9 +14754,9 @@ function aclCountryBuilder(country) {
         builder.scrollIntoView({ block: 'start' });
       }
     }
-    document.dispatchEvent(new CustomEvent('acl:viewchange', {
-      detail: { view: viewId, asked: asked, country: panel.dataset.country || '', restore: restore === true }
-    }));
+    var detail = { view: viewId, country: panel.dataset.country || '', restore: restore === true };
+    if (asked !== viewId && /-workbench$/.test(viewId)) detail.asked = asked;      // ACL-3535: an earlier section, now a tab of Workbench
+    document.dispatchEvent(new CustomEvent('acl:viewchange', { detail: detail }));
     return true;
   }
 
@@ -14781,7 +14787,8 @@ function aclCountryBuilder(country) {
 
       expandCountry(countryId);
       if (currentViewCountry() !== countryId) {
-        showView('country-' + countryId + '-workbench', true);
+        showView(document.getElementById('view-country-' + countryId + '-workbench')
+          ? 'country-' + countryId + '-workbench' : 'country-' + countryId + '-manage', true);
       }
     });
   });
