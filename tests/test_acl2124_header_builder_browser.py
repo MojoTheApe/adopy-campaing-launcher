@@ -36,6 +36,11 @@ def test_header_controls_and_calendar_remain_clickable_across_drawer_layouts(bro
         elif r.request.url.endswith('/static/logo.svg'):
             logo = Path(__file__).resolve().parents[1] / 'src/web/static/logo.svg'
             r.fulfill(content_type='image/svg+xml', body=logo.read_text(encoding='utf-8'))
+        elif '/api/buyer-feed' in r.request.url:
+            # The header reads the person from here. An empty answer hid the Google button again whenever it
+            # came after the evaluate() below.
+            r.fulfill(json={'identity': {'email': 'workspace-operator@example.com', 'role': 'team_lead'},
+                            'google_connections': True})
         else:
             r.fulfill(json={'files': [], 'texts': [], 'rows': [], 'profiles': [], 'waiting': False})
 

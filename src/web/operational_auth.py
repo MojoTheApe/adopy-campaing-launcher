@@ -495,6 +495,11 @@ def visible_grants() -> dict[str, Grant] | None:
         for row in _rows(data) if account_key(row.get("account_name"))})
 
 
+def unavailable(grants) -> bool:
+    """True when the Hub did not answer: `{}` from picker_grants / visible_grants, unlike an empty `Names` (no accounts)."""
+    return grants is not None and not grants and not isinstance(grants, Names)
+
+
 def projection_matches(grant: Grant, entry) -> bool:
     return bool(entry is not None and (_canonical(getattr(entry, "ad_account_id", None)),
                          _profile_id(getattr(entry, "profile_id", None)), _text(getattr(entry, "folder_id", None)),

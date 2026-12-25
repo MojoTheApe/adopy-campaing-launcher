@@ -9,7 +9,7 @@ Routes:
 """
 from __future__ import annotations
 
-from src.analysis_agent.country_names import COUNTRY_CODES as _COUNTRY_CODES
+from src.analysis_agent.country_names import COUNTRY_CODES as _COUNTRY_CODES, country_key
 
 import asyncio
 import contextvars
@@ -967,6 +967,8 @@ def _build_account_map_view(
         mc["rows_aov"] = _astate.sort_rows(mc.get("rows") or [])
         mc["state_counts"] = _astate.state_counts(r["state"] for r in mc.get("rows") or [])
         mc["active"] = mc["state_counts"]["active"] > 0 and not mc.get("virtual")
+        # ACL-3526: "Remove country" frees only the accounts that stand in no other country.
+        mc["elsewhere"] = sum(len(r.get("countries") or []) > 1 for r in mc.get("rows") or [])
     countries.sort(key=lambda mc: (
         not mc["active"],
         -float(((mc.get("book") or {}).get("spend") or mc.get("spend") or 0)),
@@ -1029,6 +1031,9 @@ def _build_account_map_view(
     return {
         "countries": countries,
         "accounts_revision": accounts_revision,
+        # ACL-3526: Hub не ответил — это не «аккаунтов нет»; страница показывает разное.
+        "accounts_unavailable": _opauth.unavailable(allowed),
+        "no_accounts": not _opauth.unavailable(allowed) and not all_known and not any(mc.get("rows") for mc in countries),
         "source_info": bi_compare.provenance(frame=period if period is not None else df) if df is not None else report.get("source_info"),
         # ACL-1654: строка Totals под странами.
         "totals": _amap_totals(countries, live),
@@ -1756,6 +1761,43 @@ templates.env.globals["SHOW_COPY_FOR_GROUP"] = SHOW_COPY_FOR_GROUP
 from src.web import builder_access as _builder_access
 templates.env.globals["shared_builder_enabled"] = _builder_access.enabled
 templates.env.globals["builder_country_codes"] = _COUNTRY_CODES
+
+
+#: ACL-3526: the Hub did not answer. Never answer with an empty list instead: a client would take it for the truth.
+ACCOUNTS_UNAVAILABLE = "Accounts can't be loaded, try again."
+
+
+def _web_role(request=None) -> str:
+    """ACL-3526: whose view the page is. "" on Desktop; in Web the role the gateway set, an unknown one counts as buyer.
+
+    Display only: what a person may do is decided by the server checks, not by this value.
+    """
+    if not _web_child.is_web_child():
+        return ""
+    headers = getattr(request, "headers", None) if isinstance(request, Request) else None
+    role = str((headers or {}).get("x-acl-web-role") or "").strip().lower()
+    return role if role in {"admin", "team_lead"} else "buyer"
+
+
+def _place_countries(countries=()) -> dict[str, list[list[str]]]:
+    """ACL-3526: [value to send, name to show] for "Put in country" in Available accounts.
+
+    A country on Home goes under its stored key ("CL" shown as "Chile"), once even if it is stored in two spellings;
+    the other known countries follow under one name each.
+    """
+    home: dict[str, list[str]] = {}
+    for mc in countries or []:
+        if mc.get("key") and not mc.get("virtual"):
+            home.setdefault(country_key(mc["key"]), [mc["key"], mc.get("country") or mc["key"]])
+    names: dict[str, str] = {}
+    for name, code in _COUNTRY_CODES.items():
+        if code not in home:
+            names.setdefault(code, name.title().replace(" And ", " and "))
+    return {"home": list(home.values()), "all": [[name, name] for name in sorted(names.values())]}
+
+
+templates.env.globals["web_role"] = _web_role
+templates.env.globals["place_countries"] = _place_countries
 templates.env.globals["limited_qa_web"] = lambda: _lqa_scope.web_child.is_web_child()
 templates.env.globals["limited_qa_enabled"] = lambda: _limited_qa.availability()["enabled"]
 # ACL-3177: the Keitaro link block follows Keitaro's own config, never LP duplication's.
@@ -3392,7 +3434,8 @@ def _render_report(
     try:
         from src.web import account_snapshot
 
-        account_snapshot.schedule(_account_map_view, _df)
+        if not _account_map_view.get("accounts_unavailable"):   # ACL-3526: пустая карта без Hub — не снимок
+            account_snapshot.schedule(_account_map_view, _df)
     except Exception:  # noqa: BLE001 - отправка снимков никогда не ломает Home
         logging.getLogger(__name__).exception("Account snapshots could not start.")
 
@@ -5175,7 +5218,9 @@ def api_accounts_overview() -> JSONResponse:
     from src.web.buyer import get_selected_cm
 
     if _web_child.is_web_child():
-        allowed = _opauth.visible_grants() or {}
+        allowed = _opauth.visible_grants()
+        if _opauth.unavailable(allowed):
+            return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
         path = get_ad_account_map_path()
         local = load_ad_account_map(path) if os.path.isfile(path) else {}
         rows = []
@@ -6847,6 +6892,8 @@ async def web_operational_assignment(request: Request) -> JSONResponse:
 def api_account_notes_get() -> JSONResponse:
     """Все заметки менеджера: аккаунты и страны (ACL-1620, ACL-1633)."""
     allowed = _opauth.visible_grants()
+    if _opauth.unavailable(allowed):
+        return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
     notes = _account_notes.load()
     if allowed is not None:
         notes = {a: value for a, value in notes.items() if _opauth.account_key(a) in allowed}
@@ -6941,6 +6988,8 @@ def api_builder_state_get(buyer: str | None = None) -> JSONResponse:
     try:
         docs = _builder_drafts.load(buyer)
         allowed = _builder_access.picker()
+        if _opauth.unavailable(allowed):
+            return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
         if allowed is not None:
             docs = {name: _opauth.scoped_builder_document(name, doc, allowed) for name, doc in docs.items() if name != "jobs"}
         return JSONResponse({"ok": True, "docs": docs})
@@ -6964,6 +7013,10 @@ async def api_builder_lifecycle(request: Request) -> JSONResponse:
                 if not isinstance(ref, dict):
                     raise ValueError("Invalid campaign reference.")
                 await _builder_access.require(_opauth.builder_key_account(ref.get("key")), projection=False)
+        # Asked before the change: once it is saved, the answer has to say so (ACL-3526).
+        allowed = await asyncio.to_thread(_builder_access.picker)
+        if _opauth.unavailable(allowed):
+            return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
         doc = await asyncio.to_thread(builder_lifecycle.change, body.get("buyer"),
                                       body.get("campaigns"), body.get("state"), is_busy=publishing_busy)
     except builder_lifecycle.Conflict as exc:
@@ -6972,7 +7025,6 @@ async def api_builder_lifecycle(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except OSError:
         return JSONResponse({"ok": False, "error": "Could not save archive state. Try again."}, status_code=503)
-    allowed = _builder_access.picker()
     if allowed is not None:
         doc = _opauth.scoped_builder_document("keep", doc, allowed)
     return JSONResponse({"ok": True, "doc": doc})
@@ -6993,6 +7045,8 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
     if not isinstance(body, dict):
         return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
     allowed = _builder_access.picker()
+    if _opauth.unavailable(allowed):
+        return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
     if allowed is not None:
         name = body.get("name")
         data = body.get("data")
@@ -7013,7 +7067,10 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Could not save the draft. Try again."}, status_code=500)
     if allowed is not None:
         # Merge may retain former assignments on disk. The response is projected again under fresh authority.
-        doc = _opauth.scoped_builder_document(body.get("name"), doc, _builder_access.picker() or {})
+        current = _builder_access.picker()
+        if _opauth.unavailable(current):      # the draft is saved: answer under the scope that allowed the save
+            current = allowed
+        doc = _opauth.scoped_builder_document(body.get("name"), doc, current or {})
         accepted = doc.get("data") == body.get("data")
     return JSONResponse({"ok": True, "accepted": accepted, "doc": doc})
 
@@ -8455,7 +8512,9 @@ def account_map_available_fragment(
         )
     if _web_child.is_web_child():
         # A report refresh can overlap a reassignment. Filter the rendered rows again.
-        current = _opauth.visible_grants() or {}
+        current = _opauth.visible_grants()
+        if _opauth.unavailable(current):
+            return HTMLResponse(f'<div class="amap-empty">{ACCOUNTS_UNAVAILABLE}</div>', status_code=503)
         for section in ("available", "available_inactive", "available_hidden"):
             view[section] = [row for row in view[section]
                              if (grant := current.get(_opauth.account_key(row["account"])))
@@ -8691,9 +8750,17 @@ async def account_links_edit(request: Request) -> JSONResponse:
         if action == "link":
             if not account:
                 return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
-            added = account_links.link(account, kind, value, buyer=get_selected_cm())
             shown = []
-            if kind == "country":
+            if kind != "country":
+                added = account_links.link(account, kind, value, buyer=get_selected_cm())
+            else:
+                # ACL-3526: whoever calls, the account joins the block of this country that is already on Home.
+                allowed = await asyncio.to_thread(_opauth.visible_grants)
+                if _opauth.unavailable(allowed):
+                    return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
+                added, value = account_links.place(
+                    account, value, buyer=get_selected_cm(),
+                    mine=None if allowed is None else lambda name: _opauth.account_key(name) in allowed)
                 # ACL-3178: linking an account to a country again («+ Account», the
                 # account map) brings it back into that country's Builder too.
                 from src.web import builder_hidden
@@ -8709,10 +8776,16 @@ async def account_links_edit(request: Request) -> JSONResponse:
             return JSONResponse({"ok": True, "changed": bool(added or shown)})
 
         if action in ("unlink", "close"):
-            allowed = await asyncio.to_thread(_opauth.allowed_labels) if action == "close" else None
-            closing = [] if action == "unlink" else [
-                a for a in account_links.accounts_visible_for(kind, value, get_selected_cm())
-                if allowed is None or _opauth.account_key(a) in allowed]
+            # ACL-3526: exactly the accounts Home shows this person, also those that are not ready to work yet.
+            allowed = await asyncio.to_thread(_opauth.visible_grants) if action == "close" else None
+            if _opauth.unavailable(allowed):
+                return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
+            if action == "unlink":
+                closing = []
+            elif allowed is None:
+                closing = account_links.accounts_visible_for(kind, value, get_selected_cm())
+            else:
+                closing = [a for a in account_links.accounts_for(kind, value) if _opauth.account_key(a) in allowed]
             spending = await _in_report_pool(
                 _accounts_spending_today,
                 [account] if action == "unlink" else closing,
@@ -8744,7 +8817,7 @@ async def account_links_edit(request: Request) -> JSONResponse:
                                                          only=None if allowed is None else set(closing))
             out = {"ok": True, "changed": bool(removed), "freed": freed}
             if not removed:
-                out["reason"] = f"{value} is not on your account map, so there was nothing to close."
+                out["reason"] = f"{value} is no longer on your Home, so there was nothing to remove. Reload the page."
             return JSONResponse(out)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
