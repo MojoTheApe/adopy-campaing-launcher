@@ -184,11 +184,15 @@ way out is forward.
     - Stop: a token cannot be issued for NEW's repository.
 11. **Merge the switch PR.**
     - Who: Agent. The tracker server owner updates the board.
-    - Do: merge ACL-3192 by the route that passed the rehearsal. Update the ACL
-      row and webhook on the tracker board.
+    - Do: merge ACL-3192 by the route that passed the rehearsal. Run the batch
+      tools (`scripts/acl_batch.py`) from a checkout of the ACL-3192 branch. The
+      copy in `main` still knows only the OLD name; it refuses every pull request
+      with "Source PR changed", although nothing changed. A reverse switch needs
+      the same care. Update the ACL row and webhook on the tracker board.
     - Expected: CI under NEW is green, including `tracker-link` and `descriptor`.
       The tracker reads its state.
-    - Stop: CI stays red, or the tracker cannot read its state.
+    - Stop: CI stays red, the tracker cannot read its state, or maintenance
+      refuses the merge and the rehearsal gave no approved way to do it.
 12. **Change the addresses.**
     - Who: each developer. The Owner changes agent rules and automations.
     - Do: `git remote set-url origin https://github.com/NEW/adopy-campaing-launcher.git`.
@@ -208,7 +212,9 @@ way out is forward.
     - Who: Agent publishes. Owner tests.
     - Do: release a build made with the new `ACL_RELEASES_REPO` and
       `ACL_UPDATE_TOKEN`. On a PC with an **older** installed version, check for
-      updates and install it. Then check for updates again.
+      updates and install it. Then check for updates again. Replace every shared
+      copy of `Install ACL.command` and `Install ACL.bat` with the new files and
+      ask people to delete old downloads.
     - Expected: the old version finds and installs the bridge release. The new
       version checks without an error.
     - Stop: the older version cannot update. Publish nothing else until fixed.
@@ -261,6 +267,9 @@ Run these after step 14.
 - The badge names the current release, not "release unknown".
 - A new update arrives. The old address redirects, so nothing must be changed by
   hand.
+- On a Mac, no old downloaded `Install ACL.command` is used. It accepts only
+  releases made before the move: a new install gets an old version, and an updated
+  one stops with "This installation has diverged from production".
 
 ### Developer PC
 - `git remote -v` names NEW for the Source. This includes every extra push
@@ -355,4 +364,6 @@ does not state these points:
 - a transfer back works, without a waiting period (the rehearsal cannot prove it
   for a retired name);
 - the tracker works under the new name, and the switch PR can be merged while
-  maintenance is reserved.
+  maintenance is reserved. This is proved only if the throw-away repository is
+  connected to the tracker with the engine version that ACL pins. Write the exact
+  commands that worked into step 11.
