@@ -131,6 +131,37 @@ def test_publish_is_off_names_actions_and_leads_to_the_field(ui):
     assert p.locator(".cbd-host .cb-creative-sel-wrap .cb-sel-dropdown").first.is_visible(), "список файлов сразу открыт"
 
 
+def _bad_tabs(p):
+    return p.evaluate("[...document.querySelectorAll('.cbd-seg .cbd-lv-bad')].map(b => b.dataset.level)")
+
+
+def test_tabs_mark_every_level_that_switches_publish_off(ui):
+    p, _ = ui
+    add(p, valid=False)
+    _checked(p)
+    _open_card(p)
+    assert _bad_tabs(p) == ["campaign", "ad"], "файла, бюджета и ссылки нет - отмечены оба раздела"
+    p.evaluate("""() => { const slot = document.querySelector('.cb-slot');
+      [[slot.querySelector('[name$="_budget"]'), '50'],
+       [slot.closest('form').querySelector('input[name="tracking_link"]'), 'https://track.example.com/c?x={{ad.id}}']].forEach(([el, v]) => {
+        el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})); }); }""")
+    p.wait_for_function("document.querySelectorAll('.cbd-seg .cbd-lv-bad').length === 1")
+    assert _bad_tabs(p) == ["ad"]
+
+
+def test_tabs_are_silent_for_a_campaign_the_footer_does_not_talk_about(ui):
+    p, _ = ui
+    _ready(p, count=2)
+    p.evaluate("""() => { const b = document.querySelectorAll('.cb-slot')[1].querySelector('[name$="_budget"]');
+      b.value = ''; b.dispatchEvent(new Event('input', {bubbles: true})); }""")
+    p.wait_for_selector(".cbd-gate-reason")
+    _open_card(p, 1)
+    assert _bad_tabs(p) == ["campaign"]
+    p.locator(".cbd-camp .cbd-tick-box, .cbd-camp input[type=checkbox]").first.check()   # уйдёт только первая
+    p.wait_for_selector(".cbd-gate-reason", state="detached")
+    assert _bad_tabs(p) == []
+
+
 def test_publish_is_off_says_which_campaign(ui):
     p, _ = ui
     _ready(p, count=2)

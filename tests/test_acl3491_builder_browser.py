@@ -65,6 +65,12 @@ def test_first_connection_and_reuse(browser, monkeypatch, country, empty):
         dialog.get_by_text("Confirm and use").click()
     assert calls[-1] == {"country":"Chile", "query":"968", "ref":"a"*64, "action":"confirm"}
     tab.open_drawer()
+    hint = page.locator("#cbd-connect-hint")
+    assert hint.is_visible(), "кампаний ещё нет - подсказка нужна"
+    page.evaluate("cbDrawer.setCount(1)")
+    assert hint.is_hidden()
+    page.evaluate("cbDrawer.setCount(0)")
+    assert hint.is_visible()
     def assert_selected():
         foot = tab.foot()
         assert foot["country"] == web._anchor_slug(country), foot

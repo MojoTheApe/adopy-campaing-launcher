@@ -3649,6 +3649,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
        имя кампании стоят строкой выше, в самом дереве. */
     .cbd-host .cb-acc-header, .cbd-host .cb-slot-header, .cbd-host .cb-slot-name { display: none; }
     .cbd-host .cb-slot { border: none; padding: var(--space-sm); margin: 0; }
+    .cbd-host .warm-auto-line { padding: 0 var(--space-sm); }
+    .cbd-host .cb-page-choice select { text-overflow: ellipsis; padding-right: 1.5rem; }
     .cbd-host .cb-slot-grid { grid-template-columns: 1fr; column-gap: 0; }
     .cbd-host .cb-preview-col, .cbd-host .cb-preview-btn,
     .cbd-host .cb-preview-panel, .cbd-host .cbp-diag-slot { display: none !important; }
@@ -6534,7 +6536,7 @@ window.aclCountryGoals = (function () {
     {% if shared_builder_enabled is defined and shared_builder_enabled() %}
     <div style="padding:6px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <button type="button" class="cbd-add" data-builder-connect>+ Account</button>
-      <span class="hint">Choose a country and account</span>
+      <span class="hint" id="cbd-connect-hint">Choose a country and account</span>
     </div>
     {% endif %}
     {#- ACL-1769: две колонки. Слева дерево «страна → аккаунт → кампании»
@@ -6991,6 +6993,8 @@ window.cbDrawer = (function () {
     count = Math.max(0, n | 0);
     countEl.textContent = String(count);
     countEl.hidden = count === 0;
+    var hint = document.getElementById('cbd-connect-hint');
+    if (hint) hint.hidden = count > 0;
     subEl.textContent = count === 0 ? '' : count + (count === 1 ? ' campaign' : ' campaigns');
     return count;
   }
@@ -11727,6 +11731,9 @@ window.cbTree = (function () {
 
   /* Есть ли в разделе подсвеченная ошибка — тогда на вкладке уровня «!». */
   function levelHasError(slot, lv) {
+    /* То же, что держит Publish в подвале, и только у кампаний, о которых он говорит. */
+    var gate = ((window.CB_PF_GATE || {}).bad || []).filter(function (b) { return b.slot === slot; })[0];
+    if (gate && gate.fixes.some(function (x) { return x.level === lv; })) return true;
     var bad = slot.querySelectorAll('.cb-field-error');
     for (var i = 0; i < bad.length; i += 1) {
       if (bad[i].closest('.cb-lvl-' + lv)) return true;
@@ -12231,7 +12238,7 @@ window.cbTree = (function () {
     return ls.filter(function (x) { return x.status === 'error'; }).map(function (x) {
       var text = FIX[x.rule] || window.cbPreflight.lineText(x);
       if (FIX[x.rule] && ads > 1 && x.ads && x.ads.length && x.ads.length < ads) text += ' (Ad ' + x.ads.join(', ') + ')';
-      return { rule: x.rule, text: text };
+      return { rule: x.rule, text: text, level: (x.field || {}).level };
     });
   }
 
@@ -12263,6 +12270,8 @@ window.cbTree = (function () {
     t = t || ticks();
     var g = gateState(pass, t);
     window.CB_PF_GATE = g;
+    var shown = openId && !edHead.hidden ? findCampaign(openId) : null;
+    if (shown) paintHead(shown);
     var btn = foot.querySelector('.cbd-publish-all');
     var note = foot.querySelector('.cbd-gate-reason');
     if (btn) {
@@ -12431,16 +12440,19 @@ window.cbTree = (function () {
     edHead.hidden = false;
     if (host.parentNode !== editor) editor.appendChild(host);
     syncHost(found);
-    var html = headHtml(found);
-    if (html !== lastHead) {
-      var fresh = document.createElement('div');
-      fresh.innerHTML = html;
-      if (fresh.childNodes && edHead.childNodes) syncNodes(edHead, fresh); else edHead.innerHTML = html;
-      lastHead = html;
-    }
+    paintHead(found);
     paintAudit(found);
     refreshAudit(changedForm);
     paintUseMark(found);
+  }
+
+  function paintHead(found) {
+    var html = headHtml(found);
+    if (html === lastHead) return;
+    var fresh = document.createElement('div');
+    fresh.innerHTML = html;
+    if (fresh.childNodes && edHead.childNodes) syncNodes(edHead, fresh); else edHead.innerHTML = html;
+    lastHead = html;
   }
 
   /* ── Поле-цель для «Use» (Country Workbench) ────────────────────────────
