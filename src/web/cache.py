@@ -157,6 +157,21 @@ def has_entry(my_cm: Optional[str] = None) -> bool:
         return _compatible_entry(entry, _cm_key(my_cm), web_bi_mapping.cache_key()) is not None
 
 
+def loaded_statistics() -> Optional[pd.DataFrame]:
+    """ACL-3534: статистика, которая уже в памяти (пусть и прежней ревизии), для любого менеджера; иначе None.
+
+    Ничего не собирает и не ждёт: страница, которой хватает строк, не запускает сборку отчёта.
+    """
+    from src.analysis_agent import web_bi_mapping
+    with web_bi_mapping.pinned():
+        entry = _CACHE["entry"]
+        mapping = web_bi_mapping.cache_key()
+        if entry is None or entry[2] is None or (
+                mapping is not None and (entry[0] is None or len(entry[0]) != 3 or entry[0][-1] != mapping)):
+            return None
+        return entry[2]
+
+
 def get_cached_report(
     *, force_rebuild: bool = False, my_cm: Optional[str] = None,
     progress: Callable[[str], None] | None = None,

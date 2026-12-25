@@ -25063,6 +25063,21 @@ function cbSnapshotFormData(form) {
   return fd;
 }
 
+/* ACL-3532: части карточки без `name` (видимый текст поиска, подсказки, своё имя) едут вместе с кампанией: из них
+   и полей формы запись о публикации собирает карточку целиком. Сервер, который их не знает, поле не читает. */
+function cbAttachCards(out, form) {
+  try {
+    if (!window.cbKeep || !window.cbKeep.readSlot || typeof form.querySelectorAll !== 'function') return;
+    var at = {};
+    out._cbCampaigns.forEach(function (ref, i) { if (ref) at[ref.id] = 'camp_' + i + '_builder_card'; });
+    form.querySelectorAll('.cb-slot').forEach(function (slot) {
+      var key = at[window.cbKeep.slotId(slot)];
+      if (!key || out.has(key)) return;
+      var card = window.cbKeep.readSlot(slot);
+      out.set(key, JSON.stringify({ shown: card.shown, hints: card.hints, name_override: card.fields.name_override }));
+    });
+  } catch (e) { console.warn('ACL-3532 builder card: ' + (e && e.message || e)); }
+}
 function cbFormDataSkipping(form, skip, snapshot) {
   try { if (!snapshot && window.cbNumberTwins) window.cbNumberTwins(form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }   // ACL-3131: см. cbCollectFormData
   var total = parseInt(snapshot ? snapshot.get('camp_count') : ((form.querySelector('[name="camp_count"]') || {}).value || '0'), 10) || 0;
@@ -25088,6 +25103,7 @@ function cbFormDataSkipping(form, skip, snapshot) {
     out._cbCampaigns[index] = ref;
     if (ref) out.set('camp_' + index + '_builder_id', ref.id);
   });
+  if (typeof cbAttachCards === 'function') cbAttachCards(out, form);
   if (!out.has('builder_buyer')) out.set('builder_buyer', (window.ACL_BUILDER_BUYER || {}).name || '');
   return { body: out, kept: kept };
 }

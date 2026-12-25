@@ -13,7 +13,7 @@ test("migration creates all tables", async () => {
   assert.equal(results.filter((r) => r.name === "operational_assignment_receipts").length, 1);
   results.splice(results.findIndex((r) => r.name === "operational_assignment_receipts"), 1);
   const names = results.map((r) => r.name).filter((n) => !n.startsWith("sqlite_"));
-  assert.deepEqual(names, ["access_revision", "account_assignments", "account_snapshots", "alert_log", "assignment_binding_log", "assignment_log", "bi_accounts", "bi_cm", "bi_ftd", "bi_loads", "bot_state", "events", "failure_hints", "inventory_imports", "inventory_revision", "jobs", "lead_watch", "legacy_segments", "machines", "mutes", "operational_state_events", "profile_commands", "profile_devices", "profile_ownership", "profile_ownership_audit", "runs", "task_requests", "team_audit", "team_memberships", "teams", "tokens", "user_hidden", "user_links", "users"]);
+  assert.deepEqual(names, ["access_revision", "account_assignments", "account_snapshots", "alert_log", "assignment_binding_log", "assignment_log", "bi_accounts", "bi_cm", "bi_ftd", "bi_loads", "bot_state", "build_records", "events", "failure_hints", "inventory_imports", "inventory_revision", "jobs", "lead_watch", "legacy_segments", "machines", "mutes", "operational_state_events", "profile_commands", "profile_devices", "profile_ownership", "profile_ownership_audit", "runs", "task_requests", "team_audit", "team_memberships", "teams", "tokens", "user_hidden", "user_links", "users"]);
 });
 
 // ACL-3249: журнал назначений — колонки, допустимые действия и индексы для фильтров чтения.
