@@ -1452,57 +1452,41 @@ def _load_sheet_targets() -> list[dict]:
             for t in tr.all_targets()]
 
 
-def _load_kb_targets() -> list[dict]:
-    """Load targeting codes + FB interests from config/knowledge_base.json.
-
-    Returns a list of dicts: [{code, label, fb_interest}, ...] sorted by code.
-    """
-    from pathlib import Path as _Path
-    kb_path = _Path(__file__).resolve().parents[2] / "config" / "knowledge_base.json"
-    if not kb_path.is_file():
-        return []
-    try:
-        with open(kb_path, encoding="utf-8") as f:
-            kb = json.load(f)
-    except Exception:
-        return []
-    targets = kb.get("targets") or {}
-    result = []
-    for code, entry in targets.items():
-        fb_interest = (entry.get("fb_interest") or "").strip()
-        label = (entry.get("label") or code).strip()
-        if fb_interest:
-            result.append({"code": code, "label": label, "fb_interest": fb_interest})
-    result.sort(key=lambda x: x["code"].lower())
-    return result
+def _targets_ready() -> bool:
+    """False: the shared library has never been read here, so an absent target proves nothing yet."""
+    from src.analysis_agent import team_library as tl
+    return not tl.configured() or bool(tl.status("targets").get("synced_at"))
 
 
 def _load_ref_options() -> dict:
+    ready = _targets_ready()        # asked before the list: a sync that ends in between only costs one extra read
+    return {**_read_ref_options(), "targetings_ready": ready}
+
+
+def _read_ref_options() -> dict:
     """Load Upload FB.xlsx and return structured options for campaign builder dropdowns.
 
     Result is cached by file mtime to avoid slow xlsx re-reads on every request.
-    Targeting codes are loaded from knowledge_base.json (synced from Google Sheet).
+    Targetings come only from the Target library: the build resolves a target through
+    `targeting_registry.resolve_interests`, so anything else would be dropped there.
     """
     global _ref_opts_cache, _ref_opts_mtime
     excel_path = get_upload_fb_excel_path()
-    from src.analysis_agent import targeting_registry as tr
     library = _load_sheet_targets()
-    has_registry = tr._store().exists()
-    fallback_targets = library if has_registry or library else _load_kb_targets()
     empty: dict = {"ad_copies": [], "image_files": [], "video_files": [], "targetings": []}
     if not os.path.isfile(excel_path):
-        result = {**empty, "targetings": fallback_targets}
+        result = {**empty, "targetings": library}
         return result
     try:
         mtime = os.path.getmtime(excel_path)
     except OSError:
-        return {**empty, "targetings": fallback_targets}
+        return {**empty, "targetings": library}
     if _ref_opts_cache is not None and mtime == _ref_opts_mtime:
-        return {**_ref_opts_cache, "targetings": fallback_targets}
+        return {**_ref_opts_cache, "targetings": library}
     try:
         ref = load_reference_data(excel_path)
     except Exception:
-        return {**empty, "targetings": fallback_targets}
+        return {**empty, "targetings": library}
     ad_copies = sorted(ref.get("ad_copy") or {})
     # Списки файлов из книги здесь больше не собираются: билдер ищет креативы
     # в `/api/creatives`, который рекурсивно обходит папку, и экселевские
@@ -1510,15 +1494,11 @@ def _load_ref_options() -> dict:
     # списками — их формат входит в ответ, и убирать его отдельным решением.
     image_files: list = []
     video_files: list = []
-    targetings = fallback_targets
-    if not targetings and not has_registry:
-        targetings = [{"code": t, "label": t, "fb_interest": t}
-                      for t in sorted(ref.get("interests") or {})]
     result = {
         "ad_copies": ad_copies,
         "image_files": image_files,
         "video_files": video_files,
-        "targetings": targetings,
+        "targetings": library,
     }
     _ref_opts_cache = result
     _ref_opts_mtime = mtime

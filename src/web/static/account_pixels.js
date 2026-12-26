@@ -38,7 +38,7 @@
     select.replaceChildren(new Option(only ? 'Automatic: ' + label(only)
       : pixels.length > 1 ? 'Choose a pixel (' + pixels.length + ' on this account)'
       : state && state.state === 'empty' ? 'No pixel found on this account'
-      : 'Automatic', ''));
+      : 'Automatic: works only with exactly one pixel', ''));
     pixels.forEach(function (p) { select.add(new Option(label(p), p.id)); });
     var chosen = pixels.find(function (p) { return p.id === hidden.value; });
     if (hidden.value && !chosen) select.add(new Option('Unavailable pixel (' + hidden.value + ')', hidden.value));
@@ -47,7 +47,9 @@
     if (!key) note.textContent = 'Connect an account to load its pixels.';
     else if (!state) note.textContent = '';
     else if (state.state === 'loading') note.textContent = state.progress || 'Loading pixels…';
-    else if (state.state !== 'ready') note.textContent = state.message || 'No pixels are available.';
+    else if (state.state === 'empty') note.textContent = 'This ad account has no pixel. A website campaign cannot be built without one.';
+    else if (state.state !== 'ready') note.textContent = state.message
+      || (state.state === 'failed' ? 'Could not load pixels.' : 'Pixels are not loaded yet.');
     else if (hidden.value && !chosen) note.textContent = 'This pixel is not on this ad account. Choose another pixel.';
     else if (chosen) note.textContent = 'Selected: ' + label(chosen);
     else if (only) note.textContent = 'Automatic: ' + label(only);

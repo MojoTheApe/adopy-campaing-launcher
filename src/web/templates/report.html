@@ -8781,7 +8781,7 @@ window.cbPreflight = (function () {
   function auditSets(inp) {
     if (Array.isArray(inp.ad_sets) && inp.ad_sets.length) return inp.ad_sets;
     return [{ name: inp.name, destination: inp.destination, age_min: inp.age_min, age_max: inp.age_max,
-              os: inp.os, device: inp.device, os_min: inp.os_min, start_time: inp.start_time, ads: inp.ads }];
+              os: inp.os, device: inp.device, os_min: inp.os_min, start_time: inp.start_time, targeting_missing: inp.targeting_missing, ads: inp.ads }];
   }
   function destOf(st) { return s(st.destination) === 'instant_form' ? 'instant_form' : 'website'; }
   /* ACL-3047: зеркало preflight_rules._vertical_used - при Advantage+ или ручных площадках одной группы лишний
@@ -9044,6 +9044,13 @@ window.cbPreflight = (function () {
         var b = inp.budget, n = Number(b);
         var bOk = b !== null && b !== undefined && b !== '' && isFinite(n) && n > 0;
         out.push(v(id, bOk ? 'ok' : 'error', bOk || !lifetime ? '' : 'lifetime'));
+      } else if (id === 'targeting_in_library') {
+        var lost = [];
+        auditSets(inp).forEach(function (st, i) { if (s(st.targeting_missing)) lost.push({ i: i + 1, t: s(st.targeting_missing) }); });
+        if (!lost.length) out.push(v(id, 'ok'));
+        else if (auditSets(inp).length === 1) out.push(v(id, 'warning', lost[0].t));
+        else out.push(v(id, 'warning', lost.map(function (x) { return 'Ad set ' + x.i + ': ' + x.t; }).join('; '), [],
+          lost.map(function (x) { return x.i; })));
       } else if (id === 'age_range') {
         out.push(perSet(id, inp, function (st) {
           var lo = parseInt(st.age_min, 10), hi = parseInt(st.age_max, 10);
@@ -11914,6 +11921,7 @@ window.cbTree = (function () {
       return {
         name: L.adsetName(campName, k, nameEl ? nameEl.value : ''),
         destination: L.destination(destEl ? destEl.value : 'website'),
+        targeting_missing: window.cbTargetingMissing ? window.cbTargetingMissing(val(sec, '.cb-targeting-hidden')) : '',
         age_min: age, age_max: age, ads: ads,
         /* ACL-1767: устройства, версия ОС и старт набора. */
         os: val(sec, 'input[name$="_os"]').trim() || 'All', device: val(sec, '[name$="_device"]').trim(),
@@ -12069,7 +12077,14 @@ window.cbTree = (function () {
       : '<span class="cbd-pf-badge cbd-pf-ok">no errors</span>';
     /* ACL-2266: «Checked at 14:32» — только для текущей ревизии карточки без ошибок; не «ready to publish». */
     var seen = form && form._pfAudit && form._pfAudit.byName[slotName(c.slot)];
-    if (seen && seen.rev === pfRev(c.slot) && !seen.error && !seen.errorKind && !n.error) {
+    var current = !!(seen && seen.rev === pfRev(c.slot) && !seen.error && !seen.errorKind);
+    /* Пока Meta не проверила эту ревизию, «no errors» - только про поля карточки. */
+    if (!current && !n.error && !n.warning) {
+      badge = '<span class="cbd-pf-badge cbd-pf-ok" title="' + (pfApi()
+        ? 'Pixel, languages and targeting are checked by Check with Meta.'
+        : 'Pixel, languages and targeting are not checked here.') + '">no errors on this card</span>';
+    }
+    if (current && !n.error) {
       badge += ' <span class="cbd-pf-badge cbd-pf-ready" title="Checked with Meta at ' + aclEscHtml(window.cbPfTime(seen.at))
         + ' (saved result) and unchanged since. Publish checks the account status and Pages again before it creates anything.">Checked at '
         + aclEscHtml(window.cbPfTime(seen.at)) + '</span>';
@@ -20708,6 +20723,7 @@ function driveCatalog(data, tag) {
 
   window.cbUpdateName = function(slot) {
     if (!slot) return;
+    if (window.cbPaintTargeting && slot.querySelectorAll) window.cbPaintTargeting(slot);
     var idx    = slot.dataset.idx;
     // Derive creative type from first ad row
     var firstAdType = slot.querySelector('[name^="camp_' + idx + '_ad_0_creative_type"]:checked');
@@ -20949,6 +20965,49 @@ function driveCatalog(data, tag) {
   }
 
   // ── Targeting code picker ─────────────────────────────────────────────
+  /* Сборка берёт таргет только из Target library (имя без учёта регистра и лишних пробелов, как
+     targeting_registry.normalise_one). Возвращает сохранённое имя, которого там нет, иначе ''. */
+  window.cbTargetingMissing = function (value) {
+    var name = String(value == null ? '' : value).trim();
+    if (!name || !REF || !Array.isArray(REF.targetings) || REF.targetings_ready === false) return '';
+    function norm(v) { return String(v || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase(); }
+    var want = norm(name);
+    return REF.targetings.some(function (t) { return norm(t.code) === want; }) ? '' : name;
+  };
+  /* Библиотека прочитана заново (открыт или изменён раздел, первая загрузка): билдер берёт её без перезагрузки. */
+  window.cbSetTargets = function (profiles) {
+    if (!REF || !Array.isArray(profiles)) return;
+    REF.targetings = profiles.map(function (p) {
+      return { code: p.name, label: p.name, fb_interest: p.interests + (p.narrow ? ' [AND] ' + p.narrow : '') };
+    });
+    REF.targetings_ready = true;
+    document.querySelectorAll('.cb-slot').forEach(window.cbPaintTargeting);
+    if (window.cbTree && window.cbTree.refreshAudit) window.cbTree.refreshAudit();
+  };
+  if (REF && REF.targetings_ready === false && typeof fetch === 'function') {
+    fetch('/api/targeting-profiles').then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok && d.library && d.library.ok) window.cbSetTargets(d.profiles);
+    }).catch(function () { /* остаётся неизвестно: пометки «нет в библиотеке» нет */ });
+  }
+  /* Пометка под полем. Имя в черновике не трогаем; старую строку интересов только прячем. */
+  window.cbPaintTargeting = function (slot) {
+    Array.prototype.forEach.call(slot.querySelectorAll('.cb-targeting-wrap'), function (wrap) {
+      var hidden = wrap.querySelector('.cb-targeting-hidden');
+      var missing = window.cbTargetingMissing(hidden && hidden.value);
+      var note = wrap.querySelector('.cb-targeting-missing');
+      var hint = wrap.querySelector('.cb-targeting-hint');
+      if (hint) hint.hidden = !!missing;
+      if (!missing) { if (note) note.remove(); return; }
+      if (!note) {
+        note = document.createElement('div');
+        note.className = 'cb-targeting-missing';
+        note.style.cssText = 'font-size:var(--adopy-text-xs);color:var(--danger);margin-top:0.15rem';
+        wrap.appendChild(note);
+      }
+      note.textContent = 'Not in the Target library: the build runs without detailed targeting.';
+    });
+  };
+
   /* Выбор строки таргетинга: из списка и из «Use <code>» (ACL-2393). */
   window.cbTargetingPick = function(wrap, code, interest) {
     var input    = wrap.querySelector('.cb-targeting-search');
@@ -29208,7 +29267,10 @@ window.aclTeamLibrary = (function () {
 // ── Таргеты: общая библиотека ────────────────────────────────────────────
 // Targeting library UI. Keep selected records as data, never in CSS selectors.
 (function () {
-  var profiles = [], editing = '', pending = false;
+  var profiles = [], editing = '', pending = false, connected = false;
+  function isWeb() { return !!(typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed); }
+  /* Куда пропадёт запись: при подключённой библиотеке - у всей команды, без неё - только здесь. */
+  function removeWhere() { return connected ? 'for the whole team' : 'from ' + (isWeb() ? 'this workspace' : 'this computer'); }
   function el(id) { return document.getElementById(id); }
   function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function tlDecorate(statusEl, lib) { if (typeof window !== 'undefined' && window.aclTeamLibrary) window.aclTeamLibrary.decorate(statusEl, lib); }
@@ -29231,6 +29293,8 @@ window.aclTeamLibrary = (function () {
   function who(by, at) { return esc(by || '—') + (at ? '<br><span style="color:var(--muted)">' + esc(at) + '</span>' : ''); }
   function render(data) {
     profiles = data.profiles || [];
+    if (typeof window !== 'undefined' && window.cbSetTargets && (!data.library || !data.library.connected || data.library.ok))
+      window.cbSetTargets(profiles);
     var state = libraryState(data.library);
     el('tg-status').textContent = state[0];
     el('tg-status').style.color = state[1] ? 'var(--danger)' : 'var(--muted)';
@@ -29266,6 +29330,7 @@ window.aclTeamLibrary = (function () {
       var r = await fetch('/api/targeting-profiles');
       var d = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error || 'Could not load');
+      connected = !!(d.library && d.library.connected);
       render(d);
     } catch (e) { say(String(e), true); }
     finally { busy(false); }
@@ -29287,8 +29352,8 @@ window.aclTeamLibrary = (function () {
       saved = true;
       if (body.action === 'delete') say('Removed: ' + body.name + '. It is in Recently deleted if you need it back.');
       else if (body.action === 'restore') say('Restored: ' + body.name + '.');
-      else if (body.action === 'update') say(d.scope === 'local' ? 'Saved on this computer only.' : 'Saved. Everyone gets the change.');
-      else say(d.scope === 'local' ? 'Added on this computer only.' : 'Added. Everyone gets it.');
+      else if (body.action === 'update') say(d.scope === 'local' ? 'Saved ' + (isWeb() ? 'in this workspace' : 'on this computer') + ' only.' : 'Saved. Everyone gets the change.');
+      else say(d.scope === 'local' ? 'Added ' + (isWeb() ? 'in this workspace' : 'on this computer') + ' only.' : 'Added. Everyone gets it.');
       if (body.action === 'add' || body.action === 'update') clearForm();
     } catch (e) { say(e.message || String(e), true); }
     finally { busy(false); }
@@ -29312,7 +29377,7 @@ window.aclTeamLibrary = (function () {
     name = t.getAttribute('data-tg-del');
     if (name) {
       aclConfirm('It stays in Recently deleted and can be restored.',
-        { title: 'Remove «' + name + '» for the whole team?', okLabel: 'Remove', danger: true })
+        { title: 'Remove «' + name + '» ' + removeWhere() + '?', okLabel: 'Remove', danger: true })
         .then(function (yes) { if (yes && !pending) send({action:'delete', name:name}); });
       return;
     }
@@ -29333,7 +29398,10 @@ window.aclTeamLibrary = (function () {
 // Тот же порядок, что у таргетов: список — данные, а не разметка; имя текста
 // живёт в data-атрибуте, а не в селекторе.
 (function () {
-  var texts = [], editing = '', pending = false, loaded = false;
+  var texts = [], editing = '', pending = false, loaded = false, connected = false;
+  function isWeb() { return !!(typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed); }
+  /* Куда пропадёт запись: при подключённой библиотеке - у всей команды, без неё - только здесь. */
+  function removeWhere() { return connected ? 'for the whole team' : 'from ' + (isWeb() ? 'this workspace' : 'this computer'); }
   var FIELDS = ['name', 'headline', 'body', 'description', 'asset', 'language'];
   function el(id) { return document.getElementById(id); }
   function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
@@ -29441,6 +29509,7 @@ window.aclTeamLibrary = (function () {
       var d = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error || 'Could not load');
       texts = d.texts || [];
+      connected = !!(d.library && d.library.connected);
       loaded = true;
       document.dispatchEvent(new CustomEvent('acl:adtextschange', {detail:{texts:texts}}));
       fillLanguages();
@@ -29480,8 +29549,8 @@ window.aclTeamLibrary = (function () {
       document.dispatchEvent(new CustomEvent('acl:adtextschange'));
       if (body.action === 'delete') say('Removed: ' + body.name + '. It is in Recently deleted if you need it back.');
       else if (body.action === 'restore') say('Restored: ' + body.name + '.');
-      else if (body.action === 'update') say(d.scope === 'local' ? 'Saved on this computer only.' : 'Saved. Everyone gets the change.');
-      else say(d.scope === 'local' ? 'Added on this computer only.' : 'Added. Everyone gets it.');
+      else if (body.action === 'update') say(d.scope === 'local' ? 'Saved ' + (isWeb() ? 'in this workspace' : 'on this computer') + ' only.' : 'Saved. Everyone gets the change.');
+      else say(d.scope === 'local' ? 'Added ' + (isWeb() ? 'in this workspace' : 'on this computer') + ' only.' : 'Added. Everyone gets it.');
       if (body.action === 'add' || body.action === 'update') clearForm();
     } catch (e) { say(e.message || String(e), true); }
     finally { busy(false); }
@@ -29519,7 +29588,7 @@ window.aclTeamLibrary = (function () {
     name = t.getAttribute('data-at-del');
     if (name) {
       aclConfirm('It stays in Recently deleted and can be restored.',
-        { title: 'Remove «' + name + '» for the whole team?', okLabel: 'Remove', danger: true })
+        { title: 'Remove «' + name + '» ' + removeWhere() + '?', okLabel: 'Remove', danger: true })
         .then(function (yes) { if (yes && !pending) send({action:'delete', name:name}); });
       return;
     }
@@ -29545,6 +29614,7 @@ window.aclTeamLibrary = (function () {
 // (зеркало form_templates.validate); окончательно проверяет сервер.
 (function () {
   var rows = [], deleted = [], editing = null, questions = [], pending = false, scope = 'team';
+  function isWeb() { return !!(typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed); }
   var contactKeys = ['first_name', 'last_name', 'email', 'phone'];
   var cover = null, coverPages = [];
   function el(id) { return document.getElementById(id); }
@@ -29897,7 +29967,7 @@ window.aclTeamLibrary = (function () {
     try {
       await post('/api/form-templates', tpl);
       ok = true;
-      say(scope === 'local' ? 'Saved on this computer only.' : 'Saved. Everyone gets the change; forms already on Pages stay as they are.');
+      say(scope === 'local' ? 'Saved ' + (isWeb() ? 'in this workspace' : 'on this computer') + ' only.' : 'Saved. Everyone gets the change; forms already on Pages stay as they are.');
       closeEditor();
     } catch (e) { editorSay(e.message || String(e), true); }
     finally { busy(false); }
@@ -29953,7 +30023,7 @@ window.aclTeamLibrary = (function () {
       var row = rowById(id);
       if (!row) return;
       var confirmedScope = scope;
-      var where = scope === 'local' ? 'from this computer' : 'for the whole team';
+      var where = scope === 'local' ? 'from ' + (isWeb() ? 'this workspace' : 'this computer') : 'for the whole team';
       aclConfirm('It stays in Recently deleted and can be restored. Forms already created on Pages are not touched.',
         { title: 'Delete «' + row.name + '» ' + where + '?', okLabel: 'Delete', danger: true })
         .then(function (yes) {

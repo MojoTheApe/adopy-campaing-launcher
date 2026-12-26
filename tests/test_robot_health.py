@@ -420,7 +420,7 @@ def test_empty_machine_gets_a_message(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "_robot_health_current_build", lambda: None)
     monkeypatch.setattr(web, "_robot_health_logs_dir", lambda: tmp_path / "no-launcher-logs")
     html = web.robot_health_page(n=10).body.decode("utf-8")
-    assert "No robot runs on this machine yet" in html
+    assert "This page covers only browser robot runs on this machine" in html
 
 
 def test_dashboard_header_links_to_the_page():
