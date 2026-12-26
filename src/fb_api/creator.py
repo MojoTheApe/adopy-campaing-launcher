@@ -1781,7 +1781,7 @@ class TargetingResolver:
             queries = [(key, 10, 1)]
         for q, limit, pages in queries:
             rows = _tr.named_search("adgeolocation", lambda: self.client.get_all(
-                "/search", {"type": "adgeolocation", "location_types": ["country"], "q": q, "limit": limit},
+                "/search", {"type": "adgeolocation", "location_types": ["country"], "q": q, "limit": limit, **_tr.SEARCH_LOCALE},
                 max_pages=pages))
             for r in rows:
                 cc = str(r.get("country_code") or r.get("key") or "").upper()
@@ -1843,7 +1843,7 @@ class TargetingResolver:
                 self._note_loose_name(lang, label)
             return self._locale[lang]
         rows = _tr.named_search("adlocale", lambda: self.client.get_all(
-            "/search", {"type": "adlocale", "q": lang, "limit": 25}, max_pages=1))
+            "/search", {"type": "adlocale", "q": lang, "limit": 25, **_tr.SEARCH_LOCALE}, max_pages=1))
         pick = None
         for want in (f"{lang} (All)", lang):
             pick = next((r for r in rows if str(r.get("name") or "").casefold() == want.casefold()), None)
