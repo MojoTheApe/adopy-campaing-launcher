@@ -128,8 +128,9 @@ way out is forward.
    - Stop: something is still running or cannot be paused.
 2. **Reserve maintenance in the tracker.**
    - Who: Agent (the tracker coordinator).
-   - Do: `maintenance reserve`. It does not block a plain `git push`, so step 1
-     must hold.
+   - Do: `maintenance reserve`. Save its identity, session and claim: only that
+     owner can resume it, otherwise `maintenance transfer` is needed. It does not
+     block a plain `git push`, so step 1 must hold.
    - Expected: the tracker shows maintenance. No new work is admitted.
    - Stop: the reservation is refused.
 3. **Last backup and counts.**
@@ -197,15 +198,23 @@ way out is forward.
       1. `maintenance resume` by the owner of step 2. Maintenance refuses a new
          review, intake and batch, so ACL-3192 cannot pass while it is held. The
          freeze of step 1 still holds: ACL-3192 is the only work.
-      2. Run the checks of the pull request again. `tracker-link` must turn green
-         now. Hand off the task, review it and approve it.
+      2. Claim the task, mark the pull request ready and hand it off. On a ready
+         pull request `tracker-link` waits for the Review status, so run the
+         checks again only now. They must turn green. Then review and approve.
       3. Intake, batch, independent integration review, full CI and merge, by the
-         commands that passed the rehearsal. Run the batch tools
-         (`scripts/acl_batch.py`) from a checkout of the ACL-3192 branch. The copy
-         in `main` still knows only the OLD name; it refuses every pull request
-         with "Source PR changed", although nothing changed. A reverse switch
-         needs the same care.
-      4. Update the ACL row and webhook on the tracker board. Then redeploy the
+         commands that passed the rehearsal. The Owner asks for this batch to be
+         **source-only**: `batch begin` **without** `--deliver`. With `--deliver`
+         the bridge release would start at once, before steps 12 to 14, and the
+         task of step 13 would be refused until that delivery is verified.
+      4. Use the right checkout. Until the merge run every tracker command from a
+         clean checkout of `main` with the OLD configuration: a write from the
+         ACL-3192 checkout would put the NEW name into the state too early. Only
+         the assembly tool `scripts/acl_batch.py` runs from a checkout of the
+         ACL-3192 branch. The copy in `main` still knows only the OLD name; it
+         refuses every pull request with "Source PR changed", although nothing
+         changed. After the merge update that checkout to the new `main` and
+         restart every tracker session. A reverse switch needs the same care.
+      5. Update the ACL row and webhook on the tracker board. Then redeploy the
          board and event service: a running service keeps the old row.
     - Expected: CI under NEW is green, including `tracker-link` and `descriptor`.
       The tracker reads its state, and the board shows a new event. Approvals and

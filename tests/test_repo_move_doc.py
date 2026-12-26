@@ -103,8 +103,10 @@ def test_the_switch_can_run_because_maintenance_ends_first_and_the_route_is_rehe
     # The tracker refuses a new review, intake and batch while maintenance is held.
     switch = _flat(next(body for _, body in _steps() if "switch PR" in body.splitlines()[0]))
     order = [switch.index(word) for word in
-             ("`maintenance resume`", "Hand off the task, review it", "Intake, batch", "redeploy the")]
+             ("`maintenance resume`", "hand it off", "Intake, batch", "After the merge", "redeploy the")]
     assert order == sorted(order)
+    # A delivery started here would block the next batch; an early write would rename the state.
+    assert "**without** `--deliver`" in switch and "OLD configuration" in switch
     before = _flat(_section("Before the day").replace("**", ""))
     assert "whole route of step 11 passed" in before and 'answer at step 5 is "no go"' in before
 
