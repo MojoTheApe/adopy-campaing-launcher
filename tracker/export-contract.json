@@ -68,6 +68,9 @@
     "process_support": [
       1
     ],
+    "repository_identity": [
+      1
+    ],
     "selection_task_fragment": [
       1
     ],
@@ -84,7 +87,7 @@
   },
   "engine": {
     "repository": "MojoTheApe/task-tracker",
-    "revision": "375b17910a8adc63f89ef7693bab86ef7be54297"
+    "revision": "018e67e7b3b2a40036628826a5cb0a13fe313e75"
   },
   "format_version": 1,
   "layouts": {
@@ -92,35 +95,37 @@
       "scripts/task_tracker.py": "c3de0aaf6b2c66616e497d559f069b3232b5396eff3bd8dc39bb4d2a9f3b4d43",
       "scripts/tracker_batch_policy.py": "b120cb8c8fff98ec0af7fcd93a45c3760307d8bf6d2bb45522e5a62086231443",
       "scripts/tracker_ci_accounting.py": "c9c8d12aa05ced4775956fecae7bfa69bbb945e6a940a5bd7fbd326b68f28aed",
-      "scripts/tracker_ci_evidence.py": "a35c57b079c6774662c9e15a2f033bf605df6b166c71d65a7f67c9f5b9cdf230",
-      "scripts/tracker_ci_gate.py": "f5e1eed16cf1552c9888fcbe97ac3ed5ddaa57f99875f684b8024227361bb43a",
-      "scripts/tracker_ci_retry.py": "058d385513827e96f2d7b968af27af16cf56b7fe5b6df73952db2d88af168d86",
-      "scripts/tracker_delivery_policy.py": "7d16a89323642fc4ace7f593a53e2e278d687debad46535a9ada2bfb81c4e893",
-      "scripts/tracker_delivery_receipt.py": "36e0dbe9c940d0727ef2ad4c45c96623c5a87c64f3fd974db7e4e054ef5ed74d",
-      "scripts/tracker_direct_policy.py": "7b263533dc011d9ba07f4e80fda98ea1c231eaa1fe7e723344249a9e733f5c29",
+      "scripts/tracker_ci_evidence.py": "6189f5697d06fe04ef00f2a2136e09fe7f540745763fc553075703a69435a5f8",
+      "scripts/tracker_ci_gate.py": "5386ee69b34a22cd73acd8427b01dabc1a97ad4adec8b312d76d52364f90cda5",
+      "scripts/tracker_ci_retry.py": "147c37e7f13a246a2299a5676fe43c1b27ba74f34fac844508398d5addb22ff8",
+      "scripts/tracker_delivery_policy.py": "c001a76d4c7beb773a078c9193cc11a1bc24f66f8e829bfab8dcc8e87754a240",
+      "scripts/tracker_delivery_receipt.py": "1104f8ffdcd64e5199aa0eb0c96772075987cfac4909252912f2304970cf62ed",
+      "scripts/tracker_direct_policy.py": "25240b8b1cb89a49fa99eb216b1da93aabc110bcf11331c062a9ee029b04bb89",
       "scripts/tracker_pause_policy.py": "c5a8ae75d56e437750fb4c3dfb26a1652a83a3854e45f488e72187dac020df17",
-      "scripts/tracker_pr_check.py": "f6f9a81710eaec75598496f7d2fa1ab3e2fe14763e28f04ea40a16047f0d4a93",
-      "scripts/tracker_process_instructions.py": "e0c56729f0567956175e017c3c9f1fb0ea2e7c68947764befa4a1a5374cd589d",
-      "scripts/tracker_process_support.py": "f41d3978a5cc9565e423f9427edc977a5cb878cee28694de5078ab54f88a0759",
-      "scripts/tracker_state_archive.py": "3f49156177f166d4443c210e8b144965d04931dd7cb79ee9375764521dbb0a1a",
-      "scripts/tracker_task_context.py": "11daf45783f55a08e7b5ff8048fe8e6bd2f5f6babe7556c61dbb13911d55ebcf"
+      "scripts/tracker_pr_check.py": "17f5e972ce987950ff54e4514d8451936cf26181379368eb94dbb5fb11163e4f",
+      "scripts/tracker_process_instructions.py": "3a8da96dd367d115eb70059c445757c208216b30caace9895b8914eb9fa6156b",
+      "scripts/tracker_process_support.py": "023530863a42ac2cee383c7bcb238b851b6faec084a04ad499e7c591365ac12d",
+      "scripts/tracker_repository_identity.py": "4d19bf2d4d4ec7b49ea7858861a6461645d475b7cef1f333d154737cbd0b2ed8",
+      "scripts/tracker_state_archive.py": "04b120c14941ed93f9d503e8e3cb386547466a23842599d8591a0288d9a8dc0b",
+      "scripts/tracker_task_context.py": "cfe99dbe52cb74b6a67b0546ebde53845b0f99064347c84bd3bad4f3fbe8838c"
     },
     "separated": {
       ".workflow/tools/task_tracker.py": "dfc707bd0c2a726531c7478f1ed576c9df20b92388a4f7a0564a868c39e31bba",
       ".workflow/tools/tracker_batch_policy.py": "b120cb8c8fff98ec0af7fcd93a45c3760307d8bf6d2bb45522e5a62086231443",
       ".workflow/tools/tracker_ci_accounting.py": "c9c8d12aa05ced4775956fecae7bfa69bbb945e6a940a5bd7fbd326b68f28aed",
-      ".workflow/tools/tracker_ci_evidence.py": "a35c57b079c6774662c9e15a2f033bf605df6b166c71d65a7f67c9f5b9cdf230",
-      ".workflow/tools/tracker_ci_gate.py": "f5e1eed16cf1552c9888fcbe97ac3ed5ddaa57f99875f684b8024227361bb43a",
-      ".workflow/tools/tracker_ci_retry.py": "058d385513827e96f2d7b968af27af16cf56b7fe5b6df73952db2d88af168d86",
-      ".workflow/tools/tracker_delivery_policy.py": "7d16a89323642fc4ace7f593a53e2e278d687debad46535a9ada2bfb81c4e893",
-      ".workflow/tools/tracker_delivery_receipt.py": "36e0dbe9c940d0727ef2ad4c45c96623c5a87c64f3fd974db7e4e054ef5ed74d",
-      ".workflow/tools/tracker_direct_policy.py": "7b263533dc011d9ba07f4e80fda98ea1c231eaa1fe7e723344249a9e733f5c29",
+      ".workflow/tools/tracker_ci_evidence.py": "6189f5697d06fe04ef00f2a2136e09fe7f540745763fc553075703a69435a5f8",
+      ".workflow/tools/tracker_ci_gate.py": "5386ee69b34a22cd73acd8427b01dabc1a97ad4adec8b312d76d52364f90cda5",
+      ".workflow/tools/tracker_ci_retry.py": "147c37e7f13a246a2299a5676fe43c1b27ba74f34fac844508398d5addb22ff8",
+      ".workflow/tools/tracker_delivery_policy.py": "c001a76d4c7beb773a078c9193cc11a1bc24f66f8e829bfab8dcc8e87754a240",
+      ".workflow/tools/tracker_delivery_receipt.py": "1104f8ffdcd64e5199aa0eb0c96772075987cfac4909252912f2304970cf62ed",
+      ".workflow/tools/tracker_direct_policy.py": "25240b8b1cb89a49fa99eb216b1da93aabc110bcf11331c062a9ee029b04bb89",
       ".workflow/tools/tracker_pause_policy.py": "c5a8ae75d56e437750fb4c3dfb26a1652a83a3854e45f488e72187dac020df17",
-      ".workflow/tools/tracker_pr_check.py": "4fc8a55b2a71b393bb3bd1f483de26e42d3d22733bd663f64d558a6e4ba4dc76",
-      ".workflow/tools/tracker_process_instructions.py": "e0c56729f0567956175e017c3c9f1fb0ea2e7c68947764befa4a1a5374cd589d",
-      ".workflow/tools/tracker_process_support.py": "f41d3978a5cc9565e423f9427edc977a5cb878cee28694de5078ab54f88a0759",
-      ".workflow/tools/tracker_state_archive.py": "3f49156177f166d4443c210e8b144965d04931dd7cb79ee9375764521dbb0a1a",
-      ".workflow/tools/tracker_task_context.py": "11daf45783f55a08e7b5ff8048fe8e6bd2f5f6babe7556c61dbb13911d55ebcf",
+      ".workflow/tools/tracker_pr_check.py": "c23bc02d5dac0678f5fdc100c8cf0eb14f89bc182712b3dc9f9c2202d1e0e5ba",
+      ".workflow/tools/tracker_process_instructions.py": "3a8da96dd367d115eb70059c445757c208216b30caace9895b8914eb9fa6156b",
+      ".workflow/tools/tracker_process_support.py": "023530863a42ac2cee383c7bcb238b851b6faec084a04ad499e7c591365ac12d",
+      ".workflow/tools/tracker_repository_identity.py": "4d19bf2d4d4ec7b49ea7858861a6461645d475b7cef1f333d154737cbd0b2ed8",
+      ".workflow/tools/tracker_state_archive.py": "04b120c14941ed93f9d503e8e3cb386547466a23842599d8591a0288d9a8dc0b",
+      ".workflow/tools/tracker_task_context.py": "cfe99dbe52cb74b6a67b0546ebde53845b0f99064347c84bd3bad4f3fbe8838c",
       "scripts/task_tracker.py": "404a87faf60b4daec1965c7ff5bd34e0da11215b53cc6dfa5216c9e205e55887",
       "scripts/tracker_batch_policy.py": "fcd088bcfc2d282f4a8e6d6daee22dbce6e780c29e484090f00f7cac8020240e",
       "scripts/tracker_ci_accounting.py": "a100c55c6de8419d01f6b79a0d30c40bcdea9fc4412aeb5ff3c92f5187f50737",
@@ -134,16 +139,17 @@
       "scripts/tracker_pr_check.py": "3b817af552b4c0a277760523ed569037453f6d933657ea6c6de2b984b11fa76d",
       "scripts/tracker_process_instructions.py": "4f810aaa6e9544b226ca36faaeca2a5bf78cabf75b96f5d4c7b9e3835bceff27",
       "scripts/tracker_process_support.py": "805c7aa02870524ecb4e6da68bb682473848fd644bb0f081cf28e9a43d9e398f",
+      "scripts/tracker_repository_identity.py": "661edcd68a7210e009107cf75b375f56690155846b7a317c158e68522c1358ed",
       "scripts/tracker_state_archive.py": "f3a01b35fb9a66d4e3f71eb36581d56379ac3e1dbe3b5ec809c5269971ba7ad4",
       "scripts/tracker_task_context.py": "d155cdc0275b7e741d90ce29b296e611f0e9b8e3a28d8ba01bb76175399742f6"
     }
   },
   "retry_validator": {
-    "sha256": "058d385513827e96f2d7b968af27af16cf56b7fe5b6df73952db2d88af168d86",
+    "sha256": "147c37e7f13a246a2299a5676fe43c1b27ba74f34fac844508398d5addb22ff8",
     "source": "tracker/ci_retry.py"
   },
   "route_validator": {
-    "sha256": "7b263533dc011d9ba07f4e80fda98ea1c231eaa1fe7e723344249a9e733f5c29",
+    "sha256": "25240b8b1cb89a49fa99eb216b1da93aabc110bcf11331c062a9ee029b04bb89",
     "source": "tracker/direct_policy.py"
   },
   "runtime": {
@@ -151,7 +157,7 @@
     "portable_min_python": "3.9"
   },
   "validator": {
-    "sha256": "a35c57b079c6774662c9e15a2f033bf605df6b166c71d65a7f67c9f5b9cdf230",
+    "sha256": "6189f5697d06fe04ef00f2a2136e09fe7f540745763fc553075703a69435a5f8",
     "source": "tracker/ci_evidence.py"
   }
 }
