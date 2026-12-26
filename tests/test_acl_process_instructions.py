@@ -192,13 +192,15 @@ def test_relocated_checker_cli_loads_real_project_config_by_default(monkeypatch,
     import sys
     from types import SimpleNamespace
     from scripts import tracker_pr_check as checker
-    repository = json.loads((ROOT / 'tracker/config.json').read_text())['project']['repository']
+    project = json.loads((ROOT / 'tracker/config.json').read_text())['project']
+    repository, repository_id = project['repository'], project['repository_id']
     prefix = 'repos/' + repository
+    live = {'id': repository_id, 'full_name': repository}
     pr = {'number': 751, 'state': 'open', 'draft': False, 'merged': False,
           'title': '[ACL-1750] Explain repository instructions', 'body': 'Tracker issues: ACL-1750',
-          'base': {'ref': 'stage', 'sha': 'a' * 40, 'repo': {'full_name': repository}},
+          'base': {'ref': 'stage', 'sha': 'a' * 40, 'repo': live},
           'head': {'ref': 'codex/acl-1750-process-instructions', 'sha': 'b' * 40,
-                   'repo': {'full_name': repository}}}
+                   'repo': live}}
     issue = {'number': 750, 'state': 'open', 'title': 'Explain repository instructions',
              'body': '## Description\nExplain the maintained process.\n## Specifications\nVerified instruction scope.',
              'labels': [{'name': name} for name in ['status:review', 'module:platform',
@@ -207,7 +209,8 @@ def test_relocated_checker_cli_loads_real_project_config_by_default(monkeypatch,
     def read(argv, **kwargs):
         assert argv[:2] == ['gh', 'api']
         calls.append(argv[2])
-        if argv[2] == prefix + '/pulls/751': result = pr
+        if argv[2] == prefix: result = live
+        elif argv[2] == prefix + '/pulls/751': result = pr
         elif argv[2] == prefix + '/issues/750': result = issue
         else: raise AssertionError(argv)
         return SimpleNamespace(returncode=0, stdout=json.dumps(result))
@@ -216,4 +219,5 @@ def test_relocated_checker_cli_loads_real_project_config_by_default(monkeypatch,
     checker.main()
     result = json.loads(capsys.readouterr().out)
     assert result['verified'] is True and result['issues'] == [750]
-    assert calls == [prefix + '/pulls/751', prefix + '/issues/750']
+    # ACL-3203: the configured repository id is verified once, before other reads.
+    assert calls == [prefix, prefix + '/pulls/751', prefix + '/issues/750']
