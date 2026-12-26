@@ -101,6 +101,9 @@
         {{ mc.country }} is not on the map at all — the accounts themselves
         attributed spend here for these dates. Connect an account below, or
         leave it: the money is shown either way.
+        {%- elif mc.no_spend %}
+        {{ mc.country }} has leads or FTDs for this period but no spend and no
+        accounts placed here. Connect one below.
         {%- else %}
         {{ mc.country }} has source money for this period but no accounts
         placed here — the spend is not covered by the map. Connect one below.

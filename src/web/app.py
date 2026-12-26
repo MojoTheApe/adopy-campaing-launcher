@@ -885,16 +885,21 @@ def _build_account_map_view(
         name = (c.get("country") or "").strip()
         if not name or name.casefold() in placed_keys:
             continue
-        if not float(c.get("my_spend") or 0):
+        # ACL-3512: FTD приходит и после остановки рекламы. Страна без расхода, но с лидами или FTD обязана быть
+        # здесь, иначе «Total» расходится с «You vs Others», которая считает все страны отчёта.
+        got = c.get("my_totals") or {}
+        spent = float(c.get("my_spend") or 0)
+        if not (spent or float(got.get("leads") or 0) or float(got.get("deposits") or 0)):
             continue
         countries.append({
             "country": name,
             "key": "",
             "virtual": True,
+            "no_spend": not spent,
             "rows": [],
             "spend": 0, "leads": 0, "deposits": 0,
             "live_read": 0, "live_sums": [],
-            "book": c.get("my_totals") or {},
+            "book": got,
         })
 
     # ── acl-357: спенд, привязанный к стране самим кабинетом ──────────────

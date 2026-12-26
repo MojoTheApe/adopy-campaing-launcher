@@ -39,8 +39,8 @@
       {% if not mc.virtual %}<button type="button" class="aov-btn danger" data-aov-close onclick="event.preventDefault();event.stopPropagation();amapClose('country',{{ mc.key | tojson | forceescape }},{{ mc.country | tojson | forceescape }})" title="Retire this country. Its accounts fall into Available accounts — nothing is deleted.">Close</button>{% endif %}
     </div>
     {% if mc.virtual %}
-    <div class="aov-warn">{% if mc.from_reading %}{{ mc.country }} is not on the map — the accounts themselves attributed spend here for these dates.{% else %}{{ mc.country }} has source money for this period but no accounts placed here — the spend is not covered by the map.{% endif %}
-      {% if bk %}<b class="num">{{ metric_values(bk.spend, bk.leads, bk.deposits)[0] }}</b>{% endif %}</div>
+    <div class="aov-warn">{% if mc.from_reading %}{{ mc.country }} is not on the map — the accounts themselves attributed spend here for these dates.{% elif mc.no_spend %}{{ mc.country }} has leads or FTDs for this period but no spend and no accounts placed here.{% else %}{{ mc.country }} has source money for this period but no accounts placed here — the spend is not covered by the map.{% endif %}
+      {% if bk %}{% set bv = metric_values(bk.spend, bk.leads, bk.deposits) %}<b class="num">{% if mc.no_spend %}{{ bv[1] }} leads · {{ bv[2] }} FTD{% else %}{{ bv[0] }}{% endif %}</b>{% endif %}</div>
     {% elif rows %}
     {#- Дерево кампаний аккаунта (ACL-1800): тот же компонент, что в Manage. Хост — сосед таблицы, `amapCampaignMount` берёт
         из неё строки `td.amap-list[data-account]`. Показывает только сохранённое: кнопки чтения на Home скрыты (CSS `.aov`). -#}
@@ -140,7 +140,7 @@
         {%- endif %}
       </button>
       {% endfor %}
-      {% if not rows %}<span class="aov-empty">{% if mc.virtual %}Spend here is not covered by the map.{% else %}No accounts yet.{% endif %}</span>{% endif %}
+      {% if not rows %}<span class="aov-empty">{% if mc.no_spend %}Leads or FTDs without spend, no accounts placed here.{% elif mc.virtual %}Spend here is not covered by the map.{% else %}No accounts yet.{% endif %}</span>{% endif %}
     </div>
   </div>
   {% endfor %}
