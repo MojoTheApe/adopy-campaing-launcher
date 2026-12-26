@@ -108,7 +108,12 @@ def tree_proof(request, config, base_sha, head_sha):
         authoritative = json.loads(blob(request, root, stored['sha']))
     except (TypeError, json.JSONDecodeError):
         raise ValueError('Invalid authoritative process configuration') from None
-    if (policy(authoritative) != policy(config) or authoritative.get('project', {}).get('repository') != config['project']['repository']
+    identity = rules.identity_module()
+    identity.validate(authoritative.get('project') if isinstance(authoritative, dict) else None)
+    identity.validate(config.get('project'))
+    if (policy(authoritative) != policy(config)
+            or not isinstance(authoritative.get('project'), dict) or not isinstance(authoritative['project'].get('repository'), str)
+            or not rules.identity_module().same_project(authoritative, config)
             or authoritative.get('project', {}).get('base_branch') != config['project']['base_branch']):
         raise ValueError('Process opt-in does not match the authoritative base configuration')
     descriptor = before.get('delivery.json')
@@ -138,7 +143,7 @@ def classify(request, config, pr):
     stage = (rules.policy(config) or {}).get('staging', {}).get('branch')
     if pr['base']['ref'] != main or pr['head']['ref'] in (main, stage):
         return None
-    if any((pr[side].get('repo') or {}).get('full_name', '').lower() != config['project']['repository'].lower()
+    if any(not rules.identity_module().is_live(config, pr[side].get('repo') or {}, casefold=True)
            for side in ('base', 'head')):
         return None
     root = 'repos/' + config['project']['repository']
