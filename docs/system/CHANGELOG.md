@@ -1,5 +1,13 @@
 # System history
 
+## ACL-3203 — Tracker config names the repository by its numeric id — 2026-12-26
+
+`tracker/config.json` now carries `project.repository_id` (1346243985), the GitHub id of this
+repository. The rename-aware tracker engine matches live GitHub data by this id, so tracker
+checks keep working while the repository moves to the company organization. The pinned engine
+(3.30.0) verifies the id once per command; a test compares it with the id GitHub Actions reports.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2203).
+
 ## ACL-3514 — Web: the same accounts on Home and in the Builder — 2026-12-24
 
 The Web Builder now takes an account's countries from Home, so an account added in one place is in the other, and one
