@@ -29318,7 +29318,9 @@ window.aclTeamLibrary = (function () {
     }
     name = t.getAttribute('data-tg-restore');
     if (name) { send({action:'restore', name:name}); return; }
-    if (t.getAttribute('data-view') === 'targets') load();
+  });
+  document.addEventListener('acl:viewchange', function (e) {
+    if (e.detail && e.detail.view === 'targets') load();
   });
   if ((location.hash || '').indexOf('targets') !== -1) document.addEventListener('DOMContentLoaded', function () { load(); });
 })();
