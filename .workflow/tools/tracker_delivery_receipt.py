@@ -57,22 +57,106 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def configuration(request, repo, revision):
+def configuration(request, repo, revision, main=None):
+    """The project config at a revision of the repository read as ``repo``.
+
+    ``main`` is the already verified current main config. It vouches for its
+    own history: a config from before the id was declared names the project by
+    its current or a declared previous name. Another id is still refused.
+    """
     root = 'repos/' + repo
     row = request(root + '/contents/tracker/config.json?ref=' + quote(revision, safe=''))
     from_json = rules.direct_module().unique_object
     config = json.loads(rules.file_bytes(request, root, row),object_pairs_hook=from_json)
+    rules.identity_module().validate(config.get('project') if isinstance(config, dict) else None)
     modern=rules.execution_policy(config)
-    if config.get('project', {}).get('repository') != repo or not (rules.batch_mode(config) or modern and modern['schema_version']==4):
+    known = historical(main, config) if main is not None else same_project(request, repo, config)
+    if not known or not (rules.batch_mode(config) or modern and modern['schema_version']==4):
         raise ValueError('Use the configured official batch or modern direct project')
     return config
 
 
-def state(request, repo, *, with_context=False):
+def historical(main, config):
+    identity = rules.identity_module()
+    project = config.get('project') if isinstance(config, dict) else None
+    if not isinstance(project, dict) or not identity.is_stored(main, project.get('repository')):
+        return False
+    ids = identity.repository_id(main), identity.repository_id(config)
+    return None in ids or ids[0] == ids[1]
+
+
+def same_project(request, repo, config):
+    """The supplied name is this config's project: its current or a declared
+    previous name, or (configured id) the live name GitHub reports for it."""
+    project = config.get('project') if isinstance(config, dict) else None
+    if not isinstance(project, dict) or not isinstance(project.get('repository'), str):
+        return False
+    identity = rules.identity_module()
+    if identity.is_stored(config, repo):
+        return True
+    if identity.repository_id(config) is None:
+        return False
+    actual = request('repos/' + repo)
+    return isinstance(actual, dict) and identity.id_matches(config, actual.get('id'))
+
+
+def project_name(request, repo, config):
+    """The live name to read a project at, given a stored name.
+
+    A current name is used as before. A declared previous name only located
+    the project: GitHub must report that it is now this project (the
+    configured id, or the current name), never another repository that
+    reuses the old name; every read is then redone under the reported name.
+    """
+    identity = rules.identity_module()
+    if config is None or repo not in identity.previous(config):
+        return repo
+    actual = request('repos/' + repo)
+    name = actual.get('full_name') if isinstance(actual, dict) else None
+    if (not isinstance(name, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', name)
+            or name == repo or not identity.is_live(config, actual, casefold=True)):
+        raise ValueError('A previous name now belongs to another repository; resolve under the current name')
+    return name
+
+
+def api_name(repo, config):
+    """Requests use the live name; a document saved under a previous name is rooted at the current one."""
+    if config is not None and repo in rules.identity_module().previous(config):
+        return config['project']['repository']
+    return repo
+
+
+def live_root(request, repo, config):
+    """The name writes are rooted at: with a configured id, the name GitHub
+    reports for that id (the rename window), so no write follows a redirect."""
+    repo = api_name(repo, config)
+    identity = rules.identity_module()
+    if config is None or identity.repository_id(config) is None:
+        return repo
+    actual = request('repos/' + repo)
+    if not isinstance(actual, dict) or not identity.id_matches(config, actual.get('id')):
+        raise ValueError('Configured project.repository_id does not match the GitHub repository')
+    name = actual.get('full_name')
+    return name if isinstance(name, str) and re.fullmatch(r'[\w.-]+/[\w.-]+', name) else repo
+
+
+def live_repository(repo, config, value):
+    """A live GitHub object: the configured id or current name, never a previous name."""
+    value = value if isinstance(value, dict) else {}
+    if config is not None:
+        return rules.identity_module().is_live(config, value, casefold=True)
+    return isinstance(value.get('full_name'), str) and value['full_name'].lower() == repo.lower()
+
+
+def state(request, repo, *, with_context=False, config=None):
+    """Stored state carries the configured name (current or declared previous)."""
     root = 'repos/' + repo
     row = request(root + '/contents/.tracker-state.json?ref=tracker-state')
     wire = json.loads(rules.file_bytes(request, root, row),object_pairs_hook=rules.direct_module().unique_object)
-    hydrated, context = rules.archive_module().hydrate(wire, repo, row.get('sha'), request)
+    name = config['project']['repository'] if config is not None else repo
+    accepted = rules.accepted_names(config) if config is not None else None
+    hydrated, context = rules.archive_module().hydrate(wire, name, row.get('sha'), request,
+                                                       accepted if accepted and len(accepted) > 1 else None, repo)
     shared = rules.pause_module().decode(hydrated)
     rules.state_schema(shared)
     if shared.get('maintenance'):
@@ -80,21 +164,21 @@ def state(request, repo, *, with_context=False):
     return (shared, row['sha'], context) if with_context else (shared, row['sha'])
 
 
-def native_main_run(request, repo, run_id):
+def native_main_run(request, repo, run_id, config=None):
     if type(run_id) is not int or run_id < 1:
         raise ValueError('A real native workflow run is required')
     run = request(f'repos/{repo}/actions/runs/{run_id}')
     if (not isinstance(run.get('head_sha'), str) or not rules.SHA.fullmatch(run['head_sha'])
             or run.get('head_branch') != 'main'
             or run.get('event') not in ('push', 'workflow_dispatch', 'workflow_run')
-            or run.get('head_repository', {}).get('full_name', '').lower() != repo.lower()
+            or not live_repository(repo, config, run.get('head_repository'))
             or not WORKFLOW.fullmatch(run.get('path', ''))):
         raise ValueError('Native run must belong to this official main revision and trusted workflow')
     return run
 
 
-def official_run(request, repo, run_id, revision):
-    run = native_main_run(request, repo, run_id)
+def official_run(request, repo, run_id, revision, config=None):
+    run = native_main_run(request, repo, run_id, config)
     if run['head_sha'] != revision:
         raise ValueError('Native run must belong to this official main revision and trusted workflow')
     return run
@@ -202,7 +286,7 @@ def selection_descriptor(before, after, prior, selected, key):
                 or value['schema_version'] != 2 or value.get('profile') != 'package'
                 or value.get('completion') != 'verified-stable-package'
                 or not isinstance(value.get('project'), dict)
-                or value.get('project', {}).get('repository') != 'https://github.com/' + config['project']['repository']
+                or value.get('project', {}).get('repository') not in rules.identity_module().issue_urls(config)
                 or not isinstance(value.get('workflow'), dict)
                 or value['workflow'].get('staging') is not False
                 or value['workflow'].get('main_branch') != 'main'
@@ -367,7 +451,7 @@ def selection_delivery_context(request, repo, shared, config, current, merge_sha
             or not rules.direct_module().integer(pr.get('number'))
             or batch.get('main_prs') != [pr.get('number')]):
         raise ValueError('Selection delivery needs its genuine one-member preselection baseline')
-    prior = configuration(request, repo, baseline)
+    prior = configuration(request, repo, baseline, config)
     selection_config(prior)
     selection_delta(prior, config, key)
     section = rules.execution_state(shared, prior)
@@ -406,13 +490,22 @@ def selection_delivery_context(request, repo, shared, config, current, merge_sha
 def resolve(repo, merge_sha, ci_run, *, request=github, include_delivered=False):
     if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or not rules.SHA.fullmatch(merge_sha):
         raise ValueError('Supply official repository and exact main merge SHA')
-    source_config = configuration(request, repo, merge_sha)
-    run = official_run(request, repo, ci_run, merge_sha)
-    if run.get('status') != 'completed' or run.get('conclusion') != 'success':
-        raise ValueError('Main CI has not succeeded on the exact delivery revision')
     root = 'repos/' + repo
     current = request(root + '/git/ref/heads/main')['object']['sha']
+    # The current main config proves which repository this is. A merge from
+    # before the rename, or before the id was declared, is judged by it.
     config = configuration(request, repo, current)
+    live = project_name(request, repo, config)
+    if live != repo:
+        result = resolve(live, merge_sha, ci_run, request=request, include_delivered=include_delivered)
+        return dict(result, repository=repo) if 'repository' in result else result
+    # In the rename window every read goes to the name GitHub reports.
+    request = rules.identity_module().reroute(request, config['project']['repository'],
+                                              live_root(request, repo, config))
+    source_config = configuration(request, repo, merge_sha, config)
+    run = official_run(request, repo, ci_run, merge_sha, config)
+    if run.get('status') != 'completed' or run.get('conclusion') != 'success':
+        raise ValueError('Main CI has not succeeded on the exact delivery revision')
     if (not include_delivered and current != merge_sha
             and (rules.process_module().policy(config) or {}).get('schema_version') == 2):
         # Publication may use an older product only across its verified
@@ -427,7 +520,7 @@ def resolve(repo, merge_sha, ci_run, *, request=github, include_delivered=False)
         raise ValueError('Current delivery target, checks, completion or execution differs from the authorized source')
     if request(root + '/compare/' + merge_sha + '...' + current).get('status') not in ('ahead', 'identical'):
         raise ValueError('Delivery version is no longer included in main')
-    shared, _ = state(request, repo)
+    shared, _ = state(request, repo, config=config)
     selected = selection_delivery_context(request, repo, shared, config, current, merge_sha)
     if selected is not None:
         config = selected
@@ -473,7 +566,7 @@ def resolve(repo, merge_sha, ci_run, *, request=github, include_delivered=False)
                 for pr in request(root + '/commits/' + merge_sha + '/pulls?per_page=100'):
                     if (pr.get('merged_at') and pr.get('merge_commit_sha') == merge_sha
                             and pr.get('base', {}).get('ref') == 'main'
-                            and pr.get('base', {}).get('repo', {}).get('full_name', '').lower() == repo.lower()):
+                            and live_repository(repo, config, pr.get('base', {}).get('repo'))):
                         marker = re.findall(r'^Tracker batch:\s*([a-f0-9]{32})\s*$', pr.get('body') or '', re.M)
                         if len(marker) == 1 and marker[0] in cancelled and cancelled[marker[0]].get('main_sha') == baseline:
                             raise ValueError(f'Cancelled batch {marker[0]} is already merged. Preview batch adopt-merged '
@@ -486,7 +579,7 @@ def resolve(repo, merge_sha, ci_run, *, request=github, include_delivered=False)
     if (not issues or len(issues) != len(set(issues)) or any(type(n) is not int or n < 1 for n in issues)
             or [m.get('issue') for m in members] != issues
             or not pr.get('merged') or pr.get('base', {}).get('ref') != 'main'
-            or pr.get('base', {}).get('repo', {}).get('full_name', '').lower() != repo.lower()
+            or not live_repository(repo, config, pr.get('base', {}).get('repo'))
             or re.findall(r'^Tracker batch:\s*([a-f0-9]{32})\s*$', pr.get('body') or '', re.M) != [batch['id']]):
         raise ValueError('Delivery requires the actual admitted full-member main PR')
     _, already_verified = task_context(request, repo, config, shared, batch, merge_sha)
@@ -514,7 +607,7 @@ def instruction_continuation(repo, merge_sha, current, *, request=github):
     if current == merge_sha:
         return True
     config = configuration(request, repo, current)
-    shared, _ = state(request, repo)
+    shared, _ = state(request, repo, config=config)
     process = rules.process_module()
     if not process.idle(shared, config) or not process.stage_base_compatible(
             request, config, merge_sha, current, shared, exact_base=True):
@@ -621,7 +714,7 @@ def instruction_verifier(request, repo, product, producer):
     process = rules.process_module()
     if (process.policy(config) or {}).get('schema_version') != 2:
         raise ValueError('A later verification producer requires explicit instruction schema2')
-    shared, _ = state(request, repo)
+    shared, _ = state(request, repo, config=config)
     if (not process.idle(shared, config)
             or request(root + '/compare/' + producer + '...' + current).get('status') not in ('ahead', 'identical')
             or not process.stage_base_compatible(request, config, product, producer, shared, exact_base=True)):
@@ -630,9 +723,9 @@ def instruction_verifier(request, repo, product, producer):
         raise ValueError('Current main changed during verification producer proof; retain the original report')
 
 
-def verified_native(request, document, receipt, run_id, job_id):
-    repo = document['repository']
-    run = native_main_run(request, repo, run_id)
+def verified_native(request, document, receipt, run_id, job_id, config=None):
+    repo = api_name(document['repository'], config)
+    run = native_main_run(request, repo, run_id, config)
     if run.get('path') != document['workflow'] or type(job_id) is not int or job_id < 1:
         raise ValueError('Verification workflow differs from the authorized project producer')
     if run['head_sha'] != document['merge_sha']:
@@ -674,9 +767,18 @@ def record(document, receipt, run_id, job_id, *, apply=False, request=github, _r
             or not isinstance(receipt.get('report'), str) or not receipt['report'].strip()):
         raise ValueError('A passed exact-target/revision delivery verification is required')
     repo = document['repository']
-    shared, sha, archive_context = state(request, repo, with_context=True)
     current = request('repos/' + repo + '/git/ref/heads/main')['object']['sha']
     config = configuration(request, repo, current)
+    live = project_name(request, repo, config)
+    if live != repo:
+        # Reads through the stored name only located the project.
+        current = request('repos/' + live + '/git/ref/heads/main')['object']['sha']
+        config = configuration(request, live, current)
+        if not rules.identity_module().is_stored(config, repo):
+            raise ValueError('Delivery request names another project')
+    repo = live_root(request, live, config)
+    request = rules.identity_module().reroute(request, config['project']['repository'], repo)
+    shared, sha, archive_context = state(request, repo, with_context=True, config=config)
     selected = selection_delivery_context(request, repo, shared, config, current, document['merge_sha'])
     if selected is not None:
         config = selected
@@ -730,7 +832,7 @@ def record(document, receipt, run_id, job_id, *, apply=False, request=github, _r
            and tasks[str(n)].get('native_delivery') == native for n in numbers):
         return {'applied': False, 'already_recorded': True, 'issues': numbers}
     if _recovery_verifier is None:
-        verified_native(request, document, receipt, run_id, job_id)
+        verified_native(request, document, receipt, run_id, job_id, config)
     if all(tasks[str(n)].get('state') == 'verified'
            and tasks[str(n)].get('verification') == receipt
            and {k: v for k, v in tasks[str(n)].get('native_delivery', {}).items() if k != 'job'}
@@ -762,8 +864,12 @@ def record(document, receipt, run_id, job_id, *, apply=False, request=github, _r
                 raise ValueError('Official selection main changed during native delivery verification')
         rules.execution_state(shared,config)
         # CAS failure/uncertain response is never retried with a stale body.
-        rules.archive_module().write(request, repo, rules.pause_module().encode(shared), sha, archive_context,
-            message='Record verified authorized delivery [skip ci]', completion=rules.policy(config)['completion'], legacy_indent=2)
+        accepted = rules.accepted_names(config)
+        rules.archive_module().write(request, config['project']['repository'], rules.pause_module().encode(shared), sha,
+            archive_context, message='Record verified authorized delivery [skip ci]',
+            completion=rules.policy(config)['completion'], legacy_indent=2,
+            accepted=accepted if len(accepted) > 1 else None, audit={'repository_id': rules.identity_module().repository_id(config)},
+            root=repo)
     return {'applied': apply, 'issues': numbers, 'result': 'passed'}
 
 
