@@ -204,7 +204,9 @@ def _annotation(body: str) -> str:
     return f"object {CANDIDATE}\ntype commit\ntag acl-release-2026-09-01\n\n{body}\n"
 
 
-def _gate_with(monkeypatch, annotation: str) -> list[str]:
+def _gate_with(monkeypatch, annotation: str, repository: dict | None = None) -> list[str]:
+    repository = {"full_name": gate.RELEASE_REPO} if repository is None else repository
+
     def fake_out(*args):
         if args[:2] == ("rev-parse", f"{gate.STABLE_REF}^{{commit}}"):
             return CANDIDATE
@@ -222,7 +224,7 @@ def _gate_with(monkeypatch, annotation: str) -> list[str]:
 
     def fake_fetch(run_id):
         asked.append(run_id)
-        return {"id": int(run_id), "repository": {"full_name": gate.RELEASE_REPO},
+        return {"id": int(run_id), "repository": repository,
                 "path": gate.CI_WORKFLOW_PATH, "head_sha": CANDIDATE, "head_branch": "main",
                 "event": "push", "status": "completed", "conclusion": "success"}
 
@@ -250,10 +252,10 @@ def test_a_tag_linking_the_current_name_is_verified(renamed, monkeypatch):
 
 
 @pytest.mark.parametrize("link", [
-    "https://github.com/ThirdOwnerExample/adopy-campaing-launcher/actions/runs/12345",
-    "https://github.com/x" + TODAY["SOURCE"] + "/actions/runs/12345",
+    "https://github.com/ThirdOwnerExample/another-repository/actions/runs/12345",
+    "https://github.com/" + TODAY["SOURCE"] + "-fork/actions/runs/12345",
 ])
-def test_a_tag_linking_another_repository_is_not_asked_about(renamed, monkeypatch, link):
+def test_a_tag_linking_another_repository_name_is_not_asked_about(renamed, monkeypatch, link):
     asked = _gate_with(monkeypatch, _annotation(f"CI success {link}"))
     ok, detail = gate.validate_candidate("origin/main")
     assert ok is False
@@ -261,11 +263,81 @@ def test_a_tag_linking_another_repository_is_not_asked_about(renamed, monkeypatc
     assert "another repository's CI run" in detail
 
 
-def test_without_a_rename_a_previous_name_link_is_another_repository(monkeypatch):
+# ACL-3191 (G1): after a transfer new tags link runs under the new owner, which a
+# clone without the flip does not know yet. Any owner of the same repository name is
+# looked up; the API answer decides by repository id or an accepted name.
+ORG_SOURCE = "NewOrgExample/adopy-campaing-launcher"
+OURS_MOVED = {"id": 1346243985, "full_name": ORG_SOURCE}
+
+
+@pytest.mark.parametrize("owner", ["NewOrgExample", "ThirdOwnerExample", "x" + TODAY["SOURCE"].split("/")[0]])
+def test_a_tag_linking_any_owner_of_our_repository_name_is_asked_and_our_id_verifies(monkeypatch, owner):
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://github.com/{owner}/adopy-campaing-launcher/actions/runs/12345"), OURS_MOVED)
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is True, detail
+    assert asked == ["12345"]
+
+
+@pytest.mark.parametrize("repository", [
+    {"id": 999, "full_name": ORG_SOURCE},
+    {"id": 999, "full_name": "ThirdOwnerExample/adopy-campaing-launcher"},
+    {"full_name": "ThirdOwnerExample/adopy-campaing-launcher"},
+])
+def test_a_run_of_another_repository_under_any_owner_is_rejected(monkeypatch, repository):
+    asked = _gate_with(monkeypatch, _annotation(
+        f"CI success https://github.com/{ORG_SOURCE}/actions/runs/12345"), repository)
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is False and asked == ["12345"]
+    assert "does not belong to the ACL source repository" in detail
+
+
+def test_without_a_rename_a_previous_owner_link_is_asked_and_the_api_decides(monkeypatch):
     asked = _gate_with(monkeypatch, _annotation(
         f"CI success https://github.com/{PREVIOUS}/actions/runs/12345"))
-    ok, _detail = gate.validate_candidate("origin/main")
-    assert ok is False and asked == []
+    ok, detail = gate.validate_candidate("origin/main")
+    assert ok is True and asked == ["12345"], detail
+
+
+# ACL-3191: identity by repository id, names as accepted aliases.
+@pytest.mark.parametrize("repository,ours", [
+    ({"id": 1346243985, "full_name": ORG_SOURCE}, True),  # moved: id decides
+    ({"full_name": TODAY["SOURCE"]}, True),  # no id: an accepted name
+    ({"id": 1346243985, "full_name": TODAY["SOURCE"].upper()}, True),
+    ({"id": 999, "full_name": TODAY["SOURCE"].lower()}, True),  # today's runs: our name
+    ({"id": 999, "full_name": ORG_SOURCE}, False),
+    ({"id": "1346243985", "full_name": ORG_SOURCE}, False),  # the API's id is a number
+    ({"id": True, "full_name": ORG_SOURCE}, False),
+    ({"full_name": "x" + TODAY["SOURCE"]}, False),
+    ({"full_name": TODAY["SOURCE"] + "-fork"}, False),
+    ({}, False),
+])
+def test_a_repository_is_ours_by_id_or_an_accepted_name(repository, ours):
+    assert github_repos.is_source(repository) is ours
+    run = {"id": 7, "repository": repository, "path": gate.CI_WORKFLOW_PATH, "head_sha": CANDIDATE,
+           "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success"}
+    assert (gate.ci_run_problem(run, "7", CANDIDATE) == "") is ours
+
+
+def test_a_previous_name_is_ours_only_after_a_rename(monkeypatch):
+    assert not github_repos.is_source({"id": 999, "full_name": PREVIOUS})
+    monkeypatch.setattr(github_repos, "PREVIOUS_SOURCES", (PREVIOUS,))
+    assert github_repos.is_source({"id": 999, "full_name": PREVIOUS.lower()})
+
+
+@pytest.mark.parametrize("answer,visible", [
+    ({"id": 1346243985, "full_name": ORG_SOURCE}, True),
+    ({"full_name": TODAY["SOURCE"]}, True),
+    ({"id": 999, "full_name": ORG_SOURCE}, False),
+    (["not", "a", "repository"], False),
+])
+def test_the_visibility_check_uses_the_same_rule(monkeypatch, answer, visible):
+    monkeypatch.setattr(gate, "_api_get", lambda path, token: answer)
+    assert gate._repo_visible("token") is visible
+
+
+def test_the_source_id_is_the_repository_that_never_changes_on_a_transfer():
+    assert github_repos.SOURCE_ID == 1346243985
 
 
 def test_a_run_link_in_another_letter_case_is_verified(monkeypatch):
@@ -275,6 +347,41 @@ def test_a_run_link_in_another_letter_case_is_verified(monkeypatch):
     ok, detail = gate.validate_candidate("origin/main")
     assert ok is True, detail
     assert asked == ["1"]
+
+
+# ACL-3176 (R1210A note): the stored Git credential is asked for every accepted
+# name, the current one first; the first non-empty answer wins. With GCM's default
+# useHttpPath=false the path is ignored and the first question already answers.
+def _credential_answers(monkeypatch, answers: dict[str, str]) -> list[str]:
+    asked: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        path = next(line[len("path="):] for line in kwargs["input"].splitlines() if line.startswith("path="))
+        asked.append(path)
+        token = answers.get(path, "")
+        return subprocess.CompletedProcess(cmd, 0 if token else 128,
+                                           f"protocol=https\nhost=github.com\npassword={token}\n" if token else "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    return asked
+
+
+def test_the_credential_is_asked_for_the_current_name_first(renamed, monkeypatch):
+    asked = _credential_answers(monkeypatch, {f"{TODAY['SOURCE']}.git": "current", f"{PREVIOUS}.git": "previous"})
+    assert gate._git_credential_token() == "current"
+    assert asked == [f"{TODAY['SOURCE']}.git"]
+
+
+def test_a_credential_stored_for_a_previous_name_is_used_after_a_rename(renamed, monkeypatch):
+    asked = _credential_answers(monkeypatch, {f"{PREVIOUS}.git": "previous"})
+    assert gate._git_credential_token() == "previous"
+    assert asked == [f"{TODAY['SOURCE']}.git", f"{PREVIOUS}.git"]
+
+
+def test_without_a_rename_only_the_current_name_is_asked(monkeypatch):
+    asked = _credential_answers(monkeypatch, {f"{PREVIOUS}.git": "previous"})
+    assert gate._git_credential_token() == ""
+    assert asked == [f"{TODAY['SOURCE']}.git"]
 
 
 # A previous name with dots: each dot must match only a dot (R1210A T4).
@@ -348,9 +455,12 @@ def test_install_bat_builds_clone_url_origin_check_and_run_link_from_those_names
     assert "foreach ($name in (Get-AclAcceptedRepos))" in check
     assert "[regex]::Escape($name)" in check
     release = _bat_function(payload, "Get-AclRelease")
+    # ACL-3191: the run link takes the accepted names' repository part under any
+    # owner (bound in detail in test_transfer_safe_runs.py).
+    names = next(line for line in release.splitlines() if "$repoNames =" in line)
+    assert "Get-AclAcceptedRepos" in names and "[regex]::Escape" in names
     run_link = next(line for line in release.splitlines() if "$runLink =" in line)
-    assert "Get-AclAcceptedRepos" in run_link and "[regex]::Escape" in run_link
-    assert "/actions/runs/(\\d+)\\b" in run_link
+    assert "$repoNames" in run_link and "/actions/runs/(\\d+)\\b" in run_link
 
 
 def test_install_command_has_one_repo_literal_equal_to_the_source():
@@ -371,7 +481,7 @@ def _command_names(previous: str) -> str:
     """The .command's name block, with PREVIOUS_REPO_NAMES set to `previous`."""
     text = _text("Install ACL.command")
     start = text.index('REPO_NAME="')
-    end = text.index("\n", text.index('ACCEPTED_REPOS_RE="${ACCEPTED_REPOS_RE//')) + 1
+    end = text.index('TARGET="$HOME/Documents/ACL"\n')
     block = text[start:end]
     assert 'PREVIOUS_REPO_NAMES=""\n' in block
     return block.replace('PREVIOUS_REPO_NAMES=""', f'PREVIOUS_REPO_NAMES="{previous}"')
@@ -402,15 +512,43 @@ def test_install_command_origin_accepts_current_and_previous_names(remote):
 
 
 @needs_bash
+@pytest.mark.parametrize("remote", ["https://github.com/{}", "https://github.com/{}.git",
+                                    "git@github.com:{}", "git@github.com:{}.git"])
+def test_install_command_origin_ignores_letter_case(remote):
+    # ACL-3191 (N1 of the ACL-3176 review): GitHub treats names case-insensitively,
+    # and the move runbook says the .command does too.
+    assert _command_origin_ok(remote.format(TODAY["SOURCE"].upper()))
+    assert _command_origin_ok(remote.format(TODAY["SOURCE"].lower()))
+    assert _command_origin_ok(remote.format(PREVIOUS.swapcase()), previous=PREVIOUS)
+    assert _command_origin_ok(remote.upper().format(TODAY["SOURCE"]))
+    assert not _command_origin_ok(remote.format(TODAY["SOURCE"].upper() + "-FORK"), previous=PREVIOUS)
+    assert not _command_origin_ok(remote.format(PREVIOUS.upper()))
+
+
+@needs_bash
 @pytest.mark.parametrize("previous,expected", [
     ("", f"({TODAY['SOURCE']})"),
     (PREVIOUS, f"({TODAY['SOURCE']}|{PREVIOUS})"),
     ("Old.Owner/a.b", f"({TODAY['SOURCE']}|Old" + "\\" + ".Owner/a" + "\\" + ".b)"),  # linux-ok: ERE escapes
 ])
-def test_install_command_run_link_pattern_covers_accepted_names(previous, expected):
+@pytest.mark.parametrize("compat", [None, "32"], ids=["bash", "bash-3.2-compat"])
+def test_install_command_run_link_pattern_covers_accepted_names(previous, expected, compat):
+    import os
+    env = {k: v for k, v in os.environ.items() if k != "BASH_COMPAT"}
+    if compat:
+        env["BASH_COMPAT"] = compat
     script = _command_names(previous) + 'printf "%s" "$ACCEPTED_REPOS_RE"\n'
-    got = subprocess.run([_BASH, "-s"], input=script, capture_output=True, text=True, check=True).stdout
+    got = subprocess.run([_BASH, "-s"], input=script, capture_output=True, text=True, check=True, env=env).stdout
     assert got == expected
+
+
+def test_install_command_escapes_dots_without_pattern_substitution():
+    # ACL-3176 (R1210A N1): macOS ships bash 3.2, where a double-quoted
+    # ${VAR//./\\.} keeps both backslashes (no quote removal in the replacement),
+    # so a dotted name would need "\\." in the tag. A sed pipe is the same on 3.2 and 5.
+    block = _command_names("")
+    assert "${ACCEPTED_REPOS_RE//" not in block
+    assert "sed 's/\\./\\\\./g'" in block
 
 
 @needs_bash

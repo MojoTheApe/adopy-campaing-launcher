@@ -1,5 +1,33 @@
 # System history
 
+## ACL-3176 — Repository-move runbook and review notes — 2026-12-25
+
+The move of the source and release repositories to the company's personal GitHub
+account now has a move-day checklist (`docs/runtime/REPO_MOVE.md`): prerequisites,
+each step with who does it, the expected result and the stop condition, rollback
+per stage, per-PC checks, update-token ownership and the CI-minutes decision. It
+states the risk that GitHub retires the old source name, puts the go / no-go point
+before the source transfer and makes going forward the main way out after it. The
+batch Coordinator's origin check accepts every accepted name in any letter case,
+the stored Git credential is looked up for each accepted name, and
+`Install ACL.command` escapes dots the same way under macOS bash 3.2 and bash 5.
+Behaviour is unchanged today.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2176).
+
+## ACL-3191 — Transfer-safe release verification — 2026-12-10
+
+Source installs now recognise a release's CI run as ours by the repository's GitHub id,
+which a transfer does not change, or by an accepted name. A release tag may link the
+run under any owner of the same repository name; the GitHub API answer decides.
+`Install ACL.bat` follows GitHub's redirect with its token, only within the API host,
+because PowerShell 5.1 drops the token when it follows a redirect itself. It compares
+the redirect's host ordinally, so a look-alike Unicode host never gets the token, and
+the update gate treats any answer from another host as unverified. A Mac source install
+recognises its origin in any letter case. This must be
+released before the repository moves to the company organization. Behaviour is
+unchanged for today's name.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2191).
+
 ## ACL-3203 — Tracker config names the repository by its numeric id — 2026-12-26
 
 `tracker/config.json` now carries `project.repository_id` (1346243985), the GitHub id of this
