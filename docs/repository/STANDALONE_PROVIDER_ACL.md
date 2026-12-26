@@ -4,21 +4,23 @@
 
 The current provider is the exact published revision in
 [delivery.json](../../delivery.json) and [tracker/engine.json](../../tracker/engine.json).
-[ACL-3519](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2519)
-selects published [Tracker 3.29.2](https://github.com/MojoTheApe/task-tracker/releases/tag/v3.29.2)
-at `375b17910a8adc63f89ef7693bab86ef7be54297` (stable release 496007584).
+[ACL-3202](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2202)
+selects published [Tracker 3.30.0](https://github.com/MojoTheApe/task-tracker/releases/tag/v3.30.0)
+at `018e67e7b3b2a40036628826a5cb0a13fe313e75` (stable release 498363588).
 The provider, engine and trusted private checkout use the same exact source.
-The isolated provider upgrade authenticated the official 3.29.1 checkout and
-all 98 retained pristine files. Preview and application agreed on seven generated
-changes without conflicts. The only workflow change is the provider checkout ref.
+The isolated provider upgrade authenticated the official 3.29.2 checkout and
+all 98 retained pristine files. Preview and application agreed on 20 generated
+changes without conflicts. The baseline now has 100 files: the new portable
+helper `tracker_repository_identity.py` in both export locations. The only
+workflow change is the provider checkout ref.
 
-[TT-289](https://github.com/MojoTheApe/task-tracker/issues/289) lets rotation
-recognize a verified batch-part receipt for the corresponding carried member
-and main PRs. The parent stays open until its remaining work is accepted.
-See the [archive rules](STATE_ARCHIVE.md) and [checks](PROCESS_SUPPORT_ACL.md).
-Selecting this pin does not force a rotation.
+[TT-282](https://github.com/MojoTheApe/task-tracker/issues/282) lets a project keep
+working when its GitHub repository moves to another owner or name. It needs the
+declared `project.repository_id` (ACL-3203) and, after the move,
+`project.previous_repositories` (ACL-3192). This pin changes neither.
+See the [checks](PROCESS_SUPPORT_ACL.md).
 
-Use the [immutable provider procedure](https://github.com/MojoTheApe/task-tracker/blob/375b17910a8adc63f89ef7693bab86ef7be54297/docs/STANDALONE_WORKFLOW_PROVIDER.md).
+Use the [immutable provider procedure](https://github.com/MojoTheApe/task-tracker/blob/018e67e7b3b2a40036628826a5cb0a13fe313e75/docs/STANDALONE_WORKFLOW_PROVIDER.md).
 The descriptor and pristine baseline retain audited Master1.8.0 ancestry; current
 shared author/reviewer guidance remains Master1.11.0 in [AGENTS.md](../../AGENTS.md).
 Native config and every non-pin descriptor choice remain unchanged, including
@@ -34,12 +36,14 @@ and its explicitly requested package retain their actual acceptance and native
 receipt obligations. The canonical process proof, independent whole-outcome and
 import-isolation assessment, genuine source/batch admission and every applicable
 check remain required for this support task's own completion. Rollback uses a
-reviewed revert of the complete canonical adoption change, restoring 3.29.1 at
-`c7dec42c80191f695995cee5ebeee077cd44bc95` with its actual helpers, manifest,
+reviewed revert of the complete canonical adoption change, restoring 3.29.2 at
+`375b17910a8adc63f89ef7693bab86ef7be54297` with its actual helpers, manifest,
 workflow and baseline together. Never replace individual pins or hashes manually.
-The old reader can restore the same archive, but the old writer may run out
-of space again when a rotation is needed.
+Roll back only before the repository moves: 3.29.2 cannot read state under a new
+repository name.
 
+ACL-3519 adopted 3.29.2 (release 496007584): rotation counts a verified batch-part
+receipt of a carried member (TT-289).
 ACL-3297 adopted 3.29.1 (release 492975169) from 3.28.3, adding the 80% warning
 and archival of superseded cancelled batches through TT-284.
 ACL-2758's 3.28.3 fast archive writer, ACL-2512's3.28.1 partial-batch recovery client, ACL-2421's3.27.3 universal process support, ACL-2417's3.26.0 recovery/handoff and
