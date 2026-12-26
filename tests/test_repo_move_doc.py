@@ -49,7 +49,7 @@ def test_the_move_checklist_has_its_steps_in_order():
     milestones = [
         "Freeze", "Reserve maintenance", "Last backup", "Mirror off",
         "Transfer the Source", "Check the Source", "Transfer Releases",
-        "Check Releases", "New tokens", "switch PR", "End the freeze", "bridge release",
+        "Check Releases", "New tokens", "switch PR", "Test one task", "bridge release",
     ]
     positions = [next((i for i, t in enumerate(titles) if word in t), -1) for word in milestones]
     assert -1 not in positions, dict(zip(milestones, positions))
@@ -107,6 +107,10 @@ def test_the_switch_can_run_because_maintenance_ends_first_and_the_route_is_rehe
     assert order == sorted(order)
     # A delivery started here would block the next batch; an early write would rename the state.
     assert "**without** `--deliver`" in switch and "OLD configuration" in switch
+    # Another merge, intake or batch makes the tracker refuse the bridge release request.
+    test_task, bridge = (_flat(body) for _, body in _steps()[-2:])
+    assert "Keep the freeze" in test_task
+    assert bridge.index("`batch request-delivery`") < bridge.index("the freeze is over")
     before = _flat(_section("Before the day").replace("**", ""))
     assert "whole route of step 11 passed" in before and 'answer at step 5 is "no go"' in before
 

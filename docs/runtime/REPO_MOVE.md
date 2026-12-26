@@ -230,14 +230,14 @@ way out is forward.
       `docs/system/ROUTINE_SENTRY_PROMPT.md`.
     - Expected: `git remote -v` shows no OLD address for the Source.
     - Stop: none. The old address redirects. Finish the list later.
-13. **End the freeze and test.**
+13. **Test one task.**
     - Who: Agent.
     - Do: take one small task from Issue to merge. Make this batch source-only too:
-      `batch begin` without `--deliver`. Nothing is published before step 14. Then turn the automations back on
-      and tell everybody that the freeze is over.
+      `batch begin` without `--deliver`. Nothing is published before step 14. Keep the freeze and the automations
+      off: another merge, intake or batch would block the release of step 14.
     - Expected: Issue, branch, pull request, review, batch, CI and merge all work.
     - Stop: any part fails.
-14. **Publish the bridge release.**
+14. **Publish the bridge release and end the freeze.**
     - Who: Agent publishes. Owner tests.
     - Do: after the Owner says "release", request the delivery of the merged step 13
       batch with `batch request-delivery` (preview first, then `--apply`; see
@@ -247,7 +247,9 @@ way out is forward.
       `ACL_RELEASES_REPO` and `ACL_UPDATE_TOKEN`. On a PC with an **older** installed version, check for
       updates and install it. Then check for updates again. Replace every shared
       copy of `Install ACL.command` and `Install ACL.bat` with the new files and
-      ask people to delete old downloads.
+      ask people to delete old downloads. When the delivery is verified and the
+      older PC has updated, turn the automations back on and tell everybody that
+      the freeze is over.
     - Expected: the old version finds and installs the bridge release. The new
       version checks without an error.
     - Stop: the older version cannot update. Publish nothing else until fixed.
