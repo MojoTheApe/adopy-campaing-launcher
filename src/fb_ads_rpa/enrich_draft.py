@@ -464,9 +464,10 @@ def enrich_campaign_drafts(
                     try:
                         ad.creative_path = str(find_creative_file(root, ad.creative_filename, fresh=True))
                     except CreativeNotFoundError:
+                        from src.meta_campaign_agent.creative_folders import shown
                         # ACL-1668: выбранный файл удалили или переименовали после выбора.
                         draft.errors.append(
-                            f"Creative file missing: {ad.creative_filename!r} was deleted or renamed "
+                            f"Creative file missing: {shown(ad.creative_filename)!r} was deleted or renamed "
                             f"in the creatives folder - pick the file again"
                         )
                     except (AmbiguousCreativeError, FileNotFoundError) as exc:

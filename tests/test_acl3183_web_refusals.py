@@ -149,6 +149,7 @@ MACHINE_MARKERS = ("update_machine_env", "machine_paths", "run_limits", "team_li
 # Маршрут с признаком, но открытый сотруднику, — только с причиной.
 REVIEWED_OPEN = {
     "/warm/settings": "writes connection_settings.json in the user's own config dir, not machine settings",
+    "/api/my-drive/connect": "ACL-3521: starts the person's own read-only Google Drive sign-in, saved in their own folder",
 }
 
 

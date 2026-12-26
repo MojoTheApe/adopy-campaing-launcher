@@ -3154,6 +3154,10 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-root[data-open="1"] { right: 0; }
     body:not([data-drive="upload"]) .drive-open, body:not([data-drive="offline"]) .drive-offline { display:none; }
     .drive-open { color:var(--accent); background:none; cursor:pointer; border:none; }
+    /* ACL-3521: личный Google Drive — рядом с полем файла, а не внизу его списка */
+    .my-drive-line { grid-column:-2 / -1; font-size:var(--adopy-text-sm); color:var(--muted); }
+    body:not([data-my-drive="connect"]) .my-drive-connect, body:not([data-my-drive="on"]) .my-drive-on { display:none; }
+    .my-drive-on button { color:var(--muted); background:none; border:none; padding:0 0 0 6px; cursor:pointer; text-decoration:underline; font:inherit; }
     .drive-dialog { width:min(390px,80vw); padding:22px; border:none; border-radius:14px; }
     .drive-dialog::backdrop { background:#10182770; }
     .drive-dialog label { display:block; margin-top:14px; }
@@ -19706,6 +19710,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   // поиска и при возврате в окно (тот же троттлинг). Старый список остаётся,
   // пока не придёт новый, а запрос идёт в фоне — набор текста не блокируется.
   var CREATIVES = [];  // [{filename, rel_path, folder, type}]
+  var _cbCreativesUnavailable = [];
+  var _cbSharedLoading = false;   // the list of shared files is not known yet: none of them is "missing"
   var CB_CREATIVES_THROTTLE_MS = 10000;
   var CB_CREATIVES_MISS_THROTTLE_MS = 2000;  // промах: свой, короткий порог
   var _cbMissLatched = false;  // защёлка: один запрос на серию промахов
@@ -19866,6 +19872,14 @@ function driveCatalog(data, tag) {
         // Ответ с ошибкой (папка недоступна) не затирает рабочий список.
         if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
+        if (d.main_unavailable) files = CREATIVES.filter(function(f){ return !f.selection; }).concat(files);
+        _cbSharedLoading = !!d.shared_loading;
+        document.body.dataset.myDrive = d.my_drive || '';     // ACL-3521: '' not set up here, 'connect', 'on'
+        if (_cbSharedLoading) {
+          var listed = new Set(files.map(function(f){ return f.selection; }));
+          files = files.concat(CREATIVES.filter(function(f){ return /^(shared|gdrive):/.test(f.selection || '') && !listed.has(f.selection); }));
+        }
+        _cbCreativesUnavailable = d.unavailable || [];   // ACL-3517
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
         _cbCreativesSig = sig;
@@ -19880,6 +19894,43 @@ function driveCatalog(data, tag) {
       .then(function(changed){ _cbCreativesInflight = null; return changed; });
     return _cbCreativesInflight;
   };
+  // ACL-3521: Google opens in its own tab, so the drafts on this page stay as they are.
+  document.addEventListener('click', function(e) {
+    var button = e.target instanceof Element && e.target.closest('.cb-my-drive');
+    if (button) cbMyDrive(!!button.closest('.my-drive-on'));
+  });
+  // Поле теряет фокус при нажатии, над кнопкой встаёт «File missing», и нажатие пришлось бы мимо.
+  document.addEventListener('mousedown', function(e) {
+    if (e.target instanceof Element && e.target.closest('.cb-my-drive')) e.preventDefault();
+  });
+
+  async function cbMyDrive(disconnect) {
+    var tab = null;
+    // A list requested before the change would bring the old state back.
+    var refresh = function() { return Promise.resolve(_cbCreativesInflight).then(function() { return window.cbRefreshCreatives(0); }); };
+    if (disconnect) {
+      if (!await window.aclConfirm('Creatives picked from your Google Drive cannot be published until you connect it again.',
+          {title: 'Disconnect Google Drive', okLabel: 'Disconnect'})) return;
+    } else {
+      tab = window.open('', '_blank');
+    }
+    var j = await fetch('/api/my-drive/' + (disconnect ? 'disconnect' : 'connect'), {method: 'POST'})
+      .then(function(r) { return r.json(); }).catch(function() { return {}; });
+    if (j.ok && tab) {
+      tab.opener = null;
+      tab.location.replace(j.url);
+      window.addEventListener('focus', refresh, {once: true});
+    } else if (j.ok && !disconnect) {
+      j = {error: 'The browser blocked the Google page. Allow pop-ups for this site and try again.'};
+    } else if (tab) {
+      tab.close();
+    }
+    if (!j.ok) window.aclAlert(j.error || 'Google Drive could not be reached. Try again.');
+    if (j.ok && disconnect && !j.revoked) {
+      window.aclAlert('Disconnected here, but Google did not confirm it. Remove this site in your Google Account, under third-party access.');
+    }
+    if (disconnect) refresh();
+  }
   // Хук для тестов: «состарить» последний запрос, не ожидая 10 секунд.
   window.cbCreativesAge = function(ms) { _cbCreativesLastAt = Date.now() - ms; };
   window.cbRefreshCreatives(0);
@@ -19914,6 +19965,7 @@ function driveCatalog(data, tag) {
     return f.selection ? f.selection === v : f.filename === v || f.rel_path === v;
   }
   function cbCreativeMissing(v) {
+    if (_cbSharedLoading && /^(shared|gdrive):/.test(v || '')) return false;   // the server checks the exact file before publishing
     return !!v && _cbCreativesLoaded && !CREATIVES.some(function(f) {
       return cbCreativeMatches(f, v);
     });
@@ -19927,6 +19979,9 @@ function driveCatalog(data, tag) {
       var picked = CREATIVES.find(function(f) { return cbCreativeMatches(f, chosen); });
       var visible = wrap.querySelector('.cb-creative-search');
       if (picked && picked.selection && visible && visible.value === picked.selection) visible.value = picked.rel_path;
+      var story = row.querySelector('.cb-vertical-search');
+      var pair = story && /^(shared|gdrive):/.test(story.value) && CREATIVES.find(function(f) { return f.selection === story.value; });
+      if (pair) story.value = pair.rel_path;
       var missing = cbCreativeMissing(chosen);
       row.classList.toggle('cb-file-missing', missing);
       var note = wrap.querySelector('.cb-file-missing-note');
@@ -19949,7 +20004,7 @@ function driveCatalog(data, tag) {
     (scope || document).querySelectorAll('.cb-ad-row.cb-file-missing').forEach(function(row) {
       var slot = row.closest('.cb-slot');
       out.push({slot: slot, ad: Array.prototype.indexOf.call(row.parentNode.querySelectorAll('.cb-ad-row'), row) + 1,
-                file: cbCreativeChosen(row)});
+                file: cbCreativeChosen(row).replace(/^(shared|gdrive):[^\/]*\//, '')});
     });
     return out;
   };
@@ -20042,7 +20097,7 @@ function driveCatalog(data, tag) {
      значение, положенное без ввода (Send-to-Builder, дубль объявления), не трогается. */
   window.cbSameCreativeFile = function(a, b) {
     function norm(value) { return String(value || '').trim().replace(/\\/g, '/').toLowerCase(); }
-    if (/^drive:/.test(a || '') || /^drive:/.test(b || '')) {
+    if (/^(g?drive|shared):/.test(a || '') || /^(g?drive|shared):/.test(b || '')) {
       return !!a && a === b && CREATIVES.some(function(f) { return f.selection === a; });
     }
     a = norm(a); b = norm(b);
@@ -20143,6 +20198,9 @@ function driveCatalog(data, tag) {
            + label + cbSizeTag(f.size_bytes) + '</div>';
     }).join('');
     if (!html) html = '<div class="cb-sel-opt" style="color:var(--muted);font-size:var(--adopy-text-sm);pointer-events:none">No files found</div>';
+    html += _cbCreativesUnavailable.map(function(text) {
+      return '<div class="cb-sel-note" style="color:var(--bad);font-size:var(--adopy-text-sm);padding:4px 8px;pointer-events:none">' + aclEscHtml(text) + '</div>';
+    }).join('');
 
     dropdown.innerHTML = html;
     dropdown.hidden = false;
@@ -21861,6 +21919,8 @@ function driveCatalog(data, tag) {
       '<div class="cb-sel-dropdown" hidden></div>' +
       '<input type="hidden" name="' + pfx + 'creative_file" value="">' +
       '</div>' +
+      '<div class="my-drive-line my-drive-connect"><button type="button" class="amap-btn cb-my-drive">Connect Google Drive</button></div>' +
+      '<div class="my-drive-line my-drive-on">Google Drive connected<button type="button" class="cb-my-drive">Disconnect</button></div>' +
       /* ACL-1769: прежний «Ad Title» — это выбор записи библиотеки, из которой
          в черновик идёт основной текст (body), заголовок (headline) и описание.
          Подписан по главному, что он даёт: «Primary text 1». Имя поля `copy`

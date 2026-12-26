@@ -175,6 +175,10 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
     from src.meta_campaign_agent.web_drive_library import web_library
 
     try:
+        if (filename or "").startswith("gdrive:"):
+            # ACL-3521: a file shared with this person in Google Drive. Exactly this one, or none.
+            from src.meta_campaign_agent import my_drive
+            return my_drive.resolve(filename, bundle=fresh)
         library = web_library()
         if library is not None:
             if not (filename or "").startswith("drive:"):
@@ -186,6 +190,15 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
         raise CreativeUnavailableError(str(exc)) from None
     except DriveMediaError as exc:
         raise CreativeNotFoundError(str(exc)) from None
+
+    from src.meta_campaign_agent import creative_folders
+
+    if (filename or "").startswith(creative_folders.PREFIX):
+        # ACL-3517: a file of a further folder. Exactly this one, or none.
+        found = creative_folders.find(filename)
+        if found is None:
+            raise CreativeNotFoundError(f"Creative not found in the shared folders: {creative_folders.shown(filename)}")
+        return found
 
     root_path = Path(root)
     if not root_path.is_dir():
