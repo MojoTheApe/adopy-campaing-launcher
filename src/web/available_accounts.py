@@ -60,15 +60,31 @@ class Activity:
 
 def alias_key(label: str) -> str:
     from src.analysis_agent.analyze_fb_stats import normalize_account_alias
+    from src.web.operational_auth import _number
 
-    return normalize_account_alias(label).casefold()
+    first = normalize_account_alias(label).casefold()
+    # ACL-3526: «KLD B88» и «KLD B91» — разные аккаунты: слово без номера — ещё не имя.
+    return first if any(ch.isdigit() for ch in first) else _number(label) or first
 
 
-def _rule_key(label: str) -> str:
-    """ACL-3062: the comparison key of a name under an explicit rule, "" outside the rules."""
-    from src.analysis_agent.account_names import account_key, rule_split
+def identities(accounts: dict):
+    """ACL-3526: whose account a name is, by the names rule of ACL-3514 (`operational_auth.Names`).
 
-    return account_key(label) if rule_split(label) else ""
+    `accounts` — the known accounts by `account_key`: the person's grants in Web, this machine's map on Desktop. A name
+    outside them is compared by its number, so a sheet label and a placed one with another tail are still one account."""
+    from src.web import operational_auth as auth
+
+    names = accounts if isinstance(accounts, auth.Names) else auth.Names(accounts, accounts)
+    seen: dict[str, object] = {}
+
+    def who(label: str):
+        if label not in seen:
+            key = auth.account_key(label)
+            found = names._find(key)
+            binding = auth._binding(names[found]) if found else ("", "")
+            seen[label] = binding if all(binding) else found or auth._number(label) or key
+        return seen[label]
+    return who
 
 
 #: Последний ответ `workbook_activity`: книга (слабая ссылка на тот же
@@ -166,26 +182,27 @@ def split_available(
     placed: list[str],
     activity: Activity | None,
     hidden: set[str],
+    who=None,
 ) -> dict[str, list[dict]]:
     """Разложить неразмещённых по трём спискам: shown / inactive / hidden.
 
     `candidates` — то, что раньше целиком шло в Available accounts.
     `placed` — аккаунты, стоящие в какой-либо стране: тот же аккаунт под
     другой подписью (`FacebookDoc19 SA` из таблицы при размещённом
-    `FacebookDoc19 - Eros`) тоже считается размещённым — это один аккаунт.
+    `FacebookDoc19 - Eros`) тоже считается размещённым — это один аккаунт
+    (чей это аккаунт, говорит `who` — см. `identities`).
     `hidden` — ключи из `account_links.hidden_keys()`.
     """
     from src.web.account_links import hidden_key
 
-    placed_keys = {alias_key(p) for p in placed if alias_key(p)}
-    # ACL-3062: `FacebookMKTOBFM901` from the workbook is placed when `KLD_BFM_901` is (explicit name rule).
-    placed_rule = {_rule_key(p) for p in placed} - {""}
+    who = who or identities({})
+    placed_accounts = {who(p) for p in placed}
     connected_keys = {hidden_key(c) for c in connected}
     shown: list[dict] = []
     inactive: list[dict] = []
     hidden_rows: list[dict] = []
     for label in candidates:
-        if alias_key(label) in placed_keys or (_rule_key(label) and _rule_key(label) in placed_rule):
+        if who(label) in placed_accounts:
             continue
         if hidden_key(label) in hidden:
             hidden_rows.append({"account": label})

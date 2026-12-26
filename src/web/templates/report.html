@@ -207,9 +207,10 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       position: sticky;
       top: 0;
       align-self: flex-start;
-      max-height: 100vh;
+      max-height: calc(100vh - var(--sb-room, 0px));
       overflow-y: auto;
     }
+    .sidebar-toggle { display: none; }
     .sidebar-label {
       font-size: var(--adopy-text-sm);
       font-weight: 600;
@@ -350,11 +351,22 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       .dashboard-shell { flex-direction: column; }
       .sidebar {
         width: 100%;
-        max-height: none;
-        position: relative;
+        z-index: 5;
+        padding: 0 var(--space-sm);
         border-right: none;
         border-bottom: 1px solid var(--border);
       }
+      .sidebar:not(.sb-open) > :not(.sidebar-toggle) { display: none; }
+      .sidebar.sb-open { padding-bottom: var(--space-md); }
+      /* ACL-3526: язычок закрытого билдера висит над страницей — открытое меню ему уступает, как и .main-content. */
+      body:not(.cbd-open) .sidebar.sb-open { padding-right: calc(var(--cbd-handle-w) + var(--space-sm)); }
+      .sidebar-toggle {
+        display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 var(--space-sm);
+        position: sticky; top: 0; z-index: 1;
+        background: var(--bg-elev); color: var(--text); border: 0; font: inherit; cursor: pointer;
+      }
+      .sidebar-toggle b { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+      .sidebar-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
       .main-content { padding: var(--space-lg); }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -502,9 +514,11 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     .work-account {
       flex-basis: 100%; min-width: 0;
-      display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
-      font-size: 0.8rem; overflow-wrap: anywhere;
+      display: flex; align-items: center; gap: 4px 8px;
+      font-size: 0.8rem;
     }
+    /* Почта — одной строкой; целиком она в title. */
+    #work-identity { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .work-account:has(#work-identity:empty):has(#work-google[hidden]) { display: none; }
     .buyer-pick label { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
     .buyer-pick select {
@@ -577,6 +591,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     /* ACL-2638: сборка из исходников — выпуск или сколько задач в нём ещё нет.
        У сборки менеджеров значка нет. */
+    .brand-meta > div[hidden] { display: none; }
     .brand-meta dd.acl-release-gap {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 1px 6px; border-radius: 5px;
@@ -586,24 +601,24 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .brand-meta dd.acl-release-gap .acl-release-gap-text { font-weight: 500; letter-spacing: 0; }
     .brand-meta dd.acl-release-gap.unknown { border: 1px dashed var(--stage-ink); }
 
-    /* Средняя ширина (открытый билдер на ноутбуке): служебные кнопки уходят
-       на нижнюю полку, справа от техники. */
-    @container acl-head (max-width: 1180px) {
-      header.page-header {
-        grid-template-columns: auto 328px minmax(170px, 1fr) auto;
-        grid-template-areas: 'logo period buyer actions' 'meta meta support support';
-        gap: 9px 12px;
-      }
-      .head-meta { border-top: 0; padding-top: 0; }
+    /* Средняя ширина (открытый билдер): ровно две строки. Сверху знак, период, человек и действия,
+       снизу техника и служебные кнопки. Сжимаются период, почта и подписи, а не число строк. */
+    @container acl-head (min-width: 571px) and (max-width: 1180px) {
+      header.page-header { display: flex; flex-wrap: wrap; gap: 9px 12px; }
+      header.page-header::before { content: ""; order: 5; flex: 0 0 100%; height: 0; margin-top: -9px; }
+      .brand-mark { flex: none; }
+      .period-pick { flex: 1 1 210px; max-width: 328px; }
+      .buyer-pick { flex: 2 1 150px; flex-wrap: wrap; }
+      .buyer-pick select { flex: 1 1 60px; max-width: 14rem; }
+      .head-actions { order: 8; flex: none; }
+      .head-meta { order: 6; flex: 1 1 0; border-top: 0; padding-top: 0; }
+      .head-support { order: 7; flex: none; flex-wrap: nowrap; }
+      .brand-meta { flex-wrap: nowrap; gap: 6px 14px; }
+      .brand-meta > div { flex: 0 1 auto; }
+      .brand-meta dt { white-space: nowrap; }
+      .brand-meta dd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     }
     @container acl-head (max-width: 850px) {
-      header.page-header {
-        grid-template-columns: 35px minmax(260px, 328px) minmax(140px, 1fr);
-        grid-template-areas: 'logo period buyer' 'meta meta meta' 'support support actions';
-        gap: 12px;
-      }
-      .head-meta { border-top: 1px solid var(--border); padding-top: 8px; }
-      .head-support { justify-content: flex-start; }
       .period-text { font-size: 14px; }
     }
     /* Узко: каждая группа — своей строкой, ничего не обрезается. */
@@ -2088,9 +2103,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-cnt b { font-size: var(--adopy-text-body); font-variant-numeric: tabular-nums; }
     .aov-cnt.active b { color: var(--st-active); } .aov-cnt.issue b { color: var(--st-issue); } .aov-cnt.dead b { color: var(--st-dead); }
     .aov-cnt.new b { color: var(--st-new); } .aov-cnt.unknown b { color: var(--st-unknown); }
-    .aov-cnt.zero { opacity: .45; }
     .aov-btn { border: 1px solid var(--adopy-control-border); background: var(--adopy-surface); color: var(--adopy-text); border-radius: var(--adopy-radius-sm);
       min-height: 28px; padding: 0 10px; font: inherit; font-size: var(--adopy-text-sm); font-weight: 500; cursor: pointer; }
+    .aov-rm, .amap .amap-btn.aov-rm { color: var(--adopy-text-muted); }
     .aov-btn.q { border-color: transparent; background: transparent; color: var(--adopy-link); }
     .aov-btn:focus-visible, .aov-fb:focus-visible, .aov-tile:focus-visible, .aov-more:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: var(--adopy-focus-offset); }
     .aov-scroll { overflow-x: auto; }
@@ -2098,7 +2113,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-table th, .aov-table td { padding: 7px 12px; border-bottom: 1px solid var(--adopy-border); text-align: left; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .aov-table th { font-size: var(--adopy-text-sm); font-weight: 600; color: var(--adopy-text-muted); background: var(--adopy-surface); }
     .aov-table th.num, .aov-table td.num { text-align: right; font-variant-numeric: tabular-nums lining-nums; }
-    .aov-table col.c1 { width: 148px; } .aov-table col.c3 { width: 88px; } .aov-table col.c4 { width: 64px; } .aov-table col.c6 { width: 60px; } .aov-table col.c7 { width: 230px; } .aov-table col.c8 { width: 100px; }
+    .aov-table col.c1 { width: 136px; } .aov-table col.c3 { width: 80px; } .aov-table col.c4 { width: 64px; } .aov-table col.c6 { width: 60px; } .aov-table col.c7 { width: 230px; } .aov-table col.c8 { width: 100px; }
     .aov-row.s-issue td { background: var(--adopy-warning-bg); } .aov-row.s-dead td { background: var(--adopy-danger-bg); }
     .aov-row.s-dead td.acc { text-decoration: line-through; text-decoration-thickness: 1px; }
     .aov-row.s-new td.acc, .aov-row.s-unknown td.acc { color: var(--adopy-text-muted); }
@@ -2156,7 +2171,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     @media (max-width: 1099px) { .aov-table col.c7 { width: 170px; } }
     /* Колонки CPA / Campaigns / Note и дерево кампаний в таблице страны (ACL-2384). Дерево берёт те же классы, что в Manage. */
     .aov-btn.danger { color: var(--adopy-danger-text, var(--adopy-danger, #b42318)); border-color: currentColor; }
-    .aov-table col.c10 { width: 210px; }
+    .aov-table col.c10 { width: 15%; }
     /* Home: Open — маленькая кнопка в ячейке аккаунта, «Take out» — крестик справа от заметки. */
     .aov-table col.cx { width: 44px; }
     .aov-table td.aov-x-cell { position: relative; overflow: visible; padding-left: 4px; padding-right: 10px; text-align: center; }
@@ -2170,7 +2185,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-table td.acc .aov-acc { display: flex; flex-direction: column; flex: 0 0 11rem; min-width: 0; }
     .aov-table td.acc .aov-act { color: var(--adopy-text-muted); font-size: var(--adopy-text-xs); font-variant-numeric: tabular-nums; }
     /* ACL-2640: Open profile и строка его статуса остаются внутри ячейки аккаунта: переносятся под имя, длинный текст переносится, на колонки чисел не залезает. */
-    .aov-table td.acc .aov-accrow { display: flex; flex-wrap: wrap; max-width: 100%; min-width: 0; }
+    .aov-table td.acc .aov-accrow { display: inline-flex; flex-wrap: wrap; width: calc(100% - 1.5rem); min-width: 0; }
     .aov-table td.acc .aov-acc { flex: 1 1 6rem; }
     .aov-table td.acc .aov-acts { flex: 0 1 auto; min-width: 0; max-width: 100%; }
     .aov-table td.acc .aov-open-msg { display: block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -2209,7 +2224,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .amap-table-scroll:focus-visible {
       outline: 2px solid var(--accent); outline-offset: -2px;
     }
-    .amap table.amap-grid { table-layout: fixed; min-width: 1120px; }
+    .amap table.amap-grid { table-layout: fixed; min-width: 1120px; overflow: visible; }  /* visible: иначе липкая колонка кнопок не держится */
     .amap table.amap-grid td, .amap table.amap-grid th {
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
@@ -2218,8 +2233,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       text-overflow: clip;
     }
     .amap table.amap-grid th {
-      white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+      white-space: normal; overflow-wrap: normal; text-overflow: clip;
     }
+    .amap table.amap-grid th.num { padding-left: 0.2rem; }  /* ACL-3526: «Leads» встаёт в свои 5% одним словом */
     .amap-caret {
       background: none; border: 0; color: var(--muted); cursor: pointer;
       font-size: var(--adopy-text-sm); padding: 0 0.3rem 0 0; line-height: 1;
@@ -2251,6 +2267,20 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       /* ACL-1266: «Read spend» на 4 буквы шире, и на 1280px три кнопки снова
          переносились. Правое поле у крайней правой колонки — пустое место. */
       padding-right: 0;
+    }
+    /* ACL-3526: таблица шире панели и едет вбок, а кнопки «убрать» остаются на виду. */
+    @media (min-width: 700px) {
+      .amap table.amap-grid td.amap-actions, .amap table.amap-grid tr > th:last-child {
+        position: sticky; right: 0; z-index: 1; background: var(--bg-elev); box-shadow: -1px 0 0 var(--border);
+      }
+      .amap table.amap-grid tr > th:last-child { background: var(--bg); }
+      .amap table.amap-grid tbody tr:hover > td.amap-actions { background: var(--bg-hover); }
+    }
+    /* Тут таблица шире панели на полторы колонки: под липкой колонкой должна оказаться Note, а не Status. */
+    @media (min-width: 700px) and (max-width: 1359px) {
+      .amap table.amap-grid col:first-child { width: 25% !important; }
+      .amap table.amap-grid col:nth-child(10) { width: 13% !important; }
+      .amap table.amap-grid col:last-child { width: 12% !important; }
     }
     .amap table.amap-grid td.amap-actions > button { margin: 0.05rem 0 0.05rem 0.2rem; }
     /* ACL-1266: подпись стала длиннее («Read all spend», «Reading spend 12 of
@@ -2318,6 +2348,11 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .amap-avail-opt { display: inline-flex; align-items: center; gap: 0.3rem; font-size: var(--adopy-text-table); cursor: pointer; }
     .amap .amap-avail-pickcol { width: 2rem; }
     .amap-avail-row[hidden] { display: none; }
+    .amap .amap-avail-placecol { width: 12.5rem; }
+    .amap-avail-place { width: 100%; max-width: 12rem; }
+    .amap-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; padding: 1.2rem 0.85rem; }
+    .amap-state p { margin: 0; font-size: var(--adopy-text-body); }
+    .amap .amap-state .amap-btn { border: 1px solid var(--adopy-control-border); }
     .amap-avail-inactive td { color: var(--muted); }
     .amap-avail-rule { padding: 0.35rem 0.8rem 0.5rem; font-size: var(--adopy-text-sm); color: var(--muted); }
     .amap-avail-hidden { margin: 0 0.8rem 0.6rem; }
@@ -3096,6 +3131,13 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     .acc-table .col-pick { width: 2rem; }
     .acc-table .col-act  { text-align: right; white-space: nowrap; }
+    /* ACL-3526: рядом с открытым билдером таблица едет вбок, а Save и Remove остаются на виду. */
+    @media (min-width: 700px) {
+      .acc-table { overflow: visible; }
+      .acc-table .col-act { position: sticky; right: 0; z-index: 1; background: var(--bg-elev); box-shadow: -1px 0 0 var(--border); }
+      .acc-table th.col-act { background: var(--bg); }
+      .acc-table tbody tr:hover > .col-act { background: var(--bg-hover); }
+    }
 
     .acc-pill {
       display: inline-block; font-size: var(--adopy-text-xs); font-weight: 600;
@@ -4588,6 +4630,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
    на невидимой переменной. #}
 {%- set mlx = mlx_labels or {'A': 'Inhouse', 'B': 'KLD'} %}
 {%- set rel = installed_release or {} %}
+{#- ACL-3526: "" на Desktop, иначе роль в Web. Только показ: права проверяет сервер. -#}
+{%- set wr = web_role(request) if web_role is defined else '' %}
+{%- set wr_admin = not wr or wr == 'admin' %}
 {%- set amap = account_map or {'countries': [], 'available': [], 'all_accounts': [],
                               'dates': [], 'date_from': '', 'date_to': ''} %}
 {%- set pd = period or {'date_from': '', 'date_to': '', 'span': ''} %}
@@ -4665,14 +4710,16 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     <span id="buyer-msg"></span>
   </div>
   <div class="head-support">
+    {% if not wr %}{#- ACL-3526: про этот компьютер, в Web не показываем. -#}
     <button type="button" class="head-btn quiet" data-dashboard-performance aria-controls="dashboard-performance" aria-expanded="false" hidden>Performance</button>
     {#- ACL-1434: здоровье робота — отдельная страница, только чтение телеметрии. -#}
     <a href="/robot-health" id="robot-health-link" class="head-btn quiet" aria-haspopup="dialog" aria-expanded="false" aria-controls="rh-pop" title="Success rate of every robot step per account and build">Robot health</a>
+    {% endif %}
     {#- ACL-354: пожаловаться отсюда, а не сообщением в переписке. Стоит рядом
         с Refresh намеренно: беда случается на экране, и идти за ней в другое
         место человек не станет. -#}
     <button type="button" id="report-problem-btn" class="head-btn" title="Tell us what went wrong — ACM attaches the machine's own facts">Report a problem</button>
-    <button type="button" class="head-btn acl-update" id="acl-update-btn" hidden>Update</button>
+    {% if not wr %}<button type="button" class="head-btn acl-update" id="acl-update-btn" hidden>Update</button>{% endif %}
   </div>
   <div class="head-actions">
     {#- Переключатель, а не иконка. Иконка сообщала состояние одним знаком, и
@@ -4704,17 +4751,20 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
   <div class="head-meta">
     <dl class="brand-meta">
       <div><dt>Last updated:</dt>
-      <dd id="acl-built-at" title="Source: {{ report.source_info.source if report.source_info else '' }}">{{ built_at or report.date }}</dd></div>
+      <dd id="acl-built-at" title="Source: {{ report.source_info.source if report.source_info else '' }}{% if wr_admin and wr %} · Version: {{ rel.tag or rel.short or 'unknown build' }}{% endif %}">{{ built_at or report.date }}</dd></div>
       {%- if report.source_info %}
-      <div><dt>Figures:</dt>
+      {#- ACL-3526: в Web не показываем, но источник и валюту отсюда читает код страницы. -#}
+      <div{% if wr %} hidden{% endif %}><dt>Figures:</dt>
       <dd id="acl-source-info" data-source-name="{{ report.source_info.description }}" data-source-currency="{{ report.source_info.currency_code }}" data-source-prev-currency="{{ source_comparison_info().currency_code }}" data-source-comparable="{{ 'true' if source_comparison_info().comparable else 'false' }}" title="{{ report.source_info.note }}">{{ report.source_info.source }} · {{ report.source_info.currency }}{% if report.source_info.assumed %} · incomplete metadata{% endif %}</dd></div>
       {%- endif %}
+      {%- if not wr %}
       <div><dt>Version:</dt>
       <dd id="acl-version" title="Installed ACM release. Restarting the dashboard does not change it — use the Update button, which appears when a newer release exists.">{{ rel.tag or rel.short or 'unknown build' }}</dd></div>
       {%- set st = release_badge or {} %}
       {%- if st.channel == 'source' %}
       <div><dd id="acl-release-gap" class="acl-release-gap{% if not st.known %} unknown{% endif %}"
           title="{{ st.tooltip }}"><span class="acl-release-gap-text">{{ st.text }}</span></dd></div>
+      {%- endif %}
       {%- endif %}
     </dl>
   </div>
@@ -4728,7 +4778,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     Multilogin на странице Accounts. -#}
 <div id="mlx-expiry-banner" class="mlx-expiry" role="status" aria-live="polite" hidden>
   <span id="mlx-expiry-text"></span>
-  <button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>
+  {% if wr_admin %}<button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>{% endif %}
 </div>
 {#- ACL-2645: what ACL repaired (or deferred) about the two Multilogin slots —
     page-wide, not only inside the account-connect blocks. Text only. -#}
@@ -5051,7 +5101,8 @@ function dashRefreshUpdateCheck() {
 {% import "_metrics.html" as mx with context %}
 {#- ACL-1800: командная таблица кампаний — компонент для областей под строками аккаунтов (стили, шаблон, hcMount). Секции на Home у неё нет. -#}
 {% if campaign_table_api is defined and campaign_table_api() %}{% include "_campaign_table.html" %}{% endif %}
-{% include "_buyer_feed.html" %}
+{% set accounts_down = account_map and account_map.accounts_unavailable %}
+{% set accounts_none = account_map and account_map.no_accounts %}
 {% if account_map %}
 {% for day in account_map.dates or [] %}
 {% if (not account_map.date_from or day >= account_map.date_from)
@@ -5071,7 +5122,8 @@ function dashRefreshUpdateCheck() {
   </p>
 </div>
 {% endif %}
-{% if not report.countries or not book_covers_period.value %}
+{#- ACL-3526: аккаунтов нет или Hub не ответил — об этом одно сообщение на Home, второе здесь только путало бы. -#}
+{% if not (accounts_down or accounts_none) and (not report.countries or not book_covers_period.value) %}
 <div class="page-top" id="workbook-period-notice" role="status">
   {% if account_map and not book_covers_period.value %}
   <p style="color: var(--muted)" data-empty-owner="source">
@@ -5091,14 +5143,15 @@ function dashRefreshUpdateCheck() {
   {% if not report.countries and shared_builder_enabled is defined and shared_builder_enabled() %}
     <button type="button" class="acc-btn" data-builder-connect>+ Account in Builder</button>
   {% endif %}
-  {% if not report.countries %}<div id="amap-slot">{% include "_account_map.html" %}</div>{% endif %}
 </div>
 {% endif %}
 
-{% if report.countries %}
+{#- Меню и разделы есть всегда, в том числе у человека без аккаунтов и стран (ACL-3526). -#}
 {% set is_fallback_mode = report.is_fallback_mode | default(false) %}
 <div class="dashboard-shell">
 <aside class="sidebar" aria-label="Dashboard navigation">
+  {#- ACL-3526: на телефоне меню свёрнуто в эту кнопку; на широком экране её нет. -#}
+  <button type="button" class="sidebar-toggle" id="sb-toggle" aria-expanded="false"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span><b id="sb-current">Home</b></button>
   {#- ACL-1827: без эмодзи; значки — линейные SVG на currentColor, чтобы цвет
       шёл из темы. Подпись «Target library» — только текст кнопки: адрес
       `targets`, id панели и хэш прежние. -#}
@@ -5115,6 +5168,8 @@ function dashRefreshUpdateCheck() {
   <button type="button" class="sidebar-link" data-view="rules"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h11M9 12h11M9 19h11M3 5h1M3 12h1M3 19h1"/></svg><span>Rules</span> <span class="sidebar-badge" id="rl-nav-badge" hidden></span></button>
   {% endif %}
 
+  {%- set scs = sidebar_countries or [] %}
+  {% if scs or report.countries %}
   <div class="sidebar-label sb-head"><span>Countries</span><span title="FTDs: yours / everyone's in the selected period">You / all FTDs</span></div>
   <label class="sb-find"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
     <input type="search" id="sb-find-country" placeholder="Find country" aria-label="Find country" autocomplete="off" spellcheck="false"></label>
@@ -5122,7 +5177,6 @@ function dashRefreshUpdateCheck() {
       список из двадцати стран человек читает сверху. Список приходит готовым
       из app.py; запасной путь нужен на случай, когда шаблон обновился, а
       сервер ещё нет — тогда порядок прежний, но страница цела. -#}
-  {%- set scs = sidebar_countries %}
   {%- if not scs %}{% set scs = [] %}{% for c in report.countries %}{% set _ = scs.append({'c': c, 'active': false}) %}{% endfor %}{% endif %}
   {% for s in scs %}
   {% set c = s.c %}
@@ -5183,13 +5237,15 @@ function dashRefreshUpdateCheck() {
   {% endfor %}
   <p class="sb-empty" id="sb-find-empty" hidden>No country matches.</p>
   <p class="sb-note">Blue marks your results. Counters read you / all FTDs.</p>
+  {% endif %}
 </aside>
 
 <main class="main-content">
 
 {# ── Home view ─────────────────────────────────────────────────── #}
 <div id="view-accounts" class="view-panel">
-  <h2 class="view-title">Accounts <span class="hint">connect them to this machine</span></h2>
+  <h2 class="view-title">Accounts{% if wr_admin %} <span class="hint">connect them to this machine</span>{% endif %}</h2>
+  {% if wr_admin %}
   <p class="acc-intro">
     On the left, what the shared sheet says: which accounts you have and what state
     they are in. On the right, what <b>this machine</b> knows: how to reach them.
@@ -5240,6 +5296,7 @@ function dashRefreshUpdateCheck() {
       </div>
     </div>
   </section>
+  {% endif %}
 
   <section class="acc-connect">
     <h3>Connect an account</h3>
@@ -5298,7 +5355,7 @@ function dashRefreshUpdateCheck() {
       <p class="acc-note">
         Name and ad account come from the profile you find above: the name from its title,
         the ad account from that profile's own history. A profile that has never been opened
-        on this machine has no history to read — open it, and it will.
+        here has no history to read — open it, and it will.
       </p>
       <div class="acc-msg" id="ac-msg"></div>
     </div>
@@ -5503,7 +5560,8 @@ function dashRefreshUpdateCheck() {
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
   {% if web_storage_ns is defined and web_storage_ns() %}
-  {% include "_shared_goals.html" %}
+  {#- Без аккаунтов на Home одно сообщение (ACL-3526), цели появятся вместе с первым аккаунтом. -#}
+  {% if not accounts_none %}{% include "_shared_goals.html" %}{% endif %}
   {% else %}
   <div class="gstrip">
     <div class="gstrip-total">
@@ -6387,7 +6445,7 @@ function dashRefreshUpdateCheck() {
     return byMarket;
   })();
   var GRAND_FTD = {{ gv.target | int }};
-  var TREND_DAYS = {{ report.trend_days | int }};
+  var TREND_DAYS = {{ report.trend_days | default(7) | int }};
   var ACT_RAW = [
     {% for c in report.countries %}{% set my = c.cm_comparison | selectattr('is_me') | list %}{n:{{ c.country | tojson }},dep:{{ my|sum(attribute='deposits')|int }},leads:{{ my|sum(attribute='leads')|int }},spend:{{ my|sum(attribute='spend')|round(2) }}},
     {% endfor %}
@@ -6556,10 +6614,9 @@ function dashRefreshUpdateCheck() {
 
 </main>
 </div>
-{% endif %}
 
 {# ── Ящик билдера ────────────────────────────────────────────────────────
-   Снаружи `{% if report.countries %}`: собирать кампании можно и когда
+   Снаружи `.dashboard-shell`: собирать кампании можно и когда
    книги нет, а вкладка «Accounts» живёт и без стран.
    Снаружи `.view-panel`: вкладки переключаются без перезагрузки, так что
    ящик, стоящий рядом с ними, переживает переход сам собой — и открытым.
@@ -6665,6 +6722,7 @@ window.cbSrv = (function () {
   var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
+  var RETRY_MS = 3000, RETRY_MAX_MS = 60000, retries = 0;   // ACL-3526: сервер ответил 503 — повторяем сами, всё реже
   var COMMIT_TIMEOUT_MS = 15000;
   var MAX_COMMIT_POSTS = 6;
   var regs = {};          // имя → {snapshot, legacyAt, apply}
@@ -6677,7 +6735,7 @@ window.cbSrv = (function () {
   var committing = {};   // one explicit confirmation per document
   var ready = false;      // серверные копии получены и сверены
   var docs = {};          // что ответил сервер (модуль может зарегистрироваться позже ответа)
-  var pulling = false;
+  var pulling = false, pullTimer = 0;
   var meta = { at: {}, base: {} };
 
   try {
@@ -6709,10 +6767,11 @@ window.cbSrv = (function () {
     dirty[name] = false;
     request.promise = fetch(URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
       keepalive: !!keepalive, signal: request.controller.signal })
-      .then(function (r) { return r.json(); })
+      .then(function (r) { request.unavailable = r.status === 503; return r.json(); })
       .then(function (j) {
         if (inFlight[name] !== request) return;
         if (!j || j.ok !== true || !j.doc) { dirty[name] = true; return; }
+        retries = 0;
         /* Ответ подтверждает серверную базу именно этой записи. Он не меняет
            метку и содержимое более нового локального поколения. */
         meta.base[name] = j.doc.saved_at; persist();
@@ -6742,6 +6801,8 @@ window.cbSrv = (function () {
            снимок, уже с подтверждённой базой; отказ сети сам себя не повторяет. */
         if (dirty[name] && (generations[name] || 0) !== generation && !timers[name]) {
           post(name);
+        } else if (dirty[name] && request.unavailable && !timers[name]) {
+          schedule(name, retryDelay());
         }
         return request.confirmed ? 'confirmed' : 'failed';
       });
@@ -6805,20 +6866,25 @@ window.cbSrv = (function () {
   }
 
   function pull() {
-    if (pulling || ready) return;
+    if (pulling || ready || pullTimer) return;      // ACL-3526: повтор уже ждёт — правка второго не заводит
     pulling = true;
-    fetch(URL, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+    var unavailable = false;
+    fetch(URL, { cache: 'no-store' }).then(function (r) { unavailable = r.status === 503; return r.json(); }).then(function (j) {
       pulling = false;
+      if (unavailable) throw new Error('503');
       if (!j || j.ok !== true || !j.docs || typeof j.docs !== 'object') return;
       ready = true;
+      retries = 0;
       docs = j.docs;
       Object.keys(regs).forEach(function (name) { reconcile(name, docs[name] || null); });
-    }).catch(function () { pulling = false; });
+    }).catch(function () { pulling = false; if (unavailable) pullTimer = setTimeout(function () { pullTimer = 0; pull(); }, retryDelay()); });
   }
 
-  function schedule(name) {
+  function retryDelay() { return Math.min(RETRY_MAX_MS, RETRY_MS * Math.pow(2, retries++)); }
+
+  function schedule(name, delay) {
     if (timers[name]) clearTimeout(timers[name]);
-    timers[name] = setTimeout(function () { timers[name] = null; if (ready && regs[name]) post(name); }, DEBOUNCE_MS);
+    timers[name] = setTimeout(function () { timers[name] = null; if (ready && regs[name]) post(name); }, delay || DEBOUNCE_MS);
   }
 
   return {
@@ -14618,6 +14684,33 @@ function aclCountryBuilder(country) {
     });
   });
 
+  /* ACL-3526: на телефоне меню — одна кнопка. Выбрали раздел — меню закрылось, раздел с начала экрана. */
+  var shell = document.querySelector('.dashboard-shell'), sidebar = shell && shell.querySelector('.sidebar');
+  var toggle = document.getElementById('sb-toggle'), current = document.getElementById('sb-current');
+  function menuOpen(open) {
+    sidebar.classList.toggle('sb-open', open);
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  if (sidebar && toggle) {
+    toggle.addEventListener('click', function () { menuOpen(!sidebar.classList.contains('sb-open')); });
+    document.addEventListener('acl:viewchange', function (e) {
+      var link = sidebar.querySelector('.sidebar-link.active'), block = link && link.closest('.sidebar-country');
+      var country = block && block.querySelector('.sidebar-country-btn');
+      if (current && link) current.textContent = (country ? country.textContent.trim() + ' · ' : '') + link.textContent.trim();
+      var wasOpen = sidebar.classList.contains('sb-open');
+      menuOpen(false);
+      if (wasOpen && !e.detail.restore) shell.scrollIntoView({ block: 'start' });
+    });
+    /* Меню начинается под шапкой и не выше видимой части окна: последний пункт доступен при любой прокрутке. */
+    var fit = function () {
+      sidebar.style.setProperty('--sb-room', Math.max(0, Math.round(shell.getBoundingClientRect().top)) + 'px');
+    };
+    window.addEventListener('scroll', fit, { passive: true });
+    window.addEventListener('resize', fit);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(fit).observe(document.querySelector('.head-top') || document.body);
+    fit();
+  }
+
   var initial = parseHash(location.hash);
   if (!showView(initial.view, false, true)) {
     showView('home', false, true);
@@ -16682,7 +16775,7 @@ function amapPaintTree(row, s) {
   tr.className = 'amap-tree';
   tr.hidden = !wasOpen;
   var td = document.createElement('td');
-  td.colSpan = row.children.length;
+  td.colSpan = row.querySelectorAll(':scope > td:not([hidden])').length;
   var box = document.createElement('div');
   box.className = 'amap-tree-inner';
 
@@ -17149,7 +17242,7 @@ function amapCampaignTree(grid, accounts) {
     var child = document.createElement('tr');
     child.className = 'hc-acct-child'; child.hidden = true;
     var td = document.createElement('td');
-    td.colSpan = row.children.length;
+    td.colSpan = row.querySelectorAll(':scope > td:not([hidden])').length;   // спрятанная ячейка (снимок списка на Home) колонку не занимает
     td.innerHTML = '<div class="hc hc-embed"><div class="hc-frame"><div class="hc-top" aria-hidden="true"><div></div></div>' +
       '<div class="hc-scroll" tabindex="0" role="region"><table class="hc-table"></table></div></div></div>';
     child.appendChild(td);
@@ -17706,6 +17799,9 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   });
   var data = null;
   try { data = await r.json(); } catch (e) { data = null; }
+  // ACL-3526: почему не сохранилось — фразой, а не кодом ответа.
+  var failed = (data && data.error) || (r.status === 503 ? "Accounts can't be loaded, try again." : '')
+    || (data && typeof data.detail === 'string' && data.detail) || 'Could not save. Try again. (HTTP ' + r.status + ')';
   if (data && data.ok && data.changed === false && data.reason) {
     /* ACL-2853: добавление ничего не изменило — причина рядом с кнопкой, без перезагрузки того же экрана */
     if (msgEl) { msgEl.textContent = data.reason; msgEl.className = 'amap-msg bad'; }
@@ -17730,12 +17826,12 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     return false;
   }
   if (msgEl) {
-    msgEl.textContent = (data && data.error) ? data.error : ('error ' + r.status);
+    msgEl.textContent = failed;
     msgEl.className = 'amap-msg bad';
   } else if (errorAnchor) {
-    aclInlineError(errorAnchor, (data && data.error) ? data.error : ('HTTP ' + r.status));
+    aclInlineError(errorAnchor, failed);
   } else {
-    aclAlert((data && data.error) ? data.error : ('HTTP ' + r.status), { title: 'Could not save' });
+    aclAlert(failed, { title: 'Could not save' });
   }
   return false;
 }
@@ -17929,7 +18025,12 @@ async function amapUnlink(account, kind, value, anchor, onOk) {
 
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL на этой машине. */
 async function amapRemoveFromAcl(account, anchor) {
-  if (!await aclConfirm('Remove ' + account + ' from ACL on this computer?\n\n'
+  /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
+  if (!await aclConfirm(typeof window !== 'undefined' && window.ACL_WEB ? 'Remove ' + account + ' from ACL?\n\n'
+    + 'This takes it out of every country and disconnects it. It also leaves your countries and the Accounts list in Desktop ACL.\n\n'
+    + 'It stays assigned and moves to Available accounts; Save on Accounts connects it again. '
+    + 'Its history, its campaigns in Meta and its Multilogin profile stay as they are.'
+    : 'Remove ' + account + ' from ACL on this computer?\n\n'
     + 'This deletes its row in this computer\'s account map (the Multilogin profile link and '
     + 'the ad account number) and takes it out of every country.\n\n'
     + 'Nothing is deleted anywhere else: the shared sheet, the account\'s history, its '
@@ -17952,11 +18053,29 @@ async function amapRemoveFromAcl(account, anchor) {
 }
 
 
-function amapClose(kind, value, label) {
-  aclConfirm('Its accounts move to Available accounts. '
-    + 'Nothing is deleted — they keep their Multilogin profile, proxy and history.',
-    { title: 'Retire ' + (label || value) + '?', okLabel: 'Retire', danger: true })
-    .then(function (yes) { if (yes) amapSend({ action: 'close', kind: kind, value: value }, null); });
+/* count — аккаунты этой страны на экране, stay — сколько из них стоит на Home ещё где-то, anchor — кнопка:
+   отказ пишется рядом с ней (ACL-3526). */
+function amapClose(kind, value, label, count, stay, anchor) {
+  var text;
+  if (count === 0) text = 'It has no accounts.';
+  else if (!count) text = 'Its accounts go to Available accounts.';
+  else {
+    var free = count - (stay || 0);
+    text = free ? free + (free === 1 ? ' account goes' : ' accounts go') + ' to Available accounts.' : '';
+    if (stay) text += (text ? ' ' : '') + stay + (stay === 1 ? ' account stays' : ' accounts stay') + ' elsewhere on Home.';
+  }
+  return aclConfirm(text + ' Nothing is deleted' + (count === 0 ? '.' : ': accounts keep their Multilogin profile, proxy and history.'),
+    { title: 'Remove ' + (label || value) + '?', okLabel: 'Remove country' })
+    .then(function (yes) {
+      if (!yes) return;
+      if (anchor) { anchor.disabled = true; aclInlineError(anchor, ''); }
+      return amapSend({ action: 'close', kind: kind, value: value }, null, anchor)
+        .catch(function () {
+          var failed = 'Could not save. Check the connection and try again.';
+          if (anchor) aclInlineError(anchor, failed); else aclAlert(failed);
+        })
+        .then(function () { if (anchor) anchor.disabled = false; });
+    });
 }
 
 // ── Available accounts: выбрать и убрать (ACL-1319) ───────────────────
@@ -18021,6 +18140,45 @@ function amapAvailShowInactive(cb) {
   if (box) amapAvailApplyInactive(box);
 }
 
+/* ACL-3526: «Put in country» в строке Available accounts. Список стран один на блок и вставляется при первом
+   обращении к полю: сотня стран в каждой строке раздула бы страницу. Сама запись — та же связь, что и из Manage. */
+function amapPlaceFill(sel) {
+  if (sel.options.length > 1) return;
+  var box = amapAvailBox(sel), src = box && box.querySelector('.amap-place-list'), data;
+  try { data = JSON.parse(src.textContent); } catch (e) { return; }
+  // Страна с Home уходит под своим ключом («CL»), а показывается именем («Chile»).
+  [['On Home', data.home || []], ['Other countries', data.all || []]]
+    .forEach(function (part) {
+      if (!part[1].length) return;
+      var g = document.createElement('optgroup');
+      g.label = part[0];
+      part[1].forEach(function (c) { g.appendChild(new Option(c[1], c[0])); });
+      sel.appendChild(g);
+    });
+}
+
+async function amapAvailPlace(sel) {
+  var country = sel.value, box = amapAvailBox(sel);
+  if (!country) return;
+  sel.disabled = true;
+  var done = false;
+  try {
+    // Перезагрузка внутри amapSend — как у Add в Manage: аккаунт сразу и на Home, и в Builder.
+    done = await amapSend({ action: 'link', kind: 'country', value: country, account: sel.dataset.account }, null, sel);
+  } catch (e) { amapAvailMsg(box, 'Could not save. Check the connection and try again.', true); }
+  if (!done) { sel.disabled = false; sel.value = ''; }
+}
+
+/* ACL-3526: «Add account» у человека без аккаунтов открывает уже существующий блок добавления. */
+function amapOpenAdd() {
+  var block = document.getElementById('ual-root') || document.getElementById('ua-root');
+  if (!block) return;
+  block.open = true;
+  block.scrollIntoView({ block: 'center' });
+  var field = block.querySelector('textarea');
+  if (field) field.focus({ preventScroll: true });
+}
+
 function amapAvailMsg(box, text, bad) {
   var msg = box && box.querySelector('.amap-avail-msg');
   if (msg) { msg.textContent = text || ''; msg.className = 'amap-msg amap-avail-msg' + (bad ? ' bad' : ''); }
@@ -18034,8 +18192,10 @@ function amapAvailRemove(btn) {
     .map(function (cb) { return cb.value; });
   if (!names.length) return;
   if (names.length < 2) return amapAvailSave(box, names, true);
-  return aclConfirm('They are only hidden from this list on this machine. Nothing is deleted — '
-      + 'profiles, the account map, placements and history stay. '
+  return aclConfirm((typeof window !== 'undefined' && window.ACL_WEB
+      ? 'They are only hidden from this list. Nothing is deleted — profiles, placements and history stay. '
+      : 'They are only hidden from this list on this machine. Nothing is deleted — '
+      + 'profiles, the account map, placements and history stay. ')
       + 'You can bring them back from "Hidden accounts".',
     { title: 'Remove ' + names.length + ' accounts from Available accounts?', okLabel: 'Remove' })
     .then(function (yes) { if (yes) return amapAvailSave(box, names, true); });
@@ -18630,10 +18790,12 @@ function aclMlxExpiryPaint() {
   if (!m) { box.hidden = true; box.classList.remove('mlx-expired'); return; }
   var label = (window.ACL_MLX_LABELS && window.ACL_MLX_LABELS[m.instance]) || m.instance;
   var when = aclMlxWhen(m.epoch);
+  /* ACL-3526: в Web подключение меняет только админ, у остальных кнопки входа нет. */
+  var own = !!document.getElementById('mlx-expiry-signin') || !window.ACL_WEB;
   box.classList.toggle('mlx-expired', m.state === 'expired');
   text.textContent = m.state === 'expired'
-    ? 'Multilogin token expired at ' + when + ' (' + label + '). Profiles cannot start until you sign in again.'
-    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. Sign in again to renew it.';
+    ? 'Multilogin token expired at ' + when + ' (' + label + '). ' + (own ? 'Profiles cannot start until you sign in again.' : 'Profiles cannot start until an admin signs in again.')
+    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. ' + (own ? 'Sign in again to renew it.' : 'An admin signs in again to renew it.');
   box.hidden = false;
 }
 function aclMlxExpiryRefresh() {
@@ -28425,11 +28587,12 @@ function aclPickerSearchAll(text, insts) {
 
     var html = '<div class="acc-stats">'
       + '<span><span class="acc-big">' + connected + '</span> of ' + accs.length + ' connected</span>'
-      + '<span>open profiles: <b>' + openProfiles.length + '</b></span>'
-      + '<span>map: <code>' + esc(d.map_path) + '</code></span>'
+      /* ACL-3526: в Web открытых профилей этого списка нет никогда, и строка только сбивала бы. */
+      + (window.ACL_WEB ? '' : '<span>open profiles: <b>' + openProfiles.length + '</b></span>')
+      + (d.map_path ? '<span>map: <code>' + esc(d.map_path) + '</code></span>' : '')
       + '</div>';
 
-    if (!openProfiles.length) {
+    if (!openProfiles.length && !window.ACL_WEB) {
       html += '<p style="color:var(--warn);font-size:var(--adopy-text-table)">No Multilogin profile is open — '
             + 'open the profile for that account and it will appear in the list.</p>';
     }
@@ -28495,7 +28658,7 @@ function aclPickerSearchAll(text, insts) {
               + ' title="Bring it back into the list">Unhide</button>'
             : ' <button type="button" class="acc-btn danger ac-drop" data-removable="'
               + (removable ? '1' : '0') + '" title="'
-              + (removable
+              + (window.ACL_WEB ? WEB_REMOVE : removable
                   ? 'Removes the account from ACL on this machine. The shared sheet keeps it.'
                   : 'Comes from the shared sheet — it leaves the list on this machine. The shared sheet keeps it.')
               + '">Remove</button>')
@@ -28610,6 +28773,9 @@ function aclPickerSearchAll(text, insts) {
   /* Группой — то же, что по одной: у кого есть запись на машине, у того
      она убирается; остальные уходят с глаз. Выбирают их вперемешку, и
      разбираться, какой строке что положено, человек не должен. */
+  /* ACL-3526: что делает Remove в Web — строка остаётся, потому что аккаунт назначен человеку. */
+  var WEB_REMOVE = 'ACL disconnects the account. It stays assigned and in this list; press Save to connect it again. '
+    + 'It leaves the Accounts list in Desktop ACL.';
   async function removeMany(picked) {
     if (!picked.length) return;
     var labels = picked.map(function (x) { return x.label; });
@@ -28618,10 +28784,12 @@ function aclPickerSearchAll(text, insts) {
     var sheet = picked.filter(function (x) { return !x.removable; }).map(function (x) { return x.label; });
     if (!await aclConfirm('Remove ' + labels.length + ' account(s) from ACL?'
         + String.fromCharCode(10, 10) + list + String.fromCharCode(10, 10)
-        + (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
+        + (window.ACL_WEB ? 'ACL disconnects them. They stay assigned and in this list; press Save on an account to connect it again. '
+            + 'They leave the Accounts list in Desktop ACL.' :
+          (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
         + (sheet.length ? sheet.length + ' came from the shared sheet with nothing stored here — '
             + 'they leave the list on this computer and can be brought back.' + String.fromCharCode(10) : '')
-        + String.fromCharCode(10) + 'Nothing in the shared sheet changes.',
+        + String.fromCharCode(10) + 'Nothing in the shared sheet changes.'),
         { okLabel: 'Remove', danger: true })) return;
 
     var btn = el('ac-bulk-drop');
@@ -28687,7 +28855,7 @@ function aclPickerSearchAll(text, insts) {
     var hasRow = btn.dataset.removable === '1';
     if (!await aclConfirm('Remove "' + label + '" from ACL?'
         + String.fromCharCode(10, 10)
-        + (hasRow
+        + (window.ACL_WEB ? WEB_REMOVE : hasRow
             ? 'This computer drops its row for the account and the account leaves '
               + 'the Accounts list. It stays in the shared sheet with all its '
               + 'history; add it again any time.'
@@ -28980,7 +29148,7 @@ function aclPickerSearchAll(text, insts) {
 // ── Пути этой машины: папка Creatives и имя (ACL-3094: без книги статистики) ──
 // Machine paths UI.
 (function () {
-  if (document.getElementById('web-onboarding')) return;
+  if (document.getElementById('web-onboarding') || !document.getElementById('mp-box')) return;
   var pending = false, loaded = {};
   function el(id) { return document.getElementById(id); }
   function say(text, error) { el('mp-msg').textContent = text || ''; el('mp-msg').style.color = error ? 'var(--danger)' : 'var(--muted)'; }
@@ -29031,7 +29199,7 @@ function aclPickerSearchAll(text, insts) {
 
 // ── ACL-2293: лимиты запуска (потолок профилей, доля памяти; лимит тяжёлых действий убран в ACL-2668) ──
 (function () {
-  if (document.getElementById('web-onboarding')) return;
+  if (document.getElementById('web-onboarding') || !document.getElementById('rl-box')) return;
   var pending = false, loaded = {};
   function el(id) { return document.getElementById(id); }
   function say(text, error) { el('rl-msg').textContent = text || ''; el('rl-msg').style.color = error ? 'var(--danger)' : 'var(--muted)'; }
@@ -30039,12 +30207,12 @@ window.aclTeamLibrary = (function () {
     <button type="button" class="amap-btn" onclick="amapMlSaveToken(this)">Save token</button>
   </div>
 </template>
-<dialog id="amap-rpa-help">
+{% if not wr %}<dialog id="amap-rpa-help">
   <h3>How to create PAUSED campaigns</h3>
   <p>Connect Multilogin and link the account to its profile here. Then open Campaign Builder, preview the campaign and confirm Graph API creation.</p>
   <p>Graph API uses the authorized profile and verifies the PAUSED campaign. Keep the profile available during the run to review the confirmed result.</p>
   <button type="button" onclick="this.closest('dialog').close()">Close</button>
-</dialog>
+</dialog>{% endif %}
 <script id="cw-script">
 /* ── ACL-1799: Country Workbench ─────────────────────────────────────────
    Страна -> Ассет -> Campaigns / Winning setups / Landings / Targets /
@@ -30890,7 +31058,7 @@ window.cwWorkbench = (function () {
 <script src="/static/warm_auto.js"></script>
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
-<script src="/static/buyer_feed.js" defer></script>
+<script src="/static/work_identity.js" defer></script>
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>

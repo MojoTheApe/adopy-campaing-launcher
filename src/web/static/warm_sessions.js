@@ -106,7 +106,7 @@
     automatic.className = 'warm-auto-reopen';
     policy.appendChild(automatic);
     policy.appendChild(document.createTextNode(' Reopen hand-opened profiles automatically on this computer'));
-    bar.appendChild(policy);
+    if (!window.ACL_WEB) bar.appendChild(policy);   // ACL-3526: in Web nobody opens a window by hand on the server
     fetch('/warm/settings', {credentials: 'same-origin'}).then(function (r) { return r.json(); })
       .then(function (v) { automatic.checked = v.auto_reopen_manual === true; }).catch(function () {});
     automatic.addEventListener('change', function () {
@@ -545,7 +545,10 @@
           document.querySelectorAll('#aov .aov-block').forEach(function (cur) {
             if (cur.getAttribute('data-aov-country') !== key) return;
             var a = cur.querySelectorAll('.aov-bh .aov-cnt'), b = blk.querySelectorAll('.aov-bh .aov-cnt');
-            if (a.length === b.length) a.forEach(function (n, i) { n.replaceWith(b[i].cloneNode(true)); });
+            var after = cur.querySelector('.aov-bh .aov-sp');    // нулевых счётчиков нет, число их меняется
+            if (!after) return;
+            a.forEach(function (n) { n.remove(); });
+            b.forEach(function (n) { after.before(n.cloneNode(true)); });
           });
         });
         if (typeof window.aovApply === 'function') window.aovApply();

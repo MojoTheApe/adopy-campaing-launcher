@@ -87,10 +87,6 @@ def _country_code(value):
     return COUNTRY_CODES.get(str(value).strip().lower(), str(value).strip().upper())
 
 
-def _same_country(one, other):
-    return _country_code(one) == _country_code(other)
-
-
 class Home:
     """Кто и где стоит на Home и кого человек убрал — один снимок на отрисовку или действие.
 
@@ -127,8 +123,8 @@ def _link_on_home(account, country, home):
     from src.web.buyer import get_selected_cm
     if home.on(account, country):
         return
-    group = next((v for v in account_links.all_values("country") if _same_country(v, country)), country)
-    account_links.link(account, "country", group, buyer=get_selected_cm())
+    _, group = account_links.place(account, country, buyer=get_selected_cm(),
+                                   mine=lambda name: auth.account_key(name) in home.who.accounts)
     home.add(account, group)
 
 
@@ -284,6 +280,8 @@ def selected(label=None):
 
 def picker():
     allowed = auth.picker_grants()
+    if auth.unavailable(allowed):       # the Hub may answer the next question: a part of the list is not the list
+        return allowed
     if allowed is not None:
         try:
             for name, (grant, _, _) in selected().items():
