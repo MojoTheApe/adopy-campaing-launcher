@@ -51,6 +51,58 @@
 
     function say(text) { statusEl.textContent = text || ''; }
 
+    // ACL-3537: ожидание ответа показывает сама кнопка Search, отдельной строки нет. Узлы кнопки создаются
+    // один раз и не пересоздаются между повторами `pending`, поэтому ничего не мигает.
+    var go = root.querySelector('[data-landings-go]');
+    var goText = go.textContent;
+    var spin = el('span', 'cbd-pf-spin');
+    spin.setAttribute('aria-hidden', 'true');
+    var goLabel = el('span');
+    var goTime = el('span');
+    goTime.setAttribute('aria-hidden', 'true');   // секунды не читаются вслух
+    var live = el('span', 'cb-landing-sr');        // состояние читается один раз при смене
+    live.setAttribute('role', 'status');
+    root.querySelector('.cb-landings-val').appendChild(live);
+    var wait = null;       // {key, since, preparing, clock, retry} — пока ждём ответ
+
+    function paintWait() {
+      var label = wait.preparing ? 'Preparing catalog' : 'Searching…';
+      var time = '';
+      if (wait.preparing) {
+        var sec = Math.floor((performance.now() - wait.since) / 1000);
+        time = ' ' + Math.floor(sec / 60) + ':' + ('0' + sec % 60).slice(-2);
+      }
+      if (goLabel.textContent !== label) { goLabel.textContent = label; live.textContent = label; }
+      if (goTime.textContent !== time) goTime.textContent = time;
+    }
+    // Часы не тикают у блока, убранного из документа; следующий ответ `pending` запустит их снова.
+    function startClock() {
+      var w = wait;
+      if (w.clock) return;
+      w.clock = setInterval(function () {
+        if (!root.isConnected) { clearInterval(w.clock); w.clock = null; return; }
+        paintWait();
+      }, 200);
+    }
+    function startWait(key) {
+      stopWait();
+      wait = {key: key, since: performance.now(), preparing: false, clock: null, retry: null};
+      goLabel.textContent = '';
+      goTime.textContent = '';
+      go.replaceChildren(spin, goLabel, goTime);
+      go.setAttribute('aria-busy', 'true');
+      paintWait();
+    }
+    function stopWait() {
+      if (!wait) return;
+      clearInterval(wait.clock);
+      clearTimeout(wait.retry);
+      wait = null;
+      go.textContent = goText;
+      go.removeAttribute('aria-busy');
+      live.textContent = '';
+    }
+
     function paintChosen() {
       list.replaceChildren();
       chosen.forEach(function (l) {
@@ -164,6 +216,8 @@
       markChosen();
     }
 
+    function searchKey() { return (query.value || '').trim() + '|' + (asset ? asset.id : ''); }
+
     function note(text) {
       results.hidden = false;
       var n = el('div', 'cb-landing-note', text);
@@ -179,19 +233,23 @@
       post('/api/jcloud/landings/search', {query: text, page: page, mode: mode, snapshot_id: snapshot, stock_id: stock, account_label: account})
         .then(function (data) {
           if (mine !== token) return;
+          if (data && data.ok !== false && data.state === 'pending') {
+            wait.preparing = true;
+            paintWait();
+            startClock();
+            wait.retry = setTimeout(function () {
+              if (mine === token && !search.hidden) run(text, page, data.searched_as, snapshot, mine, stock);
+            }, PENDING_POLL_MS);
+            return;
+          }
+          stopWait();
           clearNotes();
           if (!data || data.ok === false) {
             if (page === 1) ranFor = null;
             note((data && data.message) || 'Search failed. Try again.');
             return;
           }
-          if (data.state === 'pending') {
-            note('JCloudFront is preparing the catalog…');
-            setTimeout(function () {
-              if (mine === token && !search.hidden) { clearNotes(); run(text, page, data.searched_as, snapshot, mine, stock); }
-            }, PENDING_POLL_MS);
-            return;
-          }
+          results.hidden = false;
           if (page === 1 && !data.items.length) { note('Nothing found.'); return; }
           if (page === 1) {
             // Выдача сгруппирована: total — уникальные конфигурации, matching_landings — все лендинги в них.
@@ -207,6 +265,7 @@
             more.setAttribute('data-landing-note', '');
             more.addEventListener('click', function () {
               more.remove();
+              startWait(ranFor);
               run(text, page + 1, data.searched_as, data.snapshot_id, mine, stock);
             });
             results.appendChild(more);
@@ -216,6 +275,7 @@
           if (window.console) console.error('Landing search failed', err);
           if (mine !== token) return;
           if (page === 1) ranFor = null;
+          stopWait();
           clearNotes();
           note('Search failed. Try again.');
         });
@@ -223,13 +283,17 @@
 
     function doSearch() {
       var text = (query.value || '').trim();
+      var key = searchKey();
+      // Тот же текст и ассет уже ищутся — второй поиск не начинаем.
+      if (wait && wait.key === key) return;
       token += 1;
+      stopWait();
       results.replaceChildren();
+      results.hidden = true;
       hidePreview();
-      if (!text && !asset) { ranFor = null; results.hidden = true; return; }
-      ranFor = text + '|' + (asset ? asset.id : '');
-      results.hidden = false;
-      note('Searching…');
+      if (!text && !asset) { ranFor = null; return; }
+      ranFor = key;
+      startWait(key);
       run(text, 1, null, null, token, asset ? asset.id : null);
     }
 
@@ -292,6 +356,7 @@
     }
     function closeSearch() {
       token += 1;
+      stopWait();
       ranFor = null;
       assetToken += 1;
       assetList.hidden = true;
@@ -302,7 +367,7 @@
     }
 
     openBtn.addEventListener('click', function () { openSearch(); });
-    root.querySelector('[data-landings-go]').addEventListener('click', doSearch);
+    go.addEventListener('click', doSearch);
     root.querySelector('[data-landings-close]').addEventListener('click', closeSearch);
     query.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
     assetInput.addEventListener('input', function () {
