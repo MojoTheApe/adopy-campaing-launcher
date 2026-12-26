@@ -4042,6 +4042,11 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                 for key in ("gender", "languages", "device", "os_min", "start_time", "placements"):
                     if sf[key] or (key == "placements" and sf[key] is not None):
                         slot[key] = sf[key]
+                # Keep missing/default fields compatible with older builder submissions.
+                bid = str(form.get(f"camp_{idx}_bid_strategy") or "").strip()
+                if bid and bid != "LOWEST_COST_WITHOUT_CAP":
+                    slot["bid_strategy"] = bid
+                    slot["target_cpa"] = str(form.get(f"camp_{idx}_target_cpa") or "").strip()
                 if budget_type == "lifetime":
                     # Старт и конец общие на кампанию и главнее старта набора; пояс кабинета добавит бэкенд.
                     slot["budget_type"] = "lifetime"
@@ -9310,7 +9315,7 @@ def _multi_adset_refusal(slots: list[dict]) -> JSONResponse | None:
 
 
 #: Поля билдера, которые умеет только API-бэкенд (ACL-1767).
-API_ONLY_SLOT_KEYS = {"placements": "Placements", "adset_name": "Ad set name", "pixel_id": "Pixel of the ad set",
+API_ONLY_SLOT_KEYS = {"bid_strategy": "Target CPA", "target_cpa": "Target CPA", "placements": "Placements", "adset_name": "Ad set name", "pixel_id": "Pixel of the ad set",
                       "gender": "Gender", "languages": "Several languages", "device": "Devices",
                       "os_min": "Minimum OS version", "start_time": "Start time", "cta": "CTA other than Learn more",
                       "budget_type": "Lifetime budget", "end_time": "End time", "schedule": "Ad schedule",

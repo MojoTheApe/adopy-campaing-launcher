@@ -46,6 +46,9 @@ def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = Fa
             "warnings": list(draft.warnings),
         }
 
+        if draft.bid_strategy == "COST_CAP":
+            row["Bid strategy"] = "Target CPA (Cost per result goal)"
+            row["Target CPA"] = f"{draft.target_cpa} in account currency / lead"
         if ad_set:
             row["Targeting"] = ad_set.targeting_label or "—"
             row["Age Min"] = ad_set.age_min

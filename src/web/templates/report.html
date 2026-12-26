@@ -8,7 +8,8 @@
   {#- ACL-1267: вкладку версии владельца не спутать со сборкой менеджеров. #}
   {#- ACL-1778: во вкладке — просто Adopy; период и дата обновления есть в шапке. #}
   <title>Adopy</title>
-  <script>
+  <script src="/static/builder_bid_strategy.js"></script>
+<script>
     // Apply before paint. Only a click pins the theme; otherwise follow the OS.
     (function () {
       var saved = null;
@@ -7338,6 +7339,9 @@ window.cbKeep = (function () {
       var f = field(hidden);
       if (f) shown[f] = text.value;
     });
+    if (!fields.bid_strategy || fields.bid_strategy === 'LOWEST_COST_WITHOUT_CAP') {
+      delete fields.bid_strategy; delete fields.target_cpa;
+    }
     /* ACL-1769: своё имя кампании — только в черновике, без `name`: форма
        уходит на сервер ровно с теми полями, что и раньше. */
     var ov = slot.querySelector('.cb-name-override');
@@ -7422,6 +7426,8 @@ window.cbKeep = (function () {
         if (el.value !== blank) el.value = blank;
         return;
       }
+      if (f === 'bid_strategy' && !(f in data.fields)) { el.value = 'LOWEST_COST_WITHOUT_CAP'; return; }
+      if (f === 'target_cpa' && !(f in data.fields)) { el.value = ''; return; }
       if (!f || !(f in data.fields)) return;
       /* ACL-1443: сроки и расписание берём только из черновика с Lifetime. */
       if (f !== 'start_time' && LT_KEYS.indexOf(f) !== -1 && data.fields.budget_type !== 'lifetime') return;
@@ -7432,6 +7438,7 @@ window.cbKeep = (function () {
     if (schedOn) schedOn.checked = data.fields.budget_type === 'lifetime' && data.fields.schedule_on === '1';
     /* ACL-3023: сетка из черновика/Reuse, не правленная руками, сразу показывается нормой 15:00–02:00. */
     if (window.cbLifetime) { window.cbLifetime.normalize(slot); window.cbLifetime.sync(slot); }
+    if (window.cbBidStrategy) window.cbBidStrategy.sync(slot);
     /* Тип файла объявления восстанавливается и в окнах поиска: иначе после перезагрузки
        видео-объявление ищет файл среди картинок и не находит ничего (найдено на ACL-2084). */
     slot.querySelectorAll('.cb-ad-row').forEach(function (row) {
@@ -8509,6 +8516,9 @@ window.cbLayout = (function () {
   function campMeta(c) {
     var bits = [];
     if (c && c.budget) bits.push('$' + c.budget + '/day');
+    var bid = c && c.slot && c.slot.querySelector('[name$="_bid_strategy"]');
+    var cpa = c && c.slot && c.slot.querySelector('[name$="_target_cpa"]');
+    if (bid && bid.value === 'COST_CAP') bits.push('Target CPA · ' + (cpa && cpa.value || 'not set'));
     return bits.join(' · ');
   }
 
@@ -10071,7 +10081,10 @@ window.cbLifetime = (function () {
         if (s[k] != null && s[k] !== '') got[k] = s[k];
       });
     });
-    if (form) form.querySelectorAll('.cb-slot').forEach(sync);
+    if (form) form.querySelectorAll('.cb-slot').forEach(function (slot) {
+      sync(slot);
+      if (window.cbBidStrategy) window.cbBidStrategy.sync(slot);
+    });
   }
   /* Строка предпросмотра кладётся в summary плана - её печатает cbPlanMoney. */
   function annotate(form, data) {
@@ -11745,6 +11758,7 @@ window.cbTree = (function () {
     found.camp.slot.dataset.activeSet = String(setIdx);
     Array.prototype.forEach.call(secs, function (sec, i) { sec.classList.toggle('cbd-set-off', i !== setIdx); });
     var api = window.ACL_FB_BACKEND === 'api';
+    if (window.cbBidStrategy) window.cbBidStrategy.sync(found.camp.slot);
     if (window.cbSyncDestination) window.cbSyncDestination(found.camp.slot);
     var seenSets = {};
     for (var i = 0; i < rows.length; i += 1) {
@@ -11960,6 +11974,7 @@ window.cbTree = (function () {
     var hit = store && store.byName[name];
     if (pfApi() && hit) Object.assign(opts, window.cbPfHitOpts(hit, pfRev(slot)));
     var base = window.cbPreflight.lines(auditInput(slot), opts);
+    if (window.cbBidStrategy) base = base.concat(window.cbBidStrategy.lines(slot, pfApi()));
     /* ACL-1443: сроки и расписание Lifetime (клиентская предпроверка). */
     var haveRules = window.cbPreflight.table().some(function (r) { return r.id === 'end_time_valid'; });
     var result = window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
@@ -22319,6 +22334,7 @@ function driveCatalog(data, tag) {
     var srcSched = srcSlot.querySelector('.cb-sched-on'), newSched = newSlot.querySelector('.cb-sched-on');
     if (srcSched && newSched) newSched.checked = srcSched.checked;
     if (window.cbLifetime) window.cbLifetime.sync(newSlot);
+    if (window.cbBidStrategy) window.cbBidStrategy.sync(newSlot);
     // Пустой язык подсвечивается сразу, а не после первой правки.
     var dupLang = newSlot.querySelector('[name="camp_' + idx + '_language"]');
     if (dupLang && typeof cbLanguageChanged === 'function') cbLanguageChanged(dupLang);
@@ -23464,7 +23480,7 @@ function driveCatalog(data, tag) {
       '<span class="cb-label" data-lt-budget-label>Campaign budget ($/day)</span>' +
       '<div class="cb-inline cb-budget-box">' + (window.cbLifetime ? window.cbLifetime.segHtml(idx) : '') +
       '<input type="number" name="camp_' + idx + '_budget" class="cb-input cb-input-sm" value="" min="1" step="1" placeholder="50" title="Daily budget of the whole campaign" oninput="if (window.cbLtChanged) cbLtChanged(this)">' +
-      '</div>' + (window.cbLifetime ? window.cbLifetime.rowsHtml(idx) : '') +
+      '</div>' + (window.cbBidStrategy ? window.cbBidStrategy.html(idx) : '') + (window.cbLifetime ? window.cbLifetime.rowsHtml(idx) : '') +
       '<span class="cb-label">Facebook Page</span>' +
       '<div class="cb-page-choice"><input type="hidden" name="camp_' + idx + '_page_id" value="">' +
       '<select class="cb-input cb-page-select" aria-label="Facebook Page" onfocus="cbLoadPages(this.closest(\'.cb-slot\'))" onchange="cbPageChanged(this)"><option value="">Automatic — first available Page of this account</option></select>' +
@@ -25090,6 +25106,7 @@ function cbPlanHtml(data) {
     h += '<div><strong>' + aclEscHtml(r.campaign_name || '?') + '</strong>'
       + (r.published_as ? ' → published as <strong>' + aclEscHtml(r.published_as) + '</strong>' : '')
       + (s ? ' · Campaign PAUSED · ' + (cbPlanIsLifetime(s) ? aclEscHtml(cbPlanLifetimeRun(s)) : 'ad sets and ads active, start when you turn the campaign on') + ' · ' + aclEscHtml(cbPlanMoney(s))
+           + (s.bid_strategy === 'COST_CAP' ? ' · Target CPA: ' + aclEscHtml(s.target_cpa) + ' ' + aclEscHtml(s.currency || '') + ' / lead' : ' · Highest volume')
            + (s.existing ? ' · <em>unfinished earlier run; a publish would finish it</em>' : '') : '')
       + '</div>';
     if (r.cached && r.checked_at) h += '<div class="cbd-plan-meta" style="font-size:var(--adopy-text-sm);color:var(--muted)">· checked at '
@@ -27011,6 +27028,7 @@ function _doCbPublish(form) {
     if (sum) {
       var pg = sum.page_name ? sum.page_name + (sum.page_id ? ' (' + sum.page_id + ')' : '') : String(sum.page_id || '');
       body += line('Page', esc(pg)) + line('Pixel', esc(String(sum.pixel_id || '')));
+      body += line('Bid strategy', sum.bid_strategy === 'COST_CAP' ? 'Target CPA · ' + esc(sum.target_cpa) + ' ' + esc(sum.currency || '') + ' / lead' : 'Highest volume');
       if ((sum.manual_required || []).length) {
         body += '<div class="rv-line rv-manual"><strong>Manual completion required</strong>: ' + esc(sum.manual_required.join(' ')) + '</div>';
       }

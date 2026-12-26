@@ -6,6 +6,7 @@ from collections import OrderedDict
 from typing import Any
 
 from src.keitaro import fb_query as _fq
+from src.fb_ads_rpa.bid_strategy import parse_bid, HIGHEST_VOLUME
 
 
 def _parse_age(age: str) -> tuple[int, int]:
@@ -156,6 +157,14 @@ def slots_to_campaign_drafts(
             by_set.setdefault(k, []).append(slot)
         order = sorted(by_set)
         first_campaign = (by_set[order[0]] if order else group)[0]
+        bid_strategy, target_cpa = HIGHEST_VOLUME, ""
+        try:
+            bid_strategy, target_cpa = parse_bid(first_campaign.get("bid_strategy"), first_campaign.get("target_cpa"))
+            for member in group:
+                if parse_bid(member.get("bid_strategy"), member.get("target_cpa")) != (bid_strategy, target_cpa):
+                    raise ValueError("Campaign slots have different Bid strategy or Target CPA values")
+        except ValueError as exc:
+            slot_errors.append(str(exc))
         # Бюджет - на кампании (CBO): берётся у первого слота и общий для всех наборов.
         budget = _parse_budget(str(first_campaign.get("budget") or ""))
         # ACL-1443: тип бюджета и расписание - на кампании; ключи в слоте только при lifetime/расписании.
@@ -252,6 +261,8 @@ def slots_to_campaign_drafts(
             pixel_id=str(first_campaign.get("campaign_pixel_id") or "").strip(),
             ad_sets=ad_sets,
             warnings=warnings,
+            bid_strategy=bid_strategy,
+            target_cpa=target_cpa,
         )
         draft.errors.extend(slot_errors)
         if not ad_sets:

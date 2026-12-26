@@ -987,6 +987,11 @@ _HELPER_JS = r"""
       if (!KEY_RE.test(String(k)) || keys.indexOf(String(k)) < 0) return refused('key');
     }
     // ACL-2114: ACTIVE только у набора/объявления и только при children_active (кампания подтверждена PAUSED).
+    if (edge === 'adsets' && 'bid_amount' in params) {
+      const value = params.bid_amount;
+      if (!((typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+          || (typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))))) return refused('bid_amount');
+    }
     const childActive = spec.children_active === true && (WRITE.child_edges || []).indexOf(edge) >= 0
       && params.status === 'ACTIVE';
     if (WRITE.paused_required.indexOf(edge) >= 0 && params.status !== 'PAUSED' && !childActive) return refused('status');
