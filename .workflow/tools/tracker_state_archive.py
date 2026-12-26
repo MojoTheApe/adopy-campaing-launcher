@@ -108,10 +108,19 @@ def record_path(value):
             and isinstance(value[-1], str) and bool(re.fullmatch(r'[A-Za-z0-9:_-]{1,128}', value[-1])))
 
 
-def validate_archive(value, repo, source):
+def names(repo, accepted):
+    """Stored names a reader accepts: the current name, then declared previous ones."""
+    if accepted is None:
+        return (repo,)
+    if not isinstance(accepted, (tuple, list)) or not accepted or accepted[0] != repo:
+        raise ValueError('State archive accepted names must start with the current repository')
+    return tuple(accepted)
+
+
+def validate_archive(value, repo, source, accepted=None):
     if (not isinstance(value, dict) or set(value) != {'schema_version', 'repository', 'source_state_sha', 'records', 'prefixes'}
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
-            or value['repository'] != repo or value['source_state_sha'] != source
+            or value['repository'] not in names(repo, accepted) or value['source_state_sha'] != source
             or not isinstance(value['records'], list) or not isinstance(value['prefixes'], list)):
         raise ValueError('Archive format, repository or source snapshot differs')
     seen = set()
@@ -135,7 +144,7 @@ def pointer(data, value):
             'git_sha': git_sha(data), 'size': len(data), 'source_state_sha': value['source_state_sha']}
 
 
-def archive_bytes(request, repo, selected):
+def archive_bytes(request, repo, selected, accepted=None, root=None):
     if (not isinstance(selected, dict) or set(selected) != {'path', 'sha256', 'git_sha', 'size', 'source_state_sha'}
             or not identity(selected['sha256'], 64) or not identity(selected['git_sha'])
             or not identity(selected['source_state_sha']) or type(selected['size']) is not int
@@ -147,7 +156,7 @@ def archive_bytes(request, repo, selected):
         if (len(data) != selected['size'] or sha(data) != selected['sha256'] or git_sha(data) != selected['git_sha']):
             raise ValueError('State archive length or content identity differs')
         value = loads(data)
-        return validate_archive(value, repo, selected['source_state_sha'])
+        return validate_archive(value, repo, selected['source_state_sha'], accepted)
     try:
         descriptor = os.open(cached, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
         with os.fdopen(descriptor, 'rb') as stream:
@@ -155,7 +164,7 @@ def archive_bytes(request, repo, selected):
         return verify(data)
     except (OSError, ValueError):
         pass  # A disposable cache is never authority; fetch the immutable blob.
-    blob = request('repos/' + repo + '/git/blobs/' + selected['git_sha'])
+    blob = request('repos/' + (root or repo) + '/git/blobs/' + selected['git_sha'])
     if (not isinstance(blob, dict) or blob.get('sha') != selected['git_sha'] or blob.get('encoding') != 'base64'
             or type(blob.get('size')) is not int or blob['size'] != selected['size']
             or not isinstance(blob.get('content'), str) or len(blob['content']) > MAX_ARCHIVE * 2):
@@ -192,8 +201,13 @@ def warn(size):
               f'({size * 100 // LIMIT}% of the 1 MiB limit).', file=sys.stderr)
 
 
-def hydrate(wire, repo, snapshot_sha, request):
+def hydrate(wire, repo, snapshot_sha, request, accepted=None, root=None):
+    """Read state; ``accepted`` adds declared previous names for stored records.
+
+    ``root`` (default ``repo``) is the live name the archive blob is read from.
+    """
     repository(repo)
+    accepted = names(repo, accepted)
     if not isinstance(wire, dict):
         raise ValueError('State archive needs an object state')
     warn(pressure(wire))
@@ -204,11 +218,11 @@ def hydrate(wire, repo, snapshot_sha, request):
         raise ValueError('State archive needs the exact source Git blob')
     if (type(wire['schema_version']) is not int
             or set(wire) != {'schema_version', 'repository', 'activation', 'archive', 'state', 'overrides', 'deleted'}
-            or wire['repository'] != repo or not isinstance(wire['activation'], dict)
+            or wire['repository'] not in accepted or not isinstance(wire['activation'], dict)
             or not isinstance(wire['state'], dict) or wire['state'].get('schema_version') == WIRE):
         raise ValueError('Invalid state archive envelope')
     validate_activation(wire['activation'])
-    archive = archive_bytes(request, repo, wire['archive'])
+    archive = archive_bytes(request, repo, wire['archive'], accepted, root)
     result = reconstruct(wire, archive)
     context['archive'] = archive
     return result, context
@@ -387,10 +401,104 @@ def envelope(state, repo, selected, activation, overrides=(), deleted=()):
             'state': state, 'overrides': sorted(overrides), 'deleted': sorted(deleted)}
 
 
-def plan(state, repo, expected_sha, context=None, activation=None, completion=None):
+ANCHORS = ('task_pause', 'ci_retry', 'completion', 'execution_contract')
+
+
+def stale_names(state, repo, context=None):
+    """Recorded envelope/section names that differ from the current one.
+
+    A task pause has always been compared case-insensitively, so a pause that
+    differs from the current name only by case is not stale.
+    """
+    found = []
+    wire = (context or {}).get('wire')
+    if isinstance(wire, dict) and wire.get('schema_version') == WIRE and wire.get('repository') != repo:
+        found.append(wire['repository'])
+    for field in ANCHORS:
+        section = state.get(field) if isinstance(state, dict) else None
+        if isinstance(section, dict) and 'repository' in section and section['repository'] != repo:
+            value = section['repository']
+            if field == 'task_pause' and isinstance(value, str) and value.casefold() == repo.casefold():
+                continue
+            found.append(value)
+    return found
+
+
+def _previous(name, field, accepted):
+    """The declared previous name a recorded name stands for, or None."""
+    if name in accepted[1:]:
+        return name
+    if field == 'task_pause' and isinstance(name, str):
+        matches = [item for item in accepted[1:] if item.casefold() == name.casefold()]
+        return matches[0] if matches else None
+    return None
+
+
+def restamp(state, repo, accepted, context=None, audit=None):
+    """Stamp the current name after a declared rename, with one audit row.
+
+    Only names already accepted as previous are re-stamped (a task pause by
+    its historic case-insensitive rule); anything else is left for the readers
+    to refuse. A legacy state without any history list gets the ordinary
+    ``delivery_workflow.history`` for the row, so readers without a
+    configuration still accept every record made before the rename.
+    Archive blobs stay immutable and keep the name they were written under.
+    The row is appended only when the latest retained rename row does not
+    already record this move, so the read-side and write-side passes and a
+    replay after a CAS conflict add exactly one row.
+    """
+    accepted = names(repo, accepted)
+    stale = stale_names(state, repo, context)
+    if not stale:
+        return state
+    previous = []
+    for name in stale:
+        fields = [field for field in ANCHORS if isinstance(state.get(field), dict) and state[field].get('repository') == name]
+        mapped = {_previous(name, field, accepted) for field in fields or [None]}
+        if None in mapped:
+            return state
+        previous.extend(sorted(mapped))
+    result = copy.deepcopy(state)
+    history = None
+    for path in (('execution', 'history'), ('delivery_workflow', 'history')):
+        found = get(result, path)
+        if isinstance(found, list):
+            history = found
+            break
+    if history is None:
+        workflow = result.setdefault('delivery_workflow', {})
+        if not isinstance(workflow, dict) or 'history' in workflow:
+            return state  # malformed: left for the ordinary validators
+        history = workflow['history'] = []
+    for field in ANCHORS:
+        section = result.get(field)
+        if isinstance(section, dict) and 'repository' in section:
+            section['repository'] = repo
+    audit = audit or {}
+    at = audit.get('at') or datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+    # One row per distinct previous name moved to the current one, so readers
+    # without a configuration accept every re-stamped name. Rows already
+    # recorded for this move (the trailing rows naming the current target)
+    # are not repeated by the read/write passes or a CAS replay.
+    rows = [r for r in history if isinstance(r, dict) and r.get('event') == 'repository-renamed']
+    trailing = []
+    for r in reversed(rows):
+        if r.get('to') != repo:
+            break
+        trailing.append(r.get('from'))
+    for name in dict.fromkeys(previous):
+        if name not in trailing:
+            history.append({'event': 'repository-renamed', 'from': name, 'to': repo,
+                            'repository_id': audit.get('repository_id'), 'at': at})
+    return result
+
+
+def plan(state, repo, expected_sha, context=None, activation=None, completion=None, accepted=None, audit=None):
     repository(repo)
     if context is not None and context['snapshot_sha'] != expected_sha:
         raise ValueError('Archive codec context belongs to a different state snapshot')
+    if accepted is not None:
+        state = restamp(state, repo, accepted, context, audit)
     if context is None or context['archive'] is None:
         if activation is None:
             warn(pressure(state))
@@ -438,16 +546,18 @@ def plan(state, repo, expected_sha, context=None, activation=None, completion=No
 
 
 def write(request, repo, state, expected_sha, context=None, activation=None,
-          message='Update tracker execution state [skip ci]', completion=None, legacy_indent=None):
+          message='Update tracker execution state [skip ci]', completion=None, legacy_indent=None,
+          accepted=None, audit=None, root=None):
+    """``repo`` is stamped; ``root`` (default ``repo``) is the live name requests use."""
     if expected_sha is not None and context is None:
         raise ValueError('Writing existing state requires its actual snapshot codec context')
-    selected = plan(state, repo, expected_sha, context, activation, completion)
+    selected = plan(state, repo, expected_sha, context, activation, completion, accepted, audit)
     # Preserve incumbent writer bytes and record key order until explicit
     # activation. Canonical sorting belongs to archive envelopes and hashes.
     data = (raw(selected['wire']) if selected['wire'].get('schema_version') == WIRE else
             json.dumps(selected['wire'], indent=legacy_indent, allow_nan=False,
                        **({'separators': (',', ':')} if legacy_indent is None else {})).encode())
-    root = 'repos/' + repo
+    root = 'repos/' + (root or repo)
     if selected['archive_bytes'] is None:
         payload = {'message': message, 'branch': 'tracker-state', 'content': base64.b64encode(data).decode()}
         if expected_sha is not None: payload['sha'] = expected_sha
