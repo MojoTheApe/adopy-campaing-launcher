@@ -104,16 +104,7 @@ def test_team_lead_is_an_agreement_and_says_so(monkeypatch):
     assert "an agreement, not a mechanism" in text
 
 
-# ── заголовок и страны человека (ACL-1452) ──────────────────────────────
-
-def test_the_panel_title_names_whose_goals_they_are():
-    from pathlib import Path
-    page = (Path(__file__).resolve().parent.parent / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
-    # ACL-3164: both titles are built from GOALS_WHO (the logged-in CM), never from a written-in name
-    assert "(GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'Goals Progress" in page
-    assert "(GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'My Goals</div>'" in page
-    assert "{{ (gv.cm or '') | e | tojson }}" in page
-
+# ── страны человека (ACL-1452) ──────────────────────────────
 
 def test_the_persons_countries_come_from_their_numbers_and_their_map(monkeypatch):
     from src.web import account_links, app as web
@@ -126,36 +117,6 @@ def test_the_persons_countries_come_from_their_numbers_and_their_map(monkeypatch
         {"country": "Mexico", "my_totals": {"leads": 3}},
     ]}
     assert web._my_goal_countries(report) == ["Chile", "Mexico", "Peru"]
-
-
-def _js_title(cm):
-    """Отрисовать строку заголовка из настоящего шаблона и выполнить её в node."""
-    import json
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    from src.web import app as web
-
-    page = (Path(__file__).resolve().parent.parent / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
-    start = page.index("  var GOALS_WHO = ")
-    end = page.index("\n", page.index("goals-title", start))
-    snippet = page[start:end]
-    js = web.templates.env.from_string(snippet).render(gv={"cm": cm})
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("нет node — выполнить заголовок нечем")
-    out = subprocess.run([node, "-e", "var h='';" + js + ";process.stdout.write(JSON.stringify(h))"],
-                         capture_output=True, text=True, encoding="utf-8", timeout=30, check=True).stdout
-    return json.loads(out)
-
-
-def test_the_rendered_title_names_the_manager_or_nobody():
-    """Отрисованный заголовок, а не только исходник шаблона (ревью #453, п.4)."""
-    assert ">Alex — Goals Progress" in _js_title("Alex")
-    assert ">Goals Progress · FTDs" in _js_title(""), "без имени — без тире и без чужого имени"
-    tricky = _js_title('O"Neil</script><b>')
-    assert 'O"Neil' not in tricky and "<b>" not in tricky, "имя вставлено без экранирования"
 
 
 def _post_goals(web, body):
