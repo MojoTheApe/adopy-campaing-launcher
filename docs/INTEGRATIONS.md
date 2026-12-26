@@ -219,6 +219,7 @@ OAuth-клиент: `%LOCALAPPDATA%\ACL\oauth_client.json`. Токен чтен�
 | Статистика | `FB_STATS_EXCEL` | `~/Desktop/cursor example.xlsx` |
 | Загрузка кампаний | `UPLOAD_FB_EXCEL` | `~/Desktop/Upluad FB.xlsx` |
 | Креативы | `FB_CREATIVES_ROOT` | `~/Desktop/Creatives` |
+| Ещё папки креативов, через `;` | `FB_CREATIVES_EXTRA` | нет |
 
 Умолчания строятся от **рабочего стола текущего пользователя**, а не от
 конкретного имени: на чужой машине путь ведёт к её собственному столу, а не к
