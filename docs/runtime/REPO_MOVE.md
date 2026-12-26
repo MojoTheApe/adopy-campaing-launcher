@@ -104,6 +104,10 @@ Do not start the move until every line is true.
   installed apps refuse releases.
 - [ ] The values of the other four secrets are in a password manager, or the
   person who can issue them again is named. See "Settings to compare".
+- [ ] The account for the release request of step 14 is agreed and set up on the
+  agent's PC. `batch request-delivery` needs a GitHub account with **maintain or
+  admin** permission on the Source. Write permission is not enough: on 26 December
+  2026 the tracker refused it. After the transfer that is NEW itself.
 - [ ] NEW has no repository named `adopy-campaing-launcher` or `acl-releases`,
   and no fork of either one. NEW has two-factor sign-in on.
 - [ ] The Owner can sign in to NEW and read its email. The acceptance expires
@@ -239,11 +243,13 @@ way out is forward.
     - Expected: Issue, branch, pull request, review, batch, CI and merge all work.
     - Stop: any part fails.
 14. **Publish the bridge release and end the freeze.**
-    - Who: Agent publishes. Owner tests.
+    - Who: Agent publishes, signed in to the GitHub account agreed in "Before the
+      day" for the request. Owner tests.
     - Do: after the Owner says "release", request the delivery of the merged step 13
       batch with `batch request-delivery` (preview first, then `--apply`; see
       `docs/repository/BATCH_INTEGRATION.md`). That batch must still be exactly the
-      current `main`. The command only records the decision; then resume the
+      current `main`. The command needs maintain or admin permission
+      on the Source under NEW. It only records the decision; then resume the
       delivery workflow with the exact `main` CI run. It builds with the new
       `ACL_RELEASES_REPO` and `ACL_UPDATE_TOKEN`. On a PC with an
       **older** installed version, check for updates and install it. Then check for

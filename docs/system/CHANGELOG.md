@@ -1,5 +1,13 @@
 # System history
 
+## ACL-3548 — Move runbook: account for the bridge release — 2026-12-26
+
+The move runbook now says that the release request of step 14 needs a GitHub account
+with maintain or admin permission on the source repository, and lists that account as
+a check before the move. The Windows installer test may run for 180 seconds instead
+of 60, because the harness takes about 63 seconds on a developer PC since ACL-3191.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2548).
+
 ## ACL-3176 — Repository-move runbook and review notes — 2026-12-25
 
 The move of the source and release repositories to the company's personal GitHub
