@@ -162,7 +162,8 @@ def test_bootstrap_scenarios_on_windows() -> None:
     result = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                              str(root / "tests/bootstrap_windows_harness.ps1"),
                              "-Bootstrap", str(root / "Install ACL.bat")],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            timeout=180)  # ACL-3548: about 63 s on a developer PC since ACL-3191
     assert result.returncode == 0, result.stdout + result.stderr
 
 

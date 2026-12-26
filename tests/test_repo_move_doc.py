@@ -115,6 +115,14 @@ def test_the_switch_can_run_because_maintenance_ends_first_and_the_route_is_rehe
     assert "whole route of step 11 passed" in before and 'answer at step 5 is "no go"' in before
 
 
+def test_the_release_request_runs_under_an_account_that_may_make_it():
+    # ACL-3548: the tracker refuses batch request-delivery to a write-only account.
+    before = _flat(_section("Before the day").replace("**", ""))
+    assert "`batch request-delivery` needs a GitHub account with maintain or admin" in before
+    bridge = _flat(next(body for _, body in _steps() if "bridge release" in body.splitlines()[0]))
+    assert "needs maintain or admin permission on the Source under NEW" in bridge
+
+
 def test_going_forward_is_the_main_rollback_after_the_source_moves():
     rollback = _section("Rollback")
     assert "main way is forward" in _flat(rollback.replace("**", ""))
