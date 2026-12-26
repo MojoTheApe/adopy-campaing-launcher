@@ -48,8 +48,8 @@ This checklist covers wave 1.
 
 ## Known risk: the old Source name may be retired
 
-GitHub may retire a public `owner/name` for good when it had 100 or more clones
-in the week before a transfer. The Source meets this condition. Measured on
+GitHub may retire a public `owner/name` for good when it had 100 or more clones,
+or 100 or more uses in GitHub Actions, in the week before a transfer. The Source meets this condition. Measured on
 25 December 2026:
 
 | Repository | Clones |
@@ -92,6 +92,13 @@ Do not start the move until every line is true.
 - [ ] A rehearsal with a throw-away repository passed. It moved from OLD to NEW
   **and back**. See "Check in the rehearsal" at the end. It does not prove a
   transfer back of the real Source.
+- [ ] The rehearsal repository was connected to the tracker with the engine version
+  that ACL pins, and the **whole route of step 11** passed on it after the
+  transfer. The exact commands are written into step 11. Without this proof the
+  answer at step 5 is "no go": a failure would show only after the transfer.
+- [ ] Late evidence for tasks merged earlier (accepted source, isolated
+  verification, artifact retention) is recorded. After the switch it can no longer
+  be recorded under the OLD name.
 - [ ] The OLD holder confirms that a copy of `ACL_RELEASE_SIGNING_KEY` exists
   outside GitHub. GitHub never shows a saved secret again. A new key would make
   installed apps refuse releases.
@@ -186,15 +193,25 @@ way out is forward.
     - Stop: a token cannot be issued for NEW's repository.
 11. **Merge the switch PR.**
     - Who: Agent. The tracker server owner updates the board.
-    - Do: merge ACL-3192 by the route that passed the rehearsal. Run the batch
-      tools (`scripts/acl_batch.py`) from a checkout of the ACL-3192 branch. The
-      copy in `main` still knows only the OLD name; it refuses every pull request
-      with "Source PR changed", although nothing changed. A reverse switch needs
-      the same care. Update the ACL row and webhook on the tracker board.
+    - Do: in this order:
+      1. `maintenance resume` by the owner of step 2. Maintenance refuses a new
+         review, intake and batch, so ACL-3192 cannot pass while it is held. The
+         freeze of step 1 still holds: ACL-3192 is the only work.
+      2. Run the checks of the pull request again. `tracker-link` must turn green
+         now. Hand off the task, review it and approve it.
+      3. Intake, batch, independent integration review, full CI and merge, by the
+         commands that passed the rehearsal. Run the batch tools
+         (`scripts/acl_batch.py`) from a checkout of the ACL-3192 branch. The copy
+         in `main` still knows only the OLD name; it refuses every pull request
+         with "Source PR changed", although nothing changed. A reverse switch
+         needs the same care.
+      4. Update the ACL row and webhook on the tracker board. Then redeploy the
+         board and event service: a running service keeps the old row.
     - Expected: CI under NEW is green, including `tracker-link` and `descriptor`.
-      The tracker reads its state.
-    - Stop: CI stays red, the tracker cannot read its state, or maintenance
-      refuses the merge and the rehearsal gave no approved way to do it.
+      The tracker reads its state, and the board shows a new event. Approvals and
+      previews prepared under the OLD name are refused; make them again later.
+    - Stop: CI stays red, the tracker cannot read its state, or a command differs
+      from the rehearsal. Keep the freeze and go forward from "Rollback".
 12. **Change the addresses.**
     - Who: each developer. The Owner changes agent rules and automations.
     - Do: `git remote set-url origin https://github.com/NEW/adopy-campaing-launcher.git`.
@@ -204,10 +221,10 @@ way out is forward.
       `docs/system/ROUTINE_SENTRY_PROMPT.md`.
     - Expected: `git remote -v` shows no OLD address for the Source.
     - Stop: none. The old address redirects. Finish the list later.
-13. **Resume and test.**
+13. **End the freeze and test.**
     - Who: Agent.
-    - Do: `maintenance resume`. Turn the automations back on. Take one small task
-      from Issue to merge.
+    - Do: take one small task from Issue to merge. Then turn the automations back on
+      and tell everybody that the freeze is over.
     - Expected: Issue, branch, pull request, review, batch, CI and merge all work.
     - Stop: any part fails.
 14. **Publish the bridge release.**
@@ -248,7 +265,7 @@ starts it and the OLD holder accepts it.
 | Steps 5 to 7, only Source moved | Keep the freeze. Restore settings, secrets and access under NEW. Then continue. | Transfer Source back. Compare settings and numbers. Switch the mirror on and resume. |
 | Steps 8 and 9, both moved | Keep Releases public under NEW. Fix and check again. If a file is missing, upload it from the backup. | Transfer Releases back, then Source. Check "Check for updates" on one PC. |
 | Step 10, new tokens | Issue the token again in NEW and save it. Publish nothing until it works. | Put working OLD tokens back into the two secrets and set the variable to the OLD name. A saved secret cannot be read, so use the password manager or issue new tokens in OLD. |
-| Steps 11 to 13, switch | Fix the switch PR, CI or the tracker under NEW. Keep maintenance until the tracker reads its state. | As above, and merge a reverse switch: OLD is the current name, NEW is a previous name. Reverse the tracker board row. |
+| Steps 11 to 13, switch | Fix the switch PR, CI or the tracker under NEW. Keep the freeze until the tracker reads its state. | As above, and merge a reverse switch: OLD is the current name, NEW is a previous name. Reverse the tracker board row. |
 | Step 14, bridge release | Fix it and publish a newer release under NEW. | Do **not** move Releases back and do not revoke the NEW update token: updated apps use both. |
 | Later, a secret or variable is missing | Enter it again. Until then a release fails before publishing. | Not needed. |
 | Later, a PC refuses every release | It missed ACL-3191. Run the packaged installer on it. | Not needed. |
@@ -365,7 +382,8 @@ does not state these points:
 - the old update token still reads after the transfer;
 - a transfer back works, without a waiting period (the rehearsal cannot prove it
   for a retired name);
-- the tracker works under the new name, and the switch PR can be merged while
-  maintenance is reserved. This is proved only if the throw-away repository is
+- the tracker works between the transfer and the switch, and the whole route of
+  step 11 passes: `maintenance resume`, review, batch, merge and the first state
+  write under the new name. This is proved only if the throw-away repository is
   connected to the tracker with the engine version that ACL pins. Write the exact
   commands that worked into step 11.

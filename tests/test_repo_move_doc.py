@@ -49,7 +49,7 @@ def test_the_move_checklist_has_its_steps_in_order():
     milestones = [
         "Freeze", "Reserve maintenance", "Last backup", "Mirror off",
         "Transfer the Source", "Check the Source", "Transfer Releases",
-        "Check Releases", "New tokens", "switch PR", "Resume", "bridge release",
+        "Check Releases", "New tokens", "switch PR", "End the freeze", "bridge release",
     ]
     positions = [next((i for i, t in enumerate(titles) if word in t), -1) for word in milestones]
     assert -1 not in positions, dict(zip(milestones, positions))
@@ -97,6 +97,16 @@ def test_the_move_does_not_wait_for_support_and_a_backup_is_made_first():
     for item in ("full mirror clone", "Export Issues and pull requests", "release files"):
         assert item in backup, item
     assert backup_number < transfer_number and "go / no-go point" in transfer.replace("**", "")
+
+
+def test_the_switch_can_run_because_maintenance_ends_first_and_the_route_is_rehearsed():
+    # The tracker refuses a new review, intake and batch while maintenance is held.
+    switch = _flat(next(body for _, body in _steps() if "switch PR" in body.splitlines()[0]))
+    order = [switch.index(word) for word in
+             ("`maintenance resume`", "Hand off the task, review it", "Intake, batch", "redeploy the")]
+    assert order == sorted(order)
+    before = _flat(_section("Before the day").replace("**", ""))
+    assert "whole route of step 11 passed" in before and 'answer at step 5 is "no go"' in before
 
 
 def test_going_forward_is_the_main_rollback_after_the_source_moves():
