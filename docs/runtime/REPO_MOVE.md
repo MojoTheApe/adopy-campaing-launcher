@@ -232,14 +232,19 @@ way out is forward.
     - Stop: none. The old address redirects. Finish the list later.
 13. **End the freeze and test.**
     - Who: Agent.
-    - Do: take one small task from Issue to merge. Then turn the automations back on
+    - Do: take one small task from Issue to merge. Make this batch source-only too:
+      `batch begin` without `--deliver`. Nothing is published before step 14. Then turn the automations back on
       and tell everybody that the freeze is over.
     - Expected: Issue, branch, pull request, review, batch, CI and merge all work.
     - Stop: any part fails.
 14. **Publish the bridge release.**
     - Who: Agent publishes. Owner tests.
-    - Do: release a build made with the new `ACL_RELEASES_REPO` and
-      `ACL_UPDATE_TOKEN`. On a PC with an **older** installed version, check for
+    - Do: after the Owner says "release", request the delivery of the merged step 13
+      batch with `batch request-delivery` (preview first, then `--apply`; see
+      `docs/repository/BATCH_INTEGRATION.md`). That batch must still be exactly the
+      current `main`. The command only records the decision; then resume the
+      delivery workflow with the exact `main` CI run. It builds with the new
+      `ACL_RELEASES_REPO` and `ACL_UPDATE_TOKEN`. On a PC with an **older** installed version, check for
       updates and install it. Then check for updates again. Replace every shared
       copy of `Install ACL.command` and `Install ACL.bat` with the new files and
       ask people to delete old downloads.
