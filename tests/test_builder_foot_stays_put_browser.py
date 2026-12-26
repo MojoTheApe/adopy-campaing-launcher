@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import expect
+from test_drawer_review_browser import open_add  # noqa: E402
 from test_builder_multi_publish_browser import (  # noqa: F401 — фикстуры
     browser, html, ui, add, ready, publish_one,
 )
@@ -47,6 +48,7 @@ def test_country_select_survives_progress_updates(ui):
     add(p, 0)
     ready(p)
     publish_one(p, state, 0)          # задание идёт, опрос работает
+    open_add(p)
     mark_nodes(p)
     country = p.locator('#cbd-foot .cbd-pick-country')
     country.focus()
@@ -62,6 +64,7 @@ def test_typed_new_country_survives_progress_updates(ui):
     add(p, 0)
     ready(p)
     publish_one(p, state, 0)
+    open_add(p)
     typed = p.locator('#cbd-foot .cbd-new-country')
     typed.click()
     typed.type('Narnia')
@@ -77,6 +80,7 @@ def test_deferred_repaint_runs_after_focus_leaves_and_keeps_input(ui):
     add(p, 0)
     ready(p)
     publish_one(p, state, 0)
+    open_add(p)
     typed = p.locator('#cbd-foot .cbd-new-country')
     typed.click()
     typed.type('Narnia')

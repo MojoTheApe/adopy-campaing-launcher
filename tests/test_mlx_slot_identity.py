@@ -264,9 +264,9 @@ def test_logout_needs_a_slot(machine):
 
 def test_logout_waits_for_running_work_on_that_slot_and_names_it(machine, monkeypatch):
     _both(monkeypatch, "ws-inhouse", "ws-kld")
-    _work(monkeypatch, busy={"B": ["KLD1 (publish)", "KLD2 (Check plan)"]})
+    _work(monkeypatch, busy={"B": ["KLD1 (publish)", "KLD2 (Check with Meta)"]})
     code, body = _call("POST", "/multilogin-logout", {"instance": "B"})
-    assert code == 409 and "KLD1 (publish)" in body["error"] and "KLD2 (Check plan)" in body["error"]
+    assert code == 409 and "KLD1 (publish)" in body["error"] and "KLD2 (Check with Meta)" in body["error"]
     assert mlx_slots.has_token("B")
 
 
@@ -371,7 +371,7 @@ def test_slot_work_counts_only_that_slots_jobs_and_windows(monkeypatch):
     monkeypatch.setattr(publish_jobs._slots, "kept_labels", lambda: ["UL9", "KLD3"])
     slots = {"UL1": "A", "UL9": "A", "KLD1": "B", "KLD2": "B", "KLD3": "B"}
     monkeypatch.setattr("src.fb_api.mlx_session.instance_of", lambda label: slots.get(label, ""))
-    assert publish_jobs.slot_work("B") == (["KLD1 (Check plan)"], ["KLD3"])
+    assert publish_jobs.slot_work("B") == (["KLD1 (Check with Meta)"], ["KLD3"])
     assert publish_jobs.slot_work("A") == (["UL1 (publish)"], ["UL9"])
 
 

@@ -355,17 +355,9 @@ console.log('ok (connect)');
 // Campaign / Ad set / Ad. Форма одна: редактор лишь показывает её раздел.
 t = boot(SPEC);
 let h = t.body.innerHTML;
-assert.ok(/data-act="names-only"[^>]*aria-pressed="false"/.test(h), 'нет переключателя «Names only»');
+assert.ok(!/names-only/.test(h), '«Names only» убран (ACL-3527)');
 assert.equal((h.match(/class="cbd-acc-add"/g) || []).length, 2, '«+» не у каждого аккаунта');
 assert.ok(/class="cbd-acc-add" data-act="add-here" data-country="sa" data-account="DQ438"/.test(h), '«+» не знает своего аккаунта');
-clickAct(t, 'names-only');
-assert.equal(t.stored['acl.builder.names-only'], '1', '«Names only» не запомнен');
-assert.equal(t.body.dataset.namesOnly, '1');
-assert.equal(t.panel.dataset.namesOnly, '1', '«Names only» не свернул редакторы (атрибут панели)');
-assert.ok(/aria-pressed="true"/.test(t.body.innerHTML));
-// …и переживает перезагрузку страницы
-assert.equal(boot(SPEC, { stored: t.stored }).body.dataset.namesOnly, '1', '«Names only» забыт после F5');
-
 // Аккаунт сворачивается до одной строки, и это помнится.
 clickAct(t, 'acc-toggle', { key: 'sa|DQ438' });
 assert.deepEqual(JSON.parse(t.stored['acl.builder.folded-accounts']), ['sa|DQ438']);
@@ -441,24 +433,24 @@ t.p.forms[0].querySelectorAll('.cb-slot')[0].appendChild(adSection);
 t.api.refreshEditor();
 head = t.editor.children.find((c) => c.matches('.cbd-ed-head'));
 assert.ok(/class="cbd-lv-bad"[^>]*>Ad</.test(head.innerHTML), 'ошибка в разделе Ad не видна на вкладке');
-assert.ok(!/class="cbd-lv-bad"[^>]*>Campaign</.test(head.innerHTML), 'ошибка приписана не тому уровню');
+/* ACL-3527: вкладка отмечена ещё и тогда, когда подвал называет её уровень причиной «Publish is off» - и только тогда. */
+const held = t.sandbox.window.CB_PF_GATE.bad.flatMap((b) => b.fixes.map((x) => x.level));
+[['campaign', 'Campaign'], ['adset', 'Ad set']].forEach(([lv, label]) => assert.equal(
+  new RegExp('class="cbd-lv-bad"[^>]*>' + label + '<').test(head.innerHTML), held.includes(lv), 'ошибка приписана не тому уровню: ' + label));
 
 // Закрыли выбор — форма вернулась на страницу, справа снова пусто.
 t.api.close();
 assert.equal(t.editor.children.filter((c) => c.matches('.cbd-host')).length, 0, 'форма осталась в редакторе после закрытия');
 console.log('ok (two columns)');
 
-// ── ACL-1769: выбор кампании выводит из «Names only» ───────────────────
-t = boot(SPEC);
-clickAct(t, 'names-only');
-assert.equal(t.panel.dataset.namesOnly, '1');
+// ── ACL-3527: старая запись «Names only» ничего не прячет ───────────────
+t = boot(SPEC, { stored: { 'acl.builder.names-only': '1' } });
+assert.equal(t.panel.dataset.namesOnly, undefined, 'старая настройка оставила панель без редактора');
 const pickId = /data-camp="([^"]+)"/.exec(t.body.innerHTML)[1];
 const rowHit = { dataset: { act: 'toggle' }, closest: () => ({ dataset: { camp: pickId } }) };
 t.panel.fire('click', { target: { closest: (s) => (s === '[data-act]' ? rowHit : null) } });
-assert.equal(t.panel.dataset.namesOnly, '0', 'выбор кампании оставил «Names only» включённым — редактору негде показаться');
-assert.equal(t.stored['acl.builder.names-only'], '0');
 assert.ok(t.editor.children.some((c) => c.matches('.cbd-host')), 'кампания не открылась');
-console.log('ok (names only exits on select)');
+console.log('ok (an old names-only setting hides nothing)');
 
 // ── ACL-1819: карточка pre-flight audit, значок в дереве и Publish ─────────
 t = boot(SPEC);

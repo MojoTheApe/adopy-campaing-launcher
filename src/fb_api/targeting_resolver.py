@@ -68,7 +68,7 @@ WEAK_SCORE = 0.5
 MAX_CANDIDATES = 8
 #: ACL-2668: резолвер больше не отдаёт «unknown» из-за бюджета чтений; текст остаётся для его читателей
 #: (creator, preflight_rules) на случай состояния «unknown».
-UNKNOWN_MESSAGE = "Couldn't check all interests — press Check plan again"
+UNKNOWN_MESSAGE = "Couldn't check all interests — press Check with Meta again"
 #: ACL-2267: тёплая находка, которую Meta больше не отдаёт, а поиск точного имени не нашёл.
 #: ACL-2938: версия правила, по которому записана тёплая находка (2 = решение после всех стадий, ACL-2932).
 WARM_RULE_VERSION = 2
