@@ -5,6 +5,10 @@ the stable ACL installer/update channel. Neither Git storage nor a source merge
 changes employee installations. See the [current ACL workflow](../repository/WORKFLOW.md#current-workflow)
 for the active integration route.
 
+Moving the source and release repositories to the company GitHub account follows
+the [repository-move runbook](REPO_MOVE.md): move-day checklist, rollback, per-PC
+checks, update-token ownership and CI-minutes decision.
+
 ## Existing maintained mechanism
 
 Use the [Windows packaging guide](../../packaging/windows/README.md) and the
