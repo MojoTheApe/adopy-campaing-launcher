@@ -136,7 +136,7 @@ def test_targeting_unknown_reads_as_plan_check_stopped(tmp_path):
     row = _row(cr.TargetingUnresolved([{"term": "x", "state": "unknown"}]))
     assert row["refusal"] == ACL_REFUSAL
     line, proceeded = _gate_line(tmp_path, {"results": [row]})
-    assert line["label"] == ACL and "press Check plan again" in line["detail"]
+    assert line["label"] == ACL and "press Check with Meta again" in line["detail"]
     assert line["status"] == "error" and proceeded == 0
 
 

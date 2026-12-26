@@ -179,42 +179,37 @@ def test_bi_query_scopes_codes_before_aggregation(monkeypatch):
     assert params == ("USD", "101", first, last) and connection.closed
 
 
-def test_browser_filter_uses_feed_only_and_keeps_verified_header():
+def test_header_shows_the_verified_person_and_asks_for_nothing_else():
+    """ACL-3526: the feed left the page; the header still reads the signed-in person from its endpoint."""
     playwright = pytest.importorskip("playwright.sync_api")
     web = Path(__file__).resolve().parents[1] / "src/web"
-    html = (web / "templates/_buyer_feed.html").read_text(encoding="utf-8")
-    js = (web / "static/buyer_feed.js").read_text(encoding="utf-8")
+    page_source = (web / "templates/report.html").read_text(encoding="utf-8")
+    assert "buyer-feed" not in page_source and "/static/work_identity.js" in page_source
+    js = (web / "static/work_identity.js").read_text(encoding="utf-8")
     with playwright.sync_playwright() as worker:
         try:
             browser = worker.chromium.launch(executable_path=os.environ.get("ACL_BROWSER_EXECUTABLE") or None)
         except playwright.Error as exc:
             pytest.skip(f"Chromium unavailable: {exc}")
         with browser:
-            page = browser.new_page(viewport={"width": 390, "height": 800})
+            page = browser.new_page()
             calls = []
 
             def serve(route):
                 url = urlsplit(route.request.url)
                 if url.path == "/":
                     route.fulfill(content_type="text/html; charset=utf-8", body=(
-                        '<span id="work-identity"></span><button id="work-google" hidden></button>' + html +
-                        '<script src="/feed.js"></script>'))
-                elif url.path == "/feed.js":
+                        '<span id="work-identity"></span><button id="work-google" hidden></button>'
+                        '<script src="/identity.js"></script>'))
+                elif url.path == "/identity.js":
                     route.fulfill(content_type="text/javascript; charset=utf-8", body=js)
                 else:
                     calls.append((route.request.method, url.path, url.query))
-                    route.fulfill(json={"identity": {"email": ADMIN, "role": "admin"}, "from": DAYS[0], "to": DAYS[1],
-                                        "buyers": [{"name": "Alice", "email": ALICE}],
-                                        "groups": [{"name": "Alice", "mapped": False, "accounts": []}]})
+                    route.fulfill(json={"identity": {"email": ADMIN, "role": "admin"}})
 
             page.route("https://acm.example/**", serve)
             page.goto("https://acm.example/")
-            playwright.expect(page.locator("#work-identity")).to_have_text(ADMIN + " \u00b7 Admin")
-            page.locator("#buyer-feed > summary").click()
-            playwright.expect(page.locator("#buyer-feed-results")).to_contain_text("BI manager mapping unavailable.")
-            page.locator("[name=buyer]").select_option(ALICE)
-            page.get_by_role("button", name="Apply").click()
-            playwright.expect(page.locator("#buyer-feed-results")).to_contain_text("BI manager mapping unavailable.")
-            playwright.expect(page.locator("#work-identity")).to_have_text(ADMIN + " \u00b7 Admin")
-            assert all(method == "GET" and path == "/api/buyer-feed" for method, path, _ in calls)
-            assert "buyer=alice%40example.com" in calls[-1][2]
+            who = page.locator("#work-identity")
+            playwright.expect(who).to_have_text(ADMIN + " \u00b7 Admin")
+            playwright.expect(who).to_have_attribute("title", ADMIN + " \u00b7 Admin")
+            assert calls == [("GET", "/api/buyer-feed", "identity_only=true")]

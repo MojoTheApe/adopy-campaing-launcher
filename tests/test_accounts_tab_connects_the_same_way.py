@@ -136,7 +136,7 @@ def test_the_page_says_why_a_new_profile_has_nothing_to_read():
     # Пробелы схлопываем: фраза переносится по строкам в шаблоне, и проверка
     # по точной строке ловила бы вёрстку, а не смысл.
     flat = " ".join(_section().split())
-    assert "never been opened on this machine has no history to read" in flat
+    assert "never been opened here has no history to read" in flat
     assert "open it, and it will" in flat
 
 

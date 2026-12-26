@@ -51,7 +51,8 @@
   function load() {
     if (loading) return loading;
     loading = json('/account-refresh/state').then(accept, function () {
-      announce('Could not read the account list status. Expand an account to try again.', true);
+      // ACL-3526: the Hub is down and Home already says so with a retry; a second message would only confuse.
+      if (!document.getElementById('amap-unavailable')) announce('Could not read the account list status. Expand an account to try again.', true);
       if (++failures < 3) later();
     }).then(function () { loading = null; });
     return loading;

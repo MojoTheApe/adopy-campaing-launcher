@@ -220,7 +220,7 @@ BY_HAND = "by_hand"
 CLOSING = "closing"
 UNKNOWN = "unknown"
 
-HAND_MESSAGE = ("Opened in Multilogin by hand — close its window there, then run Check plan or "
+HAND_MESSAGE = ("Opened in Multilogin by hand — close its window there, then press Check with Meta or "
                 "Publish and the dashboard opens it for automation")
 
 #: Хост и путь Ads Manager в адресе вкладки.

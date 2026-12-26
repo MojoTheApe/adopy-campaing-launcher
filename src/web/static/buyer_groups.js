@@ -1,7 +1,7 @@
 /* ACL-3252 (T7 of ACL-3163): a team lead's watched buyers under each country on Home, variant 1 in both layouts.
 
    Expanded: inside each country block, «My accounts» (the existing own rows, moved as they are) and then one collapsible
-   block per watched buyer, in the hub's order, with the existing 9-column grid (read-only: Open and a campaigns ▸).
+   block per watched buyer who has accounts there (ACL-3526), in the hub's order, with the existing 9-column grid (read-only: Open and a campaigns ▸).
    Compact: in each country row, the lane «Mine» (existing tiles) and then one collapsible lane per buyer.
 
    Data: one GET /api/buyer-groups/overview for the Home period (server proxy to T5's /v1/team/overview; the user key
@@ -10,17 +10,15 @@
    Buyers' rows never touch the local map: no route here writes anything except Open (POST /mlx-profile-open).
 
    Collapse state: acl.amap.buyers.open (Expanded) and acl.aov.buyers.open (Compact), {"<CC>|<email>": 1|0}, plus
-   "<CC>|me" (Expanded only) and "<CC>|_empty" (the fold of more than FOLD_AT buyers without accounts). A buyer's group
-   starts collapsed; «My accounts» starts open. Keys of buyers no longer on the list are pruned at render.
+   "<CC>|me" (Expanded only). A buyer's group starts collapsed; «My accounts» starts open. Keys of buyers no longer on the list are pruned at render.
    The existing keys acl.aov.open / acl.amap.open are never read or written here.
 
    Search and the state filter (report.html `aov*`): buyer rows are `tr.aov-row` / `.aov-tile`, so they are counted and
    filtered with the own ones; report.html calls afterApply() so a match inside a collapsed group opens it while the search
-   is on, without changing the remembered state. Placeholders («Add accounts») are neither rows nor tiles. */
+   is on, without changing the remembered state. */
 (function () {
   'use strict';
   var EX_KEY = 'acl.amap.buyers.open', CO_KEY = 'acl.aov.buyers.open';
-  var FOLD_AT = 5;                 // more empty buyers than this in a country fold into one line
   var STALE_H = 24;
   var NO_COUNTRY = '--';
   var UNAVAILABLE = "Buyers' accounts unavailable.";
@@ -69,11 +67,6 @@
     if (!isFinite(t)) return '';
     var h = (Date.now() - t) / 3600000;
     return h > STALE_H ? 'data from ' + agoText(h) : '';
-  }
-  function fire(name, detail) {
-    var ev;
-    try { ev = new CustomEvent(name, { detail: detail }); } catch (e) { ev = document.createEvent('CustomEvent'); ev.initCustomEvent(name, false, false, detail); }
-    document.dispatchEvent(ev);
   }
   function period() {
     var p = window._amapPick || {};
@@ -140,19 +133,18 @@
       var o = states(layout), changed = false;
       Object.keys(o).forEach(function (k) {
         var who = k.slice(k.indexOf('|') + 1);
-        if (who !== 'me' && who !== '_empty' && !keep[who]) { delete o[k]; changed = true; }
+        if (who !== 'me' && !keep[who]) { delete o[k]; changed = true; }
       });
       if (changed) lsSet(store(layout), JSON.stringify(o));
     });
   }
 
-  /* [{b, g}] for one country: every watched buyer in the hub's order; a buyer with no accounts here gets g = null
-     (a placeholder), except in the no-country block. */
-  function groupsFor(cc, country, buyers) {
+  /* [{b, g}] for one country: the buyers who have accounts there, in the hub's order (ACL-3526). The whole team,
+     with accounts or without, is in «My buyers». */
+  function groupsFor(country, buyers) {
     var real = {};
-    ((country && country.buyers) || []).forEach(function (g) { real[g.buyer_email] = g; });
-    return buyers.map(function (b) { return { b: b, g: real[b.email] || null }; })
-      .filter(function (x) { return x.g || cc !== NO_COUNTRY; });
+    ((country && country.buyers) || []).forEach(function (g) { if ((g.accounts || []).length) real[g.buyer_email] = g; });
+    return buyers.map(function (b) { return { b: b, g: real[b.email] }; }).filter(function (x) { return x.g; });
   }
 
   function groupShell(layout, key, cls, buyer) {
@@ -165,7 +157,6 @@
     var h = el(toggles ? 'button' : 'div', 'bg-gh' + (toggles ? '' : ' bg-static'));
     if (toggles) { h.type = 'button'; h.appendChild(el('span', 'bg-caret', '▸')); }
     parts.forEach(function (p) { h.appendChild(p); });
-    if (toggles) { var c = el('span', 'bg-coll', 'collapsed'); h.appendChild(c); }
     g.appendChild(h);
     var body = el('div', 'bg-body');
     g.appendChild(body);
@@ -182,17 +173,8 @@
     if (body) body.hidden = !open;
     if (!h || h.classList.contains('bg-static')) return;
     h.setAttribute('aria-expanded', open ? 'true' : 'false');
-    var c = h.querySelector('.bg-caret'), coll = h.querySelector('.bg-coll');
+    var c = h.querySelector('.bg-caret');
     if (c) c.textContent = open ? '▾' : '▸';
-    if (coll) coll.hidden = open;
-  }
-  function placeholder(b, cc, origKey, tile) {
-    var ph = el('button', 'bg-ph' + (tile ? ' bg-ph-tile' : ''), 'Add accounts');
-    ph.type = 'button';
-    ph.setAttribute('data-bg-add', b.email);
-    ph.setAttribute('data-bg-country', origKey || cc);
-    ph.title = 'Add accounts for ' + (b.name || b.email) + ' in ' + countryLabel(cc);
-    return ph;
   }
   function openButton(a, buyer) {
     var btn = el('button', 'aov-btn bg-open', 'Open');
@@ -297,18 +279,17 @@
 
   function buyerMeta(c, compact) {
     var s = num(c.accounts) + ' · ' + money(c.spend);
-    return compact ? s : s + ' · ' + num(c.issue) + ' issue';
+    return compact || !num(c.issue) ? s : s + ' · ' + num(c.issue) + ' issue';
   }
 
-  function buyerGroup(layout, cc, origKey, x) {
+  function buyerGroup(layout, cc, x) {
     var b = x.b, g = x.g, compact = layout === 'compact';
-    var c = (g && g.counters) || { accounts: 0, spend: 0, issue: 0 };
-    var grp = groupShell(layout, cc + '|' + b.email, (compact ? 'bg-lane' : '') + (g ? '' : ' bg-empty'), b.email);
+    var c = g.counters || { accounts: 0, spend: 0, issue: 0 };
+    var grp = groupShell(layout, cc + '|' + b.email, compact ? 'bg-lane' : '', b.email);
     var body = header(grp, [avatar(b), el('b', 'bg-name', b.name || b.email), el('span', 'bg-meta', buyerMeta(c, compact))], true);
     if (compact) body.classList.add('bg-tiles');
-    var rows = (g && g.accounts) || [];
-    if (!rows.length) body.appendChild(placeholder(b, cc, origKey, compact));
-    else if (compact) rows.forEach(function (a) { body.appendChild(tile(a, b, cc)); });
+    var rows = g.accounts;
+    if (compact) rows.forEach(function (a) { body.appendChild(tile(a, b, cc)); });
     else body.appendChild(table(rows, b.email));
     var msg = el('div', 'bg-msg', S.msg[b.email] || '');
     msg.setAttribute('role', 'status');
@@ -317,29 +298,13 @@
     return grp;
   }
 
-  function buyerGroups(layout, cc, origKey, list) {
-    var real = list.filter(function (x) { return x.g; }), empty = list.filter(function (x) { return !x.g; });
-    var out = [];
-    if (empty.length > FOLD_AT) {
-      real.forEach(function (x) { out.push(buyerGroup(layout, cc, origKey, x)); });
-      var fold = groupShell(layout, cc + '|_empty', 'bg-fold' + (layout === 'compact' ? ' bg-lane' : ''));
-      var body = header(fold, [el('b', 'bg-name', '+' + empty.length + ' buyers without accounts here')], true);
-      empty.forEach(function (x) { body.appendChild(buyerGroup(layout, cc, origKey, x)); });
-      paintOpen(fold, isOpen(layout, cc + '|_empty'));
-      out.push(fold);
-    } else {
-      list.forEach(function (x) { out.push(buyerGroup(layout, cc, origKey, x)); });
-    }
-    return out;
-  }
-
   function sumOf(country) {
     var t = (country && country.totals) || {};
     return { accounts: num(t.accounts), active: num(t.active), issue: num(t.issue), spend: num(t.spend), leads: num(t.leads) };
   }
 
-  function decorateExpanded(blk, cc, origKey, country, buyers) {
-    var list = groupsFor(cc, country, buyers);
+  function decorateExpanded(blk, cc, country, buyers) {
+    var list = groupsFor(country, buyers);
     if (!list.length) return;
     var bh = blk.querySelector(':scope > .aov-bh');
     var own = blk.querySelectorAll('tr.aov-row');
@@ -351,8 +316,9 @@
     });
     var t = sumOf(country);
     if (bh) {
-      var total = el('span', 'bg-total bg-made', plural(own.length + t.accounts, 'account') + ' · ' + (ownActive + t.active) +
-        ' active · ' + (ownIssue + t.issue) + ' issue');
+      var active = ownActive + t.active, issue = ownIssue + t.issue;      // нули не пишем (ACL-3526)
+      var total = el('span', 'bg-total bg-made', plural(own.length + t.accounts, 'account') +
+        (active ? ' · ' + active + ' active' : '') + (issue ? ' · ' + issue + ' issue' : ''));
       var sp = bh.querySelector('.aov-sp');
       bh.insertBefore(total, sp || null);
     }
@@ -363,11 +329,11 @@
     kids.forEach(function (n) { body.appendChild(n); });
     if (!own.length && !body.querySelector('.aov-empty, .aov-warn')) body.appendChild(el('div', 'aov-empty bg-made', 'No accounts of yours in ' + countryLabel(cc) + '.'));
     paintOpen(mine, isOpen('expanded', cc + '|me'));
-    buyerGroups('expanded', cc, origKey, list).forEach(function (g) { blk.appendChild(g); });
+    list.forEach(function (x) { blk.appendChild(buyerGroup('expanded', cc, x)); });
   }
 
   function decorateCompact(row, cc, origKey, country, buyers, own) {
-    var list = groupsFor(cc, country, buyers);
+    var list = groupsFor(country, buyers);
     if (!list.length) return;
     var tiles = row.querySelector(':scope > .aov-tiles'), who = row.querySelector(':scope > .aov-who');
     if (!tiles) return;
@@ -391,7 +357,7 @@
     tiles.appendChild(mine);
     kids.forEach(function (n) { body.appendChild(n); });
     if (!ownTiles.length && !body.querySelector('.aov-empty')) body.appendChild(el('span', 'aov-empty bg-made', 'No accounts of yours here.'));
-    buyerGroups('compact', cc, origKey, list).forEach(function (g) { tiles.appendChild(g); });
+    list.forEach(function (x) { tiles.appendChild(buyerGroup('compact', cc, x)); });
   }
 
   /* a country that only the hub knows: an empty own part, then the groups */
@@ -434,18 +400,18 @@
       Array.prototype.forEach.call(aov.querySelectorAll('.aov-block[data-aov-country]'), function (blk) {
         var key = blk.getAttribute('data-aov-country'), cc = ccOf(key);
         seen[cc] = true;
-        decorateExpanded(blk, cc, key, countries[cc], buyers);
+        decorateExpanded(blk, cc, countries[cc], buyers);
       });
       Array.prototype.forEach.call(aov.querySelectorAll('.aov-crow[data-aov-country]'), function (row) {
         var key = row.getAttribute('data-aov-country'), cc = ccOf(key);
         seen[cc] = true;
         decorateCompact(row, cc, key, countries[cc], buyers, own);
       });
-      Object.keys(countries).filter(function (cc) { return !seen[cc]; })
+      Object.keys(countries).filter(function (cc) { return !seen[cc] && groupsFor(countries[cc], buyers).length; })
         .sort(function (a, b) { return (a === NO_COUNTRY) - (b === NO_COUNTRY) || (a < b ? -1 : a > b ? 1 : 0); })
         .forEach(function (cc) {
           var pair = hubOnlyBlocks(ex, co, cc);
-          decorateExpanded(pair[0], cc, cc, countries[cc], buyers);
+          decorateExpanded(pair[0], cc, countries[cc], buyers);
           decorateCompact(pair[1], cc, cc, countries[cc], buyers, own);
         });
       reopenCampaigns();
@@ -575,10 +541,6 @@
     if (!t || !t.closest) return;
     var b;
     if ((b = t.closest('[data-bg-open]'))) { e.preventDefault(); openProfile(b); return; }
-    if ((b = t.closest('[data-bg-add]'))) {
-      fire('acl:assign-open', { buyer_email: b.getAttribute('data-bg-add'), country: b.getAttribute('data-bg-country') });
-      return;
-    }
     if ((b = t.closest('[data-bg-camp]'))) {
       var tr = b.closest('tr');
       if (tr) showCampaigns(tr, b.getAttribute('aria-expanded') !== 'true');

@@ -206,6 +206,7 @@ def test_builder_fields_are_visible_in_the_real_page(browser, scheme):
     page.locator(".cbd-camp-row").first.click()
     page.wait_for_function("document.querySelectorAll('#cbd-panel .cb-sel-text').length > 0")
 
+    page.locator("[data-act='foot-add']").click()          # ACL-3527: поля подвала под «+ Add»
     fields = page.evaluate(_MEASURE)
     context.close()
     assert not errors, errors

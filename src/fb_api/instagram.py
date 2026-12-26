@@ -36,7 +36,7 @@ FOUND, NONE, UNKNOWN = "found", "none", "unknown"
 
 #: ACL-2221: the identity is created by the owner with the native Ads Manager button, never by us.
 MSG_NO_INSTAGRAM = ("This Page has no Instagram identity. In Ads Manager press 'Use Facebook Page' "
-                    "for this Page, then run Check plan again.")
+                    "for this Page, then press Check with Meta again.")
 MSG_UNKNOWN = ("Meta did not confirm an Instagram account for this Facebook Page ({why}), and the ad is set "
                "for Instagram placements. Check the plan again; nothing was created.")
 

@@ -12,7 +12,7 @@
     "instagram_id": "17841400000000001",
     "edge_empty": {"data": []},
     "edge_existing": {"data": [{"id": "17841400000000001"}]},
-    "message": "This Page has no Instagram identity. In Ads Manager press 'Use Facebook Page' for this Page, then run Check plan again."
+    "message": "This Page has no Instagram identity. In Ads Manager press 'Use Facebook Page' for this Page, then press Check with Meta again."
   },
   "evidence_limit": "The product never creates the identity; GET readback of an existing identity is covered by synthetic fakes only."
 }

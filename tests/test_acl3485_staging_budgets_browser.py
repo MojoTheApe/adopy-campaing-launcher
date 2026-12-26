@@ -12,7 +12,7 @@ from tests.test_acl3485_staging_budgets import env  # noqa: F401
 def test_staging_budget_dialog(open_page, world, env, monkeypatch):
     setup, _ = env
     setup(world)
-    monkeypatch.setattr(budgets.auth, "scope", lambda: {"accounts": [{"account_name": "Acc", "ready": True}]})
+    monkeypatch.setattr(budgets.auth, "scope", lambda: {"accounts": [{"account_name": name, "ready": True} for name in ("Acc", "Fresh")]})
     handle = BulkSite.handle
 
     def staging(self, route):

@@ -679,11 +679,12 @@ check from an account observation. Manage campaigns opens the existing country
 workspace when one is available. Since ACL-3498 Web Home shows the ordinary Desktop
 blocks to every role; the Hub list of team accounts follows them for Team Leads and Admins.
 
-### Read-only buyer feed on Desktop
+### Read-only buyer feed endpoint
 
 The dashboard header shows the work account verified by the web gateway and ACL Hub.
 On an installed dashboard, the current Google account must match the stored Hub user
-key. The feed uses the authenticated user's Hub role and a fresh watch list for team
+key. Since ACL-3526 no page shows the feed: `GET /api/buyer-feed` stays, and the header
+reads the signed-in person from it (`identity_only=true`). The feed uses the authenticated user's Hub role and a fresh watch list for team
 leads. Its buyer and date filters are independent of the Workspace buyer control.
 
 For BI reporting, place `buyer_feed_bi_map.json` beside the web gateway's shared

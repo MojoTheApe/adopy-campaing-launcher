@@ -454,7 +454,7 @@ def build_trend(
             "offer": _display_offer(r.get("Offer"), country),
             "device": _display_value(r.get("Device"), "all"),
             "interest": _display_value(r.get("Interest")),
-            "creative": full_creative[:40],  # display: truncated to 40 chars
+            "creative": full_creative,  # the page shortens it in CSS
             "deposits_total": _safe_int(r.get("Deposits")),
             "deposits_recent": _safe_int(r.get("RecentDep")),
             # ACL-1652: все шесть метрик за период и за последние дни. Счётчики,
@@ -496,7 +496,7 @@ def build_trend(
 
 
 def _creative_matches_trend_row(truncated: str, creative_full: str) -> bool:
-    """Trend rows store Creative truncated (~40 chars); match safely to full name."""
+    """Match a trend row's Creative to a full name; either side may be cut to ~40 chars."""
     a = str(truncated or "").strip()
     b = str(creative_full or "").strip()
     if not a or not b:

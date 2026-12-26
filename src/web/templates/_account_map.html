@@ -6,7 +6,23 @@
      открытая вчера страна ещё без расходов должна быть видна, а закрытая —
      исчезнуть, даже пока в файле лежат прошлонедельные числа. #}
   <div class="amap">
+    {#- ACL-3526: Hub не ответил — одно состояние с повтором; ни нулей, ни «not covered», ни форм записи. -#}
+    {% if amap.accounts_unavailable %}
+    <div class="amap-state" id="amap-unavailable" role="alert">
+      <p>Accounts can't be loaded, try again.</p>
+      <button type="button" class="amap-btn" onclick="location.reload()">Try again</button>
+    </div>
+    {% else %}
     {% if compare_fragment_note %}<p class="cmp-note" role="status">{{ compare_fragment_note }}</p>{% endif %}
+    {% if amap.no_accounts %}
+    <div class="amap-state" id="amap-no-accounts">
+      <p>You have no accounts yet. Ask your team lead to assign you one, or add it by name.</p>
+      <button type="button" class="amap-btn" onclick="amapOpenAdd()">Add account</button>
+    </div>
+    {% endif %}
+    {#- В Web без аккаунтов и стран показывать под сообщением нечего, кроме самого блока добавления. -#}
+    {% set bare = amap.no_accounts and not amap.countries and web_role is defined and web_role(request) == 'buyer' %}
+    {% if not bare %}
     <div class="amap-head">
       <h3>Account map</h3>
       <span class="amap-note">{{ amap.countries | length }} countries · numbers from {{ (amap.source_info or {}).get("description", "the selected statistics") }}</span>
@@ -79,9 +95,9 @@
         <span class="num{% if not mc.rows %} amap-nocov-count{% endif %}"><b>{{ mc.rows | length }}</b></span>
         <span class="amap-cell-act">
           {%- if not mc.virtual %}
-          <button type="button" class="amap-btn danger"
-                  onclick="event.preventDefault();event.stopPropagation();amapClose('country',{{ mc.key | tojson | forceescape }},{{ mc.country | tojson | forceescape }})"
-                  title="Retire this country. Its accounts fall into Available accounts — nothing is deleted.">Close</button>
+          <button type="button" class="amap-btn aov-rm"
+                  onclick="event.preventDefault();event.stopPropagation();amapClose('country',{{ mc.key | tojson | forceescape }},{{ mc.country | tojson | forceescape }},{{ mc.rows | length }},{{ mc.elsewhere or 0 }},this)"
+                  title="Take {{ mc.country | e }} off Home. Its accounts go to Available accounts, nothing is deleted.">Remove country</button>
           {%- endif %}</span>
       </summary>
       {% if not mc.virtual %}
@@ -119,9 +135,9 @@
     </details>
     {% endfor %}{% endif %}
 
-    {% if not amap.countries %}
+    {% if not amap.countries and not amap.no_accounts %}
     <div class="amap-country"><div class="amap-empty">
-      No countries yet. Accounts get placed into countries from a country's Accounts section.
+      No countries yet. Choose a country for an account in Available accounts below.
     </div></div>
     {% endif %}
 
@@ -141,6 +157,7 @@
     {% endif %}
 
     {% include "_account_map_available.html" %}
+    {% endif %}
     <div class="amap-account-cards">
     {#- ACL-3251: a team lead's (or admin's) accounts for other people; the script hides it for a buyer. -#}
     {% if not compare %}{% include "_lead_assign.html" %}{% endif %}
@@ -186,4 +203,5 @@
     </details>
     {% endif %}
     </div>
+    {% endif %}
   </div>
