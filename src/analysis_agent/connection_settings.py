@@ -462,7 +462,7 @@ def check_library() -> dict:
                 tl.fetch(kind)
         except tl.LibraryError:
             return {"name": "Team library", "ok": False, "configured": configured,
-                    "line": "Check Team Library storage on the Web server."}
+                    "line": "Check the Team Library settings on the Web server."}
         return {"name": "Team library", "ok": True, "configured": True,
                 "line": "Team library connected on the Web server"}
     token = (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip()

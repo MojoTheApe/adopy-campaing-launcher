@@ -99,6 +99,8 @@ def now() -> str:
 
 def author() -> str:
     """Кто правит. До входа через Google (ACL-1242) — выбранный на дешборде CM."""
+    if is_web_child():     # who is signed in, not whose workspace is open; the full email stays out of the repository
+        return os.environ.get("ACL_WEB_USER", "").split("@")[0].strip() or "unknown"
     try:
         from src.web.buyer import get_selected_cm
         name = get_selected_cm()
@@ -175,7 +177,9 @@ class GitHubBackend:
             hint = f"repository {self.repo} was not found or the token cannot see it"
         else:
             hint = str(msg or f"HTTP {status}").replace(self.token, "[redacted]") if self.token else f"HTTP {status}"
-        return LibraryError(f"Could not {what} the team library: {hint}.")
+        error = LibraryError(f"Could not {what} the team library: {hint}.")
+        error.status = status
+        return error
 
     def check(self) -> None:
         """Одно чтение репозитория библиотеки: токен рабочий и может писать (ACL-2038)."""
@@ -252,9 +256,8 @@ def backend() -> Backend | None:
     if _backend_override is not None:
         return _backend_override
     if is_web_child():
-        from src.analysis_agent.web_team_library import WebLibrary, storage_path
-        path = storage_path()
-        return WebLibrary(path) if path else None
+        from src.analysis_agent.web_team_library import web_backend
+        return web_backend()
     repo = (os.environ.get("ACL_LIBRARY_REPO") or "").strip()
     token = (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip()
     if not repo and not token:
