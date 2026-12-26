@@ -86,9 +86,11 @@ def test_the_retired_name_risk_is_stated_with_its_numbers_and_date():
         assert fact in risk, fact
 
 
-def test_support_is_asked_and_a_backup_is_made_before_the_source_moves():
+def test_the_move_does_not_wait_for_support_and_a_backup_is_made_first():
     before = _flat(_section("Before the day"))
-    assert "GitHub Support" in before and "written down" in before
+    assert "GitHub Support" not in before
+    risk = _flat(_section("Known risk: the old Source name may be retired").replace("**", ""))
+    assert "move without it" in risk and "as if there is no way back" in risk
     steps = {body.splitlines()[0].split(".")[0].strip("* "): (n, _flat(body)) for n, body in _steps()}
     backup_number, backup = steps["Last backup and counts"]
     transfer_number, transfer = steps["Transfer the Source"]

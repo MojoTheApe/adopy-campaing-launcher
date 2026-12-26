@@ -69,22 +69,26 @@ What follows from this:
 - The **go / no-go point is right before step 5**, the Source transfer.
 - After step 5 the plan is to **go forward**: finish the switch and fix problems
   under NEW. A transfer back may not be possible.
+- **No answer from GitHub Support is expected.** A request was closed on
+  26 December 2026 without an answer, because support needs a paid plan. The
+  Owner decided the same day to move without it. Plan as if there is no way back.
 
 ## Before the day
 
 Do not start the move until every line is true.
 
-- [ ] The tracker engine with rename support (TT-282) is released. ACL-3202 has
-  pinned it in `tracker/engine.json`.
-- [ ] ACL-3203 (repository id in the tracker settings) is released.
+- [x] The tracker engine with rename support (TT-282) is released. ACL-3202 has
+  pinned it in `tracker/engine.json`. In `main` since 26 December 2026.
+- [x] ACL-3203 (repository id in the tracker settings) is in `main` since
+  26 December 2026.
 - [ ] ACL-3191 (release check by repository id) is released. **Every
   source-install PC** shows that release or a newer one in its badge. A PC without
   it can never update after the move.
 - [ ] The switch PR (ACL-3192) is prepared and checked, but not merged. It sets
   NEW as the current name and OLD as a previous name. Its `tracker-link` check
-  stays red until the Source is transferred and ACL-3202 is in `main`.
+  stays red until the Source is transferred.
 - [ ] The ACL row on the tracker board already names the repository id
-  `1346243985` (TT-282 describes this).
+  `1346243985` (TT-291), and the board service was redeployed after that change.
 - [ ] A rehearsal with a throw-away repository passed. It moved from OLD to NEW
   **and back**. See "Check in the rehearsal" at the end. It does not prove a
   transfer back of the real Source.
@@ -97,10 +101,8 @@ Do not start the move until every line is true.
   and no fork of either one. NEW has two-factor sign-in on.
 - [ ] The Owner can sign in to NEW and read its email. The acceptance expires
   after one day.
-- [ ] The OLD holder asked GitHub Support two questions: would
-  `OLD/adopy-campaing-launcher` be retired, and would a transfer back stay
-  possible. The answer is written down.
-- [ ] The Owner read "Known risk" above and accepts it.
+- [ ] The Owner read "Known risk" above and accepts it, including that nobody
+  outside confirmed whether a transfer back would work.
 - [ ] A time is agreed. Plan 1 to 2 hours (an estimate). The OLD holder, the Owner
   and an agent are all available.
 
@@ -237,7 +239,7 @@ Before step 5 nothing has moved, so stopping is safe.
 After step 5 the **main way is forward**: keep the repositories under NEW, fix the
 problem there and finish the switch. A transfer back may not be possible, because
 the old Source name may be retired (see "Known risk"). Try it only if going
-forward cannot work and the written answer of GitHub Support allows it. The Owner
+forward cannot work. The Owner
 starts it and the OLD holder accepts it.
 
 | Stage that failed | Main action: go forward | Only if a transfer back is possible |
