@@ -233,8 +233,9 @@ way out is forward.
 13. **Test one task.**
     - Who: Agent.
     - Do: take one small task from Issue to merge. Make this batch source-only too:
-      `batch begin` without `--deliver`. Nothing is published before step 14. Keep the freeze and the automations
-      off: another merge, intake or batch would block the release of step 14.
+      `batch begin` without `--deliver`. Nothing is published
+      before step 14. Keep the freeze and the automations off: another merge, intake or batch
+      would block the release of step 14.
     - Expected: Issue, branch, pull request, review, batch, CI and merge all work.
     - Stop: any part fails.
 14. **Publish the bridge release and end the freeze.**
@@ -244,8 +245,9 @@ way out is forward.
       `docs/repository/BATCH_INTEGRATION.md`). That batch must still be exactly the
       current `main`. The command only records the decision; then resume the
       delivery workflow with the exact `main` CI run. It builds with the new
-      `ACL_RELEASES_REPO` and `ACL_UPDATE_TOKEN`. On a PC with an **older** installed version, check for
-      updates and install it. Then check for updates again. Replace every shared
+      `ACL_RELEASES_REPO` and `ACL_UPDATE_TOKEN`. On a PC with an
+      **older** installed version, check for updates and install it. Then check for
+      updates again. Replace every shared
       copy of `Install ACL.command` and `Install ACL.bat` with the new files and
       ask people to delete old downloads. When the delivery is verified and the
       older PC has updated, turn the automations back on and tell everybody that
@@ -282,13 +284,26 @@ starts it and the OLD holder accepts it.
 | Steps 8 and 9, both moved | Keep Releases public under NEW. Fix and check again. If a file is missing, upload it from the backup. | Transfer Releases back, then Source. Check "Check for updates" on one PC. |
 | Step 10, new tokens | Issue the token again in NEW and save it. Publish nothing until it works. | Put working OLD tokens back into the two secrets and set the variable to the OLD name. A saved secret cannot be read, so use the password manager or issue new tokens in OLD. |
 | Steps 11 to 13, switch | Fix the switch PR, CI or the tracker under NEW. Keep the freeze until the tracker reads its state. | As above, and merge a reverse switch: OLD is the current name, NEW is a previous name. Reverse the tracker board row. |
-| Step 14, bridge release | Fix it and publish a newer release under NEW. | Do **not** move Releases back and do not revoke the NEW update token: updated apps use both. |
+| Step 14, bridge release | Keep the freeze. Use "If the bridge release fails" below. | Do **not** move Releases back and do not revoke the NEW update token: updated apps use both. |
 | Later, a secret or variable is missing | Enter it again. Until then a release fails before publishing. | Not needed. |
 | Later, a PC refuses every release | It missed ACL-3191. Run the packaged installer on it. | Not needed. |
 | Later, an app says "token missing or expired" | Its update token was revoked or expired. Issue a new token, publish a release with it, reinstall on that PC. | Not needed. |
 
 If Source cannot be used at all and a transfer back fails, the backup of step 3
 holds the code, the exports and the release files.
+
+### If the bridge release fails
+
+While a failed delivery is pending, the tracker refuses a new batch. Choose by the
+cause:
+
+- **Build, secret or network failure:** resume the same delivery with the same
+  `main` CI run. If only the receipt failed, use `receipt_run`.
+- **A code fix is needed and the delivery is not verified:** the Owner decides. The
+  same Coordinator runs `batch delivery-cancel`. Then a new reviewed batch with
+  `--deliver` carries the fix.
+- **The delivery is verified, but the older PC cannot update:** do not cancel. A new
+  reviewed batch with `--deliver` carries the fix.
 
 ## Per-PC checks
 
