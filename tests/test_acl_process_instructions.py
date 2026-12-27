@@ -215,6 +215,10 @@ def test_relocated_checker_cli_loads_real_project_config_by_default(monkeypatch,
         elif argv[2] == prefix + '/issues/750': result = issue
         else: raise AssertionError(argv)
         return SimpleNamespace(returncode=0, stdout=json.dumps(result))
+    # ACL-3192: in Actions the checker reads the repository under the runner's own name,
+    # which differs from the configured one until the transfer; this test is about the config.
+    for name in ('GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, 'argv', ['scripts/tracker_pr_check.py', '--pr', '751'])
     monkeypatch.setattr(checker.subprocess, 'run', read)
     checker.main()
