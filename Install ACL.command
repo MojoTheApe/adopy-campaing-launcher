@@ -16,8 +16,8 @@
 # The project's repository; keep equal to SOURCE in src/github_repos.py and the
 # space-separated previous names to PREVIOUS_SOURCES there (a test compares
 # them). An origin or a release tag under a previous name stays valid.
-REPO_NAME="MojoTheApe/adopy-campaing-launcher"
-PREVIOUS_REPO_NAMES=""
+REPO_NAME="maragents/adopy-campaing-launcher"
+PREVIOUS_REPO_NAMES="MojoTheApe/adopy-campaing-launcher"
 REPO_URL="https://github.com/${REPO_NAME}.git"
 # ERE alternation of the accepted names, dots escaped, for release-tag CI links.
 # The dots go through sed: macOS bash 3.2 keeps both backslashes of a quoted

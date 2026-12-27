@@ -171,8 +171,8 @@ function Invoke-AclGitNoPrompt([string]$Git, [string]$Target, [string[]]$GitArgs
 # compares them). Get-AclAcceptedRepos adds its previous names (PREVIOUS_SOURCES
 # there), so a clone made before a rename still updates and release tags made
 # before it still link valid CI runs.
-function Get-AclRepoName { 'MojoTheApe/adopy-campaing-launcher' }
-function Get-AclAcceptedRepos { @((Get-AclRepoName)) }
+function Get-AclRepoName { 'maragents/adopy-campaing-launcher' }
+function Get-AclAcceptedRepos { @((Get-AclRepoName), 'MojoTheApe/adopy-campaing-launcher') }
 # GitHub's id of the same repository; keep equal to SOURCE_ID in src/github_repos.py
 # (a test compares them). Unlike the name it survives a transfer (ACL-3191).
 function Get-AclRepoId { 1346243985 }

@@ -81,7 +81,7 @@ try {
     # ACL-1357: a fake GitHub API. Every scenario sets what the token and the
     # API answer; nothing here reaches the network or the machine's credentials.
     function New-FakeRun([hashtable]$Change) {
-        $run = @{ id = 123; repository = @{ full_name = 'MojoTheApe/adopy-campaing-launcher' }; path = '.github/workflows/ci.yml'
+        $run = @{ id = 123; repository = @{ full_name = (Get-AclRepoName) }; path = '.github/workflows/ci.yml'
                   head_sha = $sha; head_branch = 'main'; event = 'push'; status = 'completed'; conclusion = 'success' }
         foreach ($key in $Change.Keys) { $run[$key] = $Change[$key] }
         return [pscustomobject]$run
@@ -102,7 +102,7 @@ try {
     & { function Invoke-AclGitHubApi { throw 'another repository must not reach the API' }
         Expect-Failure { Get-AclRelease $git $temp $true } 'links no CI run' }
     & $git -C $temp tag -d acl-release-test | Out-Null
-    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m 'CI success https://github.com/MojoTheApe/adopy-campaing-launcher/actions/runs/123'
+    & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m 'CI success https://github.com/maragents/adopy-campaing-launcher/actions/runs/123'
 
     # Verified by the API.
     & { function Invoke-AclGitHubApi { @{ Code = 200; Body = (New-FakeRun @{}) } }
@@ -156,6 +156,19 @@ try {
     & $git -C $temp tag -d acl-release-test | Out-Null
     & $git -C $temp -c user.name=Test -c user.email=test@example.invalid tag -a acl-release-test -m 'CI success https://github.com/MojoTheApe/adopy-campaing-launcher/actions/runs/123'
 
+    # ACL-3192, names exactly as shipped: a clone and a release tag made before the
+    # transfer to maragents. GitHub now answers the new name and the same id.
+    foreach ($url in @('https://github.com/MojoTheApe/adopy-campaing-launcher.git', 'git@github.com:MojoTheApe/adopy-campaing-launcher.git')) {
+        Assert (Test-AclOrigin $url) "A clone made before the transfer was refused: $url"
+    }
+    foreach ($url in @('https://github.com/ThirdOwnerExample/adopy-campaing-launcher.git', 'https://github.com/xMojoTheApe/adopy-campaing-launcher.git',
+                       'https://github.com/MojoTheApe/adopy-campaing-launcher-fork.git')) {
+        Assert (!(Test-AclOrigin $url)) "Foreign origin accepted: $url"
+    }
+    & { function Invoke-AclGitHubApi { @{ Code = 200; Body = (New-FakeRun @{ repository = [pscustomobject]@{ id = 1346243985; full_name = 'maragents/adopy-campaing-launcher' } }) } }
+        $release = Get-AclRelease $git $temp $true
+        Assert ($release.Sha -eq $sha -and $release.Run -eq '123' -and !$release.Unverified) 'A tag made before the transfer must verify' }
+
     # ACL-3138: the origin check accepts the project under its current name and,
     # after a rename, its previous one; never another owner or host.
     foreach ($url in @("https://github.com/$(Get-AclRepoName)", "https://github.com/$(Get-AclRepoName).git/",
@@ -185,7 +198,7 @@ try {
             Expect-Failure { Get-AclRelease $git $temp $true } $case.Why }
     }
     & { function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
-            if ($Path) { @{ Code = 404 } } else { @{ Code = 200; Body = [pscustomobject]@{ full_name = 'MojoTheApe/adopy-campaing-launcher' } } } }
+            if ($Path) { @{ Code = 404 } } else { @{ Code = 200; Body = [pscustomobject]@{ full_name = (Get-AclRepoName) } } } }
         Expect-Failure { Get-AclRelease $git $temp $true } 'not a real run' }
     # ACL-3191: the visibility check uses the same rule: our id under the new name.
     & { function Invoke-AclGitHubApi([string]$Token, [string]$Path) {
@@ -368,8 +381,9 @@ try {
             Assert (($script:pathsAsked -join ',') -eq $current) "asked: $($script:pathsAsked -join ',')"
             $script:answers = @{ $previous = 'previous-token' }
             $script:pathsAsked = @()
-            Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq '') 'a previous name is not asked before a rename'
-            Assert (($script:pathsAsked -join ',') -eq $current) "asked: $($script:pathsAsked -join ',')"
+            & { function Get-AclAcceptedRepos { @((Get-AclRepoName)) }
+                Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq '') 'a previous name is not asked before a rename'
+                Assert (($script:pathsAsked -join ',') -eq $current) "asked: $($script:pathsAsked -join ',')" }
             & { function Get-AclAcceptedRepos { @((Get-AclRepoName), $previousName) }
                 $script:pathsAsked = @()
                 Assert ((Get-AclGitHubToken 'Invoke-FakeGit' 'C:\acl-target') -eq 'previous-token') 'previous-name credential must be used after a rename'
