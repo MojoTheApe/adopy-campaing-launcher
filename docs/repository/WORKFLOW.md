@@ -89,10 +89,13 @@ Shared contract references retain canonical bodies; `_ACL` documents preserve th
 
 Use the exact published Task Tracker revision selected by
 [tracker/engine.json](../../tracker/engine.json) and
-[delivery.json](../../delivery.json). [ACL-3519](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2519)
-selects published Tracker 3.29.2 at
-`375b17910a8adc63f89ef7693bab86ef7be54297` for [lossless rotation after
-verified partial delivery](STATE_ARCHIVE.md). Unfinished parents stay active.
+[delivery.json](../../delivery.json). [ACL-3202](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2202)
+selects published Tracker 3.30.0 at
+`018e67e7b3b2a40036628826a5cb0a13fe313e75` for repository rename and
+transfer support. It has no effect until the configuration declares
+`repository_id` or `previous_repositories`.
+ACL-3519's Tracker 3.29.2 introduced [lossless rotation after verified partial
+delivery](STATE_ARCHIVE.md). Unfinished parents stay active.
 ACL-3297 introduced size warnings and archival of superseded cancelled batches
 with Tracker 3.29.1.
 ACL-2758's Tracker 3.28.3 fast archive writer, ACL-2512's Tracker3.28.1 signed
@@ -110,7 +113,7 @@ The descriptor and template baseline retain the provider's audited Master 1.8.0 
 Use the exact official Tracker source and its isolated
 `scripts/workflow_provider.py` entry point for future supported rendering. Read
 [the local provider adoption](STANDALONE_PROVIDER_ACL.md) and
-[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/375b17910a8adc63f89ef7693bab86ef7be54297/docs/STANDALONE_WORKFLOW_PROVIDER.md).
+[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/018e67e7b3b2a40036628826a5cb0a13fe313e75/docs/STANDALONE_WORKFLOW_PROVIDER.md).
 Preserve all local rules below, true pristine ancestry, independent review and
 full applicable checks. The native configuration, adopted execution3, capacities,
 target, required checks, IDs, existing owners and original task scope are unchanged.

@@ -49,7 +49,7 @@ def test_the_move_checklist_has_its_steps_in_order():
     milestones = [
         "Freeze", "Reserve maintenance", "Last backup", "Mirror off",
         "Transfer the Source", "Check the Source", "Transfer Releases",
-        "Check Releases", "New tokens", "switch PR", "Resume", "bridge release",
+        "Check Releases", "New tokens", "switch PR", "Test one task", "bridge release",
     ]
     positions = [next((i for i, t in enumerate(titles) if word in t), -1) for word in milestones]
     assert -1 not in positions, dict(zip(milestones, positions))
@@ -86,15 +86,41 @@ def test_the_retired_name_risk_is_stated_with_its_numbers_and_date():
         assert fact in risk, fact
 
 
-def test_support_is_asked_and_a_backup_is_made_before_the_source_moves():
+def test_the_move_does_not_wait_for_support_and_a_backup_is_made_first():
     before = _flat(_section("Before the day"))
-    assert "GitHub Support" in before and "written down" in before
+    assert "GitHub Support" not in before
+    risk = _flat(_section("Known risk: the old Source name may be retired").replace("**", ""))
+    assert "move without it" in risk and "as if there is no way back" in risk
     steps = {body.splitlines()[0].split(".")[0].strip("* "): (n, _flat(body)) for n, body in _steps()}
     backup_number, backup = steps["Last backup and counts"]
     transfer_number, transfer = steps["Transfer the Source"]
     for item in ("full mirror clone", "Export Issues and pull requests", "release files"):
         assert item in backup, item
     assert backup_number < transfer_number and "go / no-go point" in transfer.replace("**", "")
+
+
+def test_the_switch_can_run_because_maintenance_ends_first_and_the_route_is_rehearsed():
+    # The tracker refuses a new review, intake and batch while maintenance is held.
+    switch = _flat(next(body for _, body in _steps() if "switch PR" in body.splitlines()[0]))
+    order = [switch.index(word) for word in
+             ("`maintenance resume`", "hand it off", "Intake, batch", "After the merge", "redeploy the")]
+    assert order == sorted(order)
+    # A delivery started here would block the next batch; an early write would rename the state.
+    assert "**without** `--deliver`" in switch and "OLD configuration" in switch
+    # Another merge, intake or batch makes the tracker refuse the bridge release request.
+    test_task, bridge = (_flat(body) for _, body in _steps()[-2:])
+    assert "Keep the freeze" in test_task
+    assert bridge.index("`batch request-delivery`") < bridge.index("the freeze is over")
+    before = _flat(_section("Before the day").replace("**", ""))
+    assert "whole route of step 11 passed" in before and 'answer at step 5 is "no go"' in before
+
+
+def test_the_release_request_runs_under_an_account_that_may_make_it():
+    # ACL-3548: the tracker refuses batch request-delivery to a write-only account.
+    before = _flat(_section("Before the day").replace("**", ""))
+    assert "`batch request-delivery` needs a GitHub account with maintain or admin" in before
+    bridge = _flat(next(body for _, body in _steps() if "bridge release" in body.splitlines()[0]))
+    assert "needs maintain or admin permission on the Source under NEW" in bridge
 
 
 def test_going_forward_is_the_main_rollback_after_the_source_moves():

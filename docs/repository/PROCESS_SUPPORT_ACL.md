@@ -1,5 +1,26 @@
 # ACL canonical support and the product boundary
 
+## ACL-3202 — Repository rename support
+
+The [authenticated upgrade](STANDALONE_PROVIDER_ACL.md) changes only the provider
+revision among the baseline inputs. In `delivery.json` only the two revisions and
+the export hashes change. `tracker/config.json` stays byte-identical. The sole
+workflow edit replaces the official provider checkout ref in
+`.github/workflows/delivery-check.yml`.
+
+The upgrade ran on Windows. The official entry point was started unchanged through
+a local wrapper that only set UTF-8 and Linux line endings for its processes. The
+official validator accepted the result; the hosted `descriptor` check repeats this
+on Linux.
+
+Read-only comparison on 26 December with live data: the old and new clients gave
+the same linkage result for PRs 2198, 2206, 2529, 2533 and 2538. The new engine read the
+complete active and archived state. No tracker state was written.
+
+No product source imports the changed helpers. The delivery workflow, the batch
+tool, the PR check and the release manifest use them, so their tests apply. No
+application release or service change is included.
+
 ## ACL-3519 — Verified partial delivery and lossless rotation
 
 The [authenticated upgrade](STANDALONE_PROVIDER_ACL.md) preserves the 98-file
