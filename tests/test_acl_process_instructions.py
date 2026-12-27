@@ -8,6 +8,7 @@ import pytest
 from scripts.acl_ci_scope import select
 
 ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY = json.loads((ROOT / 'tracker/config.json').read_text())['project']['repository']
 
 
 @pytest.fixture
@@ -36,14 +37,14 @@ def project(tmp_path):
         return git('rev-parse', 'HEAD')
 
     def source(head, branch='codex/acl-1751-instructions', target='main'):
-        repo = {'full_name': 'MojoTheApe/adopy-campaing-launcher'}
+        repo = {'full_name': REPOSITORY}
         return {'pull_request': {'base': {'sha': base, 'ref': target, 'repo': dict(repo)},
                                  'head': {'sha': head, 'ref': branch, 'repo': dict(repo)}}}
 
     def push(head):
         git('update-ref', 'refs/remotes/origin/main', head)
         return {'before': base, 'after': head,
-                'repository': {'full_name': 'MojoTheApe/adopy-campaing-launcher'}}
+                'repository': {'full_name': REPOSITORY}}
     return tmp_path, base, git, change, source, push
 
 
@@ -214,6 +215,10 @@ def test_relocated_checker_cli_loads_real_project_config_by_default(monkeypatch,
         elif argv[2] == prefix + '/issues/750': result = issue
         else: raise AssertionError(argv)
         return SimpleNamespace(returncode=0, stdout=json.dumps(result))
+    # ACL-3192: in Actions the checker reads the repository under the runner's own name,
+    # which differs from the configured one until the transfer; this test is about the config.
+    for name in ('GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, 'argv', ['scripts/tracker_pr_check.py', '--pr', '751'])
     monkeypatch.setattr(checker.subprocess, 'run', read)
     checker.main()

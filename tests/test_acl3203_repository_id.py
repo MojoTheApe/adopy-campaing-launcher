@@ -2,8 +2,8 @@
 
 The rename-aware tracker engine matches live GitHub objects by this id, so the
 checks keep working while the repository moves to another owner. The id must
-be in the config before the move; the name-only fields stay as they are until
-the flip task (ACL-3192) adds ``previous_repositories``.
+be in the config before the move; the flip (ACL-3192) changed the name and
+added ``previous_repositories``.
 """
 from __future__ import annotations
 
@@ -31,9 +31,14 @@ def test_config_carries_a_positive_integer_repository_id():
     assert type(value) is int and value > 0
 
 
-def test_previous_repositories_waits_for_the_flip_task():
-    # ACL-3192 adds the former name together with the new one.
-    assert "previous_repositories" not in _project()
+def test_previous_repositories_are_the_names_the_code_accepts():
+    # ACL-3192: the tracker's former names and github_repos.PREVIOUS_SOURCES are one list.
+    sys.path.insert(0, str(ROOT))
+    from src import github_repos
+    project = _project()
+    assert project["previous_repositories"] == list(github_repos.PREVIOUS_SOURCES)
+    assert project["repository"] == github_repos.SOURCE
+    assert project["repository_id"] == github_repos.SOURCE_ID
 
 
 def test_repository_id_matches_the_live_repository():
