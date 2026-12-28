@@ -3,12 +3,13 @@
 Fixture bodies are made-up text (the repository is public)."""
 import re
 import sys
+from pathlib import Path
 
 import pytest
 
 from scripts import acl_owner_lines
 
-REPO = 'MojoTheApe/adopy-campaing-launcher'
+REPO = acl_owner_lines._project(Path(__file__).resolve().parents[1])['repository']
 
 
 def body(*criteria):
@@ -26,6 +27,18 @@ def body(*criteria):
 
 
 FIRST = 9  # line number of the first extra criterion in body()
+
+
+def test_an_issue_link_under_the_current_or_a_previous_name_is_the_same_task():
+    current, former = 'maragents/adopy-campaing-launcher', 'MojoTheApe/adopy-campaing-launcher'
+    project = {'repository': current, 'previous_repositories': [former]}
+    for name in (current, former):
+        assert acl_owner_lines._number(f'https://github.com/{name}/issues/2400', project) == 2400
+    for other in ('ThirdOwnerExample/adopy-campaing-launcher', 'x' + former, former + '-fork'):
+        with pytest.raises(ValueError, match='Unknown task identifier'):
+            acl_owner_lines._number(f'https://github.com/{other}/issues/2400', project)
+    with pytest.raises(ValueError, match='Unknown task identifier'):  # nothing declared, nothing accepted
+        acl_owner_lines._number(f'https://github.com/{former}/issues/2400', {'repository': current})
 
 
 class FakeApi:
