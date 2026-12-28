@@ -103,7 +103,8 @@
     return (S.data.teams.members[key] || []).some(function (t) { return S.teams.has(t); });
   }
   function inMarket(row) { return S.market === 'All' || (S.countries[row.country] || {}).market === S.market; }
-  function scope() { return S.data.rows.filter(function (r) { return inMarket(r) && inTeams(r.buyer); }); }
+  /* A launch with neither spend nor FTDs in the period says nothing here; My campaigns still lists it. */
+  function scope() { return S.data.rows.filter(function (r) { return (r.spend > 0 || r.ftds > 0) && inMarket(r) && inTeams(r.buyer); }); }
   function base() { return scope().filter(function (r) { return !S.picked.size || S.picked.has(r.buyer); }); }
   function listed() { return base().filter(function (r) { return !S.advice || r.advice === S.advice; }); }
 

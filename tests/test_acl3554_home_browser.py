@@ -383,9 +383,23 @@ def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width)
     assert not page.errors, page.errors
 
 
-def test_a_campaign_without_spend_shows_zero_not_minus_zero(home):
+def test_countries_and_campaigns_without_spend_and_ftds_are_left_out(home):
+    before = home()
+    mine_before, tiles_before = before.locator("#aov").inner_text(), before.evaluate(TILES)
     traffic = site.answer()
     for row in traffic["rows"]:
-        row["spend"] = 0
+        if row["country"] in ("Kuwait", "Chile"):
+            row.update(spend=0, ftds=0, advice="too_early")
+        if row["country"] == "Mexico":
+            row.update(spend=0, ftds=1, advice="too_early")
     page = home(traffic=traffic)
-    assert "-0" not in page.locator("#ct-body").inner_text()
+    top = page.locator("#ct-body").inner_text()
+    assert "Kuwait" not in top and "Chile" not in top
+    mexico = page.locator("#ct-body tr.ct-group", has_text="Mexico").locator("td").all_inner_texts()
+    assert mexico[2] == "$0" and mexico[3] == "3" and "-0" not in top       # FTDs without spend stay
+    left = sum(x[1] not in ("Kuwait", "Chile") for x in site.LAUNCHES)
+    expect(page.locator('[data-ct-advice=""]')).to_have_text(f"All campaigns {left}")
+    assert total_row(page)[1] == f"{left} campaigns"
+    assert sorted(t["who"] for t in page.evaluate(TILES)) == sorted(t["who"] for t in tiles_before)   # every buyer keeps a tile
+    assert "Chile" in page.locator("#aov").inner_text() and "Chile" in mine_before
+    assert not page.errors, page.errors
