@@ -98,12 +98,15 @@ def review_lane(section, *, pr=None, claim=None, issue=None):
     return matches[0] if matches else None
 
 
-def dependencies(body, repo):
+def dependencies(body, repo, previous=()):
+    """``needs:`` links; Issue URLs under a declared previous name stay local."""
+    names = (repo,) + tuple(previous)
     marker = r'\bneeds(?:\*\*)?\s*:\s*(?:\*\*)?\s*`?'
-    pattern = marker + r'(?:#(\d+)|([a-z][a-z0-9]*-\d+[a-z]?)|https://github\.com/' + re.escape(repo) + r'/issues/(\d+))'
+    pattern = (marker + r'(?:#(\d+)|([a-z][a-z0-9]*-\d+[a-z]?)|https://github\.com/(?:'
+               + '|'.join(re.escape(name) for name in names) + r')/issues/(\d+))')
     local = ['#' + (a or c) if (a or c) else b.lower() for a,b,c in re.findall(pattern, body, re.I)]
     external = [url for url in re.findall(marker + r'(https://github\.com/[\w.-]+/[\w.-]+/issues/\d+)\b', body, re.I)
-                if not url.lower().startswith('https://github.com/' + repo.lower() + '/issues/')]
+                if not any(url.lower().startswith('https://github.com/' + name.lower() + '/issues/') for name in names)]
     return list(dict.fromkeys(local + external))
 
 
@@ -178,7 +181,7 @@ def completion_state(state, config, *, projected=False):
     selected = completion_policy(config)
     activation = state.get('completion', {})
     if (activation.get('policy') != selected
-            or selected and activation.get('repository') != config['project']['repository']):
+            or selected and not identity_module().is_stored(config, activation.get('repository'))):
         raise ValueError('Completion policy changed; use owned idle completion adopt after compatible publication')
     return bool(selected)
 
@@ -373,7 +376,7 @@ def execution_state(state, config):
     value = execution_policy(config)
     if value and value['schema_version'] == 4:
         section = direct_module().state(state, config)
-        direct_module().validate_execution(section, config['project']['repository'])
+        direct_module().validate_execution(section, config['project']['repository'], accepted_names(config))
         if section.get('delivery_policy') != fingerprint(config):
             raise ValueError('Modern delivery policy changed; use inspected owned migration')
         return section
@@ -448,17 +451,36 @@ def file_bytes(request, root, row):
     return data
 
 
-def read_full_state(request, repo):
+def read_full_state(request, repo, accepted=None):
+    """``accepted``: the current name, then declared previous names (stored records only)."""
     root = 'repos/' + repo
     row = request(root + '/contents/.tracker-state.json?ref=tracker-state')
     wire = json.loads(file_bytes(request, root, row),object_pairs_hook=direct_module().unique_object)
-    hydrated, _ = archive_module().hydrate(wire, repo, row.get('sha'), request)
+    names = tuple(accepted) if accepted and len(accepted) > 1 else None
+    hydrated, _ = archive_module().hydrate(wire, repo, row.get('sha'), request, names)
     state = pause_module().decode(hydrated)
-    if 'task_pause' in state and state['task_pause']['repository'].lower() != repo.lower():
+    if 'task_pause' in state and state['task_pause']['repository'].lower() not in {n.lower() for n in (names or (repo,))}:
         raise ValueError('Task pause belongs to a different repository')
     if state_schema(state) not in (1, 2):
         raise ValueError('Invalid tracker state')
     return state
+
+
+def identity_module():
+    try:
+        from . import repository_identity
+    except ImportError:
+        try:
+            import tracker_repository_identity as repository_identity
+        except ImportError:
+            # Engine sources run as plain scripts (the tracker-link workflow runs
+            # tracker/pr_checks.py) import their sibling module by file name.
+            import repository_identity
+    return repository_identity
+
+
+def accepted_names(config):
+    return identity_module().accepted_names(config)
 
 
 def archive_module():
@@ -505,7 +527,8 @@ def state_schema(state):
     underlying = direct_module().protocol(state)
     retry = state.get('ci_retry')
     if underlying == 6:
-        retry_module().validate(retry)
+        retry_module().validate(retry, identity_module().state_names(state, retry.get('repository'))
+                                if isinstance(retry, dict) else None)
         underlying = retry['base_schema_version']
     elif 'ci_retry' in state:
         raise ValueError('CI retry requires the fenced shared state protocol')
@@ -629,7 +652,7 @@ def route(config, pr, request=None):
         return 'main'
     stage = value['staging']
     if batch_mode(config):
-        local = pr['head'].get('repo', {}).get('full_name', '').lower() == config['project']['repository'].lower()
+        local = identity_module().is_live(config, pr['head'].get('repo') or {}, casefold=True)
         if not local:
             raise ValueError('Batch work must use this repository branches')
         if pr['base']['ref'] == main and pr['head']['ref'] != stage['branch']:
@@ -653,7 +676,7 @@ def route(config, pr, request=None):
                 raise ValueError('Stage admission requires a working branch')
             return 'stage'
         if pr['base']['ref'] == main and pr['head']['ref'] == stage['branch']:
-            if pr['head'].get('repo', {}).get('full_name', '').lower() != config['project']['repository'].lower():
+            if not identity_module().is_live(config, pr['head'].get('repo') or {}, casefold=True):
                 raise ValueError('Promotion must use this repository stage branch')
             return 'promotion'
         raise ValueError('Staged projects require working branch -> stage -> main')
@@ -830,7 +853,7 @@ def require_settled_corrections(state, number):
 def admit(request, config, pr, numbers):
     value = policy(config)
     process = process_module() if 'process_instructions' in config else None
-    shared = read_full_state(request, config['project']['repository'])
+    shared = read_full_state(request, config['project']['repository'], accepted_names(config))
     for number in numbers:
         require_settled_corrections(shared, number)
         pause_module().require_unpaused(shared, number)
@@ -937,7 +960,8 @@ def dependencies_ready(request, config, numbers, shared):
     stages = {s if isinstance(s, str) else s['id']: s if isinstance(s, str) else s['phase'] for s in config['workflow']}
     for number in numbers:
         issue = request(root + f'/issues/{number}')
-        for identifier in dependencies(issue.get('body') or '', project['repository']):
+        for identifier in dependencies(issue.get('body') or '', project['repository'],
+                                       identity_module().previous(config)):
             n = None
             if identifier.startswith('#'):
                 n = int(identifier[1:])

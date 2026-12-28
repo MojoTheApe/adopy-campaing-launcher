@@ -18,6 +18,12 @@ except ImportError:
     import tracker_process_instructions as git_proof
 
 MASTER = 'MojoTheApe/master-repo'
+
+
+def identity_module():
+    return rules.identity_module()
+
+
 BASELINE = '.workflow/template-base.json'
 LAYOUT = {'schema_version': 1, 'repository': 'docs/repository/',
           'system': 'docs/system/', 'runtime': 'docs/runtime/', 'tools': '.workflow/tools/'}
@@ -518,10 +524,37 @@ def instructions(name, text):
     return bool(match and text == '# Moved\n\nSee [' + match[1] + '](repository/' + match[1] + ').\n')
 
 
-def classify(request, config, pr, *, standalone_upgrade=False):
-    """Content proof only. It grants no ownership, admission or task completion."""
+def recorded_config(request, root, entries, config):
+    """The base tree's own config when it differs only by a declared rename.
+
+    An assessment approved before the rename was proven under that config and
+    name. Recomputing the proof there recognises it; it is never re-signed.
+    """
+    identity = identity_module()
+    if len(identity.accepted_names(config)) == 1 or 'tracker/config.json' not in entries:
+        return config
+    recorded = document(read(request, root, entries, 'tracker/config.json'))
+    fields = ('repository', 'repository_id', 'previous_repositories')
+    def rest(value):
+        project = value.get('project')
+        return dict(value, project={k: v for k, v in project.items() if k not in fields}) if isinstance(project, dict) else None
+    if (rest(recorded) is None or digest(rest(recorded)) != digest(rest(config))
+            or recorded['project'].get('repository') not in identity.previous(config)):
+        return config
+    identity.validate(recorded['project'])
+    if identity.repository_id(recorded) not in (None, identity.repository_id(config)):
+        return config
+    return recorded
+
+
+def classify(request, config, pr, *, standalone_upgrade=False, recorded=False):
+    """Content proof only. It grants no ownership, admission or task completion.
+
+    ``recorded``: completion of an already reviewed source recognises a proof
+    made before a declared rename; every new assessment uses the current name.
+    """
     root = 'repos/' + config['project']['repository']
-    if any((pr[side].get('repo') or {}).get('full_name', '').lower() != config['project']['repository'].lower()
+    if any(not identity_module().is_live(config, pr[side].get('repo') or {}, casefold=True)
            for side in ('base', 'head')):
         return None
     cache = {}
@@ -535,6 +568,11 @@ def classify(request, config, pr, *, standalone_upgrade=False):
     before_tree, after_tree = rules.tree(request, root, base), rules.tree(request, root, head)
     before = git_proof.entries(request, root, before_tree)
     after = git_proof.entries(request, root, after_tree)
+    if recorded:
+        original = recorded_config(request, root, before, config)
+        if original is not config:
+            request = identity_module().reroute(request, original['project']['repository'], config['project']['repository'])
+            config = original
     settings = settings_proof(request, config, before, after, before_tree, after_tree)
     if settings:
         return settings
@@ -773,7 +811,7 @@ def completion(request, config, state, pr, admission, numbers, review=None):
             or review.get('verdict') != 'approved' or not review.get('reviewer')
             or review.get('reviewer') == review.get('implementer')):
         raise ValueError('Canonical process completion needs unchanged independently reviewed whole task scope')
-    proof = classify(request, config, pr)
+    proof = classify(request, config, pr, recorded=True)
     if not proof or not valid_assessment(review['process_support'], assessment(proof, scopes)):
         raise ValueError('Reviewed support content differs from the actual complete main outcome')
     root = 'repos/' + config['project']['repository']
@@ -905,7 +943,7 @@ def verification_proof(request, config, pr):
     """Complete immutable candidate envelope; never a source-admission shortcut."""
     root = 'repos/' + config['project']['repository']
     if pr['base']['ref'] != config['project']['base_branch'] or any(
-            (pr[side].get('repo') or {}).get('full_name', '').lower() != config['project']['repository'].lower()
+            not identity_module().is_live(config, pr[side].get('repo') or {}, casefold=True)
             for side in ('base', 'head')):
         return None
     base = rules.merge_base(request, root, pr) if pr.get('merged') else pr['base']['sha']
@@ -972,8 +1010,8 @@ def verified_run(api, proof, source, supplied):
             or run.get('status') != 'completed' or run.get('conclusion') != 'success'
             or run.get('event') != 'workflow_dispatch' or run.get('path') != proof['workflow']
             or workflow.get('path') != proof['workflow'] or workflow.get('id') != run.get('workflow_id')
-            or run.get('repository', {}).get('full_name') != api.repository
-            or run.get('head_repository', {}).get('full_name') != api.repository
+            or not identity_module().is_live_api(api, run.get('repository') or {})
+            or not identity_module().is_live_api(api, run.get('head_repository') or {})
             or run.get('head_sha') != source['merge_sha']
             or rules.tree(api.request, api.root, run['head_sha']) != proof['tree_sha']):
         raise ValueError('Process verification requires the exact successful official manual workflow at its admitted main merge')

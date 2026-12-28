@@ -28,7 +28,7 @@ into a chat, an Issue or a file in the repository.
    [ROUTINE_SENTRY_PROMPT.md](ROUTINE_SENTRY_PROMPT.md) — everything between
    `----- prompt start -----` and `----- prompt end -----`. In the model selector pick
    the strongest model you have.
-3. **Repositories**: add `MojoTheApe/adopy-campaing-launcher` **and**
+3. **Repositories**: add `maragents/adopy-campaing-launcher` **and**
    `MojoTheApe/task-tracker` (the tracker engine the task client loads). If a repository
    is not in the list, install/allow the Claude GitHub App for it when prompted.
 4. **Environment**: keep **Default** (network **Trusted**). No environment variables are
