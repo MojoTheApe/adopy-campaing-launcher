@@ -10595,6 +10595,12 @@ window.cbTree = (function () {
   }
 
   function flushBuildRefresh() {
+    // ACL-3551: the functions used below are defined later in the page. A frame that runs while the page is still
+    // loading keeps what was queued (buildFrame stays set, so no second frame) and applies it once the page is ready.
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', flushBuildRefresh, { once: true });
+      return;
+    }
     var keys = Array.from(buildKeys);
     var locksChanged = buildLocksChanged;
     buildFrame = null;
