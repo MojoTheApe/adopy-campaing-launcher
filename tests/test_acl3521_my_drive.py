@@ -413,3 +413,17 @@ def test_an_unknown_file_is_a_clear_refusal(drive):
 def test_it_is_open_to_every_role():
     for path in ("/api/my-drive/connect", "/api/my-drive/disconnect"):
         assert web_child.web_refusal(path, "POST", "buyer") is None
+
+
+def test_best_builds_takes_an_own_drive_file_only_by_its_reference(drive, tmp_path):
+    """Best builds and Duplicate: a main folder file with the same name is another file, and nobody else has this one."""
+    from src.web import best_builds
+
+    (tmp_path / "none" / "one.mp4").write_bytes(MP4 + b"main")
+    drive.file("f1", "one.mp4", shared=True)
+    chosen = next(row["selection"] for row in answer()["files"] if row.get("selection"))
+    assert best_builds.library().find(chosen, "one.mp4", "") == (chosen, "one.mp4")
+    del drive.rows["f1"]
+    lib = best_builds.library()
+    assert lib.find(chosen, "one.mp4", "") is None and lib.find(chosen, "", "", "0" * 32) is None
+    assert lib.find("one.mp4", "one.mp4", "") == ("one.mp4", "one.mp4")
