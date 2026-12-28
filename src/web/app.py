@@ -5173,7 +5173,7 @@ def api_accounts_overview() -> JSONResponse:
         open_profiles_detailed,
         profile_name_key,
     )
-    from src.web.buyer import get_selected_cm
+    from src.web.buyer import default_cm, get_selected_cm
 
     if _web_child.is_web_child():
         allowed = _opauth.visible_grants()
@@ -5332,6 +5332,7 @@ def api_accounts_overview() -> JSONResponse:
             "profile_open": profile_id in open_ids,
             "missing": missing,
             "connected": not missing,
+            "buyer_movable": entry is not None,
         })
         # ACL-3062: the map row this sheet label stands for (own name or the rule-equal one, never a substring
         # guess) is already on screen: `FacebookMKTOBFM901` and its row `KLD_BFM_901` are one account.
@@ -5372,6 +5373,7 @@ def api_accounts_overview() -> JSONResponse:
             "missing": missing,
             "connected": not missing,
             "local_only": True,
+            "buyer_movable": True,
         })
 
     # Suggest a profile for rows that have none: "KLD_BFL_W27" and
@@ -5427,6 +5429,9 @@ def api_accounts_overview() -> JSONResponse:
         "ok": True,
         "map_path": map_path,
         "accounts": accounts,
+        # ACL-3118: whom an account of this map can be moved to.
+        "buyers": sorted({*owner_by_alias.values(), *_tags.values(), selected_cm, default_cm()} - {""}),
+        "selected_buyer": selected_cm,
         "hidden_count": sum(1 for a in accounts if a["hidden"]),
         "suggestions": suggestions,
         "open_profiles": [
@@ -7158,6 +7163,34 @@ async def api_builder_hidden_edit(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "action": action, "changed": changed})
 
 
+@app.post("/api/account-buyer")
+async def account_buyer_move(request: Request) -> JSONResponse:
+    """ACL-3118: move one account of this machine's map to another buyer. Body JSON: {account_name, buyer}."""
+    from src.web import account_buyer as _ab
+
+    try:
+        data = await request.json()
+        name = str(data.get("account_name") or "").strip()
+        buyer = str(data.get("buyer") or "").strip()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    if not name or not buyer:
+        return JSONResponse({"ok": False, "error": "account_name and buyer are required"}, status_code=400)
+    if _web_child.is_web_child():
+        return JSONResponse({"ok": False, "error": "In Web, accounts are assigned in the hub."}, status_code=409)
+    try:
+        row_name = _ab.reassign(name, buyer)
+    except PermissionError:
+        return JSONResponse({"ok": False, "error": "The account map is open elsewhere (e.g. Excel) — close it "
+                             "and retry"}, status_code=409)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": f"Failed to save: {exc}"}, status_code=500)
+    if row_name is None:
+        return JSONResponse({"ok": False, "error": f"{name} is not in this computer's account map."},
+                            status_code=404)
+    return JSONResponse({"ok": True, "account_name": row_name})
+
+
 @app.post("/account-map-patch")
 async def account_map_patch(request: Request) -> JSONResponse:
     """Upsert a row in config/ad_account_map.csv with the provided account fields.
@@ -7332,6 +7365,14 @@ async def account_map_patch(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"Failed to save: {exc}"}, status_code=500)
 
     answer = {"ok": True, "saved": new_row["account_name"]}
+    if existing_idx is not None:
+        # ACL-3118: the row keeps its tag, so say who it belongs to; only /api/account-buyer moves it.
+        from src.web import account_buyer as _ab
+        from src.web.buyer import get_selected_cm
+
+        selected = get_selected_cm().strip()
+        if selected and not _ab.is_visible(answer["saved"], selected):
+            answer.update(other_owner=_ab.owner_of(answer["saved"]), selected=selected)
     if alias_warning:
         answer["warning"] = alias_warning
     if existing_idx is None and getattr(request, "hub_sync", True):
