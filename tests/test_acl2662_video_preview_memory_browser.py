@@ -115,8 +115,7 @@ def test_builder_cards_use_a_placeholder_until_clicked(browser):
         state = _arm(p)
         _ready(p)
         p.evaluate("cbTree.open(cbKeep.slotId(document.querySelector('.cb-slot')))")
-        p.evaluate("""() => { const h = document.querySelector('form.open-account-form input[type="radio"][value="Video"]');
-          document.querySelectorAll('form.open-account-form input[type="radio"][value="Video"]').forEach(r => { r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true})); }); }""")
+        p.evaluate("() => document.querySelectorAll('form.open-account-form .cb-ad-row').forEach(r => cbSetAdType(r, 'Video'))")
         p.wait_for_timeout(500)
         p.evaluate("""() => document.querySelectorAll('form.open-account-form input[type="hidden"][name$="_creative_file"]').forEach(h => { h.value = 'clip.mp4'; h.dispatchEvent(new Event('input', {bubbles: true})); h.dispatchEvent(new Event('change', {bubbles: true})); })""")
         p.wait_for_timeout(600)

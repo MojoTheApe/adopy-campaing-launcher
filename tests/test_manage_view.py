@@ -31,7 +31,7 @@ def test_the_order_is_the_decision():
     # срез до конца самой панели, а не до первого {% endfor %}: внутри неё
     # хватает своих циклов, и срез по первому обрывался раньше билдера
     start = t.index('id="view-country-{{ cid }}-manage"')
-    panel = t[start: t.index("view-country-{{ cid }}-assets", start)]
+    panel = t[start: t.index("window.aclCountryGoals", start)]
     order = [panel.index(m) for m in ("My Goals", "CM Comparison", "Account Statuses", "Campaign Builder")]
     assert order == sorted(order), "порядок на странице разошёлся с решением"
 
@@ -58,24 +58,7 @@ def test_the_builder_is_collapsed_by_default():
     assert " open" not in m.group(0), "билдер раскрыт разметкой"
 
 
-def test_the_numbering_has_no_hole():
-    """Слитые разделы не должны тратить номера.
-
-    Иначе список читается «2, 3, 4, 5, 6, 7, 9» — дыра, за которой человек
-    будет искать пропавший пункт.
-    """
+def test_the_country_menu_has_no_numbers():
+    """ACL-3535: у страны три пункта без номеров."""
     t = _t()
-    for name in ("n_cm", "n_accounts", "n_builder"):
-        assert f"{{% set sec.n = sec.n + 1 %}}{{% set {name} = sec.n %}}" not in t, (
-            f"{name} снова занимает номер в списке"
-        )
-
-
-def test_both_counters_agree():
-    """Счётчиков два — у списка и у панелей. Разойдясь, они дали бы в списке
-    одни номера, а в заголовках другие."""
-    t = _t()
-    blocks = re.findall(r"\{% set sec = namespace\(n=0\) %\}(.*?)(?=<div|\{#)", t, re.S)
-    assert len(blocks) == 2, f"счётчиков стало {len(blocks)}, ожидалось два"
-    names = [sorted(re.findall(r"set (n_\w+) = sec\.n", b)) for b in blocks]
-    assert names[0] == names[1], f"счётчики расходятся: {names[0]} против {names[1]}"
+    assert "sec.n" not in t and "n_optimization" not in t
