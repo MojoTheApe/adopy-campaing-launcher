@@ -8,10 +8,12 @@
 import { json } from "./respond.js";
 import { userFromRequest } from "./users.js";
 import { problem } from "./build_fields.js";
+import { isMeta, noBetter } from "./build_rank.js";
 
 export const SCHEMA_VERSION = 1;
 export const MAX_BYTES = 1_000_000;      // UTF-8; у клиента (src/web/build_records.py) тот же предел. Строка D1 — до 2 МБ.
 export const MAX_PAGE = 100;
+const MAX_IDS = 200;
 const DEFAULT_PAGE = 50;
 const TEXT_MAX = 200;
 const NAME_MAX = 500;                    // имя кампании Meta — до 400 знаков
@@ -45,6 +47,29 @@ function columns(r) {
   return out;
 }
 
+// The buyer of the account when `email` is one of the people it is assigned to, else "".
+async function buyerOf(env, account, email) {
+  const { results } = await env.DB.prepare(
+    "SELECT u.email, u.role FROM account_assignments a JOIN users u ON u.email = a.user_email "
+    + "WHERE a.account_name = ? COLLATE NOCASE AND a.removed_at IS NULL AND u.disabled = 0 ORDER BY a.assigned_at, u.email")
+    .bind(account).all();
+  const me = results.find((r) => r.email.toLowerCase() === email.toLowerCase());
+  if (!me) return "";
+  if (me.role === "buyer") return me.email;
+  return (results.find((r) => r.role === "buyer") || me).email;
+}
+
+// ACL-3559: before reading Meta a client asks whether the account is the person's and which campaigns ACM already saved.
+async function saved(env, url, user) {
+  const account = (url.searchParams.get("account") || "").trim();
+  const ids = (url.searchParams.get("ids") || "").split(",").filter((x) => /^\d{1,30}$/.test(x));
+  if (!account || account.length > TEXT_MAX || !ids.length || ids.length > MAX_IDS) return reply({ error: "bad query" }, 400);
+  const { results } = await env.DB.prepare(
+    "SELECT DISTINCT b.campaign_id FROM build_records b WHERE b.campaign_id IN (SELECT value FROM json_each(?)) "
+    + `AND NOT ${isMeta("b")}`).bind(JSON.stringify(ids)).all();
+  return reply({ holds: (await buyerOf(env, account, user.email)) !== "", saved: results.map((r) => r.campaign_id) });
+}
+
 async function write(request, env, user) {
   if (Number(request.headers.get("content-length") || 0) > MAX_BYTES) return reply({ error: "too large" }, 413);
   const raw = await request.text();
@@ -59,12 +84,19 @@ async function write(request, env, user) {
   // Поле не из списка - клиент новее хаба (422, клиент повторит); ссылка или путь файла - ошибка клиента (400).
   const bad = problem(body);
   if (bad) return reply(bad, bad.error === "unknown_field" ? 422 : 400);
+  // ACL-3559: a composition read from Meta belongs to the buyer of the account and is taken only from its holder.
+  let owner = user.email;
+  if (body.source !== undefined && body.source !== null) {
+    if (body.source !== "meta" || !Number.isFinite(Date.parse(body.read_at || ""))) return reply({ error: "bad body" }, 400);
+    owner = await buyerOf(env, c.account, user.email);
+    if (!owner) return reply({ error: "not_your_account" }, 409);
+  }
   const now = Date.now();
   const res = await env.DB.prepare(
     "INSERT INTO build_records (build_id, user_email, campaign_id, campaign_name, base_name, account_name, ad_account_id, country, "
     + "asset, app, partial, published_at, received_at, schema_version, record) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
     + "ON CONFLICT (build_id) DO NOTHING")
-    .bind(c.id, user.email, c.campaign_id, c.campaign_name, c.base_name, c.account, c.act, c.country, c.asset, c.app, c.partial,
+    .bind(c.id, owner, c.campaign_id, c.campaign_name, c.base_name, c.account, c.act, c.country, c.asset, c.app, c.partial,
       new Date(Math.min(c.at, now)).toISOString(), new Date(now).toISOString(), body.schema_version, JSON.stringify(body)).run();
   return reply({ ok: true, stored: res.meta.changes === 1 });
 }
@@ -73,7 +105,7 @@ async function list(env, url) {
   const q = (k) => (url.searchParams.get(k) || "").trim();
   const where = [];
   const args = [];
-  for (const k of ["country", "asset"]) if (q(k)) { where.push(`b.${k} = ?`); args.push(q(k)); }
+  for (const k of ["country", "asset", "campaign_id"]) if (q(k)) { where.push(`b.${k} = ?`); args.push(q(k)); }
   for (const [k, op, shift] of [["from", ">=", 0], ["to", "<", 86400000]]) {
     if (!q(k)) continue;
     const day = realDay(q(k));
@@ -89,15 +121,15 @@ async function list(env, url) {
     where.push("(b.published_at < ? OR (b.published_at = ? AND b.build_id < ?))");
     args.push(at, at, id);
   }
-  where.push("NOT EXISTS (SELECT 1 FROM build_records n WHERE n.campaign_id = b.campaign_id AND n.user_email = b.user_email "
-    + "AND (n.published_at > b.published_at OR (n.published_at = b.published_at AND n.rowid > b.rowid)))");
+  // Publish records of different people stay apart; a collected one gives way to any of them and to a newer read.
+  where.push(noBetter(`(${isMeta("b")} OR n.user_email = b.user_email)`));
   const { results } = await env.DB.prepare(
     "SELECT build_id, user_email AS person, campaign_id, campaign_name, base_name, account_name, ad_account_id, country, asset, app, "
-    + `partial, published_at, schema_version FROM build_records b WHERE ${where.join(" AND ")} `
+    + `partial, published_at, schema_version, json_extract(b.record, '$.source') AS source FROM build_records b WHERE ${where.join(" AND ")} `
     + "ORDER BY b.published_at DESC, b.build_id DESC LIMIT ?").bind(...args, limit + 1).all();
   const page = results.slice(0, limit);
   const last = page[page.length - 1];
-  return reply({ builds: page.map((r) => ({ ...r, partial: r.partial === 1 })),
+  return reply({ builds: page.map(({ source, ...r }) => ({ ...r, partial: r.partial === 1, ...(source ? { source } : {}) })),
     next: results.length > limit ? `${last.published_at}|${last.build_id}` : null });
 }
 
@@ -113,5 +145,6 @@ export async function handleBuilds(request, env, url) {
   if (!user) return reply({ error: "unauthorized" }, 401);
   if (request.method === "POST") return write(request, env, user);
   const id = url.pathname.slice("/v1/builds".length).replace(/^\//, "");
+  if (id === "saved") return saved(env, url, user);
   return id ? one(env, id) : list(env, url);
 }

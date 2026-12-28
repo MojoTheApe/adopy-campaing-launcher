@@ -75,6 +75,8 @@ class Launch:
     data: Any = None
     #: День первой публикации, если кампанию потом дозаливали; `published` - день этого состава.
     first: date | None = None
+    #: ACL-3559: read from Meta, not saved by ACM: any ACM composition of the campaign stands instead.
+    collected: bool = False
 
 
 @dataclass
@@ -257,9 +259,9 @@ def _asset_of(x: Launch, rows: list[Row], names: dict[str, str], by_code: dict[s
 # -- билды --------------------------------------------------------------------
 
 def merge(launches: Iterable[Launch]) -> list[Launch]:
-    """Одна кампания - один запуск: сохранённая запись главнее восстановленной, из двух записей - поздняя."""
+    """Одна кампания - один запуск: запись ACM главнее восстановленной, та - собранной из Meta, из двух равных - поздняя."""
     out: dict[str, Launch] = {}
-    for x in sorted(launches, key=lambda x: (not x.restored, x.published)):
+    for x in sorted(launches, key=lambda x: (0 if x.collected else 1 if x.restored else 2, x.published)):
         was = out.get(x.campaign_id)
         x.published = min(x.published, x.first or x.published, was.published if was else x.published)
         out[x.campaign_id] = x

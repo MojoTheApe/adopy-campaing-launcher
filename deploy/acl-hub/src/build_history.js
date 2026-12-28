@@ -5,6 +5,7 @@
 // а ссылка внутри текста теряет путь (cutLinks). Миграции не нужно: runs_finished, events_job и idx_build_records_*.
 import { json } from "./respond.js";
 import { userFromRequest } from "./users.js";
+import { isMeta, noBetter } from "./build_rank.js";
 import { cutLinks, PATTERNS } from "./build_fields.js";
 
 export const MAX_ROWS = 600;              // на каждый вид, новые первыми
@@ -23,7 +24,8 @@ const FORM_TEMPLATE = some("id name");
 // Поля карточки проверены при записи (build_fields.js: FORM), новых там быть не может.
 const ANY = "any";
 export const RECORD = {
-  ...some("build_id published_at account_name ad_account_id country asset partial"), omitted_fields: [T],
+  ...some("build_id published_at account_name ad_account_id country asset partial source read_at"), omitted_fields: [T],
+  missing_fields: [T],
   campaign: { ...some("id name base_name builder_name"), budget: some("level type amount currency") },
   ad_sets: [{ ...AUDIENCE, ...some("id page_id pixel_id language"), ads: [{
     ...some("id index name kind file file_ref file_md5 button"), primary_texts: [T], headlines: [T], descriptions: [T],
@@ -109,8 +111,7 @@ export async function handleBuildHistory(request, env, url) {
   const picked = await env.DB.prepare(
     "SELECT b.build_id, LENGTH(b.record) AS size FROM build_records b "
     + `WHERE b.country COLLATE NOCASE IN (${places}) AND b.published_at >= ? AND b.published_at < ? `
-    + "AND NOT EXISTS (SELECT 1 FROM build_records n WHERE n.campaign_id = b.campaign_id "
-    + "AND (n.published_at > b.published_at OR (n.published_at = b.published_at AND n.rowid > b.rowid))) "
+    + `AND ${noBetter()} `
     + `ORDER BY b.published_at DESC, b.build_id DESC LIMIT ${MAX_ROWS + 1}`).bind(...args).all();
   const wanted = within(picked.results, "size");
   const last = wanted[wanted.length - 1];
@@ -129,7 +130,8 @@ export async function handleBuildHistory(request, env, url) {
     + "(SELECT MAX(e.seq_id) FROM events e INDEXED BY events_job WHERE e.job_id = r.job_id AND e.campaign = r.campaign "
     + "AND e.type = 'publish.stats') AS stats_id "
     + `FROM runs r WHERE r.country COLLATE NOCASE IN (${places}) AND r.finished_at >= ? AND r.finished_at < ? `
-    + "AND r.campaign_id <> '' AND NOT EXISTS (SELECT 1 FROM build_records b WHERE b.campaign_id = r.campaign_id) "
+    + "AND r.campaign_id <> '' AND NOT EXISTS (SELECT 1 FROM build_records b WHERE b.campaign_id = r.campaign_id AND NOT "
+    + `${isMeta("b")}) `
     + `ORDER BY r.finished_at DESC, r.run_id DESC LIMIT ${MAX_ROWS + 1}`).bind(...args).all();
   const known = runs.results.filter((r) => r.spec_id !== null).slice(0, MAX_ROWS);
   const eventsOf = async (rows, column) => new Map((await env.DB.prepare(

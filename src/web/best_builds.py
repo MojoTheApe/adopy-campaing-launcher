@@ -111,28 +111,31 @@ def _audience(s: dict, language: str = "", unknown: bool = False) -> tuple:
 
 
 def _launch(*, campaign_id: Any, account: Any, person: Any, published: Any, name: Any, adsets: list[bb.AdSet],
-            assets: tuple, restored: bool, data: dict, first: Any = None) -> bb.Launch | None:
+            assets: tuple, restored: bool, data: dict, first: Any = None, collected: bool = False) -> bb.Launch | None:
     day = _day(published)
     if not str(campaign_id or "").isdigit() or day is None or not any(s.ads for s in adsets):
         return None
     return bb.Launch(campaign_id=str(campaign_id), account=str(account or ""), person=bb.norm(str(person or "").split("@")[0]), published=day,
                      name=str(name or ""), adsets=adsets, assets=tuple(str(a or "") for a in assets), restored=restored,
-                     data=data, first=_day(first))
+                     data=data, first=_day(first), collected=collected)
 
 
 def from_record(person: str, record: dict, first: Any = None) -> bb.Launch | None:
     campaign = record.get("campaign") if isinstance(record.get("campaign"), dict) else {}
     form = record.get("form") if isinstance(record.get("form"), dict) else {}
     fields = form.get("fields") if isinstance(form.get("fields"), dict) else {}
+    collected = record.get("source") == "meta"          # ACL-3559
     adsets = []
     for s in _dicts(record.get("ad_sets")):
         ads = [bb.Ad(str(a.get("name") or ""), md5=str(a.get("file_md5") or "").lower(),
                      file=_file_name(a.get("file") or a.get("file_ref")).casefold(),
-                     label=_label(a.get("name"), a.get("kind")), data=a) for a in _dicts(s.get("ads"))]
+                     # A hand-made ad name ("Ad 1") says nothing about which file it shows.
+                     label="" if collected else _label(a.get("name"), a.get("kind")), data=a) for a in _dicts(s.get("ads"))]
         adsets.append(bb.AdSet(str(s.get("name") or ""), _audience(s), ads, s))
     return _launch(campaign_id=campaign.get("id"), account=record.get("account_name"), person=person,
                    published=record.get("published_at"), name=campaign.get("name"), adsets=adsets,
-                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first)
+                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first,
+                   collected=collected)
 
 
 def from_spec(row: dict) -> bb.Launch | None:
@@ -397,6 +400,8 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
     else:
         form, missing = _composed(x, asset)
         fields = form["fields"]
+        if x.collected:
+            missing += _texts(x.data.get("missing_fields"))
     shown = form.get("shown") if isinstance(form.get("shown"), dict) else {}
     ads = [ad for s in x.adsets for ad in s.ads]
     # Номер объявления в карточке - порядковый в кампании; у записи он сохранён (`index`), даже если создались не все.
