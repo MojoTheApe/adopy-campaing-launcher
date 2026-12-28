@@ -276,6 +276,31 @@ def link(account: str, kind: str, value: str, buyer: str | None = None) -> bool:
 
 
 @_locked
+def place(account: str, country: str, buyer: str | None = None, mine=None) -> tuple[bool, str]:
+    """Put an account into a country as Home stores it. Returns (added, stored name).
+
+    ACL-3526: "Chile" next to a stored "CL" would open a second block of one country, so an existing spelling is
+    reused: first one the person has on their Home, the given spelling before another. An account that already stands
+    in this country under any spelling stays where it is. ``mine(name)`` tells whose accounts count as the person's;
+    without it the buyer tag decides."""
+    country = _norm(country)
+    rows = [r for r in load() if r["kind"] == "country" and _same_country(r["value"], country)]
+    name = _norm(account).casefold()
+    stands = [r["value"] for r in rows if name and r["account_name"].casefold() == name]
+    if stands:
+        return False, stands[0]
+
+    def own(row) -> bool:
+        if row["account_name"] and mine is not None:
+            return bool(mine(row["account_name"]))
+        return _shown_to(row, buyer) if buyer else True
+
+    rows.sort(key=lambda r: (not own(r), r["value"].casefold() != country.casefold(), r["value"].casefold()))
+    stored = rows[0]["value"] if rows else country
+    return link(account, "country", stored, buyer=buyer), stored
+
+
+@_locked
 def link_many(pairs, buyer: str | None = None) -> list[str]:
     """Add several country links with one read and one write. Returns the accounts that were added.
 
@@ -351,8 +376,8 @@ def close_country(kind: str, value: str, buyer: str | None = None, *,
     def _goes(r: dict[str, str]) -> bool:
         if not (r["kind"] == kind and _norm(r["value"]).lower() == value.lower()):
             return False
-        if only is not None and r["account_name"] and r["account_name"] not in only:
-            return False          # Web: an account outside the person's scope keeps its place and is not named
+        if only is not None and r["account_name"]:
+            return r["account_name"] in only    # Web: an account outside the person's scope keeps its place and is not named
         return _shown_to(r, buyer) if (buyer and kind == "country") else True
 
     freed = [r["account_name"] for r in rows if _goes(r) and r["account_name"]]
