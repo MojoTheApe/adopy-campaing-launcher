@@ -437,7 +437,9 @@ def test_a_long_country_shows_its_first_rows_and_the_rest_on_request(home):
     expect(rows).to_have_count(25)
     assert "ct-mine" in rows.first.get_attribute("class"), "the own campaign comes first, however small"
     assert total_row(page)[1] == "60 campaigns", "totals count every campaign"
-    page.get_by_role("button", name="Show 35 more", exact=True).click()
+    page.get_by_role("button", name="Show 35 more", exact=True).press("Enter")
     expect(rows).to_have_count(60)
+    assert page.evaluate("[...document.querySelectorAll('#ct-body tr.ct-row')].indexOf(document.activeElement.closest('tr'))") == 25, \
+        "from the keyboard the focus goes on to the first new row"
     expect(page.locator("#ct-body .ct-more")).to_have_count(0)
     assert not page.errors, page.errors
