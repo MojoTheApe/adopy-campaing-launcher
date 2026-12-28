@@ -55,6 +55,10 @@
     // ACL-1761: создатель кампаний через Graph API — «Check plan (no writes)» и
     // «PAUSED campaigns» вместо «drafts». Раньше любого кода билдера.
     try { window.ACL_FB_BACKEND = {{ (fb_backend or 'api') | tojson }}; } catch(e) {}
+    try { window.ACL_WEB = {{ (true if web_storage_ns is defined and web_storage_ns() else false) | tojson }}; } catch(e) {}
+    try { window.ACL_ACCOUNTS_REVISION = {{ (accounts_revision or '') | tojson }}; } catch(e) {}
+/* ACL-3498: in Web one account may be with several people; the server names the other one. Not an error. */
+window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.shared_with + ' works with it too.' : ''; };
     // ACL-1819: таблица правил pre-flight audit — одна на сервер и страницу.
     try { window.CB_PREFLIGHT_RULES = {{ (preflight_rules_json or {}) | tojson }}; } catch(e) {}
     try { window.CB_ACCOUNT_FACTS = {{ (account_facts_json or {}) | tojson }}; } catch(e) {}
@@ -5084,6 +5088,9 @@ function dashRefreshUpdateCheck() {
   {% else %}
   <p style="color: var(--muted)">No country data found. Check the period and the filters.</p>
   {% endif %}
+  {% if not report.countries and shared_builder_enabled is defined and shared_builder_enabled() %}
+    <button type="button" class="acc-btn" data-builder-connect>+ Account in Builder</button>
+  {% endif %}
   {% if not report.countries %}<div id="amap-slot">{% include "_account_map.html" %}</div>{% endif %}
 </div>
 {% endif %}
@@ -5104,7 +5111,9 @@ function dashRefreshUpdateCheck() {
   {% if limited_qa_enabled() %}
   <a class="sidebar-link" href="/limited-qa"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h11v11H8z"/><path d="M5 4h11v3M5 4v11h3"/></svg><span>LP duplication</span></a>
   {% endif %}
+  {% if web_storage_ns is not defined or not web_storage_ns() %}
   <button type="button" class="sidebar-link" data-view="rules"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h11M9 12h11M9 19h11M3 5h1M3 12h1M3 19h1"/></svg><span>Rules</span> <span class="sidebar-badge" id="rl-nav-badge" hidden></span></button>
+  {% endif %}
 
   <div class="sidebar-label sb-head"><span>Countries</span><span title="FTDs: yours / everyone's in the selected period">You / all FTDs</span></div>
   <label class="sb-find"><svg class="sb-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
@@ -5180,7 +5189,6 @@ function dashRefreshUpdateCheck() {
 
 {# ── Home view ─────────────────────────────────────────────────── #}
 <div id="view-accounts" class="view-panel">
-  {% if web_storage_ns is defined and web_storage_ns() %}{% include "_web_onboarding.html" %}{% else %}
   <h2 class="view-title">Accounts <span class="hint">connect them to this machine</span></h2>
   <p class="acc-intro">
     On the left, what the shared sheet says: which accounts you have and what state
@@ -5303,7 +5311,6 @@ function dashRefreshUpdateCheck() {
   </div>
 
   <div id="ac-list">Loading…</div>
-  {% endif %}
 </div>
 
 {# ── Rules view (ACL-1822): страница в основной области, правый билдер не трогает ── #}
@@ -5493,7 +5500,6 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-home" class="view-panel active">
-  {% if web_storage_ns is defined and web_storage_ns() %}{% include "_operational_feed.html" %}{% endif %}
   {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
      Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
   {% if web_storage_ns is defined and web_storage_ns() %}
@@ -6593,6 +6599,12 @@ function dashRefreshUpdateCheck() {
       <button type="button" class="cbd-close" id="cbd-close"
               title="Close the builder" aria-label="Close the builder">×</button>
     </div>
+    {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+    <div style="padding:6px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="cbd-add" data-builder-connect>+ Account</button>
+      <span class="hint">Choose a country and account</span>
+    </div>
+    {% endif %}
     {#- ACL-1769: две колонки. Слева дерево «страна → аккаунт → кампании»
         (только имена), справа редактор выбранного. Форма аккаунта — по-прежнему
         единственный источник данных: редактор лишь показывает её нужный
@@ -6608,15 +6620,19 @@ function dashRefreshUpdateCheck() {
     <div class="cbd-foot" id="cbd-foot" hidden></div>
     {% if shared_builder_enabled is defined and shared_builder_enabled() %}
     <dialog id="builder-account-dialog" aria-labelledby="builder-account-title"
-            style="padding:20px;border:1px solid currentColor;border-radius:12px;max-width:min(430px,90vw)">
+            style="padding:20px;border:1px solid currentColor;border-radius:12px;width:min(430px,90vw);box-sizing:border-box;max-height:90vh;overflow:auto;overflow-wrap:anywhere">
       <form method="dialog"><button style="float:right" aria-label="Close">×</button></form>
       <h3 id="builder-account-title">Use an account in Builder</h3>
       <p>All teams · Ownership and reporting access stay unchanged.</p>
-      <input type="search" placeholder="Find account" aria-label="Find account" style="width:100%">
+      <div data-country-field></div>
+      <label for="builder-account-search">Account number or exact name</label>
+      <input id="builder-account-search" type="search" maxlength="140" placeholder="Find account" aria-label="Find account" style="width:100%">
       <select size="8" aria-label="Assigned accounts" style="display:block;width:100%;margin:10px 0"></select>
       <p role="status"></p>
       <button type="button" data-use disabled>Use in Builder</button>
+      <button type="button" data-add disabled>+ Add account</button>
     </dialog>
+    <script type="application/json" id="builder-country-codes">{{ builder_country_codes|default({})|tojson }}</script>
     <script defer src="/static/builder_accounts.js"></script>
     {% endif %}
   </aside>
@@ -11490,6 +11506,21 @@ window.cbTree = (function () {
   function takePick() {
     if (!pendingPick) return null;
     var hit = resolvePick(pendingPick, places(), Date.now());
+    if (typeof pendingPick.builderName === 'string' && Date.now() - pendingPick.at <= PICK_TTL_MS) {
+      // Reports may use a country code or alias. The same account can appear in other countries.
+      var source = document.getElementById('builder-country-codes');
+      var codes = source ? JSON.parse(source.textContent) : {};
+      var countryKey = function (name) {
+        var key = name.trim().toLowerCase();
+        return codes[key] || key.toUpperCase();
+      };
+      var chosen = countryKey(pendingPick.builderName);
+      var match = places().find(function (p) {
+        return countryKey(p.name) === chosen
+          && p.accounts.indexOf(pendingPick.account) !== -1;
+      });
+      if (match) hit = { country: match.country, account: pendingPick.account };
+    }
     // ACL-3152: applied only when the connect brought an account (here or elsewhere);
     // a pick that brought nothing must not hold the foot against the page's country.
     if (hit && (hit.account || hit.elsewhere)) pickApplied = hit.country;
@@ -12795,12 +12826,14 @@ window.cbTree = (function () {
     } else if (act === 'connect' || act === 'connect-picked') {
       var picked = foot.querySelector('.cbd-pick-country');
       var country = act === 'connect-picked' ? (picked && picked.value) : hit.dataset.country;
+      if (!country && window.aclPickBuilderAccount) { window.aclPickBuilderAccount(''); return; }
       if (!country) return;
       var chosenCountryName = act === 'connect-picked' ? countryName(country) : hit.dataset.countryName;
       if (window.aclPickBuilderAccount) {
         window.aclPickBuilderAccount(chosenCountryName || country);
         return;
       }
+      if (document.getElementById('builder-account-dialog')) return;
       if (openConnect === country) { openConnect = ''; releaseConnect(); forgetPick(); paint(); return; }
       openConnect = country;
       paint();
@@ -12814,6 +12847,10 @@ window.cbTree = (function () {
       paint();
     } else if (act === 'add-country') {
       var input = foot.querySelector('.cbd-new-country');
+      if (document.getElementById('builder-account-dialog')) {
+        if (window.aclPickBuilderAccount) window.aclPickBuilderAccount(input && input.value.trim());
+        return;
+      }
       var msg = foot.querySelector('.cbd-new-msg');
       var name = input ? (input.value || '').trim() : '';
       if (!name) { if (msg) { msg.textContent = 'name the country'; msg.className = 'cbd-new-msg bad'; } return; }
@@ -18090,6 +18127,12 @@ document.addEventListener('DOMContentLoaded', function () {
 var _mlxCache = {};   // инстанс -> массив профилей
 var _mlxLoading = {}; // инстанс -> Promise
 
+// Web: the server searches Multilogin only from 3 characters; before that the person sees a hint, not an error.
+var ACL_MLX_HINT = 'Type at least 3 characters of the account name.';
+function aclMlxTooShort(text) {
+  return typeof window !== 'undefined' && !!window.ACL_WEB && String(text || '').trim().length < 3;
+}
+
 /* Спрашиваем ровно то, что набрано, а не всё рабочее пространство.
 
    Раньше список тянулся один раз на инстанс — «чтобы Multilogin не дёргался
@@ -18146,6 +18189,11 @@ function amapFilter(input, reload) {
   hits.hidden = true; hits.innerHTML = '';
   function current() { return box._amapGeneration === generation && (box.querySelector('.amap-inst').value || 'A') === inst; }
 
+  if (aclMlxTooShort(q)) {
+    clearTimeout(box._amapTypeTimer);
+    msg.className = 'amap-msg'; msg.textContent = ACL_MLX_HINT;
+    return;
+  }
   if (!q) { hits.hidden = true; hits.innerHTML = ''; msg.textContent = ''; return; }
   msg.className = 'amap-msg';
   msg.textContent = _mlxCache[inst + '\0' + q.toLowerCase()] ? ''
@@ -18888,8 +18936,12 @@ async function amapConnect(box, profile, instance, btn, opened) {
     msg.textContent = 'Connected: ' + name + ' (saved with its profile). ' + AMAP_OPEN_TIMEOUT_MSG;
     await new Promise(function (r) { setTimeout(r, 6000); });
   }
+  if (pd.shared_with) {
+    msg.className = 'amap-msg'; msg.textContent = aclSharedNote(pd);
+    await new Promise(function (r) { setTimeout(r, 4000); });
+  }
   if (!(country || '').trim()) {
-    if (!profile._openTimedOut) { msg.className = 'amap-msg'; msg.textContent = 'Connected: ' + name; }
+    if (!profile._openTimedOut && !pd.shared_with) { msg.className = 'amap-msg'; msg.textContent = 'Connected: ' + name; }
     location.reload();
     return;
   }
@@ -19023,10 +19075,31 @@ function mlProfileRowsHtml(profiles, folderMap, instance) {
   }).join('');
 }
 
+function mlNameSearchHtml(cid, instance) {
+  return '<div style="margin-top:0.5rem">'
+    // ACL-1342 S01 (PR #343 ревью, раунды 1–2): cid не попадает ни в
+    // JS-текст атрибутов on*, ни в атрибуты без экранирования — id
+    // через aclEscHtml, значение для обработчика через data-* +
+    // this.dataset. См. коммент в mlTokenFirst выше.
+    + '<input id="ml-search-manual-' + aclEscHtml(cid) + '" type="text" class="cb-input" placeholder="Search a profile by name…" style="width:100%;font-size:var(--adopy-text-sm)">'
+    + '<button type="button" class="ml-connect-btn" data-cid="' + aclEscHtml(cid) + '" data-instance="' + aclEscHtml(instance) + '"'
+    + ' style="margin-top:0.35rem;font-size:var(--adopy-text-sm)"'
+    + ' onclick="mlSearchByTerm(this.dataset.cid, this.dataset.instance)">🔍 Search</button></div>';
+}
+
+// Web: a neutral status line and the name search box (mlSearchByTerm).
+function mlShowNameSearch(cid, instance, text) {
+  var statusEl = document.getElementById('ml-status-' + cid);
+  var profilesDiv = document.getElementById('ml-profiles-' + cid);
+  if (statusEl) statusEl.innerHTML = '<span style="color:var(--muted)">' + aclEscHtml(text) + '</span>';
+  if (profilesDiv) profilesDiv.innerHTML = mlNameSearchHtml(cid, instance);
+}
+
 function mlListProfiles(cid) {
   var instance = _mlInstance[cid] || 'A';
   var profilesDiv = document.getElementById('ml-profiles-' + cid);
   var statusEl = document.getElementById('ml-status-' + cid);
+  if (typeof aclMlxTooShort === 'function' && aclMlxTooShort('')) { mlShowNameSearch(cid, instance, ACL_MLX_HINT); return; }
   if (statusEl) statusEl.innerHTML = '<span style="color:var(--muted)">Loading profiles…</span>';
   fetch('/multilogin-search', {
     method: 'POST',
@@ -19047,15 +19120,7 @@ function mlListProfiles(cid) {
     if (!profilesDiv) return;
     if (!profiles.length) {
       profilesDiv.innerHTML = '<span style="color:var(--muted);font-size:var(--adopy-text-sm)">No profiles found.</span>'
-        + '<div style="margin-top:0.5rem">'
-        // ACL-1342 S01 (PR #343 ревью, раунды 1–2): cid не попадает ни в
-        // JS-текст атрибутов on*, ни в атрибуты без экранирования — id
-        // через aclEscHtml, значение для обработчика через data-* +
-        // this.dataset. См. коммент в mlTokenFirst выше.
-        + '<input id="ml-search-manual-' + aclEscHtml(cid) + '" type="text" class="cb-input" placeholder="Search a profile by name…" style="width:100%;font-size:var(--adopy-text-sm)">'
-        + '<button type="button" class="ml-connect-btn" data-cid="' + aclEscHtml(cid) + '" data-instance="' + aclEscHtml(instance) + '"'
-        + ' style="margin-top:0.35rem;font-size:var(--adopy-text-sm)"'
-        + ' onclick="mlSearchByTerm(this.dataset.cid, this.dataset.instance)">🔍 Search</button></div>';
+        + mlNameSearchHtml(cid, instance);
       return;
     }
     // Фильтр ищет свой список по id через getElementById(… + dataset.cid),
@@ -19313,6 +19378,12 @@ function mlManualSave(cid) {
 function mlSearchByTerm(cid, instance) {
   var input = document.getElementById('ml-search-manual-' + cid);
   var term = input ? input.value.trim() : '';
+  if (aclMlxTooShort(term)) {
+    aclInlineError(input, '');
+    var hintEl = document.getElementById('ml-status-' + cid);
+    if (hintEl) hintEl.innerHTML = '<span style="color:var(--muted)">' + aclEscHtml(ACL_MLX_HINT) + '</span>';
+    return;
+  }
   if (!term) { aclInlineError(input, 'Type something to search for'); return; }
   aclInlineError(input, '');
   var profilesDiv = document.getElementById('ml-profiles-' + cid);
@@ -19421,6 +19492,7 @@ function mlTestToken(cid) {
   .then(function(r) { return r.json(); })
   .then(function(d) {
     if (!d.ok) { if (statusEl) statusEl.innerHTML = '<span style="color:var(--bad)">⚠ ' + aclEscHtml(d.error||'Error') + '</span>'; return; }
+    if (aclMlxTooShort('')) { mlShowNameSearch(cid, instance, 'Token saved in the machine settings. ' + ACL_MLX_HINT); return; }
     if (statusEl) statusEl.innerHTML = '<span style="color:var(--muted)">Token saved in the machine settings — loading profiles…</span>';
     return fetch('/multilogin-search', {
       method: 'POST',
@@ -19593,7 +19665,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
     });
     // Flash confirmation in ML status line
     document.querySelectorAll('[id^="ml-status-"]').forEach(function(s) {
-      s.innerHTML += ' <span style="color:var(--good)">· saved to ' + aclEscHtml(accLabel) + ' ✓</span>';
+      s.innerHTML += ' <span style="color:var(--good)">· saved to ' + aclEscHtml(accLabel) + ' ✓</span>'
+        + (data.shared_with ? ' <span style="color:var(--muted)">' + aclEscHtml(aclSharedNote(data)) + '</span>' : '');
     });
     return true;
   })
@@ -23581,14 +23654,15 @@ function driveCatalog(data, tag) {
     .then(function(d) {
       btn.disabled = false;
       if (d.ok) {
-        if (statusEl) { statusEl.textContent = '✓ Saved'; statusEl.style.color = 'var(--good)'; }
+        if (statusEl) { statusEl.textContent = (d.shared_with && aclSharedNote(d)) || '✓ Saved'; statusEl.style.color = 'var(--good)'; }
         input.style.borderColor = 'var(--good)';
         btn.style.background = '#16a34a';
         // For profile_id: replace the whole row with a clean OK badge
         if (fieldName === 'profile_id' && fieldRow) {
           var lbl = fieldRow.querySelector('.cb-map-field-label');
           fieldRow.innerHTML = (lbl ? lbl.outerHTML : '<span class="cb-map-field-label">profile_id</span>')
-            + '<span class="cb-pf-ok" style="font-size:var(--adopy-text-sm)">✓ set</span>';
+            + '<span class="cb-pf-ok" style="font-size:var(--adopy-text-sm)">✓ set</span>'
+            + (d.shared_with ? ' <span style="color:var(--muted)">' + aclEscHtml(aclSharedNote(d)) + '</span>' : '');
           // Also update the accordion header warning badge
           var panel = fieldRow.closest('.view-panel');
           if (panel) {
@@ -23630,7 +23704,7 @@ function driveCatalog(data, tag) {
     .then(function(d) {
       btn.disabled = false;
       if (d.ok) {
-        if (statusEl) { statusEl.textContent = '✓ Saved'; statusEl.style.color = 'var(--good)'; }
+        if (statusEl) { statusEl.textContent = (d.shared_with && aclSharedNote(d)) || '✓ Saved'; statusEl.style.color = 'var(--good)'; }
         // Hide missing-field warning
         var errSpan = row ? row.querySelector('.cb-pf-err') : null;
         if (errSpan) errSpan.textContent = '✓ Config saved — refresh page to verify';
@@ -28254,9 +28328,10 @@ function aclPickerSearchAll(text, insts) {
     var text = (input.value || '').trim();
     var gen = input._gen = (input._gen || 0) + 1;
     clearTimeout(input._timer);
-    if (text.length < FIND_MIN_CHARS) {
+    var webShort = aclMlxTooShort(text);
+    if (webShort || text.length < FIND_MIN_CHARS) {
       rowExtras[label] = [];
-      if (note) { note.style.color = ''; note.textContent = ''; }
+      if (note) { note.style.color = webShort ? 'var(--muted)' : ''; note.textContent = webShort ? ACL_MLX_HINT : ''; }
       repaintRow(row, label);
       return;
     }
@@ -28323,7 +28398,7 @@ function aclPickerSearchAll(text, insts) {
       .then(function (d) {
         if (btn) btn.disabled = false;
         if (!d.ok) { say(d.error || 'failed', 'err'); return; }
-        say('Connected: ' + name, 'ok');
+        say((d.shared_with && aclSharedNote(d)) || 'Connected: ' + name, 'ok');
         ['ac-new-label', 'ac-new-adid', 'ac-new-country'].forEach(function (id) {
           var f = el(id); if (f) { f.value = ''; delete f.dataset.touched; }
         });
@@ -28501,6 +28576,7 @@ function aclPickerSearchAll(text, insts) {
         btn.disabled = false;
         if (!d.ok) { if (msg) { msg.style.color = 'var(--bad)'; msg.textContent = d.error || 'error'; } return; }
         if (msg) { msg.style.color = 'var(--good)'; msg.textContent = '✓'; }
+        if (d.shared_with) say(aclSharedNote(d), 'ok');
         load(true);
         aclRefreshBuilderConfig();
       })
@@ -28824,7 +28900,7 @@ function aclPickerSearchAll(text, insts) {
       .then(function (d) {
         btn.disabled = false;
         if (!d.ok) { show(d.error || 'failed', 'err'); return; }
-        show('✓ ' + label + ' → ' + country, 'ok');
+        show((d.shared_with && aclSharedNote(d)) || '✓ ' + label + ' → ' + country, 'ok');
         box.querySelector('.acq-label').value = '';
         box.querySelector('.acq-adid').value = '';
         loaded = false;
@@ -29016,6 +29092,9 @@ function aclPickerSearchAll(text, insts) {
 // Токен живёт только в поле ввода: после отправки поле очищается, сервер его не
 // возвращает, в текст страницы, адрес и консоль он не попадает.
 window.aclTeamLibrary = (function () {
+  if (document.querySelector('script[data-acl-web-storage]')) {
+    return { managed: true, decorate: function () {}, open: function () {} };
+  }
   function post(url, body) {
     return fetch(url, { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
@@ -29141,6 +29220,8 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека: общая и свежая, общая, но недоступная, или только на машине.
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
@@ -29325,6 +29406,8 @@ window.aclTeamLibrary = (function () {
   // Где сейчас библиотека — та же строка состояния, что у таргетов.
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Changes stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
@@ -29477,6 +29560,8 @@ window.aclTeamLibrary = (function () {
 
   function libraryState(lib) {
     lib = lib || {};
+    if (!lib.connected && typeof window !== 'undefined' && window.aclTeamLibrary && window.aclTeamLibrary.managed)
+      return ['Ask an administrator to enable Team Library on the Web server. Changes stay in this workspace.', true];
     if (!lib.connected) return ['The team library is not connected on this machine. Templates stay on this computer.', true];
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')

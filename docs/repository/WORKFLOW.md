@@ -11,7 +11,7 @@
   disabled. Its branch is retained, and `master` serves legacy source installs.
   Eligible repository instructions use the [short reviewed route](PROCESS_INSTRUCTIONS_ACL.md).
 - **Deliver and record.** For product changes, publish the Windows package
-  built from the verified revision to the [stable release channel](https://github.com/MojoTheApe/acl-releases/releases/latest).
+  built from the verified revision to the [stable release channel](https://github.com/maragents/acl-releases/releases/latest).
   Done follows the [published-package verification](../runtime/DELIVERY.md) and
   its Tracker record. The release history and the version tested are separate
   from the merge status.
@@ -89,9 +89,16 @@ Shared contract references retain canonical bodies; `_ACL` documents preserve th
 
 Use the exact published Task Tracker revision selected by
 [tracker/engine.json](../../tracker/engine.json) and
-[delivery.json](../../delivery.json). ACL-2758 selects published Tracker3.28.3 at
-`0f38be0711f3c614d356b006f5e61790fb26ae66` for fast archive writes through the
-authenticated previous-provider upgrade. ACL-2512's Tracker3.28.1 signed
+[delivery.json](../../delivery.json). [ACL-3202](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2202)
+selects published Tracker 3.30.0 at
+`018e67e7b3b2a40036628826a5cb0a13fe313e75` for repository rename and
+transfer support. It has no effect until the configuration declares
+`repository_id` or `previous_repositories`.
+ACL-3519's Tracker 3.29.2 introduced [lossless rotation after verified partial
+delivery](STATE_ARCHIVE.md). Unfinished parents stay active.
+ACL-3297 introduced size warnings and archival of superseded cancelled batches
+with Tracker 3.29.1.
+ACL-2758's Tracker 3.28.3 fast archive writer, ACL-2512's Tracker3.28.1 signed
 partial-batch recovery/verified part-delivery selection on10 November2026,
 ACL-2421's Tracker3.27.3 selection and ACL-2417's Tracker3.26.0 recovery
 support remain history. The previous ACL-2351 selection of
@@ -106,7 +113,7 @@ The descriptor and template baseline retain the provider's audited Master 1.8.0 
 Use the exact official Tracker source and its isolated
 `scripts/workflow_provider.py` entry point for future supported rendering. Read
 [the local provider adoption](STANDALONE_PROVIDER_ACL.md) and
-[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/0f38be0711f3c614d356b006f5e61790fb26ae66/docs/STANDALONE_WORKFLOW_PROVIDER.md).
+[the immutable source procedure](https://github.com/MojoTheApe/task-tracker/blob/018e67e7b3b2a40036628826a5cb0a13fe313e75/docs/STANDALONE_WORKFLOW_PROVIDER.md).
 Preserve all local rules below, true pristine ancestry, independent review and
 full applicable checks. The native configuration, adopted execution3, capacities,
 target, required checks, IDs, existing owners and original task scope are unchanged.

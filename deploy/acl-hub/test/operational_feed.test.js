@@ -45,7 +45,7 @@ async function fixture() {
   await daily(buyer,"needs-review","USD",700,3,3);
   const request = (key, suffix=`?from=${from}&to=${to}`) => worker.fetch(new Request(`https://hub.example.test/v1/operational-feed${suffix}`,
     {headers:{Authorization:`Bearer ${key}`}}),env);
-  return {env,keys,request,add};
+  return {env,keys,request,add,daily};
 }
 
 async function feed(f,email) {
@@ -125,4 +125,26 @@ test("current ownership changes Feed without exposing another device identifier"
     await f.env.DB.prepare("UPDATE profile_ownership SET "+update).run();
     assert.equal(flatten(await feed(f,buyer)).find(r=>r.key===row.key).transfer.phase,phase);
   }
+});
+
+test("coverage counts scoped accounts once, including zero values, without filling missing totals", async () => {
+  const f = await fixture();
+  for (let i = 0; i < 34; i++) await f.add(buyer2, 'extra-' + i, String(100 + i));
+  await f.daily(admin, "admin-account", "USD", 0, 0, 0);
+  const view = await feed(f, admin);
+  assert.equal(view.summary.accounts, 41);
+  assert.equal(view.summary.known_metrics, 3);
+  assert.equal(view.summary.analytics_coverage, "partial");
+  assert.equal(view.summary.metrics.spend.find(row => row.currency === "USD").value, 15);
+  const own = view.groups.find(group => group.kind === "admin_owned");
+  assert.equal(own.summary.analytics_coverage, "complete");
+  assert.equal(own.people.find(person => person.id === admin).summary.analytics_coverage, "complete");
+  assert.equal(own.summary.metrics.spend[0].value, 0);
+  assert.equal(view.groups.find(group => group.id === "team:empty").summary.analytics_coverage, "unavailable");
+  const missing = await feed(f, buyer2);
+  assert.equal(missing.summary.analytics_coverage, "unavailable");
+  assert.deepEqual(missing.summary.metrics.spend, []);
+  assert.equal(missing.summary.metrics.leads, null);
+  const mixed = await feed(f, buyer);
+  assert.equal(mixed.groups[0].people[0].summary.analytics_coverage, "partial");
 });

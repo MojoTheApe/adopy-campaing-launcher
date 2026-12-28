@@ -1,5 +1,112 @@
 # System history
 
+## ACL-3192 — The source repository is maragents/adopy-campaing-launcher — 2026-12-25
+
+After the GitHub transfer from MojoTheApe the code, both one-file installers and the active
+documents name `maragents/adopy-campaing-launcher`. The old source name stays accepted: a clone whose origin was never
+re-pointed keeps updating, and release tags that link CI runs under the old name still verify.
+Another owner's repository with the same name is refused. The tracker configuration records the
+old name in `project.previous_repositories` next to the unchanged repository id, and the PR
+linkage check accepts a base that still has the old name. The team library, the tracker engine
+and the master repositories keep their names.
+The release badge and the download links point to `maragents/acl-releases`, transferred
+together with the source repository.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2192).
+
+## ACL-3548 — Move runbook: account for the bridge release — 2026-12-26
+
+The move runbook now says that the release request of step 14 needs a GitHub account
+with maintain or admin permission on the source repository, and lists that account as
+a check before the move. The Windows installer test may run for 180 seconds instead
+of 60, because the harness takes about 63 seconds on a developer PC since ACL-3191.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2548).
+
+## ACL-3176 — Repository-move runbook and review notes — 2026-12-25
+
+The move of the source and release repositories to the company's personal GitHub
+account now has a move-day checklist (`docs/runtime/REPO_MOVE.md`): prerequisites,
+each step with who does it, the expected result and the stop condition, rollback
+per stage, per-PC checks, update-token ownership and the CI-minutes decision. It
+states the risk that GitHub retires the old source name, puts the go / no-go point
+before the source transfer and makes going forward the main way out after it. The
+batch Coordinator's origin check accepts every accepted name in any letter case,
+the stored Git credential is looked up for each accepted name, and
+`Install ACL.command` escapes dots the same way under macOS bash 3.2 and bash 5.
+Behaviour is unchanged today.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2176).
+
+## ACL-3191 — Transfer-safe release verification — 2026-12-10
+
+Source installs now recognise a release's CI run as ours by the repository's GitHub id,
+which a transfer does not change, or by an accepted name. A release tag may link the
+run under any owner of the same repository name; the GitHub API answer decides.
+`Install ACL.bat` follows GitHub's redirect with its token, only within the API host,
+because PowerShell 5.1 drops the token when it follows a redirect itself. It compares
+the redirect's host ordinally, so a look-alike Unicode host never gets the token, and
+the update gate treats any answer from another host as unverified. A Mac source install
+recognises its origin in any letter case. This must be
+released before the repository moves to the company organization. Behaviour is
+unchanged for today's name.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2191).
+
+## ACL-3203 — Tracker config names the repository by its numeric id — 2026-12-26
+
+`tracker/config.json` now carries `project.repository_id` (1346243985), the GitHub id of this
+repository. The rename-aware tracker engine matches live GitHub data by this id, so tracker
+checks keep working while the repository moves to the company organization. The pinned engine
+(3.30.0) verifies the id once per command; a test compares it with the id GitHub Actions reports.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2203).
+
+## ACL-3514 — Web: the same accounts on Home and in the Builder — 2026-12-24
+
+The Web Builder now takes an account's countries from Home, so an account added in one place is in the other, and one
+taken out on Home, or on the person's Desktop, leaves the Builder. New assignments are fetched before the page is drawn,
+so they are visible at the first load. Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2514).
+
+## ACL-3498 — Web: full Desktop workflow, limited only by visible accounts — 2026-12-23
+
+Web had the Desktop code, but a deny list closed ordinary operations for every role and Home hid the Desktop
+blocks. Each operation now checks the exact account against the current Hub scope instead. Home is laid out as in
+the application, with a lead's "My buyers" groups; the separate team tree is gone. A person can add an account by
+name through Multilogin, also one a colleague works with: one account may be with several people. The
+Builder offers only accounts in the person's scope. Status, bid and bulk edits work in Web and change live accounts
+after Confirm. RPA, Rules, app update and server sign-in stay unavailable. Needs Hub migration 0020 first.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2498).
+
+## ACL-3234 — Missing Stories / Reels file in Check plan — 2026-12-22
+
+With a main file and Advantage+ or Feed-only placements, Check plan explains
+why the missing Stories / Reels file is unused. Placements that need the file
+still block publishing, including Stories-only selections.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2234).
+
+## ACL-3491 — First account in Web Builder — 2026-12-23
+
+Shared Builder and Accounts expose **+ Account** even without campaign rows.
+A newly selected country can appear without statistics. An approved owner and
+key can now use a [verified Desktop export](../../deploy/acl-web/approved-onboarding.md#first-use-from-a-verified-desktop-export-acl-3491)
+for the Meta ID before any assignment exists. Confirmation still requires the
+named Hub user and matching provider metadata. Desktop remains unchanged.
+
+## ACL-3485 — Staging budget review for Home — 2026-12-23
+
+The Staging gateway enables budget-only previews in its dashboard child.
+Single campaign and ad set edits and bulk campaign reviews use the existing
+Graph command engine. The server checks the named Hub assignment through
+confirmation and execution. See deploy/acl-web/operational-scope.md.
+
+## ACL-3458 — Add an approved account from Builder — 2026-12-22
+
+Buyers, team leads and admins can use an existing account or confirm a new
+approved account directly in the shared picker. Hub preserves the approved
+owner and reporting scope.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2458).
+
+## ACL-3446 — Offline Web Staging inventory preflight — 2026-12-22
+
+[Operator checklist](../runtime/WEB_INVENTORY_PREFLIGHT.md) checks a dynamic grant before the pilot without issuing or renewing it.
+
 ## ACL-3441 — Shared account selection in Web Builder — 2026-12-21
 
 Optional cross-team selection preserves account ownership and reporting scope.

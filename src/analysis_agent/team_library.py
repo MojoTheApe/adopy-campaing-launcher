@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from src import github_repos
+from config.paths import is_web_child
 
 API = "https://api.github.com"
 
@@ -250,6 +251,10 @@ def use_backend(backend: Backend | None) -> None:
 def backend() -> Backend | None:
     if _backend_override is not None:
         return _backend_override
+    if is_web_child():
+        from src.analysis_agent.web_team_library import WebLibrary, storage_path
+        path = storage_path()
+        return WebLibrary(path) if path else None
     repo = (os.environ.get("ACL_LIBRARY_REPO") or "").strip()
     token = (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip()
     if not repo and not token:
@@ -266,6 +271,8 @@ def backend() -> Backend | None:
 
 def configured() -> bool:
     # ACL-2038: подключение — это токен; репозиторий по умолчанию есть всегда.
+    if is_web_child():
+        return backend() is not None
     return _backend_override is not None or bool((os.environ.get("ACL_LIBRARY_TOKEN") or "").strip())
 
 

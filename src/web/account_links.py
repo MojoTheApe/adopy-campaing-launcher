@@ -333,7 +333,8 @@ def unlink(account: str, kind: str, value: str) -> bool:
 
 
 @_locked
-def close_country(kind: str, value: str, buyer: str | None = None) -> tuple[list[str], int]:
+def close_country(kind: str, value: str, buyer: str | None = None, *,
+                  only: "set[str] | None" = None) -> tuple[list[str], int]:
     """Drop a country or asset entirely. Returns (freed accounts, rows removed).
 
     Они — то, что падает в Available accounts: настроены, подключены к профилю
@@ -350,6 +351,8 @@ def close_country(kind: str, value: str, buyer: str | None = None) -> tuple[list
     def _goes(r: dict[str, str]) -> bool:
         if not (r["kind"] == kind and _norm(r["value"]).lower() == value.lower()):
             return False
+        if only is not None and r["account_name"] and r["account_name"] not in only:
+            return False          # Web: an account outside the person's scope keeps its place and is not named
         return _shown_to(r, buyer) if (buyer and kind == "country") else True
 
     freed = [r["account_name"] for r in rows if _goes(r) and r["account_name"]]

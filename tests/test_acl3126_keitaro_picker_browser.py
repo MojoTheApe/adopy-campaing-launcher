@@ -107,3 +107,24 @@ def test_old_answer_after_return_to_same_key(panel, kind):
     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     assert page.locator(MANAGER).input_value() == expected
     assert "old.example" not in page.evaluate(OPTIONS)
+
+
+def test_forced_create_needs_confirmation_and_is_sent_once(panel):
+    page, fake = panel
+    _start(page)
+    fake.creates[0].fulfill(status=409, json={"error": "May already exist", "can_force": True})
+    _settle(page, f"{KT_MSG} === 'May already exist'")
+    new = "[data-keitaro-new]"
+    page.once("dialog", lambda d: d.dismiss())
+    page.click(new)
+    assert len(fake.creates) == 1
+    assert "May already exist" in page.evaluate(KT_MSG)
+    page.once("dialog", lambda d: d.accept())
+    with page.expect_request("**/tracking-link"):
+        page.click(new)
+    page.evaluate("""() => {
+        for (const sel of ['[data-keitaro-new]', '[data-keitaro-go]'])
+            document.querySelector(sel).dispatchEvent(new MouseEvent('click'));
+    }""")
+    _settle(page, f"{KT_MSG} === 'Creating…'")
+    assert [r.request.post_data_json.get("force", False) for r in fake.creates] == [False, True]

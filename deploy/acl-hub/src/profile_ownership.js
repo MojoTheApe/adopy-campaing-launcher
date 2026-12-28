@@ -3,7 +3,7 @@ import { json } from "./respond.js";
 import { sameSecret } from "./auth.js";
 import { userFromRequest } from "./users.js";
 import { operationalScope, builderProof } from "./operational_scope.js";
-import { bindingOf } from "./operational_state.js";
+import { bindingOf, holds } from "./operational_state.js";
 
 const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
 const MAX_LEASE_MS = 8 * 60 * 60 * 1000;
@@ -16,7 +16,7 @@ function active(record, now) {
 
 function publicRecord(record, binding, now) {
   if (!record) return { phase: "uninitialized" };
-  if (record.binding_ref !== binding.binding_ref) return { phase: "binding_changed", epoch: record.epoch };
+  if (!holds(record.binding_ref, binding)) return { phase: "binding_changed", epoch: record.epoch };
   return { phase: record.phase === "owned" && !active(record, now) ? "expired" : record.phase,
     epoch: record.epoch, owner: record.owner, target: record.target, expires_at: record.expires_at };
 }
@@ -44,16 +44,16 @@ function transition(record, input, binding, now) {
   const expires = now + MAX_LEASE_MS;
   if (operation === "bootstrap") {
     if (record || epoch !== 0 || input.confirmed_closed !== true || !owner.startsWith("server:")) return null;
-    return { binding_ref: binding.binding_ref, epoch: 1, revision: 1, phase: "owned", owner,
+    return { binding_ref: binding.lease_ref, epoch: 1, revision: 1, phase: "owned", owner,
       target: null, expires_at: expires, updated_at: now };
   }
   if (!record || record.epoch !== epoch) return null;
-  const sameBinding = record.binding_ref === binding.binding_ref;
+  const sameBinding = holds(record.binding_ref, binding);
   const next = { ...record, revision: record.revision + 1, updated_at: now };
   switch (operation) {
     case "renew":
       if (!sameBinding || !active(record, now) || record.owner !== owner) return null;
-      return { ...next, expires_at: expires };
+      return { ...next, expires_at: expires, binding_ref: owner.startsWith("server:") ? binding.lease_ref : record.binding_ref };
     case "begin":
       if (!sameBinding || !active(record, now) || record.owner !== owner) return null;
       return { ...next, phase: "closing", epoch: epoch + 1, target: input.target };
@@ -67,7 +67,7 @@ function transition(record, input, binding, now) {
       // dispatch and the physical profile is closed.
       if ((sameBinding && active(record, now)) || input.confirmed_closed !== true ||
           !owner.startsWith("server:")) return null;
-      return { ...next, binding_ref: binding.binding_ref, phase: "owned", epoch: epoch + 1,
+      return { ...next, binding_ref: binding.lease_ref, phase: "owned", epoch: epoch + 1,
         owner, target: null, expires_at: expires };
     default: return null;
   }
@@ -95,7 +95,10 @@ export async function handleProfileOwnership(request, env, now = Date.now()) {
   const scope = await operationalScope(env, actor.email, builder);
   if (!scope) return reply({ error: "forbidden" }, 403);
   const row = scope.accounts.find((entry) => entry.assignment_ref === input.assignment_ref);
-  const binding = row && await bindingOf(row);
+  // A profile without its ad account number yet may only be held by the server that opens it to read the number.
+  const preparing = ["inspect", "bootstrap", "check", "renew"].includes(input.operation)
+    && (input.operation === "inspect" || input.owner.startsWith("server:"));
+  const binding = row && await bindingOf(row, { preparing });
   if (!binding) return reply({ error: "assignment changed or outside current scope" }, 403);
   const [rows, revision] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM profile_ownership WHERE profile_id = ?").bind(binding.profile_id),
@@ -109,7 +112,7 @@ export async function handleProfileOwnership(request, env, now = Date.now()) {
   }
   if (input.operation === "inspect") return reply(publicRecord(record, binding, now));
   if (input.operation === "check") {
-    if (record?.binding_ref !== binding.binding_ref || !active(record, now) ||
+    if (!holds(record?.binding_ref, binding) || !active(record, now) ||
         record.owner !== input.owner || record.epoch !== input.epoch) {
       return reply({ error: "profile ownership is unavailable" }, 409);
     }
@@ -139,7 +142,7 @@ export async function handleProfileOwnership(request, env, now = Date.now()) {
   const batch=[current,compare,write,audit];
   if (input.managed) {
     if (actor.email !== row.user_email || !next.owner.startsWith("device:")) return reply({error:"forbidden"},403);
-    batch.push(...enqueue(env.DB,actor.email,{...next,profile_id:binding.profile_id},now));
+    batch.push(...enqueue(env.DB,actor.email,{...next,profile_id:binding.profile_id,binding_ref:binding.binding_ref},now));
   }
   try { await env.DB.batch(batch); }
   catch (_) { return reply({ error: "ownership update unavailable; reconcile before retry" }, 409); }
