@@ -32,7 +32,7 @@ from tests.test_acl1819_preflight import AuditMeta, _audit, _by  # noqa: E402
 DOC120_RESULT = ROOT / "tests" / "fixtures" / "acl1896_doc120_publish_result.json"
 IG_ID = "17841400000000001"
 NO_IG_TEXT = ("This Page has no Instagram identity. In Ads Manager press 'Use Facebook Page' "
-              "for this Page, then run Check plan again.")
+              "for this Page, then press Check with Meta again.")
 
 
 def _creatives(meta):

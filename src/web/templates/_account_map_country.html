@@ -171,7 +171,7 @@
                       aria-label="Take {{ r.account }} out of {{ mc.country }}"
                       onclick="amapUnlink({{ r.account | tojson | forceescape }},'country',{{ mc.key | tojson | forceescape }},this)">×</button>
               <button type="button" class="amap-x amap-x-acl"
-                      title="Remove {{ r.account }} from ACL on this computer: its row in this computer's account map goes and it leaves every country. The shared sheet, its history, its campaigns in Meta and its Multilogin profile stay."
+                      title="{% if web_storage_ns is defined and web_storage_ns() %}Take {{ r.account }} out of every country and disconnect it. It stays assigned and moves to Available accounts; its history, its campaigns in Meta and its Multilogin profile stay.{% else %}Remove {{ r.account }} from ACL on this computer: its row in this computer's account map goes and it leaves every country. The shared sheet, its history, its campaigns in Meta and its Multilogin profile stay.{% endif %}"
                       aria-label="Remove {{ r.account }} from ACL"
                       onclick="amapRemoveFromAcl({{ r.account | tojson | forceescape }},this)">Remove from ACL</button>
             </td>
