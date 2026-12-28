@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from src.analysis_agent import campaign_inventory as ci
 from src.web import best_builds as page, build_records as br, home_actions as ha, my_buyers, staging_budgets, user_accounts
 from tests.test_acl3369_operational_auth import scoped  # noqa: F401
+from src.web import company_traffic as ct  # noqa: E402
 from tests.test_company_traffic import env  # noqa: F401
 from tests.test_company_traffic import stats  # noqa: F401
 
@@ -28,7 +29,7 @@ def record(n=1, account="AccB", name="set-2", source=None, campaign="900", body=
     ads = [{"id": "1", "index": 1, "name": "2175 1 - T", "kind": "image", "file": "2175_1.png", "file_ref": "MX/2175_1.png",
             "file_md5": "aa", "primary_texts": [body] if body else [], "headlines": ["Head"], "descriptions": [],
             "button": "SIGN_UP"}]
-    out = {"schema_version": 1, "build_id": f"00000000-0000-5000-8000-{n:012d}", "published_at": "2026-12-05T10:00:00.000Z",
+    out = {"schema_version": 1, "build_id": f"00000000-0000-5000-8000-{n:012d}", "published_at": "2026-03-02T10:00:00.000Z",
            "account_name": account, "ad_account_id": "act_1", "country": "Kuwait", "asset": "Nvi", "partial": False,
            "campaign": {"id": campaign, "name": name, "budget": {"type": "daily", "amount": 50, "currency": currency}},
            "ad_sets": [{"id": "3", "index": 1, "name": name, "interest_groups": [["Forex"]], "age_min": 30, "age_max": 65,
@@ -84,15 +85,15 @@ def test_an_ad_set_budget_is_changed_on_the_ad_set(world):
     status, data = ha.target(*ROW)
     assert status == 200 and data["ok"], data
     assert data["account"] == "AccA" and data["currency"] == "USD"
-    assert data["stop"] == {"level": "adset", "id": "11", "running": True}
-    assert data["budget"] == {"level": "adset", "id": "11", "kind": "daily", "amount": 40.0, "shared": False}
+    assert data["stop"] == {"level": "adset", "id": "11", "name": "set-1", "running": True}
+    assert data["budget"] == {"level": "adset", "id": "11", "name": "set-1", "kind": "daily", "amount": 40.0, "shared": False}
     assert world["hub"] == []
 
 
 def test_a_campaign_budget_is_changed_on_the_campaign(world):
     snap(world, adset(), adset("12", name="other"), campaigns=[{"id": "1", "daily_budget": 9000}])
     data = ha.target(*ROW)[1]
-    assert data["budget"] == {"level": "campaign", "id": "1", "kind": "daily", "amount": 90.0, "shared": True}
+    assert data["budget"] == {"level": "campaign", "id": "1", "name": "", "kind": "daily", "amount": 90.0, "shared": True}
     assert data["stop"]["id"] == "11"
 
 
@@ -221,7 +222,7 @@ def test_a_silent_hub_still_opens_the_card(world, monkeypatch):
         raise OSError("down")
 
     monkeypatch.setattr(ha, "_saved_launches", broken)
-    assert ha.duplicate(*THEIRS, "AccA")[1]["source"] == ha.MORE_AFTER_THEIRS
+    assert ha.duplicate(*THEIRS, "AccA")[1]["source"] == ha.NOT_LOADED
 
 
 @pytest.mark.parametrize("to", ["AccB", "Unknown account", ""])
@@ -315,3 +316,73 @@ def test_of_two_ad_accounts_claiming_a_campaign_only_the_one_with_its_statistics
     world["env"]["df"] = df
     source = ha.duplicate(*THEIRS, "AccA")[1]["source"]
     assert source == (ha.FROM_META if holder == "AccB" else ha.MORE_AFTER_THEIRS)
+
+
+# -- review of PR 2566 --------------------------------------------------------
+
+def _two_of_one_key(monkeypatch):
+    monkeypatch.setattr("src.meta_campaign_agent.ad_account_map.load_ad_account_map",
+                        lambda *_a, **_k: {"AccA KW": None, "AccA MX": None})
+
+
+def test_an_unread_account_of_the_same_statistics_name_stops_the_change(world, monkeypatch):
+    _two_of_one_key(monkeypatch)
+    snap(world, adset(daily=4000), account="AccA KW")
+    data = ha.target(*ROW)[1]
+    assert data["ok"] is False and "AccA MX" in data["reason"], data
+    rows = [{"mine": True, "matched": True, "account": "AccA", "account_key": "acca", "adset": "set-1", "currency": "USD"}]
+    ct.add_own_budgets(rows)
+    assert rows[0]["budget_day"] is None
+
+
+def test_of_two_read_accounts_the_one_that_has_the_ad_set_is_the_target(world, monkeypatch):
+    _two_of_one_key(monkeypatch)
+    snap(world, adset(daily=4000), account="AccA KW")
+    snap(world, adset(name="other"), account="AccA MX")
+    assert ha.target(*ROW)[1]["account"] == "AccA KW"
+    snap(world, adset("12"), account="AccA MX")
+    data = ha.target(*ROW)[1]
+    assert data["ok"] is False and "Several" in data["reason"]
+
+
+def test_an_ad_set_switched_off_with_an_issue_is_stopped(world):
+    snap(world, {**adset(), "status": "PAUSED", "effective_status": "WITH_ISSUES"})
+    rows = [{"mine": True, "matched": True, "account": "AccA", "account_key": "acca", "adset": "set-1", "currency": "USD"}]
+    ct.add_own_budgets(rows)
+    assert rows[0]["stopped"] and not ha.target(*ROW)[1]["stop"]["running"]
+
+
+@pytest.mark.parametrize("case", ["saved_list", "by_id", "statistics_ids", "older_statistics"])
+def test_no_composition_is_guessed_when_another_campaign_is_possible(world, case):
+    where, account = THEIRS, "AccB"
+    if case in ("saved_list", "by_id"):
+        where, account = ROW, "AccA"
+        snap(world, adset(campaign="900"), adset("12", campaign="901"))
+    one = {**record(account=account, name=where[2]), "country": where[0]}
+    if case == "by_id":
+        world["by_id"] = {one["build_id"]: one}
+    else:
+        world["records"] = [("Bob", one)]
+    df = world["env"]["df"]
+    if case == "statistics_ids":
+        seed = df[df["Adset Name"] == "set-2"].iloc[:1]
+        world["env"]["df"] = pd.concat([df.assign(**{"Campaign ID": ""}), seed.assign(**{"Campaign ID": "900"}),
+                                        seed.assign(**{"Campaign ID": "901"})], ignore_index=True)
+    if case == "older_statistics":
+        one["published_at"] = "2026-03-20T10:00:00.000Z"
+    data = ha.duplicate(*where, "AccA")[1]
+    assert data["source"] == ha.SEVERAL, data["source"]
+    assert not data["form"]["fields"].get("ad_0_tbody1")
+
+
+def test_a_hub_that_does_not_answer_is_not_nothing_saved(world, monkeypatch):
+    real = my_buyers._call
+    monkeypatch.setattr(my_buyers, "_call", lambda h, m, p, k, body=None:
+                        real(h, m, p, k, body) if "operational-scope" in p else (503, {}))
+    status, data = ha.duplicate(*THEIRS, "AccA")
+    assert status == 200 and data["failed"] and data["source"] == ha.NOT_LOADED
+    assert data["form"]["fields"]["name_override"] == "set-2"
+
+
+def test_a_confirmed_lifetime_budget_reaches_the_saved_list():
+    assert ci._CONFIRMED_FIELDS["lifetime_budget"] == "lifetime_budget"

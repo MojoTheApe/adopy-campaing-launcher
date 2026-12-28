@@ -222,18 +222,58 @@ def add_own_budgets(rows: list[dict]) -> None:
     for r in mine:
         r["account_key"] = account_names.account_key(r["account"])
         name = r["account"]
-        if name not in snapshots:
-            snapshots[name] = None
-            # The whole name first; the shorter statistics key only when it points at one account.
-            label = [a for a in saved if a.casefold() == name.casefold()] or [
-                a for a in saved if account_names.account_key(a) == r["account_key"]]
-            try:
-                if len(label) == 1:
-                    snapshots[name] = ci.get_snapshot(label[0])
-            except Exception:  # noqa: BLE001
-                log.warning("Company traffic: a saved campaign list was not read", exc_info=True)
-        r["budget_day"] = _saved_budget(snapshots[name], r)
-        r["stopped"] = _saved_stopped(snapshots[name], r)
+        snap = None
+        try:
+            # ACL-3555: the same choice of the account as Raise budget and Stop make.
+            labels, missing, found = saved_for(name, r["adset"], saved, snapshots)
+            if not missing and len(labels) == 1:
+                snap = snapshots[labels[0]]
+            elif not missing and len({label for label, _s, _a in found}) == 1:
+                snap = snapshots[found[0][0]]
+        except Exception:  # noqa: BLE001
+            log.warning("Company traffic: a saved campaign list was not read", exc_info=True)
+        r["budget_day"] = _saved_budget(snap, r)
+        r["stopped"] = _saved_stopped(snap, r)
+
+
+def _own_names() -> list[str]:
+    """Account names of the signed-in person, read or not."""
+    from config.paths import get_ad_account_map_path
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
+    from src.web import operational_auth
+
+    try:
+        allowed = operational_auth.allowed_labels()
+        return list(allowed.known if allowed is not None else load_ad_account_map(get_ad_account_map_path()))
+    except Exception:  # noqa: BLE001 - then only the saved lists are known
+        log.warning("Company traffic: the account list was not read", exc_info=True)
+        return []
+
+
+def saved_for(account: str, adset: str, saved: list[str], snapshots: Optional[dict] = None) -> tuple[list[str], list[str], list]:
+    """ACL-3555: (accounts that can be the statistics account, those of them without a saved list,
+    [(account, snapshot, ad set)] of this name that still exists). An exact name wins over the shorter key."""
+    from src.analysis_agent import account_names, campaign_inventory as ci
+
+    snapshots = {} if snapshots is None else snapshots
+    known = [*saved, *(n for n in _own_names() if n not in saved)]
+    labels = [a for a in known if a.casefold() == account.casefold()]
+    if not labels:
+        key = account_names.account_key(account)
+        labels = list({a.casefold(): a for a in reversed(known) if account_names.account_key(a) == key}.values())[::-1]
+    elif any(a in saved for a in labels):
+        labels = [a for a in labels if a in saved]
+    name, found, missing = ci.norm_name(adset), [], []
+    for label in labels:
+        if label not in snapshots:
+            snapshots[label] = ci.get_snapshot(label) if label in saved else None
+        snap = snapshots[label]
+        if snap is None:
+            missing.append(label)
+            continue
+        found += [(label, snap, a) for a in snap.adsets
+                  if ci.norm_name(a.get("name")) == name and a.get("effective_status") not in ("DELETED", "ARCHIVED")]
+    return labels, missing, found
 
 
 def _saved_stopped(snap: Any, row: dict) -> bool:
@@ -243,7 +283,7 @@ def _saved_stopped(snap: Any, row: dict) -> bool:
     if snap is None or not row["matched"]:
         return False
     name = ci.norm_name(row["adset"])
-    states = [a.get("effective_status") for a in snap.adsets
+    states = ["PAUSED" if a.get("status") == "PAUSED" else a.get("effective_status") for a in snap.adsets
               if ci.norm_name(a.get("name")) == name and a.get("effective_status") not in ("DELETED", "ARCHIVED")]
     return bool(states) and all(s in ("PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED") for s in states)
 

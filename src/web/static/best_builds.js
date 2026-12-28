@@ -594,6 +594,12 @@
     return m ? m[1] : '';
   }
   /* The keys follow the Builder's own operations on ads, ad sets and campaigns (report.html calls these). */
+  /* ACL-3555: the name of an original file belongs to its ad: it moves and goes with it. */
+  function moveNames(names, to) {
+    var out = {};
+    Object.keys(names || {}).forEach(function (k) { var m = /^ad_(\d+)_(.+)$/.exec(k), n = m && to(m); if (n) out[n] = names[k]; });
+    return out;
+  }
   window.cbUnfilled = {
     copy: function (from, to) { put(to, read(from)); },
     renumberAds: function (slot) {
@@ -605,6 +611,7 @@
         if (!m) out[k] = gaps[k];
         else if (now[m[1]] !== undefined) out['ad_' + now[m[1]] + '_' + m[2]] = gaps[k];      // else its ad was removed
       });
+      if (out._names) out._names = moveNames(out._names, function (m) { return now[m[1]] !== undefined && 'ad_' + now[m[1]] + '_' + m[2]; });
       put(slot, out);
       setTimeout(function () { if (slot.isConnected) markMissing(slot); }, 0);
     },
@@ -613,6 +620,8 @@
       if (!a || !b) return;
       var gaps = read(a), out = a === b ? gaps : read(b);
       Object.keys(gaps).forEach(function (k) { if (k.indexOf(was) === 0) out[now + k.slice(was.length)] = gaps[k]; });
+      var names = moveNames(gaps._names, function (m) { return 'ad_' + m[1] + '_' === was && now + m[2]; });
+      if (Object.keys(names).length) out._names = Object.assign({}, out._names, names);
       put(b, out);
     },
     copySet: function (slot, k, to) {

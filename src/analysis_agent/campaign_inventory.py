@@ -719,7 +719,8 @@ def _put_result(done: Snapshot) -> None:
         _notify_result(done)
 
 
-_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "bid_amount": "bid_amount"}
+_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "lifetime_budget": "lifetime_budget",
+                     "bid_amount": "bid_amount"}
 _LEVEL_LIST = {"campaign": "campaigns", "adset": "adsets", "ad": "ads"}
 
 

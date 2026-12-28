@@ -75,8 +75,8 @@
 
   /* -- raise budget and stop ----------------------------------------------- */
 
-  function say(row, text, tone) {
-    if (text) said[id(row)] = { text: text, tone: tone }; else delete said[id(row)];
+  function say(row, text, tone, account) {
+    if (text) said[id(row)] = { text: text, tone: tone, account: account }; else delete said[id(row)];
     document.querySelectorAll('.ct-actions').forEach(function (box) {
       if (box._haId === id(row)) paintSaid(box);
     });
@@ -89,22 +89,71 @@
     line = el('span', s.text, 'ha-said ha-' + s.tone);
     line.setAttribute('role', 'status');
     line.title = s.text;
+    if (s.account) {
+      var go = el('button', 'Open account', 'ha-b');
+      go.type = 'button';
+      go.onclick = function () { openAccount(s.account); };
+      line.append(' ', go);
+    }
     box.appendChild(line);
   }
 
-  function command(row, got, request) {
+  /* The whole reason: Home has no "Details" to hide the rest behind. */
+  function reason(text) {
+    var out = window.acmCommands.explain(text, 'warn');
+    if (!out.raw) return out.text;
+    return out.text === window.acmCommands.FRIENDLY.unknown || out.raw.indexOf(out.text) === 0 ? out.raw : out.text;
+  }
+
+  /* What Meta reports now, against what was shown: the object must still be the same one, a raise must raise. */
+  function refusal(op, request, target) {
+    var a = (op.affected || [])[0];
+    if (!a) return '';
+    if (String(a.id) !== String(target.id) || (target.name && fold(a.name) !== fold(target.name))) {
+      return 'This is now called "' + a.name + '" in Meta, not "' + target.name + '", so nothing was changed. Refresh the account.';
+    }
+    if (request.command === 'set_budget' && !(Number(a.after) > Number(a.before))) {
+      return 'The budget is ' + a.before_display + ' now. Enter a higher amount.';
+    }
+    return '';
+  }
+
+  function refuse(op, why) {
+    return new Promise(function (resolve) {
+      var built = window.acmCommands.buildConfirmDialog(op), d = built.dialog;
+      built.confirmButton.disabled = true;
+      var note = el('p', why, 'acm-warn');
+      note.setAttribute('role', 'alert');
+      d.insertBefore(note, built.cancelButton.parentNode);
+      function done() { d.close(); d.remove(); resolve(false); }
+      built.cancelButton.addEventListener('click', done);
+      d.addEventListener('cancel', done);
+      document.body.appendChild(d);
+      d.showModal();
+    });
+  }
+
+  function command(row, got, request, target) {
     var home = window.acmCommands.home;
     return home.flow(Object.assign({ account: got.account, actor: home.actor() }, request), {
-      onState: function (text) { say(row, text, 'busy'); }
+      onState: function (text) { say(row, text, 'busy'); },
+      confirm: function (op) {
+        var why = refusal(op, request, target);
+        return why ? refuse(op, why) : window.acmCommands.confirm(op);
+      }
     }).then(function (res) {
       if (res.kind === 'cancelled') return say(row, '');
+      if (res.kind === 'nothing') return say(row, reason(res.message || 'Nothing to change.'), 'bad');
+      /* Sent: the campaign tree of the account and both parts of Home read it again. */
+      if (window.aclAccountRefresh) window.aclAccountRefresh.load();
       if (res.kind === 'confirmed') {
         say(row, 'Saved', 'ok');
         return window.aclCompanyTraffic.reload();
       }
-      var text = res.kind === 'unknown' ? home.CHECK_TEXT
-        : res.message || Object.keys(res.notes).map(function (k) { return res.notes[k]; }).filter(Boolean)[0] || 'Failed. Nothing was changed.';
-      say(row, window.acmCommands.explain(text, 'warn').text, 'bad');
+      if (res.kind === 'unknown') return say(row, 'The result is not known. Check the campaign in the account before trying again.', 'bad', got.account);
+      var text = res.message || Object.keys(res.notes).map(function (k) { return res.notes[k]; }).filter(Boolean)[0] || 'Failed. Nothing was changed.';
+      say(row, reason(text), 'bad');
+      return window.aclCompanyTraffic.reload();
     });
   }
 
@@ -121,7 +170,7 @@
       if (!got.ok) { say(row, ''); return explain(got.reason, account); }
       if (kind === 'stop') {
         if (!got.stop.running) { say(row, ''); return explain('This campaign is already stopped.', account); }
-        return command(row, got, { command: 'set_status', value: 'PAUSED', targets: [{ level: got.stop.level, id: got.stop.id }] });
+        return command(row, got, { command: 'set_status', value: 'PAUSED', targets: [{ level: got.stop.level, id: got.stop.id }] }, got.stop);
       }
       var b = got.budget;
       if (!b) { say(row, ''); return explain('The budget of this campaign was not read. Open the account and refresh it.', account); }
@@ -133,10 +182,10 @@
       }).then(function (value) {
         if (value === null) return say(row, '');
         if (!(Number(value) > b.amount)) { say(row, ''); return explain('Enter more than ' + money(b.amount, got.currency) + '.'); }
-        return command(row, got, { command: 'set_budget', value: value, targets: [{ level: b.level, id: b.id }] });
+        return command(row, got, { command: 'set_budget', value: value, targets: [{ level: b.level, id: b.id }] }, b);
       });
     }).catch(function (e) {
-      say(row, window.acmCommands.explain(e.message || String(e), 'warn').text, 'bad');
+      say(row, reason(e.message || String(e)), 'bad');
     });
   }
 
@@ -158,6 +207,7 @@
   }
 
   function duplicate(row) {
+    if (!row.matched) return explain('This row is not matched to an ad set, so there is nothing to copy.');
     var accounts = ownAccounts(row);
     dialog('Duplicate to my account', function (d, button) {
       var what = el('p', row.adset);
@@ -192,9 +242,44 @@
   function open(row, account) {
     say(row, 'Opening the Builder…', 'busy');
     read('/api/company-traffic/duplicate', row, { to: account.label }).then(function (got) {
-      return window.aclAddBuild(account.cid, account.label, got);
+      return window.aclAddBuild(account.cid, account.label, got).then(function (slot) {
+        if (got.failed) notLoaded(row, account, slot);
+      });
     }).then(function () { say(row, ''); }).catch(function (e) { say(row, e.message || String(e), 'bad'); });
   }
+
+  /* The card is open with the statistics; the saved composition can be asked for again in its place. */
+  function notLoaded(row, account, slot) {
+    dialog('The saved composition could not be loaded', function (d, button) {
+      d.appendChild(el('p', 'The Builder opened with what the statistics know.'));
+      button('Keep this card');
+      button('Try again', 'ha-pri', function () {
+        d.close();
+        window.cbRemoveSlot(slot);
+        open(row, account);
+      });
+    });
+  }
+
+  /* -- one state for both parts ------------------------------------------- */
+
+  /* The saved list of an account changed (a command here or in the campaign tree, a read, an answer of the queue):
+     the statistics rows are drawn from it too. */
+  var revisions = {};
+  function watch() {
+    if (!window.aclAccountRefresh) return;
+    window.aclAccountRefresh.subscribe(function (view) {
+      var changed = false;
+      Object.keys(view.accounts || {}).forEach(function (a) {
+        var now = view.accounts[a] && view.accounts[a].revision;
+        if (!now) return;
+        if (revisions[a] && revisions[a] !== now) changed = true;
+        revisions[a] = now;
+      });
+      if (changed && window.aclCompanyTraffic) window.aclCompanyTraffic.reload();
+    });
+  }
+  if (document.readyState === 'complete') watch(); else document.addEventListener('DOMContentLoaded', watch, { once: true });
 
   /* -- the boxes ----------------------------------------------------------- */
 
@@ -212,17 +297,23 @@
       add('raise', 'Raise budget', row.advice === 'raise' ? 'ha-go' : '', function (r) { act(r, 'raise'); });
       add('stop', 'Stop', row.advice === 'stop' ? 'ha-no' : '', function (r) { act(r, 'stop'); });
     }
+    var line = box.closest('#aov tr.ct-launch');
+    if (line && phone.matches && box.parentNode !== line.cells[0]) line.cells[0].appendChild(box);
     add('duplicate', 'Duplicate', !row.mine && row.advice === 'raise' ? 'ha-go' : '', duplicate);
     // A row the statistics could not match to an ad set names nothing to act on.
     if (!row.matched) box.querySelectorAll('[data-ha="raise"], [data-ha="stop"]').forEach(function (b) { b.remove(); });
     paintSaid(box);
   }
 
+  /* On a phone the account table scrolls sideways; its actions go under the campaign name. */
+  var phone = window.matchMedia('(max-width: 600px)');
+  phone.addEventListener('change', function () { if (window.aclCompanyTraffic) window.aclCompanyTraffic.reload(); });
+
   var css = el('style');
   css.textContent =
     /* Three buttons stay on the one line of their row. */
     '#ct-root td > .ct-actions, #aov td > .ct-actions { gap: 4px; }'
-    + '#ct-root td:has(> .ct-actions), #aov td:has(> .ct-actions) { padding-left: 2px; padding-right: 6px; }'
+    + '#ct-root td:has(> .ct-actions):not(.ct-in), #aov td:has(> .ct-actions):not(.ct-in) { padding-left: 2px; padding-right: 6px; }'
     + '#ct-root td .ha-b, #aov td .ha-b { padding-left: 6px; padding-right: 6px; font-size: 12.5px; white-space: nowrap; }'
     + '#ct-root .ha-b, #aov .ha-b { font: inherit; font-size: 13px; cursor: pointer; background: var(--adopy-surface); color: var(--adopy-text);'
     + ' border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 3px 9px; min-height: 30px; }'
@@ -231,6 +322,9 @@
     + '#ct-root .ha-b:disabled, #aov .ha-b:disabled { opacity: .55; cursor: default; }'
     + '.ha-said { flex-basis: 100%; text-align: right; white-space: normal; font-size: 12.5px; color: var(--adopy-text-muted); }'
     + '.ha-said.ha-bad { color: var(--adopy-danger); }'
+    + '@media (max-width: 600px) { #aov tr.ct-launch td.ct-in { white-space: normal; }'
+    + ' #aov tr.ct-launch td.ct-in .ct-actions { justify-content: flex-start; margin-top: 4px; max-width: 70vw; }'
+    + ' #aov tr.ct-launch td.ct-in .ha-said { text-align: left; } }'
     + '.ha-muted { color: var(--adopy-text-muted); font-size: 13px; }'
     + '.ha-dialog { border: 1px solid var(--adopy-border); border-radius: 10px; padding: 22px; width: min(470px, 92vw); background: var(--adopy-surface); color: var(--adopy-text); }'
     + '.ha-dialog h2 { margin: 0 0 8px; font-size: 1.05rem; } .ha-dialog p .ha-muted { display: block; }'

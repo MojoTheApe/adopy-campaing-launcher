@@ -29,6 +29,7 @@ _STATS_ONLY = "Only statistics are known. "
 MORE_AFTER_THEIRS = _STATS_ONLY + "More appears after the owner of the account refreshes it."
 MORE_AFTER_MINE = _STATS_ONLY + "More appears after you refresh the account."
 SEVERAL = _STATS_ONLY + "Several campaigns have this name, so none was copied."
+NOT_LOADED = "The saved composition could not be loaded. " + _STATS_ONLY.strip().rstrip(".") + "."
 
 _GONE = ("DELETED", "ARCHIVED")
 
@@ -115,20 +116,10 @@ def _require_own_account(label: str) -> None:
 
 # -- the saved campaign list --------------------------------------------------
 
-def _saved(account: str, adset: str) -> tuple[list[str], list[tuple[Any, dict]]]:
-    """(saved labels of the account, every ad set of this name in them that still exists)."""
-    from src.analysis_agent import account_names, campaign_inventory as ci
+def _saved(account: str, adset: str) -> tuple[list[str], list[str], list]:
+    from src.analysis_agent import campaign_inventory as ci
 
-    saved = ci.saved_accounts()
-    labels = [a for a in saved if a.casefold() == account.casefold()] or [
-        a for a in saved if account_names.account_key(a) == account_names.account_key(account)]
-    name, found = ci.norm_name(adset), []
-    for label in labels:
-        snap = ci.get_snapshot(label)
-        for a in snap.adsets if snap is not None else []:
-            if ci.norm_name(a.get("name")) == name and a.get("effective_status") not in _GONE:
-                found.append((snap, a))
-    return labels, found
+    return ct.saved_for(account, adset, list(ci.saved_accounts()))
 
 
 def _target(country: str, account: str, adset: str) -> dict:
@@ -137,26 +128,31 @@ def _target(country: str, account: str, adset: str) -> dict:
     row = _row(country, account, adset)
     if not row["mine"]:
         raise _Refused(403, NOT_YOURS)
-    labels, found = _saved(account.strip(), adset)
+    labels, missing, found = _saved(account.strip(), adset)
 
     def none(reason: str) -> dict:
         return {"ok": False, "account": labels[0] if len(labels) == 1 else account.strip(), "reason": reason}
 
-    if len(labels) > 1 or len(found) > 1:
+    if len(labels) > 1 and missing:
+        return none(f"It is not clear which account this campaign is in, so nothing was changed. "
+                    f"Refresh {', '.join(missing)} and try again.")
+    if len(found) > 1:
         return none("Several campaigns match this name, so nothing was changed. Open the account and choose there.")
     if not found:
         return none("This campaign is not in the saved data of the account, so nothing was changed. "
                     "Open the account and refresh it.")
-    _require_own_account(labels[0])
-    snap, obj = found[0]
+    label, snap, obj = found[0]
+    _require_own_account(label)
     campaign = next((c for c in snap.campaigns if str(c.get("id")) == str(obj.get("campaign_id"))), None)
     budget, level, owner = ci._budget(obj, "adset", snap.currency, campaign), "adset", obj  # noqa: SLF001
     if budget["kind"] in ("inherited", "none") and campaign is not None:
         budget, level, owner = ci._budget(campaign, "campaign", snap.currency, None), "campaign", campaign  # noqa: SLF001
     return {
-        "ok": True, "account": labels[0], "currency": snap.currency,
-        "stop": {"level": "adset", "id": str(obj.get("id")), "running": obj.get("status") != "PAUSED"},
-        "budget": ({"level": level, "id": str(owner.get("id")), "kind": budget["kind"], "amount": budget["amount"],
+        "ok": True, "account": label, "currency": snap.currency,
+        "stop": {"level": "adset", "id": str(obj.get("id")), "name": str(obj.get("name") or ""),
+                 "running": obj.get("status") != "PAUSED"},
+        "budget": ({"level": level, "id": str(owner.get("id")), "name": str(owner.get("name") or ""),
+                    "kind": budget["kind"], "amount": budget["amount"],
                     "shared": level == "campaign" and sum(
                         str(a.get("campaign_id")) == str(owner.get("id")) and a.get("effective_status") not in _GONE
                         for a in snap.adsets) > 1}
@@ -216,18 +212,25 @@ def _creatives(x: bb.Launch, form: dict, missing: list[str], files: Any, hint: s
 
 
 
-def _hub(path: str, key: str) -> Optional[dict]:
+class _Unread(Exception):
+    """The Hub did not answer: not the same as having nothing saved."""
+
+
+def _hub(path: str, key: str) -> dict:
     from src.web import my_buyers
 
     status, data = my_buyers._call(my_buyers._transport(), "GET", path, key)  # noqa: SLF001
-    return data if status == 200 and isinstance(data, dict) else None
+    if status != 200 or not isinstance(data, dict):
+        raise _Unread(path.split("?")[0])
+    return data
 
 
-def _saved_launches(country: str, account: str, adset: str, mine: bool) -> list[bb.Launch]:
-    """Saved compositions that have an ad set of this name in this account, one per campaign. Which record stands
-    for a campaign is the rule of Best builds (ACL-3559): a collected one only of the account that has its statistics."""
+def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> tuple[list[bb.Launch], bool]:
+    """(saved compositions that have an ad set of this name in this account, one per campaign; whether the read
+    failed). Which record stands for a campaign is the rule of Best builds (ACL-3559): a collected one only of the
+    account that has its statistics."""
     from src.analysis_agent import account_names, campaign_inventory as ci
-    from src.web import best_builds as page, cache, user_accounts
+    from src.web import best_builds as page, user_accounts
 
     key = user_accounts.load_key()
     code = link_country_key(country)
@@ -236,26 +239,45 @@ def _saved_launches(country: str, account: str, adset: str, mine: bool) -> list[
     def same(x: bb.Launch) -> bool:
         return account_names.account_key(x.account) == wanted and any(ci.norm_name(s.name) == name for s in x.adsets)
 
-    data = _hub("/v1/build-history?" + urlencode([("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
-                                                 + [("from", "2024-01-01"), ("to", "2099-12-31")]), key) or {}
+    failed, data = False, {}
+    try:
+        data = _hub("/v1/build-history?" + urlencode([("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
+                                                     + [("from", "2024-01-01"), ("to", "2099-12-31")]), key)
+    except _Unread:
+        failed = True
     email = user_accounts._email_of(key)  # noqa: SLF001
     found = page._launches(data, page._own_records(email), email, code)  # noqa: SLF001
+    if mine and not any(same(x) for x in found):
+        # The person's own campaign: its id is in the saved list, so the record can be asked for by id.
+        for campaign in {str(a.get("campaign_id")) for _l, _s, a in _saved(account, adset)[2] if a.get("campaign_id")}:
+            try:
+                listed = _hub("/v1/builds?" + urlencode({"campaign_id": campaign}), key)
+                for item in (listed.get("builds") or [])[:5]:      # one per ad account that claims the campaign
+                    got = _hub("/v1/builds/" + quote(str(item.get("build_id") or ""), safe=""), key)
+                    if isinstance(got.get("build"), dict):
+                        x = page.from_record(str(got.get("person") or ""), got["build"])
+                        if x is not None:
+                            found.append(x)
+            except _Unread:
+                failed = True
+    standing = [x for x in bb.merge(found, rows) if same(x)]
+    return standing, failed and not standing
 
-    def standing() -> list[bb.Launch]:
-        return [x for x in bb.merge(found, page.rows_of(cache.loaded_statistics(), code)) if same(x)]
 
-    if not mine or any(same(x) for x in found):
-        return standing()
-    # The person's own campaign: its id is in the saved list, so the record can be asked for by id.
-    for campaign in {str(a.get("campaign_id")) for _snap, a in _saved(account, adset)[1] if a.get("campaign_id")}:
-        listed = _hub("/v1/builds?" + urlencode({"campaign_id": campaign}), key) or {}
-        for item in (listed.get("builds") or [])[:5]:      # one per ad account that claims the campaign
-            got = _hub("/v1/builds/" + quote(str(item.get("build_id") or ""), safe=""), key) or {}
-            if isinstance(got.get("build"), dict):
-                x = page.from_record(str(got.get("person") or ""), got["build"])
-                if x is not None:
-                    found.append(x)
-    return standing()
+def _the_only_campaign(x: bb.Launch, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> bool:
+    """No other campaign can be the one of this row: by its records, its statistics and the own saved list."""
+    from src.analysis_agent import account_names
+
+    name, wanted = bb.norm(adset), account_names.account_key(account)
+    ours = [r for r in rows if bb.norm(r.adset) == name and account_names.account_key(r.account) == wanted]
+    ids = {x.campaign_id, *(r.campaign_id for r in ours if r.campaign_id)}
+    if mine:
+        ids |= {str(a.get("campaign_id")) for _l, _s, a in _saved(account, adset)[2] if a.get("campaign_id")}
+    if len(ids) > 1:
+        return False
+    # Statistics without an id and older than the publication are of another campaign (the rule of Best builds).
+    related = [r for r in rows if bb.norm(r.adset) == name or r.campaign_id == x.campaign_id]
+    return bb._Matcher([x], related).rows(x) is not None  # noqa: SLF001
 
 
 def _from_name(account: str, adset: str, creative: str = "") -> bb.Launch:
@@ -277,24 +299,26 @@ def _from_name(account: str, adset: str, creative: str = "") -> bb.Launch:
 
 def _duplicate(country: str, account: str, adset: str, to: str) -> dict:
     from src.analysis_agent.bi_compare import currency_code
-    from src.web import best_builds as page
+    from src.web import best_builds as page, cache
 
     row = _row(country, account, adset)
     _require_own_account(to.strip())
     account = account.strip()
+    found, failed, several = [], False, False
     try:
-        found = _saved_launches(country.strip(), account, adset, row["mine"])
+        rows = page.rows_of(cache.loaded_statistics(), link_country_key(country.strip()))
+        found, failed = _saved_launches(country.strip(), account, adset, row["mine"], rows)
+        several = len(found) > 1 or bool(found) and not _the_only_campaign(found[0], account, adset, row["mine"], rows)
     except Exception:  # noqa: BLE001 - the card still opens from the statistics
         log.warning("Home duplicate: saved compositions were not read", exc_info=True)
-        found = []
-    several = len(found) > 1
+        found, failed = [], True
     check: list[str] = []
     if found and not several:
         x = found[0]
         source = FROM_META if x.collected else FROM_ACM
     else:
         x = _from_name(account, adset, row["creative"])
-        source = SEVERAL if several else MORE_AFTER_MINE if row["mine"] else MORE_AFTER_THEIRS
+        source = NOT_LOADED if failed else SEVERAL if several else MORE_AFTER_MINE if row["mine"] else MORE_AFTER_THEIRS
     files = page.library()
     if files is not None:
         files.left = float("inf")
@@ -315,4 +339,4 @@ def _duplicate(country: str, account: str, adset: str, to: str) -> dict:
         raw = spec.get("currency") if spec is not None else ((x.data.get("campaign") or {}).get("budget") or {}).get("currency")
         currency = currency_code(raw) or ""
     return {"form": form, "missing": list(dict.fromkeys(missing)), "check": check, "source": source,
-            "currency": currency, "names": names}
+            "currency": currency, "names": names, "failed": failed}

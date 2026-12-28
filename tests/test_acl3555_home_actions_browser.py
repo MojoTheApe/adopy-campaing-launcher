@@ -34,9 +34,10 @@ class Actions(site.Site):
     def __init__(self, html, traffic):
         super().__init__(html, traffic)
         self.target = {"ok": True, "account": "Demo_AM01", "currency": "USD",
-                       "stop": {"level": "adset", "id": "111111", "running": True},
-                       "budget": {"level": "adset", "id": "111111", "kind": "daily", "amount": 40, "shared": False}}
+                       "stop": {"level": "adset", "id": "111111", "name": "set", "running": True},
+                       "budget": {"level": "adset", "id": "111111", "name": "set", "kind": "daily", "amount": 40, "shared": False}}
         self.writes, self.asked_for = [], []
+        self.revision, self.failed, self.outcome, self.fresh, self.error = "a", False, "Succeeded", {}, ""
         self.files = [{"filename": n, "rel_path": n, "folder": "", "type": "Image", "size_bytes": 1}
                       for n in ("alpha.png", "beta.png")]
 
@@ -46,14 +47,22 @@ class Actions(site.Site):
         body = r.request.post_data_json if "campaign-commands" in url.path and r.request.method == "POST" else None
         if r.request.method == "POST":
             self.writes.append((url.path, body))
+        if url.path == "/account-refresh/state":
+            return r.fulfill(json={"ok": True, "queued": [], "rows": {}, "holds": {},
+                                   "accounts": {"Demo_AM01": {"state": "done", "revision": self.revision}}})
+        if url.path == "/campaign-commands/preview" and self.error:
+            return r.fulfill(status=409, json={"error": self.error})
+        if url.path == "/campaign-commands/op_1" and self.outcome != "Succeeded":
+            return r.fulfill(status=500, json={})
         if url.path == "/campaign-commands/availability":
             return r.fulfill(json={"available": True})
         if url.path == "/campaign-commands/preview":
             status = body["command"] == "set_status"
+            item = {"id": "111111", "level": "adset", "name": "set", "field": "status" if status else "daily_budget",
+                    "before": "ACTIVE" if status else 4000, "after": "PAUSED" if status else 5000,
+                    "before_display": "Active" if status else "$40", "after_display": "Paused" if status else "$50", **self.fresh}
             return r.fulfill(json={"op_id": "op_1", "revision_id": "rev_1", "command": body["command"], "value": body["value"],
-                                   "account": body["account"], "currency": "USD", "unit": 100, "affected": [{
-                                       "id": "111111", "level": "adset", "name": "set", "field": "status" if status else "daily_budget",
-                                       "before_display": "Active" if status else "$40", "after_display": "Paused" if status else "$50"}]})
+                                   "account": body["account"], "currency": "USD", "unit": 100, "affected": [item]})
         if url.path == "/campaign-commands/execute":
             return r.fulfill(status=202, json={"op_id": "op_1", "state": "Running"})
         if url.path == "/campaign-commands/op_1":
@@ -68,7 +77,7 @@ class Actions(site.Site):
             return r.fulfill(json=self.target)
         if url.path == "/api/company-traffic/duplicate":
             self.asked_for.append(query)
-            return r.fulfill(json=card())
+            return r.fulfill(json={**card(), "failed": self.failed})
         return super().route(r)
 
 
@@ -236,3 +245,108 @@ def test_the_creative_field_names_the_original_opens_the_whole_list_and_blocks_p
     expect(hidden).to_have_value("alpha.png")
     expect(page.locator(".cb-origin")).not_to_contain_text("creative file")
     assert not page.errors, page.errors
+
+
+# -- review of PR 2566 --------------------------------------------------------
+
+@pytest.mark.parametrize("fresh, words", [
+    ({"before": 10000, "before_display": "$100"}, "The budget is $100 now. Enter a higher amount."),
+    ({"name": "other name"}, 'now called "other name"'),
+])
+def test_what_meta_reports_at_confirmation_decides(home, fresh, words):
+    page = home()
+    page.served.fresh = fresh
+    mine(page).get_by_role("button", name="Raise budget").click()
+    page.locator("dialog[open] [data-acm=value]").fill("50")
+    page.locator("dialog[open] [data-acm=review]").click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_contain_text(words)
+    expect(dialog.locator("[data-acm=confirm]")).to_be_disabled()
+    dialog.locator("[data-acm=cancel]").click()
+    assert [p for p, _ in commands(page)] == ["/campaign-commands/preview"]
+
+
+def test_a_change_on_home_or_in_the_tree_repaints_both_parts(home):
+    page = home()
+    page.evaluate("""() => { window.__loads = 0; const f = aclAccountRefresh.load;
+        aclAccountRefresh.load = () => { window.__loads++; return f(); }; }""")
+    mine(page).get_by_role("button", name="Stop").click()
+    page.locator("dialog[open] [data-acm=confirm]").click()
+    expect(page.locator(".ha-said.ha-ok").first).to_be_visible()
+    assert page.evaluate("window.__loads") >= 1, "the campaign tree was not told"
+    page.wait_for_timeout(500)
+    asked = len(page.served.asked)
+    page.served.revision = "b"                                  # what a command in the tree or a queue answer leaves
+    page.evaluate("aclAccountRefresh.load()")
+    page.wait_for_timeout(1000)
+    assert len(page.served.asked) == asked + 1
+
+
+def test_the_whole_reason_of_a_refusal_is_on_the_page(home):
+    page = home()
+    page.served.error = ("Meta refused the change of the budget because the new amount is below the minimum "
+                         "that this ad set needs to deliver.")
+    mine(page).get_by_role("button", name="Stop").click()
+    expect(page.locator(".ha-said.ha-bad").first).to_contain_text("needs to deliver")
+
+
+def test_an_unknown_outcome_offers_the_account(home):
+    page = home()
+    page.served.outcome, page.served.target = "lost", {**page.served.target, "account": "Demo_AM07"}
+    mine(page).get_by_role("button", name="Stop").click()
+    page.locator("dialog[open] [data-acm=confirm]").click()
+    line = page.locator(".ha-said.ha-bad").first
+    expect(line).to_contain_text("not known", timeout=20000)
+    line.get_by_role("button", name="Open account").click()
+    expect(page.locator('.view-panel.active[id$="-manage"]')).to_have_count(1)
+
+
+def test_the_original_file_name_stays_with_its_ad(home):
+    page = home()
+    page.evaluate("""async () => {
+      const c = await (await fetch('/api/company-traffic/duplicate')).json(), f = c.form.fields;
+      f.ad_count = '2';
+      Object.keys(f).filter(k => k.startsWith('ad_0_')).forEach(k => f['ad_1_' + k.slice(5)] = f[k]);
+      c.form.ads = 2; c.missing.push('ad_1_creative_file');
+      c.names = {ad_0_creative_file: 'first.png', ad_1_creative_file: 'second.png'};
+      const b = [...document.querySelectorAll('.aov-block')].find(x => x.innerHTML.includes('Demo_AM07'));
+      window.__s = await aclAddBuild(b.getAttribute('data-aov-slug'), 'Demo_AM07', c);
+    }""")
+    page.evaluate("cbRemoveAd(__s.querySelector('.cb-ad-row .cb-ad-remove, .cb-ad-row [onclick*=cbRemoveAd]'))")
+    page.wait_for_timeout(500)
+    page.evaluate("() => { __s.querySelectorAll('[data-bb-gap]').forEach(n => n._bbWas = null); cbMarkRestored(__s); }")
+    assert page.evaluate("[...__s.querySelectorAll('.cb-ad-row .cb-creative-search')].map(x => x.placeholder)") == [
+        "second.png \u2014 choose a file"]
+
+
+def test_a_saved_composition_that_did_not_load_can_be_tried_again(home):
+    page = home()
+    page.served.failed = True
+    duplicate_their_mexico_launch(page).get_by_role("button", name="Open in Builder").click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_contain_text("could not be loaded")
+    expect(page.locator(".cb-origin")).to_have_count(1)
+    page.served.failed = False
+    dialog.get_by_role("button", name="Try again").click()
+    page.wait_for_timeout(1500)
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator(".cb-slot .cb-origin")).to_have_count(1)         # replaced, not added
+
+
+def test_an_unmatched_row_says_why_it_cannot_be_copied(home):
+    page = home()
+    for row in page.served.traffic["rows"]:
+        row["matched"] = False
+    page.evaluate("window.aclCompanyTraffic.reload()")
+    page.wait_for_timeout(500)
+    page.locator("#ct-body tr.ct-row .ct-actions").first.get_by_role("button", name="Duplicate").click()
+    expect(page.locator("dialog[open]")).to_contain_text("not matched to an ad set")
+
+
+def test_on_a_phone_my_campaigns_buttons_need_no_sideways_scrolling(home):
+    page = home(390)
+    page.wait_for_timeout(500)
+    got = page.evaluate("""() => [...document.querySelectorAll('#aov tr.ct-launch:not([hidden]) .ct-actions button')]
+        .filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect(); return [r.left, r.right]; })""")
+    assert len(got) == 15 and all(left >= 0 and right <= 390 for left, right in got), got
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
