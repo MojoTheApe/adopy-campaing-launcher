@@ -11,6 +11,7 @@ from contextlib import closing
 
 from fastapi.responses import JSONResponse, Response
 
+from src.analysis_agent.country_names import COUNTRY_CODES
 from src.web import goals, operational_auth, web_child
 
 
@@ -82,6 +83,12 @@ def _change(rows, body):
         raise ValueError
     result = [row for row in rows if row is not previous]
     if action == "save":
+        # ACL-3526: the page no longer shows code and market. Empty ones keep what is stored; a new country
+        # gets them from the same table as the starting goals, then from the shared country codes.
+        known = goals.COUNTRY_INFO.get(country.casefold(), (COUNTRY_CODES.get(country.casefold(), ""), "Other"))
+        for index, key in enumerate(("code", "market")):
+            if not str(raw.get(key) or "").strip():
+                item[key] = (previous or {}).get(key) or known[index]
         if previous and "assets" in previous and raw.get("assets") is None:
             item["assets"] = previous["assets"]
         result.append(item)

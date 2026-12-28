@@ -134,6 +134,12 @@ def test_the_same_account_placed_under_another_label_is_placed():
     assert out == {"shown": [], "inactive": [], "hidden": []}
 
 
+def test_accounts_that_share_only_the_first_word_are_two_accounts():
+    """ACL-3526: «KLD B88» в стране не прячет «KLD B91»."""
+    out = avail.split_available(["KLD B88 CO", "KLD B91"], connected=[], placed=["KLD B88"], activity=None, hidden=set())
+    assert [r["account"] for r in out["shown"]] == ["KLD B91"]
+
+
 def test_hidden_accounts_leave_both_lists():
     out = avail.split_available(
         ["FacebookDQ500 EC", "FacebookUL216"], connected=[], placed=[], activity=_act(),
