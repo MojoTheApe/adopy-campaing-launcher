@@ -283,6 +283,21 @@ def test_published_label_survives_reload_follows_edits_and_warns_again(ui):
     assert not any("cb-pub" in b or "sent_d" in b for b in fake.jobs), "служебные поля на сервер не едут"
 
 
+@pytest.mark.parametrize("backend, label", [("api", True), ("rpa", False)])
+def test_manual_rpa_draft_is_not_called_published(ui, backend, label):
+    """RPA answers `publishable` for a draft that nobody has published yet."""
+    p, fake = ui
+    _ready(p)
+    _job(p, fake, lambda ns: [_row(n) for n in ns])
+    _publish(p)
+    _settle(p)
+    p.evaluate("(b) => { window.ACL_FB_BACKEND = b; }", backend)
+    with p.expect_response(re.compile(r"/publish-jobs/job-[^/]+/progress")):
+        p.locator("#sfc-ok").click()
+    p.wait_for_timeout(500)
+    assert bool(p.locator(".cbd-camp-pub").text_content()) is label
+
+
 def test_published_label_carries_the_date_when_not_today(ui):
     p, fake = ui
     _ready(p)

@@ -14490,6 +14490,8 @@ window.cbBuild = (function () {
 
   /* Кампания создана: время публикации остаётся на её карточке и после того, как задание забудут. */
   function notePublished(j) {
+    /* У RPA publishable = черновик готов к проверке: в Meta ещё ничего не опубликовано. */
+    if (window.ACL_FB_BACKEND === 'rpa') return;
     if (!j.p || !window.cbKeep || !window.cbKeep.rememberPublished) return;
     (j.p.campaigns || []).forEach(function (c) {
       if (!c || !c.result || c.result.publishable !== true) return;
