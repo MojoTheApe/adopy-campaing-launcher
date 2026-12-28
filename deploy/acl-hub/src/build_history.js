@@ -117,7 +117,9 @@ export async function handleBuildHistory(request, env, url) {
   const last = wanted[wanted.length - 1];
   const records = last ? (await env.DB.prepare(
     "SELECT b.record, b.campaign_id, COALESCE(NULLIF(u.name, ''), b.user_email) AS person, "
-    + "(SELECT MIN(f.published_at) FROM build_records f WHERE f.campaign_id = b.campaign_id) AS first FROM build_records b "
+    + "(SELECT MIN(f.published_at) FROM build_records f WHERE f.campaign_id = b.campaign_id "
+    // A collected record of another ad account says nothing about when this one began (ACL-3559).
+    + `AND (NOT ${isMeta("f")} OR f.ad_account_id = b.ad_account_id)) AS first FROM build_records b `
     + "LEFT JOIN users u ON u.email = b.user_email "
     + "WHERE b.build_id IN (SELECT value FROM json_each(?)) ORDER BY b.published_at DESC, b.build_id DESC")
     .bind(JSON.stringify(wanted.map((r) => r.build_id))).all()).results : [];

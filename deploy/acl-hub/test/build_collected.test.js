@@ -120,3 +120,12 @@ test("a collected record does not hide the publish plan of a campaign ACM publis
   const [, data] = await call(env, OTHER, history);
   assert.equal(data.specs.length, 1);
 });
+
+test("the first day of a collected record is taken from its own ad account only", async () => {
+  const env = await makeEnv();
+  await call(env, OTHER, "/v1/builds", collected(3, { account_name: "UA-2", ad_account_id: "act_2", published_at: "2026-11-01T10:00:00Z" }));
+  await call(env, BUYER, "/v1/builds", collected(1, { published_at: "2026-12-05T10:00:00Z" }));
+  const [, data] = await call(env, OTHER, history);
+  const first = new Map(data.records.map((r) => [r.build.build_id, r.first_published_at]));
+  assert.equal(first.get(ID(1)), "2026-12-05T10:00:00.000Z");
+});
