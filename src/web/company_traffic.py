@@ -20,6 +20,7 @@ from config.benchmarks import get_benchmark
 from src.analysis_agent import bi_compare, metric_columns
 from src.analysis_agent.bi_stats import UNKNOWN
 from src.analysis_agent.country_names import COUNTRY_CODES, link_country_key
+from src.fb_api.form_locale import LATAM
 from src.web.goals import COUNTRY_INFO
 
 log = logging.getLogger(__name__)
@@ -36,7 +37,8 @@ BAD_PERIOD = "Check the dates."
 FAILED = "Company traffic could not be read. Try again in a minute."
 
 _ROLES = ("buyer", "team_lead", "admin")
-_MARKETS = {link_country_key(name): (name.title(), market) for name, (_code, market) in COUNTRY_INFO.items()}
+_FULL_NAMES = {link_country_key(name): name.title() for name in COUNTRY_INFO}    # as benchmarks spell them
+_GCC = frozenset(link_country_key(name) for name, (_code, market) in COUNTRY_INFO.items() if market == "GCC")
 _SUMS = {"$ Spend": "spend", "# Leads": "leads", "# FTDs": "ftds"}
 _EMPTY_TOTALS = {"spend": None, "leads": None, "ftds": None, "cpl": None, "cpa": None}
 
@@ -56,10 +58,10 @@ def advice(spend: float, ftds: int, goal: float) -> str:
 
 
 def market_of(country: str) -> tuple[str, str]:
-    """(two-letter code or "", "Latam" | "GCC" | "Other"); markets come from ``goals.COUNTRY_INFO``."""
+    """(two-letter code or "", "Latam" | "GCC" | "Other"). Latam: ``form_locale.LATAM``; GCC: ``goals.COUNTRY_INFO``."""
     key = link_country_key(country)
     code = key if key in COUNTRY_CODES.values() else ""
-    return code, _MARKETS.get(key, ("", "Other"))[1]
+    return code, "Latam" if key in LATAM else "GCC" if key in _GCC else "Other"
 
 
 def goal_for(country: str, goals: Optional[Iterable[dict]]) -> tuple[Optional[float], Optional[str]]:
@@ -70,7 +72,7 @@ def goal_for(country: str, goals: Optional[Iterable[dict]]) -> tuple[Optional[fl
     for goal in goals:
         if link_country_key(goal.get("country")) == key and (goal.get("cpa") or 0) > 0:
             return float(goal["cpa"]), "mine"
-    for name in (country, _MARKETS.get(key, ("", ""))[0]):
+    for name in (country, _FULL_NAMES.get(key, "")):
         cap = get_benchmark(name).get("max_cpa")
         if cap and float(cap) > 0:
             return float(cap), "benchmark"
