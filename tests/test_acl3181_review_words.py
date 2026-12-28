@@ -49,6 +49,13 @@ assert.deepEqual([...texts(rvDiff(digest([one]), digest([one, two])))], ['Two �
 assert.deepEqual([...texts(rvDiff(digest([one], [['tracking_link', 'a']]), digest([one], [['tracking_link', 'b']])))],
   ['All campaigns of the account — Link: a → b']);
 
+const said = (a, b) => texts(rvDiff(digest([{ ...one, tracking_link: a }]), digest([{ ...one, tracking_link: b }])))[0];
+const long = 'https://landing.example/very/long/path/that/is/the/same?campaign=';
+assert.equal(said(long + '1', long + '2'), 'One — Link: …/same?campaign=1 → …/same?campaign=2', 'the differing end is shown');
+assert.equal(said('a b', 'a\nb'), 'One — Link: a b → a⏎b', 'a line break is visible');
+assert.ok(said('a b', 'a\tb').endsWith('only spaces or line breaks changed'));
+assert.equal(said(long, ''), 'One — Link: ' + long.slice(0, 40) + '… → empty');
+
 const acl = { name: 'One', created: '2026-12-01T10:00:00+0000', status: 'PAUSED', acl: true };
 assert.ok(rvNameReason(acl).includes('(created 2026-12-01, status PAUSED)'));
 assert.ok(rvNameReason(acl).includes('earlier attempt from ACL'));

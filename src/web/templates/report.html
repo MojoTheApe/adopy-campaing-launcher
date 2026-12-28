@@ -27348,15 +27348,23 @@ function _doCbPublish(form) {
     });
     return out;
   }
-  function rvShort(v) {
-    if (v === undefined || v === '') return 'empty';
-    v = String(v).replace(/\s+/g, ' ');
-    return v.length > 40 ? v.slice(0, 40) + '…' : v;
+  /* Both values around their first difference: two long links often differ only at the end. */
+  function rvPair(a, b) {
+    function chars(v) { return Array.from(String(v === undefined ? '' : v).replace(/\r\n?|\n/g, '⏎').replace(/\s/g, ' ')); }
+    var x = chars(a), y = chars(b), at = 0;
+    if (x.join('') === y.join('')) return 'only spaces or line breaks changed';
+    while (at < x.length && x[at] === y[at]) at++;
+    var from = Math.max(x.length, y.length) > 40 && at > 25 ? at - 15 : 0;
+    function part(v) {
+      if (!v.length) return 'empty';
+      return (from ? '…' : '') + v.slice(from, from + 40).join('') + (v.length > from + 40 ? '…' : '');
+    }
+    return part(x) + ' → ' + part(y);
   }
   function rvFieldLines(before, after) {
     var a = rvValues(before), b = rvValues(after), lines = [];
     Object.keys(Object.assign({}, a, b)).forEach(function (k) {
-      if ((a[k] || '') !== (b[k] || '')) lines.push(rvLabel(k) + ': ' + rvShort(a[k]) + ' → ' + rvShort(b[k]));
+      if ((a[k] || '') !== (b[k] || '')) lines.push(rvLabel(k) + ': ' + rvPair(a[k], b[k]));
     });
     return lines;
   }
