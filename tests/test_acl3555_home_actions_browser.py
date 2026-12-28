@@ -130,6 +130,10 @@ def test_own_rows_have_three_buttons_others_only_duplicate(home):
             assert got == ["Raise budget" + ("ha-go" if advice == "raise" else ""),
                            "Stop" + ("ha-no" if advice == "stop" else ""), "Duplicate"]
     assert page.locator("#aov tr.ct-launch .ct-actions button").count() == 15
+    wrapped = page.evaluate("""() => [...document.querySelectorAll('td > .ct-actions')].filter(b => b.offsetParent &&
+        new Set([...b.querySelectorAll('button')].map(x => Math.round(x.getBoundingClientRect().top))).size > 1).map(
+        b => [b.dataset.adset, b.clientWidth, [...b.children].map(x => x.offsetWidth)])""")
+    assert wrapped == [], wrapped
     assert not page.errors, page.errors
 
 

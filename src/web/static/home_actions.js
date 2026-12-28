@@ -220,7 +220,11 @@
 
   var css = el('style');
   css.textContent =
-    '#ct-root .ha-b, #aov .ha-b { font: inherit; font-size: 13px; cursor: pointer; background: var(--adopy-surface); color: var(--adopy-text);'
+    /* Three buttons stay on the one line of their row. */
+    '#ct-root td > .ct-actions, #aov td > .ct-actions { gap: 4px; }'
+    + '#ct-root td:has(> .ct-actions), #aov td:has(> .ct-actions) { padding-left: 2px; padding-right: 6px; }'
+    + '#ct-root td .ha-b, #aov td .ha-b { padding-left: 6px; padding-right: 6px; font-size: 12.5px; white-space: nowrap; }'
+    + '#ct-root .ha-b, #aov .ha-b { font: inherit; font-size: 13px; cursor: pointer; background: var(--adopy-surface); color: var(--adopy-text);'
     + ' border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 3px 9px; min-height: 30px; }'
     + '#ct-root .ha-b.ha-go, #aov .ha-b.ha-go { background: var(--adopy-success); border-color: var(--adopy-success); color: var(--adopy-surface); }'
     + '#ct-root .ha-b.ha-no, #aov .ha-b.ha-no { background: var(--adopy-danger); border-color: var(--adopy-danger); color: var(--adopy-surface); }'
