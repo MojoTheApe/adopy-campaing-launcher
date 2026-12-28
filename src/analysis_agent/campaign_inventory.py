@@ -1092,6 +1092,7 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
     started = time.monotonic()
     notes: dict = {}
     stop = ""
+    act = ""
     try:
         with _api._session(account) as sess:  # noqa: SLF001
             from src.analysis_agent.account_refresh_machine import verify_session
@@ -1099,6 +1100,12 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
             try:
                 try:
                     read_into(snap, sess.client, sess.act, structure_only=structure_only)
+                    act = sess.act
+                    from src.web import meta_compositions
+                    if meta_compositions.wanted_by(act, snap):
+                        sess.park_tab = True        # ACL-3559: the composition read follows in the same tab
+                        if not _api._as._keep_profiles_open():  # noqa: SLF001 - else the window stays anyway
+                            sess.keep_next = True
                 finally:
                     snap.calls = int(getattr(sess.client, "calls", 0) or 0)
                 if sess.client.stopped is not None:
@@ -1125,6 +1132,13 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
         notes = {**notes, "trigger": trigger}
     _api._telemetry("campaigns", account, read_succeeded(snap), time.monotonic() - started, notes,  # noqa: SLF001
                     error=snap.error, stop=stop)
+    if act and read_succeeded(snap):
+        # ACL-3559: starts its own thread and waits for this read's profile lock; the result does not wait for it.
+        from src.web import meta_compositions
+        meta_compositions.after_refresh(account, act, snap)
+    elif act:
+        from src.web import meta_compositions
+        meta_compositions._drop_tab(account)  # noqa: SLF001
     return snap
 
 

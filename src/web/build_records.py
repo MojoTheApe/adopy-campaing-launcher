@@ -316,6 +316,19 @@ def save_published(creator: Any, draft: Any, **about: Any) -> None:
         log.warning("Build record was not saved (%s)", type(exc).__name__)
 
 
+def save_collected(record: dict) -> bool:
+    """ACL-3559: a composition read from Meta goes to the same queue; False - it was not kept."""
+    if not _enabled() or len(_bytes(record)) > MAX_BYTES:
+        return False
+    campaign = f"-meta-{record['ad_account_id']}-{record['campaign']['id']}-"
+    for old in folder().glob(f"*{campaign}*.json"):        # an older read of this campaign that still waits
+        old.unlink(missing_ok=True)
+    stamp = "".join(c for c in record["read_at"] if c.isdigit())
+    _write(folder() / f"{stamp}{campaign}{record['build_id']}.json", {**_owner(), "record": record})
+    start(new=True)
+    return True
+
+
 def _files(where: Path) -> list[Path]:
     try:
         return sorted(p for p in where.glob("*.json") if p.is_file())
@@ -370,7 +383,8 @@ def send_pending(http: Callable[..., tuple] | None = None) -> bool:
         if not email:
             return False
         done, failures = True, 0
-        for path in sorted(paths, key=lambda p: _tries.get(p.name, 0)):
+        # Publish records go first: a Hub that cannot take collected ones yet must not hold them back.
+        for path in sorted(paths, key=lambda p: ("-meta-" in p.name, _tries.get(p.name, 0))):
             envelope = _read(path)
             if envelope is None:
                 log.warning("A build record file is damaged; it is kept in %s", _REFUSED)
@@ -396,6 +410,8 @@ def send_pending(http: Callable[..., tuple] | None = None) -> bool:
                 failures = 0
             elif status in _FINAL_STATUSES:
                 _set_aside(path, envelope, status, answer)
+            elif status == 422 and "-meta-" in path.name:
+                return False                      # an older Hub does not know these fields yet: all of them wait
             elif status in _STOP_STATUSES:
                 return False                      # старый хаб (404) или ключ (401): тихо и позже
             else:                                 # 5xx, 403, хаб старше записи (422): эта подождёт, остальные идут
