@@ -45,8 +45,8 @@ _SCHEDULE = [{"days": ["text"], "start_minute": "text", "end_minute": "text", "t
 #: "text" - любое простое значение, "file" - имя файла или место в библиотеке, "domain" - только сайт.
 FIELDS: dict[str, Any] = {
     **dict.fromkeys(("schema_version", "build_id", "published_at", "acm_version", "app", "account_name", "ad_account_id",
-                     "country", "asset", "partial"), "text"),
-    "altered_fields": ["text"], "omitted_fields": ["text"],
+                     "country", "asset", "partial", "source", "read_at"), "text"),
+    "altered_fields": ["text"], "omitted_fields": ["text"], "missing_fields": ["text"],
     "planned": {"ad_sets": "text", "ads": "text"},
     "campaign": {
         **dict.fromkeys(("id", "name", "base_name", "builder_name", "objective", "bid_strategy", "target_cpa"), "text"),
@@ -61,6 +61,7 @@ FIELDS: dict[str, Any] = {
         **dict.fromkeys(("id", "index", "name", "destination", "page_id", "pixel_id", "age_min", "age_max", "gender", "os",
                          "os_min", "device", "language", "start_time", "end_time", "time_zone"), "text"),
         "languages": ["text"], "interest_groups": [["text"]], "schedule": _SCHEDULE,
+        "budget": {"type": "text", "amount": "text"},
         "placements": {"mode": "text", "facebook_positions": ["text"], "instagram_positions": ["text"]},
         "targeting": {
             "geo_locations": {"countries": ["text"], "location_types": ["text"]},
