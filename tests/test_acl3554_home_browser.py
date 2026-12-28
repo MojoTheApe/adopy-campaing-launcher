@@ -358,3 +358,34 @@ def test_launches_stay_when_the_account_map_is_redrawn_in_place(home):
     assert page.evaluate("window.aclRefreshHomeMap()")
     expect(page.locator("#aov[data-old]")).to_have_count(0)
     assert page.evaluate(state) == before
+
+
+BOXES = """() => [...document.querySelectorAll('#ct-root :is(.ct-tile, .ct-filters, [data-ct-pop], .ct-adv button, th)')].map(e => {
+  const r = e.getBoundingClientRect(); return [r.left, r.width, r.height].map(Math.round); })"""
+
+
+@pytest.mark.parametrize("width", [1200, 1600, 1920])
+def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width):
+    page = home(width=width)
+    closed = page.evaluate(BOXES)
+    assert len(closed) > 10
+    page.evaluate("cbDrawer.toggle()")
+    expect(page.locator("body.cbd-open")).to_have_count(1)
+    seen = set()
+    for _ in range(12):                                     # the handle, 40 px a step, up to its limit
+        assert page.evaluate(BOXES) == closed
+        seen.add(page.evaluate("getComputedStyle(document.body).getPropertyValue('--cbd-w')"))
+        page.locator("#cbd-handle").press("ArrowLeft")
+    assert len(seen) > 1 or width == 1200
+    page.locator("#cbd-preset-wide").click()
+    assert page.evaluate(BOXES) == closed
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page must not scroll sideways"
+    assert not page.errors, page.errors
+
+
+def test_a_campaign_without_spend_shows_zero_not_minus_zero(home):
+    traffic = site.answer()
+    for row in traffic["rows"]:
+        row["spend"] = 0
+    page = home(traffic=traffic)
+    assert "-0" not in page.locator("#ct-body").inner_text()

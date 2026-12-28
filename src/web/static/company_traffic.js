@@ -31,7 +31,7 @@
 
   function money(n, cur) {
     if (n == null || !isFinite(n)) return '—';
-    var s = Math.ceil(n - 1e-6).toLocaleString('en-US');
+    var s = (Math.ceil(n - 1e-6) || 0).toLocaleString('en-US');   // || 0: never "-0"
     return !cur || cur === 'USD' ? '$' + s : esc(cur) + ' ' + s;
   }
   /* Money of different currencies is never added up: spend null. */
