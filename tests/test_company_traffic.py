@@ -114,6 +114,15 @@ def test_bad_date_is_refused(env):
     assert read("yesterday", "")[0] == 400
 
 
+@pytest.mark.parametrize("country,market", [
+    ("Bolivia", "Latam"), ("Paraguay", "Latam"), ("Uruguay", "Latam"), ("Honduras", "Latam"),
+    ("Dominican Republic", "Latam"), ("United Arab Emirates", "GCC"), ("UAE", "GCC"), ("Saudi Arabia", "GCC"),
+    ("Kuwait", "GCC"), ("Qatar", "GCC"), ("Bahrain", "GCC"), ("Oman", "GCC"), ("France", "Other"),
+])
+def test_market_covers_all_latin_america_and_the_gulf(country, market):
+    assert ct.market_of(country)[1] == market
+
+
 # -- access -------------------------------------------------------------------
 
 @pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
