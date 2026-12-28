@@ -59,7 +59,7 @@ from src.fb_api import name_receipt as _nr
 from src.fb_api import operation_journal as _oj
 from src.fb_api import pages as _pg
 from src.fb_api.telemetry import mask_id as _mask_id, scrub
-from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, RuploadLost, WritesBlocked, WriteUnknown, graph_signal, is_auth_required, normalize_act
+from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, PAGE_RESTRICTED_SUBCODE, RuploadLost, WritesBlocked, WriteUnknown, graph_signal, is_auth_required, normalize_act
 from src.fb_api.graph import REJECTION_SUBCODES as _REJECTION_SUBCODES
 from src.fb_api.graph import FILE_REFUSAL_SUBCODES as _FILE_REFUSAL_SUBCODES
 
@@ -1479,6 +1479,8 @@ class AccountFacts:
     #: ACL-3043: предупреждение о состоянии кабинета (ограничен / на проверке / статус неизвестен);
     #: пусто - кабинет активен. Строка `account_active` Check plan и `warnings` публикации.
     status_note: str = ""
+    #: ACL-3135: Pages Meta refused as restricted from advertising in this job; "Automatic" skips them.
+    restricted_pages: set[str] = field(default_factory=set)
 
     def ensure_profile(self) -> None:
         """Дочитать Страницы профиля один раз (только чтение). Без загрузчика - ничего."""
@@ -1626,7 +1628,8 @@ def resolve_page(plan: CampaignPlan, facts: AccountFacts) -> list[str]:
                             f"this ad account can advertise from ({len(facts.pages)} found). "
                             "This account cannot advertise using that Page. Refresh pages and choose again.", key="page_unavailable")
     elif facts.pages:
-        plan.page_id = facts.pages[0]
+        # ACL-3135: skip a Page refused earlier in this job; with none left, Meta answers for the first one.
+        plan.page_id = next((p for p in facts.pages if p not in facts.restricted_pages), facts.pages[0])
         plan.page_source = "account default"
         notes.append("Automatic Facebook Page: the first available page of this ad account is used"
                      if facts.page_source_of(plan.page_id) == _pg.SOURCE_ACCOUNT else
@@ -5570,9 +5573,12 @@ class CampaignCreator:
             out.failure = self._failure(plan, out, exc, kind=exc.kind)
         except GraphError as exc:
             self._reset_stale_facts(exc)
+            self._note_restricted_page(plan, exc)
             out.error, out.stop_kind = f"Meta refused: {_catalog.problem_line(exc)}{_lookup_note(exc)}", "graph_error"
             out.problems = [graph_problem(exc)]
             out.failure = self._failure(plan, out, exc, kind="graph_error")
+            if exc.subcode == PAGE_RESTRICTED_SUBCODE:
+                out.error = f"Meta refused: {out.failure.line()}"
         except WriteUnknown as exc:
             out.error, out.stop_kind = f"Write result unknown: {exc}", "unknown"
             out.failure = self._failure(plan, out, exc, kind="unknown")
@@ -5587,6 +5593,14 @@ class CampaignCreator:
         self._snapshot_operation(out)
         return out
 
+    def _note_restricted_page(self, plan: CampaignPlan, exc: GraphError) -> None:
+        """ACL-3135: remember the refused Page for the job and name it in the stop."""
+        if exc.subcode != PAGE_RESTRICTED_SUBCODE or not plan.page_id:
+            return
+        self.facts.restricted_pages.add(plan.page_id)
+        name = str(self.facts.page_names.get(plan.page_id) or "")
+        exc.page_label = f"\"{name}\" ({plan.page_id})" if name else f"({plan.page_id})"
+
     def _check_reviewed_ids(self, plan: CampaignPlan) -> None:
         """ACL-2353: Page и пиксель, выбранные сейчас («Automatic», «account default»), совпадают с показанными
         в ревью. Иначе стоп ДО первой записи: человек одобрял другое."""
@@ -5595,7 +5609,8 @@ class CampaignCreator:
         from src.web import publish_review
 
         problem = publish_review.ids_mismatch(self.reviewed, plan.name, page_id=plan.page_id,
-                                              pixel_id=plan.pixel_id)
+                                              pixel_id=plan.pixel_id,
+                                              restricted=self.facts.restricted_pages)
         if problem:
             raise CreationStopped(problem, kind="review_stale")
 
