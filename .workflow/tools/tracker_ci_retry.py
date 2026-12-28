@@ -140,8 +140,10 @@ def identity(value):
     return value
 
 
-def validate(section):
+def validate(section, accepted=None):
     """Validate the portable ledger, without consulting API, clock or engine.
+
+    ``accepted``: stored names an episode may carry besides the section anchor.
 
     Recorded observations, dispatches and diagnoses are separate concepts. In
     particular, an interval in an accounting report is never a budget unit.
@@ -157,6 +159,7 @@ def validate(section):
     governance_anchor(section)
     if any(not isinstance(section.get(key), dict) for key in ('episodes', 'diagnoses', 'causes')):
         raise ValueError('Invalid CI retry ledger collections')
+    names = tuple(dict.fromkeys((section['repository'],) + tuple(accepted or ())))
     for key, row in section['episodes'].items():
         if (not _id(key) or not isinstance(row, dict) or set(row)!={'schema_version','id','lineage','inputs','identity','specification','previous','observations','intents','history'} or row.get('id') != key
                 or row.get('schema_version') != 1 or type(row.get('schema_version')) is not int
@@ -168,7 +171,7 @@ def validate(section):
             raise ValueError('Invalid CI retry episode')
         identity(row['identity'])
         specification(row.get('specification'))
-        if (row['identity']['repository']!=section['repository'] or row['identity']['environment']!=row['specification']['environment']
+        if (row['identity']['repository'] not in names or row['identity']['environment']!=row['specification']['environment']
                 or set(row['identity']['inputs'])!=set(row['specification']['input_paths'])
                 or set(row['identity']['closure'])!=set(row['specification']['closure_paths'])
                 or row['inputs']!=digest({'inputs':row['identity']['inputs'],'environment':row['identity']['environment']})
@@ -254,6 +257,19 @@ def validate(section):
     return section
 
 
+def identity_module():
+    try:
+        from . import repository_identity
+    except ImportError:
+        try:
+            import tracker_repository_identity as repository_identity
+        except ImportError:
+            # Engine sources run as plain scripts (the tracker-link workflow runs
+            # tracker/pr_checks.py) import their sibling module by file name.
+            import repository_identity
+    return repository_identity
+
+
 def state(shared, config, *, projected=False):
     """Selection is separate from activation; all configured readers are fenced."""
     if shared.get('schema_version') == 8:
@@ -278,9 +294,10 @@ def state(shared, config, *, projected=False):
     if not summary and ('ci_retry' in shared or fenced):
         if not fenced:
             raise ValueError('CI retry requires the fenced shared state protocol')
-        validate(section)
+        validate(section, identity_module().state_names(shared, section['repository'],
+                                                       identity_module().accepted_names(config)))
     if (selected != (section or {}).get('policy')
-            or section is not None and section['repository'] != config['project']['repository']):
+            or section is not None and not identity_module().is_stored(config, section['repository'])):
         raise ValueError('CI retry policy changed or is not activated; use owned idle ci-retry adopt after compatible publication')
     return section
 

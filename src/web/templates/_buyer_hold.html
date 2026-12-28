@@ -83,7 +83,13 @@
     var account = el.getAttribute('data-bh-account');
     el.setAttribute('data-bh-state', st && st.known ? (st.held ? 'held' : 'server') : 'unknown');
     if (st && st.coordinated) {
-      el.textContent = 'Check the Account Feed for device status and verified return.';
+      el.setAttribute('data-bh-state', st.handoff || 'unknown');
+      el.innerHTML = '<span class="acl-bh-chip">' + esc(st.handoff ? st.note
+          : 'The server coordinates this profile. Its status is not confirmed yet. Do not open it on your PC.') + '</span> '
+        + (st.buttons || []).map(function (b) {
+          return '<button type="button" class="acl-bh-btn" data-bh-move="' + esc(b.action) + '"'
+            + (moving[account] ? ' disabled' : '') + '>' + esc(b.label) + '</button>';
+        }).join(' ') + '<small class="acl-bh-msg" role="status" aria-live="polite"></small>';
       return;
     }
     if (!st || !st.known) { el.innerHTML = ''; return; }
@@ -122,16 +128,7 @@
     });
   }
 
-  var feedRender = null;
-  function useFeed(renderSlots) {
-    feedRender = renderSlots;
-    feedRender();
-  }
   function refresh() {
-    if (feedRender) {
-      feedRender();
-      return Promise.resolve(states);
-    }
     var names = {};
     slots().forEach(function (el) { var a = el.getAttribute('data-bh-account'); if (a) names[a] = true; });
     var list = Object.keys(names);
@@ -139,14 +136,12 @@
     return fetch(URL + '?accounts=' + encodeURIComponent(list.join(',')), { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : { accounts: {} }; })
       .then(function (data) {
-        if (feedRender) return states;
         var got = (data && data.accounts) || {};
         list.forEach(function (a) { states[a] = got[a] || {known:false}; });
         paint();
         return states;
       })
       .catch(function () {
-        if (feedRender) return states;
         list.forEach(function (a) { states[a] = {known:false}; });
         paint();
         return states;
@@ -171,6 +166,29 @@
       .then(function (r) {
         return r.json().catch(function () { return { ok: false, error: 'The server did not answer (HTTP ' + r.status + ').' }; });
       });
+  }
+
+  // Central coordination: the server checks the owner, the assignment and the epoch of every step again.
+  var moving = {};
+  function move(el, kind) {
+    var account = el.getAttribute('data-bh-account'), st = states[account] || {};
+    var button = (st.buttons || []).filter(function (b) { return b.action === kind; })[0];
+    if (!button || moving[account]) return Promise.resolve(null);
+    var body = { account: account, assignment_ref: st.assignment_ref, action: kind, epoch: st.epoch };
+    if (button.managed) body.managed = true;
+    moving[account] = true;
+    paint();
+    say(el, kind === 'take' ? 'Requesting server stop…' : 'Checking transfer…');
+    var text = 'Transfer unconfirmed. Check ownership before opening or returning the profile.', bad = true;
+    return fetch('/api/operational-handoff', { method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (data) {
+        bad = !(r.ok && data.ok);
+        text = bad ? data.error || text : data.message || '';
+      }); })
+      .catch(function () {})
+      .then(function () { delete moving[account]; return refresh(); })
+      .then(function () { say(el, text, bad); });
   }
 
   function act(el, kind) {
@@ -216,6 +234,11 @@
       if (navigator.clipboard) navigator.clipboard.writeText(value).then(function () { copy.textContent = 'Copied'; });
       return;
     }
+    var step = t.closest('[data-bh-move]');
+    if (step) {
+      if (!step.disabled && step.closest('.acl-bh-slot')) move(step.closest('.acl-bh-slot'), step.getAttribute('data-bh-move'));
+      return;
+    }
     var b = t.closest('[data-bh-act]');
     var el = b && b.closest('.acl-bh-slot');
     if (!el || b.disabled) return;
@@ -246,7 +269,7 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch);
   else watch();
 
-  root.aclBuyerHold = { useFeed: useFeed, slot: slot, slotHtml: slotHtml, chipText: chipText, panelHtml: panelHtml, render: render,
+  root.aclBuyerHold = { slot: slot, slotHtml: slotHtml, chipText: chipText, panelHtml: panelHtml, render: render,
                         refresh: refresh, act: act, states: states, campaignProgressHtml: campaignProgressHtml };
 })(window);
 </script>
