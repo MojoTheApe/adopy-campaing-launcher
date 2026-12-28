@@ -307,3 +307,63 @@ def test_route_failure_is_a_short_message(env, monkeypatch):
     response = TestClient(app, base_url="http://127.0.0.1").get("/api/company-traffic")
     assert response.status_code == 500
     assert "secret" not in response.text
+
+
+# -- ACL-3554: teams and the viewer's own budgets ------------------------------
+
+def test_teams_are_joined_by_buyer_and_a_member_without_statistics_still_appears():
+    answer = ct.build(_stats(ROWS), [], CODES.values(), "Ann")
+    ct.join_teams(answer, {"available": True, "teams": [{"id": "t1", "name": "North"}],
+                           "buyers": [{"name": "Ann", "team_ids": ["t1"]}, {"name": "Dee", "team_ids": ["t1"]},
+                                      {"name": "Bob", "team_ids": []}]})
+    assert answer["teams"] == {"available": True, "items": [{"id": "t1", "name": "North"}],
+                               "members": {"ann": ["t1"], "dee": ["t1"], "bob": []}}
+    dee = buyer(answer, "Dee")
+    assert (dee["spend"], dee["ftds"], dee["me"]) == (0, 0, False)
+
+
+def test_unavailable_teams_add_nobody():
+    answer = ct.build(None, [], CODES.values(), "Ann")
+    ct.join_teams(answer, {"available": False, "teams": [], "buyers": []})
+    assert answer["teams"] == {"available": False, "items": [], "members": {}} and len(answer["buyers"]) == 3
+
+
+def test_the_request_carries_teams_without_an_address_or_hash(env, monkeypatch):
+    from src.web import company_teams
+    monkeypatch.setattr(company_teams, "read", lambda: {
+        "available": True, "teams": [{"id": "t1", "name": "North", "match": "secret@example.test"}],
+        "buyers": [{"name": "Ann", "team_ids": ["t1"], "match": "a" * 64}]})
+    status, data = read()
+    assert status == 200 and data["teams"]["members"] == {"ann": ["t1"]}
+    text = json.dumps(data)
+    assert "@" not in text and "a" * 64 not in text
+
+
+def test_own_budget_comes_only_from_the_saved_campaign_list(env, monkeypatch):
+    from src.analysis_agent import campaign_inventory as ci
+
+    def adset(name, status="ACTIVE", daily=None):
+        return {"name": name, "status": status, "effective_status": status, "daily_budget": daily,
+                "lifetime_budget": None}
+
+    snap = ci.Snapshot(account="AccA", currency="USD", adsets=[
+        adset("set-1", daily=2500), adset("set-1", daily=1500), adset("set-1", "PAUSED", 9900),
+        adset("Unknown", daily=100)])
+    monkeypatch.setattr(ci, "saved_accounts", lambda: ["AccA"])
+    monkeypatch.setattr(ci, "get_snapshot", lambda account: snap if account == "AccA" else None)
+    data = read()[1]
+    assert row(data, "set-1")["budget_day"] == 40.0          # the running ones, in money
+    assert row(data, "Unknown")["budget_day"] is None        # not matched to an ad set
+    assert "budget_day" not in row(data, "set-2")            # another buyer's budget is not looked up
+    snap.adsets.append(adset("set-1"))                       # one of them lives on a campaign budget
+    assert row(read()[1], "set-1")["budget_day"] is None
+    snap.adsets.pop()
+    snap.currency = "KWD"
+    assert row(read()[1], "set-1")["budget_day"] is None
+
+
+def test_the_page_matches_accounts_by_the_key_the_statistics_use(env):
+    from src.web.app import templates
+
+    data = read()[1]
+    assert row(data, "set-1")["account_key"] == templates.env.filters["account_key"]("AccA")

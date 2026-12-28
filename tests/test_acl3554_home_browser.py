@@ -1,0 +1,322 @@
+"""ACL-3554: Home — Company traffic on top, My campaigns below, one screen for every role. Offline, invented data."""
+from __future__ import annotations
+
+import pytest
+from playwright.sync_api import expect
+
+from tests import _acl3554_home_site as site
+from tests.test_builder_duplicate_buttons import browser  # noqa: F401
+from tests.test_web_home import EMAIL
+
+
+@pytest.fixture
+def home(browser, monkeypatch, tmp_path):
+    contexts = []
+
+    def make(role="", width=1440, traffic=None, accounts=site.MY_ACCOUNTS, status=200):
+        view = site.amap(monkeypatch, tmp_path, accounts)
+        served = site.Site(site.render(monkeypatch, tmp_path, view, role, EMAIL),
+                           site.answer() if traffic is None else traffic)
+        served.status = status
+        context = browser.new_context(viewport={"width": width, "height": 900})
+        contexts.append(context)
+        page = context.new_page()
+        page.errors, page.served = [], served
+        page.on("pageerror", lambda error: page.errors.append(str(error)))
+        page.route("**/*", served.route)
+        page.goto("https://acl.test/")
+        expect(page.locator("#ct-body .ct-tiles, #ct-body .ct-bad")).to_have_count(1)
+        return page
+    yield make
+    for context in contexts:
+        context.close()
+
+
+def market(page, name):
+    page.locator(f'[data-ct-market="{name}"]').click()
+
+
+def choose(page, kind, values):
+    """Set the checkbox list `kind` ("t" teams, "b" buyers) to exactly `values`."""
+    page.locator(f'[data-ct-pop="{kind}"]').click()
+    page.locator(f'[data-ct-ck="{kind}"][value=""]').click()
+    for value in values:
+        page.locator(f'[data-ct-ck="{kind}"][value="{value}"]').click()
+    page.keyboard.press("Escape")
+
+
+TILES = """() => [...document.querySelectorAll('#ct-body .ct-tile')].map(b => ({who: b.dataset.ctWho,
+  ftds: b.querySelector('b').textContent, tone: b.dataset.tone, text: b.textContent, on: b.getAttribute('aria-pressed')}))"""
+
+
+def total_row(page):
+    return page.locator("#ct-body tr.ct-total td").all_inner_texts()
+
+
+def expected(mk, team_set, picked):
+    """What the filters must show, worked out here from the invented launches."""
+    team = {name.lower(): t for name, t in site.BUYERS}
+    gcc = {"Saudi Arabia", "United Arab Emirates", "Kuwait"}
+    names = [n.lower() for n, t in site.BUYERS if not team_set or t in team_set]
+    scope = [x for x in site.LAUNCHES
+             if (mk == "All" or (x[1] in gcc) == (mk == "GCC")) and (not team_set or team[site.BUYERS[x[0]][0].lower()] in team_set)]
+    rows = [x for x in scope if not picked or site.BUYERS[x[0]][0].lower() in picked]
+    sums = {n: [sum(x[i] for x in scope if site.BUYERS[x[0]][0].lower() == n) for i in (4, 6)] for n in names}
+    order = sorted(names, key=lambda n: (n != "alex moor", -sums[n][1], -sums[n][0], n))
+    return order, sums, rows
+
+
+def test_every_market_team_and_buyer_choice_gives_the_right_tiles_totals_and_rows(home):
+    page = home()
+    for mk in ("All", "Latam", "GCC"):
+        market(page, mk)
+        for team_set in ([], ["A"], ["B", "C"]):
+            choose(page, "t", team_set)
+            for picked in ([], ["ben ortega"], ["ben ortega", "nora vale"], ["zoe marsh"]):
+                allowed = [n for n in picked if not team_set or dict((a.lower(), b) for a, b in site.BUYERS)[n] in team_set]
+                choose(page, "b", allowed)
+                order, sums, rows = expected(mk, team_set, allowed)
+                tiles = page.evaluate(TILES)
+                where = (mk, team_set, picked)
+                assert [t["who"] for t in tiles] == [""] + order, where
+                for tile in tiles[1:]:
+                    spend, ftds = sums[tile["who"]]
+                    assert tile["ftds"] == f"{ftds} FTDs", (where, tile)
+                    if not spend:                                    # nobody drops out: no spend is grey
+                        assert tile["tone"] == "n" and "No spend" in tile["text"], (where, tile)
+                    else:
+                        assert tile["tone"] != "n", (where, tile)
+                    assert tile["on"] == ("true" if tile["who"] in allowed else "false")
+                assert tiles[0]["ftds"] == f"{sum(v[1] for v in sums.values())} FTDs", where
+                if rows:
+                    cells = total_row(page)
+                    assert cells[1] == f"{len(rows)} campaign{'' if len(rows) == 1 else 's'}", where
+                    assert cells[2] == f"${sum(x[4] for x in rows):,}" and cells[3] == str(sum(x[6] for x in rows)), where
+                else:
+                    expect(page.locator("#ct-body .ct-none")).to_have_text("No campaigns for this choice.")
+    assert not page.errors, page.errors
+
+
+def test_tiles_select_several_buyers_and_the_buyer_list_follows_the_teams(home):
+    page = home()
+    page.locator('.ct-tile[data-ct-who="ben ortega"]').click()
+    page.locator('.ct-tile[data-ct-who="ivy lund"]').click()
+    assert total_row(page)[1] == "6 campaigns"
+    expect(page.locator('[data-ct-pop="b"]')).to_have_text("Ben Ortega, Ivy Lund")
+    choose(page, "t", ["A"])                                        # both are in team B: the choice is dropped
+    expect(page.locator('[data-ct-pop="b"]')).to_have_text("All buyers")
+    page.locator('[data-ct-pop="b"]').click()
+    expect(page.locator('[data-ct-ck="b"]')).to_have_count(1 + 5)
+    choose_all = page.locator('[data-ct-ck="b"][value=""]')
+    expect(choose_all).to_be_checked()
+    page.keyboard.press("Escape")
+    page.locator('.ct-tile[data-ct-who=""]').click()
+    expect(page.locator('.ct-tile[data-ct-who=""]')).to_have_attribute("aria-pressed", "true")
+
+
+def test_colours_results_budgets_and_advice_buttons(home):
+    page = home()
+    rows = page.locator("#ct-body tr.ct-row")
+    expect(rows).to_have_count(sum(x[1] == "Peru" for x in site.LAUNCHES))       # only the biggest country is open
+    expect(rows.first).to_have_class("ct-row ct-mine")
+    am01 = rows.filter(has_text="Demo_AM01").first
+    assert am01.locator("td").all_inner_texts()[:8] == ["PE_Demo_Offer_1Demo_AM01", "Me", "$410", "7", "$8", "$59",
+                                                         "35% below goal", "$40"]
+    expect(am01.locator(".ct-res")).to_have_attribute("data-tone", "g")
+    expect(rows.filter(has_text="Demo_NV21").locator(".ct-res")).to_have_text("No FTDs")
+    expect(rows.filter(has_text="Demo_NV21").locator(".ct-res")).to_have_attribute("data-tone", "r")
+    assert rows.filter(has_text="Demo_MS11").locator("td").nth(7).inner_text() == "", "another buyer's budget is unknown"
+    expect(rows.filter(has_text="Demo_AM01").nth(1).locator(".ct-res")).to_have_attribute("data-tone", "y")  # 17% above
+    for advice in ("raise", "keep", "stop", "too_early"):
+        page.locator(f'[data-ct-advice="{advice}"]').click()
+        shown = page.locator("#ct-body tr.ct-row .ct-actions")
+        want = [r for r in page.served.traffic["rows"] if r["advice"] == advice]
+        expect(shown).to_have_count(len(want))                       # all countries, opened
+        assert set(shown.evaluate_all("els => els.map(e => e.dataset.advice)")) <= {advice}
+    page.locator('[data-ct-advice=""]').click()
+    expect(rows).to_have_count(sum(x[1] == "Peru" for x in site.LAUNCHES))
+
+
+def test_closed_countries_are_drawn_only_when_opened(home):
+    page = home()
+    expect(page.locator('#ct-body tr.ct-row:has-text("Demo_TM31")')).to_have_count(0)
+    button = page.locator('[data-ct-country="Colombia"]')
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(button).to_be_focused()                                   # focus survives the redraw
+    expect(page.locator('#ct-body tr.ct-row:has-text("Demo_TM31")')).to_have_count(2)
+
+
+def test_board_has_my_raise_and_stop_and_others_to_duplicate(home):
+    page = home()
+    page.locator('[data-ct-view="board"]').click()
+    columns = page.locator("#ct-body .ct-col")
+    expect(columns.locator("h3")).to_have_count(3)
+    assert [t.rsplit(" ", 1)[0] for t in columns.locator("h3").all_text_contents()] == [
+        "Raise my budget", "Stop", "Duplicate from others"]
+    seen = page.evaluate("""() => [...document.querySelectorAll('#ct-body .ct-col')].map(c =>
+      [...c.querySelectorAll('.ct-actions')].map(a => [a.dataset.mine, a.dataset.advice]))""")
+    assert [set(map(tuple, column)) for column in seen] == [{("1", "raise")}, {("1", "stop")}, {("0", "raise")}]
+    rows = page.served.traffic["rows"]
+    assert len(seen[2]) == sum(r["advice"] == "raise" and not r["mine"] for r in rows)
+
+
+def test_my_campaigns_never_changes_with_the_top_of_the_page(home):
+    page = home()
+    expect(page.locator("#aov tr.ct-launch")).to_have_count(5)
+    page.wait_for_timeout(500)                                       # the campaign tree has mounted
+    before = page.locator("#amap-slot").inner_html()
+    actions = [lambda: market(page, "GCC"), lambda: market(page, "Latam"), lambda: choose(page, "t", ["B"]),
+               lambda: choose(page, "b", ["ivy lund"]), lambda: page.locator('.ct-tile[data-ct-who=""]').click(),
+               lambda: page.locator('.ct-tile[data-ct-who="finn cole"]').click(),
+               lambda: page.locator('[data-ct-advice="stop"]').click(),
+               lambda: page.locator('[data-ct-view="board"]').click(), lambda: page.locator('[data-ct-view="list"]').click(),
+               lambda: market(page, "All"), lambda: choose(page, "t", [])]
+    for number, act in enumerate(actions):
+        act()
+        assert page.locator("#amap-slot").inner_html() == before, number
+    assert not page.errors, page.errors
+
+
+def test_my_campaigns_has_own_launches_under_each_account_and_lines_up_with_the_top(home):
+    page = home()
+    row = page.locator('#aov tr.aov-row[data-search^="demo_am01"]')
+    expect(row.locator(".ct-result")).to_have_text("1 raise")
+    expect(row.locator(".ct-budget")).to_have_text("$70")
+    launches = page.locator("#aov tr.ct-launch")
+    expect(launches.filter(has_text="PE_Demo_Offer_")).to_have_count(2)
+    expect(page.locator('#aov tr.aov-row[data-search^="demo_am05"] .ct-result')).to_have_text("No campaigns yet")
+    expect(page.locator('#aov tr.aov-row[data-search^="demo_am03"] .ct-budget')).to_have_text("")
+    toggle = row.locator(".ct-toggle")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    toggle.focus()
+    page.keyboard.press("Enter")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(toggle).to_be_focused()
+    expect(launches.filter(has_text="PE_Demo_Offer_").first).to_be_hidden()
+    expect(page.locator("#aov .ct-goal").first).to_contain_text("CPA goal $")
+    expect(row.locator("button.amap-caret")).to_be_visible()          # the saved campaigns list stays
+    expect(row.locator("[data-note-kind='account']")).to_be_visible()
+    expect(row.locator("[data-aov-takeout]")).to_be_visible()
+    expect(page.locator("#amap-new-country")).to_be_visible()
+    expect(page.locator("#aov-expanded .aov-rm").first).to_be_visible()
+    top = page.evaluate("[...document.querySelectorAll('.ct-table thead th')].map(e => Math.round(e.getBoundingClientRect().width))")
+    own = page.evaluate("[...document.querySelectorAll('.aov-colhead th')].map(e => Math.round(e.getBoundingClientRect().width))")
+    assert all(abs(a - b) <= 2 for a, b in zip(top[:8], own[:8])), (top, own)
+    assert abs(top[8] - own[8] - own[9]) <= 3, (top, own)
+
+
+@pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
+def test_every_role_gets_the_same_screen(home, role):
+    page = home(role)
+    for gone in ("#home-kpis", "#bg-own", "#bg-quiet"):
+        expect(page.locator(gone)).to_have_count(0)
+    expect(page.locator("#view-home")).not_to_contain_text("You vs Others")
+    expect(page.locator("#ct-body .ct-tile")).to_have_count(1 + len(site.BUYERS))
+    expect(page.locator("#aov tr.ct-launch")).to_have_count(5)
+    expect(page.locator("#shared-goals")).to_be_hidden()
+    page.get_by_role("button", name="Edit goals").click()
+    expect(page.locator("#shared-goals .sg-pill").first).to_be_visible()
+    assert not page.errors, page.errors
+
+
+def test_desktop_edit_goals_opens_the_goal_chips(home):
+    page = home()
+    button = page.get_by_role("button", name="Edit goals")
+    expect(page.locator(".gstrip")).to_be_hidden()
+    button.click()
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(page.locator(".gstrip .gchip-add")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [1366, 390])
+def test_the_page_never_scrolls_sideways_and_the_tables_do(home, width):
+    page = home(width=width)
+    for view in ("board", "list"):
+        page.locator(f'[data-ct-view="{view}"]').click()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (width, view)
+    for name in ("b", "t"):
+        page.locator(f'[data-ct-pop="{name}"]').click()
+        box = page.locator(".ct-pop").bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, (name, box)
+        page.keyboard.press("Escape")
+        expect(page.locator(f'[data-ct-pop="{name}"]')).to_be_focused()
+    assert page.locator("#aov .aov-sheet").evaluate("e => e.scrollWidth >= 1040")
+
+
+def test_names_are_text_and_never_markup(home):
+    df = site.frame()
+    df.loc[df.index[0], "Adset Name"] = site.EVIL
+    df.loc[df.index[5], "Account Alias"] = site.EVIL
+    people = site.teams()
+    people["teams"][0]["name"] = site.EVIL
+    page = home(traffic=site.answer(df, team_list=people))
+    page.locator('[data-ct-pop="t"]').click()
+    expect(page.locator(".ct-pop")).to_contain_text("<img")
+    page.keyboard.press("Escape")
+    expect(page.locator("#ct-body")).to_contain_text("<img")
+    assert page.evaluate("window.__pwned") is None and page.locator("#ct-root img[onerror]").count() == 0
+
+
+def test_missing_statistics_are_explained_and_come_with_the_next_report(home):
+    page = home(traffic=site.answer(stats=False))
+    expect(page.locator("#ct-body")).to_contain_text("Statistics are not loaded yet")
+    expect(page.locator("#ct-body .ct-tile")).to_have_count(1 + len(site.BUYERS))
+    expect(page.locator('#ct-body .ct-tile:not([data-tone="n"])')).to_have_count(0)
+    assert "$0" not in page.locator("#ct-body").inner_text()
+    expect(page.locator("#aov tr.aov-row")).to_have_count(len(site.MY_ACCOUNTS))
+    asked = len(page.served.asked)
+    page.wait_for_timeout(600)
+    assert len(page.served.asked) == asked, "no polling"
+    page.served.traffic = site.answer()
+    page.evaluate("document.dispatchEvent(new CustomEvent('acl:report-refreshed'))")
+    expect(page.locator("#aov tr.ct-launch")).to_have_count(5)
+    expect(page.locator("#ct-body")).not_to_contain_text("Statistics are not loaded")
+
+
+def test_no_teams_and_no_accounts(home):
+    page = home(traffic=site.answer(team_list=site.teams(False)), accounts=[])
+    expect(page.locator("#ct-body")).to_contain_text("Teams are not available")
+    expect(page.locator('[data-ct-pop="t"]')).to_be_disabled()
+    expect(page.locator("#amap-no-accounts")).to_be_visible()
+    page.locator('[data-ct-view="board"]').click()
+    expect(page.locator("#ct-body .ct-col")).to_have_count(3)
+    assert not page.errors, page.errors
+
+
+def test_a_failed_read_says_why_and_can_be_retried(home):
+    page = home(traffic={"error": "Sign in to see company traffic."}, status=401)
+    expect(page.locator("#ct-body .ct-bad")).to_contain_text("Sign in to see company traffic.")
+    expect(page.locator("#aov tr.aov-row")).to_have_count(len(site.MY_ACCOUNTS))
+    page.served.status, page.served.traffic = 200, site.answer()
+    page.get_by_role("button", name="Try again").click()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+
+
+def test_the_action_boxes_can_be_filled_and_stay_filled(home):
+    page = home()
+    assert page.evaluate("[...document.querySelectorAll('.ct-actions')].every(e => !e.childElementCount && !e.offsetParent)")
+    page.evaluate("""() => window.aclCompanyTraffic.setActions((box, row) => {
+      const b = document.createElement('button'); b.textContent = 'Go ' + row.adset; box.append(b); })""")
+    expect(page.locator("#ct-body tr.ct-row .ct-actions button").first).to_be_visible()
+    expect(page.locator("#aov tr.ct-launch .ct-actions button")).to_have_count(5)
+    market(page, "GCC")
+    page.locator('[data-ct-view="board"]').click()
+    expect(page.locator("#ct-body .ct-item .ct-actions button").first).to_be_visible()
+    box = page.locator("#ct-body .ct-item .ct-actions").first
+    assert {k: box.get_attribute(f"data-{k}") is not None for k in ("account", "adset", "country", "mine", "advice")} == dict.fromkeys(
+        ("account", "adset", "country", "mine", "advice"), True)
+
+
+def test_forty_buyers_and_1500_launches_stay_quick(home):
+    launches = [(i % 13, site.LAUNCHES[i % 25][1], f"Demo_{i}", i % 9 + 1, 100 + i % 700, 20, i % 8) for i in range(1500)]
+    df = site.frame(launches)
+    df["CM"] = [f"Buyer {i % 40}" for i in range(len(df))]
+    page = home(traffic=site.answer(df))
+    assert page.locator("#ct-body tr.ct-row").count() < 1500 / 3
+    took = page.evaluate("""() => { const t = performance.now();
+      document.querySelector('[data-ct-advice="stop"]').click(); document.querySelector('[data-ct-advice=""]').click();
+      document.querySelector('[data-ct-view="board"]').click(); return performance.now() - t; }""")
+    assert took < 2500, took
+    assert page.locator("#ct-body .ct-item").count() <= 150

@@ -1,0 +1,92 @@
+{#- ACL-3554: «Company traffic» на Home, на месте My Goals. Данные — GET /api/company-traffic, вся фильтрация и запуски
+    в «My campaigns» ниже — static/company_traffic.js. `ct_goals` — прежний редактор целей, открывается кнопкой Edit goals. -#}
+<section id="ct-root" aria-label="Company traffic">
+  <div class="ct-top">
+    <h2>Company traffic</h2>
+    <span class="ct-seg" id="ct-view" role="group" aria-label="View of company traffic" hidden>
+      <button type="button" data-ct-view="list" data-f="view:list" aria-pressed="true">List</button>
+      <button type="button" data-ct-view="board" data-f="view:board" aria-pressed="false">Board</button>
+    </span>
+    <span class="ct-filters" id="ct-filters"></span>
+    <button type="button" class="ct-btn" id="ct-edit-goals" aria-controls="ct-goals" aria-expanded="false">Edit goals</button>
+  </div>
+  <div id="ct-goals" hidden>{{ ct_goals }}</div>
+  <div id="ct-body"><p class="ct-note" role="status">Loading company traffic…</p></div>
+</section>
+<style>
+#ct-root, #aov { --ct-g: var(--adopy-success-bg); --ct-gk: var(--adopy-success); --ct-y: var(--adopy-warning-bg); --ct-yk: var(--adopy-warning);
+  --ct-r: var(--adopy-danger-bg); --ct-rk: var(--adopy-danger); }
+#ct-root { margin-bottom: 8px; font-variant-numeric: tabular-nums lining-nums; }
+#ct-root [hidden] { display: none !important; }
+#ct-root button, #ct-root input { font: inherit; color: inherit; }
+#ct-root button { cursor: pointer; background: var(--adopy-surface); border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 6px 12px; min-height: 34px; }
+#ct-root button:disabled { opacity: .55; cursor: default; }
+#ct-root :is(button, input, [tabindex]):focus-visible, #aov .ct-toggle:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: var(--adopy-focus-offset); }
+.ct-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.ct-top h2 { font-size: 18px; margin: 0; }
+.ct-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+.ct-seg { display: inline-flex; }
+#ct-root .ct-seg button { border-radius: 0; margin-left: -1px; }
+#ct-root .ct-seg button:first-child { border-radius: var(--adopy-radius-sm) 0 0 var(--adopy-radius-sm); margin-left: 0; }
+#ct-root .ct-seg button:last-child { border-radius: 0 var(--adopy-radius-sm) var(--adopy-radius-sm) 0; }
+#ct-root .ct-seg button[aria-pressed="true"], #ct-root .ct-dd > button.ct-chosen { background: var(--adopy-selected-bg); border-color: var(--adopy-primary); color: var(--adopy-selected-text); position: relative; font-weight: 600; }
+.ct-dd { position: relative; }
+#ct-root .ct-dd > button { max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-dd > button::after { content: '▾'; margin-left: 8px; font-size: 12px; }
+.ct-pop { display: block; position: absolute; top: calc(100% + 5px); right: 0; z-index: var(--adopy-z-popover, 20); background: var(--adopy-surface-raised); border: 1px solid var(--adopy-border-strong); border-radius: 8px; box-shadow: var(--adopy-shadow-popover); min-width: 215px; max-width: min(320px, 90vw); max-height: 380px; overflow: auto; padding: 6px 0; }
+.ct-pop label { display: flex; gap: 9px; padding: 8px 14px; cursor: pointer; overflow-wrap: anywhere; }
+.ct-pop label:hover { background: var(--adopy-surface-hover); }
+.ct-pop label:first-child { border-bottom: 1px solid var(--adopy-border); }
+.ct-note { margin: 0 0 10px; color: var(--adopy-text-muted); }
+.ct-note.ct-bad { color: var(--adopy-danger); }
+[data-tone="g"] { --b: var(--ct-g); --k: var(--ct-gk); } [data-tone="y"] { --b: var(--ct-y); --k: var(--ct-yk); }
+[data-tone="r"] { --b: var(--ct-r); --k: var(--ct-rk); } [data-tone="e"] { --b: var(--adopy-surface); --k: var(--adopy-text-muted); }
+[data-tone="n"] { --b: var(--adopy-surface-hover); --k: var(--adopy-text-muted); }
+.ct-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 8px; margin-bottom: 14px; }
+#ct-root .ct-tile { display: flex; flex-direction: column; text-align: left; padding: 9px 12px; border-radius: 8px; border-color: transparent; background: var(--b); min-width: 0; }
+#ct-root .ct-tile[data-tone="e"] { border-color: var(--adopy-border-strong); }
+#ct-root .ct-tile[data-tone="n"] { color: var(--adopy-text-muted); }
+#ct-root .ct-tile[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
+.ct-tile b { font-size: 18px; font-weight: 600; margin: 1px 0; }
+.ct-name { display: flex; gap: 6px; align-items: center; font-weight: 600; max-width: 100%; }
+.ct-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ct-sub { font-size: 12.5px; }
+.ct-me { background: var(--adopy-primary); color: var(--adopy-on-primary); border-radius: 9px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
+.ct-up, .ct-down { font-weight: 600; font-size: 13px; } .ct-up { color: var(--ct-gk); margin-right: 10px; } .ct-down { color: var(--ct-rk); }
+.ct-muted { color: var(--adopy-text-muted); font-size: 13px; font-weight: 400; }
+.ct-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+#ct-root .ct-act { font-weight: 600; }
+#ct-root .ct-act.raise { background: var(--adopy-success); border-color: var(--adopy-success); color: var(--adopy-surface); }
+#ct-root .ct-act.stop { background: var(--adopy-danger); border-color: var(--adopy-danger); color: var(--adopy-surface); }
+#ct-root .ct-act[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
+.ct-card { background: var(--adopy-surface); border: 1px solid var(--adopy-border); border-radius: 8px; overflow: hidden; }
+.ct-scroll { overflow-x: auto; }
+.ct-none { padding: 14px; color: var(--adopy-text-muted); }
+.ct-table { width: 100%; min-width: 1040px; table-layout: fixed; border-collapse: collapse; margin: 0; font-size: var(--adopy-text-table); }
+.ct-table th, .ct-table td { padding: 8px 10px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; border-top: 1px solid var(--adopy-border); }
+.ct-table th { font-weight: 400; color: var(--adopy-text-muted); font-size: 13px; background: var(--adopy-surface-subtle); border-top: 0; text-transform: none; letter-spacing: normal; white-space: normal; }
+.ct-table .ct-l { text-align: left; }
+.ct-group td { font-weight: 600; background: var(--adopy-surface-subtle); }
+.ct-total td { font-weight: 600; background: var(--adopy-surface-subtle); }
+.ct-table .ct-in { padding-left: 28px; }
+.ct-table .ct-mine td { background: var(--adopy-selected-bg); } .ct-table .ct-mine td:first-child { box-shadow: inset 4px 0 var(--adopy-primary); }
+#ct-root .ct-x, #aov .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+.ct-flag { width: 19px; height: 14px; object-fit: cover; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
+.ct-acc { color: var(--adopy-text-muted); font-size: 13px; margin-left: 7px; }
+.ct-res { color: var(--k); font-weight: 600; }
+#aov .ct-actions:not(:empty) { justify-content: flex-end; }
+.ct-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+.ct-actions:empty { display: none; }
+.ct-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.ct-col h3 { display: flex; justify-content: space-between; margin: 0; padding: 11px 14px; font-size: 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
+.ct-col ul { list-style: none; margin: 0; padding: 0; }
+.ct-item { padding: 11px 14px; border-top: 1px solid var(--adopy-border); overflow-wrap: anywhere; }
+.ct-item:first-child { border-top: 0; }
+.ct-item.ct-mine { box-shadow: inset 4px 0 var(--adopy-primary); }
+.ct-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .ct-line + .ct-line { margin-top: 7px; }
+.ct-line .ct-actions { margin-left: auto; }
+#ct-root .ct-more { margin: 10px 14px; }
+.ct-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (max-width: 900px) { .ct-board { grid-template-columns: minmax(0, 1fr); } .ct-tiles { grid-template-columns: 1fr 1fr; } .ct-filters { margin-left: 0; position: relative; width: 100%; } .ct-dd { position: static; } .ct-pop { right: auto; left: 0; } }
+</style>
+<script src="/static/company_traffic.js" defer></script>

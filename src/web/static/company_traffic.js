@@ -1,0 +1,482 @@
+/* ACL-3554: Home — «Company traffic» (top) and the launches inside «My campaigns» (below).
+
+   One answer of /api/company-traffic is loaded; market, teams, buyers, tiles, advice buttons and List/Board filter it
+   here. The account map below is filled from the viewer's own rows only and never follows the top filters.
+   Names come from people: every one goes through esc().
+
+   Actions (ACL-3555): every launch row and card has <div class="ct-actions" data-account data-adset data-country
+   data-mine data-advice>. window.aclCompanyTraffic.setActions(function (box, row) {...}) fills them, now and after
+   every redraw. Without it the boxes stay empty. */
+(function () {
+  'use strict';
+  var ADVICE = [['raise', 'Raise'], ['keep', 'Keep'], ['stop', 'Stop'], ['too_early', 'Too early']];
+  var CARDS = 50;                       // cards a Board column shows before "Show more"
+
+  var S = {
+    data: null, error: '', seq: 0,
+    market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
+    open: new Set(), openSet: false, closedAccounts: new Set(), more: {}, fill: null
+  };
+
+  function root() { return document.getElementById('ct-root'); }
+  function body() { return document.getElementById('ct-body'); }
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fold(v) { return String(v || '').trim().toLowerCase(); }
+
+  /* -- numbers ------------------------------------------------------------- */
+
+  function money(n, cur) {
+    if (n == null || !isFinite(n)) return '—';
+    var s = Math.ceil(n - 1e-6).toLocaleString('en-US');
+    return !cur || cur === 'USD' ? '$' + s : esc(cur) + ' ' + s;
+  }
+  /* Money of different currencies is never added up: spend null. */
+  function sum(rows) {
+    var t = { spend: 0, leads: 0, ftds: 0, cur: '' };
+    rows.forEach(function (r) {
+      if (!t.cur) t.cur = r.currency; else if (t.cur !== r.currency) t.mixed = true;
+      t.spend += r.spend; t.leads += r.leads; t.ftds += r.ftds;
+    });
+    if (t.mixed) t.spend = null;
+    return t;
+  }
+  function per(t, n) { return t.spend > 0 && n > 0 ? money(t.spend / n, t.cur) : '—'; }
+  function numbers(rows) {
+    var t = sum(rows);
+    return '<td>' + (rows.length ? money(t.spend, t.cur) : '—') + '<td>' + (rows.length ? t.ftds : '—') +
+      '<td>' + per(t, t.leads) + '<td>' + per(t, t.ftds);
+  }
+
+  function goalOf(row) {
+    var c = S.countries[row.country];
+    return c ? c.goal : null;
+  }
+  /* g at or below the goal, y up to 30% above, r more than that or no FTDs, e too early, n nothing spent. */
+  function ratioTone(spend, goalSum) {
+    spend = Math.round(spend * 100);
+    var goal = Math.round(goalSum * 100);
+    return !goal ? 'r' : spend <= goal ? 'g' : spend * 10 <= goal * 13 ? 'y' : 'r';
+  }
+  function tone(rows) {
+    if (!rows.some(function (r) { return r.spend > 0; })) return 'n';
+    var judged = rows.filter(function (r) { return r.advice; });
+    if (judged.every(function (r) { return r.advice === 'too_early'; })) return 'e';
+    var spend = 0, goals = 0;
+    judged.forEach(function (r) { spend += r.spend; goals += goalOf(r) * r.ftds; });
+    return ratioTone(spend, goals);
+  }
+  function result(row) {
+    if (!row.advice) {
+      var why = !row.matched ? 'Not matched to an ad set' : goalOf(row) == null ? 'No CPA goal for this country'
+        : 'No advice for this currency';
+      return { tone: 'e', text: '—', why: why };
+    }
+    if (row.advice === 'too_early') return { tone: 'e', text: 'Too early' };
+    if (!row.ftds) return { tone: 'r', text: 'No FTDs' };
+    var d = Math.round(row.vs_goal_pct);
+    return {
+      tone: ratioTone(row.spend, goalOf(row) * row.ftds),
+      text: d > 0 ? d + '% above goal' : d < 0 ? -d + '% below goal' : 'at goal'
+    };
+  }
+  function count(rows, advice) { return rows.filter(function (r) { return r.advice === advice; }).length; }
+  function counts(rows) {
+    var up = count(rows, 'raise'), down = count(rows, 'stop');
+    return (up ? '<span class="ct-up">' + up + ' raise</span>' : '') + (down ? '<span class="ct-down">' + down + ' stop</span>' : '');
+  }
+  /* A budget total only when every launch in it has a known budget. */
+  function budget(rows) {
+    if (!rows.length || rows.some(function (r) { return r.budget_day == null; })) return '';
+    var cur = rows[0].currency;
+    if (rows.some(function (r) { return r.currency !== cur; })) return '';
+    return money(rows.reduce(function (n, r) { return n + r.budget_day; }, 0), cur);
+  }
+
+  /* -- filters ------------------------------------------------------------- */
+
+  function inTeams(key) {
+    if (!S.teams.size) return true;
+    return (S.data.teams.members[key] || []).some(function (t) { return S.teams.has(t); });
+  }
+  function inMarket(row) { return S.market === 'All' || (S.countries[row.country] || {}).market === S.market; }
+  function scope() { return S.data.rows.filter(function (r) { return inMarket(r) && inTeams(r.buyer); }); }
+  function base() { return scope().filter(function (r) { return !S.picked.size || S.picked.has(r.buyer); }); }
+  function listed() { return base().filter(function (r) { return !S.advice || r.advice === S.advice; }); }
+
+  /* -- pieces -------------------------------------------------------------- */
+
+  function flag(country) {
+    var code = ((S.countries && S.countries[country]) || {}).code;
+    return code ? '<img class="ct-flag" src="/static/flags/' + esc(code.toLowerCase()) + '.svg" alt="">' : '';
+  }
+  function pressed(on) { return ' aria-pressed="' + (on ? 'true' : 'false') + '"'; }
+  function seg(label, attr, items, chosen) {
+    return '<span class="ct-seg" role="group" aria-label="' + label + '">' + items.map(function (i) {
+      return '<button type="button" data-ct-' + attr + '="' + i[0] + '" data-f="' + attr + ':' + i[0] + '"' + pressed(chosen === i[0]) + '>' + i[1] + '</button>';
+    }).join('') + '</span>';
+  }
+  function summary(set, all, name, many) {
+    if (!set.size) return all;
+    return set.size < 3 ? Array.from(set).map(name).join(', ') : set.size + ' ' + many;
+  }
+  function dropdown(kind, title, label, set, options, disabled) {
+    var open = S.popup === kind;
+    var html = '<span class="ct-dd"><button type="button" data-ct-pop="' + kind + '" data-f="pop:' + kind + '" aria-expanded="' + open + '"' +
+      (set.size ? ' class="ct-chosen"' : '') + (disabled ? ' disabled' : '') + ' aria-label="' + title + ': ' + esc(label) + '">' + esc(label) + '</button>';
+    if (open) {
+      html += '<span class="ct-pop" role="group" aria-label="' + title + '">' + options.map(function (o) {
+        return '<label><input type="checkbox" data-ct-ck="' + kind + '" value="' + esc(o[0]) + '" data-f="ck:' + kind + ':' + esc(o[0]) + '"' +
+          (o[2] ? ' checked' : '') + '>' + esc(o[1]) + '</label>';
+      }).join('') + '</span>';
+    }
+    return html + '</span>';
+  }
+  function buyerName(key) {
+    var b = S.data.buyers.find(function (x) { return x.key === key; });
+    return b ? b.name : key;
+  }
+  function teamName(id) {
+    var t = S.data.teams.items.find(function (x) { return x.id === id; });
+    return t ? t.name : id;
+  }
+
+  function filters() {
+    var d = S.data;
+    var teams = dropdown('t', 'Teams', summary(S.teams, 'All teams', teamName, 'teams'), S.teams,
+      [['', 'All teams', !S.teams.size]].concat(d.teams.items.map(function (t) { return [t.id, t.name, S.teams.has(t.id)]; })),
+      !d.teams.items.length);
+    var people = d.buyers.filter(function (b) { return inTeams(b.key); }).sort(function (a, b) {
+      return b.me - a.me || a.name.localeCompare(b.name);
+    });
+    var buyers = dropdown('b', 'Buyers', summary(S.picked, 'All buyers', buyerName, 'buyers'), S.picked,
+      [['', 'All buyers', !S.picked.size]].concat(people.map(function (b) {
+        return [b.key, b.name + (b.me ? ' (me)' : ''), S.picked.has(b.key)];
+      })), !d.buyers.length);
+    return seg('Market', 'market', [['All', 'All'], ['Latam', 'Latam'], ['GCC', 'GCC']], S.market) + teams + buyers;
+  }
+
+  function tile(key, name, rows, on, me) {
+    var t = sum(rows), how = tone(rows), spent = rows.some(function (r) { return r.spend > 0; });
+    var line = !S.data.stats_available ? 'No statistics' : !spent ? 'No spend'
+      : 'CPL ' + per(t, t.leads) + ' · CPA ' + per(t, t.ftds);
+    var early = how === 'e' && rows.some(function (r) { return r.advice === 'too_early'; });
+    return '<button type="button" class="ct-tile" data-ct-who="' + esc(key) + '" data-f="who:' + esc(key) + '" data-tone="' + how + '"' + pressed(on) + '>' +
+      '<span class="ct-name"><span class="ct-n">' + esc(name) + '</span>' + (me ? ' <span class="ct-me">Me</span>' : '') + '</span>' +
+      '<b>' + (S.data.stats_available ? t.ftds : '—') + ' FTDs</b><span class="ct-sub">' + line + '</span>' +
+      '<span>' + (counts(rows) || (early ? '<span class="ct-sub">Too early</span>' : '&nbsp;')) + '</span></button>';
+  }
+  function tiles() {
+    var rows = scope(), by = {};
+    rows.forEach(function (r) { (by[r.buyer] = by[r.buyer] || []).push(r); });
+    var people = S.data.buyers.filter(function (b) { return inTeams(b.key); }).map(function (b) {
+      var own = by[b.key] || [], t = sum(own);
+      return { b: b, rows: own, ftds: t.ftds, spend: t.spend || 0 };
+    }).sort(function (a, b) {
+      return b.b.me - a.b.me || b.ftds - a.ftds || b.spend - a.spend || a.b.name.localeCompare(b.b.name);
+    });
+    return '<div class="ct-tiles">' + tile('', summary(S.teams, 'All buyers', teamName, 'teams'), rows, !S.picked.size, false) +
+      people.map(function (p) { return tile(p.b.key, p.b.name, p.rows, S.picked.has(p.b.key), p.b.me); }).join('') + '</div>';
+  }
+
+  function actions(row) {
+    return '<div class="ct-actions" data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
+      '" data-country="' + esc(row.country) + '" data-mine="' + (row.mine ? '1' : '0') + '" data-advice="' + esc(row.advice || '') + '"></div>';
+  }
+  function launchName(row) { return row.matched ? row.adset : 'Not matched to an ad set'; }
+  function resultCell(row) {
+    var r = result(row);
+    return '<td class="ct-l ct-res" data-tone="' + r.tone + '"' + (r.why ? ' title="' + esc(r.why) + '"' : '') + '>' + r.text;
+  }
+
+  function columns(first, second) {
+    return '<colgroup>' + [22, 10.5, 7, 5.5, 5.5, 6.5, 11.5, 8.5, 23].map(function (w) { return '<col style="width:' + w + '%">'; }).join('') +
+      '</colgroup><thead><tr><th scope="col" class="ct-l">' + first + '<th scope="col" class="ct-l">' + second +
+      '<th scope="col">Spend<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col" class="ct-l">Result' +
+      '<th scope="col">Budget / day<th scope="col"><span class="ct-sr">Actions</span></tr></thead>';
+  }
+  function byCountry(rows) {
+    var map = new Map();
+    rows.forEach(function (r) { if (!map.has(r.country)) map.set(r.country, []); map.get(r.country).push(r); });
+    return Array.from(map.entries()).map(function (e) { return [e[0], e[1], sum(e[1]).spend || 0]; })
+      .sort(function (a, b) { return b[2] - a[2] || a[0].localeCompare(b[0]); });
+  }
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+  function list() {
+    var rows = listed();
+    var acts = '<div class="ct-acts" role="group" aria-label="Show campaigns by advice">' +
+      [['', 'All campaigns', base().length]].concat(ADVICE.map(function (a) { return [a[0], a[1], count(base(), a[0])]; })).map(function (a) {
+        return '<button type="button" class="ct-act ' + a[0] + '" data-ct-advice="' + a[0] + '" data-f="advice:' + a[0] + '"' + pressed(S.advice === a[0]) + '>' + a[1] + ' ' + a[2] + '</button>';
+      }).join('') + '</div>';
+    if (!rows.length) return acts + '<div class="ct-card ct-none">' + emptyWords() + '</div>';
+    var groups = byCountry(rows);
+    if (!S.openSet) { S.openSet = true; S.open.add(groups[0][0]); }
+    var html = '<tbody><tr class="ct-total"><td class="ct-l">Total<td class="ct-l">' + plural(rows.length, 'campaign') + numbers(rows) +
+      '<td class="ct-l">' + counts(rows) + '<td>' + budget(rows) + '<td></tr>';
+    groups.forEach(function (g) {
+      var country = g[0], own = g[1], open = !!S.advice || S.open.has(country);
+      var people = new Set(own.map(function (r) { return r.buyer; })).size;
+      html += '<tr class="ct-group"><td class="ct-l"><button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
+        '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' +
+        '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td class="ct-l">' + counts(own) + '<td>' + budget(own) + '<td></tr>';
+      if (!open) return;                                     // closed countries are not drawn at all
+      own.slice().sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; }).forEach(function (r) {
+        html += '<tr class="ct-row' + (r.mine ? ' ct-mine' : '') + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
+          esc(launchName(r)) + '</b><span class="ct-acc">' + esc(r.account) + '</span><td class="ct-l">' +
+          (r.mine ? '<span class="ct-me">Me</span>' : esc(buyerName(r.buyer))) + numbers([r]) + resultCell(r) +
+          '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
+      });
+    });
+    return acts + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
+      columns('Country', 'Buyer') + html + '</tbody></table></div>';
+  }
+
+  function emptyWords() {
+    return S.data.stats_available ? 'No campaigns for this choice.' : 'Campaigns appear here once statistics are loaded.';
+  }
+
+  function card(r) {
+    var t = sum([r]), res = result(r);
+    return '<li class="ct-item' + (r.mine ? ' ct-mine' : '') + '"><div class="ct-line">' + flag(r.country) + '<b>' + esc(launchName(r)) + '</b><span class="ct-muted">' +
+      esc((r.mine ? '' : buyerName(r.buyer) + ' · ') + r.account) + '</span></div><div class="ct-line"><span>' + r.ftds + ' FTDs · CPA ' + per(t, t.ftds) +
+      '</span><span class="ct-res" data-tone="' + res.tone + '">' + res.text + '</span>' + actions(r) + '</div></li>';
+  }
+  function column(key, title, rows) {
+    var shown = S.more[key] ? rows : rows.slice(0, CARDS);
+    return '<section class="ct-card ct-col" data-column="' + key + '"><h3>' + title + ' <span class="ct-muted">' + rows.length + '</span></h3>' +
+      (rows.length ? '<ul>' + shown.map(card).join('') + '</ul>' : '<div class="ct-none">Nothing here.</div>') +
+      (rows.length > shown.length ? '<button type="button" class="ct-more" data-ct-more="' + key + '" data-f="more:' + key + '">Show ' + (rows.length - shown.length) + ' more</button>' : '') +
+      '</section>';
+  }
+  function board() {
+    function ratio(r) { return r.ftds ? r.spend / r.ftds / goalOf(r) : 9e9; }
+    function pick(advice, mine) {
+      return base().filter(function (r) { return r.advice === advice && r.mine === mine; }).sort(function (a, b) { return ratio(a) - ratio(b); });
+    }
+    return '<div class="ct-board">' + column('raise', 'Raise my budget', pick('raise', true)) + column('stop', 'Stop', pick('stop', true)) +
+      column('others', 'Duplicate from others', pick('raise', false)) + '</div>';
+  }
+
+  function notes() {
+    var d = S.data, out = [];
+    if (!d.stats_available) out.push('Statistics are not loaded yet. Numbers appear after the next refresh.');
+    if (!d.teams.available) out.push('Teams are not available right now, so the team filter is off.');
+    if (d.countries.some(function (c) { return c.goal_source === 'unavailable'; })) out.push('Your CPA goals could not be read, so there is no advice.');
+    return out.map(function (t) { return '<p class="ct-note" role="status">' + t + '</p>'; }).join('');
+  }
+
+  /* -- drawing ------------------------------------------------------------- */
+
+  function keepFocus(draw) {
+    var at = document.activeElement, key = at && at.closest && at.closest('#ct-root, #aov') ? at.getAttribute('data-f') : '';
+    var y = window.scrollY;
+    draw();
+    if (key && !document.contains(at)) {
+      var next = document.querySelector('[data-f="' + CSS.escape(key) + '"]');
+      if (next) next.focus({ preventScroll: true });
+    }
+    window.scrollTo(window.scrollX, y);
+  }
+
+  function fillActions(scopeEl) {
+    if (!S.fill || !S.data) return;
+    scopeEl.querySelectorAll('.ct-actions').forEach(function (box) {
+      var row = S.data.rows[Number(box.getAttribute('data-i'))];
+      if (row) { box.textContent = ''; S.fill(box, row); }
+    });
+  }
+
+  function draw() {
+    var r = root();
+    if (!r) return;
+    keepFocus(function () {
+      var view = document.getElementById('ct-view'), filterBox = document.getElementById('ct-filters');
+      view.hidden = !S.data;
+      view.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-ct-view') === S.view ? 'true' : 'false'); });
+      filterBox.innerHTML = S.data ? filters() : '';
+      var fail = S.error ? '<p class="ct-note ct-bad" role="alert">' + esc(S.error) + ' <button type="button" data-ct-retry data-f="retry">Try again</button></p>' : '';
+      body().innerHTML = !S.data ? (fail || '<p class="ct-note" role="status">Loading company traffic…</p>')
+        : fail + notes() + tiles() + (S.view === 'board' ? board() : list());
+      fillActions(body());
+    });
+  }
+
+  /* -- My campaigns: the viewer's launches inside the account map ----------- */
+
+  function accountLaunches(row) {
+    var block = row.closest('.aov-block'), table = row.closest('table');
+    var names = [fold(table && table.getAttribute('data-country-name')), fold(block && block.getAttribute('data-aov-country'))];
+    var keys = JSON.parse(row.getAttribute('data-ct-keys') || '[]');
+    return S.data.rows.filter(function (r) {
+      var c = S.countries[r.country] || {};
+      return r.mine && keys.indexOf(r.account_key) !== -1 && (names.indexOf(fold(r.country)) !== -1 || names.indexOf(fold(c.code)) !== -1);
+    }).sort(function (a, b) { return b.spend - a.spend; });
+  }
+
+  function cells(html) { var t = document.createElement('tbody'); t.innerHTML = html; return Array.from(t.children); }
+
+  function syncLaunches() {
+    document.querySelectorAll('#aov tr.ct-launch').forEach(function (tr) {
+      var own = tr._account;
+      tr.hidden = !own || own.hidden || S.closedAccounts.has(own._ctId);
+    });
+  }
+
+  function mine() {
+    var aov = document.getElementById('aov');
+    if (!aov || !S.data) return;
+    keepFocus(function () {
+      aov.querySelectorAll('tr.ct-launch').forEach(function (tr) { tr.remove(); });
+      aov.querySelectorAll('.ct-goal').forEach(function (n) { n.remove(); });
+      aov.querySelectorAll('.aov-block').forEach(function (block) {
+        var table = block.querySelector('table'), head = block.querySelector('.aov-bh > b');
+        var name = fold(table && table.getAttribute('data-country-name'));
+        var c = S.data.countries.find(function (x) { return fold(x.name) === name; });
+        if (head && c && c.goal != null) {
+          var goal = document.createElement('span');
+          goal.className = 'ct-goal'; goal.textContent = 'CPA goal $' + Math.round(c.goal).toLocaleString('en-US');
+          head.after(goal);
+        }
+      });
+      aov.querySelectorAll('tr.aov-row[data-ct-keys]').forEach(function (row) {
+        var rows = accountLaunches(row), res = row.querySelector('.ct-result'), bud = row.querySelector('.ct-budget');
+        var name = row.querySelector('.aov-nm'), old = row.querySelector('.ct-toggle');
+        row._ctId = row.closest('.aov-block').getAttribute('data-aov-country') + '|' + (name ? name.textContent : '');
+        var open = !S.closedAccounts.has(row._ctId);
+        if (res) res.innerHTML = !S.data.stats_available ? '' : rows.length ? counts(rows) : '<span class="ct-muted">No campaigns yet</span>';
+        if (bud) bud.textContent = budget(rows).replace(/&[a-z#0-9]+;/g, '');
+        if (old) { old.before(name); old.remove(); }
+        if (!rows.length || !name) return;
+        var toggle = document.createElement('button');
+        toggle.type = 'button'; toggle.className = 'ct-x ct-toggle'; toggle.setAttribute('data-f', 'acc:' + row._ctId);
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        toggle.title = (open ? 'Hide' : 'Show') + ' campaigns';
+        toggle.innerHTML = '<span aria-hidden="true">' + (open ? '▾' : '▸') + '</span>';
+        name.before(toggle);
+        toggle.appendChild(name);
+        var after = row.nextElementSibling && row.nextElementSibling.classList.contains('hc-acct-child') ? row.nextElementSibling : row;
+        var made = cells(rows.map(function (r) {
+          return '<tr class="ct-launch"><td class="ct-in" title="' + esc(launchName(r)) + '">' + esc(launchName(r)) + '<td>' +
+            '<td class="num">' + money(r.spend, r.currency) + '<td class="num">' + r.ftds + '<td class="num">' + per(sum([r]), r.leads) +
+            '<td class="num">' + per(sum([r]), r.ftds) + resultCell(r) + '<td class="num">' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) +
+            '<td colspan="2">' + actions(r) + '</tr>';
+        }).join(''));
+        made.forEach(function (tr) { tr._account = row; });
+        after.after.apply(after, made);
+      });
+      syncLaunches();
+      fillActions(aov);
+    });
+  }
+
+  /* -- loading ------------------------------------------------------------- */
+
+  function load() {
+    if (!root()) return Promise.resolve();
+    var seq = ++S.seq, p = typeof window.amapPeriod === 'function' ? window.amapPeriod() : {};
+    var q = new URLSearchParams();
+    if (p.from) q.set('date_from', p.from);
+    if (p.to) q.set('date_to', p.to);
+    if (p.span) q.set('span', p.span);
+    return fetch('/api/company-traffic?' + q.toString(), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok || !j.rows || !j.buyers || !j.countries) throw new Error(j.error || 'Company traffic could not be read.');
+          return j;
+        });
+      })
+      .then(function (data) {
+        if (seq !== S.seq) return;
+        data.teams = data.teams || { available: false, items: [], members: {} };
+        S.data = data; S.error = '';
+        S.countries = {};
+        data.countries.forEach(function (c) { S.countries[c.name] = c; });
+        var known = new Set(data.teams.items.map(function (t) { return t.id; }));
+        S.teams.forEach(function (t) { if (!known.has(t)) S.teams.delete(t); });
+        draw(); mine();
+      })
+      .catch(function (e) {
+        if (seq !== S.seq) return;
+        S.error = e && e.message && !(e instanceof TypeError) ? e.message : 'Company traffic could not be read.';
+        draw();
+      });
+  }
+
+  /* -- events -------------------------------------------------------------- */
+
+  function flip(set, value) { if (set.has(value)) set.delete(value); else set.add(value); }
+
+  function editGoals(button) {
+    var box = document.getElementById('ct-goals');
+    box.hidden = !box.hidden;
+    button.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('button') : null;
+    var closed = false;
+    if (S.popup && !(e.target.closest && e.target.closest('.ct-dd'))) { S.popup = ''; closed = true; }
+    if (t && t.classList.contains('ct-toggle')) {
+      flip(S.closedAccounts, t.closest('tr')._ctId);
+      mine();
+    } else if (t && t.closest('#ct-root') && !t.closest('.ct-actions') && !t.closest('#ct-goals')) {
+      var d = t.dataset;
+      if (t.id === 'ct-edit-goals') editGoals(t);
+      else if ('ctRetry' in d) { load(); return; }
+      else if (d.ctPop) S.popup = S.popup === d.ctPop ? '' : d.ctPop;
+      else if (d.ctView) S.view = d.ctView;
+      else if (d.ctWho !== undefined) { if (d.ctWho === '') S.picked.clear(); else flip(S.picked, d.ctWho); }
+      else if (d.ctMarket) S.market = d.ctMarket;
+      else if (d.ctAdvice !== undefined) S.advice = d.ctAdvice;
+      else if (d.ctCountry !== undefined) flip(S.open, d.ctCountry);
+      else if (d.ctMore) S.more[d.ctMore] = true;
+      else if (!closed) return;
+      if (t.id !== 'ct-edit-goals' || closed) draw();
+      return;
+    }
+    if (closed) draw();
+  });
+
+  document.addEventListener('change', function (e) {
+    var box = e.target;
+    var kind = box.dataset && box.dataset.ctCk;
+    if (!kind) return;
+    var set = kind === 't' ? S.teams : S.picked;
+    if (box.value === '') set.clear(); else flip(set, box.value);
+    if (kind === 't') {
+      if (S.teams.size && S.teams.size === S.data.teams.items.length) S.teams.clear();   // all teams = no team filter
+      S.picked.forEach(function (key) { if (!inTeams(key)) S.picked.delete(key); });
+    }
+    draw();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !S.popup) return;
+    var kind = S.popup;
+    S.popup = '';
+    draw();
+    var button = document.querySelector('[data-ct-pop="' + kind + '"]');
+    if (button) button.focus();
+  });
+
+  document.addEventListener('acl:aov-applied', syncLaunches);
+  document.addEventListener('acl:home-swapped', mine);          // a country block was redrawn from the server
+  document.addEventListener('acl:report-refreshed', load);      // fresh statistics arrived without a page reload
+  document.addEventListener('acl:goals-changed', load);
+
+  window.aclCompanyTraffic = {
+    setActions: function (fill) {
+      S.fill = fill;
+      if (body()) fillActions(body());
+      var aov = document.getElementById('aov');
+      if (aov) fillActions(aov);
+    },
+    reload: load
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load); else load();
+})();

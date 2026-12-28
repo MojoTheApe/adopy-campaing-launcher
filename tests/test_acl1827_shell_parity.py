@@ -173,18 +173,12 @@ def sidebar(html: str) -> str:
     return html[html.index('<aside class="sidebar"'): html.index("</aside>")]
 
 
-def test_the_kpi_row_sits_above_the_account_map_on_home():
-    html = render()
-    home = html[html.index('id="view-home"'):]
-    assert home.index('id="home-kpis"') < home.index('id="amap-slot"')
-    row = home[home.index('id="home-kpis"'): home.index('id="amap-slot"')]
-    assert row.count('class="hk-tile"') == 6
-    assert re.findall(r'data-kpi="(\w+)"', row) == ["ftds", "cpa", "leads", "cpl", "spend", "cr"]
-    assert "You vs Others" in row and "$750" in row
-
-
-def test_no_row_without_data_so_no_fake_zeros():
-    assert 'id="home-kpis"' not in render(with_home=False)
+def test_company_traffic_sits_above_my_campaigns_on_home():
+    # ACL-3554: the My Goals tiles and "You vs Others" are gone; Company traffic took their place.
+    for html in (render(), render(with_home=False)):
+        home = html[html.index('id="view-home"'):]
+        assert home.index('id="ct-root"') < home.index('id="amap-slot"')
+        assert 'id="home-kpis"' not in html and "You vs Others" not in home[:home.index('id="amap-slot"')]
 
 
 def test_the_sidebar_has_no_emoji_and_the_new_label():

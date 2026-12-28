@@ -177,6 +177,77 @@ def build(df, goals: Optional[list[dict]], mapped: Iterable[str], viewer: str) -
     }
 
 
+# -- teams and own budgets (ACL-3554) -----------------------------------------
+
+def join_teams(answer: dict, teams: dict) -> None:
+    """Add ``teams`` to the answer: ids, names and who is in them, by buyer key.
+
+    A team member the statistics do not know still gets a buyer row, so the screen can show
+    that person without spend.
+    """
+    members: dict[str, list[str]] = {}
+    known = {b["key"] for b in answer["buyers"]}
+    nothing = 0 if answer["stats_available"] else None
+    for person in teams["buyers"] if teams.get("available") else []:
+        key = person["name"].casefold()
+        members[key] = sorted(set(members.get(key, []) + list(person["team_ids"])))
+        if key not in known:
+            known.add(key)
+            answer["buyers"].append({"key": key, "name": person["name"], "me": False,
+                                     "spend": nothing, "leads": nothing, "ftds": nothing})
+    answer["teams"] = {"available": bool(teams.get("available")),
+                       "items": [{"id": t["id"], "name": t["name"]} for t in teams.get("teams") or []],
+                       "members": members}
+
+
+def add_own_budgets(rows: list[dict]) -> None:
+    """The viewer's rows get ``account_key`` and ``budget_day`` (None = not known).
+
+    ``account_key`` is the key the account map matches its statistics by. The budget comes only from
+    the campaign list saved earlier on this computer (nothing is read from Meta) and is known when
+    every running ad set of that name has its own daily budget.
+    """
+    from src.analysis_agent import account_names, campaign_inventory as ci
+
+    mine = [r for r in rows if r["mine"]]
+    if not mine:
+        return
+    try:
+        saved = ci.saved_accounts()
+    except Exception:  # noqa: BLE001 - the numbers are still worth showing
+        log.warning("Company traffic: the saved campaign lists were not read", exc_info=True)
+        saved = []
+    snapshots: dict[str, Any] = {}
+    for r in mine:
+        r["account_key"] = account_names.account_key(r["account"])
+        name = r["account"]
+        if name not in snapshots:
+            snapshots[name] = None
+            # The whole name first; the shorter statistics key only when it points at one account.
+            label = [a for a in saved if a.casefold() == name.casefold()] or [
+                a for a in saved if account_names.account_key(a) == r["account_key"]]
+            try:
+                if len(label) == 1:
+                    snapshots[name] = ci.get_snapshot(label[0])
+            except Exception:  # noqa: BLE001
+                log.warning("Company traffic: a saved campaign list was not read", exc_info=True)
+        r["budget_day"] = _saved_budget(snapshots[name], r)
+
+
+def _saved_budget(snap: Any, row: dict) -> Optional[float]:
+    from src.analysis_agent import campaign_inventory as ci
+
+    if snap is None or not row["matched"] or (snap.currency or "").upper() != row["currency"]:
+        return None
+    name = ci.norm_name(row["adset"])
+    running = [a for a in snap.adsets
+               if ci.norm_name(a.get("name")) == name and a.get("effective_status") == "ACTIVE"]
+    budgets = [ci._budget(a, "adset", snap.currency, None) for a in running]  # noqa: SLF001
+    if not budgets or any(b["kind"] != "daily" for b in budgets):
+        return None
+    return sum(b["amount"] for b in budgets)
+
+
 # -- the request --------------------------------------------------------------
 
 def _refusal() -> Optional[tuple[int, dict]]:
@@ -227,7 +298,7 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
             return 400, {"error": BAD_PERIOD}
 
         from src.analysis_agent import cm_map
-        from src.web import cache
+        from src.web import cache, company_teams
         from src.web.app import _filter_by_period, resolve_period
         from src.web.buyer import default_cm
 
@@ -236,6 +307,8 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
         viewer = default_cm()  # the person, not the buyer picked in the header
         answer = build(_filter_by_period(df, date_from, date_to), _viewer_goals(viewer),
                        cm_map.load_cm_map().values(), viewer)
+        join_teams(answer, company_teams.read())
+        add_own_budgets(answer["rows"])
         return 200, {"period": {"from": date_from, "to": date_to},
                      "stats_time": cache.cache_built_at() if df is not None else None, **answer}
     except Exception:  # noqa: BLE001 - a short line for the person, the reason goes to the log

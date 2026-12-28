@@ -49,6 +49,7 @@ _PROJ_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJ_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJ_ROOT))
 
+from src.analysis_agent import account_names as _account_names
 from src.analysis_agent.morning_drilldown import get_underlying_rows
 from src.analysis_agent.morning_report import _my_cm_totals
 from src.campaign_bridge.assembly import assemble_account_upload, assemble_from_form_slots
@@ -1730,6 +1731,8 @@ def _flag_code(name: object) -> str:
 
 
 templates.env.filters["flag_code"] = _flag_code
+# ACL-3554: по этому ключу Home кладёт запуски в строку аккаунта (тот же ключ, что у чисел статистики).
+templates.env.filters["account_key"] = _account_names.account_key
 templates.env.globals["flag_codes"] = _FLAG_CODES
 from src.web.account_state import AOV_ROWS_COLLAPSED as _AOV_ROWS_COLLAPSED  # noqa: E402
 templates.env.globals["aov_rows_collapsed"] = _AOV_ROWS_COLLAPSED

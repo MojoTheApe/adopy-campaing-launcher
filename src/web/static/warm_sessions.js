@@ -421,7 +421,10 @@
     var mark = '';
     document.querySelectorAll('.aov-row').forEach(function (tr) {
       var c = tr.querySelector('td.amap-list[data-account]');
-      if (c && c.getAttribute('data-account') === account) mark = (tr.firstElementChild && tr.firstElementChild.getAttribute('data-read-at')) || '';
+      if (c && c.getAttribute('data-account') === account) {
+        var st = tr.querySelector('[data-read-at]');       // ACL-3554: the state cell is not the first one any more
+        mark = (st && st.getAttribute('data-read-at')) || '';
+      }
     });
     return mark;
   }
@@ -533,7 +536,7 @@
         if (oldRow && newRow) {
           oldRow.setAttribute('data-state', newRow.getAttribute('data-state'));
           oldRow.className = newRow.className;
-          var cell = oldRow.firstElementChild, nc = newRow.firstElementChild;
+          var cell = oldRow.querySelector('td[data-read-at]'), nc = newRow.querySelector('td[data-read-at]');
           if (cell && nc) cell.replaceWith(nc.cloneNode(true));
         }
         var oldTile = tileOf(document), newTile = tileOf(fresh);
@@ -617,6 +620,7 @@
     if (typeof window.aovApply === 'function') window.aovApply();
     if (typeof window.amapSearchApply === 'function') { try { window.amapSearchApply(); } catch (e) { /* поиск применится при вводе */ } }
     homePaint();
+    document.dispatchEvent(new CustomEvent('acl:home-swapped'));   // ACL-3554: запуски в новых блоках
   }
 
   // ACL-2671: страница из сохранённой копии получила свежий отчёт — цифры карты аккаунтов
@@ -625,6 +629,7 @@
     var fresh = new DOMParser().parseFromString(String(html || ''), 'text/html');
     if (!fresh.querySelector('#aov') && !fresh.querySelector('.amap')) throw new Error('refresh');
     swapFresh(fresh, '');
+    document.dispatchEvent(new CustomEvent('acl:report-refreshed'));   // ACL-3554: перечитать Company traffic
   }
   window.aclSwapAccountMap = swapAccountMap;
 
