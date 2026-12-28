@@ -569,6 +569,14 @@ def _sources(output_dir: Path | str, current_build, logs_dir=None) -> list[Run]:
     return build_runs(load_rows(tel), job_builds_from_logs(logs), current_build)
 
 
+def _no_runs_text(output_dir: Path | str) -> str:
+    """Почему отчёт пуст: нет самого журнала или в нём нет ни одного законченного прогона."""
+    logged = default_sources(output_dir)[0][0].is_file()
+    why = "The robot log has no finished runs yet." if logged else "No robot runs are logged yet."
+    return ("This page covers only browser robot runs on this machine. " + why
+            + " Builds made through the Meta API are listed in Recent runs.")
+
+
 def page_context(output_dir: Path | str, window: int = DEFAULT_WINDOW,
                  current_build: tuple[str, str] | None = None,
                  logs_dir: Path | str | None = None) -> dict:
@@ -577,8 +585,7 @@ def page_context(output_dir: Path | str, window: int = DEFAULT_WINDOW,
            "run": None, "error": "", "report": None}
     runs = _sources(output_dir, current_build, logs_dir)
     if not any(r.outcomes for r in runs):
-        ctx["error"] = ("No robot runs on this machine yet: the run log "
-                        "output/rpa_telemetry.jsonl is empty or missing.")
+        ctx["error"] = _no_runs_text(output_dir)
         return ctx
     ctx["report"] = build_report(runs, window)
     return ctx
@@ -597,7 +604,7 @@ def popover_context(output_dir: Path | str, window: int = DEFAULT_WINDOW,
     ctx: dict = {"window": window, "accounts": [], "error": "", "n_runs": 0}
     runs = [r for r in _sources(output_dir, current_build, logs_dir) if r.outcomes]
     if not runs:
-        ctx["error"] = "No robot runs on this machine yet."
+        ctx["error"] = _no_runs_text(output_dir)
         return ctx
     ctx["n_runs"] = len(runs)
     by_account: dict[str, list[Run]] = defaultdict(list)
