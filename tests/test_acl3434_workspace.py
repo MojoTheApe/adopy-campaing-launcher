@@ -91,6 +91,11 @@ def test_search_result_fenced(workspace, monkeypatch, change):
 def test_manager_and_link(workspace, monkeypatch):
     assert qa.manager_scope("Fixture", "b"*64)[-1] == "123"
     data = dict(account="Fixture", requester_id="123")
+    monkeypatch.delitem(qa.keitaro.MANAGERS, "123", raising=False)
+    with pytest.raises(qa.ScopeDenied) as missing:
+        qa.validate_link(data)
+    assert missing.value.status_code == 503
+    monkeypatch.setitem(qa.keitaro.MANAGERS, "123", {"team": "Fixture tracking group"})
     binding = qa.validate_link(data)
     with pytest.raises(qa.ScopeDenied):
         qa.validate_link(dict(data, requester_id="456"))

@@ -21,8 +21,8 @@ async function fixture(rows=[grant]) {
   await env.DB.prepare("INSERT INTO teams(id,name,created_at) VALUES ('a','alpha','old')").run();
   for (const [e,r] of [[buyer,"member"],[lead,"lead"]])
     await env.DB.prepare("INSERT INTO team_memberships(team_id,user_email,team_role,added_at) VALUES ('a',?,?,'old')").bind(e,r).run();
-  const send = (body={}, actor=buyer) => worker.fetch(new Request(hub+"/v1/web-onboarding", {
-    method:"POST",headers:{Authorization:"Bearer "+keys[actor]},body:JSON.stringify({
+  const send = (body={}, actor=buyer, headers={}) => worker.fetch(new Request(hub+"/v1/web-onboarding", {
+    method:"POST",headers:{...headers,Authorization:"Bearer "+keys[actor]},body:JSON.stringify({
       instance:"B",query:"968",environment:"test",action:"preview",...body})}),env);
   return {send,env,inventory};
 }
@@ -114,7 +114,14 @@ async function liveFixture() {
     const signature = Buffer.from(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(message))).toString("hex");
     return {message,signature};
   }
-  return {...f,proof,send:(body,actor)=>f.send({instance:undefined,...body},actor)};
+  async function builder(body, actor) {
+    const at = String(Math.floor(Date.now()/1000));
+    const raw = new TextEncoder().encode("builder-add-v1:"+at+":"+actor);
+    const signature = Buffer.from(await crypto.subtle.sign("HMAC",key,raw)).toString("hex");
+    return f.send({instance:undefined,builder_country:"CL",...body},actor,
+      {"X-Builder-Time":at,"X-Builder-Proof":signature});
+  }
+  return {...f,proof,builder,send:(body,actor)=>f.send({instance:undefined,...body},actor)};
 }
 
 test("admin resolves only approved provider metadata and assigns after confirmation",async()=>{
@@ -155,5 +162,106 @@ test("wrong workspace, stale proof, forged binding or grant expiry fail closed",
   inventory.verified_ms-=3700000;
   env.WEB_APPROVED_INVENTORY=JSON.stringify(inventory);
   assert.equal((await preview(good)).status,409);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+});
+
+for(const actor of [other,lead,admin]) test("Builder onboarding keeps registered owner for "+actor,async()=>{
+  const {builder,env,proof,send}=await liveFixture();
+  env.WEB_BUILDER_ALL_ACCOUNTS="1";
+  assert.equal((await builder({},actor)).status,403);
+  env.WEB_BUILDER_ONBOARDING="1";
+  assert.equal((await send({builder_country:"CL"},actor)).status,403);
+  assert.equal((await builder({target:actor},actor)).status,403);
+  assert.equal((await builder({builder_country:"PE"},actor)).status,409);
+  assert.equal((await builder({query:"missing"},actor)).status,404);
+  const {challenge}=await (await builder({},actor)).json();
+  assert.ok(challenge);
+  const result=await (await builder({proof:await proof(challenge)},actor)).json();
+  assert.equal(result.target,buyer);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+  const confirm={action:"confirm",ref:result.ref};
+  confirm.proof=await proof(challenge,confirm);
+  for (const r of await Promise.all([builder(confirm,actor),builder(confirm,actor)])) {
+    assert.equal(r.status,200);
+    assert.ok((await r.json()).assignment_ref);
+  }
+  const {results}=await env.DB.prepare("SELECT user_email,assigned_by FROM account_assignments").all();
+  assert.equal(results.length,1);
+  assert.equal(results[0].user_email,buyer);
+  assert.equal(results[0].assigned_by,actor);
+  const {operationalScope}=await import("../src/operational_scope.js");
+  assert.equal((await operationalScope(env,other)).accounts.length,0);
+  assert.equal((await operationalScope(env,other,true)).accounts.length,1);
+});
+
+async function firstUse() {
+  const f = await liveFixture();
+  const {env,inventory} = f;
+  env.WEB_BUILDER_ALL_ACCOUNTS = env.WEB_BUILDER_ONBOARDING = "1";
+  const row = inventory.rows[0];
+  delete row.ad_account_id;
+  row.ad_account_source = "desktop_map";
+  const {user_email, workspace, ...account} = grant;
+  f.source = {hub:inventory.hub, environment:inventory.environment,
+    plan:{plan_id:"test", source_at:new Date().toISOString(),
+      rows:[{...account, source:"desktop_map", owner:buyer,
+        scope:"operational", binding_verified:true, ad_account_id:"act_096801"}]}};
+  env.WEB_DESKTOP_INVENTORY = JSON.stringify(f.source);
+  env.WEB_APPROVED_INVENTORY = JSON.stringify(inventory);
+  return f;
+}
+
+test("first use needs an operator grant, trusted Desktop evidence and fresh provider match",async()=>{
+  const {env,builder,proof,source,send} = await firstUse();
+  assert.equal((await send({target:buyer},admin)).status,404);
+  assert.equal((await builder({ad_account_id:"96801"},admin)).status,400);
+  assert.equal((await builder({builder_country:"PE"},admin)).status,409);
+  const {challenge} = await (await builder({},admin)).json();
+  for (const suffix of ["Synthetic","Other"]) {
+    const query = grant.account_name + " - " + suffix;
+    const check = await (await builder({query},admin)).json();
+    const preview = await builder({query,proof:await proof(check.challenge)},admin);
+    assert.equal(preview.status,suffix === "Synthetic" ? 200 : 404);
+  }
+  const mismatch = await proof(challenge,{folder_id:"other"});
+  assert.equal((await builder({proof:mismatch},admin)).status,409);
+  const preview = await (await builder({proof:await proof(challenge)},admin)).json();
+  assert.equal(preview.meta_suffix,"6801");
+  assert.equal(preview.ad_account_id,undefined);
+  const c = {action:"confirm",ref:preview.ref};
+  const confirm = {...c,proof:await proof(challenge,c)};
+  assert.equal((await builder(confirm,other)).status,403);
+  const [row] = source.plan.rows;
+  const original = env.WEB_DESKTOP_INVENTORY;
+  for (const invalid of [null,{...source,environment:"wrong"},
+      {...source,plan:{...source.plan,source_at:"2020-01-01T00:00:00Z"}}]) {
+    env.WEB_DESKTOP_INVENTORY = JSON.stringify(invalid);
+    assert.equal((await builder(confirm,admin)).status,409);
+  }
+  for (const rows of [[],[row,row],[{...row,binding_verified:false}],[{...row,owner:other}],
+      [{...row,scope:"hidden"}],[{...row,country:"PE"}],[{...row,ad_account_id:"wrong"}],
+      [row,{...row,account_name:"Alias"}]]) {
+    env.WEB_DESKTOP_INVENTORY = JSON.stringify({...source,plan:{...source.plan,rows}});
+    assert.equal((await builder(confirm,admin)).status,409);
+  }
+  env.WEB_DESKTOP_INVENTORY = original;
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
+  await Promise.all([builder(confirm,admin),builder(confirm,admin)]);
+  const {results} = await env.DB.prepare("SELECT * FROM account_assignments").all();
+  assert.equal(results.length,1);
+  assert.equal(results[0].ad_account_id,"96801");
+  assert.equal(results[0].user_email,buyer);
+});
+
+test("first use invalidates preview after actor role or owner availability changes",async()=>{
+  const {env,builder,proof} = await firstUse();
+  const {challenge} = await (await builder({},admin)).json();
+  const {ref} = await (await builder({proof:await proof(challenge)},admin)).json();
+  const c = {action:"confirm",ref};
+  await env.DB.prepare("UPDATE users SET role='buyer' WHERE email=?").bind(admin).run();
+  const fresh = await (await builder({},admin)).json();
+  assert.equal((await builder({...c,proof:await proof(fresh.challenge,c)},admin)).status,409);
+  await env.DB.prepare("UPDATE users SET disabled=1 WHERE email=?").bind(buyer).run();
+  assert.equal((await builder({...c,proof:await proof(challenge,c)},admin)).status,404);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM account_assignments").first()).n,0);
 });

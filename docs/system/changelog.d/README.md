@@ -9,7 +9,7 @@ make all other open PRs conflict there. Add one file per task instead:
 ## ACL-NNNN — Short title — YYYY-MM-DD
 
 What changed and why, a few lines.
-[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/NNN).
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/NNN).
 ```
 
 A second entry for the same task uses `ACL-NNNN-suffix.md` (e.g. `ACL-NNNN-followup.md`).

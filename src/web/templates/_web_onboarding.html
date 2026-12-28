@@ -1,4 +1,7 @@
 <section class="acc-connect" id="web-onboarding">
+  {% if shared_builder_enabled is defined and shared_builder_enabled() %}
+  <button type="button" class="acc-btn" data-builder-connect>+ Account in Builder</button>
+  {% endif %}
   <h2>Connect an approved account</h2>
   <p>Search approved accounts by name or number. Ask your team lead or admin for missing access.</p>
   <form>

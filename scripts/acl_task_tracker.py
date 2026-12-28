@@ -9,6 +9,13 @@ def main():
     from acl_adoption import guard_tracker
     try:
         guard_tracker(sys.argv[1:])
+        if __package__:
+            from .acl_coordination import check
+        else:
+            from acl_coordination import check
+        result = check(sys.argv[1:])
+        if result is not None:
+            return result
         # ACL-3286: an owner-only acceptance line refuses review before the shared client runs.
         from acl_owner_lines import preflight
         for warning in preflight(sys.argv[1:]):

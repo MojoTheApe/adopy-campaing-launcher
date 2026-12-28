@@ -318,6 +318,8 @@ CLIENT_CASES.update({
     "adset_names_dup_three": (_multi(_set("A"), _set("a"), _set("A 2"), _set("A")), "adset_names_unique", "warning", []),
     "adset_names_empty_twice": (_multi(_set(""), _set(""), campaign_name="Camp"), "adset_names_unique", "warning", []),
     "adset_has_ads_ok": (_with(), "adset_has_ads", "ok", []),
+    "targeting_known": (_with(), "targeting_in_library", "ok", []),
+    "targeting_missing": (_with(targeting_missing="Day"), "targeting_in_library", "warning", []),
     "adset_empty": (_multi(_set("A"), _set("B", ads=[])), "adset_has_ads", "error", []),
     "second_set_age_bad": (_multi(_set("A"), _set("B", age_min=17, age_max=17)), "age_range", "error", []),
     "second_set_devices_bad": (_multi(_set("A"), _set("B", os="iOS", device="desktop")),

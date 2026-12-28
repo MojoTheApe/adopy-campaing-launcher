@@ -6,10 +6,11 @@ const elements = {}, listeners = {}, requests = [];
 const get = id => elements[id] ||= {id, value:'', style:{}, hidden:false, disabled:false, getAttribute(){return null;}};
 const name = 'A\\" [odd] <script>';
 let release, confirmed = true, saveOk = true;
+const asked = [];
 let library = {connected:true, ok:true, error:'', synced_at:'2026-09-18 10:05:00 UTC'};
 const context = {
  document:{getElementById:get, querySelectorAll(){return Object.values(elements);}, addEventListener(t,fn){listeners[t]=fn;}},
- location:{hash:''}, confirm(){return confirmed;}, aclConfirm(){return Promise.resolve(confirmed);},
+ location:{hash:''}, confirm(){return confirmed;}, aclConfirm(body, opts){asked.push(opts.title); return Promise.resolve(confirmed);},
  fetch:async (url, opts) => {
    if (opts) {
      requests.push(JSON.parse(opts.body));
@@ -31,7 +32,9 @@ const click = (id, attrs={}) => listeners.click({target:{id,getAttribute(k){retu
  assert(get('tg-list').innerHTML.includes('Same name twice:'));
  assert(get('tg-list').innerHTML.includes('Same set of interests:'));
  assert(get('tg-list').innerHTML.includes('Lee'), 'who added is not shown');
- assert(get('tg-status').textContent.includes('refreshed'), get('tg-status').textContent);
+ assert.equal(get('tg-status').textContent, '');
+ assert(get('tg-refresh-btn').title.includes('Refreshed'), get('tg-refresh-btn').title);
+ assert.equal(get('tg-count').textContent, '2 targets');
  assert(get('tg-deleted').innerHTML.includes('Boris'), 'who deleted is not shown');
  assert(!get('tg-deleted').innerHTML.includes('Gone <i>'), 'deleted name leaked raw');
  click('',{'data-tg-edit':name});
@@ -46,6 +49,7 @@ const click = (id, attrs={}) => listeners.click({target:{id,getAttribute(k){retu
  release(); release = null; await flush(); assert.equal(requests[1].action,'restore'); assert.equal(requests[1].name,'Gone <i>');
  confirmed = false; click('',{'data-tg-del':name}); await flush(); assert.equal(requests.length,2);
  confirmed = true;
+ assert(asked.at(-1).endsWith(' for the whole team?'), asked.at(-1));
  saveOk = false; get('tg-name').value='X'; get('tg-interests').value='Y';
  click('tg-add-btn'); await flush();
  assert(get('tg-msg').textContent.includes('Nothing was saved'), get('tg-msg').textContent);
@@ -58,4 +62,14 @@ const click = (id, attrs={}) => listeners.click({target:{id,getAttribute(k){retu
  click('tg-add-btn'); await flush();
  assert(get('tg-msg').textContent.includes('on this computer only'), get('tg-msg').textContent);
  assert(!get('tg-msg').textContent.includes('Everyone'));
+ confirmed = false;
+ click('',{'data-tg-del':name}); await flush();
+ assert(asked.at(-1).endsWith(' from this computer?'), asked.at(-1));
+
+  // Web users get an actionable server message even when the library is disabled.
+  context.window = {aclTeamLibrary: {managed:true, decorate(){}}};
+  click('tg-refresh-btn'); await flush();
+  assert.match(get('tg-status').textContent, /Ask an administrator to enable Team Library on the Web server/);
+  click('',{'data-tg-del':name}); await flush();
+  assert(asked.at(-1).endsWith(' from this workspace?'), asked.at(-1));
 })().catch(e=>{console.error(e);process.exitCode=1;});

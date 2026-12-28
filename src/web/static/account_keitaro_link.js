@@ -151,8 +151,16 @@
       ktWarn.textContent = said && typeof said.text === 'string' ? said.text : 'The landing page does not open yet.';
     }
 
-    function ktSay(t, bad) { ktMsg.textContent = t || ''; ktMsg.classList.toggle('cb-lqa-bad', !!bad); }
-    function ktSayList(t, bad) { ktSay([ktProblem, t].filter(Boolean).join(' '), bad || !!ktProblem); }
+    var fallbackNote = '', createError = '';
+    function ktSay(t, bad) {
+      ktMsg.textContent = [createError, t].filter(Boolean).join(' ');
+      ktMsg.classList.toggle('cb-lqa-bad', !!bad || !!createError);
+    }
+    function createFailed(message) {
+      createError = message;
+      ktSay('');
+    }
+    function ktSayList(t, bad) { ktSay([ktProblem, fallbackNote, t].filter(Boolean).join(' '), bad || !!ktProblem); }
     function ktCode() { return ktManager.value || (managersOk ? '' : ktFallback); }
 
     // "HTTPS://Tkr.Lions.Example/x?y" -> "tkr.lions.example"
@@ -278,6 +286,9 @@
     }
 
     function trackingField() {
+      // ACL-3535: the campaign link the person is in; without one, the account's field as before.
+      var own = window.cbCampLink ? window.cbCampLink.markedIn(root.closest('form')) : null;
+      if (own) return own;
       var box = root.closest('.cb-preflight-body') || root.parentNode;
       return box ? box.querySelector('input[name="tracking_link"]') : null;
     }
@@ -301,7 +312,7 @@
       if (!now) {
         field.value = url;
         field.dispatchEvent(new Event('input', {bubbles: true}));
-        return ' It is in the Tracking link field: press Save there.';
+        return field.name === 'tracking_link' ? ' It is in the Tracking link field: press Save there.' : ' It is in the link field you chose.';
       }
       if (now === url) return '';
       var use = el('button', 'cb-field-save-btn cb-landing-secondary', 'Use this link');
@@ -311,7 +322,7 @@
         field.value = url;
         field.dispatchEvent(new Event('input', {bubbles: true}));
         use.remove();
-        ktSay('The Tracking link field now holds this link: press Save there.');
+        ktSay(field.name === 'tracking_link' ? 'The Tracking link field now holds this link: press Save there.' : 'The link field you chose now holds this link.');
       });
       ktOut.appendChild(use);
       return '';
@@ -459,6 +470,8 @@
       return '';
     }
     function send(force) {
+      if (sending) return;
+      createError = '';
       var problem = check();
       if (problem) { ktSay(problem, true); return; }
       var match = resolveDomain(ktDomain.value);
@@ -491,14 +504,14 @@
             syncGo();
             return;
           }
-          ktSay(text(x[1].error) || 'Keitaro did not create the tracking link.', true);
+          createFailed(text(x[1].error) || 'No confirmation received. Check Keitaro before trying again.');
           syncGo();
           if (x[1].can_force) ktNew.hidden = false;  // "may already exist": the buyer decides
         })
         .catch(function (e) {
           console.warn('ACL-3177: the Keitaro link request failed', e);
           sending = false; lock(false); syncGo();
-          ktSay('Could not reach ACL to create the Keitaro link.', true);
+          createFailed('Connection lost. Check Keitaro before trying again.');
         });
     }
     ktGo.addEventListener('click', function () { send(false); });
