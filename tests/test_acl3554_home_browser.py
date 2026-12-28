@@ -245,6 +245,26 @@ def test_the_page_never_scrolls_sideways_and_the_tables_do(home, width):
     assert page.locator("#aov .aov-sheet").evaluate("e => e.scrollWidth >= 1040")
 
 
+def test_a_phone_shows_the_numbers_under_the_name_without_scrolling(home):
+    page = home(width=390)
+    card = page.locator("#ct-body .ct-scroll")
+    assert card.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    line = page.locator("#ct-body tr.ct-row .ct-nums").first
+    expect(line).to_be_visible()
+    expect(line).to_contain_text("FTDs · CPA $")
+    assert line.locator(".ct-mres").inner_text()
+    wide = home(width=1440)
+    expect(wide.locator("#ct-body tr.ct-row .ct-nums").first).to_be_hidden()
+
+
+def test_an_account_with_a_profile_has_open_at_the_end_of_its_row(home):
+    page = home()
+    button = page.locator('#aov [data-aov-open="Demo_AM01"]:visible')
+    expect(button).to_have_text("Open")
+    assert button.evaluate("b => b.closest('td') === [...b.closest('tr').cells].filter(c => !c.hidden).pop()")
+    expect(page.locator(f'#aov [data-aov-open="{site.NO_PROFILE}"]')).to_have_count(0)
+
+
 def test_names_are_text_and_never_markup(home):
     df = site.frame()
     df.loc[df.index[0], "Adset Name"] = site.EVIL
