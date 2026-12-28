@@ -886,16 +886,21 @@ def _build_account_map_view(
         name = (c.get("country") or "").strip()
         if not name or name.casefold() in placed_keys:
             continue
-        if not float(c.get("my_spend") or 0):
+        # ACL-3512: FTD приходит и после остановки рекламы. Страна без расхода, но с лидами или FTD обязана быть
+        # здесь, иначе «Total» расходится с «You vs Others», которая считает все страны отчёта.
+        got = c.get("my_totals") or {}
+        spent = float(c.get("my_spend") or 0)
+        if not (spent or float(got.get("leads") or 0) or float(got.get("deposits") or 0)):
             continue
         countries.append({
             "country": name,
             "key": "",
             "virtual": True,
+            "no_spend": not spent,
             "rows": [],
             "spend": 0, "leads": 0, "deposits": 0,
             "live_read": 0, "live_sums": [],
-            "book": c.get("my_totals") or {},
+            "book": got,
         })
 
     # ── acl-357: спенд, привязанный к стране самим кабинетом ──────────────
@@ -4866,9 +4871,19 @@ def api_creatives(request: Request = None) -> JSONResponse:
             }, request)
     except DriveMediaError:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
+    from src.meta_campaign_agent import creative_folders
     root = Path(get_creatives_root())
+    shared, unavailable, complete = creative_folders.listing()        # ACL-3517
+    note = {"unavailable": unavailable} if unavailable else {}
+    if not complete:
+        note["shared_loading"] = True       # the page keeps the shared files it knows
     if not root.is_dir():
-        return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
+        if not shared:
+            return JSONResponse({"error": f"Creatives folder not found: {root}", "files": [], **note})
+        if (os.environ.get("FB_CREATIVES_ROOT") or "").strip():
+            # The page keeps the main folder's files it knows: the folder is offline, the files are not deleted.
+            note = {**note, "unavailable": [f"Folder not available: {root.name}", *unavailable], "main_unavailable": True}
+        return JSONResponse({"files": _shared_creative_rows(shared), **note})
 
     files = []
     stats: dict[str, os.stat_result] = {}
@@ -4907,7 +4922,29 @@ def api_creatives(request: Request = None) -> JSONResponse:
             "size_bytes": size,
         })
     _add_story_labels(files, root, stats)
-    return JSONResponse({"files": files})
+    return JSONResponse({"files": files + _shared_creative_rows(shared), **note})
+
+
+def _shared_creative_rows(shared) -> list[dict]:
+    """ACL-3517: picker rows of the further folders. `selection` is the exact reference a draft keeps, as for the
+    shared Drive catalog; `rel_path` is only shown."""
+    rows, stats, places, shown = [], {}, {}, {}
+    for item in shared:
+        ext = item.path.suffix.lower()
+        if ext not in _IMAGE_EXTS and ext not in _VIDEO_EXTS:
+            continue
+        places[item.selection], shown[item.selection] = item.path, item.folder
+        if item.stat is not None:
+            stats[item.selection] = item.stat
+        # Pairs are made inside one real folder: until they are, `folder` is the reference's, not the name shown.
+        rows.append({"filename": item.path.name, "rel_path": f"{item.folder}/{item.path.name}",
+                     "folder": item.selection.rpartition("/")[0], "selection": item.selection,
+                     "type": "Image" if ext in _IMAGE_EXTS else "Video",
+                     "size_bytes": item.stat.st_size if item.stat is not None else 0})
+    _add_story_labels(rows, Path(), stats, places)
+    for row in rows:
+        row["folder"] = shown[row["selection"]]
+    return rows
 
 
 # ACL-3104: reading pixel sizes may add at most this much to one /api/creatives call
@@ -4928,7 +4965,8 @@ def _safe_size(path: Path, budget, stat: os.stat_result | None):
 
 
 def _add_story_labels(files: list[dict], root: Path | None = None,
-                      stats: dict[str, os.stat_result] | None = None) -> None:
+                      stats: dict[str, os.stat_result] | None = None,
+                      places: dict[str, Path] | None = None) -> None:
     """ACL-1426: what goes on the Vertical (story) card of each file.
 
     Same rules as the robot (`creative_pairing.plan`): the pair is looked up by
@@ -4940,7 +4978,7 @@ def _add_story_labels(files: list[dict], root: Path | None = None,
     its pixel size. Sizes are read only for files whose number and media kind occur
     twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S` per call. A group
     with a file the budget left unread keeps the name-only result for this call.
-    `root=None` is the name-only rule.
+    `root=None` is the name-only rule. `places` (ACL-3517): where the files of further folders are.
     """
     from src.fb_ads_rpa import creative_pairing
 
@@ -4973,7 +5011,7 @@ def _add_story_labels(files: list[dict], root: Path | None = None,
         def size_of(name: str):
             rel = (folder + "/" if folder else "") + name
             if rel not in memo:
-                memo[rel] = _safe_size(Path(root) / rel, budget, stats.get(rel))
+                memo[rel] = _safe_size((places or {}).get(rel) or Path(root) / rel, budget, stats.get(rel))
             return memo[rel]
         return size_of
 
