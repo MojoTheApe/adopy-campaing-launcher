@@ -96,6 +96,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
        заливка кнопки — `--accent` (primary) с текстом `--on-accent`;
        синий текст на карточке — `--accent-text` (link); кольцо фокуса —
        `--focus-ring`. */
+    /* Ширина ящика не наследуется: иначе каждый шаг протяжки пересчитывал бы стили всей страницы. Её получают
+       только те, кому она нужна, - см. setWidth ящика. */
+    @property --cbd-w { syntax: '<length>'; inherits: false; initial-value: 480px; }
     :root {
       --bg: var(--adopy-bg);
       --bg-elev: var(--adopy-surface);
@@ -2115,7 +2118,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-gl { display: none; }
     .aov-fnote, .aov-live { font-size: var(--adopy-text-sm); color: var(--adopy-text-muted); }
     .aov-live { margin: -6px 0 8px; min-height: 0; }
-    .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden; }
+    .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden;
+      contain: layout paint; }   /* как .ct-scroll: движение ящика не перерисовывает таблицу */
     .aov-bh { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
     .aov-bh > b { font-size: var(--adopy-text-section); }
     .aov-sp { flex: 1; }
@@ -6938,11 +6942,18 @@ window.cbDrawer = (function () {
   }
 
   function pressed(btn, on) { if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+  function mark(name, value) { if (root.getAttribute(name) !== value) root.setAttribute(name, value); }
+  /* Каждое правило с --cbd-w - про один из этих элементов; новому правилу нужен его элемент здесь. */
+  function setWidth(value) {
+    document.querySelectorAll('html, body, #cbd-root, #cbd-root > .cbd-panel, .head-top, #ct-root').forEach(function (el) {
+      if (el.style.getPropertyValue('--cbd-w') !== value) el.style.setProperty('--cbd-w', value);
+    });
+  }
   function applySize() {
     var w = width(), wide = w >= WIDE_AT;
-    document.documentElement.style.setProperty('--cbd-w', w + 'px');
-    root.setAttribute('data-expanded', wide ? '1' : '0');
-    root.setAttribute('data-cover', viewport() - w - HANDLE_W <= EDGE ? '1' : '0');
+    setWidth(w + 'px');
+    mark('data-expanded', wide ? '1' : '0');
+    mark('data-cover', viewport() - w - HANDLE_W <= EDGE ? '1' : '0');
     document.body.classList.toggle('cbd-expanded', wide);
     document.body.classList.toggle('cbd-overlay', w > NORMAL_W && viewport() - w - HANDLE_W < MIN_PAGE);
     syncHeaderTop();

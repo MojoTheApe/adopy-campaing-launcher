@@ -11,6 +11,7 @@
   'use strict';
   var ADVICE = [['raise', 'Raise'], ['keep', 'Keep'], ['stop', 'Stop'], ['too_early', 'Too early']];
   var CARDS = 50;                       // cards a Board column shows before "Show more"
+  var ROWS = 25;          // campaigns of one country before «Show N more»: thousands of rows make every click and move slow
 
   var S = {
     data: null, error: '', seq: 0,
@@ -233,7 +234,8 @@
         '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' +
         phoneLine(plural(people, 'buyer'), own, counts(own)) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td class="ct-l">' + counts(own) + '<td>' + budget(own) + '<td></tr>';
       if (!open) return;                                     // closed countries are not drawn at all
-      own.slice().sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; }).forEach(function (r) {
+      var key = 'in:' + country, shown = S.more[key] ? own.length : ROWS;    // own ones and the biggest spend come first
+      own.slice().sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; }).slice(0, shown).forEach(function (r) {
         html += '<tr class="ct-row' + (r.mine ? ' ct-mine' : '') + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
           esc(launchName(r)) + '</b><span class="ct-acc">' + esc(r.account) + '</span>' + phoneLine(
           (r.mine ? '<span class="ct-me">Me</span>' : esc(buyerName(r.buyer))), [r],
@@ -241,6 +243,10 @@
           (r.mine ? '<span class="ct-me">Me</span>' : esc(buyerName(r.buyer))) + numbers([r]) + resultCell(r) +
           '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
       });
+      if (own.length > shown) {
+        html += '<tr class="ct-rest"><td class="ct-l" colspan="9"><button type="button" class="ct-more" data-ct-more="' + esc(key) + '" data-f="more:' + esc(key) +
+          '">Show ' + (own.length - shown) + ' more</button></td></tr>';
+      }
     });
     return acts + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
       columns('Country', 'Buyer') + html + '</tbody></table></div>';

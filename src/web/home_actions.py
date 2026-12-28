@@ -166,6 +166,10 @@ def _match(files: Any, ref: str, name: str, md5: str, image: bool) -> Optional[s
     """The library file that certainly is the original: proven by link or content, or the only one of this full name."""
     if files is None:
         return None
+    if ref.startswith(("shared:", "gdrive:")):         # a further folder or an own Drive (ACL-3517, ACL-3521)
+        own = files.find(ref, "", "", md5)
+        if own is not None:
+            return own[0]
     exact = files.exact(ref) if ref else None
     named = files.names.get(name.casefold(), []) if name else []
     if md5:
