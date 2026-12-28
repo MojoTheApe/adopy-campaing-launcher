@@ -18,7 +18,7 @@ EMAIL = "buyer@example.test"
 
 HOME_BLOCKS = ('id="amap-slot"', 'id="aov"', 'id="amap-new-country"', 'onclick="amapAddCountry()"',
                'class="amap-country amap-available"', 'id="la-root"', 'id="ual-root"', 'id="mb-root"', 'id="bg-own"',
-               'id="buyer-feed"', '/static/buyer_feed.js')
+               '/static/work_identity.js')
 
 
 def _hub_scope(monkeypatch, tmp_path):
@@ -76,7 +76,7 @@ def test_web_home_is_the_desktop_home(monkeypatch, tmp_path):
         assert gone not in web, gone
     # The Web goals strip is the Hub-shared one; accounts are the ordinary view, not onboarding.
     assert 'id="shared-goals"' in web and 'class="gstrip"' not in web
-    assert 'id="ac-list"' in web and 'id="mp-box"' in web
+    assert 'id="ac-list"' in web and 'id="mp-box"' in desktop and 'id="mp-box"' not in web
     assert 'id="cbd-root"' in web and 'id="view-home"' in web
 
 

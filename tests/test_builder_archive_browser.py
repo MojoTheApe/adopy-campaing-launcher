@@ -65,6 +65,7 @@ def test_archive_reload_restore_retains_identity_and_content(profiles):
     profile = profiles()
     page = profile.open()
     add(page, count=2)
+    page.evaluate("document.querySelectorAll('.cb-ad-row').forEach(r => cbSetAdType(r, 'Video'))")   # ACL-3527: тип файла
     before = page.evaluate("Array.from(document.querySelectorAll('.cb-slot')).map(s=>cbKeep.readSlot(s))")
     archive_first(page)
     expect(page.locator('.cb-slot')).to_have_count(1)
@@ -76,6 +77,7 @@ def test_archive_reload_restore_retains_identity_and_content(profiles):
     expect(page.locator('.cb-slot')).to_have_count(2)
     records = page.evaluate("Array.from(document.querySelectorAll('.cb-slot')).map(s=>cbKeep.readSlot(s))")
     assert {c['id']: c['fields']['asset'] for c in records} == {c['id']: c['fields']['asset'] for c in before}
+    assert [c['fields']['ad_0_creative_type'] for c in records] == ['Video', 'Video']
 
 
 def test_stale_tab_edit_does_not_restore_archived_campaign(profiles):

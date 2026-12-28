@@ -15,7 +15,7 @@ from tests.test_acl1819_preflight import AuditMeta, _audit, _by
 
 IG = "17841400000000001"
 NO_IDENTITY = ("This Page has no Instagram identity. In Ads Manager press 'Use Facebook Page' "
-               "for this Page, then run Check plan again.")
+               "for this Page, then press Check with Meta again.")
 
 
 def _creatives(meta):

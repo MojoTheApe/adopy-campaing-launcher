@@ -165,6 +165,8 @@ window.cbEditors = (function () {
       slot._cbNumKey = numberKey;
       if (window.cbLifetime) window.cbLifetime.sync(slot);
       rebind(slot);
+      /* Карточка построена заново: надпись «File missing» должна вернуться в неё (тип файла остаётся сохранённым). */
+      if (window.cbMissingCreatives) window.cbMissingCreatives(slot);
     } finally { changing = false; }
     return slot;
   }
