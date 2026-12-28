@@ -1,5 +1,427 @@
 # System history
 
+## ACL-3537 — Landing search shows the catalog wait in the Search button — 2026-12-25
+
+While JCloudFront prepares its catalog, the line under the landing search fields
+blinked once a second. The Search button now shows a spinner with "Searching..."
+and then "Preparing catalog 0:12"; there is no waiting line, and "Load more"
+uses the same state. Requests to JCloudFront and their frequency are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2537).
+
+## ACL-3535 — Three-item country menu and the Best builds page — 2026-12-25
+
+An open country shows Workbench, Best builds and Accounts, framed and without numbers. Trend and Optimization are tabs of
+Workbench, and old addresses open them.
+Best builds lists the campaign setups with deposits by asset, with FTDs, CPA, CPL, CR and Spend for the campaign, its ad
+sets and ads, and the labels Stable, New and High CR. Setups with 1–2 FTDs are a separate list.
+"Use build" adds a filled Builder card for every ticked setup: today's date in the names, the chosen account, one link per
+asset. Existing cards stay as they are and nothing is published. Fields a restored setup does not know are highlighted,
+also after a reload and in a copy, until they are filled; an unknown language of an ad set is an error of the publish check.
+The budget is copied only into an account of the same known currency, otherwise it is left empty and highlighted.
+A campaign may hold its own tracking link; an empty one means the link of the account, as before.
+A draft with an Instant Form keeps the button "See details" after a reload. "Remove empty account" finds the account on every
+country page.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2535).
+
+## ACL-3534 — Best builds: results of repeated campaigns and a form to refill the Builder — 2026-12-25
+
+`GET /api/best-builds?country=` returns the best builds of a country for the last 30 days without the last 2, grouped
+by asset, with Stable, New and High CR labels and a separate early list. A build is the same country, asset, creative
+files and audience; launches of all people and accounts are added together. `GET /api/best-builds/form` returns one
+build as a Builder card without dates and without a tracking link. Results are matched by account, final ad set name and
+dates; a name that fits two campaigns and results on ad set "Unknown" are given to no build, and a number that is not
+known is empty. Campaigns published since 30 October 2026 without a saved record are restored from their publish plan,
+marked as partly restored, with the missing fields named (including the language of the second and later ad sets, which
+the publish plan does not hold). A campaign completed later counts from its first publication. Money in different
+currencies is not added: the value is empty. A library file whose content is known to differ is not offered.
+The page is a separate task (ACL-3535).
+Compositions come from the new Hub route `GET /v1/build-history` in one read from 30 October 2026 on, limited
+by rows and size and kept for 10 minutes; when something is cut off, the answer says that the list may be incomplete.
+Until the Hub is updated, or when it does not answer, the last saved copy and this computer's own unsent records are used and the
+answer says that the list may be incomplete. No Hub migration beyond 0021 of ACL-3532.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2534).
+
+## ACL-3532 — Save the full composition of every published campaign — 2026-12-25
+
+Every campaign ACM publishes, in the app and in Web, now leaves one permanent record on the Hub: final names, Meta
+ids of the campaign, ad sets, ads and creatives, budget, bid, targeting, placements, files, texts and the Builder
+card as it was filled in. Any signed-in person can read the records of all buyers through the Hub; there is no page
+for it yet (part 1 of Best builds). The record holds a fixed list of fields; a field outside it is left out and named in
+`omitted_fields`. Ad texts and names are kept exactly, except that a web link keeps only its site, and then the field is
+named in `altered_fields`. Publishing does not wait for it: a record that could not be sent
+stays in `build_records` of the person's settings folder and is retried, also after a restart. Needs Hub migration
+0021 first; with an older Hub the records wait.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2532).
+
+## ACL-3528 — Country pages, libraries and date picker without clutter — 2026-12-24
+
+Workbench: the destination bar, the "Full tables" links, the peers cell and repeated explanations are gone. "Use"
+answers with a short message and a link to the draft in the Builder; "Use landing" starts the landing search of the
+open campaign, like the Landings page. Period comparison reads "36 · was 25 · +44%" on one line.
+KPI goals saved on Home show on Workbench and Manage; in Web the page asks for the signed-in person's goals only, and
+the cached report still holds none. Trend keeps full creative names. Days without statistics are faded and selectable.
+CPA and counts use one format. Manage counts
+leads per day over the days that have statistics, and goal marks agree with the numbers shown. Page hints and developer notes are removed.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2528).
+
+## ACL-3556 — Teams and buyers for the company traffic filter — 2026-12-28
+
+The Hub has a new read-only route, `GET /v1/company-teams`: every active signed-in person gets the active teams
+and each buyer's display name and teams, without emails, roles or accounts. The app reads it with
+`src/web/company_teams.py` and names buyers the same way the statistics do. An old or silent Hub gives
+"teams are not available". The route works after the Hub is deployed.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2556).
+
+## ACL-3553 — Company traffic of all buyers (data for Home) — 2026-12-28
+
+New read `GET /api/company-traffic` (`date_from`, `date_to`, `span`) for any signed-in active person:
+one row per launch (country, buyer, account, ad set) from the statistics in memory, the list of mapped
+buyers, the viewer's CPA goal per country (else the benchmark), advice and totals. No request to Meta.
+The advice limits are named constants in `src/web/company_traffic.py`.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2553).
+
+## ACL-3527 — Builder is easier to use — 2026-12-24
+
+- The footer keeps only Publish, "Check with Meta", "+ Add" and the status lines. "+ Add" opens the country, account, + Campaign,
+  + Country, + Account and Remove empty account controls. Archive selected and Remove selected appear once a campaign is ticked.
+  The archive opens from one small link. At 1280x720 the footer takes about 110 px instead of 324.
+- A failed or refused publish shows its real reason in full under Publish; clicking it opens the campaign at the field it names.
+- "Publish is off" lists actions ("Choose a file · Enter a budget"); each opens its field. With several campaigns it names the campaign.
+- A published campaign shows "Published 14:05" on its card (with the date when it was not today), also after a reload. After an edit it
+  reads "Published 14:05 · edited since". The confirmation says "Already published at …, this will create a copy"; publishing again is allowed.
+- Targeting that was typed but not picked says "Not selected — pick from the list" under the field. Publish is not blocked by it.
+- Fixed: the first click on Campaign / Ad set / Ad right after editing a field was lost, because the tab buttons were replaced mid-click.
+- The File field finds images and videos together and shows which is which. The Image / Video switch is gone: the picked file sets the type
+  and the automatic name. A Stories / Reels file of the other type stays and the field asks to pick it again. A missing file keeps its type.
+- With Stories-only placements an image and a video in one ad are now refused before anything is created, as with other placements.
+  Before, the old Stories / Reels file went live alone. A matching pair or a single file publishes as before.
+- An empty File field opens the list on click; arrows, Enter and Escape work in it. Tab stays inside an open confirmation.
+- "Copy to accounts" is grouped by country with select-all per country. The answer of Check with Meta comes before the notification controls.
+  "Use goes here" shows only while a library with "Use" is open. The empty budget reads "e.g. 50". Messages name real buttons.
+- The confirmation says "Checked with Meta" only for campaigns that were really checked ("2 of 3 campaigns checked", "Not checked with Meta").
+- The widest Builder covers the page menu fully, a closed one casts no shadow. "Names only" and the close icon under the Builder tab are gone;
+  Performance in the Builder head is Desktop only.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2527).
+
+## ACL-3526 — Home, Accounts, header and menu are easier to use — 2026-12-24
+
+Available accounts can be put in a country from their row. "Close" on a country is now "Remove country" and says
+where its accounts go; it takes exactly the accounts Home shows, also those that are not ready to work yet. An account
+put in a country joins the block that is already on Home, whichever way the country is written. KPI goals are one line with a small form beside each country. A person without accounts gets
+one message and the whole menu; when the Hub does not answer, Home says so instead of showing zeros, and the related
+endpoints answer 503 instead of an empty list. Web no longer shows blocks about "this computer" to buyers and team
+leads, the version line, Performance, Robot health and the Buyer feed. The header keeps two rows beside the open
+Builder, the menu folds into one button on a phone, and the Home and Manage tables fit at 1280 px.
+Accounts that share only the first word of their name (KLD B88, KLD B91) no longer hide each other in Available
+accounts. A draft that could not be saved because the Hub did not answer is sent again
+by itself. Save and Remove on Accounts stay visible beside the open Builder.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2526).
+
+## ACL-3506 — Builder and library texts say what really happens — 2026-12-23
+
+The Builder offers only targets the build can apply and takes a fresh Target library without a reload. A saved target
+outside the library keeps its name and shows a warning. Remove names the real scope. "no errors on this card" is not a
+Meta check. The pixel field and Robot health explain their real state.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2506).
+
+## ACL-3192 — The source repository is maragents/adopy-campaing-launcher — 2026-12-25
+
+After the GitHub transfer from MojoTheApe the code, both one-file installers and the active
+documents name `maragents/adopy-campaing-launcher`. The old source name stays accepted: a clone whose origin was never
+re-pointed keeps updating, and release tags that link CI runs under the old name still verify.
+Another owner's repository with the same name is refused. The tracker configuration records the
+old name in `project.previous_repositories` next to the unchanged repository id, and the PR
+linkage check accepts a base that still has the old name. The team library, the tracker engine
+and the master repositories keep their names.
+The release badge and the download links point to `maragents/acl-releases`, transferred
+together with the source repository.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2192).
+
+## ACL-3548 — Move runbook: account for the bridge release — 2026-12-26
+
+The move runbook now says that the release request of step 14 needs a GitHub account
+with maintain or admin permission on the source repository, and lists that account as
+a check before the move. The Windows installer test may run for 180 seconds instead
+of 60, because the harness takes about 63 seconds on a developer PC since ACL-3191.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2548).
+
+## ACL-3176 — Repository-move runbook and review notes — 2026-12-25
+
+The move of the source and release repositories to the company's personal GitHub
+account now has a move-day checklist (`docs/runtime/REPO_MOVE.md`): prerequisites,
+each step with who does it, the expected result and the stop condition, rollback
+per stage, per-PC checks, update-token ownership and the CI-minutes decision. It
+states the risk that GitHub retires the old source name, puts the go / no-go point
+before the source transfer and makes going forward the main way out after it. The
+batch Coordinator's origin check accepts every accepted name in any letter case,
+the stored Git credential is looked up for each accepted name, and
+`Install ACL.command` escapes dots the same way under macOS bash 3.2 and bash 5.
+Behaviour is unchanged today.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2176).
+
+## ACL-3191 — Transfer-safe release verification — 2026-12-10
+
+Source installs now recognise a release's CI run as ours by the repository's GitHub id,
+which a transfer does not change, or by an accepted name. A release tag may link the
+run under any owner of the same repository name; the GitHub API answer decides.
+`Install ACL.bat` follows GitHub's redirect with its token, only within the API host,
+because PowerShell 5.1 drops the token when it follows a redirect itself. It compares
+the redirect's host ordinally, so a look-alike Unicode host never gets the token, and
+the update gate treats any answer from another host as unverified. A Mac source install
+recognises its origin in any letter case. This must be
+released before the repository moves to the company organization. Behaviour is
+unchanged for today's name.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2191).
+
+## ACL-3203 — Tracker config names the repository by its numeric id — 2026-12-26
+
+`tracker/config.json` now carries `project.repository_id` (1346243985), the GitHub id of this
+repository. The rename-aware tracker engine matches live GitHub data by this id, so tracker
+checks keep working while the repository moves to the company organization. The pinned engine
+(3.30.0) verifies the id once per command; a test compares it with the id GitHub Actions reports.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2203).
+
+## ACL-3514 — Web: the same accounts on Home and in the Builder — 2026-12-24
+
+The Web Builder now takes an account's countries from Home, so an account added in one place is in the other, and one
+taken out on Home, or on the person's Desktop, leaves the Builder. New assignments are fetched before the page is drawn,
+so they are visible at the first load. Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2514).
+
+## ACL-3498 — Web: full Desktop workflow, limited only by visible accounts — 2026-12-23
+
+Web had the Desktop code, but a deny list closed ordinary operations for every role and Home hid the Desktop
+blocks. Each operation now checks the exact account against the current Hub scope instead. Home is laid out as in
+the application, with a lead's "My buyers" groups; the separate team tree is gone. A person can add an account by
+name through Multilogin, also one a colleague works with: one account may be with several people. The
+Builder offers only accounts in the person's scope. Status, bid and bulk edits work in Web and change live accounts
+after Confirm. RPA, Rules, app update and server sign-in stay unavailable. Needs Hub migration 0020 first.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2498).
+
+## ACL-3234 — Missing Stories / Reels file in Check plan — 2026-12-22
+
+With a main file and Advantage+ or Feed-only placements, Check plan explains
+why the missing Stories / Reels file is unused. Placements that need the file
+still block publishing, including Stories-only selections.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2234).
+
+## ACL-3491 — First account in Web Builder — 2026-12-23
+
+Shared Builder and Accounts expose **+ Account** even without campaign rows.
+A newly selected country can appear without statistics. An approved owner and
+key can now use a [verified Desktop export](../../deploy/acl-web/approved-onboarding.md#first-use-from-a-verified-desktop-export-acl-3491)
+for the Meta ID before any assignment exists. Confirmation still requires the
+named Hub user and matching provider metadata. Desktop remains unchanged.
+
+## ACL-3485 — Staging budget review for Home — 2026-12-23
+
+The Staging gateway enables budget-only previews in its dashboard child.
+Single campaign and ad set edits and bulk campaign reviews use the existing
+Graph command engine. The server checks the named Hub assignment through
+confirmation and execution. See deploy/acl-web/operational-scope.md.
+
+## ACL-3458 — Add an approved account from Builder — 2026-12-22
+
+Buyers, team leads and admins can use an existing account or confirm a new
+approved account directly in the shared picker. Hub preserves the approved
+owner and reporting scope.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2458).
+
+## ACL-3446 — Offline Web Staging inventory preflight — 2026-12-22
+
+[Operator checklist](../runtime/WEB_INVENTORY_PREFLIGHT.md) checks a dynamic grant before the pilot without issuing or renewing it.
+
+## ACL-3441 — Shared account selection in Web Builder — 2026-12-21
+
+Optional cross-team selection preserves account ownership and reporting scope.
+Generate keeps the full assigned name while preparing a landing request.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2441).
+
+## ACL-3438 — Resolve approved Multilogin names for buyers — 2026-12-21
+
+ACM searches connected workspaces automatically. Admins can preview and confirm approved accounts without copying profile
+or folder identifiers. Hub repeats the metadata lookup before assignment.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2438).
+
+## ACL-3434 — Authorize Builder landing actions for the selected buyer — 2026-12-21
+
+Web Admins can select a buyer to use that buyer's assigned accounts and manager routing.
+The signed-in Admin remains the actor. Request history is bound to the assignment.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2434).
+
+## ACL-3432 — Connect approved Web accounts — 2026-12-21
+
+Web Accounts now supports scoped search and explicit confirmation of a
+reviewed account before its first assignment. Hub checks recipient permissions,
+records an audit entry and rechecks the binding. Desktop behavior is unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2432).
+
+## ACL-3401 — Distinguish local reservation from verified launch — 2026-12-20
+
+Account Feed distinguishes manual reservation, pending launch, confirmed
+opening, failure, offline status and verified return. Automatic launch requires
+current managed device capability and explicit launch intent. The legacy panel
+directs coordinated profiles to Account Feed instead of advising a second start.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2401).
+
+## ACL-3377 — Optional Windows profile companion — 2026-12-20
+
+Support enrolled Windows workstations with short-lived profile-specific commands, confirmed closure, and manual fallback before managed takeover. Enrollment and launch are opt-in.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2377).
+
+## ACL-3389 — Shared Drive upload in Campaign Builder — 2026-12-20
+
+In a Web workspace with an enabled shared library, choose Upload beside
+the creative file picker. Filter existing folders, select one, and upload
+an image or video. The picker refreshes while the Builder is open.
+A retry uses the same operation for an unchanged selection. After final
+transfer, cancelling the wait does not undo a provider write. Check the
+library before selecting the file again. Desktop folder workflows are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2389).
+
+## ACL-3385 — Shared Web KPI planning — 2026-12-20
+
+The Web dashboard now loads permitted managers from the current Hub roster,
+shows shared country goals and refreshes active sessions automatically.
+The standalone Desktop goals file and team targeting presets remain separate.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2385).
+
+## ACL-3376 — Manual profile transfer in Account Feed — 2026-12-20
+
+Show transfer progress to authorized roles and restrict manual requests to the assigned owner. Keep server execution blocked until verified return. Local launch remains manual.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2376).
+
+## ACL-3374 — Scoped Account Feed notifications — 2026-12-20
+
+Add optional authenticated SSE invalidation, coalesced reads per workspace, bounded streams and full snapshot recovery. Keep conditional polling as fallback.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2374).
+
+## ACL-3416 — Confirm the latest Builder draft before changing the archive — 2026-12-20
+
+A valid archive or restore waits for the confirmed latest local draft generation when saves overlap. Existing conflict and failure protection keeps drafts intact.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2416).
+
+## ACL-3375 — Exclusive profile ownership fencing — 2026-12-19
+
+Add central physical-profile ownership epochs and confirmed-close transitions. Keep an expired or ambiguous hold blocked until reconciliation, validate current ownership at Web execution boundaries, and retain same-host lease/slot protection. Desktop device integration follows the authenticated bridge in ACL-3376.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2375).
+
+## ACL-3403 — Responsive preflight and profile controls — 2026-12-19
+
+The Web Builder preflight status, profile actions and long details wrap inside the available editor width. Profile-control refresh preserves the focused button, and existing audit actions remain accessible at laptop and desktop widths.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2403).
+
+## ACL-3402 — Verified campaign creation progress — 2026-12-19
+
+Web campaign progress and profile handoff count newly created campaigns only from unique Graph API results with matching PAUSED readback. Reused, failed, partial and pending campaigns remain separate, and earlier hold records without verification no longer claim creation.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2402).
+
+## ACL-3400 — Web Campaign Builder Generate uses approved server configuration — 2026-12-19
+
+Web Generate reads the approved PROD integration settings and requester map
+from the gateway's shared configuration. Named users may generate and poll only
+for their current Hub-assigned account, with their explicitly mapped campaign
+manager. The Builder tracking-link action validates the generated result and
+manager's tracking domain. Desktop integration behavior is unchanged. The Web child guard admits only the scoped
+Generate, history, request detail and retry routes, while retaining the legacy
+operation refusals.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2400).
+
+## ACL-3372 — Shared operational status and verified campaign observations — 2026-12-19
+
+Add actor-neutral binding-versioned operational state with named scoped worker
+events, deterministic retries, last-good campaign observations and redacted
+audit. Existing Desktop and BI snapshots remain intact; Web Feed can read the
+shared projection. Deployment configuration and live migration remain separate.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2372).
+
+## ACL-3370 — Hierarchical Web operational account Feed — 2026-12-19
+
+Home shows the current named Hub role and its authorized account hierarchy, with single-count account metrics, currency and period, fresh scoped actions, and responsive keyboard-accessible filtering and expansion. Optional binding-matched operational observations supply statuses; missing observations stay unknown. Existing Desktop views and the separate Buyer analytics Feed remain available.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2370).
+
+## ACL-3369 — Current named Web operational authorization — 2026-12-18
+
+Adds a current named Hub account and profile scope for Web operations, explicit team/role checks, guarded assignment transitions and revalidation before delayed draft work. Separates the legacy owner/watch interfaces from Web operational authority and preserves existing Desktop behavior and draft-only publishing. Web creation uses the existing Graph API with PAUSED confirmation and current named authorization at provider operations.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2369).
+
+## ACL-3399 — restore the Web JCloudFront landing picker — 2026-12-19
+
+Use trusted shared Web transport configuration, current Hub account access, and preserve legacy Desktop catalog modes.
+
+## ACL-3388 — Shared Drive creative catalog and verified cache — 2026-12-18
+
+Web Builder can select version-bound media from an explicitly configured shared Drive root, preview and resolve verified local copies for campaign drafts. Added a resumable, idempotent server-side upload operation with scoped folder selection and content verification. Existing Desktop creative-folder behavior is preserved. Web upload controls and live company Drive configuration are delivered separately.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2388).
+
+## ACL-3371 — Shared Web BI onboarding — 2026-12-18
+
+- Web workspaces can use one versioned owner-managed BI mapping for verified Hub email, BI code and manager label. The reporting cache follows map changes and the scoped Buyer Feed retains its current Hub authorization.
+- Existing Desktop and Web legacy configuration files are preserved. Missing identities and malformed central maps remain visible without inferred bindings.
+
+## ACL-3368 — Guarded account inventory reconciliation — 2026-12-18
+
+Adds a read-only reconciliation report for explicitly supplied authorized inventory and a transactional, review-bound import of new assignments. Existing active rows, removed rows, settings and desktop seed behavior are preserved.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2368).
+
+## ACL-3367 — Explicit Hub teams and membership — 2026-12-18
+
+Hub has a verified-role-scoped team roster, optional administrator responsibility grouping with equal scope, explicit membership plans with dry-run and idempotent apply, and a legacy watch mapping preview. Existing watch lists and account assignment access remain compatible. Team changes and role revocations have durable audit records and revoked explicit memberships require a regrant.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2367).
+
+## ACL-3188 — Remove an empty account from the Builder — 2026-12-17
+
+The Builder account picker now offers Remove empty account. It confirms the account and country, hides only that Builder row, and uses the existing 10-second Undo. An account that gains campaigns or starts building while confirmation is open is kept. The account map, statistics and Meta remain unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2188).
+
+## ACL-3132 — Close delivered Merged Issues — 2026-12-17
+
+605 delivered Merged Issues were closed as completed on 2026-12-09 (584 verified, 19 not-required, 2 historical in the pilot), and 17 more verified ones on 2026-12-17, with no label or body change.
+`release close` only clears release labels and needs a warning-free scope, so the delivery contract now has a Release Lead step that closes delivered Issues after each delivery; it first ran on release acl-release-2026-12-17.2362 (#2049, #2221).
+Closing a historical task breaks its allowlist digest, so the other 39 stay open until ACL-3143.
+Record: [ISSUE_CLOSE_ACL-3132.md](../../repository/ISSUE_CLOSE_ACL-3132.md).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2132).
+
+## ACL-3221 — Install ACL.bat never prompts for a GitHub login — 2026-12-17
+
+The clone and the release fetch in `Install ACL.bat` now run through one helper that sets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, drops `GIT_ASKPASS`/`SSH_ASKPASS`, empties `core.askPass` and puts ssh in BatchMode (the user's own ssh command is kept), the same rules as ACL-3205/ACL-3211. On a PC without a stored GitHub login a refusal ends in one plain message and the current ACL install is untouched; no Git Credential Manager window, no hang. The repository name still comes from the single bound literal, so the planned move to the company organization needs no change here.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2221).
+
+## ACL-3049 — Repeated ad set names get " 2", " 3"; no 10 ad set cap — 2026-12-17
+
+A repeated ad set name (case and edge spaces ignored, empty counts as the campaign name) is no longer an error: the later ad sets publish as "Name 2", "Name 3"… and Check plan shows a warning that names the new name; the page and the server use the same rule, and the final names are the ones searched, matched and resumed. The limit of 10 ad sets per campaign is removed from the creator and the builder form (it only existed for the call budgets removed in ACL-2687).
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2049).
+
+## ACL-3266 — Reading a profile after a buyer returns it — 2026-12-17
+
+After a buyer takes a Multilogin profile to their PC and returns it, reads use the new profile opening. A delayed close from before the handoff can no longer close the reopened profile. Returns by a stale holder remain refused under the profile lease.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2266).
+
+## ACL-3352 — Prepare JCloud catalog search through ACL Hub — 2026-12-16
+
+Add an authenticated relay for landing and stock searches. Catalog requests stay disabled until
+the Hub is configured. Existing desktop installations keep their configured search, and ACM Web
+can opt in to the Hub route.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2352).
+
+## ACL-3173 — Web mode: "Open on my PC" / "Return to server" — 2026-12-11
+
+A buyer can now take an account from the web server to their own PC. "Open on my PC" closes the account's Multilogin profile on the server, releases its slot, and shows the available profile name and IDs for opening it in their own Multilogin. Until the buyer presses "Return to server", or 8 hours pass, the server does not open that profile for anything: publish, reads, warm-ups, commands.
+
+- The button is on the account on Home, next to "Check with Meta" in the Pre-flight check, and on a review/problem window that was kept open. From that window, the reason and what was already created go with the account.
+- The take is refused while a run or a queued job uses the account, when the server queue does not answer, or when Multilogin does not confirm the profile closed. If the coordinator cannot confirm release of the stopped profile’s slot, no hold is created.
+- The chip shows "with buyer <name> until HH:MM" or "on the server". Only the buyer who took the account, or an admin, returns it. Every take, return, expiry and refused server operation is recorded.
+- With several server computers, taking an account is turned off for now.
+- `ACL_HOLD_HOURS` in the team settings changes the 8 hours (1–72).
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2173).
+
 ## ACL-3217 — Web mode: each employee keeps their own saved page state — 2026-12-11
 
 In web mode every employee opens the same address, so the browser kept one set of saved page state (builder drafts, open panels, theme, job progress) for everyone using that browser. Two employees sharing a browser profile could see each other's drafts.

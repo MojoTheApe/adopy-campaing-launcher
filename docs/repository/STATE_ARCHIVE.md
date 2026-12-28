@@ -21,6 +21,14 @@ Resume maintenance with the same owner even if activation fails. Never clear
 another owner's operation to obtain an idle window. The command's existing CLI
 help supplies the selected repository and maintenance identity arguments.
 
+## Repository rename or transfer — TT-282
+
+Readers given the project's declared previous names accept an envelope or archive
+written under one of them. Archive blobs are immutable and keep their original
+name. The first write after a configuration flip re-stamps the envelope, task pause
+and section anchors and appends one `repository-renamed` row per previous name; see
+the engine guide `docs/REPOSITORY_RENAME.md` (moving a repository).
+
 ## What remains available
 
 Closed records and old history prefixes move to an immutable
@@ -39,6 +47,20 @@ append-only. Conflicting overlays, history rewrites, missing or corrupt archives
 fail rather than returning partial or empty state.
 
 ## Size, cache and writes
+
+Hydration and write planning report compact active JSON bytes on stderr from
+80% of 1 MiB. The warning leaves stdout and the rotation threshold unchanged.
+
+A cancelled or cancelled-before-merge batch can move to history despite shared
+Issue numbers when all members are merged or archived and none holds a claim.
+Approved members, pending work, merged or partial recovery records and live PR
+or capture references keep the batch live. The outstanding delivery stays live
+and hydration restores the cancelled batch in full.
+
+A merged batch's delivery is pending until each member has a verified receipt
+for the batch's main PRs. For a member carried by the batch's signed partial
+recovery, the verified batch-part receipt in `member_receipts` also counts; a
+part receipt of any other member does not.
 
 The encoder reuses the immutable archive while the live representation fits
 within1MiB. Rotation targets750KiB; active records may legitimately keep the result

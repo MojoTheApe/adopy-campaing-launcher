@@ -135,6 +135,10 @@ class MultiloginLauncher:
         return None
 
     def start_profile(self, folder_id: str | None, profile_id: str, *, headless: bool = False) -> StartedProfile:
+        # ACL-3173 layer 2: a profile with a buyer is never started, even by a path without a lease.
+        from src.web import buyer_holds
+
+        buyer_holds.check_profile_id(profile_id, "multilogin start")
         headless_str = 'true' if headless else 'false'
         resolved_folder = (folder_id or "").strip() or None
 
@@ -153,7 +157,11 @@ class MultiloginLauncher:
             f"{self.config.launcher_base_v2}/profile/f/{resolved_folder}/p/{profile_id}/start"
             f"?automation_type=playwright&headless_mode={headless_str}"
         )
-        r = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        request_headers = self._headers()
+        from src.web import profile_ownership
+        profile_ownership.require_dispatch_lease(profile_id)
+        buyer_holds.check_profile_id(profile_id, "multilogin start dispatch")
+        r = requests.get(url, headers=request_headers, timeout=self.timeout)
         try:
             body: dict[str, Any] = r.json()
         except ValueError:

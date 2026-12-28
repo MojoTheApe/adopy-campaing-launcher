@@ -304,3 +304,30 @@ test("cf access: keys that could not be refreshed for 24h are not trusted (N6)",
     assert.equal((await verifyAccessJwt(jwt, env, t0 + 25 * 3600 * 1000 + 31_000)).ok, true);
   } finally { restore(); }
 });
+
+test("ACL-3391 isolated Access applications cannot exchange identities", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { incumbent, stage } = JSON.parse(readFileSync(new URL("./staging-access.json", import.meta.url), "utf8"));
+  const environment = p => cfEnv({
+    CF_ACCESS_TEAM_DOMAIN: p.team, CF_ACCESS_AUD: p.aud, ALLOWED_EMAIL_DOMAINS: p.policy.domain,
+  });
+  const signed = (p, extra = {}) => signJwt(KEY_A, claims({
+    iss: "https://" + p.team, aud: [p.aud], ...extra,
+  }));
+  await setupJwks();
+  try {
+    const old = environment(incumbent), candidate = environment(stage);
+    const original = await signed(incumbent), next = await signed(stage);
+    assert.equal((await cfSession(old, original)).status, 200);
+    assert.equal((await cfSession(candidate, next)).status, 200);
+    assert.equal((await cfSession(old, next)).status, 401);
+    for (const override of [{ iss: "https://" + incumbent.team }, { aud: [incumbent.aud] }, { exp: now() - 120 }]) {
+      assert.equal((await cfSession(candidate, await signed(stage, override))).status, 401);
+    }
+    assert.equal((await cfSession(candidate, await signed(stage, { email: "buyer@outside.invalid" }))).status, 403);
+    assert.equal((await cfSession(old, original)).status, 200);
+    for (const p of [incumbent, stage]) {
+      assert.ok(jwksCalls.includes("https://" + p.team + "/cdn-cgi/access/certs"));
+    }
+  } finally { restore(); }
+});

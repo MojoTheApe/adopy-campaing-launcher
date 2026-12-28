@@ -75,6 +75,8 @@ def spec_payload(plan: Any, facts: Any) -> dict:
         "adsets": adsets, "ads": ads, "link": link_fingerprint(plan.link),
         "currency": getattr(facts, "currency", ""),
     }
+    if getattr(plan, "target_cpa", ""):
+        spec["target_cpa"] = plan.target_cpa          # ACL-3316; у Highest volume ключа нет
     if getattr(plan, "lifetime", False):
         # ACL-1443: ключи только у lifetime-плана; daily-хэш остаётся прежним.
         spec["budget_type"] = "lifetime"

@@ -23,6 +23,7 @@ import re
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -177,8 +178,11 @@ def normalize_link_request(data: Any) -> dict[str, Any]:
 
 
 def link_key(req: dict[str, Any]) -> str:
-    return json.dumps([_account_key(req["account"]), req["country"], sorted(req["urls"]),
-                       str(req["requester_id"]), int(req["domain_id"])], ensure_ascii=False)
+    identity = [_account_key(req["account"]), req["country"], sorted(req["urls"]),
+                str(req["requester_id"]), int(req["domain_id"])]
+    if req.get("web_binding") is not None:
+        identity.extend([req["web_binding"], req["source"], req.get("request_id")])
+    return json.dumps(identity, ensure_ascii=False)
 
 
 # ------------------------------------------------------------------ store --
@@ -218,11 +222,14 @@ def link_for_request(request_id: str) -> dict[str, Any] | None:
 
 def _new_row(req: dict[str, Any], name: str, status: str) -> dict[str, Any]:
     now = _now()
-    return {"id": uuid.uuid4().hex, "key": link_key(req), "status": status, "source": req["source"],
+    row = {"id": uuid.uuid4().hex, "key": link_key(req), "status": status, "source": req["source"],
             "request_id": req.get("request_id"), "account": req["account"], "country": req["country"],
             "urls": list(req["urls"]), "asset": req["asset"], "domain_id": req["domain_id"],
             "requester_id": req["requester_id"], "manager": req["manager"], "name": name,
             "created_at": now, "updated_at": now}
+    if req.get("web_binding") is not None:
+        row["web_binding"] = req["web_binding"]
+    return row
 
 
 def _age_s(row: dict[str, Any]) -> float:
@@ -269,19 +276,62 @@ def public(row: dict[str, Any], *, existing: bool = False, note: str = "") -> di
 
 # ------------------------------------------------------------------- core --
 
-def create_link(data: Any) -> dict[str, Any]:
+@contextmanager
+def _reserve_link():
+    try:
+        with machine_file_lock(_lock_path()):
+            yield
+    except OSError:
+        raise keitaro.KeitaroError(
+            "ACM could not lock or save the local link history. No request to create a link was sent."
+        ) from None
+
+
+def _unconfirmed(row: dict[str, Any]) -> LinkMaybeExists:
+    return LinkMaybeExists(
+        f"Keitaro did not confirm campaign {row['name']}. Check its name in Keitaro before creating another link."
+    )
+
+
+def _mark_uncertain(row_id: str) -> None:
+    try:
+        with _LOCK, machine_file_lock(_lock_path()):
+            rows = _read_rows()
+            for item in rows:
+                if item.get("id") == row_id and item.get("status") == "pending":
+                    item.update(status="uncertain", updated_at=_now())
+                    _write_rows(rows)
+                    break
+    except (OSError, keitaro.KeitaroError):
+        # The original pending record still blocks a normal retry.
+        _LOG.warning("Could not update the pending Keitaro link after an unconfirmed response")
+
+
+def create_link(data: Any, *, web_binding: list[str] | None = None) -> dict[str, Any]:
     """Create (or return the saved) Keitaro tracking link for these landings."""
+    from src.web import limited_qa_scope
+
     req = normalize_link_request(data)
+    binding = limited_qa_scope.validate_link(data, web_binding)
+    if binding is not None:
+        req["web_binding"] = binding
     key = link_key(req)
+
+    def verify_current() -> None:
+        if binding is not None:
+            limited_qa_scope.validate_domain(data, binding)
     base = keitaro.offer_name(req["requester_id"], req["region"], req["account"], req["language"],
                               req["asset"], req["country"])
     taken = _generate_names()  # read before our lock: the two locks are never held together
     with _LOCK:
         if key in _BUSY:
             raise LinkBusy("The tracking link is already being created.")
-        with machine_file_lock(_lock_path()):
+        with _reserve_link():
             rows = _read_rows()
-            same = [r for r in rows if r.get("key") == key]
+            if binding is not None:
+                limited_qa_scope.validate_link(data, binding)
+            same = [r for r in rows if r.get("key") == key
+                    and (binding is None or r.get("web_binding") == binding)]
             pending = [r for r in same if r.get("status") == "pending"]
             for row in pending:
                 if row.get("id") in _UNSAVED:
@@ -290,6 +340,8 @@ def create_link(data: Any) -> dict[str, Any]:
             else:
                 row = None
             if row is None and not req["force"]:
+                if same and same[-1].get("status") == "uncertain":
+                    raise _unconfirmed(same[-1])
                 done = [r for r in same if r.get("status") == "done"]
                 if done:
                     last = done[-1]
@@ -312,15 +364,22 @@ def create_link(data: Any) -> dict[str, Any]:
         link = _UNSAVED.get(row["id"])
         if link is None:
             try:
+                verify_current()
+                options = {"verify_current": verify_current} if binding is not None else {}
                 link = keitaro.create_tracking_link(req["requester_id"], req["region"], row["name"], req["urls"],
-                                                    req["account"], req["domain_id"])
+                                                    req["account"], req["domain_id"], **options)
+            except keitaro.CampaignUnconfirmed as exc:
+                _mark_uncertain(row["id"])
+                raise _unconfirmed(row) from exc
             except BaseException as exc:
                 _drop_pending(row["id"])
                 shown = _refusal(exc, row["name"], req["force"])
                 if shown is exc:
                     raise
                 raise shown from exc
-        return public(_finish(row, link))
+        finished = _finish(row, link)
+        verify_current()
+        return public(finished)
     finally:
         with _LOCK:
             _BUSY.discard(key)

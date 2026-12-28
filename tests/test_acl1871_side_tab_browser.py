@@ -41,17 +41,17 @@ def _panel_w(page):
     return page.evaluate("document.getElementById('cbd-panel').getBoundingClientRect().width")
 
 
-def test_three_buttons_and_label_click(browser):
+def test_two_buttons_and_label_click(browser):
     context, page, errors = _open(browser)
     try:
-        assert page.locator('#cbd-preset-closed').get_attribute('aria-pressed') == 'true'
+        assert page.locator('.cbd-preset').count() == 2, 'закрывает подпись и ×, третьей кнопки нет (ACL-3527)'
         page.click('#cbd-preset-wide')
         page.wait_for_timeout(300)
         assert _panel_w(page) > 1200
         assert page.evaluate('cbDrawer.isOpen()') is True
         page.click('#cbd-preset-normal')
         assert abs(_panel_w(page) - 480) < 2
-        page.click('#cbd-preset-closed')
+        page.click('#cbd-close')
         assert page.evaluate('cbDrawer.isOpen()') is False
         page.click('#cbd-preset-wide')
         page.click('#cbd-handle')             # закрыть

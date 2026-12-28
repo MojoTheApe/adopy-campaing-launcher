@@ -44,6 +44,9 @@ class HubError(Exception):
 # ── настройки ────────────────────────────────────────────────────────────
 
 def owner_key() -> str:
+    from src.web import web_child
+    if web_child.is_web_child():
+        return ""
     return (os.environ.get("ACL_HUB_OWNER_KEY") or "").strip()
 
 

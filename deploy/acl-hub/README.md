@@ -63,6 +63,11 @@ ACL_HUB_OWNER_KEY=<тот же OWNER_KEY>
 | `POST /v1/my-watch {add: [email], remove: [email]}` (ACL-3242) | тимлид, только свой список | `200 {ok, added, removed, errors: [{email, error}]}`; одной пачкой D1, ошибки по строкам (`unknown_user`, `disabled`, `not_a_buyer`, `self`, `bad_email`) не мешают остальным; снятие мягкое (`removed_at`); `400` — пустое тело, чужие поля, не строки, один email в обоих списках, больше 500 строк |
 | `GET /v1/company-buyers` (ACL-3242) | тимлид или админ | `200 {buyers: [{email, name}]}` — неотключённые юзеры с ролью `buyer`/`team_lead`, по имени; источник для выбора «Мои байеры» |
 | `GET/POST /api/watch?lead_email=` (ACL-3242) | админ | список любого тимлида: `GET` — `{lead_email, buyers}` с `ETag`, `POST` — то же тело и ответ, что у `/v1/my-watch`, `added_by` = админ (или `owner`); `400` — нет `lead_email` или юзер не тимлид, `404` — юзера нет |
+| `POST /v1/builds` (ACL-3532, документ одной опубликованной кампании, JSON ≤ 1 000 000 байт UTF-8) | юзер, `Bearer <ключ юзера>` | `200 {ok, stored}`; `stored: false` — этот `build_id` уже есть, запись не меняется. Человек берётся из ключа, из тела — никогда. `400` — не тот документ, либо `{error: "not_clean", field}`: в поле ссылка с путём или путь файла; `401`; `413` — больше предела; `422` `unsupported_schema` или `{error: "unknown_field", field}` — клиент новее хаба (хранит и повторит). Список полей — `src/build_fields.js` |
+| `GET /v1/builds?country=&asset=&from=&to=&limit=&cursor=` (ACL-3532) | любой активный юзер, `Bearer <ключ юзера>` | `200 {builds: [{build_id, person, campaign_id, campaign_name, base_name, account_name, ad_account_id, country, asset, app, partial, published_at, schema_version}], next}` — записи всех байеров, новые первыми; `from`/`to` — дни UTC включительно, `limit` до 100 (50), `next` — `cursor` следующей страницы или `null`; кампания, дописанная позже, показана один раз, последней записью; `400`, `401` |
+| `GET /v1/builds/<build_id>` (ACL-3532) | любой активный юзер, `Bearer <ключ юзера>` | `200 {person, received_at, build}` — документ целиком (состав: `src/web/build_records.py`); `401`, `404` |
+| `GET /v1/build-history?country=&from=&to=` (ACL-3534; `country` можно повторить — имя и код одной страны, до 4; дни UTC включительно, длина периода не ограничена) | любой активный юзер, `Bearer <ключ юзера>` | `200 {me, records: [{person, first_published_at, build}], specs: [{person, account_name, campaign_id, name, published_at, first_published_at, spec, media}], truncated}` — кампании всех байеров за период одним чтением, новые первыми, до 600 и до 8 000 000 знаков каждого вида (`truncated` — старше есть ещё); `first_published_at` — первая публикация кампании, если её потом дозаливали; `specs` — кампании без записи, из `publish.spec`/`publish.stats`; поля — по спискам `src/build_history.js`, ссылки на лендинг нет; `400`, `401` |
+| `GET /v1/company-teams` (ACL-3556) | любой активный юзер (admin, team_lead, buyer), `Bearer <ключ юзера>` | `200 {teams: [{id, name}], buyers: [{match, name, team_ids}]}` с `Cache-Control: no-store`, всем одинаково: неархивные команды и неотключённые `buyer`/`team_lead`, в том числе без команды (`team_ids: []`); `responsible_admin` командой не считается. Email, ролей, аккаунтов и назначений нет; `match` = `sha256("acl-company-teams:" + email)` — по нему сервер приложения находит имя из статистики и в браузер не передаёт; `name` = `null`, если имени нет или в нём адрес; `401`, `503` |
 | `GET /v1/library-access` (ACL-2914) | юзер, `Bearer <ключ юзера>` | `200 {repo, token}` с `Cache-Control: no-store`: токен общей библиотеки (`LIBRARY_TOKEN`) и репозиторий (`LIBRARY_REPO`); `401` — нет/битый/просроченный ключ; `403` — юзер отключён или домен не из `ALLOWED_EMAIL_DOMAINS`; `503 {error: "not configured"}` — секрет или репозиторий не заданы. Токен нигде не хранится и не логируется: только секрет Worker |
 | `POST /v1/bi-ftd` `{loaded_at, days: [{day, rows_total, ftd_total, rows: [{alias, adset, cm, ftds}]}], accounts: [{alias, cm, day}], cms: [{code, name}]}` (ACL-3160; `cm`, `accounts`, `cms` необязательны) | задание BI, `Bearer <BI_PUSH_KEY>` | `200 {ok, days, rows, accounts, cms}`; байер аккаунта (`bi_accounts`) меняется только на более поздний день, имя байера (`bi_cm`) — на присланное; пуш пишется одной транзакцией, каждый его день заменяется целиком (пересчёт BI не складывается), дни вне пуша не трогаются; `503` — нет секрета, `401`, `413` (> 512 КБ или > 45 операторов D1: `2 + ⌈строк/20⌉` на день, `⌈аккаунтов/33⌉ + ⌈имён/50⌉`), `400 {error: "bad payload: <причина>"}` (чужие поля, > 40 дней, > 3000 строк, `ftds` вне 1–1000), `503` — сбой записи D1 (повторить). Байер — `CM_ID` из BI и его имя; денег нет |
 
@@ -110,3 +115,108 @@ Webhook для DEV не ставится: команды и меню остаю�
 ```
 cd deploy/acl-hub && node --test
 ```
+
+## Поиск JCloudFront из установленного ACM (ACL-2860)
+
+Сначала подключите Hub к каталогу на стенде, затем проверяйте и выпускайте десктоп.
+Установки с действующими локальными параметрами продолжают использовать их.
+Для явного перехода такой установки на Hub задайте JCLOUD_LOCAL_MCP=0
+после проверки рабочего каталога. При сбое Hub приложение не возвращается
+к локальному MCP после явного перехода.
+
+1. У администратора JCloudFront подтвердите адрес HTTPS для Streamable HTTP, доступный из Worker,
+   и отдельный отзываемый токен только для чтения каталога сотрудниками. Локальный адрес
+   тестового туннеля на компьютере разработчика не подходит.
+2. Настройте секреты Worker через интерактивные команды
+   `wrangler secret put JCLOUD_MCP_URL --config wrangler.local.toml` и
+   `wrangler secret put JCLOUD_MCP_TOKEN --config wrangler.local.toml` для нужного аккаунта.
+   Для `JCLOUD_MCP_URL` используйте полный выданный HTTPS-адрес (формат
+   `https://catalog.example/mcp`). Пока стенд выключен или ключ не получен, оставьте
+   `JCLOUD_MCP_ENABLED` пустым. Установите его в `1` вместе с реальными настройками стенда.
+   Не добавляйте реальные значения в установщик, исходники или конфигурацию байеров.
+3. После проверки и развёртывания Hub проверьте на установленном кандидате с обычным входом
+   сотрудника поиск по Variant, пути, URL, подсказки и фильтр ассета. Дождитесь ready.
+   Проверьте отказ для отключённой записи и продолжение работы второй записи.
+   Если ключ JCloud раньше распространялся на компьютеры, отзовите его у поставщика после перехода.
+4. В случае сбоя остановите выпуск клиента. 401 означает отказ в доступе к Hub, 503 означает
+   отсутствие серверной настройки, 502 означает ошибку обращения к каталогу.
+   Тестовый режим разработчика требует явного JCLOUD_LOCAL_MCP=1 и прежних локальных
+   JCLOUD_MCP_URL и JCLOUD_MCP_TOKEN. Для перевода ACM Web укажите JCLOUD_WEB_USE_HUB=1
+   в общем .env веб-шлюза и перезапустите процессы сотрудников. Они используют
+   уже выданные шлюзом ключи Hub. Проверяйте оба клиента через тот же Hub.
+   После включения флага Web не переходит на прямое подключение при ошибке Hub.
+
+POST /v1/jcloud/search принимает ключ текущего сотрудника Hub и только операции
+search_landing_catalog и find_stocks. На каждый запрос проверяется активность сотрудника.
+
+
+### Выкладка выключенного маршрута (ACL-3352)
+
+1. Проверьте активную версию и аккаунт через `wrangler deployments list --name acl-hub`
+   и `wrangler versions view VERSION_ID --name acl-hub`. Запишите активную
+   версию для отката. Соберите игнорируемый `wrangler.local.toml` с тем же аккаунтом,
+   совместимостью, действующей привязкой D1 DB и текущими текстовыми переменными.
+   Используйте параметры действующей версии. Шаблон из репозитория содержит заглушки.
+2. Оставьте интеграцию выключенной. Для первой выкладки ключ и адрес не нужны.
+   Запустите `wrangler versions upload --config wrangler.local.toml --keep-vars --dry-run`.
+   После одобрения исходников загрузите версию той же командой без `--dry-run`.
+   Сверьте типы и имена привязок, базу D1, совместимость и сохранение секретов
+   с активной версией. При расхождении остановитесь до переключения трафика.
+3. Владелец переключает трафик на проверенную версию командой
+   `wrangler versions deploy NEW_VERSION@100% --config wrangler.local.toml`.
+   Зафиксируйте ID выкладки. Проверьте обычный endpoint Hub и отправьте
+   допустимый синтетический запрос к `POST /v1/jcloud/search` с действующим
+   ключом сотрудника. Ожидается 503, `error: unconfigured` и
+   `Cache-Control: no-store`. Без ключа сотрудника ожидается 401.
+   При сбое примените `wrangler rollback PREVIOUS_VERSION --config wrangler.local.toml`
+   и повторите проверку обычного endpoint Hub. Миграции D1 и изменения маршрутов не требуются.
+4. Когда получите тестовый ключ, владелец может добавить его как Secret
+   `JCLOUD_MCP_TOKEN` в Settings → Variables and Secrets у существующего `acl-hub`.
+   До согласованного запуска поиска оставьте `JCLOUD_MCP_ENABLED` выключенным.
+
+## Explicit team hierarchy (ACL-3367)
+
+Migration 0014 adds teams, team memberships and an audit history. Team IDs are
+stable identifiers supplied in an explicit plan. Names are display labels. An
+employee can have several memberships, including different roles in different
+teams. A membership can have the role `lead` (a current Hub team lead) or
+`member` (an active buyer or team lead). Global administrators have equal
+authorization without a team membership. An optional `responsible_admin`
+association supplies admin-only presentation grouping. It changes no global
+administrator permissions. Disabled users, removed memberships and archived
+teams retain their records and cannot grant operational scope.
+
+The new routes accept a verified active user key and return non-cacheable data.
+
+| Route | Access and result |
+| --- | --- |
+| `GET /v1/teams` | Admin sees all teams, members, `responsible_admins` and the user roster, including inactive and unassigned users. Team leads see active members of teams they lead and their own eligible memberships elsewhere. Buyers see only their own eligible memberships. Non-admin responses contain no responsibility records. |
+| `POST /api/teams/memberships` | Admin submits `{id, name, dry_run, assign:[{email,team_role}], remove:[email]}`. The required `dry_run` flag returns proposed changes without writes. It is advisory, and apply expresses reviewed desired state against current authorization. Apply creates or renames the given team and upserts/removes only the specified memberships atomically. Repeating an identical apply changes zero records. Removal is soft. Each request covers one team and at most 40 membership changes. |
+| `GET /api/teams/migration-preview` | Admin reviews preserved legacy watch relationships as represented, unmapped, inactive or removed. No associations are inferred and no rows are changed. |
+
+The existing authorized role endpoint records changed roles in the same atomic
+batch as its update, distinguishing the service-owner action from an authenticated
+administrator. Current global roles are checked when an explicit membership is read
+or activated. A disabling or incompatible global role change soft-revokes the
+affected explicit memberships and records a system-derived revocation in the same
+database transaction. Re-enabling the user or restoring their role requires an
+explicit membership regrant. Team and member mutations record only the rows that
+actually changed. The authenticated initiating actor of a role change is recorded
+separately from its automatic membership revocations.
+
+For a backfill, inspect the legacy preview, prepare explicit IDs, names and
+membership plans, verify each dry-run and apply only the approved scope. Repeat the
+preview to identify remaining unmapped relationships. A buyer appearing on several
+watch lists does not imply a unique team. Existing `lead_watch`, its audit history,
+role names, sessions and desktop account-management API behavior remain intact
+through this additive migration. The new hierarchy is the source for Web First
+membership consumers. Remaining operational API authorization work and the
+revision/conflict presentation for reviewed plans are tracked separately.
+
+In isolated acceptance, back up the synthetic database, apply the new migration to a
+copy, exercise both legacy and new routes, and verify the migration preserves
+existing records and repeated plans produce no duplicates. Code rollback can retain the additive tables because
+older workers do not use them. Do not delete the new tables or audit history if they
+contain newly recorded memberships. Reconcile their state before a later
+activation. Live rollout and verification of administrator identities require
+owner acceptance under the existing deployment procedure.

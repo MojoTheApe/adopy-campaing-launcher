@@ -121,3 +121,36 @@ def test_api_preview_route_accepts_target_with_legacy_backend_unset(monkeypatch)
         response = client.post("/preview-publish", data=dict(_fields(camp_0_bid_strategy=TARGET_CPA, camp_0_target_cpa="20")))
     assert response.status_code == 200, response.text
     assert response.json()["plan"][0]["Target CPA"] == "20 in account currency / lead"
+
+
+def test_published_card_and_plan_keep_the_bid_for_reuse(tmp_path):
+    """ACL-3316 + ACL-3532: the saved build record must be able to fill the Builder again."""
+    from types import SimpleNamespace
+    from src.acl_event_log.events import spec_payload
+    from src.web import build_fields as bf, build_records as br
+
+    posted = {"camp_0_bid_strategy": TARGET_CPA, "camp_0_target_cpa": "20.5"}
+    form = br.forms_from_post(posted, {"X": 0})["X"]
+    out = bf.conform({"form": form})
+    assert out["form"]["fields"] == {"bid_strategy": TARGET_CPA, "target_cpa": "20.5"}
+    assert not out["omitted_fields"]
+
+    draft = _draft(tmp_path, ads=1)
+    draft.bid_strategy, draft.target_cpa = TARGET_CPA, "20.5"
+    spec = spec_payload(cr.plan_from_draft(draft), SimpleNamespace(currency="USD"))
+    assert (spec["bid_strategy"], spec["target_cpa"]) == (TARGET_CPA, "20.5")
+
+
+@pytest.mark.parametrize("restored", [True, False])
+def test_reuse_of_a_build_without_a_saved_card_keeps_target_cpa(restored):
+    from types import SimpleNamespace
+    from src.web import best_builds as best
+
+    data = ({"spec": {"bid_strategy": TARGET_CPA, "target_cpa": "20.5", "daily_budget": 50}} if restored
+            else {"campaign": {"bid_strategy": TARGET_CPA, "target_cpa": "20.5",
+                               "budget": {"type": "daily", "amount": 50}}})
+    adset = SimpleNamespace(data={}, ads=[], name="x")
+    launch = SimpleNamespace(data=data, restored=restored, adsets=[adset], name="x")
+    form, missing = best._composed(launch, "Asset")
+    assert (form["fields"]["bid_strategy"], form["fields"]["target_cpa"]) == (TARGET_CPA, "20.5")
+    assert "target_cpa" not in missing

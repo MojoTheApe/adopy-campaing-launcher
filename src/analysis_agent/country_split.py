@@ -209,6 +209,8 @@ def start_split(
     держать всё это время страницу — значит показать человеку зависший
     дешборд вместо ответа.
     """
+    from src.web import operational_auth
+    grant = operational_auth.account(account)
     date_to = date_to or date_from
     key = _key(account, date_from, date_to)
     with _LOCK:
@@ -234,7 +236,7 @@ def start_split(
 
     def run() -> None:
         try:
-            done = fn(account, date_from, date_to)
+            done = operational_auth.run(grant, fn, account, date_from, date_to, label=account)
         except Exception as exc:  # падение чтения не должно ронять сервер
             done = CountrySplit(account=account, date_from=date_from, date_to=date_to,
                                 state="failed", error=_as_failure_text(exc))
@@ -289,7 +291,7 @@ def all_splits(date_from: str, date_to: str = "") -> dict[str, dict]:
     return out
 
 
-def totals_by_country(date_from: str, date_to: str = "") -> list[dict]:
+def totals_by_country(date_from: str, date_to: str = "", *, only: "set[str] | None" = None) -> list[dict]:
     """Сколько потрачено на каждую страну — по всем прочитанным аккаунтам.
 
     **Список строится из показаний, а не из карты аккаунтов.** Это и есть
@@ -317,6 +319,8 @@ def totals_by_country(date_from: str, date_to: str = "") -> list[dict]:
 
     buckets: dict[tuple, dict] = {}
     for account, split in sorted(all_splits(date_from, date_to).items()):
+        if only is not None and account not in only:
+            continue
         if split.get("state") not in ("ok", "empty"):
             continue
         for row in split.get("rows") or []:

@@ -166,6 +166,10 @@ def for_cm(cm: str, countries=None) -> list[dict]:
     report and the account map). Seeding on read rather than on write keeps a
     machine that never edits anything from acquiring a file it does not need.
     """
+    from src.web import web_child
+    if web_child.is_web_child():
+        from src.web.shared_goals import own
+        return own()
     cm = (cm or "").strip()
     stored = _read().get(cm)
     if stored is None:

@@ -115,10 +115,39 @@ def child_env(cfg: GatewayConfig, *, email: str, config_dir: Path, secret: str, 
         "ACL_SLOT_TOKEN": slot_token,
         "ACL_AUTO_REFRESH": "0",
         "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
     })
+    # Explicit coordinator configuration for the trusted worker child.
+    source_env = os.environ if base is None else base
+    for name in ("ACL_PROFILE_COORDINATION", "ACL_PROFILE_SERVER_ID", "ACL_PROFILE_COORDINATOR_KEY"):
+        if name in source_env:
+            env[name] = source_env[name]
     if cfg.hub_url:
         env["ACL_HUB_URL"] = cfg.hub_url
+    # ACL-3173 B4: with more than one server, «Открыть у себя» is refused (holds are per machine).
+    if multi_node(cfg):
+        env["ACL_MULTI_NODE"] = "1"
+    if getattr(cfg, "node_id", ""):
+        env["ACL_NODE_ID"] = str(cfg.node_id)
     return env
+
+
+def multi_node(cfg: GatewayConfig) -> bool:
+    """ACL-3173 B4: this machine is a node, or nodes.json lists more than one server (enabled or not).
+
+    An unreadable nodes.json counts as several servers (fail closed); a missing one as a single server.
+    """
+    if getattr(cfg, "is_node", False):
+        return True
+    path = getattr(cfg, "nodes_path", None) or cfg.gateway_dir / "nodes.json"
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    nodes = data.get("nodes") if isinstance(data, dict) else None
+    return not isinstance(nodes, list) or len(nodes) > 1
 
 
 def fetch_health(port: int) -> dict[str, Any] | None:

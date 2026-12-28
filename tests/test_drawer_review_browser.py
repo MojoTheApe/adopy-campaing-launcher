@@ -114,6 +114,12 @@ def add(page, account=0, count=1, valid=True):
     page.wait_for_function("document.querySelectorAll('.cbd-camp').length > 0")
 
 
+def open_add(page):
+    """ACL-3527: выбор страны и аккаунта в подвале открывается кнопкой «+ Add»."""
+    page.evaluate("""() => { const b = document.querySelector("[data-act='foot-add']");
+      if (b && b.getAttribute('aria-expanded') !== 'true') b.click(); }""")
+
+
 def _until(page, condition, timeout_s=10.0):
     """Ждать, пока Python-сторона увидит перехваченный запрос (ACL-1397).
 
@@ -193,7 +199,7 @@ def test_cancel_confirmation_and_active_queue_survive_repaint(ui):
     p.once('dialog', lambda d: (native.append(d.message), d.accept()))
     p.evaluate('cbTree.paint(); cbPublishAll()')
     expect(p.locator('.cbd-publish-all')).to_be_disabled()
-    expect(p.locator('.cbd-publish-all')).to_have_text('Publish all → drafts (0)')
+    expect(p.locator('.cbd-publish-all')).to_have_text('Publish all → Graph API required (0)')
     expect(p.locator('#sfc-ok')).to_have_count(0)
     # ACL-141: отказ — окно страницы, а не alert браузера.
     said = p.locator('dialog.acl-dlg')
@@ -323,6 +329,7 @@ def test_malformed_saved_form_is_ignored_without_breaking_dashboard(ui):
     p.reload()
     expect(p.locator('.cb-slot')).to_have_count(0)
     p.evaluate('cbDrawer.open()')
+    open_add(p)
     expect(p.locator('[data-act="add-country"]')).to_be_visible()
 
 
@@ -337,6 +344,7 @@ def test_connection_borrows_the_existing_country_form(ui):
     markup = env.get_template('_account_map.html').render(mc=country,
         amap={'countries':[country],'available':[],'all_accounts':[],'live':{},'dates':[],'date_from':'','date_to':'','span':''}, mlx={'A':'Inhouse','B':'Agency'})
     p.evaluate("html => {const host=document.createElement('div');host.id='offline-map';host.innerHTML=html;document.body.appendChild(host);window.originalConnect=host.querySelector('details.amap-country .amap-add');}", markup)
+    open_add(p)
     p.locator('[data-act="connect-picked"]').click()
     expect(p.locator('.cbd-connect-host .amap-add')).to_have_count(1)
     assert p.evaluate("document.querySelector('.cbd-connect-host .amap-add') === originalConnect")
@@ -346,6 +354,7 @@ def test_connection_borrows_the_existing_country_form(ui):
     # пустое) и второй копией этой не является. Считать все подряд значило бы
     # ловить не то: проверка здесь про переезд, а не про число форм на странице.
     expect(p.locator('.amap-add[data-amap-country="SA"]')).to_have_count(1)
+    open_add(p)
     p.locator('[data-act="connect-picked"]').click()
     assert p.evaluate("document.querySelector('#offline-map details.amap-country .amap-add') === originalConnect")
 

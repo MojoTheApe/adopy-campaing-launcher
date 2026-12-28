@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 _root = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
 if str(_root) not in sys.path:
     sys.path.insert(0, str(_root))
 
@@ -77,12 +78,9 @@ def setup_gateway_logging(web_root: Path) -> Path:
 
 
 def _version() -> str:
-    try:
-        from src.web import acl_update
+    from src.web_source_identity import web_identity
 
-        return str((acl_update.installed() or {}).get("tag") or "")
-    except Exception:
-        return ""
+    return web_identity(_root).get("tag", "")
 
 
 SLOT_TOKEN_FILE = "slot_token"
@@ -173,13 +171,14 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    from src.web_gateway.slots_server import start_ticker
+    from src.web_gateway.slots_server import start_hold_sweeper, start_ticker
 
     log = logging.getLogger("acl.gateway")
 
     cfg, app, coordinator, slots_app, children = build(web_root, host=args.host)
     stop = threading.Event()
     start_ticker(coordinator, stop)
+    start_hold_sweeper(stop)                     # ACL-3173 D8: expired buyer holds, every 60 s
     # log_config=None: uvicorn не настраивает свои обработчики на stderr, его логи идут в gateway.log.
     slots_server = uvicorn.Server(uvicorn.Config(slots_app, host="127.0.0.1", port=cfg.slot_port,
                                                  log_level="warning", log_config=None))

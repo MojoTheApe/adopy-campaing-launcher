@@ -163,7 +163,22 @@ def load(inputs: Dict[str, str], current_key: Dict[str, Any]) -> Optional[Stored
     if time.time() - float(doc["saved_at"]) > max_age_seconds():
         _discard(path)
         return None
-    return StoredPage(doc["html"], float(doc["saved_at"]), compare(doc["key"], current_key))
+    from src.analysis_agent import web_bi_mapping
+    with web_bi_mapping.pinned():
+        mapping_key = web_bi_mapping.cache_key()
+        if mapping_key is not None:
+            try:
+                web_bi_mapping.load()
+            except (OSError, ValueError):
+                return None
+            source = doc["key"].get("source")
+            if not isinstance(source, list) or len(source) != 3 or source[-1] != mapping_key:
+                return None
+            current_source = current_key.get("source")
+            if (not isinstance(current_source, (list, tuple)) or len(current_source) != 3
+                    or current_source[-1] != mapping_key):
+                return None
+        return StoredPage(doc["html"], float(doc["saved_at"]), compare(doc["key"], current_key))
 
 
 def save(inputs: Dict[str, str], key: Dict[str, Any], page: str) -> bool:

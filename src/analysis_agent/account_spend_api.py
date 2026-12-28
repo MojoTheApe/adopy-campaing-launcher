@@ -532,6 +532,8 @@ def _open_gated(entry, account: str, held: "_as._ReadOpen"):
         from src.fb_api import mlx_session as _mlx
 
         # ACL-2821: у чтения своя пачка — отказанный слот в её пределах не стартуем снова и снова.
+        from src.web import operational_auth
+        operational_auth.verify_entry(entry, account)
         with _mlx.scope(account=account, batch=f"read-{uuid.uuid4().hex[:12]}"):
             opened = _open_profile(profile_id, folder_id, instance)
     except BaseException:
@@ -591,7 +593,9 @@ def _warm_session(account: str, act: str, key: str, profile_id: str, commands: b
         hold = profile_lock(profile_id).holding(timeout=READ_WAIT_SECONDS)
         hold.__enter__()
     except ProfileLeaseError as exc:
-        raise ApiReadError(str(exc), code="profile_lease") from exc
+        from src.web.buyer_holds import ProfileHeld
+
+        raise ApiReadError(str(exc), code="held" if isinstance(exc, ProfileHeld) else "profile_lease") from exc
     try:
         extra = {"photo": True} if photo else {}        # ACL-2533: only when set, so older call shapes stay valid
         if preview:
@@ -702,7 +706,14 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                   act_hint: str = ""):
     """Профиль → вкладка → клиент. `commands=True` (ACL-1800) — клиент с правом
     ТОЛЬКО на правку существующих объектов (статус/бюджет/ставка)."""
+    from src.web import operational_auth, web_child
+    if web_child.is_web_child() and (commands or photo):
+        # A write needs a complete account; the client below rechecks the same grant before every call.
+        grant = operational_auth.current_grant()
+        if grant is None or grant.prepare_only:
+            raise operational_auth.Denied(403, "This account is not ready for changes.")
     entry = _as._entry_for(account)
+    operational_auth.verify_entry(entry, account)
     if entry is None:
         raise ApiReadError(f"{account} is not in the account map")
     # ACL-3031: an account added in bulk has no number yet; the tab opens on the cabinet Ads Manager itself named
@@ -748,7 +759,8 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
     # работает через реестр: одна вкладка робота на все действия, без перезагрузки.
     from src.fb_api.connection import prepare_existing
     try:
-        managed = profile_id and prepare_existing(_warm_registry(), entry, account)
+        # The legacy warm registry can hold unrelated previously opened profiles.
+        managed = not web_child.is_web_child() and profile_id and prepare_existing(_warm_registry(), entry, account)
     except Exception as exc:
         from src.fb_api.warm import WarmError
         if isinstance(exc, WarmError):
@@ -787,6 +799,7 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                 f"{account}: the profile could not be opened with automation: {_tm.scrub(str(exc))}"
             ) from exc
 
+        operational_auth.verify_entry(entry, account)
         tab = _open_tab(opened.cdp_url)
         graph = (_make_graph(tab, photo=True) if photo
                  else _make_graph(tab, commands_act=act) if commands else _make_graph(tab))
@@ -801,6 +814,8 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
             graph.patience = _warm_registry().patience_for(shim)
         try:
             try:
+                operational_auth.verify_entry(entry, account)
+                operational_auth.verify_provider_account(act)
                 graph.navigate(act, timeout=60.0)
                 state = graph.wait_ready(timeout=READY_TIMEOUT_S) if not patient else                     graph._patiently(lambda: graph.wait_ready(timeout=READY_TIMEOUT_S))
             except PageUnresponsive as first:
@@ -812,10 +827,13 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
                     tab.close()
                 except Exception:
                     log.exception("Could not close the silent tab of %s", account)
+                operational_auth.verify_entry(entry, account)
                 tab = _open_tab(opened.cdp_url)
                 shim.tab = tab
                 graph = _make_graph(tab)
                 graph.install()
+                operational_auth.verify_entry(entry, account)
+                operational_auth.verify_provider_account(act)
                 graph.navigate(act, timeout=60.0)
                 state = graph.wait_ready(timeout=READY_TIMEOUT_S)
         except GraphStop as exc:
@@ -840,14 +858,26 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
             _start_cooldown(key, page_stop, account)
             raise page_stop
         _blocks.lift_after_probe(key)      # ACL-2091/2668: healthy page on a person's own action: the hold is over
+        authorize = None
+        if web_child.is_web_child():
+            def authorize():
+                try:
+                    operational_auth.verify_entry(entry, account)
+                    operational_auth.verify_provider_account(act)
+                except operational_auth.Denied as exc:
+                    raise GraphStop(str(exc)) from exc
+
         client = GraphClient(
             graph,
             allow_writes=bool(commands),
             min_interval_s=_env_number(MIN_INTERVAL_ENV, DEFAULT_MIN_INTERVAL_S, 0.5, 10.0),
+            authorize=authorize,
             max_calls=None,      # ACL-2668: без своего потолка; лимиты Meta - состояние аккаунта
         )
         sess = _Session(client=client, act=act, account=account, profile_id=profile_id)
         try:
+            operational_auth.verify_entry(entry, account)
+            operational_auth.verify_provider_account(act)
             yield sess
         finally:
             if client.stopped is not None:

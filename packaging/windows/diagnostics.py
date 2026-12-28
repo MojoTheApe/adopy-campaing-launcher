@@ -202,7 +202,8 @@ def build_summary(config_directory: str | Path, manifest_path: str | Path) -> di
             "multilogin_token_b_present": bool(env.get("MULTILOGIN_AUTOMATION_TOKEN_B")),
             "upload_path_configured": bool(env.get("UPLOAD_FB_EXCEL")),
             "creatives_path_configured": bool(env.get("FB_CREATIVES_ROOT")),
-            "safety_backend_ok": env.get("FB_PUBLISH_BACKEND", "rpa") == "rpa",
+            "safety_backend_ok": (env.get("FB_PUBLISH_BACKEND", "rpa") == "rpa"
+                                  and env.get("ACL_FB_BACKEND", "api").strip().lower() != "rpa"),
             "safety_engine_ok": env.get("FB_RPA_ENGINE") == "recorded_flow",
             "account_map": _account_map_summary(config_dir / "ad_account_map.csv"),
             "account_name_rules": _account_name_rules_summary(),
