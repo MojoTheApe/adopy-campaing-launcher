@@ -176,6 +176,17 @@ class Library:
         for value, name in rows:
             self.names.setdefault(name.casefold(), []).append((value, name))
         self._labels: dict[str, list[tuple[str, str]]] | None = None
+        self._shared: dict[str, Path | None] = {}
+
+    def _path(self, value: str) -> Path | None:
+        """Файл на диске. Ссылка на дополнительную папку (ACL-3517) называет один файл сама, `root` ей не нужен."""
+        from src.meta_campaign_agent import creative_folders
+
+        if not value.startswith(creative_folders.PREFIX):
+            return self.root / value if self.root is not None else None
+        if value not in self._shared:
+            self._shared[value] = creative_folders.find(value)
+        return self._shared[value]
 
     def _by_label(self, label: str) -> list[tuple[str, str]]:
         if self._labels is None:
@@ -199,9 +210,9 @@ class Library:
         from src.fb_api import image_convert
         from src.fb_api.creator import video_compress_limit_mb
 
-        if self.root is None:
+        path = self._path(value)
+        if path is None:
             return None
-        path = self.root / value
         try:
             stat = path.stat()
             as_is = stat.st_size <= video_compress_limit_mb() * 1048576           # больше - видео могли сжать
@@ -225,6 +236,11 @@ class Library:
 
     def find(self, value: str, file: str, label: str, md5: str = "") -> tuple[str, str] | None:
         """(значение, имя) единственного подходящего файла; два подходящих - ни одного, если хэш не назвал свой."""
+        from src.meta_campaign_agent import creative_folders
+
+        if value.startswith(creative_folders.PREFIX):       # только сам этот файл: одноимённый из другой папки - не он
+            path = self._path(value)
+            return None if path is None or md5 and self._same(value, md5, False) is False else (value, path.name)
         exact = self.exact(value)
         name = _file_name(file or ("" if value.startswith("drive:") else value))
         named = self.names.get(name.casefold(), []) if name else self._by_label(label)

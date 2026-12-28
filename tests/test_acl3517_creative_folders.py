@@ -273,3 +273,20 @@ def test_the_picker_keeps_the_reference_and_shows_the_name(disk):
         assert tab.evaluate("data.files.filter(f => matches(f, document.getElementById('h').value)).length") == 1
         assert tab.evaluate("[missing('shared:x/y.mp4', false), missing('shared:x/y.mp4', true), missing('gone.mp4', true)]") == [True, False, True]
         browser.close()
+
+
+def test_best_builds_takes_a_shared_file_only_by_its_reference(disk):
+    """Best builds and Duplicate: the same name in the main folder is another file."""
+    import hashlib
+
+    from src.web import best_builds
+
+    ref = rows()["Latam/CL/one.mp4"]["selection"]
+    lib = best_builds.library()
+    assert lib.find("one.mp4", "one.mp4", "") == ("one.mp4", "one.mp4")
+    assert lib.find(ref, "", "") == lib.find(ref, "one.mp4", "") == (ref, "one.mp4")
+    assert lib.find(ref, "one.mp4", "", hashlib.md5(MP4 + b"latam").hexdigest()) == (ref, "one.mp4")     # noqa: S324
+    assert lib.find(ref, "one.mp4", "", hashlib.md5(MP4 + b"other").hexdigest()) is None                 # noqa: S324
+    (disk / "Drive" / folders.SHORTCUTS / "id1" / "Latam" / "CL" / "one.mp4").unlink()
+    lib = best_builds.library()
+    assert lib.find(ref, "one.mp4", "") is None and lib.find(ref, "", "") is None, "never the main folder's one.mp4"
