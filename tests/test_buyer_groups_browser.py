@@ -200,7 +200,7 @@ def test_order_expanded_mine_first_then_buyers_by_name(env, page):
     env["login"]()
     p = page()
     p.ready()
-    assert p.keys("expanded", "UA") == ["UA|me", f"UA|{W}", f"UA|{X}", f"UA|{Y}"]
+    assert p.keys("expanded", "UA") == ["UA|me", f"UA|{X}", f"UA|{Y}"]
     mine = p.group("expanded", "UA", "me")
     assert "My accounts" in mine.locator("> .bg-gh").inner_text()
     assert mine.locator("tr.aov-row").count() == 6           # the own rows, unchanged, inside «My accounts»
@@ -216,7 +216,7 @@ def test_order_compact_mine_lane_first_then_buyer_lanes(env, page):
     env["login"]()
     p = page(storage={"acl.aov.view": "compact"})
     p.ready()
-    assert p.keys("compact", "UA") == ["UA|me", f"UA|{W}", f"UA|{X}", f"UA|{Y}"]
+    assert p.keys("compact", "UA") == ["UA|me", f"UA|{X}", f"UA|{Y}"]
     mine = p.group("compact", "UA", "me")
     assert "Mine" in mine.inner_text() and mine.locator(".bg-av").inner_text() == "Me"
     assert mine.locator(".aov-tile").count() == 6
@@ -258,10 +258,10 @@ def test_collapse_is_per_country_per_buyer_and_survives_a_reload(env, page):
     p = page()
     p.ready()
     gx = p.group("expanded", "UA", X)
-    assert "collapsed" in gx.locator("> .bg-gh").inner_text()              # starts collapsed
+    assert gx.locator("> .bg-gh").get_attribute("aria-expanded") == "false"              # starts collapsed
     assert not gx.locator("tr.aov-row").first.is_visible()
     p.toggle("expanded", "UA", X)
-    assert "collapsed" not in gx.locator("> .bg-gh").inner_text()
+    assert gx.locator("> .bg-gh").get_attribute("aria-expanded") == "true"
     assert gx.locator("tr.aov-row").first.is_visible()
     assert p.group("expanded", "UA", Y).locator("tr.aov-row").first.is_hidden()
     assert p.group("expanded", "PL", X).locator("tr.aov-row").first.is_hidden()
@@ -271,7 +271,7 @@ def test_collapse_is_per_country_per_buyer_and_survives_a_reload(env, page):
     assert p.group("expanded", "UA", X).locator("tr.aov-row").first.is_visible()
     assert p.group("expanded", "PL", X).locator("tr.aov-row").first.is_hidden()
     p.view("compact")                                                      # Compact keeps its own state
-    assert "collapsed" in p.group("compact", "UA", X).locator("> .bg-gh").inner_text()
+    assert p.group("compact", "UA", X).locator("> .bg-gh").get_attribute("aria-expanded") == "false"
     p.toggle("compact", "UA", X)
     assert f"UA|{X}" in p.storage(CO_KEY)
     p.toggle("expanded" if False else "compact", "UA", X)
@@ -289,66 +289,35 @@ def test_my_accounts_collapses_in_expanded_but_not_in_compact(env, page):
     assert mine.locator("tr.aov-row").first.is_visible()
     p.toggle("expanded", "UA", "me")
     assert mine.locator("tr.aov-row").first.is_hidden()
-    assert "collapsed" in mine.locator("> .bg-gh").inner_text()
+    assert mine.locator("> .bg-gh").get_attribute("aria-expanded") == "false"
     assert "UA|me" in p.storage(EX_KEY)
     p.view("compact")
     assert p.group("compact", "UA", "me").locator("button.bg-gh").count() == 0
     assert p.group("compact", "UA", "me").locator(".aov-tile").first.is_visible()
 
 
-# ── placeholders ─────────────────────────────────────────────────────────────────────────────────────────────
+# ── only buyers who have accounts in the country (ACL-3526) ───────────────────────────────────────────────────
 
-def test_placeholder_expanded(env, page):
+def test_a_country_lists_only_buyers_who_have_accounts_there(env, page):
     env["login"]()
     p = page()
     p.ready()
-    gx = p.group("expanded", "DE", X)
-    assert "0 · $0 · 0 issue" in gx.locator("> .bg-gh").inner_text()
-    p.toggle("expanded", "DE", X)
-    ph = gx.locator("[data-bg-add]")
-    assert ph.count() == 1 and ph.inner_text().strip() == "Add accounts"
-    assert gx.locator("tr.aov-row").count() == 0
-    assert p.group("expanded", "UA", X).locator("[data-bg-add]").count() == 0
+    for layout in ("expanded", "compact"):
+        p.view(layout)
+        assert f"UA|{X}" in p.keys(layout, "UA") and f"UA|{Y}" in p.keys(layout, "UA")
+        assert p.keys(layout, "DE") == [] and p.keys(layout, "CZ") == []        # the lead's own countries stay as they were
+        assert p.pg.locator(f'[data-bg-key$="|{W}"]').count() == 0              # no accounts anywhere: only in My buyers
+    assert p.pg.locator("[data-bg-add]").count() == 0
+    assert "collapsed" not in p.pg.locator("#aov").inner_text().lower()
+    de = p.pg.locator('#aov-expanded [data-aov-country="DE"] .aov-bh').inner_text()
+    assert "0" not in de, de
     assert not p.errors
 
 
-def test_placeholder_compact(env, page):
-    env["login"]()
-    p = page(storage={"acl.aov.view": "compact"})
-    p.ready()
-    gx = p.group("compact", "DE", X)
-    assert "0 · $0" in gx.locator("> .bg-gh").inner_text()
-    p.toggle("compact", "DE", X)
-    assert gx.locator("[data-bg-add]").count() == 1 and gx.locator(".aov-tile").count() == 0
-    assert p.group("compact", "UA", X).locator("[data-bg-add]").count() == 0
-
-
-def test_placeholder_countries(env, page):
-    env["login"]()
-    p = page()
-    p.ready()
-    assert f"CZ|{X}" in p.keys("expanded", "CZ")                 # only in the lead's local map
-    nocountry = p.keys("expanded", "--")
-    assert nocountry == ["--|me", f"--|{Y}"]                      # the "--" block: real groups only, no placeholder
-    for cc in ("UA", "PL", "DE", "CZ", "FR"):                     # W, with no accounts anywhere, is in every block
-        assert f"{cc}|{W}" in p.keys("expanded", cc), cc
-    assert p.pg.locator('#aov-expanded [data-aov-country="FR"] .aov-bh').inner_text().startswith("FR")
-
-
-def test_placeholder_click_fires_assign_open(env, page):
-    env["login"]()
-    p = page()
-    p.ready()
-    p.toggle("expanded", "DE", X)
-    p.group("expanded", "DE", X).locator("[data-bg-add]").click()
-    assert p.pg.evaluate("window.__events") == [["acl:assign-open", {"buyer_email": X, "country": "DE"}]]
-
-
-def test_placeholder_is_replaced_after_an_add_and_keeps_the_collapse_state(env, page):
+def test_a_buyer_appears_with_the_first_account(env, page):
     hub = env["login"]()
     p = page()
     p.ready()
-    p.toggle("expanded", "DE", X)
     before = p.count("overview")
     row = acc("Facebook_XD1", spend=5, leads=1, act="act_231", profile="prof-xd1")
     hub.overview["countries"]["DE"] = {"totals": {"accounts": 1, "active": 1, "issue": 0, "dead": 0, "spend": 5, "leads": 1},
@@ -359,11 +328,10 @@ def test_placeholder_is_replaced_after_an_add_and_keeps_the_collapse_state(env, 
     p.ready()
     assert p.count("overview") == before + 1
     gx = p.group("expanded", "DE", X)
-    assert gx.locator("[data-bg-add]").count() == 0
+    assert gx.locator("> .bg-gh .bg-meta").inner_text() == "1 · $5"             # no "0 issue"
+    p.toggle("expanded", "DE", X)
     assert names_in(gx, "tr.aov-row .aov-nm") == ["Facebook_XD1"]
-    assert gx.locator("tr.aov-row").first.is_visible()            # still open
-    p.view("compact")
-    assert p.group("compact", "DE", X).locator("[data-bg-add]").count() == 0
+    assert p.pg.locator('#aov-expanded [data-aov-country="DE"] .bg-total').inner_text() == "2 accounts · 2 active"
 
 
 def test_a_buyer_off_the_list_disappears_everywhere(env, page):
@@ -379,41 +347,6 @@ def test_a_buyer_off_the_list_disappears_everywhere(env, page):
     assert X not in (p.storage(EX_KEY) or "")
     p.view("compact")
     assert p.pg.locator(f'[data-bg-key$="|{X}"]').count() == 0
-
-
-def test_more_than_five_empty_buyers_fold_into_one_line(env, page):
-    hub = env["login"]()
-    hub.overview = {"range": {"from": "2026-12-01", "to": "2026-12-12"}, "countries": {},
-                    "buyers": [{"email": f"b{i}@example.com", "name": f"Buyer {i}", "initial": "B",
-                                "color_key": f"{i:08x}"} for i in range(7)]}
-    p = page()
-    p.ready()
-    fold = p.group("expanded", "DE", "_empty")
-    head = fold.locator("> .bg-gh")
-    assert "+7 buyers without accounts here" in head.inner_text() and "collapsed" in head.inner_text()
-    assert fold.locator(".bg-group").first.is_hidden()
-    fold.locator("> .bg-gh").click()
-    assert fold.locator(".bg-group > .bg-gh").count() == 7 and fold.locator(".bg-group").first.is_visible()
-    p.pg.reload()
-    p.ready()
-    assert p.group("expanded", "DE", "_empty").locator(".bg-group").first.is_visible()
-    assert "DE|_empty" in p.storage(EX_KEY)
-
-
-def test_placeholders_change_no_counter_filter_or_search(env, page):
-    env["login"]()
-    p = page()
-    p.ready()
-    de = p.pg.locator('#aov-expanded [data-aov-country="DE"]')
-    assert de.locator(".bg-total").inner_text() == "1 account · 1 active · 0 issue"
-    p.toggle("expanded", "DE", X)
-    p.pg.click("[data-aov-filter=issue]")
-    assert p.group("expanded", "DE", X).locator("[data-bg-add]").is_hidden()
-    p.pg.click("[data-aov-filter=issue]")
-    p.pg.fill("#amap-search-all", "add accounts")
-    p.pg.wait_for_timeout(200)
-    assert p.pg.locator("#amap-search-count").inner_text() == "0 accounts in 0 countries"
-    assert p.pg.locator("[data-bg-add]:visible").count() == 0
 
 
 # ── empty list / buyer: Home as today ────────────────────────────────────────────────────────────────────────
@@ -485,6 +418,8 @@ def test_picker_event_rereads_once_adds_and_removes(env, page):
         [{"email": "zed@example.com", "name": "Zed Buyer", "initial": "Z", "color_key": "deadbeef"}]
     for c in hub.overview["countries"].values():
         c["buyers"] = [g for g in c["buyers"] if g["buyer_email"] != Y]
+    ua = hub.overview["countries"]["UA"]["buyers"]
+    ua.append({**ua[0], "buyer_email": "zed@example.com"})
     p.pg.evaluate("document.dispatchEvent(new CustomEvent('acl:watch-changed', {detail: {}}))")
     p.ready()
     assert p.count("overview") == before + 1
@@ -509,7 +444,7 @@ def test_search_opens_a_collapsed_group_without_changing_the_remembered_state(en
     p.pg.fill("#amap-search-all", "")
     p.pg.wait_for_timeout(200)
     assert g.locator("tr.aov-row").first.is_hidden()
-    assert "collapsed" in g.locator("> .bg-gh").inner_text()
+    assert g.locator("> .bg-gh").get_attribute("aria-expanded") == "false"
 
 
 def test_open_sends_the_profile_and_shows_an_opener_error(env, page):
@@ -657,15 +592,15 @@ def _lead_assign_api(hub):
     return answer
 
 
-def test_placeholder_opens_t4s_add_flow_with_the_buyer_locked_and_the_country_prefilled(env, page):
-    """Issue line «With T4 present, the add flow opens with X locked and DE prefilled», end to end: T4's real
-    lead_assign.js on the same Home, the click on T7's placeholder, T4's form, its send and the re-read it causes."""
+def test_an_account_added_for_a_buyer_brings_the_buyer_into_that_country(env, page):
+    """End to end: T4's real lead_assign.js on the same Home, opened the way My buyers opens it, its send and the
+    re-read it causes. Until then the buyer is not listed in the country (ACL-3526)."""
     hub = env["login"]()
     p = page(lead_assign=_lead_assign_api(hub))
     p.ready()
     p.pg.wait_for_function("window.__aclLeadAssign && window.__aclLeadAssign.state.role === 'team_lead'")
-    p.toggle("expanded", "DE", X)
-    p.group("expanded", "DE", X).locator("[data-bg-add]").click()
+    assert p.pg.locator(f'[data-bg-key="DE|{X}"]').count() == 0
+    p.pg.evaluate("e => document.dispatchEvent(new CustomEvent('acl:assign-open', {detail: {buyer_email: e, country: 'DE'}}))", X)
     root = p.pg.locator("#la-root")
     expect(root).to_have_attribute("open", "")
     expect(p.pg.locator("#la-lock")).to_have_text("Fixed: Xena Buyer")
@@ -678,8 +613,8 @@ def test_placeholder_opens_t4s_add_flow_with_the_buyer_locked_and_the_country_pr
     p.pg.click("#la-send")
     expect(p.pg.locator("#la-msg")).to_contain_text("Assigned 1 to Xena Buyer")
     assert p.la_sent == [{"target": X, "text": "Facebook_XD1", "country": "DE"}]
-    # T4 fires acl:assignments-changed → one overview re-read → the placeholder becomes the new row
-    p.pg.wait_for_function(f"!document.querySelector('#aov-expanded [data-bg-key=\"DE|{X}\"] [data-bg-add]')")
+    # T4 fires acl:assignments-changed → one overview re-read → the buyer appears with the new row
+    p.pg.wait_for_selector(f'#aov-expanded [data-bg-key="DE|{X}"]')
     p.ready()
     assert p.count("overview") == before + 1
     assert names_in(p.group("expanded", "DE", X), "tr.aov-row .aov-nm") == ["Facebook_XD1"]

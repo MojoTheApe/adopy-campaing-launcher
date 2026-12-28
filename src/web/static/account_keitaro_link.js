@@ -294,6 +294,9 @@
     }
 
     function trackingField() {
+      // ACL-3535: the campaign link the person is in; without one, the account's field as before.
+      var own = window.cbCampLink ? window.cbCampLink.markedIn(root.closest('form')) : null;
+      if (own) return own;
       var box = root.closest('.cb-preflight-body') || root.parentNode;
       return box ? box.querySelector('input[name="tracking_link"]') : null;
     }
@@ -317,7 +320,7 @@
       if (!now) {
         field.value = url;
         field.dispatchEvent(new Event('input', {bubbles: true}));
-        return ' It is in the Tracking link field: press Save there.';
+        return field.name === 'tracking_link' ? ' It is in the Tracking link field: press Save there.' : ' It is in the link field you chose.';
       }
       if (now === url) return '';
       var use = el('button', 'cb-field-save-btn cb-landing-secondary', 'Use this link');
@@ -327,7 +330,7 @@
         field.value = url;
         field.dispatchEvent(new Event('input', {bubbles: true}));
         use.remove();
-        ktSay('The Tracking link field now holds this link: press Save there.');
+        ktSay(field.name === 'tracking_link' ? 'The Tracking link field now holds this link: press Save there.' : 'The link field you chose now holds this link.');
       });
       ktOut.appendChild(use);
       return '';
