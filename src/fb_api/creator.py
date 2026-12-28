@@ -2021,6 +2021,15 @@ def creative_features() -> dict:
 
 # ───────────────────────── создание ─────────────────────────
 
+def _name_reason(row: dict | None) -> dict:
+    """ACL-3181: what is known about the campaign that already holds the name; `acl` - it carries an ACL tag."""
+    if not row:
+        return {}
+    return {"name": str(row.get("name") or "").strip(), "created": str(row.get("created_time") or ""),
+            "status": str(row.get("effective_status") or row.get("status") or ""),
+            "acl": any(x.startswith("acl-") for x in _labels(row))}
+
+
 def _labels(row: dict) -> set[str]:
     raw = row.get("adlabels")
     if isinstance(raw, dict):
@@ -2182,6 +2191,8 @@ class Outcome:
     name_receipt_done: tuple = ()
     #: ACL-2250: номер счётчика в имени (0 - имя из билдера); в строку телеметрии.
     copy_number: int = 0
+    #: ACL-3181: Check plan: why the name is "copy N" (name, created, status, acl).
+    name_reason: dict = field(default_factory=dict)
     #: ACL-1856: сводка журнала операции (id, состояния этапов, подтверждённые id); пусто без журнала.
     operation: dict = field(default_factory=dict)
     #: ACL-3044: a passed start was moved forward in this run (the note is in `warnings`); the Check plan cache skips it.
@@ -2232,6 +2243,8 @@ class NameChoice:
     earlier: int = 0
     #: Почему верхняя своя кампания не дописывается (расхождения с билдером) - в шаги, не в предупреждение.
     notes: list = field(default_factory=list)
+    #: ACL-3181: the campaign on the account that made this one "copy N" (for the review text).
+    top: dict | None = None
 
     @property
     def renamed(self) -> bool:
@@ -3185,7 +3198,7 @@ class CampaignCreator:
     def _campaign_rows(self, act: str, name: str) -> list[dict]:
         """Живые кампании кабинета, чьё имя содержит `name` (одно чтение, максимум 2 страницы)."""
         return self.client.get_all(f"/{act}/campaigns", {
-            "fields": "id,name,status,adlabels{name}",
+            "fields": "id,name,status,effective_status,created_time,adlabels{name}",
             "filtering": [{"field": "name", "operator": "CONTAIN", "value": name}],
             "effective_status": LIVE_STATES, "limit": 100}, max_pages=2)
 
@@ -3200,7 +3213,7 @@ class CampaignCreator:
             return rows
         more = self._campaign_rows(plan.act, f"{plan.name}{COPY_WORD}")
         same = self.client.get_all(f"/{plan.act}/campaigns", {
-            "fields": "id,name,status,adlabels{name}",
+            "fields": "id,name,status,effective_status,created_time,adlabels{name}",
             "filtering": [{"field": "name", "operator": "EQUAL", "value": plan.name}],
             "effective_status": LIVE_STATES, "limit": 100}, max_pages=2)
         if len(more) >= CAMPAIGN_SEARCH_ROWS or len(same) >= CAMPAIGN_SEARCH_ROWS:
@@ -3342,7 +3355,7 @@ class CampaignCreator:
         self._rolled_start_notes = []      # ACL-3129: no earlier campaign is resumed, so no "keeps the start"
         cand = copy_plan(plan, top + 1)
         self._check_name_length(cand)
-        return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes)
+        return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes, ours or fam[top][0])
 
     def _save_name_receipt(self, out: Outcome, requested: str, choice: NameChoice) -> None:
         """До первой записи: выбранное имя на диск, чтобы повтор после обрыва дописал ту же кампанию."""
@@ -6449,6 +6462,7 @@ class CampaignCreator:
             if choice.renamed:
                 renamed = _rename_message(requested, plan.name, choice.earlier, future=True)
                 out.warnings.append(renamed)
+                out.name_reason = _name_reason(choice.top)
                 for note in choice.notes:
                     self._step(out, note)
             sets = []
