@@ -340,3 +340,21 @@ def test_forty_buyers_and_1500_launches_stay_quick(home):
       document.querySelector('[data-ct-view="board"]').click(); return performance.now() - t; }""")
     assert took < 2500, took
     assert page.locator("#ct-body .ct-item").count() <= 150
+
+
+def test_launches_stay_when_the_account_map_is_redrawn_in_place(home):
+    page = home()
+    state = """() => ({launches: document.querySelectorAll('#aov tr.ct-launch').length,
+      cells: [...document.querySelectorAll('#aov .ct-result, #aov .ct-budget')].map(c => c.textContent),
+      goals: document.querySelectorAll('#aov .ct-goal').length,
+      open: [...document.querySelectorAll('#aov [data-aov-open]')].filter(b => !b.hidden).length})"""
+    expect(page.locator('#aov [data-aov-open="Demo_AM01"]:visible')).to_have_count(1)
+    before = page.evaluate(state)
+    assert before["launches"] and any(before["cells"]) and before["open"]
+    fragment = page.evaluate("""html => new DOMParser().parseFromString(html, 'text/html')
+      .getElementById('amap-slot').innerHTML""", page.served.html)
+    page.route("**/account-map*", lambda r: r.fulfill(content_type="text/html", body=fragment))
+    page.evaluate("document.querySelector('#aov').dataset.old = '1'")
+    assert page.evaluate("window.aclRefreshHomeMap()")
+    expect(page.locator("#aov[data-old]")).to_have_count(0)
+    assert page.evaluate(state) == before
