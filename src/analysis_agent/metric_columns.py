@@ -59,7 +59,7 @@ def fmt_money(value: Any) -> str:
 
 def fmt_count(value: Any) -> str:
     n = _num(value)
-    return "0" if n is None else str(int(n))
+    return "0" if n is None else f"{int(n):,}"
 
 
 def fmt_cr(value: Any) -> str:
