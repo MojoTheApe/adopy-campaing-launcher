@@ -2374,6 +2374,9 @@ class AdsManagerFlow:
         result = RpaPublishResult(campaign_name=draft.name, page_id=getattr(draft, "page_id", "") or "",
                                  page_name=getattr(draft, "page_name", ""),
                                  page_origin=getattr(draft, "page_origin", ""))
+        if getattr(draft, "bid_strategy", "LOWEST_COST_WITHOUT_CAP") != "LOWEST_COST_WITHOUT_CAP":
+            result.error = "Target CPA requires the API backend. Nothing was created."
+            return result
         if draft.errors:
             result.error = "; ".join(draft.errors)
             return result

@@ -284,6 +284,13 @@ def _own_claims(launches: list[Launch], rows: Iterable[Row]) -> list[Launch]:
             or (x.campaign_id not in trusted and fits(x) and len(claims[x.campaign_id]) == 1)]
 
 
+def _bidding(x: Launch) -> tuple[str, ...]:
+    """ACL-3316: Target CPA - другой билд (сумма не в счёт). Без стратегии или Highest volume - ключ и id прежние."""
+    data = x.data if isinstance(x.data, dict) else {}
+    part = data.get("spec" if x.restored else "campaign")
+    return ("COST_CAP",) if isinstance(part, dict) and part.get("bid_strategy") == "COST_CAP" else ()
+
+
 def merge(launches: Iterable[Launch], rows: Iterable[Row] = ()) -> list[Launch]:
     """Одна кампания - один запуск: запись ACM главнее восстановленной, та - собранной из Meta, из двух равных - поздняя."""
     out: dict[str, Launch] = {}
@@ -352,7 +359,7 @@ def rank(launches: Iterable[Launch], rows: Iterable[Row], today: date, *, countr
         label = _asset_of(x, flat, names, by_code)
         asset = label.casefold()
         labels.setdefault(asset, names.get(asset, label))
-        key = (asset, frozenset(creative(ad) for s in x.adsets for ad in s.ads), frozenset(s.audience for s in x.adsets))
+        key = (asset, frozenset(creative(ad) for s in x.adsets for ad in s.ads), frozenset(s.audience for s in x.adsets), *_bidding(x))
         if matched is None:
             unclear[key] = min(x.published, unclear.get(key, x.published))
         elif flat:

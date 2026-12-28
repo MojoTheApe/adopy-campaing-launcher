@@ -566,7 +566,7 @@ def test_static_strings_exist():
     html = REPORT.read_text(encoding="utf-8")
     for text in ("Drag to copy", "Copy here", "Copy to" + chr(0x2026), "Copy this ad to another campaign",
                  "Copy this campaign to another account", "Already here " + chr(0x2014) + " use Duplicate to copy in place.",
-                 "Can" + chr(0x2019) + "t undo " + chr(0x2013) + " the draft changed.", "Budget unchanged",
+                 "Can" + chr(0x2019) + "t undo " + chr(0x2013) + " the draft changed.", "Budget unchanged", "Target CPA unchanged",
                  "This copy is published as “", "A campaign can hold up to 100 ads.", "Drop here"):
         assert text in html, text
     for gone in ("Left a blank ad", "Move here", "Move to" + chr(0x2026), "Drag to move", "Moved 1 ad", "Moved campaign"):

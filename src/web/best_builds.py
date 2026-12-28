@@ -368,6 +368,10 @@ def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
     else:
         budget = (x.data.get("campaign") or {}).get("budget") or {}
         lifetime, amount = budget.get("type") == "lifetime", budget.get("amount")
+    bidding = spec if spec is not None else x.data.get("campaign") or {}
+    if bidding.get("bid_strategy") == "COST_CAP":
+        fields.update(bid_strategy="COST_CAP", target_cpa=str(bidding.get("target_cpa") or ""))
+        missing += [] if fields["target_cpa"] else ["target_cpa"]
     fields["budget_type"] = "lifetime" if lifetime else "daily"
     fields["budget"] = _number(amount) if amount else ""
     missing += [] if amount else ["budget"]

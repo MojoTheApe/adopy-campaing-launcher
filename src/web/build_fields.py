@@ -38,7 +38,7 @@ ZONES = ("com net org info biz io co app online site shop store club live pro to
 ABSOLUTE = rf"^[{SPACE}]*(?:[A-Za-z]{COLON}|[\\/~]|[Ff][Ii][Ll][Ee]{COLON})"
 LONE = r"[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]"
 
-_FORM = {"$keys": r"^(?:adset_count|asset|budget|budget_type|start_time|end_time|schedule|schedule_hand|schedule_on|page_id|pixel_id|name|name_override|ad_count|creative_id|creative_file|copy|(?:adset_[0-9]{1,3}_)?(?:name|pixel|targeting|os|age|language|languages|gender|device|os_min|destination|placements|placements_manual|start_time)|ad_[0-9]{1,3}_(?:adset|text_mode|creative_type|creative_file|creative_file_vertical|copy[2-5]?|t(?:body|head|desc)[1-5]|tname|cta|form_source|form_id|form_template))$",
+_FORM = {"$keys": r"^(?:adset_count|asset|budget|budget_type|bid_strategy|target_cpa|start_time|end_time|schedule|schedule_hand|schedule_on|page_id|pixel_id|name|name_override|ad_count|creative_id|creative_file|copy|(?:adset_[0-9]{1,3}_)?(?:name|pixel|targeting|os|age|language|languages|gender|device|os_min|destination|placements|placements_manual|start_time)|ad_[0-9]{1,3}_(?:adset|text_mode|creative_type|creative_file|creative_file_vertical|copy[2-5]?|t(?:body|head|desc)[1-5]|tname|cta|form_source|form_id|form_template))$",
          "$files": r"^(?:ad_[0-9]{1,3}_)?creative_file(?:_vertical)?$"}
 _PICK = [{"id": "text", "name": "text"}]
 _SCHEDULE = [{"days": ["text"], "start_minute": "text", "end_minute": "text", "timezone_type": "text"}]
