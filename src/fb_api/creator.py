@@ -1629,9 +1629,15 @@ def resolve_page(plan: CampaignPlan, facts: AccountFacts) -> list[str]:
                             "This account cannot advertise using that Page. Refresh pages and choose again.", key="page_unavailable")
     elif facts.pages:
         # ACL-3135: skip a Page refused earlier in this job; with none left, Meta answers for the first one.
-        plan.page_id = next((p for p in facts.pages if p not in facts.restricted_pages), facts.pages[0])
+        # Not for Instant Forms: the form belongs to a Page and the session pins one Page for form writes.
+        refused = set() if any(s.instant for s in getattr(plan, "ad_sets", [])) else facts.restricted_pages
+        plan.page_id = next((p for p in facts.pages if p not in refused), facts.pages[0])
         plan.page_source = "account default"
-        notes.append("Automatic Facebook Page: the first available page of this ad account is used"
+        skipped = [p for p in facts.pages[:facts.pages.index(plan.page_id)] if p in refused]
+        named = lambda p: f'"{facts.page_names[p]}" ({p})' if facts.page_names.get(p) else f"({p})"  # noqa: E731
+        notes.append(f"Automatic Facebook Page: {', '.join(map(named, skipped))} skipped, restricted from "
+                     f"advertising; {named(plan.page_id)} is used" if skipped else
+                     "Automatic Facebook Page: the first available page of this ad account is used"
                      if facts.page_source_of(plan.page_id) == _pg.SOURCE_ACCOUNT else
                      "Automatic Facebook Page: the ad account has no Pages of its own; "
                      "the first Page of the profile (with advertise rights) is used")

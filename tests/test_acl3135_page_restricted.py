@@ -13,7 +13,8 @@ sys.path.insert(0, str(ROOT))
 
 from src.fb_api import creator as cr, error_catalog as ec, graph as g, plain_errors as pe  # noqa: E402
 from src.web import publish_review  # noqa: E402
-from tests.test_acl1761_api_create import ACT, ScriptedTransport, _draft, _run  # noqa: E402
+from tests.test_acl1761_api_create import ACT, ScriptedTransport, _draft, _publisher, _run  # noqa: E402
+from tests.test_acl1776_create_forms import _saved, _seeded, _tpl_draft  # noqa: E402
 from tests.test_acl2814_definite_refusal import PixelGoneMeta  # noqa: E402
 
 META_TEXT = "You can't create ads for this Page because it's restricted from advertising."
@@ -86,3 +87,55 @@ def test_leaving_the_refused_page_is_not_a_changed_review():
     review = {"campaigns": {"c": {"page_id": "111", "pixel_id": ""}}}
     assert publish_review.ids_mismatch(review, "c", page_id="222", pixel_id="")
     assert not publish_review.ids_mismatch(review, "c", page_id="222", pixel_id="", restricted={"111"})
+
+
+@pytest.fixture
+def _forms_library(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path / "acl"))
+
+
+def _pinning(meta):
+    """The session pins one Page, as `token_capture.pin_page` does."""
+    pinned = []
+
+    def pin_page(page, *, timeout=30.0):
+        if pinned and pinned[0] != page:
+            raise ValueError("a different Page is already pinned for this session")
+        pinned[:] = [page]
+        return {"kind": "ads_manager", "has_token": True, "pinned": True}
+
+    meta.pin_page = pin_page
+    return pinned
+
+
+def test_an_instant_form_campaign_keeps_its_page_and_meta_answers(tmp_path, _forms_library):
+    meta = _seeded()
+    original = meta.write
+
+    def write(path, params, files=None, filename="", **kw):
+        return _restricted() if path.endswith("/ads") else original(path, params, files=files, filename=filename, **kw)
+
+    meta.write = write
+    pinned = _pinning(meta)
+    pub = _publisher(meta)
+    pub._facts.pages = ["111", "222"]
+    tid = _saved()["id"]
+    results = []
+    for name in ("Forms one", "Forms two"):
+        draft = _tpl_draft(tmp_path, [tid], name=name)
+        draft.page_id = ""
+        results.append(pub.publish_draft(draft))
+    assert pinned == ["111"]
+    for result in results:
+        assert "restricted from advertising" in result["error"], result["error"]
+        assert "cannot be used in this run" not in result["error"]
+
+
+def test_the_note_names_the_skipped_page_and_the_used_one():
+    facts = cr.AccountFacts(act=ACT, currency="USD", pages=["111", "222"], pixels=[],
+                            page_names={"111": "Alpha", "222": "Beta"})
+    facts.restricted_pages.add("111")
+    plan = SimpleNamespace(page_id="", page_source="", ad_sets=[])
+    note = cr.resolve_page(plan, facts)[0]
+    assert '"Alpha" (111)' in note and "restricted from advertising" in note and '"Beta" (222)' in note
+    assert "first available" not in note
