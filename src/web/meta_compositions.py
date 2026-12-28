@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 from config import paths
+from src.fb_api.targeting_resolver import SEARCH_LOCALE
 from src.web import build_fields, build_records as br, user_accounts as ua
 
 log = logging.getLogger(__name__)
@@ -601,7 +602,7 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
                 wanted = {str(k) for s in adsets for k in _dict(s.get("targeting")).get("locales") or []}
                 if wanted - set(locales):
                     found = {str(r.get("key")): str(r.get("name") or "") for r in names(
-                        client, "search", "/search", {"type": "adlocale", "q": "", "limit": 1000}, 1)}
+                        client, "search", "/search", {"type": "adlocale", "q": "", "limit": 1000, **SEARCH_LOCALE}, 1)}
                     locales.update(found)
                     _remember("locales", found)
                 files: dict[str, str] = {}
