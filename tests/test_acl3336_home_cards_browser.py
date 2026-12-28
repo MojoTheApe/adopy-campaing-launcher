@@ -22,8 +22,13 @@ def test_home_cards_pack_expand_and_stack(open_page, amap):
         summary.click()
         assert cards.nth(i).get_attribute("open") is None
     pg.set_viewport_size({"width": 390, "height": 900})
-    boxes = [cards.nth(i).bounding_box() for i in range(4)]
-    assert all(boxes[i + 1]["y"] > boxes[i]["y"] for i in range(3))
+    # ACL-3526: the call above returns before the page is laid out at the new width, and four separate
+    # bounding_box() calls could then mix the old layout with the new one. Wait for the width and a drawn frame,
+    # then measure all four at once.
+    pg.wait_for_function("innerWidth === 390")
+    pg.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    tops = cards.evaluate_all("cards => cards.map(card => card.getBoundingClientRect().top)")
+    assert len(tops) == 4 and all(tops[i + 1] > tops[i] for i in range(3)), tops
     assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
     pg.evaluate("document.querySelectorAll('#la-root,#mb-root').forEach(e => e.hidden=true)")
     assert cards.count() == 2
