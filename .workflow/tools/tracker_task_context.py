@@ -183,7 +183,9 @@ def compatible(request, config, approval, main_sha):
     root = 'repos/' + config['project']['repository']
     previous, previous_digest = approval['main_sha'], None
     for row in approval.get('compatibility', []):
-        identity = dict(kind='source-compatibility', repository=config['project']['repository'],
+        recorded = row.get('repository') if isinstance(row, dict) else None
+        identity = dict(kind='source-compatibility',
+                        repository=recorded if rules.identity_module().is_stored(config, recorded) else config['project']['repository'],
                         issue=approval['issue'], pr=approval['pr'], head_sha=approval['head_sha'],
                         tree_sha=rules.tree(request, root, approval['head_sha']), scope=approval['scope'],
                         policy=rules.fingerprint(config), task_context_policy=policy(config),
