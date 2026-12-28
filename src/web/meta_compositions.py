@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,10 @@ MAX_REQUESTS = 25           # Meta requests of one refresh; the rest waits for t
 MAX_SECONDS = 60            # no new request after this long
 BETWEEN_S = 1.0             # the profile lock is free this long between two batches
 REFUSED_CODES = (3, 10, 100, *range(200, 300))     # the same request would be refused again
-TOO_MUCH = 1                # "reduce the amount of data": a smaller page
+TOO_MUCH = 1                # "reduce the amount of data", and Meta's general unknown error
+CODE1_LIMIT = 3             # that many in a row end the read and pause the account
+PAUSE_S = 3600              # the first pause; doubled until a batch succeeds
+MAX_PAUSE_S = 86400
 #: What Meta applies by itself; anything else is a choice the Builder cannot express.
 _DEFAULT_ATTRIBUTION = {("CLICK_THROUGH", 7), ("VIEW_THROUGH", 1)}
 
@@ -109,14 +113,26 @@ def _refuse(act: str, edge: str) -> None:
     _remember("refused", {act: {"version": br._acm_version(), "edges": sorted(_refused(act) | {edge})}})  # noqa: SLF001
 
 
+def _slow(act: str) -> dict:
+    """What repeated code 1 taught about this account: pause, smaller batch and pages, campaigns to read last."""
+    entry = (_store().get("slow") or {}).get(act) or {}
+    return dict(entry) if entry.get("version") == br._acm_version() else {}  # noqa: SLF001
+
+
+def _keep_slow(act: str, **changes: Any) -> None:
+    _remember("slow", {act: {**_slow(act), **changes, "version": br._acm_version()}})  # noqa: SLF001
+
+
 def to_read(act: str, snap: Any) -> list[str]:
     """Campaigns that changed since they were read: active ones first, then the newest."""
-    if _refused(act) & {"adsets", "ads"}:
+    slow = _slow(act)
+    if _refused(act) & {"adsets", "ads"} or time.time() < slow.get("until", 0):
         return []
     done = _store().get(act) or {}
     about = {c["id"]: (c.get("effective_status") == "ACTIVE", str(c.get("updated_time") or "")) for c in snap.campaigns}
     ids = [cid for cid, sig in signatures(snap).items() if done.get(cid) != sig]
-    return sorted(ids, key=lambda cid: about[cid], reverse=True)
+    ids.sort(key=lambda cid: about[cid], reverse=True)
+    return sorted(ids, key=lambda cid: cid in (slow.get("last") or []))
 
 
 def _hub_saved(account: str, act: str, ids: list[str]) -> tuple[bool | None, set[str]]:
@@ -452,14 +468,16 @@ def _record(account: str, act: str, currency: str, sig: str, campaign: dict, ads
 
 # -- reading ----------------------------------------------------------------------
 
-def _batches(ids: list[str], snap: Any) -> list[list[str]]:
+def _batches(ids: list[str], snap: Any, most: int = BATCH, alone: Any = ()) -> list[list[str]]:
+    """`alone`: campaigns an earlier answer showed to be large or failing; each is read by itself."""
     count: dict[str, int] = {}
     for ad in snap.ads:
         count[ad.get("campaign_id")] = count.get(ad.get("campaign_id"), 0) + 1
     out: list[list[str]] = []
     size = 0
     for cid in ids:
-        if not out or len(out[-1]) >= BATCH or size + count.get(cid, 0) > BATCH_ADS:
+        if (not out or len(out[-1]) >= most or size + count.get(cid, 0) > BATCH_ADS
+                or cid in alone or out[-1][0] in alone):
             out.append([])
             size = 0
         out[-1].append(cid)
@@ -482,6 +500,9 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
     sigs = signatures(snap)
     locales = dict(_store().get("locales") or {})
     refused = _refused(act)
+    slow = _slow(act)
+    pages: dict[str, int] = dict(slow.get("page") or {})
+    failures = 0                                          # code 1 answers in a row
     videos: dict[str, str] | None = None
     library: Any = False
     saved, used, started = 0, 0, time.monotonic()
@@ -502,9 +523,11 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
         return rows, cut
 
     def listed(client: Any, edge: str, fields: str, batch: list[str], limit: int) -> tuple[list[dict], bool]:
+        nonlocal failures
+        limit = pages.get(edge, limit)
         while True:
             try:
-                return ask(client, f"/{act}/{edge}", {
+                got = ask(client, f"/{act}/{edge}", {
                     "fields": fields, "effective_status": SHOWN_STATES, "limit": limit,
                     "filtering": [{"field": "campaign.id", "operator": "IN", "value": batch}]}, 5)
             except GraphError as exc:
@@ -512,9 +535,28 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
                     _refuse(act, edge)
                 if exc.code != TOO_MUCH:
                     raise _Done from exc                  # the same request would only fail again
-                if limit <= 10:
-                    return [], True                       # too much even on a small page: read fewer campaigns
-                limit //= 2
+                failures += 1
+                limit = max(limit // 2, 5)
+                if failures < CODE1_LIMIT:
+                    continue
+                pause(edge, limit, batch)
+                raise _Done from exc
+            failures = 0
+            if limit != pages.get(edge) and edge in pages or limit < (100 if edge == "adsets" else 50):
+                pages[edge] = limit                       # the next batch starts where this one succeeded
+                _keep_slow(act, page=pages)
+            return got
+
+    def pause(edge: str, limit: int, batch: list[str]) -> None:
+        """No more requests now; a longer pause each time, then a smaller batch and page. Nothing is marked read."""
+        now = _slow(act)
+        times = int(now.get("fails") or 0) + 1
+        last = list(now.get("last") or [])
+        if len(batch) == 1:                               # this one must not stand in front of the others
+            last = [c for c in last if c != batch[0]] + batch
+        pages[edge] = limit
+        _keep_slow(act, fails=times, until=time.time() + min(PAUSE_S * 2 ** (times - 1), MAX_PAUSE_S),
+                   batch=len(batch) // 2 or BATCH, page=pages, last=last)
 
     def names(client: Any, edge: str, path: str, params: dict, max_pages: int) -> list[dict]:
         """Names only (languages, file names): a failure costs the names, not the campaigns."""
@@ -528,7 +570,8 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
                 _refuse(act, edge)
             return []
 
-    queue = _batches(ids, snap)
+    alone = dict((_store().get("alone") or {}).get(act) or {})
+    queue = _batches(ids, snap, int(slow.get("batch") or BATCH), {*alone, *(slow.get("last") or [])})
     first = True
     while queue and used < MAX_REQUESTS and time.monotonic() - started < MAX_SECONDS:
         batch = queue.pop(0)
@@ -542,8 +585,12 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
                 adsets, cut_sets = listed(client, "adsets", ADSET_FIELDS, batch, 100)
                 ads, cut_ads = listed(client, "ads", AD_FIELDS, batch, 50)
                 if (cut_sets or cut_ads) and len(batch) > 1:
-                    half = len(batch) // 2
-                    queue[:0] = [batch[:half], batch[half:]]
+                    # The cut answer shows which campaign is large: it alone, the rest together.
+                    count = Counter(str(r.get("campaign_id")) for r in (ads if cut_ads else adsets))
+                    big = max(batch, key=lambda c: count[c])
+                    alone[big] = True
+                    _remember("alone", {act: alone})
+                    queue[:0] = [[big], [c for c in batch if c != big]]
                     continue
                 creatives = []
                 for a in ads:
@@ -585,7 +632,7 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
             short = [name for name, rows, cut in (("adsets", snap.adsets, cut_sets), ("ads", snap.ads, cut_ads))
                      if cut or {o["id"] for o in rows if o.get("campaign_id") == cid} - returned]
             if not own_sets or not own_ads:
-                done[cid] = sigs[cid]                     # nothing to save
+                done[cid] = sigs[cid]                     # Meta answered and there is nothing to save
                 continue
             try:
                 record = _record(snap.account, act, snap.currency, sigs[cid], _dict(own_sets[0].get("campaign")),
@@ -598,6 +645,9 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
                 log.warning("A composition was not saved (%s)", type(exc).__name__)
                 done[cid] = sigs[cid]                     # the same answer would fail the same way
         _remember(act, done)
+        now = _slow(act)
+        if now.get("fails") or set(done) & set(now.get("last") or []):
+            _keep_slow(act, fails=0, last=[c for c in now.get("last") or [] if c not in done])
     return saved
 
 
