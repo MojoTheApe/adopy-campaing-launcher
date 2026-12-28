@@ -427,3 +427,34 @@ def test_best_builds_takes_an_own_drive_file_only_by_its_reference(drive, tmp_pa
     lib = best_builds.library()
     assert lib.find(chosen, "one.mp4", "") is None and lib.find(chosen, "", "", "0" * 32) is None
     assert lib.find("one.mp4", "one.mp4", "") == ("one.mp4", "one.mp4")
+
+
+def test_a_slow_drive_does_not_hold_best_builds(drive, monkeypatch):
+    """Google is waited for once per page; what it did not answer about is not called missing."""
+    import threading
+    import time
+
+    from src.meta_campaign_agent.drive_media import MediaUnavailable
+    from src.web import best_builds
+
+    asked, gate = [], threading.Event()
+    monkeypatch.setattr(best_builds, "DRIVE_WAIT_S", 0.2)
+    monkeypatch.setattr(my_drive, "exists", lambda ref: asked.append(ref) or gate.wait(20))
+    refs = [f"gdrive:f{i}.0123456789abcdef/{i}.mp4" for i in range(20)]
+    lib, began = best_builds.library(), time.monotonic()
+    assert [lib.find(ref, "", "") for ref in refs] == [(ref, f"{i}.mp4") for i, ref in enumerate(refs)]
+    assert time.monotonic() - began < 5 and asked == refs[:1]
+    gate.set()
+
+    def refuse(error):
+        def exists(_ref):
+            raise error
+        return exists
+
+    monkeypatch.setattr(my_drive, "exists", refuse(MediaUnavailable("down")))
+    assert best_builds.library().find(refs[0], "", "") == (refs[0], "0.mp4")
+    monkeypatch.setattr(my_drive, "exists", refuse(my_drive.NotConnected("no")))
+    lib = best_builds.library()
+    assert lib.find(refs[0], "", "") is None
+    monkeypatch.setattr(my_drive, "exists", lambda _ref: True)
+    assert lib.for_request().find(refs[0], "", "") == (refs[0], "0.mp4"), "a new page asks again"
