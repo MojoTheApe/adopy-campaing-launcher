@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import worker from "../src/index.js";
 import { FakeD1 } from "./fake-d1.js";
 import { makeUserKey } from "../src/users.js";
@@ -154,4 +154,32 @@ test("ACL-3373 competing assignment changes and same receipt replay preserve sin
   await f.env.DB.prepare("UPDATE users SET role='buyer' WHERE email=?").bind(lead).run();
   assert.equal((await f.mutate(f.keys[lead], body)).status, 403);
   assert.equal(await f.env.DB.prepare("SELECT COUNT(*) AS n FROM assignment_log").first("n"), 1);
+});
+
+
+test("shared Builder requires fresh server proof and preserves reporting scope", async () => {
+  const f = await fixture();
+  const key = randomBytes(32).toString("hex");
+  f.env.WEB_ONBOARDING_PROOF_KEY = key;
+  const read = (who, actor = who, at = Math.floor(Date.now()/1000)) => worker.fetch(
+    new Request("https://hub.example.test/v1/builder-scope", {headers: {
+      Authorization: "Bearer " + f.keys[who], "X-Builder-Time": String(at),
+      "X-Builder-Proof": createHmac("sha256", key).update("builder-v1:"+at+":"+actor).digest("hex")
+    }}), f.env);
+  assert.equal((await read(buyer)).status,403);
+  f.env.WEB_BUILDER_ALL_ACCOUNTS = "1";
+  assert.equal((await read(buyer,admin)).status,403);
+  assert.equal((await read(buyer,buyer,1000000000)).status,403);
+  for (const who of [buyer,lead,admin]) {
+    const result = await read(who);
+    assert.equal(result.status,200);
+    const data = await result.json();
+    assert.equal(data.actor.email,who);
+    assert.equal(data.accounts.length,4);
+    assert.equal(data.accounts.find(r=>r.account_name==="other-account").user_email,other);
+    assert.equal(data.users,undefined);
+  }
+  assert.deepEqual((await (await f.fetchScope(f.keys[buyer])).json()).accounts.map(r=>r.account_name),["buyer-account"]);
+  await f.env.DB.prepare("UPDATE users SET disabled = 1 WHERE email = ?").bind(buyer).run();
+  assert.equal((await read(buyer)).status,401);
 });

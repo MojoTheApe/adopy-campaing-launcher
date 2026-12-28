@@ -2,6 +2,7 @@
 """Portable read-only PR linkage check; no shared-repository token is needed in CI."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -30,7 +31,8 @@ def linked_numbers(body, config):
             number = legacy.get(value.upper(), int(value.split('-')[1])-project.get('id_offset',0))
             expected = project.get('legacy_task_ids',{}).get(str(number),f"{prefix}-{number+project.get('id_offset',0)}")
             if expected.casefold()!=value.casefold(): raise ValueError('Unknown task identifier')
-        elif re.fullmatch(r'https://github\.com/'+re.escape(project['repository'])+r'/issues/[1-9]\d*',value):
+        elif re.fullmatch(r'https://github\.com/(?:'+'|'.join(re.escape(n) for n in delivery_policy.accepted_names(config))
+                          +r')/issues/[1-9]\d*',value):
             number = int(value.rsplit('/',1)[1])
         else: raise ValueError('Tracker issues must reference task IDs or Issue URLs from this repository')
         if number <= 0: raise ValueError('Unknown task identifier')
@@ -45,7 +47,8 @@ class HandoffPending(ValueError):
 
 def partial_promotion_members(request, config, pr, numbers):
     """Only a signed disposition of this actual merged promotion permits Review."""
-    shared = delivery_policy.read_full_state(request, config['project']['repository'])
+    shared = delivery_policy.read_full_state(request, config['project']['repository'],
+                                             delivery_policy.accepted_names(config))
     section = delivery_policy.execution_state(shared, config)
     marker = re.findall(r'^Tracker batch:\s*([a-f0-9]{32})\s*$', pr.get('body') or '', re.M)
     if len(marker) != 1:
@@ -66,7 +69,8 @@ def check(request, config, pr_number, *, allow_transition=False, admission=False
     repo=config['project']['repository'];root='repos/'+repo
     pr=request(root+f'/pulls/{pr_number}')
     direction = delivery_policy.route(config, pr, request)
-    if pr['base'].get('repo',{}).get('full_name',repo).lower()!=repo.lower():
+    base_repo = pr['base'].get('repo') or {}
+    if 'full_name' in base_repo and not delivery_policy.identity_module().is_live(config, base_repo, casefold=True):
         raise ValueError('PR belongs to a different repository')
     modern = config.get('execution_policy', {}).get('schema_version') == 4
     capture = bool(re.search(r'^Tracker capture:', pr.get('body') or '', re.M | re.I))
@@ -75,7 +79,7 @@ def check(request, config, pr_number, *, allow_transition=False, admission=False
             raise ValueError('Capture requires the explicitly adopted modern route')
         direct = delivery_policy.direct_module()
         selected = direct.linkage(pr.get('body'), config)
-        shared = delivery_policy.read_full_state(request, repo)
+        shared = delivery_policy.read_full_state(request, repo, delivery_policy.accepted_names(config))
         delivery_policy.execution_state(shared, config)
         direct.check_capture(request, config, pr, selected, shared)
         result = {'repository':repo,'pr':pr_number,'issues':[],'subject':selected,'verified':True}
@@ -148,14 +152,20 @@ def check(request, config, pr_number, *, allow_transition=False, admission=False
     return result
 
 
-def check_with_handoff_wait(request, config, pr_number, *, admission=False, sleep=time.sleep):
+def check_with_handoff_wait(request, config, pr_number, *, admission=False, sleep=time.sleep, env=None):
     """Only CI feedback waits; final admission remains immediate and strict."""
     identity = None
+    # A plain transport follows whatever now answers under the configured name.
+    # With a configured id, prove the live name once and read only there.
+    names = delivery_policy.identity_module()
+    names.validate(config['project'])
+    repository = config['project']['repository']
+    request = names.reroute(request, repository, names.live_name(request, config, env))
 
     def current_request(path):
         nonlocal identity
         value = request(path)
-        if path == 'repos/' + config['project']['repository'] + f'/pulls/{pr_number}':
+        if path == 'repos/' + repository + f'/pulls/{pr_number}':
             current = json.dumps({key: value.get(key) for key in
                                   ('body', 'state', 'draft', 'merged')},
                                  sort_keys=True)
@@ -187,7 +197,7 @@ def main():
         result=subprocess.run(['gh','api',path],text=True,capture_output=True,timeout=90)
         if result.returncode: raise RuntimeError('GitHub read failed; PR linkage is not verified')
         return json.loads(result.stdout)
-    print(json.dumps(check_with_handoff_wait(request,json.loads(args.config.read_text()),args.pr,admission=args.admission),indent=2))
+    print(json.dumps(check_with_handoff_wait(request,json.loads(args.config.read_text()),args.pr,admission=args.admission,env=os.environ),indent=2))
 
 
 if __name__=='__main__':

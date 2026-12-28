@@ -77,9 +77,9 @@ def publish_job(grant, snapshot: dict) -> None:
     """Use the actual job snapshot and verified result, never a browser counter."""
     if grant is None or not web_child.is_web_child() or snapshot.get("fb_backend") != "api":
         return
-    from src.analysis_agent.account_names import account_key
+    from src.web.operational_auth import same_label
 
-    if account_key(snapshot.get("account_label")) != account_key(grant.account):
+    if not same_label(snapshot.get("account_label"), grant.account):
         return
     job_id = str(snapshot.get("job_id") or "")
     revision = snapshot.get("status_revision")
@@ -146,9 +146,9 @@ def stamp_actual_observation(snapshot, *, grant=None) -> None:
     grant = grant or operational_auth.current_grant()
     if grant is None or not web_child.is_web_child() or getattr(snapshot, "_operational_stamped", False):
         return
-    from src.analysis_agent.account_names import account_key
+    from src.web.operational_auth import same_label
 
-    if account_key(snapshot.account) != account_key(grant.account) or not snapshot.finished_at_utc:
+    if not same_label(snapshot.account, grant.account) or not snapshot.finished_at_utc:
         return
     snapshot.finished_at_utc = _source_time()
     snapshot._operational_stamped = True
@@ -170,9 +170,9 @@ def observed_inventory(snapshot, *, grant=None) -> None:
     grant = grant or operational_auth.current_grant()
     if grant is None or not web_child.is_web_child() or not snapshot.finished_at_utc:
         return
-    from src.analysis_agent.account_names import account_key
+    from src.web.operational_auth import same_label
 
-    if account_key(snapshot.account) != account_key(grant.account):
+    if not same_label(snapshot.account, grant.account):
         return
     from src.fb_api.account_status import STATUS_MAP
 

@@ -127,7 +127,9 @@ def _record_history(job_id: str) -> None:
 
         snap = get_job(job_id)
         if snap is not None:
-            publish_history.record_job(snap)
+            with _jobs_lock:
+                grant = _job_grants.get(job_id)
+            publish_history.record_job(snap, grant=grant)
     except Exception:
         logging.getLogger(__name__).warning("ACL-2292: publish history was not written", exc_info=True)
 
@@ -229,7 +231,8 @@ def create_job(
         )
     require_graph_creation()
     if web_child.is_web_child():
-        operational_grant = operational_grant or operational_auth.account(account_label)
+        from src.web import builder_access
+        operational_grant = operational_grant or builder_access.account(account_label)
         operational_auth.revalidate(operational_grant, label=account_label)
     # Campaign-manager jobs always leave the verified draft open for a human.
     hand_off = True
@@ -626,7 +629,7 @@ def slot_work(instance: str) -> tuple[list[str], list[str]]:
     with _jobs_lock:
         jobs = [(str(j.get("account_label") or ""), bool(j.get("dry_run")))
                 for j in _jobs.values() if j.get("status") in _ACTIVE_STATUSES]
-    busy = [f"{label} ({'Check plan' if dry else 'publish'})"
+    busy = [f"{label} ({'Check with Meta' if dry else 'publish'})"
             for label, dry in jobs if _slot_of(label) == want]
     kept = [label for label in _slots.kept_labels() if _slot_of(label) == want]
     return busy, kept
@@ -692,6 +695,11 @@ def _teach_of(job_id: str, account_label: Any) -> dict[str, Any]:
         "step": str(state.get("step") or ""),
         "account_label": str(account_label or ""),
     }
+
+
+def has_live_job(job_id: str) -> bool:
+    with _jobs_lock:
+        return job_id in _jobs
 
 
 def authorize_job(job_id: str, account_label: str = ""):
@@ -2851,7 +2859,8 @@ def _start_job(
             "The legacy Meta API backend is disabled in the campaign-manager dashboard"
         )
     require_graph_creation()
-    operational_grant = operational_auth.account(account_label)
+    from src.web import builder_access
+    operational_grant = builder_access.account(account_label)
     hand_off = True
     _refuse_held_account(account_label)
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts

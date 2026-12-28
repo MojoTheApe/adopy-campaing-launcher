@@ -14,7 +14,7 @@
     if (text != null) n.textContent = text;
     return n;
   }
-  function post(url, fields) {
+  function postFields(url, fields) {
     var body = new FormData();
     Object.keys(fields).forEach(function (k) { if (fields[k] != null) body.append(k, fields[k]); });
     return fetch(url, {method: 'POST', body: body}).then(function (r) { return r.json(); });
@@ -22,6 +22,12 @@
 
   function init(root) {
     var account = root.getAttribute('data-landings-account') || '';
+    var revision = root.getAttribute('data-workspace-revision') || '';
+    if (!/^[a-f0-9]{64}$/.test(revision)) revision = '';
+    function post(url, fields) {
+      if (revision) fields.workspace_revision = revision;
+      return postFields(url, fields);
+    }
     var list = root.querySelector('[data-landings-list]');
     var openBtn = root.querySelector('[data-landings-open]');
     var statusEl = root.querySelector('[data-landings-status]');
@@ -403,8 +409,7 @@
     if (pre) pre.classList.remove('cb-preflight-collapsed');
     hideUseNote();
     root._landingsOpen(variant);
-    if (!root.getClientRects().length) useNote('Turn off «names only» in the builder to see the landing picker.');
-    else root.scrollIntoView({block: 'center'});
+    if (root.getClientRects().length) root.scrollIntoView({block: 'center'});
     return true;
   };
 

@@ -67,6 +67,8 @@
     ktList.id = 'kt-domains-' + (++listSeq);
     ktDomain.setAttribute('list', ktList.id);
     var account = root.getAttribute('data-landings-account') || '';
+    var revision = root.getAttribute('data-workspace-revision') || '';
+    if (!/^[a-f0-9]{64}$/.test(revision)) revision = '';
     var country = root.getAttribute('data-landings-country') || '';
     // ACL-3225: this block's requests and link are of its own country; the others are listed read-only.
     var countryKey = root.getAttribute('data-landings-country-key') || '';
@@ -149,8 +151,16 @@
       ktWarn.textContent = said && typeof said.text === 'string' ? said.text : 'The landing page does not open yet.';
     }
 
-    function ktSay(t, bad) { ktMsg.textContent = t || ''; ktMsg.classList.toggle('cb-lqa-bad', !!bad); }
-    function ktSayList(t, bad) { ktSay([ktProblem, t].filter(Boolean).join(' '), bad || !!ktProblem); }
+    var fallbackNote = '', createError = '';
+    function ktSay(t, bad) {
+      ktMsg.textContent = [createError, t].filter(Boolean).join(' ');
+      ktMsg.classList.toggle('cb-lqa-bad', !!bad || !!createError);
+    }
+    function createFailed(message) {
+      createError = message;
+      ktSay('');
+    }
+    function ktSayList(t, bad) { ktSay([ktProblem, fallbackNote, t].filter(Boolean).join(' '), bad || !!ktProblem); }
     function ktCode() { return ktManager.value || (managersOk ? '' : ktFallback); }
 
     // "HTTPS://Tkr.Lions.Example/x?y" -> "tkr.lions.example"
@@ -180,7 +190,7 @@
       if (!code || domainsFor === code) return;
       clearDomains();
       domainsFor = code;
-      fetch('/api/keitaro/domains?all=1&requester_id=' + encodeURIComponent(code)).then(readJson).then(function (x) {
+      fetch('/api/keitaro/domains?all=1&requester_id=' + encodeURIComponent(code) + (revision ? '&account=' + encodeURIComponent(account) + '&revision=' + encodeURIComponent(revision) : '')).then(readJson).then(function (x) {
         if (domainsFor !== code) return;
         if (!x[0] || !Array.isArray(x[1].domains)) {
           domainsFor = null; ktSayList(text(x[1].error) || 'Could not load the tracking domains.', true); return;
@@ -222,7 +232,7 @@
         ktManager.value = '';
         clearDomains();
       }
-      fetch('/api/keitaro/managers?requester_id=' + encodeURIComponent(ktFallback)).then(readJson).then(function (x) {
+      fetch('/api/keitaro/managers?requester_id=' + encodeURIComponent(ktFallback) + (revision ? '&account=' + encodeURIComponent(account) + '&revision=' + encodeURIComponent(revision) : '')).then(readJson).then(function (x) {
         if (managersFor !== id) return;  // R7: an answer for a source no longer shown
         var list = x[0] && Array.isArray(x[1].managers) ? x[1].managers : null;
         if (!list) {
@@ -406,7 +416,7 @@
       });
     }
     function readAsset() {
-      var body = new FormData(); body.append('account_label', account); body.append('op', 'get');
+      var body = new FormData(); body.append('account_label', account); if (revision) body.append('workspace_revision', revision); body.append('op', 'get');
       fetch('/api/account-landings', {method: 'POST', body: body}).then(readJson).then(function (x) {
         assetDefault = (((x[1] && x[1].landings) || []).map(function (l) { return l.asset; }).filter(Boolean))[0] || '';
         if (!ktBrand.value && !ktBrand.disabled) ktBrand.value = assetDefault;
@@ -457,6 +467,8 @@
       return '';
     }
     function send(force) {
+      if (sending) return;
+      createError = '';
       var problem = check();
       if (problem) { ktSay(problem, true); return; }
       var match = resolveDomain(ktDomain.value);
@@ -475,6 +487,7 @@
       if (force) body.force = true;
       var made = current();
       sending = true; lock(true); ktSay('Creating…');
+      if (revision) body.workspace_revision = revision;
       fetch('/api/keitaro/tracking-link', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                            body: JSON.stringify(body)})
         .then(readJson)
@@ -488,14 +501,14 @@
             syncGo();
             return;
           }
-          ktSay(text(x[1].error) || 'Keitaro did not create the tracking link.', true);
+          createFailed(text(x[1].error) || 'No confirmation received. Check Keitaro before trying again.');
           syncGo();
           if (x[1].can_force) ktNew.hidden = false;  // "may already exist": the buyer decides
         })
         .catch(function (e) {
           console.warn('ACL-3177: the Keitaro link request failed', e);
           sending = false; lock(false); syncGo();
-          ktSay('Could not reach ACL to create the Keitaro link.', true);
+          createFailed('Connection lost. Check Keitaro before trying again.');
         });
     }
     ktGo.addEventListener('click', function () { send(false); });

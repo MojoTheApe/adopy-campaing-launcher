@@ -6,6 +6,7 @@
 //
 // POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), GET/POST /v1/my-settings (ACL-3040), GET /v1/library-access (ACL-2914), POST /v1/my-snapshots (ACL-3244) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898), /api/assignments* ещё и тимлид для байеров из своего списка (ACL-3242).
 // GET/POST /v1/my-watch, GET /v1/company-buyers — тимлид; GET/POST /api/watch?lead_email= — админ (ACL-3242).
+// GET /v1/company-teams — любой активный юзер: команды и имена байеров без email и ролей (ACL-3556).
 // POST /api/assignments/transfer — админ или тимлид: передача аккаунта одним batch, 409 moved (ACL-3247).
 // GET /v1/team/overview, /v1/team/accounts, /v1/team/campaigns — тимлид (свой список) и админ: аккаунты байеров по странам и счётчики (ACL-3250).
 // GET /api/assignment-log — история назначений, передач и списков: админ всё, тимлид своё и своих байеров (ACL-3249).
@@ -32,13 +33,16 @@ import { handleSelfAdd } from "./self_assign.js";
 import { handleBiPush } from "./bi.js";
 import { handleAdminWatch, handleCompanyBuyers, handleMyWatch } from "./watch.js";
 import { handleTransfer } from "./transfer.js";
+import { handleCompanyTeams } from "./company_teams.js";
 import { handleJCloud } from "./jcloud.js";
 import { handleTeamAccounts, handleTeamCampaigns, handleTeamOverview } from "./team.js";
 import { handleAssignmentLog } from "./assignment_log.js";
 import { handleExplicitTeams } from "./team_memberships.js";
 import { handleInventory } from "./inventory.js";
-import { handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
+import { onboarding } from "./web_onboarding.js";
+import { handleBuilderScope, handleOperationalScope, handleOperationalAssignment } from "./operational_scope.js";
 import { handleOperationalFeed } from "./operational_feed.js";
+import { handleBinding } from "./binding.js";
 import { deviceExchange } from "./profile_devices.js";
 import { handleProfileOwnership } from "./profile_ownership.js";
 
@@ -79,12 +83,15 @@ export default {
     }
     if (method === "POST" && url.pathname === "/v1/jcloud/search") return handleJCloud(request, env);
     if (method === "POST" && url.pathname === "/v1/session") return handleSession(request, env);
+    if (method === "POST" && url.pathname === "/v1/web-onboarding") return onboarding(request, env);
+    if (method === "GET" && url.pathname === "/v1/builder-scope") return handleBuilderScope(request, env);
     if (method === "GET" && url.pathname === "/v1/operational-scope") return handleOperationalScope(request, env);
     if (method === "GET" && url.pathname === "/v1/operational-feed") return handleOperationalFeed(request, env, url);
     if (method === "POST" && url.pathname === "/v1/operational-assignment") return handleOperationalAssignment(request, env);
     if (method === "GET" && url.pathname === "/v1/my-accounts") return handleMyAccounts(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/add") return handleSelfAdd(request, env);
+    if (method === "POST" && url.pathname === "/v1/my-accounts/binding") return handleBinding(request, env);
     if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);
@@ -101,6 +108,7 @@ export default {
     if (method === "GET" && url.pathname === "/v1/team/campaigns") return handleTeamCampaigns(request, env, url);
     if ((method === "GET" || method === "POST") && url.pathname === "/v1/my-watch") return handleMyWatch(request, env);
     if (method === "GET" && url.pathname === "/v1/company-buyers") return handleCompanyBuyers(request, env);
+    if (method === "GET" && url.pathname === "/v1/company-teams") return handleCompanyTeams(request, env);
     if ((method === "GET" || method === "POST") && url.pathname === "/api/watch") return handleAdminWatch(request, env, url);
     if (method === "POST" && url.pathname === "/api/assignments/transfer") return handleTransfer(request, env);
     if (method === "POST" && ["/api/inventory/reconcile", "/api/inventory/import"].includes(url.pathname)) return handleInventory(request, env, url.pathname.endsWith("/import"));

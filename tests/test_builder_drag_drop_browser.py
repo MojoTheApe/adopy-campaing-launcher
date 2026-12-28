@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
@@ -619,8 +619,9 @@ def test_drop_on_a_campaign_card_of_another_account_adds_one_more_campaign(page)
     _seed(page, account=1, count=2)
     before = _count(page, "Other")
     grip = page.locator(".cbd-acc").first.locator(".cbd-camp-head .cbm-grip").first
-    target = page.locator(".cbd-acc").nth(1).locator(".cbd-camp-row").first
-    grip.drag_to(target)
+    destination_rows = page.locator(".cbd-acc").nth(1).locator(".cbd-camp-row")
+    grip.drag_to(destination_rows.first)
+    expect(destination_rows).to_have_count(before + 1)
     assert _count(page, "Other") == before + 1, "копия не добавилась как ещё одна кампания"
     assert _count(page, "Demo") == 1, "оригинал тронут"
     assert "Copied campaign" in _toast(page).inner_text()

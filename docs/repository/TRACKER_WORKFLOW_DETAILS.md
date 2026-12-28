@@ -1,6 +1,6 @@
 # Selected Tracker workflow
 
-Repository: `MojoTheApe/adopy-campaing-launcher`; integration branch: `main`;
+Repository: `maragents/adopy-campaing-launcher`; integration branch: `main`;
 public task prefix: `ACL`. These instructions describe only this project's
 selected config. Read `tracker/config.json`, this guide, AGENTS.md and any
 project-owned AGENT_CONTEXT.md before work, including a resumed chat. GitHub Issues
