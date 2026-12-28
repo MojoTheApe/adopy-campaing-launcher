@@ -116,6 +116,11 @@ def commands(page):
     return [(path, body) for path, body in page.served.writes if "campaign-commands" in path]
 
 
+def read_again(page):
+    """Waits for the answer of the next read of Company traffic: it is asked for after the page says what happened."""
+    return page.expect_response(lambda r: urlparse(r.url).path == "/api/company-traffic")
+
+
 def mine(page):
     """The first own launch of the open country."""
     return page.locator('#ct-body tr.ct-row .ct-actions[data-mine="1"]').first
@@ -160,7 +165,8 @@ def test_raise_budget_writes_only_after_confirmation_and_reads_again(home):
     sent = dict(commands(page)[0][1])
     sent.pop("actor")
     assert sent == {"account": "Demo_AM01", "command": "set_budget", "value": "50", "targets": [{"level": "adset", "id": "111111"}]}
-    page.locator("dialog[open] [data-acm=confirm]").click()
+    with read_again(page):
+        page.locator("dialog[open] [data-acm=confirm]").click()
     expect(page.locator(".ha-said.ha-ok").first).to_have_text("Saved")
     assert [p for p, _ in commands(page)] == ["/campaign-commands/preview", "/campaign-commands/execute"]
     assert len(page.served.asked) == asked + 1, "the top part and My campaigns are read again"
@@ -271,14 +277,14 @@ def test_a_change_on_home_or_in_the_tree_repaints_both_parts(home):
     page.evaluate("""() => { window.__loads = 0; const f = aclAccountRefresh.load;
         aclAccountRefresh.load = () => { window.__loads++; return f(); }; }""")
     mine(page).get_by_role("button", name="Stop").click()
-    page.locator("dialog[open] [data-acm=confirm]").click()
+    with read_again(page):
+        page.locator("dialog[open] [data-acm=confirm]").click()
     expect(page.locator(".ha-said.ha-ok").first).to_be_visible()
     assert page.evaluate("window.__loads") >= 1, "the campaign tree was not told"
-    page.wait_for_timeout(500)
     asked = len(page.served.asked)
     page.served.revision = "b"                                  # what a command in the tree or a queue answer leaves
-    page.evaluate("aclAccountRefresh.load()")
-    page.wait_for_timeout(1000)
+    with read_again(page):
+        page.evaluate("aclAccountRefresh.load()")
     assert len(page.served.asked) == asked + 1
 
 
@@ -345,7 +351,7 @@ def test_an_unmatched_row_says_why_it_cannot_be_copied(home):
 
 def test_on_a_phone_my_campaigns_buttons_need_no_sideways_scrolling(home):
     page = home(390)
-    page.wait_for_timeout(500)
+    expect(page.locator("#aov tr.ct-launch .ct-actions button")).to_have_count(15)
     got = page.evaluate("""() => [...document.querySelectorAll('#aov tr.ct-launch:not([hidden]) .ct-actions button')]
         .filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect(); return [r.left, r.right]; })""")
     assert len(got) == 15 and all(left >= 0 and right <= 390 for left, right in got), got
