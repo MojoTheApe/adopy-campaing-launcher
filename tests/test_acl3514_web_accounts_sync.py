@@ -370,7 +370,7 @@ def test_put_back_under_the_other_name_it_is_in_both(monkeypatch, out, back):
     assert with_statistics(back) == {}
     assert client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": "CL",
                                                        "account": back}).json()["changed"]
-    assert on_home() == {"CL": [back]}
+    assert on_home() == {"Chile": [back]}, "the emptied country is still on Home, so it is the one to return to (ACL-3526)"
     assert with_statistics(back) == {"Chile": [back]}
     assert out in with_statistics(out)["Chile"]
 
@@ -520,3 +520,246 @@ def test_a_draw_resolves_each_name_once(monkeypatch):
     assert few["identity"] <= names
     double = draw_cost(monkeypatch, 120, 30)
     assert double["identity"] <= 2 * names and double["_number"] <= 2 * few["_number"], "linear in accounts"
+
+
+# ── ACL-3526: a Hub that does not answer is not "no accounts" ─────────────
+
+def hub_is_down(monkeypatch):
+    def down():
+        raise shared.auth.Denied(503, "timed out")
+    monkeypatch.setattr(shared.auth, "scope", down)
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", "/api/accounts-overview", None),
+    ("GET", "/api/account-notes", None),
+    ("GET", "/api/builder-state?name=queue", None),
+    ("POST", "/api/builder-state", {"name": "queue", "document": {"items": []}, "base": 0}),
+    ("GET", "/account-map/available", None),
+])
+def test_without_the_hub_an_answer_is_an_error_and_never_an_empty_list(monkeypatch, method, path, body):
+    links.link(ACCOUNT, "country", "Chile")
+    hub_is_down(monkeypatch)
+    answer = client_call(method, path, **({"json": body} if body else {}))
+    assert answer.status_code == 503, answer.text
+    assert on_home() == {"Chile": [ACCOUNT]}, "nothing was written"
+
+
+def test_home_says_the_accounts_cannot_be_loaded_and_shows_no_zeros(monkeypatch):
+    links.link(ACCOUNT, "country", "Chile")
+    monkeypatch.setattr(web, "get_cached_report", lambda: ({"countries": []}, None, []))
+    monkeypatch.setattr(web, "report_for_period", lambda r, df, a, b: r)
+    shown = client_call("GET", "/account-map").text
+    assert ACCOUNT in shown and "amap-unavailable" not in shown and "amap-no-accounts" not in shown
+    hub_is_down(monkeypatch)
+    shown = client_call("GET", "/account-map").text
+    assert "Accounts can't be loaded, try again." in shown and ">Try again</button>" in shown
+    for wrong in ("All accounts", "not covered", "amap-no-accounts", "Available accounts", "amap-new-country"):
+        assert wrong not in shown, wrong
+
+
+def test_a_person_without_accounts_gets_one_message(monkeypatch):
+    monkeypatch.setattr(web, "get_cached_report", lambda: ({"countries": []}, None, []))
+    monkeypatch.setattr(web, "report_for_period", lambda r, df, a, b: r)
+    assert "You have no accounts yet" not in client_call("GET", "/account-map").text
+    person_has(monkeypatch)
+    shown = client_call("GET", "/account-map").text
+    assert shown.count("You have no accounts yet. Ask your team lead to assign you one, or add it by name.") == 1
+    assert "amap-unavailable" not in shown and "All accounts" not in shown
+
+
+def test_an_account_placed_from_available_accounts_stands_on_home_and_in_the_builder(monkeypatch):
+    person_has(monkeypatch, "KLD B1")
+    answer = client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": "Chile", "account": "KLD B1"})
+    assert answer.status_code == 200 and answer.json()["ok"], answer.text
+    assert on_home() == {"Chile": ["KLD B1"]} and in_builder() == {"Chile": ["KLD B1"]}
+    foreign = client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": "Chile", "account": "Somebody else"})
+    assert foreign.status_code == 403 and on_home() == {"Chile": ["KLD B1"]}
+
+
+# ── ACL-3526: Remove country and Put in country do what Home shows ────────
+
+def not_ready(monkeypatch, *names):
+    scope = shared.auth.scope()
+    rows = [{**row, "ready": row["account_name"] not in names} for row in scope["accounts"]]
+    monkeypatch.setattr(shared.auth, "scope", lambda: {**scope, "accounts": rows})
+
+
+def home_page(monkeypatch, report=None):
+    monkeypatch.setattr(web, "get_cached_report", lambda: (report or {"countries": []}, None, []))
+    monkeypatch.setattr(web, "report_for_period", lambda r, df, a, b: r)
+    return client_call("GET", "/account-map").text
+
+
+@pytest.mark.parametrize("names", [["KLD B1"], ["KLD B1", "KLD B2"]])
+def test_remove_country_takes_every_account_home_shows(monkeypatch, names):
+    person_has(monkeypatch, *names)
+    not_ready(monkeypatch, "KLD B1")
+    for name in [*names, "Someone else's"]:
+        links.link(name, "country", "Chile")
+    assert f"&#34;Chile&#34;,{len(names)},0,this)" in home_page(monkeypatch), "the number the window shows"
+    answer = client_call("POST", "/account-links", json={"action": "close", "kind": "country", "value": "Chile"}).json()
+    assert answer == {"ok": True, "changed": True, "freed": names}
+    assert on_home() == {"Chile": ["Someone else's"]}, "an account out of the person's scope is not touched or named"
+    again = client_call("POST", "/account-links", json={"action": "close", "kind": "country", "value": "Chile"}).json()
+    assert again["changed"] is False and "nothing to remove" in again["reason"]
+
+
+def test_an_account_of_two_countries_is_counted_as_staying(monkeypatch):
+    person_has(monkeypatch, "KLD B1", "KLD B2")
+    for name, country in (("KLD B1", "Chile"), ("KLD B2", "Chile"), ("KLD B2", "Peru")):
+        links.link(name, "country", country)
+    page = home_page(monkeypatch)
+    assert "&#34;Chile&#34;,2,1,this)" in page and "&#34;Peru&#34;,1,1,this)" in page
+
+
+def available(monkeypatch):
+    import re
+    return sorted(set(re.findall(r'amap-avail-pick" value="([^"]*)"', home_page(monkeypatch))))
+
+
+@pytest.mark.parametrize("names", [["KLD B88", "KLD B91", "KLD B98"], ["Elf191 PE", "Elf191 CO", "Doc120"]])
+def test_a_placed_account_hides_no_other_one_in_available(monkeypatch, names):
+    person_has(monkeypatch, *names)
+    assert available(monkeypatch) == sorted(names)
+    assert put(names[0], "Chile")
+    assert available(monkeypatch) == sorted(names[1:])
+    hidden = client_call("POST", "/api/available-accounts/hidden", json={"accounts": names[:2], "hidden": True}).json()
+    assert hidden["skipped"] == names[:1] and hidden["changed"] == names[1:2]
+
+
+def test_a_country_total_adds_every_statistics_row_once(monkeypatch):
+    """Statistics find a row by the first word, so both rows hold the sum of both: the total takes it once."""
+    import pandas as pd
+    person_has(monkeypatch, "KLD B88", "KLD B91")
+    for name in ("KLD B88", "KLD B91"):
+        links.link(name, "country", "Chile")
+    frame = pd.DataFrame([{"Account Alias": name, "Country Final": "Chile", "$ Spend": spend, "# Leads": 1, "# FTDs": 0,
+                           "Date": pd.Timestamp("2026-12-20"), "CM": "X"} for name, spend in (("KLD B88", 10.0), ("KLD B91", 20.0))])
+    country = web._build_account_map_view({"countries": []}, frame, "", "", "all")["countries"][0]
+    assert (country["spend"], country["leads"]) == (30.0, 2)
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+def test_available_accounts_name_this_machine_only_on_desktop(monkeypatch, desktop):
+    person_has(monkeypatch, "KLD B1")
+    if desktop:
+        monkeypatch.delenv("ACL_WEB_USER")
+    page = home_page(monkeypatch)
+    assert "Remove selected" in page and ("from this list on this machine" in page) is desktop
+
+
+def test_an_account_placed_under_its_other_name_is_not_available(monkeypatch):
+    person_has(monkeypatch, "KLD B88", "KLD B91")
+    links.link("KLD B88 CO", "country", "Chile")
+    assert available(monkeypatch) == ["KLD B91"]
+
+
+def test_an_account_under_both_spellings_does_not_stay_in_another_country(monkeypatch):
+    person_has(monkeypatch, "KLD B1")
+    for country in ("CL", "Chile"):
+        links.link("KLD B1", "country", country)
+    page = home_page(monkeypatch)
+    assert ",1,1,this)" in page and "in another country" not in page
+    assert client_call("POST", "/account-links", json={"action": "close", "kind": "country", "value": "CL"}).json()["changed"]
+    assert on_home() == {"Chile": ["KLD B1"]}, "it stays elsewhere on Home, as the window says"
+
+
+def test_the_campaign_status_of_a_country_leaves_out_accounts_that_are_not_ready(monkeypatch):
+    person_has(monkeypatch, "KLD B1", "KLD B2")
+    not_ready(monkeypatch, "KLD B1")
+    ask = lambda *names: client_call("GET", "/campaign-inventory/status?" + "&".join("account=" + n for n in names))  # noqa: E731
+    answer = ask("KLD B1", "KLD B2")
+    assert answer.status_code == 200 and list(answer.json()["accounts"]) == ["KLD B2"], answer.text
+    assert ask("KLD B1").json()["accounts"] == ask("KLD B1 CO").json()["accounts"] == {}
+    assert ask("KLD B2", "Somebody else").status_code == 403
+    hub_is_down(monkeypatch)
+    assert ask("KLD B2").status_code == 503
+
+
+def put(account, country):
+    answer = client_call("POST", "/account-links", json={"action": "link", "kind": "country", "value": country, "account": account})
+    assert answer.status_code == 200, answer.text
+    return answer.json()["changed"]
+
+
+@pytest.mark.parametrize("asked", ["Chile", "CL", "cl", "chile"])
+def test_put_in_country_joins_the_stored_country(monkeypatch, asked):
+    person_has(monkeypatch, "KLD B1", "Elf403")
+    links.link("KLD B1", "country", "CL")
+    assert put("Elf403", asked)
+    assert on_home() == {"CL": ["Elf403", "KLD B1"]}
+
+
+def test_put_in_country_with_both_spellings_adds_no_third_and_no_double(monkeypatch):
+    person_has(monkeypatch, "KLD B1", "KLD B2", "Elf403")
+    links.link("KLD B1", "country", "CL")
+    links.link("KLD B2", "country", "Chile")
+    assert put("Elf403", "Chile")
+    assert not put("KLD B1", "Chile"), "it already stands in this country"
+    assert on_home() == {"CL": ["KLD B1"], "Chile": ["Elf403", "KLD B2"]}
+
+
+def test_put_in_country_prefers_the_spelling_of_the_persons_own_home(monkeypatch):
+    person_has(monkeypatch, "KLD B1", "Elf403")
+    links.link("Someone else's", "country", "Chile")
+    links.link("KLD B1", "country", "CL")
+    assert put("Elf403", "Chile")
+    assert on_home() == {"CL": ["Elf403", "KLD B1"], "Chile": ["Someone else's"]}
+
+
+def test_home_sends_the_stored_key(monkeypatch):
+    person_has(monkeypatch, "KLD B1", "Elf403")
+    links.link("KLD B1", "country", "CL")
+    page = home_page(monkeypatch, {"countries": [{"country": "Chile", "account_rows": [], "my_totals": {}, "my_spend": 0}]})
+    assert '"home": [["CL", "Chile"]]' in page and '["Chile", "Chile"]' not in page
+
+
+def test_without_the_hub_no_country_is_changed(monkeypatch):
+    links.link(ACCOUNT, "country", "Chile")
+    hub_is_down(monkeypatch)
+    for body in ({"action": "close"}, {"action": "link", "account": ACCOUNT}):
+        assert client_call("POST", "/account-links", json={"kind": "country", "value": "Chile", **body}).status_code == 503
+    assert on_home() == {"Chile": [ACCOUNT]}
+
+
+# ── ACL-3526: the Hub fails in the middle of one operation ────────────────
+
+def fails_at(monkeypatch, number):
+    scope, asked = shared.auth.scope(), []
+
+    def answer():
+        asked.append(1)
+        if len(asked) == number:
+            raise shared.auth.Denied(503, "timed out")
+        return scope
+    monkeypatch.setattr(shared.auth, "scope", answer)
+    return asked
+
+
+def test_a_hub_that_comes_back_within_one_call_gives_no_partial_list(monkeypatch):
+    shared.select(ASSIGNMENT, "Chile")
+    assert shared.picker()
+    fails_at(monkeypatch, 1)
+    assert shared.auth.unavailable(shared.picker())
+
+
+def archive(monkeypatch):
+    from src.web import builder_lifecycle
+    saved = []
+    monkeypatch.setattr(builder_lifecycle, "change", lambda *a, **k: saved.append(1) or {
+        "saved_at": 1, "data": {"v": 1, "forms": {}, "removed": {}, "lifecycle": {f"Chile|{ACCOUNT}#c1": {"state": "archived"}}}})
+    body = {"buyer": "", "state": "archived", "campaigns": [{"key": f"Chile|{ACCOUNT}", "id": "c1", "revision": 0}]}
+    return saved, client_call("POST", "/api/builder-lifecycle", json=body)
+
+
+def test_the_archive_answer_says_what_happened(monkeypatch):
+    whole = shared.auth.scope
+    asked = fails_at(monkeypatch, 0)
+    saved, answer = archive(monkeypatch)
+    assert saved and answer.json()["ok"] and answer.json()["doc"]["data"]["lifecycle"], answer.text
+    for number in range(1, len(asked) + 2):         # a failure at any question: either refused and not saved, or saved and told so
+        monkeypatch.setattr(shared.auth, "scope", whole)
+        fails_at(monkeypatch, number)
+        saved, answer = archive(monkeypatch)
+        assert bool(saved) == (answer.status_code == 200), (number, answer.text)
