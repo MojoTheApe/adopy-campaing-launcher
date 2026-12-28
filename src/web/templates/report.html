@@ -27441,6 +27441,96 @@ function _doCbPublish(form) {
     return { rest: JSON.stringify(rest), camps: flat, order: order };
   }
 
+  /* ACL-3181 begin */
+  var RV_FIELDS = { name: 'Name', budget: 'Budget', budget_type: 'Budget type', ad_count: 'Ads', adset_count: 'Ad sets',
+    asset: 'Asset', tracking_link: 'Link', page_id: 'Page', pixel_id: 'Pixel', schedule: 'Schedule', age: 'Age',
+    language: 'Language', copy: 'Text', headline: 'Headline', creative_file: 'File' };
+  function rvLabel(key) {
+    var prefix = '', m;
+    if ((m = /^ad_(\d+)_(.+)$/.exec(key))) { prefix = 'Ad ' + (Number(m[1]) + 1) + ' '; key = m[2]; }
+    else if ((m = /^adset_(\d+)_(.+)$/.exec(key))) { prefix = 'Ad set ' + (Number(m[1]) + 1) + ' '; key = m[2]; }
+    var label = RV_FIELDS[key] || key.replace(/_/g, ' ');
+    return prefix ? prefix + label.toLowerCase() : label.charAt(0).toUpperCase() + label.slice(1);
+  }
+  function rvValues(pairs) {
+    var out = {};
+    pairs.forEach(function (kv) {
+      if (/^builder_(id|card)$/.test(kv[0])) return;
+      out[kv[0]] = out[kv[0]] === undefined ? String(kv[1]) : out[kv[0]] + ', ' + kv[1];
+    });
+    return out;
+  }
+  /* Both values around their first difference: two long links often differ only at the end. */
+  function rvPair(a, b) {
+    function chars(v) { return Array.from(String(v === undefined ? '' : v).replace(/\r\n?|\n/g, '⏎').replace(/\s/g, ' ')); }
+    var x = chars(a), y = chars(b), at = 0;
+    if (x.join('').replace(/ +/g, ' ').trim() === y.join('').replace(/ +/g, ' ').trim()) return 'only spaces or line breaks changed';
+    while (at < x.length && x[at] === y[at]) at++;
+    var from = Math.max(x.length, y.length) > 40 && at > 25 ? at - 15 : 0;
+    function part(v) {
+      if (!v.length) return 'empty';
+      return (from ? '…' : '') + v.slice(from, from + 40).join('') + (v.length > from + 40 ? '…' : '');
+    }
+    return part(x) + ' → ' + part(y);
+  }
+  function rvFieldLines(before, after) {
+    var a = rvValues(before), b = rvValues(after), lines = [];
+    Object.keys(Object.assign({}, a, b)).forEach(function (k) {
+      if ((a[k] || '') !== (b[k] || '')) lines.push(rvLabel(k) + ': ' + rvPair(a[k], b[k]));
+    });
+    return lines;
+  }
+  /* The first six changes are shown, the rest fold under «and N more changes». */
+  function rvEntry(head, lines) {
+    return { text: head + (lines.length ? ' — ' + lines.slice(0, 6).join('; ') : ''), more: lines.slice(6) };
+  }
+  /* Two digests of one account form -> «campaign, field, before → after». Empty: the values are the same. */
+  function rvDiff(a, b) {
+    function list(d) {
+      return d.order.map(function (n) {
+        var fields = JSON.parse(d.camps[n]);
+        var id = fields.filter(function (kv) { return kv[0] === 'builder_id'; })[0];
+        return { name: n, id: id ? id[1] : '', fields: fields };
+      });
+    }
+    var before = list(a), after = list(b), out = [];
+    var common = rvFieldLines(JSON.parse(a.rest), JSON.parse(b.rest));
+    if (common.length) out.push(rvEntry('All campaigns of the account', common));
+    before.forEach(function (x) {
+      var i = -1;
+      after.forEach(function (y, n) { if (i < 0 && (x.id ? y.id === x.id : y.name === x.name)) i = n; });
+      if (i < 0) { out.push(rvEntry(x.name + ' — removed', [])); return; }
+      var lines = rvFieldLines(x.fields, after.splice(i, 1)[0].fields);
+      if (lines.length) out.push(rvEntry(x.name, lines));
+    });
+    after.forEach(function (y) { out.push(rvEntry(y.name + ' — added', [])); });
+    return out;
+  }
+  /* Why the server publishes this campaign as «copy N». */
+  function rvNameReason(r) {
+    if (!r || !r.name) return '';
+    var when = r.created ? 'created ' + String(r.created).slice(0, 10) : '';
+    var status = r.status ? 'status ' + r.status : '';
+    var about = [when, status].filter(Boolean).join(', ');
+    return '“' + r.name + '” already exists on the account' + (about ? ' (' + about + ')' : '') + '. '
+      + (r.acl ? 'It looks like an earlier attempt from ACL, so publishing makes a duplicate.'
+               : 'It was not created by ACL.');
+  }
+  /* One plain answer: can Publish create duplicates now. items: [{checked, reason}] */
+  function rvDupVerdict(items) {
+    var acl = 0, other = 0, unchecked = 0;
+    items.forEach(function (x) {
+      if (!x.checked) unchecked++;
+      else if (x.reason && x.reason.name) { if (x.reason.acl) acl++; else other++; }
+    });
+    if (acl) return { bad: true, text: 'Publishing now can create duplicates: ' + acl + (acl === 1 ? ' campaign looks' : ' campaigns look')
+      + ' like an earlier ACL attempt. Safe choice: Cancel and check Ads Manager first.' };
+    if (unchecked) return { bad: false, text: 'Not every campaign was checked with Meta, so duplicates cannot be ruled out.' };
+    if (other) return { bad: false, text: 'Some names are already taken on the account; publishing adds separate “copy” campaigns.' };
+    return { bad: false, text: 'Publishing now creates no duplicates: Meta shows no other campaign with these names.' };
+  }
+  /* ACL-3181 end */
+
   /* ── данные кампании ────────────────────────────────────────────────── */
   function hitOf(c) {
     var store = c.form._pfAudit, hit = store && store.byName[c.name];
@@ -27621,6 +27711,8 @@ function _doCbPublish(form) {
       published = ' → published as <strong>' + esc(res.published_as) + '</strong>';
     }
     var existing = sum && sum.existing ? ' <span class="rv-grey">already exists; a publish would reuse it</span>' : '';
+    var why = published ? rvNameReason(res.name_reason) : '';
+    if (why) published += ' <span class="rv-grey">' + esc(why) + '</span>';
     var unchecked = !checked && !c._blockers.length ? ' <span class="rv-grey">' + REUSE_NOTE + '</span>' : '';
     if (c._blockers.length || c._out) {
       return '<div class="rv-camp rv-out"><s>' + esc(c.name) + '</s> <span class="rv-grey">— '
@@ -27785,8 +27877,23 @@ function _doCbPublish(form) {
 
   function bannerHtml() {
     if (!model.stale || !model.stale.length) return '';
+    var lines = (model.staleDiff || []).map(function (l) {
+      var rest = l.more.map(function (m) { return '<div>' + esc(m) + '</div>'; }).join('');
+      return '<div>' + esc(l.text) + '</div>'
+        + (rest ? '<details><summary>and ' + l.more.length + ' more changes</summary>' + rest + '</details>' : '');
+    }).join('')
+      || '<div>The builder reloaded these cards; the values are the same.</div>';
     return '<div class="pc-note pc-block rv-stale" role="alert"><strong>Campaigns changed since this review: '
-      + esc(model.stale.join(', ')) + '.</strong> <button type="button" class="rv-btn" data-rv-again="1">Review again</button></div>';
+      + esc(model.stale.join(', ')) + '.</strong> <button type="button" class="rv-btn" data-rv-again="1">Review again</button>'
+      + lines + '<div>Nothing was sent. Review again shows the current values before you publish.</div></div>';
+  }
+  function dupHtml(ev) {
+    if (model.checking || !ev.create.length) return '';
+    var v = rvDupVerdict(ev.create.map(function (x) {
+      var hit = hitOf(x.c);
+      return { checked: checkedOk(x.c), reason: hit && hit.result && hit.result.name_reason };
+    }));
+    return '<div class="pc-note rv-dup' + (v.bad ? ' pc-block' : '') + '">' + esc(v.text) + '</div>';
   }
 
   function paint() {
@@ -27803,7 +27910,7 @@ function _doCbPublish(form) {
       modeHtml: '<b>' + esc(cbPublishMode().split(' — ')[0]) + '</b> ' + esc(cbPublishMode().split(' — ').slice(1).join(' — ')),
       leadExtraHtml: budgetLine(ev) + checkLine(),
       campaignHtml: function (a, i) { return campaignHtml(a.e, a.e.reps[i]); },
-      noticesHtml: bannerHtml() + alreadyHtml(ev) + blockedHtml(ev) + notReadyHtml() + warningsHtml(ev) + noteHtml(),
+      noticesHtml: bannerHtml() + dupHtml(ev) + alreadyHtml(ev) + blockedHtml(ev) + notReadyHtml() + warningsHtml(ev) + noteHtml(),
     });
     var box = document.getElementById('safe-confirm-modal');
     if (!box) return;
@@ -28032,16 +28139,21 @@ function _doCbPublish(form) {
   function staleNames() {
     var fresh = model.reselect().map(function (it) {
       return { form: it.form, slots: it.slots.filter(function (s) { return model.removed.indexOf(s) < 0; }) };
-    }).filter(function (it) { return it.slots.length; }), names = [];
+    }).filter(function (it) { return it.slots.length; }), names = [], diff = model.staleDiff = [];
     var byKey = {};
     fresh.forEach(function (it) { byKey[cbFormKey(it.form)] = it; });
     model.entries.forEach(function (e) {
       var f = byKey[e.key];
-      if (!f) { names = names.concat(e.camps.map(function (c) { return c.name; })); return; }
+      if (!f) {
+        names = names.concat(e.camps.map(function (c) { return c.name; }));
+        e.camps.forEach(function (c) { diff.push(rvEntry(c.name + ' — removed', [])); });
+        return;
+      }
       delete byKey[e.key];
       var picked = allSlots(f.form).filter(function (s) { return f.slots.indexOf(s) >= 0; });
       var sameSet = picked.length === e.slots.length && picked.every(function (s, i) { return s === e.slots[i]; });
       var a = digest(e.fd), b = digest(snapshotOf(f.form, picked));
+      diff.push.apply(diff, rvDiff(a, b));
       if (!sameSet || a.rest !== b.rest) {
         e.camps.forEach(function (c) { names.push(c.name); });
         picked.forEach(function (s) { var n = cbPfName(s); if (names.indexOf(n) < 0) names.push(n); });
@@ -28049,7 +28161,13 @@ function _doCbPublish(form) {
       }
       a.order.concat(b.order).forEach(function (n) { if (a.camps[n] !== b.camps[n] && names.indexOf(n) < 0) names.push(n); });
     });
-    Object.keys(byKey).forEach(function (k) { byKey[k].slots.forEach(function (s) { names.push(cbPfName(s) || cbSlotTitle(s)); }); });
+    Object.keys(byKey).forEach(function (k) {
+      byKey[k].slots.forEach(function (s) {
+        var n = cbPfName(s) || cbSlotTitle(s);
+        names.push(n);
+        diff.push(rvEntry(n + ' — added', []));
+      });
+    });
     return names;
   }
 
