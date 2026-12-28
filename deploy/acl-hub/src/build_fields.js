@@ -33,8 +33,8 @@ const FORM = {
 };
 // "text" - любое простое значение, "file" - имя файла или место в библиотеке, "domain" - только сайт.
 export const FIELDS = {
-  ...names("schema_version build_id published_at acm_version app account_name ad_account_id country asset partial"),
-  altered_fields: LIST, omitted_fields: LIST,
+  ...names("schema_version build_id published_at acm_version app account_name ad_account_id country asset partial source read_at"),
+  altered_fields: LIST, omitted_fields: LIST, missing_fields: LIST,
   planned: names("ad_sets ads"),
   campaign: {
     ...names("id name base_name builder_name objective bid_strategy target_cpa"),
@@ -49,6 +49,7 @@ export const FIELDS = {
   ad_sets: [{
     ...names("id index name destination page_id pixel_id age_min age_max gender os os_min device language start_time end_time time_zone"),
     languages: LIST, interest_groups: [LIST], schedule: SCHEDULE,
+    budget: names("type amount"),
     placements: { mode: "text", facebook_positions: LIST, instagram_positions: LIST },
     targeting: {
       geo_locations: { countries: LIST, location_types: LIST },
