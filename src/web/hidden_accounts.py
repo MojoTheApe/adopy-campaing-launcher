@@ -45,11 +45,20 @@ def load() -> set[str]:
     """Спрятанные ключи. Битый или отсутствующий файл — пустой набор:
     не показать список из-за испорченной настройки вида хуже, чем показать
     его целиком."""
+    try:
+        return _read()
+    except OSError:
+        return set()
+
+
+def _read() -> set[str]:
+    """ACL-3195: как `load`, но файл, который есть и не читается, — OSError: запись по
+    «пустому» списку стёрла бы всё спрятанное."""
     path = get_hidden_accounts_path()
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return set()
     items = data.get("hidden") if isinstance(data, dict) else data
     if not isinstance(items, list):
@@ -77,7 +86,7 @@ def set_hidden(label: str, hidden: bool) -> set[str]:
     if not key:
         return load()
     with _transaction():
-        current = load()
+        current = _read()
         if hidden:
             current.add(key)
         else:

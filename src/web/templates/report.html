@@ -10213,19 +10213,24 @@ window.cbMetaCaps = (function () {
 /* ACL-3178: «hidden in builder» на сервере — отдельно от дерева: дерево само на сервер не ходит
    (test_the_builder_tree), оно зовёт этот модуль, как amapSend для «+ Country». */
 window.cbBuilderHidden = (function () {
-  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
+  /* fetch с пределом: зависший сервер не должен держать Undo вечно. ACL-3195: запрос не обрывается —
+     сервер его всё равно выполнит; поздний ответ отдаётся в err.late, чтобы экран пришёл к тому же. */
   function within(url, opts, ms) {
-    var ctl = ms && typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
-    return fetch(url, Object.assign({}, opts || {}, ctl ? { signal: ctl.signal } : {})).then(function (r) {
-      clearTimeout(timer);
+    var answer = fetch(url, opts || {}).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
         return d;
       });
-    }, function (err) {
-      clearTimeout(timer);
-      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
+    });
+    if (!ms) return answer;
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        var err = new Error('no answer in ' + Math.round(ms / 1000) + ' s');
+        err.late = answer;
+        reject(err);
+      }, ms);
+      answer.then(function (d) { clearTimeout(timer); resolve(d); },
+                  function (err) { clearTimeout(timer); reject(err); });
     });
   }
   return {
@@ -10805,7 +10810,7 @@ window.cbTree = (function () {
       if (!yes) return false;
       if (!plan.accounts.length) return true;
       var k = plan.accounts.length;
-      return window.aclConfirm(plan.accounts.map(function (a) { return a.account; }).join('\n')
+      return window.aclConfirm(plan.accounts.map(function (a) { return a.account + ' — ' + a.country; }).join('\n')
         + '\n\nStatistics, the account map and Meta are not changed. «show» under the builder brings '
         + (k === 1 ? 'it' : 'them') + ' back.', {
         title: 'Also remove ' + (k === 1 ? 'this account' : 'these ' + k + ' accounts') + ' from the builder?',
@@ -10926,18 +10931,44 @@ window.cbTree = (function () {
     accounts.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
     return Promise.all(Object.keys(byCountry).map(function (country) {
       var list = byCountry[country];
-      return window.cbBuilderHidden.send('hide', country, list.map(function (a) { return a.account; }), HIDE_WAIT_MS)
-      .then(function () {
-        if (entry.used) return true;   /* Undo нажали раньше ответа: строки не снимаем */
+      var names = list.map(function (a) { return a.account; });
+      function takeRows() {
         list.forEach(function (a) {
+          if (!a.row.isConnected || tickLocked({ form: a.form })) return;
           entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
                                 country: a.country, account: a.account });
           a.row.remove();
         });
-        return true;
-      }, function (err) {
+      }
+      function failed(err) {
         removeMsg('Could not hide the account in the builder: ' + ((err && err.message) || err)
           + '. Its campaigns were removed; the account stays.');
+        return false;
+      }
+      /* ACL-3195: ответ пришёл после предела. Экран следует за сервером; после Undo спрятанное
+         снимаем ещё раз: первый unhide мог обогнать этот hide. */
+      function late() {
+        if (entry.used) {
+          postUnhide(country, names).then(loadHidden, function (err) {
+            removeMsg('Could not bring ' + names.join(', ') + ' back in the builder: '
+              + ((err && err.message) || err) + ' — use «show» under the builder.');
+            loadHidden();
+          });
+          return;
+        }
+        removeMsg('');
+        takeRows();
+        paint();
+        loadHidden();
+      }
+      return window.cbBuilderHidden.send('hide', country, names, HIDE_WAIT_MS)
+      .then(function () {
+        if (!entry.used) takeRows();   /* Undo нажали раньше ответа: строки не снимаем */
+        return true;
+      }, function (err) {
+        if (!err.late) return failed(err);
+        err.late.then(late, failed);
+        removeMsg('No answer yet about hiding ' + names.join(', ') + '. The builder updates when it arrives.');
         return false;
       });
     })).then(function (all) {
@@ -17971,6 +18002,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     return false;
   }
   if (data && data.ok) {
+    /* ACL-3195: связь сохранена, но аккаунт остался спрятан в билдере — сказать до перерисовки. */
+    if (data.warning) await aclAlert(data.warning, { title: 'Linked' });
     /* ACL-2560: Home перерисовывает себя сам (onOk), остальные места — перезагрузка как раньше */
     if (typeof onOk === 'function') { await onOk(); return true; }
     location.reload(); return true;

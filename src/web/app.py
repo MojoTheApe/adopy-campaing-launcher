@@ -7152,8 +7152,9 @@ async def api_builder_hidden_edit(request: Request) -> JSONResponse:
     fn = builder_hidden.hide if action == "hide" else builder_hidden.unhide
     try:
         changed = await _in_report_pool(fn, get_selected_cm(), country.strip(), accounts)
-    except (OSError, TimeoutError) as exc:
-        return JSONResponse({"ok": False, "error": f"Could not save the builder's hidden accounts: {exc}"},
+    except (OSError, TimeoutError):
+        logging.getLogger(__name__).warning("ACL-3195: builder hidden list not saved", exc_info=True)
+        return JSONResponse({"ok": False, "error": "Could not save the builder's hidden accounts. Try again."},
                             status_code=500)
     return JSONResponse({"ok": True, "action": action, "changed": changed})
 
