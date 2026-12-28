@@ -480,3 +480,51 @@ def test_loaded_statistics_never_builds(monkeypatch):
 
 def test_today_is_the_day_of_the_statistics():
     assert page._today(stats({"_stats_timezone": "Pacific/Kiritimati"})) - page._today(stats({"_stats_timezone": "Pacific/Pago_Pago"})) >= timedelta(days=1)
+
+
+# -- ACL-3559: two ad accounts claim one campaign id ----------------------------
+
+def _claim(n, account, act, day, text):
+    out = record(1, account, form=None, source="meta", read_at=f"{day}T10:00:00Z")
+    out.update(build_id=f"00000000-0000-5000-8000-{n:012d}", ad_account_id=act, published_at=f"{day}T10:00:00.000Z")
+    for ad in out["ad_sets"][0]["ads"]:
+        ad["primary_texts"] = [text]
+    return out
+
+
+@pytest.mark.parametrize("true_day, forged_day", [("2026-12-01", "2026-12-20"), ("2026-12-20", "2026-12-01")])
+@pytest.mark.parametrize("turn", [1, -1])
+def test_of_two_claims_to_a_campaign_the_one_with_its_statistics_is_used(world, true_day, forged_day, turn):
+    claims = [_claim(1, "UA-1", "act_1", true_day, "True text"), _claim(2, "UA-2", "act_2", forged_day, "Forged text")]
+    world["data"]["records"] = [{"person": "x", "build": c} for c in claims[::turn]]
+    world["df"] = stats({"Campaign ID": "1001", "Date": "2026-12-21"})
+    (b,) = builds(page.read("Chile")[1])                                        # Best builds
+    assert (b["adsets"][0]["ads"][0]["text"], b["launches"]) == ("True text", 1)
+    status, out = page.read_form("Chile", b["id"])                              # Duplicate
+    assert status == 200 and out["form"]["fields"]["ad_0_tbody1"] == "True text"
+
+
+@pytest.mark.parametrize("rows", [
+    [{}],                                                                       # no row says whose the campaign is
+    [{"Campaign ID": "1001"}, {"Campaign ID": "1001", "Account Alias": "UA-2"}],    # both do
+    [{"Campaign ID": "1001", "Account Alias": "UA-7"}],                             # neither does
+])
+def test_an_unclear_claim_uses_neither_record(world, rows):
+    claims = [_claim(1, "UA-1", "act_1", "2026-12-01", "True"), _claim(2, "UA-2", "act_2", "2026-12-20", "Forged")]
+    world["data"]["records"] = [{"person": "x", "build": c} for c in claims]
+    world["df"] = stats(*rows)
+    assert builds(page.read("Chile")[1]) == []
+
+
+def test_a_single_claim_from_another_account_gets_no_statistics(world):
+    world["data"]["records"] = [{"person": "x", "build": _claim(2, "UA-2", "act_2", "2026-12-01", "Forged")}]
+    world["df"] = stats({"Campaign ID": "1001"})
+    assert builds(page.read("Chile")[1]) == []
+
+
+def test_an_acm_record_keeps_its_date_beside_a_claim_of_another_account():
+    true = page.from_record("a", {**record(1), "published_at": "2026-12-20T10:00:00.000Z"})
+    forged = page.from_record("b", _claim(2, "UA-2", "act_2", "2026-12-01", "Forged"))
+    for order in ([true, forged], [forged, true]):
+        (kept,) = page.bb.merge(order)
+        assert (kept.account, kept.published) == ("UA-1", date(2026, 12, 20))

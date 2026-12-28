@@ -113,28 +113,32 @@ def _audience(s: dict, language: str = "", unknown: bool = False) -> tuple:
 
 
 def _launch(*, campaign_id: Any, account: Any, person: Any, published: Any, name: Any, adsets: list[bb.AdSet],
-            assets: tuple, restored: bool, data: dict, first: Any = None) -> bb.Launch | None:
+            assets: tuple, restored: bool, data: dict, first: Any = None, collected: bool = False) -> bb.Launch | None:
     day = _day(published)
     if not str(campaign_id or "").isdigit() or day is None or not any(s.ads for s in adsets):
         return None
     return bb.Launch(campaign_id=str(campaign_id), account=str(account or ""), person=bb.norm(str(person or "").split("@")[0]), published=day,
                      name=str(name or ""), adsets=adsets, assets=tuple(str(a or "") for a in assets), restored=restored,
-                     data=data, first=_day(first))
+                     data=data, first=_day(first), collected=collected)
 
 
 def from_record(person: str, record: dict, first: Any = None) -> bb.Launch | None:
     campaign = record.get("campaign") if isinstance(record.get("campaign"), dict) else {}
     form = record.get("form") if isinstance(record.get("form"), dict) else {}
     fields = form.get("fields") if isinstance(form.get("fields"), dict) else {}
+    collected = record.get("source") == "meta"          # ACL-3559
     adsets = []
     for s in _dicts(record.get("ad_sets")):
         ads = [bb.Ad(str(a.get("name") or ""), md5=str(a.get("file_md5") or "").lower(),
-                     file=_file_name(a.get("file") or a.get("file_ref")).casefold(),
-                     label=_label(a.get("name"), a.get("kind")), data=a) for a in _dicts(s.get("ads"))]
+                     # ACL-3559: of a collected ad only the content hash says which file it is.
+                     file="" if collected else _file_name(a.get("file") or a.get("file_ref")).casefold(),
+                     # A hand-made ad name ("Ad 1") says nothing about which file it shows.
+                     label="" if collected else _label(a.get("name"), a.get("kind")), data=a) for a in _dicts(s.get("ads"))]
         adsets.append(bb.AdSet(str(s.get("name") or ""), _audience(s), ads, s))
     return _launch(campaign_id=campaign.get("id"), account=record.get("account_name"), person=person,
                    published=record.get("published_at"), name=campaign.get("name"), adsets=adsets,
-                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first)
+                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first,
+                   collected=collected)
 
 
 def from_spec(row: dict) -> bb.Launch | None:
@@ -275,6 +279,12 @@ class Library:
         found, converted = _hashes[key]
         return True if found == md5 else None if converted or not as_is else False
 
+    def proven(self, file: str, md5: str) -> tuple[str, str] | None:
+        """ACL-3559: the file of this name whose content has this md5; a name alone proves nothing."""
+        if not file or not md5:
+            return None
+        return next((f for f in self.names.get(_file_name(file).casefold(), []) if self._same(f[0], md5, True)), None)
+
     def find(self, value: str, file: str, label: str, md5: str = "") -> tuple[str, str] | None:
         """(значение, имя) единственного подходящего файла; два подходящих - ни одного, если хэш не назвал свой."""
         from src.meta_campaign_agent import creative_folders, my_drive
@@ -338,6 +348,13 @@ def _prefix(k: int) -> str:
 def _file_ref(ad: bb.Ad, saved: str = "") -> tuple[str, str, str, str]:
     data = ad.data if isinstance(ad.data, dict) else {}
     return saved or str(data.get("file_ref") or ""), str(data.get("file") or ""), ad.label, ad.md5
+
+
+def _find(files: Library, x: bb.Launch, ad: bb.Ad | None, ref: tuple[str, str, str, str]) -> tuple[str, str] | None:
+    """A collected ad takes a file only with proof: its stored link, or the same content under the same name."""
+    if x.collected and ad is not None and not ref[0]:
+        return files.proven(str(ad.data.get("file") or ""), ad.md5)
+    return files.find(*ref)
 
 
 def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
@@ -456,6 +473,8 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
     else:
         form, missing = _composed(x, asset)
         fields = form["fields"]
+        if x.collected:
+            missing += _texts(x.data.get("missing_fields"))
     shown = form.get("shown") if isinstance(form.get("shown"), dict) else {}
     ads = [ad for s in x.adsets for ad in s.ads]
     # Номер объявления в карточке - порядковый в кампании; у записи он сохранён (`index`), даже если создались не все.
@@ -475,7 +494,7 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
             ref = _file_ref(ad, value) if ad is not None and wanted else (value, "", "", "")
             if not wanted and ad is not None:
                 ref = value, str(ad.data.get("vertical_file") or ""), "", ""
-            found = files.find(*ref)
+            found = _find(files, x, ad, ref)
             if found is None:
                 missing.append(key)
                 fields[key] = ""
@@ -527,7 +546,7 @@ def _view(b: bb.Build, files: Library | None) -> dict:
         ads = []
         for ad, t in zip(s.ads, ad_totals):
             d = ad.data
-            found = files.find(*_file_ref(ad)) if files is not None else None
+            found = _find(files, x, ad, _file_ref(ad)) if files is not None else None
             bodies, titles = _ad_texts(d, "bodies", "body"), _ad_texts(d, "titles", "title")
             ads.append({
                 "name": ad.name, "totals": t.as_dict() if t else None, "texts_count": len(bodies),
