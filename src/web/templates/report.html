@@ -13529,6 +13529,7 @@ window.cbMove = (function () {
     if (cross) notes.push('Budget unchanged — check it for ' + acctLabel(destForm) + '.');
     var copy = window.cbDuplicateSlot(slot, destForm);
     if (!copy) return null;
+    if (cross && copy.querySelector('select[name$="_bid_strategy"]') && copy.querySelector('select[name$="_bid_strategy"]').value === 'COST_CAP') notes.push('Target CPA unchanged — check it too.');
     if (cross) $all(copy, 'input[name$="_form_id"]').forEach(function (h) { h.value = ''; });
     settleHidden(copy);
     var undo = copyUndo(window.cbKeep.reference(copy), '', campaignRevision(copy));
@@ -13910,6 +13911,11 @@ window.cbMove = (function () {
   function budgetInputOf(slot) {
     return $all(slot, 'input').filter(function (i) { return /_budget$/.test(i.name || ''); })[0] || null;
   }
+  /* Поле Target CPA кампании с этой стратегией, иначе null. */
+  function targetCpaOf(slot) {
+    var bid = slot.querySelector('select[name$="_bid_strategy"]');
+    return bid && bid.value === 'COST_CAP' ? slot.querySelector('input[name$="_target_cpa"]') : null;
+  }
   function ctaStyle() {
     if (CTA_STYLE) return;
     CTA_STYLE = true;
@@ -13965,6 +13971,7 @@ window.cbMove = (function () {
       (data.targets || []).forEach(function (t) { info[t.label] = t; });
     } catch (err) { toast(String(err.message || err), { warn: true }); return; }
     var srcBudget = budgetInputOf(slot), srcAmount = srcBudget ? String(srcBudget.value || '').trim() : '';
+    var capped = targetCpaOf(slot) !== null;
     var rows = cands.map(function (f) {
       var t = info[cbFormAccount(f)] || { ok: false, blockers: ['This account is not in the account map.'], notes: [], budget: { mode: 'confirm' } };
       var blocked = !t.ok ? (t.blockers || []).join(' ') : (formBusy(f) ? busyMsg(f) : '');
@@ -14048,6 +14055,7 @@ window.cbMove = (function () {
         inp.setAttribute('aria-label', 'Budget for ' + r.label);
         inp.addEventListener('input', function () { r.entered = inp.value; refresh(); });
         lab.appendChild(inp); bud.appendChild(lab);
+        if (capped) bud.appendChild(ctaEl('div', 'cbcp-note', 'Target CPA is not copied either: enter it in the copied campaign.'));
       } else {
         bud.appendChild(ctaEl('div', 'cbcp-note', 'Same currency' + (r.currency ? ' (' + r.currency + ')' : '') + ': the budget ' + (srcAmount || '') + ' is kept. Check it for this account.'));
       }
@@ -14092,6 +14100,13 @@ window.cbMove = (function () {
         inp.value = String(amount);
         inp.dispatchEvent(new Event('input', { bubbles: true }));
         inp.dispatchEvent(new Event('change', { bubbles: true }));
+        /* ACL-3316: Target CPA - тоже сумма в валюте кабинета: не переносится и остаётся открытым полем. */
+        var cpa = targetCpaOf(res.slot);
+        if (cpa) {
+          cpa.value = '';
+          if (window.cbUnfilled) window.cbUnfilled.open(res.slot, 'target_cpa');
+          cpa.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
       if (twinClash(res.slot)) {
         notes.push(r.label + ' already has a campaign named “' + slotName(res.slot) + '”. ' + twinNumbered(res.slot) + '.');

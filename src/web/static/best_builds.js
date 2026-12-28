@@ -429,7 +429,7 @@
     var lost = function (k) { if (missing.indexOf(k) === -1) missing.push(k); };
     Object.keys(fields).forEach(function (k) {
       if (/^(?:page_id|pixel_id|adset_\d+_pixel|copy_n|twin_n|twin_was|sent_as|sent_d|pub|unfilled)$/.test(k)) fields[k] = '';
-      else if (/^(?:adset_\d+_)?budget$/.test(k)) { if (!how.budget) { fields[k] = ''; lost(k); } }
+      else if (/^(?:(?:adset_\d+_)?budget|target_cpa)$/.test(k)) { if (!how.budget) { fields[k] = ''; lost(k); } }
       else if (/^ad_\d+_form_id$/.test(k) && fields[k]) {
         fields[k] = '';
         if (usesForm(saved.fields, k, '')) lost(k);
@@ -479,7 +479,8 @@
   }
   function gapsOf(slot) {
     var gaps = read(slot);
-    return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return !f || f.value === gaps[k]; });
+    var bid = field(slot, 'bid_strategy'), auto = !!bid && bid.value !== 'COST_CAP';   // Highest volume has no target
+    return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return !(auto && k === 'target_cpa') && (!f || f.value === gaps[k]); });
   }
   function box(slot, key) {
     var f = field(slot, key);
@@ -548,6 +549,12 @@
   /* The keys follow the Builder's own operations on ads, ad sets and campaigns (report.html calls these). */
   window.cbUnfilled = {
     copy: function (from, to) { put(to, read(from)); },
+    open: function (slot, key) {                        // a value taken out of the card is asked for like a missing one
+      var gaps = read(slot);
+      gaps[key] = '';
+      put(slot, gaps);
+      markMissing(slot);
+    },
     renumberAds: function (slot) {
       var gaps = read(slot), out = {}, now = {};
       if (!Object.keys(gaps).length) return;
