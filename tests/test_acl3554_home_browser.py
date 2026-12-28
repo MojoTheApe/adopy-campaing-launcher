@@ -316,7 +316,7 @@ def test_a_failed_read_says_why_and_can_be_retried(home):
 
 def test_the_action_boxes_can_be_filled_and_stay_filled(home):
     page = home()
-    assert page.evaluate("[...document.querySelectorAll('.ct-actions')].every(e => !e.childElementCount && !e.offsetParent)")
+    expect(page.locator("#ct-body tr.ct-row .ct-actions button").first).to_be_visible()     # ACL-3555 fills them
     page.evaluate("""() => window.aclCompanyTraffic.setActions((box, row) => {
       const b = document.createElement('button'); b.textContent = 'Go ' + row.adset; box.append(b); })""")
     expect(page.locator("#ct-body tr.ct-row .ct-actions button").first).to_be_visible()

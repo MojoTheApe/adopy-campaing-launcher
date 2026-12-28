@@ -402,6 +402,10 @@
       .then(function (data) {
         if (seq !== S.seq) return;
         data.teams = data.teams || { available: false, items: [], members: {} };
+        data.rows.forEach(function (r) {
+          var b = data.buyers.find(function (x) { return x.key === r.buyer; });
+          r.buyer_name = b ? b.name : r.buyer;
+        });
         S.data = data; S.error = '';
         S.countries = {};
         data.countries.forEach(function (c) { S.countries[c.name] = c; });
@@ -487,6 +491,7 @@
     },
     reload: load
   };
+  document.dispatchEvent(new Event('acl:company-traffic-ready'));
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load); else load();
 })();

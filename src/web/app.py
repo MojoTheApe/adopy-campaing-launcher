@@ -8453,6 +8453,23 @@ async def api_company_traffic(date_from: str = "", date_to: str = "", span: str 
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 
+# ACL-3555: Home actions of one row (src/web/home_actions.py). Raise budget and Stop then go through /campaign-commands.
+@app.get("/api/company-traffic/target")
+async def api_home_target(country: str = "", account: str = "", adset: str = "") -> JSONResponse:
+    from src.web import home_actions
+
+    status, data = await _in_report_pool(home_actions.target, country, account, adset)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/company-traffic/duplicate")
+async def api_home_duplicate(country: str = "", account: str = "", adset: str = "", to: str = "") -> JSONResponse:
+    from src.web import home_actions
+
+    status, data = await _in_report_pool(home_actions.duplicate, country, account, adset, to)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
 @app.get("/account-map")
 @_off_loop
 def account_map_fragment(
