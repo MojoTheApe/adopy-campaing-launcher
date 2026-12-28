@@ -437,6 +437,16 @@
     button.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
   }
 
+  /* The pressed button is gone afterwards: from the keyboard the focus goes on to the first new row. */
+  function showMore(key, byKeyboard) {
+    var had = new Set(Array.from(document.querySelectorAll('#ct-body .ct-actions'), function (b) { return b.dataset.i; }));
+    S.more[key] = true;
+    draw();
+    var first = byKeyboard && Array.from(document.querySelectorAll('#ct-body .ct-actions')).find(function (b) { return !had.has(b.dataset.i); });
+    var next = first && first.querySelector('button');
+    if (next) next.focus({ preventScroll: true });
+  }
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest ? e.target.closest('button') : null;
     var closed = false;
@@ -454,7 +464,7 @@
       else if (d.ctMarket) S.market = d.ctMarket;
       else if (d.ctAdvice !== undefined) S.advice = d.ctAdvice;
       else if (d.ctCountry !== undefined) flip(S.open, d.ctCountry);
-      else if (d.ctMore) S.more[d.ctMore] = true;
+      else if (d.ctMore) { showMore(d.ctMore, e.detail === 0); return; }
       else if (!closed) return;
       if (t.id !== 'ct-edit-goals' || closed) draw();
       return;
