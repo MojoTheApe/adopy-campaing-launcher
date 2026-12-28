@@ -291,7 +291,7 @@ def all_splits(date_from: str, date_to: str = "") -> dict[str, dict]:
     return out
 
 
-def totals_by_country(date_from: str, date_to: str = "") -> list[dict]:
+def totals_by_country(date_from: str, date_to: str = "", *, only: "set[str] | None" = None) -> list[dict]:
     """Сколько потрачено на каждую страну — по всем прочитанным аккаунтам.
 
     **Список строится из показаний, а не из карты аккаунтов.** Это и есть
@@ -319,6 +319,8 @@ def totals_by_country(date_from: str, date_to: str = "") -> list[dict]:
 
     buckets: dict[tuple, dict] = {}
     for account, split in sorted(all_splits(date_from, date_to).items()):
+        if only is not None and account not in only:
+            continue
         if split.get("state") not in ("ok", "empty"):
             continue
         for row in split.get("rows") or []:
