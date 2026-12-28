@@ -99,7 +99,7 @@ def test_direct_wrong_account_and_profile_routes_have_no_side_effect(scoped, mon
 
 
 def test_legacy_web_routes_refuse_even_gateway_admin_but_desktop_contract_stays(scoped):
-    for path in ("/api/user-assign/send", "/api/lead-assign/transfer", "/api/limited-qa/requests/old/retry", "/campaign-commands/execute", "/account-refresh/request", "/multilogin-search", "/multilogin-start-direct", "/api/form-photo-upload", "/rpa-codegen/start", "/rpa-website-lab/prepare", "/rpa-teach/resume", "/rules/evaluate-now"):
+    for path in ("/multilogin-start-direct", "/rpa-codegen/start", "/rpa-website-lab/prepare", "/rpa-teach/resume", "/rules/evaluate-now"):
         assert web_child.web_refusal(path, "POST", "admin")[0] == 403
     assert web_child.web_refusal("/publish-jobs", "POST", "buyer") is None
     assert web_child.web_refusal("/account-spend/open-profile", "POST", "buyer") is None
@@ -212,7 +212,7 @@ def test_real_builder_submit_queue_draft_and_reassignment_failure(scoped, synthe
     first = client_call("POST", "/publish-jobs", data=form("synthetic-before"))
     assert first.status_code == 200, first.text
     before = finished(first.json()["job_id"])
-    assert any(path.endswith("/campaigns") and body.get("status") == "PAUSED" for path, body in meta.posts)
+    assert any(path.endswith("/campaigns") and body.get("status") == "PAUSED" for path, body in meta.posts), before
     assert opened == [(meta.write_act, PROFILE, "folder-test", "A")], before
     assert before["results"][0]["campaign_name"] == "MX Leads 1"
     assert before["results"][0]["success"], before

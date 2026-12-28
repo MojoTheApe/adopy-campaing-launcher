@@ -88,7 +88,7 @@ def availability() -> dict:
                      "max_campaigns": min(bulk_edit.MAX_CAMPAIGNS, max(1, (_cmd.call_ceiling() - 5) // 3))}}
 
 
-def run_preview(body: dict[str, Any]) -> tuple[dict, int]:
+def run_preview(body: dict[str, Any], *, sessions=None) -> tuple[dict, int]:
     refused = _guard()
     if refused:
         return refused
@@ -101,7 +101,7 @@ def run_preview(body: dict[str, Any]) -> tuple[dict, int]:
             for level, rows in (("campaign", saved.campaigns), ("adset", saved.adsets), ("ad", saved.ads)):
                 baseline.update({level + ":" + str(row["id"]): row for row in rows})
         kwargs = {"baseline": baseline} if baseline else {}
-        op = _cmd.preview(_cmd.get_store(), _sessions(), account=account,
+        op = _cmd.preview(_cmd.get_store(), sessions or _sessions(), account=account,
                           actor=body.get("actor"), command=str(body.get("command") or ""),
                           value=body.get("value"), targets=body.get("targets"), **kwargs)
     except _cmd.CommandRefused as exc:
@@ -115,7 +115,7 @@ def run_preview(body: dict[str, Any]) -> tuple[dict, int]:
     return op, 200
 
 
-def run_bulk_preview(body: dict[str, Any]) -> tuple[dict, int]:
+def run_bulk_preview(body: dict[str, Any], *, sessions=None) -> tuple[dict, int]:
     """ACL-2457: preview of one change set over several campaigns of one account. Writes nothing."""
     refused = _guard()
     if refused:
@@ -125,7 +125,7 @@ def run_bulk_preview(body: dict[str, Any]) -> tuple[dict, int]:
     try:
         from src.fb_api import bulk_edit
 
-        op = bulk_edit.preview(_cmd.get_store(), _sessions(), account=account, actor=body.get("actor"),
+        op = bulk_edit.preview(_cmd.get_store(), sessions or _sessions(), account=account, actor=body.get("actor"),
                                changes=body.get("changes"), campaigns=body.get("campaigns"))
     except _cmd.CommandRefused as exc:
         return _refusal(exc)
@@ -136,12 +136,12 @@ def run_bulk_preview(body: dict[str, Any]) -> tuple[dict, int]:
     return op, 200
 
 
-def run_execute(body: dict[str, Any]) -> tuple[dict, int]:
+def run_execute(body: dict[str, Any], *, sessions=None) -> tuple[dict, int]:
     refused = _guard()
     if refused:
         return refused
     try:
-        op = _cmd.execute(_cmd.get_store(), _sessions(), revision_id=str(body.get("revision_id") or ""),
+        op = _cmd.execute(_cmd.get_store(), sessions or _sessions(), revision_id=str(body.get("revision_id") or ""),
                           idempotency_key=str(body.get("idempotency_key") or ""),
                           after_write=_refresh_after_write, on_stale=_refresh_stale,
                           after_release=_refresh_after_release)
