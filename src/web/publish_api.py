@@ -409,6 +409,9 @@ class ApiPublisher:
         self._load_before: dict[str, Any] | None = None
         #: ACL-2353: снимок ревью (имя кампании -> отпечаток, Page, пиксель); None - задание без ревью.
         self.reviewed: dict[str, Any] | None = None
+        #: ACL-3532: актив и карточка билдера по имени кампании - для записи о публикации.
+        self.assets: dict[str, str] = {}
+        self.builder_forms: dict[str, dict] = {}
         #: ACL-2787: (кабинет, Страница), для которых «Use Facebook Page» уже пробовали в этом прогоне (все объявления).
         self.ig_pressed: set[tuple[str, str]] = set()
         #: ACL-2593: the job will upload a form-background picture: its work lease runs on the Ads Manager tab.
@@ -938,7 +941,10 @@ class ApiPublisher:
                     diag={"calls": self._client.calls, "stop": outcome.stop_kind})
             return res
         try:
-            outcome = creator.run(plan)
+            try:
+                outcome = creator.run(plan)
+            finally:
+                self._save_build(creator, draft)      # и после остановки: созданное уже в Meta
         except Exception as exc:
             # F2: строка пилота пишется и когда создатель упал исключением.
             kind = exc.kind if isinstance(exc, GraphStop) else (
@@ -1011,6 +1017,17 @@ class ApiPublisher:
                 name_receipt.delete(act, base)
             except name_receipt.NameReceiptError:
                 pass
+
+    def _save_build(self, creator: Any, draft: Any) -> None:
+        """ACL-3532: состав кампании - в очередь записей для хаба; итог публикации от этого не зависит."""
+        try:
+            from src.web import build_records
+
+            name = str(getattr(draft, "name", "") or "")
+            build_records.save_published(creator, draft, account_label=self.account_label,
+                                         asset=self.assets.get(name, ""), form=self.builder_forms.get(name))
+        except Exception:  # noqa: BLE001 — запись не должна ронять публикацию
+            pass
 
     def _log_spec(self, plan: Any, name: str) -> dict:
         """ACL-2347: полный план в общий журнал перед созданием; пробный запуск ничего не пишет."""
