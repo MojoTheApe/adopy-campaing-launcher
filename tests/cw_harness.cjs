@@ -8,7 +8,7 @@ const html = fs.readFileSync(process.argv[2], 'utf8');
 const a = html.indexOf('/* CW-PURE-BEGIN */'), b = html.indexOf('/* CW-PURE-END */');
 assert(a > 0 && b > a, 'чистая часть Workbench не найдена в шаблоне');
 const code = html.slice(a, b) +
-  '\nreturn {kpiTile, volumeTile, refsHtml, destinationPath, planUse, useField, useTitle, pickCreativeFile, valueText, metricCells};';
+  '\nreturn {kpiTile, volumeTile, refsHtml, goalText, destinationPath, planUse, useField, useTitle, pickCreativeFile, valueText, metricCells};';
 const L = vm.runInNewContext('(function(){' + code + '})()', {});
 
 const cmp = (over) => Object.assign({
@@ -45,23 +45,34 @@ assert(t.includes('— · 0 FTDs'), t);
 assert(L.kpiTile('cpa', cmp({ status: 'no_peers' })).includes('No comparable peer data'));
 assert(L.kpiTile('cpa', cmp({ status: 'no_buyer' })).includes('Pick a buyer'));
 assert(L.volumeTile(cmp({ unattributed: { spend: 999 } })).includes('$999 spend has no CM'));
+assert(!L.volumeTile(cmp()).includes('has no CM'), 'нулевой спенд без CM — не новость');
+assert(L.volumeTile(cmp()).includes('Others: 2 other buyers') && !L.kpiTile('cpa', cmp()).includes('buyer'), 'кто такие Others — один раз');
 
-// ── цель / порог / пиры — три разных поля ─────────────────────────────
+// ── сравнение периодов: значение, прошлое и разница в одной строке ─────
+const c = (cur, prev, delta) => ({ cur, prev, delta, dir: 'up', tone: 'good' });
+const per = { you: [c('$600', '$500', '+20%'), c('60', '50', '+20%'), c('4', '2', '+100%'), c('$10', '$12', '-17%'), c('$150', '$100', '+50%'), c('6.7%', '4%', '+67%')] };
+per.others = per.you; per.attributed = c('10', '5', '+100%'); per.unattributed = [c('$0', '$9', '-100%')];
+const plain = (x) => x.replace(/<\/div>/g, '\n').replace(/<[^>]+>/g, '');
+t = plain(L.volumeTile(cmp(), per));
+assert(/^4 · was 2 · \+100%$/m.test(t.replace(/^FTDs\n/, '')), t);
+assert(t.includes('Your spend $600 · was $500 · +20%') && !t.includes('no CM'), t);
+assert(plain(L.kpiTile('cpa', cmp(), per)).includes('$150 · was $100 · +50%'));
+
+// ── цель и порог — два разных поля ───────────────────────────────────
 const ref = { benchmark: { max_cpl: null, max_cpa: 700, min_cr: 1, source: 'country / global default' },
   peer: { cpl: 7.5, cpa: 100, cr: 7.5, buyers: 2 } };
-let r = L.refsHtml({ ftd: 10, cpa: 500, cr: null }, ref);
-assert(r.includes('data-ref="goal"') && r.includes('CPA ≤ $500'), r);
-assert(r.includes('data-ref="benchmark"') && r.includes('CPA ≤ $700'), r);
-assert(r.includes('data-ref="peer"') && r.includes('CPA $100'), r);
+let r = L.refsHtml({ ftd: 10, cpa: 500, cr: null, leads_per_day: 20 }, ref, 'No goal set');
+assert(r.includes('data-ref="goal"') && r.includes('10 FTDs · CPA ≤ $500 · 20 leads / day'), r);
+assert(r.includes('data-ref="benchmark"') && r.includes('CPA ≤ $700') && !r.includes('data-ref="peer"'), r);
 // цели нет — «не настроена», а не зелёная отметка
-r = L.refsHtml(null, { benchmark: { max_cpl: null, max_cpa: null, min_cr: null, source: 'x' }, peer: { buyers: 0 } });
-assert((r.match(/Target not configured/g) || []).length === 2 && r.includes('No comparable peer data'), r);
+r = L.refsHtml(null, { benchmark: { max_cpl: null, max_cpa: null, min_cr: null, source: 'x' }, peer: { buyers: 0 } }, 'No goal set');
+assert(r.includes('No goal set') && (r.match(/Target not configured/g) || []).length === 1, r);
 
 // ── «Use»: куда ───────────────────────────────────────────────────────
 const active = { country: 'colombia', countryName: 'Colombia', account: 'A1', name: 'Camp 1', asset: 'Alpha', adIndex: 1 };
 let p = L.planUse('target', { country: 'colombia', countryName: 'Colombia', asset: 'Alpha' }, null);
 assert.equal(p.ok, false); assert.equal(p.reason, 'no_target');
-assert(/never added to the last campaign/.test(p.message), 'нет выбора -> просьба выбрать, а не «последняя кампания»');
+assert(/Open one or add a new one/.test(p.message), 'нет выбора -> сказать, что сделать');
 p = L.planUse('target', { country: 'colombia', countryName: 'Colombia', asset: 'Alpha' }, active);
 assert.equal(p.ok, true); assert.equal(p.mismatch, '');
 assert.equal(p.destination, 'Colombia / A1 / Camp 1 / Ad set 1');
@@ -70,9 +81,6 @@ assert.equal(L.planUse('creative', { country: 'colombia' }, active).destination,
 const marked = Object.assign({}, active, { setIndex: 1, adIndex: 2, field: 'vertical' });
 assert.equal(L.destinationPath(marked, 'target'), 'Colombia / A1 / Camp 1 / Ad set 2');
 assert.equal(L.destinationPath(marked, 'creative'), 'Colombia / A1 / Camp 1 / Ad set 2 / Ad 3 / Stories / Reels file');
-assert.equal(L.destinationPath(marked, 'builder'), 'Colombia / A1 / Camp 1 / Ad set 2 / Ad 3 / Stories / Reels file');
-assert.equal(L.destinationPath(Object.assign({}, marked, { field: '' }), 'builder'), 'Colombia / A1 / Camp 1 / Ad set 2 / Ad 3');
-assert.equal(L.destinationPath(Object.assign({}, marked, { field: 'targeting' }), 'builder'), 'Colombia / A1 / Camp 1 / Ad set 2 / Targeting');
 
 // ── поле-цель: что куда пишется ────────────────────────────────────────
 const withText = { pack: '1121', version: '2', text: 'T1' }, noText = { pack: '1121', version: '2', text: '' };
