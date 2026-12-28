@@ -456,3 +456,19 @@ def test_two_ad_sets_equal_in_the_compared_part_are_refused(world):
     snap(world, adset(name=long + "one"), adset("12", name=long + "two"))
     _labels, _missing, found = ct.saved_for("AccA", long + "one", ["AccA"])
     assert len(found) == 2
+
+
+@pytest.mark.parametrize("ref", ["shared:abc/one.mp4", "gdrive:f1.0123456789abcdef/one.mp4"])
+def test_a_file_of_another_folder_wins_over_the_same_name_in_the_main_one(ref):
+    from src.web import best_builds, home_actions as page
+
+    class Files(best_builds.Library):
+        here = True
+
+        def find(self, value, file, label, md5=""):
+            return (value, "one.mp4") if self.here and value == ref else None
+
+    files = Files([("MX/one.mp4", "one.mp4")])
+    assert page._match(files, ref, "one.mp4", "", False) == ref
+    files.here = False
+    assert page._match(files, ref, "one.mp4", "", False) == "MX/one.mp4", "gone: the only file of this name (owner rule)"
