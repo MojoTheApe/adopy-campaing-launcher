@@ -53,7 +53,7 @@ const said = (a, b) => texts(rvDiff(digest([{ ...one, tracking_link: a }]), dige
 const long = 'https://landing.example/very/long/path/that/is/the/same?campaign=';
 assert.equal(said(long + '1', long + '2'), 'One — Link: …/same?campaign=1 → …/same?campaign=2', 'the differing end is shown');
 assert.equal(said('a b', 'a\nb'), 'One — Link: a b → a⏎b', 'a line break is visible');
-assert.ok(said('a b', 'a\tb').endsWith('only spaces or line breaks changed'));
+['a\tb', 'a  b', 'a b '].forEach((v) => assert.ok(said('a b', v).endsWith('only spaces or line breaks changed')));
 assert.equal(said(long, ''), 'One — Link: ' + long.slice(0, 40) + '… → empty');
 
 const acl = { name: 'One', created: '2026-12-01T10:00:00+0000', status: 'PAUSED', acl: true };

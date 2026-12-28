@@ -27352,7 +27352,7 @@ function _doCbPublish(form) {
   function rvPair(a, b) {
     function chars(v) { return Array.from(String(v === undefined ? '' : v).replace(/\r\n?|\n/g, '⏎').replace(/\s/g, ' ')); }
     var x = chars(a), y = chars(b), at = 0;
-    if (x.join('') === y.join('')) return 'only spaces or line breaks changed';
+    if (x.join('').replace(/ +/g, ' ').trim() === y.join('').replace(/ +/g, ' ').trim()) return 'only spaces or line breaks changed';
     while (at < x.length && x[at] === y[at]) at++;
     var from = Math.max(x.length, y.length) > 40 && at > 25 ? at - 15 : 0;
     function part(v) {
