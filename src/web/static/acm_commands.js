@@ -286,7 +286,6 @@
     if (!avail || !avail.available) {
       return { enabled: false, reason: 'Commands unavailable' + (avail && avail.reason ? ': ' + avail.reason : '') };
     }
-    if (avail.budget_only && action !== 'budget') return { enabled: false, reason: 'Only budget edits are available here' };
     if (row.busy) return { enabled: false, reason: 'A command for this object is running' };
     if (action === 'status') {
       if (row.status === 'on' || row.status === 'off') return { enabled: true, reason: '' };

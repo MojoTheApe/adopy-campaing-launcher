@@ -234,7 +234,7 @@ OAuth-клиент: `%LOCALAPPDATA%\ACL\oauth_client.json`. Токен чтен�
 
 * `JenyaFarber/fb_agents`
 * `evgenis-ctrl/fb_agents`
-* `MojoTheApe/adopy-campaing-launcher` — рабочий, его читают разработчики
+* `maragents/adopy-campaing-launcher` — рабочий, его читают разработчики
 
 **Это настройка клона, в гит она не попадает.** После `git clone` её надо
 задавать заново (команды — в `CLAUDE.md`). Проверка, что все три на месте:

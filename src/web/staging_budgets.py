@@ -1,6 +1,9 @@
-"""Staging-only, actor-bound Graph budget previews. No authority from browser fields."""
+"""Campaign commands of a Web person: preview, confirm, status, always under one current account grant.
+
+Budget commands keep an extra check of the exact field and value before every write (ACL-3485). Status, bid and
+bulk edits use the Desktop runner; the grant is checked again before every write. No authority from browser fields.
+"""
 from contextlib import contextmanager
-import os
 import re
 import threading
 import time
@@ -15,12 +18,12 @@ _bindings = {}
 
 
 def enabled():
-    return web_child.is_web_child() and os.environ.get("ACL_STAGING_BUDGETS") == "1"
+    return web_child.is_web_child()
 
 
 def require(condition):
     if not condition:
-        raise auth.Denied(403, "Budget edit unavailable. Check the assignment and preview again.")
+        raise auth.Denied(403, "This edit is unavailable. Check the account and preview again.")
 
 
 def check(grant):
@@ -63,6 +66,68 @@ class BudgetClient:
                 and params == self.allowed[path])
         self.sent.add(path)
         return self.client.post(path, params)
+
+
+class GrantClient:
+    """The Desktop command client; every write needs the same grant to be current."""
+
+    def __init__(self, client, grant):
+        self._client, self._grant = client, grant
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def __setattr__(self, name, value):
+        if name in ("_client", "_grant"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._client, name, value)
+
+    def post(self, *args, **kwargs):
+        check(self._grant)
+        require(not api._guard())
+        return self._client.post(*args, **kwargs)
+
+
+def command_sessions(grant):
+    @contextmanager
+    def open_command(account, writing):
+        require(account == grant.account)
+        check(grant)
+        with auth.job_grant(grant), api.open_session(account, writing) as session:
+            check(grant)
+            require(auth._canonical(session.act) == grant.canonical_id)
+            yield SimpleNamespace(act=session.act, client=GrantClient(session.client, grant))
+    return open_command
+
+
+def budget_only(body, bulk):
+    changes = body.get("changes")
+    return isinstance(changes, dict) and set(changes) == {"budget"} if bulk else body.get("command") == "set_budget"
+
+
+def _remember(op, grant, allowed):
+    with _lock:
+        now = time.monotonic()
+        for key in list(_bindings):
+            if _bindings[key][0] <= now:
+                del _bindings[key]
+        require(len(_bindings) < 2048)
+        binding = (now + 3600, grant, allowed, op["op_id"])
+        _bindings[op["revision_id"]] = _bindings[op["op_id"]] = binding
+
+
+def preview_command(body, bulk):
+    label = body.get("account")
+    require(isinstance(label, str) and label.strip())
+    grant = auth.account(label)
+    check(grant)
+    run = api.run_bulk_preview if bulk else api.run_preview
+    op, code = run({**body, "account": grant.account, "actor": grant.actor}, sessions=command_sessions(grant))
+    if code == 200:
+        check(grant)
+        _remember(op, grant, None)
+    return op, code
 
 
 def sessions(grant, allowed=None):
@@ -112,14 +177,7 @@ def preview(body, bulk):
         require(item["id"] in ids and item["field"] in ("daily_budget", "lifetime_budget"))
         allowed["/" + item["id"]] = {item["field"]: str(item["after"])}
     require(len(allowed) == len(ids))
-    with _lock:
-        now = time.monotonic()
-        for key in list(_bindings):
-            if _bindings[key][0] <= now:
-                del _bindings[key]
-        require(len(_bindings) < 2048)
-        binding = (now + 3600, grant, allowed, op["op_id"])
-        _bindings[op["revision_id"]] = _bindings[op["op_id"]] = binding
+    _remember(op, grant, allowed)
     return op, 200
 
 
@@ -130,7 +188,8 @@ def dispatch(action, body):
         if refused:
             return refused
         if action in ("preview", "bulk"):
-            return preview(body, action == "bulk")
+            bulk = action == "bulk"
+            return preview(body, bulk) if budget_only(body, bulk) else preview_command(body, bulk)
         require(action in ("execute", "status"))
         key = body.get("revision_id" if action == "execute" else "op_id")
         require(isinstance(key, str) and key.startswith("rev_" if action == "execute" else "op_"))
@@ -141,6 +200,8 @@ def dispatch(action, body):
         check(grant)
         if action == "status":
             return api.get_status(op_id)
+        if allowed is None:
+            return api.run_execute(body, sessions=command_sessions(grant))
         op = commands.execute(commands.get_store(), sessions(grant, allowed.copy()), revision_id=key,
                               idempotency_key=str(body.get("idempotency_key") or ""))
         return op, 202 if op["state"] in (commands.RUNNING, commands.VERIFYING) else 200

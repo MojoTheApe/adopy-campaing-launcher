@@ -24,7 +24,6 @@ import hashlib
 import hmac
 import logging
 import os
-import re
 from pathlib import Path
 from typing import Any
 
@@ -68,26 +67,15 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     # ACL-3173: returning any buyer's hold. (Listing them, GET /api/buyer-holds/all, checks the role
     # itself: this table closes changes only, reading stays open by its rule.)
     "/api/buyer-holds/return-any": POST,
+    # Shared connection values of the whole team.
+    "/api/connections/publish": POST,
 }
-LQA_REQUESTS = "/api/limited-qa/requests"
-
-# These legacy Web operations still rely on global/local authority or delayed work without
-# a durable named assignment. Keep Desktop callers and the reviewed Web pilot action paths.
-UNSCOPED_WEB_PREFIXES = (
-    "/api/user-assign/", "/api/lead-assign/", LQA_REQUESTS, "/api/buyer-holds/",
-    "/campaign-commands/", "/account-refresh/", "/warm/", "/targeting-resolver/",
-    "/api/buyer-groups/", "/account-spend/status-shot/", "/rpa-", "/rules/",
-)
-UNSCOPED_WEB_EXACT = frozenset({
-    "/api/buyer-holds",
-    "/account-spend/turn-off", "/account-spend/turn-off-history", "/account-spend/countries",
-    "/api/my-buyers/watch", "/api/my-buyers/role", "/api/my-buyers/state",
-    "/account-map/available", "/api/available-accounts/hidden", "/api/copy-to-accounts/targets",
-    "/publish-jobs/kept/release", "/publish-jobs/kept/close", "/publish-history", "/publish-jobs/slots",
-    "/api/connections/publish", "/multilogin-search", "/multilogin-start-direct",
-    "/api/page-forms", "/api/page-photos", "/api/form-photo-upload", "/publish-plan", "/publish-plan/cached",
-})
-UNSCOPED_WEB_MESSAGE = "This operation needs a current named Hub account assignment before it can run in Web mode."
+# Not part of the Web version. RPA drives a visible browser on the server, a direct profile start names no account,
+# and Rules act on a schedule. Every other operation is open to every role: its handler checks the exact account
+# against the current Hub scope (operational_auth), and the Hub itself decides team and assignment changes.
+UNAVAILABLE_WEB_PREFIXES = ("/rpa-", "/rules/")
+UNAVAILABLE_WEB_EXACT = frozenset({"/multilogin-start-direct"})
+UNAVAILABLE_WEB_MESSAGE = "This is not available in the web version."
 
 WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
 ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."
@@ -146,47 +134,14 @@ def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
     return methods is not None and ("*" in methods or method.upper() in methods)
 
 
-def _scoped_lqa_route(path: str, method: str) -> bool:
-    """Only ACL-3400 handlers that independently enforce the named assignment."""
-    if path == LQA_REQUESTS:
-        return method in ("GET", "POST")
-    if not path.startswith(LQA_REQUESTS + "/"):
-        return False
-    from src.web.limited_qa import _UUID_RE
-
-    parts = path[len(LQA_REQUESTS) + 1:].split("/")
-    if not _UUID_RE.fullmatch(parts[0].lower()):
-        return False
-    return (len(parts) == 1 and method == "GET") or (parts[1:] == ["retry"] and method == "POST")
-
-
 def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
     """ACL-3183: (код, текст) отказа ребёнка веб-режима или None. Роль пустая или чужая — не админ."""
     if _matches(WEB_REFUSED, path, method):
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
-    if (path, method.upper()) in {
-        ("/publish-history", "GET"),
-        ("/account-map/available", "GET"), ("/api/available-accounts/hidden", "POST"),
-    }:
-        return None
-    # These reads validate every account in the handler, including cached requests.
-    if method.upper() == "POST" and path in {
-        "/publish-plan", "/publish-plan/cached", "/api/page-forms", "/api/page-photos",
-        "/api/copy-to-accounts/targets",
-    }:
-        return None
-    if os.environ.get("ACL_STAGING_BUDGETS") == "1" and (
-        (method == "POST" and path in {
-            "/campaign-commands/preview", "/campaign-commands/bulk/preview", "/campaign-commands/execute",
-        }) or (method == "GET" and re.fullmatch("/campaign-commands/(availability|op_[a-f0-9]{16})", path))
-    ):
-        return None
-    if _scoped_lqa_route(path, method.upper()):
-        return None
-    if path in UNSCOPED_WEB_EXACT or path.startswith(UNSCOPED_WEB_PREFIXES):
-        return 403, UNSCOPED_WEB_MESSAGE
+    if path in UNAVAILABLE_WEB_EXACT or path.startswith(UNAVAILABLE_WEB_PREFIXES):
+        return 403, UNAVAILABLE_WEB_MESSAGE
     return None
 
 
