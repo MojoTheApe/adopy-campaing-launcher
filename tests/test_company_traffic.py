@@ -115,7 +115,7 @@ def test_bad_date_is_refused(env):
 
 
 @pytest.mark.parametrize("country,market", [
-    ("Bolivia", "Latam"), ("Paraguay", "Latam"), ("Uruguay", "Latam"), ("Honduras", "Latam"),
+    ("Brazil", "Latam"), ("Bolivia", "Latam"), ("Paraguay", "Latam"), ("Uruguay", "Latam"), ("Honduras", "Latam"),
     ("Dominican Republic", "Latam"), ("United Arab Emirates", "GCC"), ("UAE", "GCC"), ("Saudi Arabia", "GCC"),
     ("Kuwait", "GCC"), ("Qatar", "GCC"), ("Bahrain", "GCC"), ("Oman", "GCC"), ("France", "Other"),
 ])
@@ -301,7 +301,7 @@ def test_route_failure_is_a_short_message(env, monkeypatch):
     from src.web.app import app
 
     def broken(*_a):
-        raise RuntimeError("C:\\secret\\path")
+        raise RuntimeError("C:\\secret\\path")  # linux-ok: fake path as data
 
     monkeypatch.setattr(ct, "build", broken)
     response = TestClient(app, base_url="http://127.0.0.1").get("/api/company-traffic")
