@@ -64,21 +64,27 @@ test("the record is bound to the ad account of the assignment", async () => {
   assert.equal(await (await env.DB.prepare("SELECT COUNT(*) AS n FROM build_records").first()).n, 0);
 });
 
-test("a read time ahead of the Hub is cut, and another ad account does not replace a record", async () => {
+test("a read time ahead of the Hub is cut, and another ad account neither blocks nor replaces", async () => {
   const env = await makeEnv();
-  await call(env, BUYER, "/v1/builds", collected(1, { read_at: "2099-01-01T00:00:00Z" }));
+  const forged = collected(3, { account_name: "UA-2", ad_account_id: "act_2", read_at: "2099-01-01T00:00:00Z" });
+  assert.equal((await call(env, OTHER, "/v1/builds", forged))[0], 200);                 // a claim sent first
+  assert.equal((await call(env, BUYER, "/v1/builds", collected(1, { read_at: "2099-01-01T00:00:00Z" })))[0], 200);
   const [, data] = await call(env, OTHER, history);
-  assert.ok(Date.parse(data.records[0].build.read_at) <= Date.now());
-  await call(env, OTHER, "/v1/builds", collected(3, { account_name: "UA-2", ad_account_id: "act_2", read_at: "2099-01-01T00:00:00Z" }));
-  assert.deepEqual((await listed(env)).map((b) => b.build_id), [ID(1)]);
-  const [, after] = await call(env, OTHER, history);
-  assert.deepEqual(after.records.map((r) => r.build.build_id), [ID(1)]);
+  assert.ok(data.records.every((r) => Date.parse(r.build.read_at) <= Date.now()));
+  assert.deepEqual((await listed(env)).map((b) => b.build_id).sort(), [ID(1), ID(3)]);
+});
+
+test("an older read that waited in an outbox does not replace a newer one", async () => {
+  const env = await makeEnv();
+  await call(env, BUYER, "/v1/builds", collected(2, { read_at: "2026-12-20T00:00:00Z" }));
+  await call(env, LEAD, "/v1/builds", collected(1, { read_at: "2026-12-10T00:00:00Z" }));
+  assert.deepEqual((await listed(env)).map((b) => b.build_id), [ID(2)]);
 });
 
 test("the later read replaces the earlier one, in the list and in the history", async () => {
   const env = await makeEnv();
-  await call(env, BUYER, "/v1/builds", collected(1, { read_at: "2099-01-01T00:00:00Z" }));
-  await call(env, BUYER, "/v1/builds", collected(2));          // the Hub's time of receipt decides, not the client's
+  await call(env, BUYER, "/v1/builds", collected(2));
+  await call(env, BUYER, "/v1/builds", collected(1));          // an older one that waited in an outbox
   assert.deepEqual((await listed(env)).map((b) => b.build_id), [ID(2)]);
   const [, data] = await call(env, OTHER, history);
   assert.deepEqual(data.records.map((r) => r.build.build_id), [ID(2)]);
@@ -113,4 +119,13 @@ test("a collected record does not hide the publish plan of a campaign ACM publis
   await call(env, BUYER, "/v1/builds", collected(1));
   const [, data] = await call(env, OTHER, history);
   assert.equal(data.specs.length, 1);
+});
+
+test("the first day of a collected record is taken from its own ad account only", async () => {
+  const env = await makeEnv();
+  await call(env, OTHER, "/v1/builds", collected(3, { account_name: "UA-2", ad_account_id: "act_2", published_at: "2026-11-01T10:00:00Z" }));
+  await call(env, BUYER, "/v1/builds", collected(1, { published_at: "2026-12-05T10:00:00Z" }));
+  const [, data] = await call(env, OTHER, history);
+  const first = new Map(data.records.map((r) => [r.build.build_id, r.first_published_at]));
+  assert.equal(first.get(ID(1)), "2026-12-05T10:00:00.000Z");
 });

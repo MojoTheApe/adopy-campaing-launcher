@@ -47,6 +47,7 @@ class Meta:
         self.stopped = None
         self.refuse = {}                # edge -> GraphError
         self.cut = set()                # campaign ids whose ad list does not fit
+        self.big = {}                   # campaign id -> ads it really has; turns real paging on
         self.patch = lambda ad: ad
 
     def cid(self, i):
@@ -98,7 +99,20 @@ class Meta:
             return [self.adset(i) for i in rows]
         if self.cut & set(ids):
             self.truncated.append(path)
-        return [self.patch(a) for i in rows for a in self.ads(i)]
+        out = [self.patch(a) for i in rows for a in self.ads(i)]
+        if self.big:
+            for cid, n in self.big.items():
+                if cid in ids:
+                    mine = [a for a in out if a["campaign_id"] == cid]
+                    more = [{**mine[0], "id": f"9{k}{cid}"} for k in range(n - len(mine))]
+                    at = max(out.index(a) for a in mine) + 1
+                    out[at:at] = more
+            pages = max(1, -(-len(out) // params["limit"]))
+            self.calls += min(pages, max_pages) - 1
+            if pages > max_pages:
+                self.truncated.append(path)
+                out = out[:params["limit"] * max_pages]
+        return out
 
     def snapshot(self, updated="2026-12-02T10:00:00+00:00", changed=()):
         def row(oid, i, **extra):
@@ -542,3 +556,91 @@ def test_a_parked_session_is_followed_in_the_same_tab(world, monkeypatch):
     with _api._session(WORLD_ACCOUNT):
         pass
     assert len(opened) == 2 and not _api._PARKED
+
+
+# -- second review of PR 2563 ---------------------------------------------------
+
+def refreshes(local, meta, snap, times=5):
+    """(requests, records saved so far) of each refresh in a row."""
+    out = []
+    for _ in range(times):
+        before = meta.calls
+        run(meta, snap)
+        out.append((meta.calls - before, len(records(local))))
+    return out
+
+
+@pytest.mark.parametrize("position", [0, 24])
+def test_a_big_campaign_the_refresh_list_did_not_count_does_not_block_the_others(local, position):
+    meta = Meta(40)
+    snap = meta.snapshot()
+    snap.steps["ads"] = "truncated"
+    big = mc.to_read(ACT, snap)[position]
+    meta.big = {big: 400}
+    got = refreshes(local, meta, snap)
+    assert got[0][1] == 40 and got[0][0] <= 25, got
+    assert [requests for requests, _ in got[1:]] == [0, 0, 0, 0]
+    assert "ads.incomplete" in {r["campaign"]["id"]: r for r in records(local)}[big]["missing_fields"]
+
+
+def test_several_big_campaigns_are_finished_over_the_next_refreshes(local):
+    meta = Meta(40)
+    snap = meta.snapshot()
+    meta.big = {cid: 400 for cid in mc.to_read(ACT, snap)[:6]}
+    snap.ads = [a for a in snap.ads]
+    got = refreshes(local, meta, snap)
+    saved = [n for _, n in got]
+    assert all(requests <= 25 for requests, _ in got) and saved[-1] == 40, got
+    assert all(b > a or requests == 0 for (_, a), (requests, b) in zip(got, got[1:])), got
+
+
+def test_code_1_every_time_pauses_the_account(local, monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(mc.time, "time", lambda: clock[0])
+    meta = Meta(40)
+    meta.refuse = {"ads": GraphError("unknown error", code=1)}
+    snap = meta.snapshot()
+    assert refreshes(local, meta, snap) == [(4, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+    clock[0] += mc.PAUSE_S + 1
+    assert refreshes(local, meta, snap) == [(4, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+    clock[0] += mc.PAUSE_S + 1
+    assert refreshes(local, meta, snap, 1) == [(0, 0)]          # the pause doubled
+    clock[0] += mc.PAUSE_S
+    meta.refuse = {}
+    got = refreshes(local, meta, snap)
+    assert got[0][1] == 40 and [requests for requests, _ in got[1:]] == [0, 0, 0, 0], got
+
+
+def test_a_temporary_code_1_on_one_campaign_does_not_mark_it_read(local, monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(mc.time, "time", lambda: clock[0])
+    meta = Meta(1)
+    meta.refuse = {"ads": GraphError("unknown error", code=1)}
+    snap = meta.snapshot()
+    assert refreshes(local, meta, snap) == [(4, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+    meta.refuse = {}
+    clock[0] += mc.PAUSE_S + 1
+    got = refreshes(local, meta, snap)
+    assert got[0][1] == 1 and [requests for requests, _ in got[1:]] == [0, 0, 0, 0], got
+
+
+def test_a_campaign_that_always_answers_code_1_does_not_hold_back_the_rest(local, monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(mc.time, "time", lambda: clock[0])
+    meta = Meta(30)
+    snap = meta.snapshot()
+    bad = mc.to_read(ACT, snap)[0]
+    real = meta.get_all
+
+    def get_all(path, params=None, *, max_pages=5):
+        if path.endswith("/ads") and bad in params["filtering"][0]["value"]:
+            meta.calls += 1
+            raise GraphError("unknown error", code=1)
+        return real(path, params, max_pages=max_pages)
+
+    meta.get_all = get_all
+    got = []
+    for _ in range(9):
+        got += refreshes(local, meta, snap, 1)
+        clock[0] += mc.MAX_PAUSE_S + 1
+    assert got[-1][1] == 29 and all(requests <= 25 for requests, _ in got), got

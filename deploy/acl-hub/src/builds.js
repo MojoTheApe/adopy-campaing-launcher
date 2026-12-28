@@ -58,7 +58,12 @@ async function buyerOf(env, account, act, email) {
   const id = canonicalId(act);
   const results = rows.filter((r) => id !== null && canonicalId(r.ad_account_id) === id);
   const me = results.find((r) => r.email.toLowerCase() === email.toLowerCase());
-  if (!me) return "";
+  if (!me) {
+    // Such an assignment gives no right until it gets its number; the count shows how many there are.
+    const bare = rows.filter((r) => canonicalId(r.ad_account_id) === null).length;
+    if (bare) console.warn(`build record: ${bare} assignment(s) of this account have no ad account number`);
+    return "";
+  }
   if (me.role === "buyer") return me.email;
   return (results.find((r) => r.role === "buyer") || me).email;
 }
@@ -95,10 +100,6 @@ async function write(request, env, user) {
     if (body.source !== "meta" || !Number.isFinite(Date.parse(body.read_at || ""))) return reply({ error: "bad body" }, 400);
     owner = await buyerOf(env, c.account, c.act, user.email);
     if (!owner) return reply({ error: "not_your_account" }, 409);
-    // A campaign belongs to one ad account: a record of another one never replaces what is stored.
-    const other = await env.DB.prepare("SELECT 1 AS x FROM build_records WHERE campaign_id = ? AND ad_account_id <> ? LIMIT 1")
-      .bind(c.campaign_id, c.act).first();
-    if (other) return reply({ error: "other_ad_account" }, 409);
     body.read_at = new Date(Math.min(Date.parse(body.read_at), Date.now())).toISOString();
   }
   const now = Date.now();
