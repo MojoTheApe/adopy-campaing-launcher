@@ -125,7 +125,7 @@ def test_check_plan_reads_the_tabs_and_stops_at_once_with_the_text(rig, monkeypa
     _open(rig, "A", [(LOGIN_URL, "Log in to Facebook")])
     result = publish_api.check_plan([{}], account_label="A", country="US")
     assert result["error"] == TEXT and not reached            # refused before any profile or Graph step
-    assert blocks.hold_of(physical_key("A"))["action"] == "Check plan"
+    assert blocks.hold_of(physical_key("A"))["action"] == "Check with Meta"
     # Another account in the same run is not touched by it.
     _open(rig, "B", [(ADS_URL, "Ads Manager")])
     assert blocks.hold_of(physical_key("B")) is None

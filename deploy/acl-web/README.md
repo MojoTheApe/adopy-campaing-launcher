@@ -103,6 +103,23 @@ map. Real credential values and roster data must stay in server configuration.
 The existing read-only BI query and per-worker report cache are retained; a shared
 all-table read cache is a separate optimization requiring a privacy/scope review.
 
+## Creatives from Google Drive for desktop (ACL-3517)
+
+Install Google Drive for desktop on the server and sign in with an account that has the creative folders. The gateway
+must run in the same Windows session, because the Drive letter belongs to that session. In Google Drive on the web,
+make one folder in My Drive, for example `ACM creatives`, and put a shortcut into it for each creative folder from
+"Shared with me". Then set in the shared `.env` (further folders after `;`):
+
+```
+FB_CREATIVES_EXTRA=G:\My Drive\ACM creatives
+```
+
+Restart the gateway once. Later folders need only a shortcut. Everybody who can open the site sees every folder that has
+a shortcut there, so use an account that holds only creatives, and let nobody else edit the folder with the shortcuts.
+A shortcut to a folder inside an already shared folder brings that whole shared folder.
+Do not combine it with `creative_drive.json`: while that file is present, the folders on the disk are
+not used.
+
 ## Optional shared Drive creatives (ACL-3388)
 
 Web mode can use one explicitly configured shared Google Drive folder. The owner
@@ -317,6 +334,30 @@ workspace. The service creates `shared/team-library.sqlite3` on first use. A new
 empty. No Desktop entries or GitHub credentials are imported. An edit checks the current revision
 inside a transaction and retries conflicts through the existing library protocol. Other users
 see saved changes on reopening or refreshing the section.
+
+### One library with the Desktop app (ACL-3503)
+
+To use the same library as the Desktop app instead, the server operator:
+
+1. backs up the shared directory;
+2. checks that the Hub of this server has the secret `LIBRARY_TOKEN` and the variable `LIBRARY_REPO`. The app already
+   gets its key this way. A separate Staging Hub needs its own secret;
+3. puts the exact text `github-v1` in `shared/team-library.enabled`. No key goes into a file on the Web server.
+
+Each workspace asks `GET /v1/library-access` with the employee's own Hub key on first use and keeps the answer in memory
+only. It asks again when GitHub refuses the key, so a revoked and replaced key needs no restart. After any other change
+in the Hub (another `LIBRARY_REPO`, or a new key while the old one still works) restart the gateway: running workspaces
+keep the previous repository and key until then. The Hub gives no key to a disabled employee. `ACL_LIBRARY_BRANCH` in
+the shared environment file, if set, applies here too.
+
+For a server whose Hub has no key, `ACL_LIBRARY_TOKEN` in the shared environment file still works and wins over the Hub;
+`ACL_LIBRARY_REPO` applies only together with it. That file key also lets each workspace send its event log to
+`ACL_EVENT_LOG_URL`, or to the production Hub when that is empty. On Staging, set `ACL_EVENT_LOG=0` first.
+
+Every employee then sees all Desktop records, and an edit in Web changes them for Desktop users too, including edits on
+a Staging server. Point `LIBRARY_REPO` of the Staging Hub to a separate repository and restart the gateway when a test
+must not touch the team's records. If the key is missing or unreadable, or the Hub cannot be reached, the library reports an error and saves
+nothing. The marker is read on every request. Records in `team-library.sqlite3` are not copied and stay in place.
 
 Without the marker, Web uses workspace-local editing and reports the disconnected state. Removing
 the marker leaves the shared database and workspace caches in place. Back up before switching

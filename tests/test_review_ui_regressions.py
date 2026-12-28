@@ -75,7 +75,8 @@ def test_rendered_inline_handlers_keep_quotes_and_argument_values(tmp_path):
     source += "const unlink=calls.find(c=>c[0]==='unlink').slice(1); assert.equal(unlink.length,4);\n"
     source += "assert.deepEqual(unlink.slice(0,3),"+json.dumps(["Buyer's X01", "country", goal["country"]])+");\n"
     source += "assert.strictEqual(unlink[3],originatingElement);\n"
-    source += "assert.deepEqual(calls.find(c=>c[0]==='close').slice(1),"+json.dumps(["country", goal["country"],goal["country"]])+");\n"
+    source += "assert.deepEqual(calls.find(c=>c[0]==='close').slice(1,6),"+json.dumps(["country", goal["country"], goal["country"], 1, 0])+");\n"
+    source += "assert.strictEqual(calls.find(c=>c[0]==='close')[6],originatingElement);\n"
     path=tmp_path / "handlers.cjs"; path.write_text(source, encoding="utf-8")
     run_node([path])
 

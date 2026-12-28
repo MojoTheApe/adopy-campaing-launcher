@@ -62,7 +62,7 @@ ACTION_TEXT = {
     "retry": "Retry",
     "open": "Open profile",
     "read": "Read",
-    "check_plan": "Check plan",
+    "check_plan": "Check with Meta",
     "publish": "Publish",
     "command": "a campaign change",
 }
@@ -378,6 +378,18 @@ def person_edit() -> Iterator[None]:
     token = _PERSON_EDIT.set(True)
     try:
         yield
+    finally:
+        _PERSON_EDIT.reset(token)
+
+
+@contextlib.contextmanager
+def background_action() -> Iterator[None]:
+    """ACL-3559: a follow-up that runs in the context of a person's action but is not that action: it may not
+    probe or touch a held profile."""
+    token = _PERSON_EDIT.set(False)
+    try:
+        with problem_action("attention"):
+            yield
     finally:
         _PERSON_EDIT.reset(token)
 

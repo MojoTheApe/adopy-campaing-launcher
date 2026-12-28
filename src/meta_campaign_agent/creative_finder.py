@@ -187,6 +187,15 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
     except DriveMediaError as exc:
         raise CreativeNotFoundError(str(exc)) from None
 
+    from src.meta_campaign_agent import creative_folders
+
+    if (filename or "").startswith(creative_folders.PREFIX):
+        # ACL-3517: a file of a further folder. Exactly this one, or none.
+        found = creative_folders.find(filename)
+        if found is None:
+            raise CreativeNotFoundError(f"Creative not found in the shared folders: {creative_folders.shown(filename)}")
+        return found
+
     root_path = Path(root)
     if not root_path.is_dir():
         raise FileNotFoundError(f"Creatives root not found: {root_path}")
@@ -227,3 +236,12 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
             f"Multiple files named {name!r} under {root_path}: {rel}{suffix}"
         )
     return matches[0]
+
+
+def library_files(root: str | Path) -> list[tuple[str, str]]:
+    """(путь от корня, имя) всех файлов папки креативов из того же индекса; диск ради содержимого не читается."""
+    root_path = Path(root)
+    if not root_path.is_dir():
+        return []
+    snap = _get_snapshot(os.path.normcase(os.path.abspath(root_path)))
+    return [(rel, rel.rsplit("/", 1)[-1]) for rels in snap.by_name.values() for rel in rels]
