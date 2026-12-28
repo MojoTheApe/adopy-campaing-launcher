@@ -39,6 +39,7 @@ FAILED = "Company traffic could not be read. Try again in a minute."
 _ROLES = ("buyer", "team_lead", "admin")
 _FULL_NAMES = {link_country_key(name): name.title() for name in COUNTRY_INFO}    # as benchmarks spell them
 _GCC = frozenset(link_country_key(name) for name, (_code, market) in COUNTRY_INFO.items() if market == "GCC")
+_LATAM = LATAM | {"BR"}    # form_locale.LATAM is the Spanish-speaking set
 _SUMS = {"$ Spend": "spend", "# Leads": "leads", "# FTDs": "ftds"}
 _EMPTY_TOTALS = {"spend": None, "leads": None, "ftds": None, "cpl": None, "cpa": None}
 
@@ -58,10 +59,10 @@ def advice(spend: float, ftds: int, goal: float) -> str:
 
 
 def market_of(country: str) -> tuple[str, str]:
-    """(two-letter code or "", "Latam" | "GCC" | "Other"). Latam: ``form_locale.LATAM``; GCC: ``goals.COUNTRY_INFO``."""
+    """(two-letter code or "", "Latam" | "GCC" | "Other"). Latam: ``_LATAM``; GCC: ``goals.COUNTRY_INFO``."""
     key = link_country_key(country)
     code = key if key in COUNTRY_CODES.values() else ""
-    return code, "Latam" if key in LATAM else "GCC" if key in _GCC else "Other"
+    return code, "Latam" if key in _LATAM else "GCC" if key in _GCC else "Other"
 
 
 def goal_for(country: str, goals: Optional[Iterable[dict]]) -> tuple[Optional[float], Optional[str]]:
