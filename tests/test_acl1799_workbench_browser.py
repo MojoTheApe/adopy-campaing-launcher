@@ -97,6 +97,9 @@ def _click_use(p, label, nth=0):
     p.locator(f"{PANEL} .cw-use", has_text=label).nth(nth).click()
 
 
+TOAST = ".cw-toast"
+
+
 def test_country_to_asset_switches_the_kpis_and_tables(page):
     assert page.locator(f"{PANEL}.active").count() == 1, "Workbench не открылся по своему адресу"
     assert page.locator(f"{PANEL} .cw-chip").count() == 3          # All assets, Alpha, Beta
@@ -120,12 +123,20 @@ def test_creative_versions_are_listed_under_their_pack(page):
     assert any("Version 1" in t for t in text) and any("Version 2" in t for t in text)
 
 
-def test_goal_benchmark_and_peers_are_three_separate_cells(page):
+def test_goal_and_benchmark_are_separate_cells_and_others_are_named_once(page):
     page.locator(f"{PANEL} .cw-chip", has_text="Alpha").click()
-    refs = {r: page.locator(f"{PANEL} [data-ref='{r}']").inner_text() for r in ("goal", "benchmark", "peer")}
-    assert "CPA ≤ $120" in refs["goal"]
-    assert "benchmark" in refs["benchmark"].lower() and "CPA" in refs["peer"]
-    assert len({refs["goal"], refs["benchmark"], refs["peer"]}) == 3
+    refs = {r: page.locator(f"{PANEL} [data-ref='{r}']").inner_text() for r in ("goal", "benchmark")}
+    assert "CPA ≤ $120" in refs["goal"] and "CPA ≤ $120" not in refs["benchmark"]
+    assert page.locator(f"{PANEL} [data-ref]").count() == 2
+    assert page.locator(f"{PANEL} .cw-kpis").inner_text().count("other buyer") == 1
+
+
+def test_the_page_names_the_country_once_and_has_no_destination_bar(page):
+    assert page.locator(f"{PANEL} .cw-title").inner_text() == "Saudi Arabia"
+    text = page.locator(PANEL).inner_text()
+    assert text.count("Saudi Arabia") == 1, text[:600]
+    for gone in ("Builder destination", "Full tables", "Observed peers", "Pick an asset"):
+        assert gone not in text
 
 
 def test_use_without_a_selected_draft_adds_nothing_and_asks_to_pick(page):
@@ -134,8 +145,12 @@ def test_use_without_a_selected_draft_adds_nothing_and_asks_to_pick(page):
     page.locator(f"{PANEL} .cw-chip", has_text="Alpha").click()
     page.locator(f"{PANEL} .cw-tab", has_text="Targets").click()
     _click_use(page, "Use target")
-    status = page.locator(f"{PANEL} .cw-dest-status").inner_text()
-    assert "No draft is selected" in status and "last campaign" in status
+    toast = page.locator(TOAST)
+    assert "No campaign is open in the Builder" in toast.inner_text() and "press Use again" in toast.inner_text()
+    page.evaluate("cbDrawer.close()")
+    toast.get_by_role("button", name="Open Builder").click()
+    assert page.evaluate("document.getElementById('cbd-root').dataset.open") == "1"
+    assert toast.is_hidden()
     assert _targeting(page, 0) == "" and _targeting(page, 1) == "", "улика ушла в кампанию без выбора"
 
 
@@ -144,13 +159,13 @@ def test_use_target_goes_to_the_selected_draft_and_not_to_the_last_one(page):
     _pick(page, 0)                                         # выбрана ПЕРВАЯ из двух
     page.locator(f"{PANEL} .cw-chip", has_text="Alpha").click()
     page.locator(f"{PANEL} .cw-tab", has_text="Targets").click()
-    dest = page.locator(f"{PANEL} .cw-dest-path").inner_text()
-    assert "Saudi Arabia" in dest and "Ad set 1" in dest
     _click_use(page, "Use target")                         # цель FX есть в библиотеке
     assert _targeting(page, 0) == "FX"
     assert _targeting(page, 1) == "", "улика попала в последнюю кампанию"
-    status = page.locator(f"{PANEL} .cw-dest-status").inner_text()
-    assert "New combination" in status
+    toast = page.locator(TOAST)
+    assert "FX" in toast.inner_text() and "Ad set 1" in toast.inner_text()
+    # Имя собирается из полей, и таргет его меняет: в ссылке — нынешнее имя.
+    assert toast.get_by_role("button").inner_text() == "Open “%s” in the Builder" % page.evaluate("cbTree.active().name")
     # Провенанс записан на выбранном черновике.
     ev = page.evaluate("JSON.parse(cbTree.active().slot.dataset.cwEvidence)")
     assert ev[0]["kind"] == "target" and ev[0]["value"] == "FX" and ev[0]["from"] == "2026-06-01"
@@ -181,14 +196,20 @@ def test_selecting_the_other_draft_moves_the_destination(page):
     assert _targeting(page, 1) == "FX" and _targeting(page, 0) == ""
 
 
-def test_landing_is_noted_not_written_into_a_field_that_does_not_exist(page):
-    _campaigns(page, 1)
-    _pick(page, 0)
+def test_use_landing_starts_the_landing_search_of_the_open_campaign(page):
+    """Тот же вызов, что у кнопки в таблице Landings: Variant уходит в поиск JCloud, и ничего больше."""
+    page.evaluate("() => { window.__used = []; window.cbUseLandingFromStats = (c, v) => { __used.push([c, v]); return true; }; }")
     page.locator(f"{PANEL} .cw-chip", has_text="Alpha").click()
     page.locator(f"{PANEL} .cw-tab", has_text="Landings").click()
+    _click_use(page, "Use landing")                        # кампания не открыта — искать негде
+    assert "No campaign is open" in page.locator(TOAST).inner_text()
+    assert page.evaluate("window.__used") == []
+    _campaigns(page, 1)
+    _pick(page, 0)
     _click_use(page, "Use landing")
-    assert "no landing field" in page.locator(f"{PANEL} .cw-dest-status").inner_text()
-    assert "LP1" in page.evaluate("cbTree.active().slot.dataset.cwEvidence")
+    assert page.evaluate("window.__used") == [["saudi-arabia", "LP1"]]
+    assert page.locator(TOAST).is_hidden() and page.locator("dialog.acl-dlg").count() == 0
+    assert not page.evaluate("cbTree.active().slot.dataset.cwEvidence")
 
 
 def test_an_asset_mismatch_is_confirmed_before_use(page):
@@ -206,12 +227,12 @@ def test_an_asset_mismatch_is_confirmed_before_use(page):
     assert "Gamma" in asked and "Alpha" in asked, asked
     dlg.locator(".acl-dlg-quiet").click()
     page.wait_for_function("!document.querySelector('dialog.acl-dlg')")
-    assert "Cancelled" in page.locator(f"{PANEL} .cw-dest-status").inner_text()
+    assert "Cancelled" in page.locator(TOAST).inner_text()
     assert _targeting(page, 0) == "", "отказ в подтверждении всё равно записал улику"
 
 
-def test_existing_views_stay_reachable_from_the_workbench(page):
-    page.locator(f"{PANEL} [data-cw-go='country-saudi-arabia-manage']").click()
+def test_existing_views_stay_reachable_from_the_side_menu(page):
+    page.locator("[data-view='country-saudi-arabia-manage']").first.click()
     assert page.locator("#view-country-saudi-arabia-manage.active").count() == 1
     assert page.evaluate("location.hash") == "#country-saudi-arabia-manage"
 
@@ -300,8 +321,8 @@ def test_use_version_fills_the_marked_stories_field_of_the_open_ad(api_page):
     assert _val(p, "creative_file_vertical", ad=1) == "1_es_1121_story.png"
     assert _val(p, "creative_file", ad=1) == "" and _val(p, "creative_file_vertical", ad=0) == ""
     assert _val(p, "copy", ad=1) == "", "текст не должен меняться при отмеченном файле"
-    dest = p.locator(f"{PANEL} .cw-dest-path").inner_text()
-    assert dest.endswith("Ad 2 / Stories / Reels file"), dest
+    toast = p.locator(TOAST).inner_text()
+    assert "Ad 2" in toast and "Stories / Reels" in toast, toast
 
 
 def test_use_version_fills_the_marked_primary_text_2(api_page):
@@ -334,7 +355,7 @@ def test_use_target_goes_to_the_selected_ad_set(api_page):
       el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); el.focus(); }""")
     p.locator(f"{PANEL} .cw-chip", has_text="Alpha").click()
     p.locator(f"{PANEL} .cw-tab", has_text="Targets").click()
-    assert "Ad set 2" in p.locator(f"{PANEL} .cw-dest-path").inner_text()
+    assert "Ad set 2" in p.locator(f"{PANEL} .cw-use", has_text="Use target").first.get_attribute("title")
     _click_use(p, "Use target")
     hidden = p.evaluate("[...cbTree.active().slot.querySelectorAll('.cb-targeting-hidden')].map(h => h.value)")
     assert hidden[1] == "FX" and hidden[0] == "", hidden
@@ -351,13 +372,13 @@ def test_without_a_marked_field_the_open_ad_gets_it_not_ad_1(api_page):
     assert _val(p, "creative_file", ad=0) == "", "улика ушла в Ad 1"
 
 
-def test_the_destination_line_follows_a_builder_click_without_rerender(api_page):
+def test_the_use_buttons_follow_a_builder_click_without_rerender(api_page):
     p = api_page
     _builder(p)
-    p.locator(f"{PANEL} .cw-tab", has_text="Targets").click()
+    _versions(p)
     p.evaluate("window.__marker = document.querySelector('%s .cw-table')" % PANEL)
     _mark(p, ".cb-vertical-search", ad=2)
-    p.wait_for_function("document.querySelector('%s .cw-dest-path').textContent.includes('Ad 3 / Stories / Reels file')" % PANEL,
+    p.wait_for_function("[...document.querySelectorAll('%s .cw-use')].some(b => /Ad 3 . Stories . Reels file/.test(b.title))" % PANEL,
                         timeout=900)   # быстрее секундного опроса: сработало событие
     assert p.evaluate("window.__marker === document.querySelector('%s .cw-table')" % PANEL), "таблица перерисована"
     assert p.locator(".cb-use-target").count() == 1 and "Use goes here" in p.locator(".cb-use-tag").inner_text()

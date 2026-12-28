@@ -795,7 +795,14 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     /* ACL-1652: Trends — последние дни жирным, период серым под ним. */
     td.num.two { line-height: 1.25; }
     td.num.two b { display: block; font-weight: 600; }
-    td.num.two small { display: block; color: var(--muted); font-size: var(--adopy-text-xs); }
+    td.num.two small:not(.cmp) { display: block; color: var(--muted); font-size: var(--adopy-text-xs); }
+    /* Сравнение периодов под каждым из двух чисел: «было · изменение» в одну строку. */
+    td.num.two small.cmp { white-space: nowrap; }
+    td.num.two .cmp-delta::before { content: "·"; margin-right: 0.35rem; }
+    td.num.two small.cmp + small { margin-top: 0.25rem; }
+    /* Со сравнением таблица шире: сжимаем поля и имя креатива, чтобы на 1280 она помещалась без прокрутки. */
+    table:has(td.two small.cmp) :is(th, td) { padding-left: 0.4rem; padding-right: 0.4rem; }
+    table:has(td.two small.cmp) .tr-creative { max-width: 10rem; }
     /* ACL-1652: Combos — одна ячейка на комбинацию, значок категории. */
     td.combo-id { line-height: 1.3; min-width: 0; }
     td.combo-id .l1 { font-weight: 600; font-size: var(--adopy-text-table); }
@@ -1000,6 +1007,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cb-landing-chosen .cb-landing-pct { width: 4rem; flex: 0 0 4rem; text-align: right; }
     .cb-landing-remove { background: none; border: none; color: var(--bad); cursor: pointer; font-size: var(--adopy-text-sm); }
     .cb-landings-actions, .cb-landing-search-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    /* ACL-3537: ожидание поиска внутри кнопки Search; спиннер — .cbd-pf-spin. */
+    [data-landings-go][aria-busy="true"] { cursor: progress; font-variant-numeric: tabular-nums; }
+    .cb-landing-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .cb-landing-secondary { background: transparent; color: var(--text); border: 1px solid var(--border-strong); }
     .cb-landing-secondary:hover { background: var(--bg-elev); }
     .cb-lqa { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }
@@ -1421,6 +1431,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .asset-row.asset-open .asset-caret { color: var(--accent); }
     .asset-variant-detail > td { padding: 0 !important; background: var(--bg); }
     .asset-variant-inner { padding: 0.5rem 0.75rem 0.6rem; border-left: 3px solid var(--accent); }
+    .tr-creative { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .asset-variant-table { width: auto; min-width: 60%; margin: 0; box-shadow: none; }
     .asset-variant-table th { font-size: var(--adopy-text-sm); }
     .asset-variant-table td { font-size: var(--adopy-text-table); padding: 0.25rem 0.6rem; }
@@ -2467,17 +2478,12 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     /* Дни, которых нет в книге, зачёркнуты, а не просто бледные: серое читается
        как «неяркое», зачёркнутое — как «этого нет». Разница видна до клика. */
-    /* Не «нельзя», а «дешборд не знает»: выбор остаётся возможным. */
-    .amap-cal-grid button.thin { position: relative; }
-    .amap-cal-grid button.thin::after {
-      content: ""; position: absolute; left: 50%; bottom: 2px;
-      width: 3px; height: 3px; margin-left: -1.5px; border-radius: 50%;
-      background: currentColor; opacity: .45;
-    }
+    /* Дни без статистики бледнее, но выбираются как обычные: зачёркнуто только недоступное. */
+    .amap-cal-grid button.thin { color: var(--adopy-text-muted, var(--muted)); font-weight: 300; }
     .amap-cal-grid button:disabled {
       color: var(--border-strong); cursor: default; text-decoration: line-through;
     }
-    .amap-cal-grid button.has:hover { border-color: var(--accent); }
+    .amap-cal-grid button:not(:disabled):hover { border-color: var(--accent); }
     .amap-cal-grid button.sel { background: var(--accent); color: var(--on-accent); }
     .amap-cal-grid button.inrange { background: var(--accent-soft); }
     /* ACL-110: сравнение периодов */
@@ -2825,70 +2831,10 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .amap-search-count { font-size: var(--adopy-text-table); color: var(--muted); }
     td.amap-acc.amap-found { background: var(--adopy-selected-bg); }
 
-    /* ── Goals Progress Panel ── */
-    .goals-panel {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 1.125rem 1.375rem;
-      margin-bottom: 1.5rem;
-      box-shadow: var(--shadow-sm);
-    }
-    .goals-title {
-      font-size: var(--adopy-text-table);
-      font-weight: 600;
-      color: var(--muted);
-      margin-bottom: 0.875rem;
-    }
-    .goals-grand {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-      margin-bottom: 0.9rem;
-      padding-bottom: 0.75rem;
-      border-bottom: 1px solid var(--border);
-    }
-    .goals-grand-label { color: var(--muted); font-size: var(--adopy-text-table); white-space: nowrap; }
-    .goals-grand-count { font-size: 1rem; font-weight: bold; white-space: nowrap; min-width: 7rem; }
-    .goals-grand-pct   { font-size: var(--adopy-text-table); white-space: nowrap; }
-    .goals-markets {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 1.5rem;
-    }
-    .goals-mkt-header {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      margin-bottom: 0.5rem;
-      padding-bottom: 0.4rem;
-      border-bottom: 1px solid var(--border);
-    }
-    .goals-mkt-name  { font-size: var(--adopy-text-table); font-weight: bold; min-width: 3.5rem; }
-    .goals-mkt-count { font-size: var(--adopy-text-table); white-space: nowrap; }
-    .goals-mkt-pct   { font-size: var(--adopy-text-sm); white-space: nowrap; }
-    .goals-geos      { display: flex; flex-direction: column; gap: 0.28rem; }
-    .goals-geo-row {
-      display: grid;
-      grid-template-columns: 2.7rem 5rem 3.2rem 4rem 3.2rem 4rem;
-      align-items: center;
-      gap: 0.35rem;
-      font-size: var(--adopy-text-table);
-      padding: 0.15rem 0;
-    }
-    .goals-geo-code { font-weight: 600; color: var(--accent); font-size: var(--adopy-text-table); }
-    .goals-geo-ftd  { font-variant-numeric: tabular-nums; font-size: var(--adopy-text-table); }
-    .goals-geo-cpa,
-    .goals-geo-cr,
-    .goals-geo-ld   { font-size: var(--adopy-text-sm); text-align: right; white-space: nowrap; }
+    /* ── Goals: общие цвета «в цели / мимо цели» ── */
     .goals-ok   { color: var(--good); }
     .goals-fail { color: var(--bad); }
     .goals-muted-val { color: var(--muted); }
-    .gpb-wrap { background: var(--bg-subtle); border-radius: 999px; overflow: hidden; flex: 1; }
-    .gpb-grand { height: 8px; }
-    .gpb-mkt   { height: 6px; }
-    .gpb-geo   { height: 4px; width: 100%; }
-    .gpb-fill  { height: 100%; border-radius: 999px; transform-origin: left center; }
 
     /* ── Per-country goals section ── */
     .goals-country-section {
@@ -2897,12 +2843,6 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       border-radius: var(--radius-md);
       padding: 0.75rem 1rem;
       margin: 0.5rem 0 1.25rem 0;
-    }
-    .goals-country-section-title {
-      font-size: var(--adopy-text-sm);
-      font-weight: 600;
-      color: var(--accent);
-      margin-bottom: 0.6rem;
     }
     .goals-country-metrics {
       display: flex;
@@ -3714,6 +3654,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-host .cb-acc-header, .cbd-host .cb-slot-header, .cbd-host .cb-slot-name { display: none; }
     .cbd-host .cb-slot { border: none; padding: var(--space-sm); margin: 0; }
     .cbd-host .warm-auto-line { padding: 0 var(--space-sm); }
+    .cb-camp-link { width: 100%; box-sizing: border-box; }
+    .cb-camp-link-note { font-size: var(--adopy-text-xs); color: var(--muted); }
     .cbd-host .cb-page-choice select { text-overflow: ellipsis; padding-right: 1.5rem; }
     .cbd-host .cb-slot-grid { grid-template-columns: 1fr; column-gap: 0; }
     .cbd-host .cb-preview-col, .cbd-host .cb-preview-btn,
@@ -4422,6 +4364,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       работает и без сети, и до первой отрисовки); значения — только в
       adopy-tokens.css рядом с шаблонами. -#}
   <style id="adopy-tokens">{% autoescape false %}{% include "adopy-tokens.css" %}{% endautoescape %}</style>
+  <link rel="stylesheet" href="/static/best_builds.css">
   <style id="cw-styles">
     /* ── ACL-1799: Country Workbench ─────────────────────────────────────
        ОДИН блок стилей этого вида. Каждый селектор начинается с `.cw-`, чтобы
@@ -4434,17 +4377,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
        открытый билдер отъедает полэкрана, окно при этом остаётся широким. */
     .cw-panel { min-width: 0; container: cw / inline-size; }
     .cw-title { margin: 0; font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em; }
-    .cw-crumb { font-size: 0.72rem; color: var(--muted); margin: 0 0 0.25rem; }
     .cw-sub { font-size: 0.75rem; color: var(--muted); margin: 0.3rem 0 0; max-width: 62ch; }
     .cw-head { margin-bottom: var(--space-lg); }
-    .cw-dest { display: flex; align-items: center; gap: var(--space-md); flex-wrap: wrap;
-      background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md);
-      padding: 0.5rem 0.75rem; margin-bottom: var(--space-lg); font-size: 0.78rem; }
-    .cw-dest-label { color: var(--muted); }
-    .cw-dest-path { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
-    .cw-dest.cw-dest-empty .cw-dest-path { font-weight: 400; color: var(--muted); }
-    .cw-dest-status { flex-basis: 100%; font-size: 0.72rem; color: var(--muted); }
-    .cw-dest-status.cw-warn { color: var(--warn); }
+    .cw-toast .cw-link { display: block; margin-top: 0.25rem; }
     .cw-chips { display: flex; gap: 0.3rem; flex-wrap: wrap; margin-bottom: var(--space-lg); }
     .cw-chip { border: 1px solid transparent; background: transparent; color: var(--muted); font: inherit;
       font-size: 0.78rem; padding: 0.3rem 0.65rem; border-radius: var(--radius-sm); cursor: pointer; }
@@ -4464,10 +4399,11 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cw-kpi-you small { font-size: 0.62rem; font-weight: 400; color: var(--muted); margin-left: 0.3rem; letter-spacing: 0; }
     .cw-kpi-peer { font-size: 0.72rem; color: var(--muted); margin-top: 0.3rem; display: flex; justify-content: space-between; gap: 0.4rem; flex-wrap: wrap; }
     .cw-kpi-peer b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+    .cw-was { white-space: nowrap; font-size: 0.72rem; font-weight: 400; letter-spacing: 0; color: var(--muted); }
     .cw-kpi-delta { font-size: 0.7rem; margin-top: 0.4rem; color: var(--muted); }
     .cw-kpi-delta.cw-good { color: var(--good); }
     .cw-kpi-delta.cw-bad { color: var(--bad); }
-    .cw-refs { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;
+    .cw-refs { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0;
       border-top: 1px solid var(--border); background: var(--bg-subtle); font-size: 0.7rem; color: var(--muted); }
     .cw-ref { padding: 0.5rem 1rem; border-right: 1px solid var(--border); min-width: 0; overflow-wrap: anywhere; }
     .cw-ref:last-child { border-right: 0; }
@@ -4502,9 +4438,26 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cw-use:hover { background: var(--bg-hover); }
     .cw-toggle { border: 0; background: transparent; color: var(--accent-strong); cursor: pointer; font: inherit; padding: 0; text-align: left; }
     .cw-empty { padding: 1.6rem 1rem; text-align: center; color: var(--muted); font-size: 0.8rem; }
-    .cw-foot { font-size: 0.7rem; color: var(--muted); padding: 0.7rem 1rem; line-height: 1.6; border-top: 1px solid var(--border); }
-    .cw-links { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; margin-top: var(--space-lg); font-size: 0.75rem; color: var(--muted); }
+    .cw-part { padding: 0.8rem 1rem 1rem; overflow-x: auto; }
+    .cw-part[hidden], .cw-part [hidden] { display: none; }
+    .cw-part-title { margin: 0 0 0.6rem; font-size: 0.9rem; font-weight: 600; }
+    .cw-whole { margin-left: 0.5rem; font-size: 0.75rem; font-weight: 400; color: var(--muted); }
+    .cw-group-title { margin: 1rem 0 0.4rem; font-size: 0.8rem; font-weight: 600; }
+    .cw-full { border-top: 1px solid var(--border); padding-bottom: 0.8rem; }
+    .cw-full > summary { cursor: pointer; font-size: 0.8rem; color: var(--accent-strong); min-height: 28px; }
+    .cw-full[open] > summary { margin-bottom: 0.5rem; }
     .cw-link { border: 0; background: transparent; color: var(--accent-strong); font: inherit; padding: 0; cursor: pointer; text-decoration: underline; }
+    /* Сравнение периодов: строка «Others’ spend $6,742 · was $5,573 · +21%» целиком помещается только в широкую плитку. */
+    @container cw (min-width: 641px) and (max-width: 1250px) {
+      .cw-kpis.cw-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .cw-compare .cw-kpi:nth-child(2n) { border-right: 0; }
+      .cw-compare .cw-kpi:nth-child(-n+2) { border-bottom: 1px solid var(--border); }
+    }
+    @container cw (max-width: 640px) {
+      .cw-kpis.cw-compare { grid-template-columns: minmax(0, 1fr); }
+      .cw-compare .cw-kpi { border-right: 0; }
+      .cw-compare .cw-kpi:not(:last-child) { border-bottom: 1px solid var(--border); }
+    }
     @container cw (max-width: 760px) {
       .cw-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .cw-kpi:nth-child(2n) { border-right: 0; }
@@ -4519,7 +4472,6 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       .cw-kpi-you { font-size: 1.3rem; white-space: normal; overflow-wrap: anywhere; }
       .cw-kpi-you small { display: block; margin-left: 0; }
       .cw-kpi-label, .cw-kpi-peer { flex-wrap: wrap; }
-      .cw-kpi-label > span:last-child { display: none; }
     }
   </style>
   <style id="shell-1827">
@@ -4553,35 +4505,20 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .sidebar-country[hidden] { display: none; }
     .sidebar-country-btn { font-weight: var(--adopy-weight-regular); font-size: var(--adopy-text-body); padding-right: 4.5rem; }
     .sidebar-country-btn.live { font-weight: var(--adopy-weight-regular); }
-    .sidebar-country.expanded { background: var(--adopy-selected-bg); }
-    .sidebar-country.expanded .sidebar-country-btn { color: var(--adopy-link); font-weight: var(--adopy-weight-semibold); }
+    /* ACL-3535: открытая страна в рамке, линия слева от её пунктов. */
+    .sidebar-country.expanded { background: var(--adopy-surface-raised); border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md);
+      margin: var(--adopy-space-1) 0; }
+    .sidebar-country.expanded .sidebar-country-btn { color: var(--adopy-text); font-weight: var(--adopy-weight-semibold); }
+    .sidebar-country.expanded .sidebar-country-btn::after { content: "\25BE"; margin-left: var(--adopy-space-2); font-size: var(--adopy-text-sm); }
+    .sidebar-country.expanded .sidebar-country-btn.live::before { display: none; }
+    .sidebar-country.expanded .sidebar-sections { margin: 0 var(--adopy-space-2) var(--adopy-space-2) var(--adopy-space-5); padding: 0 0 0 var(--adopy-space-2);
+      border-left: 2px solid var(--adopy-primary); }
+    .sidebar-sections .sidebar-link { padding-left: var(--adopy-space-3); font-size: var(--adopy-text-body); }
+    .sidebar-sections .sidebar-link.active { background: var(--adopy-selected-bg); color: var(--adopy-link); box-shadow: none; }
     .sb-ftd { font-size: var(--adopy-text-sm); color: var(--adopy-text-muted); font-variant-numeric: tabular-nums lining-nums; white-space: nowrap; }
     .sb-ftd-country { position: absolute; right: var(--adopy-space-3); top: 0; height: 40px; display: flex; align-items: center; pointer-events: none; }
-    .sidebar-country.expanded .sb-ftd-country { color: var(--adopy-link); }
-    .sb-assets { padding: 0 var(--adopy-space-1) var(--adopy-space-1); }
-    .sb-asset { display: flex; align-items: center; justify-content: space-between; gap: var(--adopy-space-2); width: 100%;
-      text-align: left; background: none; border: 0; border-radius: var(--adopy-radius-sm); cursor: pointer; color: var(--adopy-text);
-      font: inherit; font-size: var(--adopy-text-table);
-      padding: var(--adopy-space-2) var(--adopy-space-3) var(--adopy-space-2) var(--adopy-space-5); min-height: 36px; }
-    .sb-asset:hover { background: var(--adopy-surface-hover); }
-    .sb-asset:focus-visible, .sb-more summary:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: 1px; }
-    .sb-asset-name { overflow-wrap: anywhere; }
-    .sb-asset.sb-asset-compare { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-    .sb-asset-compare > .cmp { grid-column: 1 / -1; margin: 0; text-align: right; white-space: normal; }
-    .sb-asset.active { color: var(--adopy-link); font-weight: var(--adopy-weight-semibold); background: var(--adopy-surface);
-      box-shadow: inset 2px 0 0 var(--adopy-primary); }
-    .sb-asset.active .sb-ftd { color: var(--adopy-link); }
-    .sb-more > summary { cursor: pointer; list-style: none; font-size: var(--adopy-text-sm); color: var(--adopy-text-muted);
-      padding: var(--adopy-space-2) var(--adopy-space-3) var(--adopy-space-2) var(--adopy-space-5); border-radius: var(--adopy-radius-sm); }
-    .sb-more > summary::-webkit-details-marker { display: none; }
-    .sb-more > summary::before { content: "\25B8"; display: inline-block; margin-right: var(--adopy-space-2);
-      font-size: var(--adopy-text-xs); transition: transform 120ms var(--ease-out); }
-    .sb-more[open] > summary::before { transform: rotate(90deg); }
-    .sb-assets-brands { margin-top: var(--adopy-space-2); padding-top: var(--adopy-space-2); border-top: 1px solid var(--adopy-border); }
-    .sb-more > summary:hover { color: var(--adopy-text); background: var(--adopy-surface-hover); }
-    .sb-empty, .sb-note { margin: var(--adopy-space-3) var(--adopy-space-3) 0; font-size: var(--adopy-text-sm);
+    .sb-empty { margin: var(--adopy-space-3) var(--adopy-space-3) 0; font-size: var(--adopy-text-sm);
       color: var(--adopy-text-muted); line-height: var(--adopy-leading-ui); }
-    .sb-note { border-top: 1px solid var(--adopy-border); padding-top: var(--adopy-space-3); margin-top: var(--adopy-space-4); }
     .sb-empty[hidden] { display: none; }
 
     /* Home: полоса «Вы / Другие» — шесть плиток, три в ряд. */
@@ -5205,16 +5142,6 @@ function dashRefreshUpdateCheck() {
   {% for s in scs %}
   {% set c = s.c %}
   {% set cid = c.country | anchor_slug %}
-  {#- Тот же счёт, что и у панелей ниже. Их два, и разойдясь, они дали бы в
-      списке одни номера, а в заголовках другие. -#}
-  {% set sec = namespace(n=0) %}
-  {% if c.asset_summary %}{% set sec.n = sec.n + 1 %}{% set n_assets = sec.n %}{% endif %}
-  {% if c.variants %}{% set sec.n = sec.n + 1 %}{% set n_landings = sec.n %}{% endif %}
-  {% if c.trend.has_date %}{% set sec.n = sec.n + 1 %}{% set n_trend = sec.n %}{% endif %}
-  {% set sec.n = sec.n + 1 %}{% set n_combos = sec.n %}
-  {% if c.targeting %}{% set sec.n = sec.n + 1 %}{% set n_targeting = sec.n %}{% endif %}
-  {% set sec.n = sec.n + 1 %}{% set n_creatives = sec.n %}
-  {% set sec.n = sec.n + 1 %}{% set n_optimization = sec.n %}
   <div class="sidebar-country" data-country="{{ cid }}" data-name="{{ c.country | lower }}">
     {#- Имя страны читает билдер из textContent кнопки — счётчик поэтому лежит
         рядом, а не внутри, и не ловит клики (pointer-events: none). -#}
@@ -5222,45 +5149,15 @@ function dashRefreshUpdateCheck() {
             {% if s.active %}title="{% if s.spend %}spending{% else %}opened in the account map, nothing spent yet{% endif %}"{% endif %}>{% set fc = c.country | flag_code %}{% if fc %}<img class="cflag" src="/static/flags/{{ fc }}.svg" alt="">{% endif %}{{ c.country }}</button>
     {%- if s.ftds %}<span class="sb-ftd sb-ftd-country" title="FTDs: yours / everyone's in the selected period">{{ s.ftds.you }} / {{ s.ftds.all }}</span>{% endif %}
     {% if compare and s.ftds %}<div style="margin:0 var(--space-sm) var(--space-sm);text-align:right">{{ mx.ftd_pair(compare.asset_counts(c.country, {'name':'', 'you_ftds':s.ftds.you, 'ftds':s.ftds.all})) }}</div>{% endif %}
+    {#- ACL-3535: три пункта. Ассет выбирают внутри страниц; прежние разделы страны - вкладки Workbench. -#}
     <div class="sidebar-sections">
-      {#- 22.10 (владелец): сверху «All assets», под ним виды страны (Workbench, Manage, 1 Assets…),
-          ниже — ассеты по брендам. Виды интереснее списка брендов, поэтому они выше и не свёрнуты. -#}
-      {% set wb_assets = (c.workbench.assets if c.workbench and c.workbench.assets else []) %}
-      {% if wb_assets %}
-      <div class="sb-assets" role="group" aria-label="All assets in {{ c.country }}">
-        {% for a in wb_assets[:1] %}
-        <button type="button" class="sb-asset{% if compare %} sb-asset-compare{% endif %}" data-country="{{ cid }}" data-asset="{{ a.name }}" title="FTDs: yours / everyone's">
-          <span class="sb-asset-name">{{ a.label }}{% if compare %}{{ mx.flag(compare.asset_counts(c.country, a).state) }}{% endif %}</span><span class="sb-ftd">{{ a.you_ftds }} / {{ a.ftds }}</span>{% if compare %}{{ mx.ftd_pair(compare.asset_counts(c.country, a)) }}{% endif %}</button>
-        {% endfor %}
-      </div>
-      {% endif %}
-      <div class="sb-views">
-      {#- Одна дверь вместо четырёх. My Goals, CM, Accounts и Campaign Builder
-          отвечали на один вопрос — как идёт страна и что с этим делать, — и
-          стоили четырёх кликов по экранам, которые никогда не видны рядом. -#}
-      {% if c.workbench %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-workbench">Workbench</button>{% endif %}
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-manage">Manage</button>
-      {% if c.asset_summary %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-assets">{{ n_assets }} Assets</button>{% endif %}
-      {% if c.variants %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-landings">{{ n_landings }} Landings</button>{% endif %}
-      {% if c.trend.has_date %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-trend">{{ n_trend }} Trend</button>{% endif %}
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-combos">{{ n_combos }} Combos</button>
-      {% if c.targeting %}<button type="button" class="sidebar-link" data-view="country-{{ cid }}-targeting">{{ n_targeting }} Targeting</button>{% endif %}
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-creatives">{{ n_creatives }} Creatives</button>
-      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-optimization">{{ n_optimization }} Optimization</button>
-      </div>
-      {% if wb_assets | length > 1 %}
-      <div class="sb-assets sb-assets-brands" role="group" aria-label="Assets in {{ c.country }}">
-        {% for a in wb_assets[1:] %}
-        <button type="button" class="sb-asset{% if compare %} sb-asset-compare{% endif %}" data-country="{{ cid }}" data-asset="{{ a.name }}" title="FTDs: yours / everyone's">
-          <span class="sb-asset-name">{{ a.label }}{% if compare %}{{ mx.flag(compare.asset_counts(c.country, a).state) }}{% endif %}</span><span class="sb-ftd">{{ a.you_ftds }} / {{ a.ftds }}</span>{% if compare %}{{ mx.ftd_pair(compare.asset_counts(c.country, a)) }}{% endif %}</button>
-        {% endfor %}
-      </div>
-      {% endif %}
+      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-workbench">Workbench</button>
+      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-builds">Best builds</button>
+      <button type="button" class="sidebar-link" data-view="country-{{ cid }}-manage">Accounts</button>
     </div>
   </div>
   {% endfor %}
   <p class="sb-empty" id="sb-find-empty" hidden>No country matches.</p>
-  <p class="sb-note">Blue marks your results. Counters read you / all FTDs.</p>
   {% endif %}
 </aside>
 
@@ -5268,7 +5165,7 @@ function dashRefreshUpdateCheck() {
 
 {# ── Home view ─────────────────────────────────────────────────── #}
 <div id="view-accounts" class="view-panel">
-  <h2 class="view-title">Accounts{% if wr_admin %} <span class="hint">connect them to this machine</span>{% endif %}</h2>
+  <h2 class="view-title">Accounts</h2>
   {% if wr_admin %}
   <p class="acc-intro">
     On the left, what the shared sheet says: which accounts you have and what state
@@ -5402,11 +5299,7 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-targets" class="view-panel">
-  <h2 class="view-title">Target library <span class="hint">shared by the team</span></h2>
-  <p style="color:var(--muted);max-width:70ch">
-    One library for the whole team. Add, Edit, Remove and Restore are saved to the team
-    library straight away, and every manager sees them the next time the list or the builder opens.
-  </p>
+  <h2 class="view-title">Target library</h2>
   <div id="tg-status" style="font-size:var(--adopy-text-body);max-width:70ch"></div>
 
   <div id="tg-add-box" style="margin:1rem 0;padding:0.9rem 1rem;border:1px solid var(--border);border-radius:6px;max-width:70ch">
@@ -5425,11 +5318,14 @@ function dashRefreshUpdateCheck() {
       </label>
       <button type="button" id="tg-add-btn" class="btn">Add</button>
       <button type="button" id="tg-cancel-btn" class="btn" hidden>Cancel edit</button>
-      <button type="button" id="tg-refresh-btn" class="btn">Refresh</button>
     </div>
     <div id="tg-msg" style="margin-top:0.6rem;font-size:var(--adopy-text-body)"></div>
   </div>
 
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;margin:0.8rem 0">
+    <span id="tg-count" style="color:var(--muted);font-size:var(--adopy-text-body)"></span>
+    <button type="button" id="tg-refresh-btn" class="btn">Refresh</button>
+  </div>
   <div id="tg-list">Loading…</div>
   <div id="tg-deleted"></div>
 </div>
@@ -5444,11 +5340,7 @@ function dashRefreshUpdateCheck() {
    нельзя. Поэтому карточка с зажатым до трёх строк телом и раскрытием по
    клику. -#}
 <div id="view-ad-texts" class="view-panel">
-  <h2 class="view-title">Ad titles <span class="hint">primary text, headline and description</span></h2>
-  <p style="color:var(--muted);max-width:70ch">
-    One library for the whole team. Add, Edit, Remove and Restore are saved to the team
-    library straight away, and every manager sees them the next time the list or the builder opens.
-  </p>
+  <h2 class="view-title">Ad titles</h2>
   <div id="at-status" style="font-size:var(--adopy-text-body);max-width:70ch"></div>
 
   <div id="at-form" style="margin:1rem 0;padding:0.9rem 1rem;border:1px solid var(--border);border-radius:6px;max-width:80ch;background:var(--bg-elev)">
@@ -5483,7 +5375,6 @@ function dashRefreshUpdateCheck() {
     <div style="display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;margin-top:0.6rem">
       <button type="button" id="at-add-btn" class="btn">Add</button>
       <button type="button" id="at-cancel-btn" class="btn" hidden>Cancel edit</button>
-      <button type="button" id="at-refresh-btn" class="btn">Refresh</button>
       <span id="at-msg" style="font-size:var(--adopy-text-body)"></span>
     </div>
   </div>
@@ -5492,6 +5383,7 @@ function dashRefreshUpdateCheck() {
     <input id="at-search" type="search" placeholder="Search title, headline or primary text…" style="flex:1 1 22rem;max-width:32rem">
     <select id="at-lang-filter" style="flex:0 0 auto"><option value="">All languages</option></select>
     <span id="at-count" style="color:var(--muted);font-size:var(--adopy-text-body)"></span>
+    <button type="button" id="at-refresh-btn" class="btn" style="margin-left:auto">Refresh</button>
   </div>
 
   <div id="at-list">Loading…</div>
@@ -5499,12 +5391,7 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-forms" class="view-panel">
-  <h2 class="view-title">Forms <span class="hint">Instant Form templates</span></h2>
-  <p style="color:var(--muted);max-width:70ch">
-    One library of lead form templates for the whole team. New, Edit, Duplicate, Delete and Restore are
-    saved to the team library straight away, and every manager sees them the next time this tab or the
-    builder opens. The robot creates the form on the Page when an ad that uses a template is published.
-  </p>
+  <h2 class="view-title">Forms</h2>
   <div id="fm-status" style="font-size:var(--adopy-text-body);max-width:70ch"></div>
 
   <div id="fm-migrate" hidden style="margin:1rem 0;padding:0.9rem 1rem;border:1px solid var(--border);border-radius:6px;max-width:80ch;background:var(--bg-elev)"></div>
@@ -5622,7 +5509,7 @@ function dashRefreshUpdateCheck() {
         <div class="hk-label"><span>{{ t.label }}</span><span class="hk-chip">You</span></div>
         <div class="hk-you">{{ t.you }}{% if compare %}{{ mx.cmp_cell(home_period[t.key].you) }}{% endif %}{% if t.you_note %}<small>{{ t.you_note }}</small>{% endif %}</div>
         <div class="hk-others"><span>Others{% if t.others_note %} <small>{{ t.others_note }}</small>{% endif %}</span><b>{{ t.others }}{% if compare %}{{ mx.cmp_cell(home_period[t.key].others) }}{% endif %}</b></div>
-        <div class="hk-cap{% if t.cls %} {{ t.cls }}{% endif %}">{{ t.caption }}</div>
+        {% if t.caption %}<div class="hk-cap{% if t.cls %} {{ t.cls }}{% endif %}">{{ t.caption }}</div>{% endif %}
       </div>
       {% endfor %}
     </div>
@@ -5637,19 +5524,6 @@ function dashRefreshUpdateCheck() {
 
 {% for c in report.countries %}
 {% set cid = c.country | anchor_slug %}
-{#- Номера тратятся только на то, что осталось в левой панели. Слитые в
-    Manage разделы номера не занимают: иначе список читался бы «2, 3, 4, 5, 6,
-    7, 9» — дыра, за которой человек будет искать пропавший пункт. -#}
-{% set sec = namespace(n=0) %}
-{% set n_cm = 0 %}{% set n_accounts = 0 %}{% set n_builder = 0 %}
-{% if c.asset_summary %}{% set sec.n = sec.n + 1 %}{% set n_assets = sec.n %}{% endif %}
-{% if c.variants %}{% set sec.n = sec.n + 1 %}{% set n_landings = sec.n %}{% endif %}
-{% if c.trend.has_date %}{% set sec.n = sec.n + 1 %}{% set n_trend = sec.n %}{% endif %}
-{% set sec.n = sec.n + 1 %}{% set n_combos = sec.n %}
-{% if c.targeting %}{% set sec.n = sec.n + 1 %}{% set n_targeting = sec.n %}{% endif %}
-{% set sec.n = sec.n + 1 %}{% set n_creatives = sec.n %}
-{% set sec.n = sec.n + 1 %}{% set n_optimization = sec.n %}
-
 {# ── My Goals view ── #}
 {#- Считается до Manage, а не после: билдер переехал вверх, а этот расчёт
     остался внизу — и `has_open` было ложным, отчего билдер молча рисовал
@@ -5663,27 +5537,252 @@ function dashRefreshUpdateCheck() {
     Период отвечает на вопрос «как шли дела», билдер — на «что запускаем». -#}
 {% set has_open = (c.open_recs | length > 0) if c.open_recs else false %}
 {# ── ACL-1799: Country Workbench (Country > Asset > Campaigns / Winning setups / Landings / Targets / Creatives / Buyers) ──
-   Данные страны лежат в JSON ниже, рисует их JS (`window.cwWorkbench`). Прежние разделы страны (Manage, Assets, Landings,
-   Trend, Combos, Targeting, Creatives, Optimization) остаются на своих адресах; отсюда на них ведут ссылки. #}
-{% if c.workbench %}
+   Данные страны лежат в JSON ниже, рисует их JS (`window.cwWorkbench`). Прежние разделы страны
+   (Assets, Landings, Trend, Combos, Targeting, Creatives, Optimization) - внутри вкладок, их адреса открывают вкладку. #}
 <div id="view-country-{{ cid }}-workbench" class="view-panel cw-panel" data-country="{{ cid }}" data-cw-country="{{ c.country }}" data-cw-from="{{ (period or {}).date_from }}" data-cw-to="{{ (period or {}).date_to }}">
-  <script type="application/json" id="cw-data-{{ cid }}">{{ (compare.workbench(c.country, c.workbench) if compare else c.workbench) | tojson }}</script>
+  <script type="application/json" id="cw-data-{{ cid }}">{{ ((compare.workbench(c.country, c.workbench) if compare else c.workbench) if c.workbench else {}) | tojson }}</script>
   <script type="application/json" id="cw-goal-{{ cid }}">{{ ((cw_goals or {}).get(c.country | lower)) | tojson }}</script>
   <header class="cw-head">
-    <p class="cw-crumb" data-cw="crumb">{{ c.country }}</p>
     <h2 class="cw-title" data-cw="title">{{ c.country }}</h2>
-    <p class="cw-sub">Pick an asset, compare your results with the other buyers, and reuse what works in the builder.</p>
   </header>
-  <div class="cw-dest cw-dest-empty" data-cw="dest" role="status" aria-live="polite"></div>
   <div class="cw-chips" data-cw="chips" role="group" aria-label="Asset"></div>
   <section class="cw-kpis" data-cw="kpis" aria-label="Your results compared with other buyers"></section>
   <section class="cw-box">
     <div class="cw-tabs" role="tablist" aria-label="Breakdown" data-cw="tabs"></div>
     <div data-cw="view"></div>
-  </section>
-  <div class="cw-links" data-cw="links"></div>
+{#- ACL-3535: прежние разделы страны. assets, trend и optimization - целые вкладки; остальные четыре - полная таблица
+    страны одной свёрнутой строкой под такой же вкладкой: там все строки, а не первые 15 выбранного ассета. -#}
+{# ── Asset summary ── #}
+{% if c.asset_summary %}
+<div id="view-country-{{ cid }}-assets" class="cw-part" data-cw-part="assets" hidden>
+<h3 class="cw-part-title">Assets
+  <a href="/export/assets" style="margin-left:0.75rem;font-size:var(--adopy-text-sm);color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0.15rem 0.5rem;text-decoration:none;" title="Download Excel">⬇ xlsx</a>
+</h3>
+{% if c.asset_variants %}
+{# tojson is already HTML-safe (escapes < > & to \uXXXX); `safe` stops the
+   autoescaper from entity-encoding the quotes, which broke JSON.parse. #}
+<script type="application/json" id="asset-variants-{{ cid }}">{{ (compare.asset_variants(c.country, c.asset_variants) if compare else c.asset_variants) | tojson }}</script>
+{% endif %}
+<table>
+  <thead><tr>
+    <th>Ad Asset</th>
+    {{ mx.headers() }}
+    <th class="num">Player Value</th>
+  </tr></thead>
+  <tbody id="asset-tbody-{{ cid }}">
+  {% for row in c.asset_summary %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'asset_summary', row) if compare else false %}
+    <tr class="asset-row" onclick="assetVariantToggle(this, '{{ cid }}')" data-offer="{{ row.offer | e }}"
+        title="Show the breakdown by landing page">
+      <td>{{ row.offer }} <span class="asset-caret">▸</span>{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
 </div>
 {% endif %}
+
+{# ── Landings (Variant) ── #}
+{% if c.variants %}
+<details id="view-country-{{ cid }}-landings" class="cw-part cw-full" data-cw-part="landings" hidden>
+<summary>All landings in {{ c.country }}, with Net ({{ c.variants | length }})</summary>
+<table>
+  <thead><tr>
+    <th>Landing</th>
+    {{ mx.headers() }}
+    <th class="num">Net</th>
+  </tr></thead>
+  <tbody>
+  {% for row in c.variants %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'variants', row) if compare else false %}
+    <tr{% if row.is_untagged %} class="lp-untagged" title="Landings are recorded since 30 July. Earlier results are in this row."{% endif %}>
+      <td>{% if row.is_untagged %}<span style="color:var(--muted);font-style:italic">— (no landing)</span>{% else %}{{ row.variant }}{% if c.open_recs %} <button type="button" class="cb-field-save-btn" style="margin-left:0.4rem"
+          onclick="cbUseLandingFromStats({{ cid | tojson | forceescape }}, {{ row.variant | tojson | forceescape }})">Use landing</button>{% endif %}{% endif %}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, 'good' if row.deposits > 0 else ('bad' if row.spend > 0 else ''), prev=breakdown_prev) }}
+      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</details>
+{% endif %}
+
+{# ── Trend ── #}
+{% if c.trend.has_date %}
+<div id="view-country-{{ cid }}-trend" class="cw-part" data-cw-part="trend" hidden>
+<h3 class="cw-part-title">Trend</h3>
+<p class="hint" style="margin:0.2rem 0 0">Bold: {{ c.trend.period_label }}. Grey: the whole period.</p>
+{% for label, key in [('Trending up', 'trending_up'), ('Stable', 'stable'), ('Trending down', 'trending_down')] %}
+  {% set rows = c.trend[key] %}
+  {% if rows %}
+    <div data-cw-group>
+    <h4 class="cw-group-title">{{ label }} (<span data-cw-count>{{ rows|length }}</span>)</h4>
+    <table>
+      <thead><tr>
+        <th>Offer</th>
+        <th>Device</th>
+        <th>Interest</th>
+        <th>Creative</th>
+        {{ mx.headers() }}
+      </tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr data-offer="{{ row.offer | e }}">
+          <td>{{ row.offer or '—' }}</td>
+          <td>{{ row.device or '—' }}</td>
+          <td>{{ row.interest or '—' }}</td>
+          <td class="tr-creative" title="{{ row.creative or '' }}">{{ row.creative or '—' }}</td>
+          {{ mx.pair_cells(metric_values(row.spend_recent, row.leads_recent, row.deposits_recent), metric_values(row.spend_total, row.leads_total, row.deposits_total), recent_compare=(metric_compare({'spend': row.spend_recent, 'leads': row.leads_recent, 'deposits': row.deposits_recent}, compare.trend_metrics(c.country, row, '_recent')) if compare else none), period_compare=(metric_compare({'spend': row.spend_total, 'leads': row.leads_total, 'deposits': row.deposits_total}, compare.trend_metrics(c.country, row, '_total')) if compare else none)) }}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% endif %}
+{% endfor %}
+<p class="cw-empty" data-cw-none hidden>No trend for this asset.</p>
+</div>
+{% endif %}
+
+{# ── Top combos ── #}
+<details id="view-country-{{ cid }}-combos" class="cw-part cw-full" data-cw-part="setups" hidden>
+<summary>Top combos in {{ c.country }}, Strong and Interesting ({{ (c.top_combos or []) | length }})</summary>
+<table>
+  <thead><tr>
+    <th>Combo</th>
+    {{ mx.headers() }}
+  </tr></thead>
+  <tbody>
+  {% for row in c.top_combos %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'top_combos', row) if compare else false %}
+    <tr>
+      {#- ACL-1652 (вариант A): одна ячейка на всю комбинацию, чтобы шесть метрик
+          встали в стандартные колонки. Cat — значок рядом с именем. -#}
+      <td class="combo-id" title="{{ row.category }}">
+        <div class="l1">{{ row.offer or '—' }} · {{ row.device or '—' }} · {{ row.age or '—' }}
+          <span class="combo-chip {{ 'cat-strong' if row.category == 'Strong' else 'cat-interesting' }}">{{ row.category }}</span></div>
+        <div class="l2">{{ row.interest or '—' }} · {{ row.creative or '—' }}</div>
+      {% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</details>
+
+{# ── Targeting ── #}
+{% if c.targeting %}
+<details id="view-country-{{ cid }}-targeting" class="cw-part cw-full" data-cw-part="targets" hidden>
+<summary>All targets in {{ c.country }} ({{ c.targeting | length }})</summary>
+<table class="table-targeting">
+  <thead><tr>
+    <th>Target</th>
+    {{ mx.headers() }}
+  </tr></thead>
+  <tbody>
+  {% for row in c.targeting %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'targeting', row) if compare else false %}
+    <tr>
+      <td class="interest-cell" title="{{ row.interest }}">{{ row.interest }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</details>
+{% endif %}
+
+{# ── Creatives ── #}
+<details id="view-country-{{ cid }}-creatives" class="cw-part cw-full" data-cw-part="creatives" hidden>
+<summary>All creatives in {{ c.country }}, with texts ({{ (c.creatives or []) | length }})</summary>
+{% if c.creatives %}
+<table>
+  <thead><tr>
+    <th>Creative</th>
+    <th>Text</th>
+    {{ mx.headers() }}
+  </tr></thead>
+  <tbody>
+  {% for row in c.creatives %}
+    {% set breakdown_prev = compare.breakdown(c.country, 'creatives', row) if compare else false %}
+    {# ACL-1593: группа раскрывается в строки вариантов (сумма = строка группы). #}
+    <tr title="{{ row.ad_title }}"{% if row.has_variants %} class="creative-group" style="cursor:pointer" onclick="var n=this.nextElementSibling;while(n&&n.classList.contains('creative-variant')){n.hidden=!n.hidden;n=n.nextElementSibling;}"{% endif %}>
+      <td>{% if row.has_variants %}&#9656; {% endif %}{{ row.creative_id or row.ad_title }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
+      <td>{{ row.text_name or '—' }}</td>
+      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
+    </tr>
+    {% if row.has_variants %}
+    {% for v in row.variants %}
+    {% set variant_prev = compare.creative_variant(c.country, row, v) if compare else false %}
+    <tr class="creative-variant" hidden>
+      <td style="padding-left:1.5em">{{ v.label }}{% if compare %}{{ mx.flag(compare_state(v, variant_prev)) }}{% endif %}</td>
+      <td>{{ row.text_name or '—' }}</td>
+      {{ mx.cells(v.spend, v.leads, v.deposits, prev=variant_prev) }}
+    </tr>
+    {% endfor %}
+    {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p><em>No creative data.</em></p>
+{% endif %}
+</details>
+
+
+{% set close_accounts = compare.close_accounts(c.country, c.close_recs or {}) if compare else (c.close_recs or {}).keys() | sort %}
+{% set has_close = close_accounts | length > 0 if compare else (c.close_recs.values() | map('length') | sum > 0 if c.close_recs else false) %}
+<div id="view-country-{{ cid }}-optimization" class="cw-part" data-cw-part="optimization" hidden>
+<h3 class="cw-part-title">Optimization <span class="cw-whole">Whole country, all assets</span></h3>
+{% if has_close %}
+{% for label in close_accounts %}
+  {% set recs = (c.close_recs or {}).get(label, []) %}
+  {% if recs or (compare and compare.adset_gone(c.country, label, [])) %}
+    <p><strong>{{ label }}</strong></p>
+    <table>
+      <thead><tr>
+        <th>Ad set name</th>
+        {{ mx.headers() }}
+        <th>Reason</th>
+      </tr></thead>
+      <tbody>
+      {% for r in recs | sort(attribute='spend', reverse=True) %}
+        <tr class="drillable"
+            data-drill="optimization"
+            {% if r.aggregate_key is defined %}
+            hx-get="/details?{{ r.aggregate_key | agg_qs }}"
+            hx-target="closest tr"
+            hx-swap="afterend"
+            hx-trigger="click"
+            {% endif %}>
+          {%- set apv = compare.adset(c.country, label, r.adset_name) if compare else false %}
+          <td class="adset">{{ r.adset_name[:60] }}{% if compare %}{{ mx.flag(compare_state(r, apv), 'the close recommendations of the earlier period') }}{% endif %}</td>
+          {{ mx.cells(r.spend, r.leads, r.deposits, 'bad' if (r.deposits == 0 and r.spend > 0) else ('good' if r.deposits > 0 else ''), prev=apv) }}
+          <td class="{% if r.reason %}bad{% endif %}">{{ r.reason or '' }}</td>
+        </tr>
+      {% endfor %}
+      {#- ACL-110: ad sets, которые просили закрыть в прошлом периоде и которых нет в этом. -#}
+      {% if compare %}{% for g in compare.adset_gone(c.country, label, recs | map(attribute='adset_name')) %}
+        <tr class="cmp-gone-row">
+          <td class="adset">{{ g.adset_name[:60] }}{{ mx.flag('gone', 'the close recommendations of the earlier period') }}</td>
+          {{ mx.cells(0, 0, 0, prev=g, gone=true) }}
+          <td></td>
+        </tr>
+      {% endfor %}{% endif %}
+      </tbody>
+    </table>
+  {% endif %}
+{% endfor %}
+{% else %}
+<p class="empty-hint">No ad sets to optimize in this country — none of the accounts has enough data to fall under the closing rules. If that looks wrong, check the accounts are on the GSheet tab and press <strong>Refresh</strong>.</p>
+{% endif %}
+</div>
+  </section>
+</div>
+
+{% include "_best_builds.html" %}
 
 <div id="view-country-{{ cid }}-manage" class="view-panel" data-country="{{ cid }}">
 {#- Manage: одна страница вместо четырёх. Читается сверху вниз так, как
@@ -6213,263 +6312,15 @@ function dashRefreshUpdateCheck() {
 {# ── CM comparison ─────────────────────────────── #}
 
 
-{# ── Section {{ n_assets }}: Asset summary ─────────────────────────── #}
-{% if c.asset_summary %}
-<div id="view-country-{{ cid }}-assets" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_assets }} Assets
-  <a href="/export/assets" style="margin-left:0.75rem;font-size:var(--adopy-text-sm);color:var(--muted);border:1px solid var(--border);border-radius:3px;padding:0.15rem 0.5rem;text-decoration:none;" title="Download Excel">⬇ xlsx</a>
-</h2>
-{% if c.asset_variants %}
-{# tojson is already HTML-safe (escapes < > & to \uXXXX); `safe` stops the
-   autoescaper from entity-encoding the quotes, which broke JSON.parse. #}
-<script type="application/json" id="asset-variants-{{ cid }}">{{ (compare.asset_variants(c.country, c.asset_variants) if compare else c.asset_variants) | tojson }}</script>
-{% endif %}
-<table>
-  <thead><tr>
-    <th>Ad Asset</th>
-    {{ mx.headers() }}
-    <th class="num">Player Value</th>
-  </tr></thead>
-  <tbody id="asset-tbody-{{ cid }}">
-  {% for row in c.asset_summary %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'asset_summary', row) if compare else false %}
-    <tr class="asset-row" onclick="assetVariantToggle(this, '{{ cid }}')" data-offer="{{ row.offer | e }}"
-        title="Show the breakdown by landing page">
-      <td>{{ row.offer }} <span class="asset-caret">▸</span>{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% endif %}
-
-{# ── Section {{ n_landings }}: Landings (Variant) ───────────────────── #}
-{% if c.variants %}
-<div id="view-country-{{ cid }}-landings" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_landings }} Landings <span class="hint">breakdown by landing page</span></h2>
-<table>
-  <thead><tr>
-    <th>Landing</th>
-    {{ mx.headers() }}
-    <th class="num">Net</th>
-  </tr></thead>
-  <tbody>
-  {% for row in c.variants %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'variants', row) if compare else false %}
-    <tr{% if row.is_untagged %} class="lp-untagged"{% endif %}>
-      <td>{% if row.is_untagged %}<span style="color:var(--muted);font-style:italic">— (no landing)</span>{% else %}{{ row.variant }}{% if c.open_recs %} <button type="button" class="cb-field-save-btn" style="margin-left:0.4rem"
-          onclick="cbUseLandingFromStats({{ cid | tojson | forceescape }}, {{ row.variant | tojson | forceescape }})">Use landing</button>{% endif %}{% endif %}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, 'good' if row.deposits > 0 else ('bad' if row.spend > 0 else ''), prev=breakdown_prev) }}
-      <td class="num">{{ row.net | fmt_usd }}{% if compare %}{{ mx.cmp_cell(value_compare(row.net, breakdown_prev.get('net') if breakdown_prev else none)) }}{% endif %}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-<p style="font-size:var(--adopy-text-sm);color:var(--muted);margin-top:0.4rem">
-  Landing tagging started on 30.07 — anything that ran earlier falls into the "no landing" row.
-</p>
-</div>
-{% endif %}
-
-{# ── Section {{ n_trend }}: Trend ───────────────────────────────────── #}
-{% if c.trend.has_date %}
-<div id="view-country-{{ cid }}-trend" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_trend }} Recent Trend <span class="hint">{{ c.trend.period_label }}</span></h2>
-<p class="hint" style="margin:0.2rem 0 0">Every number: last {{ report.trend_days | int }} days in bold, the whole period in grey underneath.</p>
-{% for label, key in [('Trending up', 'trending_up'), ('Stable', 'stable'), ('Trending down', 'trending_down')] %}
-  {% set rows = c.trend[key] %}
-  {% if rows %}
-    <h3 class="section" style="margin-top:0.8rem">↪ {{ label }} ({{ rows|length }})</h3>
-    <table>
-      <thead><tr>
-        <th>Offer</th>
-        <th>Device</th>
-        <th>Interest</th>
-        <th>Creative</th>
-        {{ mx.headers() }}
-      </tr></thead>
-      <tbody>
-      {% for row in rows %}
-        <tr>
-          <td>{{ row.offer or '—' }}</td>
-          <td>{{ row.device or '—' }}</td>
-          <td>{{ row.interest or '—' }}</td>
-          <td>{{ row.creative or '—' }}</td>
-          {{ mx.pair_cells(metric_values(row.spend_recent, row.leads_recent, row.deposits_recent), metric_values(row.spend_total, row.leads_total, row.deposits_total), recent_compare=(metric_compare({'spend': row.spend_recent, 'leads': row.leads_recent, 'deposits': row.deposits_recent}, compare.trend_metrics(c.country, row, '_recent')) if compare else none), period_compare=(metric_compare({'spend': row.spend_total, 'leads': row.leads_total, 'deposits': row.deposits_total}, compare.trend_metrics(c.country, row, '_total')) if compare else none)) }}
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  {% endif %}
-{% endfor %}
-</div>
-{% endif %}
-
-{# ── Section {{ n_combos }}: Top combos ────────────────────────────── #}
-<div id="view-country-{{ cid }}-combos" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_combos }} Top Combos</h2>
-<table>
-  <thead><tr>
-    <th>Combo</th>
-    {{ mx.headers() }}
-  </tr></thead>
-  <tbody>
-  {% for row in c.top_combos %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'top_combos', row) if compare else false %}
-    <tr>
-      {#- ACL-1652 (вариант A): одна ячейка на всю комбинацию, чтобы шесть метрик
-          встали в стандартные колонки. Cat — значок рядом с именем. -#}
-      <td class="combo-id" title="{{ row.category }}">
-        <div class="l1">{{ row.offer or '—' }} · {{ row.device or '—' }} · {{ row.age or '—' }}
-          <span class="combo-chip {{ 'cat-strong' if row.category == 'Strong' else 'cat-interesting' }}">{{ row.category }}</span></div>
-        <div class="l2">{{ row.interest or '—' }} · {{ row.creative or '—' }}</div>
-      {% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-
-{# ── Section {{ n_targeting }}: Targeting ──────────────────────────── #}
-{% if c.targeting %}
-<div id="view-country-{{ cid }}-targeting" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_targeting }} Targeting</h2>
-<table class="table-targeting">
-  <thead><tr>
-    <th>Target</th>
-    {{ mx.headers() }}
-  </tr></thead>
-  <tbody>
-  {% for row in c.targeting %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'targeting', row) if compare else false %}
-    <tr>
-      <td class="interest-cell" title="{{ row.interest }}">{{ row.interest }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% endif %}
-
-{# ── Section {{ n_creatives }}: Creatives ──────────────────────────── #}
-<div id="view-country-{{ cid }}-creatives" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_creatives }} Creative breakdown</h2>
-{% if c.creatives %}
-<table>
-  <thead><tr>
-    <th>Creative</th>
-    <th>Text</th>
-    {{ mx.headers() }}
-  </tr></thead>
-  <tbody>
-  {% for row in c.creatives %}
-    {% set breakdown_prev = compare.breakdown(c.country, 'creatives', row) if compare else false %}
-    {# ACL-1593: группа раскрывается в строки вариантов (сумма = строка группы). #}
-    <tr title="{{ row.ad_title }}"{% if row.has_variants %} class="creative-group" style="cursor:pointer" onclick="var n=this.nextElementSibling;while(n&&n.classList.contains('creative-variant')){n.hidden=!n.hidden;n=n.nextElementSibling;}"{% endif %}>
-      <td>{% if row.has_variants %}&#9656; {% endif %}{{ row.creative_id or row.ad_title }}{% if compare %}{{ mx.flag(compare_state(row, breakdown_prev)) }}{% endif %}</td>
-      <td>{{ row.text_name or '—' }}</td>
-      {{ mx.cells(row.spend, row.leads, row.deposits, prev=breakdown_prev) }}
-    </tr>
-    {% if row.has_variants %}
-    {% for v in row.variants %}
-    {% set variant_prev = compare.creative_variant(c.country, row, v) if compare else false %}
-    <tr class="creative-variant" hidden>
-      <td style="padding-left:1.5em">{{ v.label }}{% if compare %}{{ mx.flag(compare_state(v, variant_prev)) }}{% endif %}</td>
-      <td>{{ row.text_name or '—' }}</td>
-      {{ mx.cells(v.spend, v.leads, v.deposits, prev=variant_prev) }}
-    </tr>
-    {% endfor %}
-    {% endif %}
-  {% endfor %}
-  </tbody>
-</table>
-{% else %}
-<p><em>No creative data.</em></p>
-{% endif %}
-</div>
-
-
-{% set close_accounts = compare.close_accounts(c.country, c.close_recs or {}) if compare else (c.close_recs or {}).keys() | sort %}
-{% set has_close = close_accounts | length > 0 if compare else (c.close_recs.values() | map('length') | sum > 0 if c.close_recs else false) %}
-<div id="view-country-{{ cid }}-optimization" class="view-panel" data-country="{{ cid }}">
-<h2 class="view-title">{{ c.country }}: {{ n_optimization }} Optimization <span class="hint">click ad set row to drill into ads</span></h2>
-{% if has_close %}
-{% for label in close_accounts %}
-  {% set recs = (c.close_recs or {}).get(label, []) %}
-  {% if recs or (compare and compare.adset_gone(c.country, label, [])) %}
-    <p><strong>{{ label }}</strong></p>
-    <table>
-      <thead><tr>
-        <th>Ad set name</th>
-        {{ mx.headers() }}
-        <th>Reason</th>
-      </tr></thead>
-      <tbody>
-      {% for r in recs | sort(attribute='spend', reverse=True) %}
-        <tr class="drillable"
-            data-drill="optimization"
-            {% if r.aggregate_key is defined %}
-            hx-get="/details?{{ r.aggregate_key | agg_qs }}"
-            hx-target="closest tr"
-            hx-swap="afterend"
-            hx-trigger="click"
-            {% endif %}>
-          {%- set apv = compare.adset(c.country, label, r.adset_name) if compare else false %}
-          <td class="adset">{{ r.adset_name[:60] }}{% if compare %}{{ mx.flag(compare_state(r, apv), 'the close recommendations of the earlier period') }}{% endif %}</td>
-          {{ mx.cells(r.spend, r.leads, r.deposits, 'bad' if (r.deposits == 0 and r.spend > 0) else ('good' if r.deposits > 0 else ''), prev=apv) }}
-          <td class="{% if r.reason %}bad{% endif %}">{{ r.reason or '' }}</td>
-        </tr>
-      {% endfor %}
-      {#- ACL-110: ad sets, которые просили закрыть в прошлом периоде и которых нет в этом. -#}
-      {% if compare %}{% for g in compare.adset_gone(c.country, label, recs | map(attribute='adset_name')) %}
-        <tr class="cmp-gone-row">
-          <td class="adset">{{ g.adset_name[:60] }}{{ mx.flag('gone', 'the close recommendations of the earlier period') }}</td>
-          {{ mx.cells(0, 0, 0, prev=g, gone=true) }}
-          <td></td>
-        </tr>
-      {% endfor %}{% endif %}
-      </tbody>
-    </table>
-  {% endif %}
-{% endfor %}
-{% else %}
-<p class="empty-hint">No ad sets to optimize in this country — none of the accounts has enough data to fall under the closing rules. If that looks wrong, check the accounts are on the GSheet tab and press <strong>Refresh</strong>.</p>
-{% endif %}
-</div>
-
-
-
 {% endfor %}
 
 <script>
-(function () {
-  // Раньше здесь лежал литерал: чтобы добавить страну, надо было править
-  // HTML, и у всех машин были одни и те же числа независимо от того, чьи они.
-  // Теперь цели приходят с сервера из хранилища кампейн-менеджера, поэтому
-  // правка на главной видна и в разделе страны — иначе это два экрана с
-  // расходящимися числами, и один из них врёт.
-  var GOALS = (function () {
-    var byMarket = {};
-    {% for g in gv.rows %}
-    (function (g) {
-      var m = g.market || 'Other';
-      if (!byMarket[m]) byMarket[m] = { total_ftd: 0, geos: [] };
-      byMarket[m].total_ftd += (g.ftd || 0);
-      byMarket[m].geos.push({
-        code: g.code || (g.country || '').slice(0, 2).toUpperCase(),
-        names: [g.country, g.code].filter(Boolean),
-        ftd: g.ftd || 0, cpa: g.cpa, cr: g.cr, ld: g.leads_per_day
-      });
-    })({{ g | tojson }});
-    {% endfor %}
-    return byMarket;
-  })();
-  var GRAND_FTD = {{ gv.target | int }};
-  var TREND_DAYS = {{ report.trend_days | default(7) | int }};
+/* Цели человека на страницах страны: «My Goals» в Manage и «Your goal» в Workbench.
+   Desktop: цели приходят вместе со страницей (gv.rows). Web: готовый отчёт кэшируется, поэтому целей в нём нет
+   намеренно; страница сама берёт цели вошедшего человека из /goals — оттуда же, откуда KPI goals на Home. */
+window.aclCountryGoals = (function () {
+  var goals = {{ gv.rows | tojson }};
+  var note = window.ACL_WEB ? '' : 'No goal set';     // что сказать, когда цели страны нет
   var ACT_RAW = [
     {% for c in report.countries %}{% set my = c.cm_comparison | selectattr('is_me') | list %}{n:{{ c.country | tojson }},dep:{{ my|sum(attribute='deposits')|int }},leads:{{ my|sum(attribute='leads')|int }},spend:{{ my|sum(attribute='spend')|round(2) }}},
     {% endfor %}
@@ -6477,134 +6328,55 @@ function dashRefreshUpdateCheck() {
   var ACT = {};
   for (var i = 0; i < ACT_RAW.length; i++) ACT[ACT_RAW[i].n.toLowerCase()] = ACT_RAW[i];
 
-  function getA(names) {
-    for (var j = 0; j < names.length; j++) { var a = ACT[names[j].toLowerCase()]; if (a) return a; }
-    return {dep:0, leads:0, spend:0};
+  /* Лиды в ACT — за выбранный период, поэтому делятся на его дни, за которые есть статистика («Maximum» — на все).
+     Таких дней нет или они неизвестны — «—». */
+  var FROM = {{ pd.date_from | default('', true) | string | tojson }}, TO = {{ pd.date_to | default('', true) | string | tojson }};
+  var DAYS = JSON.parse((document.getElementById('amap-dates') || {}).textContent || '[]').filter(function (d) {
+    return (!FROM || d >= FROM) && (!TO || d <= TO);
+  }).length;
+
+  function forCountry(name) {
+    var cn = String(name || '').toLowerCase();
+    return goals.filter(function (g) {
+      return [g.country, g.code].some(function (v) { return v && String(v).toLowerCase() === cn; });
+    })[0] || null;
   }
-  function findGeo(countryName) {
-    var cn = countryName.toLowerCase();
-    var mkts = Object.keys(GOALS);
-    for (var mi = 0; mi < mkts.length; mi++) {
-      var geos = GOALS[mkts[mi]].geos;
-      for (var gi = 0; gi < geos.length; gi++) {
-        var names = geos[gi].names;
-        for (var ni = 0; ni < names.length; ni++) {
-          if (names[ni].toLowerCase() === cn) return geos[gi];
-        }
-      }
-    }
-    return null;
-  }
+  function count(n) { return Number(n).toLocaleString('en-US'); }
   function pctColor(pct) {
     return pct >= 80 ? 'var(--good)' : pct >= 40 ? 'var(--warn)' : 'var(--bad)';
   }
-  function pBar(cls, actual, goal) {
-    if (!goal) return '<div class="gpb-wrap ' + cls + '"><div class="gpb-fill" style="transform:scaleX(0);background:var(--border)"></div></div>';
-    var pct = Math.min(100, Math.round(actual / goal * 100));
-    var scale = (pct / 100).toFixed(3);
-    return '<div class="gpb-wrap ' + cls + '"><div class="gpb-fill" style="transform:scaleX(' + scale + ');background:' + pctColor(pct) + '"></div></div>';
-  }
-  function fmtCpa(spend, dep) {
-    if (!dep) return '—';
-    var v = spend / dep;
-    return v >= 1000 ? '$' + (v / 1000).toFixed(1) + 'k' : '$' + Math.round(v);
-  }
+  function fmtCpa(spend, dep) { return dep ? aclSourceMoney(spend / dep) : '—'; }
   function fmtCr(dep, leads) {
     if (!leads) return '—';
     return (dep / leads * 100).toFixed(1) + '%';
   }
   function fmtLd(leads) {
-    if (!leads || !TREND_DAYS) return '—';
-    return (leads / TREND_DAYS).toFixed(1);
+    if (!leads || !DAYS) return '—';
+    return (leads / DAYS).toFixed(1);
   }
   function okClass(ok) {
     return ok === true ? 'goals-ok' : ok === false ? 'goals-fail' : 'goals-muted-val';
   }
 
-  var h = '<div class="goals-panel">';
-  /* Имя — того, чьи цели на экране. Раньше было вписано одно имя у всех (ACL-1452).
-     Экранировано для HTML до того, как стать строкой JS: имя приходит из
-     настроек, а не из кода (урок S01). */
-  var GOALS_WHO = {{ (gv.cm or '') | e | tojson }};
-  h += '<div class="goals-title">' + (GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'Goals Progress · FTDs / CPA / CR / Leads per Day</div>';
-  var totalDep = 0;
-  for (var i = 0; i < ACT_RAW.length; i++) totalDep += ACT_RAW[i].dep;
-  var totalPct = GRAND_FTD ? Math.min(100, Math.round(totalDep / GRAND_FTD * 100)) : 0;
-  var totalClr = pctColor(totalPct);
-  h += '<div class="goals-grand">'
-    + '<span class="goals-grand-label">Total FTDs</span>'
-    + '<span class="goals-grand-count" style="color:' + totalClr + '">' + totalDep + ' / ' + GRAND_FTD + '</span>'
-    + pBar('gpb-grand', totalDep, GRAND_FTD)
-    + '<span class="goals-grand-pct" style="color:' + totalClr + '">' + totalPct + '%</span>'
-    + '</div>';
-  h += '<div class="goals-markets">';
-  var markets = Object.keys(GOALS);
-  for (var mi = 0; mi < markets.length; mi++) {
-    var mktName = markets[mi];
-    var mkt = GOALS[mktName];
-    var mktDep = 0;
-    for (var gi = 0; gi < mkt.geos.length; gi++) { mktDep += getA(mkt.geos[gi].names).dep; }
-    var mPct = mkt.total_ftd ? Math.min(100, Math.round(mktDep / mkt.total_ftd * 100)) : 0;
-    var mClr = pctColor(mPct);
-    h += '<div class="goals-market">';
-    h += '<div class="goals-mkt-header">'
-      + '<span class="goals-mkt-name" style="color:' + mClr + '">' + mktName + '</span>'
-      + '<span class="goals-mkt-count" style="color:' + mClr + '">' + mktDep + ' / ' + mkt.total_ftd + '</span>'
-      + pBar('gpb-mkt', mktDep, mkt.total_ftd)
-      + '<span class="goals-mkt-pct" style="color:' + mClr + '">' + mPct + '%</span>'
-      + '</div>';
-    h += '<div class="goals-geos">';
-    h += '<div class="goals-geo-row" style="opacity:0.45;font-size:var(--adopy-text-xs)">'
-      + '<span></span><span></span>'
-      + '<span style="text-align:right">FTDs</span>'
-      + '<span style="text-align:right">CPA</span>'
-      + '<span style="text-align:right">CR</span>'
-      + '<span style="text-align:right">L/Day</span>'
-      + '</div>';
-    for (var gi = 0; gi < mkt.geos.length; gi++) {
-      var g = mkt.geos[gi];
-      var a = getA(g.names);
-      var cpa = a.dep ? a.spend / a.dep : null;
-      var cr  = a.leads ? a.dep / a.leads * 100 : null;
-      var ld  = TREND_DAYS ? a.leads / TREND_DAYS : null;
-      var gPct = g.ftd ? Math.min(100, Math.round(a.dep / g.ftd * 100)) : null;
-      var gClr = gPct !== null ? pctColor(gPct) : 'var(--muted)';
-      var cpaOk = (cpa !== null && g.cpa) ? cpa <= g.cpa : null;
-      var crOk  = (cr  !== null && g.cr)  ? cr  >= g.cr  : null;
-      var ldOk  = (ld  !== null && g.ld)  ? ld  >= g.ld  : null;
-      h += '<div class="goals-geo-row">'
-        + '<span class="goals-geo-code">' + g.code + '</span>'
-        + '<div class="goals-geo-bar">' + (g.ftd ? pBar('gpb-geo', a.dep, g.ftd) : '') + '</div>'
-        + '<span class="goals-geo-ftd" style="color:' + gClr + '">' + a.dep + (g.ftd ? '/' + g.ftd : '') + '</span>'
-        + '<span class="goals-geo-cpa ' + okClass(cpaOk) + '" title="Goal ≤$' + g.cpa + '">' + fmtCpa(a.spend, a.dep) + '</span>'
-        + '<span class="goals-geo-cr '  + okClass(crOk)  + '" title="Goal ≥' + g.cr  + '%">' + fmtCr(a.dep, a.leads) + '</span>'
-        + '<span class="goals-geo-ld '  + okClass(ldOk)  + '" title="Goal ≥' + g.ld  + '/d">' + fmtLd(a.leads) + (g.ld ? '/' + g.ld : '') + '</span>'
-        + '</div>';
-    }
-    h += '</div></div>';
-  }
-  h += '</div></div>';
-  // Большая панель уехала с главной — её заменила компактная полоса.
-  var gp = document.getElementById('goals-panel');
-  if (gp) gp.innerHTML = h;
-
-  document.querySelectorAll('.goals-country-slot').forEach(function (slot) {
+  function renderSlot(slot) {
     var cName = slot.dataset.countryName;
     if (!cName) return;
-    var g = findGeo(cName);
+    var g = forCountry(cName);
     var a = ACT[cName.toLowerCase()] || {dep:0, leads:0, spend:0};
     if (!g && !a.dep && !a.leads) {
-      slot.innerHTML = '<p class="empty-hint">No goal targets configured for this country.</p>';
+      slot.innerHTML = '<p class="empty-hint">' + note + '</p>';
       return;
     }
     var cpa = a.dep ? a.spend / a.dep : null;
     var cr  = a.leads ? a.dep / a.leads * 100 : null;
-    var ld  = TREND_DAYS ? a.leads / TREND_DAYS : null;
-    var ftdPct = (g && g.ftd) ? Math.min(100, Math.round(a.dep / g.ftd * 100)) : null;
+    var ld  = DAYS ? a.leads / DAYS : null;
+    var ftdPct = (g && g.ftd) ? Math.min(100, Math.floor(a.dep / g.ftd * 100)) : null;
     var ftdClr = ftdPct !== null ? pctColor(ftdPct) : 'var(--muted)';
-    var cpaOk = g && cpa !== null ? cpa <= g.cpa : null;
-    var crOk  = g && cr  !== null ? cr  >= g.cr  : null;
-    var ldOk  = g && ld  !== null ? ld  >= g.ld  : null;
+    /* Сверяются те же округлённые числа, что на экране: иначе «$186» и «goal ≤ $186» могли бы стоять рядом с ✗. */
+    var cpaOk = g && g.cpa && cpa !== null ? Math.ceil(cpa) <= Math.ceil(g.cpa) : null;
+    var crOk  = g && g.cr && cr !== null ? Number(cr.toFixed(1)) >= g.cr : null;
+    var ldOk  = g && g.leads_per_day && ld !== null ? Number(ld.toFixed(1)) >= g.leads_per_day : null;
+    var ftdOk = g && g.ftd ? a.dep >= g.ftd : null;
     function metricBox(label, actual, goalLabel, ok, bar) {
       var cls = okClass(ok);
       var indicator = ok === true ? '✓' : ok === false ? '✗' : '';
@@ -6625,14 +6397,45 @@ function dashRefreshUpdateCheck() {
       return '<div class="gcs-ftd-bar-wrap"><div class="gcs-ftd-bar-fill" style="transform:scaleX(' + (pct / 100).toFixed(3) + ');background:' + pctColor(pct) + '"></div></div>';
     }
     slot.innerHTML = '<div class="goals-country-section">'
-      + '<div class="goals-country-section-title">' + (GOALS_WHO ? GOALS_WHO + ' — ' : '') + 'My Goals</div>'
       + '<div class="goals-country-metrics">'
-      + metricBox('FTDs', '<span style="color:' + ftdClr + '">' + a.dep + (g && g.ftd ? ' / ' + g.ftd : '') + '</span>', g && g.ftd ? g.ftd + ' total' : null, ftdPct !== null ? ftdPct >= 80 : null, g && g.ftd ? ftdBar(a.dep, g.ftd) + '<div class="gcs-metric-pct" style="color:' + ftdClr + '">' + (ftdPct||0) + '%</div>' : '')
-      + metricBox('CPA', fmtCpa(a.spend, a.dep), g ? '≤$' + g.cpa : null, cpaOk, null)
-      + metricBox('CR', fmtCr(a.dep, a.leads), g ? '≥' + g.cr + '%' : null, crOk, null)
-      + metricBox('L/Day', fmtLd(a.leads) + (g && g.ld ? '/' + g.ld : ''), g ? '≥' + g.ld + '/d' : null, ldOk, null)
-      + '</div></div>';
+      + metricBox('FTDs', '<span style="color:' + ftdClr + '">' + count(a.dep) + (g && g.ftd ? ' / ' + count(g.ftd) : '') + '</span>', g && g.ftd ? count(g.ftd) + ' total' : null, ftdOk, g && g.ftd ? ftdBar(a.dep, g.ftd) + '<div class="gcs-metric-pct" style="color:' + ftdClr + '">' + (ftdPct||0) + '%</div>' : '')
+      + metricBox('CPA', fmtCpa(a.spend, a.dep), g && g.cpa ? '≤ ' + aclSourceMoney(g.cpa) : null, cpaOk, null)
+      + metricBox('CR', fmtCr(a.dep, a.leads), g && g.cr ? '≥ ' + g.cr + '%' : null, crOk, null)
+      + metricBox('L/Day', fmtLd(a.leads), g && g.leads_per_day ? '≥ ' + g.leads_per_day + ' / day' : null, ldOk, null)
+      + '</div>' + (g || !note ? '' : '<div class="gcs-metric-goal">' + note + '</div>') + '</div>';
+  }
+  function render() { document.querySelectorAll('.goals-country-slot').forEach(renderSlot); }
+
+  function set(next, text) {
+    goals = next; note = text; render();
+    document.dispatchEvent(new CustomEvent('acl:countrygoals'));
+  }
+  /* Только свои цели: без `cm` сервер отдаёт цели вошедшего; ответ про другого человека не показываем.
+     Доступа нет или сервер молчит — прежние цели убираем: войти мог уже другой человек. */
+  var seq = 0, tag = '';
+  async function load() {
+    if (document.hidden || !document.querySelector('.view-panel.active[data-country]')) return;
+    var id = ++seq;
+    try {
+      var r = await fetch('/goals', { headers: tag ? { 'If-None-Match': tag } : {}, cache: 'no-store' });
+      if (id !== seq || r.status === 304) return;
+      var data = r.ok ? await r.json() : {};
+      if (id !== seq) return;
+      if (!data.ok || data.cm !== data.actor) throw new Error('goals');
+      tag = r.headers.get('etag') || '';
+      set(data.goals || [], 'No goal set');
+    } catch (e) {
+      if (id === seq) { tag = ''; set([], 'Goals are unavailable right now'); }
+    }
+  }
+  document.addEventListener('DOMContentLoaded', function () {   // aclSourceMoney объявлена ниже по странице
+    render();
+    if (!window.ACL_WEB) return;
+    load();
+    document.addEventListener('acl:viewchange', load);
+    document.addEventListener('visibilitychange', load);
   });
+  return { forCountry: forCountry, note: function () { return note; } };
 })();
 </script>
 
@@ -7254,6 +7057,7 @@ window.cbDrawer = (function () {
 })();
 </script>
 
+{% include '_campaign_link.html' %}
 <script>
 /* Набранное переживает перезагрузку.
  *
@@ -7414,6 +7218,7 @@ window.cbKeep = (function () {
       if (!f) return;
       if (TYPED_FIELD.test(f) && !el.value) return;
       if (TYPED_MODE_FIELD.test(f) && el.value !== 'typed') return;
+      if (f === 'tracking_link' && !el.value.trim()) return;      // ACL-3535: only a campaign with its own link keeps one
       if (el.type === 'radio') { if (el.checked) fields[f] = el.value; }
       else fields[f] = el.value;
     });
@@ -7444,6 +7249,9 @@ window.cbKeep = (function () {
     if (twas && /^[1-9]\d{0,5}$/.test(twas.value)) fields.twin_was = twas.value;
     var sa = slot.querySelector('.cb-sent-as');
     if (sa && sa.value) fields.sent_as = sa.value;
+    /* ACL-3535: fields a restored build does not know and nobody has filled yet; only when there are some. */
+    var uf = slot.querySelector('.cb-unfilled');
+    if (uf && uf.value) fields.unfilled = uf.value;
     /* Опубликовано (и отпечаток карточки на момент отправки): тоже только непустые. */
     Object.keys(RECEIPT).forEach(function (k) {
       var el = slot.querySelector(RECEIPT[k]);
@@ -7509,6 +7317,7 @@ window.cbKeep = (function () {
     var addAd = slot.querySelector('.cb-add-btn-sm');
     for (var i = have; i < (data.ads || 1) && addAd; i += 1) window.cbAddAd(addAd);
 
+    if (window.cbCampLink) window.cbCampLink.set(slot, data.fields.tracking_link || '');
     slot.querySelectorAll('[name]').forEach(function (el) {
       var f = field(el);
       /* ACL-3080 (BC-5): нет ключа Type в копии - поле пустое, режим Library (обновление на месте,
@@ -7523,6 +7332,12 @@ window.cbKeep = (function () {
       if (f !== 'start_time' && LT_KEYS.indexOf(f) !== -1 && data.fields.budget_type !== 'lifetime') return;
       if (el.type === 'radio') el.checked = (el.value === data.fields[f]);
       else el.value = data.fields[f];
+      /* ACL-3535: the button list still belongs to the previous destination ("See details" exists only for an Instant
+         Form), so the saved button is added; cbSyncDestination below builds the right list around it. */
+      if (el.classList.contains('cb-cta') && data.fields[f]) {
+        if (el.value !== data.fields[f]) { el.add(new Option(data.fields[f], data.fields[f])); el.value = data.fields[f]; }
+        delete el.dataset.dest;
+      }
     });
     var schedOn = slot.querySelector('.cb-sched-on');
     if (schedOn) schedOn.checked = data.fields.budget_type === 'lifetime' && data.fields.schedule_on === '1';
@@ -7565,6 +7380,8 @@ window.cbKeep = (function () {
     if (twas) twas.value = typeof data.fields.twin_was === 'string' && /^[1-9]\d{0,5}$/.test(data.fields.twin_was) ? data.fields.twin_was : '';
     var sa = slot.querySelector('.cb-sent-as');
     if (sa) sa.value = typeof data.fields.sent_as === 'string' ? data.fields.sent_as : '';
+    var uf = slot.querySelector('.cb-unfilled');
+    if (uf) uf.value = typeof data.fields.unfilled === 'string' ? data.fields.unfilled : '';
     Object.keys(RECEIPT).forEach(function (k) {
       var el = slot.querySelector(RECEIPT[k]);
       if (el) el.value = typeof data.fields[k] === 'string' ? data.fields[k] : '';
@@ -7594,6 +7411,7 @@ window.cbKeep = (function () {
     });
     if (window.cbSyncDestination) window.cbSyncDestination(slot);
     if (window.cbUpdateName) window.cbUpdateName(slot);
+    if (window.cbMarkRestored) window.cbMarkRestored(slot);          // ACL-3535
   }
 
   function forms() {
@@ -7617,7 +7435,7 @@ window.cbKeep = (function () {
   }
   /* Отпечаток того, что человек настроил на карточке. Имя и служебные номера не в счёт: имя собирается
      само и содержит дату. Пустое поле равно отсутствующему. */
-  var NOT_CONTENT = /^(name|copy_n|twin_n|twin_was|sent_as|sent_d|pub)$/;
+  var NOT_CONTENT = /^(name|copy_n|twin_n|twin_was|sent_as|sent_d|pub|unfilled)$/;
   function digest(ref) {
     var record = recordOf(ref);
     if (!record) return '';
@@ -11005,8 +10823,8 @@ window.cbTree = (function () {
 
   // ACL-3188: empty accounts are absent from the rail; use its account picker.
   function emptyPickedAccount(cid, account) {
-    var panel = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"]');
-    var row = panel && panel.querySelector('.cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
+    /* ACL-3535: у страны несколько панелей, блоки аккаунтов - в одной из них. */
+    var row = document.querySelector('.view-panel[data-country="' + CSS.escape(cid) + '"] .cb-acc-row[data-acc-label="' + CSS.escape(account) + '"]');
     var form = row && accountForm(row);
     if (!row || !form || form.querySelector('.cb-slot') || tickLocked({ form: form })) return null;
     return { row: row, form: form, cid: cid, account: account, country: realCountryName(cid, form) };
@@ -12129,7 +11947,7 @@ window.cbTree = (function () {
     });
     var out = {
       objective: 'leads', campaign_name: campName,
-      link: val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
+      link: (window.cbCampLink && window.cbCampLink.own(slot)) || val(form, 'input[name="tracking_link"]'), country: val(form, '[name="country"]'),
       budget: budget === '' ? null : budget, ad_sets: sets,
       /* ACL-3044: «сейчас» Daily - часы кабинета, если пояс известен, иначе часы браузера
          (прошедший старт - только warning, ошибкой не бывает). Lifetime перекрывает ниже (Израиль). */
@@ -12164,6 +11982,7 @@ window.cbTree = (function () {
     /* ACL-1443: сроки и расписание Lifetime (клиентская предпроверка). */
     var haveRules = window.cbPreflight.table().some(function (r) { return r.id === 'end_time_valid'; });
     var result = window.cbLifetime && !haveRules ? base.concat(window.cbLifetime.lines(slot)) : base;
+    if (window.cbUnfilled) result = result.concat(window.cbUnfilled.lines(slot));      // ACL-3535
     auditDisplay.set(slot, result);
     if (pass) pass.set(slot, result);
     return result;
@@ -12457,7 +12276,8 @@ window.cbTree = (function () {
     var slot = found.camp.slot, root = slot, el = null;
     if (line.field.level === 'ad') root = slot.querySelectorAll('.cb-ad-row')[adIdx] || slot;
     if (line.field.level === 'adset') root = slot.querySelectorAll('.cb-adset-sec')[setIdx] || slot;
-    el = root.querySelector(line.field.sel) || (BORROWED ? BORROWED.form.querySelector(line.field.sel) : null);
+    var linkEl = line.field.sel.indexOf('"tracking_link"') !== -1 && window.cbCampLink ? window.cbCampLink.field(slot) : null;
+    el = linkEl || root.querySelector(line.field.sel) || (BORROWED ? BORROWED.form.querySelector(line.field.sel) : null);
     if (!el) return;
     if (window.cbHighlightField) window.cbHighlightField(el);
     if (el.focus) el.focus();
@@ -12492,7 +12312,8 @@ window.cbTree = (function () {
         if (row) { adIdx = L.clampAd(rows.length, no[1] - 1); if (window.cbRowSet) setIdx = window.cbRowSet(row); }
         setLevel(route.level === 'form' ? 'campaign' : route.level);
         cbMarkFields(slot, [why]);
-        field = (row && row.querySelector(route.sel)) || slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
+        var linkEl = route.level === 'form' && window.cbCampLink ? window.cbCampLink.field(slot) : null;
+        field = linkEl || (row && row.querySelector(route.sel)) || slot.querySelector(route.sel) || (form && form.querySelector(route.sel));
       }
       if (field) { window.cbHighlightField(field); field.focus(); return; }
       var panel = form && form.querySelector('.cb-status-panel');
@@ -14918,8 +14739,12 @@ function aclCountryBuilder(country) {
      пустой вид. */
   var MERGED_INTO_MANAGE = ['goals', 'cm', 'accounts', 'open'];
 
+  /* ACL-3535: разделы страны стали вкладками Workbench; их адреса открывают вкладку. */
+  var TABS_OF_WORKBENCH = ['assets', 'landings', 'trend', 'combos', 'targeting', 'creatives', 'optimization'];
+
   function resolveView(viewId) {
     var m = /^country-(.+)-([a-z]+)$/.exec(viewId || '');
+    if (m && TABS_OF_WORKBENCH.indexOf(m[2]) !== -1) return 'country-' + m[1] + '-workbench';
     if (m && MERGED_INTO_MANAGE.indexOf(m[2]) !== -1) {
       return 'country-' + m[1] + '-manage';
     }
@@ -14930,6 +14755,7 @@ function aclCountryBuilder(country) {
      listeners that move a user's choice can tell it from a navigation. */
   function showView(viewId, pushHash, restore) {
     var revealBuilder = /^country-.+-open$/.test(viewId || '');
+    var asked = viewId;
     viewId = resolveView(viewId);
     var panel = document.getElementById('view-' + viewId);
     if (!panel) return false;
@@ -14955,9 +14781,9 @@ function aclCountryBuilder(country) {
         builder.scrollIntoView({ block: 'start' });
       }
     }
-    document.dispatchEvent(new CustomEvent('acl:viewchange', {
-      detail: { view: viewId, country: panel.dataset.country || '', restore: restore === true }
-    }));
+    var detail = { view: viewId, country: panel.dataset.country || '', restore: restore === true };
+    if (asked !== viewId && /-workbench$/.test(viewId)) detail.asked = asked;      // ACL-3535: an earlier section, now a tab of Workbench
+    document.dispatchEvent(new CustomEvent('acl:viewchange', { detail: detail }));
     return true;
   }
 
@@ -15115,8 +14941,8 @@ function acl6Metrics(spend, leads, ftds) {
   var money = function(v) { return typeof aclSourceMoney === 'function' ? aclSourceMoney(v) : (v === null ? '—' : '$' + (Math.ceil(v) || 0).toLocaleString('en-US')); };
   return [
     money(s),
-    String(Math.trunc(l)),
-    String(Math.trunc(f)),
+    Math.trunc(l).toLocaleString('en-US'),
+    Math.trunc(f).toLocaleString('en-US'),
     money(l > 0 ? s / l : null),
     money(f > 0 ? s / f : null),
     l > 0 ? (f / l * 100).toFixed(1) + '%' : '—'
@@ -15149,7 +14975,7 @@ function assetVariantToggle(tr, cid) {
   var render = function(r, cls) {
     var name = r.variant ? esc(r.variant) : '— (no landing)';
     var m = r._period_state === 'gone' ? ['—', '—', '—', '—', '—', '—'] : acl6Metrics(r.spend, r.leads, r.deposits);
-    return '<tr class="' + (cls || '') + '"><td>' + name + (r._period_state === 'new' || r._period_state === 'gone' ? '<span class="cmp-flag ' + r._period_state + '">' + r._period_state + '</span>' : '') + '</td>'
+    return '<tr class="' + (cls || '') + '"' + (r.variant ? '' : ' title="Landings are recorded since 30 July. Earlier results are in this row."') + '><td>' + name + (r._period_state === 'new' || r._period_state === 'gone' ? '<span class="cmp-flag ' + r._period_state + '">' + r._period_state + '</span>' : '') + '</td>'
       + m.map(function(x, i) {
           return '<td class="num' + (i === 2 && r.deposits > 0 ? ' good' : '') + '">' + x + (r._period ? '<small class="cmp"><span class="cmp-prev">' + esc(r._period[i].prev) + '</span><span class="cmp-delta">' + esc(r._period[i].delta) + '</span></small>' : '') + '</td>';
         }).join('') + '</tr>';
@@ -15169,7 +14995,6 @@ function assetVariantToggle(tr, cid) {
     + '<th>Landing</th>' + ACL_METRIC_HEADERS.map(function(h) { return '<th class="num">' + h + '</th>'; }).join('')
     + '</tr></thead><tbody>' + body + (rows.length > 1 ? render(total, 'asset-variant-total') : '')
     + '</tbody></table>'
-    + '<div style="font-size:var(--adopy-text-sm);color:var(--muted);margin-top:0.3rem">Landing tagging started on 30.07 — older rows fall into "— (no landing)".</div>'
     + '</div></td>';
   tr.after(detail);
   tr.classList.add('asset-open');
@@ -15482,7 +15307,7 @@ function amapCalendar(btn) {
          любой день, а книга отстаёт на день-два почти всегда. Тонкой цифрой
          показываем, что дешборд про этот день ничего не знает. */
       h += '<button type="button" class="' + cls + (has ? '' : ' thin') + '" data-day="' + key + '"'
-        + (has ? '' : ' title="no source rows for this day"') + '>' + day + '</button>';
+        + (has ? '' : ' title="No statistics for this day"') + '>' + day + '</button>';
     }
     return h + '</div></div>';
   }
@@ -15516,8 +15341,6 @@ function amapCalendar(btn) {
       + '</div>'
       + cmpHtml()
       + '<div class="amap-cal-foot">'
-      + '<span>' + have.length + ' days in the statistics source'
-        + (last < amapIso(new Date()) ? ', last ' + last : '') + '</span>'
       + '<button type="button" class="amap-btn" data-cancel="1">Cancel</button>'
       + '<button type="button" class="amap-btn primary" data-apply="1">Update</button>'
       + '</div></div></div>';
@@ -22593,6 +22416,7 @@ function driveCatalog(data, tag) {
   // another freshly-built row — shared by the ad-level and campaign-level
   // duplicate buttons below.
   function _copyAdRowValues(srcRow, newRow) {
+    if (window.cbUnfilled) window.cbUnfilled.copyAd(srcRow, newRow);
     var srcType = srcRow.querySelector('input[name$="_creative_type"]');
     var newType = newRow.querySelector('input[name$="_creative_type"]');
     if (srcType && newType) newType.value = srcType.value;
@@ -22895,6 +22719,8 @@ function driveCatalog(data, tag) {
     // Пропускаются только те, у которых своя логика: имя собирается само,
     // счётчик объявлений ставится при их копировании, а таргетинг и ОС уже
     // скопированы выше вместе со своим видимым текстом.
+    /* ACL-3535: like the account's link, the campaign's own link stays with its account. */
+    if (window.cbCampLink && form === srcSlot.closest('form')) window.cbCampLink.set(newSlot, window.cbCampLink.own(srcSlot));
     var SKIP_FIELDS = { name: 1, ad_count: 1, targeting: 1, os: 1, page_id: 1, pixel_id: 1 };
     var prefix = 'camp_' + srcIdx + '_';
     srcSlot.querySelectorAll('[name^="' + prefix + '"]').forEach(function(srcInput) {
@@ -22934,6 +22760,7 @@ function driveCatalog(data, tag) {
       _copyAdRowValues(srcRow, newAdRows.lastElementChild);
     });
     cbRenumberAds(newSlot);
+    if (window.cbUnfilled) window.cbUnfilled.copy(srcSlot, newSlot);
     cbUpdateAdCount(newSlot);
     cbUpdateAdLabels(newSlot);
 
@@ -23010,6 +22837,7 @@ function driveCatalog(data, tag) {
     });
     var sh = src.querySelector('.cb-targeting-hint'), dh = dst.querySelector('.cb-targeting-hint');
     if (sh && dh) dh.textContent = sh.textContent;
+    if (window.cbUnfilled) window.cbUnfilled.copySet(slot, k, nk);
     var copied = 0, madeRows = [];
     Array.prototype.slice.call(slot.querySelectorAll('.cb-ad-row')).forEach(function (row) {
       if (rowSet(row) !== k) return;
@@ -23057,6 +22885,7 @@ function driveCatalog(data, tag) {
       var names = secs[j].querySelectorAll('.cb-adset-name');
       names.forEach(function (el) { el.name = 'camp_' + idx + '_adset_' + (j - 1) + '_name'; });
     }
+    if (window.cbUnfilled) window.cbUnfilled.removeSet(slot, k);
     updateAdsetCount(slot);
     if (!slot.querySelectorAll('.cb-ad-row').length) addAdRow(slot, 0);
     cbRenumberAds(slot);
@@ -23069,6 +22898,7 @@ function driveCatalog(data, tag) {
 
   function cbRenumberAds(slot) {
     var cIdx = slot.dataset.idx;
+    if (window.cbUnfilled) window.cbUnfilled.renumberAds(slot);      // reads the old numbers, so before the names change
     var named = Array.from(slot.querySelectorAll('.cb-ad-row [name]'));
     named.forEach(function(el) { el.dataset.renumberName = el.name; el.removeAttribute('name'); });
     slot.querySelectorAll('.cb-ad-row').forEach(function(row, aIdx) {
@@ -24060,6 +23890,7 @@ function driveCatalog(data, tag) {
       /* ACL-3131: номер ⧉, который номер двойника заменил, - вернётся при снятии. */
       '<input type="hidden" data-keep="twin_was" class="cb-twin-was" value="">' +
       '<input type="hidden" data-keep="sent_as" class="cb-sent-as" value="">' +
+      '<input type="hidden" data-keep="unfilled" class="cb-unfilled" value="">' +
       '<input type="hidden" data-keep="sent_d" class="cb-sent-d" value="">' +
       '<input type="hidden" data-keep="pub" class="cb-pub" value="">' +
       /* ACL-2393: имя и таргетинг называют разные пресеты (только предупреждение). */
@@ -24823,6 +24654,8 @@ function cbMarkFields(slot, errors) {
     window.cbLayout.routes(e).forEach(function (r) {
       var scope = r.level === 'form' ? form : slot;
       if (!scope) return;
+      var ownLink = r.level === 'form' && window.cbCampLink && window.cbCampLink.own(slot) ? window.cbCampLink.input(slot) : null;
+      if (ownLink) { ownLink.classList.add('cb-field-error'); ownLink.setAttribute('aria-invalid', 'true'); return; }
       /* ACL-3080: у объявления в режиме Type поля библиотеки спрятаны - ошибка текстов ложится на его списки. */
       var sel = /cb-(adtitle|text2|textx)-search/.test(r.sel) ? r.sel + ', [data-text-mode="typed"] .cb-typed-input' : r.sel;
       scope.querySelectorAll(sel).forEach(function (el) {
@@ -24847,6 +24680,7 @@ function cbApplyPlanResults(form, data) {
 function cbDrawerClearFields(form) {
   form.querySelectorAll('.cb-field-error').forEach(function(el) { el.classList.remove('cb-field-error'); el.removeAttribute('aria-invalid'); });
   form.querySelectorAll('.cb-check-message').forEach(function(el) { el.remove(); });
+  if (window.cbMarkRestored) form.querySelectorAll('.cb-slot').forEach(window.cbMarkRestored);   // ACL-3535: gaps of a restored build stay marked until filled
 }
 function cbDrawerApplyPlan(form, plan, error) {
   cbDrawerClearFields(form);
@@ -25126,6 +24960,21 @@ function cbSnapshotFormData(form) {
   return fd;
 }
 
+/* ACL-3532: части карточки без `name` (видимый текст поиска, подсказки, своё имя) едут вместе с кампанией: из них
+   и полей формы запись о публикации собирает карточку целиком. Сервер, который их не знает, поле не читает. */
+function cbAttachCards(out, form) {
+  try {
+    if (!window.cbKeep || !window.cbKeep.readSlot || typeof form.querySelectorAll !== 'function') return;
+    var at = {};
+    out._cbCampaigns.forEach(function (ref, i) { if (ref) at[ref.id] = 'camp_' + i + '_builder_card'; });
+    form.querySelectorAll('.cb-slot').forEach(function (slot) {
+      var key = at[window.cbKeep.slotId(slot)];
+      if (!key || out.has(key)) return;
+      var card = window.cbKeep.readSlot(slot);
+      out.set(key, JSON.stringify({ shown: card.shown, hints: card.hints, name_override: card.fields.name_override }));
+    });
+  } catch (e) { console.warn('ACL-3532 builder card: ' + (e && e.message || e)); }
+}
 function cbFormDataSkipping(form, skip, snapshot) {
   try { if (!snapshot && window.cbNumberTwins) window.cbNumberTwins(form); } catch (e) { console.warn('ACL-3131 twin names: ' + (e && e.message || e)); }   // ACL-3131: см. cbCollectFormData
   var total = parseInt(snapshot ? snapshot.get('camp_count') : ((form.querySelector('[name="camp_count"]') || {}).value || '0'), 10) || 0;
@@ -25151,6 +25000,7 @@ function cbFormDataSkipping(form, skip, snapshot) {
     out._cbCampaigns[index] = ref;
     if (ref) out.set('camp_' + index + '_builder_id', ref.id);
   });
+  if (typeof cbAttachCards === 'function') cbAttachCards(out, form);
   if (!out.has('builder_buyer')) out.set('builder_buyer', (window.ACL_BUILDER_BUYER || {}).name || '');
   return { body: out, kept: kept };
 }
@@ -27118,6 +26968,12 @@ window.cbTrackingWarning = function(form) {
      аккаунте нет ни одного сайтового набора. */
   var dests = form.querySelectorAll('.cb-destination');
   if (dests.length && Array.prototype.every.call(dests, function (d) { return d.value === 'instant_form'; })) return null;
+  /* ACL-3535: a campaign with its own link does not use the account's one. */
+  var camps = window.cbCampLink ? Array.from(form.querySelectorAll('.cb-slot')) : [];
+  if (camps.length && camps.every(function (s) {
+    var d = Array.from(s.querySelectorAll('.cb-destination'));
+    return window.cbCampLink.own(s) || (d.length && d.every(function (x) { return x.value === 'instant_form'; }));
+  })) return null;
   var typed = (input.value || '').trim();
   var acc = ((form.querySelector('[name="account_label"]') || {}).value || '').trim();
   var pf = (typeof ACCOUNT_PREFLIGHT !== 'undefined' && ACCOUNT_PREFLIGHT[acc]) || {};
@@ -27535,7 +27391,7 @@ function _doCbPublish(form) {
     var out = [];
     var lines = [];
     try { lines = window.cbTree.auditLines(c.slot); } catch (err) { lines = []; }
-    var trackingText = perAccount.tracking;
+    var trackingText = window.cbCampLink && window.cbCampLink.own(c.slot) ? '' : perAccount.tracking;
     lines.forEach(function (x) {
       if (x.status !== 'warning') return;
       if (x.rule === 'link_tracking' && trackingText) return;            // W3c: только если W3b молчит
@@ -29902,7 +29758,7 @@ window.aclTeamLibrary = (function () {
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
       + ' Changes cannot be saved until it is back.', true];
-    return ['Team library' + (lib.synced_at ? ' · refreshed ' + lib.synced_at : ''), false];
+    return ['', false];
   }
   function who(by, at) { return esc(by || '—') + (at ? '<br><span style="color:var(--muted)">' + esc(at) + '</span>' : ''); }
   function render(data) {
@@ -29911,6 +29767,7 @@ window.aclTeamLibrary = (function () {
       window.cbSetTargets(profiles);
     var state = libraryState(data.library);
     el('tg-status').textContent = state[0];
+    el('tg-refresh-btn').title = (data.library || {}).synced_at ? 'Refreshed ' + data.library.synced_at : '';
     el('tg-status').style.color = state[1] ? 'var(--danger)' : 'var(--muted)';
     tlDecorate(el('tg-status'), data.library);
     var html = '';
@@ -29919,7 +29776,8 @@ window.aclTeamLibrary = (function () {
     (duplicates.sets || []).forEach(function (names) {
       html += '<p style="color:var(--danger)">Same set of interests: ' + esc(names.join(' = ')) + '</p>';
     });
-    html += '<p>Total: ' + profiles.length + '</p><div class="table-scroll"><table><thead><tr><th>Name</th><th>Interests</th><th>Narrowing</th><th>Added</th><th>Last change</th><th></th></tr></thead><tbody>';
+    el('tg-count').textContent = profiles.length + ' target' + (profiles.length === 1 ? '' : 's');
+    html += '<div class="table-scroll"><table><thead><tr><th>Name</th><th>Interests</th><th>Narrowing</th><th>Added</th><th>Last change</th><th></th></tr></thead><tbody>';
     profiles.forEach(function (p) {
       html += '<tr><td><b>' + esc(p.name) + '</b></td><td>' + esc(p.interests) + '</td><td>' + esc(p.narrow || '—') + '</td>'
         + '<td>' + who(p.added_by, p.added_at) + '</td><td>' + (p.updated_by ? who(p.updated_by, p.updated_at) : '—') + '</td><td>'
@@ -30094,7 +29952,7 @@ window.aclTeamLibrary = (function () {
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
       + ' Changes cannot be saved until it is back.', true];
-    return ['Team library' + (lib.synced_at ? ' · refreshed ' + lib.synced_at : ''), false];
+    return ['', false];
   }
 
   function renderDeleted(deleted) {
@@ -30131,6 +29989,7 @@ window.aclTeamLibrary = (function () {
       renderDeleted(d.deleted);
       var state = libraryState(d.library);
       el('at-status').textContent = state[0];
+      el('at-refresh-btn').title = (d.library || {}).synced_at ? 'Refreshed ' + d.library.synced_at : '';
       el('at-status').style.color = state[1] ? 'var(--danger)' : 'var(--muted)';
       tlDecorate(el('at-status'), d.library);
       var duplicates = d.duplicates || {};
@@ -30250,7 +30109,7 @@ window.aclTeamLibrary = (function () {
     if (!lib.ok) return ['The team library is unreachable: ' + (lib.error || 'unknown error')
       + (lib.synced_at ? ' Showing the copy from ' + lib.synced_at + '.' : '')
       + ' Changes cannot be saved until it is back.', true];
-    return ['Team library' + (lib.synced_at ? ' · refreshed ' + lib.synced_at : ''), false];
+    return ['', false];
   }
 
   function render() {
@@ -30328,6 +30187,7 @@ window.aclTeamLibrary = (function () {
       render(); renderDeleted(); renderMigration(d.migration);
       var state = libraryState(d.library);
       el('fm-status').textContent = state[0];
+      el('fm-refresh-btn').title = (d.library || {}).synced_at ? 'Refreshed ' + d.library.synced_at : '';
       el('fm-status').style.color = state[1] ? 'var(--danger)' : 'var(--muted)';
       if (!keepMessage) say('');
     } catch (e) { say(e.message || String(e), true); el('fm-list').textContent = ''; }
@@ -30753,8 +30613,15 @@ window.cwWorkbench = (function () {
     { id: 'landings', label: 'Landings' },
     { id: 'targets', label: 'Targets' },
     { id: 'creatives', label: 'Creatives' },
-    { id: 'buyers', label: 'Buyers' }
+    { id: 'buyers', label: 'Buyers' },
+    { id: 'assets', label: 'Assets' },
+    { id: 'trend', label: 'Trend' },
+    { id: 'optimization', label: 'Optimization' }
   ];
+  /* Прежний адрес раздела -> вкладка. */
+  var OLD_VIEWS = { assets: 'assets', landings: 'landings', trend: 'trend', combos: 'setups', targeting: 'targets',
+    creatives: 'creatives', optimization: 'optimization' };
+  var WHOLE_TABS = ['assets', 'trend', 'optimization'];     // готовая разметка страны, а не срез из JSON
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -30763,6 +30630,7 @@ window.cwWorkbench = (function () {
   }
   function money(v) { return typeof aclSourceMoney === 'function' ? aclSourceMoney(v) : (v == null ? '—' : '$' + (Math.ceil(v) || 0).toLocaleString('en-US')); }
   function pct(v) { return v == null ? '—' : v.toFixed(1) + '%'; }
+  function count(v) { return Number(v || 0).toLocaleString('en-US'); }
   function fmt(name, v) { return name === 'cr' ? pct(v) : money(v); }
 
   /* Одна ячейка значения когорты: число, либо честное «почему нет». */
@@ -30781,10 +30649,18 @@ window.cwWorkbench = (function () {
     return '';
   }
 
+  /* Сравнение периодов в плитке — в ту же строку: «36 · was 25 · +44%». */
+  function wasText(c) {
+    if (typeof aclSourceComparisonCell === 'function') c = aclSourceComparisonCell(c);
+    if (!c) return '';
+    return ' <span class="cw-was">· was <span class="cmp-prev">' + esc(c.prev) + '</span>' + (c.delta && c.delta !== '—'
+      ? ' · <span class="cmp-delta ' + esc(c.dir || '') + ' ' + esc(c.tone || '') + '">' + esc(c.delta) + '</span>' : '') + '</span>';
+  }
+
   /* Плитка KPI: «Вы», «Другие», разница. Разница есть только при достаточных
      когортах с обеих сторон; иначе строка объясняет, чего не хватает. */
   function kpiTile(name, cmp, period) {
-    var m = cmp.metrics[name], th = cmp.thresholds;
+    var m = cmp.metrics[name], th = cmp.thresholds, ix = { cpl: 3, cpa: 4, cr: 5 }[name];
     var you = valueText(name, m.you, m.you_state, cmp.you);
     var oth = valueText(name, m.others, m.others_state, cmp.others);
     var yn = stateNote(name, m.you_state, th), on = stateNote(name, m.others_state, th);
@@ -30801,52 +30677,54 @@ window.cwWorkbench = (function () {
       delta = 'Not compared: ' + (yn || on || 'no value on one side');
     }
     return '<div class="cw-kpi" data-kpi="' + name + '">'
-      + '<div class="cw-kpi-label"><span>' + LABEL[name] + '</span><span>You vs Others</span></div>'
-      + '<div class="cw-kpi-you">' + esc(you) + periodCell(period && period.you[{cpl: 3, cpa: 4, cr: 5}[name]]) + (yn ? '<small>' + esc(yn) + '</small>' : '') + '</div>'
-      + '<div class="cw-kpi-peer"><span>Others <b>' + esc(oth) + periodCell(period && period.others[{cpl: 3, cpa: 4, cr: 5}[name]]) + '</b>' + (on ? ' <small>' + esc(on) + '</small>' : '')
-      + '</span><span>' + cmp.others.buyers + ' buyer' + (cmp.others.buyers === 1 ? '' : 's') + '</span></div>'
+      + '<div class="cw-kpi-label"><span>' + LABEL[name] + '</span></div>'
+      + '<div class="cw-kpi-you">' + esc(you) + wasText(period && period.you[ix]) + (yn ? '<small>' + esc(yn) + '</small>' : '') + '</div>'
+      + '<div class="cw-kpi-peer"><span>Others <b>' + esc(oth) + '</b>' + wasText(period && period.others[ix]) + (on ? ' <small>' + esc(on) + '</small>' : '')
+      + '</span></div>'
       + '<div class="cw-kpi-delta' + cls + '">' + esc(delta) + '</div></div>';
   }
 
   function volumeTile(cmp, period) {
-    var y = cmp.you.ftds, o = cmp.others.ftds, tot = y + o;
-    var un = period && period.unattributed && period.unattributed[0];
-    return '<div class="cw-kpi" data-kpi="ftds">'
-      + '<div class="cw-kpi-label"><span>FTDs</span><span>Volume</span></div>'
-      + '<div class="cw-kpi-you">' + y + periodCell(period && period.you[2]) + '<small>of ' + tot + ' attributed</small>' + periodCell(period && period.attributed) + '</div>'
-      + '<div class="cw-kpi-peer"><span>Others <b>' + o + periodCell(period && period.others[2]) + '</b></span><span>' + money(cmp.you.spend) + ' you'
-      + (period ? periodCell(period.you[0]) : ' · ') + money(cmp.others.spend) + ' others'
-      + periodCell(period && period.others[0]) + '</span></div>'
-      + '<div class="cw-kpi-delta">'
-      + (cmp.unattributed.spend > 0 || (un && un.prev !== '—')
-        ? money(cmp.unattributed.spend) + ' spend has no CM and is in neither group' + periodCell(un)
-        : 'Peers exclude the selected buyer')
-      + '</div></div>';
+    var y = cmp.you.ftds, o = cmp.others.ftds, n = cmp.others.buyers;
+    var attributed = 'of ' + count(y + o) + ' attributed', line = function (html) { return '<div class="cw-kpi-peer"><span>' + html + '</span></div>'; };
+    var h = '<div class="cw-kpi" data-kpi="ftds"><div class="cw-kpi-label"><span>FTDs</span></div>';
+    if (period) {
+      h += '<div class="cw-kpi-you">' + count(y) + wasText(period.you[2]) + '</div>'
+        + line(attributed + wasText(period.attributed))
+        + line('Others <b>' + count(o) + '</b>' + wasText(period.others[2]))
+        + line('Your spend <b>' + money(cmp.you.spend) + '</b>' + wasText(period.you[0]))
+        + line('Others’ spend <b>' + money(cmp.others.spend) + '</b>' + wasText(period.others[0]));
+    } else {
+      h += '<div class="cw-kpi-you">' + count(y) + '<small>' + attributed + '</small></div>'
+        + '<div class="cw-kpi-peer"><span>Others <b>' + count(o) + '</b></span><span>' + money(cmp.you.spend) + ' you · ' + money(cmp.others.spend) + ' others</span></div>';
+    }
+    /* Кто такие «Others», сказано один раз — здесь. */
+    if (cmp.status !== 'no_buyer' && n) h += '<div class="cw-kpi-delta">Others: ' + n + ' other buyer' + (n === 1 ? '' : 's') + '</div>';
+    if (cmp.unattributed.spend > 0) {
+      h += '<div class="cw-kpi-delta">' + money(cmp.unattributed.spend) + ' spend has no CM and is in neither group'
+        + wasText(period && period.unattributed && period.unattributed[0]) + '</div>';
+    }
+    return h + '</div>';
   }
 
-  /* Цель, порог и результат пиров — три разных числа, три колонки. */
-  function refsHtml(goal, ref) {
-    var g;
-    if (goal && (goal.cpa != null || goal.cr != null || goal.ftd)) {
-      var bits = [];
-      if (goal.ftd) bits.push(goal.ftd + ' FTDs');
-      if (goal.cpa != null) bits.push('CPA ≤ ' + money(goal.cpa));
-      if (goal.cr != null) bits.push('CR ≥ ' + pct(goal.cr));
-      g = bits.join(' · ');
-    } else g = 'Target not configured';
+  /* Цель человека и порог из настроек — разные числа, две колонки. */
+  function goalText(goal, none) {
+    var bits = [];
+    if (goal && goal.ftd) bits.push(count(goal.ftd) + ' FTDs');
+    if (goal && goal.cpa != null) bits.push('CPA ≤ ' + money(goal.cpa));
+    if (goal && goal.cr != null) bits.push('CR ≥ ' + pct(goal.cr));
+    if (goal && goal.leads_per_day) bits.push(count(goal.leads_per_day) + ' leads / day');
+    return bits.join(' · ') || none || '';
+  }
+  function refsHtml(goal, ref, none) {
     var b = ref.benchmark, bb = [];
     if (b.max_cpl != null) bb.push('CPL ≤ ' + money(b.max_cpl));
     if (b.max_cpa != null) bb.push('CPA ≤ ' + money(b.max_cpa));
     if (b.min_cr != null) bb.push('CR ≥ ' + pct(b.min_cr));
     var bench = bb.length ? bb.join(' · ') + ' (' + b.source + ')' : 'Target not configured';
-    var p = ref.peer;
-    var peer = p.buyers
-      ? 'CPL ' + money(p.cpl) + ' · CPA ' + money(p.cpa) + ' · CR ' + pct(p.cr) + ' (' + p.buyers + ' buyer' + (p.buyers === 1 ? '' : 's') + ', weighted)'
-      : 'No comparable peer data';
     return '<div class="cw-refs">'
-      + '<div class="cw-ref" data-ref="goal"><b>Your goal (country)</b>' + esc(g) + '</div>'
-      + '<div class="cw-ref" data-ref="benchmark"><b>Configured benchmark</b>' + esc(bench) + '</div>'
-      + '<div class="cw-ref" data-ref="peer"><b>Observed peers</b>' + esc(peer) + '</div></div>';
+      + '<div class="cw-ref" data-ref="goal"><b>Your goal (country)</b><span>' + esc(goalText(goal, none)) + '</span></div>'
+      + '<div class="cw-ref" data-ref="benchmark"><b>Configured benchmark</b>' + esc(bench) + '</div></div>';
   }
 
   var FIELD_LABEL = { file: 'File', vertical: 'Stories / Reels file', text1: 'Primary text 1', text2: 'Primary text 2',
@@ -30867,7 +30745,7 @@ window.cwWorkbench = (function () {
   }
 
   /* Куда уйдёт улика: Country / Account / Campaign / Ad set N (/ Ad M (/ поле)).
-     kind 'builder' — строка «Builder destination»: объявление и отмеченное поле, если оно есть. */
+     Поле — только у креатива: его отмечают в билдере. */
   function destinationPath(active, kind) {
     if (!active) return '';
     var parts = [active.countryName || active.country || '', active.account || '',
@@ -30876,19 +30754,15 @@ window.cwWorkbench = (function () {
     if (kind === 'creative') {
       parts.push('Ad ' + ((active.adIndex || 0) + 1));
       if (f && f !== 'targeting') parts.push(FIELD_LABEL[f]);
-    } else if (kind === 'builder') {
-      if (f && f !== 'targeting') parts.push('Ad ' + ((active.adIndex || 0) + 1), FIELD_LABEL[f]);
-      else if (f === 'targeting') parts.push(FIELD_LABEL[f]);
-      else parts.push('Ad ' + ((active.adIndex || 0) + 1));
     }
     return parts.filter(Boolean).join(' / ');
   }
 
   /* Подсказка кнопки Use: что и куда она положит (или почему не может). */
   function useTitle(kind, ev, active) {
-    if (!active) return 'No draft is selected in the builder';
+    if (!active) return 'Open a campaign in the Builder first';
     var set = 'Ad set ' + ((active.setIndex || 0) + 1), ad = 'Ad ' + ((active.adIndex || 0) + 1);
-    if (kind === 'landing') return 'Noted on the draft — the builder has no landing field';
+    if (kind === 'landing') return 'Searches for this landing in the open campaign';
     if (kind === 'target') return 'Puts the target into: ' + set + ' · Targeting';
     var u = useField(kind, ev, active);
     if (!u.ok) return u.reason;
@@ -30904,7 +30778,7 @@ window.cwWorkbench = (function () {
     }
     if (!active) {
       return { ok: false, reason: 'no_target',
-        message: 'No draft is selected in the builder. Open a campaign there (or add one), then press Use again. Evidence is never added to the last campaign automatically.' };
+        message: 'No campaign is open in the Builder. Open one or add a new one, then press Use again.' };
     }
     var fld = useField(kind, ctx.ev, active);
     if (!fld.ok) return { ok: false, reason: 'field', message: fld.reason + '.' };
@@ -30992,6 +30866,9 @@ window.cwWorkbench = (function () {
     return out;
   }
 
+  /* В Web цели приходят отдельно от отчёта (aclCountryGoals), на Desktop — вместе с ним. */
+  function goalOf(d, country) { return window.ACL_WEB ? window.aclCountryGoals.forCountry(country) : d.goal; }
+
   function q(panel, name) { return panel.querySelector('[data-cw="' + name + '"]'); }
 
   function head(cols) {
@@ -31027,7 +30904,7 @@ window.cwWorkbench = (function () {
     } else if (tab === 'landings') {
       h += head([{ t: 'Landing' }].concat(METRIC_COLS).concat([{ t: 'Reuse' }]));
       rows.forEach(function (r, ix) {
-        h += '<tr' + (r.you && r.you.spend > 0 ? ' class="cw-mine"' : '') + '><td><span class="cw-name">' + (r.landing ? esc(r.landing) : '<em>— (no landing)</em>') + '</span>' + youTag(r) + '</td>'
+        h += '<tr' + (r.you && r.you.spend > 0 ? ' class="cw-mine"' : '') + (r.landing ? '' : ' title="Landings are recorded since 30 July. Earlier results are in this row."') + '><td><span class="cw-name">' + (r.landing ? esc(r.landing) : '<em>— (no landing)</em>') + '</span>' + youTag(r) + '</td>'
           + metricCells(r, fmt6) + '<td>' + (r.landing ? useBtn('landing', 'Use landing', ix) : '') + '</td></tr>';
       });
     } else if (tab === 'targets') {
@@ -31069,62 +30946,82 @@ window.cwWorkbench = (function () {
     return h + '</table></div>';
   }
 
-  var TAB_NOTE = {
-    campaigns: 'The statistics have ad-set names only — no campaign or ad-set IDs. These are observed setups: figures are attributable totals, and there are no controls here.',
-    setups: 'Only combinations with FTDs. An observed setup becomes an incomplete draft when reused; the figures do not predict a changed combination.',
-    landings: 'Landing is the Variant column. Tagging started on 30.07, so older rows fall into “no landing”.',
-    targets: 'Targets come from parsed ad-set names. Use looks for a saved target with exactly this code or name; nothing is guessed.',
-    creatives: 'Pack and exact version are kept apart (1121 1 and 1121 - 2 are two versions of pack 1121). Version rows add up to the pack row.',
-    buyers: 'Every buyer in this slice. Rows without a CM are not assigned to anyone.'
-  };
+  function stateOf(cid) { return states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} }); }
+  function part(panel, tab) { return panel.querySelector('[data-cw-part="' + tab + '"]'); }
+  function paintTabs(panel, st) {
+    var shown = TABS.filter(function (t) { return WHOLE_TABS.indexOf(t.id) === -1 || part(panel, t.id); });
+    if (!shown.some(function (t) { return t.id === st.tab; })) st.tab = 'campaigns';
+    q(panel, 'tabs').innerHTML = shown.map(function (t) {
+      return '<button type="button" role="tab" class="cw-tab" data-cw-tab="' + t.id + '" aria-selected="' + (t.id === st.tab) + '">' + t.label + '</button>';
+    }).join('');
+  }
+  /* Готовые таблицы страны: видна часть своей вкладки. Trend и Assets знают ассет строки и показывают выбранный. */
+  function paintParts(panel, st) {
+    panel.querySelectorAll('[data-cw-part]').forEach(function (el) { el.hidden = el.dataset.cwPart !== st.tab; });
+    var el = part(panel, st.tab);
+    if (!el || (st.tab !== 'assets' && st.tab !== 'trend')) return;
+    var left = 0;
+    el.querySelectorAll('.asset-variant-detail').forEach(function (d) { d.previousElementSibling.classList.remove('asset-open'); d.remove(); });
+    el.querySelectorAll('tr[data-offer]').forEach(function (tr) {
+      tr.hidden = !!st.asset && tr.dataset.offer !== st.asset;
+      if (!tr.hidden) left += 1;
+    });
+    el.querySelectorAll('[data-cw-group]').forEach(function (g) {
+      var n = g.querySelectorAll('tr[data-offer]:not([hidden])').length;
+      g.hidden = !n;
+      g.querySelector('[data-cw-count]').textContent = n;
+    });
+    var none = el.querySelector('[data-cw-none]');
+    if (none) none.hidden = left > 0;
+  }
 
   function render(panel) {
     var cid = panel.dataset.country;
     var d = dataOf(panel);
+    var st = stateOf(cid);
     if (!d.data || !d.data.slices) {
-      q(panel, 'view').innerHTML = '<div class="cw-empty">No workbench data for this country.</div>';
+      paintTabs(panel, st);
+      q(panel, 'view').innerHTML = WHOLE_TABS.indexOf(st.tab) !== -1 ? '' : '<div class="cw-empty">No workbench data for this country.</div>';
+      paintParts(panel, st);
       return;
     }
-    var st = states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} });
     if (!d.data.slices[st.asset]) st.asset = '';
     var sl = d.data.slices[st.asset];
     var country = panel.dataset.cwCountry;
     var assetLabel = st.asset || 'All assets';
 
-    q(panel, 'crumb').textContent = country + ' › ' + assetLabel;
     q(panel, 'title').textContent = assetLabel === 'All assets' ? country : country + ' · ' + assetLabel;
 
     q(panel, 'chips').innerHTML = d.data.assets.map(function (a) {
       return '<button type="button" class="cw-chip" data-cw-asset="' + esc(a.name) + '" aria-pressed="' + (a.name === st.asset) + '">'
         + esc(a.label) + (a._period_ftds && a._period_ftds.state === 'new' ? '<span class="cmp-flag new">new</span>' : '')
-        + '<small>' + a.you_ftds + ' / ' + a.ftds + ' FTDs</small>' + periodCounts(a._period_ftds) + '</button>';
+        + '<small>' + count(a.you_ftds) + ' / ' + count(a.ftds) + ' FTDs</small>' + periodCounts(a._period_ftds) + '</button>';
     }).join('') + (d.data._period_assets_gone || []).map(function(a) {
       return '<span class="cw-sub cmp-readonly">' + esc(a.label) + ' · ' + esc(a.you_ftds) + ' / ' + esc(a.ftds) + ' earlier FTDs <span class="cmp-flag gone">gone</span></span>';
     }).join('') + (d.data.assets_total > d.data.assets.length - 1
       ? '<span class="cw-sub" style="align-self:center">Top ' + (d.data.assets.length - 1) + ' of ' + d.data.assets_total + ' assets by FTDs</span>' : '');
 
     var cmp = sl.compare;
+    q(panel, 'kpis').classList.toggle('cw-compare', !!sl._period_compare);
     q(panel, 'kpis').innerHTML = volumeTile(cmp, sl._period_compare) + kpiTile('cpl', cmp, sl._period_compare) + kpiTile('cpa', cmp, sl._period_compare) + kpiTile('cr', cmp, sl._period_compare)
-      + refsHtml(d.goal, sl.reference)
+      + refsHtml(goalOf(d, country), sl.reference, window.aclCountryGoals.note())
       + (cmp.status === 'ok' ? '' : '<div class="cw-notice">' + esc(cmp.status === 'no_buyer'
         ? 'No buyer is selected, so there is no “You” side.'
         : cmp.status === 'no_peers' ? 'No comparable peer data: nobody else has results in this slice.'
           : 'You have no results in this slice.') + '</div>');
 
-    q(panel, 'tabs').innerHTML = TABS.map(function (t) {
-      return '<button type="button" role="tab" class="cw-tab" data-cw-tab="' + t.id + '" aria-selected="' + (t.id === st.tab) + '">' + t.label + '</button>';
-    }).join('');
-
-    var tabLabel = TABS.filter(function (t) { return t.id === st.tab; })[0].label;
-    q(panel, 'view').innerHTML = '<div class="cw-ctx"><h3>' + esc(tabLabel) + '</h3><p>' + esc(country + ' › ' + assetLabel) + ' · '
-      + 'top ' + (sl[st.tab] || []).length + ' by FTDs</p></div>'
-      + tabHtml(sl, st.tab, st) + periodGoneTable(sl._period_gone && sl._period_gone[st.tab], tabLabel)
-      + Object.keys(d.data._period_earlier_slices || {}).map(function(asset) {
-          return periodGoneTable(d.data._period_earlier_slices[asset][st.tab], asset + ' · ' + tabLabel);
-        }).join('') + '<div class="cw-foot">' + esc(TAB_NOTE[st.tab]) + '</div>';
-    refreshDest(panel);
-    /* ACL-1827: боковая колонка подсвечивает выбранный ассет. */
-    document.dispatchEvent(new CustomEvent('acl:cwasset', { detail: { country: cid, asset: st.asset } }));
+    paintTabs(panel, st);
+    if (WHOLE_TABS.indexOf(st.tab) !== -1) q(panel, 'view').innerHTML = '';
+    else {
+      var tabLabel = TABS.filter(function (t) { return t.id === st.tab; })[0].label;
+      q(panel, 'view').innerHTML = '<div class="cw-ctx"><h3>' + esc(tabLabel) + '</h3><p>Top ' + (sl[st.tab] || []).length + ' by FTDs</p></div>'
+        + tabHtml(sl, st.tab, st) + periodGoneTable(sl._period_gone && sl._period_gone[st.tab], tabLabel)
+        + Object.keys(d.data._period_earlier_slices || {}).map(function(asset) {
+            return periodGoneTable(d.data._period_earlier_slices[asset][st.tab], asset + ' · ' + tabLabel);
+          }).join('');
+    }
+    paintParts(panel, st);
+    refreshUse(panel);
   }
 
   /* Выбор ассета снаружи (строки ассетов в боковой колонке). Неизвестное имя —
@@ -31132,7 +31029,7 @@ window.cwWorkbench = (function () {
   function selectAsset(cid, asset) {
     var panel = document.querySelector('.cw-panel[data-country="' + cid + '"]');
     if (!panel) return false;
-    var st = states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} });
+    var st = stateOf(cid);
     st.asset = asset || '';
     st.open = {};
     render(panel);
@@ -31149,27 +31046,9 @@ window.cwWorkbench = (function () {
     return t;
   }
 
-  var statusText = {};
-  function refreshDest(panel) {
-    var box = q(panel, 'dest');
-    if (!box) return;
-    var a = activeTarget();
-    var cid = panel.dataset.country;
-    var path = a ? destinationPath(a, 'builder') : '';
-    var cls = 'cw-dest' + (a ? '' : ' cw-dest-empty');
-    var html = '<span class="cw-dest-label">Builder destination</span>'
-      + '<span class="cw-dest-path">' + (a ? esc(path) : 'No draft selected — evidence is not added anywhere until you pick one') + '</span>'
-      + '<button type="button" class="cw-link" data-cw-open-builder>' + (a ? 'Change in builder' : 'Open builder') + '</button>'
-      + (a && a.ticked > 1 ? '<span class="cw-dest-status">Only the open campaign gets it; ticked campaigns are not changed.</span>' : '')
-      + (statusText[cid] ? '<span class="cw-dest-status' + (statusText[cid].warn ? ' cw-warn' : '') + '">' + esc(statusText[cid].text) + '</span>' : '');
-    /* Только при изменении: строка обновляется по событию и раз в секунду, без лишних перерисовок. */
-    if (box.className !== cls) box.className = cls;
-    if (box._cwHtml !== html) { box._cwHtml = html; box.innerHTML = html; }
-    refreshUseButtons(panel, a);
-  }
-
   /* Подсказка и доступность каждой кнопки Use — по отмеченному полю. */
-  function refreshUseButtons(panel, a) {
+  function refreshUse(panel) {
+    var a = activeTarget();
     var cid = panel.dataset.country, st = states[cid];
     var d = dataOf(panel);
     if (!st || !d.data || !d.data.slices) return;
@@ -31184,9 +31063,30 @@ window.cwWorkbench = (function () {
     });
   }
 
-  function say(panel, text, warn) {
-    statusText[panel.dataset.country] = { text: text, warn: !!warn };
-    refreshDest(panel);
+  /* Итог «Use» — обычным сообщением страницы, со ссылкой на черновик в билдере. */
+  var toast = null, toastTimer = 0;
+  function say(text, o) {
+    o = o || {};
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.className = 'amap-note-toast cbm-toast cw-toast';
+      toast.setAttribute('role', 'status');
+      document.body.appendChild(toast);
+    }
+    toast.hidden = false;
+    toast.textContent = text;
+    toast.classList.toggle('cbm-warn', !!o.warn);
+    if (o.link) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'cw-link'; b.textContent = o.link;
+      b.addEventListener('click', function () {
+        toast.hidden = true;
+        if (window.cbDrawer && window.cbDrawer.open) window.cbDrawer.open();
+      });
+      toast.appendChild(b);
+    }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.hidden = true; }, 12000);
   }
 
   function stamp(slot, kind, field, value, ctx, panel) {
@@ -31307,11 +31207,15 @@ window.cwWorkbench = (function () {
     return { done: done, text: (done ? 'Creative set on Ad ' : 'Creative started on Ad ') + no + ': ' + msgs.join('; ') + '.' };
   }
 
-  function applyLanding(a, ev) {
-    /* В билдере поля лендинга нет: он задаётся ссылкой аккаунта. Не выдумываем
-       поле — записываем улику на черновике, чтобы она не потерялась. */
-    return { done: false, noted: true,
-      text: 'Landing “' + ev.landing + '” is noted on this draft. The builder has no landing field — the account’s tracking link decides it.' };
+  /* «Use landing» — то же действие, что в таблице Landings: Variant уходит в поиск JCloud открытой кампании.
+     Чего не хватает (другая страна, нет поиска у аккаунта), говорит оно само. */
+  function useLanding(cid, ev) {
+    if (typeof window.cbUseLandingFromStats !== 'function') {
+      say('The landing search did not load. Reload the page and try again.', { warn: true });
+      return { ok: false, reason: 'no_picker' };
+    }
+    if (toast) toast.hidden = true;
+    return { ok: window.cbUseLandingFromStats(cid, ev.landing) };
   }
 
   async function useEvidence(panel, kind, ev) {
@@ -31319,16 +31223,17 @@ window.cwWorkbench = (function () {
     var ctx = { country: cid, countryName: panel.dataset.cwCountry, asset: (states[cid] || {}).asset || '' };
     var active = activeTarget();
     var plan = planUse(kind, Object.assign({ ev: ev }, ctx), active);
-    if (!plan.ok) { say(panel, plan.message, true); return plan; }
+    if (!plan.ok) { say(plan.message, { warn: true, link: 'Open Builder' }); return plan; }
+    if (kind === 'landing') return useLanding(cid, ev);
     if (plan.mismatch && !await aclConfirm(plan.mismatch.replace(/\s*Use it anyway\?$/, ''),
         { title: 'Use it anyway?', okLabel: 'Use it' })) {
-      say(panel, 'Cancelled — nothing was added.', false);
+      say('Cancelled. Nothing was added.');
       return { ok: false, reason: 'declined' };
     }
-    var res = kind === 'target' ? applyTarget(active, ev) : (kind === 'creative' ? applyCreative(active, ev, plan.field) : applyLanding(active, ev));
-    stamp(active.slot, kind, plan.field, kind === 'target' ? ev.target : (kind === 'landing' ? ev.landing : (ev.pack + (ev.version ? ' v' + ev.version : ''))), ctx, panel);
+    var res = kind === 'target' ? applyTarget(active, ev) : applyCreative(active, ev, plan.field);
+    stamp(active.slot, kind, plan.field, kind === 'target' ? ev.target : ev.pack + (ev.version ? ' v' + ev.version : ''), ctx, panel);
     if (window.cbTree && typeof window.cbTree.refreshEditor === 'function') window.cbTree.refreshEditor();
-    say(panel, plan.destination + ' — ' + res.text + ' New combination: the source CPA does not predict it.', !res.done && !res.noted);
+    say(res.text, { warn: !res.done, link: 'Open “' + ((activeTarget() || active).name || 'Untitled campaign') + '” in the Builder' });
     return { ok: true, applied: !!res.done, destination: plan.destination, text: res.text };
   }
 
@@ -31349,17 +31254,18 @@ window.cwWorkbench = (function () {
   function onClick(e) {
     var panel = e.target.closest('.cw-panel');
     if (!panel) return;
-    var cid = panel.dataset.country, st = states[cid] || (states[cid] = { asset: '', tab: 'campaigns', open: {} });
+    var cid = panel.dataset.country, st = stateOf(cid);
     var el;
     if ((el = e.target.closest('[data-cw-asset]'))) { st.asset = el.dataset.cwAsset; st.open = {}; render(panel); return; }
-    if ((el = e.target.closest('[data-cw-tab]'))) { st.tab = el.dataset.cwTab; render(panel); return; }
-    if ((el = e.target.closest('[data-cw-toggle]'))) { st.open[el.dataset.cwToggle] = !st.open[el.dataset.cwToggle]; render(panel); return; }
-    if ((el = e.target.closest('[data-cw-open-builder]'))) { if (window.cbDrawer && window.cbDrawer.open) window.cbDrawer.open(); return; }
-    if ((el = e.target.closest('[data-cw-go]'))) {
-      var link = document.querySelector('.sidebar-link[data-view="' + el.dataset.cwGo + '"]');
-      if (link) link.click();
+    if ((el = e.target.closest('[data-cw-tab]'))) {
+      st.tab = el.dataset.cwTab;
+      render(panel);
+      panel.querySelector('[data-cw-tab="' + st.tab + '"]').focus();
+      /* Assets, Trend и Optimization были отдельными экранами: их адрес, как и раньше, переживает перезагрузку. */
+      history.replaceState(null, '', '#country-' + cid + '-' + (WHOLE_TABS.indexOf(st.tab) !== -1 ? st.tab : 'workbench'));
       return;
     }
+    if ((el = e.target.closest('[data-cw-toggle]'))) { st.open[el.dataset.cwToggle] = !st.open[el.dataset.cwToggle]; render(panel); return; }
     if ((el = e.target.closest('[data-cw-use]'))) {
       var d = dataOf(panel), sl = d.data.slices[st.asset] || d.data.slices[''];
       var ev = evidenceFor(st.tab, sl, el);
@@ -31367,39 +31273,43 @@ window.cwWorkbench = (function () {
     }
   }
 
-  function initPanel(panel) {
-    /* Ссылки на прежние разделы — только на те, что есть на странице. */
-    var cid = panel.dataset.country;
-    var names = [['manage', 'Manage'], ['assets', 'Assets'], ['landings', 'Landings'], ['trend', 'Trend'], ['combos', 'Combos'],
-      ['targeting', 'Targeting'], ['creatives', 'Creatives'], ['optimization', 'Optimization']];
-    var box = q(panel, 'links');
-    if (box) {
-      box.innerHTML = '<span>Full tables:</span>' + names.filter(function (n) {
-        return document.getElementById('view-country-' + cid + '-' + n[0]);
-      }).map(function (n) {
-        return '<button type="button" class="cw-link" data-cw-go="country-' + cid + '-' + n[0] + '">' + n[1] + '</button>';
-      }).join('');
-    }
+  /* Адрес прежнего раздела: вкладка, а у четырёх - ещё и раскрытая полная таблица. */
+  function openOldView(view) {
+    var m = /^country-(.+)-([a-z]+)$/.exec(view || ''), tab = m && OLD_VIEWS[m[2]];
+    var panel = tab && document.getElementById('view-country-' + m[1] + '-workbench');
+    if (!panel) return;
+    stateOf(m[1]).tab = tab;
+    var el = part(panel, tab);
+    if (el && el.tagName === 'DETAILS') el.open = true;
     render(panel);
   }
 
   function init() {
     document.addEventListener('click', onClick);
-    document.querySelectorAll('.cw-panel').forEach(initPanel);
-    /* Выбор в билдере меняется без нашего участия — строка назначения
-       обновляется, пока Workbench открыт (раз в секунду, не чаще). */
+    document.querySelectorAll('.cw-panel').forEach(render);
+    openOldView(location.hash.slice(1));
+    document.addEventListener('acl:viewchange', function (e) { openOldView(e.detail && e.detail.asked); });
+    /* Выбор в билдере меняется без нашего участия — подсказки кнопок Use
+       обновляются, пока Workbench открыт (раз в секунду, не чаще). */
     setInterval(function () {
       var p = document.querySelector('.cw-panel.active');
-      if (p && !document.hidden) refreshDest(p);
+      if (p && !document.hidden) refreshUse(p);
     }, 1000);
     /* Билдер сообщает о смене кампании, уровня, набора, объявления и поля-цели. */
     document.addEventListener('acl:cbtarget', function () {
       var p = document.querySelector('.cw-panel.active');
-      if (p) refreshDest(p);
+      if (p) refreshUse(p);
     });
     document.addEventListener('acl:viewchange', function () {
       var p = document.querySelector('.cw-panel.active');
-      if (p) refreshDest(p);
+      if (p) refreshUse(p);
+    });
+    /* Цели пришли или сменились — меняется только их ячейка. */
+    document.addEventListener('acl:countrygoals', function () {
+      document.querySelectorAll('.cw-panel').forEach(function (panel) {
+        var cell = panel.querySelector('[data-ref="goal"] > span');
+        if (cell) cell.textContent = goalText(goalOf(dataOf(panel), panel.dataset.cwCountry), window.aclCountryGoals.note());
+      });
     });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
@@ -31409,7 +31319,7 @@ window.cwWorkbench = (function () {
 })();
 </script>
 <script id="shell-1827-script">
-/* ACL-1827: поиск страны и строки ассетов в боковой колонке, панель Robot health.
+/* ACL-1827: поиск страны в боковой колонке, панель Robot health.
    Прежние обработчики колонки не трогаются: здесь только добавки. */
 (function () {
   'use strict';
@@ -31433,45 +31343,6 @@ window.cwWorkbench = (function () {
       if (e.key === 'Escape' && find.value) { find.value = ''; applyFind(); }
     });
   }
-
-  /* ── Строки ассетов под выбранной страной ───────────────────────── */
-  function markAssets(country, asset) {
-    document.querySelectorAll('.sb-asset').forEach(function (b) {
-      var on = b.dataset.country === country && b.dataset.asset === asset;
-      b.classList.toggle('active', on);
-      if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
-    });
-  }
-  function currentWorkbench() {
-    var p = document.querySelector('.view-panel.active.cw-panel');
-    return p ? p.dataset.country : '';
-  }
-  document.addEventListener('click', function (e) {
-    var b = e.target.closest ? e.target.closest('.sb-asset') : null;
-    if (!b) return;
-    var cid = b.dataset.country, asset = b.dataset.asset;
-    var link = document.querySelector('.sidebar-link[data-view="country-' + cid + '-workbench"]');
-    if (link) link.click();
-    if (window.cwWorkbench && window.cwWorkbench.select) window.cwWorkbench.select(cid, asset);
-    markAssets(cid, asset);
-  });
-  document.addEventListener('acl:cwasset', function (e) {
-    if (currentWorkbench() === e.detail.country) markAssets(e.detail.country, e.detail.asset);
-  });
-  /* Выбор подсвечивается, только пока открыт Workbench этой страны; вид из
-     «More country views» раскрывает свой список, чтобы активный пункт был виден. */
-  document.addEventListener('acl:viewchange', function (e) {
-    var d = e.detail || {};
-    if (/-workbench$/.test(d.view || '')) {
-      var asset = window.cwWorkbench && window.cwWorkbench.selected ? window.cwWorkbench.selected(d.country) : '';
-      markAssets(d.country, asset || '');
-    } else {
-      markAssets('', '\u0000');
-      var active = document.querySelector('.sidebar-sections .sidebar-link.active');
-      var det = active && active.closest('details');
-      if (det) det.open = true;
-    }
-  });
 
   /* ── Robot health: панель ───────────────────────────────────────── */
   var link = document.getElementById('robot-health-link');
@@ -31579,6 +31450,7 @@ window.cwWorkbench = (function () {
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>
 {% include '_builder_editors.html' %}
+<script src="/static/best_builds.js"></script>
 {% include '_dashboard_performance.html' %}
 </body>
 </html>
