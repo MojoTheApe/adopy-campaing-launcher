@@ -55,4 +55,4 @@ def test_account_cell_keeps_a_fixed_name_column_and_the_x_has_its_own_column():
     assert ".aov-table td.acc .aov-acc { display: flex; flex-direction: column; flex: 0 0 11rem" in REPORT
     assert ".aov-acts{display:flex;flex-direction:column;align-items:flex-start" in WARM_JS
     assert "danger aov-takeout aov-x" in HOME
-    assert "[22, 10.5, 7, 5.5, 5.5, 6.5, 11.5, 8.5, 13, 10]" in HOME and '<tr class="aov-foldrow"><td colspan="10">' in HOME
+    assert "[22, 10.5, 7, 5.5, 5.5, 6.5, 12.5, 9.5, 11, 10]" in HOME and '<tr class="aov-foldrow"><td colspan="10">' in HOME

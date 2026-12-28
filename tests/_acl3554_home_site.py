@@ -40,6 +40,9 @@ MY_ACCOUNTS = [("Demo_AM01", "Peru", ""), ("Demo_AM02", "Colombia", ""), ("Demo_
                ("Demo_AM04", "Saudi Arabia", ""), ("Demo_AM05", "Peru", ""), ("Demo_AM06", "Mexico", "blocked")]
 
 
+NO_PROFILE = "Demo_AM05"
+
+
 def adset(country: str, number: int) -> str:
     return f"{CODES[country]}_Demo_Offer_{number}"
 
@@ -72,6 +75,9 @@ def amap(monkeypatch, tmp_path, accounts=MY_ACCOUNTS) -> dict:
     monkeypatch.setattr(links, "get_local_config_dir", lambda: str(tmp_path))
     monkeypatch.setattr(links, "get_ad_account_map_path", lambda: str(tmp_path / "synthetic.csv"))
     monkeypatch.setattr(web, "get_ad_account_map_path", lambda: str(tmp_path / "synthetic.csv"))
+    head = "account_name,ad_account_id,page_id,multilogin_instance,folder_id,profile_id,proxy_type,proxy_host,proxy_port,proxy_user,proxy_pass"
+    lines = [f"{name},act_{i},1,A,f,{'' if name == NO_PROFILE else f'prof-{i}'},,,,," for i, (name, _, _) in enumerate(accounts, 1)]
+    (tmp_path / "synthetic.csv").write_text("\n".join([head, *lines]) + "\n", encoding="utf-8")
     spec: dict[str, list] = {}
     for name, country, status in accounts:
         spec.setdefault(country, []).append((name, 1, status, "account disabled" if status else "", 0))
@@ -123,6 +129,8 @@ class Site:
         if path == "/api/company-traffic":
             self.asked.append(url.query)
             return r.fulfill(status=self.status, json=self.traffic)
+        if path == "/warm/state":                       # the web dashboard: profiles can be opened from the page
+            return r.fulfill(json={"available": True, "actions": True, "accounts": {}})
         if path == "/goals":
             return r.fulfill(json={"ok": True, "cm": ME, "revision": 1, "managers": [{"cm": ME, "name": ME}],
                                    "goals": [{"country": c, "cpa": v, "ftd": 10} for c, v in GOALS.items()]})

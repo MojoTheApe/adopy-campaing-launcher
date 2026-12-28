@@ -2130,10 +2130,36 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-table tr.ct-launch td:first-child { padding-left: 34px; font-weight: 600; }
     .aov-table .ct-toggle { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
     .ct-goal { color: var(--adopy-text-muted); font-size: var(--adopy-text-sm); }
-    .aov td.acc .amap-caret { float: right; font-size: 0; margin-left: 8px; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 0 6px; }
+    .aov td.acc .amap-caret { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); font-size: 0; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 0 6px; }
     .aov td.acc .amap-caret::after { content: 'Ads'; font-size: var(--adopy-text-xs, 11px); }
     .aov td.acc .amap-caret-off { display: none; }
-    .aov-sheet section .aov-table td.acc .aov-accrow { display: inline-flex; width: calc(100% - 52px); vertical-align: middle; }
+    .aov-sheet section .aov-table td { vertical-align: middle; padding-top: 6px; padding-bottom: 6px; }
+    .aov-sheet section .aov-table td.acc { position: relative; }
+    .aov-sheet section .aov-table td.acc .aov-accrow { display: flex; align-items: center; width: calc(100% - 52px); }
+    .aov-sheet section .aov-table tr.ct-launch td:first-child { font-weight: 600; }
+    .aov-sheet section .aov-table td.acc :is(.amap-caret, .aov-acc, .ct-toggle, .aov-nm) { min-height: 0; margin-top: 0; margin-bottom: 0; }
+    .aov-sheet section .aov-table td.acc .amap-caret { height: 24px; }
+    .aov-sheet section .aov-table td.acc .ct-toggle { padding: 2px 0; line-height: 20px; }
+    /* One line across an account row: every cell starts at the top and its first line has the same centre (19px);
+       the ad account id hangs under the name without pushing the rest down. */
+    .aov-sheet section .aov-table tr.aov-row > td { vertical-align: top; line-height: 20px; padding-top: 9px; padding-bottom: 7px; }
+    .aov-sheet section .aov-table tr.aov-row > td.acc { padding-top: 7px; }
+    .aov-sheet section .aov-table tr.aov-row > td:has(> .aov-st) { padding-top: 8px; }
+    .aov-sheet section .aov-table tr.aov-row > td.aov-note { padding-top: 6px; }
+    .aov-sheet section .aov-table tr.aov-row > td.aov-x-cell { padding-top: 7px; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .aov-accrow { align-items: flex-start; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .amap-caret { top: 7px; transform: none; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .aov-acc { gap: 0; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .aov-act { line-height: 14px; margin: 0; }
+    .aov-sheet section .aov-table tr.aov-row > td { padding-bottom: 5px; }
+    .aov-sheet .aov-block > .amap-campaigns, .aov-sheet .aov-block > .amap-campaigns :is(.hc-mount, .hc-mount > *) { margin-top: 0; margin-bottom: 0; }
+    #amap-slot .amap-head { margin-top: 28px; align-items: center; }
+    @media (min-width: 901px) {
+      #amap-slot .amap-head > .amap-add { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+      #amap-slot .amap-head > .amap-add > input { min-width: 10rem; }
+      #amap-slot .amap-head > .amap-add > select { flex: 0 1 14rem; }
+      #amap-slot .amap-head > .amap-add > button { flex: none; white-space: nowrap; }
+    }
     .aov-sheet section .aov-table td.acc .aov-acc { flex: 1 1 0; }
     .aov-sheet .aov-table td.ct-result, .aov-sheet .aov-colhead th { white-space: normal; }
     .aov-sheet .aov-open-wrap { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: center; }

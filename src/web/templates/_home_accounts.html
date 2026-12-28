@@ -8,7 +8,7 @@
 {% macro age(s) %}{% if s.stale and s.age_days %} · {{ s.age_days }}d{% endif %}{% endmacro %}
 
 {#- ACL-3554: одна таблица у всех ролей — только свои аккаунты (блоки чужих байеров ACL-3252 с Home убраны). -#}
-{% set cols %}<colgroup>{% for w in [22, 10.5, 7, 5.5, 5.5, 6.5, 11.5, 8.5, 13, 10] %}<col style="width:{{ w }}%">{% endfor %}</colgroup>{% endset %}
+{% set cols %}<colgroup>{% for w in [22, 10.5, 7, 5.5, 5.5, 6.5, 12.5, 9.5, 11, 10] %}<col style="width:{{ w }}%">{% endfor %}</colgroup>{% endset %}
 <div id="aov" class="aov" data-view="expanded" data-default-view="expanded" data-fold="{{ fold_at }}">
   {% if stt.all or stt.countries_total %}
   <div class="aov-fbar" role="group" aria-label="Filter accounts by state">

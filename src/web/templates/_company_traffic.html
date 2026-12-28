@@ -14,8 +14,11 @@
   <div id="ct-body"><p class="ct-note" role="status">Loading company traffic…</p></div>
 </section>
 <style>
-#ct-root, #aov { --ct-g: var(--adopy-success-bg); --ct-gk: var(--adopy-success); --ct-y: var(--adopy-warning-bg); --ct-yk: var(--adopy-warning);
-  --ct-r: var(--adopy-danger-bg); --ct-rk: var(--adopy-danger); }
+/* Tile and result colours as on the approved prototype; --ct-*k is text on its own background and on the surface. */
+#ct-root, #aov { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
+  --ct-n: #e6eaef; --ct-nk: #4d5765; --ct-soft: #3d4654; }
+:root[data-theme="dark"] :is(#ct-root, #aov) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
+  --ct-n: #2c333e; --ct-nk: #b9c2cf; --ct-soft: #d3d9e2; }
 #ct-root { margin-bottom: 8px; font-variant-numeric: tabular-nums lining-nums; }
 #ct-root [hidden] { display: none !important; }
 #ct-root button, #ct-root input { font: inherit; color: inherit; }
@@ -40,17 +43,19 @@
 .ct-note { margin: 0 0 10px; color: var(--adopy-text-muted); }
 .ct-note.ct-bad { color: var(--adopy-danger); }
 [data-tone="g"] { --b: var(--ct-g); --k: var(--ct-gk); } [data-tone="y"] { --b: var(--ct-y); --k: var(--ct-yk); }
-[data-tone="r"] { --b: var(--ct-r); --k: var(--ct-rk); } [data-tone="e"] { --b: var(--adopy-surface); --k: var(--adopy-text-muted); }
-[data-tone="n"] { --b: var(--adopy-surface-hover); --k: var(--adopy-text-muted); }
-.ct-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 8px; margin-bottom: 14px; }
+[data-tone="r"] { --b: var(--ct-r); --k: var(--ct-rk); } [data-tone="e"] { --b: var(--adopy-surface); --k: var(--ct-nk); }
+[data-tone="n"] { --b: var(--ct-n); --k: var(--ct-nk); }
+.ct-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 14px; }
 #ct-root .ct-tile { display: flex; flex-direction: column; text-align: left; padding: 9px 12px; border-radius: 8px; border-color: transparent; background: var(--b); min-width: 0; }
 #ct-root .ct-tile[data-tone="e"] { border-color: var(--adopy-border-strong); }
-#ct-root .ct-tile[data-tone="n"] { color: var(--adopy-text-muted); }
+#ct-root .ct-tile[data-tone="n"] { color: var(--ct-nk); }
 #ct-root .ct-tile[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
 .ct-tile b { font-size: 18px; font-weight: 600; margin: 1px 0; }
 .ct-name { display: flex; gap: 6px; align-items: center; font-weight: 600; max-width: 100%; }
 .ct-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.ct-sub { font-size: 12.5px; }
+.ct-sub { font-size: 12.5px; color: var(--ct-soft); }
+.ct-tile[data-tone="n"] .ct-sub { color: var(--ct-nk); }
+.ct-nums { display: none; }
 .ct-me { background: var(--adopy-primary); color: var(--adopy-on-primary); border-radius: 9px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
 .ct-up, .ct-down { font-weight: 600; font-size: 13px; } .ct-up { color: var(--ct-gk); margin-right: 10px; } .ct-down { color: var(--ct-rk); }
 .ct-muted { color: var(--adopy-text-muted); font-size: 13px; font-weight: 400; }
@@ -73,7 +78,7 @@
 #ct-root .ct-x, #aov .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
 .ct-flag { width: 19px; height: 14px; object-fit: cover; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
 .ct-acc { color: var(--adopy-text-muted); font-size: 13px; margin-left: 7px; }
-.ct-res { color: var(--k); font-weight: 600; }
+.ct-res, .ct-mres { color: var(--k); font-weight: 600; }
 #aov .ct-actions:not(:empty) { justify-content: flex-end; }
 .ct-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
 .ct-actions:empty { display: none; }
@@ -87,6 +92,17 @@
 .ct-line .ct-actions { margin-left: auto; }
 #ct-root .ct-more { margin: 10px 14px; }
 .ct-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* A phone has room for one column: the numbers move under the name, nothing is off to the side. */
+@media (max-width: 600px) {
+  .ct-table, .ct-table tbody { display: block; min-width: 0; width: 100%; }
+  .ct-table colgroup, .ct-table thead { display: none; }
+  .ct-table tr { display: block; border-top: 1px solid var(--adopy-border); }
+  .ct-table tr:first-child { border-top: 0; }
+  .ct-table td { display: none; }
+  .ct-table td:first-child { display: block; white-space: normal; overflow-wrap: anywhere; border-top: 0; }
+  .ct-table td:last-child:has(.ct-actions:not(:empty)) { display: block; border-top: 0; padding-top: 0; background: inherit; }
+  .ct-nums { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 3px; font-weight: 400; font-size: 13px; }
+}
 @media (max-width: 900px) { .ct-board { grid-template-columns: minmax(0, 1fr); } .ct-tiles { grid-template-columns: 1fr 1fr; } .ct-filters { margin-left: 0; position: relative; width: 100%; } .ct-dd { position: static; } .ct-pop { right: auto; left: 0; } }
 </style>
 <script src="/static/company_traffic.js" defer></script>
