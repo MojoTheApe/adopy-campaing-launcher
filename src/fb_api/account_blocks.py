@@ -62,7 +62,7 @@ ACTION_TEXT = {
     "retry": "Retry",
     "open": "Open profile",
     "read": "Read",
-    "check_plan": "Check plan",
+    "check_plan": "Check with Meta",
     "publish": "Publish",
     "command": "a campaign change",
 }

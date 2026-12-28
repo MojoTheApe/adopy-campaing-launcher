@@ -1029,7 +1029,8 @@ def _drop_unused_pair_file(ad: AdPlan, placements: dict | None, warnings: list[s
 
     Advantage+ (пустой таргетинг площадок): вертикальный файл снимается, основной идёт везде (Q1-A).
     Ручные площадки одной группы: второе правило было бы пустым `{}`, Meta отказывает ленте с одним правилом -
-    только Feed: снимается вертикальный; только Stories / Reels: вертикальный становится единственным файлом.
+    только Feed: снимается вертикальный; только Stories / Reels: вертикальный становится единственным файлом
+    (файл другого типа, чем основной, - отказ, ACL-3527).
     Объявление после этого - обычное однофайловое (`vertical_path == vertical_kind == ""`). True, если изменено.
     `placements=None` - прежний полный ручной список: обе группы, оба файла.
     """
@@ -1043,6 +1044,10 @@ def _drop_unused_pair_file(ad: AdPlan, placements: dict | None, warnings: list[s
         return True
     main_pos, vert_pos = CampaignCreator.rule_positions(placements)
     if vert_pos and not main_pos:
+        if ad.vertical_kind != ad.kind:
+            # ACL-3527: основной файл сменили на другой тип, файл Stories / Reels остался прежним - один он не уходит:
+            # пара остаётся парой, и `_pair_kind_problem` отказывает до любой записи, как при обычных площадках.
+            return False
         ad.path, ad.kind = ad.vertical_path, ad.vertical_kind
         ad.vertical_path = ad.vertical_kind = ""
         warnings.append(MSG_PAIR_STORIES_ONLY.format(i=i))
@@ -1705,7 +1710,7 @@ class TargetingUnresolved(PlanError):
         if asks:
             msg.append("Detailed targeting needs your confirmation: "
                        + " | ".join(f"picked '{i['suggested']['name']}' [{i['suggested']['type']}] for '{i['term']}'?"
-                                    for i in asks) + " Confirm a candidate in Check plan")
+                                    for i in asks) + " Confirm a candidate in Check with Meta")
         if unknown:
             msg.append(_tr.UNKNOWN_MESSAGE)
         super().__init__(". ".join(msg))
@@ -6239,7 +6244,7 @@ class CampaignCreator:
             return
         step = self._form_steps.get(tpl["id"])
         if step is None:
-            raise PlanError("the form template was not checked before publishing; run Check plan")
+            raise PlanError("the form template was not checked before publishing; press Check with Meta")
         if not step.form_id:
             if step.existing_id:
                 step.form_id = step.existing_id

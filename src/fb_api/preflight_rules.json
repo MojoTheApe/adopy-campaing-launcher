@@ -160,7 +160,7 @@
         "level": "campaign",
         "sel": ""
       },
-      "hint": "this account is in the account map under two names with different ad accounts: keep one ad account in both rows (Accounts page), then run Check plan again",
+      "hint": "this account is in the account map under two names with different ad accounts: keep one ad account in both rows (Accounts page), then press Check with Meta again",
       "id": "account_identity",
       "label": "One ad account in the account map",
       "severity": "error",
@@ -188,7 +188,7 @@
         "level": "campaign",
         "sel": ""
       },
-      "hint": "the ad is set for Instagram placements: in Ads Manager press 'Use Facebook Page' for this Page (or connect an Instagram account), then run Check plan again; or choose Manual Facebook-only placements",
+      "hint": "the ad is set for Instagram placements: in Ads Manager press 'Use Facebook Page' for this Page (or connect an Instagram account), then press Check with Meta again; or choose Manual Facebook-only placements",
       "id": "instagram_identity",
       "label": "Instagram account of the Page",
       "severity": "error",
@@ -342,7 +342,7 @@
         "level": "adset",
         "sel": ".cb-targeting-search"
       },
-      "hint": "Meta has only a near match for some terms: Confirm the pick in Check plan (it is remembered)",
+      "hint": "Meta has only a near match for some terms: Confirm the pick in Check with Meta (it is remembered)",
       "id": "interests_confirmed",
       "label": "Detailed targeting picks confirmed",
       "severity": "error",
