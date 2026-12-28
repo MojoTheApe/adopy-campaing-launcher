@@ -63,7 +63,8 @@ function makePage(store, vw) {
     querySelector() { return null; },
     addEventListener(name, fn) { documentHandlers.push(name); },
     dispatchEvent(e) { events.push(e); return true; },
-    documentElement: { style: { props: {}, setProperty(k, v) { this.props[k] = v; } } },
+    documentElement: makeElement('html'),
+    querySelectorAll() { return [document.documentElement, body, els['cbd-root'], els['cbd-panel']]; },
   };
 
   const sandbox = {
@@ -161,7 +162,11 @@ assert.equal(page.events.length, 1, 'повторное открытие объ�
 
 // ── ACL-1871: размер с язычка ─────────────────────────────────────────
 // Две кнопки (обычная / широкая) и перетаскивание подписи.
-const cssW = (pg) => pg.doc.documentElement.style.props['--cbd-w'];
+const cssW = (pg) => {
+  const all = pg.doc.querySelectorAll().map((el) => el.style.props['--cbd-w']);
+  assert(all.every((v) => v === all[0]), 'the page and the drawer must get the same width');
+  return all[0];
+};
 const ptr = (id, x) => ({ pointerId: id, clientX: x, button: 0 });
 const wide = memoryStore();
 page = makePage(wide);

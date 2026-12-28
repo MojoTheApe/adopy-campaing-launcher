@@ -403,3 +403,41 @@ def test_countries_and_campaigns_without_spend_and_ftds_are_left_out(home):
     assert sorted(t["who"] for t in page.evaluate(TILES)) == sorted(t["who"] for t in tiles_before)   # every buyer keeps a tile
     assert "Chile" in page.locator("#aov").inner_text() and "Chile" in mine_before
     assert not page.errors, page.errors
+
+
+def test_moving_the_builder_does_not_restyle_the_whole_page(home):
+    """A step of the handle used to restyle every element of a long Home: 3 to 5 frames a second."""
+    import json
+
+    launches = [(i % 13, site.LAUNCHES[i % 25][1], f"Demo_{i}", i % 9 + 1, 100 + i % 700, 20, i % 8) for i in range(600)]
+    page = home(traffic=site.answer(site.frame(launches)), width=1600)
+    page.evaluate("cbDrawer.toggle()")
+    expect(page.locator("body.cbd-open")).to_have_count(1)
+    page.locator("#cbd-handle").press("ArrowLeft")
+    page.wait_for_timeout(400)
+    everything = page.evaluate("document.querySelectorAll('*').length")
+    page.context.browser.start_tracing(page=page, categories=["devtools.timeline"])
+    for _ in range(3):
+        page.locator("#cbd-handle").press("ArrowLeft")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    events = json.loads(page.context.browser.stop_tracing())["traceEvents"]
+    restyled = [e["args"]["elementCount"] for e in events if e["name"] == "UpdateLayoutTree" and "elementCount" in e.get("args", {})]
+    assert restyled and max(restyled) < everything / 4, (restyled, everything)
+    widths = page.evaluate("""() => [document.getElementById('cbd-panel').getBoundingClientRect().width,
+      parseFloat(getComputedStyle(document.body).paddingRight) - 40]""")
+    assert abs(widths[0] - widths[1]) <= 1 and widths[0] > 480, widths
+    for name in (".ct-scroll", "#aov .aov-block"):
+        assert page.locator(name).first.evaluate("e => getComputedStyle(e).contain") in ("layout paint", "content"), name
+
+
+def test_a_long_country_shows_its_first_rows_and_the_rest_on_request(home):
+    launches = [(0 if i == 59 else 3, "Peru", f"Demo_{i}", 1, 1000 - i, 20, 3) for i in range(60)]
+    page = home(traffic=site.answer(site.frame(launches)))
+    rows = page.locator("#ct-body tr.ct-row")
+    expect(rows).to_have_count(25)
+    assert "ct-mine" in rows.first.get_attribute("class"), "the own campaign comes first, however small"
+    assert total_row(page)[1] == "60 campaigns", "totals count every campaign"
+    page.get_by_role("button", name="Show 35 more", exact=True).click()
+    expect(rows).to_have_count(60)
+    expect(page.locator("#ct-body .ct-more")).to_have_count(0)
+    assert not page.errors, page.errors
