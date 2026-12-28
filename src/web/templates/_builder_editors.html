@@ -167,6 +167,7 @@ window.cbEditors = (function () {
       rebind(slot);
       /* Карточка построена заново: надпись «File missing» должна вернуться в неё (тип файла остаётся сохранённым). */
       if (window.cbMissingCreatives) window.cbMissingCreatives(slot);
+      if (window.cbMarkRestored) window.cbMarkRestored(slot);          // ACL-3535: fields a restored build does not know
     } finally { changing = false; }
     return slot;
   }

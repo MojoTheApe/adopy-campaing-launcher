@@ -122,7 +122,8 @@ def view_ids(page) -> list[str]:
 
 
 def show(page, view: str) -> None:
-    page.evaluate("v => document.querySelector('[data-view=\"' + v + '\"]').click()", view)
+    # ACL-3535: прежние разделы страны без пункта в меню открываются своим адресом.
+    page.evaluate("v => { const b = document.querySelector('[data-view=\"' + v + '\"]'); if (b) b.click(); else location.hash = '#' + v; }", view)
     page.wait_for_timeout(250)
 
 
