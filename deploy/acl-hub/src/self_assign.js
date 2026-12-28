@@ -7,32 +7,30 @@ import { json } from "./respond.js";
 import { userFromRequest, validRows } from "./users.js";
 import { logSelfAdd } from "./assignment_log.js";
 import { bindingKeys, linked, sameAccount } from "./operational_scope.js";
+import { assignmentNameKey, selfAddFree } from "./account_names.js";
 
 export const SELF_ADD_MAX_ROWS = 500;
 
 // Вставка с условием в самом SQL: если между проверкой и записью аккаунт успел взять другой юзер,
 // строка не пишется (changes = 0). Своя снятая строка возвращается; своя активная не перезаписывается.
-export const FREE_FOR = "NOT EXISTS (SELECT 1 FROM account_assignments WHERE account_name = ? COLLATE NOCASE "
-  + "AND user_email <> ? AND removed_at IS NULL)";
 export function selfAddStatements(env, email, rows, nowIso, share = false) {
-  const free = share ? "1 = 1" : FREE_FOR;
-  return rows.map((r) => env.DB.prepare(
-    "INSERT INTO account_assignments (user_email, account_name, ad_account_id, page_id, page_name, country, "
-    + "multilogin_instance, folder_id, profile_id, assigned_by, assigned_at, removed_at) "
-    + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL "
-    + `WHERE ${free} `
-    + "ON CONFLICT (user_email, account_name) DO UPDATE SET ad_account_id = excluded.ad_account_id, "
-    + "page_id = excluded.page_id, page_name = excluded.page_name, country = excluded.country, "
-    + "multilogin_instance = excluded.multilogin_instance, folder_id = excluded.folder_id, "
-    + "profile_id = excluded.profile_id, assigned_by = excluded.assigned_by, "
-    + "assigned_at = excluded.assigned_at, removed_at = NULL "
-    + "WHERE account_assignments.removed_at IS NOT NULL",
-  ).bind(email, r.account_name, r.ad_account_id, r.page_id, r.page_name, r.country, r.multilogin_instance,
-    r.folder_id, r.profile_id, email, nowIso, ...(share ? [] : [r.account_name, email])));
+  return rows.map((r) => {
+    const free = share ? { sql: "1 = 1", values: [] } : selfAddFree(r.account_name, email);
+    return env.DB.prepare(
+      "INSERT INTO account_assignments (user_email, account_name, ad_account_id, page_id, page_name, country, "
+      + "multilogin_instance, folder_id, profile_id, assigned_by, assigned_at, removed_at) "
+      + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL "
+      + `WHERE ${free.sql} `
+      + "ON CONFLICT (user_email, account_name) DO UPDATE SET ad_account_id = excluded.ad_account_id, "
+      + "page_id = excluded.page_id, page_name = excluded.page_name, country = excluded.country, "
+      + "multilogin_instance = excluded.multilogin_instance, folder_id = excluded.folder_id, "
+      + "profile_id = excluded.profile_id, assigned_by = excluded.assigned_by, "
+      + "assigned_at = excluded.assigned_at, removed_at = NULL "
+      + "WHERE account_assignments.removed_at IS NOT NULL",
+    ).bind(email, r.account_name, r.ad_account_id, r.page_id, r.page_name, r.country, r.multilogin_instance,
+      r.folder_id, r.profile_id, email, nowIso, ...free.values);
+  });
 }
-
-// Ключ сравнения имён: без учёта регистра, в том числе для кириллицы (NOCASE в SQLite сворачивает только ASCII).
-const keyOf = (name) => name.toLowerCase();
 
 // ACL-3498: Web asks with {share: true}: an account somebody else has is added as well, with the binding it already
 // has there, so both people work with the same profile. Desktop does not ask and keeps the "taken" answer: two
@@ -91,14 +89,14 @@ export async function shareRows(env, email, rows, overwrite = false) {
 // Если аккаунт активен и у другого юзера, и у самого юзера (админ мог назначить двоим) — это taken.
 // Почта другого юзера наружу не уходит.
 async function holdersOf(env, email, names) {
-  const wanted = new Set(names.map(keyOf));
+  const wanted = new Set(names.map(assignmentNameKey));
   const { results } = await env.DB.prepare(
     "SELECT a.account_name, a.user_email, u.name FROM account_assignments a "
     + "LEFT JOIN users u ON u.email = a.user_email WHERE a.removed_at IS NULL ORDER BY a.assigned_at").all();
   const out = new Map();
   out.own = new Set();
   for (const r of results) {
-    const k = keyOf(String(r.account_name));
+    const k = assignmentNameKey(r.account_name);
     if (!wanted.has(k)) continue;
     const prev = out.get(k);
     if (r.user_email === email) { out.own.add(k); if (!prev) out.set(k, { mine: true }); }
@@ -123,14 +121,19 @@ export async function handleSelfAdd(request, env) {
   // Одно имя дважды (без учёта регистра) — одна строка и один ответ, по первому вхождению.
   const seen = new Set();
   const rows = v.rows.filter((r) => {
-    const k = keyOf(r.account_name);
+    const k = r.account_name.toLowerCase();
     if (seen.has(k)) return false;
     seen.add(k);
     return true;
   });
-  let holders, sharing = null;
+  let holders, sharing = null, shareOf = null;
   try {
-    if (share) sharing = await shareRows(env, user.email, rows);
+    if (share) {
+      // One row per account: the other KLD spelling in the same request is answered like the first one.
+      const firsts = [...new Map([...rows].reverse().map((r) => [assignmentNameKey(r.account_name), r])).values()].reverse();
+      sharing = await shareRows(env, user.email, firsts);
+      shareOf = new Map(firsts.map((r, i) => [r, sharing.list[i]]));
+    }
     holders = await holdersOf(env, user.email, rows.map((r) => r.account_name));
   } catch (err) {
     console.error(`self-add: cannot read assignments: ${err?.message || err}`);
@@ -138,11 +141,22 @@ export async function handleSelfAdd(request, env) {
   }
   const results = [];
   const toWrite = [];
-  for (const [i, r] of rows.entries()) {
-    const holder = holders.get(keyOf(r.account_name));
-    if (share && !holders.own.has(keyOf(r.account_name))) {
+  const firstByAccount = new Map();
+  const otherSpellings = [];
+  for (const r of rows) {
+    const identity = assignmentNameKey(r.account_name);
+    const first = firstByAccount.get(identity);
+    if (first !== undefined) {
+      // Older clients match answers by the name they sent. Reply to both spellings.
+      otherSpellings.push({ at: results.length, first, name: r.account_name });
+      results.push(null);
+      continue;
+    }
+    firstByAccount.set(identity, results.length);
+    const holder = holders.get(identity);
+    if (share && !holders.own.has(identity)) {
       // A different account behind the same name, profile or ad account would break both: that stays refused.
-      const { row, isShared, shared, conflict } = sharing.list[i];
+      const { row, isShared, shared, conflict } = shareOf.get(r);
       if (conflict) { results.push(verdict(r.account_name, conflict.user_email === user.email ? { mine: true } : { other_name: conflict.holder || null })); continue; }
       results.push(null);
       toWrite.push({ row, at: results.length - 1, ...(isShared ? { with: shared } : {}) });
@@ -150,6 +164,14 @@ export async function handleSelfAdd(request, env) {
     else if (holder) results.push(verdict(r.account_name, holder));
     else { results.push(null); toWrite.push({ row: r, at: results.length - 1 }); }
   }
+  const answerOtherSpellings = () => {
+    for (const { at, first, name } of otherSpellings) {
+      const result = results[first];
+      const status = result.status === "added" ? "already_mine" : result.status;
+      // "shared with" belongs to the row that was written.
+      results[at] = status === result.status ? { ...result, account_name: name } : { account_name: name, status };
+    }
+  };
   if (toWrite.length) {
     let res;
     try {
@@ -157,7 +179,7 @@ export async function handleSelfAdd(request, env) {
       const nowIso = new Date().toISOString();
       const writes = selfAddStatements(env, user.email, toWrite.map((w) => w.row), nowIso, share);
       const statements = toWrite.flatMap((w, i) => [logSelfAdd(env, nowIso, user.email, w.row.account_name,
-        share ? { sql: "1 = 1", values: [] } : { sql: FREE_FOR, values: [w.row.account_name, user.email] }),
+        share ? { sql: "1 = 1", values: [] } : selfAddFree(w.row.account_name, user.email)),
         writes[i]]);
       const out = await env.DB.batch(share ? [sharing.guard, ...statements] : statements);
       res = (share ? out.slice(1) : out).filter((_, i) => i % 2 === 1);
@@ -165,6 +187,7 @@ export async function handleSelfAdd(request, env) {
       if (share && /malformed JSON/i.test(String(err?.message))) {
         // Somebody changed an assignment at the same moment: nothing was written, the person tries again.
         for (const w of toWrite) results[w.at] = { account_name: w.row.account_name, status: "retry" };
+        answerOtherSpellings();
         const n = (s) => results.filter((r) => r.status === s).length;
         return json({ ok: true, results, added: 0, already_mine: n("already_mine"), taken: n("taken"), retry: n("retry") });
       }
@@ -186,11 +209,12 @@ export async function handleSelfAdd(request, env) {
         console.error(`self-add: cannot re-read ${lost.length} lost rows: ${err?.message || err}`);
       }
       for (const { row, at } of lost) {
-        const holder = now.get(keyOf(row.account_name));
+        const holder = now.get(assignmentNameKey(row.account_name));
         results[at] = holder ? verdict(row.account_name, holder) : { account_name: row.account_name, status: "retry" };
       }
     }
   }
+  answerOtherSpellings();
   const count = (s) => results.filter((r) => r.status === s).length;
   return json({ ok: true, results, added: count("added"), already_mine: count("already_mine"), taken: count("taken"),
     retry: count("retry") });
