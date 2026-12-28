@@ -413,3 +413,48 @@ def test_an_unknown_file_is_a_clear_refusal(drive):
 def test_it_is_open_to_every_role():
     for path in ("/api/my-drive/connect", "/api/my-drive/disconnect"):
         assert web_child.web_refusal(path, "POST", "buyer") is None
+
+
+def test_best_builds_takes_an_own_drive_file_only_by_its_reference(drive, tmp_path):
+    """Best builds and Duplicate: a main folder file with the same name is another file, and nobody else has this one."""
+    from src.web import best_builds
+
+    (tmp_path / "none" / "one.mp4").write_bytes(MP4 + b"main")
+    drive.file("f1", "one.mp4", shared=True)
+    chosen = next(row["selection"] for row in answer()["files"] if row.get("selection"))
+    assert best_builds.library().find(chosen, "one.mp4", "") == (chosen, "one.mp4")
+    del drive.rows["f1"]
+    lib = best_builds.library()
+    assert lib.find(chosen, "one.mp4", "") is None and lib.find(chosen, "", "", "0" * 32) is None
+    assert lib.find("one.mp4", "one.mp4", "") == ("one.mp4", "one.mp4")
+
+
+def test_a_slow_drive_does_not_hold_best_builds(drive, monkeypatch):
+    """Google is waited for once per page; what it did not answer about is not called missing."""
+    import threading
+    import time
+
+    from src.meta_campaign_agent.drive_media import MediaUnavailable
+    from src.web import best_builds
+
+    asked, gate = [], threading.Event()
+    monkeypatch.setattr(best_builds, "DRIVE_WAIT_S", 0.2)
+    monkeypatch.setattr(my_drive, "exists", lambda ref: asked.append(ref) or gate.wait(20))
+    refs = [f"gdrive:f{i}.0123456789abcdef/{i}.mp4" for i in range(20)]
+    lib, began = best_builds.library(), time.monotonic()
+    assert [lib.find(ref, "", "") for ref in refs] == [(ref, f"{i}.mp4") for i, ref in enumerate(refs)]
+    assert time.monotonic() - began < 5 and asked == refs[:1]
+    gate.set()
+
+    def refuse(error):
+        def exists(_ref):
+            raise error
+        return exists
+
+    monkeypatch.setattr(my_drive, "exists", refuse(MediaUnavailable("down")))
+    assert best_builds.library().find(refs[0], "", "") == (refs[0], "0.mp4")
+    monkeypatch.setattr(my_drive, "exists", refuse(my_drive.NotConnected("no")))
+    lib = best_builds.library()
+    assert lib.find(refs[0], "", "") is None
+    monkeypatch.setattr(my_drive, "exists", lambda _ref: True)
+    assert lib.for_request().find(refs[0], "", "") == (refs[0], "0.mp4"), "a new page asks again"

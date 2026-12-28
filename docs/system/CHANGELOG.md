@@ -1,5 +1,69 @@
 # System history
 
+## ACL-3537 — Landing search shows the catalog wait in the Search button — 2026-12-25
+
+While JCloudFront prepares its catalog, the line under the landing search fields
+blinked once a second. The Search button now shows a spinner with "Searching..."
+and then "Preparing catalog 0:12"; there is no waiting line, and "Load more"
+uses the same state. Requests to JCloudFront and their frequency are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2537).
+
+## ACL-3535 — Three-item country menu and the Best builds page — 2026-12-25
+
+An open country shows Workbench, Best builds and Accounts, framed and without numbers. Trend and Optimization are tabs of
+Workbench, and old addresses open them.
+Best builds lists the campaign setups with deposits by asset, with FTDs, CPA, CPL, CR and Spend for the campaign, its ad
+sets and ads, and the labels Stable, New and High CR. Setups with 1–2 FTDs are a separate list.
+"Use build" adds a filled Builder card for every ticked setup: today's date in the names, the chosen account, one link per
+asset. Existing cards stay as they are and nothing is published. Fields a restored setup does not know are highlighted,
+also after a reload and in a copy, until they are filled; an unknown language of an ad set is an error of the publish check.
+The budget is copied only into an account of the same known currency, otherwise it is left empty and highlighted.
+A campaign may hold its own tracking link; an empty one means the link of the account, as before.
+A draft with an Instant Form keeps the button "See details" after a reload. "Remove empty account" finds the account on every
+country page.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2535).
+
+## ACL-3534 — Best builds: results of repeated campaigns and a form to refill the Builder — 2026-12-25
+
+`GET /api/best-builds?country=` returns the best builds of a country for the last 30 days without the last 2, grouped
+by asset, with Stable, New and High CR labels and a separate early list. A build is the same country, asset, creative
+files and audience; launches of all people and accounts are added together. `GET /api/best-builds/form` returns one
+build as a Builder card without dates and without a tracking link. Results are matched by account, final ad set name and
+dates; a name that fits two campaigns and results on ad set "Unknown" are given to no build, and a number that is not
+known is empty. Campaigns published since 30 October 2026 without a saved record are restored from their publish plan,
+marked as partly restored, with the missing fields named (including the language of the second and later ad sets, which
+the publish plan does not hold). A campaign completed later counts from its first publication. Money in different
+currencies is not added: the value is empty. A library file whose content is known to differ is not offered.
+The page is a separate task (ACL-3535).
+Compositions come from the new Hub route `GET /v1/build-history` in one read from 30 October 2026 on, limited
+by rows and size and kept for 10 minutes; when something is cut off, the answer says that the list may be incomplete.
+Until the Hub is updated, or when it does not answer, the last saved copy and this computer's own unsent records are used and the
+answer says that the list may be incomplete. No Hub migration beyond 0021 of ACL-3532.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2534).
+
+## ACL-3532 — Save the full composition of every published campaign — 2026-12-25
+
+Every campaign ACM publishes, in the app and in Web, now leaves one permanent record on the Hub: final names, Meta
+ids of the campaign, ad sets, ads and creatives, budget, bid, targeting, placements, files, texts and the Builder
+card as it was filled in. Any signed-in person can read the records of all buyers through the Hub; there is no page
+for it yet (part 1 of Best builds). The record holds a fixed list of fields; a field outside it is left out and named in
+`omitted_fields`. Ad texts and names are kept exactly, except that a web link keeps only its site, and then the field is
+named in `altered_fields`. Publishing does not wait for it: a record that could not be sent
+stays in `build_records` of the person's settings folder and is retried, also after a restart. Needs Hub migration
+0021 first; with an older Hub the records wait.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2532).
+
+## ACL-3528 — Country pages, libraries and date picker without clutter — 2026-12-24
+
+Workbench: the destination bar, the "Full tables" links, the peers cell and repeated explanations are gone. "Use"
+answers with a short message and a link to the draft in the Builder; "Use landing" starts the landing search of the
+open campaign, like the Landings page. Period comparison reads "36 · was 25 · +44%" on one line.
+KPI goals saved on Home show on Workbench and Manage; in Web the page asks for the signed-in person's goals only, and
+the cached report still holds none. Trend keeps full creative names. Days without statistics are faded and selectable.
+CPA and counts use one format. Manage counts
+leads per day over the days that have statistics, and goal marks agree with the numbers shown. Page hints and developer notes are removed.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2528).
+
 ## ACL-3556 — Teams and buyers for the company traffic filter — 2026-12-28
 
 The Hub has a new read-only route, `GET /v1/company-teams`: every active signed-in person gets the active teams
