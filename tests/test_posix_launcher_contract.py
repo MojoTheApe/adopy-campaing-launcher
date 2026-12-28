@@ -126,7 +126,7 @@ def test_one_file_installer_only_installs_a_tagged_release() -> None:
     assert "acl-release-*" in installer
     assert "actions/runs/" in installer
     assert "checkout --quiet --detach" in installer
-    assert "MojoTheApe/adopy-campaing-launcher" in installer
+    assert "maragents/adopy-campaing-launcher" in installer
     assert "sudo" not in installer
 
 
@@ -200,7 +200,7 @@ def test_one_file_installer_checks_mac_scripts_exist() -> None:
 
 _GIT = shutil.which("git")
 _BASH = shutil.which("bash")
-_REPO = "MojoTheApe/adopy-campaing-launcher"
+_REPO = "maragents/adopy-campaing-launcher"
 _RUN = f"https://github.com/{_REPO}/actions/runs/123"
 
 

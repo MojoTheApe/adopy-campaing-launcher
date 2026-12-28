@@ -51,6 +51,22 @@ def test_verified_main_promotion(promotion):
     assert pub.verify_promotion("acl-release-2026-09-19", "test/source") == "a" * 40
 
 
+def test_a_tag_linking_the_previous_source_name_is_verified_after_a_transfer(promotion, monkeypatch):
+    # ACL-3192: only the source repository has previous names, and only the declared ones.
+    monkeypatch.setattr(pub.github_repos, "SOURCE", "test/source")
+    monkeypatch.setattr(pub.github_repos, "PREVIOUS_SOURCES", ("old/source",))
+    promotion["note"] = "success https://github.com/old/source/actions/runs/42"
+    assert pub.verify_promotion("acl-release-2026-09-19", "test/source") == "a" * 40
+    for link in ("third/source", "xold/source", "old/source-fork", "old/another"):
+        promotion["note"] = f"success https://github.com/{link}/actions/runs/42"
+        with pytest.raises(ValueError, match="must link to this repository"):
+            pub.verify_promotion("acl-release-2026-09-19", "test/source")
+    monkeypatch.setattr(pub.github_repos, "SOURCE", "another/source")
+    promotion["note"] = "success https://github.com/old/source/actions/runs/42"
+    with pytest.raises(ValueError, match="must link to this repository"):
+        pub.verify_promotion("acl-release-2026-09-19", "test/source")
+
+
 @pytest.mark.parametrize('branch', ['master', 'stage'])
 def test_other_branch_success_cannot_publish_main_release(promotion, branch):
     promotion['run']['head_branch'] = branch
