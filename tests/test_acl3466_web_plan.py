@@ -12,7 +12,7 @@ def test_web_plan(scoped, monkeypatch, suffix, fn):
     monkeypatch.setenv("ACL_FB_BACKEND", "api")
     path = "/publish-plan" + suffix
     assert web_child.web_refusal(path, "POST", "buyer") is None
-    assert web_child.web_refusal(path, "GET", "admin")[0] == 403
+    assert client_call("GET", path).status_code == 405
     calls = []
 
     def read(slots, **kwargs):

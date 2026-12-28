@@ -16,13 +16,15 @@
 # The project's repository; keep equal to SOURCE in src/github_repos.py and the
 # space-separated previous names to PREVIOUS_SOURCES there (a test compares
 # them). An origin or a release tag under a previous name stays valid.
-REPO_NAME="MojoTheApe/adopy-campaing-launcher"
-PREVIOUS_REPO_NAMES=""
+REPO_NAME="maragents/adopy-campaing-launcher"
+PREVIOUS_REPO_NAMES="MojoTheApe/adopy-campaing-launcher"
 REPO_URL="https://github.com/${REPO_NAME}.git"
 # ERE alternation of the accepted names, dots escaped, for release-tag CI links.
+# The dots go through sed: macOS bash 3.2 keeps both backslashes of a quoted
+# ${VAR//./\\.} replacement, bash 5 keeps one; sed is the same everywhere.
 ACCEPTED_REPOS_RE="$(printf '%s|' $REPO_NAME $PREVIOUS_REPO_NAMES)"
 ACCEPTED_REPOS_RE="(${ACCEPTED_REPOS_RE%|})"
-ACCEPTED_REPOS_RE="${ACCEPTED_REPOS_RE//./\\.}"
+ACCEPTED_REPOS_RE="$(printf '%s' "$ACCEPTED_REPOS_RE" | sed 's/\./\\./g')"
 TARGET="$HOME/Documents/ACL"
 
 fail() {
@@ -98,9 +100,13 @@ else
     CHECKOUT="$TARGET"
     REMOTE="$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null)"
     OURS=0
+    # GitHub names ignore letter case, so compare in lower case (tr: bash 3.2
+    # on macOS has no ${VAR,,}).
+    REMOTE_LC="$(printf '%s' "$REMOTE" | tr '[:upper:]' '[:lower:]')"
     for NAME in $REPO_NAME $PREVIOUS_REPO_NAMES; do
-        case "$REMOTE" in
-            "https://github.com/${NAME}"|"https://github.com/${NAME}.git"|"git@github.com:${NAME}"|"git@github.com:${NAME}.git") OURS=1 ;;
+        NAME_LC="$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]')"
+        case "$REMOTE_LC" in
+            "https://github.com/${NAME_LC}"|"https://github.com/${NAME_LC}.git"|"git@github.com:${NAME_LC}"|"git@github.com:${NAME_LC}.git") OURS=1 ;;
         esac
     done
     [ "$OURS" = "1" ] || fail "This folder has a different Git origin; refusing to update it."

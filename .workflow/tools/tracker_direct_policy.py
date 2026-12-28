@@ -55,6 +55,24 @@ def repository(value):
     return isinstance(value, str) and bool(REPO.fullmatch(value))
 
 
+def identity_module():
+    try:
+        from . import repository_identity
+    except ImportError:
+        try:
+            import tracker_repository_identity as repository_identity
+        except ImportError:
+            # Engine sources run as plain scripts (the tracker-link workflow runs
+            # tracker/pr_checks.py) import their sibling module by file name.
+            import repository_identity
+    return repository_identity
+
+
+def names(repo):
+    """A record validator's accepted names: one exact name or a tuple (current first)."""
+    return (repo,) if isinstance(repo, str) else tuple(repo)
+
+
 def branch(value):
     return (isinstance(value, str) and bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]*', value))
             and not any(x in value for x in ('..', '//', '@{'))
@@ -209,7 +227,7 @@ def handoff(value, repo, selected_subject):
     fields = {'schema_version', 'repository', 'subject', 'kind', 'actor', 'session', 'coordinator',
               'claim_sha256', 'worktree_sha256', 'source', 'scope_sha256', 'report_sha256', 'at'}
     if (not isinstance(value, dict) or set(value) != fields or type(value.get('schema_version')) is not int
-            or value['schema_version'] != 1 or value.get('repository') != repo
+            or value['schema_version'] != 1 or value.get('repository') not in names(repo)
             or subject(value.get('subject')) != subject(selected_subject)
             or value.get('kind') not in ('handoff', 'stop')
             or not isinstance(value.get('actor'), str) or not re.fullmatch(r'Worker-[A-Za-z0-9]{4,32}', value['actor'])
@@ -229,7 +247,7 @@ def scope(value, repo, selected_subject):
               'head_sha', 'head_tree_sha', 'capture_policy_sha256', 'files_sha256'}
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
-            or value.get('repository') != repo or subject(value.get('subject')) != selected_subject
+            or value.get('repository') not in names(repo) or subject(value.get('subject')) != selected_subject
             or any(not git_sha(value.get(k)) for k in ('base_sha', 'base_tree_sha', 'head_sha', 'head_tree_sha'))
             or any(not hashed(value.get(k)) for k in ('capture_policy_sha256', 'files_sha256'))):
         raise ValueError('Invalid complete capture scope')
@@ -241,7 +259,7 @@ def assessment(value, repo, selected_subject):
               'capture_policy_sha256', 'verdict', 'actor', 'session', 'report_sha256', 'at'}
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
-            or value.get('kind') != 'capture-scope-assessment' or value.get('repository') != repo
+            or value.get('kind') != 'capture-scope-assessment' or value.get('repository') not in names(repo)
             or subject(value.get('subject')) != selected_subject
             or value.get('verdict') not in ('within-mandate', 'needs-engineering', 'unknown')
             or not isinstance(value.get('actor'), str) or not re.fullmatch(r'Worker-[A-Za-z0-9]{4,32}', value['actor'])
@@ -274,7 +292,7 @@ def capture_receipt(value, repo, selected_subject):
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
             or value.get('kind') != 'capture-main-acceptance' or value.get('result') != 'accepted'
-            or value.get('repository') != repo or subject(value.get('subject')) != selected_subject
+            or value.get('repository') not in names(repo) or subject(value.get('subject')) != selected_subject
             or not integer(value.get('source_pr')) or not integer(value.get('main_pr'))
             or any(not git_sha(value.get(k)) for k in ('source_head_sha', 'source_tree_sha', 'merge_sha', 'tree_sha'))
             or any(not hashed(value.get(k)) for k in ('scope_sha256', 'capture_policy_sha256', 'route_policy_sha256', 'review_sha256'))
@@ -290,7 +308,7 @@ def capture_record(value, repo, operation_id):
     selected = subject({'kind': 'capture', 'id': operation_id})
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
-            or value.get('id') != operation_id or value.get('repository') != repo
+            or value.get('id') != operation_id or value.get('repository') not in names(repo)
             or value.get('state') not in STATES or not timestamp(value.get('created_at'))
             or not isinstance(value.get('policy'), dict) or set(value['policy']) != {'main_sha', 'capture_sha256', 'route_sha256'}
             or not git_sha(value['policy'].get('main_sha'))
@@ -349,8 +367,11 @@ def capture_record(value, repo, operation_id):
     return value
 
 
-def validate_execution(section, repo):
+def validate_execution(section, repo, accepted=None):
+    """``repo`` is the section anchor; records may carry an accepted previous name."""
     value = execution_policy({'execution_policy': section.get('policy')})
+    anchor = repo
+    repo = identity_module().state_names({'execution': section}, anchor, accepted)
     for key in ('claims', 'tasks', 'actors', 'completed', 'source_reviews', 'approvals', 'batches'):
         if not isinstance(section.get(key), dict):
             raise ValueError('Invalid modern execution collection: ' + key)
@@ -382,7 +403,7 @@ def validate_execution(section, repo):
         if row.get('state')!='implementing':raise ValueError('Actual current Worker must bind its implementing source record')
         if owner['state'] in ('handoff','stopping'):
             retained=row.get('handoff');handoff(retained,repo,selected)
-            if (retained['claim_sha256']!=claim_digest(repo,selected,owner,owner['id'])
+            if (all(retained['claim_sha256']!=claim_digest(name,selected,owner,owner['id']) for name in repo)
                     or retained['report_sha256']!=owner['report_sha256']
                     or retained['kind']!=('handoff' if owner['state']=='handoff' else 'stop')):
                 raise ValueError('Pending Worker needs the exact installed non-authorizing handoff binding')
@@ -602,7 +623,7 @@ def protocol(shared):
         capture_policy({'execution_policy': section['policy'], 'task_context_policy': context_selection,
                         'completion_policy': {'schema_version': 1}, 'knowledge_capture_policy': capture['policy'],
                         'delivery_policy': {'completion': 'reviewed-merge'}})
-    validate_execution(section, contract['repository'])
+    validate_execution(section, contract['repository'], identity_module().state_names(shared, contract['repository']))
     return contract['base_schema_version']
 
 
@@ -615,7 +636,7 @@ def state(shared, config):
         if contract:
             raise ValueError('Restore the explicitly adopted modern policy; no implicit downgrade')
         return None
-    if (not contract or contract['repository'] != config['project']['repository']
+    if (not contract or not identity_module().is_stored(config, contract['repository'])
             or contract['history'][-1]['policy_sha256'] != digest(selected)
             or shared['execution']['policy'] != selected['execution_policy']
             or shared['execution']['captures']['policy'] != selected['knowledge_capture_policy']):
@@ -734,8 +755,8 @@ def check_capture(request, config, pr, selected, shared):
     root = 'repos/' + repo
     stage = config['delivery_policy']['staging']
     promotion = stage['enabled'] and pr['base']['ref'] == config['project']['base_branch'] and pr['head']['ref'] == stage['branch']
-    if (pr['head'].get('repo',{}).get('full_name','').lower() != repo.lower()
-            or pr['base'].get('repo',{}).get('full_name','').lower() != repo.lower()
+    if (not identity_module().is_live(config, pr['head'].get('repo') or {}, casefold=True)
+            or not identity_module().is_live(config, pr['base'].get('repo') or {}, casefold=True)
             or pr.get('draft') or pr.get('state') not in ('open','closed') or pr.get('state') == 'closed' and not pr.get('merged')):
         raise ValueError('Capture needs its actual same-repository ready source/promotion PR')
     if promotion:
@@ -785,7 +806,7 @@ def current_scope(request, config, selected, operation=None):
 
 def review_matches(receipt, config, pr, content, selected):
     if (not isinstance(receipt, dict) or receipt.get('subject') != selected
-            or receipt.get('kind')!='independent-review' or receipt.get('repository')!=config['project']['repository']
+            or receipt.get('kind')!='independent-review' or not identity_module().is_stored(config, receipt.get('repository'))
             or not integer(receipt.get('pr')) or not integer(pr.get('number')) or receipt['pr']!=pr['number']
             or any(not git_sha(receipt.get(k)) for k in ('head_sha','base_sha','tree_sha','main_sha'))
             or not hashed(receipt.get('assessment_sha256')) or not timestamp(receipt.get('recorded_at'))
@@ -807,12 +828,13 @@ def compatible(request, config, receipt, current):
     root = 'repos/' + config['project']['repository']
     base_digest = digest({k:v for k,v in receipt.items() if k != 'compatibility'})
     for row in receipt.get('compatibility', []):
-        expected = dict(kind='direct-source-compatibility',repository=config['project']['repository'],subject=receipt['subject'],
+        expected = dict(kind='direct-source-compatibility',subject=receipt['subject'],
             source_pr=receipt['pr'],source_head_sha=receipt['head_sha'],source_tree_sha=receipt['tree_sha'],
             scope_sha256=digest(receipt['scope']),original_review_sha256=base_digest,
             previous_main_sha=previous,previous_receipt_sha256=predecessor,policy=receipt['policy'],
             route_policy_sha256=receipt['route_policy_sha256'])
         if (not isinstance(row,dict) or any(row.get(k)!=v for k,v in expected.items())
+                or not identity_module().is_stored(config, row.get('repository'))
                 or row.get('verdict')!='compatible' or not git_sha(row.get('main_sha')) or row['main_sha']==previous
                 or not git_sha(row.get('combined_head_sha')) or not git_sha(row.get('combined_tree_sha'))
                 or not hashed(row.get('report_sha256')) or row.get('reviewer')!=receipt['reviewer']
@@ -839,7 +861,8 @@ def reviewed_source(request, config, shared, selected, *, completed=False):
     receipt = shared.get('delivery_workflow',{}).get('reviews',{}).get(str(source_pr),{})
     pr = request('repos/'+config['project']['repository']+f'/pulls/{source_pr}')
     if (not review_matches(receipt,config,pr,binding['source']['tree_sha'],selected)
-            or receipt.get('scope') != current_scope(request,config,selected,row if selected['kind']=='capture' else None)
+            or not identity_module().same_record(config, receipt.get('scope'),
+                                                 current_scope(request,config,selected,row if selected['kind']=='capture' else None))
             or receipt['head_sha'] != binding['source']['head_sha']):
         raise ValueError('Independent source review is missing/stale for the actual scope/source/policy')
     lane = lane_for(section,selected)
