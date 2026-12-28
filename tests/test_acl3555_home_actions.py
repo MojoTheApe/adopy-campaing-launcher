@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from src.analysis_agent import campaign_inventory as ci
+from src.analysis_agent import account_names, campaign_inventory as ci
 from src.web import best_builds as page, build_records as br, home_actions as ha, my_buyers, staging_budgets, user_accounts
 from tests.test_acl3369_operational_auth import scoped  # noqa: F401
 from src.web import company_traffic as ct  # noqa: E402
@@ -386,3 +386,73 @@ def test_a_hub_that_does_not_answer_is_not_nothing_saved(world, monkeypatch):
 
 def test_a_confirmed_lifetime_budget_reaches_the_saved_list():
     assert ci._CONFIRMED_FIELDS["lifetime_budget"] == "lifetime_budget"
+
+
+# -- second review of PR 2566 -------------------------------------------------
+
+def _web(scoped, monkeypatch, *names):  # noqa: F811
+    """The real scope and allowed_labels of Web: own assignments, and one of a buyer the person leads."""
+    from src.web import operational_auth as auth, web_child
+
+    monkeypatch.setattr(web_child, "is_web_child", lambda: True)
+    base = scoped["accounts"][0]
+    scoped["accounts"] = [{**base, "account_name": n, "canonical_id": str(101 + i), "ad_account_id": f"act_{101 + i}"}
+                          for i, n in enumerate(names)]
+    scoped["accounts"].append({**base, "account_name": "AccA MX", "user_email": "buyer@example.test",
+                               "canonical_id": "999", "ad_account_id": "act_999"})
+    calls, real = [], auth.scope
+    monkeypatch.setattr(auth, "scope", lambda: calls.append(1) or real())
+    return calls
+
+
+def _own_rows(n, account="AccA"):
+    return [{"mine": True, "matched": True, "account": account, "account_key": account_names.account_key(account),
+             "adset": f"set-{i}", "currency": "USD"} for i in range(n)]
+
+
+def test_the_budget_column_asks_the_hub_once_for_all_rows(world, scoped, monkeypatch):  # noqa: F811
+    calls = _web(scoped, monkeypatch, "AccA")
+    snap(world, adset(daily=4000))
+    rows = _own_rows(50)
+    ct.add_own_budgets(rows)
+    assert len(calls) <= 1, len(calls)
+    assert rows[1]["budget_day"] == 40
+
+
+@pytest.mark.parametrize("own, listed, statistics", [
+    ("FacebookMKTOBFLJ33", "FacebookMKTOBFLJ33", "KLD_BFL_J33"),      # the other prefix name in the statistics
+    ("KLD_BFL_J33", "FacebookMKTOBFLJ33", "KLD_BFL_J33"),             # saved under the other name of the assignment
+])
+def test_on_web_two_names_of_one_account_are_one(world, scoped, monkeypatch, own, listed, statistics):  # noqa: F811
+    _web(scoped, monkeypatch, own)
+    snap(world, adset(daily=4000), account=listed)
+    labels, missing, found = ct.saved_for(statistics, "set-1", [listed])
+    assert missing == [] and labels == [listed] and len(found) == 1, (labels, missing)
+
+
+def test_no_internal_key_is_ever_shown(world, scoped, monkeypatch):  # noqa: F811
+    _web(scoped, monkeypatch, "FacebookMKTOBFLJ33", "AccA KW")
+    labels, missing, _found = ct.saved_for("KLD_BFL_J33", "set-1", [])
+    assert labels == ["FacebookMKTOBFLJ33"] and missing == labels
+    assert not any(n.startswith("rule") for n in ct.saved_for("AccA", "set-1", [])[0])
+
+
+@pytest.mark.parametrize("raw", ["set  1", "set\t1", "set\n1", "set\u00a01", "set 1 Draft", "n" * 200, "a  " + "b" * 200])
+def test_the_fresh_name_is_the_saved_name_after_the_same_cleaning(raw):
+    from src.fb_api import commands
+
+    saved = ci.parse_inventory([{"id": "11111", "name": raw}], "adset")[0][0]["name"]
+
+    class Client:
+        def get(self, *_a):
+            return {"id": "11111", "account_id": "1", "name": raw}
+
+    live = commands.read_object(Client(), "act_1", "adset", "11111")["name"]
+    assert live == saved[:160].rstrip()
+
+
+def test_two_ad_sets_equal_in_the_compared_part_are_refused(world):
+    long = "n" * 160
+    snap(world, adset(name=long + "one"), adset("12", name=long + "two"))
+    _labels, _missing, found = ct.saved_for("AccA", long + "one", ["AccA"])
+    assert len(found) == 2

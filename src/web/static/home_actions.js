@@ -109,7 +109,7 @@
   function refusal(op, request, target) {
     var a = (op.affected || [])[0];
     if (!a) return '';
-    if (String(a.id) !== String(target.id) || (target.name && fold(a.name) !== fold(target.name))) {
+    if (String(a.id) !== String(target.id) || (target.name && fold(a.name) !== fold(Array.from(String(target.name)).slice(0, 160).join('')))) {
       return 'This is now called "' + a.name + '" in Meta, not "' + target.name + '", so nothing was changed. Refresh the account.';
     }
     if (request.command === 'set_budget' && !(Number(a.after) > Number(a.before))) {

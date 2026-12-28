@@ -219,13 +219,15 @@ def add_own_budgets(rows: list[dict]) -> None:
         log.warning("Company traffic: the saved campaign lists were not read", exc_info=True)
         saved = []
     snapshots: dict[str, Any] = {}
+    own: Optional[list[str]] = None      # read once for all rows: on Web it is a Hub request
     for r in mine:
         r["account_key"] = account_names.account_key(r["account"])
         name = r["account"]
         snap = None
         try:
             # ACL-3555: the same choice of the account as Raise budget and Stop make.
-            labels, missing, found = saved_for(name, r["adset"], saved, snapshots)
+            own = _own_names() if own is None else own
+            labels, missing, found = saved_for(name, r["adset"], saved, snapshots, own)
             if not missing and len(labels) == 1:
                 snap = snapshots[labels[0]]
             elif not missing and len({label for label, _s, _a in found}) == 1:
@@ -237,33 +239,55 @@ def add_own_budgets(rows: list[dict]) -> None:
 
 
 def _own_names() -> list[str]:
-    """Account names of the signed-in person, read or not."""
+    """Account names of the signed-in person, read or not. On Web: the names of the person's own assignments."""
     from config.paths import get_ad_account_map_path
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map
-    from src.web import operational_auth
+    from src.web import operational_auth, web_child
 
     try:
-        allowed = operational_auth.allowed_labels()
-        return list(allowed.known if allowed is not None else load_ad_account_map(get_ad_account_map_path()))
+        if not web_child.is_web_child():
+            return list(load_ad_account_map(get_ad_account_map_path()))
+        data = operational_auth.scope()
+        return [str(row["account_name"]) for row in data["accounts"]
+                if isinstance(row, dict) and row.get("account_name") and row.get("user_email") == data["actor"]["email"]]
     except Exception:  # noqa: BLE001 - then only the saved lists are known
         log.warning("Company traffic: the account list was not read", exc_info=True)
         return []
 
 
-def saved_for(account: str, adset: str, saved: list[str], snapshots: Optional[dict] = None) -> tuple[list[str], list[str], list]:
+def compared_name(value: Any) -> str:
+    """An ad set name as the saved list and a fresh read of Meta are compared (both clean it, then cut at 160)."""
+    from src.analysis_agent.account_spend import clean_object_name
+
+    return clean_object_name(value)[:160].rstrip()
+
+
+def _one_per_rule(labels: list[str], saved: list[str]) -> list[str]:
+    """Names that an alias rule makes one account count once: those that have a saved list, else the first."""
+    from src.analysis_agent import account_names
+
+    groups: dict[Any, list[str]] = {}
+    for label in labels:
+        groups.setdefault(account_names.rule_split(label) or label, []).append(label)
+    return [label for names in groups.values() for label in ([n for n in names if n in saved] or names[:1])]
+
+
+def saved_for(account: str, adset: str, saved: list[str], snapshots: Optional[dict] = None,
+              own: Optional[list[str]] = None) -> tuple[list[str], list[str], list]:
     """ACL-3555: (accounts that can be the statistics account, those of them without a saved list,
     [(account, snapshot, ad set)] of this name that still exists). An exact name wins over the shorter key."""
     from src.analysis_agent import account_names, campaign_inventory as ci
 
     snapshots = {} if snapshots is None else snapshots
-    known = [*saved, *(n for n in _own_names() if n not in saved)]
+    known = [*saved, *(n for n in (_own_names() if own is None else own) if n not in saved)]
     labels = [a for a in known if a.casefold() == account.casefold()]
-    if not labels:
+    if not labels or account_names.rule_split(account) and not any(a in saved for a in labels):
         key = account_names.account_key(account)
         labels = list({a.casefold(): a for a in reversed(known) if account_names.account_key(a) == key}.values())[::-1]
     elif any(a in saved for a in labels):
         labels = [a for a in labels if a in saved]
-    name, found, missing = ci.norm_name(adset), [], []
+    labels = _one_per_rule(labels, saved)
+    name, found, missing = compared_name(adset), [], []
     for label in labels:
         if label not in snapshots:
             snapshots[label] = ci.get_snapshot(label) if label in saved else None
@@ -272,7 +296,7 @@ def saved_for(account: str, adset: str, saved: list[str], snapshots: Optional[di
             missing.append(label)
             continue
         found += [(label, snap, a) for a in snap.adsets
-                  if ci.norm_name(a.get("name")) == name and a.get("effective_status") not in ("DELETED", "ARCHIVED")]
+                  if compared_name(a.get("name")) == name and a.get("effective_status") not in ("DELETED", "ARCHIVED")]
     return labels, missing, found
 
 
