@@ -1,5 +1,66 @@
 # System history
 
+## ACL-3556 — Teams and buyers for the company traffic filter — 2026-12-28
+
+The Hub has a new read-only route, `GET /v1/company-teams`: every active signed-in person gets the active teams
+and each buyer's display name and teams, without emails, roles or accounts. The app reads it with
+`src/web/company_teams.py` and names buyers the same way the statistics do. An old or silent Hub gives
+"teams are not available". The route works after the Hub is deployed.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2556).
+
+## ACL-3553 — Company traffic of all buyers (data for Home) — 2026-12-28
+
+New read `GET /api/company-traffic` (`date_from`, `date_to`, `span`) for any signed-in active person:
+one row per launch (country, buyer, account, ad set) from the statistics in memory, the list of mapped
+buyers, the viewer's CPA goal per country (else the benchmark), advice and totals. No request to Meta.
+The advice limits are named constants in `src/web/company_traffic.py`.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2553).
+
+## ACL-3527 — Builder is easier to use — 2026-12-24
+
+- The footer keeps only Publish, "Check with Meta", "+ Add" and the status lines. "+ Add" opens the country, account, + Campaign,
+  + Country, + Account and Remove empty account controls. Archive selected and Remove selected appear once a campaign is ticked.
+  The archive opens from one small link. At 1280x720 the footer takes about 110 px instead of 324.
+- A failed or refused publish shows its real reason in full under Publish; clicking it opens the campaign at the field it names.
+- "Publish is off" lists actions ("Choose a file · Enter a budget"); each opens its field. With several campaigns it names the campaign.
+- A published campaign shows "Published 14:05" on its card (with the date when it was not today), also after a reload. After an edit it
+  reads "Published 14:05 · edited since". The confirmation says "Already published at …, this will create a copy"; publishing again is allowed.
+- Targeting that was typed but not picked says "Not selected — pick from the list" under the field. Publish is not blocked by it.
+- Fixed: the first click on Campaign / Ad set / Ad right after editing a field was lost, because the tab buttons were replaced mid-click.
+- The File field finds images and videos together and shows which is which. The Image / Video switch is gone: the picked file sets the type
+  and the automatic name. A Stories / Reels file of the other type stays and the field asks to pick it again. A missing file keeps its type.
+- With Stories-only placements an image and a video in one ad are now refused before anything is created, as with other placements.
+  Before, the old Stories / Reels file went live alone. A matching pair or a single file publishes as before.
+- An empty File field opens the list on click; arrows, Enter and Escape work in it. Tab stays inside an open confirmation.
+- "Copy to accounts" is grouped by country with select-all per country. The answer of Check with Meta comes before the notification controls.
+  "Use goes here" shows only while a library with "Use" is open. The empty budget reads "e.g. 50". Messages name real buttons.
+- The confirmation says "Checked with Meta" only for campaigns that were really checked ("2 of 3 campaigns checked", "Not checked with Meta").
+- The widest Builder covers the page menu fully, a closed one casts no shadow. "Names only" and the close icon under the Builder tab are gone;
+  Performance in the Builder head is Desktop only.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2527).
+
+## ACL-3526 — Home, Accounts, header and menu are easier to use — 2026-12-24
+
+Available accounts can be put in a country from their row. "Close" on a country is now "Remove country" and says
+where its accounts go; it takes exactly the accounts Home shows, also those that are not ready to work yet. An account
+put in a country joins the block that is already on Home, whichever way the country is written. KPI goals are one line with a small form beside each country. A person without accounts gets
+one message and the whole menu; when the Hub does not answer, Home says so instead of showing zeros, and the related
+endpoints answer 503 instead of an empty list. Web no longer shows blocks about "this computer" to buyers and team
+leads, the version line, Performance, Robot health and the Buyer feed. The header keeps two rows beside the open
+Builder, the menu folds into one button on a phone, and the Home and Manage tables fit at 1280 px.
+Accounts that share only the first word of their name (KLD B88, KLD B91) no longer hide each other in Available
+accounts. A draft that could not be saved because the Hub did not answer is sent again
+by itself. Save and Remove on Accounts stay visible beside the open Builder.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2526).
+
+## ACL-3506 — Builder and library texts say what really happens — 2026-12-23
+
+The Builder offers only targets the build can apply and takes a fresh Target library without a reload. A saved target
+outside the library keeps its name and shows a warning. Remove names the real scope. "no errors on this card" is not a
+Meta check. The pixel field and Robot health explain their real state.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2506).
+
 ## ACL-3192 — The source repository is maragents/adopy-campaing-launcher — 2026-12-25
 
 After the GitHub transfer from MojoTheApe the code, both one-file installers and the active

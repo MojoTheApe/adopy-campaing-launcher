@@ -13,7 +13,7 @@
     });
   }
   var STYLE = [
-    '#rr-pop{position:fixed;z-index:1000;right:12px;top:48px;width:min(560px,calc(100vw - 24px));max-height:70vh;overflow:auto;background:var(--panel,#fff);color:inherit;border:1px solid var(--border,#8886);border-radius:8px;padding:.6rem .8rem;box-shadow:0 6px 24px #0003;font-size:.8rem}',
+    '#rr-pop{position:fixed;z-index:1000;right:12px;top:48px;width:min(560px,calc(100vw - 24px));max-height:70vh;overflow:auto;background:var(--adopy-surface-raised,#fff);color:var(--text,inherit);border:1px solid var(--border,#8886);border-radius:8px;padding:.6rem .8rem;box-shadow:0 6px 24px #0003;font-size:.8rem}',
     '#rr-pop[hidden]{display:none}',
     '#rr-pop h3{margin:0 0 .4rem;font-size:.9rem;display:flex;justify-content:space-between;align-items:center}',
     '.rr-run{border-top:1px solid var(--border,#8884);padding:.35rem 0}',
@@ -26,7 +26,7 @@
   st.textContent = STYLE;
   document.head.appendChild(st);
 
-  var anchor = document.getElementById('robot-health-link');
+  var anchor = document.getElementById('robot-health-link') || document.getElementById('report-problem-btn');  // в Web первой ссылки нет
   var btn = document.createElement('a');
   btn.href = '#recent-runs';
   btn.id = 'recent-runs-link';

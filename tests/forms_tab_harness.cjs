@@ -64,6 +64,7 @@ let migration = {available: true, uploadable: 2, skipped: [
   {name: 'Old local', reason: 'Invalid template: Headline is required'}]};
 // ACL-2188: общий выбор картинки живёт в билдере; здесь его заменяет заглушка с тем же get/set.
 const coverState = {photo: '', page: '', local: '', sets: 0, pending: false, uploads: 0, result: {ok: true, sha: 'f'.repeat(64)}};
+const asked = [];
 const context = {
   formCoverPicker() {
     return {
@@ -92,7 +93,7 @@ const context = {
   location: {hash: ''},
   CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
   confirm() { return confirmed; },
-  aclConfirm() { return Promise.resolve(confirmed); },
+  aclConfirm(body, opts) { asked.push(opts.title); return Promise.resolve(confirmed); },
   fetch: async (url, opts) => {
     if (opts) {
       requests.push({url, body: JSON.parse(opts.body)});
@@ -465,4 +466,11 @@ const lastPost = () => requests.filter(r => r.body).pop();
   click('', {'data-fm-edit': 'aaaaaaaaaaaa'});
   click('fm-save-btn'); await flush();
   assert(get('fm-msg').textContent.includes('on this computer only'), get('fm-msg').textContent);
+  assert(asked.some(t => t.endsWith(' for the whole team?')), asked.join(' | '));
+  confirmed = false;
+  click('', {'data-fm-del': 'aaaaaaaaaaaa'}); await flush();
+  assert(asked.at(-1).endsWith(' from this computer?'), asked.at(-1));
+  context.aclTeamLibrary = {managed: true, decorate() {}};   // Web-версия
+  click('', {'data-fm-del': 'aaaaaaaaaaaa'}); await flush();
+  assert(asked.at(-1).endsWith(' from this workspace?'), asked.at(-1));
 })().catch(e => { console.error(e); process.exitCode = 1; });

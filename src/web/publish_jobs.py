@@ -629,7 +629,7 @@ def slot_work(instance: str) -> tuple[list[str], list[str]]:
     with _jobs_lock:
         jobs = [(str(j.get("account_label") or ""), bool(j.get("dry_run")))
                 for j in _jobs.values() if j.get("status") in _ACTIVE_STATUSES]
-    busy = [f"{label} ({'Check plan' if dry else 'publish'})"
+    busy = [f"{label} ({'Check with Meta' if dry else 'publish'})"
             for label, dry in jobs if _slot_of(label) == want]
     kept = [label for label in _slots.kept_labels() if _slot_of(label) == want]
     return busy, kept
