@@ -189,7 +189,12 @@ export async function loadAttribution(env) {
 }
 
 // FTD по менеджерам за дни [from, to] (null — без границы). campaign — по ад-сету кампании, account — «Unknown» на аккаунте.
-// buyers — то же по байерам менеджера (CM_ID строки BI; '' — пуш без CM).
+// buyers — то же по байерам менеджера: ключ — CM_ID строки BI; строка без CM_ID (пусто или «Unknown») — ключ аккаунта,
+// его байера даёт ftdBuyer: тот же, что у кампаний этого аккаунта.
+const ACCOUNT_KEY = "\naccount:";
+const noCm = (cm) => !cm.trim() || cm.trim().toLowerCase() === "unknown";
+export const ftdBuyer = (accountCm, key) => (key.startsWith(ACCOUNT_KEY) ? accountCm.get(key.slice(ACCOUNT_KEY.length)) || "" : key);
+
 export async function ftdBetween(env, attr, from, to) {
   const { results } = await env.DB.prepare(
     "SELECT account_alias AS alias, adset_name AS adset, cm, sum(ftds) AS ftds FROM bi_ftd WHERE day >= ? AND day <= ? "
@@ -207,7 +212,8 @@ export async function ftdBetween(env, attr, from, to) {
   for (const r of results) {
     const alias = String(r.alias).toLowerCase();
     const adset = String(r.adset).toLowerCase();
-    const cm = String(r.cm ?? "");
+    const raw = String(r.cm ?? "");
+    const cm = noCm(raw) ? ACCOUNT_KEY + alias : raw;
     const n = Number(r.ftds) || 0;
     const pair = attr.pairs.get(`${alias}\n${adset}`);
     if (pair) add(pair.manager, "campaign", cm, n);
@@ -219,13 +225,14 @@ export async function ftdBetween(env, attr, from, to) {
 // Байеры из BI: аккаунт (alias, без регистра) → CM_ID и CM_ID → имя.
 // Аккаунта в BI нет — байер тот, кому аккаунт назначен в ACM (account_assignments, последний по времени назначения).
 // Имя из ACM совпало по первому слову ровно с одним байером BI — берём его CM_ID (одна строка, не две);
-// иначе — свой код «acm:<имя>». Юзер без имени не подставляется (почта в бот не идёт). Сбой чтения ACM — только BI.
+// иначе — свой код «acm:<имя>». Юзер без имени или с почтой вместо имени не подставляется (почта в бот не идёт). Сбой чтения ACM — только BI.
 const firstWord = (s) => String(s || "").trim().split(/\s+/)[0].toLowerCase();
 async function acmOwners(env) {
   try {
     const { results } = await env.DB.prepare(
       "SELECT a.account_name AS account, trim(u.name) AS name FROM account_assignments a JOIN users u ON u.email = a.user_email "
-      + "WHERE a.removed_at IS NULL AND coalesce(u.disabled, 0) = 0 AND trim(coalesce(u.name, '')) != '' ORDER BY a.assigned_at",
+      + "WHERE a.removed_at IS NULL AND coalesce(u.disabled, 0) = 0 AND trim(coalesce(u.name, '')) != '' "
+      + "AND instr(u.name, '@') = 0 ORDER BY a.assigned_at",
     ).all();
     return results;
   } catch (err) {

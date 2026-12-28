@@ -4,7 +4,7 @@ import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { FakeD1 } from "./fake-d1.js";
 import { addRun } from "./bi-helpers.js";
-import { operatorPeriod, operatorText } from "../src/alerts.js";
+import { ftdFollowUpText, operatorPeriod, operatorText, rangeText } from "../src/alerts.js";
 import { TABLE_MAX } from "../src/table.js";
 import { BOT_COMMANDS } from "../src/telegram.js";
 import worker from "../src/index.js";
@@ -112,6 +112,7 @@ test("period parsing", () => {
   assert.deepEqual(operatorPeriod(NOW, "all"), { fromDay: null, toDay: "2026-12-21" });
   assert.equal(operatorPeriod(NOW, "2026-12-30"), null, "future day");
   assert.equal(operatorPeriod(NOW, "Samplova"), null);
+  assert.equal(operatorPeriod(NOW, "2026-02-30"), null, "no such day");
 });
 
 test("via the bot: name by prefix, period as the last word, usage, unknown name; in the menu and /help", async (ctx) => {
@@ -160,8 +161,9 @@ test("ACM: a removed assignment is ignored; the latest assignment wins; ACM read
   await assign(env, "u@x.test", "Olan", "FacebookTst999", "2026-12-01T00:00:00Z", "2026-12-05T00:00:00Z");
   let t = await operatorText(env, NOW, "Olga Samplova", operatorPeriod(NOW, "mtd"));
   assert.deepEqual(row(t, "?"), ["?", "1", "1", "0"]);
-  await assign(env, "y@x.test", "Petra", "FacebookTst999", "2026-12-06T00:00:00Z");
+  // Более позднее назначение вставлено первым: порядок строк в базе не должен решать.
   await assign(env, "d@x.test", "Nolan Other", "FacebookTst999", "2026-12-07T00:00:00Z");
+  await assign(env, "y@x.test", "Petra", "FacebookTst999", "2026-12-06T00:00:00Z");
   t = await operatorText(env, NOW, "Olga Samplova", operatorPeriod(NOW, "mtd"));
   assert.deepEqual(row(t, "Nolan"), ["Nolan", "4", "3", "3"], "latest assignee Nolan → the BI Nolan");
   await env.DB.exec("DROP TABLE account_assignments");
@@ -170,4 +172,56 @@ test("ACM: a removed assignment is ignored; the latest assignment wins; ACM read
   try { t = await operatorText(env, NOW, "Olga Samplova", operatorPeriod(NOW, "mtd")); } finally { console.error = realError; }
   assert.deepEqual(row(t, "Nolan"), ["Nolan", "3", "2", "3"]);
   assert.deepEqual(row(t, "?"), ["?", "1", "1", "0"]);
+});
+
+test("ACM: a disabled user and a user whose name is an e-mail are not shown", async () => {
+  const env = makeEnv();
+  await seed(env);
+  await assign(env, "y@x.test", "Petra", "FacebookTst999");
+  await env.DB.prepare("UPDATE users SET disabled = 1 WHERE email = 'y@x.test'").run();
+  await assign(env, "m@x.test", "m@x.test", "FacebookTst999", "2026-12-02T00:00:00Z");
+  const t = await operatorText(env, NOW, "Olga Samplova", operatorPeriod(NOW, "mtd"));
+  assert.deepEqual(row(t, "?"), ["?", "1", "1", "0"]);
+  assert.doesNotMatch(t, /Petra|@x/);
+});
+
+// Пустой CM_ID в BI: пуш не присылает аккаунт в accounts, но его FTD приходят с cm «Unknown» (старый пуш — без поля cm).
+test("BI rows without a CM_ID follow the account's buyer in /operator, /mtd and the FTD follow-up; a known CM_ID wins", async () => {
+  const env = makeEnv();
+  await seed(env);
+  await assign(env, "y@x.test", "Petra", "FacebookTst999");
+  await push(env, [["2026-12-18", [r("FacebookTst999", "CL_z_1", "Unknown", 4), r("FacebookTst999", "Unknown", undefined, 1),
+    r("FacebookTst100", "CL_a_1", "Unknown", 6), r("FacebookTst100", "CL_a_2", "C2", 7)]]]);
+  const t = await operatorText(env, NOW, "Olga Samplova", operatorPeriod(NOW, "mtd"));
+  assert.deepEqual(row(t, "Petra"), ["Petra", "1", "1", "5*"], "campaigns and FTD in one row");
+  assert.deepEqual(row(t, "Nolan"), ["Nolan", "3", "2", "9"], "no CM_ID on the row → the account's BI buyer");
+  assert.deepEqual(row(t, "Olan"), ["Olan", "1", "1", "11*"], "a known CM_ID on the row wins over the account");
+  assert.ok(!pre(t).some((l) => l.startsWith("? ")), "nothing is left under ?");
+  const m = await rangeText(env, NOW, { title: "MTD", fromDay: "2026-12-01" });
+  assert.match(pre(m).find((l) => l.startsWith("  Petra")), /^  Petra\s+1\s+1\s+0\s+5\*$/);
+  assert.ok(!pre(m).some((l) => l.startsWith("  ?")), pre(m).join("\n"));
+  const f = await ftdFollowUpText(env, "2026-12-18");
+  assert.match(pre(f).find((l) => l.startsWith("  Petra")), /^  Petra\s+5\*$/);
+  assert.ok(!pre(f).some((l) => l.startsWith("  ?")));
+});
+
+test("a BI row without a CM_ID on an account nobody owns stays under ?", async () => {
+  const env = makeEnv();
+  await seed(env);
+  await push(env, [["2026-12-18", [r("FacebookTst999", "CL_z_1", "Unknown", 4)]]]);
+  const t = await operatorText(env, NOW, "Olga Samplova", operatorPeriod(NOW, "mtd"));
+  assert.deepEqual(row(t, "?"), ["?", "1", "1", "4"]);
+});
+
+test("buyer tables cannot be read: the report goes out and says so", async () => {
+  const env = makeEnv();
+  await seed(env);
+  await env.DB.exec("DROP TABLE bi_cm");
+  const realError = console.error;
+  console.error = () => {};
+  let t;
+  try { t = await operatorText(env, NOW, "Olga Samplova", operatorPeriod(NOW, "mtd")); } finally { console.error = realError; }
+  assert.deepEqual(row(t, "?"), ["?", "5", "4", "7*"]);
+  assert.match(t, /Buyers: unavailable/);
+  assert.doesNotMatch(t, /аккаунта нет ни в BI/);
 });
