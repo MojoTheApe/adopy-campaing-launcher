@@ -389,3 +389,30 @@ test("the check read fails -> 500 JSON, nothing written", async () => {
   env.DB.prepare = realPrepare;
   assert.deepEqual(await allRows(env), []);
 });
+
+// ACL-3328 with ACL-3498: Web asks with {share: true}; the two KLD spellings are still one account.
+test("Web share: the other KLD spelling of the buyer's own account adds no second row", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "KLD_BFL_J40");
+  const rows = [ROW("FacebookMKTOBFLJ40"), ROW("KLD_BFM_J41", { ad_account_id: "41" }), ROW("FacebookMKTOBFMJ41", { ad_account_id: "41" })];
+  const out = await (await add(env, key, { rows, share: true })).json();
+  assert.deepEqual(out.results.map((r) => r.status), ["already_mine", "added", "already_mine"]);
+  assert.deepEqual((await rowsOf(env, ME)).map((r) => r.account_name).sort(), ["KLD_BFL_J40", "KLD_BFM_J41"]);
+});
+
+test("Web share: a concurrent change answers retry for both spellings", async () => {
+  const { env, key } = await setup();
+  const batch = env.DB.batch.bind(env.DB);
+  let calls = 0;
+  env.DB.batch = async (stmts) => {
+    if (++calls === 2) await assignRow(env, OTHER, "ELSE1");
+    return batch(stmts);
+  };
+  const rows = [ROW("KLD_BFL_J50", { ad_account_id: "50" }), ROW("FacebookMKTOBFLJ50", { ad_account_id: "50" })];
+  const res = await add(env, key, { rows, share: true });
+  assert.equal(res.status, 200);
+  const out = await res.json();
+  assert.deepEqual(out.results.map((r) => [r.account_name, r.status]), rows.map((r) => [r.account_name, "retry"]));
+  assert.equal(out.retry, 2);
+  assert.deepEqual(await rowsOf(env, ME), []);
+});

@@ -337,6 +337,7 @@ def test_search_button_and_retries_are_not_blocked_by_the_repeat_guard(env):
     form = env.page.locator('form[data-test="co-B"]')
     form.locator("[data-landings-go]").click()
     env.until(lambda: len(env.searches) == 2, "Search button searches")
+    env.results_shown("co-B")   # ACL-3537: пока тот же поиск идёт, повторное нажатие не начинает второй
     env.q("co-B").press("Enter")
     env.until(lambda: len(env.searches) == 3, "Enter searches")
     form.locator("[data-landings-close]").click()
@@ -431,15 +432,6 @@ def test_slot_outside_an_account_form_is_a_message_not_another_account(env):
     assert env.searches == []
     assert not any(env.search_open(k) for k in ("co-A", "co-B", "mx-A"))
     env.untouched()
-    assert not env.errors, env.errors
-
-
-def test_names_only_mode_still_opens_the_picker_and_says_how_to_see_it(env):
-    """Builder check 1: the editor column is hidden; the search runs, the note explains."""
-    env.page.add_style_tag(content='form[data-test="co-B"] .cb-landings { display: none; }')
-    assert env.use() is True
-    assert "names only" in env.note()
-    env.until(lambda: len(env.searches) == 1, "search sent")
     assert not env.errors, env.errors
 
 

@@ -160,11 +160,10 @@ def test_a_twin_with_several_ad_sets_keeps_its_sets():
 
 
 def test_other_form_errors_still_reach_the_renamed_twin():
-    from src.fb_ads_rpa.draft import MAX_AD_SETS_ERROR
-
-    a, b = _drafts(_form("MX_test", "MX_test", camp_1_adset_count="999"))
+    # ACL-3049: the ad set cap is gone, so an unknown budget type is the stand-in form error.
+    a, b = _drafts(_form("MX_test", "MX_test", camp_1_budget_type="weekly"))
     assert b.name == "MX_test copy 1"
-    assert MAX_AD_SETS_ERROR in b.errors and a.errors == []
+    assert any("Unknown budget type" in e for e in b.errors) and a.errors == []
 
 
 # ───────────────────────────── публикация в FakeMeta ─────────────────────────────
@@ -232,9 +231,8 @@ def test_the_preview_route_gets_the_numbered_twin(monkeypatch):
     from src.web import publish_api
 
     seen = []
-    monkeypatch.setattr(web, "use_rpa_publish", lambda: False)
-    monkeypatch.setattr(publish_api, "api_enabled", lambda: False)
-    monkeypatch.setattr(web, "preview_jobs", lambda slots, **_k: seen.extend(s["name"] for s in slots) or [])
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")
+    monkeypatch.setattr(publish_api, "build_drafts", lambda slots, **_k: seen.extend(s["name"] for s in slots) or [])
 
     async def post():
         transport = httpx.ASGITransport(app=web.app, raise_app_exceptions=True)

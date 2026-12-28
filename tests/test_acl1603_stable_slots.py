@@ -272,6 +272,7 @@ def test_a_waiting_read_does_not_block_a_read_on_a_profile_that_is_already_runni
 @pytest.fixture
 def clean_jobs(monkeypatch):
     monkeypatch.setattr(pj, "use_rpa_publish", lambda: True)
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: __import__("contextlib").nullcontext())
     with pj._jobs_lock:
         before = dict(pj._jobs)
         pj._jobs.clear()
@@ -474,19 +475,20 @@ def _fake_run(monkeypatch, *, closes: bool, cancel_after_grant: bool = False):
     slots = _slots_seeing_all_profiles()
     monkeypatch.setattr(pj, "_slots", slots)
     monkeypatch.setattr(pj, "use_rpa_publish", lambda: True)
+    monkeypatch.setattr("src.fb_api.warm.job_wait", lambda *a, **k: __import__("contextlib").nullcontext())
     monkeypatch.setattr(pj, "_clear_inherited_asyncio_loop", lambda: None)
     import contextlib
     monkeypatch.setattr(pj, "keep_display_awake", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(pj, "_watch_screen_lock", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(pj, "profile_key_for", lambda label: fake_profile(label))
 
-    def fake_rpa(job_id, slots_, **kw):
+    def fake_graph(job_id, slots_, **kw):
         if closes:
             with pj._jobs_lock:
                 pj._jobs[job_id]["profile_closed"] = True
         pj._finish(job_id)
 
-    monkeypatch.setattr(pj, "_run_rpa", fake_rpa)
+    monkeypatch.setattr(pj, "_run_api", fake_graph)
     job_id = pj.create_job("Doc19", "CL", [{}])
     if cancel_after_grant:
         real_acquire = slots.acquire
@@ -648,14 +650,17 @@ def test_releasing_the_account_of_a_running_job_is_a_404_and_keeps_the_slot(monk
     running.finish()
 
 
-def test_the_production_queue_reads_the_real_host_memory():
+def test_the_production_queue_reads_the_real_host_memory(monkeypatch):
     """По тождеству, не вызовом: autouse-подмена памяти в conftest не должна это скрыть (R17)."""
     import importlib
     import inspect
 
     src = inspect.getsource(pj)
-    line = [ln for ln in src.splitlines() if ln.startswith("_slots = ProfileSlots(")][0]
-    assert "memory" not in line                                  # без своей памяти (ACL-2113: только evictor)
+    # ACL-3199 constructs the production queue through a factory, not an inline constructor.
+    assert "_slots = _make_slots(remote_slots_from_env())" in src
+    # Restore only the real constructor default hidden by conftest; never read live host memory.
+    monkeypatch.setitem(ps.ProfileSlots.__init__.__kwdefaults__, "memory", ps.read_memory)
+    assert pj._make_slots()._memory is ps.read_memory
     default = inspect.signature(ps.ProfileSlots.__init__).parameters["memory"].default
     # conftest подменяет умолчание на время теста; настоящее — в исходнике модуля.
     assert "memory: Callable[[], MemoryReading | None] = read_memory" in inspect.getsource(ps.ProfileSlots.__init__)
@@ -663,6 +668,5 @@ def test_the_production_queue_reads_the_real_host_memory():
 
 
 @pytest.fixture(autouse=True)
-def _rpa_backend_explicit(monkeypatch):
-    """ACL-2785: по умолчанию теперь api; эти тесты проверяют ветку RPA, поэтому выбирают её явно."""
-    monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
+def _graph_backend_explicit(monkeypatch):
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")

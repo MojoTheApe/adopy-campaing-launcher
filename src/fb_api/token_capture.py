@@ -2465,6 +2465,18 @@ class InPageGraph:
             return {"kind": "unknown", "has_token": False}
         return got if isinstance(got, dict) else {"kind": "unknown", "has_token": False}
 
+    def set_dispatch_guard(self, authorize: Callable[[], None] | None) -> None:
+        """Bind the caller's authorization to the existing transport's dispatch boundary."""
+        self._dispatch_guard = authorize
+        upload_graph = getattr(self, "_upload_graph", None)
+        if upload_graph is not None:
+            upload_graph.set_dispatch_guard(authorize)
+
+    def _guard_dispatch(self) -> None:
+        authorize = getattr(self, "_dispatch_guard", None)
+        if authorize is not None:
+            authorize()
+
     def request(self, method: str, path: str, params: dict | None = None, *,
                 timeout: float = 60.0) -> dict:
         if method != "GET":
@@ -2492,6 +2504,7 @@ class InPageGraph:
         # результат неизвестен и НЕ повторяется (ревью r9-1): это стоп.
         self._read_sent = True
         try:
+            self._guard_dispatch()
             with self._timeouts_as_stops():
                 got = strip_tokens(self.tab.evaluate_in(ctx, expr, timeout=timeout + 5.0))
         except GraphStop:
@@ -2527,6 +2540,7 @@ class InPageGraph:
                 "host": self.graph_host, "credentials": self.credentials}
         self._add_referrer(spec)
         expr = f"globalThis[{json.dumps(self.name)}].validatePage({json.dumps(spec)})"
+        self._guard_dispatch()
         try:
             got = strip_tokens(self.tab.evaluate_in(ctx, expr, timeout=timeout))
         except (CdpTimeout, StaleContextError, PageError, CdpError, TimeoutError):
@@ -2645,6 +2659,7 @@ class InPageGraph:
         if files:
             return self._write_file_job(ctx, spec, progress, cancelled)
         expr = f"globalThis[{json.dumps(self.name)}].call({json.dumps(spec)})"
+        self._guard_dispatch()
         try:
             got = strip_tokens(self.tab.evaluate_in(ctx, expr, timeout=timeout))
         except (CdpTimeout, TimeoutError):
@@ -2736,6 +2751,7 @@ class InPageGraph:
             up = InPageGraph(tab, graph_host=self.graph_host, credentials=self.credentials, allow_writes=True,
                              write_act=self.write_act, write_page=self.write_page,
                              sleep=self._sleep, clock=self._clock)
+            up.set_dispatch_guard(getattr(self, "_dispatch_guard", None))
             up._write_policy = self._write_policy           # exactly the policy of this session
             up.install()
             up.bind_act(self.light_act_id or self.write_act or "")
@@ -2804,6 +2820,7 @@ class InPageGraph:
         up = getattr(old, "_upload_graph", None)
         if up is None:
             return
+        up.set_dispatch_guard(getattr(self, "_dispatch_guard", None))
         self._upload_graph, old._upload_graph = up, None
         self.upload_context, old.upload_context = getattr(old, "upload_context", "") or "clean_tab", ""
         self.upload_mode, self.upload_mode_note = old.upload_mode, old.upload_mode_note
@@ -3105,6 +3122,7 @@ class InPageGraph:
         spec = {"av": str(page_id), "mime": mime, "stage": stage_id,
                 "expect": {"bytes": len(data), "sha256": hashlib.sha256(bytes(data)).hexdigest()}}
         expr = f"globalThis[{json.dumps(self.name)}].uploadFormPhoto({json.dumps(spec)})"
+        self._guard_dispatch()
         try:
             got = strip_tokens(self.tab.evaluate_in(ctx, expr, timeout=self.FORM_PHOTO_CALL_S))
         except (CdpTimeout, TimeoutError):
@@ -3163,6 +3181,7 @@ class InPageGraph:
             expr = f"globalThis[{json.dumps(self.name)}].{method}({arg})"
             return strip_tokens(self.tab.evaluate_in(ctx, expr, timeout=self.UPLOAD_CDP_TIMEOUT_S))
 
+        self._guard_dispatch()
         try:
             started = run("startCall", json.dumps(spec))
         except (CdpTimeout, StaleContextError, PageError, CdpError, TimeoutError):
@@ -3179,6 +3198,16 @@ class InPageGraph:
         last_count, last_change = -1, began
         drained_at = None
         while True:
+            try:
+                self._guard_dispatch()
+            except GraphStop:
+                # A previously authorized request may have been sent. Abort best-effort and stop
+                # this operation without automatic continuation on the revoked grant.
+                try:
+                    run("abort", json.dumps(job))
+                except (CdpTimeout, StaleContextError, PageError, CdpError, TimeoutError):
+                    pass
+                raise
             if deadline_s and self._clock() - began > deadline_s:
                 # Overall deadline: the request may or may not have been sent -> unknown, reconciled by readback.
                 try:

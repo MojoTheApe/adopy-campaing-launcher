@@ -636,7 +636,6 @@ LIVE_STATES = ["ACTIVE", "PAUSED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED
                "WITH_ISSUES"]
 
 
-from src.fb_ads_rpa.draft import MAX_AD_SETS, MAX_AD_SETS_ERROR  # noqa: E402
 from src.fb_ads_rpa.draft import share_first_headline as _share_first_headline  # noqa: E402
 
 #: Id-пустышка формы для проверки политики и показа плана (формы ещё нет; 5-25 цифр).
@@ -923,8 +922,9 @@ def _same_media_file(main: str, vertical: str) -> bool:
 
 
 def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, problems: list[str],
-                             warnings: list[str] | None = None) -> None:
+                             warnings: list[str] | None = None) -> bool:
     """Тексты 1-5 и вертикальный файл объявления (ACL-1774). Только правила плана, без чтения файлов."""
+    # True when a missing secondary file has already been dropped with a note.
     i = plan_ad.index
     variants = [dict(v) for v in (getattr(src, "text_variants", None) or []) if isinstance(v, dict)]
     body2 = str(getattr(src, "ad_body2", "") or "").strip()
@@ -975,6 +975,11 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
     # ACL-2528 (owner decision 2026-11-12): an empty or title-only Primary text 1 never blocks. `bodies` already
     # holds only the non-empty texts in order; with none, the ad goes without a primary text (warning only).
     if not vertical and not same_file and str(getattr(src, "vertical_filename", "") or "").strip():
+        note = missing_stories_note(plan_set, i) if plan_ad.path else None
+        if note:
+            if warnings is not None and note not in warnings:
+                warnings.append(note)
+            return True
         problems.append(f"Ad {i}: the Stories / Reels file was not found")
     if vertical:
         plan_ad.vertical_path = vertical
@@ -983,6 +988,7 @@ def _plan_texts_and_vertical(plan_ad: AdPlan, src: Any, plan_set: AdSetPlan, pro
             problems.append(f"Ad {i}: a Stories / Reels file needs the main file too")
         # ACL-3047: картинка + видео проверяется в `plan_from_draft` ПОСЛЕ `_drop_unused_pair_file` - пара, второй
         # файл которой не используется площадками, публикуется одним файлом.
+    return False
 
 
 def _pair_kind_problem(plan_ad: AdPlan) -> str:
@@ -1003,34 +1009,48 @@ MSG_PAIR_STORIES_ONLY = ("Ad {i}: only Stories / Reels placements are selected, 
                          "the only file and the main file is not used")
 
 
+def _unused_vertical_note(placements: dict | None) -> str | None:
+    if not placement_targeting(placements):
+        return MSG_PAIR_ADVANTAGE
+    main, vertical = CampaignCreator.rule_positions(placements)
+    return MSG_PAIR_FEED_ONLY if main and not vertical else None
+
+
+def missing_stories_note(ad_set: Any, index: int) -> str:
+    """Only valid placements may excuse a missing secondary file during enrichment."""
+    problems = []
+    placements = _plan_placements(ad_set, problems, "")
+    note = None if problems else _unused_vertical_note(placements)
+    return note.format(i=index) + ". The Stories / Reels file was not found." if note else ""
+
+
 def _drop_unused_pair_file(ad: AdPlan, placements: dict | None, warnings: list[str]) -> bool:
     """ACL-3047: пара файлов, а площадки берут только один - лишний файл снимается с заметкой (публикация важнее отказа).
 
     Advantage+ (пустой таргетинг площадок): вертикальный файл снимается, основной идёт везде (Q1-A).
     Ручные площадки одной группы: второе правило было бы пустым `{}`, Meta отказывает ленте с одним правилом -
-    только Feed: снимается вертикальный; только Stories / Reels: вертикальный становится единственным файлом.
+    только Feed: снимается вертикальный; только Stories / Reels: вертикальный становится единственным файлом
+    (файл другого типа, чем основной, - отказ, ACL-3527).
     Объявление после этого - обычное однофайловое (`vertical_path == vertical_kind == ""`). True, если изменено.
     `placements=None` - прежний полный ручной список: обе группы, оба файла.
     """
     if not ad.vertical_path or not ad.path:
         return False
     i = ad.index
-    targets = placement_targeting(placements)
-    if targets and not targets.get("publisher_platforms"):
-        return False            # ручной выбор без площадок - уже отказ `_plan_placements`, заметка была бы ложной
-    if not targets:
+    note = _unused_vertical_note(placements)
+    if note:
         ad.vertical_path = ad.vertical_kind = ""
-        warnings.append(MSG_PAIR_ADVANTAGE.format(i=i))
+        warnings.append(note.format(i=i))
         return True
     main_pos, vert_pos = CampaignCreator.rule_positions(placements)
-    if not main_pos:
+    if vert_pos and not main_pos:
+        if ad.vertical_kind != ad.kind:
+            # ACL-3527: основной файл сменили на другой тип, файл Stories / Reels остался прежним - один он не уходит:
+            # пара остаётся парой, и `_pair_kind_problem` отказывает до любой записи, как при обычных площадках.
+            return False
         ad.path, ad.kind = ad.vertical_path, ad.vertical_kind
         ad.vertical_path = ad.vertical_kind = ""
         warnings.append(MSG_PAIR_STORIES_ONLY.format(i=i))
-        return True
-    if not vert_pos:
-        ad.vertical_path = ad.vertical_kind = ""
-        warnings.append(MSG_PAIR_FEED_ONLY.format(i=i))
         return True
     return False
 
@@ -1265,8 +1285,8 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
         link = fixed
     if not ad_sets_src:
         problems.append("No ad sets in the campaign")
-    if len(ad_sets_src) > MAX_AD_SETS:
-        problems.append(MAX_AD_SETS_ERROR)      # ACL-1768: потолок наборов
+    # ACL-3049: числа наборов в кампании не ограничиваем (ACL-1768 привязывал потолок 10 к бюджету вызовов,
+    # ACL-2687 бюджеты снял); подтверждённого лимита Meta, ниже которого мы бы упёрлись, нет.
     budget = getattr(ad_sets_src[0], "daily_budget", None) if ad_sets_src else None
     lifetime = (str(getattr(ad_sets_src[0], "budget_type", "") or "").strip().lower() == BUDGET_LIFETIME
                 if ad_sets_src else False)
@@ -1309,12 +1329,12 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
                 description=str(ad.ad_link_description or "").strip(),
                 form_id=(str(getattr(ad, "lead_form_id", "") or "").strip() if plan_set.instant else ""),
                 cta=_plan_cta(ad, plan_set, i, problems)))
-            _plan_texts_and_vertical(plan_set.ads[-1], ad, plan_set, problems, warnings)
             planned_ad = plan_set.ads[-1]
+            missing_dropped = _plan_texts_and_vertical(planned_ad, ad, plan_set, problems, warnings)
             planned_ad.placements = plan_set.placements
             # ACL-3047: лишний файл пары снимается ДО всех решений по площадкам и набору (Instant Form одной группы,
             # `_plan_one_file_labelled`, Dynamic Creative) - набор строится под то, что реально уйдёт.
-            dropped = _drop_unused_pair_file(planned_ad, plan_set.placements, warnings)
+            dropped = missing_dropped or _drop_unused_pair_file(planned_ad, plan_set.placements, warnings)
             kind_problem = _pair_kind_problem(planned_ad)
             if kind_problem:
                 problems.append(kind_problem)
@@ -1368,11 +1388,13 @@ def plan_from_draft(draft: Any, template_loader: Callable[[str], dict | None] | 
                                 "or a template)")
         _plan_one_file_labelled(plan_set, warnings)
         ad_sets.append(plan_set)
-    # Ревью M2: одинаковые имена схлопнули бы объявления (поиск, сверка, повтор).
-    # ACL-1768: сравнение без учёта регистра и пробелов по краям - Meta ищет наборы по имени.
-    set_names = [x.name.casefold() for x in ad_sets]
-    for dup in sorted({x.name for x in ad_sets if set_names.count(x.name.casefold()) > 1}):
-        problems.append(f"Two ad sets are named {dup!r}; ad set names in a campaign must differ")
+    # ACL-3049: повтор имени набора (без учёта регистра; пустое имя - имя кампании) не блокирует: поздние наборы
+    # получают " 2", " 3"... (как объявления и кампании). Имена меняются ДО плана, поэтому поиск, сверка,
+    # отпечаток и повторный запуск видят одни и те же итоговые имена. Те же правила считает страница.
+    for i, (x, (new_name, first)) in enumerate(zip(ad_sets, _pf.unique_adset_names([x.name for x in ad_sets])), start=1):
+        if first:
+            x.name = new_name
+            warnings.append(_pf.adset_rename_note(i, new_name, first, future=False))
     for x in ad_sets:
         # ACL-2538: the same file with the same text twice is not a buyer error:
         # the later ads get " 2", " 3"... and Check plan shows a note.
@@ -1688,7 +1710,7 @@ class TargetingUnresolved(PlanError):
         if asks:
             msg.append("Detailed targeting needs your confirmation: "
                        + " | ".join(f"picked '{i['suggested']['name']}' [{i['suggested']['type']}] for '{i['term']}'?"
-                                    for i in asks) + " Confirm a candidate in Check plan")
+                                    for i in asks) + " Confirm a candidate in Check with Meta")
         if unknown:
             msg.append(_tr.UNKNOWN_MESSAGE)
         super().__init__(". ".join(msg))
@@ -2140,6 +2162,8 @@ class Outcome:
     run_continues: bool = False
     #: Объявление → что мы ему дали: creative_id, image_hash / video_id (для сверки, B2).
     ad_media: dict = field(default_factory=dict)
+    #: ACL-3532: объявление → id креатива, прочитанный сверкой (у найденных с прошлого запуска другого нет).
+    live_creatives: dict = field(default_factory=dict)
     #: Пробный запуск: что было бы создано (ни одной записи).
     plan: dict = field(default_factory=dict)
     #: Pre-flight audit (ACL-1819): вердикты серверных правил; пусто, если аудит не шёл.
@@ -2376,6 +2400,10 @@ class CampaignCreator:
         #: ACL-1856: position of the draft in its submit; part of the operation identity (two identical drafts = two).
         self.slot = int(slot)
         self._op: "_oj.Operation | None" = None
+        #: ACL-3532: итог по ходу работы и (план, таргетинги, файлы), с которыми пишутся объекты: план - под
+        #: итоговым именем («copy N»). Их читает запись о публикации, в том числе после остановки или ошибки.
+        self.outcome: Outcome | None = None
+        self.built: tuple | None = None
         #: ACL-2000: сжатие тяжёлого видео перед загрузкой (тот же сжиматель, что у RPA-пути); None - общий.
         self.compress_video = compress_video
         #: ACL-2639: `fn(path, limit_mb, target_mb) -> Prepared` for the compress-to-fit fallback; None - the real compressor.
@@ -3362,7 +3390,7 @@ class CampaignCreator:
         тратить деньги. Подтверждение одно на запуск; найденные (reused) объекты сюда не
         попадают - их статус мы не пишем.
         """
-        if out.campaign_confirmed_paused:
+        if out.campaign_confirmed_paused and not getattr(self.client, "requires_current_authorization", False):
             return True
         row = self.client.get(f"/{out.campaign_id}", {"fields": "status"})
         got = row.get("status")
@@ -5513,7 +5541,8 @@ class CampaignCreator:
         self._rolled_kept = {}
         self._missing_creative_tag = False
         self._profile_page_checks = {}
-        out = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
+        out = self.outcome = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
+        self.built = None
         if getattr(self.facts, "status_note", ""):       # ACL-3043: ограниченный кабинет - публикуем с предупреждением
             out.warnings.append(f"Ad account: {self.facts.status_note}")
         self._op = None
@@ -6222,7 +6251,7 @@ class CampaignCreator:
             return
         step = self._form_steps.get(tpl["id"])
         if step is None:
-            raise PlanError("the form template was not checked before publishing; run Check plan")
+            raise PlanError("the form template was not checked before publishing; press Check with Meta")
         if not step.form_id:
             if step.existing_id:
                 step.form_id = step.existing_id
@@ -6681,6 +6710,7 @@ class CampaignCreator:
         entered_starts = [s.start_time for s in plan.ad_sets]
         requested, plan = plan.name, choice.plan
         out.published_as = plan.name
+        self.built = (plan, targetings, files)
         out.copy_number = choice.copy_number
         self._check_planned(plan, targetings, choice.found_sets)
         self._drain_start_move_notes(out)
@@ -6705,6 +6735,7 @@ class CampaignCreator:
                 self._check_name_length(plan)
                 choice = NameChoice(plan, None, [None] * len(plan.ad_sets), n, choice.earlier + 1)
                 out.published_as, out.copy_number, existing_id = plan.name, n, ""
+                self.built = (plan, targetings, files)
                 self._drop_rolled_start_notes(out)      # ACL-3129: nothing is resumed under the new copy
                 self._check_planned(plan, targetings, choice.found_sets)
                 # ACL-3044: a move of the copy plan's start keeps its note (and `start_moved`).
@@ -6765,6 +6796,7 @@ class CampaignCreator:
                     self._check_name_length(plan)
                     choice = NameChoice(plan, None, [None] * len(plan.ad_sets), n, choice.earlier + 1)
                     out.published_as, out.copy_number = plan.name, n
+                    self.built = (plan, targetings, files)
                     found_sets = choice.found_sets
                     self._check_planned(plan, targetings, found_sets)
                     # ACL-3044: a move of the copy plan's start keeps its note (and `start_moved`).
@@ -7147,6 +7179,7 @@ class CampaignCreator:
                 check(aobj, "adset_id", adset_id, str(got.get("adset_id") or ""))
                 tag(aobj, got)
                 creative = got.get("creative") or {}
+                out.live_creatives[ad.index] = str(creative.get("id") or "")
                 if rec.get("creative_id"):
                     check(aobj, "creative_id", rec["creative_id"], str(creative.get("id") or ""))
                 if rec.get("creative_content_verified"):

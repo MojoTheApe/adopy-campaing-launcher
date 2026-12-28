@@ -43,6 +43,11 @@ evidence; current work follows the active policies below.
 - [Installation/release/recovery](docs/runtime/DELIVERY.md) and [isolated staging](docs/runtime/STAGING.md).
 - Machine-readable settings: `delivery.json`, `tracker/config.json`, `.workflow/adoption.json`.
 
+**Before assigning or acquiring a final source review**, follow the
+[next batch rule](docs/repository/SOURCE_REVIEWS.md#final-review-for-the-next-batch).
+Keep implementation parallel. Reserve final reviews for the next named batch
+of up to five tasks across the project. An empty review slot alone is insufficient.
+
 Confirm your own actual running, waiting and stopped state through the shared
 [executor activity commands](docs/repository/EXECUTOR_ACTIVITY.md), using the
 guarded ACL adapter above. Report at real tool boundaries and once a minute while
@@ -66,6 +71,9 @@ outer8 fence and underlying guards. The earlier stop/reclaim procedure remains
 dated history in [the workflow](docs/repository/WORKFLOW.md).
 
 Preserve employee data, existing installers and draft-only advertising controls.
+Campaign creation in Web and Desktop uses Graph API exclusively, with PAUSED
+campaign status and verified readback. Retain RPA source for potential authorized
+non-creation account-management work. Never use RPA to create a campaign.
 Implementation requires a real Issue and a durable Worker claim. After the
 [parallel cutover](docs/repository/PARALLEL_EXECUTION_ACL.md), ACL permits five
 implementation tasks across all agent platforms. The active

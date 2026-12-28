@@ -206,9 +206,8 @@ def test_the_dashboard_tells_the_buyer_to_close_the_window():
     assert publish_progress._BLOCKERS[pt.OPEN_BY_HAND] == MESSAGE
     html = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
     assert "the window may restart" not in html
-    # ACL-1562: подсказка Publish больше не просит закрывать окно руками —
-    # робот закрывает его сам через Multilogin.
-    assert "a window opened by hand is closed through Multilogin" in html
+    # Current Graph-only creation uses authorized connection checks; dormant RPA behavior remains below.
+    assert "a manually opened profile requires the existing connection checks" in html
     assert "the robot will not close it for you" not in html
     src = (ROOT / "src" / "fb_ads_rpa" / "rpa_publisher.py").read_text(encoding="utf-8")
     assert "restarting the profile itself when it has no debug port" not in src

@@ -527,6 +527,10 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
     if not profile_id:
         raise ProfileError("no Multilogin profile id for this account")
 
+    from src.web import operational_auth
+
+    operational_auth.verify_actual_profile(profile_id, folder_id, instance)
+
     # ACL-1138: профиль без прокси в Multilogin не открываем и не цепляемся —
     # он вышел бы в Facebook с настоящего IP машины. До процесса и до MLX.
     from types import SimpleNamespace
@@ -572,6 +576,7 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
         )
 
     # 2. Процесса нет — спрашиваем MLX и поднимаем.
+    operational_auth.verify_actual_profile(profile_id, folder_id, instance)
     launcher = (launcher_factory or _default_launcher)(instance)
     with _step("running_list"):
         state, port = running_state(launcher, profile_id)
@@ -589,6 +594,7 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
             raise _sync_error(why)
         if had_pause:
             # Ждали: старый ответ MLX про порт устарел — спрашиваем заново.
+            operational_auth.verify_actual_profile(profile_id, folder_id, instance)
             with _step("running_list"):
                 state, port = running_state(launcher, profile_id)
             _raise_if_unreachable(state)
@@ -627,6 +633,8 @@ def _open_profile(profile_id: str, folder_id: str = "", instance: str = "A", *,
         _launch.mark_reopened(profile_id)
         return OpenedProfile(profile_id, folder_id, instance, str(adopted_port), None,
                              True, launcher, started_now=True)
+    operational_auth.verify_actual_profile(getattr(started, "profile_id", ""),
+                                           getattr(started, "folder_id", "") or folder_id, instance)
     if not started.port:
         raise ProfileError("Multilogin did not return a debug port; nothing was stopped.")
     started_now = getattr(started, "newly_started", False) is True or retried
@@ -687,13 +695,17 @@ def _start_with_one_retry(launcher: Any, profile_id: str, folder_id: str, instan
     прокси, потеря сессии MLX, таймаут и ответы MLX с кодом не повторяются.
     """
     from src.fb_api import mlx_session as _mlx
+    from src.web import operational_auth
 
     for attempt in (1, 2):
         began = time.monotonic()
         pace: dict = {}
         try:
             with _launch.pacer().slot() as pace:
+                operational_auth.verify_actual_profile(profile_id, folder_id, instance)
                 started = launcher.start_profile(folder_id or None, profile_id, headless=False)
+        except operational_auth.Denied:
+            raise
         except Exception as exc:  # noqa: BLE001 — MLX/сеть: узнаём 403 потери сессии и вход в прокси
             _note("mlx_attempt", attempt)   # ACL-2972
             fields = _launch.mlx_failure_fields(exc)   # ACL-2973: только коды MLX, без текста

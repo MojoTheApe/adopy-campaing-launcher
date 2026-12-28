@@ -32,6 +32,16 @@ def _path() -> Path:
 
 
 def default_cm() -> str:
+    from src.analysis_agent import web_bi_mapping
+    from src.web import web_child
+
+    if web_child.is_web_child():
+        try:
+            shared = web_bi_mapping.load()
+        except (OSError, ValueError):
+            return ""
+        if shared is not None:
+            return shared.names.get(shared.emails.get(web_child.web_user(), ""), "")
     return (os.environ.get("MY_CM_NAME") or "").strip()
 
 
@@ -54,7 +64,15 @@ def _saved_selected_cm() -> str:
     try:
         stored = _path().read_text(encoding="utf-8").strip()
         if stored:
-            return stored
+            from src.analysis_agent import web_bi_mapping
+            try:
+                shared = web_bi_mapping.load()
+            except (OSError, ValueError):
+                return ""
+            if shared is None or stored in shared.names.values():
+                return stored
+            from src.web import web_child
+            return shared.names.get(shared.emails.get(web_child.web_user(), ""), "")
     except Exception:
         pass
     return default_cm()

@@ -162,7 +162,10 @@ def test_building_then_finished_clean_and_with_errors(ui):
     a, b = publish_demo(p)
     # Не отправленная ни в одно задание кампания сохраняет прежний значок.
     add(p, account=1)
-    other = names(p, 1)[0]
+    # The fixture sets the asset directly; the derived name may still change.
+    other_id = p.evaluate("""() => document.querySelectorAll('form.open-account-form')[1]
+        .querySelector('.cb-slot').dataset.cbdId""")
+    other_dot = p.locator(f'.cbd-camp[data-camp="{other_id}"] .cbd-ind')
 
     show(p, state, progress('running', [camp(a, step='ad_copy', idle_s=12), camp(b)], current=a, idle_s=12))
     expect(dot(p, a)).to_have_class('cbd-ind cbd-ind-build-run')
@@ -170,8 +173,8 @@ def test_building_then_finished_clean_and_with_errors(ui):
     expect(dot(p, b)).to_have_class('cbd-ind cbd-ind-build-run')
     expect(dot(p, b)).to_have_attribute('title', 'Waiting for its turn')
     assert animation(p, a) == 'cbd-build-pulse'
-    expect(dot(p, other)).not_to_have_class('cbd-ind cbd-ind-build-run')
-    assert 'build' not in dot(p, other).get_attribute('class')
+    expect(other_dot).to_have_count(1)
+    assert 'build' not in other_dot.get_attribute('class')
 
     show(p, state, progress('done', [camp(a, result=OK), camp(b, result=BLOCKED)]))
     expect(dot(p, a)).to_have_class('cbd-ind cbd-ind-build-ok')

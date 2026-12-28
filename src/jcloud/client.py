@@ -1,6 +1,7 @@
 """Поиск лендингов в JCloudFront по MCP (Streamable HTTP), только чтение (ACL-2852).
 
-Токен читается из окружения машины (`JCLOUD_MCP_TOKEN`, его кладёт `load_env`) и
+На десктопе используется настроенный локальный MCP или ACL Hub. Для локального режима:
+токен читается из окружения машины (`JCLOUD_MCP_TOKEN`, его кладёт `load_env`) и
 уходит только в заголовок `Authorization` запроса к MCP. В ответы, сообщения об
 ошибках и логи он не попадает: любое сообщение проходит через `_redact`.
 
@@ -32,6 +33,10 @@ ITEM_FIELDS = ("id", "title", "url", "domain", "path", "template", "language", "
 GROUP_FIELDS = ITEM_FIELDS + ("count", "configuration_id")
 
 _MESSAGES = {
+    "workspace_denied": "Check the selected buyer and prepare the assigned account in Builder.",
+    "hub_session": "Sign in to ACM again or ask the administrator to check your access.",
+    "hub_setup": "JCloudFront search is not enabled on ACM Hub yet.",
+    "hub_unavailable": "ACM Hub could not reach the JCloudFront catalog. Try again later.",
     "not_configured": "JCloudFront is not connected on this machine (no MCP address or token).",
     "unavailable": "JCloudFront client is not installed (package mcp).",
     "unreachable": "JCloudFront is not reachable. On the test setup, check that the SSH tunnel is open.",
@@ -54,13 +59,51 @@ def classify_query(text: str) -> tuple[str, str]:
     return "name", q
 
 
+def _web_config() -> dict:
+    """Only the gateway-owned shared file selects the Web catalog transport."""
+    from dotenv import dotenv_values
+
+    path = (os.environ.get("ACL_SHARED_ENV") or "").strip()
+    if not path:
+        raise OSError("Web shared catalog configuration is unavailable")
+    try:
+        # dotenv_values(path=...) silently treats a missing file as an empty
+        # config; open it explicitly to distinguish that from an empty file.
+        with open(path, encoding="utf-8-sig") as stream:
+            return dict(dotenv_values(stream=stream, interpolate=False))
+    except (OSError, UnicodeError, ValueError):
+        raise OSError("Web shared catalog configuration is unavailable") from None
+
+
 def _settings() -> tuple[str, str]:
-    return (os.environ.get("JCLOUD_MCP_URL") or "").strip(), (os.environ.get("JCLOUD_MCP_TOKEN") or "").strip()
+    from src.web import web_child
+
+    try:
+        values = _web_config() if web_child.is_web_child() else os.environ
+    except OSError:
+        return "", ""
+    if web_child.is_web_child() and (values.get("JCLOUD_WEB_USE_HUB") or "").strip() not in ("", "0", "1"):
+        return "", ""
+    url = (values.get("JCLOUD_MCP_URL") or "").strip()
+    token = (values.get("JCLOUD_MCP_TOKEN") or "").strip()
+    if web_child.is_web_child():
+        from config.token_vault import decode_env_value, VaultError
+        from urllib.parse import urlsplit
+
+        try:
+            parts = urlsplit(url)
+            supported = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1"))
+            if not supported or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+                return "", ""
+            token = decode_env_value(token)
+        except (ValueError, VaultError):
+            return "", ""
+    return url, token
 
 
 def configured() -> bool:
     url, token = _settings()
-    return bool(url and token)
+    return bool(url and token) if _local_mode() else bool(_hub_key())
 
 
 def _redact(text: str) -> str:
@@ -84,6 +127,8 @@ def _leaves(exc: BaseException):
 def _classify_exception(exc: BaseException) -> str:
     import httpx
 
+    if isinstance(exc, _HubError):
+        return str(exc)
     for leaf in _leaves(exc):
         if isinstance(leaf, httpx.HTTPStatusError) and leaf.response.status_code in (401, 403):
             return "unauthorized"
@@ -223,10 +268,10 @@ class _Worker:
                     if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                         raise
 
-    def call(self, tool: str, args: dict) -> dict:
+    def call(self, tool: str, args: dict, settings: tuple[str, str] | None = None) -> dict:
         loop, queue = self._ensure()
         fut: concurrent.futures.Future = concurrent.futures.Future()
-        loop.call_soon_threadsafe(queue.put_nowait, (tool, args, fut, 0, _settings()))
+        loop.call_soon_threadsafe(queue.put_nowait, (tool, args, fut, 0, settings if settings is not None else _settings()))
         try:
             return fut.result(timeout=CALL_WAIT_S)
         except concurrent.futures.TimeoutError:
@@ -253,8 +298,141 @@ class _Worker:
 _worker = _Worker()
 
 
+def _local_mode() -> bool:
+    if os.environ.get("ACL_WEB_USER", "").strip():
+        try:
+            config = _web_config()
+        except OSError:
+            return True  # Config failure must not choose a different provider.
+        mode = (config.get("JCLOUD_WEB_USE_HUB") or "").strip()
+        if mode:
+            return mode != "1"
+        # Existing server-local configuration remains explicit; otherwise use
+        # the established authenticated Hub catalog route.
+        return bool(config.get("JCLOUD_MCP_URL") or config.get("JCLOUD_MCP_TOKEN"))
+    mode = os.environ.get("JCLOUD_LOCAL_MCP")
+    if mode in ("0", "1"):
+        return mode == "1"
+    # An existing installation keeps its configured transport until explicitly switched.
+    return all(_settings())
+
+
+def _hub_key() -> str:
+    from src.web import user_accounts, web_child
+
+    key = user_accounts.load_key()
+    if web_child.is_web_child() and user_accounts._email_of(key) != web_child.web_user():
+        return ""
+    return key
+
+
+def account_access(account: str) -> str | None:
+    result = account_snapshot(account)
+    return result if isinstance(result, str) else None
+
+
+def account_snapshot(account: str):
+    """Resolve Web scope from a fresh named-user Hub response, never the local map."""
+    from src.web import web_child, user_accounts
+
+    if not web_child.is_web_child():
+        return None
+    key = _hub_key()
+    if not key or not account:
+        return "hub_session"
+
+    import httpx
+
+    from src.web import landing_workspace, operational_auth
+    try:
+        from src.web import builder_access
+        shared = builder_access.landing_row(account)
+        if shared:
+            return shared["_delegated_grant"]
+        delegated = landing_workspace.delegated_rows()
+        if delegated is not None:
+            matches = [row for row in delegated[1] if row.get("account_name") == account]
+            if len(matches) != 1:
+                return "workspace_denied"
+            return landing_workspace.check_projection(matches[0]) or "workspace_denied"
+    except operational_auth.Denied as exc:
+        return "hub_unavailable" if exc.status == 503 else "workspace_denied"
+    url = user_accounts.hub_url() + "/v1/my-accounts"
+    if not url.startswith("https://"):
+        return "hub_unavailable"
+    try:
+        response = httpx.get(url, headers={"Authorization": "Bearer " + key}, timeout=TIMEOUT_S, follow_redirects=False)
+        if response.status_code in (401, 403):
+            return "hub_session"
+        if response.status_code != 200:
+            return "hub_unavailable"
+        rows = response.json()["accounts"]
+        if not isinstance(rows, list):
+            return "hub_unavailable"
+    except (httpx.RequestError, ValueError, KeyError, TypeError):
+        return "hub_unavailable"
+    matches = [row for row in rows if isinstance(row, dict)
+               and row.get("user_email") == web_child.web_user()
+               and row.get("account_name") == account and not row.get("removed_at")]
+    return None if len(matches) == 1 else "hub_session"
+
+
+class _HubError(Exception):
+    pass
+
+
+def _safe_provider_response(value: Any, secret: str) -> bool:
+    """Examine decoded strings (including keys) before response shaping."""
+    if isinstance(value, str):
+        return secret not in value
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and secret not in key
+                   and _safe_provider_response(item, secret) for key, item in value.items())
+    if isinstance(value, list):
+        return all(_safe_provider_response(item, secret) for item in value)
+    return value is None or type(value) in (bool, int, float)
+
+
 def _call(tool: str, args: dict) -> dict:
-    return _worker.call(tool, args)
+    if _local_mode():
+        if not os.environ.get("ACL_WEB_USER", "").strip():
+            return _worker.call(tool, args)
+        # Bind the actual dispatched credential, including during an owner
+        # configuration rotation, and never return it in a provider card.
+        settings = _settings()
+        if not all(settings):
+            raise _HubError("not_configured")
+        result = _worker.call(tool, args, settings)
+        if not _safe_provider_response(result, settings[1]):
+            raise _HubError("failed")
+        return result
+    key = _hub_key()
+    if not key:
+        raise _HubError("hub_session")
+
+    import httpx
+    from src.web.user_accounts import hub_url
+
+    url = hub_url() + "/v1/jcloud/search"
+    if not url.startswith("https://"):
+        raise _HubError("hub_unavailable")
+    try:
+        response = httpx.post(url, headers={"Authorization": "Bearer " + key},
+                              json={"tool": tool, "args": args}, timeout=TIMEOUT_S, follow_redirects=False)
+    except httpx.RequestError as exc:
+        raise _HubError("hub_unavailable") from exc
+    if response.status_code in (401, 403):
+        raise _HubError("hub_session")
+    if response.status_code in (404, 503):
+        raise _HubError("hub_setup")
+    if response.status_code == 504:
+        raise _HubError("timeout")
+    if response.status_code != 200:
+        raise _HubError("hub_unavailable")
+    data = response.json()
+    if not isinstance(data, dict):
+        raise _HubError("failed")
+    return data
 
 
 def _group(raw: dict) -> dict:
@@ -295,13 +473,15 @@ def find_stocks(query: str) -> dict:
     if len(q) < 2:
         return {"ok": True, "stocks": []}
     if not configured():
-        return _error("not_configured")
+        return _error("not_configured" if _local_mode() else "hub_session")
     try:
         data = _call("find_stocks", {"query": q})
     except ImportError:
         return _error("unavailable")
     except Exception as exc:  # noqa: BLE001
         return _error(_classify_exception(exc))
+    if data.get('ok') is False:
+        return _error('failed')
     stocks = [{"id": s.get("id"), "name": s.get("name")} for s in (data.get("stocks") or [])
               if isinstance(s, dict) and s.get("id")]
     return {"ok": True, "stocks": stocks[:10], "matches": data.get("matches", len(stocks))}
@@ -318,7 +498,7 @@ def search(query: str, *, page: int = 1, snapshot_id: str | None = None, mode: s
     if not q and not stock_id:
         return _error("invalid_query")
     if not configured():
-        return _error("not_configured")
+        return _error("not_configured" if _local_mode() else "hub_session")
     page = max(1, int(page or 1))
 
     def call(args: dict, searched_as: str, *, grouped: bool = True) -> dict:

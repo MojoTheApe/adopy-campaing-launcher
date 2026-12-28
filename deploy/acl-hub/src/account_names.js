@@ -16,12 +16,12 @@ export function assignmentNameKey(name) {
   return aliases ? "kld:" + aliases[0] : "name:" + name.toLowerCase();
 }
 
-// The same guard is used by the insert and its audit entry inside a single D1 batch.
-export function selfAddAvailable(name) {
+// The same guard is used by the insert and its audit entry inside a single D1 batch ({ sql, values }).
+export function selfAddFree(name, email) {
   const aliases = kldNames(name);
   if (!aliases) {
-    return { sql: "NOT EXISTS (SELECT 1 FROM account_assignments WHERE removed_at IS NULL "
-      + "AND account_name = ? COLLATE NOCASE)", args: [name] };
+    return { sql: "NOT EXISTS (SELECT 1 FROM account_assignments WHERE account_name = ? COLLATE NOCASE "
+      + "AND user_email <> ? AND removed_at IS NULL)", values: [name, email] };
   }
 
   // A KLD suffix belongs to the first word. Match the whole word so J33 never claims J330.
@@ -32,6 +32,6 @@ export function selfAddAvailable(name) {
     sql: "NOT EXISTS (SELECT 1 FROM account_assignments, json_each(?) AS alias WHERE removed_at IS NULL "
       + "AND substr(" + label + ", 1, length(alias.value)) = alias.value COLLATE NOCASE "
       + "AND trim(substr(" + label + ", length(alias.value) + 1, 1), " + whitespace + ") = '')",
-    args: [JSON.stringify(aliases)],
+    values: [JSON.stringify(aliases)],
   };
 }

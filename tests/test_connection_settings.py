@@ -460,12 +460,14 @@ class StatusTests(Base):
 
         def fake(path, token, timeout_seconds=None, **_kw):
             seen["t"] = timeout_seconds
+            seen["force_login"] = _kw.get("force_login")
             raise RuntimeError("timed out")
 
         with mock.patch.object(ga, "_build_sheets_service_oauth", fake),                 mock.patch.object(cs.paths, "get_google_oauth_client_path", return_value=str(client)):
             with self.assertRaises(cs.SettingsError) as ctx:
                 cs.sign_in()
         self.assertEqual(seen["t"], cs.SIGN_IN_TIMEOUT_SECONDS)
+        self.assertIs(seen["force_login"], True)
         self.assertEqual(str(ctx.exception), "Sign-in was not finished. Try again.")
 
     def test_invalid_client_gives_a_clear_message_without_starting_sign_in(self):

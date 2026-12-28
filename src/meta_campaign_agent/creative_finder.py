@@ -18,6 +18,10 @@ class CreativeNotFoundError(FileNotFoundError):
     pass
 
 
+class CreativeUnavailableError(FileNotFoundError):
+    pass
+
+
 class AmbiguousCreativeError(ValueError):
     pass
 
@@ -167,6 +171,22 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
 
     Raises CreativeNotFoundError or AmbiguousCreativeError.
     """
+    from src.meta_campaign_agent.drive_media import DriveMediaError, MediaUnavailable
+    from src.meta_campaign_agent.web_drive_library import web_library
+
+    try:
+        library = web_library()
+        if library is not None:
+            if not (filename or "").startswith("drive:"):
+                raise CreativeNotFoundError("Select the current creative version from the shared Drive library")
+            return library.resolve_bundle(filename) if fresh else library.resolve(filename)
+        if (filename or "").startswith("drive:"):
+            raise CreativeNotFoundError("The shared Drive creative library is unavailable")
+    except MediaUnavailable as exc:
+        raise CreativeUnavailableError(str(exc)) from None
+    except DriveMediaError as exc:
+        raise CreativeNotFoundError(str(exc)) from None
+
     root_path = Path(root)
     if not root_path.is_dir():
         raise FileNotFoundError(f"Creatives root not found: {root_path}")
@@ -207,3 +227,12 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
             f"Multiple files named {name!r} under {root_path}: {rel}{suffix}"
         )
     return matches[0]
+
+
+def library_files(root: str | Path) -> list[tuple[str, str]]:
+    """(путь от корня, имя) всех файлов папки креативов из того же индекса; диск ради содержимого не читается."""
+    root_path = Path(root)
+    if not root_path.is_dir():
+        return []
+    snap = _get_snapshot(os.path.normcase(os.path.abspath(root_path)))
+    return [(rel, rel.rsplit("/", 1)[-1]) for rels in snap.by_name.values() for rel in rels]

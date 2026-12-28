@@ -323,7 +323,7 @@ def queued_job(monkeypatch):
     monkeypatch.setattr(pj, "_jobs", {})
     monkeypatch.setattr(pj, "_write_draft_status", lambda *a, **kw: None)
     monkeypatch.setattr(pj, "profile_key_for", lambda _: PROFILE)
-    monkeypatch.setattr(pj, "_run_rpa", lambda *a, **kw: pytest.fail("refused job entered browser"))
+    monkeypatch.setattr(pj, "_run_api", lambda *a, **kw: pytest.fail("refused job entered browser"))
     slots = ps.ProfileSlots(memory=lambda: None, settings=lambda: ps.SlotSettings(override=2), tick_s=.02)
     monkeypatch.setattr(pj, "_slots", slots)
     job = pj.create_job("alias", "Test", [{}])

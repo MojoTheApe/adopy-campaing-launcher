@@ -120,6 +120,9 @@
       'placeholder="Find a buyer" value="' + esc(S.search) + '">' +
       '<button type="button" class="mb-btn" id="mb-save"' + (changes && !S.busy ? '' : ' disabled') + '>Save' +
       (changes ? ' (' + changes + ')' : '') + '</button></div>';
+    if (!(S.data.watch || []).some(function (buyer) { return countable(buyer.email); })) {
+      html += '<div class="mb-in">Select buyers and save to open their accounts here.</div>';
+    }
     var rows = leadRows();
     html += '<div class="mb-box mb-lead"><div class="mb-hd"><span></span><span>Buyer</span><span>Accounts</span></div>';
     if (!rows.length) html += '<div class="mb-r"><span></span><span class="mb-in">Nobody found.</span><span></span></div>';
@@ -133,8 +136,15 @@
               : '<span class="mb-in">will be removed on Save</span>');
       } else {
         html += '<input type="checkbox" data-mb-pick="' + esc(r.email) + '"' + (on ? ' checked' : '') +
-          ' aria-label="' + esc(r.name || r.email) + '">' + who(r.name, r.email) + (countable(r.email) ? '<span data-mb-accounts>' +
-          esc(S.counts[r.email.toLowerCase()] == null ? '—' : S.counts[r.email.toLowerCase()]) + '</span>' : '<span></span>');
+          ' aria-label="' + esc(r.name || r.email) + '">' + who(r.name, r.email);
+        html += '<span class="mb-account-actions">';
+        if (countable(r.email)) {
+          var count = S.counts[r.email.toLowerCase()];
+          html += '<span data-mb-accounts>' + esc(count == null ? '—' : count) + '</span>';
+          html += '<button type="button" class="mb-btn" data-mb-open="' + esc(r.email) +
+            '" aria-label="Open accounts for ' + esc(r.name || r.email) + '">Open accounts</button>';
+        }
+        html += '</span>';
       }
       if (err) html += '<span class="mb-err">' + esc(err) + '</span>';
       html += '</div>';
@@ -373,10 +383,13 @@
     body.innerHTML = ''; msg(text, true);
   }
   /* One read. true when the list on screen is now fresh. */
+  var identityEpoch = 0;
   async function readOnce() {
+    var epoch = identityEpoch;
     var res;
     try { res = await call('GET', '/api/my-buyers/state'); }
     catch (e) { res = { status: 0, data: { ok: false, reason: 'dashboard', message: 'Could not reach this dashboard.' } }; }
+    if (epoch !== identityEpoch) return false;
     var d = res.data || {};
     S.loaded = true;
     if (res.status === 403 || d.role === 'buyer') {
@@ -454,6 +467,14 @@
   }, true);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') load();
+  });
+  document.addEventListener('acl:google-session-changed', function () {
+    identityEpoch += 1;
+    S.data = null;
+    lastRole('');
+    var body = $('mb-body'); if (body) body.replaceChildren();
+    draw();
+    load();
   });
   // another block (T4/T7) got 403 not_on_your_list: the list here is stale, read it again once
   document.addEventListener('acl:not-on-your-list', function () { load(); });

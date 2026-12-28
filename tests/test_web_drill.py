@@ -174,8 +174,12 @@ def _drill_click_handler(template: str) -> str:
     комментарий вытолкнул проверяемую строку за край окна. Тест падал не на
     поведении, а на длине текста над ним.
     """
-    start = template.index("document.addEventListener('click', function (ev) {")
-    end = template.index("}, true);", start)
+    start = template.index(
+        "document.addEventListener('click', function (ev) {\n"
+        "    try {\n"
+        "      var target = ev.target;"
+    )
+    end = template.index("\n  }, true);", start)
     return template[start:end]
 
 

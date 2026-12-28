@@ -300,7 +300,7 @@ def test_workbench_asset_ftds_and_sidebar_summaries_compare_without_mutation():
     assert counts.get('all', {}).get('prev') == '19'
     assert counts['all']['delta'] == '+100%'
     html = render(report, amap, compare).split('</aside>', 1)[0]
-    assert html.count('aria-label="Earlier FTDs and change"') >= 3
+    assert html.count('aria-label="Earlier FTDs and change"') == 1      # ACL-3535: only the country; assets are Workbench chips
     assert report == original
 
 

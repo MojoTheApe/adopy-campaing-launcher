@@ -1,5 +1,13 @@
 # Portable export contract 1
 
+## Repository identity helper — TT-282
+
+`tracker_repository_identity.py` is exported beside the other helpers:
+16raw/32separated helpers, contract1 and the Python3.9 floor. `repository_identity:[1]`
+advertises optional `project.repository_id`/`previous_repositories` support, used by
+the exported gate, receipt writer, admission and archive readers. See
+the engine guide `docs/REPOSITORY_RENAME.md` (moving a repository).
+
 ## Optional lossless state archives — TT-188
 
 The prepared source adds one shared `tracker_state_archive.py` implementation:

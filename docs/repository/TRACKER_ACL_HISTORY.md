@@ -1,6 +1,7 @@
 # ACL Tracker
 
-Issues remain in MojoTheApe/adopy-campaing-launcher; the existing board identity is acl
+Issues are in maragents/adopy-campaing-launcher (transferred from MojoTheApe/adopy-campaing-launcher
+with their numbers, ACL-3192); the existing board identity is acl
 at https://tracker.team7.cloud/projects/acl/. Keep the six established modules,
 71 historical aliases and +1000 numbering. Never renumber Issues or start a second board.
 

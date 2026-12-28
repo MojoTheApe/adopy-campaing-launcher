@@ -34,7 +34,9 @@ def test_the_manager_is_not_part_of_the_product_name():
     h = _header()
     brand = h[h.index('class="head-meta"'): h.index("</dl>", h.index('class="brand-meta"'))]
     assert "my_cm" not in brand, "имя менеджера вернулось под логотип"
-    assert "Logged as" in h, "исчезла подпись у выбора менеджера"
+    assert 'id="work-identity"' in h
+    assert '<label for="buyer-select">Workspace buyer</label>' in h
+    assert 'Logged as' not in h
     assert ">Buyer<" not in h, "вернулась подпись Buyer"
 
 
@@ -135,7 +137,7 @@ def test_last_updated_is_not_the_period():
 def test_every_header_control_keeps_its_id():
     """Скрипты страницы находят кнопки шапки по id — новая раскладка их не меняет."""
     h = _header()
-    for ident in ("period-btn", "amap-dates", "buyer-select", "buyer-msg", "robot-health-link",
+    for ident in ("period-btn", "amap-dates", "work-identity", "work-google", "buyer-select", "buyer-msg", "robot-health-link",
                   "report-problem-btn", "acl-update-btn", "theme-toggle", "dash-refresh-btn",
                   "acl-version"):
         assert f'id="{ident}"' in h, ident

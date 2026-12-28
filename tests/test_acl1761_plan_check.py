@@ -493,13 +493,12 @@ def test_api_mode_says_paused_campaigns_not_drafts():
     assert out["api"]["target"] == "PAUSED campaigns" and out["api"]["api"] is True
     assert "PAUSED" in out["api"]["mode"] and "draft" not in out["api"]["mode"].lower()
     for other in ("rpa", "undefined"):
-        assert out[other]["target"] == "drafts" and out[other]["mode"].startswith("Draft")
-        assert "never clicks Publish" in out[other]["mode"]
+        assert out[other]["target"] == "Graph API required" and out[other]["mode"].startswith("Graph API required")
+        assert "RPA campaign creation is retired" in out[other]["mode"]
 
 
-def test_publish_all_confirm_uses_the_mode_and_keeps_the_rpa_promise_literally():
-    """Ревью R6: вопрос «Publish all» берёт режим из cbPublishMode() в api, а ветка
-    робота дословно говорит «Draft» и «never clicks Publish»."""
+def test_publish_all_confirm_uses_the_mode_and_explains_retired_rpa():
+    """The confirmation describes Graph creation or the retired configuration refusal."""
     text = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
     ask = text[text.index("window.cbPublishAll"):]
     ask = ask[:ask.index("function _runPublishQueue")]
@@ -507,14 +506,14 @@ def test_publish_all_confirm_uses_the_mode_and_keeps_the_rpa_promise_literally()
     i = ask.index("modeHtml: cbApiMode()")
     assert "cbPublishMode()" in ask[i:i + 300]
     rpa_branch = ask[i:ask.index("noticesHtml:", i)]
-    assert "Draft" in rpa_branch and "never clicks Publish" in rpa_branch
+    assert "Graph API required" in rpa_branch and "RPA campaign creation is retired" in rpa_branch
 
 
 def test_publish_labels_follow_the_backend():
     text = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
     i = text.index("function publishLabel(t) {")
     label = text[i:text.index("\n  }", i)]
-    assert "window.ACL_FB_BACKEND === 'api' ? 'PAUSED campaigns' : 'drafts'" in label
+    assert "window.ACL_FB_BACKEND === 'api' ? 'PAUSED campaigns' : 'Graph API required'" in label
     assert "'Publish selected → ' + what" in label and "'Publish all → ' + what" in label
     assert "confirmLabel: (onlyWord ? 'Publish selected → ' : 'Publish all → ') + cbPublishTarget()" in text
     assert "(cbApiMode() ? 'Publish → PAUSED campaign' : 'Publish → draft')" in text
