@@ -1,7 +1,7 @@
 # Релизы ACL — исторический журнал
 
 > Ниже сохранены записи ранних выпусков ACL. Актуальный установщик и список
-> выпущенных изменений публикуются в [стабильном канале ACL](https://github.com/MojoTheApe/acl-releases/releases/latest).
+> выпущенных изменений публикуются в [стабильном канале ACL](https://github.com/maragents/acl-releases/releases/latest).
 > Действующий порядок выпуска описан в [инструкции ACL](repository/WORKFLOW.md#current-workflow).
 
 Что раздаётся байерам, каким коммитом, и чем доказано, что этот коммит

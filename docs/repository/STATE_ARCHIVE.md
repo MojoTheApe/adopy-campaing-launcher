@@ -21,6 +21,14 @@ Resume maintenance with the same owner even if activation fails. Never clear
 another owner's operation to obtain an idle window. The command's existing CLI
 help supplies the selected repository and maintenance identity arguments.
 
+## Repository rename or transfer — TT-282
+
+Readers given the project's declared previous names accept an envelope or archive
+written under one of them. Archive blobs are immutable and keep their original
+name. The first write after a configuration flip re-stamps the envelope, task pause
+and section anchors and appends one `repository-renamed` row per previous name; see
+the engine guide `docs/REPOSITORY_RENAME.md` (moving a repository).
+
 ## What remains available
 
 Closed records and old history prefixes move to an immutable

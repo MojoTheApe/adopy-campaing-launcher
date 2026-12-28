@@ -8,6 +8,7 @@ import pytest
 from scripts.acl_ci_scope import select
 
 ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY = json.loads((ROOT / 'tracker/config.json').read_text())['project']['repository']
 
 
 @pytest.fixture
@@ -36,14 +37,14 @@ def project(tmp_path):
         return git('rev-parse', 'HEAD')
 
     def source(head, branch='codex/acl-1751-instructions', target='main'):
-        repo = {'full_name': 'MojoTheApe/adopy-campaing-launcher'}
+        repo = {'full_name': REPOSITORY}
         return {'pull_request': {'base': {'sha': base, 'ref': target, 'repo': dict(repo)},
                                  'head': {'sha': head, 'ref': branch, 'repo': dict(repo)}}}
 
     def push(head):
         git('update-ref', 'refs/remotes/origin/main', head)
         return {'before': base, 'after': head,
-                'repository': {'full_name': 'MojoTheApe/adopy-campaing-launcher'}}
+                'repository': {'full_name': REPOSITORY}}
     return tmp_path, base, git, change, source, push
 
 
@@ -192,13 +193,15 @@ def test_relocated_checker_cli_loads_real_project_config_by_default(monkeypatch,
     import sys
     from types import SimpleNamespace
     from scripts import tracker_pr_check as checker
-    repository = json.loads((ROOT / 'tracker/config.json').read_text())['project']['repository']
+    project = json.loads((ROOT / 'tracker/config.json').read_text())['project']
+    repository, repository_id = project['repository'], project['repository_id']
     prefix = 'repos/' + repository
+    live = {'id': repository_id, 'full_name': repository}
     pr = {'number': 751, 'state': 'open', 'draft': False, 'merged': False,
           'title': '[ACL-1750] Explain repository instructions', 'body': 'Tracker issues: ACL-1750',
-          'base': {'ref': 'stage', 'sha': 'a' * 40, 'repo': {'full_name': repository}},
+          'base': {'ref': 'stage', 'sha': 'a' * 40, 'repo': live},
           'head': {'ref': 'codex/acl-1750-process-instructions', 'sha': 'b' * 40,
-                   'repo': {'full_name': repository}}}
+                   'repo': live}}
     issue = {'number': 750, 'state': 'open', 'title': 'Explain repository instructions',
              'body': '## Description\nExplain the maintained process.\n## Specifications\nVerified instruction scope.',
              'labels': [{'name': name} for name in ['status:review', 'module:platform',
@@ -207,13 +210,19 @@ def test_relocated_checker_cli_loads_real_project_config_by_default(monkeypatch,
     def read(argv, **kwargs):
         assert argv[:2] == ['gh', 'api']
         calls.append(argv[2])
-        if argv[2] == prefix + '/pulls/751': result = pr
+        if argv[2] == prefix: result = live
+        elif argv[2] == prefix + '/pulls/751': result = pr
         elif argv[2] == prefix + '/issues/750': result = issue
         else: raise AssertionError(argv)
         return SimpleNamespace(returncode=0, stdout=json.dumps(result))
+    # ACL-3192: in Actions the checker reads the repository under the runner's own name,
+    # which differs from the configured one until the transfer; this test is about the config.
+    for name in ('GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, 'argv', ['scripts/tracker_pr_check.py', '--pr', '751'])
     monkeypatch.setattr(checker.subprocess, 'run', read)
     checker.main()
     result = json.loads(capsys.readouterr().out)
     assert result['verified'] is True and result['issues'] == [750]
-    assert calls == [prefix + '/pulls/751', prefix + '/issues/750']
+    # ACL-3203: the configured repository id is verified once, before other reads.
+    assert calls == [prefix, prefix + '/pulls/751', prefix + '/issues/750']
