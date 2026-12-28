@@ -103,6 +103,23 @@ map. Real credential values and roster data must stay in server configuration.
 The existing read-only BI query and per-worker report cache are retained; a shared
 all-table read cache is a separate optimization requiring a privacy/scope review.
 
+## Creatives from Google Drive for desktop (ACL-3517)
+
+Install Google Drive for desktop on the server and sign in with an account that has the creative folders. The gateway
+must run in the same Windows session, because the Drive letter belongs to that session. In Google Drive on the web,
+make one folder in My Drive, for example `ACM creatives`, and put a shortcut into it for each creative folder from
+"Shared with me". Then set in the shared `.env` (further folders after `;`):
+
+```
+FB_CREATIVES_EXTRA=G:\My Drive\ACM creatives
+```
+
+Restart the gateway once. Later folders need only a shortcut. Everybody who can open the site sees every folder that has
+a shortcut there, so use an account that holds only creatives, and let nobody else edit the folder with the shortcuts.
+A shortcut to a folder inside an already shared folder brings that whole shared folder.
+Do not combine it with `creative_drive.json`: while that file is present, the folders on the disk are
+not used.
+
 ## Optional shared Drive creatives (ACL-3388)
 
 Web mode can use one explicitly configured shared Google Drive folder. The owner
