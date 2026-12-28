@@ -55,6 +55,7 @@ class Profile:
         self.errors: list[str] = []
         self.html = html
         self.posts: list[dict] = []
+        self.busy = {"GET": 0, "POST": 0}       # столько ответов подряд — 503
         self.page = self.ctx.new_page()
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.route("**/*", self._route)
@@ -65,6 +66,9 @@ class Profile:
             r.fulfill(content_type="text/html", body=self.html)
         elif r.request.resource_type == "script":
             r.fulfill(content_type="application/javascript", body="")
+        elif path == "/api/builder-state" and self.busy[r.request.method]:
+            self.busy[r.request.method] -= 1
+            r.fulfill(status=503, json={"ok": False, "error": "Accounts can't be loaded, try again."})
         elif path == "/api/builder-state" and r.request.method == "GET":
             r.fulfill(json={"ok": True, "docs": bd.load()})
         elif path == "/api/builder-state":
@@ -150,6 +154,47 @@ def test_campaigns_of_an_account_not_on_the_page_survive_an_edit(make):
         assert len(data["forms"]["Peru|UL869"]["campaigns"]) == 3
         assert len(data["forms"]["Chile|UL869"]["campaigns"]) == 2
     assert len(server_keep()["forms"]["Peru|UL869"]["campaigns"]) == 3
+
+
+@pytest.mark.parametrize("busy", ["GET", "POST"])
+def test_a_save_refused_by_a_short_outage_is_repeated_by_itself(make, busy):
+    """ACL-3526: Hub на минуту не ответил (503) — правка доходит сама, без новой правки."""
+    prof = make()
+    if busy == "GET":
+        prof.busy["GET"] = 1
+        prof.page.goto(prof.origin + "/")
+        p = prof.page
+    else:
+        p = prof.open()
+        prof.busy["POST"] = 1
+    add(p)
+    edit_first_asset(p, "Survives")
+    p.evaluate("cbKeep.save()")
+    _until(lambda: not prof.busy[busy], p)
+    _until(lambda: "Survives" in json.dumps((bd.load().get("keep") or {}).get("data")), p, 15)
+    p.wait_for_timeout(2000)        # последняя правка могла уйти отдельной записью
+    sent = len(prof.posts)
+    p.wait_for_timeout(4000)
+    assert len(prof.posts) == sent, "сохранено — больше не повторяем"
+
+
+def test_many_edits_during_an_outage_keep_one_read_retry(make):
+    prof = make()
+    p = prof.page
+    asked = []
+    p.on("request", lambda r: asked.append(r.method) if "/api/builder-state" in r.url else None)
+    prof.busy["GET"] = 10 ** 6
+    p.goto(prof.origin + "/")
+    add(p)
+    for i in range(20):
+        edit_first_asset(p, f"e{i}")
+        p.evaluate("cbKeep.save()")
+        p.wait_for_timeout(50)
+    p.wait_for_timeout(4000)                    # сразу, через 3 с и дальше через 6 с
+    assert 1 <= asked.count("GET") <= 2 and "POST" not in asked, asked
+    prof.busy["GET"] = 0
+    _until(lambda: "e19" in json.dumps((bd.load().get("keep") or {}).get("data")), p, 15)
+    assert asked.count("GET") <= 3, asked
 
 
 def test_a_fifteen_day_old_draft_survives_reload(make):

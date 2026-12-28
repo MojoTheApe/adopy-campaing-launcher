@@ -65,6 +65,12 @@ def test_first_connection_and_reuse(browser, monkeypatch, country, empty):
         dialog.get_by_text("Confirm and use").click()
     assert calls[-1] == {"country":"Chile", "query":"968", "ref":"a"*64, "action":"confirm"}
     tab.open_drawer()
+    hint = page.locator("#cbd-connect-hint")
+    assert hint.is_visible(), "кампаний ещё нет - подсказка нужна"
+    # One step in the page: the drawer recounts on its own after opening and may reset a made-up count.
+    shown = page.evaluate("""() => [1, 0].map(n => { cbDrawer.setCount(n);
+        return document.querySelector("#cbd-connect-hint").checkVisibility(); })""")
+    assert shown == [False, True]
     def assert_selected():
         foot = tab.foot()
         assert foot["country"] == web._anchor_slug(country), foot
