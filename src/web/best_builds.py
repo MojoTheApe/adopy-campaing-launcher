@@ -128,7 +128,8 @@ def from_record(person: str, record: dict, first: Any = None) -> bb.Launch | Non
     adsets = []
     for s in _dicts(record.get("ad_sets")):
         ads = [bb.Ad(str(a.get("name") or ""), md5=str(a.get("file_md5") or "").lower(),
-                     file=_file_name(a.get("file") or a.get("file_ref")).casefold(),
+                     # ACL-3559: of a collected ad only the content hash says which file it is.
+                     file="" if collected else _file_name(a.get("file") or a.get("file_ref")).casefold(),
                      # A hand-made ad name ("Ad 1") says nothing about which file it shows.
                      label="" if collected else _label(a.get("name"), a.get("kind")), data=a) for a in _dicts(s.get("ads"))]
         adsets.append(bb.AdSet(str(s.get("name") or ""), _audience(s), ads, s))
@@ -226,6 +227,12 @@ class Library:
         found, converted = _hashes[key]
         return True if found == md5 else None if converted or not as_is else False
 
+    def proven(self, file: str, md5: str) -> tuple[str, str] | None:
+        """ACL-3559: the file of this name whose content has this md5; a name alone proves nothing."""
+        if not file or not md5:
+            return None
+        return next((f for f in self.names.get(_file_name(file).casefold(), []) if self._same(f[0], md5, True)), None)
+
     def find(self, value: str, file: str, label: str, md5: str = "") -> tuple[str, str] | None:
         """(значение, имя) единственного подходящего файла; два подходящих - ни одного, если хэш не назвал свой."""
         exact = self.exact(value)
@@ -282,6 +289,13 @@ def _prefix(k: int) -> str:
 def _file_ref(ad: bb.Ad, saved: str = "") -> tuple[str, str, str, str]:
     data = ad.data if isinstance(ad.data, dict) else {}
     return saved or str(data.get("file_ref") or ""), str(data.get("file") or ""), ad.label, ad.md5
+
+
+def _find(files: Library, x: bb.Launch, ad: bb.Ad | None, ref: tuple[str, str, str, str]) -> tuple[str, str] | None:
+    """A collected ad takes a file only with proof: its stored link, or the same content under the same name."""
+    if x.collected and ad is not None and not ref[0]:
+        return files.proven(str(ad.data.get("file") or ""), ad.md5)
+    return files.find(*ref)
 
 
 def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
@@ -421,7 +435,7 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
             ref = _file_ref(ad, value) if ad is not None and wanted else (value, "", "", "")
             if not wanted and ad is not None:
                 ref = value, str(ad.data.get("vertical_file") or ""), "", ""
-            found = files.find(*ref)
+            found = _find(files, x, ad, ref)
             if found is None:
                 missing.append(key)
                 fields[key] = ""
@@ -473,7 +487,7 @@ def _view(b: bb.Build, files: Library | None) -> dict:
         ads = []
         for ad, t in zip(s.ads, ad_totals):
             d = ad.data
-            found = files.find(*_file_ref(ad)) if files is not None else None
+            found = _find(files, x, ad, _file_ref(ad)) if files is not None else None
             bodies, titles = _ad_texts(d, "bodies", "body"), _ad_texts(d, "titles", "title")
             ads.append({
                 "name": ad.name, "totals": t.as_dict() if t else None, "texts_count": len(bodies),

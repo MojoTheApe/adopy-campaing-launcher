@@ -382,6 +382,18 @@ def person_edit() -> Iterator[None]:
         _PERSON_EDIT.reset(token)
 
 
+@contextlib.contextmanager
+def background_action() -> Iterator[None]:
+    """ACL-3559: a follow-up that runs in the context of a person's action but is not that action: it may not
+    probe or touch a held profile."""
+    token = _PERSON_EDIT.set(False)
+    try:
+        with problem_action("attention"):
+            yield
+    finally:
+        _PERSON_EDIT.reset(token)
+
+
 #: key -> monotonic time of a person's "Open profile" press whose one status read is still to run.
 _PERSON_OPEN: dict[str, float] = {}
 _PERSON_OPEN_TTL_S = 600.0

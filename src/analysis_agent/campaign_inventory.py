@@ -1097,7 +1097,9 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
                     act = sess.act
                     from src.web import meta_compositions
                     if meta_compositions.wanted_by(act, snap):
-                        sess.keep_next = True       # ACL-3559: the composition read follows in the same window
+                        sess.park_tab = True        # ACL-3559: the composition read follows in the same tab
+                        if not _api._as._keep_profiles_open():  # noqa: SLF001 - else the window stays anyway
+                            sess.keep_next = True
                 finally:
                     snap.calls = int(getattr(sess.client, "calls", 0) or 0)
                 if sess.client.stopped is not None:
@@ -1128,6 +1130,9 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
         # ACL-3559: starts its own thread and waits for this read's profile lock; the result does not wait for it.
         from src.web import meta_compositions
         meta_compositions.after_refresh(account, act, snap)
+    elif act:
+        from src.web import meta_compositions
+        meta_compositions._drop_tab(account)  # noqa: SLF001
     return snap
 
 

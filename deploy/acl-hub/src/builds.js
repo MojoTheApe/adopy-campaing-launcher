@@ -5,6 +5,7 @@
 // GET  /v1/builds/<id>      — одна запись целиком.
 // Человек берётся только из ключа. Читает любой активный вошедший юзер, записи всех байеров.
 // Запись не меняется после вставки. Дописанная позже частичная кампания — новая запись; список показывает последнюю.
+import { canonicalId } from "./operational_scope.js";
 import { json } from "./respond.js";
 import { userFromRequest } from "./users.js";
 import { problem } from "./build_fields.js";
@@ -47,12 +48,15 @@ function columns(r) {
   return out;
 }
 
-// The buyer of the account when `email` is one of the people it is assigned to, else "".
-async function buyerOf(env, account, email) {
-  const { results } = await env.DB.prepare(
-    "SELECT u.email, u.role FROM account_assignments a JOIN users u ON u.email = a.user_email "
+// The buyer of the account when `email` is one of the people it is assigned to with this ad account, else "".
+// An assignment without an ad account number cannot be checked, so it gives no right.
+async function buyerOf(env, account, act, email) {
+  const { results: rows } = await env.DB.prepare(
+    "SELECT u.email, u.role, a.ad_account_id FROM account_assignments a JOIN users u ON u.email = a.user_email "
     + "WHERE a.account_name = ? COLLATE NOCASE AND a.removed_at IS NULL AND u.disabled = 0 ORDER BY a.assigned_at, u.email")
     .bind(account).all();
+  const id = canonicalId(act);
+  const results = rows.filter((r) => id !== null && canonicalId(r.ad_account_id) === id);
   const me = results.find((r) => r.email.toLowerCase() === email.toLowerCase());
   if (!me) return "";
   if (me.role === "buyer") return me.email;
@@ -63,11 +67,12 @@ async function buyerOf(env, account, email) {
 async function saved(env, url, user) {
   const account = (url.searchParams.get("account") || "").trim();
   const ids = (url.searchParams.get("ids") || "").split(",").filter((x) => /^\d{1,30}$/.test(x));
+  const act = url.searchParams.get("act") || "";
   if (!account || account.length > TEXT_MAX || !ids.length || ids.length > MAX_IDS) return reply({ error: "bad query" }, 400);
   const { results } = await env.DB.prepare(
     "SELECT DISTINCT b.campaign_id FROM build_records b WHERE b.campaign_id IN (SELECT value FROM json_each(?)) "
     + `AND NOT ${isMeta("b")}`).bind(JSON.stringify(ids)).all();
-  return reply({ holds: (await buyerOf(env, account, user.email)) !== "", saved: results.map((r) => r.campaign_id) });
+  return reply({ holds: (await buyerOf(env, account, act, user.email)) !== "", saved: results.map((r) => r.campaign_id) });
 }
 
 async function write(request, env, user) {
@@ -88,8 +93,13 @@ async function write(request, env, user) {
   let owner = user.email;
   if (body.source !== undefined && body.source !== null) {
     if (body.source !== "meta" || !Number.isFinite(Date.parse(body.read_at || ""))) return reply({ error: "bad body" }, 400);
-    owner = await buyerOf(env, c.account, user.email);
+    owner = await buyerOf(env, c.account, c.act, user.email);
     if (!owner) return reply({ error: "not_your_account" }, 409);
+    // A campaign belongs to one ad account: a record of another one never replaces what is stored.
+    const other = await env.DB.prepare("SELECT 1 AS x FROM build_records WHERE campaign_id = ? AND ad_account_id <> ? LIMIT 1")
+      .bind(c.campaign_id, c.act).first();
+    if (other) return reply({ error: "other_ad_account" }, 409);
+    body.read_at = new Date(Math.min(Date.parse(body.read_at), Date.now())).toISOString();
   }
   const now = Date.now();
   const res = await env.DB.prepare(

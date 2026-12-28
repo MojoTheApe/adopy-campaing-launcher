@@ -320,8 +320,11 @@ def save_collected(record: dict) -> bool:
     """ACL-3559: a composition read from Meta goes to the same queue; False - it was not kept."""
     if not _enabled() or len(_bytes(record)) > MAX_BYTES:
         return False
-    name = "".join(c for c in record["read_at"] if c.isdigit()) + f"-meta-{record['build_id']}.json"
-    _write(folder() / name, {**_owner(), "record": record})
+    campaign = f"-meta-{record['ad_account_id']}-{record['campaign']['id']}-"
+    for old in folder().glob(f"*{campaign}*.json"):        # an older read of this campaign that still waits
+        old.unlink(missing_ok=True)
+    stamp = "".join(c for c in record["read_at"] if c.isdigit())
+    _write(folder() / f"{stamp}{campaign}{record['build_id']}.json", {**_owner(), "record": record})
     start(new=True)
     return True
 

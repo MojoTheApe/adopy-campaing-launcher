@@ -12,15 +12,19 @@ const LEAD = "lead.one@example.com";
 const OTHER = "buyer.two@example.com";
 const ID = (n) => `00000000-0000-5000-8000-${String(n).padStart(12, "0")}`;
 
+const assign = (env, email, account, act, at) => env.DB.prepare(
+  "INSERT INTO account_assignments (user_email, account_name, ad_account_id, assigned_by, assigned_at) VALUES (?, ?, ?, 'owner', ?)")
+  .bind(email, account, act, at).run();
 const makeEnv = async () => {
   const env = { DB: new FakeD1().applyMigrations(MIGRATIONS), OWNER_KEY: "o".repeat(24), USER_KEY_SECRET: SECRET };
   for (const [e, role] of [[BUYER, "buyer"], [LEAD, "team_lead"], [OTHER, "buyer"]]) {
     await env.DB.prepare("INSERT INTO users (email, role, created_at) VALUES (?, ?, 'x')").bind(e, role).run();
   }
   for (const e of [LEAD, BUYER]) {
-    await env.DB.prepare("INSERT INTO account_assignments (user_email, account_name, assigned_by, assigned_at) "
-      + "VALUES (?, 'UA-1', 'owner', ?)").bind(e, e === LEAD ? "2026-01-01" : "2026-02-01").run();
+    await assign(env, e, "UA-1", "1", e === LEAD ? "2026-01-01" : "2026-02-01");
   }
+  await assign(env, OTHER, "UA-2", "act_2", "2026-01-01");
+  await assign(env, OTHER, "UA-3", null, "2026-01-01");
   return env;
 };
 const call = async (env, email, path, body) => {
@@ -51,10 +55,30 @@ test("a collected record is taken only from a holder of the account and belongs 
   assert.deepEqual([builds[0].source, builds[0].person], ["meta", BUYER]);
 });
 
+test("the record is bound to the ad account of the assignment", async () => {
+  const env = await makeEnv();
+  const forged = (extra) => call(env, OTHER, "/v1/builds", collected(3, { account_name: "UA-2", ...extra }));
+  assert.equal((await forged({ ad_account_id: "act_1" }))[0], 409);
+  assert.equal((await forged({ account_name: "UA-3", ad_account_id: "act_3" }))[0], 409);     // no number to check
+  assert.equal((await call(env, OTHER, "/v1/builds/saved?account=UA-2&act=act_1&ids=1001"))[1].holds, false);
+  assert.equal(await (await env.DB.prepare("SELECT COUNT(*) AS n FROM build_records").first()).n, 0);
+});
+
+test("a read time ahead of the Hub is cut, and another ad account does not replace a record", async () => {
+  const env = await makeEnv();
+  await call(env, BUYER, "/v1/builds", collected(1, { read_at: "2099-01-01T00:00:00Z" }));
+  const [, data] = await call(env, OTHER, history);
+  assert.ok(Date.parse(data.records[0].build.read_at) <= Date.now());
+  await call(env, OTHER, "/v1/builds", collected(3, { account_name: "UA-2", ad_account_id: "act_2", read_at: "2099-01-01T00:00:00Z" }));
+  assert.deepEqual((await listed(env)).map((b) => b.build_id), [ID(1)]);
+  const [, after] = await call(env, OTHER, history);
+  assert.deepEqual(after.records.map((r) => r.build.build_id), [ID(1)]);
+});
+
 test("the later read replaces the earlier one, in the list and in the history", async () => {
   const env = await makeEnv();
-  await call(env, BUYER, "/v1/builds", collected(2));
-  await call(env, BUYER, "/v1/builds", collected(1));          // an older one that waited in an outbox
+  await call(env, BUYER, "/v1/builds", collected(1, { read_at: "2099-01-01T00:00:00Z" }));
+  await call(env, BUYER, "/v1/builds", collected(2));          // the Hub's time of receipt decides, not the client's
   assert.deepEqual((await listed(env)).map((b) => b.build_id), [ID(2)]);
   const [, data] = await call(env, OTHER, history);
   assert.deepEqual(data.records.map((r) => r.build.build_id), [ID(2)]);
@@ -75,10 +99,10 @@ test("before reading Meta a client learns whether the account is its own and wha
   const env = await makeEnv();
   await call(env, BUYER, "/v1/builds", record(9));
   await call(env, BUYER, "/v1/builds", collected(1, { campaign: { id: "1002", name: "x", base_name: "x" } }));
-  assert.deepEqual(await call(env, BUYER, "/v1/builds/saved?account=ua-1&ids=1001,1002,zzz"),
+  assert.deepEqual(await call(env, BUYER, "/v1/builds/saved?account=ua-1&act=act_1&ids=1001,1002,zzz"),
     [200, { holds: true, saved: ["1001"] }]);
-  assert.equal((await call(env, OTHER, "/v1/builds/saved?account=UA-1&ids=1001"))[1].holds, false);
-  assert.equal((await call(env, BUYER, "/v1/builds/saved?account=UA-1"))[0], 400);
+  assert.equal((await call(env, OTHER, "/v1/builds/saved?account=UA-1&act=act_1&ids=1001"))[1].holds, false);
+  assert.equal((await call(env, BUYER, "/v1/builds/saved?account=UA-1&act=act_1"))[0], 400);
 });
 
 test("a collected record does not hide the publish plan of a campaign ACM published", async () => {

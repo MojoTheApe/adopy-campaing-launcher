@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -11,9 +13,12 @@ from src.analysis_agent import account_spend as _as
 from src.analysis_agent import account_spend_api as _api
 from src.analysis_agent import best_builds as bb
 from src.analysis_agent import campaign_inventory as ci
+from src.fb_api import account_blocks as blocks
 from src.fb_api import connection
-from src.fb_api.graph import RateLimited
+from src.fb_api.graph import GraphError, RateLimited
+from src.fb_ads_rpa.profile_lease import physical_profile_key
 from src.web import best_builds as web_bb
+from tests.test_acl1760_api_read import ACCOUNT as WORLD_ACCOUNT, world  # noqa: F401
 from src.web import build_records as br
 from src.web import meta_compositions as mc
 from src.web import user_accounts as ua
@@ -25,12 +30,24 @@ KEY = ME + ".1999999999." + "a" * 64
 LINK = "https://landing.example/lp/secret-path?sub1=SECRETQ&fbclid=zzz"
 
 
+PICTURE = b"the very picture"
+MD5 = hashlib.md5(PICTURE).hexdigest()
+
+
+def image_hash(k):
+    return MD5 if k == 1 else f"{k:032x}"
+
+
 class Meta:
     """Invented Graph answers for `n` campaigns with one ad set and two image ads each."""
 
     def __init__(self, n=1, video=False):
         self.n, self.video, self.calls, self.log, self.truncated = n, video, 0, [], []
         self.fail_on_call = 0
+        self.stopped = None
+        self.refuse = {}                # edge -> GraphError
+        self.cut = set()                # campaign ids whose ad list does not fit
+        self.patch = lambda ad: ad
 
     def cid(self, i):
         return str(1000 + i)
@@ -57,7 +74,7 @@ class Meta:
         out = []
         for k in (1, 2):
             link_data = {"message": f"Body {k} {LINK}", "name": f"Head {k}", "description": "Desc", "link": LINK,
-                         "image_hash": f"{k:032x}", "call_to_action": {"type": "SIGN_UP", "value": {"link": LINK}}}
+                         "image_hash": image_hash(k), "call_to_action": {"type": "SIGN_UP", "value": {"link": LINK}}}
             out.append({"id": f"3{k}{self.cid(i)}", "name": f"Ad {k}", "campaign_id": self.cid(i), "adset_id": f"2{self.cid(i)}",
                         "creative": {"id": f"4{k}{self.cid(i)}", "instagram_user_id": "777",
                                      "object_story_spec": {"page_id": "66601", "link_data": link_data}}})
@@ -68,15 +85,20 @@ class Meta:
         self.log.append((path, params))
         if self.fail_on_call and self.calls == self.fail_on_call:
             raise RateLimited("limit", code=17)
+        edge = path.rsplit("/", 1)[-1]
+        if edge in self.refuse:
+            raise self.refuse[edge]
         if path.endswith("/adimages"):
-            return [{"hash": h, "name": f"pic-{h[-1]}.jpg"} for h in params["hashes"]]
+            return [{"hash": h, "name": "pic-1.jpg" if h == MD5 else "pic-2.jpg"} for h in params["hashes"]]
         if path == "/search":
             return [{"key": 23, "name": "Spanish (All)"}]
         ids = params["filtering"][0]["value"]
         rows = [int(c) - 1000 for c in ids]
         if path.endswith("/adsets"):
             return [self.adset(i) for i in rows]
-        return [a for i in rows for a in self.ads(i)]
+        if self.cut & set(ids):
+            self.truncated.append(path)
+        return [self.patch(a) for i in rows for a in self.ads(i)]
 
     def snapshot(self, updated="2026-12-02T10:00:00+00:00", changed=()):
         def row(oid, i, **extra):
@@ -98,8 +120,13 @@ def local(tmp_path, monkeypatch):
     monkeypatch.setattr(mc, "_store_path", lambda: tmp_path / "composition_read.json")
     monkeypatch.setattr(ua, "load_key", lambda: KEY)
     monkeypatch.setattr(ua, "_read_key_record", lambda: {"key": KEY})
-    monkeypatch.setattr(mc, "_hub_saved", lambda account, ids: (True, set()))
-    monkeypatch.setattr(web_bb, "library", lambda: web_bb.Library([("Images/pic-1.jpg", "pic-1.jpg")]))
+    monkeypatch.setattr(mc, "_hub_saved", lambda account, act, ids: (True, set()))
+    monkeypatch.setattr(mc, "BETWEEN_S", 0)
+    creatives = tmp_path / "creatives"
+    (creatives / "Images").mkdir(parents=True)
+    (creatives / "Images" / "pic-1.jpg").write_bytes(PICTURE)
+    monkeypatch.setattr(web_bb, "library",
+                        lambda: web_bb.Library([("Images/pic-1.jpg", "pic-1.jpg")], creatives))
     yield queue
     br.use_folder_for_tests(None)
 
@@ -110,7 +137,7 @@ def records(folder):
 
 def run(meta, snap=None):
     snap = snap or meta.snapshot()
-    mc.collect(meta, ACT, snap, mc.to_read(ACT, snap))
+    return mc.collect(lambda: contextlib.nullcontext(meta), ACT, snap, mc.to_read(ACT, snap))
 
 
 def test_a_hand_made_campaign_is_saved_with_what_meta_returned_and_names_the_rest(local):
@@ -153,14 +180,14 @@ def test_acm_campaigns_known_to_the_hub_and_to_this_machine_are_not_read(local, 
     meta = Meta(3)
     local.mkdir()
     (local / "1-x.json").write_text(json.dumps({"owner": ME, "record": {"campaign": {"id": "1001"}}}), "utf-8")
-    monkeypatch.setattr(mc, "_hub_saved", lambda account, ids: (True, {"1002"}))
+    monkeypatch.setattr(mc, "_hub_saved", lambda account, act, ids: (True, {"1002"}))
     todo = mc.still_wanted(ACCOUNT, ACT, meta.snapshot())
     assert todo == ["1000"]
     assert mc.to_read(ACT, meta.snapshot()) == ["1000", "1001"]     # the unsent one is asked again
 
 
 def test_an_account_the_person_does_not_hold_is_not_read(local, monkeypatch):
-    monkeypatch.setattr(mc, "_hub_saved", lambda account, ids: (False, set()))
+    monkeypatch.setattr(mc, "_hub_saved", lambda account, act, ids: (False, set()))
     assert mc.still_wanted(ACCOUNT, ACT, Meta().snapshot()) == []
 
 
@@ -169,6 +196,7 @@ def test_a_limit_stops_at_once_and_the_rest_waits(local):
     meta.fail_on_call = 5                     # batch 1: adsets, ads, language, images; batch 2 is refused
     with pytest.raises(RateLimited):
         run(meta)
+    assert meta.calls == 5
     assert meta.calls == 5 and len(records(local)) == mc.BATCH
     assert len(mc.to_read(ACT, meta.snapshot())) == 60 - mc.BATCH
 
@@ -185,8 +213,8 @@ def test_the_hub_answer_and_an_old_hub(local, monkeypatch):
     monkeypatch.setattr(ua, "load_key", lambda: KEY)
     answers = iter([(200, {}, {"holds": True, "saved": ["1"]}), (404, {}, {"error": "not found"})])
     monkeypatch.setattr(ua, "_urllib_http", lambda *a, **k: next(answers))
-    assert mc._hub_saved(ACCOUNT, ["1", "2"]) == (True, {"1"})
-    assert mc._hub_saved(ACCOUNT, ["1"]) == (None, set())
+    assert mc._hub_saved(ACCOUNT, ACT, ["1", "2"]) == (True, {"1"})
+    assert mc._hub_saved(ACCOUNT, ACT, ["1"]) == (None, set())
 
 
 def test_a_hub_without_collected_records_does_not_hold_back_publish_records(local):
@@ -221,14 +249,16 @@ def test_best_builds_prefers_acm_and_the_form_names_what_is_missing(local):
 # -- the refresh ----------------------------------------------------------------
 
 @pytest.fixture
-def refresh(local, monkeypatch):
+def refresh(local, monkeypatch, tmp_path):
     meta = Meta()
     sessions = []
 
     @contextlib.contextmanager
     def session(account, **kw):
         sess = SimpleNamespace(client=meta, act=ACT, account=account, notes={}, keep_next=False,
-                               keep_convenience=False, keep_grace_s=None, may_start=connection.may_start_closed_profile())
+                               keep_convenience=False, keep_grace_s=None, park_tab=False,
+                               may_start=connection.may_start_closed_profile(), buyer=blocks.buyer_started(),
+                               edit=blocks._PERSON_EDIT.get())
         sessions.append(sess)
         yield sess
 
@@ -236,7 +266,10 @@ def refresh(local, monkeypatch):
     monkeypatch.setattr(_api, "_probe_local", lambda pid: ("port", 9222))
     monkeypatch.setattr(_api, "_telemetry", lambda *a, **k: None)
     monkeypatch.setattr(_as, "_entry_for", lambda a: SimpleNamespace(profile_id="p1", ad_account_id=ACT))
-    monkeypatch.setattr(_as, "_lock_for", lambda a: contextlib.nullcontext())
+    monkeypatch.setattr(_as, "_lock_for", lambda a: threading.Lock())
+    monkeypatch.setattr(_as, "_profile_key", lambda a: "p1")
+    monkeypatch.setattr(blocks, "_PATH_OVERRIDE", tmp_path / "holds.json")
+    monkeypatch.setattr(_api, "_cooldown_state", lambda key: (float("inf"), "checkpoint") if blocks.is_held(key) else (0.0, ""))
     monkeypatch.setattr(_as, "_keep_profiles_open", lambda: True)
     monkeypatch.setattr("src.analysis_agent.account_refresh_machine.verify_session", lambda s: None)
     monkeypatch.setattr(mc, "_spawn", lambda fn: fn())
@@ -249,7 +282,7 @@ def test_after_a_persons_refresh_the_composition_is_read_in_the_open_profile_onl
         mc.after_refresh(ACCOUNT, ACT, meta.snapshot())
     assert len(records(local)) == 1
     (sess,) = sessions
-    assert sess.may_start is False and sess.keep_next and sess.keep_convenience
+    assert sess.may_start is False and not sess.keep_next          # keep-open is on: the window stays as it is
 
 
 def test_no_profile_is_started_and_background_refreshes_read_nothing(refresh, local, monkeypatch):
@@ -273,12 +306,9 @@ def test_a_failed_composition_read_does_not_touch_the_refresh(refresh, local):
 def test_the_refresh_itself_hands_over_after_its_result(local, monkeypatch):
     meta, seen = Meta(), []
 
-    class Client(Meta):
-        stopped = None
-
     @contextlib.contextmanager
     def session(account, **kw):
-        yield SimpleNamespace(client=Client(), act=ACT, account=account, notes={}, keep_next=False)
+        yield SimpleNamespace(client=Meta(), act=ACT, account=account, notes={}, keep_next=False, park_tab=False)
 
     monkeypatch.setattr(_api, "_session", session)
     monkeypatch.setattr(_api, "_telemetry", lambda *a, **k: None)
@@ -289,3 +319,226 @@ def test_the_refresh_itself_hands_over_after_its_result(local, monkeypatch):
     monkeypatch.setattr(mc, "after_refresh", lambda account, act, snap: seen.append((account, act, snap.state)))
     ci.read_via_api(ACCOUNT, structure_only=True, trigger="retry")
     assert seen == [(ACCOUNT, ACT, "ok")]
+
+
+# -- review of PR 2563 ----------------------------------------------------------
+
+def test_a_held_profile_is_never_touched(refresh, local, monkeypatch):
+    meta, sessions = refresh
+    monkeypatch.setattr(blocks, "is_held", lambda key: True)            # a checkpoint met after the refresh
+    with connection.user_started_action(), blocks.problem_action("retry"):
+        mc.after_refresh(ACCOUNT, ACT, meta.snapshot())
+    assert not sessions and not meta.calls
+
+
+def test_the_follow_up_carries_no_persons_pass(refresh, local):
+    meta, sessions = refresh
+    with connection.user_started_action(), blocks.problem_action("retry"), blocks.person_edit():
+        mc.after_refresh(ACCOUNT, ACT, meta.snapshot())
+    (sess,) = sessions
+    assert (sess.buyer, sess.edit, sess.may_start) == (False, False, False)
+
+
+def test_a_waiting_action_stops_the_read_at_once(refresh, local, monkeypatch):
+    meta, sessions = refresh
+    monkeypatch.setattr(_as, "action_pending", lambda pid: True)
+    with connection.user_started_action():
+        mc.after_refresh(ACCOUNT, ACT, meta.snapshot())
+    assert not meta.calls
+
+
+def test_the_lock_is_free_between_batches(refresh, local, monkeypatch):
+    meta, sessions = refresh
+    meta.n = 60
+    lock = threading.Lock()
+    monkeypatch.setattr(_as, "_lock_for", lambda a: lock)
+    free = []
+    monkeypatch.setattr(mc.time, "sleep", lambda s: free.append(not lock.locked()))
+    with connection.user_started_action():
+        mc.after_refresh(ACCOUNT, ACT, meta.snapshot())
+    assert len(sessions) == 3 and free and all(free) and not lock.locked()
+
+
+def test_one_refresh_has_a_ceiling_and_reads_active_and_newest_campaigns_first(local, monkeypatch):
+    meta = Meta(500)
+    snap = meta.snapshot()
+    snap.campaigns[400]["effective_status"] = "ACTIVE"
+    snap.campaigns[7]["updated_time"] = "2026-12-27T00:00:00+00:00"
+    assert mc.to_read(ACT, snap)[:2] == ["1400", "1007"]
+    run(meta, snap)
+    assert meta.calls <= mc.MAX_REQUESTS == 25 and len(mc.to_read(ACT, snap)) == 500 - len(records(local))
+    ticks = iter(range(0, 10000, 25))
+    monkeypatch.setattr(mc.time, "monotonic", lambda: next(ticks))
+    before = meta.calls
+    run(meta, snap)
+    assert meta.calls - before <= 3
+
+
+@pytest.mark.parametrize("code", [100, 200, 10])
+def test_a_refused_request_ends_the_read_and_is_not_asked_again_before_an_update(local, monkeypatch, code):
+    meta = Meta(500)
+    meta.refuse = {"ads": GraphError("(#100) nonexisting field", code=code)}
+    run(meta)
+    assert meta.calls == 2 and not records(local)
+    assert mc.to_read(ACT, meta.snapshot()) == []
+    monkeypatch.setattr(br, "_acm_version", lambda: "next")
+    assert len(mc.to_read(ACT, meta.snapshot())) == 500
+
+
+def test_a_data_size_refusal_takes_a_smaller_page(local):
+    meta = Meta(2)
+    real = meta.get_all
+
+    def get_all(path, params=None, *, max_pages=5):
+        if path.endswith("/ads") and params["limit"] > 20:
+            meta.calls += 1
+            raise GraphError("Please reduce the amount of data you're asking for", code=1)
+        return real(path, params, max_pages=max_pages)
+
+    meta.get_all = get_all
+    run(meta)
+    assert len(records(local)) == 2
+
+
+def test_a_temporary_error_ends_the_read_and_is_not_remembered(local):
+    meta = Meta(60)
+    meta.refuse = {"adsets": GraphError("Service temporarily unavailable", code=2)}
+    run(meta)
+    assert meta.calls == 1 and len(mc.to_read(ACT, meta.snapshot())) == 60
+
+
+def test_a_refused_language_or_file_list_costs_only_those_names(local):
+    meta = Meta(2)
+    meta.refuse = {"search": GraphError("no", code=100), "adimages": GraphError("no", code=200)}
+    run(meta)
+    assert len(records(local)) == 2 and "ad_sets[0].language" in records(local)[0]["missing_fields"]
+    before = meta.calls
+    run(meta, meta.snapshot(changed=(0, 1)))
+    assert meta.calls - before == 2                               # ad sets and ads only
+    assert [p for path, p in meta.log if path == "/search"][0]["q"] == ""
+
+
+def test_a_campaign_too_large_to_read_costs_only_itself(local):
+    meta = Meta(25)
+    meta.cut = {"1003"}
+    run(meta)
+    saved = {r["campaign"]["id"]: r for r in records(local)}
+    assert len(saved) == 25 and "ads.incomplete" in saved["1003"]["missing_fields"]
+    assert "ads.incomplete" not in saved["1004"]["missing_fields"]
+    before = meta.calls
+    run(meta)
+    assert meta.calls == before
+
+
+@pytest.mark.parametrize("value", [[], None, "x"])
+def test_an_odd_ad_costs_only_its_part(local, value):
+    meta = Meta(3)
+
+    def patch(ad):
+        if ad["campaign_id"] == "1001" and ad["name"] == "Ad 1":
+            ad["creative"]["object_story_spec"]["link_data"]["call_to_action"] = {"type": "SIGN_UP", "value": value}
+            ad["creative"]["asset_feed_spec"] = {"images": 7, "bodies": 3}
+        return ad
+
+    meta.patch = patch
+    run(meta)
+    assert len(records(local)) == 3
+
+
+def test_a_broken_library_does_not_end_the_read(local, monkeypatch):
+    def broken():
+        raise RuntimeError("drive")
+
+    monkeypatch.setattr(web_bb, "library", broken)
+    run(Meta(2))
+    assert len(records(local)) == 2
+
+
+def test_a_file_is_taken_only_when_its_content_is_proven(local, tmp_path):
+    drive = web_bb.Library([("drive:1", "pic-1.jpg"), ("drive:2", "video.mp4")])
+    assert drive.proven("pic-1.jpg", MD5) is None and drive.proven("video.mp4", "") is None
+    run(Meta())
+    (rec,) = records(local)
+    assert rec["ad_sets"][0]["ads"][0]["file_ref"] == "Images/pic-1.jpg"
+    ad = rec["ad_sets"][0]["ads"][0]
+    ad["file_ref"] = ""
+    launch = web_bb.from_record("Ann", rec)
+    form, missing = web_bb.form_of(launch, "NVDA", drive)
+    assert form["fields"]["ad_0_creative_file"] == "" and "ad_0_creative_file" in missing
+    ad.update(file="video.mp4", file_md5="", kind="video")
+    assert web_bb.from_record("Ann", rec).adsets[0].ads[0].file == ""      # a stranger's file name groups nothing
+
+
+@pytest.mark.parametrize("change, named", [
+    ({"geo_locations": {"countries": ["MX"], "location_types": ["travel_in"]}}, "targeting.geo_locations.location_types"),
+    ({"brand_safety_content_filter_levels": ["FACEBOOK_STRICT"]}, "targeting.brand_safety_content_filter_levels"),
+    ({"device_platforms": ["mobile", "connected_tv"]}, "targeting.device_platforms"),
+    ({"age_max": 40}, "targeting.age_max"),
+    ({"genders": [3]}, "targeting.genders"),
+    ({"targeting_automation": {"individual_setting": {"age": 1}}}, "targeting.targeting_automation"),
+])
+def test_targeting_the_builder_cannot_express_is_named(local, change, named):
+    meta = Meta()
+    real = meta.adset
+    meta.adset = lambda i: {**real(i), "targeting": {**real(i)["targeting"], **change}}
+    run(meta)
+    assert f"ad_sets[0].{named}" in records(local)[0]["missing_fields"]
+
+
+def test_attribution_and_file_rules_are_named(local):
+    meta = Meta()
+    real = meta.adset
+    meta.adset = lambda i: {**real(i), "attribution_spec": [{"event_type": "CLICK_THROUGH", "window_days": 1}]}
+
+    def patch(ad):
+        ad["creative"]["asset_feed_spec"] = {"asset_customization_rules": [{}]}
+        return ad
+
+    meta.patch = patch
+    run(meta)
+    missing = records(local)[0]["missing_fields"]
+    assert "ad_sets[0].attribution" in missing and "ad_sets[0].ads[0].asset_customization_rules" in missing
+    assert "attribution_spec" in [p for path, p in meta.log if path.endswith("/adsets")][0]["fields"]
+
+
+def test_a_newer_read_replaces_the_one_still_waiting(local):
+    meta = Meta()
+    run(meta)
+    run(meta, meta.snapshot(changed=(0,)))
+    assert len(records(local)) == 1
+
+
+def test_the_window_is_left_to_the_keep_open_setting(refresh, local, monkeypatch):
+    meta, sessions = refresh
+    monkeypatch.setattr(_as, "_keep_profiles_open", lambda: False)
+    with connection.user_started_action():
+        mc.after_refresh(ACCOUNT, ACT, meta.snapshot())
+    assert sessions[0].keep_next
+
+
+def test_the_refresh_tab_is_used_again_instead_of_a_new_one(monkeypatch):
+    closed = []
+    tab = SimpleNamespace(close=lambda: closed.append(1))
+    _api._park_tab("p9", ACT, tab, "graph")
+    assert _api._take_parked("p9", "act_2") is None and closed == [1]      # another cabinet: not reused
+    _api._park_tab("p9", ACT, tab, "graph")
+    assert _api._take_parked("p9", ACT) == (tab, "graph") and _api._take_parked("p9", ACT) is None
+    _api._park_tab("p9", ACT, tab, "graph")
+    _api._drop_parked("p9")
+    assert closed == [1, 1]
+
+
+def test_a_parked_session_is_followed_in_the_same_tab(world, monkeypatch):
+    opened = []
+    real = _api._open_tab
+    monkeypatch.setattr(_api, "_open_tab", lambda url: opened.append(url) or real(url))
+    with _api._session(WORLD_ACCOUNT) as sess:
+        sess.park_tab = True
+    with _api._session(WORLD_ACCOUNT) as sess:
+        sess.park_tab = True
+        assert sess.client is not None
+    assert len(opened) == 1
+    _api._drop_parked(sess.profile_id)
+    with _api._session(WORLD_ACCOUNT):
+        pass
+    assert len(opened) == 2 and not _api._PARKED
