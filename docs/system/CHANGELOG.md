@@ -1,5 +1,13 @@
 # System history
 
+## ACL-3510 — Hub bot: /operator report — 2026-12-28
+
+`/operator <name> [today|yesterday|all|YYYY-MM-DD]` shows one operator by buyer:
+campaigns, accounts and FTD by deposit day, month to date by default. When an
+account is not in BI, this report, /mtd, /alltime, /yesterday and the digest now
+take the buyer from the active ACM assignment. Unassigned accounts stay under "?".
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2510).
+
 ## ACL-3556 — Teams and buyers for the company traffic filter — 2026-12-28
 
 The Hub has a new read-only route, `GET /v1/company-teams`: every active signed-in person gets the active teams
@@ -156,14 +164,6 @@ The Staging gateway enables budget-only previews in its dashboard child.
 Single campaign and ad set edits and bulk campaign reviews use the existing
 Graph command engine. The server checks the named Hub assignment through
 confirmation and execution. See deploy/acl-web/operational-scope.md.
-
-## ACL-3510 — Hub bot: /operator report — 2026-12-24
-
-`/operator <name> [today|yesterday|all|YYYY-MM-DD]` shows one operator by buyer:
-campaigns, accounts and FTD by deposit day, month to date by default. When an
-account is not in BI, this report, /mtd, /alltime, /yesterday and the digest now
-take the buyer from the active ACM assignment. Unassigned accounts stay under "?".
-[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2510).
 
 ## ACL-3458 — Add an approved account from Builder — 2026-12-22
 
