@@ -121,6 +121,7 @@ def adopted(request, config, key):
     main = request(root + '/git/ref/heads/' + quote(config['project']['base_branch'], safe=''))['object']['sha']
     _, raw = contents(request, root, 'tracker/config.json', main)
     current = json.loads(raw)
+    _Identity.validate(current.get('project') if isinstance(current, dict) else None)
     if (current.get('project') != config.get('project') or policy(current) != policy(config)
             or any(current.get(k) != config.get(k) for k in ('delivery_policy', 'execution_policy', 'process_instructions',
                                                            'task_context_policy', 'completion_policy', 'ci_retry_policy'))):
@@ -198,6 +199,89 @@ def native_context(log, step):
     return found[0]
 
 
+class _Identity:
+    """Repository identity rules, inlined: the CI producer stays self-contained.
+
+    Mirrors ``repository_identity`` (tests assert both agree): live objects
+    match the configured id or the current name, never a previous name; stored
+    records match the current or a declared previous name.
+    """
+
+    @staticmethod
+    def _project(config):
+        project = config.get('project') if isinstance(config, dict) else None
+        if not isinstance(project, dict):
+            raise ValueError('Project repository identity is unavailable')
+        return project
+
+    @staticmethod
+    def validate(project):
+        """Malformed identity fields refuse; they never switch the id check off."""
+        if not isinstance(project, dict):
+            raise ValueError('Project repository identity is unavailable')
+        if 'repository_id' in project and (type(project['repository_id']) is not int or project['repository_id'] <= 0):
+            raise ValueError('project.repository_id must be a positive integer GitHub repository id')
+        if 'previous_repositories' in project:
+            value, repository = project['previous_repositories'], project.get('repository')
+            if (not isinstance(value, list) or len(value) > 8
+                    or any(not isinstance(x, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', x) for x in value)
+                    or len({x.lower() for x in value}) != len(value)
+                    or not isinstance(repository, str) or repository.lower() in {x.lower() for x in value}):
+                raise ValueError('project.previous_repositories must list at most 8 unique owner/name values '
+                                 'other than the current repository')
+        return project
+
+    @classmethod
+    def repository_id(cls, config):
+        value = cls._project(config).get('repository_id')
+        return value if type(value) is int and value > 0 else None
+
+    @classmethod
+    def accepted_names(cls, config):
+        project = cls._project(config)
+        previous = project.get('previous_repositories')
+        return (project['repository'],) + (tuple(previous) if isinstance(previous, list) else ())
+
+    @classmethod
+    def is_stored(cls, config, name):
+        return isinstance(name, str) and name in cls.accepted_names(config)
+
+    @classmethod
+    def is_live_name(cls, config, name, repo_id=None):
+        expected = cls.repository_id(config)
+        if expected is not None and type(repo_id) is int:
+            return repo_id == expected
+        return isinstance(name, str) and name == cls._project(config)['repository']
+
+    @classmethod
+    def is_live(cls, config, repo):
+        return isinstance(repo, dict) and cls.is_live_name(config, repo.get('full_name'), repo.get('id'))
+
+    @classmethod
+    def is_live_env(cls, config, env):
+        raw = env.get('GITHUB_REPOSITORY_ID')
+        repo_id = int(raw) if isinstance(raw, str) and re.fullmatch(r'[1-9][0-9]{0,18}', raw) else None
+        return cls.is_live_name(config, env.get('GITHUB_REPOSITORY'), repo_id)
+
+
+def identity_module():
+    return _Identity
+
+
+def renamed(config, record, fresh):
+    """A stored record compared with fresh proof after a declared rename.
+
+    Only the top-level name may differ, and only as a declared previous name
+    (per-job producer contexts are re-proved under their logged name); every
+    other field must stay byte-identical.
+    """
+    if not isinstance(record, dict) or not isinstance(fresh, dict) or record.get('repository') == fresh.get('repository'):
+        return record
+    if not identity_module().is_stored(config, record.get('repository')):
+        return record
+    return dict(record, repository=fresh.get('repository'))
+
+
 def tested(request, root, run, source_pr, retained=None):
     if source_pr is not None:
         pr = request(root + f'/pulls/{source_pr}')
@@ -228,8 +312,8 @@ def collect(request, read_log, config, key, run_id, source_pr=None, *, retained=
     p = adopted(request, config, key)
     root = 'repos/' + config['project']['repository']
     run = request(root + f'/actions/runs/{int(run_id)}')
-    if (run.get('repository', {}).get('full_name') != config['project']['repository']
-            or run.get('head_repository', {}).get('full_name') != config['project']['repository']
+    if (not identity_module().is_live(config, run.get('repository') or {})
+            or not identity_module().is_live(config, run.get('head_repository') or {})
             or run.get('path') != p['workflow_path']
             or not _job_gate and (run.get('status') != 'completed' or run.get('conclusion') != 'success')
             or _job_gate and (run.get('status') not in ('in_progress', 'completed')
@@ -281,7 +365,11 @@ def collect(request, read_log, config, key, run_id, source_pr=None, *, retained=
                 or check.get('conclusion') != 'success' or check.get('details_url') != actual.get('html_url')):
             continue
         context = native_context(read_log(actual['id']), found[0])
-        expected = {'schema_version': VERSION, 'repository': config['project']['repository'], 'profile': key,
+        # A producer log written before a declared rename carries the previous name.
+        logged = context.get('repository') if isinstance(context, dict) else None
+        expected = {'schema_version': VERSION,
+                    'repository': logged if identity_module().is_stored(config, logged) else config['project']['repository'],
+                    'profile': key,
                     'job': name, 'run_id': int(run_id), 'run_attempt': run['run_attempt'],
                     'workflow_sha': checkout, 'checkout_sha': checkout, 'tree_sha': tree,
                     'context': job['context']}
@@ -349,8 +437,9 @@ def coverage(request, read_log, config, state, key, number, expected_head, conte
     root = 'repos/' + config['project']['repository']
     pr = request(root + f'/pulls/{int(number)}')
     main = context == 'main'
-    if (pr['head']['repo']['full_name'] != config['project']['repository']
-            or pr.get('base', {}).get('repo', {}).get('full_name', config['project']['repository']) != config['project']['repository']):
+    base_repo = pr.get('base', {}).get('repo') or {}
+    if (not identity_module().is_live(config, pr['head']['repo'] or {})
+            or 'full_name' in base_repo and not identity_module().is_live(config, base_repo)):
         raise ValueError('CI coverage needs official source and base repositories')
     if main:
         if (not pr.get('merged') or pr.get('state') != 'closed' or pr.get('merge_commit_sha') != expected_head
@@ -418,7 +507,7 @@ def coverage(request, read_log, config, state, key, number, expected_head, conte
         except (ValueError, KeyError, TypeError):
             result['rejected'].append({'evidence_id': identity, 'reason': 'Native producer/context proof no longer valid; run missing jobs'})
             continue
-        if fresh != record:
+        if fresh != renamed(config, record, fresh):
             continue
         for job in record['jobs']:
             name = job['name']
@@ -443,7 +532,7 @@ def plan(request, read_log, config, state, key, number, expected_head, context='
         rows = request(root + '/commits/' + expected_head + '/pulls?per_page=100')
         matches = [row for row in rows if row.get('merge_commit_sha') == expected_head and row.get('merged_at')
                    and row.get('base', {}).get('ref') == config['project']['base_branch']
-                   and row.get('head', {}).get('repo', {}).get('full_name') == config['project']['repository']]
+                   and identity_module().is_live(config, row.get('head', {}).get('repo') or {})]
         if len(rows) >= 100 or len(matches) != 1:
             p = adopted(request, config, key)
             result = {'schema_version': VERSION, 'head_sha': expected_head, 'covered': {}, 'missing': list(p['jobs']),
@@ -477,8 +566,8 @@ def gate(request, read_log, config, state, key, number, expected_head, run_id, c
     p = profile(config, key); root = 'repos/' + config['project']['repository']
     run = request(root + f'/actions/runs/{int(run_id)}')
     if (run.get('id') != int(run_id) or run.get('head_sha') != expected_head
-            or run.get('repository', {}).get('full_name') != config['project']['repository']
-            or run.get('head_repository', {}).get('full_name') != config['project']['repository']
+            or not identity_module().is_live(config, run.get('repository') or {})
+            or not identity_module().is_live(config, run.get('head_repository') or {})
             or run.get('path') != p['workflow_path']
             or context == 'main' and (run.get('event') != 'push' or run.get('head_branch') != config['project']['base_branch'])
             or context in ('source', 'integration', 'promotion') and (run.get('event') != 'pull_request'
@@ -520,6 +609,7 @@ def gate(request, read_log, config, state, key, number, expected_head, run_id, c
 
 def emit(config, key, name, run=subprocess.run, environ=None):
     env = os.environ if environ is None else environ
+    _Identity.validate(config.get('project') if isinstance(config, dict) else None)
     p = profile(config, key); job = p['jobs'].get(name)
     if not job or job['mode'] != 'fixed':
         raise ValueError('CI context emission requires the explicit fixed job profile')
@@ -532,7 +622,7 @@ def emit(config, key, name, run=subprocess.run, environ=None):
         result = run(argv, text=True, capture_output=True, check=True)
         return result.stdout.strip()
     repository = config['project']['repository']
-    if env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_REPOSITORY') != repository:
+    if env.get('GITHUB_ACTIONS') != 'true' or not identity_module().is_live_env(config, env):
         raise ValueError('CI context producer requires its actual official Actions environment')
     for field in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'):
         if not re.fullmatch(r'[1-9][0-9]*', env.get(field, '')):
