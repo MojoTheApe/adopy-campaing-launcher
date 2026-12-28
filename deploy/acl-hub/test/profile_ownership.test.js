@@ -103,8 +103,12 @@ test("named identity and trusted closure capability are both required", async ()
   assert.equal((await call("bootstrap", SERVER, 0, { confirmed_closed: true }, { user: OTHER })).status, 403);
   assert.equal((await call("bootstrap", SERVER, 0, { confirmed_closed: true })).status, 200);
   await env.DB.prepare("UPDATE account_assignments SET assigned_at='generation-2' WHERE profile_id=?").bind(pid).run();
-  const assignment = await scope();
+  let assignment = await scope();
   assert.equal((await call("check", SERVER, 1)).status, 403);
+  // The profile is the same, so its holder stays; the old reference above no longer opens anything.
+  assert.equal((await call("check", SERVER, 1, {}, { assignment })).status, 200);
+  await env.DB.prepare("UPDATE account_assignments SET folder_id='another-folder' WHERE profile_id=?").bind(pid).run();
+  assignment = await scope();
   assert.equal((await call("check", SERVER, 1, {}, { assignment })).status, 409);
   assert.equal((await call("inspect", null, null, {}, { assignment })).data.phase, "binding_changed");
   assert.equal((await call("recover", SERVER, 1, { confirmed_closed: true }, { assignment, service: "" })).status, 403);
