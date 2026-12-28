@@ -1,0 +1,300 @@
+"""ACL-3553: company traffic of all buyers (GET /api/company-traffic). Invented data only."""
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from src.analysis_agent import bi_stats, cm_map, connection_settings
+from src.analysis_agent.analyze_fb_stats import compute_metrics, enrich_structure
+from src.analysis_agent.morning_report import build_morning_report
+from src.web import cache, company_traffic as ct, goals, my_buyers, user_accounts, web_child
+
+REAL_LOAD_CM_MAP, REAL_FOR_CM = cm_map.load_cm_map, goals.for_cm
+CODES = {"1": "Ann", "2": "Bob", "3": "Cid"}  # Cid has no rows
+EMAILS = {"1": "ann@example.test", "2": "bob@example.test", "3": "cid@example.test"}
+
+
+def _raw(day, cm, account, adset, country, spend, leads, ftds, **extra):
+    return {"DATE": day, "ACCOUNT_ALIAS": account, "ADSET_NAME": adset, "AD_TITLE": "1_a", "AD_ASSET": "Asset",
+            "COUNTRY": country, "VARIANT": "", "LEADS": leads, "FTDS": ftds, "SPEND": spend, "NET": 0,
+            "CM_ID": cm, **extra}
+
+
+def _stats(rows):
+    df = bi_stats.to_workbook_frame(pd.DataFrame(rows), CODES)
+    return enrich_structure(compute_metrics(df))
+
+
+ROWS = [
+    _raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 100.0, 5, 1),
+    _raw("2026-03-03", "1", "AccA", "set-1", "Mexico", 50.0, 2, 0),
+    _raw("2026-03-03", "1", "AccA", "Unknown", "Mexico", 7.0, 0, 2),
+    _raw("2026-03-03", "2", "AccB", "set-2", "Kuwait", 40.0, 0, 0),
+    _raw("2026-03-03", "2", "AccB", "set-3", "France", 10.0, 1, 0),
+    _raw("2026-02-01", "2", "AccB", "old", "Mexico", 999.0, 9, 9),
+]
+
+
+@pytest.fixture
+def stats():
+    return _stats(ROWS)
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path, stats):
+    """Desktop, signed in as Ann; the Hub accepts her."""
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("ACL_WEB_USER", raising=False)
+    monkeypatch.setenv("MY_CM_NAME", "Ann")
+    state = {"email": "ann@example.test", "role": "buyer", "status": 200, "df": stats, "goals": []}
+    monkeypatch.setattr(cm_map, "load_cm_map", lambda path=None: dict(CODES))
+    monkeypatch.setattr(user_accounts, "load_key",
+                        lambda: f"{state['email']}.9999999999.{'a' * 64}" if state["email"] else "")
+    monkeypatch.setattr(connection_settings, "account_email", lambda fetch=None: state["email"])
+    monkeypatch.setattr(my_buyers, "_transport", lambda: None)
+
+    def call(_http, method, path, key, body=None):
+        assert (method, path) == ("GET", "/v1/operational-scope")
+        if state["status"] != 200:
+            return state["status"], {"error": "no"}
+        return 200, {"actor": {"email": state["email"], "role": state["role"]}, "accounts": [], "users": []}
+
+    monkeypatch.setattr(my_buyers, "_call", call)
+    monkeypatch.setattr(cache, "loaded_statistics", lambda: state["df"])
+    monkeypatch.setattr(cache, "cache_built_at", lambda: "2026-03-04T09:00:00")
+    monkeypatch.setattr(goals, "for_cm", lambda cm, countries=None: state["goals"])
+    return state
+
+
+def read(date_from="2026-03-01", date_to="2026-03-31", span=""):
+    return ct.read(date_from, date_to, span)
+
+
+def row(data, adset):
+    return next(r for r in data["rows"] if r["adset"] == adset)
+
+
+def buyer(data, name):
+    return next(b for b in data["buyers"] if b["name"] == name)
+
+
+# -- answer shape -------------------------------------------------------------
+
+def test_one_row_per_launch_with_sums_period_and_market(env):
+    status, data = read()
+    assert status == 200 and data["stats_available"] is True
+    assert data["period"] == {"from": "2026-03-01", "to": "2026-03-31"}
+    assert data["stats_time"] == "2026-03-04T09:00:00"
+    assert data["row_named_by"] == "adset" and data["currency"] == "USD"
+    first = row(data, "set-1")
+    assert (first["country"], first["buyer"], first["account"]) == ("Mexico", "ann", "AccA")
+    assert (first["spend"], first["leads"], first["ftds"]) == (150.0, 7, 1)
+    assert first["cpl"] == pytest.approx(150 / 7) and first["cpa"] == 150.0
+    assert len(data["rows"]) == 4  # "old" is outside the period
+    markets = {c["name"]: (c["code"], c["market"]) for c in data["countries"]}
+    assert markets == {"Mexico": ("MX", "Latam"), "Kuwait": ("KW", "GCC"), "France": ("FR", "Other")}
+
+
+def test_cpl_and_cpa_are_empty_when_they_cannot_be_calculated(env):
+    data = read()[1]
+    kuwait = row(data, "set-2")
+    assert kuwait["cpl"] is None and kuwait["cpa"] is None
+    assert row(data, "Unknown")["cpl"] is None
+
+
+def test_span_all_takes_every_date(env):
+    data = read("", "", "all")[1]
+    assert row(data, "old")["spend"] == 999.0
+
+
+def test_bad_date_is_refused(env):
+    assert read("yesterday", "")[0] == 400
+
+
+# -- access -------------------------------------------------------------------
+
+@pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
+def test_every_role_gets_the_same_company_rows_and_only_own_are_mine(env, role):
+    env["role"] = role
+    status, data = read()
+    assert status == 200
+    assert {r["adset"]: r["mine"] for r in data["rows"]} == {
+        "set-1": True, "Unknown": True, "set-2": False, "set-3": False}
+    assert [(b["name"], b["me"]) for b in data["buyers"]] == [("Ann", True), ("Bob", False), ("Cid", False)]
+
+
+def test_web_viewer_is_the_one_in_the_shared_mapping(env, monkeypatch, tmp_path):
+    (tmp_path / "web_bi_mapping.json").write_text(json.dumps({
+        "schema_version": 1, "revision": "r1",
+        "mappings": [{"cm_id": c, "email": EMAILS[c], "name": n} for c, n in CODES.items()]}), encoding="utf-8")
+    monkeypatch.setenv("ACL_SHARED_ENV", str(tmp_path / ".env"))
+    monkeypatch.setenv("ACL_WEB_USER", EMAILS["2"])
+    monkeypatch.setenv("MY_CM_NAME", "Ann")  # a machine value must not decide who is looking
+    monkeypatch.setattr(cm_map, "load_cm_map", REAL_LOAD_CM_MAP)  # the real shared mapping
+    monkeypatch.setattr(goals, "for_cm", REAL_FOR_CM)             # the real shared goals
+    env["email"] = EMAILS["2"]
+    assert web_child.is_web_child()
+    status, data = read()
+    assert status == 200
+    assert {r["adset"] for r in data["rows"] if r["mine"]} == {"set-2", "set-3"}
+    assert [b["name"] for b in data["buyers"] if b["me"]] == ["Bob"]
+    assert {c["goal_source"] for c in data["countries"]} <= {"benchmark", None}
+    assert "@" not in json.dumps(data)
+
+
+@pytest.mark.parametrize("change,status", [
+    ({"email": ""}, 401), ({"status": 401}, 401), ({"status": 403}, 403), ({"status": 0}, 503),
+    ({"role": "nobody"}, 403),
+])
+def test_no_statistics_without_an_active_sign_in(env, change, status):
+    env.update(change)
+    got, data = read()
+    assert got == status
+    assert set(data) == {"error"}
+
+
+# -- buyers and totals --------------------------------------------------------
+
+def test_buyer_without_rows_is_returned_with_zeros(env):
+    cid = buyer(read()[1], "Cid")
+    assert (cid["spend"], cid["leads"], cid["ftds"]) == (0, 0, 0)
+
+
+def test_totals_equal_the_rows_and_the_report(env, stats):
+    data = read()[1]
+    totals = data["totals"]
+    for field in ("spend", "leads", "ftds"):
+        assert totals[field] == pytest.approx(sum(r[field] for r in data["rows"]))
+        assert totals[field] == pytest.approx(sum(b[field] for b in data["buyers"]))
+    period = stats[stats["Date"] >= pd.Timestamp("2026-03-01")]
+    report = build_morning_report(df=period, account_rows=[])
+    by_cm = [r for c in report["countries"] for r in c["cm_comparison"]]
+    assert totals["spend"] == pytest.approx(sum(r["spend"] for r in by_cm))
+    assert totals["leads"] == sum(r["leads"] for r in by_cm)
+    assert totals["ftds"] == sum(r["deposits"] for r in by_cm)
+    assert totals["cpa"] == pytest.approx(207.0 / 3)
+
+
+def test_rows_without_a_country_are_left_out_like_in_the_report(env):
+    env["df"] = _stats(ROWS + [_raw("2026-03-03", "1", "AccA", "nowhere", "", 500.0, 1, 1)])
+    data = read()[1]
+    assert data["totals"]["spend"] == pytest.approx(207.0)
+
+
+# -- advice -------------------------------------------------------------------
+
+@pytest.mark.parametrize("spend,ftds,expected", [
+    (199.99, 5, "too_early"), (200, 5, "raise"),
+    (500, 0, "stop"),
+    (390, 3, "keep"),      # CPA exactly 30% above the goal
+    (390.01, 3, "stop"),
+    (300, 3, "raise"),     # CPA exactly at the goal
+    (300.01, 3, "keep"),
+    (200, 2, "keep"),      # at the goal but too few FTDs
+])
+def test_advice_on_both_sides_of_every_limit(spend, ftds, expected):
+    assert ct.advice(spend, ftds, 100.0) == expected
+
+
+def test_limits_are_named_in_one_place():
+    assert (ct.TOO_EARLY_SPEND_IN_GOALS, ct.STOP_ABOVE_GOAL_PCT, ct.RAISE_MIN_FTDS) == (2, 30, 3)
+
+
+def test_float_sums_do_not_move_a_limit():
+    assert ct.advice(sum([0.1] * 3000), 3, 100.0) == "raise"
+
+
+def test_viewer_goal_wins_over_benchmark(env):
+    env["goals"] = [{"country": "Mexico", "cpa": 75.0}]
+    data = read()[1]
+    mexico = next(c for c in data["countries"] if c["name"] == "Mexico")
+    assert (mexico["goal"], mexico["goal_source"]) == (75.0, "mine")
+    assert row(data, "set-1")["advice"] == "stop"  # CPA 150, goal 75
+    assert row(data, "set-1")["vs_goal_pct"] == 100.0
+
+
+def test_benchmark_is_used_without_a_goal_and_nothing_without_both(env):
+    data = read()[1]
+    by_name = {c["name"]: c for c in data["countries"]}
+    assert (by_name["Mexico"]["goal"], by_name["Mexico"]["goal_source"]) == (1500.0, "benchmark")
+    assert (by_name["France"]["goal"], by_name["France"]["goal_source"]) == (None, None)
+    assert row(data, "set-3")["advice"] is None and row(data, "set-3")["vs_goal_pct"] is None
+
+
+def test_unreadable_goals_give_no_advice_instead_of_the_benchmark(env, monkeypatch):
+    def broken(*_a, **_k):
+        raise OSError("locked")
+
+    monkeypatch.setattr(goals, "for_cm", broken)
+    data = read()[1]
+    assert {c["goal_source"] for c in data["countries"]} == {"unavailable"}
+    assert {r["advice"] for r in data["rows"]} == {None}
+
+
+def test_unknown_adset_is_in_totals_and_has_no_advice(env):
+    env["goals"] = [{"country": "Mexico", "cpa": 1.0}]
+    data = read()[1]
+    unknown = row(data, "Unknown")
+    assert unknown["matched"] is False and unknown["advice"] is None and unknown["vs_goal_pct"] is None
+    assert row(data, "set-1")["matched"] is True
+    assert data["totals"]["ftds"] == 3
+
+
+# -- currency -----------------------------------------------------------------
+
+def test_mixed_currencies_are_never_added_up(env):
+    env["goals"] = [{"country": "Mexico", "cpa": 10.0}]
+    env["df"] = _stats([
+        _raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 100.0, 1, 1, STATS_CURRENCY="USD"),
+        _raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 900.0, 1, 1, STATS_CURRENCY="EUR"),
+    ])
+    data = read()[1]
+    assert data["currency"] == ""
+    assert {r["currency"]: r["advice"] for r in data["rows"]} == {"USD": "stop", "EUR": None}
+    assert data["totals"]["spend"] is None and data["totals"]["cpa"] is None
+    assert data["totals"]["ftds"] == 2
+    assert buyer(data, "Ann")["spend"] is None and buyer(data, "Cid")["spend"] == 0
+
+
+# -- missing statistics -------------------------------------------------------
+
+@pytest.mark.parametrize("frame,dates", [
+    (None, ("2026-03-01", "2026-03-31")),
+    ("empty", ("2026-03-01", "2026-03-31")),
+    ("full", ("2025-01-01", "2025-01-31")),
+])
+def test_missing_statistics_are_said_and_never_look_like_zero(env, frame, dates):
+    env["df"] = None if frame is None else (env["df"].iloc[0:0] if frame == "empty" else env["df"])
+    status, data = read(*dates)
+    assert status == 200 and data["stats_available"] is False
+    assert data["rows"] == [] and data["countries"] == []
+    assert data["totals"] == {"spend": None, "leads": None, "ftds": None, "cpl": None, "cpa": None}
+    assert [(b["name"], b["spend"], b["ftds"]) for b in data["buyers"]] == [
+        ("Ann", None, None), ("Bob", None, None), ("Cid", None, None)]
+
+
+# -- route --------------------------------------------------------------------
+
+def test_route_answers_and_carries_no_private_values(env):
+    from src.web.app import app
+
+    response = TestClient(app, base_url="http://127.0.0.1").get("/api/company-traffic?date_from=2026-03-01&date_to=2026-03-31")
+    assert response.status_code == 200
+    assert "no-store" in response.headers["cache-control"]
+    text = response.text
+    assert "@" not in text and "a" * 64 not in text and "\\\\" not in text
+
+
+def test_route_failure_is_a_short_message(env, monkeypatch):
+    from src.web.app import app
+
+    def broken(*_a):
+        raise RuntimeError("C:\\secret\\path")
+
+    monkeypatch.setattr(ct, "build", broken)
+    response = TestClient(app, base_url="http://127.0.0.1").get("/api/company-traffic")
+    assert response.status_code == 500
+    assert "secret" not in response.text

@@ -1,0 +1,241 @@
+"""ACL-3553: traffic of the whole company for Home, one row per launch, with raise/stop advice.
+
+Reads only what the dashboard already has in memory: the statistics of all mapped buyers
+(``cache.loaded_statistics``), the viewer's CPA goals and the country benchmarks. Nothing goes to Meta.
+The statistics have no campaign id or name, so a row is named by its ad set (``row_named_by``).
+
+The same code serves Desktop and Web. The Hub confirms on every request that the signed-in person
+is active; any role gets the same rows. Emails, keys and paths are never part of the answer.
+
+Money: rows of different currencies are never added up (a total is ``None`` then), and advice is
+given only for rows in the default statistics currency, the one goals and benchmarks are set in.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import date
+from typing import Any, Iterable, Optional
+
+from config.benchmarks import get_benchmark
+from src.analysis_agent import bi_compare, metric_columns
+from src.analysis_agent.bi_stats import UNKNOWN
+from src.analysis_agent.country_names import COUNTRY_CODES, link_country_key
+from src.web.goals import COUNTRY_INFO
+
+log = logging.getLogger(__name__)
+
+# Advice limits (GitHub issue 2553).
+TOO_EARLY_SPEND_IN_GOALS = 2    # spend below this many goal CPAs: too early to judge
+STOP_ABOVE_GOAL_PCT = 30        # CPA more than this far above the goal: stop
+RAISE_MIN_FTDS = 3              # CPA at or below the goal with at least this many FTDs: raise
+
+SIGN_IN = "Sign in to see company traffic."
+NO_ACCESS = "You do not have access to company traffic."
+HUB_DOWN = "Could not check your access. Try again in a minute."
+BAD_PERIOD = "Check the dates."
+FAILED = "Company traffic could not be read. Try again in a minute."
+
+_ROLES = ("buyer", "team_lead", "admin")
+_MARKETS = {link_country_key(name): (name.title(), market) for name, (_code, market) in COUNTRY_INFO.items()}
+_SUMS = {"$ Spend": "spend", "# Leads": "leads", "# FTDs": "ftds"}
+_EMPTY_TOTALS = {"spend": None, "leads": None, "ftds": None, "cpl": None, "cpa": None}
+
+
+# -- pure functions -----------------------------------------------------------
+
+def advice(spend: float, ftds: int, goal: float) -> str:
+    """"too_early", "stop", "raise" or "keep". Compares money to the cent, without dividing."""
+    spend = round(float(spend), 2)
+    if spend < TOO_EARLY_SPEND_IN_GOALS * goal:
+        return "too_early"
+    if ftds <= 0 or spend * 100 > goal * (100 + STOP_ABOVE_GOAL_PCT) * ftds:
+        return "stop"
+    if ftds >= RAISE_MIN_FTDS and spend <= round(goal * ftds, 2):
+        return "raise"
+    return "keep"
+
+
+def market_of(country: str) -> tuple[str, str]:
+    """(two-letter code or "", "Latam" | "GCC" | "Other"); markets come from ``goals.COUNTRY_INFO``."""
+    key = link_country_key(country)
+    code = key if key in COUNTRY_CODES.values() else ""
+    return code, _MARKETS.get(key, ("", "Other"))[1]
+
+
+def goal_for(country: str, goals: Optional[Iterable[dict]]) -> tuple[Optional[float], Optional[str]]:
+    """(goal CPA, "mine" | "benchmark" | "unavailable" | None). ``goals`` None = unreadable: no benchmark in their place."""
+    if goals is None:
+        return None, "unavailable"
+    key = link_country_key(country)
+    for goal in goals:
+        if link_country_key(goal.get("country")) == key and (goal.get("cpa") or 0) > 0:
+            return float(goal["cpa"]), "mine"
+    for name in (country, _MARKETS.get(key, ("", ""))[0]):
+        cap = get_benchmark(name).get("max_cpa")
+        if cap and float(cap) > 0:
+            return float(cap), "benchmark"
+    return None, None
+
+
+def _launches(df):
+    """The period rows summed by country, buyer, account, ad set and currency."""
+    import pandas as pd
+
+    country = df["Country Final"].fillna("").astype(str)
+    # The report leaves rows without a country out of its totals; so do these.
+    keep = country.str.strip().ne("") & country.str.lower().ne("nan")
+    df, country = df[keep], country[keep]
+
+    def text(column: str):
+        return df[column].fillna("").astype(str).str.strip()
+
+    name = text("CM").replace("", UNKNOWN)
+    currency = pd.Series("", index=df.index)
+    column = bi_compare.METADATA_COLUMNS["currency_code"]
+    if column in df.columns:
+        raw = df[column].fillna("").astype(str)
+        currency = raw.map({v: bi_compare.currency_code(v) for v in raw.unique()})
+    keys = pd.DataFrame({
+        "country": country, "buyer": name.str.casefold(), "account": text("Account Alias"),
+        "adset": text("Adset Name"), "currency": currency.replace("", bi_compare.DEFAULT_SOURCE_CURRENCY),
+        "name": name,
+    }, index=df.index)
+    frame = pd.concat([keys, df[list(_SUMS)].rename(columns=_SUMS)], axis=1)
+    by = ["country", "buyer", "account", "adset", "currency"]
+    how = {"name": "first", "spend": "sum", "leads": "sum", "ftds": "sum"}
+    return frame.groupby(by, sort=False, as_index=False).agg(how).sort_values(
+        ["spend", "country", "buyer", "account", "adset"], ascending=[False, True, True, True, True])
+
+
+def _sums(rows: list[dict], one_currency: bool) -> dict:
+    return {
+        "spend": sum(r["spend"] for r in rows) if one_currency else None,
+        "leads": sum(r["leads"] for r in rows),
+        "ftds": sum(r["ftds"] for r in rows),
+    }
+
+
+def build(df, goals: Optional[list[dict]], mapped: Iterable[str], viewer: str) -> dict:
+    """The answer for the rows of one period. ``df`` None or empty = statistics are missing."""
+    names = {n.casefold(): n for n in mapped if n}
+    me = (viewer or "").strip().casefold()
+    grouped = None if df is None or df.empty else _launches(df)
+    available = grouped is not None and not grouped.empty
+
+    rows: list[dict] = []
+    countries: dict[str, dict] = {}
+    for item in grouped.to_dict("records") if available else []:
+        country = item["country"]
+        if country not in countries:
+            code, market = market_of(country)
+            goal, source = goal_for(country, goals)
+            countries[country] = {"name": country, "code": code, "market": market,
+                                  "goal": goal, "goal_source": source}
+        goal = countries[country]["goal"]
+        spend, leads, ftds = float(item["spend"]), int(round(item["leads"])), int(round(item["ftds"]))
+        ratios = metric_columns.ratios(spend, leads, ftds)
+        cpl, cpa = (ratios[k] if spend > 0 else None for k in ("cpl", "cpa"))
+        matched = item["adset"].casefold() not in ("", UNKNOWN.casefold())
+        judged = matched and goal is not None and item["currency"] == bi_compare.DEFAULT_SOURCE_CURRENCY
+        names.setdefault(item["buyer"], item["name"])
+        rows.append({
+            "country": country, "buyer": item["buyer"], "account": item["account"], "adset": item["adset"],
+            "currency": item["currency"], "spend": spend, "leads": leads, "ftds": ftds, "cpl": cpl, "cpa": cpa,
+            "advice": advice(spend, ftds, goal) if judged else None,
+            "vs_goal_pct": round((cpa - goal) * 100 / goal, 1) if judged and cpa is not None else None,
+            "mine": item["buyer"] == me, "matched": matched,
+        })
+
+    currencies = {r["currency"] for r in rows}
+    own: dict[str, list[dict]] = {}
+    for r in rows:
+        own.setdefault(r["buyer"], []).append(r)
+
+    buyers = []
+    for key, name in sorted(names.items()):
+        theirs = own.get(key, [])
+        sums = (_sums(theirs, len({r["currency"] for r in theirs}) <= 1) if available
+                else {"spend": None, "leads": None, "ftds": None})
+        buyers.append({"key": key, "name": name, "me": key == me, **sums})
+
+    totals = dict(_EMPTY_TOTALS)
+    if available:
+        totals.update(_sums(rows, len(currencies) == 1))
+        if totals["spend"]:
+            ratios = metric_columns.ratios(totals["spend"], totals["leads"], totals["ftds"])
+            totals.update(cpl=ratios["cpl"], cpa=ratios["cpa"])
+    return {
+        "stats_available": available,
+        "currency": "" if len(currencies) > 1 else next(iter(currencies), bi_compare.DEFAULT_SOURCE_CURRENCY),
+        "row_named_by": "adset",
+        "countries": sorted(countries.values(), key=lambda c: (c["market"], c["name"])),
+        "buyers": buyers,
+        "rows": rows,
+        "totals": totals,
+    }
+
+
+# -- the request --------------------------------------------------------------
+
+def _refusal() -> Optional[tuple[int, dict]]:
+    """None when the Hub confirms that the signed-in person is active."""
+    from src.analysis_agent import connection_settings
+    from src.web import my_buyers, user_accounts, web_child
+
+    key = user_accounts.load_key()
+    email = user_accounts._email_of(key)
+    current = web_child.web_user() or connection_settings.account_email().strip().lower()
+    if not email or current != email:
+        return 401, {"error": SIGN_IN}
+    status, data = my_buyers._call(my_buyers._transport(), "GET", "/v1/operational-scope", key)
+    if status == 401:
+        return 401, {"error": SIGN_IN}
+    if status == 403:
+        return 403, {"error": NO_ACCESS}
+    if status != 200 or not isinstance(data, dict):
+        return 503, {"error": HUB_DOWN}
+    actor = data.get("actor")
+    if not isinstance(actor, dict) or actor.get("email") != email or actor.get("role") not in _ROLES:
+        return 403, {"error": NO_ACCESS}
+    return None
+
+
+def _viewer_goals(viewer: str) -> Optional[list[dict]]:
+    from src.web import goals
+
+    try:
+        return goals.for_cm(viewer, [])
+    except Exception:  # noqa: BLE001 - the numbers are still worth showing
+        log.warning("Company traffic: the viewer's goals were not read", exc_info=True)
+        return None
+
+
+def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, dict]:
+    """(HTTP status, JSON). Blocking: call it outside the event loop."""
+    try:
+        refusal = _refusal()
+        if refusal is not None:
+            return refusal
+        date_from, date_to, span = date_from.strip(), date_to.strip(), span.strip()
+        try:
+            for value in (date_from, date_to):
+                if value:
+                    date.fromisoformat(value)
+        except ValueError:
+            return 400, {"error": BAD_PERIOD}
+
+        from src.analysis_agent import cm_map
+        from src.web import cache
+        from src.web.app import _filter_by_period, resolve_period
+        from src.web.buyer import default_cm
+
+        df = cache.loaded_statistics()
+        date_from, date_to = resolve_period(df, date_from, date_to, span)
+        viewer = default_cm()  # the person, not the buyer picked in the header
+        answer = build(_filter_by_period(df, date_from, date_to), _viewer_goals(viewer),
+                       cm_map.load_cm_map().values(), viewer)
+        return 200, {"period": {"from": date_from, "to": date_to},
+                     "stats_time": cache.cache_built_at() if df is not None else None, **answer}
+    except Exception:  # noqa: BLE001 - a short line for the person, the reason goes to the log
+        log.exception("Company traffic was not read")
+        return 500, {"error": FAILED}

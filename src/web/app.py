@@ -8229,6 +8229,15 @@ def account_attribution(
     })
 
 
+# ACL-3553: traffic of all buyers for Home (rows, goals and advice: src/web/company_traffic.py).
+@app.get("/api/company-traffic")
+async def api_company_traffic(date_from: str = "", date_to: str = "", span: str = "") -> JSONResponse:
+    from src.web import company_traffic
+
+    status, data = await _in_report_pool(company_traffic.read, date_from, date_to, span)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
 @app.get("/account-map")
 @_off_loop
 def account_map_fragment(
