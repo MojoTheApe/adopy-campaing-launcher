@@ -31,15 +31,22 @@ function digest(camps, rest) {
   camps.forEach((c) => { flat[c.name] = JSON.stringify(Object.entries(c)); });
   return { rest: JSON.stringify(rest || []), order: camps.map((c) => c.name), camps: flat };
 }
+const texts = (d) => d.map((x) => x.text);
 const one = { name: 'One', builder_id: '1', budget: '20', ad_count: '2' };
 const two = { name: 'Two', builder_id: '2', budget: '5' };
 assert.equal(rvDiff(digest([one, two]), digest([one, two])).length, 0, 'no change');
-assert.deepEqual([...rvDiff(digest([one]), digest([{ ...one, budget: '30', ad_count: '3' }]))],
+const many = {};
+for (let i = 1; i <= 9; i++) many['field' + i] = 'a';
+const changed = Object.fromEntries(Object.keys(many).map((k) => [k, 'b']));
+const wide = rvDiff(digest([{ ...one, ...many }]), digest([{ ...one, ...changed }]))[0];
+assert.equal(wide.text.split('; ').length, 6);
+assert.deepEqual([...wide.more], ['Field7: a → b', 'Field8: a → b', 'Field9: a → b']);
+assert.deepEqual([...texts(rvDiff(digest([one]), digest([{ ...one, budget: '30', ad_count: '3' }])))],
   ['One — Budget: 20 → 30; Ads: 2 → 3']);
-assert.deepEqual([...rvDiff(digest([one]), digest([{ ...one, name: 'New' }]))], ['One — Name: One → New']);
-assert.deepEqual([...rvDiff(digest([one, two]), digest([one]))], ['Two — removed']);
-assert.deepEqual([...rvDiff(digest([one]), digest([one, two]))], ['Two — added']);
-assert.deepEqual([...rvDiff(digest([one], [['tracking_link', 'a']]), digest([one], [['tracking_link', 'b']]))],
+assert.deepEqual([...texts(rvDiff(digest([one]), digest([{ ...one, name: 'New' }])))], ['One — Name: One → New']);
+assert.deepEqual([...texts(rvDiff(digest([one, two]), digest([one])))], ['Two — removed']);
+assert.deepEqual([...texts(rvDiff(digest([one]), digest([one, two])))], ['Two — added']);
+assert.deepEqual([...texts(rvDiff(digest([one], [['tracking_link', 'a']]), digest([one], [['tracking_link', 'b']])))],
   ['All campaigns of the account — Link: a → b']);
 
 const acl = { name: 'One', created: '2026-12-01T10:00:00+0000', status: 'PAUSED', acl: true };
@@ -86,3 +93,18 @@ def test_check_plan_says_which_campaign_holds_the_name(tmp_path, monkeypatch, la
 
 def test_a_free_name_has_no_reason(tmp_path):
     assert _check(FakeMeta(), tmp_path)["name_reason"] == {}
+
+
+def test_the_receipts_campaign_that_meta_cannot_load_is_an_acl_attempt(tmp_path, monkeypatch):
+    name = _draft(tmp_path, ads=1).name
+
+    def cannot_load(self, path, params):
+        raise cr.GraphError("Meta cannot load it", code=1, subcode=99)
+
+    monkeypatch.setattr(cr.CampaignCreator, "_read_name_receipt",
+                        lambda self, plan: {"n": 0, "name": name, "campaign_id": "900"})
+    monkeypatch.setattr(cr.CampaignCreator, "_get_retrying", cannot_load)
+    monkeypatch.setattr(cr.CampaignCreator, "_family_rows", lambda self, plan: [])
+    got = _check(FakeMeta(), tmp_path)
+    assert got["published_as"] == f"{name} copy 1"
+    assert got["name_reason"]["acl"] is True, got["name_reason"]

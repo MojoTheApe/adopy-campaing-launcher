@@ -27358,7 +27358,11 @@ function _doCbPublish(form) {
     Object.keys(Object.assign({}, a, b)).forEach(function (k) {
       if ((a[k] || '') !== (b[k] || '')) lines.push(rvLabel(k) + ': ' + rvShort(a[k]) + ' → ' + rvShort(b[k]));
     });
-    return lines.length > 6 ? lines.slice(0, 6).concat('and ' + (lines.length - 6) + ' more changes') : lines;
+    return lines;
+  }
+  /* The first six changes are shown, the rest fold under «and N more changes». */
+  function rvEntry(head, lines) {
+    return { text: head + (lines.length ? ' — ' + lines.slice(0, 6).join('; ') : ''), more: lines.slice(6) };
   }
   /* Two digests of one account form -> «campaign, field, before → after». Empty: the values are the same. */
   function rvDiff(a, b) {
@@ -27371,15 +27375,15 @@ function _doCbPublish(form) {
     }
     var before = list(a), after = list(b), out = [];
     var common = rvFieldLines(JSON.parse(a.rest), JSON.parse(b.rest));
-    if (common.length) out.push('All campaigns of the account — ' + common.join('; '));
+    if (common.length) out.push(rvEntry('All campaigns of the account', common));
     before.forEach(function (x) {
       var i = -1;
       after.forEach(function (y, n) { if (i < 0 && (x.id ? y.id === x.id : y.name === x.name)) i = n; });
-      if (i < 0) { out.push(x.name + ' — removed'); return; }
+      if (i < 0) { out.push(rvEntry(x.name + ' — removed', [])); return; }
       var lines = rvFieldLines(x.fields, after.splice(i, 1)[0].fields);
-      if (lines.length) out.push(x.name + ' — ' + lines.join('; '));
+      if (lines.length) out.push(rvEntry(x.name, lines));
     });
-    after.forEach(function (y) { out.push(y.name + ' — added'); });
+    after.forEach(function (y) { out.push(rvEntry(y.name + ' — added', [])); });
     return out;
   }
   /* Why the server publishes this campaign as «copy N». */
@@ -27753,7 +27757,11 @@ function _doCbPublish(form) {
 
   function bannerHtml() {
     if (!model.stale || !model.stale.length) return '';
-    var lines = (model.staleDiff || []).map(function (l) { return '<div>' + esc(l) + '</div>'; }).join('')
+    var lines = (model.staleDiff || []).map(function (l) {
+      var rest = l.more.map(function (m) { return '<div>' + esc(m) + '</div>'; }).join('');
+      return '<div>' + esc(l.text) + '</div>'
+        + (rest ? '<details><summary>and ' + l.more.length + ' more changes</summary>' + rest + '</details>' : '');
+    }).join('')
       || '<div>The builder reloaded these cards; the values are the same.</div>';
     return '<div class="pc-note pc-block rv-stale" role="alert"><strong>Campaigns changed since this review: '
       + esc(model.stale.join(', ')) + '.</strong> <button type="button" class="rv-btn" data-rv-again="1">Review again</button>'
@@ -28018,7 +28026,7 @@ function _doCbPublish(form) {
       var f = byKey[e.key];
       if (!f) {
         names = names.concat(e.camps.map(function (c) { return c.name; }));
-        e.camps.forEach(function (c) { diff.push(c.name + ' — removed'); });
+        e.camps.forEach(function (c) { diff.push(rvEntry(c.name + ' — removed', [])); });
         return;
       }
       delete byKey[e.key];
@@ -28037,7 +28045,7 @@ function _doCbPublish(form) {
       byKey[k].slots.forEach(function (s) {
         var n = cbPfName(s) || cbSlotTitle(s);
         names.push(n);
-        diff.push(n + ' — added');
+        diff.push(rvEntry(n + ' — added', []));
       });
     });
     return names;

@@ -2022,12 +2022,12 @@ def creative_features() -> dict:
 # ───────────────────────── создание ─────────────────────────
 
 def _name_reason(row: dict | None) -> dict:
-    """ACL-3181: what is known about the campaign that already holds the name; `acl` - it carries an ACL tag."""
+    """ACL-3181: what is known about the campaign that already holds the name; `acl` - it carries an ACL tag or is in the receipt."""
     if not row:
         return {}
     return {"name": str(row.get("name") or "").strip(), "created": str(row.get("created_time") or ""),
             "status": str(row.get("effective_status") or row.get("status") or ""),
-            "acl": any(x.startswith("acl-") for x in _labels(row))}
+            "acl": bool(row.get("from_receipt")) or any(x.startswith("acl-") for x in _labels(row))}
 
 
 def _labels(row: dict) -> set[str]:
@@ -3355,7 +3355,11 @@ class CampaignCreator:
         self._rolled_start_notes = []      # ACL-3129: no earlier campaign is resumed, so no "keeps the start"
         cand = copy_plan(plan, top + 1)
         self._check_name_length(cand)
-        return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes, ours or fam[top][0])
+        # The campaign this draft's receipt names came from ACL even when Meta cannot load it or show its tag.
+        rec_id = str((receipt or {}).get("campaign_id") or "")
+        held = next((r for rows in fam.values() for r in rows if rec_id and str(r.get("id")) == rec_id), None)
+        held = {**held, "from_receipt": True} if held else ours or fam[top][0]
+        return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes, held)
 
     def _save_name_receipt(self, out: Outcome, requested: str, choice: NameChoice) -> None:
         """До первой записи: выбранное имя на диск, чтобы повтор после обрыва дописал ту же кампанию."""
