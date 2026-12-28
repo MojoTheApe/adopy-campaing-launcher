@@ -27,12 +27,14 @@ vm.runInNewContext(code, context);
 const flush = () => new Promise(r=>setImmediate(r));
 const click = (id, attrs={}) => listeners.click({target:{id,getAttribute(k){return attrs[k] || null;}}});
 (async()=>{
- click('',{'data-view':'targets'}); await flush();
+ listeners['acl:viewchange']({detail:{view:'targets'}}); await flush();
  assert(get('tg-list').innerHTML.includes('&lt;script&gt;'));
  assert(get('tg-list').innerHTML.includes('Same name twice:'));
  assert(get('tg-list').innerHTML.includes('Same set of interests:'));
  assert(get('tg-list').innerHTML.includes('Lee'), 'who added is not shown');
- assert(get('tg-status').textContent.includes('refreshed'), get('tg-status').textContent);
+ assert.equal(get('tg-status').textContent, '');
+ assert(get('tg-refresh-btn').title.includes('Refreshed'), get('tg-refresh-btn').title);
+ assert.equal(get('tg-count').textContent, '2 targets');
  assert(get('tg-deleted').innerHTML.includes('Boris'), 'who deleted is not shown');
  assert(!get('tg-deleted').innerHTML.includes('Gone <i>'), 'deleted name leaked raw');
  click('',{'data-tg-edit':name});

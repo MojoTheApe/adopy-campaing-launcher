@@ -200,6 +200,9 @@
   /* Таблица страны под списком аккаунтов (карта аккаунтов на Home и вкладка страны, ACL-1800). */
   .hc.hc-scoped { margin: 0.5rem 0; padding: 0 var(--hc-inset) 0.5rem; white-space: normal; text-align: left; border: 1px solid var(--adopy-border);
     border-radius: var(--adopy-radius-lg); background: var(--adopy-surface); }
+  /* Сказать нечего — рамки нет. Блок остаётся видимым (не display:none): по нему решают, рисовать ли таблицы аккаунтов. */
+  .hc.hc-scoped:not(:has([data-hc="needs"]:not([hidden]), [data-hc="body"]:not([hidden]) > :is([role="alert"]:not([hidden]), [data-hc="status"]:not(:empty)))) { margin: 0; padding: 0; border: 0; background: none; }
+  .hc.hc-scoped:not(:has([data-hc="body"]:not([hidden]) > :is([role="alert"]:not([hidden]), [data-hc="status"]:not(:empty)))) [data-hc="body"] { margin: 0; }
   /* Один левый край у всего блока: вкладки, заголовок, панели, подсказка и сама сетка стоят на отступе --hc-inset
      (≈ отступ ячейки списка аккаунтов выше), поэтому текст шапки начинается там же, где первая колонка сетки. */
   .hc-scoped [data-hc="body"], .hc-scoped [data-hc="needs"] { margin: 0.75rem 0 0.25rem; }

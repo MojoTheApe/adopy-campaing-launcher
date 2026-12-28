@@ -394,7 +394,8 @@ def _workbench_goals(goals_view: dict) -> dict:
     for row in (goals_view or {}).get("rows", []):
         name = (row.get("country") or "").strip().casefold()
         if name:
-            out[name] = {"ftd": row.get("ftd") or None, "cpa": row.get("cpa"), "cr": row.get("cr")}
+            out[name] = {"ftd": row.get("ftd") or None, "cpa": row.get("cpa"), "cr": row.get("cr"),
+                         "leads_per_day": row.get("leads_per_day")}
     return out
 
 
@@ -885,16 +886,21 @@ def _build_account_map_view(
         name = (c.get("country") or "").strip()
         if not name or name.casefold() in placed_keys:
             continue
-        if not float(c.get("my_spend") or 0):
+        # ACL-3512: FTD приходит и после остановки рекламы. Страна без расхода, но с лидами или FTD обязана быть
+        # здесь, иначе «Total» расходится с «You vs Others», которая считает все страны отчёта.
+        got = c.get("my_totals") or {}
+        spent = float(c.get("my_spend") or 0)
+        if not (spent or float(got.get("leads") or 0) or float(got.get("deposits") or 0)):
             continue
         countries.append({
             "country": name,
             "key": "",
             "virtual": True,
+            "no_spend": not spent,
             "rows": [],
             "spend": 0, "leads": 0, "deposits": 0,
             "live_read": 0, "live_sums": [],
-            "book": c.get("my_totals") or {},
+            "book": got,
         })
 
     # ── acl-357: спенд, привязанный к стране самим кабинетом ──────────────
@@ -3025,6 +3031,10 @@ async def _warm_on_startup() -> None:
         start_shipper()
     except Exception:  # noqa: BLE001 - журнал не должен мешать старту дешборда
         logging.getLogger(__name__).debug("Event log shipper did not start", exc_info=True)
+    # ACL-3532: записи о публикациях, не дошедшие до хаба до перезапуска.
+    from src.web import build_records
+
+    build_records.start()
     from src.analysis_agent import account_refresh, campaign_inventory
 
     if not _web_child.is_web_child() and campaign_inventory.backend_ready():
@@ -3856,8 +3866,23 @@ def _typed_texts_from_form(form, pfx: str) -> dict | None:
             "headlines": lines("thead"), "descriptions": lines("tdesc")}
 
 
-def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
+def _builder_forms(form) -> dict[str, dict]:
+    """ACL-3532: карточки билдера, как их ввели, по итоговым именам кампаний; сбой публикацию не останавливает."""
+    try:
+        from src.web import build_records
+
+        cards: dict[str, int] = {}
+        _parse_build_upload_form(form, cards)
+        return build_records.forms_from_post(form, cards)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).debug("Builder cards were not read for the build record", exc_info=True)
+        return {}
+
+
+def _parse_build_upload_form(form, cards: dict[str, int] | None = None) -> tuple[str, str, list[dict]]:
     """Parse campaign builder form.
+
+    `cards`, when given, receives {final campaign name: number N of its `camp_N_*` fields}.
 
     Each campaign card may contain multiple ad rows (camp_N_ad_M_*).
     All ads from the same campaign share the same name → group into one CampaignDraft.
@@ -3920,10 +3945,12 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
         }
 
     camp_spans: list[tuple[str, int, int, list[str]]] = []
+    card_at: dict[int, int] = {}                   # первый слот кампании -> номер её карточки
     for idx in range(camp_count):
         asset_val = _abbrev_asset((form.get(f"camp_{idx}_asset") or "").strip())
         budget    = (form.get(f"camp_{idx}_budget") or "").strip()
         name      = (form.get(f"camp_{idx}_name") or "").strip()
+        camp_link = (form.get(f"camp_{idx}_tracking_link") or "").strip()    # ACL-3535: the campaign's own link
         first_set = _set_fields(idx, 0)
         targeting, os_val, age_val = first_set["targeting"], first_set["os"], first_set["age"]
 
@@ -3998,8 +4025,8 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                     "age": sf["age"],
                     "budget": budget,
                     "asset": asset_val,
-                    "tracking_link": tracking_link,
-                    "tracking_link_provided": "tracking_link" in form,
+                    "tracking_link": camp_link or tracking_link,
+                    "tracking_link_provided": bool(camp_link) or "tracking_link" in form,
                     "language": sf["language"],
                     "language_provided": sf["language_provided"],
                 }
@@ -4092,6 +4119,7 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
                         slot["schedule_by_hand"] = True
                 slots.append(slot)
         camp_spans.append((name, first_slot, len(slots), form_errors))
+        card_at[first_slot] = idx
     # ACL-3131 (было ACL-1768: отказ): две карточки с одним именем склеили бы наборы друг друга, а квитанция
     # имени отдала бы второй первую кампанию. Билдер сам нумерует вторую («X copy N») и сохраняет номер;
     # здесь - то же правило для старых черновиков, по порядку карточек (повтор даёт те же имена).
@@ -4106,6 +4134,8 @@ def _parse_build_upload_form(form) -> tuple[str, str, list[dict]]:
     for name, start, end, errs in camp_spans:
         if errs and start < end:
             slots[start]["form_errors"] = list(dict.fromkeys(errs))
+    if cards is not None:
+        cards.update({slots[start]["name"]: idx for start, idx in card_at.items() if start < len(slots)})
     # Return the ISO code, not the raw form value ("Costa Rica"). Confirmed
     # live 2026-07-30: the full name leaked into draft.country, where both
     # the GCC/LatAm language rule and the Excel Countries lookup expect
@@ -4841,9 +4871,19 @@ def api_creatives(request: Request = None) -> JSONResponse:
             }, request)
     except DriveMediaError:
         return JSONResponse({"error": "Shared Drive creative library is unavailable", "source": "drive", "files": []}, status_code=503)
+    from src.meta_campaign_agent import creative_folders
     root = Path(get_creatives_root())
+    shared, unavailable, complete = creative_folders.listing()        # ACL-3517
+    note = {"unavailable": unavailable} if unavailable else {}
+    if not complete:
+        note["shared_loading"] = True       # the page keeps the shared files it knows
     if not root.is_dir():
-        return JSONResponse({"error": f"Creatives folder not found: {root}", "files": []})
+        if not shared:
+            return JSONResponse({"error": f"Creatives folder not found: {root}", "files": [], **note})
+        if (os.environ.get("FB_CREATIVES_ROOT") or "").strip():
+            # The page keeps the main folder's files it knows: the folder is offline, the files are not deleted.
+            note = {**note, "unavailable": [f"Folder not available: {root.name}", *unavailable], "main_unavailable": True}
+        return JSONResponse({"files": _shared_creative_rows(shared), **note})
 
     files = []
     stats: dict[str, os.stat_result] = {}
@@ -4882,7 +4922,29 @@ def api_creatives(request: Request = None) -> JSONResponse:
             "size_bytes": size,
         })
     _add_story_labels(files, root, stats)
-    return JSONResponse({"files": files})
+    return JSONResponse({"files": files + _shared_creative_rows(shared), **note})
+
+
+def _shared_creative_rows(shared) -> list[dict]:
+    """ACL-3517: picker rows of the further folders. `selection` is the exact reference a draft keeps, as for the
+    shared Drive catalog; `rel_path` is only shown."""
+    rows, stats, places, shown = [], {}, {}, {}
+    for item in shared:
+        ext = item.path.suffix.lower()
+        if ext not in _IMAGE_EXTS and ext not in _VIDEO_EXTS:
+            continue
+        places[item.selection], shown[item.selection] = item.path, item.folder
+        if item.stat is not None:
+            stats[item.selection] = item.stat
+        # Pairs are made inside one real folder: until they are, `folder` is the reference's, not the name shown.
+        rows.append({"filename": item.path.name, "rel_path": f"{item.folder}/{item.path.name}",
+                     "folder": item.selection.rpartition("/")[0], "selection": item.selection,
+                     "type": "Image" if ext in _IMAGE_EXTS else "Video",
+                     "size_bytes": item.stat.st_size if item.stat is not None else 0})
+    _add_story_labels(rows, Path(), stats, places)
+    for row in rows:
+        row["folder"] = shown[row["selection"]]
+    return rows
 
 
 # ACL-3104: reading pixel sizes may add at most this much to one /api/creatives call
@@ -4903,7 +4965,8 @@ def _safe_size(path: Path, budget, stat: os.stat_result | None):
 
 
 def _add_story_labels(files: list[dict], root: Path | None = None,
-                      stats: dict[str, os.stat_result] | None = None) -> None:
+                      stats: dict[str, os.stat_result] | None = None,
+                      places: dict[str, Path] | None = None) -> None:
     """ACL-1426: what goes on the Vertical (story) card of each file.
 
     Same rules as the robot (`creative_pairing.plan`): the pair is looked up by
@@ -4915,7 +4978,7 @@ def _add_story_labels(files: list[dict], root: Path | None = None,
     its pixel size. Sizes are read only for files whose number and media kind occur
     twice or more in their folder, within `CREATIVE_SIZE_BUDGET_S` per call. A group
     with a file the budget left unread keeps the name-only result for this call.
-    `root=None` is the name-only rule.
+    `root=None` is the name-only rule. `places` (ACL-3517): where the files of further folders are.
     """
     from src.fb_ads_rpa import creative_pairing
 
@@ -4948,7 +5011,7 @@ def _add_story_labels(files: list[dict], root: Path | None = None,
         def size_of(name: str):
             rel = (folder + "/" if folder else "") + name
             if rel not in memo:
-                memo[rel] = _safe_size(Path(root) / rel, budget, stats.get(rel))
+                memo[rel] = _safe_size((places or {}).get(rel) or Path(root) / rel, budget, stats.get(rel))
             return memo[rel]
         return size_of
 
@@ -6085,6 +6148,30 @@ async def api_buyer_feed(request: Request) -> JSONResponse:
     q = request.query_params
     status, data = await asyncio.to_thread(buyer_feed.read, q.get("buyer", ""), q.get("from", ""), q.get("to", ""),
                                            identity_only=q.get("identity_only") == "true")
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
+# ACL-3534: best builds of a country and the Builder card of one of them (page: ACL-3535).
+@app.get("/api/best-builds")
+async def api_best_builds(country: str = "") -> JSONResponse:
+    from src.web import best_builds
+
+    return await _best_builds_answer(best_builds.read, country)
+
+
+@app.get("/api/best-builds/form")
+async def api_best_build_form(country: str = "", id: str = "") -> JSONResponse:  # noqa: A002 - имя параметра в адресе
+    from src.web import best_builds
+
+    return await _best_builds_answer(best_builds.read_form, country, id)
+
+
+async def _best_builds_answer(fn, *args) -> JSONResponse:
+    try:
+        status, data = await _in_report_pool(fn, *args)
+    except Exception:  # noqa: BLE001 - человеку - понятная строка, причина - в лог
+        logging.getLogger(__name__).exception("best builds were not read")
+        status, data = 500, {"error": "Best builds could not be read. Try again in a minute."}
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 
@@ -9992,10 +10079,12 @@ async def publish_jobs_start(request: Request) -> JSONResponse:
                 refused = [{"name": n, "code": _pr.CODE_STALE} for n in changed]
             if not frozen:
                 raise _pr.ReviewStale(changed)
+        cards = {} if dry_run else _builder_forms(form)
         job_id = start_job(
             account_label,
             country,
             slots,
+            **({"builder_forms": cards} if cards else {}),
             via_multilogin=via_ml,
             activate=False,
             dry_run=dry_run,
