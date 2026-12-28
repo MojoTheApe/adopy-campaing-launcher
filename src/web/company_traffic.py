@@ -232,6 +232,19 @@ def add_own_budgets(rows: list[dict]) -> None:
             except Exception:  # noqa: BLE001
                 log.warning("Company traffic: a saved campaign list was not read", exc_info=True)
         r["budget_day"] = _saved_budget(snapshots[name], r)
+        r["stopped"] = _saved_stopped(snapshots[name], r)
+
+
+def _saved_stopped(snap: Any, row: dict) -> bool:
+    """True when the saved list has ad sets of this name and every one of them is paused (ACL-3555)."""
+    from src.analysis_agent import campaign_inventory as ci
+
+    if snap is None or not row["matched"]:
+        return False
+    name = ci.norm_name(row["adset"])
+    states = [a.get("effective_status") for a in snap.adsets
+              if ci.norm_name(a.get("name")) == name and a.get("effective_status") not in ("DELETED", "ARCHIVED")]
+    return bool(states) and all(s in ("PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED") for s in states)
 
 
 def _saved_budget(snap: Any, row: dict) -> Optional[float]:
@@ -243,6 +256,12 @@ def _saved_budget(snap: Any, row: dict) -> Optional[float]:
     running = [a for a in snap.adsets
                if ci.norm_name(a.get("name")) == name and a.get("effective_status") == "ACTIVE"]
     budgets = [ci._budget(a, "adset", snap.currency, None) for a in running]  # noqa: SLF001
+    if len(running) == 1 and budgets[0]["kind"] not in ("daily", "lifetime"):
+        # ACL-3555: the campaign's own budget is this row's when the campaign has no other ad set.
+        cid = str(running[0].get("campaign_id"))
+        campaign = next((c for c in snap.campaigns if str(c.get("id")) == cid), None)
+        if campaign is not None and sum(str(a.get("campaign_id")) == cid for a in snap.adsets) == 1:
+            budgets = [ci._budget(campaign, "campaign", snap.currency, None)]  # noqa: SLF001
     if not budgets or any(b["kind"] != "daily" for b in budgets):
         return None
     return sum(b["amount"] for b in budgets)
