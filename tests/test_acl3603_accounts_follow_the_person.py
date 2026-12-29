@@ -321,7 +321,7 @@ def test_an_account_added_by_b_is_in_the_hub_with_its_connection(hub, computer):
     computer()
     sign_in(A)
     sign_in(B)
-    binding = {"multilogin_instance": "B", "folder_id": "f-9", "profile_id": "p-9", "ad_account_id": "act_990000000001", "country": "Peru"}
+    binding = {"multilogin_instance": "B", "folder_id": "f-9", "profile_id": "p-9", "ad_account_id": "act_555555", "country": "Peru"}
     assert _save(account_name="Gamma 3", **binding)["hub"] == "sent"
     assert hub.names(A) == [] and {f: hub.rows[B]["Gamma 3"][f] for f in binding} == binding
     ua.sync()
