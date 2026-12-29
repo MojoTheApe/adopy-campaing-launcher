@@ -356,3 +356,17 @@ def test_on_a_phone_my_campaigns_buttons_need_no_sideways_scrolling(home):
         .filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect(); return [r.left, r.right]; })""")
     assert len(got) == 15 and all(left >= 0 and right <= 390 for left, right in got), got
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+def test_the_focused_action_button_keeps_the_focus_when_the_data_is_read_again(home):
+    page = home()
+    for part in ("#ct-body", "#aov"):
+        button = page.locator(part + ' .ct-actions[data-mine="1"] button[data-ha="stop"]').first
+        button.focus()
+        button.evaluate("b => window.__was = b")
+        with read_again(page):
+            page.evaluate("window.aclCompanyTraffic.reload()")
+        page.wait_for_function("!document.contains(window.__was)")
+        assert page.evaluate(f"""() => document.activeElement.dataset.ha === 'stop'
+            && !!document.activeElement.closest('{part}')"""), part
+
