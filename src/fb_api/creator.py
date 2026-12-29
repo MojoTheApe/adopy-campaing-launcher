@@ -1786,7 +1786,7 @@ class TargetingResolver:
             queries = [(key, 10, 1)]
         for q, limit, pages in queries:
             rows = _tr.named_search("adgeolocation", lambda: self.client.get_all(
-                "/search", {"type": "adgeolocation", "location_types": ["country"], "q": q, "limit": limit},
+                "/search", {"type": "adgeolocation", "location_types": ["country"], "q": q, "limit": limit, **_tr.SEARCH_LOCALE},
                 max_pages=pages))
             for r in rows:
                 cc = str(r.get("country_code") or r.get("key") or "").upper()
@@ -1848,7 +1848,7 @@ class TargetingResolver:
                 self._note_loose_name(lang, label)
             return self._locale[lang]
         rows = _tr.named_search("adlocale", lambda: self.client.get_all(
-            "/search", {"type": "adlocale", "q": lang, "limit": 25}, max_pages=1))
+            "/search", {"type": "adlocale", "q": lang, "limit": 25, **_tr.SEARCH_LOCALE}, max_pages=1))
         pick = None
         for want in (f"{lang} (All)", lang):
             pick = next((r for r in rows if str(r.get("name") or "").casefold() == want.casefold()), None)
@@ -2162,6 +2162,8 @@ class Outcome:
     run_continues: bool = False
     #: Объявление → что мы ему дали: creative_id, image_hash / video_id (для сверки, B2).
     ad_media: dict = field(default_factory=dict)
+    #: ACL-3532: объявление → id креатива, прочитанный сверкой (у найденных с прошлого запуска другого нет).
+    live_creatives: dict = field(default_factory=dict)
     #: Пробный запуск: что было бы создано (ни одной записи).
     plan: dict = field(default_factory=dict)
     #: Pre-flight audit (ACL-1819): вердикты серверных правил; пусто, если аудит не шёл.
@@ -2398,6 +2400,10 @@ class CampaignCreator:
         #: ACL-1856: position of the draft in its submit; part of the operation identity (two identical drafts = two).
         self.slot = int(slot)
         self._op: "_oj.Operation | None" = None
+        #: ACL-3532: итог по ходу работы и (план, таргетинги, файлы), с которыми пишутся объекты: план - под
+        #: итоговым именем («copy N»). Их читает запись о публикации, в том числе после остановки или ошибки.
+        self.outcome: Outcome | None = None
+        self.built: tuple | None = None
         #: ACL-2000: сжатие тяжёлого видео перед загрузкой (тот же сжиматель, что у RPA-пути); None - общий.
         self.compress_video = compress_video
         #: ACL-2639: `fn(path, limit_mb, target_mb) -> Prepared` for the compress-to-fit fallback; None - the real compressor.
@@ -5535,7 +5541,8 @@ class CampaignCreator:
         self._rolled_kept = {}
         self._missing_creative_tag = False
         self._profile_page_checks = {}
-        out = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
+        out = self.outcome = Outcome(campaign_name=plan.name, warnings=list(plan.warnings))
+        self.built = None
         if getattr(self.facts, "status_note", ""):       # ACL-3043: ограниченный кабинет - публикуем с предупреждением
             out.warnings.append(f"Ad account: {self.facts.status_note}")
         self._op = None
@@ -6703,6 +6710,7 @@ class CampaignCreator:
         entered_starts = [s.start_time for s in plan.ad_sets]
         requested, plan = plan.name, choice.plan
         out.published_as = plan.name
+        self.built = (plan, targetings, files)
         out.copy_number = choice.copy_number
         self._check_planned(plan, targetings, choice.found_sets)
         self._drain_start_move_notes(out)
@@ -6727,6 +6735,7 @@ class CampaignCreator:
                 self._check_name_length(plan)
                 choice = NameChoice(plan, None, [None] * len(plan.ad_sets), n, choice.earlier + 1)
                 out.published_as, out.copy_number, existing_id = plan.name, n, ""
+                self.built = (plan, targetings, files)
                 self._drop_rolled_start_notes(out)      # ACL-3129: nothing is resumed under the new copy
                 self._check_planned(plan, targetings, choice.found_sets)
                 # ACL-3044: a move of the copy plan's start keeps its note (and `start_moved`).
@@ -6787,6 +6796,7 @@ class CampaignCreator:
                     self._check_name_length(plan)
                     choice = NameChoice(plan, None, [None] * len(plan.ad_sets), n, choice.earlier + 1)
                     out.published_as, out.copy_number = plan.name, n
+                    self.built = (plan, targetings, files)
                     found_sets = choice.found_sets
                     self._check_planned(plan, targetings, found_sets)
                     # ACL-3044: a move of the copy plan's start keeps its note (and `start_moved`).
@@ -7169,6 +7179,7 @@ class CampaignCreator:
                 check(aobj, "adset_id", adset_id, str(got.get("adset_id") or ""))
                 tag(aobj, got)
                 creative = got.get("creative") or {}
+                out.live_creatives[ad.index] = str(creative.get("id") or "")
                 if rec.get("creative_id"):
                     check(aobj, "creative_id", rec["creative_id"], str(creative.get("id") or ""))
                 if rec.get("creative_content_verified"):

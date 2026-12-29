@@ -887,6 +887,7 @@ def _run_job_inner(
     hand_off: bool = False,
     frozen_drafts: list[Any] | None = None,
     review: dict[str, Any] | None = None,
+    builder_forms: dict[str, dict] | None = None,
 ) -> None:
     # Must be first: clear any asyncio event loop inherited from the parent
     # async handler (Python 3.14+ ContextVar propagation via threading.Thread).
@@ -1030,7 +1031,8 @@ def _run_job_inner(
 
                     with _blocks.problem_action("publish"):
                         _run_api(job_id, slots, account_label=account_label, country=country,
-                                 dry_run=dry_run, frozen_drafts=frozen_drafts, review=review)
+                                 dry_run=dry_run, frozen_drafts=frozen_drafts, review=review,
+                                 **({"builder_forms": builder_forms} if builder_forms else {}))
                 return
     finally:
         # ACL-1603: окно профиля, оставленное открытым на проверку, продолжает
@@ -2072,7 +2074,7 @@ def require_graph_creation() -> None:
 
 def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, country: str,
              dry_run: bool = False, frozen_drafts: list[Any] | None = None,
-             review: dict[str, Any] | None = None) -> None:
+             review: dict[str, Any] | None = None, builder_forms: dict[str, dict] | None = None) -> None:
     """ACL-1761: те же черновики, но кампании создаёт Graph API, всё PAUSED.
 
     Место по памяти и замок профиля уже взяты (`_run_job_inner`). Итоги — в том
@@ -2106,6 +2108,9 @@ def _run_api(job_id: str, slots: list[dict[str, Any]], *, account_label: str, co
     # ACL-2353: что показали в ревью (Page, пиксель, отпечаток) - `publish_draft` сверяет перед записью.
     publisher.reviewed = review
     publisher.units = units
+    # ACL-3532: актив и карточка билдера каждой кампании - для записи о публикации.
+    publisher.assets = {str(s.get("name") or ""): str(s.get("asset") or "") for s in slots}
+    publisher.builder_forms = dict(builder_forms or {})
     with _jobs_lock:
         publisher.request_id = str((_jobs.get(job_id) or {}).get("request_id") or "")
         # ACL-2113: окно, оставленное прошлым заданием, — наше: закрывать/держать его
@@ -2774,6 +2779,7 @@ def start_job(
     reviewed: dict[str, Any] | None = None,
     frozen_drafts: list[Any] | None = None,
     review_refused: list[dict[str, Any]] | None = None,
+    builder_forms: dict[str, dict] | None = None,
 ) -> str:
     """Create a job and launch it in a background daemon thread. Returns job_id.
 
@@ -2790,7 +2796,7 @@ def start_job(
         return _start_job(account_label, country, slots, via_multilogin=via_multilogin,
                           activate=activate, dry_run=dry_run, hand_off=hand_off,
                           reviewed=reviewed, frozen_drafts=frozen_drafts,
-                          review_refused=review_refused, request_id="")
+                          review_refused=review_refused, request_id="", builder_forms=builder_forms)
     # Под замком этого ключа целиком: исходный запрос и его повтор могут
     # прийти почти разом (первый ещё собирает черновики), и проверить-потом-
     # создать раздельно значило бы два задания. Замок — на ключ, а не общий:
@@ -2810,7 +2816,7 @@ def start_job(
             job_id = _start_job(account_label, country, slots, via_multilogin=via_multilogin,
                                 activate=activate, dry_run=dry_run, hand_off=hand_off,
                                 reviewed=reviewed, frozen_drafts=frozen_drafts,
-                                review_refused=review_refused, request_id=request_id)
+                                review_refused=review_refused, request_id=request_id, builder_forms=builder_forms)
             with _request_lock:
                 while len(_request_jobs) >= _REQUEST_KEYS_MAX:
                     _request_jobs.pop(next(iter(_request_jobs)))
@@ -2850,6 +2856,7 @@ def _start_job(
     frozen_drafts: list[Any] | None = None,
     review_refused: list[dict[str, Any]] | None = None,
     request_id: str = "",
+    builder_forms: dict[str, dict] | None = None,
 ) -> str:
     if activate:
         raise ValueError("ACM is draft-only: live activation is disabled")
@@ -2900,6 +2907,7 @@ def _start_job(
             "hand_off": hand_off,
             "frozen_drafts": list(frozen_drafts) if frozen_drafts is not None else None,
             "review": reviewed,
+            **({"builder_forms": builder_forms} if builder_forms else {}),
             **({"operational_grant": operational_grant} if operational_grant is not None else {}),
         },
         daemon=True,
