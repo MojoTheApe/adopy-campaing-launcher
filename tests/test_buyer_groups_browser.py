@@ -681,7 +681,16 @@ def test_emptying_the_list_puts_todays_account_map_back(env, page):
                    CO_KEY: json.dumps({"UA|" + X: 1})}
         today = page(js=False, storage=storage)
         expected = squash(_aov_html(today))
-        p = page(storage=storage)
+        # The hub answers after the page has loaded. An answer before DOMContentLoaded switches to Compact before
+        # the campaign trees are mounted, and they then stay unmounted, unlike on today's page.
+        p = page(storage=storage, hold=True)
+        p.pg.wait_for_load_state("load")
+        for _ in range(1000):
+            if p.held:
+                break
+            p.pg.wait_for_timeout(10)
+        p.hold = False
+        p.release()
         p.ready()
         assert p.pg.locator("[data-bg-key]").count() > 0
         for key in (EX_KEY, CO_KEY):
