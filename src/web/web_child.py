@@ -30,6 +30,8 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from config.paths import refresh_shared_multilogin
+
 log = logging.getLogger(__name__)
 
 SECRET_ENV = "ACL_WEB_CHILD_SECRET"
@@ -193,6 +195,8 @@ class WebChildGuard:
         if refusal is not None:
             await self._refuse(scope, receive, send, *refusal)
             return
+        # ACL-3591: an admin may have renewed the shared Multilogin connection in another process.
+        refresh_shared_multilogin()
         await self.app(scope, receive, send)
 
     @staticmethod

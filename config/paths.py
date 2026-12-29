@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -336,6 +337,60 @@ def get_runtime_workspace() -> Path:
     if getattr(sys, "frozen", False):
         return Path(get_local_config_dir()) / "workspace"
     return PROJECT_ROOT
+
+
+#: ACL-3591: on the Web the Multilogin connection is one for the whole team. These keys are written to and
+#: read from the shared settings file only; a personal copy never counts.
+SHARED_MLX_KEYS = tuple(f"MULTILOGIN_{kind}_{slot}" for slot in "AB"
+                        for kind in ("AUTOMATION_TOKEN", "WORKSPACE", "WORKSPACE_ID"))
+_shared_mlx_lock = threading.RLock()
+_shared_mlx_seen: tuple | None = None
+
+
+def _web_shared_env_path() -> str:
+    return (os.environ.get(SHARED_ENV_ENV) or "").strip() if is_web_child() else ""
+
+
+def refresh_shared_multilogin(*, force: bool = False) -> None:
+    """ACL-3591: bring this process up to the shared Multilogin connection; nothing outside the Web.
+
+    Cheap: the file is read again only when it was replaced or changed. An unreadable file keeps
+    the values the process already has.
+    """
+    global _shared_mlx_seen
+    shared = _web_shared_env_path()
+    if not shared:
+        return
+    with _shared_mlx_lock:
+        try:
+            info = os.stat(shared)
+            seen = (shared, info.st_mtime_ns, info.st_size, info.st_ino)
+            if seen == _shared_mlx_seen and not force:
+                return
+            from dotenv import dotenv_values
+
+            with open(shared, encoding="utf-8-sig") as stream:
+                values = dotenv_values(stream=stream, interpolate=False)
+        except (ImportError, OSError, UnicodeError):
+            return
+        from config import token_vault
+
+        changed = False
+        for key in SHARED_MLX_KEYS:
+            try:
+                value = token_vault.decode_env_value(values.get(key) or "")
+            except token_vault.VaultError:
+                print(f"[config] the shared {key} is stored for another Windows user or is damaged; "
+                      "connect it again", file=sys.stderr)
+                value = ""
+            if value:
+                changed = changed or os.environ.get(key) != value
+                os.environ[key] = value
+            else:
+                changed = os.environ.pop(key, None) is not None or changed
+        _shared_mlx_seen = seen
+        if changed:
+            token_vault.reset_secret_cache()
 
 
 def get_machine_env_path() -> str:
@@ -872,16 +927,37 @@ def _dotenv_line(key: str, value: str) -> str:
 
 
 def update_machine_env(values: dict[str, str]) -> str:
-    """Atomically update machine-local `.env`; never write secrets to checkout."""
+    """Atomically update machine-local `.env`; never write secrets to checkout.
+
+    ACL-3591: on the Web the Multilogin connection keys go to the shared settings file instead.
+    Raises when it cannot be written; nothing changes then.
+    """
     for key in values:
         if not _ENV_KEY.fullmatch(key):
             raise ValueError(f"invalid environment key: {key!r}")
 
-    from config import token_vault
+    if is_web_child():
+        common = {k: v for k, v in values.items() if k in SHARED_MLX_KEYS}
+        if common:
+            shared = _web_shared_env_path()
+            if not shared:
+                raise OSError("the shared settings file is not configured")
+            # Held over write and environment update, so a refresh cannot put older values back.
+            with _shared_mlx_lock:
+                _write_env_values(Path(shared), common, encoding="utf-8-sig")
+            values = {k: v for k, v in values.items() if k not in common}
+            if not values:
+                return shared
 
     target = Path(get_machine_env_path())
     if not target.exists():
         migrate_legacy_env(create_from_example=True)
+    _write_env_values(target, values)
+    return str(target)
+
+
+def _write_env_values(target: Path, values: dict[str, str], *, encoding: str = "utf-8") -> None:
+    from config import token_vault
 
     def stored(key: str, value: str) -> str:
         # ACL-1358: automation tokens go to disk in Windows protected form; the
@@ -891,7 +967,7 @@ def update_machine_env(values: dict[str, str]) -> str:
         return value
 
     with machine_file_lock(target.with_name(".env.lock")):
-        lines = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+        lines = target.read_text(encoding=encoding).splitlines() if target.exists() else []
         pending = dict(values)
         out: list[str] = []
         for line in lines:
@@ -914,7 +990,6 @@ def update_machine_env(values: dict[str, str]) -> str:
         token_vault.reset_secret_cache()  # a new token must be hidden by value at once
     except Exception:
         pass
-    return str(target)
 
 
 def _read_env_value(path: str | Path, key: str) -> str | None:
@@ -1235,6 +1310,7 @@ def get_env_files() -> list[str]:
         # ACL-3098 B3: свой `.env` сотрудника, затем общий файл команды (ACL_SHARED_ENV). `.env`
         # checkout в веб-режиме не читается никогда. load_dotenv не перезаписывает — первый выигрывает.
         shared = (os.environ.get(SHARED_ENV_ENV) or "").strip()
+        # ACL-3591: Multilogin connection keys are the exception, see `load_env`.
         return [f for f in (local, shared) if f and os.path.isfile(f)]
     if os.path.exists(local):
         return [local]
@@ -1276,12 +1352,22 @@ def load_env() -> list[str]:
     except Exception:
         return []
     loaded = []
-    for f in get_env_files():
-        try:
-            load_dotenv(f)
-            loaded.append(f)
-        except Exception:
-            continue
+    with _shared_mlx_lock:
+        # ACL-3591: on the Web the Multilogin connection comes from the shared file only. An empty
+        # placeholder stops load_dotenv from bringing a personal copy in, even for a moment.
+        held = [k for k in SHARED_MLX_KEYS if k not in os.environ] if _web_shared_env_path() else []
+        for key in held:
+            os.environ[key] = ""
+        for f in get_env_files():
+            try:
+                load_dotenv(f)
+                loaded.append(f)
+            except Exception:
+                continue
+        refresh_shared_multilogin(force=True)
+        for key in held:
+            if os.environ.get(key) == "":
+                os.environ.pop(key, None)
     # Fill in what every machine shares, after the machine's own files so a
     # deliberate local value always wins. Set on the environment rather than
     # read at each call site: telemetry belongs to the RPA track, and this way

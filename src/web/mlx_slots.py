@@ -120,12 +120,17 @@ def disconnect(slot: str) -> None:
     in the account map are left alone — they belong to the workspace, and the
     next sign-in to the right one makes them valid again.
     """
-    from config import paths
-
     slot = slot.strip().upper()
     if slot not in SLOTS:
         raise ValueError(f"unknown slot: {slot!r}")
-    keys = [_key("token", slot), _key("name", slot), _key("id", slot)]
+    _forget([slot])
+
+
+def _forget(slots: list[str]) -> None:
+    """One write for all of `slots`: a failure leaves every one of them as it was (ACL-3591)."""
+    from config import paths
+
+    keys = [_key(kind, slot) for slot in slots for kind in ("token", "name", "id")]
     paths.update_machine_env({k: "" for k in keys})
     for k in keys:
         os.environ.pop(k, None)
@@ -172,8 +177,7 @@ def repair(labels: Mapping[str, str], env: Mapping[str, str] | None = None) -> d
     kept = next((s for s in SLOTS if s not in cleared), "")
     shown_name = next((trusted_name(s, env) for s in SLOTS if trusted_name(s, env)), "")
 
-    for s in cleared:
-        disconnect(s)
+    _forget(cleared)
 
     shown = ", ".join(labels.get(s) or s for s in cleared)
     ws = f" ({shown_name})" if shown_name else ""
