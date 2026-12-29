@@ -20501,9 +20501,15 @@ function driveCatalog(data, tag) {
   window.cbCreativeTyped = function(input, ev) {
     var wrap = input.closest('.cb-creative-sel-wrap');
     var hidden = wrap && wrap.querySelector('input[type="hidden"]');
+    /* ACL-3555: a duplicate shows the original file name as text, which may name a file that was refused. While the
+       text is that name, only a paste, drop or replacement picks it, or an undo back to a choice the person made. */
+    var bb = input.dataset.bbName, said = input.value.trim(), kind = (ev && ev.inputType) || '';
+    var original = !!bb && said === bb;
+    var may = !original || /^insert(FromPaste|FromDrop|FromYank|ReplacementText)/.test(kind)
+              || (/^history/.test(kind) && !!input.dataset.bbPicked);
     /* Ctrl+Z / Ctrl+Y возвращают в окно прежний текст без выбора: окно полное, в плане пусто.
        Если возвращённый текст — ровно имя одного файла из папки, выбор возвращается вместе с ним. */
-    if (hidden && !hidden.value && ev && /^history/.test(ev.inputType || '')) {
+    if (hidden && !hidden.value && may && /^history/.test(kind)) {
       var t = input.value.trim();
       var hits = t ? CREATIVES.filter(function(f) { return cbCreativeMatches(f, t); }) : [];
       var isVert = wrap.classList.contains('cb-vertical-sel-wrap');
@@ -20516,11 +20522,13 @@ function driveCatalog(data, tag) {
         return;
       }
     }
-    /* ACL-3555: a duplicate shows the original file name as text. A typed or pasted name of exactly one file picks it. */
-    if (input.dataset.bbName && hidden && !hidden.value && ev && ev.inputType) {
-      var said = input.value.trim(), vert = wrap.classList.contains('cb-vertical-sel-wrap');
+    /* ACL-3555: on a duplicated card a typed or pasted name of exactly one file picks it, also over a chosen one. */
+    if (bb && hidden && kind && may && (!hidden.value || /^insert/.test(kind))) {
+      var vert = wrap.classList.contains('cb-vertical-sel-wrap');
       var one = CREATIVES.filter(function(f) { return f.filename === said || f.rel_path === said || f.selection === said; });
-      if (one.length === 1 && (!vert || one[0].type === (wrap.dataset.ctype || 'Image'))) {
+      if (one.length === 1 && (!vert || one[0].type === (wrap.dataset.ctype || 'Image'))
+          && (one[0].selection || said) !== hidden.value) {
+        if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, one[0].selection || said);
         hidden.value = one[0].selection || said;
         wrap.querySelector('.cb-sel-dropdown').hidden = true;
         if (!vert) cbSetAdType(wrap.closest('.cb-ad-row'), one[0].type);
@@ -20536,6 +20544,7 @@ function driveCatalog(data, tag) {
     if (hidden && hidden.value && input.value.trim() !== hidden.value && input.value.trim() !== heldText) {
       /* ACL-2084: основной файл снят поиском - его копия в Stories / Reels снимается тоже. */
       if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, '');
+      if (bb && (heldText === bb || hidden.value === bb)) input.dataset.bbPicked = '1';   // ACL-3555: chosen once
       hidden.value = '';
       var slot = wrap.closest('.cb-slot');
       if (slot && window.cbUpdateName) cbUpdateName(slot);
