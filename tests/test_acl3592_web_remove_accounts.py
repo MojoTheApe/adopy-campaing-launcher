@@ -116,23 +116,38 @@ def test_putting_it_back_in_a_country_shows_it_again():
 
 
 def fake_hub(rows):
-    """The person's own settings on the Hub, as /v1/my-settings keeps them."""
-    hub = {"links": {(n, "country", "Chile"): None for n in rows}, "hidden": {}, "posts": []}
+    """The person's own settings on the Hub, as /v1/my-settings keeps them: every write is stamped, reads have an ETag."""
+    hub = {"links": {(n, "country", "Chile"): None for n in rows}, "hidden": {}, "posts": [], "written": {}}
 
     def http(method, url, headers, body):
         assert url.endswith("/v1/my-settings") and headers["Authorization"] == "Bearer k"
         if method == "GET":
-            return 200, {}, {"hidden": [{"account_name": n, "hidden": h} for n, h in hub["hidden"].items()],
-                             "links": [{"account_name": n, "kind": k, "value": v, "removed_at": r}
-                                       for (n, k, v), r in hub["links"].items()]}
+            data = {"hidden": [{"account_name": n, "hidden": h, "updated_at": hub["written"].get(n, "0")}
+                               for n, h in hub["hidden"].items()],
+                    "links": [{"account_name": n, "kind": k, "value": v, "removed_at": r,
+                               "updated_at": hub["written"].get((n, k, v), "0")}
+                              for (n, k, v), r in hub["links"].items()]}
+            etag = str(hash(json.dumps(data, sort_keys=True)))
+            if headers.get("If-None-Match") == etag:
+                return 304, {"etag": etag}, None
+            return 200, {"etag": etag}, data
         data = json.loads(body)
         hub["posts"].append(data)
         for item in data["hidden"]:
-            hub["hidden"][item["account_name"]] = item["hidden"]
+            write(hub, item["account_name"], hidden=item["hidden"])
         for item in data["links"]:
-            hub["links"][(item["account_name"], item["kind"], item["value"])] = "now" if item.get("removed") else None
+            write(hub, (item["account_name"], item["kind"], item["value"]), removed=bool(item.get("removed")))
         return 200, {}, {"ok": True}
     return hub, http
+
+
+def write(hub, row, *, removed=False, hidden=None):
+    """One write on the Hub, from this machine or another one."""
+    hub["written"][row] = str(int(hub["written"].get(row, "0")) + 1)
+    if hidden is None:
+        hub["links"][row] = "now" if removed else None
+    else:
+        hub["hidden"][row] = hidden
 
 
 @pytest.mark.parametrize("name", [GONE, MATE])
@@ -315,3 +330,197 @@ def test_removing_one_of_two_similar_accounts_keeps_the_other(local):
     assert remove("home_one", "Elf191 PE").json()["ok"]
     assert "Elf191 PE" not in accounts_tab() | home_accounts()
     assert "Elf191 CO" in accounts_tab() and "Elf191 CO" in home_accounts()
+
+
+# ── removals are sent as asked for, never inferred by the sync ──
+
+PE = "Elf191 PE"
+LONG = ("Elf191 - Person", "country", "Peru")
+
+
+def two_of_one_number(local, hub_rows, *, first="Elf191", second=PE, second_row=None):
+    account(local, first, MATE_EMAIL, "501", map_row=first)
+    account(local, second, MATE_EMAIL, "601", map_row=second_row)
+    links.links_path().unlink()
+    return fake_hub(hub_rows)
+
+
+def offline(http):
+    return lambda method, *a: (503, {}, None) if method == "POST" else http(method, *a)
+
+
+def test_put_back_elsewhere_under_the_longer_name_stays(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191").json()["ok"]
+    web_sync(monkeypatch, http, rounds=2)
+    write(hub, LONG)
+    for _ in range(5):
+        web_sync(monkeypatch, http)
+        assert active(hub) == ["Elf191 - Person"] and on_home() == {"Elf191 - Person"}
+
+
+@pytest.mark.parametrize("order", [["Elf191", PE], [PE, "Elf191"]])
+def test_removing_one_leaves_the_similar_account_placed(local, monkeypatch, order):
+    hub, http = two_of_one_number(local, order)
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191").json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert active(hub) == [PE] and on_home() == {PE}
+
+
+@pytest.mark.parametrize("removed_first", [True, False])
+def test_a_similar_account_placed_later_elsewhere_stays(local, monkeypatch, removed_first):
+    hub, http = two_of_one_number(local, ["Elf191"])
+    web_sync(monkeypatch, http)
+    if removed_first:
+        assert remove("home_one", "Elf191").json()["ok"]
+        web_sync(monkeypatch, http)
+    write(hub, (PE, "country", "Peru"))
+    for _ in range(4):
+        web_sync(monkeypatch, http)
+        assert PE in active(hub)
+
+
+def test_first_word_names_stay_apart(local, monkeypatch):
+    hub, http = two_of_one_number(local, ["KLD", "KLD B90"], first="KLD", second="KLD B90")
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "KLD").json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert active(hub) == ["KLD B90"]
+
+
+@pytest.mark.parametrize("name", ["Elf191", "Elf191 - Person", "Elf191 CO"])
+@pytest.mark.parametrize("country", ["Chile", "Peru"])
+def test_put_back_here_before_the_removal_is_sent(local, monkeypatch, name, country):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191").json()["ok"]
+    answer = client_call("POST", "/account-links",
+                         json={"action": "link", "kind": "country", "value": country, "account": name})
+    assert answer.json()["ok"], answer.text
+    web_sync(monkeypatch, http, rounds=4)
+    assert links.all_pairs("country") == [(name, country)]
+    assert [row for row, removed in hub["links"].items() if not removed] == [(name, "country", country)]
+
+
+def test_put_back_on_another_machine_before_the_removal_is_sent(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191").json()["ok"]
+    web_sync(monkeypatch, offline(http))
+    write(hub, ("Elf191 - Person", "country", "Chile"))     # removed and added again there
+    web_sync(monkeypatch, http, rounds=3)
+    assert active(hub) == ["Elf191 - Person"] and on_home() == {"Elf191 - Person"}
+
+
+def test_a_removal_waits_on_disk_until_the_hub_takes_it(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191").json()["ok"]
+    assert [r[:3] for r in user_settings.load_snapshot(EMAIL)["pending"]] == [["Elf191 - Person", "country", "Chile"]]
+    web_sync(monkeypatch, offline(http), rounds=3)
+    assert active(hub) == ["Elf191 - Person"] and not on_home()
+    web_sync(monkeypatch, http, rounds=2)       # everything it needs is in the files: a restart changes nothing
+    assert not active(hub) and not user_settings.load_snapshot(EMAIL)["pending"]
+
+
+def test_a_removal_made_while_a_sync_is_running_is_not_lost(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    write(hub, ("Elf191", "asset", "Page"))     # something to fetch, so the sync is really reading
+
+    def meanwhile(method, url, headers, body):
+        answer = http(method, url, headers, body)
+        if method == "GET":
+            assert remove("home_country", "Elf191").json()["ok"]      # another tab, while the answer travels
+        return answer
+    web_sync(monkeypatch, meanwhile)
+    web_sync(monkeypatch, http, rounds=3)
+    assert [row for row, removed in hub["links"].items() if not removed] == [("Elf191", "asset", "Page")]
+    assert not links.all_pairs("country")
+
+
+def test_state_of_an_older_version_still_loads(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    path = user_settings._state_path()
+    state = json.loads(path.read_text(encoding="utf-8"))
+    etag = http("GET", "x/v1/my-settings", {"Authorization": "Bearer k"}, None)[1]["etag"]
+    path.write_text(json.dumps({"email": EMAIL, "etag": etag, "hidden": state["hidden"], "links": state["links"]}),
+                    encoding="utf-8")
+    web_sync(monkeypatch, http)         # reads the Hub rows again instead of answering 304
+    assert remove("home_one", "Elf191").json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert not active(hub) and not on_home()
+
+
+def test_closing_a_country_sends_the_hubs_spelling(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    answer = client_call("POST", "/account-links",
+                         json={"action": "close", "kind": "country", "value": "Chile", "confirm": True})
+    assert answer.json()["ok"], answer.text
+    web_sync(monkeypatch, http, rounds=3)
+    assert not active(hub) and not on_home()
+
+
+@pytest.mark.parametrize("map_row", ["Elf191", None])
+def test_unhide_sends_every_spelling_the_hub_holds(local, monkeypatch, map_row):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row=map_row)
+    hub, http = fake_hub([])
+    write(hub, "elf191", hidden=True)
+    write(hub, "elf191 - person", hidden=True)
+    web_sync(monkeypatch, http, rounds=2)
+    assert "Elf191" not in home_accounts()
+    assert client_call("POST", "/api/accounts-hidden", json={"label": "Elf191", "hidden": False}).json()["ok"]
+    web_sync(monkeypatch, offline(http))
+    web_sync(monkeypatch, http, rounds=4)
+    assert not any(hub["hidden"].values()) and not hidden_accounts.load() and "Elf191" in home_accounts()
+
+
+def test_hide_again_before_the_unhide_is_sent(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    hub, http = fake_hub([])
+    write(hub, "elf191", hidden=True)
+    web_sync(monkeypatch, http)
+    for value in (False, True):
+        assert client_call("POST", "/api/accounts-hidden", json={"label": "Elf191", "hidden": value}).json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert hub["hidden"] == {"elf191": True} and hidden_accounts.load() == {"elf191"}
+
+
+def test_the_long_name_leaves_with_its_row_also_beside_a_similar_account(local, monkeypatch):
+    hub, http = two_of_one_number(local, ["Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191").json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert not active(hub) and not on_home()
+    assert client_call("POST", "/account-links",
+                       json={"action": "link", "kind": "country", "value": "Peru", "account": PE}).json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert active(hub) == [PE] and on_home() == {PE}
+
+
+def test_a_name_with_another_number_is_not_taken_along(local, monkeypatch):
+    account(local, "KLD", MATE_EMAIL, "501", map_row="KLD")
+    links.links_path().unlink()
+    hub, http = fake_hub(["KLD", "KLD B90"])     # "KLD B90" is no longer in the scope here
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "KLD").json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert active(hub) == ["KLD B90"]
