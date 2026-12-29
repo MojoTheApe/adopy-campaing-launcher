@@ -1,67 +1,19 @@
 {
-  "workflow_provider_transport": "private-checkout",
-  "environments": {
-    "production": {
-      "target": "ACL stable Windows installer and update channel",
-      "verify": "docs/runtime/DELIVERY.md; published immutable release plus verified Windows installation/update and recovery, before record-delivery."
-    }
+  "adoption": "draft",
+  "project": {
+    "name": "Adopy Campaign Launcher",
+    "repository": "https://github.com/maragents/adopy-campaing-launcher"
   },
   "workflow_provider": {
     "schema_version": 1,
     "repository": "https://github.com/MojoTheApe/task-tracker",
-    "revision": "018e67e7b3b2a40036628826a5cb0a13fe313e75"
-  },
-  "delivery": {
-    "procedure": "docs/runtime/DELIVERY.md; authorized frozen --deliver batch continues through exact-main CI, immutable annotated tag, published installer, isolated published-channel acceptance and native Tracker receipt.",
-    "authorization": "Standing owner policy: approving ACL integration or main merge includes verified package delivery unless the owner explicitly requests source-only/skip-release. The genuine Coordinator automatically persists batch begin --deliver for that approved task set. Development, bare pushes and unrequested machine batches grant no release authority; failures retain unfinished delivery without a routine second approval.",
-    "rollback": "Existing Windows updater restores the previous installed version and shortcuts on verified failure. Preserve machine configuration and newer data; docs/runtime/DELIVERY.md.",
-    "backup": "Preserve %LOCALAPPDATA%/ACL and user workbooks/creatives; isolated stage uses its own directories. Retain compatible recovery material before authorized runtime changes."
+    "revision": "8aecff7e5d5cc2623731a0a1d3a42da4af338dd9"
   },
   "standard": {
     "repository": "https://github.com/MojoTheApe/master-repo",
     "revision": "fddcdd0d60db2e14cce0a53e6af23e12356c3bc7",
     "version": "1.8.0"
   },
-  "schema_version": 2,
-  "adoption": "draft",
-  "checks": [
-    "python scripts/acl_scan_secrets.py",
-    "python scripts/acl_smoke.py",
-    "python -m pytest tests/ -q",
-    "python -m unittest discover -s packaging/windows/tests -p test_*.py -v",
-    "Windows CI on Python 3.11 and 3.13 plus packaged install/repair/uninstall; docs/runtime/STAGING.md",
-    "Pinned Task Tracker scripts/workflow_provider.py validate --root . --allow-draft; scripts/acl_adoption.py audit"
-  ],
-  "exceptions": [
-    {
-      "scope": "Published workflow support source",
-      "reason": "The selected Master1.5.3 / Tracker3.7.1 pair is published. This compatible support upgrade preserves existing ACL policies and supplies the separate one-policy selection-package delivery bridge. It does not verify Task05/06 policy selections, owned activation, reader/every-writer/recovery readiness, board/behavior or comparable ordinary outcomes; adoption remains draft until those actual gates are settled. Existing package and delivery controls are preserved.",
-      "reference": "docs/repository/EARLY_ADOPTION.md"
-    },
-    {
-      "scope": "ACL public task identities",
-      "reason": "Preserve 71 historical aliases and the +1000 Issue-number offset; never regenerate existing IDs from the generic template.",
-      "reference": "tracker/config.json"
-    },
-    {
-      "scope": "Legacy master update channel",
-      "reason": "Existing source installations still fetch master. Retain it only as the guarded compatibility channel described in the cutover runbook; main is the development integration branch after activation.",
-      "reference": "docs/repository/ADOPTION.md"
-    },
-    {
-      "scope": "Temporary pre-release direct-main integration",
-      "reason": "Owner selected no-stage frozen approved batches on 2026-10-15. Preserve permanent stage/history and all source/combined review and full CI. Live adoption remains guarded and separately evidenced in ACL-1923.",
-      "reference": "docs/repository/POST_MAIN_DELIVERY.md"
-    }
-  ],
-  "tracker": {
-    "verification": "Existing acl board verified server-side on 2026-09-21 after Task Tracker PR #64 deployment 0dadc889e18b027c8ca98b888407d492848f2f19: 160 identities, seven columns, 74 bounded historical completions, all six fresh snapshots, preserved authentication and restricted HTTP access. Browser verification excluded by owner. See docs/repository/ADOPTION.md and ACL-1248.",
-    "revision": "018e67e7b3b2a40036628826a5cb0a13fe313e75",
-    "registration": "verified",
-    "workspace_id": "acl",
-    "repository": "MojoTheApe/task-tracker"
-  },
-  "profile": "package",
   "workflow": {
     "staging": false,
     "main_branch": "main",
@@ -101,9 +53,57 @@
       ]
     }
   },
-  "project": {
-    "name": "Adopy Campaign Launcher",
-    "repository": "https://github.com/maragents/adopy-campaing-launcher"
+  "checks": [
+    "python scripts/acl_scan_secrets.py",
+    "python scripts/acl_smoke.py",
+    "python -m pytest tests/ -q",
+    "python -m unittest discover -s packaging/windows/tests -p test_*.py -v",
+    "Windows CI on Python 3.11 and 3.13 plus packaged install/repair/uninstall; docs/runtime/STAGING.md",
+    "Pinned Task Tracker scripts/workflow_provider.py validate --root . --allow-draft; scripts/acl_adoption.py audit"
+  ],
+  "completion": "verified-stable-package",
+  "delivery": {
+    "procedure": "docs/runtime/DELIVERY.md; authorized frozen --deliver batch continues through exact-main CI, immutable annotated tag, published installer, isolated published-channel acceptance and native Tracker receipt.",
+    "authorization": "Standing owner policy: approving ACL integration or main merge includes verified package delivery unless the owner explicitly requests source-only/skip-release. The genuine Coordinator automatically persists batch begin --deliver for that approved task set. Development, bare pushes and unrequested machine batches grant no release authority; failures retain unfinished delivery without a routine second approval.",
+    "rollback": "Existing Windows updater restores the previous installed version and shortcuts on verified failure. Preserve machine configuration and newer data; docs/runtime/DELIVERY.md.",
+    "backup": "Preserve %LOCALAPPDATA%/ACL and user workbooks/creatives; isolated stage uses its own directories. Retain compatible recovery material before authorized runtime changes."
   },
-  "completion": "verified-stable-package"
+  "workflow_provider_transport": "private-checkout",
+  "tracker": {
+    "repository": "MojoTheApe/task-tracker",
+    "workspace_id": "acl",
+    "revision": "8aecff7e5d5cc2623731a0a1d3a42da4af338dd9",
+    "verification": "Existing acl board verified server-side on 2026-09-21 after Task Tracker PR #64 deployment 0dadc889e18b027c8ca98b888407d492848f2f19: 160 identities, seven columns, 74 bounded historical completions, all six fresh snapshots, preserved authentication and restricted HTTP access. Browser verification excluded by owner. See docs/repository/ADOPTION.md and ACL-1248.",
+    "registration": "verified"
+  },
+  "exceptions": [
+    {
+      "scope": "Published workflow support source",
+      "reason": "The selected Master1.5.3 / Tracker3.7.1 pair is published. This compatible support upgrade preserves existing ACL policies and supplies the separate one-policy selection-package delivery bridge. It does not verify Task05/06 policy selections, owned activation, reader/every-writer/recovery readiness, board/behavior or comparable ordinary outcomes; adoption remains draft until those actual gates are settled. Existing package and delivery controls are preserved.",
+      "reference": "docs/repository/EARLY_ADOPTION.md"
+    },
+    {
+      "scope": "ACL public task identities",
+      "reason": "Preserve 71 historical aliases and the +1000 Issue-number offset; never regenerate existing IDs from the generic template.",
+      "reference": "tracker/config.json"
+    },
+    {
+      "scope": "Legacy master update channel",
+      "reason": "Existing source installations still fetch master. Retain it only as the guarded compatibility channel described in the cutover runbook; main is the development integration branch after activation.",
+      "reference": "docs/repository/ADOPTION.md"
+    },
+    {
+      "scope": "Temporary pre-release direct-main integration",
+      "reason": "Owner selected no-stage frozen approved batches on 2026-10-15. Preserve permanent stage/history and all source/combined review and full CI. Live adoption remains guarded and separately evidenced in ACL-1923.",
+      "reference": "docs/repository/POST_MAIN_DELIVERY.md"
+    }
+  ],
+  "environments": {
+    "production": {
+      "target": "ACL stable Windows installer and update channel",
+      "verify": "docs/runtime/DELIVERY.md; published immutable release plus verified Windows installation/update and recovery, before record-delivery."
+    }
+  },
+  "profile": "package",
+  "schema_version": 2
 }
