@@ -1,5 +1,44 @@
 # System history
 
+## ACL-3593 — Team leads' buyer lists appear in the Teams filter — 2026-12-29
+
+The Teams filter of Company traffic was empty when no explicit team had been created. `GET /v1/company-teams` now
+also returns "<lead name>'s team" for every active team lead who leads no active explicit team and has at least one
+active buyer on the watch list: the lead and those people. It is a filter only: no access rule changes, nothing is
+written, no migration. Needs the Hub deployment.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2593).
+
+## ACL-3510 — Hub bot: /operator report — 2026-12-28
+
+`/operator <name> [today|yesterday|all|YYYY-MM-DD]` shows one operator by buyer:
+campaigns, accounts and FTD by deposit day, month to date by default. When an
+account is not in BI, this report, /mtd, /alltime, /yesterday and the digest now
+take the buyer from the latest active ACM assignment. FTD rows
+without a CM_ID go to the same buyer as the account's campaigns. Unassigned accounts stay under "?".
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2510).
+
+## ACL-3521 — Web: each person's own Google Drive — 2026-12-24
+
+On the Web version a person can press Connect Google Drive in the creative picker and use pictures and videos from the
+folders shared with them. Access is read-only and belongs to that person only. A draft keeps the exact file: a replaced,
+renamed or no longer shared one must be picked again. Off until the site's Google OAuth client is placed on the server.
+Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2521).
+
+## ACL-3501 — Meta targeting searches ask for English names — 2026-12-23
+
+ACL looks up languages, countries and interests by their English names, but Meta could answer in the language of the
+Facebook profile. "Spanish" then had no match and was dropped, so the ad set ran without a language restriction. Every
+targeting search now asks for English names. Matching rules did not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2501).
+
+## ACL-3431 — Web: Log out — 2026-12-23
+
+Log out sits beside the email and role in Web. It saves drafts first, ends this browser's sign-in on the gateway and
+goes to the Cloudflare Access sign-out. Other tabs of the same browser hide their data and reload, and Back asks the
+server again. Builds keep running, drafts stay. Desktop has no such button.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2431).
+
 ## ACL-3559 — Composition of campaigns that were not published from ACM — 2026-12-28
 
 After a refresh that a person started, ACM also reads what the account's campaigns without a saved ACM composition
