@@ -400,8 +400,8 @@ def test_one_time_change_on_the_reported_computer(hub, computer):
     assert set(shown()) == {"Free 1", "Mine 3"} and countries() == [("Free 1", "Peru"), ("Mine 3", "Chile")]
     assert shown()["Free 1"]["proxy_pass"] == "secret" and shown()["Mine 3"]["tracking_link"] == "https://t.example/3"
     assert list(builder_drafts.load()["keep"]["data"]["forms"]) == ["pe|Free 1"]
-    assert [(n["account_name"], n["by_name"], n["reason"]) for n in ua.take_attention(B)] == [
-        ("Taken 2", "Someone Else", "not_moved")]
+    assert [(n["account_name"], n.get("by_name"), n["reason"]) for n in ua.take_attention(B)] == [
+        ("Free 1", None, "claimed"), ("Taken 2", "Someone Else", "not_moved")]
     assert {n: (folder / n).read_bytes() for n in original} == original
     assert not re.search("proxy|secret|t.example", json.dumps(hub.calls))
     adds = len(hub.sent("/v1/my-accounts/add"))
@@ -467,7 +467,8 @@ def test_one_row_the_hub_cannot_read_does_not_hold_the_others(hub, computer):
     hub.unreadable = "Mine 3"
     ua.sync()
     assert hub.names(B) == ["Free 1", "Taken 2"] and set(shown()) == {"Free 1", "Taken 2", "Mine 3"}
-    assert [(n["account_name"], n["reason"]) for n in ua.take_attention(B)] == [("Mine 3", "refused")]
+    assert [(n["account_name"], n["reason"]) for n in ua.take_attention(B)] == [
+        ("Free 1", "claimed"), ("Taken 2", "claimed"), ("Mine 3", "refused")]
 
 
 # -- fields the Hub row does not have -------------------------------------------------
@@ -555,6 +556,382 @@ def test_filling_is_repeated_after_a_failure_and_one_refused_value_does_not_hold
     ua.sync()
     assert len(hub.sent("/v1/my-accounts/binding")) == calls
     assert [n["error"] for n in ua.take_attention(A)] == ["ad account: bad value"]
+
+
+# -- review of 310a7c4a9 ----------------------------------------------------------------
+
+def page_of(email_tag):
+    return {"X-ACL-Person": email_tag}
+
+
+@pytest.fixture
+def report(monkeypatch, enriched_df):
+    """The real report over prepared statistics; every person has the same "Logged as" name."""
+    from src.analysis_agent import bi_archive, bi_stats
+    from src.analysis_agent import morning_service as ms
+    from src.web import cache
+
+    asked = []
+    monkeypatch.setattr(bi_stats, "bi_enabled", lambda: False)
+    monkeypatch.setattr(bi_archive, "archive_version", lambda: "v1")
+    monkeypatch.setattr(bi_archive, "archive_days", lambda: ["2026-12-01"])
+    monkeypatch.setattr(ms, "_load_enriched_df", lambda **_k: enriched_df)
+    monkeypatch.setattr(ms, "fetch_account_rows", lambda **k: asked.append(k) or [
+        {"account_label": "From the sheet", "alias": "From the sheet", "country_code": "MX", "is_ready": True}])
+    monkeypatch.setenv("MY_CM_NAME", "Same Manager")
+    cache.cache_clear()
+    cache.sheet_reads = asked
+    yield cache
+    del cache.sheet_reads
+    cache.cache_clear()
+
+
+def in_report(cache):
+    return {r["account_label"] for r in cache.get_cached_report()[0]["_account_rows"]} - {"From the sheet"}
+
+
+def test_the_report_in_memory_belongs_to_one_person_and_follows_their_list(hub, computer, report):
+    from src.web import app as app_mod
+
+    computer()
+    hub.give(A, "ZetaAlpha 1", country="Mexico", profile_id="p-a")
+    hub.give(B, "OmegaBeta 2", country="Mexico", profile_id="p-b")
+    sign_in(A)
+    assert in_report(report) == {"ZetaAlpha 1"} and report.report_ready()
+    first = report.get_cached_report()[0]
+    page_a = app_mod.report_for_period(first, report.get_cached_report()[1], "2026-12-01", "2026-12-01")
+    sign_in(B)
+    assert not report.report_ready() and not report.has_entry()        # not even while the memory is short
+    assert in_report(report) == {"OmegaBeta 2"}
+    assert not app_mod._period_cached(first, "2026-12-01", "2026-12-01") and page_a is not None
+    page = Client(app_mod.app).get("/builder-panel", params={"country": app_mod._anchor_slug("Mexico")}).text
+    assert "OmegaBeta 2" in page and "ZetaAlpha" not in page
+    # An account that comes from the Hub or is removed changes the report at once and without the accounts sheet.
+    reads = len(report.sheet_reads)
+    hub.give(B, "OmegaBeta 3", country="Mexico")
+    ua.sync()
+    assert in_report(report) == {"OmegaBeta 2", "OmegaBeta 3"}
+    hidden_accounts.set_hidden("OmegaBeta 2", True)
+    assert in_report(report) == {"OmegaBeta 3"} and len(report.sheet_reads) == reads
+    report.get_cached_report(force_rebuild=True)
+    assert len(report.sheet_reads) == reads + 1                        # Refresh does ask the sheet
+    account_links.link("OmegaBeta 3", "country", "Chile", buyer="")
+    assert report.report_ready()                                       # a country is drawn over the report: no new one
+    sign_in(A)
+    assert in_report(report) == {"ZetaAlpha 1"}
+
+
+def test_a_page_built_in_the_background_is_the_page_of_the_person_who_asked(hub, computer, report, monkeypatch):
+    from src.web import app as app_mod
+
+    computer()
+    hub.give(A, "Alpha 1", country="Mexico")
+    hub.give(B, "Beta 2", country="Mexico")
+    sign_in(A)
+    jobs, who = [], signed_in.signed_in()
+    monkeypatch.setattr(app_mod, "start_background_build", lambda job, token=None: jobs.append(job))
+    with signed_in.person_scope(who):
+        app_mod._start_warm("", "", "all")
+    sign_in(B)
+    jobs[0]()
+    assert not report.report_ready()
+    with signed_in.person_scope(who):
+        assert report.report_ready() and in_report(report) == {"Alpha 1"}
+
+
+@pytest.mark.parametrize("before", ["signed_in", "signs_in_again", "signed_out"])
+def test_the_reported_computer_with_48_accounts_is_filled_however_the_person_signs_in(hub, computer, before):
+    folder = computer()
+    rows = [{**FULL, "account_name": f"Acc {i}", "profile_id": f"p-{i}", "ad_account_id": f"act_{1000 + i}"} for i in range(48)]
+    older_computer(folder, synced_by=A, key_of=B, rows=rows, links=[("Acc 1", "Peru")])
+    for i in range(48):
+        hub.give(B, f"Acc {i}", **({"ad_account_id": f"act_{1000 + i}"} if i < 4 else {}))
+    if before == "signed_out":
+        Path(paths.get_google_oauth_token_path()).unlink()
+        (folder / "user_session.json").write_text(json.dumps({"workspace_" + "email": A, "blocked": True}), "utf-8")
+    if before == "signed_in":
+        ua.sync()
+    else:
+        hub.down = True                                    # the first sign-in after the update does not reach the Hub
+        ua._forget_key(blocked=True)
+        grant(B)
+        ua.sync()
+        hub.down = False
+        sign_in(B)
+    for i in range(48):
+        assert (hub.rows[B][f"Acc {i}"]["profile_id"], hub.rows[B][f"Acc {i}"]["ad_account_id"]) == (f"p-{i}", f"act_{1000 + i}")
+    assert shown()["Acc 1"]["proxy_pass"] == "secret" and ("Acc 1", "Peru") in countries() and len(shown()) == 48
+    hub.rows[B].clear()
+    sign_in(C)                                             # used once: not for whoever comes later
+    assert shown() == {} and hub.names(C) == []
+
+
+def test_the_person_who_worked_here_still_has_the_change_after_somebody_else_signed_in_first(hub, computer):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
+    hub.give(B, "Mine 3")
+    sign_in(C)
+    assert shown() == {} and hub.names(C) == []
+    sign_in(B)
+    assert hub.rows[B]["Mine 3"]["profile_id"] == "p-3" and set(shown()) == {"Free 1", "Taken 2", "Mine 3"}
+
+
+def test_an_older_version_used_in_between_does_not_start_the_change_again(hub, computer):
+    folder = computer()
+    hub.give(A, "Alpha 1", profile_id="p-a")
+    sign_in(A)
+    write_map(folder / "ad_account_map.csv", [{"account_name": "Alpha 1"}, {"account_name": "Only here"}])
+    sign_in(B)
+    (folder / "user_session.json").write_text(json.dumps(
+        {"key": key(B), "google_binding": ua._google_binding(), "workspace_" + "email": B}), "utf-8")
+    ua.sync()
+    assert hub.names(B) == [] and shown() == {}
+
+
+@pytest.mark.parametrize("first", [A, B])
+def test_accounts_waiting_in_another_persons_queue_are_not_claimed(hub, computer, first):
+    folder = computer()
+    older_computer(folder, synced_by=first, key_of=B, rows=ROWS, links=LINKS)
+    ua.queue_pending(A, [{"account_name": "Free 1", "profile_id": "p-1"}])
+    ua.sync()
+    assert hub.names(B) == ["Mine 3", "Taken 2"] and set(shown()) == {"Mine 3", "Taken 2"}
+    assert {(n["account_name"], n["reason"]) for n in ua.take_attention(B)} == {
+        ("Mine 3", "claimed"), ("Taken 2", "claimed"), ("Free 1", "not_moved")}
+    sign_in(A)
+    assert hub.names(A) == ["Free 1"]
+
+
+def test_the_person_is_told_which_accounts_were_saved_for_them(hub, computer):
+    from src.web import app as app_mod
+
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
+    ua.sync()
+    notes = Client(app_mod.app).post("/api/user-assign/local-hub-notes", json={}, headers=page_of(signed_in.tag())).json()["notes"]
+    assert notes == ["ACL saved 3 accounts from this computer to your list in the hub: Free 1, Taken 2, Mine 3. "
+                     "Remove any that are not yours."]
+
+
+def test_a_page_of_the_other_person_cannot_change_anything(hub, computer):
+    from src.web import app as app_mod
+
+    computer()
+    hub.give(A, "Alpha 1", country="Peru", profile_id="p-a")
+    sign_in(A)
+    old_page = signed_in.tag()
+    client = Client(app_mod.app)
+    assert client.post("/account-map-patch", json={"account_name": "Alpha 1", "profile_id": "p-2"},
+                       headers=page_of(old_page)).json()["ok"]
+    sign_in(B)
+    before = sorted(p.name for p in Path(paths.person_dir()).iterdir())
+    for path, body in (("/account-map-patch", {"account_name": "New Of A", "profile_id": "p"}),
+                       ("/account-links", {"account_name": "New Of A", "kind": "country", "value": "Peru"}),
+                       ("/account-map-remove", {"account_name": "Alpha 1"}),
+                       ("/api/accounts-hidden", {"account": "Alpha 1", "hidden": True}),
+                       ("/api/user-assign/local-add", {"rows": [{"account_name": "New Of A"}]}),
+                       ("/goals", {"country": "Peru", "ftd": 5}), ("/rules/save", {}), ("/publish-jobs", {})):
+        for headers in (page_of(old_page), {}):           # {}: a page of an older version
+            refused = client.post(path, json=body, headers=headers)
+            assert refused.status_code == 409 and refused.headers["x-acl-person-changed"] == "1", path
+            assert refused.json()["error"] == "Another person is signed in now, so nothing was saved. Reload the page."
+    ua.sync()
+    assert hub.names(B) == [] and shown() == {} and sorted(p.name for p in Path(paths.person_dir()).iterdir()) == before
+    assert client.post("/account-map-patch", json={"account_name": "New Of B", "profile_id": "p"},
+                       headers=page_of(signed_in.tag())).json()["ok"] and hub.names(B) == ["New Of B"]
+
+
+def test_every_changing_route_is_refused_for_the_page_of_another_person(hub, computer):
+    """The check is in front of all routes: a route added later is covered without a line of its own."""
+    from src.web import app as app_mod
+
+    computer()
+    sign_in(A)
+    sign_in(B)
+    client = Client(app_mod.app)
+    routes = {(m, r.path) for r in app_mod.app.routes for m in getattr(r, "methods", None) or ()
+              if m not in ("GET", "HEAD", "OPTIONS")}
+    assert len(routes) > 100
+    allowed = {("POST", p) for p in ("/api/connections/sign-in", "/api/connections/check", "/api/user-accounts/sync")}
+    for method, path in sorted(routes - allowed) + [("POST", "/a-route-of-tomorrow")]:
+        got = getattr(client, method.lower())(re.sub(r"{[^}]+}", "x", path), headers=page_of(""))
+        assert got.status_code == 409 and "x-acl-person-changed" in got.headers, path
+
+
+def test_every_page_of_the_app_marks_its_requests(hub, computer):
+    from src.web import app as app_mod
+
+    computer()
+    sign_in(A)
+    sign_in(B)
+    for template in Path(app_mod._TEMPLATES_DIR).glob("*.html"):
+        text = template.read_text("utf-8")
+        if "<head>" in text and not template.name.startswith("_"):
+            assert '{% include "_web_storage.html" %}' in text.partition("<script")[0], template.name
+    head = app_mod.templates.env.get_template("_web_storage.html").render()
+    assert "data-acl-page-person" in head and f'("{signed_in.tag()}")' in head
+
+
+def test_the_page_says_what_happened_and_never_drops_typed_text(tmp_path):
+    import shutil
+    import subprocess
+
+    from src.web import app as app_mod
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = app_mod.templates.env.get_template("_page_person.html").render(page_person=lambda: "folder-of-a")
+    code = re.search(r"<script[^>]*>(.*)</script>", script, re.S).group(1)
+    harness = tmp_path / "page.cjs"
+    harness.write_text("""
+const vm = require('vm'), assert = require('assert');
+const page = (fields) => {
+  const seen = { sent: [], asked: [], reloads: 0, answer: false };
+  const w = { URL, Headers, Promise, Object, Array, location: { href: 'http://localhost/', origin: 'http://localhost',
+      reload: () => { seen.reloads += 1; } }, document: { querySelectorAll: () => fields } };
+  w.window = w;
+  w.fetch = async (url, init) => { seen.sent.push([String(url), init]);
+    return { status: seen.status || 200, headers: new Headers(seen.status === 409 ? { 'X-ACL-Person-Changed': '1' } : {}) }; };
+  w.aclConfirm = async (text, opts) => { seen.asked.push([opts.title, text, opts.okLabel]); return seen.answer; };
+  vm.runInNewContext(CODE, w);
+  return [w, seen];
+};
+const box = (value) => ({ type: 'text', value, defaultValue: '', getClientRects: () => [1] });
+(async () => {
+  let [w, seen] = page([box('typed')]);
+  await w.fetch('/goals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.deepStrictEqual({ ...seen.sent[0][1].headers }, { 'Content-Type': 'application/json', 'X-ACL-Person': 'folder-of-a' });
+  await w.fetch('/goals', { method: 'delete', headers: new Headers({ Accept: 'x' }) });
+  assert.strictEqual(seen.sent[1][1].headers.get('x-acl-person'), 'folder-of-a');
+  await w.fetch('/goals');
+  await w.fetch('https://elsewhere.test/x', { method: 'POST' });
+  assert.strictEqual(seen.sent[2][1], undefined);
+  assert.strictEqual(seen.sent[3][1].headers, undefined);
+  seen.status = 409;
+  await w.fetch('/goals', { method: 'POST' });
+  await new Promise(setImmediate);
+  assert.strictEqual(seen.reloads, 0);                       // not without an answer: something is typed here
+  assert.strictEqual(seen.asked[0][0], 'Another person is signed in now');
+  assert.match(seen.asked[0][1], /Your last change was not saved/);
+  assert.match(seen.asked[0][1], /Copy anything you typed/);
+  seen.answer = true;
+  w.aclPersonChanged(false);
+  await new Promise(setImmediate);
+  assert.strictEqual(seen.reloads, 1);
+  [w, seen] = page([box('')]);
+  w.aclPersonChanged(false);                                 // nothing typed and nothing refused: just the right page
+  assert.deepStrictEqual([seen.reloads, seen.asked.length], [1, 0]);
+})().catch((e) => { console.error(e); process.exit(1); });
+""".replace("CODE", json.dumps(code)), encoding="utf-8")
+    done = subprocess.run([node, str(harness)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_job_can_be_stopped_only_by_the_person_who_started_it(hub, computer, monkeypatch):
+    from src.web import app as app_mod, publish_jobs as jobs
+
+    computer()
+    hub.give(A, "Alpha 1")
+    sign_in(A)
+    for name in ("_jobs", "_job_people"):
+        monkeypatch.setattr(jobs, name, {})
+    monkeypatch.setattr(jobs, "use_rpa_publish", lambda: True)
+    job, client = jobs.create_job("Alpha 1", "PE", [], dry_run=True), Client(app_mod.app)
+    sign_in(B)
+    for action in ("cancel", "close-profile"):
+        got = client.post(f"/publish-jobs/{job}/{action}", headers=page_of(signed_in.tag()))
+        assert (got.status_code, got.json()) == (404, {"error": "Job not found"})
+    assert not jobs._jobs[job]["cancel_requested"]
+    sign_in(A)
+    assert client.post(f"/publish-jobs/{job}/cancel", headers=page_of(signed_in.tag())).status_code == 200
+
+
+def test_a_job_started_signed_out_is_not_the_next_persons(hub, computer, monkeypatch):
+    from src.web import publish_jobs as jobs
+
+    computer()
+    sign_in(A)
+    ua._forget_key(blocked=True)
+    for name in ("_jobs", "_job_people"):
+        monkeypatch.setattr(jobs, name, {})
+    monkeypatch.setattr(jobs, "use_rpa_publish", lambda: True)
+    job = jobs.create_job("Alpha 1", "PE", [], dry_run=True)
+    assert jobs.is_mine(job)
+    sign_in(B)
+    assert not jobs.is_mine(job)
+
+
+@pytest.mark.parametrize("error", [PermissionError("busy"), token_vault.VaultError("busy")])
+def test_a_file_that_cannot_be_read_for_a_moment_signs_nobody_out(hub, computer, monkeypatch, error):
+    computer()
+    hub.give(A, "Alpha 1")
+    sign_in(A)
+    real = token_vault.read_secret_text
+    signed_in._seen = ()
+
+    def busy(_path):
+        raise error
+
+    monkeypatch.setattr(token_vault, "read_secret_text", busy)
+    assert set(shown()) == {"Alpha 1"} and signed_in.signed_in() == A and not ua.load_key()
+    monkeypatch.setattr(token_vault, "read_secret_text", real)
+    Path(paths.get_google_oauth_token_path()).unlink()
+    assert signed_in.signed_in() == ""                     # a file that is gone is a sign-out
+
+
+def test_the_change_brings_the_persons_work_with_their_accounts(hub, computer, monkeypatch):
+    from src.analysis_agent.rules.store import RulesStore
+    from src.web import builder_hidden, draft_status, goals, limited_qa, publish_history
+
+    folder = computer()
+    monkeypatch.setenv("MY_CM_NAME", "Manager B")
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
+    hub.give(A, "Taken 2")
+    with signed_in.settings_folder():
+        for n, name in enumerate(("Free 1", "Taken 2")):
+            assert draft_status.save(paths.get_draft_status_path(), name, {"state": "ready"}) is None
+            publish_history._written.discard(f"job-{n}")
+            publish_history.record_job({"job_id": f"job-{n}", "account_label": name, "status": "done"})
+            builder_hidden.hide("", "Peru", [name])
+        for who in ("Manager A", "Manager B"):
+            goals.save(who, [{"country": "Peru", "ftd": 7}])
+            RulesStore().create_from_preset("stop_loss_new_tests", who)
+        (folder / limited_qa._HISTORY_NAME).write_text(json.dumps({"version": 1, "requests": [
+            {"request_id": f"00000000-0000-4000-8000-00000000000{n}", "facebook_account": name, "status": "succeeded"}
+            for n, name in enumerate(("Free 1", "Taken 2"))]}), "utf-8")
+    ua.sync()
+    assert list(json.loads(Path(paths.get_draft_status_path()).read_text("utf-8"))) == ["Free 1"]
+    assert [r["account_label"] for r in publish_history.recent()] == ["Free 1"]
+    assert [r["facebook_account"] for r in limited_qa.list_requests()] == ["Free 1"]
+    assert builder_hidden.load("") == {builder_hidden.key("Peru", "Free 1")}
+    assert goals.known_managers() == ["Manager B"] and goals.for_cm("Manager B")[0]["ftd"] == 7
+    assert [r["owner_cm"] for r in RulesStore().list_rules()] == ["Manager B"]
+
+
+def test_a_landing_check_and_the_rules_stay_with_the_person_they_started_for(hub, computer, monkeypatch):
+    from src.analysis_agent.rules.engine import RulesEngine
+    from src.analysis_agent.rules.store import RulesStore
+    from src.web import app as app_mod
+
+    computer()
+    sign_in(A)
+    seen, go, calls = [], threading.Event(), []
+    monkeypatch.setattr(app_mod, "_lqa_landing_on", lambda: True)
+    monkeypatch.setattr(app_mod._landing_check, "ready", lambda _r: True)
+    monkeypatch.setattr(app_mod._landing_check, "due", lambda *_a, **_k: True)
+    monkeypatch.setattr(app_mod, "_lqa_landing_run", lambda *_a: (go.wait(10), seen.append(signed_in.current())))
+    engine = RulesEngine(RulesStore(), None)
+    monkeypatch.setattr(engine, "run_job", lambda job: (go.wait(10), calls.append((job["trigger"], signed_in.current()))))
+    assert app_mod._lqa_landing_start({"request_id": "rid-3603", "result_urls": ["https://x.example"], "target_domain": "x"})
+    future = app_mod._lqa_landing_inflight["rid-3603"]
+    engine.enqueue("workbook")
+    sign_in(B)
+    assert engine.enqueue("workbook")                      # B's own evaluation is another one
+    go.set()
+    future.result(10)
+    assert engine.wait_idle(10)
+    engine.stop()
+    assert seen == [A] and calls == [("workbook", A), ("workbook", B)]
 
 
 def test_no_remembered_computer_owner_is_left_in_the_code():

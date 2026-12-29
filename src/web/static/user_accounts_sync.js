@@ -52,7 +52,10 @@
         if (j.status === 'signin_required' && j.prompt && window.aclConnections) window.aclConnections.open();
         // ACL-3603: в другой вкладке вошёл другой человек (или вышли): эта страница показывает не его аккаунты.
         if (typeof j.person === 'string' && window.ACL_BUILDER_BUYER
-            && j.person !== (window.ACL_BUILDER_BUYER.person || '')) { location.reload(); return; }
+            && j.person !== (window.ACL_BUILDER_BUYER.person || '')) {
+          if (window.aclPersonChanged) window.aclPersonChanged(false); else location.reload();
+          return;
+        }
         latest = j.revision || '';
         redrawHome();
         // Сервер ещё получает назначения для этой страницы: спросить ещё раз, недолго.

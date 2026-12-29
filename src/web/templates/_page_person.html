@@ -1,0 +1,46 @@
+{#- ACL-3603, desktop: every change says whose page it is, so the server refuses a change made on a page of somebody
+    who is not signed in any more. One place for all requests of all pages: a new script needs nothing. -#}
+  <script data-acl-page-person>
+    (function (person) {
+      if (!window.fetch || window.aclPersonChanged) return;
+      var send = window.fetch, asking = false;
+      function typed() {
+        return Array.prototype.some.call(document.querySelectorAll('input, textarea'), function (el) {
+          return !/^(hidden|checkbox|radio|button|submit|reset|file)$/.test(el.type) && el.value !== el.defaultValue
+            && el.getClientRects().length > 0;
+        });
+      }
+      // refused: the server did not save the last change. Otherwise the page only learned who is signed in.
+      window.aclPersonChanged = function (refused) {
+        if (asking) return;
+        if (!refused && !typed()) { location.reload(); return; }
+        asking = true;
+        var title = 'Another person is signed in now';
+        var text = (refused ? 'Your last change was not saved: this page still shows the accounts of the previous person.'
+          : 'This page still shows the accounts of the previous person.')
+          + '\n\nCopy anything you typed and still need, then reload the page.';
+        var ask = window.aclConfirm
+          ? window.aclConfirm(text, { title: title, okLabel: 'Reload page', cancelLabel: 'Not now' })
+          : Promise.resolve(window.confirm(title + '.\n\n' + text));
+        ask.then(function (yes) { asking = false; if (yes) location.reload(); }, function () { asking = false; });
+      };
+      window.fetch = function (input, init) {
+        var url, method = (init && init.method) || (input && input.method) || 'GET';
+        if (/^(GET|HEAD)$/i.test(method)) return send.apply(window, arguments);
+        try { url = new URL(input && input.url ? input.url : String(input), location.href); } catch (e) { url = null; }
+        if (!url || url.origin !== location.origin) return send.apply(window, arguments);
+        var given = init && init.headers ? init.headers : (input && input.headers ? input.headers : {});
+        var headers;
+        if (Array.isArray(given) || typeof given.set === 'function') {
+          headers = new Headers(given);
+          headers.set('X-ACL-Person', person);
+        } else {
+          headers = Object.assign({}, given, { 'X-ACL-Person': person });
+        }
+        return send.call(window, input, Object.assign({}, init, { headers: headers })).then(function (r) {
+          if (r.headers && r.headers.get && r.headers.get('X-ACL-Person-Changed')) window.aclPersonChanged(true);
+          return r;
+        });
+      };
+    })({{ page_person() | tojson }});
+  </script>

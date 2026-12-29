@@ -524,9 +524,11 @@ def report_for_period(report: dict, df, date_from: str, date_to: str) -> dict:
 
 
 def _period_key(report: dict, date_from: str, date_to: str) -> tuple:
+    from config import signed_in
     from src.web.buyer import get_selected_cm
 
     return (
+        signed_in.tag(),
         report.get("_cache_revision"),
         (report.get("my_cm") or get_selected_cm() or ""),
         date_from,
@@ -1597,7 +1599,17 @@ def _page_of_somebody_else(person: object) -> "JSONResponse | None":
 
     if signed_in.tag() == (person if isinstance(person, str) else ""):
         return None
-    return JSONResponse({"ok": False, "error": "Another person is signed in now. Reload the page."}, status_code=409)
+    return JSONResponse({"ok": False, "error": "Another person is signed in now, so nothing was saved. Reload the page."},
+                        status_code=409, headers={"X-ACL-Person-Changed": "1"})
+
+
+def _page_person() -> str:
+    from config import signed_in
+
+    return signed_in.tag()
+
+
+templates.env.globals["page_person"] = _page_person
 
 
 def _drop_other_buyers_builder_rows(report: dict) -> None:
@@ -2065,6 +2077,14 @@ def _lqa_landing_view(record: dict, environment: str | None) -> dict:
     return {**record, "landing_check": view}
 
 
+def _lqa_landing_run_for(person: str, *args) -> None:
+    """ACL-3603: the result goes to the history of the person whose request it is, whoever is signed in by then."""
+    from config import signed_in
+
+    with signed_in.person_scope(person):
+        _lqa_landing_run(*args)
+
+
 def _lqa_landing_run(rid: str, urls: list, domain: Any) -> None:
     try:
         results = _landing_check.check_urls(urls, domain)
@@ -2108,6 +2128,8 @@ def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
     """Start a check when one is due; never waits for it. True when one is running for this request."""
     if not _lqa_landing_on() or not _landing_check.ready(record):
         return False
+    from config import signed_in as _signed_in
+
     rid = record["request_id"]
     now = _lqa_now()
     with _LQA_LANDING_LOCK:
@@ -2115,8 +2137,8 @@ def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
             return True
         if not _landing_check.due(record, now, manual=manual, last_attempt=_lqa_landing_last.get(rid)):
             return False
-        future = _LQA_LANDING_POOL.submit(_lqa_landing_run, rid, list(record["result_urls"]),
-                                          record.get("target_domain"))
+        future = _LQA_LANDING_POOL.submit(_lqa_landing_run_for, _signed_in.current(), rid,
+                                          list(record["result_urls"]), record.get("target_domain"))
         _lqa_landing_last[rid] = now  # only a check that really started counts for the 30 s limit
         _lqa_landing_inflight[rid] = future
         _lqa_landing_started[rid] = now
@@ -2809,6 +2831,12 @@ def _secure_headers(response: Response, *, keep_cache_control: bool = False) -> 
 _SAVED_IN_HUB = frozenset({"/account-links", "/account-map-remove", "/api/accounts-hidden"})
 
 
+#: ACL-3603: the page sends whose page it is with every request (`_page_person.html`).
+_PAGE_PERSON_HEADER = "x-acl-person"
+#: Requests a page of anybody may send: they are about the computer or about whoever is signed in at that moment.
+_ANYBODYS = frozenset({"/api/connections/sign-in", "/api/connections/check", "/api/user-accounts/sync"})
+
+
 @app.middleware("http")
 async def local_dashboard_boundary(request: Request, call_next):
     """Reject DNS-rebinding hosts and cross-site browser mutations."""
@@ -2832,8 +2860,16 @@ async def local_dashboard_boundary(request: Request, call_next):
 
     # ACL-3603: a request is about the person who was signed in when it arrived, also if that changes meanwhile.
     # A sign-in itself and the sync are about whoever is signed in at each moment.
-    follows = request.url.path.startswith("/api/connections/") or request.url.path == "/api/user-accounts/sync"
-    with signed_in.person_scope(None if follows else signed_in.signed_in() or None):
+    path = request.url.path
+    follows = path.startswith("/api/connections/") or path == "/api/user-accounts/sync"
+    person = signed_in.signed_in()
+    with signed_in.person_scope(None if follows else person or ("" if signed_in.tag() else None)):
+        # Every change, also through a route added later, is refused when the page shows somebody else's accounts.
+        # A page without the mark is of an older version: it shows the settings folder.
+        if (request.method.upper() not in {"GET", "HEAD", "OPTIONS"} and path not in _ANYBODYS
+                and not _web_child.is_web_child()
+                and (refused := _page_of_somebody_else(request.headers.get(_PAGE_PERSON_HEADER))) is not None):
+            return _secure_headers(refused)
         response = await call_next(request)
     if (request.method.upper() == "POST" and request.url.path in _SAVED_IN_HUB and response.status_code == 200):
         from src.web import user_accounts
@@ -4258,13 +4294,16 @@ def _warm_page(date_from: str, date_to: str, span: str, my_cm: str) -> None:
 
 
 def _start_warm(date_from: str, date_to: str, span: str) -> None:
+    from config import signed_in
     from src.web.buyer import get_selected_cm
 
-    my_cm = get_selected_cm()
-    start_background_build(
-        functools.partial(_warm_page, date_from, date_to, span, my_cm),
-        token=(date_from, date_to, span, my_cm),
-    )
+    my_cm, person = get_selected_cm(), signed_in.current()
+
+    def build() -> None:
+        with signed_in.person_scope(person):     # ACL-3603: the build thread does not inherit the request's person
+            _warm_page(date_from, date_to, span, my_cm)
+
+    start_background_build(build, token=(date_from, date_to, span, my_cm))
 
 
 # ── ACL-2207: the last finished page on disk ───────────────────────────
@@ -5945,7 +5984,12 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
         logging.getLogger(__name__).warning("Local add: could not read hub notes.", exc_info=True)
         notes = []
     lines = []
+    if claimed := [n["account_name"] for n in notes if n.get("reason") == "claimed"]:
+        lines.append(f"ACL saved {len(claimed)} account{'s' if len(claimed) > 1 else ''} from this computer to your list "
+                     f"in the hub: {', '.join(claimed)}. Remove any that {'are' if len(claimed) > 1 else 'is'} not yours.")
     for n in notes:
+        if n.get("reason") == "claimed":
+            continue
         if n.get("reason") == "not_moved":
             lines.append(f"{n['account_name']} belongs to {n.get('by_name') or 'another buyer'} in the hub, so it was not "
                          "moved to your list. Its settings are kept on this computer; an admin can reassign it.")
@@ -9446,6 +9490,8 @@ def _teach_with_accounts(teach: dict) -> dict:
 
     jobs = []
     for item in teach.get("jobs") or []:
+        if not publish_jobs.is_mine(item["job_id"]):     # ACL-3603
+            continue
         job = publish_jobs.get_job(item["job_id"]) or {}
         jobs.append({**item, "account_label": job.get("account_label") or ""})
     return {**teach, "jobs": jobs}
@@ -11018,12 +11064,16 @@ async def publish_jobs_close_kept(request: Request) -> JSONResponse:
 @app.post("/publish-jobs/{job_id}/cancel")
 async def publish_jobs_cancel(job_id: str) -> JSONResponse:
     """Stop a running publish/RPA job; Multilogin window stays open."""
+    from src.web import publish_jobs
+
     if _web_child.is_web_child():
         from src.web.publish_jobs import authorize_job
         try:
             await asyncio.to_thread(authorize_job, job_id)
         except _opauth.Denied as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    if not publish_jobs.is_mine(job_id):         # ACL-3603
+        return JSONResponse({"error": "Job not found"}, status_code=404)
     result = cancel_job(job_id)
     if not result.get("ok"):
         return JSONResponse(result, status_code=404 if result.get("error") == "Job not found" else 400)
@@ -11040,8 +11090,10 @@ async def publish_jobs_close_profile(job_id: str) -> JSONResponse:
     """
     from starlette.concurrency import run_in_threadpool
 
-    from src.web.publish_jobs import close_profile
+    from src.web.publish_jobs import close_profile, is_mine
 
+    if not is_mine(job_id):                      # ACL-3603
+        return JSONResponse({"error": "Job not found"}, status_code=404)
     if _web_child.is_web_child():
         from src.web.publish_jobs import authorize_job
 

@@ -17,9 +17,14 @@ state. Single-user, sub-second renders, low blast radius.
 """
 from __future__ import annotations
 
+import csv
+import functools
+import hashlib
+import json
 import logging
 import threading
 from itertools import count
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -35,7 +40,7 @@ from src.analysis_agent.morning_service import load_morning_report
 _REVISIONS = count(1)
 _CACHE: Dict[str, Any] = {
     "key": None,            # source key for full report — None means empty
-    "reports": {},          # cm -> report dict
+    "reports": {},          # cm (and signed-in person) -> report dict
     "df": None,             # pd.DataFrame (same as source_df when warm)
     "warnings": [],         # list[str]
     "built_at": None,       # ISO datetime string
@@ -75,6 +80,69 @@ def _cm_key(my_cm: Optional[str]) -> str:
     return (my_cm or "").strip()
 
 
+def _report_key(my_cm: Optional[str]) -> str:
+    """ACL-3603: a report lists accounts, so it belongs to one manager AND one signed-in person."""
+    from config import signed_in
+
+    person = signed_in.tag()
+    return _cm_key(my_cm) + (f"{_PERSON}{person}" if person else "")
+
+
+_PERSON = "\x00"
+
+
+def _accounts_now() -> str:
+    """Digest of the account names and removed accounts a report is made from (Desktop).
+
+    An added or removed account makes a new report. Countries and connections do not: every page draws them over the
+    report from the files themselves."""
+    from config import paths
+
+    if paths.is_web_child():
+        return ""
+    files = (Path(paths.get_ad_account_map_path()), Path(paths.get_hidden_accounts_path()))
+    stamp = tuple(_stamp(path) for path in files)
+    known = _ACCOUNTS_SEEN.get(files)
+    if known is not None and known[0] == stamp:
+        return known[1]
+    try:
+        with open(files[0], encoding="utf-8-sig", newline="") as f:
+            names = sorted({(r.get("account_name") or "").strip() for r in csv.DictReader(f)} - {""})
+    except (OSError, ValueError, csv.Error):
+        names = []
+    from src.web import hidden_accounts
+
+    digest = hashlib.sha256(json.dumps([names, sorted(hidden_accounts.load())]).encode("utf-8")).hexdigest()[:16]
+    while len(_ACCOUNTS_SEEN) >= 8:
+        _ACCOUNTS_SEEN.pop(next(iter(_ACCOUNTS_SEEN)), None)
+    _ACCOUNTS_SEEN[files] = (stamp, digest)
+    return digest
+
+
+def _stamp(path: Path) -> tuple:
+    try:
+        st = path.stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return ()
+
+
+#: (map file, hidden file) -> (their stamps, digest); the files are different ones for every person.
+_ACCOUNTS_SEEN: Dict[tuple, tuple] = {}
+
+
+def _as_one_person(fn):
+    """The key and the data of a build are about the same person, also if another one signs in meanwhile."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from config import signed_in
+
+        with signed_in.person_scope(signed_in.current()):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
 def _warm_hit(expected_key, cm_key: str):
     # Один снимок, прочитанный одной операцией (ревью PR #408, R6): ключ,
     # отчёты, статистика и предупреждения всегда из одной сборки — чтение по
@@ -86,7 +154,9 @@ def _warm_hit(expected_key, cm_key: str):
     report = entry[1].get(cm_key)
     if report is None:
         return None
-    return report, entry[2], entry[3]
+    if "_accounts_key" in report and report["_accounts_key"] != _accounts_now():
+        return None
+    return report, entry[2], report.get("_warnings", entry[3])
 
 
 def peek_cached_report(my_cm: Optional[str] = None):
@@ -101,7 +171,7 @@ def peek_cached_report(my_cm: Optional[str] = None):
             expected_key = _current_key()
         except Exception:  # noqa: BLE001 — источник не читается: «не готово»
             return None
-        return _warm_hit(expected_key, _cm_key(my_cm))
+        return _warm_hit(expected_key, _report_key(my_cm))
 
 
 def report_ready(my_cm: Optional[str] = None) -> bool:
@@ -146,7 +216,7 @@ def _compatible_entry(entry, cm_key: str, mapping_key: str | None):
     if mapping_key is not None and (entry[0] is None or len(entry[0]) != 3 or entry[0][-1] != mapping_key):
         return None
     report = entry[1].get(cm_key)
-    return None if report is None else (report, entry[2], entry[3])
+    return None if report is None else (report, entry[2], report.get("_warnings", entry[3]))
 
 
 def has_entry(my_cm: Optional[str] = None) -> bool:
@@ -154,7 +224,7 @@ def has_entry(my_cm: Optional[str] = None) -> bool:
     from src.analysis_agent import web_bi_mapping
     with web_bi_mapping.pinned():
         entry = _CACHE["entry"]
-        return _compatible_entry(entry, _cm_key(my_cm), web_bi_mapping.cache_key()) is not None
+        return _compatible_entry(entry, _report_key(my_cm), web_bi_mapping.cache_key()) is not None
 
 
 def loaded_statistics() -> Optional[pd.DataFrame]:
@@ -172,6 +242,7 @@ def loaded_statistics() -> Optional[pd.DataFrame]:
         return entry[2]
 
 
+@_as_one_person
 def get_cached_report(
     *, force_rebuild: bool = False, my_cm: Optional[str] = None,
     progress: Callable[[str], None] | None = None,
@@ -194,7 +265,7 @@ def get_cached_report(
     from src.analysis_agent import web_bi_mapping
     with web_bi_mapping.pinned():
         expected_key = _current_key()
-        cm_key = _cm_key(my_cm)
+        cm_key = _report_key(my_cm)
 
         if not force_rebuild:
             hit = _warm_hit(expected_key, cm_key)
@@ -218,11 +289,13 @@ def get_cached_report(
         # НАЧАЛАСЬ после нашего запроса (сборки идут строго по одной), иначе
         # её данные старше нажатия Refresh.
         expected_key = _current_key()
-        cm_key = _cm_key(my_cm)
+        cm_key = _report_key(my_cm)
         if not force_rebuild or _BUILDS_STARTED[0] > requested:
             hit = _warm_hit(expected_key, cm_key)
             if hit is not None:
                 return hit
+        if force_rebuild and cm_key in _CACHE["reports"]:
+            _CACHE["reports"][cm_key].pop("_sheet_rows", None)       # Refresh reads the accounts sheet again
         _BUILDS_STARTED[0] += 1
         return _build_locked(expected_key, cm_key, progress=progress)
 
@@ -241,9 +314,17 @@ def _build_locked(expected_key, cm_key: str, *, progress=None):
         reused_df = _CACHE["source_df"]
 
     options = {"progress": progress} if progress is not None else {}
+    accounts = _accounts_now()                   # before the read: a later change makes the next report
+    # Only this person's own list changed: no second trip to the accounts sheet.
+    sheet = (_CACHE["reports"].get(cm_key) or {}).get("_sheet_rows") if reused_df is not None else None
+    if sheet is not None:
+        options["account_rows_cached"] = sheet
     report, df, warnings = load_morning_report(
-        enriched_df=reused_df, my_cm=cm_key or None, **options
+        enriched_df=reused_df, my_cm=cm_key.partition(_PERSON)[0] or None, **options
     )
+    report["_accounts_key"], report["_warnings"] = accounts, warnings
+    if sheet is not None:
+        report["_sheet_rows"] = sheet
     # Refresh can change values or account rows without changing the DF length.
     # Derived period reports must belong to this exact rebuild.
     report["_cache_revision"] = next(_REVISIONS)

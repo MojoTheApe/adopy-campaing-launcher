@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -26,6 +27,8 @@ _BASE = "*"
 _SCOPE: ContextVar["str | None"] = ContextVar("acl_person", default=None)
 _lock = threading.Lock()
 _seen: tuple = ()
+_known: tuple = ()                               # ((session, token), email) of the last successful reading
+_unreadable_at = -60.0
 
 
 def person_id(email: str) -> str:
@@ -46,10 +49,11 @@ def grant_id(refresh_token: object) -> str:
 
 
 def _stamp(path: Path) -> tuple:
+    """(path, time, size); zeros when there is no such file. Another failure is raised: the file may be there."""
     try:
         st = os.stat(path)
         return str(path), st.st_mtime_ns, st.st_size
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return str(path), 0, 0
 
 
@@ -64,13 +68,31 @@ def current() -> str:
 
 
 def signed_in() -> str:
-    """Email of the signed-in person, whatever this request or job is pinned to."""
-    global _seen
+    """Email of the signed-in person, whatever this request or job is pinned to.
+
+    A file that is there and cannot be read for a moment (another process holds it) does not sign anybody out."""
     from config import paths, token_vault
 
     if paths.is_web_child():
         return ""
     session, token = Path(paths.get_local_config_dir()) / KEY_FILE, Path(paths.get_google_oauth_token_path())
+    global _unreadable_at
+    for attempt in range(3):
+        try:
+            return _signed_in(session, token)
+        except (OSError, token_vault.VaultError):
+            if attempt == 2 or time.monotonic() - _unreadable_at < 60:     # a lasting failure is not waited for each time
+                break
+            time.sleep(0.02)
+    _unreadable_at = time.monotonic()
+    known = _known
+    return known[1] if known and known[0] == (session, token) else ""
+
+
+def _signed_in(session: Path, token: Path) -> str:
+    global _seen, _known
+    from config import token_vault
+
     stamp = (_stamp(session), _stamp(token))
     if not stamp[0][1] or not stamp[1][1]:
         return ""
@@ -83,10 +105,14 @@ def signed_in() -> str:
         email = str(record.get("email") or email_of(record.get("key"))).lower()
         if not grant or record.get("google_binding") != grant or record.get("blocked"):
             email = ""
-    except Exception:  # noqa: BLE001 - an unreadable session names nobody
+    except FileNotFoundError:                    # removed since the look above
+        return ""
+    except (OSError, token_vault.VaultError):
+        raise
+    except Exception:  # noqa: BLE001 - a session or a token of an unknown shape names nobody
         return ""
     with _lock:
-        _seen = (stamp, email)
+        _seen, _known = (stamp, email), ((session, token), email)
     return email
 
 
@@ -115,18 +141,24 @@ def _read(path: Path) -> dict:
         return {}
 
 
+#: `waiting`: nobody was signed in when the computer got this version, so the next person who signs in had the list.
+ANYBODY = "anybody"
+
+
 def label(base: "str | os.PathLike") -> dict:
-    """{'person': hash, 'checked': [hashes]}; empty while nobody has been signed in on this computer."""
+    """{'person': hash, 'checked': [hashes], 'waiting': hash | ANYBODY | ''}; empty while nobody has been signed in on
+    this computer. `waiting` - who worked with the list before this version and has not had the one-time change yet."""
     data = _read(Path(base) / LABEL_FILE)
     checked = data.get("checked")
-    return {"person": str(data["person"]), "checked": [str(x) for x in checked] if isinstance(checked, list) else []} \
-        if data.get("person") else {}
+    return {"person": str(data["person"]), "checked": [str(x) for x in checked] if isinstance(checked, list) else [],
+            "waiting": str(data.get("waiting") or "")} if data.get("person") else {}
 
 
-def write_label(base: "str | os.PathLike", person: str, checked: "list[str]") -> None:
+def write_label(base: "str | os.PathLike", person: str, checked: "list[str]", waiting: str = "") -> None:
     from config.paths import _atomic_write
 
-    _atomic_write(Path(base) / LABEL_FILE, json.dumps({"person": person, "checked": sorted(set(checked))}).encode("utf-8"))
+    _atomic_write(Path(base) / LABEL_FILE, json.dumps(
+        {"person": person, "checked": sorted(set(checked)), **({"waiting": waiting} if waiting else {})}).encode("utf-8"))
 
 
 def _older_cache_of(base: Path) -> "str | None":
@@ -143,9 +175,29 @@ def _older_cache_of(base: Path) -> "str | None":
 
 
 def settle(base: "str | os.PathLike", email: str) -> None:
-    """Label the settings folder once: the person whose list it holds, else the first person who signs in."""
-    if email and not label(base):
-        write_label(base, _older_cache_of(Path(base)) or person_id(email), [])
+    """Label the settings folder once: the person whose list it holds, else the first person who signs in.
+
+    This is also the only moment that still shows who worked here before this version: the session record of the
+    older one. A sign-out or a new sign-in replaces the record, so the label keeps the answer until it is used."""
+    base = Path(base)
+    if not email or label(base):
+        return
+    owner, me = _older_cache_of(base), person_id(email)
+    before = _session_before(base)
+    waiting = person_id(before) if before else ANYBODY if owner else ""
+    write_label(base, owner or me, [], waiting if waiting != (owner or me) else "")
+
+
+def _session_before(base: Path) -> str:
+    """Email of the key in the session record, whether or not it still matches the Google grant."""
+    from config import token_vault
+
+    if not (base / KEY_FILE).is_file():
+        return ""
+    try:
+        return email_of(json.loads(token_vault.read_secret_text(base / KEY_FILE)).get("key"))
+    except (ValueError, AttributeError):
+        return ""
 
 
 def folder(base: "str | os.PathLike") -> Path:

@@ -135,17 +135,7 @@ def _save_key(key: str, *, binding: str = "") -> None:
     email = _email_of(key)
     if not _web_child():
         signed_in.settle(paths.get_local_config_dir(), email)
-    record = {"key": key, "google_binding": binding or _google_binding(), "email": email}
-    if _worked_before_update(_read_key_record(), email):
-        record["before_update"] = True
-    _write_key_record(record)
-
-
-def _worked_before_update(record: dict, email: str) -> bool:
-    """This person was signed in when the computer got ACL-3603; dropped once their accounts are checked."""
-    if "email" in record:
-        return bool(record.get("before_update")) and record["email"] == email
-    return bool(email) and _email_of(str(record.get("key") or "")) == email
+    _write_key_record({"key": key, "google_binding": binding or _google_binding(), "email": email})
 
 
 def save_key_for(config_dir: "str | os.PathLike", key: str) -> Path:
@@ -182,8 +172,7 @@ def _forget_key(*, blocked: bool = False) -> None:
     if blocked or not email:
         _write_key_record({"blocked": blocked})
         return
-    _write_key_record({"email": email, "google_binding": record.get("google_binding") or "",
-                       **({"before_update": True} if _worked_before_update(record, email) else {})})
+    _write_key_record({"email": email, "google_binding": record.get("google_binding") or ""})
 
 
 def load_state() -> dict:
@@ -914,11 +903,11 @@ def add_notes(email: str, notes: list[dict]) -> None:
         _settle(email, [], notes)
 
 
-def finish_update(email: str) -> None:
-    """The one-time change is done for this person: the mark of the update leaves the session record."""
-    record = _read_key_record()
-    if _worked_before_update(record, email):
-        _write_key_record({**{k: v for k, v in record.items() if k in ("key", "google_binding")}, "email": email})
+def waiting_for_others(email: str) -> set[str]:
+    """Name keys of the accounts other people of this computer added and the Hub does not have yet."""
+    everything = _rows_by_owner(_read_pending_file(), "by_email")
+    return {_name_key(r["account_name"]) for owner, rows in everything.items()
+            if owner not in (UNSIGNED, (email or "").lower()) for r in rows if not r.get(EDIT)}
 
 
 def is_on_hub(name: str) -> bool:

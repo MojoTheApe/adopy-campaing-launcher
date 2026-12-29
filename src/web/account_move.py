@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 
 LEFT_FILE = "accounts_not_moved.json"
 CHUNK = 500
+#: Shown instead of a holder's name: another person of this computer added the account, the Hub does not have it yet.
+WAITING = "another person who uses this computer"
 
 
 def _base() -> Path:
@@ -50,8 +52,7 @@ def run(http: ua.Http, key: str) -> bool:
     signed_in.settle(base, email)
     me, label = signed_in.person_id(email), signed_in.label(base)
     own_folder = label["person"] == me
-    if me in label["checked"] or not (own_folder or ua._read_key_record().get("before_update")
-                                      or "email" not in ua._read_key_record()):
+    if me in label["checked"] or not (own_folder or label["waiting"] in (me, signed_in.ANYBODY)):
         return False
     with signed_in.settings_folder():
         path, columns, rows = _read_map()
@@ -68,10 +69,15 @@ def run(http: ua.Http, key: str) -> bool:
         gone = [str(a["account_name"]) for a in listed if a.get("removed_at")]
         offer = [r for r in rows if hidden_accounts._key(r["account_name"]) not in hidden
                  and not ua.hub_name(active, r["account_name"]) and not ua.hub_name(gone, r["account_name"])]
-        added, later, taken, refused = _offer(http, list({ua._name_key(r["account_name"]): r
-                                                          for r in reversed(offer)}.values())[::-1])
+        # An account another person of this computer added and the Hub does not have yet is theirs.
+        theirs = ua.waiting_for_others(email)
+        kept = [(r, WAITING) for r in offer if ua._name_key(r["account_name"]) in theirs]
+        added, later, taken, refused = _offer(http, list({
+            ua._name_key(r["account_name"]): r for r in reversed(offer)
+            if ua._name_key(r["account_name"]) not in theirs}.values())[::-1])
         if added is None:
             return False
+        taken += kept
         if own_folder:
             _leave_out(me, path, columns, taken)
         else:
@@ -79,15 +85,17 @@ def run(http: ua.Http, key: str) -> bool:
                 r for r, _why in refused]
             _copy_here(path.parent, columns, mine)
         ua.queue_pending(email, later)
-        ua.add_notes(email, [{"account_name": r["account_name"], "by_name": who, "reason": "not_moved"}
+        ua.add_notes(email, [{"account_name": r["account_name"], "reason": "claimed"} for r in added]
+                     + [{"account_name": r["account_name"], "by_name": who, "reason": "not_moved"}
                              for r, who in taken]
                      + [{"account_name": r["account_name"], "reason": "refused", "error": why} for r, why in refused])
         if taken:
             log.warning("One-time account change: %s account(s) belong to somebody else in the Hub and were not moved; "
                         "see %s.", len(taken), LEFT_FILE if own_folder else "the notes in Add accounts")
         done = True
-    signed_in.write_label(base, label["person"], [*label["checked"], me])
-    ua.finish_update(email)
+    waiting = label["waiting"]
+    signed_in.write_label(base, label["person"], [*label["checked"], me],
+                          "" if waiting in (me, signed_in.ANYBODY) else waiting)
     return done
 
 
@@ -152,7 +160,7 @@ def _leave_out(me: str, path: Path, columns: list[str], taken: list[tuple]) -> N
 
 
 def _copy_here(old_map_dir: Path, columns: list[str], rows: list[dict]) -> None:
-    """The person's accounts out of somebody else's folder: full rows, countries, drafts and settings of these accounts."""
+    """The person's accounts out of somebody else's folder: full rows, countries, and everything saved about these accounts."""
     from config.paths import _atomic_write, person_dir, write_csv_atomic
     from src.web import account_links
 
@@ -192,3 +200,53 @@ def _copy_here(old_map_dir: Path, columns: list[str], rows: list[dict]) -> None:
     chosen = base / "selected_cm.txt"
     if chosen.is_file() and not (here / chosen.name).exists():
         _atomic_write(here / chosen.name, chosen.read_bytes())
+    _copy_work(base, here, names, put)
+
+
+def _copy_work(base: Path, here: Path, names: set, put) -> None:
+    """Results and settings of the person's work: by account, and goals and rules by the "Logged as" name they used."""
+    from config import paths
+    from config.paths import _atomic_write
+    from src.analysis_agent.rules import store as rules
+    from src.web import builder_hidden, goals, limited_qa
+    from src.web.buyer import get_selected_cm
+
+    def lines(path: Path) -> list[str]:
+        try:
+            return path.read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError):
+            return []
+
+    def label(line: str) -> str:
+        try:
+            return ua._name_key(json.loads(line).get("account_label"))
+        except (ValueError, AttributeError):
+            return ""
+
+    statuses = Path(paths.get_draft_status_path()).name
+    put(statuses, {k: v for k, v in ua._load_json(base / statuses).items() if ua._name_key(k) in names})
+    history = Path(paths.get_publish_history_path()).name
+    mine = [x for x in lines(base / history) if label(x) in names]
+    if mine and not (here / history).exists():
+        _atomic_write(here / history, ("\n".join(mine) + "\n").encode("utf-8"))
+    keys = {limited_qa.history_account_key(n) for n in names} - {""}
+    old = ua._load_json(base / limited_qa._HISTORY_NAME)
+    asked = [r for r in old.get("requests") or [] if isinstance(r, dict)
+             and limited_qa.history_account_key(r.get("facebook_account")) in keys]
+    put(limited_qa._HISTORY_NAME, {**old, "requests": asked} if asked else {})
+    hidden = Path(paths.get_builder_hidden_path()).name
+    old = ua._load_json(base / hidden)
+    buyers = old.get("buyers") if isinstance(old.get("buyers"), dict) else {}
+    accounts = {builder_hidden._account_key(n) for n in names}
+    buyers = {b: kept for b, items in buyers.items() if isinstance(items, dict)
+              and (kept := {k: v for k, v in items.items() if k.rpartition("|")[2] in accounts})}
+    put(hidden, {**old, "buyers": buyers} if buyers else {})
+    who = get_selected_cm().strip()
+    own = ua._load_json(base / "goals.json").get(who) if who else None
+    put(goals.goals_path().name, {who: own} if own is not None else {})
+    old = ua._load_json(base / rules.RULES_FILE)
+    kept = old.get("rules") if isinstance(old.get("rules"), dict) else {}
+    # A permission to act without asking is never copied: the other person's rule may still have it.
+    kept = {k: {**r, "grant": None, "mode": "suggest" if r.get("mode") == "automatic" else r.get("mode")}
+            for k, r in kept.items() if isinstance(r, dict) and who and r.get("owner_cm") == who}
+    put(rules.RULES_FILE, {**old, "rules": kept} if kept else {})

@@ -276,7 +276,7 @@ def create_job(
                 raise DuplicateJobError(account_label, str(other.get("job_id") or ""))
         if operational_grant is not None:
             _job_grants[job_id] = operational_grant
-        if person := signed_in.current():
+        if (person := signed_in.current()) or signed_in.tag():       # signed out is somebody too: not the next person
             _job_people[job_id] = person
         _jobs[job_id] = {
             "job_id": job_id,
