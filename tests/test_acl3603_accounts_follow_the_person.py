@@ -1485,6 +1485,61 @@ def test_the_change_waits_until_the_hub_says_which_countries_were_removed(hub, c
     assert ("Mine 3", "Chile") not in countries() and ("Free 1", "Peru") in countries()
 
 
+WAITS = ("Some accounts of this computer are still waiting: the ACL Hub did not answer. "
+         "ACL tries again when you come back to this page.")
+
+
+def settings_lost(monkeypatch, hub, error, questions=99):
+    """The first `questions` readings of the settings do not reach the Hub; everything else does."""
+    left = [questions]
+
+    def http(method, url, headers, raw):
+        if url.endswith("/v1/my-settings") and method == "GET" and left[0] > 0:
+            left[0] -= 1
+            raise error
+        return hub(method, url, headers, raw)
+
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+
+@pytest.mark.parametrize("questions", [99, 1])                # 1: the same sync reaches the Hub a moment later
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("error", [TimeoutError("timed out"), ConnectionResetError("connection lost")])
+def test_a_lost_answer_about_removed_countries_leaves_the_list_and_says_so(hub, computer, monkeypatch, error, own, questions):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    if own:
+        (folder / "settings_sync.json").unlink()
+        (folder / "server_accounts.json").write_text(json.dumps({"names": ["Mine 3"], "seeded_for": [B]}), "utf-8")
+    moved_to_peru(hub, B)
+    hub.rows[B]["Mine 3"]["country"] = "Chile"                # the assignment still has the old country
+    settings_lost(monkeypatch, hub, error, questions)
+    for status in ("updated", "not_modified") if questions == 99 else ("updated",):
+        got = app_post("/api/user-accounts/sync").json()
+        assert got["status"] == status and got["message"] == WAITS
+        assert "Mine 3" in shown() and hub.names(B) == ["Mine 3"]
+    monkeypatch.setattr(ua, "_urllib_http", hub)
+    for _ in range(2):
+        assert "message" not in app_post("/api/user-accounts/sync").json()
+    assert set(shown()) == set(hub.names(B)) == {"Free 1", "Mine 3", "Taken 2"}
+    assert [c for c in countries() if c[0] == "Mine 3"] == [("Mine 3", "Peru")]
+    assert hub.links[B][("Mine 3", "country", "Chile")] == "2026-05-05"
+
+
+def test_a_given_account_waits_for_the_lost_answer_too(hub, computer, monkeypatch):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    signed_out_before_the_update(folder)
+    sign_in(B)
+    moved_to_peru(hub, B)
+    settings_lost(monkeypatch, hub, TimeoutError("timed out"))
+    for _ in range(2):
+        assert ua.sync()["message"] == WAITS and "Mine 3" in shown()
+    monkeypatch.setattr(ua, "_urllib_http", hub)
+    assert "message" not in ua.sync()
+    assert shown()["Mine 3"]["tracking_link"] and ("Mine 3", "Chile") not in countries()
+
+
 @pytest.mark.parametrize("before", ["signed_in", "signed_out"])
 def test_dismiss_holds_for_the_person_who_dismissed(hub, computer, before):
     folder = computer()
@@ -1570,6 +1625,15 @@ const pause = () => new Promise((r) => setTimeout(r, 20));
   vm.createContext(w); vm.runInContext(CODE, w); vm.runInContext(SYNC, w);
   await pause();
   assert.deepStrictEqual(shown.map((x) => x.textContent), ['Why <b>.']);
+  on.visibilitychange(); await pause();
+  assert.strictEqual(shown.length, 1);
+  answer = { status: 'not_modified', message: 'Still waiting.' };
+  on.visibilitychange(); await pause();
+  assert.deepStrictEqual(shown.map((x) => x.textContent), ['Still waiting.']);
+  answer = { status: 'signin_required', message: 'Sign in again.' };
+  on.visibilitychange(); await pause();
+  assert.strictEqual(shown.length, 0);
+  answer = { status: 'not_kept', message: 'Why.' };
   on.visibilitychange(); await pause();
   assert.strictEqual(shown.length, 1);
   answer = { status: 'updated' };

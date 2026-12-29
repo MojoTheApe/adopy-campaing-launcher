@@ -41,8 +41,8 @@
       .then(function () { drawing = false; });
   }
 
-  // ACL-3603: the older version's files cannot be copied, so nothing was updated. One line with the reason; the next
-  // answer without it takes the line away.
+  // ACL-3603: the older version's files cannot be copied, or some accounts still wait for the Hub. One line says so;
+  // the next answer without it takes the line away.
   function notKept(text) {
     var line = document.getElementById('acl-not-kept');
     if (!text) { if (line) line.remove(); return; }
@@ -66,7 +66,7 @@
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (!j) return;
-        if (j.status !== 'busy') notKept(j.status === 'not_kept' ? j.message : '');
+        if (j.status !== 'busy') notKept(j.status === 'signin_required' ? '' : j.message);
         if (j.status === 'signin_required' && j.prompt && window.aclConnections) window.aclConnections.open();
         // ACL-3603: в другой вкладке вошёл другой человек (или вышли): эта страница показывает не его аккаунты.
         if (typeof j.person === 'string' && window.ACL_BUILDER_BUYER

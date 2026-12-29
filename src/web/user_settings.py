@@ -243,7 +243,10 @@ def _get(http: Http, key: str, etag: str) -> tuple:
 
 def removed_links(http: Http, key: str) -> "list[tuple[str, str, str]] | None":
     """ACL-3603: (account, kind, value) the person removed on any computer. None: the Hub did not answer."""
-    status, _hdrs, data = _get(http, key, "")
+    try:
+        status, _hdrs, data = _get(http, key, "")
+    except Exception:  # noqa: BLE001 - a timeout or a lost connection is no answer
+        return None
     if status == 404:                            # a Hub without this list keeps no removals
         return []
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("links"), list):

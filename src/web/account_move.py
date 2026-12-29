@@ -109,6 +109,16 @@ def _listed_here() -> set[str]:
             for n in ua._load_json(path).get("names") or [] if isinstance(n, str)}
 
 
+def _has_change(label: dict, me: str) -> bool:
+    """The one-time change of this person is still to be made."""
+    return me not in label["checked"] and (label["person"] == me or label["worker"] in (me, signed_in.ANYBODY))
+
+
+def waits(email: str) -> bool:
+    """The one-time change of this person was not finished: the Hub did not answer for all of it."""
+    return bool(email) and _has_change(signed_in.label(_base()), signed_in.person_id(email))
+
+
 def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> bool:
     """True when something changed here or in the Hub: the caller reads the list again. `told` - names the person was
     already told about in this sync."""
@@ -118,7 +128,7 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
     signed_in.settle(base, email)
     me, label = signed_in.person_id(email), signed_in.label(base)
     own_folder, claims = label["person"] == me, label["worker"] == me
-    if me in label["checked"] or not (own_folder or claims or label["worker"] == signed_in.ANYBODY):
+    if not _has_change(label, me):
         return False
     with signed_in.settings_folder() if own_folder else signed_in.before_update():
         _path, columns, rows = _read_map()
@@ -160,18 +170,18 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
             taken += kept
         if own_folder:
             _leave_out(me, taken + [(r, "") for r in free])
-            if not user_settings.has_snapshot(email):        # otherwise the settings sync knows what is newer
-                links = account_links.load()
-                still = _still(links, removed)
-                for x in links:
-                    if x not in still:
-                        account_links.unlink(x["account_name"], x["kind"], x["value"])
         else:
             others = _listed_here()              # known to be somebody's: nothing to choose
             free = [r for r in free if ua._name_key(r["account_name"]) not in others]
             mine = [r for r in rows if ua.hub_name(active, r["account_name"])] + added + later + [
                 r for r, _why in refused]
             _copy_here(columns, mine, removed)
+        if not user_settings.has_snapshot(email):            # otherwise the settings sync knows what is newer
+            links = account_links.load()
+            still = _still(links, removed)
+            for x in links:
+                if x not in still:
+                    account_links.unlink(x["account_name"], x["kind"], x["value"])
         ua.queue_pending(email, later)
         ua.add_notes(email, [{"account_name": r["account_name"], "reason": "claimed"} for r in added]
                      + [{"account_name": r["account_name"], "by_name": who, "reason": "not_moved"}

@@ -561,11 +561,21 @@ def place_countries(names: list[str], sync_hidden: list[str] | None = None, done
     return out
 
 
-def _settings_step(http: Http, key: str, sync_hidden: list[str]) -> dict:
-    """ACL-3040: сверка скрытий и привязок юзера с хабом. Не бросает; нет ответа — ничего не меняется."""
+#: The one-time change of ACL-3603 is not finished.
+STILL_WAITING = ("Some accounts of this computer are still waiting: the ACL Hub did not answer. "
+                 "ACL tries again when you come back to this page.")
+
+
+def _settings_step(http: Http, key: str, sync_hidden: list[str], waits: bool = False) -> dict:
+    """ACL-3040: сверка скрытий и привязок юзера с хабом. Не бросает; нет ответа — ничего не меняется.
+
+    `waits` - the one-time change is not finished. A first comparison now would send the countries of the older
+    version as new ones, also those the person removed on another computer."""
     try:
         from src.web import user_settings
 
+        if waits and not user_settings.has_snapshot(_email_of(key)):
+            return {"changed": False, "touched": [], "status": "skipped"}
         return user_settings.sync(http, key, _email_of(key), sync_hidden)
     except Exception:  # noqa: BLE001
         log.info("User settings step failed.")
@@ -695,6 +705,7 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         if moved:
             state = load_state()
             status, hdrs, data = _get_my_accounts(http, key, "")
+    waits = not web and account_move.waits(_email_of(key))
     if status in (200, 304):
         _ensure_library(http, key)  # ACL-2915: вход в Google подключает и общую библиотеку
         # A Web workspace may have retained Desktop self-add proposals. Keep them
@@ -711,7 +722,9 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     if status == 304:
         # ACL-2950: страны ставим и когда список не менялся: так подтягиваются аккаунты, синхронизированные раньше
         out = {"ok": True, "status": "not_modified", "changed": False, **_flush_out(flushed)}
-        settings = _settings_step(http, key, state["sync_hidden"])
+        if waits:
+            out["message"] = STILL_WAITING
+        settings = _settings_step(http, key, state["sync_hidden"], waits)
         _place_and_remember(out, state["names"], state["sync_hidden"], state, state["etag"], settings)
         return out
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
@@ -729,7 +742,9 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     _save_state(result["names"], str(hdrs.get("etag") or ""), sync_hidden=result["sync_hidden"])
     out = {"ok": True, "status": "updated", "changed": result["changed"],
            "hidden": len(result["hidden"]), "shown": len(result["shown"]), **_flush_out(flushed)}
-    settings = _settings_step(http, key, result["sync_hidden"])
+    if waits or not completed:
+        out["message"] = STILL_WAITING
+    settings = _settings_step(http, key, result["sync_hidden"], waits)
     _place_and_remember(out, result["names"], result["sync_hidden"], state, str(hdrs.get("etag") or ""), settings)
     return out
 
