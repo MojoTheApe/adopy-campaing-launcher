@@ -1,5 +1,48 @@
 # System history
 
+## ACL-3559 — Composition of campaigns that were not published from ACM — 2026-12-28
+
+After a refresh that a person started, ACM also reads what the account's campaigns without a saved ACM composition
+consist of and saves it on the Hub as a build record marked as collected from Meta, so it can be duplicated without
+that account. The read is read-only, uses the profile and the tab the refresh left open (none is started), never
+touches a held or paused profile, and takes at most 25 requests and about a minute per refresh, active and newest
+campaigns first; the profile is free between batches, so a command goes first. Unchanged campaigns are skipped, a
+Meta limit stops it at once, a refused request is not repeated before an ACM update, and the refresh result does not
+wait for it. The record belongs to the buyer of the account and is taken only for that account's ad account.
+Audiences, Lead forms, Page, pixel, Instagram, attribution and targeting the Builder cannot express are named as
+missing; a creative file is used only when its content proves it; the landing link is not copied. An ACM record
+always wins, and Best builds counts the campaign once. New Hub route `GET /v1/builds/saved`, `campaign_id` filter on
+`GET /v1/builds`; no migration. Three "reduce the data" errors in a row pause the account for an hour or longer.
+When two ad accounts claim one campaign, only the record whose account has its statistics is used; if unclear, none.
+With an older Hub the records wait in the outbox. Needs the Hub deployment.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2559).
+
+## ACL-3517 — Creatives from several folders — 2026-12-24
+
+`FB_CREATIVES_EXTRA` adds creative folders to the main one, including Google Drive folders from "Shared with me"
+that have a shortcut in one of them. Their files appear in the picker under the folder name. Without the setting
+nothing changes.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2517).
+
+## ACL-3512 — Home Total counts FTDs of a country without spend — 2026-12-24
+
+A country with leads or FTDs but no spend and no placed accounts is now shown on Home and counted in the Total, so the
+Total and "You vs Others" agree.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2512).
+
+## ACL-3508 — Target library loads from any click on its name — 2026-12-23
+
+A click on the text or the icon of Target library loads the list instead of leaving "Loading…".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2508).
+
+## ACL-3503 — Web uses the same shared library as the app — 2026-12-23
+
+Targets, ad titles, text sets and form templates in Web can now come from the library the Desktop app uses. Adding and
+editing work right away and are seen by everyone. The server operator turns it on with `github-v1`; the key
+comes from ACL Hub, as in the app. Without a usable key the library reports an error and saves nothing. Edits made in
+Web are signed with the name part of the login. Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2503).
+
 ## ACL-3537 — Landing search shows the catalog wait in the Search button — 2026-12-25
 
 While JCloudFront prepares its catalog, the line under the landing search fields
