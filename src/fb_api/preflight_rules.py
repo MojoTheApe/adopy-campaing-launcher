@@ -369,6 +369,8 @@ def load_json() -> dict[str, Any]:
 #    "budget": number|None, "age_min": int, "age_max": int,
 #    "ads": [{"name": str, "file": str, "form_id": str, "template": {"privacy_url": str, "contact_fields": [str]}|None, "body": str, "headline": str, "cta": str,
 #             ACL-1774 (необязательные): "bodies": [str], "headlines": [str], "descriptions": [str],
+#             ACL-3279 (необязательные): "body_fields": [str], "headline_fields": [str] - по полям 1-5 с пустыми,
+#             только для номера строки в заметках о длине,
 #             "vertical_file": str, ACL-3080: "typed": bool (тексты набраны в карточке, режим Type)}],
 #    ACL-3080 (необязательный, набор): "placement_one_group": bool - ручные площадки только Feed или только
 #    Stories / Reels (у ленты не будет второго правила).
@@ -527,8 +529,10 @@ def _per_ad(rule: str, inp: dict, bad, status: str = ERROR, only_dest: str = "")
 
 
 def _lines(a: dict[str, Any], many: str, one: str) -> list[str]:
-    """ACL-3123: the text lines that go to Meta (`bodies`/`headlines`); an input without a list uses `body`/`headline`."""
-    vals = a.get(many)
+    """ACL-3123: the text lines that go to Meta (`bodies`/`headlines`); an input without a list uses `body`/`headline`.
+
+    ACL-3279: `body_fields`/`headline_fields` keep blank fields in place, so a line number is the field number."""
+    vals = a.get(one + "_fields") or a.get(many)
     return [_s(x) for x in vals] if isinstance(vals, list) and vals else [_s(a.get(one))]
 
 

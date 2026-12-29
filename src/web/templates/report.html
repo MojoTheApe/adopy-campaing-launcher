@@ -8839,9 +8839,10 @@ window.cbPreflight = (function () {
     return v(rule, ads.length ? (status || 'error') : 'ok', ads.length ? 'Ad ' + ads.join(', ') : '', ads);
   }
 
-  /* ACL-3123: строки текста, которые уходят в Meta; вход без списка - body/headline. Зеркало `_lines`. */
+  /* ACL-3123: строки текста, которые уходят в Meta; вход без списка - body/headline. Зеркало `_lines`.
+     ACL-3279: список по полям (`body_fields`/`headline_fields`, пустые на месте) даёт номер поля. */
   function textLines(a, many, one) {
-    var vals = a[many];
+    var vals = Array.isArray(a[one + '_fields']) && a[one + '_fields'].length ? a[one + '_fields'] : a[many];
     return Array.isArray(vals) && vals.length ? vals.map(s) : [s(a[one])];
   }
 
@@ -11898,6 +11899,8 @@ window.cbTree = (function () {
           var tnameEl = row.querySelector('.cb-typed-name');
           ads.push({
             typed: true, bodies: tb, headlines: th, descriptions: window.cbTypedValues(row, 'desc'),
+            /* ACL-3279: по полям, с пустыми - номер строки в заметке о длине. */
+            body_fields: window.cbTypedValues(row, 'body', true), headline_fields: window.cbTypedValues(row, 'head', true),
             vertical_file: vertical,
             name: window.cbPreflight.adName(file, window.cbPreflight.typedName(tnameEl ? tnameEl.value : '', tb, th)),
             file: file, body: tb.length ? tb[0] : '', headline: th.length ? th[0] : '',
@@ -11909,16 +11912,19 @@ window.cbTree = (function () {
         var copy = val(row, 'input[type="hidden"][name$="_copy"]').trim();
         var entry = copy && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(copy) : null;
         /* ACL-1774: все тексты объявления - записи библиотеки 1-5 по порядку. */
-        var entries = [];
+        var entries = [], fields = []; /* ACL-3279: fields - по полям 1-5, пустое поле = null */
         ['_copy', '_copy2', '_copy3', '_copy4', '_copy5'].forEach(function (suf) {
           var nm = val(row, 'input[type="hidden"][name$="' + suf + '"]').trim();
           var en = nm && window.cbAdLibraryEntry ? window.cbAdLibraryEntry(nm) : null;
           if (en) entries.push(en);
+          fields.push(en);
         });
         ads.push({
           bodies: entries.map(function (e) { return String(e.body || ''); }),
           headlines: entries.map(function (e) { return String(e.headline || e.ad_title || ''); }),
           descriptions: entries.map(function (e) { return String(e.description || ''); }),
+          body_fields: fields.map(function (e) { return String((e && e.body) || ''); }),
+          headline_fields: fields.map(function (e) { return String((e && (e.headline || e.ad_title)) || ''); }),
           vertical_file: vertical,
           /* Имя — как у сервера (AdDraft.ad_name): номер креатива из файла и текст. */
           name: window.cbPreflight.adName(file, copy),
@@ -23147,7 +23153,7 @@ function driveCatalog(data, tag) {
     return hid && hid.value === 'typed' ? 'typed' : 'library';
   };
 
-  function typedValues(row, kind) {
+  function typedValues(row, kind, keepBlank) {
     var k = TYPED_KINDS.filter(function (x) { return x.kind === kind; })[0];
     var out = [];
     /* ACL-2406: у объявления 2+ свои заголовки и описания спрятаны и не уходят - их нет и в имени. */
@@ -23155,7 +23161,7 @@ function driveCatalog(data, tag) {
     for (var n = 1; n <= TYPED_MAX; n += 1) {
       var el = row.querySelector('[name$="_' + k.field + n + '"]');
       var v = el ? String(el.value || '').trim() : '';
-      if (v) out.push(v);
+      if (v || keepBlank) out.push(v);
     }
     return out;
   }
