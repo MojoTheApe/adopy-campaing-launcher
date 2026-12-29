@@ -3,7 +3,7 @@
 import { broadcast, botReady, cut, escapeHtml as h, hubUrl, runLink, syncCommands } from "./telegram.js";
 import { buyersBetween, summary } from "./report.js";
 import { DASH, preTable, shortNames } from "./table.js";
-import { biAlias, biLoaded, firstLoadedDay, ftdBetween, lastLoadedDay, loadAttribution, loadBuyers } from "./bi.js";
+import { biAlias, biLoaded, firstLoadedDay, ftdBetween, ftdBuyer, lastLoadedDay, loadAttribution, loadBuyers } from "./bi.js";
 
 const HOLD_MS = 30 * 60 * 1000;          // один и тот же сбой — не чаще раза в 30 мин
 const FRESH_MS = 2 * 3600 * 1000;         // сбой старше 2 ч (машина была без сети) — без алерта, он будет в дайджесте
@@ -203,7 +203,7 @@ async function loadSplit(env, from, to) {
     c.ok += Number(r.ok) || 0;
     c.failed += Number(r.failed) || 0;
   }
-  return { runs, names };
+  return { runs, names, accountCm };
 }
 
 // Байеры одного оператора: запуски и FTD по имени байера; неизвестный CM_ID или аккаунт вне BI — «?».
@@ -223,8 +223,8 @@ function buyersOf(m, split, res) {
   }
   const fm = res && res.byManager.get(m);
   if (fm) {
-    for (const [cm, v] of fm.buyers) {
-      const b = get(label(cm));
+    for (const [key, v] of fm.buyers) {
+      const b = get(label(ftdBuyer(split.accountCm, key)));
       b.ftd.campaign += v.campaign;
       b.ftd.account += v.account;
     }
@@ -305,7 +305,7 @@ export async function dayTable(env, day, title, { ftd = false } = {}) {
 
 // Разовое «💰 FTD · <день>», когда BI догрузил день уже после дайджеста. null — этого самого дня в BI ещё нет
 // (данные более раннего дня под заголовком этого дня не показываем).
-async function ftdFollowUpText(env, day) {
+export async function ftdFollowUpText(env, day) {
   const { loaded, ftdDay, res } = await dayFtd(env, day);
   if (!loaded || ftdDay !== day || !res) return null;
   const of = (m) => res.byManager.get(m) || ZERO;
@@ -314,7 +314,7 @@ async function ftdFollowUpText(env, day) {
   // Байеры — те же, что в дайджесте: только по FTD этого дня (запуски здесь не нужны).
   // Таблицы байеров не читаются — сообщение всё равно уходит, по строке на оператора.
   const cms = await bi(env, () => loadBuyers(env), "BI buyers");
-  const split = cms.error ? null : { runs: new Map(), names: cms.value.names };
+  const split = cms.error ? null : { runs: new Map(), names: cms.value.names, accountCm: cms.value.accountCm };
   const nested = new Map(list.map((m) => [m, buyersOf(m, split, res)]));
   const names = shortNames([...new Set([...list, ...[...nested.values()].flat().map((b) => b.label).filter((l) => l !== UNKNOWN_BUYER)])]);
   const star = list.some((m) => of(m).account);
@@ -446,4 +446,77 @@ export async function unfinishedRuns(env, now = Date.now()) {
     + "GROUP BY r.account, r.campaign ORDER BY r.finished_at DESC LIMIT 50",
   ).bind(iso(now - 14 * 86400000)).all();
   return results;
+}
+
+// ── /operator: один оператор, его байеры за период (Байер · Камп · Акк · FTD) ──
+// Камп — кампании, созданные в Meta (есть id, не dry run); Акк — разные аккаунты; FTD — по дню депозита
+// с любой кампании оператора, когда бы её ни запустили (та же привязка, что в /mtd). period: mtd | today | yesterday | all | YYYY-MM-DD.
+const PERIOD_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+export function operatorPeriod(now, period) {
+  const p = String(period || "mtd").trim().toLowerCase();
+  const today = ownerDay(now);
+  if (p === "mtd" || p === "month") return { fromDay: today.slice(0, 7) + "-01", toDay: today };
+  if (p === "today") return { fromDay: today, toDay: today };
+  if (p === "yesterday") { const y = ownerDay(now, -1); return { fromDay: y, toDay: y }; }
+  if (p === "all" || p === "alltime") return { fromDay: null, toDay: today };
+  const at = PERIOD_DAY_RE.test(p) ? Date.parse(p + "T12:00:00Z") : NaN;   // 2026-02-30 Date.parse переносит на март
+  if (!Number.isNaN(at) && iso(at).slice(0, 10) === p && p <= today) return { fromDay: p, toDay: p };
+  return null;
+}
+
+export async function operatorText(env, now, manager, { fromDay, toDay }) {
+  const from = fromDay ? iso(dayStartMs(fromDay)) : "";
+  const to = iso(dayStartMs(new Date(Date.parse(toDay + "T12:00:00Z") + 86400000).toISOString().slice(0, 10)));
+  const head = !fromDay ? `до ${dayLabel(toDay)}` : fromDay === toDay ? dayLabel(toDay) : `${dayLabel(fromDay)} – ${dayLabel(toDay)}`;
+  const b = await bi(env, () => loadBuyers(env), "BI buyers");
+  const accountCm = b.error ? new Map() : b.value.accountCm;
+  const names = b.error ? new Map() : b.value.names;
+  const label = (cm) => (cm && names.get(cm)) || UNKNOWN_BUYER;
+  const { results } = await env.DB.prepare(
+    "SELECT r.account AS account, count(*) AS campaigns FROM runs r LEFT JOIN jobs j ON j.job_id = r.job_id "
+    + "WHERE r.manager = ? AND r.campaign_id IS NOT NULL AND coalesce(j.dry_run, 0) = 0 AND r.finished_at >= ? AND r.finished_at < ? "
+    + "GROUP BY r.account",
+  ).bind(manager, from, to).all();
+  const rows = new Map();
+  const get = (l) => rows.get(l) || rows.set(l, { label: l, campaigns: 0, accounts: new Set(), ftd: { campaign: 0, account: 0 } }).get(l);
+  const allAccounts = new Set();
+  for (const r of results) {
+    const alias = biAlias(r.account).toLowerCase();
+    const x = get(label(accountCm.get(alias) || ""));
+    x.campaigns += Number(r.campaigns) || 0;
+    x.accounts.add(alias);
+    allAccounts.add(alias);
+  }
+  const f = await bi(env, async () => {
+    const through = await lastLoadedDay(env, fromDay || "0000-00-00", toDay);
+    if (!through) return { through: null };
+    const first = fromDay || (await firstLoadedDay(env));
+    return { first, through, res: await ftdBetween(env, await loadAttribution(env), first, through) };
+  });
+  const mine = !f.error && f.value.res ? f.value.res.byManager.get(manager) : null;
+  if (mine) for (const [key, v] of mine.buyers) { const x = get(label(ftdBuyer(accountCm, key))); x.ftd.campaign += v.campaign; x.ftd.account += v.account; }
+  const withFtd = !f.error && Boolean(f.value.through);
+  const list = [...rows.values()].sort((a, c) => (a.label === UNKNOWN_BUYER) - (c.label === UNKNOWN_BUYER)
+    || c.campaigns - a.campaigns || total(c.ftd) - total(a.ftd) || a.label.localeCompare(c.label));
+  const short = shortNames(list.map((x) => x.label).filter((l) => l !== UNKNOWN_BUYER));
+  const lines = [`<b>👤 ${h(manager)} · ${h(head)}</b>`];
+  if (!list.length) lines.push("No campaigns and no FTD in this period.");
+  else {
+    const star = list.some((x) => x.ftd.account);
+    const sumFtd = list.reduce((s, x) => s + total(x.ftd), 0);
+    const body = list.map((x) => [x.label === UNKNOWN_BUYER ? x.label : short.get(x.label), x.campaigns, x.accounts.size,
+      ...(withFtd ? [ftdCell(x.ftd)] : [])].map(String));
+    const totalRow = ["Итого", list.reduce((s, x) => s + x.campaigns, 0), allAccounts.size,
+      ...(withFtd ? [`${sumFtd}${star ? "*" : ""}`] : [])].map(String);
+    lines.push(preTable(["Байер", "Камп", "Акк", ...(withFtd ? ["FTD"] : [])], body, totalRow));
+    if (star) lines.push(STAR_NOTE);
+    if (b.error) lines.push("Buyers: unavailable");
+    else if (list.some((x) => x.label === UNKNOWN_BUYER)) lines.push("? — аккаунта нет ни в BI, ни в назначениях ACM");
+  }
+  if (f.error) lines.push("FTD: unavailable");
+  else if (!f.value.through) lines.push("FTD: в BI ещё нет данных за этот период");
+  else if (f.value.through !== toDay || (fromDay && f.value.first !== fromDay)) {
+    lines.push(`FTD — ${dayLabel(f.value.first)} – ${dayLabel(f.value.through)}, по дню депозита (последний день в BI)`);
+  } else lines.push("FTD — по дню депозита, с любой кампании оператора");
+  return lines.join("\n");
 }
