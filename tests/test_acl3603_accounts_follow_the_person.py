@@ -704,7 +704,7 @@ def test_accounts_waiting_in_another_persons_queue_are_not_claimed(hub, computer
 CHANGES = ("/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/accounts-hidden",
            "/api/available-accounts/hidden", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
            "/api/user-assign/local-add", "/api/user-assign/local-ready", "/api/user-assign/send", "/api/user-assign/remove",
-           "/mlx-profile-open", "/account-probe/ad-account")
+           "/mlx-profile-open", "/account-probe/ad-account", "/api/user-assign/local-offered")
 BODY = {"account_name": "Added 1", "account": "Added 1", "label": "Added 1", "accounts": ["Added 1"], "text": "Added 1, PE",
         "profile_id": "p", "action": "link", "kind": "country", "value": "Peru", "hidden": True, "link": "https://x.test"}
 
@@ -794,8 +794,6 @@ def test_row_added_signed_out_does_not_go_to_the_next_person(hub, computer):
 
 @pytest.mark.parametrize("first", [A, B])
 def test_accounts_an_older_version_stored_signed_out_are_told_and_not_claimed(hub, computer, first):
-    from src.web import app as app_mod
-
     folder = computer()
     older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
     (folder / "user_session.json").write_text(json.dumps({"blocked": True}), "utf-8")
@@ -804,9 +802,7 @@ def test_accounts_an_older_version_stored_signed_out_are_told_and_not_claimed(hu
     sign_in(first)
     ua.sync()
     assert "Free 1" not in hub.names(first) and "Free 1" not in shown()
-    notes = Client(app_mod.app).post("/api/user-assign/local-hub-notes", json={}, headers=page_of(signed_in.tag())).json()["notes"]
-    assert ("Added on this computer while nobody was signed in: Free 1. It is not in your list. "
-            "If it is yours, add it here.") in notes
+    assert "Free 1" in offer()["accounts"]
     kept = json.loads((folder / account_move.LEFT_FILE).read_text("utf-8"))["entries"]
     kept = [e for e in kept if e["row"]["account_name"] == "Free 1"]
     source = next(r for r in ROWS if r["account_name"] == "Free 1")
@@ -815,9 +811,8 @@ def test_accounts_an_older_version_stored_signed_out_are_told_and_not_claimed(hu
     sign_in(second)
     ua.sync()
     assert "Free 1" not in hub.names(second) and "Free 1" not in shown()
-    _save(account_name="Free 1", profile_id="p-1")        # their own choice
-    ua.sync()
-    assert "Free 1" in hub.names(second) and "Free 1" in shown()
+    assert add_offered(["Free 1"])["added"] == ["Free 1"]  # their own choice, with everything the computer kept
+    assert hub.rows[second]["Free 1"]["folder_id"] == "f-1" and shown()["Free 1"]["proxy_pass"] == "secret"
 
 
 def test_the_person_is_told_which_accounts_were_saved_for_them(hub, computer):
@@ -911,7 +906,7 @@ const page = (fields) => {
   w.window = w;
   w.fetch = async (url, init) => { seen.sent.push([String(url), init]);
     return { status: seen.status || 200, headers: new Headers(seen.status === 409 ? { 'X-ACL-Person-Changed': '1' }
-      : seen.status === 403 ? { 'X-ACL-Sign-In': '1' } : {}) }; };
+      : seen.status === 403 ? { 'X-ACL-Sign-In': seen.mark || '1' } : {}), json: async () => ({ status: seen.sync }) }; };
   w.aclConfirm = async (text, opts) => { seen.asked.push([opts.title, text, opts.okLabel]); return seen.answer; };
   const line = { textContent: '', kids: [], getClientRects: () => [1], querySelector: () => line.kids[0] || null,
     appendChild: (b) => line.kids.push(b) };
@@ -977,6 +972,20 @@ const box = (value) => ({ type: 'text', value, defaultValue: '', getClientRects:
   await w.fetch('/account-links', { method: 'POST' });
   await pause();
   assert.strictEqual(seen.opened, 1);
+  [w, seen] = page([]);                                      // Google worked, the Hub did not: try again, no sign-in
+  Object.assign(seen, { status: 403, mark: 'hub', sync: 'no_session' });
+  await w.fetch('/account-links', { method: 'POST' });
+  seen.line.textContent = 'Could not reach the ACL Hub. Try again.';
+  await pause();
+  const button = seen.line.kids[0];
+  assert.deepStrictEqual([seen.line.kids.length, button.textContent, seen.opened], [1, 'Try again', 0]);
+  const click = async () => { button.on.click({ preventDefault() {}, stopPropagation() {} }); await pause(); };
+  await click();
+  const [url, init] = seen.sent[seen.sent.length - 1];
+  assert.deepStrictEqual([url, init.body, seen.reloads, button.disabled], ['/api/user-accounts/sync', '{"retry":true}', 0, false]);
+  seen.sync = 'updated';
+  await click();
+  assert.strictEqual(seen.reloads, 1);
 })().catch((e) => { console.error(e); process.exit(1); });
 """.replace("CODE", json.dumps(code)), encoding="utf-8")
     done = subprocess.run([node, str(harness)], capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -1189,27 +1198,239 @@ def test_48_accounts_are_filled_when_the_owner_of_the_folder_signs_in_first(hub,
     assert len(shown()) == 48 and all(r["proxy_pass"] == "secret" for r in shown().values())
 
 
-def test_free_accounts_of_a_signed_out_computer_are_listed_and_not_assigned(hub, computer):
+def app_post(path, body=None):
     from src.web import app as app_mod
 
-    folder = computer()
-    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
-    hub.give(A, "Taken 2")
+    return Client(app_mod.app).post(path, json=body or {}, headers=page_of(signed_in.tag()))
+
+
+def notes():
+    return app_post("/api/user-assign/local-hub-notes").json()["notes"]
+
+
+def offer():
+    return app_post("/api/user-assign/local-hub-notes").json().get("offer")
+
+
+def add_offered(names, action="add"):
+    return app_post("/api/user-assign/local-offered", {"action": action, "accounts": names}).json()
+
+
+def unknown_person_worked_here(folder, rows=ROWS, links=LINKS):
+    older_computer(folder, synced_by=A, key_of=B, rows=rows, links=links)
     signed_out_before_the_update(folder)
 
-    def notes():
-        return Client(app_mod.app).post("/api/user-assign/local-hub-notes", json={}, headers=page_of(signed_in.tag())).json()["notes"]
 
+def test_free_accounts_of_a_signed_out_computer_are_listed_and_not_assigned(hub, computer):
+    folder = computer()
+    unknown_person_worked_here(folder)
+    hub.give(A, "Taken 2")
     sign_in(A)
     assert hub.names(A) == ["Taken 2"] and set(shown()) == {"Taken 2"}
-    assert notes() == ["On this computer but not in your list in the hub: Free 1, Mine 3. If they are yours, add them here."]
+    line = {"text": "On this computer but not in your list in the Hub: Free 1, Mine 3. If they are yours, add them.",
+            "accounts": ["Free 1", "Mine 3"]}
+    assert offer() == line and notes() == []
     sign_in(B)                                             # Taken 2 is known to be somebody's
-    assert hub.names(B) == [] and notes() == [
-        "On this computer but not in your list in the hub: Free 1, Mine 3. If they are yours, add them here."]
+    assert hub.names(B) == [] and offer() == line
     ua.sync()
-    assert notes() == []                                   # once
+    assert offer() == line                                 # stays until the person answers
     kept = json.loads((folder / account_move.LEFT_FILE).read_text("utf-8"))["entries"]
     assert [e["row"]["proxy_host"] for e in kept if e["row"]["account_name"] == "Free 1"] == ["proxy.local"]
+
+
+# -- a computer nobody was ever signed in on, and the accounts a person adds from the line ----------
+
+def never_signed_in(folder, rows=ROWS, links=LINKS):
+    write_map(folder / "ad_account_map.csv", rows)
+    (folder / "account_links.csv").write_text(
+        "account_name,kind,value\n" + "".join(f"{n},country,{v}\n" for n, v in links), "utf-8")
+
+
+@pytest.mark.parametrize("queue", [False, True])
+@pytest.mark.parametrize("names_in_hub", [False, True])
+def test_the_first_person_on_a_never_signed_in_computer_gets_its_accounts(hub, computer, names_in_hub, queue):
+    folder = computer()
+    never_signed_in(folder)
+    if queue:                                              # the older version queued what was added before a sign-in
+        (folder / "hub_pending_adds.json").write_text(json.dumps(
+            {"by_email": {"": [{"account_name": "Free 1", "profile_id": "p-1"}]}, "attention": {}}), "utf-8")
+    if names_in_hub:
+        hub.give(A, "Mine 3")
+        hub.give(A, "Only in the Hub")
+    sign_in(A)
+    assert set(hub.names(A)) == {"Free 1", "Taken 2", "Mine 3", *(["Only in the Hub"] if names_in_hub else [])}
+    for row in ROWS:
+        got = hub.rows[A][row["account_name"]]
+        assert {f: got[f] for f in FIELDS if got[f]} == {f: row[f] for f in FIELDS if row.get(f)}
+    assert shown()["Free 1"]["proxy_pass"] == "secret" and ("Free 1", "Peru") in countries()
+    new = "2 accounts from this computer to your list in the hub: Free 1, Taken 2" if names_in_hub \
+        else "3 accounts from this computer to your list in the hub: Free 1, Taken 2, Mine 3"
+    assert notes() == [f"ACL saved {new}. Remove any that are not yours."] and offer() is None
+    ua.sync()
+    assert notes() == [] and offer() is None
+    sign_in(B)
+    assert hub.names(B) == [] and shown() == {} and offer() is None
+
+
+@pytest.mark.parametrize("trace", ["blocked", "email in the queue", "answers", "empty queue", "people", "settings", "list",
+                                   "signed out", "google of somebody"])
+def test_any_trace_of_an_earlier_person_assigns_nothing(hub, computer, trace):
+    folder = computer()
+    never_signed_in(folder)
+    token = Path(paths.get_google_oauth_token_path())
+    write = {"blocked": ("user_session.json", {"blocked": True}),
+             "email in the queue": ("hub_pending_adds.json", {"by_email": {C: [{"account_name": "Other"}]}}),
+             "answers": ("hub_pending_adds.json", {"by_email": {}, "attention": {C: [{"account_name": "Other"}]}}),
+             "empty queue": ("hub_pending_adds.json", {"by_email": {}, "attention": {}}),
+             "settings": ("settings_sync.json", {}), "list": ("server_accounts.json", {"names": [], "etag": "x"}),
+             "signed out": (token.with_name(token.stem + "_signed_out.flag").name, {}),
+             "google of somebody": (token.name, {"refresh_token": "grant-for-nobody-knows-whom"})}
+    if trace == "people":
+        (folder / "people" / "0123").mkdir(parents=True)
+    else:
+        (folder / write[trace][0]).write_text(json.dumps(write[trace][1]), "utf-8")
+    sign_in(A)
+    assert hub.names(A) == [] and shown() == {} and offer()["accounts"] == ["Free 1", "Taken 2", "Mine 3"]
+
+
+def test_the_google_account_used_here_before_the_hub_is_the_same_person(hub, computer):
+    from src.analysis_agent import connection_settings as cs
+
+    for first, saved in ((A, ["Free 1", "Mine 3", "Taken 2"]), (B, [])):
+        folder = computer(f"one-{first}")
+        hub.rows.clear()
+        never_signed_in(folder)
+        grant(A)
+        cs.remember_account_email(A)
+        sign_in(first)
+        assert hub.names(first) == saved
+        sign_in(A)
+        assert hub.names(A) == ["Free 1", "Mine 3", "Taken 2"]
+
+
+@pytest.mark.parametrize("person", [A, B])
+def test_the_button_saves_the_listed_accounts_with_everything_the_computer_knew(hub, computer, monkeypatch, person):
+    monkeypatch.setenv("MY_CM_NAME", "M")
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    work_of(folder, [r["account_name"] for r in ROWS], "M")
+    signed_out_before_the_update(folder)
+    sign_in(person)
+    listed = offer()["accounts"]
+    assert listed == ["Free 1", "Taken 2", "Mine 3"] and hub.names(person) == []
+    got = add_offered(["Free 1", "Mine 3", "Never listed"])
+    assert got["ok"] and got["added"] == ["Free 1", "Mine 3"] and got["offer"]["accounts"] == ["Taken 2"]
+    assert got["message"] == "Added 2 accounts to your list."
+    assert hub.names(person) == ["Free 1", "Mine 3"] and not re.search("proxy|secret|t[.]example/", json.dumps(hub.calls))
+    source = next(r for r in ROWS if r["account_name"] == "Free 1")
+    assert {f: hub.rows[person]["Free 1"][f] for f in FIELDS if source.get(f)} == {f: source[f] for f in FIELDS if source.get(f)}
+    seen = seen_by(hub, person)
+    assert seen["rows"]["Free 1"].items() >= source.items() and ("Free 1", "Peru") in seen["countries"]
+    assert seen["forms"] == ["pe|Free 1", "pe|Mine 3"] and seen["statuses"] == seen["history"] == ["Free 1", "Mine 3"]
+
+
+def test_an_account_taken_between_the_line_and_the_press_is_named_and_skipped(hub, computer):
+    unknown_person_worked_here(computer())
+    sign_in(A)
+    listed = offer()["accounts"]
+    hub.give(C, "Taken 2")
+    got = add_offered(listed)
+    assert got["added"] == ["Free 1", "Mine 3"] and got["taken"] == [{"account_name": "Taken 2", "by_name": "Someone Else"}]
+    assert got["message"] == "Added 2 accounts to your list. Not added: Taken 2 is already at Someone Else."
+    assert set(shown()) == {"Free 1", "Mine 3"} and offer() is None and hub.names(C) == ["Taken 2"]
+
+
+def test_a_double_press_adds_once(hub, computer):
+    unknown_person_worked_here(computer())
+    sign_in(A)
+    listed, answers = offer()["accounts"], []
+    threads = [threading.Thread(target=lambda: answers.append(add_offered(listed))) for _ in range(2)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert sorted(len(x["added"]) for x in answers) == [0, 3] and all(x["ok"] for x in answers)
+    assert len(hub.sent("/v1/my-accounts/add")) == 1
+    with open(paths.get_ad_account_map_path(), encoding="utf-8-sig", newline="") as f:
+        assert sorted(r["account_name"] for r in csv.DictReader(f)) == ["Free 1", "Mine 3", "Taken 2"]
+
+
+def test_the_line_stays_when_the_hub_does_not_answer_and_goes_when_dismissed(hub, computer):
+    unknown_person_worked_here(computer())
+    sign_in(A)
+    listed = offer()["accounts"]
+    hub.down = True
+    got = add_offered(listed)
+    assert not got["ok"] and got["error"] == "Could not reach the ACL Hub. Try again." and shown() == {}
+    hub.down = False
+    assert offer()["accounts"] == listed
+    assert add_offered(listed, "dismiss")["ok"] and offer() is None
+    assert add_offered(listed)["added"] == [] and hub.names(A) == []
+    sign_in(B)                                             # an answer of one person is not the answer of another
+    assert offer()["accounts"] == listed
+
+
+def test_a_listed_account_the_hub_gives_later_is_completed_from_the_computer(hub, computer):
+    unknown_person_worked_here(computer())
+    sign_in(A)
+    hub.give(A, "Free 1")                                  # an admin, or the person by name
+    ua.sync()
+    assert hub.rows[A]["Free 1"]["profile_id"] == "p-1" and shown()["Free 1"]["proxy_pass"] == "secret"
+    assert offer()["accounts"] == ["Taken 2", "Mine 3"]
+
+
+@pytest.fixture
+def google(monkeypatch):
+    """The real sign-in of the Connections dialog; only the browser is replaced."""
+    from src.analysis_agent import connection_settings as cs
+    from src.web import app as app_mod, my_buyers
+
+    who = {"email": A}
+    monkeypatch.setattr(cs, "sign_in", lambda: grant(who["email"]) or {"updated": 0})
+    monkeypatch.setattr(cs, "_fetch_email", lambda access: access.removeprefix("access-for-"))
+    monkeypatch.setattr(cs, "check_all", lambda: [])
+    monkeypatch.setattr(app_mod, "_after_connections_change", lambda: None)
+    monkeypatch.setattr(my_buyers, "_transport", lambda: ua._urllib_http)
+    return who
+
+
+NO_HUB = "Could not reach the ACL Hub. Try again."
+
+
+@pytest.mark.parametrize("again", ["try again", "sign in again"])
+@pytest.mark.parametrize("failure", ["no answer", "refused"])
+def test_the_hub_that_fails_at_the_first_sign_in_is_named_and_nothing_is_lost(hub, computer, google, monkeypatch, failure, again):
+    folder = computer()
+    never_signed_in(folder)
+    can_sign_in(folder)
+    assert app_post("/account-map-patch", BODY).json()["error"] == "Sign in with Google to add accounts."
+    if failure == "no answer":
+        hub.down = True
+    else:
+        monkeypatch.setattr(ua, "_urllib_http", lambda *_a: (403, {}, {"error": "no"}))
+    got = app_post("/api/connections/sign-in")
+    assert got.status_code == 400 and got.json()["error"] == NO_HUB
+    refused = app_post("/account-map-patch", BODY)
+    assert refused.status_code == 403 and refused.json()["error"] == NO_HUB and refused.headers["x-acl-sign-in"] == "hub"
+    assert app_post("/api/user-accounts/sync", {"retry": True}).json()["status"] == "no_session"
+    assert signed_in.signed_in() == ""
+    hub.down = False
+    monkeypatch.setattr(ua, "_urllib_http", hub)
+    if again == "try again":
+        assert app_post("/api/user-accounts/sync", {"retry": True}).json()["status"] == "updated"
+    else:
+        assert app_post("/api/connections/sign-in").json()["ok"]
+    assert hub.names(A) == ["Free 1", "Mine 3", "Taken 2"] and shown()["Free 1"]["proxy_pass"] == "secret"
+
+
+def test_the_accounts_of_a_first_person_the_hub_did_not_answer_do_not_go_to_the_next(hub, computer, google):
+    folder = computer()
+    never_signed_in(folder)
+    hub.down = True
+    app_post("/api/connections/sign-in")
+    hub.down, google["email"] = False, B
+    app_post("/api/connections/sign-in")
+    assert signed_in.signed_in() == B and hub.names(B) == []
+    google["email"] = A
+    app_post("/api/connections/sign-in")
+    assert hub.names(A) == ["Free 1", "Mine 3", "Taken 2"] and shown()["Free 1"]["proxy_pass"] == "secret"
 
 
 def test_the_copy_of_the_old_files_has_no_credentials(hub, computer):

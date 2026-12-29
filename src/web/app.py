@@ -2841,11 +2841,16 @@ _NEEDS_A_PERSON = frozenset({
     "/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/accounts-hidden",
     "/api/available-accounts/hidden", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
     "/api/user-assign/local-add", "/api/user-assign/local-ready", "/api/user-assign/send", "/api/user-assign/remove",
-    "/mlx-profile-open", "/account-probe/ad-account"})
+    "/mlx-profile-open", "/account-probe/ad-account", "/api/user-assign/local-offered"})
 SIGN_IN_FIRST = "Sign in with Google to add accounts."
 
 
 def _sign_in_first() -> JSONResponse:
+    from src.web import user_accounts
+
+    if user_accounts.hub_did_not_answer():
+        return JSONResponse({"ok": False, "sign_in_required": True, "error": user_accounts.NO_HUB}, status_code=403,
+                            headers={"X-ACL-Sign-In": "hub"})
     return JSONResponse({"ok": False, "sign_in_required": True, "error": SIGN_IN_FIRST}, status_code=403,
                         headers={"X-ACL-Sign-In": "1"})
 
@@ -6006,16 +6011,8 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
     if claimed := [n["account_name"] for n in notes if n.get("reason") == "claimed"]:
         lines.append(f"ACL saved {len(claimed)} account{'s' if len(claimed) > 1 else ''} from this computer to your list "
                      f"in the hub: {', '.join(claimed)}. Remove any that {'are' if len(claimed) > 1 else 'is'} not yours.")
-    if unsigned := [n["account_name"] for n in notes if n.get("reason") == "signed_out"]:
-        one = len(unsigned) == 1
-        lines.append(f"Added on this computer while nobody was signed in: {', '.join(unsigned)}. {'It is' if one else 'They are'}"
-                     f" not in your list. If {'it is' if one else 'they are'} yours, add {'it' if one else 'them'} here.")
-    if unlisted := [n["account_name"] for n in notes if n.get("reason") == "unlisted"]:
-        one = len(unlisted) == 1
-        lines.append(f"On this computer but not in your list in the hub: {', '.join(unlisted)}. "
-                     f"If {'it is' if one else 'they are'} yours, add {'it' if one else 'them'} here.")
     for n in notes:
-        if n.get("reason") in ("claimed", "signed_out", "unlisted"):
+        if n.get("reason") == "claimed":
             continue
         if n.get("reason") == "not_moved":
             lines.append(f"{n['account_name']} belongs to {n.get('by_name') or 'another buyer'} in the hub, so it was not "
@@ -6032,7 +6029,59 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
         else:
             lines.append(f"The hub refused {n['account_name']} ({n.get('error') or 'no reason given'}). "
                          "It is on this computer only.")
-    return JSONResponse({"ok": True, "notes": lines})
+    return JSONResponse({"ok": True, "notes": lines, "offer": await _in_report_pool(_offered_line)})
+
+
+def _offered_line() -> "dict | None":
+    """ACL-3603: accounts left on this computer; the line stays until the person adds or dismisses them."""
+    from src.web import user_accounts as _uacc
+
+    if not (names := _uacc.offered(_uacc._email_of(_uacc.load_key()))):
+        return None
+    it = ("it is", "it") if len(names) == 1 else ("they are", "them")
+    return {"text": f"On this computer but not in your list in the Hub: {', '.join(names)}. If {it[0]} yours, add {it[1]}.",
+            "accounts": names}
+
+
+@app.post("/api/user-assign/local-offered")
+async def api_user_assign_local_offered(request: Request) -> JSONResponse:
+    """ACL-3603: {action: add | dismiss, accounts: [names of the line]}."""
+    try:
+        data = await request.json()
+        names = [str(n) for n in data["accounts"]]
+        action = data["action"]
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    if action not in ("add", "dismiss"):
+        return JSONResponse({"ok": False, "error": "Unknown action"}, status_code=400)
+    return JSONResponse(await _in_report_pool(_answer_offered, action, names))
+
+
+def _answer_offered(action: str, names: list[str]) -> dict:
+    from src.web import account_move, user_accounts as _uacc
+
+    try:
+        if action == "dismiss":
+            _uacc.drop_offered(_uacc._email_of(_uacc.load_key()), names)
+            return {"ok": True, "added": [], "offer": _offered_line()}
+        done = account_move.add_offered(names)
+    except Exception:  # noqa: BLE001 - the line stays, a second press completes it
+        logging.getLogger(__name__).warning("The accounts of this computer were not saved.", exc_info=True)
+        return {"ok": False, "error": "Could not save this on the computer. Try again.", "offer": _offered_line()}
+    if done["status"] != "ok":
+        return {"ok": False, "error": _uacc.NO_HUB, "offer": _offered_line()}
+    if done["added"]:
+        _uacc.sync()
+    count = len(done["added"])
+    said = [f"Added {count} account{'' if count == 1 else 's'} to your list."] if count else []
+    if done["taken"]:
+        said.append("Not added: " + "; ".join(f"{t['account_name']} is already at {t['by_name'] or 'another buyer'}"
+                                               for t in done["taken"]) + ".")
+    said += [f"The Hub refused {r['account_name']} ({r['error']})." for r in done["refused"]]
+    if done["later"]:
+        said.append(f"Not added yet: {', '.join(done['later'])}. Try again.")
+    return {"ok": True, **{k: done[k] for k in ("added", "taken", "refused", "later")}, "message": " ".join(said),
+            "offer": _offered_line()}
 
 
 def _bulk_ready_row(name: str) -> "dict | None":
@@ -6348,12 +6397,16 @@ async def api_connections_sign_out() -> JSONResponse:
 
 
 @app.post("/api/user-accounts/sync")
-async def api_user_accounts_sync() -> JSONResponse:
+async def api_user_accounts_sync(request: Request) -> JSONResponse:
     """ACL-2899: аккаунты юзера с хаба в локальную карту. Зовёт страница при открытии и когда
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    result = await asyncio.to_thread(user_accounts.sync)
+    try:
+        retry = (await request.json()).get("retry") is True      # ACL-3603: "Try again" after the Hub did not answer
+    except Exception:  # noqa: BLE001 - no body: an ordinary sync
+        retry = False
+    result = await asyncio.to_thread(user_accounts.sync, **({"retry": True} if retry else {}))
     if _builder_access.enabled():
         # ACL-3514: the tab compares it with what it shows, so no change is missed, whoever fetched it.
         result = {**result, "revision": await asyncio.to_thread(_builder_access.revision)}

@@ -112,7 +112,6 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(my_buyers, "_transport", lambda: hub)
     my_buyers.forget_role()
     select(OLD)
-    (tmp_path / "user_session.json").write_text(json.dumps({"key": key(OLD)}), encoding="utf-8")   # ACL-3603: worked here
     ua._save_key(key(OLD))
     cs.remember_account_email(OLD)
     return app, active, token, workspace, select

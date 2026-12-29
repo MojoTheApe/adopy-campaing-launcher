@@ -41,30 +41,41 @@
         line.appendChild(button);
         document.body.appendChild(line);
       }
-      // The control writes the refusal next to itself; the way to sign in is put right after it.
-      function signInHere(tries) {
+      // The control writes the refusal next to itself; the way out of it is put right after it.
+      function signInHere(tries, hub) {
         var walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), node, seen = 0, added = 0;
         while ((node = walk.nextNode())) {
           var line = node.parentElement;
-          if (node.nodeValue.indexOf('Sign in with Google to add accounts.') >= 0
-            && line.getClientRects().length > 0) { seen += 1; if (put(line)) added += 1; }
+          if (node.nodeValue.indexOf(hub ? 'Could not reach the ACL Hub. Try again.' : 'Sign in with Google to add accounts.') >= 0
+            && line.getClientRects().length > 0) { seen += 1; if (put(line, hub)) added += 1; }
         }
         // An older message elsewhere has its button already: this one may not be written yet.
         if (added) return;
-        if (tries > 0) setTimeout(function () { signInHere(tries - 1); }, 50);
+        if (tries > 0) setTimeout(function () { signInHere(tries - 1, hub); }, 50);
         else if (!seen && window.aclConnections) window.aclConnections.open();
       }
-      function put(line) {
+      // Google knows the person already: only the Hub has to be asked again.
+      function askHub(button) {
+        button.disabled = true;
+        send.call(window, '/api/user-accounts/sync', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' }, body: '{"retry":true}' })
+          .then(function (r) { return r.json(); })
+          .then(function (j) { if (j.status === 'updated' || j.status === 'not_modified') window.aclPersonChanged(false); })
+          .catch(function () {})
+          .then(function () { button.disabled = false; });
+      }
+      function put(line, hub) {
         if (line.querySelector('.acl-sign-in')) return false;
         var button = document.createElement('button');
         button.type = 'button';
         button.className = 'amap-btn acl-sign-in';
         button.style.marginLeft = '.4rem';
-        button.textContent = 'Sign in';
+        button.textContent = hub ? 'Try again' : 'Sign in';
         button.addEventListener('click', function (ev) {
           ev.preventDefault();
           ev.stopPropagation();
-          if (window.aclConnections) window.aclConnections.open();
+          if (hub) askHub(button);
+          else if (window.aclConnections) window.aclConnections.open();
         });
         line.appendChild(button);
         return true;
@@ -84,7 +95,9 @@
         }
         return send.call(window, input, Object.assign({}, init, { headers: headers })).then(function (r) {
           if (r.headers && r.headers.get && r.headers.get('X-ACL-Person-Changed')) window.aclPersonChanged(true);
-          if (r.headers && r.headers.get && r.headers.get('X-ACL-Sign-In')) signInHere(40);
+          if (r.headers && r.headers.get && r.headers.get('X-ACL-Sign-In')) {
+            signInHere(40, r.headers.get('X-ACL-Sign-In') === 'hub');
+          }
           return r;
         });
       };

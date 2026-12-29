@@ -107,13 +107,15 @@ def _read_key_record() -> dict:
         return {}
 
 
-def _settle_computer(email: str = "") -> None:
+def _settle_computer(email: str = "", *, google: str = "") -> None:
     from config import paths
+    from src.analysis_agent import connection_settings as cs
 
     if _web_child():
         return
-    try:
-        signed_in.settle(paths.get_local_config_dir(), email)
+    try:                                         # the email saved with the grant; Google is not asked
+        google = google or email or cs.account_email(lambda: "")
+        signed_in.settle(paths.get_local_config_dir(), email, google=google)
     except Exception:  # noqa: BLE001 - never a reason to refuse a sign-in or a sign-out; the next sync repeats it
         log.warning("The state of this computer before the update could not be kept.", exc_info=True)
 
@@ -147,6 +149,7 @@ def load_key() -> str:
 
 def _save_key(key: str, *, binding: str = "") -> None:
     email = _email_of(key)
+    _settle_computer(google=email)
     _write_key_record({"key": key, "google_binding": binding or _google_binding(), "email": email})
     _settle_computer(email)
 
@@ -291,6 +294,14 @@ def open_session(http: Http, token_provider: Callable[[], str], *, expected_emai
 
 # -- слияние -----------------------------------------------------------------
 
+NO_HUB = "Could not reach the ACL Hub. Try again."
+
+
+def hub_did_not_answer() -> bool:
+    """Nobody is signed in although the Google sign-in worked: only the Hub is missing."""
+    return token_status() == "ok" and not signed_in.signed_in()
+
+
 def change_desktop_google_session(*, sign_in: bool) -> dict:
     """Serialize the Google transition with sync and deny Hub requests until a new binding exists."""
     from src.analysis_agent import connection_settings as cs
@@ -309,8 +320,12 @@ def change_desktop_google_session(*, sign_in: bool) -> dict:
             applied = cs.sign_in()
             access = _google_access_token()
             email = cs._fetch_email(access).strip().lower() if access else ""
-            if not email or not open_session(_urllib_http, lambda: access, expected_email=email):
-                raise cs.SettingsError("The Hub could not verify the Google account. Sign in again to retry.")
+            if not email:
+                raise cs.SettingsError("Google did not confirm the email of this account. Sign in again to retry.")
+            _settle_computer(google=email)
+            if not open_session(_urllib_http, lambda: access, expected_email=email):
+                _write_key_record({"blocked": True, "waiting": email})
+                raise cs.SettingsError(NO_HUB)
             cs.remember_account_email(email)
             return {**applied, "account": {"signed_in": True, "email": email}}
         finally:
@@ -582,8 +597,9 @@ def _place_and_remember(out: dict, names: list[str], sync_hidden: list[str], sta
 
 # -- главный вход ------------------------------------------------------------
 
-def sync(http: Http | None = None, token_provider: Callable[[], str] | None = None) -> dict:
+def sync(http: Http | None = None, token_provider: Callable[[], str] | None = None, *, retry: bool = False) -> dict:
     """Одна синхронизация. Не бросает: всегда словарь со status.
+    `retry` - the person asked to finish the sign-in the Hub did not answer.
 
     status: 'updated' | 'not_modified' | 'signin_required' | 'not_signed_in' | 'offline' | 'no_session'
     """
@@ -593,7 +609,7 @@ def sync(http: Http | None = None, token_provider: Callable[[], str] | None = No
         return {"ok": True, "status": "busy", "changed": False}
     try:
         with signed_in.person_scope(None):       # ACL-3603: a sync is always about whoever is signed in now
-            return {**_sync_locked(http, token_provider), **page_person()}
+            return {**_sync_locked(http, token_provider, retry), **page_person()}
     except Exception:  # noqa: BLE001 - в страницу ничего не пробрасываем
         log.info("User accounts sync failed.")
         return {"ok": True, "status": "offline", "changed": False}
@@ -619,7 +635,7 @@ def sync_soon() -> None:
     threading.Thread(target=work, name="acl-hub-save", daemon=True).start()
 
 
-def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
+def _sync_locked(http: Http, token_provider: Callable[[], str], retry: bool = False) -> dict:
     if _web_child():
         # ACL-3098 B2: в веб-режиме Google на этом ПК нет — ключ кладёт шлюз после проверки Access.
         return _sync_with_key(http, load_key(), web=True, token_provider=token_provider)
@@ -635,9 +651,11 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
     if scope == "none":
         return {"ok": True, "status": "not_signed_in", "changed": False}
 
-    if _read_key_record().get("blocked"):
+    record = _read_key_record()
+    waiting = str(record.get("waiting") or "") if retry else ""
+    if record.get("blocked") and not waiting:
         return {"ok": True, "status": "signin_required", "changed": False}
-    key = load_key() or open_session(http, token_provider)
+    key = load_key() or open_session(http, token_provider, expected_email=waiting)
     return _sync_with_key(http, key, web=False, token_provider=token_provider)
 
 
@@ -696,6 +714,8 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         log.info("User accounts: hub answered %s.", status)
         return {"ok": True, "status": "offline" if status >= 500 or status == 0 else "no_session", "changed": False}
 
+    if not web:
+        account_move.complete_offered(_email_of(key), data["accounts"])
     filled = True if web else hub_fill.run(http, key, data["accounts"], report=moved)
     if not filled:
         hdrs = {}                                # read the whole list next time: some fields still have to be sent
@@ -813,6 +833,8 @@ _pending_lock = threading.Lock()
 _RETRY_STATUSES = (0, 401, 404, 405, 408, 429)
 #: Rows added while nobody was signed in: they are nobody's and are never sent (ACL-3603).
 UNSIGNED = ""
+#: Notes about accounts left on this computer: they stay until the person adds or dismisses them.
+OFFERED = ("signed_out", "unlisted")
 #: The same rows after a signed-in person was told about them, until they leave the list they were written into.
 _TOLD = signed_in.SIGNED_OUT
 
@@ -989,16 +1011,35 @@ def _settle(email: str, names: Iterable[str], notes: list[dict]) -> None:
         _write_pending_file(by_email, attention)
 
 
+def offered(email: str) -> list[str]:
+    """Accounts left on this computer that the person has not answered about yet."""
+    notes = _rows_by_owner(_read_pending_file(), "attention").get((email or "").lower(), [])
+    return [n["account_name"] for n in notes if n.get("reason") in OFFERED]
+
+
+def drop_offered(email: str, names: Iterable[str]) -> None:
+    drop = {_name_key(n) for n in names}
+    with _pending_lock:
+        data = _read_pending_file()
+        attention = _rows_by_owner(data, "attention")
+        attention[email] = [n for n in attention.get(email, [])
+                            if n.get("reason") not in OFFERED or _name_key(n["account_name"]) not in drop]
+        _write_pending_file(_rows_by_owner(data, "by_email"), attention)
+
+
 def take_attention(email: str) -> list[dict]:
-    """Окончательные ответы досылки для этого юзера, ещё не показанные; после чтения список пуст. Не бросает."""
+    """Окончательные ответы досылки для этого юзера, ещё не показанные; после чтения список пуст. Не бросает.
+    Accounts the person can still add (`offered`) are not among them."""
     email = (email or "").lower()
     if not email:
         return []
     with _pending_lock:
         data = _read_pending_file()
         attention = _rows_by_owner(data, "attention")
-        notes = attention.pop(email, [])
+        everything = attention.pop(email, [])
+        notes = [n for n in everything if n.get("reason") not in OFFERED]
         if notes:
+            attention[email] = [n for n in everything if n.get("reason") in OFFERED]
             try:
                 _write_pending_file(_rows_by_owner(data, "by_email"), attention)
             except PendingSaveError:

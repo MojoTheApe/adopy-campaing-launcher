@@ -179,28 +179,31 @@ def _read(path: Path) -> dict:
         return {}
 
 
-#: `worker`: nobody was signed in when the computer got this version.
+#: `worker`: somebody worked here before this version, and it is not known who.
 ANYBODY = "anybody"
+#: `worker`: nobody has ever been signed in on this computer. The first person who signs in replaces it.
+NOBODY = "nobody"
 
 
 def label(base: "str | os.PathLike") -> dict:
-    """{'person': hash, 'worker': hash | ANYBODY, 'checked': [hashes]}; empty until the computer was looked at once.
+    """{'person': hash, 'worker': hash | ANYBODY | NOBODY, 'checked': [hashes]}; empty until the computer was looked at.
     `person` - whose list the settings folder holds, empty while nobody has been signed in. `worker` - who was signed in
-    when the computer got this version; it never changes. `checked` - who has had the one-time change. `copied` - the
-    work files of the version before are kept (`before_update`)."""
+    when the computer got this version, or the first person ever (`first`); it never changes after that. `checked` - who
+    has had the one-time change. `copied` - the work files of the version before are kept (`before_update`)."""
     data = _read(Path(base) / LABEL_FILE)
     checked = data.get("checked")
     return {"person": str(data["person"] or ""), "worker": str(data.get("worker") or ANYBODY),
             "checked": [str(x) for x in checked] if isinstance(checked, list) else [],
-            "copied": data.get("copied") is True} if "person" in data else {}
+            "copied": data.get("copied") is True, "first": data.get("first") is True} if "person" in data else {}
 
 
 def write_label(base: "str | os.PathLike", person: str, checked: "list[str]", worker: str = "",
-                copied: bool = True) -> None:
+                copied: bool = True, first: bool = False) -> None:
     from config.paths import _atomic_write
 
     _atomic_write(Path(base) / LABEL_FILE, json.dumps(
-        {"person": person, "worker": worker or person, "checked": sorted(set(checked)), "copied": copied}).encode("utf-8"))
+        {"person": person, "worker": worker or person, "checked": sorted(set(checked)), "copied": copied,
+         "first": first}).encode("utf-8"))
 
 
 def _older_cache_of(base: Path) -> "str | None":
@@ -216,18 +219,55 @@ def _older_cache_of(base: Path) -> "str | None":
     return "unknown" if state.get("names") or seeded else None
 
 
-def settle(base: "str | os.PathLike", email: str = "") -> None:
+def _readable(path: Path) -> "dict | None":
+    """{} when there is no such file, None when it cannot be read."""
+    return (_read(path) or None) if path.exists() else {}
+
+
+def _somebody_was_here(base: Path, token: Path) -> bool:
+    """Any trace of a person who was signed in before. Accounts queued without a sign-in name nobody: they are of whoever
+    works on this computer."""
+    if any((base / name).exists() for name in (KEY_FILE, FOLDER, "settings_sync.json", "account_snapshots_sent.json",
+                                               "hub_pending_adds.bad")) \
+            or token.with_name(token.stem + "_signed_out.flag").exists() or _older_cache_of(base):
+        return True
+    synced, queue = _readable(base / "server_accounts.json"), _readable(base / "hub_pending_adds.json")
+    if synced is None or queue is None or synced.get("etag"):
+        return True
+    if not queue:
+        return False
+    owners = {str(e) for part in ("by_email", "attention") if isinstance(queue.get(part), dict) for e in queue[part]}
+    return owners != {""}                        # an empty queue was sent by somebody
+
+
+def _worker_before(base: Path, google: str) -> str:
+    """Who worked here before this version. `google` - whose Google grant this computer has, when that is known."""
+    from config import paths
+
+    if before := _session_before(base):
+        return person_id(before)
+    token = Path(paths.get_google_oauth_token_path())
+    if _somebody_was_here(base, token) or (token.exists() and not google):
+        return ANYBODY
+    return NOBODY
+
+
+def settle(base: "str | os.PathLike", email: str = "", *, google: str = "") -> None:
     """Look at the computer once, before the first change of the session record: who worked here, and a copy of the work
     files. The settings folder belongs to the person whose list it holds, else to the first person who signs in.
+    `google` - whose Google grant is on the computer: where nobody was ever signed in, that is the first person, also
+    when the Hub does not answer yet.
 
     Who worked here is saved first: the record is about to be replaced. A copy that fails is an error, and the next
     call makes it: no list is changed before."""
     base = Path(base)
     known = label(base)
     if not known:
-        before = _session_before(base)
-        known = {"person": _older_cache_of(base) or "", "worker": person_id(before) if before else ANYBODY, "checked": [],
-                 "copied": False}
+        known = {"person": _older_cache_of(base) or "", "worker": _worker_before(base, google or email), "checked": [],
+                 "copied": False, "first": False}
+        write_label(base, **known)
+    if known["worker"] == NOBODY and (google or email):
+        known.update(worker=person_id(google or email), first=True)
         write_label(base, **known)
     if email and not known["person"]:
         known["person"] = person_id(email)

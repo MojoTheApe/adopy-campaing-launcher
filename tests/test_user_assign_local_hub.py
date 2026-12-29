@@ -293,7 +293,7 @@ def test_no_user_key_adds_locally_as_today_and_queues_until_sign_in(env):
 
 
 def test_rows_added_before_the_sign_in_are_not_sent_for_the_person_who_signs_in(env):
-    """ACL-3603: they are nobody's; the person is told once and adds their own ones again."""
+    """ACL-3603: they are nobody's; the person is offered to add them and may also add them by name."""
     hub, local = env
     uacc._forget_key(blocked=True)
     _add("Gamma 9, PE")
@@ -301,11 +301,11 @@ def test_rows_added_before_the_sign_in_are_not_sent_for_the_person_who_signs_in(
     _sync(hub)
     assert hub.adds() == [] and "Gamma 9" not in _rows(local)
     assert _pending(local, owner="") == [] and _pending(local) == []
-    assert _notes() == ["Added on this computer while nobody was signed in: Gamma 9. It is not in your list. "
-                        "If it is yours, add it here."]
+    assert _notes() == [] and uacc.offered(EMAIL) == ["Gamma 9"]
     _add("Gamma 9, PE")
     _sync(hub)
     assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"}]] and "Gamma 9" in _rows(local)
+    assert uacc.offered(EMAIL) == []
 
 
 def test_no_key_and_nothing_new_answers_exactly_as_today(env):
