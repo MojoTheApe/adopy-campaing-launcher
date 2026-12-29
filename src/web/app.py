@@ -557,6 +557,21 @@ def _filter_by_period(df, date_from: str, date_to: str):
         return df
 
 
+def _removed_by_person(allowed) -> set[str]:
+    """ACL-3592, Web: accounts the person sees but is not assigned, removed by them and in none of their countries.
+
+    They stay in the scope (a picker can put them back) and leave Available accounts and the Accounts list."""
+    if allowed is None:
+        return set()
+    from src.web import account_links, hidden_accounts
+
+    own = getattr(allowed, "own", set(allowed))
+    hidden = _builder_access._hidden_by_person()
+    placed = {_opauth.account_key(name) for name, _country in account_links.all_pairs("country")}
+    return {key for key, grant in allowed.items()
+            if key not in own and key not in placed and hidden_accounts._key(grant.account) in hidden}
+
+
 def _build_account_map_view(
     report: dict,
     df=None,
@@ -991,8 +1006,9 @@ def _build_account_map_view(
     # Окно активности меряется по всей книге, не по периоду на экране:
     # «работает ли аккаунт» не должно зависеть от выбранных дат.
     activity = _avail.workbook_activity(df)
+    removed_here = _removed_by_person(allowed)
     buckets = _avail.split_available(
-        account_links.available_accounts(all_known),
+        account_links.available_accounts([a for a in all_known if _opauth.account_key(a) not in removed_here]),
         connected=known,
         placed=[a for a, _v in account_links.all_pairs("country") if _mine(a)],
         activity=activity,
@@ -5182,7 +5198,9 @@ def api_accounts_overview() -> JSONResponse:
         path = get_ad_account_map_path()
         local = load_ad_account_map(path) if os.path.isfile(path) else {}
         rows = []
-        for grant in allowed.values():
+        removed_here = _removed_by_person(allowed)
+        own = getattr(allowed, "own", set(allowed))
+        for key, grant in allowed.items():
             entry = resolve_account_entry(local, grant.account)
             connected = not grant.prepare_only and _opauth.projection_matches(grant, entry)
             missing = [name for name, value in (("ad_account_id", grant.canonical_id), ("profile_id", grant.profile_id),
@@ -5191,7 +5209,8 @@ def api_accounts_overview() -> JSONResponse:
                          "ad_account_id": grant.canonical_id, "profile_id": grant.profile_id,
                          "folder_id": grant.folder_id, "multilogin_instance": grant.instance,
                          "assignment_ref": grant.assignment, "country": str(getattr(entry, "country", "") or "") if connected else "",
-                         "missing": [] if connected else missing or ["local_projection"], "local_only": False})
+                         "missing": [] if connected else missing or ["local_projection"], "local_only": False,
+                         "assigned": key in own, "hidden": key in removed_here})
         return JSONResponse({"ok": True, "accounts": rows, "open_profiles": []}, headers={"Cache-Control": "no-store"})
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
@@ -7084,7 +7103,8 @@ async def api_accounts_hidden(request: Request) -> JSONResponse:
     if not isinstance(hide, bool):
         return JSONResponse({"ok": False, "error": "hidden must be a boolean"}, status_code=400)
     label = label.strip()
-    await _opauth.require_visible(label)
+    # ACL-3592: hiding is a removal from the person's own list; bringing back needs the account in scope.
+    await (_opauth.require_removable if hide else _opauth.require_visible)(label)
     try:
         keys = _hidden.set_hidden(label, hide)
     except OSError:
@@ -8716,7 +8736,10 @@ async def account_links_edit(request: Request) -> JSONResponse:
     value = (data.get("value") or "").strip()
     account = (data.get("account") or "").strip()
     confirm = bool(data.get("confirm"))
-    if account:
+    outside: set[str] = set()
+    if account and action == "unlink":
+        outside = await _opauth.require_removable(account)     # ACL-3592
+    elif account:
         await _opauth.require_visible(account)
 
     if kind not in account_links.KINDS:
@@ -8780,7 +8803,8 @@ async def account_links_edit(request: Request) -> JSONResponse:
                 closing = [a for a in account_links.accounts_for(kind, value) if _opauth.account_key(a) in allowed]
             spending = await _in_report_pool(
                 _accounts_spending_today,
-                [account] if action == "unlink" else closing,
+                # ACL-3592: nothing is read about an account outside the person's scope.
+                ([] if outside else [account]) if action == "unlink" else closing,
             )
             if spending and not confirm:
                 names = ", ".join(spending[:4]) + ("…" if len(spending) > 4 else "")
@@ -8940,8 +8964,8 @@ async def account_map_remove(request: Request) -> JSONResponse:
     else:
         one = (data.get("account_name") or "").strip()
         wanted = [one] if one else []
-    if wanted:
-        await _opauth.require_visible(*wanted)
+    # ACL-3592: an account outside the scope leaves only the person's countries and list: its map row and stop stay.
+    outside = await _opauth.require_removable(*wanted) if wanted else set()
 
     if not wanted:
         return JSONResponse(
@@ -8951,7 +8975,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
 
     also_unlink = data.get("also_unlink") is True
     map_path = Path(get_ad_account_map_path())
-    if not map_path.is_file() and not also_unlink:
+    if not map_path.is_file() and not also_unlink and not (outside and outside.issuperset(wanted)):
         return JSONResponse({"ok": False, "error": "Account map not found"}, status_code=404)
 
     removed: list[str] = []
@@ -8968,7 +8992,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
     try:
         from src.analysis_agent import account_refresh as _refresh
 
-        _removal = _refresh.removal_keys(list(dict.fromkeys(wanted)))
+        _removal = _refresh.removal_keys([name for name in dict.fromkeys(wanted) if name not in outside])
     except Exception:  # noqa: BLE001 - a key problem never blocks the removal
         _removal = {}
 
@@ -8979,7 +9003,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
                 fieldnames = reader.fieldnames or []
                 rows = list(reader)
 
-            target = {account_key(name) for name in wanted}
+            target = {account_key(name) for name in wanted if name not in outside}
             kept = [r for r in rows if account_key((r.get("account_name") or "").strip()) not in target]
             removed = [
                 (r.get("account_name") or "").strip() for r in rows
@@ -8993,11 +9017,12 @@ async def account_map_remove(request: Request) -> JSONResponse:
         # workbook-only account, one already removed in the Accounts tab, or a
         # different letter case). Doing this independently also lets a retry
         # finish a removal whose placement write failed after the row was gone.
-        if also_unlink:
+        leaving = [name for name in dict.fromkeys(wanted) if also_unlink or name in outside]
+        if leaving:
             from src.web import account_links
 
-            _builder_access.left_home(wanted)
-            for name in dict.fromkeys(wanted):
+            _builder_access.left_home(leaving)
+            for name in leaving:
                 for kind in account_links.KINDS:
                     for place in account_links.values_for(name, kind):
                         if account_links.unlink(name, kind, place):

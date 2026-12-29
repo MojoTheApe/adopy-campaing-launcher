@@ -18185,12 +18185,18 @@ async function amapUnlink(account, kind, value, anchor, onOk) {
   }
 }
 
+/* ACL-3592: причина отказа из ответа: свои ответы несут `error`, отказ по правам — `detail`. */
+function aclRefusal(data, fallback) {
+  return (data && (data.error || (typeof data.detail === 'string' && data.detail))) || fallback;
+}
+
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL на этой машине. */
 async function amapRemoveFromAcl(account, anchor) {
   /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
   if (!await aclConfirm(typeof window !== 'undefined' && window.ACL_WEB ? 'Remove ' + account + ' from ACL?\n\n'
     + 'This takes it out of every country and disconnects it. It also leaves your countries and the Accounts list in Desktop ACL.\n\n'
     + 'It stays assigned and moves to Available accounts; Save on Accounts connects it again. '
+    + 'An account that is not assigned to you only leaves your countries and lists. '
     + 'Its history, its campaigns in Meta and its Multilogin profile stay as they are.'
     : 'Remove ' + account + ' from ACL on this computer?\n\n'
     + 'This deletes its row in this computer\'s account map (the Multilogin profile link and '
@@ -18206,7 +18212,7 @@ async function amapRemoveFromAcl(account, anchor) {
     body: JSON.stringify({ account_name: account, also_unlink: true })
     });
     var d = null; try { d = await r.json(); } catch (e) {}
-    if (!d || !d.ok) { aclInlineError(anchor, (d && d.error) || 'Could not remove the account'); return; }
+    if (!d || !d.ok) { aclInlineError(anchor, aclRefusal(d, 'Could not remove the account')); return; }
     location.reload();
   } catch (e) { aclInlineError(anchor, String(e && e.message || e)); }
   finally {
@@ -28980,7 +28986,7 @@ function aclPickerSearchAll(text, insts) {
     if (hiddenCount) {
       html += '<p class="acc-hidden-bar">'
         + '<span>' + hiddenCount + (hiddenCount === 1 ? ' account hidden' : ' accounts hidden')
-        + ' on this machine</span> '
+        + (window.ACL_WEB ? '' : ' on this machine') + '</span> '
         + '<button type="button" class="acc-btn" id="ac-show-hidden">'
         + (showHidden ? 'hide them again' : 'show them') + '</button></p>';
     }
@@ -29003,6 +29009,7 @@ function aclPickerSearchAll(text, insts) {
            в списке. Что произойдёт под кнопкой, решается по строке. */
         + '<td class="col-pick">'
         + '<input type="checkbox" class="ac-check" data-removable="' + (removable ? '1' : '0')
+        + '" data-assigned="' + (a.assigned === false ? '0' : '1')
         + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
@@ -29034,8 +29041,8 @@ function aclPickerSearchAll(text, insts) {
             ? ' <button type="button" class="acc-btn ac-hide" data-back="1"'
               + ' title="Bring it back into the list">Unhide</button>'
             : ' <button type="button" class="acc-btn danger ac-drop" data-removable="'
-              + (removable ? '1' : '0') + '" title="'
-              + (window.ACL_WEB ? WEB_REMOVE : removable
+              + (removable ? '1' : '0') + '" data-assigned="' + (a.assigned === false ? '0' : '1') + '" title="'
+              + (window.ACL_WEB ? (a.assigned === false ? NOT_MINE_REMOVE : WEB_REMOVE) : removable
                   ? 'Removes the account from ACL on this machine. The shared sheet keeps it.'
                   : 'Comes from the shared sheet — it leaves the list on this machine. The shared sheet keeps it.')
               + '">Remove</button>')
@@ -29134,7 +29141,7 @@ function aclPickerSearchAll(text, insts) {
       .map(function (c) {
         var row = c.closest('tr');
         return { label: row && row.getAttribute('data-label'),
-                 removable: c.dataset.removable === '1' };
+                 removable: c.dataset.removable === '1', notMine: c.dataset.assigned === '0' };
       })
       .filter(function (x) { return x.label; });
   }
@@ -29153,16 +29160,20 @@ function aclPickerSearchAll(text, insts) {
   /* ACL-3526: что делает Remove в Web — строка остаётся, потому что аккаунт назначен человеку. */
   var WEB_REMOVE = 'ACL disconnects the account. It stays assigned and in this list; press Save to connect it again. '
     + 'It leaves the Accounts list in Desktop ACL.';
+  /* ACL-3592: чужой аккаунт уходит из своих стран и своего списка. */
+  var NOT_MINE_REMOVE = 'It is not assigned to you: it leaves your countries and your list. Its assignment does not change.';
   async function removeMany(picked) {
     if (!picked.length) return;
     var labels = picked.map(function (x) { return x.label; });
     var list = labels.slice(0, 8).join(', ') + (labels.length > 8 ? ' and ' + (labels.length - 8) + ' more' : '');
-    var mapped = picked.filter(function (x) { return x.removable; }).map(function (x) { return x.label; });
-    var sheet = picked.filter(function (x) { return !x.removable; }).map(function (x) { return x.label; });
+    var others = picked.filter(function (x) { return x.notMine; }).map(function (x) { return x.label; });
+    var mapped = picked.filter(function (x) { return !x.notMine && x.removable; }).map(function (x) { return x.label; });
+    var sheet = picked.filter(function (x) { return !x.notMine && !x.removable; }).map(function (x) { return x.label; });
     if (!await aclConfirm('Remove ' + labels.length + ' account(s) from ACL?'
         + String.fromCharCode(10, 10) + list + String.fromCharCode(10, 10)
         + (window.ACL_WEB ? 'ACL disconnects them. They stay assigned and in this list; press Save on an account to connect it again. '
-            + 'They leave the Accounts list in Desktop ACL.' :
+            + 'They leave the Accounts list in Desktop ACL.'
+            + (others.length ? ' ' + others.length + ' not assigned to you leave your countries and your list.' : '') :
           (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
         + (sheet.length ? sheet.length + ' came from the shared sheet with nothing stored here — '
             + 'they leave the list on this computer and can be brought back.' + String.fromCharCode(10) : '')
@@ -29171,9 +29182,16 @@ function aclPickerSearchAll(text, insts) {
 
     var btn = el('ac-bulk-drop');
     if (btn) btn.disabled = true;
+    aclInlineError(btn, '');
     say('Working through ' + labels.length + '…');
 
     var jobs = [];
+    if (others.length) {
+      jobs.push(fetch('/account-map-remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_names: others, also_unlink: true })
+      }).then(function (r) { return r.json(); }));
+    }
     if (mapped.length) {
       jobs.push(fetch('/account-map-remove', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -29190,9 +29208,15 @@ function aclPickerSearchAll(text, insts) {
     Promise.all(jobs).then(function (all) {
       if (btn) btn.disabled = false;
       var bad = all.filter(function (d) { return !d || !d.ok; });
-      if (bad.length) { say((bad[0] && bad[0].error) || 'failed', 'err'); load(true); return; }
+      if (bad.length) {
+        var why = aclRefusal(bad[0], 'failed');
+        /* Ничего не вышло — список и галочки не трогаем: причина стоит у кнопки. */
+        say(why, 'err');
+        if (bad.length === all.length) aclInlineError(btn, why); else load(true);
+        return;
+      }
       var parts = [];
-      if (mapped.length) parts.push('removed: ' + mapped.length);
+      if (mapped.length + others.length) parts.push('removed: ' + (mapped.length + others.length));
       if (sheet.length) parts.push('removed from the list: ' + sheet.length);
       say(parts.join(' · '), 'ok');
       load(true);
@@ -29214,7 +29238,7 @@ function aclPickerSearchAll(text, insts) {
     }).then(function (r) { return r.json(); })
       .then(function (d) {
         btn.disabled = false;
-        if (!d.ok) { say(d.error || 'failed', 'err'); return; }
+        if (!d.ok) { aclInlineError(btn, aclRefusal(d, 'failed')); return; }
         say(back ? ('Back in the list: ' + label) : ('Hidden here: ' + label), 'ok');
         load(true);
       })
@@ -29230,9 +29254,10 @@ function aclPickerSearchAll(text, insts) {
     var row = btn.closest('tr'); if (!row) return;
     var label = row.getAttribute('data-label');
     var hasRow = btn.dataset.removable === '1';
+    var notMine = !!window.ACL_WEB && btn.dataset.assigned === '0';
     if (!await aclConfirm('Remove "' + label + '" from ACL?'
         + String.fromCharCode(10, 10)
-        + (window.ACL_WEB ? WEB_REMOVE : hasRow
+        + (window.ACL_WEB ? (notMine ? NOT_MINE_REMOVE : WEB_REMOVE) : hasRow
             ? 'This computer drops its row for the account and the account leaves '
               + 'the Accounts list. It stays in the shared sheet with all its '
               + 'history; add it again any time.'
@@ -29242,26 +29267,27 @@ function aclPickerSearchAll(text, insts) {
         { okLabel: 'Remove', danger: true })) return;
     if (!btn.isConnected) return;
     btn.disabled = true;
+    aclInlineError(btn, '');
     var done = function (ok, err) {
       btn.disabled = false;
-      if (!ok) { say(err || 'failed', 'err'); return; }
+      if (!ok) { aclInlineError(btn, err || 'failed'); return; }
       say('Removed from ACL: ' + label, 'ok');
       load(true);
     };
-    if (!hasRow) {
+    if (!hasRow && !notMine) {
       fetch('/api/accounts-hidden', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: label, hidden: true })
       }).then(function (r) { return r.json(); })
-        .then(function (d) { done(d && d.ok, d && d.error); })
+        .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
         .catch(function (e) { done(false, String(e)); });
       return;
     }
     fetch('/account-map-remove', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_name: label })
+      body: JSON.stringify(notMine ? { account_name: label, also_unlink: true } : { account_name: label })
     }).then(function (r) { return r.json(); })
-      .then(function (d) { done(d && d.ok, d && d.error); })
+      .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
       .catch(function (e) { done(false, String(e)); });
   }
 
