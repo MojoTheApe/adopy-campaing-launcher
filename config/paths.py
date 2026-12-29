@@ -926,11 +926,18 @@ def _dotenv_line(key: str, value: str) -> str:
     return f"{key}={json.dumps(value, ensure_ascii=False)}"
 
 
-def update_machine_env(values: dict[str, str]) -> str:
+class SharedEnvRefused(Exception):
+    """ACL-3600: the `only_if` check of a shared write refused it; nothing was written."""
+
+
+def update_machine_env(values: dict[str, str], *, only_if=None) -> str:
     """Atomically update machine-local `.env`; never write secrets to checkout.
 
     ACL-3591: on the Web the Multilogin connection keys go to the shared settings file instead.
     Raises when it cannot be written; nothing changes then.
+
+    ACL-3600: `only_if(current) -> reason` sees the shared connection under the same file lock as
+    the write; a non-empty reason raises `SharedEnvRefused` and nothing changes.
     """
     for key in values:
         if not _ENV_KEY.fullmatch(key):
@@ -944,7 +951,7 @@ def update_machine_env(values: dict[str, str]) -> str:
                 raise OSError("the shared settings file is not configured")
             # Held over write and environment update, so a refresh cannot put older values back.
             with _shared_mlx_lock:
-                _write_env_values(Path(shared), common, encoding="utf-8-sig")
+                _write_env_values(Path(shared), common, encoding="utf-8-sig", only_if=only_if)
             values = {k: v for k, v in values.items() if k not in common}
             if not values:
                 return shared
@@ -956,7 +963,24 @@ def update_machine_env(values: dict[str, str]) -> str:
     return str(target)
 
 
-def _write_env_values(target: Path, values: dict[str, str], *, encoding: str = "utf-8") -> None:
+def _shared_mlx_values(text: str) -> dict[str, str]:
+    """ACL-3600: the shared connection keys as written in `text`, readable form."""
+    from dotenv import dotenv_values
+
+    from config import token_vault
+
+    raw = dotenv_values(stream=io.StringIO(text), interpolate=False)
+    out = {}
+    for key in SHARED_MLX_KEYS:
+        try:
+            out[key] = token_vault.decode_env_value(raw.get(key) or "")
+        except token_vault.VaultError:
+            out[key] = ""
+    return out
+
+
+def _write_env_values(target: Path, values: dict[str, str], *, encoding: str = "utf-8",
+                      only_if=None) -> None:
     from config import token_vault
 
     def stored(key: str, value: str) -> str:
@@ -968,6 +992,10 @@ def _write_env_values(target: Path, values: dict[str, str], *, encoding: str = "
 
     with machine_file_lock(target.with_name(".env.lock")):
         lines = target.read_text(encoding=encoding).splitlines() if target.exists() else []
+        if only_if is not None:
+            reason = only_if(_shared_mlx_values("\n".join(lines)))
+            if reason:
+                raise SharedEnvRefused(reason)
         pending = dict(values)
         out: list[str] = []
         for line in lines:
