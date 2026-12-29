@@ -396,6 +396,49 @@ def extract(state, repo, source, tail=32, completion=None):
     return live, archive
 
 
+def compact_extract(state, repo, source, completion=None):
+    """Explicit idle-only physical repack; pending delivery rows remain live.
+
+    This is surveillance of proven terminal rows, not a lifecycle transition.
+    Caller must own idle maintenance and establish no pending delivery; all
+    semantic consumers still restore the complete original record values.
+    """
+    live, archive = extract(state, repo, source, 0, completion)
+    # Normal rotations may archive pending rows under reviewed-merge or archived
+    # task exceptions. Explicit conservative repack retains every non-verified
+    # delivery row in the live envelope, including previously archived rows.
+    retained = []
+    for record in archive['records']:
+        path = record['path']
+        if path[:2] == ['delivery_workflow', 'tasks'] and record['value'].get('state') != 'verified':
+            parent(live, path)[path[-1]] = copy.deepcopy(record['value'])
+        else:
+            retained.append(record)
+    archive['records'] = retained
+    closed = {key for key, row in get(state, ('execution', 'tasks'), {}).items()
+              if row.get('state') in ('merged', 'archived')}
+    for path in MAPS:
+        rows = get(live, path, {})
+        for key, row in list(rows.items()):
+            eligible = False
+            if path in (('execution', 'tasks'), ('execution', 'approvals')):
+                eligible = key in closed
+            elif path == ('delivery_workflow', 'tasks'):
+                eligible = key in closed and row.get('state') == 'verified'
+            elif path == ('execution', 'batches'):
+                eligible = row.get('state') in ('merged', 'completed') and not pending(row, state)
+            elif path == ('execution', 'completed'):
+                eligible = not pending(row, state)
+            elif path == ('delivery_workflow', 'reviews'):
+                numbers = row.get('issues')
+                eligible = isinstance(numbers, list) and bool(numbers) and all(
+                    type(n) is int and str(n) in closed for n in numbers)
+            if eligible:
+                archive['records'].append({'path': list(path) + [key], 'value': rows.pop(key)})
+    validate_archive(archive, repo, source)
+    return live, archive
+
+
 def envelope(state, repo, selected, activation, overrides=(), deleted=()):
     return {'schema_version': WIRE, 'repository': repo, 'archive': selected, 'activation': copy.deepcopy(activation),
             'state': state, 'overrides': sorted(overrides), 'deleted': sorted(deleted)}
@@ -493,12 +536,16 @@ def restamp(state, repo, accepted, context=None, audit=None):
     return result
 
 
-def plan(state, repo, expected_sha, context=None, activation=None, completion=None, accepted=None, audit=None):
+def plan(state, repo, expected_sha, context=None, activation=None, completion=None, accepted=None, audit=None, compact=False):
     repository(repo)
     if context is not None and context['snapshot_sha'] != expected_sha:
         raise ValueError('Archive codec context belongs to a different state snapshot')
     if accepted is not None:
         state = restamp(state, repo, accepted, context, audit)
+    if compact and (context is None or context['archive'] is None):
+        raise ValueError('Repack requires an existing verified archive')
+    if compact and raw(reconstruct(context['wire'], context['archive'])) != raw(state):
+        raise ValueError('Repack must preserve the exact current logical state; reconcile other changes separately')
     if context is None or context['archive'] is None:
         if activation is None:
             warn(pressure(state))
@@ -525,19 +572,24 @@ def plan(state, repo, expected_sha, context=None, activation=None, completion=No
         # records may stay above that target even after a complete extraction;
         # rotating them on every write would upload the entire archive again.
         size = pressure(wire)
-        if size <= LIMIT:
+        if size <= LIMIT and not compact:
             warn(size)
             return {'wire': wire, 'archive_bytes': None}
         activation = context['wire']['activation']
     if not identity(expected_sha) or not isinstance(activation, dict) or not activation:
         raise ValueError('Archive activation needs exact owned snapshot evidence')
     validate_activation(activation)
-    for tail in (32, 16, 8, 4, 1, 0):
-        live, archive = extract(state, repo, expected_sha, tail, completion)
+    for tail in ((0,) if compact else (32, 16, 8, 4, 1, 0)):
+        if compact:
+            live, archive = compact_extract(state, repo, expected_sha, completion)
+        else:
+            live, archive = extract(state, repo, expected_sha, tail, completion)
         data = raw(archive)
         if len(data) > MAX_ARCHIVE: raise ValueError('Complete state archive exceeds the 48 MiB Git blob bound')
         wire = envelope(live, repo, pointer(data, archive), activation)
         size = pressure(wire)
+        if compact and raw(reconstruct(wire, archive)) != raw(state):
+            raise ValueError('Repacked archive differs from complete original logical state')
         if size <= ROTATE: break
     warn(size)
     if size > LIMIT:
@@ -547,11 +599,11 @@ def plan(state, repo, expected_sha, context=None, activation=None, completion=No
 
 def write(request, repo, state, expected_sha, context=None, activation=None,
           message='Update tracker execution state [skip ci]', completion=None, legacy_indent=None,
-          accepted=None, audit=None, root=None):
+          accepted=None, audit=None, root=None, compact=False):
     """``repo`` is stamped; ``root`` (default ``repo``) is the live name requests use."""
     if expected_sha is not None and context is None:
         raise ValueError('Writing existing state requires its actual snapshot codec context')
-    selected = plan(state, repo, expected_sha, context, activation, completion, accepted, audit)
+    selected = plan(state, repo, expected_sha, context, activation, completion, accepted, audit, compact)
     # Preserve incumbent writer bytes and record key order until explicit
     # activation. Canonical sorting belongs to archive envelopes and hashes.
     data = (raw(selected['wire']) if selected['wire'].get('schema_version') == WIRE else
