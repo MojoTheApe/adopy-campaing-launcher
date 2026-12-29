@@ -36,6 +36,9 @@ def _creative_file_on_disk(filename: str, creatives_root: str) -> bool:
         return False
     if not filename or not creatives_root:
         return False
+    from src.meta_campaign_agent import creative_folders
+    if filename.startswith(creative_folders.PREFIX):
+        return creative_folders.find(filename) is not None
     root = Path(creatives_root)
     if not root.is_dir():
         return False
