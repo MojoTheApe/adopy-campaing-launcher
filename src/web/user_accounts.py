@@ -107,12 +107,28 @@ def _read_key_record() -> dict:
         return {}
 
 
+def _settle_computer(email: str = "") -> None:
+    from config import paths
+
+    if _web_child():
+        return
+    try:
+        signed_in.settle(paths.get_local_config_dir(), email)
+    except Exception:  # noqa: BLE001 - never a reason to refuse a sign-in or a sign-out; the next sync repeats it
+        log.warning("The state of this computer before the update could not be kept.", exc_info=True)
+
+
 def _write_key_record(record: dict) -> None:
     from config import token_vault
 
     path = _local(_KEY_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    token_vault.write_secret_text(path, json.dumps(record))
+    _settle_computer()                           # the old record still says who worked here before this version
+    signed_in.forget()
+    try:
+        token_vault.write_secret_text(path, json.dumps(record))
+    finally:
+        signed_in.forget()
 
 
 def load_key() -> str:
@@ -130,12 +146,9 @@ def load_key() -> str:
 
 
 def _save_key(key: str, *, binding: str = "") -> None:
-    from config import paths
-
     email = _email_of(key)
-    if not _web_child():
-        signed_in.settle(paths.get_local_config_dir(), email)
     _write_key_record({"key": key, "google_binding": binding or _google_binding(), "email": email})
+    _settle_computer(email)
 
 
 def save_key_for(config_dir: "str | os.PathLike", key: str) -> Path:
@@ -163,12 +176,8 @@ def local_map_available() -> bool:
 def _forget_key(*, blocked: bool = False) -> None:
     """Drop the key. A refused key leaves the person signed in (their own cache stays on screen, no request is
     allowed); ``blocked`` - the Google sign-in itself is changing - leaves nobody."""
-    from config import paths
-
     record = _read_key_record()
     email = str(record.get("email") or _email_of(str(record.get("key") or "")))
-    if not _web_child():
-        signed_in.settle(paths.get_local_config_dir(), email)
     if blocked or not email:
         _write_key_record({"blocked": blocked})
         return
@@ -659,8 +668,8 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     if status in (200, 304) and not web:
         from src.web import account_move
 
-        account_move.leave_signed_out(_email_of(key), data)
-        moved = account_move.run(http, key)      # ACL-3603: one time per computer, for the accounts it already had
+        told = account_move.leave_signed_out(_email_of(key), data)
+        moved = account_move.run(http, key, told)      # ACL-3603: one time per computer, for the accounts it already had
         if moved:
             state = load_state()
             status, hdrs, data = _get_my_accounts(http, key, "")

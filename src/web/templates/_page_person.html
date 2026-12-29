@@ -3,7 +3,7 @@
   <script data-acl-page-person>
     (function (person) {
       if (!window.fetch || window.aclPersonChanged) return;
-      var send = window.fetch, asking = false;
+      var send = window.fetch, asking = false, later = false;
       function typed() {
         return Array.prototype.some.call(document.querySelectorAll('input, textarea'), function (el) {
           return !/^(hidden|checkbox|radio|button|submit|reset|file)$/.test(el.type) && el.value !== el.defaultValue
@@ -12,7 +12,7 @@
       }
       // refused: the server did not save the last change. Otherwise the page only learned who is signed in.
       window.aclPersonChanged = function (refused) {
-        if (asking) return;
+        if (asking || later) return;             // after "Not now" the line at the bottom says it
         if (!refused && !typed()) { location.reload(); return; }
         asking = true;
         var title = 'Another person is signed in now';
@@ -22,8 +22,25 @@
         var ask = window.aclConfirm
           ? window.aclConfirm(text, { title: title, okLabel: 'Reload page', cancelLabel: 'Not now' })
           : Promise.resolve(window.confirm(title + '.\n\n' + text));
-        ask.then(function (yes) { asking = false; if (yes) location.reload(); }, function () { asking = false; });
+        var put = function (yes) { asking = false; if (yes) location.reload(); else notSaving(); };
+        ask.then(put, function () { put(false); });
       };
+      function notSaving() {
+        later = true;
+        var line = document.createElement('div'), button = document.createElement('button');
+        line.id = 'acl-not-saving';
+        line.setAttribute('role', 'status');
+        line.style.cssText = 'position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);z-index:9000;display:flex;'
+          + 'gap:.7rem;align-items:center;padding:.5rem .8rem;border:1px solid var(--border);border-radius:8px;'
+          + 'background:var(--bg-elev,#fff);color:var(--text);font-size:var(--adopy-text-sm)';
+        line.textContent = 'Changes on this page are not being saved: another person is signed in.';
+        button.type = 'button';
+        button.className = 'amap-btn';
+        button.textContent = 'Reload';
+        button.addEventListener('click', function () { location.reload(); });
+        line.appendChild(button);
+        document.body.appendChild(line);
+      }
       // The control writes the refusal next to itself; the way to sign in is put right after it.
       function signInHere(tries) {
         var walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), node, seen = 0, added = 0;

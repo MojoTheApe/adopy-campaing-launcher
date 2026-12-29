@@ -6010,8 +6010,12 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
         one = len(unsigned) == 1
         lines.append(f"Added on this computer while nobody was signed in: {', '.join(unsigned)}. {'It is' if one else 'They are'}"
                      f" not in your list. If {'it is' if one else 'they are'} yours, add {'it' if one else 'them'} here.")
+    if unlisted := [n["account_name"] for n in notes if n.get("reason") == "unlisted"]:
+        one = len(unlisted) == 1
+        lines.append(f"On this computer but not in your list in the hub: {', '.join(unlisted)}. "
+                     f"If {'it is' if one else 'they are'} yours, add {'it' if one else 'them'} here.")
     for n in notes:
-        if n.get("reason") in ("claimed", "signed_out"):
+        if n.get("reason") in ("claimed", "signed_out", "unlisted"):
             continue
         if n.get("reason") == "not_moved":
             lines.append(f"{n['account_name']} belongs to {n.get('by_name') or 'another buyer'} in the hub, so it was not "

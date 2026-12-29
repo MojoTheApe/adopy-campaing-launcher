@@ -1,4 +1,5 @@
-"""ACL-2901, ACL-3603: the first sign-in saves the accounts of this computer in the Hub, once and without a question."""
+"""ACL-2901, ACL-3603: the first sync after the update saves the accounts of this computer in the Hub for the person who
+was signed in on it, once and without a question."""
 import csv
 import json
 
@@ -29,6 +30,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "get_google_oauth_token_path", lambda: str(local / "token.json"))
     (local / "token.json").write_text('{"refresh_token":"test-google-grant"}', encoding="utf-8")
     monkeypatch.setattr(ua, "token_status", lambda: "ok")
+    (local / "user_session.json").write_text(json.dumps({"key": KEY}), encoding="utf-8")   # of the version before
     monkeypatch.setattr(token_vault, "write_secret_text", lambda p, t: open(p, "w", encoding="utf-8").write(t))
     monkeypatch.setattr(token_vault, "read_secret_text", lambda p: open(p, encoding="utf-8").read())
     return local
@@ -100,6 +102,16 @@ def test_first_sign_in_saves_the_map_without_proxy_or_tracking(env):
     raw = json.dumps(hub.adds)
     assert not any(x in raw for x in ("proxy", "tracking", "1.2.3.4", "pw", "Selected"))
     assert sorted(ua.load_state()["names"]) == ["DQ204", "UL921"]   # an admin's removal hides them later
+
+
+def test_a_computer_nobody_was_signed_in_on_assigns_nothing(env):
+    """ACL-3603: whose accounts these are is not known: the person sees the names and adds their own."""
+    (env / "user_session.json").unlink()
+    write_map(env, [{"account_name": "UL921", "profile_id": "pr1"}])
+    hub = Hub()
+    assert run(hub)["status"] == "updated" and hub.adds == []
+    assert [(n["account_name"], n["reason"]) for n in ua.take_attention("buyer@adopy.test")] == [("UL921", "unlisted")]
+    assert json.loads((env / "accounts_not_moved.json").read_text("utf-8"))["entries"][0]["row"]["profile_id"] == "pr1"
 
 
 def test_the_map_is_saved_once(env):

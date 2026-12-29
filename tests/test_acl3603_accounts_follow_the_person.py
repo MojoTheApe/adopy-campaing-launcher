@@ -128,7 +128,7 @@ def hub(monkeypatch):
     monkeypatch.setattr(ua, "token_status", lambda: "ok" if Path(paths.get_google_oauth_token_path()).is_file() else "none")
     monkeypatch.setattr(ua, "_urllib_http", double)
     monkeypatch.setattr(paths, "AD_ACCOUNT_MAP_DEFAULT", "missing.csv")
-    for name in ("ACL_WEB_USER", "META_AD_ACCOUNT_MAP_PATH", "GSHEET_OAUTH_TOKEN"):
+    for name in ("ACL_WEB_USER", "META_AD_ACCOUNT_MAP_PATH", "GSHEET_OAUTH_TOKEN", "GSHEET_OAUTH_CLIENT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ACL_LIBRARY_TOKEN", "")
     return double
@@ -714,6 +714,12 @@ def sign_out():
     Path(paths.get_google_oauth_token_path()).unlink()
 
 
+def signed_out_before_the_update(folder):
+    """What the older version leaves after a sign-out."""
+    Path(paths.get_google_oauth_token_path()).unlink()
+    (folder / "user_session.json").write_text(json.dumps({"workspace_" + "email": A, "blocked": True}), "utf-8")
+
+
 def files(folder):
     return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
@@ -913,8 +919,10 @@ const page = (fields) => {
   w.NodeFilter = { SHOW_TEXT: 4 };
   w.setTimeout = setImmediate;
   w.aclConnections = { open: () => { seen.opened += 1; } };
-  w.document.body = {};
-  w.document.createElement = () => ({ style: {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
+  seen.bottom = [];
+  w.document.body = { appendChild: (el) => seen.bottom.push(el) };
+  w.document.createElement = () => ({ style: {}, on: {}, kids: [], addEventListener(e, f) { this.on[e] = f; },
+    setAttribute() {}, appendChild(el) { this.kids.push(el); } });
   w.document.createTreeWalker = () => { let left = line.textContent ? 1 : 0;
     return { nextNode: () => (left-- > 0 ? { nodeValue: line.textContent, parentElement: line } : null) }; };
   vm.runInNewContext(CODE, w);
@@ -938,10 +946,18 @@ const box = (value) => ({ type: 'text', value, defaultValue: '', getClientRects:
   assert.strictEqual(seen.asked[0][0], 'Another person is signed in now');
   assert.match(seen.asked[0][1], /Your last change was not saved/);
   assert.match(seen.asked[0][1], /Copy anything you typed/);
+  assert.match(seen.bottom[0].textContent, /not being saved/);
+  await w.fetch('/goals', { method: 'POST' });               // the next refused autosave asks nothing
+  w.aclPersonChanged(false);
+  await new Promise(setImmediate);
+  assert.deepStrictEqual([seen.asked.length, seen.bottom.length, seen.reloads], [1, 1, 0]);
+  seen.bottom[0].kids[0].on.click();
+  assert.strictEqual(seen.reloads, 1);
+  [w, seen] = page([box('typed')]);
   seen.answer = true;
   w.aclPersonChanged(false);
   await new Promise(setImmediate);
-  assert.strictEqual(seen.reloads, 1);
+  assert.deepStrictEqual([seen.reloads, seen.bottom.length], [1, 0]);
   [w, seen] = page([box('')]);
   w.aclPersonChanged(false);                                 // nothing typed and nothing refused: just the right page
   assert.deepStrictEqual([seen.reloads, seen.asked.length], [1, 0]);
@@ -1072,6 +1088,186 @@ def test_a_landing_check_and_the_rules_stay_with_the_person_they_started_for(hub
     assert engine.wait_idle(10)
     engine.stop()
     assert seen == [A] and calls == [("workbook", A), ("workbook", B)]
+
+
+# -- second review: the order of sign-ins does not matter -------------------------------------
+
+def work_of(folder, names, manager):
+    """Drafts, statuses, history and goals of the version before, in the settings folder."""
+    from src.web import builder_drafts, draft_status, goals, publish_history
+
+    with signed_in.settings_folder():
+        builder_drafts.save("keep", 1, {"v": 4, "forms": {f"pe|{n}": {"campaigns": [{"id": f"c-{n}"}]} for n in names}}, None)
+        for n in names:
+            assert draft_status.save(paths.get_draft_status_path(), n, {"state": "ready"}) is None
+            publish_history._written.discard(f"job-{n}")
+            publish_history.record_job({"job_id": f"job-{n}", "account_label": n, "status": "done"})
+        goals.save(manager, [{"country": "Peru", "ftd": 7}])
+
+
+def seen_by(hub, email):
+    """Everything this person has: the Hub list, the list on the screen and their work."""
+    from src.web import builder_drafts, publish_history
+
+    sign_in(email)
+    ua.sync()
+    rows = {n: {f: v for f, v in r.items() if v} for n, r in shown().items()}
+    statuses = Path(paths.get_draft_status_path())
+    forms = ((builder_drafts.load().get("keep") or {}).get("data") or {}).get("forms") or {}
+    mine = set(rows)
+    return {"hub": {n: {f: hub.rows[email][n][f] for f in FIELDS} for n in hub.names(email)}, "rows": rows, "countries": countries(),
+            "forms": sorted(f for f in forms if f.rpartition("|")[2] in mine),
+            "statuses": sorted(set(json.loads(statuses.read_text("utf-8")) if statuses.is_file() else {}) & mine),
+            "history": sorted({r["account_label"] for r in publish_history.recent()} & mine)}
+
+
+WHO_FIRST = [(A, B, C), (A, C, B), (B, A, C), (B, C, A), (C, A, B), (C, B, A)]
+
+
+@pytest.mark.parametrize("failing", ["", "offline", "add"])
+@pytest.mark.parametrize("before", ["signed_in", "signed_out"])
+def test_every_order_of_sign_ins_gives_everybody_the_same(hub, computer, monkeypatch, before, failing):
+    """The folder holds the list of A, B worked with it, C is new on this computer."""
+    monkeypatch.setenv("MY_CM_NAME", "Same Manager")
+    known = [*ROWS, {**FULL, "account_name": "Of A 4", "profile_id": "p-4"}, {**FULL, "account_name": "Of C 5", "profile_id": "p-5"}]
+    real_add, results = ua.add_to_hub, []
+    for i, order in enumerate(WHO_FIRST):
+        folder = computer(f"order-{i}")
+        hub.rows.clear(), hub.links.clear(), hub.hidden.clear()
+        older_computer(folder, synced_by=A, key_of=B, rows=known, links=[*LINKS, ("Of A 4", "Peru")])
+        work_of(folder, [r["account_name"] for r in known], "Same Manager")
+        hub.give(B, "Mine 3")                              # the reported case: a Hub row without its connection
+        hub.give(B, "Taken 2")
+        hub.give(A, "Of A 4", profile_id="p-4")
+        hub.give(C, "Of C 5")
+        if before == "signed_out":
+            signed_out_before_the_update(folder)
+        for email in order:
+            if failing == "offline":
+                hub.down = True
+            if failing == "add":
+                monkeypatch.setattr(ua, "add_to_hub", lambda *_a, **_k: {"status": "offline", "email": "x", "error": "x"})
+            ua._forget_key(blocked=True)
+            grant(email)
+            ua.sync()
+            hub.down = False
+            monkeypatch.setattr(ua, "add_to_hub", real_add)
+            sign_in(email)
+        results.append({e: seen_by(hub, e) for e in (A, B, C)})
+    for order, got in zip(WHO_FIRST, results):
+        assert got == results[0], order
+    a, b, c = (results[0][e] for e in (A, B, C))
+    free = ["Free 1"] if before == "signed_in" else []     # nobody was signed in: a free account is nobody's
+    assert sorted(b["hub"]) == sorted(b["rows"]) == [*free, "Mine 3", "Taken 2"] and list(a["hub"]) == ["Of A 4"] == list(a["rows"])
+    assert b["hub"]["Mine 3"]["profile_id"] == "p-3" and b["rows"]["Mine 3"]["tracking_link"] == "https://t.example/3"
+    assert b["forms"] == sorted(f"pe|{n}" for n in b["rows"])
+    assert b["statuses"] == b["history"] == sorted(b["rows"])
+    assert ("Mine 3", "Chile") in b["countries"] and a["forms"] == ["pe|Of A 4"] and a["rows"]["Of A 4"]["proxy_pass"] == "secret"
+    if before == "signed_in":                              # C has never worked here: only what the Hub says
+        assert c["hub"]["Of C 5"]["profile_id"] == "" and c["forms"] == []
+    else:
+        assert c["hub"]["Of C 5"]["profile_id"] == "p-5" and c["forms"] == ["pe|Of C 5"]
+
+
+@pytest.mark.parametrize("before", ["signed_in_offline", "signed_out"])
+def test_48_accounts_are_filled_when_the_owner_of_the_folder_signs_in_first(hub, computer, before):
+    folder = computer()
+    rows = [{**FULL, "account_name": f"Acc {i}", "profile_id": f"p-{i}", "ad_account_id": f"act_{1000 + i}"} for i in range(48)]
+    older_computer(folder, synced_by=A, key_of=B, rows=rows)
+    for i in range(48):
+        hub.give(B, f"Acc {i}")
+    if before == "signed_out":
+        signed_out_before_the_update(folder)
+    else:
+        hub.down = True
+        ua.sync()
+        hub.down = False
+    sign_in(A)
+    assert hub.names(A) == [] and shown() == {}
+    sign_in(B)
+    assert all(hub.rows[B][f"Acc {i}"]["profile_id"] == f"p-{i}" for i in range(48))
+    assert len(shown()) == 48 and all(r["proxy_pass"] == "secret" for r in shown().values())
+
+
+def test_free_accounts_of_a_signed_out_computer_are_listed_and_not_assigned(hub, computer):
+    from src.web import app as app_mod
+
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
+    hub.give(A, "Taken 2")
+    signed_out_before_the_update(folder)
+
+    def notes():
+        return Client(app_mod.app).post("/api/user-assign/local-hub-notes", json={}, headers=page_of(signed_in.tag())).json()["notes"]
+
+    sign_in(A)
+    assert hub.names(A) == ["Taken 2"] and set(shown()) == {"Taken 2"}
+    assert notes() == ["On this computer but not in your list in the hub: Free 1, Mine 3. If they are yours, add them here."]
+    sign_in(B)                                             # Taken 2 is known to be somebody's
+    assert hub.names(B) == [] and notes() == [
+        "On this computer but not in your list in the hub: Free 1, Mine 3. If they are yours, add them here."]
+    ua.sync()
+    assert notes() == []                                   # once
+    kept = json.loads((folder / account_move.LEFT_FILE).read_text("utf-8"))["entries"]
+    assert [e["row"]["proxy_host"] for e in kept if e["row"]["account_name"] == "Free 1"] == ["proxy.local"]
+
+
+def test_the_copy_of_the_old_files_has_no_credentials(hub, computer):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    work_of(folder, ["Free 1"], "M")
+    can_sign_in(folder)
+    ua.sync()
+    copy = folder / "people" / "before"
+    assert {p.name for p in copy.iterdir()} <= {"ad_account_map.csv", "account_links.csv", "draft_status.json", "goals.json",
+                                               "publish_history.jsonl", *(p.name for p in copy.glob("builder_drafts*.json"))}
+    assert (copy / "ad_account_map.csv").is_file()
+
+
+def test_a_copy_that_fails_does_not_stop_the_sign_in_and_loses_nothing(hub, computer, monkeypatch):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
+    real = signed_in._keep_copy
+
+    def full(_base):
+        raise OSError("disk full")
+
+    before = (folder / "ad_account_map.csv").read_bytes()
+    monkeypatch.setattr(signed_in, "_keep_copy", full)
+    sign_out()
+    sign_in(A)
+    assert signed_in.signed_in() == A and (folder / "ad_account_map.csv").read_bytes() == before     # nothing changed yet
+    monkeypatch.setattr(signed_in, "_keep_copy", real)
+    sign_in(A)
+    assert hub.names(A) == [] and shown() == {}
+    sign_in(B)                                             # who worked here was not lost
+    assert hub.names(B) == ["Free 1", "Mine 3", "Taken 2"] and shown()["Free 1"]["proxy_pass"] == "secret"
+
+
+@pytest.mark.parametrize("error", [PermissionError("busy"), token_vault.VaultError("busy")])
+@pytest.mark.parametrize("then", ["signed out", "another person", "token gone", "blocked"])
+def test_the_last_known_person_never_outlives_the_session(hub, computer, monkeypatch, then, error):
+    folder = computer()
+    hub.give(A, "Alpha 1")
+    sign_in(A)
+    assert signed_in.signed_in() == A
+    session = folder / "user_session.json"
+    if then == "signed out":
+        sign_out()
+    elif then == "another person":
+        ua._forget_key(blocked=True)
+        grant(B)
+        assert ua.open_session(ua._urllib_http, ua._google_access_token, expected_email=B)
+    elif then == "token gone":
+        Path(paths.get_google_oauth_token_path()).unlink()
+    else:                                                  # by another program, not through this process
+        session.write_text(json.dumps({"blocked": True}), "utf-8")
+
+    def busy(_path):
+        raise error
+
+    monkeypatch.setattr(token_vault, "read_secret_text", busy)
+    assert signed_in.signed_in() == "" and shown() == {}
 
 
 def test_no_remembered_computer_owner_is_left_in_the_code():

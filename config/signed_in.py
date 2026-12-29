@@ -22,12 +22,20 @@ LABEL_FILE = "cache_people.json"
 FOLDER = "people"
 SIGNED_OUT = "signed-out"
 _BASE = "*"
+#: A copy of the settings folder's work files made before this version changed anything (`before_update`).
+BEFORE = "before"
+_BEFORE = "*before"
+#: What the one-time change reads: accounts, countries, settings and results. Never a credential.
+WORK_FILES = ("account_links.csv", "hidden_accounts.json", "builder_hidden_accounts.json", "builder_drafts*.json",
+              "builder_lifecycle*.json", "account_landings.json", "account_domains.json", "account_notes.json",
+              "selected_cm.txt", "draft_status.json", "publish_history.jsonl", "limited_qa_requests_dev.json", "goals.json",
+              "rules.json", "hub_pending_adds.json")
 
 #: The person a request or a job belongs to; None - whoever is signed in now.
 _SCOPE: ContextVar["str | None"] = ContextVar("acl_person", default=None)
 _lock = threading.Lock()
 _seen: tuple = ()
-_known: tuple = ()                               # ((session, token), email) of the last successful reading
+_known: tuple = ((), "")                          # ((stamp of the session, path of the token), email) of the last reading
 _unreadable_at = -60.0
 
 
@@ -70,7 +78,8 @@ def current() -> str:
 def signed_in() -> str:
     """Email of the signed-in person, whatever this request or job is pinned to.
 
-    A file that is there and cannot be read for a moment (another process holds it) does not sign anybody out."""
+    A file that is there and cannot be read for a moment (another process holds it) does not sign anybody out, as long as
+    the session is the one that was read before: every sign-out and every sign-in rewrites it."""
     from config import paths, token_vault
 
     if paths.is_web_child():
@@ -86,7 +95,18 @@ def signed_in() -> str:
             time.sleep(0.02)
     _unreadable_at = time.monotonic()
     known = _known
-    return known[1] if known and known[0] == (session, token) else ""
+    try:
+        same = known[0] == (_stamp(session), str(token)) and _stamp(token)[1]
+    except OSError:                              # not even its date is known: it may be on its way out
+        same = False
+    return known[1] if same else ""
+
+
+def forget() -> None:
+    """The session is about to change: what was read before says nothing any more."""
+    global _seen, _known
+    with _lock:
+        _seen, _known = (), ((), "")
 
 
 def _signed_in(session: Path, token: Path) -> str:
@@ -95,6 +115,7 @@ def _signed_in(session: Path, token: Path) -> str:
 
     stamp = (_stamp(session), _stamp(token))
     if not stamp[0][1] or not stamp[1][1]:
+        forget()
         return ""
     with _lock:
         if _seen and _seen[0] == stamp:
@@ -112,7 +133,7 @@ def _signed_in(session: Path, token: Path) -> str:
     except Exception:  # noqa: BLE001 - a session or a token of an unknown shape names nobody
         return ""
     with _lock:
-        _seen, _known = (stamp, email), ((session, token), email)
+        _seen, _known = (stamp, email), ((stamp[0], str(token)), email)
     return email
 
 
@@ -123,7 +144,7 @@ def must_sign_in() -> bool:
 
     if paths.is_web_child() or signed_in():
         return False
-    return bool(label(paths.get_local_config_dir())) or paths.is_valid_google_oauth_client(
+    return bool(label(paths.get_local_config_dir()).get("person")) or paths.is_valid_google_oauth_client(
         paths.get_google_oauth_client_path())
 
 
@@ -142,6 +163,12 @@ def settings_folder():
     return person_scope(_BASE)
 
 
+def before_update():
+    """The copy of the settings folder as this version found it. What one person's change does to the folder does not
+    reach another person's change, so the order in which they sign in does not matter."""
+    return person_scope(_BEFORE)
+
+
 # -- whose cache the settings folder is -------------------------------------------
 
 def _read(path: Path) -> dict:
@@ -152,24 +179,28 @@ def _read(path: Path) -> dict:
         return {}
 
 
-#: `waiting`: nobody was signed in when the computer got this version, so the next person who signs in had the list.
+#: `worker`: nobody was signed in when the computer got this version.
 ANYBODY = "anybody"
 
 
 def label(base: "str | os.PathLike") -> dict:
-    """{'person': hash, 'checked': [hashes], 'waiting': hash | ANYBODY | ''}; empty while nobody has been signed in on
-    this computer. `waiting` - who worked with the list before this version and has not had the one-time change yet."""
+    """{'person': hash, 'worker': hash | ANYBODY, 'checked': [hashes]}; empty until the computer was looked at once.
+    `person` - whose list the settings folder holds, empty while nobody has been signed in. `worker` - who was signed in
+    when the computer got this version; it never changes. `checked` - who has had the one-time change. `copied` - the
+    work files of the version before are kept (`before_update`)."""
     data = _read(Path(base) / LABEL_FILE)
     checked = data.get("checked")
-    return {"person": str(data["person"]), "checked": [str(x) for x in checked] if isinstance(checked, list) else [],
-            "waiting": str(data.get("waiting") or "")} if data.get("person") else {}
+    return {"person": str(data["person"] or ""), "worker": str(data.get("worker") or ANYBODY),
+            "checked": [str(x) for x in checked] if isinstance(checked, list) else [],
+            "copied": data.get("copied") is True} if "person" in data else {}
 
 
-def write_label(base: "str | os.PathLike", person: str, checked: "list[str]", waiting: str = "") -> None:
+def write_label(base: "str | os.PathLike", person: str, checked: "list[str]", worker: str = "",
+                copied: bool = True) -> None:
     from config.paths import _atomic_write
 
     _atomic_write(Path(base) / LABEL_FILE, json.dumps(
-        {"person": person, "checked": sorted(set(checked)), **({"waiting": waiting} if waiting else {})}).encode("utf-8"))
+        {"person": person, "worker": worker or person, "checked": sorted(set(checked)), "copied": copied}).encode("utf-8"))
 
 
 def _older_cache_of(base: Path) -> "str | None":
@@ -185,30 +216,53 @@ def _older_cache_of(base: Path) -> "str | None":
     return "unknown" if state.get("names") or seeded else None
 
 
-def settle(base: "str | os.PathLike", email: str) -> None:
-    """Label the settings folder once: the person whose list it holds, else the first person who signs in.
+def settle(base: "str | os.PathLike", email: str = "") -> None:
+    """Look at the computer once, before the first change of the session record: who worked here, and a copy of the work
+    files. The settings folder belongs to the person whose list it holds, else to the first person who signs in.
 
-    This is also the only moment that still shows who worked here before this version: the session record of the
-    older one. A sign-out or a new sign-in replaces the record, so the label keeps the answer until it is used."""
+    Who worked here is saved first: the record is about to be replaced. A copy that fails is an error, and the next
+    call makes it: no list is changed before."""
     base = Path(base)
-    if not email or label(base):
+    known = label(base)
+    if not known:
+        before = _session_before(base)
+        known = {"person": _older_cache_of(base) or "", "worker": person_id(before) if before else ANYBODY, "checked": [],
+                 "copied": False}
+        write_label(base, **known)
+    if email and not known["person"]:
+        known["person"] = person_id(email)
+        write_label(base, **known)
+    if not known["copied"]:
+        _keep_copy(base)
+        write_label(base, **{**known, "copied": True})
+
+
+def _keep_copy(base: Path) -> None:
+    from config import paths
+
+    with settings_folder():
+        accounts = Path(paths.get_ad_account_map_path())
+    if not accounts.is_file():
         return
-    owner, me = _older_cache_of(base), person_id(email)
-    before = _session_before(base)
-    waiting = person_id(before) if before else ANYBODY if owner else ""
-    write_label(base, owner or me, [], waiting if waiting != (owner or me) else "")
+    copy = base / FOLDER / BEFORE
+    paths._atomic_copy(accounts, copy / "ad_account_map.csv")
+    for pattern in WORK_FILES:
+        for file in base.glob(pattern):
+            paths._atomic_copy(file, copy / file.name)
 
 
 def _session_before(base: Path) -> str:
-    """Email of the key in the session record, whether or not it still matches the Google grant."""
+    """Email of the key in the session record of the version before, whether or not it still matches the Google grant.
+    A record with an email is of this version: it does not say who worked here before."""
     from config import token_vault
 
     if not (base / KEY_FILE).is_file():
         return ""
     try:
-        return email_of(json.loads(token_vault.read_secret_text(base / KEY_FILE)).get("key"))
-    except (ValueError, AttributeError):
-        return ""
+        record = json.loads(token_vault.read_secret_text(base / KEY_FILE))
+        return "" if "email" in record or "blocked" in record else email_of(record.get("key"))
+    except (OSError, ValueError, AttributeError, TypeError, token_vault.VaultError):
+        return ""                                # not known: nothing is assigned to anybody
 
 
 def folder(base: "str | os.PathLike") -> Path:
@@ -221,6 +275,8 @@ def folder(base: "str | os.PathLike") -> Path:
     email = current()
     if email == _BASE:
         return base
+    if email == _BEFORE:
+        return base / FOLDER / BEFORE
     owner = label(base).get("person")
     if not email:
         name = SIGNED_OUT if owner else ""
