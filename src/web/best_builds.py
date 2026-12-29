@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import Future, TimeoutError as NotYet
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ HISTORY_START = date(2026, 10, 30)   # раньше состав публика�
 HASH_BYTES = 200_000_000             # столько файлов библиотеки сверяется по содержимому за одно открытие списка
 FRESH_S = 600.0
 RETRY_S = 60.0
+DRIVE_WAIT_S = 6.0                   # столько всего ждём личный Google Drive за одно чтение
 _FOLDER = "best_builds"
 SIGN_IN = "Sign in again to see the best builds."
 
@@ -180,6 +182,56 @@ class Library:
         for value, name in rows:
             self.names.setdefault(name.casefold(), []).append((value, name))
         self._labels: dict[str, list[tuple[str, str]]] | None = None
+        self._shared: dict[str, Path | None] = {}
+        self._mine: dict[str, bool] = {}
+        self._drive_s = DRIVE_WAIT_S
+
+    def _path(self, value: str) -> Path | None:
+        """Файл на диске. Ссылка на дополнительную папку (ACL-3517) называет один файл сама, `root` ей не нужен."""
+        from src.meta_campaign_agent import creative_folders
+
+        if not value.startswith(creative_folders.PREFIX):
+            return self.root / value if self.root is not None else None
+        if value not in self._shared:
+            self._shared[value] = creative_folders.find(value)
+        return self._shared[value]
+
+    def for_request(self) -> "Library":
+        """Те же файлы для нового запроса: ответы о внешних папках и время на Google берутся заново."""
+        out = copy.copy(self)
+        out._shared, out._mine, out._drive_s = {}, {}, DRIVE_WAIT_S
+        return out
+
+    def _in_my_drive(self, value: str) -> bool:
+        """Есть ли именно этот файл в личном Google Drive (ACL-3521). Google не отвечает - файл не объявляется
+        пропавшим: публикация всё равно сверит его сама."""
+        from src.meta_campaign_agent import my_drive
+        from src.meta_campaign_agent.drive_media import DriveMediaError, MediaUnavailable
+
+        if value not in self._mine:
+            if self._drive_s <= 0:
+                return True
+            answer: Future = Future()
+
+            def ask() -> None:
+                try:
+                    answer.set_result(my_drive.exists(value))
+                except BaseException as exc:  # noqa: BLE001 - its reader decides
+                    answer.set_exception(exc)
+
+            began = time.monotonic()
+            threading.Thread(target=ask, name="acl-best-builds-drive", daemon=True).start()
+            try:
+                self._mine[value] = answer.result(self._drive_s)
+                self._drive_s -= time.monotonic() - began
+            except my_drive.NotConnected:
+                self._mine[value] = False
+            except (NotYet, MediaUnavailable):
+                self._mine[value], self._drive_s = True, 0.0
+            except DriveMediaError:
+                self._mine[value] = False
+                self._drive_s -= time.monotonic() - began
+        return self._mine[value]
 
     def _by_label(self, label: str) -> list[tuple[str, str]]:
         if self._labels is None:
@@ -203,9 +255,9 @@ class Library:
         from src.fb_api import image_convert
         from src.fb_api.creator import video_compress_limit_mb
 
-        if self.root is None:
+        path = self._path(value)
+        if path is None:
             return None
-        path = self.root / value
         try:
             stat = path.stat()
             as_is = stat.st_size <= video_compress_limit_mb() * 1048576           # больше - видео могли сжать
@@ -235,6 +287,13 @@ class Library:
 
     def find(self, value: str, file: str, label: str, md5: str = "") -> tuple[str, str] | None:
         """(значение, имя) единственного подходящего файла; два подходящих - ни одного, если хэш не назвал свой."""
+        from src.meta_campaign_agent import creative_folders, my_drive
+
+        if value.startswith(my_drive.PREFIX):               # ссылка уже содержит хэш самого файла
+            return (value, _file_name(value)) if self._in_my_drive(value) else None
+        if value.startswith(creative_folders.PREFIX):       # только сам этот файл: одноимённый из другой папки - не он
+            path = self._path(value)
+            return None if path is None or md5 and self._same(value, md5, False) is False else (value, path.name)
         exact = self.exact(value)
         name = _file_name(file or ("" if value.startswith("drive:") else value))
         named = self.names.get(name.casefold(), []) if name else self._by_label(label)
@@ -273,7 +332,7 @@ def library() -> Library | None:
             if _library["value"] is None or time.monotonic() - _library["at"] > FRESH_S:
                 rows = [(m.selection, m.entry.name) for m in drive.discover().media]
                 _library.update(at=time.monotonic(), value=Library(rows))
-            return _library["value"]
+            return _library["value"].for_request()
         root = get_creatives_root()
         return Library(creative_finder.library_files(root), root)
     except (DriveMediaError, operational_auth.Denied, OSError):
