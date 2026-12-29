@@ -275,13 +275,13 @@ def test_no_file_or_several_of_the_name_leave_it_to_the_person(world, monkeypatc
     assert not value and names == {"ad_0_creative_file": "2175_1.png"} and "ad_0_creative_file" in missing
 
 
-@pytest.mark.parametrize("kind,chosen", [("image", ""), ("video", "a.png")])
-def test_another_content_is_not_the_original_image(world, monkeypatch, tmp_path, kind, chosen):
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_another_content_is_not_the_original_and_its_name_is_shown(world, monkeypatch, tmp_path, kind):
     root = tmp_path / "lib"
     root.mkdir()
     (root / "a.png").write_bytes(b"other content")
-    value, _names, _missing = _duplicated(world, monkeypatch, [("a.png", "a.png")], md5="f" * 32, name="a.png", kind=kind, root=root)
-    assert (value or "") == chosen
+    value, names, missing = _duplicated(world, monkeypatch, [("a.png", "a.png")], md5="f" * 32, name="a.png", kind=kind, root=root)
+    assert not value and names == {"ad_0_creative_file": "a.png"} and "ad_0_creative_file" in missing
 
 
 def test_the_content_picks_one_of_two_files_of_the_name(world, monkeypatch, tmp_path):
@@ -469,6 +469,6 @@ def test_a_file_of_another_folder_wins_over_the_same_name_in_the_main_one(ref):
             return (value, "one.mp4") if self.here and value == ref else None
 
     files = Files([("MX/one.mp4", "one.mp4")])
-    assert page._match(files, ref, "one.mp4", "", False) == ref
+    assert page._match(files, ref, "one.mp4", "") == ref
     files.here = False
-    assert page._match(files, ref, "one.mp4", "", False) == "MX/one.mp4", "gone: the only file of this name (owner rule)"
+    assert page._match(files, ref, "one.mp4", "") == "MX/one.mp4", "gone: the only file of this name (owner rule)"

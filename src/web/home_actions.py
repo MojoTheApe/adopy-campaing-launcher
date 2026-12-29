@@ -162,7 +162,7 @@ def _target(country: str, account: str, adset: str) -> dict:
 
 # -- duplicate ----------------------------------------------------------------
 
-def _match(files: Any, ref: str, name: str, md5: str, image: bool) -> Optional[str]:
+def _match(files: Any, ref: str, name: str, md5: str) -> Optional[str]:
     """The library file that certainly is the original: proven by link or content, or the only one of this full name."""
     if files is None:
         return None
@@ -177,7 +177,7 @@ def _match(files: Any, ref: str, name: str, md5: str, image: bool) -> Optional[s
             if files._same(found[0], md5, True):  # noqa: SLF001
                 return found[0]
     found = [exact] if exact else named
-    if len(found) != 1 or (image and md5 and files._same(found[0][0], md5, True) is False):  # noqa: SLF001
+    if len(found) != 1 or (md5 and files._same(found[0][0], md5, True) is False):  # noqa: SLF001
         return None
     return found[0][0]
 
@@ -201,14 +201,13 @@ def _creatives(x: bb.Launch, form: dict, missing: list[str], files: Any, hint: s
             name = page._file_name(name or ("" if ref.startswith("drive:") else ref))  # noqa: SLF001
             if vertical and not ref:
                 continue
-            image = str(fields.get(f"ad_{i}_creative_type") or "").casefold() != "video"
-            found = _match(files, ref, name, "" if vertical else str(data.get("file_md5") or "").lower(), image)
+            found = _match(files, ref, name, "" if vertical else str(data.get("file_md5") or "").lower())
             fields[key] = found or ""
             missing[:] = [k for k in missing if k != key]
             if found is None:
                 missing.append(key)
                 number = str(ad.name).split(" - ", 1)[0].strip() if ad is not None and ad.label else ""
-                label = name or (hint if x.campaign_id == "1" else number or hint)
+                label = name if vertical else name or (hint if x.campaign_id == "1" else number or hint)
                 if label:
                     names[key] = label
     return names
