@@ -12,6 +12,7 @@ backend remains disabled.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -23,6 +24,7 @@ from datetime import datetime, timezone
 from collections.abc import Callable
 from typing import Any
 
+from config import signed_in
 from config.paths import get_draft_status_path
 from src.fb_ads_rpa import job_cancel
 from src.fb_ads_rpa.creative_compress import observe_preparation
@@ -41,6 +43,8 @@ from src.analysis_agent.account_refresh_state import target_activity
 _jobs: dict[str, dict[str, Any]] = {}
 # Kept separately from public job snapshots and persistent history. Older jobs lack a named grant.
 _job_grants: dict[str, Any] = {}
+#: ACL-3603: who started the job (Desktop, signed in). Never in a snapshot.
+_job_people: dict[str, str] = {}
 _jobs_lock = threading.Lock()
 _update_reserved = False
 # Serialises publishing PER PROFILE — see _run_job. Two accounts on two
@@ -120,6 +124,29 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def is_mine(job_id: str) -> bool:
+    """ACL-3603: the job was started by the person signed in now (every job in Web, where a workspace is one person's)."""
+    with _jobs_lock:
+        return _job_people.get(job_id, signed_in.current()) == signed_in.current()
+
+
+def _person_of(job_id: str):
+    """The files and the Hub key of the person who started the job, whoever is signed in now."""
+    with _jobs_lock:
+        person = _job_people.get(job_id)
+    return contextlib.nullcontext() if person is None else signed_in.person_scope(person)
+
+
+def _as_its_person(fn):
+    @functools.wraps(fn)
+    def wrapper(job_id: str, *args: Any, **kwargs: Any) -> Any:
+        with _person_of(job_id):
+            return fn(job_id, *args, **kwargs)
+
+    return wrapper
+
+
+@_as_its_person
 def _record_history(job_id: str) -> None:
     """ACL-2292: append the ended job to publish_history.jsonl; never breaks the run."""
     try:
@@ -249,6 +276,8 @@ def create_job(
                 raise DuplicateJobError(account_label, str(other.get("job_id") or ""))
         if operational_grant is not None:
             _job_grants[job_id] = operational_grant
+        if person := signed_in.current():
+            _job_people[job_id] = person
         _jobs[job_id] = {
             "job_id": job_id,
             "plan_revision": hashlib.sha256(json.dumps(
@@ -292,6 +321,7 @@ def create_job(
         with _jobs_lock:
             _jobs.pop(job_id)
             _job_grants.pop(job_id, None)
+            _job_people.pop(job_id, None)
         raise RuntimeError(error)
     try:
         from src.acl_event_log.clean import plan_hash
@@ -308,6 +338,7 @@ def create_job(
     return job_id
 
 
+@_as_its_person
 def stop_job_and_close_profile(job_id: str, why: str = "ceiling", *, wait_s: float | None = None,
                                poll_s: float = 1.0,
                                run: "Callable[[Callable[[], None]], None] | None" = None) -> None:
@@ -400,6 +431,7 @@ def _cancel_publisher(publisher: RpaPublisher) -> None:
         pass
 
 
+@_as_its_person
 def _enforce_cancel_deadline(job_id: str) -> None:
     """Ждать конца потока задания до срока; не дождались — бросить его."""
     ended = _job_ended.get(job_id)
@@ -844,6 +876,7 @@ def _watch_screen_lock(job_id: str):
             stop.set()
 
 
+@_as_its_person
 def _run_job(job_id: str, slots: list[dict[str, Any]], **kwargs: Any) -> None:
     """Runs in a daemon thread. Updates _jobs[job_id] as it progresses.
 
@@ -1679,6 +1712,7 @@ def _append_error_locked(job: dict, text: str, details: dict | None) -> None:
     rows.append(details)
 
 
+@_as_its_person
 def _fatal(job_id: str, msg: str, exc: BaseException | None = None) -> None:
     msg, details = _plain_error(job_id, msg, exc)
     if details is not None:
@@ -1843,12 +1877,13 @@ def _record_operational_job(job: dict) -> None:
 
 def _persist_job(job: dict, *, state: str = "", begin: bool = False) -> str | None:
     """The store fences reordered snapshots, including late abandoned workers."""
-    error = _write_draft_status(
-        job.get("account_label", ""), list(job.get("results", [])), list(job.get("errors", [])),
-        expected_total=int(job.get("total") or 0), job_id=job["job_id"],
-        plan_revision=job.get("plan_revision", ""), status_revision=job["status_revision"],
-        state=state, begin=begin,
-    )
+    with _person_of(job["job_id"]):
+        error = _write_draft_status(
+            job.get("account_label", ""), list(job.get("results", [])), list(job.get("errors", [])),
+            expected_total=int(job.get("total") or 0), job_id=job["job_id"],
+            plan_revision=job.get("plan_revision", ""), status_revision=job["status_revision"],
+            state=state, begin=begin,
+        )
     if error:
         with _jobs_lock:
             current = _jobs.get(job["job_id"])
@@ -1877,6 +1912,7 @@ def _drop_plan_verdicts(account_label: Any) -> None:
         pass
 
 
+@_as_its_person
 def _finish(job_id: str, *, cancelled: bool = False) -> None:
     with _jobs_lock:
         if _abandoned(job_id):
@@ -2589,6 +2625,7 @@ def close_kept_window(account_label: str) -> dict[str, Any]:
     return {"ok": True, "message": "Closed the window"}
 
 
+@_as_its_person
 def close_profile(job_id: str) -> dict[str, Any]:
     """Кнопка «Close profile» на панели задания (ACL-1444).
 
@@ -2683,6 +2720,7 @@ def touch_kept(account_label: str) -> None:
         pass
 
 
+@_as_its_person
 def _evict_kept_window(kept_job_id: str, account_label: str, profile: str,
                        idle_s: float = 0.0) -> bool:
     """Закрыть простаивающее «удобное» окно ради нового задания (ACL-2113).

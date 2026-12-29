@@ -1527,7 +1527,19 @@ def _builder_buyer_scope() -> dict:
 
     name = (get_selected_cm() or "").strip()
     suffix = _bd._suffix(name)
-    return {"name": name, "suffix": suffix}
+    from config import signed_in
+
+    # ACL-3603: another person's page never shares browser drafts with this one, and cannot save into their files.
+    person = signed_in.tag()
+    return {"name": name, "suffix": suffix + (f".{person}" if person else ""), **({"person": person} if person else {})}
+
+
+def _page_of_somebody_else(person: object) -> "JSONResponse | None":
+    from config import signed_in
+
+    if signed_in.tag() == (person if isinstance(person, str) else ""):
+        return None
+    return JSONResponse({"ok": False, "error": "Another person is signed in now. Reload the page."}, status_code=409)
 
 
 def _drop_other_buyers_builder_rows(report: dict) -> None:
@@ -2735,6 +2747,10 @@ def _secure_headers(response: Response, *, keep_cache_control: bool = False) -> 
     return response
 
 
+#: ACL-3603: countries and removed accounts are part of the person's list in the Hub.
+_SAVED_IN_HUB = frozenset({"/account-links", "/account-map-remove", "/api/accounts-hidden"})
+
+
 @app.middleware("http")
 async def local_dashboard_boundary(request: Request, call_next):
     """Reject DNS-rebinding hosts and cross-site browser mutations."""
@@ -2754,7 +2770,17 @@ async def local_dashboard_boundary(request: Request, call_next):
                 JSONResponse({"error": "Cross-site request blocked"}, status_code=403)
             )
 
-    response = await call_next(request)
+    from config import signed_in
+
+    # ACL-3603: a request is about the person who was signed in when it arrived, also if that changes meanwhile.
+    # A sign-in itself and the sync are about whoever is signed in at each moment.
+    follows = request.url.path.startswith("/api/connections/") or request.url.path == "/api/user-accounts/sync"
+    with signed_in.person_scope(None if follows else signed_in.signed_in() or None):
+        response = await call_next(request)
+    if (request.method.upper() == "POST" and request.url.path in _SAVED_IN_HUB and response.status_code == 200):
+        from src.web import user_accounts
+
+        user_accounts.sync_soon()
     keep = (
         request.url.path == "/creative-file"
         and request.method.upper() in {"GET", "HEAD"}
@@ -4261,9 +4287,12 @@ def _store_key(source) -> dict:
 
 def _store_inputs(date_from: str, date_to: str, span: str, compare: str,
                   cmp_from: str, cmp_to: str) -> dict:
+    from config import signed_in
     from src.web.buyer import get_selected_cm
 
+    person = signed_in.tag()
     return {
+        **({"person": person} if person else {}),      # ACL-3603: a saved page belongs to one person
         "cm": get_selected_cm() or "", "date_from": date_from.strip(), "date_to": date_to.strip(),
         "span": span.strip(), "compare": compare.strip(),
         "cmp_from": cmp_from.strip(), "cmp_to": cmp_to.strip(),
@@ -5420,8 +5449,12 @@ def api_accounts_overview() -> JSONResponse:
     from src.web import hidden_accounts as _hidden
 
     hidden_keys = _hidden.load()
+    from src.web import user_accounts as _uacc
+
+    unsaved = _uacc.unsaved_names()
     for acc in accounts:
         acc["hidden"] = _hidden.is_hidden(acc.get("label", ""), hidden_keys)
+        acc["not_saved"] = _hidden._key(acc.get("label", "")) in unsaved
 
     return JSONResponse({
         "ok": True,
@@ -5778,7 +5811,16 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
         notes = []
     lines = []
     for n in notes:
-        if n.get("reason") == "taken":
+        if n.get("reason") == "not_moved":
+            lines.append(f"{n['account_name']} belongs to {n.get('by_name') or 'another buyer'} in the hub, so it was not "
+                         "moved to your list. Its settings are kept on this computer; an admin can reassign it.")
+        elif n.get("reason") == "differs":
+            lines.append(f"{n['account_name']} was different on this computer and in the hub ({n.get('error')}). "
+                         "ACL uses the hub values and did not change them.")
+        elif n.get("reason") == "not_filled":
+            lines.append(f"{n['account_name']}: ACL could not add the missing details to the hub ({n.get('error')}). "
+                         "They stay on this computer.")
+        elif n.get("reason") == "taken":
             lines.append(f"{n['account_name']} is already at {n.get('by_name') or 'another buyer'} in the hub. "
                          "It stays on this computer; remove it if it is not yours.")
         else:
@@ -6961,12 +7003,14 @@ async def select_builder_account(request: Request):
 
 
 @app.get("/api/builder-state")
-def api_builder_state_get(buyer: str | None = None) -> JSONResponse:
+def api_builder_state_get(buyer: str | None = None, person: str = "") -> JSONResponse:
     """Серверная копия черновиков билдера (ACL-1681): {name: {saved_at, data}}.
 
     ACL-2780: набор свой у каждого байера. `buyer` — тот, под кем открыта
     страница (вкладка могла остаться от прежнего байера); нет — выбранный сейчас."""
     from src.web.builder_lifecycle import Conflict
+    if (refused := _page_of_somebody_else(person)) is not None:
+        return refused
     try:
         docs = _builder_drafts.load(buyer)
         allowed = _builder_access.picker()
@@ -6987,6 +7031,8 @@ async def api_builder_lifecycle(request: Request) -> JSONResponse:
         body = await request.json()
         if not isinstance(body, dict):
             raise ValueError("Expected a JSON object.")
+        if (refused := _page_of_somebody_else(body.get("person"))) is not None:
+            return refused
         if _web_child.is_web_child():
             refs = body.get("campaigns")
             if not isinstance(refs, list):
@@ -7026,6 +7072,8 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Expected JSON"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
+    if (refused := _page_of_somebody_else(body.get("person"))) is not None:
+        return refused
     allowed = _builder_access.picker()
     if _opauth.unavailable(allowed):
         return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
@@ -7334,21 +7382,27 @@ async def account_map_patch(request: Request) -> JSONResponse:
     answer = {"ok": True, "saved": new_row["account_name"]}
     if alias_warning:
         answer["warning"] = alias_warning
-    if existing_idx is None and getattr(request, "hub_sync", True):
-        answer.update(await _hub_after_new_row(new_row))      # ACL-3245: новое подключение — и в хаб
+    if getattr(request, "hub_sync", True):
+        changed = {f: new_row[f] for f in ("ad_account_id", "page_id", "page_name", "country", "multilogin_instance",
+                                           "folder_id", "profile_id") if str(data.get(f) or "").strip()}
+        # ACL-3245: новое подключение — и в хаб; ACL-3603: и изменение тоже
+        answer.update(await _hub_after_save(new_row, changed, new=existing_idx is None))
     return JSONResponse(answer)
 
 
-async def _hub_after_new_row(row: dict) -> dict:
+async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
     """ACL-3245: одиночное подключение аккаунта создало строку карты — тот же вызов хаба, что у Add.
 
     Строка уже на машине; хаб не ответил или ключа нет — она ждёт в очереди. Занята другим байером — говорим, но
     строку не убираем: её только что создал сам юзер. Ничего здесь не роняет сохранение."""
     from src.web import user_accounts as _uacc
 
-    hub_row = {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
+    if not new and (not changed or not _uacc.signed_in.current()):
+        return {}      # nothing for the Hub, or nobody has signed in: the first sign-in sends the whole list
+    edit = not new and _uacc.is_on_hub(row["account_name"])
+    hub_row = {"account_name": row["account_name"], **changed} if edit else {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
     try:
-        answer = await _in_report_pool(_uacc.add_to_hub, [hub_row])
+        answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit))
         if answer["status"] == "ok":
             res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
             if res.get("status") == "taken":
@@ -7359,7 +7413,7 @@ async def _hub_after_new_row(row: dict) -> dict:
         if answer["status"] == "refused":
             return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "
                     "it is on this computer only."}
-        await _in_report_pool(_uacc.remember_for_hub, answer, [hub_row])
+        await _in_report_pool(functools.partial(_uacc.remember_for_hub, answer, [hub_row], edit=edit))
         when = "after you sign in to the hub" if answer["status"] == "no_key" else "on the next sync"
         return {"hub": "pending", "hub_message": f"Not in the hub yet: ACL sends it {when}."}
     except Exception:  # noqa: BLE001 — сохранение уже прошло; строку отложить не вышло — говорим прямо
@@ -10672,9 +10726,14 @@ async def publish_jobs_slots() -> JSONResponse:
     Объявлен до `/publish-jobs/{job_id}`: иначе «slots» ушло бы туда номером
     задания. Решение — по свободной памяти или по `ACL_MAX_PARALLEL_PROFILES`.
     """
+    from src.web import publish_jobs
     from src.web.publish_jobs import slots_snapshot
 
     snap = slots_snapshot()
+    theirs = {a.get("job_id") for a in snap["accounts"] if not publish_jobs.is_mine(a.get("job_id"))}
+    if theirs:      # ACL-3603: a job another person started keeps running; it is not shown
+        snap = {**snap, "accounts": [a for a in snap["accounts"] if a.get("job_id") not in theirs],
+                **{k: [j for j in snap.get(k) or [] if j.get("job_id") not in theirs] for k in ("running", "waiting")}}
     allowed = await asyncio.to_thread(_opauth.allowed_labels)
     if allowed is not None:
         # A reassigned account leaves the list even while its last job is still ending.
@@ -10855,7 +10914,8 @@ async def publish_jobs_status(job_id: str) -> JSONResponse:
             else:
                 job = await asyncio.to_thread(find_job, job_id, web=True)
         else:
-            job = get_job(job_id) or find_job(job_id)
+            from src.web.publish_jobs import is_mine
+            job = (get_job(job_id) if is_mine(job_id) else None) or find_job(job_id)
     except _opauth.Denied as exc:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)
     if job is None:
@@ -10879,7 +10939,9 @@ async def publish_jobs_progress(job_id: str) -> JSONResponse:
             await asyncio.to_thread(authorize_job, job_id)
         except _opauth.Denied as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
-    job = get_job(job_id)
+    from src.web.publish_jobs import is_mine
+
+    job = get_job(job_id) if is_mine(job_id) else None
     if job is None:
         return JSONResponse({"error": "Job not found."}, status_code=404)
     return JSONResponse(job_progress(job))

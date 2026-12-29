@@ -61,7 +61,7 @@ def local_state(sync_hidden: Iterable[str] = ()) -> tuple[dict, dict]:
 def _state_path() -> Path:
     from config import paths
 
-    return Path(paths.get_local_config_dir()) / _STATE_FILE
+    return Path(paths.person_dir()) / _STATE_FILE
 
 
 def load_snapshot(email: str) -> dict:

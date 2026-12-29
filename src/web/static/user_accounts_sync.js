@@ -50,6 +50,9 @@
       .then(function (j) {
         if (!j) return;
         if (j.status === 'signin_required' && j.prompt && window.aclConnections) window.aclConnections.open();
+        // ACL-3603: в другой вкладке вошёл другой человек (или вышли): эта страница показывает не его аккаунты.
+        if (typeof j.person === 'string' && window.ACL_BUILDER_BUYER
+            && j.person !== (window.ACL_BUILDER_BUYER.person || '')) { location.reload(); return; }
         latest = j.revision || '';
         redrawHome();
         // Сервер ещё получает назначения для этой страницы: спросить ещё раз, недолго.

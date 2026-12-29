@@ -143,10 +143,9 @@ def test_switch_a_to_b_to_a_and_sign_out_keep_workspaces_separate(desktop, monke
     assert active["userinfo"] == [NEW]
     state = body(run(app.api_my_buyers_state))
     assert state["role"] == "team_lead" and [row["email"] for row in state["watch"]] == [WATCH]
-    assert ua.sync()["status"] == "other_workspace" and not ua.local_map_available()
-    from src.web import account_snapshot
-
-    assert account_snapshot.send([], None)["status"] == "other_workspace"
+    # ACL-3603: the second person works, in their own files; the first person's stay as they were.
+    assert ua.sync()["status"] == "updated" and ua.local_map_available()
+    assert Path(paths.person_dir()).parent == workspace.parent / "people"
     assert workspace.read_bytes() == before and queue.read_bytes() == original_queue
     assert [(method, path) for method, path, email in active["calls"] if email == NEW and method == "POST"] == [
         ("POST", "/v1/session")]
@@ -156,7 +155,7 @@ def test_switch_a_to_b_to_a_and_sign_out_keep_workspaces_separate(desktop, monke
     assert ua._email_of(ua.load_key()) == OLD and ua.local_map_available()
     assert body(run(app.api_my_buyers_state))["role"] == "admin"
     assert body(run(app.api_connections_sign_out))["account"] == {"signed_in": False, "email": ""}
-    assert not token.exists() and not ua.load_key()
+    assert not token.exists() and not ua.load_key() and Path(paths.person_dir()).name == "signed-out"
     assert body(run(app.api_my_buyers_state))["reason"] == "signed_out"
     assert workspace.read_bytes() == before and queue.read_bytes() == original_queue
     assert draft.read_bytes() == original_draft
@@ -189,7 +188,7 @@ def test_legacy_key_and_changed_google_grant_cannot_authorize_prior_user(desktop
     ua._write_key_record({"key": key(OLD)})
     select(NEW)
     assert not ua.load_key()
-    assert ua.sync()["status"] == "other_workspace"
+    assert ua.sync()["status"] == "updated"
     assert ua._email_of(ua.load_key()) == NEW
     select(OLD)
     assert not ua.load_key()
@@ -231,10 +230,10 @@ def test_requests_arriving_during_oauth_have_no_prior_authority(desktop, monkeyp
         finally:
             release_oauth.set()
         assert body(future.result(timeout=10))["account"]["email"] == NEW
-    assert ua.sync()["status"] == "other_workspace"
-    assert ua.add_to_hub([{"account_name": "After switch"}])["status"] == "refused"
+    assert ua.sync()["status"] == "updated"
     assert workspace.read_bytes() == contents
-    assert active["calls"] == [("POST", "/v1/session", NEW)]
+    assert active["calls"][0] == ("POST", "/v1/session", NEW)
+    assert {email for _m, _p, email in active["calls"]} == {NEW} and active["account_writes"] == []
 
 
 def test_admitted_account_write_does_not_change_actor_during_login(desktop):
@@ -256,7 +255,10 @@ def test_admitted_account_write_does_not_change_actor_during_login(desktop):
             assert write_started.wait(10)
             active["next"] = NEW
             assert body(run(app.api_connections_sign_in))["account"]["email"] == NEW
-            assert ua.add_to_hub([{"account_name": "New request"}], held_add)["status"] == "refused"
+            by = []
+            ua.add_to_hub([{"account_name": "New request"}], lambda _m, _u, headers, _d: (
+                by.append(ua._email_of(headers["Authorization"].removeprefix("Bearer "))), (503, {}, {}))[1])
+            assert by == [NEW]
         finally:
             release_write.set()
         assert future.result(timeout=10)["email"] == OLD
@@ -307,7 +309,7 @@ def test_running_job_retains_its_admitted_account_and_revision(desktop, monkeypa
     assert finished == [job_id]
 
 
-def test_real_sync_keeps_distinct_pending_queues_and_seeds_only_the_workspace_owner(desktop):
+def test_each_person_sends_only_their_own_queue_and_list(desktop):
     app, active, _token, workspace, _select = desktop
     pending = workspace.parent / ua._PENDING_FILE
     old_rows = [{"account_name": "Pending from A"}]
@@ -325,19 +327,18 @@ def test_real_sync_keeps_distinct_pending_queues_and_seeds_only_the_workspace_ow
 
     active["hub_fail"] = False
     assert body(run(app.api_connections_sign_in))["account"]["email"] == NEW
-    assert ua.sync()["status"] == "other_workspace"
-    assert pending.read_bytes() == before_queue
+    ua.sync()
+    assert ua.load_pending(OLD) == old_rows and ua.load_pending(NEW) == []
     assert workspace.read_bytes() == before_map
-    assert active["account_writes"] == []
 
     active["next"] = OLD
     assert body(run(app.api_connections_sign_in))["account"]["email"] == OLD
     sent = [(operation, email, [row["account_name"] for row in rows])
             for operation, email, rows in active["account_writes"]]
     assert sent == [
+        ("add", NEW, ["Pending from B"]),
+        ("add", OLD, ["Previous workspace account"]),
         ("add", OLD, ["Pending from A"]),
-        ("seed", OLD, ["Previous workspace account"]),
     ]
     assert ua.load_pending(OLD) == []
-    assert ua.load_pending(NEW) == new_rows
     assert workspace.read_bytes() == before_map

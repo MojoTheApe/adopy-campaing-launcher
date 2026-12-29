@@ -1,0 +1,194 @@
+"""ACL-3603: the one-time change of a computer that ran ACL before accounts followed the signed-in person.
+
+Runs inside the first sync that reaches the Hub. The accounts of the settings folder that nobody has in the Hub are
+saved there for the signed-in person. An account somebody else has is not moved: its full row goes to
+`accounts_not_moved.json` and the person is told who has it. A computer whose settings folder holds another person's list
+(`config.signed_in`) is not changed: the signed-in person gets copies in their own folder.
+
+Until the Hub has answered for every row nothing local changes, and the next sync starts over.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+
+from config import signed_in
+from src.web import user_accounts as ua
+
+log = logging.getLogger(__name__)
+
+LEFT_FILE = "accounts_not_moved.json"
+CHUNK = 500
+
+
+def _base() -> Path:
+    from config import paths
+
+    return Path(paths.get_local_config_dir())
+
+
+def _read_map() -> tuple[Path, list[str], list[dict]]:
+    from config.paths import get_ad_account_map_path
+
+    path = Path(get_ad_account_map_path())
+    if not path.is_file():
+        return path, [], []
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        rows = [r for r in reader if (r.get("account_name") or "").strip()]
+        return path, list(reader.fieldnames or []), rows
+
+
+def run(http: ua.Http, key: str) -> bool:
+    """True when something changed here or in the Hub: the caller reads the list again."""
+    base, email = _base(), ua._email_of(key)
+    if not email:
+        return False
+    signed_in.settle(base, email)
+    me, label = signed_in.person_id(email), signed_in.label(base)
+    own_folder = label["person"] == me
+    if me in label["checked"] or not (own_folder or ua._read_key_record().get("before_update")
+                                      or "email" not in ua._read_key_record()):
+        return False
+    with signed_in.settings_folder():
+        path, columns, rows = _read_map()
+        from src.web import hidden_accounts
+
+        hidden = hidden_accounts.load()
+    done = False
+    if rows:
+        status, _h, data = ua._get_my_accounts(http, key, "")
+        if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+            return False
+        listed = [a for a in data["accounts"] if isinstance(a, dict) and str(a.get("account_name") or "").strip()]
+        active = [str(a["account_name"]) for a in listed if not a.get("removed_at")]
+        gone = [str(a["account_name"]) for a in listed if a.get("removed_at")]
+        offer = [r for r in rows if hidden_accounts._key(r["account_name"]) not in hidden
+                 and not ua.hub_name(active, r["account_name"]) and not ua.hub_name(gone, r["account_name"])]
+        added, later, taken, refused = _offer(http, list({ua._name_key(r["account_name"]): r
+                                                          for r in reversed(offer)}.values())[::-1])
+        if added is None:
+            return False
+        if own_folder:
+            _leave_out(me, path, columns, taken)
+        else:
+            mine = [r for r in rows if ua.hub_name(active, r["account_name"])] + added + later + [
+                r for r, _why in refused]
+            _copy_here(path.parent, columns, mine)
+        ua.queue_pending(email, later)
+        ua.add_notes(email, [{"account_name": r["account_name"], "by_name": who, "reason": "not_moved"}
+                             for r, who in taken]
+                     + [{"account_name": r["account_name"], "reason": "refused", "error": why} for r, why in refused])
+        if taken:
+            log.warning("One-time account change: %s account(s) belong to somebody else in the Hub and were not moved; "
+                        "see %s.", len(taken), LEFT_FILE if own_folder else "the notes in Add accounts")
+        done = True
+    signed_in.write_label(base, label["person"], [*label["checked"], me])
+    ua.finish_update(email)
+    return done
+
+
+def _offer(http: ua.Http, rows: list[dict]) -> tuple:
+    """(added, to repeat, [(row, holder)], [(row, reason)]); (None, ...) - the Hub did not answer for all of them."""
+    added, later, taken, refused = [], [], [], []
+    for i in range(0, len(rows), CHUNK):
+        part = rows[i:i + CHUNK]
+        answer = ua.add_to_hub(part, http)
+        if answer["status"] == "refused":        # one row the Hub cannot read refuses the whole request
+            if len(part) == 1:
+                refused.append((part[0], answer["error"]))
+                continue
+            for row in part:
+                one = _offer(http, [row])
+                if one[0] is None:
+                    return None, [], [], []
+                for total, got in zip((added, later, taken, refused), one):
+                    total.extend(got)
+            continue
+        if answer["status"] != "ok":
+            return None, [], [], []
+        for row in part:
+            got = answer["results"].get(ua._name_key(row["account_name"])) or {}
+            if got.get("status") in ("added", "already_mine"):
+                added.append(row)
+            elif got.get("status") == "taken":
+                taken.append((row, got.get("by_name")))
+            else:
+                later.append(row)
+    return added, later, taken, refused
+
+
+def set_aside(entries: list[dict]) -> None:
+    """Keep full local rows, with the columns that never leave this computer, before the list loses or changes them."""
+    from config.paths import _atomic_write
+
+    path = _base() / LEFT_FILE
+    saved = ua._load_json(path)
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    kept = saved.get("entries") if isinstance(saved.get("entries"), list) else []
+    _atomic_write(path, json.dumps({"entries": kept + [{"at": at, **e} for e in entries]}, ensure_ascii=False,
+                                   indent=2).encode("utf-8"))
+
+
+def _leave_out(me: str, path: Path, columns: list[str], taken: list[tuple]) -> None:
+    """Take other people's accounts off this list; the rows and their countries are saved first."""
+    from config.paths import write_csv_atomic
+    from src.web import account_links
+
+    if not taken:
+        return
+    names = {ua._name_key(r["account_name"]) for r, _who in taken}
+    links = [x for x in account_links.load() if ua._name_key(x["account_name"]) in names]
+    set_aside([{"person": me, "with": who, "row": row,
+                "links": [x for x in links if ua._name_key(x["account_name"]) == ua._name_key(row["account_name"])]}
+               for row, who in taken])
+    for x in links:
+        account_links.unlink(x["account_name"], x["kind"], x["value"])
+    _path, _columns, now = _read_map()          # a row saved while the Hub was answering stays
+    write_csv_atomic(path, columns, [r for r in now if ua._name_key(r["account_name"]) not in names])
+
+
+def _copy_here(old_map_dir: Path, columns: list[str], rows: list[dict]) -> None:
+    """The person's accounts out of somebody else's folder: full rows, countries, drafts and settings of these accounts."""
+    from config.paths import _atomic_write, person_dir, write_csv_atomic
+    from src.web import account_links
+
+    path, have, own = _read_map()
+    known = {ua._name_key(r["account_name"]) for r in own}
+    fields = list(dict.fromkeys([*columns, *have]))
+    names = {ua._name_key(r["account_name"]) for r in rows}
+    write_csv_atomic(path, fields, own + [r for r in rows if ua._name_key(r["account_name"]) not in known])
+    with signed_in.settings_folder():
+        links = [x for x in account_links.load() if ua._name_key(x["account_name"]) in names]
+    for x in links:
+        account_links.link(x["account_name"], x["kind"], x["value"], buyer="")
+    here, base = Path(person_dir()), _base()
+
+    def put(name: str, data: dict) -> None:
+        if data and not (here / name).exists():
+            _atomic_write(here / name, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    for file in base.glob("builder_drafts*.json"):
+        keep = (ua._load_json(file).get("docs") or {}).get("keep")
+        data = keep.get("data") if isinstance(keep, dict) else None
+        if ".older." in file.name or ".corrupt" in file.name or not isinstance(data, dict):
+            continue
+        forms = {k: v for k, v in (data.get("forms") or {}).items() if ua._name_key(k.rpartition("|")[2]) in names}
+        put(file.name, {"docs": {"keep": {**keep, "data": {**{k: v for k, v in data.items() if k != "lifecycle"},
+                                                           "forms": forms, "removed": {}}}}} if forms else {})
+    for file in base.glob("builder_lifecycle*.json"):
+        old = ua._load_json(file)
+        entries = {k: v for k, v in (old.get("entries") or {}).items()
+                   if ua._name_key(k.rpartition("#")[0].rpartition("|")[2]) in names}
+        put(file.name, {**old, "entries": entries} if entries else {})
+    for name in ("account_landings.json", "account_domains.json"):
+        put(name, {k: v for k, v in ua._load_json(base / name).items() if ua._name_key(k) in names})
+    notes = ua._load_json(base / "account_notes.json").get("notes")
+    notes = {k: v for k, v in notes.items() if ua._name_key(k) in names} if isinstance(notes, dict) else {}
+    put("account_notes.json", {"notes": notes, "countries": {}} if notes else {})
+    chosen = base / "selected_cm.txt"
+    if chosen.is_file() and not (here / chosen.name).exists():
+        _atomic_write(here / chosen.name, chosen.read_bytes())

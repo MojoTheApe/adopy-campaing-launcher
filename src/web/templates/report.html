@@ -6544,7 +6544,9 @@ window.ACL_BUILDER_BUYER = {{ (builder_buyer|default({}))|tojson }};
 window.ACL_BSFX = window.ACL_BUILDER_BUYER.suffix || '';
 window.cbSrv = (function () {
   var BUYER = (window.ACL_BUILDER_BUYER || {}).name || '';
-  var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
+  /* ACL-3603: чья страница. Вошёл другой человек — сервер не примет от неё черновики и не отдаст ей чужие. */
+  var PERSON = (window.ACL_BUILDER_BUYER || {}).person || '';
+  var URL = '/api/builder-state' + (BUYER || PERSON ? '?' + new URLSearchParams(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {})) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
   var RETRY_MS = 3000, RETRY_MAX_MS = 60000, retries = 0;   // ACL-3526: сервер ответил 503 — повторяем сами, всё реже
@@ -6586,7 +6588,7 @@ window.cbSrv = (function () {
     var reg = regs[name];
     var at = stamp(name);
     var generation = generations[name] || 0;
-    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
+    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
     var request = { controller: new AbortController() };
     inFlight[name] = request;
     dirty[name] = false;
@@ -7660,7 +7662,7 @@ window.cbKeep = (function () {
         return { key: ref.key, id: ref.id, revision: life ? life.revision : 0 };
       });
       return fetch('/api/builder-lifecycle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', campaigns: campaigns, state: target }) });
+        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', person: (window.ACL_BUILDER_BUYER || {}).person || '', campaigns: campaigns, state: target }) });
     }).then(function (r) { return r.json(); }).then(function (j) {
       if (!j || !j.ok || !j.doc) throw new Error((j && j.error) || 'Could not change archive state. Try again.');
       window.cbSrv.apply('keep', j.doc);
@@ -29006,6 +29008,7 @@ function aclPickerSearchAll(text, insts) {
         + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
+        + (a.not_saved ? ' <span class="acc-pill todo" title="ACL sends it again on the next sync.">not saved to the Hub yet</span>' : '')
         + amapOwnerHint(a, esc)
         + '</div></td>'
         + '<td>' + countryCell(a) + '</td>'

@@ -101,7 +101,7 @@ HISTORY_FAILED = ("The operation history could not be saved on this computer "
 def default_history_path() -> Path:
     from config import paths
 
-    return Path(paths.get_local_config_dir()) / "campaign_command_history.jsonl"
+    return Path(paths.person_dir()) / "campaign_command_history.jsonl"
 
 
 class OperationStore:
