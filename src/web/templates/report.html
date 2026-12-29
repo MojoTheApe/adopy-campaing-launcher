@@ -8441,11 +8441,17 @@ window.cbLayout = (function () {
 
   /* Статус аккаунта из того, что страница знает сегодня: идёт ли сборка и
      что говорит сохранённая настройка аккаунта (ссылка, поля карты). */
-  function accountState(pf, busy) {
+  function accountState(pf, busy, countryKey) {
     if (busy) return { state: 'busy', sign: '', why: 'Being built now' };
     if (!pf) return { state: 'wait', sign: '·', why: 'Account settings are not loaded' };
     var missing = [];
-    if (pf.link_status !== 'tracking') missing.push('tracking link');
+    var link = pf.link_status;
+    /* ACL-3255: этот блок страны — своя ссылка карты, иначе ссылка аккаунта (как в его Pre-flight). */
+    if (countryKey) {
+      var own = pf.links_status || {};
+      link = Object.prototype.hasOwnProperty.call(own, countryKey) ? own[countryKey] : (pf.account_link_status || pf.link_status);
+    }
+    if (link !== 'tracking') missing.push('tracking link');
     (pf.missing_map_fields || []).forEach(function (f) { missing.push(f); });
     if (missing.length) return { state: 'warn', sign: '!', why: 'Needs setup: ' + missing.join(', ') };
     return { state: 'ok', sign: '✓', why: 'Account is configured' };
@@ -10628,6 +10634,13 @@ window.cbTree = (function () {
     }
   }
 
+  /* ACL-3255: только аккаунт с блоками в нескольких странах оценивается по ссылке своей страны;
+     у аккаунта одной страны ключа нет — общее состояние, как было. */
+  function linkCountry(a) {
+    var blocks = document.querySelectorAll('.view-panel[data-country] .cb-acc-row[data-acc-label="' + CSS.escape(a.account) + '"]');
+    return blocks.length > 1 && a.form ? a.form.dataset.countryKey : '';
+  }
+
   /* Значок аккаунта (идёт ли сборка, настроен ли) обновляется на месте, как и
      галочки: сборка стартует и кончается без перерисовки дерева. */
   function refreshAccountStates() {
@@ -10641,7 +10654,7 @@ window.cbTree = (function () {
       var a = map[box.dataset.acc];
       var dot = box.querySelector('.cbd-acc-state');
       if (!a || !dot) return;
-      var st = L.accountState(window.ACCOUNT_PREFLIGHT && window.ACCOUNT_PREFLIGHT[a.account], tickLocked(a));
+      var st = L.accountState(window.ACCOUNT_PREFLIGHT && window.ACCOUNT_PREFLIGHT[a.account], tickLocked(a), linkCountry(a));
       var tick = box.querySelector('.cbd-acc-tick-box');
       if (tick) {
         var on = a.campaigns.filter(function (c) { return picked(c.slot); }).length;
@@ -11211,7 +11224,7 @@ window.cbTree = (function () {
     var key = g.country + '|' + a.account;
     var closed = folded.indexOf(key) !== -1;
     var pf = window.ACCOUNT_PREFLIGHT && window.ACCOUNT_PREFLIGHT[a.account];
-    var st = L.accountState(pf, tickLocked(a));
+    var st = L.accountState(pf, tickLocked(a), linkCountry(a));
     var name = aclEscHtml(a.account);
     return '<div class="cbd-acc" data-acc="' + aclEscHtml(key) + '" data-collapsed="' + (closed ? '1' : '0') + '">'
       + '<div class="cbd-account">'
