@@ -10933,12 +10933,29 @@ window.cbTree = (function () {
       var list = byCountry[country];
       var names = list.map(function (a) { return a.account; });
       function takeRows() {
+        var building = [];
         list.forEach(function (a) {
-          if (!a.row.isConnected || tickLocked({ form: a.form })) return;
+          if (!a.row.isConnected) return;
+          if (tickLocked({ form: a.form })) { building.push(a.account); return; }
           entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
                                 country: a.country, account: a.account });
           a.row.remove();
         });
+        if (building.length) keepShown(building);
+      }
+      /* ACL-3195: сборка началась, пока hide ждал ответа. Строка остаётся на экране, значит и на
+         сервере аккаунт не должен быть спрятан (как в ACL-3178), иначе он пропал бы после reload. */
+      function keepShown(building) {
+        postUnhide(country, building).then(function () {
+          removeMsg(building.join(', ') + (building.length > 1 ? ' are' : ' is')
+            + ' being built now, so ' + (building.length > 1 ? 'they stay' : 'it stays') + ' in the builder.');
+          loadHidden();
+        }, function (err) { unhideFailed(building, err); });
+      }
+      function unhideFailed(accounts, err) {
+        removeMsg('Could not bring ' + accounts.join(', ') + ' back in the builder: '
+          + ((err && err.message) || err) + ' — use «show» under the builder.');
+        loadHidden();
       }
       function failed(err) {
         removeMsg('Could not hide the account in the builder: ' + ((err && err.message) || err)
@@ -10949,11 +10966,7 @@ window.cbTree = (function () {
          снимаем ещё раз: первый unhide мог обогнать этот hide. */
       function late() {
         if (entry.used) {
-          postUnhide(country, names).then(loadHidden, function (err) {
-            removeMsg('Could not bring ' + names.join(', ') + ' back in the builder: '
-              + ((err && err.message) || err) + ' — use «show» under the builder.');
-            loadHidden();
-          });
+          postUnhide(country, names).then(loadHidden, function (err) { unhideFailed(names, err); });
           return;
         }
         removeMsg('');
