@@ -455,6 +455,10 @@
       if (how.origin) gaps._origin = how.origin;                 // ACL-3555: where a duplicate came from
       if (how.names) gaps._names = how.names;                    // names of originals whose files are not chosen
       put(slot, gaps);
+      Object.keys(how.names || {}).forEach(function (k) {        // ACL-3555: the original name, as text that selects nothing
+        var text = box(slot, k);
+        if (text) text.value = how.names[k];
+      });
       markMissing(slot);
     } catch (e) {                                       // a half-filled card must not stay behind: the person tries again
       slot = form.querySelectorAll('.cb-slot')[had];
@@ -537,6 +541,8 @@
   function markMissing(slot) {
     if (!slot) return;
     originLine(slot);
+    var names = read(slot)._names || {};
+    Object.keys(names).forEach(function (k) { var n = box(slot, k); if (n) n.dataset.bbName = names[k]; });
     var now = gapsOf(slot).map(function (k) { return [k, box(slot, k)]; }).filter(function (x) { return x[1]; });
     slot.querySelectorAll('[data-bb-gap]').forEach(function (n) {
       if (now.some(function (x) { return x[1] === n; })) return;
@@ -550,7 +556,7 @@
       x[1].setAttribute('data-bb-gap', '');
       x[1].classList.add('cb-field-error');
       x[1].setAttribute('aria-invalid', 'true');
-      var original = (read(slot)._names || {})[x[0]];                     // a hint only: the list opens unfiltered
+      var original = names[x[0]];                                        // shown again when the text is emptied
       if (original && !x[1]._bbWas) {
         x[1]._bbWas = [x[1].placeholder, x[1].title];
         x[1].placeholder = original + ' \u2014 choose a file';
@@ -646,11 +652,19 @@
     },
     /* Line of the publish check. Without it an ad set with an unknown language would run with the language of ad set 1. */
     lines: function (slot) {
-      return gapsOf(slot).filter(function (k) { return /^(?:adset_\d+_)?language$/.test(k) && field(slot, k); }).map(function (k) {
+      var files = gapsOf(slot).filter(function (k) {
+        var text = /^ad_\d+_creative_file_vertical$/.test(k) && (read(slot)._names || {})[k] && box(slot, k);
+        return text && text.value.trim();
+      }).map(function (k) {
+        var n = +/^ad_(\d+)_/.exec(k)[1] + 1;
+        return { rule: 'restored_' + k, label: 'Choose the Stories / Reels file of ad ' + n, hint: 'or clear the field', status: 'error', detail: '',
+          ads: [n], sets: [], field: { sel: '.cb-vertical-search', level: 'ad' }, side: 'client', severity: 'error', topic: 'creative' };
+      });
+      return files.concat(gapsOf(slot).filter(function (k) { return /^(?:adset_\d+_)?language$/.test(k) && field(slot, k); }).map(function (k) {
         var n = +(/^adset_(\d+)_/.exec(k) || [0, 0])[1] + 1;
         return { rule: 'restored_' + k, label: 'Fill in the language of ad set ' + n, hint: 'the saved build does not have it', status: 'error', detail: '',
           ads: [], sets: [n], field: { sel: '[name$="' + (n > 1 ? '_' + k : '_language') + '"]', level: 'adset' }, side: 'client', severity: 'error', topic: 'audience' };
-      });
+      }));
     }
   };
 

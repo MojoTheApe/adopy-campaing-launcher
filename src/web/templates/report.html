@@ -20444,6 +20444,21 @@ function driveCatalog(data, tag) {
         return;
       }
     }
+    /* ACL-3555: a duplicate shows the original file name as text. A typed or pasted name of exactly one file picks it. */
+    if (input.dataset.bbName && hidden && !hidden.value && ev && ev.inputType) {
+      var said = input.value.trim(), vert = wrap.classList.contains('cb-vertical-sel-wrap');
+      var one = CREATIVES.filter(function(f) { return f.filename === said || f.rel_path === said || f.selection === said; });
+      if (one.length === 1 && (!vert || one[0].type === (wrap.dataset.ctype || 'Image'))) {
+        hidden.value = one[0].selection || said;
+        wrap.querySelector('.cb-sel-dropdown').hidden = true;
+        if (!vert) cbSetAdType(wrap.closest('.cb-ad-row'), one[0].type);
+        var slot1 = wrap.closest('.cb-slot');
+        if (slot1 && window.cbUpdateName) cbUpdateName(slot1);
+        cbPrefillVertical(wrap, hidden.value);
+        cbMarkMissingCreatives(slot1);
+        return;
+      }
+    }
     var selected = hidden && CREATIVES.find(function(f) { return cbCreativeMatches(f, hidden.value); });
     var heldText = selected && selected.selection ? selected.rel_path : hidden && hidden.value;
     if (hidden && hidden.value && input.value.trim() !== hidden.value && input.value.trim() !== heldText) {
@@ -20462,6 +20477,7 @@ function driveCatalog(data, tag) {
     var dropdown = wrap.querySelector('.cb-sel-dropdown');
     var hidden   = wrap.querySelector('input[type="hidden"]');
     var query    = input.value.trim().toLowerCase();
+    if (input.dataset.bbName === input.value.trim() && hidden && !hidden.value) query = '';   // ACL-3555: the whole list
     /* ACL-3527: основной файл ищется среди картинок и видео сразу, Stories / Reels - только того же типа. */
     var vertical = wrap.classList.contains('cb-vertical-sel-wrap');
     var ctype    = wrap.dataset.ctype || 'Image';
@@ -20761,7 +20777,7 @@ function driveCatalog(data, tag) {
       var isFirstInSet = setFirstRow[rowSet(row)] === row;
       var fileHidden = row.querySelector('input[type="hidden"][name$="_creative_file"]');
       var fileSearch = row.querySelector('.cb-creative-search');
-      var fileVal = ((fileHidden && fileHidden.value) || (fileSearch && fileSearch.value) || '').trim();
+      var fileVal = ((fileHidden && fileHidden.value) || (fileSearch && !fileSearch.dataset.bbName && fileSearch.value) || '').trim();
       var copyHidden = row.querySelector('input[type="hidden"][name$="_copy"]');
       var copySearch = row.querySelector('.cb-adtitle-search');
       var copyVal = ((copyHidden && copyHidden.value) || (copySearch && copySearch.value) || '').trim();
