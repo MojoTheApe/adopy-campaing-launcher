@@ -127,12 +127,24 @@ def _post(http: Http, key: str, hidden: list[dict], links: list[dict]) -> bool:
     return True
 
 
-def _local_name_in(names: list[str]):
+def _local_name_in(names: list[str], known: Iterable[str] = ()):
     """ACL-3062: a pulled name is the map row it belongs to — its own, else the single row equal to it by an
-    explicit name rule (`FacebookMKTOBFM901` → `KLD_BFM_901`), so the hub's other name never splits the account."""
+    explicit name rule (`FacebookMKTOBFM901` → `KLD_BFM_901`), so the hub's other name never splits the account.
+
+    ACL-3592: ``known`` — the names of the last sync. A removal deletes the map row, and the hub's longer or
+    rule-equal name must still be recognised as the one removed. A name's own row or own entry comes first."""
     from src.meta_campaign_agent.ad_account_map import map_name_for
 
-    return lambda name: (map_name_for(names, name.strip()) if names else "") or name
+    own = {n.strip().casefold() for n in names}
+    known = sorted(known)
+
+    def local(name: str) -> str:
+        folded = " ".join(name.split()).casefold()
+        if folded in known and folded not in own:
+            return name
+        return map_name_for(names, name) or map_name_for(known, name) or name
+
+    return local
 
 
 def _map_names() -> list[str]:
@@ -151,8 +163,9 @@ def _local_name(name: str) -> str:
     return _local_name_in(_map_names())(name)
 
 
-def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
-    """Ответ хаба -> (скрытые {ключ: имя}, привязки {ключ: тройка}, имена всех строк хаба). None — ответ не тот."""
+def _parse_remote(data: object, known: Iterable[str] = ()) -> "tuple[dict, dict, list[str], dict] | None":
+    """Ответ хаба -> (скрытые {ключ: имя}, привязки {ключ: тройка}, имена всех строк хаба, {ключ: все тройки хаба}).
+    None — ответ не тот."""
     from src.web import hidden_accounts
 
     if not isinstance(data, dict) or not isinstance(data.get("hidden"), list) or not isinstance(data.get("links"), list):
@@ -160,7 +173,8 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
     hidden: dict = {}
     links: dict = {}
     names: list[str] = []
-    local = _local_name_in(_map_names())
+    spellings: dict = {}
+    local = _local_name_in(_map_names(), known)
     for r in data["hidden"]:
         name = r.get("account_name") if isinstance(r, dict) else None
         if not isinstance(name, str) or not name.strip():
@@ -177,8 +191,10 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
             continue
         names.append(name)
         if not r.get("removed_at"):
-            links[_link_key(local(name), kind, value)] = (name.strip(), kind.strip().lower(), value.strip())
-    return hidden, links, names
+            key = _link_key(local(name), kind, value)
+            links[key] = (name.strip(), kind.strip().lower(), value.strip())
+            spellings.setdefault(key, []).append(links[key])
+    return hidden, links, names, spellings
 
 
 def sync(http: Http, key: str, email: str, sync_hidden: Iterable[str] = ()) -> dict:
@@ -210,11 +226,11 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
     if status != 200:
         out["status"] = "unavailable"  # 404 (хаб ещё без миграции), 401, 5xx, нет ответа: молча пропускаем
         return out
-    parsed = _parse_remote(data)
+    parsed = _parse_remote(data, {k[0] for k in snap["links"]} | snap["hidden"])
     if parsed is None:
         out["status"] = "unavailable"
         return out
-    r_hidden, r_links, names = parsed
+    r_hidden, r_links, names, spellings = parsed
     out["touched"] = names
 
     ph = plan(set(hidden), snap["hidden"], set(r_hidden))
@@ -223,8 +239,9 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
                    + [{"account_name": r_hidden[k], "hidden": False} for k in sorted(ph["push_remove"])])
     push_links = ([{"account_name": links[k][0], "kind": links[k][1], "value": links[k][2]}
                    for k in sorted(pl["push_add"])]
-                  + [{"account_name": r_links[k][0], "kind": r_links[k][1], "value": r_links[k][2], "removed": True}
-                     for k in sorted(pl["push_remove"])])
+                  # ACL-3592: every spelling the hub keeps of a removed placement, or it returns under another one.
+                  + [{"account_name": n, "kind": kind, "value": value, "removed": True}
+                     for k in sorted(pl["push_remove"]) for n, kind, value in spellings[k]])
     if (push_hidden or push_links) and not _post(http, key, push_hidden, push_links):
         out["status"] = "unavailable"  # не отправилось: снимок не трогаем, повтор в следующий раз
         return out

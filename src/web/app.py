@@ -561,15 +561,22 @@ def _removed_by_person(allowed) -> set[str]:
     """ACL-3592, Web: accounts the person sees but is not assigned, removed by them and in none of their countries.
 
     They stay in the scope (a picker can put them back) and leave Available accounts and the Accounts list."""
-    if allowed is None:
+    if not allowed:  # Desktop, no accounts, or the Hub did not answer ({})
         return set()
     from src.web import account_links, hidden_accounts
 
-    own = getattr(allowed, "own", set(allowed))
-    hidden = _builder_access._hidden_by_person()
-    placed = {_opauth.account_key(name) for name, _country in account_links.all_pairs("country")}
+    who = _same_account(allowed)
+    own = {who(key) for key in getattr(allowed, "own", set(allowed))}
+    hidden = {who(name) for name in _builder_access._hidden_by_person()}
+    placed = {who(name) for name, _country in account_links.all_pairs("country")}
     return {key for key, grant in allowed.items()
-            if key not in own and key not in placed and hidden_accounts._key(grant.account) in hidden}
+            if who(grant.account) in hidden and who(grant.account) not in own | placed}
+
+
+def _same_account(allowed):
+    """ACL-3592: which account of the scope a stored name means, as Home matches it (`Elf191 CO` is `Elf191`)."""
+    who = _opauth.Identities(allowed)
+    return lambda name: who[allowed._find(_opauth.account_key(name)) or name]
 
 
 def _build_account_map_view(
@@ -7106,6 +7113,14 @@ async def api_accounts_hidden(request: Request) -> JSONResponse:
     # ACL-3592: hiding is a removal from the person's own list; bringing back needs the account in scope.
     await (_opauth.require_removable if hide else _opauth.require_visible)(label)
     try:
+        if not hide and _web_child.is_web_child():
+            # ACL-3592: the mark may stand under another spelling of this account; Unhide takes them all.
+            allowed = await asyncio.to_thread(_opauth.visible_grants)
+            if isinstance(allowed, _opauth.Names):
+                who = _same_account(allowed)
+                for name in _builder_access._hidden_by_person():
+                    if who(name) == who(label):
+                        _hidden.set_hidden(name, False)
         keys = _hidden.set_hidden(label, hide)
     except OSError:
         return JSONResponse({"ok": False, "error": "Could not save this machine's hidden accounts. Try again."}, status_code=500)

@@ -210,3 +210,108 @@ def test_desktop_removal_works_as_before(monkeypatch):
     assert answer["removed"] == [GONE] and answer["unlinked"] == []
     assert GONE in on_home() and f"{GONE}," not in map_text()
     assert client.post("/api/accounts-hidden", json={"label": "Sheet only", "hidden": True}).json()["ok"]
+
+
+# ── the Hub keeps the placement under another spelling than the map row ──
+
+#: (the name in the scope, the map row, the name the Hub keeps the placement under)
+SPELLINGS = [("Elf191", "Elf191", "Elf191 - Person"), ("Elf191", "Elf191", "Elf191 CO"),
+             ("KLD_BFM_901", "KLD_BFM_901", "FacebookMKTOBFM901"),
+             ("FacebookMKTOBFM901", "KLD_BFM_901", "FacebookMKTOBFM901")]
+
+
+def account(state, scope_name, who, number, *, map_row=None, ready=True):
+    state["accounts"].append({
+        **state["accounts"][0], "account_name": scope_name, "user_email": who, "canonical_id": number if ready else "",
+        "ad_account_id": f"act_{number}" if ready else "", "profile_id": fake_profile(scope_name),
+        "assignment_ref": number[0] * 64, "ready": ready})
+    if map_row:
+        with open(web.get_ad_account_map_path(), "a", encoding="utf-8") as fh:
+            fh.write(f"{map_row},act_{number},{fake_profile(scope_name)},folder-test,A\n")
+
+
+def web_sync(monkeypatch, settings, rounds=1):
+    """The whole account sync of a Web workspace: the account list answers 304, then the settings."""
+    from src.web import user_accounts
+
+    monkeypatch.setattr(user_accounts, "_ensure_library", lambda *a: None)
+    monkeypatch.setattr(user_accounts, "_get_my_accounts", lambda *a: (304, {}, None))
+
+    def http(method, url, headers, body):
+        return settings(method, url, {**headers, "Authorization": "Bearer k"}, body)
+    for _ in range(rounds):
+        assert user_accounts.sync(http, lambda: "")["status"] == "not_modified"
+
+
+def active(hub):
+    return [name for (name, _kind, _value), removed in hub["links"].items() if not removed]
+
+
+@pytest.mark.parametrize("how", ["home_one", "home_country"])
+@pytest.mark.parametrize("who", [EMAIL, MATE_EMAIL])
+@pytest.mark.parametrize("scope_name, map_row, hub_name", SPELLINGS)
+def test_another_spelling_on_the_hub_stays_removed(local, monkeypatch, scope_name, map_row, hub_name, who, how):
+    account(local, scope_name, who, "501", map_row=map_row)
+    links.links_path().unlink()
+    hub, http = fake_hub([hub_name])
+    web_sync(monkeypatch, http)
+    [shown] = on_home()
+    assert remove(how, shown).json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert not on_home() and not active(hub), "removed on the Hub, so also on another machine"
+
+
+@pytest.mark.parametrize("scope_name, map_row, hub_name", SPELLINGS)
+def test_a_failed_hub_write_is_sent_again(local, monkeypatch, scope_name, map_row, hub_name):
+    account(local, scope_name, MATE_EMAIL, "501", map_row=map_row)
+    links.links_path().unlink()
+    hub, http = fake_hub([hub_name])
+    web_sync(monkeypatch, http)
+    [shown] = on_home()
+    assert remove("home_one", shown).json()["ok"]
+    web_sync(monkeypatch, lambda method, *a: (503, {}, None) if method == "POST" else http(method, *a), rounds=2)
+    assert not on_home() and active(hub) == [hub_name]
+    web_sync(monkeypatch, http, rounds=3)
+    assert not on_home() and not active(hub)
+
+
+def test_two_spellings_of_one_placement_leave_together(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191", "Elf191 - Person"])
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191").json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert not on_home() and not active(hub)
+
+
+def test_accounts_with_their_own_rows_stay_apart_on_the_hub(local, monkeypatch):
+    account(local, "Elf191", MATE_EMAIL, "501", map_row="Elf191")
+    account(local, "Elf191 PE", MATE_EMAIL, "601", map_row="Elf191 PE")
+    links.links_path().unlink()
+    hub, http = fake_hub(["Elf191", "Elf191 PE"])
+    web_sync(monkeypatch, http)
+    assert remove("home_one", "Elf191 PE").json()["ok"]
+    web_sync(monkeypatch, http, rounds=3)
+    assert on_home() == {"Elf191"} and active(hub) == ["Elf191"]
+
+
+@pytest.mark.parametrize("ready", [True, False])
+@pytest.mark.parametrize("scope_name, placed", [("Elf191", "Elf191 CO"), ("Elf191", "Elf191 - Person"),
+                                                ("KLD_BFM_901", "FacebookMKTOBFM901")])
+def test_removed_under_another_spelling_it_leaves_the_lists(local, scope_name, placed, ready):
+    account(local, scope_name, MATE_EMAIL, "501", ready=ready)
+    links.link(placed, "country", "Chile")
+    assert remove("home_one", placed).json()["ok"]
+    assert scope_name not in home_accounts() and scope_name not in accounts_tab()
+    assert client_call("POST", "/api/accounts-hidden", json={"label": scope_name, "hidden": False}).json()["ok"]
+    assert scope_name in home_accounts() and scope_name in accounts_tab(), "Unhide brings it back"
+
+
+def test_removing_one_of_two_similar_accounts_keeps_the_other(local):
+    account(local, "Elf191 PE", MATE_EMAIL, "501")
+    account(local, "Elf191 CO", MATE_EMAIL, "601")
+    links.link("Elf191 PE", "country", "Chile")
+    assert remove("home_one", "Elf191 PE").json()["ok"]
+    assert "Elf191 PE" not in accounts_tab() | home_accounts()
+    assert "Elf191 CO" in accounts_tab() and "Elf191 CO" in home_accounts()
