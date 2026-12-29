@@ -720,6 +720,18 @@ for a buyer. ACM Web searches all connected slots, verifies the folder and
 repeats the lookup at confirmation. Hub checks the signed result.
 Desktop keeps its existing connection panel.
 
+### Home: Company traffic
+
+The List view groups the campaigns of each country by account, one group per
+account and buyer: own accounts first, then by spend. An account row shows its
+buyer, spend, FTDs, CPL, CPA and how many campaigns to raise and to stop.
+Accounts start closed. Choosing Raise, Keep, Stop or Too early shows only the
+matching accounts, opened. A country shows 25 accounts and an account 25
+campaigns before "Show N more"; totals count everything. The browser builds the
+groups from the rows it already has and builds table rows as the person scrolls to them.
+Ticking the only team in Teams filters to its buyers; ticking all of several
+teams means no team filter.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP
