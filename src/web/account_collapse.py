@@ -89,7 +89,14 @@ def conflicts(a: dict, b: dict) -> list[str]:
         skip |= set(PROFILE_CELLS)
     for col in sorted((set(a) | set(b)) - skip, key=str):
         va, vb = _cell(a, col), _cell(b, col)
-        if va and vb and not _same(col, va, vb):
+        if col == "buyer":  # ACL-3582: a blank tag is the default buyer, not an empty cell to fill
+            from src.web.buyer import default_cm
+
+            va, vb = va or default_cm(), vb or default_cm()
+            differ = not _same(col, va, vb)
+        else:
+            differ = bool(va and vb) and not _same(col, va, vb)
+        if differ:
             out.append(str(col))
     return out
 
