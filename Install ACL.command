@@ -11,7 +11,8 @@
 # Main way to start it: in Terminal run  bash "Install ACL.command"
 # If you double-click and macOS refuses ("unidentified developer"): System
 # Settings -> Privacy & Security -> Open Anyway.
-# Safe to run again: an existing installation is updated, never re-downloaded.
+# Safe to run again: an existing installation is updated, not re-downloaded.
+{
 
 # The project's repository; keep equal to SOURCE in src/github_repos.py and the
 # space-separated previous names to PREVIOUS_SOURCES there (a test compares
@@ -206,3 +207,4 @@ bash "$TARGET/scripts/install_dashboard_shortcut.sh" \
 
 # install_acl.sh checks the machine and then hands over to the dashboard.
 exec bash "$TARGET/install_acl.sh"
+}; exit $?

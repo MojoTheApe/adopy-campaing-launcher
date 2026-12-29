@@ -20,7 +20,7 @@ import pytest
 
 from tests.acl3211_launcher_harness import base_env
 from tests.acl3211_launcher_swap import (
-    PORT_BUSY, UPDATED, crlf, current, make_update, normalized, pre_helper_release_tag, release_tag, released,
+    PORT_BUSY, UPDATED, crlf, current, make_update, normalized, pre_helper_release_tag, pre_safe_release_tag, release_tag, released,
 )
 
 # ACL-1582: файл идёт только в Windows-задание CI; причина — в маркере.
@@ -115,11 +115,11 @@ def test_the_released_bat_launcher_updates_to_this_branch_and_goes_on(swap_base,
     assert swap == control, "after the update the launcher must reach the same end as the control run"
 
 
-def test_a_launcher_shifted_by_a_few_bytes_breaks_the_same_run(newest, fakes, tmp_path):
+def test_a_launcher_shifted_by_a_few_bytes_breaks_the_same_run(fakes, tmp_path):
     """Контроль самой симуляции: сдвиг байтов (как в первой версии PR, −11 Б) ломает прогон."""
-    old = released("start_dashboard.bat", newest)
-    shifted = crlf(current("start_dashboard.bat").replace(b"title Adopy Campaign Manager", b"title ACL", 1))
-    assert len(shifted) != len(current("start_dashboard.bat"))
+    old = released("start_dashboard.bat", pre_safe_release_tag("start_dashboard.bat"))
+    shifted = old.replace(b"title Adopy Campaign Manager", b"title ACL", 1)
+    assert len(shifted) != len(old)
     broken = _simulate(tmp_path / "shifted", fakes, old, shifted)
     control = _simulate(tmp_path / "control", fakes, old, old)
 

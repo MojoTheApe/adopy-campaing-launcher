@@ -1,7 +1,16 @@
 @echo off
 setlocal
 title Adopy Campaign Manager
-cd /d "%~dp0"
+REM Run from a copy: the update replaces this file and cmd.exe would read on at
+REM the old byte position in the new one (ACL-3262).
+if /i not "%~nx0"=="start_dashboard.bat" goto :from_copy
+set "HEAD_KEY=0"
+for /f "delims=" %%h in ('git -C "%~dp0." rev-parse --short HEAD 2^>nul') do set "HEAD_KEY=%%h"
+if not exist "%LOCALAPPDATA%\ACL" mkdir "%LOCALAPPDATA%\ACL"
+set "ACL_COPY=%LOCALAPPDATA%\ACL\acl_start_%HEAD_KEY%.bat"
+copy /y "%~f0" "%ACL_COPY%" >nul 2>&1 && "%ACL_COPY%" "%~dp0"
+:from_copy
+if not "%~1"=="" (cd /d "%~1") else cd /d "%~dp0"
 
 set PORT=9090
 set URL=http://127.0.0.1:%PORT%/
@@ -65,7 +74,7 @@ REM through a batch file that changed underneath it.
 set "RECOVERY_RC=%ERRORLEVEL%"
 if "%RECOVERY_RC%"=="10" (
     echo Restarting the restored ACL release...
-    start "" "%~f0"
+    start "" "%CD%\start_dashboard.bat"
     exit /b 0
 )
 if not "%RECOVERY_RC%"=="0" (
@@ -99,21 +108,13 @@ if errorlevel 1 (
 )
 
 REM ---------------------------------------------------------------- Updates
-REM Deliberately placed AFTER the already-running check: we only update when we
-REM are about to start the server anyway. Pulling new code out from under a
-REM live serve.py can break it, because Python imports parts of the app lazily
-REM and would then load a file that changed mid-flight.
-REM
-REM Only on machines the installer marked. A developer checkout must never be
-REM git-pulled from under someone mid-edit, so the marker is written solely on
-REM a fresh install. Network/release-gate failures keep the installed version.
-REM A candidate that was already activated and then failed is rolled back and
-REM this invocation stops so the restored launcher can be read from disk.
-REM Two ways in. `auto_update` is fleet enrollment and stays off. `update_once`
-REM is written by the launcher itself when the dashboard's Update button asked
-REM for a restart - a deliberate click, not a background surprise. It is deleted
-REM BEFORE the update runs: a candidate that fails must not be retried on every
-REM start for the rest of the machine's life.
+REM Only AFTER the already-running check: pulling code under a live serve.py
+REM breaks it. Only on machines the installer marked - never a developer
+REM checkout. `auto_update` is fleet enrollment; `update_once` is the Update
+REM button, deleted BEFORE the update so a failing candidate is not retried.
+REM Network or release-gate failures keep the installed version. A candidate
+REM that fails after activation is rolled back and this run stops, so the
+REM restored launcher is read from disk.
 set "UPDATE_NOW="
 if exist "%LOCALAPPDATA%\ACL\auto_update" set "UPDATE_NOW=1"
 if exist "%LOCALAPPDATA%\ACL\update_once" (
@@ -180,10 +181,10 @@ start "" "%URL%"
 echo.
 echo Keep this window open. Close it to stop the dashboard.
 echo.
-REM Hold the window so closing it also stops the server - and watch for the one
-REM thing the dashboard cannot do for itself. Clicking Update in the header
-REM writes this marker and exits the server; the update then runs here, on the
-REM same gated path as a normal start, with the same rollback.
+REM Closing this window stops the server. The hold loop also watches for the one
+REM thing the dashboard cannot do itself: clicking Update in the header writes
+REM this marker and exits the server, and the update runs here, on the same
+REM gated path, with the same rollback...
 set "RESTART_MARKER=%LOCALAPPDATA%\ACL\restart_request.json"
 :hold
 timeout /t 3 >nul
@@ -215,7 +216,7 @@ timeout /t 1 >nul
 goto waitdown
 
 :isdown
-start "" "%~f0"
+start "" "%CD%\start_dashboard.bat"
 exit /b 0
 
 REM ---------------------------------------------------------------------------

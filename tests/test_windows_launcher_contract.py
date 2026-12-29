@@ -90,7 +90,8 @@ def test_dashboard_restart_waits_for_the_old_server_to_stop() -> None:
     launcher = _text("start_dashboard.bat")
 
     waitdown = launcher.index(":waitdown")
-    assert launcher.index('start "" "%~f0"', waitdown) > waitdown
+    # ACL-3262: the launcher runs from a copy, so it restarts the checkout's file.
+    assert launcher.index('start "" "%CD%\\start_dashboard.bat"', waitdown) > waitdown  # linux-ok: .bat text
     assert "the dashboard did not stop, so it was not updated" in launcher
 
 
