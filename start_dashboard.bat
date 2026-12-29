@@ -8,9 +8,17 @@ set "HEAD_KEY=0"
 for /f "delims=" %%h in ('git -C "%~dp0." rev-parse --short HEAD 2^>nul') do set "HEAD_KEY=%%h"
 if not exist "%LOCALAPPDATA%\ACL" mkdir "%LOCALAPPDATA%\ACL"
 set "ACL_COPY=%LOCALAPPDATA%\ACL\acl_start_%HEAD_KEY%.bat"
-copy /y "%~f0" "%ACL_COPY%" >nul 2>&1 && "%ACL_COPY%" "%~dp0"
+REM An identical copy is not rewritten: another launcher may be running it.
+for /l %%n in (1,1,9) do fc /b "%~f0" "%ACL_COPY%" >nul 2>&1 || (
+    copy /y "%~f0" "%ACL_COPY%.tmp" >nul 2>&1
+    ren "%ACL_COPY%.tmp" "acl_start_%HEAD_KEY%.bat" >nul 2>&1 || if %%n GTR 1 move /y "%ACL_COPY%.tmp" "%ACL_COPY%" >nul 2>&1
+)
+fc /b "%~f0" "%ACL_COPY%" >nul 2>&1 && "%ACL_COPY%" "%~dp0"
+cd /d "%~dp0"
+goto :at_root
 :from_copy
 if not "%~1"=="" (cd /d "%~1") else cd /d "%~dp0"
+:at_root
 
 set PORT=9090
 set URL=http://127.0.0.1:%PORT%/
@@ -37,10 +45,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM Already serving? Then just open it. The old script always killed whatever
-REM held the port and started its own copy — which collided with a dashboard
-REM started from a terminal, the bind failed, and it printed "Server failed to
-REM start" even though nothing was wrong.
+REM Already serving? Then just open it: never kill whatever holds that port.
 set "HEALTH_FILE=%TEMP%\acl_health_%RANDOM%.json"
 curl -fsS -o "%HEALTH_FILE%" -m 3 "%HEALTH_URL%" 2>nul
 if not errorlevel 1 (
@@ -66,10 +71,8 @@ del "%HEALTH_FILE%" >nul 2>&1
 
 REM --------------------------------------------------------- Release recovery
 REM An update is pending until the new dashboard answers ACL's own /health.
-REM If the previous launch died or was closed before that point, restore the
-REM old commit before importing any code. Exit 10 means a reset happened; start
-REM a fresh copy so cmd.exe reads the restored launcher rather than continuing
-REM through a batch file that changed underneath it.
+REM Otherwise restore the old commit before importing any code. Exit 10 means a
+REM reset happened: start the restored launcher afresh.
 "%BOOTSTRAP_PY%" scripts\acl_runtime_manager.py recover-pending
 set "RECOVERY_RC=%ERRORLEVEL%"
 if "%RECOVERY_RC%"=="10" (
