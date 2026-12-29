@@ -205,8 +205,35 @@ canonical rule drift stay in the single final paired harness; no duplicate
 source-side three-way upgrade implementation remains. This creates no circular
 installed/runtime Master pin or self-SHA-dependent positive test input.
 
+### Final immutable portable pair
+
+For TT-299 the corporate owner authorized temporary repository-level Actions
+access in Tracker for one supervised final run. Other existing Tracker writers
+could reference this secret in another workflow. The actor and revision checks
+below restrict this job only. No consumer or subsequent release inherits this
+authorization. Do not configure a persistent secret.
+
+1. Independently review the main workflow, exact inputs and current access.
+   Require unchanged authorized collaborators, no unrelated runs or other
+   secret consumers. Dispatch as the owner without access first. Both Tracker
+   checkouts must succeed and the missing Master read must fail closed.
+2. Use a short-lived fine-grained token for the private Master only, with
+   Contents read and Metadata read. Supply it as MASTER_REPO_READ_TOKEN
+   solely in Tracker Actions for a fresh owner dispatch on reviewed main.
+   Do not reuse an attempt. Monitor the queue and remove the secret as soon
+   as GitHub queues the intended run. Revoke the token after both Master
+   checkouts, immediately on unexpected activity, cancellation or failure,
+   and always verify cleanup before continuing. Never put it in job inputs,
+   commands, reports or logs.
+3. Require the exact successful run and attempt, actual source identities
+   and the complete report before publication. Absence of the report or
+   incomplete cleanup blocks release.
+
 `Final immutable portable pair` is a separate maintained input workflow for full
-reviewed public Master and actually published Tracker commit IDs. Its read-only
+reviewed private corporate Master and actually published Tracker commit IDs.
+Use the supervised read-only Master access above for the exact checkouts, verify both
+repository IDs, the historical Tracker alias and the selected published commit.
+Run only from reviewed corporate main. Its read-only
 release guard resolves the stable release's actual tag commit (including annotated
 tags), rather than trusting `target_commitish`. It refuses an unpublished/moved
 engine or a mismatched Master pin. It then invokes Master's single maintained
