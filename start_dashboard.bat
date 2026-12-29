@@ -6,9 +6,9 @@ REM the old byte position in the new one (ACL-3262).
 if /i not "%~nx0"=="start_dashboard.bat" goto :from_copy
 set "HEAD_KEY=0"
 for /f "delims=" %%h in ('git -C "%~dp0." rev-parse --short HEAD 2^>nul') do set "HEAD_KEY=%%h"
-if not exist "%LOCALAPPDATA%\ACL" mkdir "%LOCALAPPDATA%\ACL"
+if not exist "%LOCALAPPDATA%\ACL" mkdir "%LOCALAPPDATA%\ACL" 2>nul
 set "ACL_COPY=%LOCALAPPDATA%\ACL\acl_start_%HEAD_KEY%.bat"
-REM An identical copy is not rewritten: another launcher may be running it.
+REM Never rewrite an identical copy: another launcher may be running.
 for /l %%n in (1,1,9) do fc /b "%~f0" "%ACL_COPY%" >nul 2>&1 || (
     copy /y "%~f0" "%ACL_COPY%.tmp" >nul 2>&1
     ren "%ACL_COPY%.tmp" "acl_start_%HEAD_KEY%.bat" >nul 2>&1 || if %%n GTR 1 move /y "%ACL_COPY%.tmp" "%ACL_COPY%" >nul 2>&1
