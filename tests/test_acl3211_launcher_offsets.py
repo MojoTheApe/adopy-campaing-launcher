@@ -24,9 +24,9 @@ from pathlib import Path
 import pytest
 
 from tests.acl3211_launcher_harness import base_env
+from tests.acl3211_launcher_swap import is_safe
 from tests.acl3211_launcher_swap import (
     HELPER, PORT_BUSY, UPDATED, continuation_points, current, make_update, normalized, pick_pre_helper,
-    is_safe,
     pre_helper_release_tag, release_tag, released, released_launcher,
 )
 
