@@ -230,7 +230,7 @@ def test_admin_sign_in_reaches_a_running_process_and_clears_its_banner(web):
     assert buyer.ask("held", slot="A")["sha"] == _sha(OLD_A)  # no swap inside a started operation
     saved = web.shared.read_text(encoding="utf-8")
     assert "KEEP_ME" in saved
-    if os.name == "nt":
+    if os.name == "nt":  # linux-ok: only protected storage differs; the rest runs everywhere
         assert NEW_A not in saved and "dpapi:v1:" in saved
     own = admin.config / ".env"
     assert not own.exists() or "MULTILOGIN_AUTOMATION_TOKEN_A=\"inv" not in own.read_text(encoding="utf-8")
