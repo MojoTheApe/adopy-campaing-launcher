@@ -12,13 +12,13 @@
   var ADVICE = [['raise', 'Raise'], ['keep', 'Keep'], ['stop', 'Stop'], ['too_early', 'Too early']];
   var CARDS = 50;                       // cards a Board column shows before "Show more"
   var ROWS = 25;                        // accounts of a country, campaigns of an account before «Show N more»
-  var AT_ONCE = 60, PORTION = 100;      // table rows drawn with the click and then per step of scrolling (ACL-3596)
+  var AT_ONCE = 60, PORTION = 100;      // table rows drawn with the click and then per idle step (ACL-3596)
 
   var S = {
     data: null, error: '', seq: 0,
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
     open: new Set(), openSet: false, closedAccounts: new Set(), more: {}, fill: null,
-    openAccounts: new Set(), later: [], near: null
+    openAccounts: new Set(), shut: new Set(), later: [], pending: 0
   };
 
   function root() { return document.getElementById('ct-root'); }
@@ -259,7 +259,7 @@
   function countryRows(country, own) {
     var out = [], groups = byAccount(own), key = 'in:' + country, shown = S.more[key] ? groups.length : ROWS;
     groups.slice(0, shown).forEach(function (g) {
-      var open = !!S.advice || S.openAccounts.has(g.key);
+      var open = S.advice ? !S.shut.has(g.key) : S.openAccounts.has(g.key);
       out.push(line('account:' + g.key, function () { return accountRow(g, open); }));
       if (!open) return;
       var more = 'acct:' + g.key, first = S.more[more] ? g.rows.length : ROWS;
@@ -298,13 +298,13 @@
     });
     S.later = lines;                                                  // draw() puts them into the table
     return acts + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
-      columns('Country', 'Buyer') + '<tbody></tbody></table></div><div class="ct-end"></div>';
+      columns('Country', 'Buyer') + '<tbody></tbody></table></div>';
   }
 
   /* -- a long table in portions (ACL-3596) --------------------------------- */
 
-  /* A chosen result opens every account: thousands of rows. Only those near the screen are built; the rest
-     follow as the person scrolls to them, so a click costs the same however long the table is. */
+  /* A chosen result opens every account: thousands of rows. The first screen comes with the click, the rest in idle
+     portions right after it, so page search, print and a screen reader soon have them all. */
   function drawRows(n) {
     var tbody = body().querySelector('.ct-table tbody');
     if (!tbody || !S.later.length) return;
@@ -312,22 +312,23 @@
     tbody.insertAdjacentHTML('beforeend', S.later.splice(0, n).map(function (l) { return l.make(); }).join(''));
     for (var i = had; i < tbody.rows.length; i++) fillActions(tbody.rows[i]);
   }
-  /* `y` is where the page stood before the redraw, `key` what had the focus: both must still be there. */
+  var soon = window.requestIdleCallback ? function (step) { return window.requestIdleCallback(step, { timeout: 100 }); }
+    : function (step) { return window.setTimeout(step, 0); };
+  var never = window.cancelIdleCallback || window.clearTimeout;
+  function buildRest() {
+    S.pending = soon(function () {
+      drawRows(PORTION);
+      if (S.later.length) buildRest();
+    });
+  }
+  /* `y` is where the page stood before the redraw, `key` what had the focus: both must still be there at once. */
   function firstRows(y, key) {
     var tbody = body().querySelector('.ct-table tbody');
     if (!tbody) return;
     var at = key ? S.later.findIndex(function (l) { return l.f === key; }) : -1;
     drawRows(Math.max(AT_ONCE, at + 1));
     while (y && S.later.length && tbody.getBoundingClientRect().bottom + window.scrollY < y + 2 * window.innerHeight) drawRows(PORTION);
-    if (!S.later.length) return;
-    var end = body().querySelector('.ct-end');
-    S.near = new IntersectionObserver(function (seen) {
-      if (!seen[seen.length - 1].isIntersecting) return;
-      drawRows(PORTION);
-      S.near.unobserve(end);                  // asked again: it may still be near
-      if (S.later.length) S.near.observe(end);
-    }, { rootMargin: '0px 0px 1200px 0px' });
-    S.near.observe(end);
+    if (S.later.length) buildRest();
   }
 
   function emptyWords() {
@@ -393,8 +394,7 @@
     var r = root();
     if (!r) return;
     var key = focusKey(), y = window.scrollY;
-    if (S.near) S.near.disconnect();
-    S.near = null;
+    never(S.pending);                                   // the portions of the drawing before this one
     S.later = [];
     keepFocus(function () {
       var view = document.getElementById('ct-view'), filterBox = document.getElementById('ct-filters');
@@ -554,9 +554,9 @@
       else if (d.ctView) S.view = d.ctView;
       else if (d.ctWho !== undefined) { if (d.ctWho === '') S.picked.clear(); else flip(S.picked, d.ctWho); }
       else if (d.ctMarket) S.market = d.ctMarket;
-      else if (d.ctAdvice !== undefined) S.advice = d.ctAdvice;
+      else if (d.ctAdvice !== undefined) { S.advice = d.ctAdvice; S.shut.clear(); }   // a chosen result starts opened
       else if (d.ctCountry !== undefined) flip(S.open, d.ctCountry);
-      else if (d.ctAccount !== undefined) { if (!S.advice) flip(S.openAccounts, d.ctAccount); }   // a chosen result keeps them open
+      else if (d.ctAccount !== undefined) flip(S.advice ? S.shut : S.openAccounts, d.ctAccount);
       else if (d.ctMore) { showMore(d.ctMore, e.detail === 0); return; }
       else if (!closed) return;
       if (t.id !== 'ct-edit-goals' || closed) draw();
@@ -588,6 +588,7 @@
     if (button) button.focus();
   });
 
+  window.addEventListener('beforeprint', function () { never(S.pending); drawRows(S.later.length); });
   document.addEventListener('acl:aov-applied', syncLaunches);
   document.addEventListener('acl:home-swapped', mine);          // a country block was redrawn from the server
   document.addEventListener('acl:report-refreshed', load);      // fresh statistics arrived without a page reload

@@ -728,7 +728,10 @@ buyer, spend, FTDs, CPL, CPA and how many campaigns to raise and to stop.
 Accounts start closed. Choosing Raise, Keep, Stop or Too early shows only the
 matching accounts, opened. A country shows 25 accounts and an account 25
 campaigns before "Show N more"; totals count everything. The browser builds the
-groups from the rows it already has and builds table rows as the person scrolls to them.
+groups from the rows it already has. A long table shows its first screen at once
+and builds the rest in idle portions right after, or at once before printing.
+Under a chosen result an account can be closed and opened again; choosing a
+result opens them all, and what was opened under All campaigns is kept.
 Ticking the only team in Teams filters to its buyers; ticking all of several
 teams means no team filter.
 

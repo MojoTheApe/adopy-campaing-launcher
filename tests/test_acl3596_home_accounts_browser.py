@@ -153,9 +153,6 @@ def test_a_result_button_shows_only_matching_accounts_opened_with_their_counts(h
             count = len(a["campaigns"])
             assert " ".join(a["result"].split()) == {"raise": f"{count} raise", "stop": f"{count} stop"}.get(advice, "")
     assert got == {k: sorted(v) for k, v in want.items()}
-    first = page.locator("#ct-body [data-ct-account]").first
-    first.click()                                               # they are open while the result is chosen
-    expect(first).to_have_attribute("aria-expanded", "true")
     page.locator('[data-ct-advice=""]').click()
     expect(page.locator('#ct-body [data-ct-account][aria-expanded="true"]')).to_have_count(0)
 
@@ -184,45 +181,131 @@ def test_25_accounts_and_25_campaigns_then_show_more_and_totals_count_everything
     assert not page.errors, page.errors
 
 
-def scroll_to_the_end_of_the_table(page, want):
-    """Rows are built as the person scrolls to them."""
+def test_a_person_can_close_an_account_under_a_chosen_result_without_touching_all_campaigns(home):
+    page = home(traffic=traffic())
+    big_one = page.get_by_role("button", name="Demo_Big", exact=True)
+    own = page.get_by_role("button", name="Demo_Own_Big", exact=True)
     rows = page.locator("#ct-body tr.ct-row")
-    for _ in range(60):
-        if rows.count() >= want:
-            break
-        page.evaluate("document.querySelector('#ct-body .ct-end').scrollIntoView({block: 'end'})")
-        page.wait_for_timeout(50)
-    expect(rows).to_have_count(want)
+    own.click()                                                  # opened under All campaigns
+    page.locator('[data-ct-advice="stop"]').click()
+    expect(big_one).to_have_attribute("aria-expanded", "true")
+    before = rows.count()
+    big_one.click()
+    expect(big_one).to_have_attribute("aria-expanded", "false")
+    expect(rows).to_have_count(before - 1)
+    big_one.press("Enter")
+    expect(big_one).to_have_attribute("aria-expanded", "true")
+    expect(big_one).to_be_focused()
+    big_one.press("Enter")
+    page.locator('[data-ct-market="Latam"]').click()             # another filter leaves it as the person left it
+    expect(big_one).to_have_attribute("aria-expanded", "false")
+    page.locator('[data-ct-advice="stop"]').click()              # a result chosen again starts opened
+    expect(big_one).to_have_attribute("aria-expanded", "true")
+    big_one.click()
+    page.locator('[data-ct-advice=""]').click()
+    expect(big_one).to_have_attribute("aria-expanded", "false")
+    expect(own).to_have_attribute("aria-expanded", "true")
+    expect(page.locator('#ct-body [data-ct-account][aria-expanded="true"]')).to_have_count(1)
+    assert not page.errors, page.errors
 
 
-def test_thousands_of_campaigns_are_built_as_the_person_scrolls_to_them(home):
+def thousands():
     launches = [(i % 200 % 13, list(site.GOALS)[i % 200 % 8], f"Demo_{i % 200}", i, 100 + i % 700, 20, i % 8) for i in range(4000)]
     data = traffic(launches)
+
+    def drawn(advice):
+        per_account: dict = {}
+        for r in data["rows"]:
+            if r["advice"] == advice:
+                key = (r["country"], r["buyer"], r["account"])
+                per_account[key] = per_account.get(key, 0) + 1
+        return sum(min(n, 25) for n in per_account.values())      # 200 accounts, at most 25 a country
+
+    return data, drawn
+
+
+# Every built row acts on the row of the answer that it shows.
+WRONG = """rows => [...document.querySelectorAll('#ct-body tr.ct-row')].filter(tr => {
+  const box = tr.querySelector('.ct-actions'), r = rows[Number(box.dataset.i)];
+  return !box.children.length || r.adset !== box.dataset.adset || tr.querySelector('b').textContent !== r.adset;
+}).length"""
+NOW = """() => { document.querySelector('[data-ct-advice="stop"]').click();
+  return document.querySelectorAll('#ct-body tr.ct-row').length; }"""
+
+
+def test_thousands_of_campaigns_come_first_screen_first_then_all_without_scrolling(home):
+    data, drawn = thousands()
     page = home(traffic=data)
-    per_account: dict = {}
-    for r in data["rows"]:
-        if r["advice"] == "stop":
-            key = (r["country"], r["buyer"], r["account"])
-            per_account[key] = per_account.get(key, 0) + 1
-    want = sum(min(n, 25) for n in per_account.values())          # 200 accounts, at most 25 a country
+    want, rows = drawn("stop"), page.locator("#ct-body tr.ct-row")
+    at_once = page.evaluate(NOW)
+    assert 0 < at_once < 100 < want, "the click draws the first screen only"
+    expect(rows).to_have_count(want, timeout=30000)
+    assert page.evaluate("window.scrollY") == 0 and page.evaluate(WRONG, data["rows"]) == 0
+    assert not page.errors, page.errors
+
+
+def test_printing_finishes_the_table_at_once(home):
+    data, drawn = thousands()
+    page = home(traffic=data)
+    got = page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
+        window.dispatchEvent(new Event('beforeprint'));
+        return document.querySelectorAll('#ct-body tr.ct-row').length; }""")
+    assert got == drawn("stop")
+
+
+def test_a_new_choice_or_a_refresh_while_building_keeps_the_rows_right(home):
+    data, drawn = thousands()
+    page = home(traffic=data)
+    rows = page.locator("#ct-body tr.ct-row")
+    page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
+        document.querySelector('[data-ct-advice="raise"]').click(); }""")
+    expect(rows).to_have_count(drawn("raise"), timeout=30000)
+    page.wait_for_timeout(500)
+    assert set(page.locator("#ct-body tr.ct-row .ct-actions").evaluate_all("els => els.map(e => e.dataset.advice)")) == {"raise"}
+    page.evaluate(NOW)
+    page.evaluate("window.aclCompanyTraffic.reload()")             # fresh data while the rows are being built
+    expect(rows).to_have_count(drawn("stop"), timeout=30000)
+    page.wait_for_timeout(500)
+    expect(rows).to_have_count(drawn("stop"))
+    assert page.evaluate(WRONG, data["rows"]) == 0
+    first = page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
+        const b = document.querySelector('#ct-body [data-ct-account]'); b.click(); return b.dataset.ctAccount; }""")
+    page.wait_for_timeout(2000)
+    expect(page.locator(f"#ct-body [data-ct-account='{first}']")).to_have_attribute("aria-expanded", "false")
+    assert rows.count() < drawn("stop") and page.evaluate(WRONG, data["rows"]) == 0
+    page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
+        document.querySelector('[data-ct-advice=""]').click(); }""")
+    page.wait_for_timeout(1000)
+    expect(rows).to_have_count(0)                                  # nothing of the old choice arrives later
+    assert not page.errors, page.errors
+
+
+def test_a_redraw_leaves_a_scrolled_page_and_its_focus_where_they_were(home):
+    data, drawn = thousands()
+    page = home(traffic=data)
     rows = page.locator("#ct-body tr.ct-row")
     page.locator('[data-ct-advice="stop"]').click()
-    page.wait_for_timeout(500)
-    assert 0 < rows.count() < 300 < want, "only the first screens"
-    expect(page.locator("#ct-body tr.ct-row .ct-actions:empty")).to_have_count(0)
-    scroll_to_the_end_of_the_table(page, want)
-    expect(page.locator("#ct-body tr.ct-row .ct-actions:empty")).to_have_count(0)
+    expect(rows).to_have_count(drawn("stop"), timeout=30000)
     last = page.locator("#ct-body [data-ct-account]").last
     last.focus()
     y = page.evaluate("window.scrollY")
     page.evaluate("window.aclCompanyTraffic.reload()")
-    page.wait_for_timeout(500)
-    expect(last).to_be_focused()                                   # what had the focus is built at once
-    assert page.evaluate("window.scrollY") == y, "a redraw leaves the person where they were"
-    page.locator('[data-ct-advice=""]').click()
-    page.wait_for_timeout(500)
-    expect(rows).to_have_count(0)                                  # nothing of the old choice arrives later
+    expect(rows).to_have_count(drawn("stop"), timeout=30000)
+    expect(last).to_be_focused()
+    assert page.evaluate("window.scrollY") == y
     assert not page.errors, page.errors
+
+
+@pytest.mark.parametrize("width", [390, 1366, 1920])
+def test_account_names_stand_further_in_than_the_country_name(home, width):
+    page = home(width=width, traffic=traffic())
+    site.open_accounts(page)
+    country, account, campaign = page.evaluate("""() => {
+      const left = n => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect().left; };
+      const c = document.querySelector('#ct-body [data-ct-country="Peru"]');
+      return [left(c.lastChild), left(document.querySelector('#ct-body .ct-acct-name')),
+              left(document.querySelector('#ct-body tr.ct-row b'))]; }""")
+    assert country + 6 <= account and account + 2 <= campaign, (country, account, campaign)
 
 
 @pytest.fixture
