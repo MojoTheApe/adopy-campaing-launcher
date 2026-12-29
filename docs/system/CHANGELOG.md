@@ -1,5 +1,212 @@
 # System history
 
+## ACL-3593 — Team leads' buyer lists appear in the Teams filter — 2026-12-29
+
+The Teams filter of Company traffic was empty when no explicit team had been created. `GET /v1/company-teams` now
+also returns "<lead name>'s team" for every active team lead who leads no active explicit team and has at least one
+active buyer on the watch list: the lead and those people. It is a filter only: no access rule changes, nothing is
+written, no migration. Needs the Hub deployment.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2593).
+
+## ACL-3510 — Hub bot: /operator report — 2026-12-28
+
+`/operator <name> [today|yesterday|all|YYYY-MM-DD]` shows one operator by buyer:
+campaigns, accounts and FTD by deposit day, month to date by default. When an
+account is not in BI, this report, /mtd, /alltime, /yesterday and the digest now
+take the buyer from the latest active ACM assignment. FTD rows
+without a CM_ID go to the same buyer as the account's campaigns. Unassigned accounts stay under "?".
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2510).
+
+## ACL-3521 — Web: each person's own Google Drive — 2026-12-24
+
+On the Web version a person can press Connect Google Drive in the creative picker and use pictures and videos from the
+folders shared with them. Access is read-only and belongs to that person only. A draft keeps the exact file: a replaced,
+renamed or no longer shared one must be picked again. Off until the site's Google OAuth client is placed on the server.
+Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2521).
+
+## ACL-3501 — Meta targeting searches ask for English names — 2026-12-23
+
+ACL looks up languages, countries and interests by their English names, but Meta could answer in the language of the
+Facebook profile. "Spanish" then had no match and was dropped, so the ad set ran without a language restriction. Every
+targeting search now asks for English names. Matching rules did not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2501).
+
+## ACL-3431 — Web: Log out — 2026-12-23
+
+Log out sits beside the email and role in Web. It saves drafts first, ends this browser's sign-in on the gateway and
+goes to the Cloudflare Access sign-out. Other tabs of the same browser hide their data and reload, and Back asks the
+server again. Builds keep running, drafts stay. Desktop has no such button.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2431).
+
+## ACL-3559 — Composition of campaigns that were not published from ACM — 2026-12-28
+
+After a refresh that a person started, ACM also reads what the account's campaigns without a saved ACM composition
+consist of and saves it on the Hub as a build record marked as collected from Meta, so it can be duplicated without
+that account. The read is read-only, uses the profile and the tab the refresh left open (none is started), never
+touches a held or paused profile, and takes at most 25 requests and about a minute per refresh, active and newest
+campaigns first; the profile is free between batches, so a command goes first. Unchanged campaigns are skipped, a
+Meta limit stops it at once, a refused request is not repeated before an ACM update, and the refresh result does not
+wait for it. The record belongs to the buyer of the account and is taken only for that account's ad account.
+Audiences, Lead forms, Page, pixel, Instagram, attribution and targeting the Builder cannot express are named as
+missing; a creative file is used only when its content proves it; the landing link is not copied. An ACM record
+always wins, and Best builds counts the campaign once. New Hub route `GET /v1/builds/saved`, `campaign_id` filter on
+`GET /v1/builds`; no migration. Three "reduce the data" errors in a row pause the account for an hour or longer.
+When two ad accounts claim one campaign, only the record whose account has its statistics is used; if unclear, none.
+With an older Hub the records wait in the outbox. Needs the Hub deployment.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2559).
+
+## ACL-3517 — Creatives from several folders — 2026-12-24
+
+`FB_CREATIVES_EXTRA` adds creative folders to the main one, including Google Drive folders from "Shared with me"
+that have a shortcut in one of them. Their files appear in the picker under the folder name. Without the setting
+nothing changes.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2517).
+
+## ACL-3512 — Home Total counts FTDs of a country without spend — 2026-12-24
+
+A country with leads or FTDs but no spend and no placed accounts is now shown on Home and counted in the Total, so the
+Total and "You vs Others" agree.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2512).
+
+## ACL-3508 — Target library loads from any click on its name — 2026-12-23
+
+A click on the text or the icon of Target library loads the list instead of leaving "Loading…".
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2508).
+
+## ACL-3503 — Web uses the same shared library as the app — 2026-12-23
+
+Targets, ad titles, text sets and form templates in Web can now come from the library the Desktop app uses. Adding and
+editing work right away and are seen by everyone. The server operator turns it on with `github-v1`; the key
+comes from ACL Hub, as in the app. Without a usable key the library reports an error and saves nothing. Edits made in
+Web are signed with the name part of the login. Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2503).
+
+## ACL-3537 — Landing search shows the catalog wait in the Search button — 2026-12-25
+
+While JCloudFront prepares its catalog, the line under the landing search fields
+blinked once a second. The Search button now shows a spinner with "Searching..."
+and then "Preparing catalog 0:12"; there is no waiting line, and "Load more"
+uses the same state. Requests to JCloudFront and their frequency are unchanged.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2537).
+
+## ACL-3535 — Three-item country menu and the Best builds page — 2026-12-25
+
+An open country shows Workbench, Best builds and Accounts, framed and without numbers. Trend and Optimization are tabs of
+Workbench, and old addresses open them.
+Best builds lists the campaign setups with deposits by asset, with FTDs, CPA, CPL, CR and Spend for the campaign, its ad
+sets and ads, and the labels Stable, New and High CR. Setups with 1–2 FTDs are a separate list.
+"Use build" adds a filled Builder card for every ticked setup: today's date in the names, the chosen account, one link per
+asset. Existing cards stay as they are and nothing is published. Fields a restored setup does not know are highlighted,
+also after a reload and in a copy, until they are filled; an unknown language of an ad set is an error of the publish check.
+The budget is copied only into an account of the same known currency, otherwise it is left empty and highlighted.
+A campaign may hold its own tracking link; an empty one means the link of the account, as before.
+A draft with an Instant Form keeps the button "See details" after a reload. "Remove empty account" finds the account on every
+country page.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2535).
+
+## ACL-3534 — Best builds: results of repeated campaigns and a form to refill the Builder — 2026-12-25
+
+`GET /api/best-builds?country=` returns the best builds of a country for the last 30 days without the last 2, grouped
+by asset, with Stable, New and High CR labels and a separate early list. A build is the same country, asset, creative
+files and audience; launches of all people and accounts are added together. `GET /api/best-builds/form` returns one
+build as a Builder card without dates and without a tracking link. Results are matched by account, final ad set name and
+dates; a name that fits two campaigns and results on ad set "Unknown" are given to no build, and a number that is not
+known is empty. Campaigns published since 30 October 2026 without a saved record are restored from their publish plan,
+marked as partly restored, with the missing fields named (including the language of the second and later ad sets, which
+the publish plan does not hold). A campaign completed later counts from its first publication. Money in different
+currencies is not added: the value is empty. A library file whose content is known to differ is not offered.
+The page is a separate task (ACL-3535).
+Compositions come from the new Hub route `GET /v1/build-history` in one read from 30 October 2026 on, limited
+by rows and size and kept for 10 minutes; when something is cut off, the answer says that the list may be incomplete.
+Until the Hub is updated, or when it does not answer, the last saved copy and this computer's own unsent records are used and the
+answer says that the list may be incomplete. No Hub migration beyond 0021 of ACL-3532.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2534).
+
+## ACL-3532 — Save the full composition of every published campaign — 2026-12-25
+
+Every campaign ACM publishes, in the app and in Web, now leaves one permanent record on the Hub: final names, Meta
+ids of the campaign, ad sets, ads and creatives, budget, bid, targeting, placements, files, texts and the Builder
+card as it was filled in. Any signed-in person can read the records of all buyers through the Hub; there is no page
+for it yet (part 1 of Best builds). The record holds a fixed list of fields; a field outside it is left out and named in
+`omitted_fields`. Ad texts and names are kept exactly, except that a web link keeps only its site, and then the field is
+named in `altered_fields`. Publishing does not wait for it: a record that could not be sent
+stays in `build_records` of the person's settings folder and is retried, also after a restart. Needs Hub migration
+0021 first; with an older Hub the records wait.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2532).
+
+## ACL-3528 — Country pages, libraries and date picker without clutter — 2026-12-24
+
+Workbench: the destination bar, the "Full tables" links, the peers cell and repeated explanations are gone. "Use"
+answers with a short message and a link to the draft in the Builder; "Use landing" starts the landing search of the
+open campaign, like the Landings page. Period comparison reads "36 · was 25 · +44%" on one line.
+KPI goals saved on Home show on Workbench and Manage; in Web the page asks for the signed-in person's goals only, and
+the cached report still holds none. Trend keeps full creative names. Days without statistics are faded and selectable.
+CPA and counts use one format. Manage counts
+leads per day over the days that have statistics, and goal marks agree with the numbers shown. Page hints and developer notes are removed.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2528).
+
+## ACL-3556 — Teams and buyers for the company traffic filter — 2026-12-28
+
+The Hub has a new read-only route, `GET /v1/company-teams`: every active signed-in person gets the active teams
+and each buyer's display name and teams, without emails, roles or accounts. The app reads it with
+`src/web/company_teams.py` and names buyers the same way the statistics do. An old or silent Hub gives
+"teams are not available". The route works after the Hub is deployed.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2556).
+
+## ACL-3553 — Company traffic of all buyers (data for Home) — 2026-12-28
+
+New read `GET /api/company-traffic` (`date_from`, `date_to`, `span`) for any signed-in active person:
+one row per launch (country, buyer, account, ad set) from the statistics in memory, the list of mapped
+buyers, the viewer's CPA goal per country (else the benchmark), advice and totals. No request to Meta.
+The advice limits are named constants in `src/web/company_traffic.py`.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2553).
+
+## ACL-3527 — Builder is easier to use — 2026-12-24
+
+- The footer keeps only Publish, "Check with Meta", "+ Add" and the status lines. "+ Add" opens the country, account, + Campaign,
+  + Country, + Account and Remove empty account controls. Archive selected and Remove selected appear once a campaign is ticked.
+  The archive opens from one small link. At 1280x720 the footer takes about 110 px instead of 324.
+- A failed or refused publish shows its real reason in full under Publish; clicking it opens the campaign at the field it names.
+- "Publish is off" lists actions ("Choose a file · Enter a budget"); each opens its field. With several campaigns it names the campaign.
+- A published campaign shows "Published 14:05" on its card (with the date when it was not today), also after a reload. After an edit it
+  reads "Published 14:05 · edited since". The confirmation says "Already published at …, this will create a copy"; publishing again is allowed.
+- Targeting that was typed but not picked says "Not selected — pick from the list" under the field. Publish is not blocked by it.
+- Fixed: the first click on Campaign / Ad set / Ad right after editing a field was lost, because the tab buttons were replaced mid-click.
+- The File field finds images and videos together and shows which is which. The Image / Video switch is gone: the picked file sets the type
+  and the automatic name. A Stories / Reels file of the other type stays and the field asks to pick it again. A missing file keeps its type.
+- With Stories-only placements an image and a video in one ad are now refused before anything is created, as with other placements.
+  Before, the old Stories / Reels file went live alone. A matching pair or a single file publishes as before.
+- An empty File field opens the list on click; arrows, Enter and Escape work in it. Tab stays inside an open confirmation.
+- "Copy to accounts" is grouped by country with select-all per country. The answer of Check with Meta comes before the notification controls.
+  "Use goes here" shows only while a library with "Use" is open. The empty budget reads "e.g. 50". Messages name real buttons.
+- The confirmation says "Checked with Meta" only for campaigns that were really checked ("2 of 3 campaigns checked", "Not checked with Meta").
+- The widest Builder covers the page menu fully, a closed one casts no shadow. "Names only" and the close icon under the Builder tab are gone;
+  Performance in the Builder head is Desktop only.
+
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2527).
+
+## ACL-3526 — Home, Accounts, header and menu are easier to use — 2026-12-24
+
+Available accounts can be put in a country from their row. "Close" on a country is now "Remove country" and says
+where its accounts go; it takes exactly the accounts Home shows, also those that are not ready to work yet. An account
+put in a country joins the block that is already on Home, whichever way the country is written. KPI goals are one line with a small form beside each country. A person without accounts gets
+one message and the whole menu; when the Hub does not answer, Home says so instead of showing zeros, and the related
+endpoints answer 503 instead of an empty list. Web no longer shows blocks about "this computer" to buyers and team
+leads, the version line, Performance, Robot health and the Buyer feed. The header keeps two rows beside the open
+Builder, the menu folds into one button on a phone, and the Home and Manage tables fit at 1280 px.
+Accounts that share only the first word of their name (KLD B88, KLD B91) no longer hide each other in Available
+accounts. A draft that could not be saved because the Hub did not answer is sent again
+by itself. Save and Remove on Accounts stay visible beside the open Builder.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2526).
+
+## ACL-3506 — Builder and library texts say what really happens — 2026-12-23
+
+The Builder offers only targets the build can apply and takes a fresh Target library without a reload. A saved target
+outside the library keeps its name and shows a warning. Remove names the real scope. "no errors on this card" is not a
+Meta check. The pixel field and Robot health explain their real state.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2506).
+
 ## ACL-3192 — The source repository is maragents/adopy-campaing-launcher — 2026-12-25
 
 After the GitHub transfer from MojoTheApe the code, both one-file installers and the active

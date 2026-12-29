@@ -225,10 +225,6 @@ def test_every_campaign_row_shows_a_visible_labelled_duplicate(page):
       const hit = document.elementFromPoint(d.left + d.width / 2, d.top + d.height / 2);
       return !(hit && hit.closest('.cbd-camp-dup')); }""")
     assert not covered, "«Copy to…» в фокусе закрывает ⧉"
-    page.locator(".cbd-names-only").click()
-    _settle(page)
-    assert page.evaluate("document.getElementById('cbd-body').dataset.namesOnly") == "1"
-    _check_dups(page)
 
 
 def test_rail_duplicate_copies_with_all_ads_right_under_the_original(page):
