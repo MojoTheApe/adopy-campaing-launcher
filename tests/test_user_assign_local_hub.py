@@ -287,19 +287,25 @@ def test_no_user_key_adds_locally_as_today_and_queues_until_sign_in(env):
     assert _rows(local)["Gamma 9"]["country"] == "Peru"               # запись в карту — как раньше
     assert hub.calls == []                                            # без ключа хаб не вызывается
     assert data["hub"] == "pending" and data["results"][0]["hub"] == "pending"
-    assert "not signed in to the hub" in data["hub_message"] and "after you sign in" in data["hub_message"]
+    assert "not signed in to the hub" in data["hub_message"] and "Add it again after you sign in" in data["hub_message"]
     assert _pending(local, owner="") == ["Gamma 9"]
     assert _pending(local) == []
 
 
-def test_rows_queued_before_sign_in_are_sent_by_the_first_signed_in_sync(env):
+def test_rows_added_before_the_sign_in_are_not_sent_for_the_person_who_signs_in(env):
+    """ACL-3603: they are nobody's; the person is told once and adds their own ones again."""
     hub, local = env
-    uacc._forget_key()
+    uacc._forget_key(blocked=True)
     _add("Gamma 9, PE")
     uacc._save_key(KEY)
     _sync(hub)
-    assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"}]]
+    assert hub.adds() == [] and "Gamma 9" not in _rows(local)
     assert _pending(local, owner="") == [] and _pending(local) == []
+    assert _notes() == ["Added on this computer while nobody was signed in: Gamma 9. It is not in your list. "
+                        "If it is yours, add it here."]
+    _add("Gamma 9, PE")
+    _sync(hub)
+    assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"}]] and "Gamma 9" in _rows(local)
 
 
 def test_no_key_and_nothing_new_answers_exactly_as_today(env):
@@ -678,5 +684,5 @@ def test_a_key_without_an_email_queues_as_unsigned_instead_of_promising_a_send(e
     uacc._save_key("not-a-user-key")
     _status, data = _add("Gamma 9, PE")
     assert hub.adds() == []
-    assert data["hub"] == "pending" and "after you sign in" in data["hub_message"]
+    assert data["hub"] == "pending" and "Add it again after you sign in" in data["hub_message"]
     assert _pending(local, owner="") == ["Gamma 9"]

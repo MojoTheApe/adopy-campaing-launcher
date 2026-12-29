@@ -701,6 +701,119 @@ def test_accounts_waiting_in_another_persons_queue_are_not_claimed(hub, computer
     assert hub.names(A) == ["Free 1"]
 
 
+CHANGES = ("/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/accounts-hidden",
+           "/api/available-accounts/hidden", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
+           "/api/user-assign/local-add", "/api/user-assign/local-ready", "/api/user-assign/send", "/api/user-assign/remove",
+           "/mlx-profile-open", "/account-probe/ad-account")
+BODY = {"account_name": "Added 1", "account": "Added 1", "label": "Added 1", "accounts": ["Added 1"], "text": "Added 1, PE",
+        "profile_id": "p", "action": "link", "kind": "country", "value": "Peru", "hidden": True, "link": "https://x.test"}
+
+
+def sign_out():
+    ua._forget_key(blocked=True)
+    Path(paths.get_google_oauth_token_path()).unlink()
+
+
+def files(folder):
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def can_sign_in(folder):
+    (folder / "oauth_client.json").write_text('{"installed": {"client_id": "synthetic"}}', encoding="utf-8")
+
+
+@pytest.mark.parametrize("computer_is", ["signed out", "new"])
+def test_signed_out_no_account_can_be_added_or_changed(hub, computer, computer_is):
+    from src.web import app as app_mod
+
+    folder, client = computer(), Client(app_mod.app)
+    if computer_is == "new":
+        can_sign_in(folder)
+    else:
+        sign_in(A)
+        sign_out()
+    signed_in.tag()
+    before = files(folder)
+    for path in CHANGES:
+        got = client.post(path, json=BODY, headers=page_of(signed_in.tag()))
+        assert got.status_code == 403 and got.json()["error"] == "Sign in with Google to add accounts.", path
+        assert got.headers["x-acl-sign-in"] == "1", path
+    assert files(folder) == before
+    # What comes before the sign-in is not refused.
+    for path in ("/multilogin-signin", "/multilogin-save-token", "/api/machine-paths", "/api/user-accounts/sync",
+                 "/api/user-assign/local-hub-notes"):
+        assert "x-acl-sign-in" not in client.post(path, json={}, headers=page_of(signed_in.tag())).headers, path
+    sign_in(B)
+    assert hub.names(B) == [] and shown() == {}
+    assert client.post("/account-map-patch", json=BODY, headers=page_of(signed_in.tag())).json()["ok"]
+    assert hub.names(B) == ["Added 1"]
+
+
+def test_a_computer_without_the_hub_works_as_before(hub, computer):
+    from src.web import app as app_mod
+
+    computer()
+    client = Client(app_mod.app)
+    got = client.post("/account-map-patch", json=BODY, headers=page_of("")).json()
+    assert got["ok"] and set(shown()) == {"Added 1"}
+    assert client.post("/account-links", json=BODY, headers=page_of("")).json()["ok"] and countries() == [("Added 1", "Peru")]
+
+
+def test_every_route_that_writes_accounts_needs_a_person():
+    """A new route that writes the map, the countries or the removed accounts has to be in the list."""
+    import inspect
+
+    from src.web import app as app_mod
+
+    writes = re.compile(r"write_csv_atomic|account_map_patch\(|_user_assign_add_to_map|account_links\.(add_value|link|unlink|place|close)|"
+                        r"_hidden\.set_hidden|_bulk_ready_steps")
+    found = {r.path for r in app_mod.app.routes if "POST" in (getattr(r, "methods", None) or ())
+             and writes.search(inspect.getsource(r.endpoint))}
+    assert {"/account-map-patch", "/account-links", "/account-map-remove"} <= found <= app_mod._NEEDS_A_PERSON
+    assert app_mod._NEEDS_A_PERSON == set(CHANGES)
+
+
+def test_row_added_signed_out_does_not_go_to_the_next_person(hub, computer):
+    """The reviewer's probe: the row is written past the refusal, as an earlier version did."""
+    folder = computer()
+    sign_in(A)
+    sign_out()
+    _save(account_name="Added signed out", profile_id="p")
+    for email in (B, A):
+        sign_in(email)
+        ua.sync()
+        assert hub.names(email) == [] and shown() == {}
+    assert "Added signed out" in (folder / "people" / "signed-out" / "ad_account_map.csv").read_text("utf-8")
+
+
+@pytest.mark.parametrize("first", [A, B])
+def test_accounts_an_older_version_stored_signed_out_are_told_and_not_claimed(hub, computer, first):
+    from src.web import app as app_mod
+
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    (folder / "user_session.json").write_text(json.dumps({"blocked": True}), "utf-8")
+    (folder / "hub_pending_adds.json").write_text(json.dumps(
+        {"by_email": {"": [{"account_name": "Free 1", "profile_id": "p-1"}]}}), "utf-8")
+    sign_in(first)
+    ua.sync()
+    assert "Free 1" not in hub.names(first) and "Free 1" not in shown()
+    notes = Client(app_mod.app).post("/api/user-assign/local-hub-notes", json={}, headers=page_of(signed_in.tag())).json()["notes"]
+    assert ("Added on this computer while nobody was signed in: Free 1. It is not in your list. "
+            "If it is yours, add it here.") in notes
+    kept = json.loads((folder / account_move.LEFT_FILE).read_text("utf-8"))["entries"]
+    kept = [e for e in kept if e["row"]["account_name"] == "Free 1"]
+    source = next(r for r in ROWS if r["account_name"] == "Free 1")
+    assert len(kept) == 1 and {k: v for k, v in kept[0]["row"].items() if v} == {k: v for k, v in source.items() if v}
+    second = B if first == A else A
+    sign_in(second)
+    ua.sync()
+    assert "Free 1" not in hub.names(second) and "Free 1" not in shown()
+    _save(account_name="Free 1", profile_id="p-1")        # their own choice
+    ua.sync()
+    assert "Free 1" in hub.names(second) and "Free 1" in shown()
+
+
 def test_the_person_is_told_which_accounts_were_saved_for_them(hub, computer):
     from src.web import app as app_mod
 
@@ -791,8 +904,19 @@ const page = (fields) => {
       reload: () => { seen.reloads += 1; } }, document: { querySelectorAll: () => fields } };
   w.window = w;
   w.fetch = async (url, init) => { seen.sent.push([String(url), init]);
-    return { status: seen.status || 200, headers: new Headers(seen.status === 409 ? { 'X-ACL-Person-Changed': '1' } : {}) }; };
+    return { status: seen.status || 200, headers: new Headers(seen.status === 409 ? { 'X-ACL-Person-Changed': '1' }
+      : seen.status === 403 ? { 'X-ACL-Sign-In': '1' } : {}) }; };
   w.aclConfirm = async (text, opts) => { seen.asked.push([opts.title, text, opts.okLabel]); return seen.answer; };
+  const line = { textContent: '', kids: [], getClientRects: () => [1], querySelector: () => line.kids[0] || null,
+    appendChild: (b) => line.kids.push(b) };
+  seen.line = line; seen.opened = 0;
+  w.NodeFilter = { SHOW_TEXT: 4 };
+  w.setTimeout = setImmediate;
+  w.aclConnections = { open: () => { seen.opened += 1; } };
+  w.document.body = {};
+  w.document.createElement = () => ({ style: {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
+  w.document.createTreeWalker = () => { let left = line.textContent ? 1 : 0;
+    return { nextNode: () => (left-- > 0 ? { nodeValue: line.textContent, parentElement: line } : null) }; };
   vm.runInNewContext(CODE, w);
   return [w, seen];
 };
@@ -821,6 +945,22 @@ const box = (value) => ({ type: 'text', value, defaultValue: '', getClientRects:
   [w, seen] = page([box('')]);
   w.aclPersonChanged(false);                                 // nothing typed and nothing refused: just the right page
   assert.deepStrictEqual([seen.reloads, seen.asked.length], [1, 0]);
+  const pause = () => new Promise((r) => setTimeout(r, 50));
+  [w, seen] = page([]);
+  seen.status = 403;
+  for (let i = 0; i < 2; i += 1) {                           // the way to sign in stands after the message, once
+    await w.fetch('/account-links', { method: 'POST' });
+    seen.line.textContent = 'Save failed: Sign in with Google to add accounts.';
+    await pause();
+  }
+  assert.deepStrictEqual([seen.line.kids.length, seen.line.kids[0].textContent, seen.opened], [1, 'Sign in', 0]);
+  seen.line.kids[0].on.click({ preventDefault() {}, stopPropagation() {} });
+  assert.strictEqual(seen.opened, 1);
+  [w, seen] = page([]);                                      // a control that shows no message: the dialog itself
+  seen.status = 403;
+  await w.fetch('/account-links', { method: 'POST' });
+  await pause();
+  assert.strictEqual(seen.opened, 1);
 })().catch((e) => { console.error(e); process.exit(1); });
 """.replace("CODE", json.dumps(code)), encoding="utf-8")
     done = subprocess.run([node, str(harness)], capture_output=True, text=True, encoding="utf-8", timeout=60)

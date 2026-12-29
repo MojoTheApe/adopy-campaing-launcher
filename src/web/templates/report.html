@@ -18705,6 +18705,7 @@ async function amapOpenFoundProfile(box, p, inst, btn, row) {
   if ((box.querySelector('.amap-inst').value || 'A') !== inst) return false;
   msg.textContent = (d && (d.message || d.error)) || '';
   msg.className = 'amap-msg' + (d && d.ok ? '' : ' bad');
+  if (d && d.sign_in_required) return null;    /* ACL-3603: без входа подключать некуда */
   if (!d || !d.ok) return false;
   delete p._details;
   try {
@@ -18734,6 +18735,7 @@ async function amapOpenAndConnect(box, p, inst, btn, row) {
   };
   try {
     var opened = await amapOpenFoundProfile(box, p, inst, btn, row);
+    if (opened === null) return;
     if ((box.querySelector('.amap-inst').value || 'A') !== inst) return;
     await amapConnect(box, p, inst, btn, opened);
   } finally {

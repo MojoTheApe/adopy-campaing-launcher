@@ -659,6 +659,7 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     if status in (200, 304) and not web:
         from src.web import account_move
 
+        account_move.leave_signed_out(_email_of(key), data)
         moved = account_move.run(http, key)      # ACL-3603: one time per computer, for the accounts it already had
         if moved:
             state = load_state()
@@ -801,8 +802,10 @@ _pending_lock = threading.Lock()
 #: Ответы хаба, после которых строку стоит слать снова: сеть, перегрузка, ключ просрочен (синхронизация его
 #: обновит), адреса ещё нет на хабе (хаб не обновлён).
 _RETRY_STATUSES = (0, 401, 404, 405, 408, 429)
-#: Очередь строк, добавленных, пока на машине не было ключа юзера: её шлёт первый вошедший юзер.
+#: Rows added while nobody was signed in: they are nobody's and are never sent (ACL-3603).
 UNSIGNED = ""
+#: The same rows after a signed-in person was told about them, until they leave the list they were written into.
+_TOLD = signed_in.SIGNED_OUT
 
 
 class PendingSaveError(Exception):
@@ -864,13 +867,28 @@ def _write_pending_file(by_email: dict, attention: dict) -> None:
 
 
 def load_pending(email: str) -> list[dict]:
-    """Строки, которых хаб ещё не принял: добавленные этим юзером и добавленные до входа (UNSIGNED)."""
+    """Строки этого юзера, которых хаб ещё не принял. В Web папка одного человека: там и строки без почты его."""
     everything = _rows_by_owner(_read_pending_file(), "by_email")
-    email = (email or "").lower()
-    rows = {_name_key(r["account_name"]): r for r in everything.get(UNSIGNED, [])}
-    if email:
-        rows.update({_name_key(r["account_name"]): r for r in everything.get(email, [])})
-    return list(rows.values())
+    owners = ([UNSIGNED] if _web_child() else []) + ([email.lower()] if email else [])
+    return list({_name_key(r["account_name"]): r for owner in owners for r in everything.get(owner, [])}.values())
+
+
+def added_signed_out() -> tuple[list[str], set[str]]:
+    """Rows added while nobody was signed in: names nobody was told about yet, and the keys of all of them."""
+    everything = _rows_by_owner(_read_pending_file(), "by_email")
+    new = [r["account_name"] for r in everything.get(UNSIGNED, [])]
+    return new, {_name_key(n) for n in new} | {_name_key(r["account_name"]) for r in everything.get(_TOLD, [])}
+
+
+def settle_signed_out(*, gone: bool) -> None:
+    """The person was told about them; `gone` - they also left the list, so nothing has to be remembered."""
+    with _pending_lock:
+        data = _read_pending_file()
+        by_email = _rows_by_owner(data, "by_email")
+        rows = by_email.pop(_TOLD, []) + by_email.pop(UNSIGNED, [])
+        if not gone:
+            by_email[_TOLD] = list({_name_key(r["account_name"]): r for r in rows}.values())
+        _write_pending_file(by_email, _rows_by_owner(data, "attention"))
 
 
 def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
@@ -907,7 +925,7 @@ def waiting_for_others(email: str) -> set[str]:
     """Name keys of the accounts other people of this computer added and the Hub does not have yet."""
     everything = _rows_by_owner(_read_pending_file(), "by_email")
     return {_name_key(r["account_name"]) for owner, rows in everything.items()
-            if owner not in (UNSIGNED, (email or "").lower()) for r in rows if not r.get(EDIT)}
+            if owner not in (UNSIGNED, _TOLD, (email or "").lower()) for r in rows if not r.get(EDIT)}
 
 
 def is_on_hub(name: str) -> bool:
@@ -950,13 +968,12 @@ def remember_for_hub(answer: dict, rows: list[dict], *, edit: bool = False) -> N
 
 
 def _settle(email: str, names: Iterable[str], notes: list[dict]) -> None:
-    """Убрать строки из очереди (свои и «до входа») и записать окончательные ответы, которые юзер должен увидеть."""
+    """Убрать строки юзера из очереди и записать окончательные ответы, которые он должен увидеть."""
     drop = {_name_key(n) for n in names}
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        for owner in {email, UNSIGNED}:
-            by_email[owner] = [r for r in by_email.get(owner, []) if _name_key(r["account_name"]) not in drop]
+        by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop]
         if notes:
             seen = {_name_key(n["account_name"]) for n in notes}
             attention[email] = [n for n in attention.get(email, []) if _name_key(n["account_name"]) not in seen] + notes

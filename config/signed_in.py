@@ -116,6 +116,17 @@ def _signed_in(session: Path, token: Path) -> str:
     return email
 
 
+def must_sign_in() -> bool:
+    """Nobody is signed in on Desktop, so there is no list to change. A computer that never had anybody signed in and has
+    nothing to sign in with works without the Hub."""
+    from config import paths
+
+    if paths.is_web_child() or signed_in():
+        return False
+    return bool(label(paths.get_local_config_dir())) or paths.is_valid_google_oauth_client(
+        paths.get_google_oauth_client_path())
+
+
 @contextmanager
 def person_scope(email: "str | None"):
     """Everything inside uses this person's files and key ("" - nobody), even after another sign-in."""

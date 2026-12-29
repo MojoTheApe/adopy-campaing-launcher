@@ -44,6 +44,41 @@ def _read_map() -> tuple[Path, list[str], list[dict]]:
         return path, list(reader.fieldnames or []), rows
 
 
+def leave_signed_out(email: str, hub: "dict | None") -> None:
+    """Accounts an earlier version stored while nobody was signed in are nobody's: no list shows them and they are not
+    sent. Full rows go to `accounts_not_moved.json`, and the next person who signs in is told about them once."""
+    from src.web import account_links, hidden_accounts
+
+    new, keys = ua.added_signed_out()
+    if not keys:
+        return
+    signed_in.settle(_base(), email)
+    listed = hub.get("accounts") if isinstance(hub, dict) else None
+    if isinstance(listed, list):
+        mine = [str(a.get("account_name") or "") for a in listed if isinstance(a, dict) and not a.get("removed_at")]
+    else:                                        # not changed since the last reading
+        state = ua.load_state()
+        mine = [n for n in state["names"] if n not in state["sync_hidden"]]
+    mine += [r["account_name"] for r in ua.load_pending(email)]
+    fresh = {ua._name_key(n) for n in new}
+    with signed_in.settings_folder():
+        _path, _columns, rows = _read_map()
+        links, hidden = account_links.load(), hidden_accounts.load()
+    rows = [r for r in rows if ua._name_key(r["account_name"]) in keys]
+
+    def places(row: dict) -> list[dict]:
+        return [x for x in links if ua._name_key(x["account_name"]) == ua._name_key(row["account_name"])]
+
+    if saved := [r for r in rows if ua._name_key(r["account_name"]) in fresh]:
+        set_aside([{"person": "", "reason": "signed_out", "row": r, "links": places(r)} for r in saved])
+    ua.add_notes(email, [{"account_name": n, "reason": "signed_out"} for n in new
+                         if not ua.hub_name(mine, n) and hidden_accounts._key(n) not in hidden])
+    own_folder = not signed_in.tag()
+    if own_folder:
+        _drop([r for r in rows if not ua.hub_name(mine, r["account_name"])], links)
+    ua.settle_signed_out(gone=own_folder)
+
+
 def run(http: ua.Http, key: str) -> bool:
     """True when something changed here or in the Hub: the caller reads the list again."""
     base, email = _base(), ua._email_of(key)
@@ -70,7 +105,8 @@ def run(http: ua.Http, key: str) -> bool:
         offer = [r for r in rows if hidden_accounts._key(r["account_name"]) not in hidden
                  and not ua.hub_name(active, r["account_name"]) and not ua.hub_name(gone, r["account_name"])]
         # An account another person of this computer added and the Hub does not have yet is theirs.
-        theirs = ua.waiting_for_others(email)
+        theirs, nobodys = ua.waiting_for_others(email), ua.added_signed_out()[1]
+        offer = [r for r in offer if ua._name_key(r["account_name"]) not in nobodys]
         kept = [(r, WAITING) for r in offer if ua._name_key(r["account_name"]) in theirs]
         added, later, taken, refused = _offer(http, list({
             ua._name_key(r["account_name"]): r for r in reversed(offer)
@@ -79,7 +115,7 @@ def run(http: ua.Http, key: str) -> bool:
             return False
         taken += kept
         if own_folder:
-            _leave_out(me, path, columns, taken)
+            _leave_out(me, taken)
         else:
             mine = [r for r in rows if ua.hub_name(active, r["account_name"])] + added + later + [
                 r for r, _why in refused]
@@ -141,9 +177,8 @@ def set_aside(entries: list[dict]) -> None:
                                    indent=2).encode("utf-8"))
 
 
-def _leave_out(me: str, path: Path, columns: list[str], taken: list[tuple]) -> None:
+def _leave_out(me: str, taken: list[tuple]) -> None:
     """Take other people's accounts off this list; the rows and their countries are saved first."""
-    from config.paths import write_csv_atomic
     from src.web import account_links
 
     if not taken:
@@ -153,9 +188,20 @@ def _leave_out(me: str, path: Path, columns: list[str], taken: list[tuple]) -> N
     set_aside([{"person": me, "with": who, "row": row,
                 "links": [x for x in links if ua._name_key(x["account_name"]) == ua._name_key(row["account_name"])]}
                for row, who in taken])
+    _drop([r for r, _who in taken], links)
+
+
+def _drop(rows: list[dict], links: list[dict]) -> None:
+    from config.paths import write_csv_atomic
+    from src.web import account_links
+
+    names = {ua._name_key(r["account_name"]) for r in rows}
+    if not names:
+        return
     for x in links:
-        account_links.unlink(x["account_name"], x["kind"], x["value"])
-    _path, _columns, now = _read_map()          # a row saved while the Hub was answering stays
+        if ua._name_key(x["account_name"]) in names:
+            account_links.unlink(x["account_name"], x["kind"], x["value"])
+    path, columns, now = _read_map()             # a row saved while the Hub was answering stays
     write_csv_atomic(path, columns, [r for r in now if ua._name_key(r["account_name"]) not in names])
 
 

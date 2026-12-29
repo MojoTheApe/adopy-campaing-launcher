@@ -2835,6 +2835,19 @@ _SAVED_IN_HUB = frozenset({"/account-links", "/account-map-remove", "/api/accoun
 _PAGE_PERSON_HEADER = "x-acl-person"
 #: Requests a page of anybody may send: they are about the computer or about whoever is signed in at that moment.
 _ANYBODYS = frozenset({"/api/connections/sign-in", "/api/connections/check", "/api/user-accounts/sync"})
+#: ACL-3603: every route that adds or changes accounts. Without a sign-in there is no list to change. The search, the
+#: Multilogin connection and the sign-in itself are not here: they come before it.
+_NEEDS_A_PERSON = frozenset({
+    "/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/accounts-hidden",
+    "/api/available-accounts/hidden", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
+    "/api/user-assign/local-add", "/api/user-assign/local-ready", "/api/user-assign/send", "/api/user-assign/remove",
+    "/mlx-profile-open", "/account-probe/ad-account"})
+SIGN_IN_FIRST = "Sign in with Google to add accounts."
+
+
+def _sign_in_first() -> JSONResponse:
+    return JSONResponse({"ok": False, "sign_in_required": True, "error": SIGN_IN_FIRST}, status_code=403,
+                        headers={"X-ACL-Sign-In": "1"})
 
 
 @app.middleware("http")
@@ -2870,6 +2883,8 @@ async def local_dashboard_boundary(request: Request, call_next):
                 and not _web_child.is_web_child()
                 and (refused := _page_of_somebody_else(request.headers.get(_PAGE_PERSON_HEADER))) is not None):
             return _secure_headers(refused)
+        if request.method.upper() == "POST" and path in _NEEDS_A_PERSON and signed_in.must_sign_in():
+            return _secure_headers(_sign_in_first())
         response = await call_next(request)
     if (request.method.upper() == "POST" and request.url.path in _SAVED_IN_HUB and response.status_code == 200):
         from src.web import user_accounts
@@ -5898,6 +5913,8 @@ def _local_add_apply_hub(results: list[dict], answer: dict) -> None:
 
 def _local_add_hub_summary(results: list[dict], answer: dict) -> dict:
     """Итог для страницы: hub = sent | pending | refused | none и одна фраза, если что-то не дошло."""
+    from config import signed_in
+
     added = [r for r in results if r.get("added")]
     pending = [r for r in added if r.get("hub") == "pending"]
     refused = [r for r in added if r.get("hub") == "refused"]
@@ -5913,7 +5930,9 @@ def _local_add_hub_summary(results: list[dict], answer: dict) -> dict:
         n = len(pending)
         it = "it" if n == 1 else "them"
         if answer.get("status") == "no_key":
-            why, when = "you are not signed in to the hub on this computer", f"ACL sends {it} after you sign in."
+            why = "you are not signed in to the hub on this computer"
+            when = f"ACL sends {it} after you sign in." if signed_in.current() or _web_child.is_web_child() \
+                else f"Add {it} again after you sign in."
         else:
             why = answer.get("error") or "the hub did not confirm them"
             when = f"ACL sends {it} again on the next sync."
@@ -5987,8 +6006,12 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
     if claimed := [n["account_name"] for n in notes if n.get("reason") == "claimed"]:
         lines.append(f"ACL saved {len(claimed)} account{'s' if len(claimed) > 1 else ''} from this computer to your list "
                      f"in the hub: {', '.join(claimed)}. Remove any that {'are' if len(claimed) > 1 else 'is'} not yours.")
+    if unsigned := [n["account_name"] for n in notes if n.get("reason") == "signed_out"]:
+        one = len(unsigned) == 1
+        lines.append(f"Added on this computer while nobody was signed in: {', '.join(unsigned)}. {'It is' if one else 'They are'}"
+                     f" not in your list. If {'it is' if one else 'they are'} yours, add {'it' if one else 'them'} here.")
     for n in notes:
-        if n.get("reason") == "claimed":
+        if n.get("reason") in ("claimed", "signed_out"):
             continue
         if n.get("reason") == "not_moved":
             lines.append(f"{n['account_name']} belongs to {n.get('by_name') or 'another buyer'} in the hub, so it was not "
@@ -7603,6 +7626,8 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
             return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "
                     "it is on this computer only."}
         await _in_report_pool(functools.partial(_uacc.remember_for_hub, answer, [hub_row], edit=edit))
+        if not _uacc.signed_in.current() and not _web_child.is_web_child():
+            return {"hub": "pending", "hub_message": "Not in the hub: add it again after you sign in."}
         when = "after you sign in to the hub" if answer["status"] == "no_key" else "on the next sync"
         return {"hub": "pending", "hub_message": f"Not in the hub yet: ACL sends it {when}."}
     except Exception:  # noqa: BLE001 — сохранение уже прошло; строку отложить не вышло — говорим прямо

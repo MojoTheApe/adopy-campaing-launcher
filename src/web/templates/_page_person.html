@@ -24,6 +24,34 @@
           : Promise.resolve(window.confirm(title + '.\n\n' + text));
         ask.then(function (yes) { asking = false; if (yes) location.reload(); }, function () { asking = false; });
       };
+      // The control writes the refusal next to itself; the way to sign in is put right after it.
+      function signInHere(tries) {
+        var walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), node, seen = 0, added = 0;
+        while ((node = walk.nextNode())) {
+          var line = node.parentElement;
+          if (node.nodeValue.indexOf('Sign in with Google to add accounts.') >= 0
+            && line.getClientRects().length > 0) { seen += 1; if (put(line)) added += 1; }
+        }
+        // An older message elsewhere has its button already: this one may not be written yet.
+        if (added) return;
+        if (tries > 0) setTimeout(function () { signInHere(tries - 1); }, 50);
+        else if (!seen && window.aclConnections) window.aclConnections.open();
+      }
+      function put(line) {
+        if (line.querySelector('.acl-sign-in')) return false;
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'amap-btn acl-sign-in';
+        button.style.marginLeft = '.4rem';
+        button.textContent = 'Sign in';
+        button.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (window.aclConnections) window.aclConnections.open();
+        });
+        line.appendChild(button);
+        return true;
+      }
       window.fetch = function (input, init) {
         var url, method = (init && init.method) || (input && input.method) || 'GET';
         if (/^(GET|HEAD)$/i.test(method)) return send.apply(window, arguments);
@@ -39,6 +67,7 @@
         }
         return send.call(window, input, Object.assign({}, init, { headers: headers })).then(function (r) {
           if (r.headers && r.headers.get && r.headers.get('X-ACL-Person-Changed')) window.aclPersonChanged(true);
+          if (r.headers && r.headers.get && r.headers.get('X-ACL-Sign-In')) signInHere(40);
           return r;
         });
       };
