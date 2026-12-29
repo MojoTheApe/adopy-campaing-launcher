@@ -4801,10 +4801,13 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     (с точным временем) и становится ошибкой после него. Данные — из
     /multilogin-token-expiry: срок читается из самого токена без сети, сам
     токен на страницу не попадает. «Sign in again» открывает обычное подключение
-    Multilogin на странице Accounts. -#}
+    Multilogin на странице Accounts.
+    ACL-3600: в Web кнопка есть у всех; не-админу сервер даёт только продлить вход
+    в то же пространство. Результат входа — рядом с кнопкой. -#}
 <div id="mlx-expiry-banner" class="mlx-expiry" role="status" aria-live="polite" hidden>
   <span id="mlx-expiry-text"></span>
-  {% if wr_admin %}<button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>{% endif %}
+  <button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>
+  <span id="mlx-expiry-result"></span>
 </div>
 {#- ACL-2645: what ACL repaired (or deferred) about the two Multilogin slots —
     page-wide, not only inside the account-connect blocks. Text only. -#}
@@ -18860,7 +18863,8 @@ function amapMlPaint(block) {
   if (alive && state.email) line.appendChild(document.createTextNode(' · ' + state.email));
   if (alive && state.workspace) line.appendChild(document.createTextNode(' · workspace ' + state.workspace));
   if (alive && state.expires_at) line.appendChild(document.createTextNode(' · until ' + state.expires_at));
-  ml.querySelector('.amap-ml-open').hidden = !state || alive;
+  var open = ml.querySelector('.amap-ml-open');  /* ACL-3600: a Web non-admin's block has no buttons */
+  if (open) open.hidden = !state || alive;
   /* Выйти можно из любого слота, где что-то сохранено, — и из просроченного. */
   var out = ml.querySelector('.amap-ml-logout');
   if (out) out.hidden = !(state && state.has_token);
@@ -18881,6 +18885,8 @@ function amapMlRefresh(inst, force) {
         AMAP_ML_STATE[inst] = j || {};
         delete AMAP_ML_PENDING[inst];
         amapMlPaintAll();
+        /* ACL-3600: Multilogin refused a token that has not expired — the server now says so to the banner. */
+        if (window.ACL_WEB && j && j.reason === 'expired' && typeof aclMlxExpiryRefresh === 'function') aclMlxExpiryRefresh();
       }
       return j;
     });
@@ -18921,7 +18927,12 @@ async function amapMlSubmit(btn, paste) {
   /* ACL-1441: выбор рабочего пространства из пикера — тем же запросом. */
   var picker = form.querySelector('.amap-ml-ws');
   if (!paste && picker) data.workspace_id = picker.querySelector('select').value;
-  var keepPass = false;
+  var keepPass = false, fromBanner = !!block.dataset.mlRenew;
+  /* ACL-3600: the result of a sign-in started from the banner is also shown next to its button. */
+  var tell = function (text, bad) {
+    amapMlSay(block, text, bad);
+    if (fromBanner) aclMlxResult(text);
+  };
   if (paste ? !data.token : !data.email || !data.password) {
     amapMlSay(block, paste ? 'Paste the token first' : 'Email and password, please', true); return;
   }
@@ -18964,7 +18975,7 @@ async function amapMlSubmit(btn, paste) {
       var hits = b.querySelector('.amap-hits');
       if (hits) { hits.replaceChildren(); hits.hidden = true; }
     });
-    token.value = '';
+    if (token) token.value = '';
     amapMlSay(block, 'Token saved; checking connection…');
     /* ACL-2185: токен обновлён — форма, открытая кнопкой «Sign in again»,
        больше не нужна (её уберёт перерисовка), плашка о сроке перечитывается. */
@@ -18972,9 +18983,9 @@ async function amapMlSubmit(btn, paste) {
     var state = await amapMlRefresh(inst, true);
     amapMlNoteClearIfConnected();
     aclMlxExpiryRefresh();
-    amapMlSay(block, state && state.alive ? 'Connected' + (j.workspace ? ' to workspace ' + j.workspace : '') + '. Reload to search profiles.' :
+    tell(state && state.alive ? 'Connected' + (j.workspace ? ' to workspace ' + j.workspace : '') + '. Reload to search profiles.' :
       'Token saved, but connection could not be verified. Check Multilogin and try again.', !(state && state.alive));
-  } catch (e) { amapMlSay(block, String(e.message || e), true); }
+  } catch (e) { tell(String(e.message || e), true); aclMlxExpiryRefresh(); }
   finally {
     if (!keepPass) pass.value = '';
     delete form.dataset.busy;
@@ -19015,7 +19026,8 @@ function amapMlSaveToken(btn) { return amapMlSubmit(btn, true); }
    /multilogin-token-expiry (офлайн-разбор exp, токена в ответе нет). Между
    запросами состояние пересчитывается по часам браузера, чтобы плашка
    включилась ровно за час до срока без лишних обращений к серверу. */
-var ACL_MLX_EXPIRY = {slots: [], warn: 3600, timer: 0};
+var ACL_MLX_EXPIRY = {slots: [], warn: 3600, timer: 0, result: ''};
+function aclMlxResult(text) { ACL_MLX_EXPIRY.result = text; aclMlxExpiryPaint(); }
 function aclMlxPad(n) { return ('0' + n).slice(-2); }
 function aclMlxWhen(epoch) {
   var d = new Date(epoch * 1000);
@@ -19026,11 +19038,12 @@ function aclMlxExpiryModel(slots, warn, nowEpoch) {
   /* Самый срочный слот: истёкший важнее скоро истекающего. */
   var worst = null;
   (slots || []).forEach(function (s) {
-    if (typeof s.expires_epoch !== 'number') return;
+    var refused = s.state === 'refused';
+    if (typeof s.expires_epoch !== 'number' && !refused) return;
     var left = s.expires_epoch - nowEpoch;
-    var state = left <= 0 ? 'expired' : left <= warn ? 'warning' : 'ok';
+    var state = typeof s.expires_epoch === 'number' && left <= 0 ? 'expired' : refused ? 'refused' : left <= warn ? 'warning' : 'ok';
     if (state === 'ok') return;
-    var rank = state === 'expired' ? 0 : 1;
+    var rank = state === 'warning' ? 1 : 0;
     if (!worst || rank < worst.rank || (rank === worst.rank && s.expires_epoch < worst.epoch)) {
       worst = {rank: rank, state: state, epoch: s.expires_epoch, instance: s.instance, left: left};
     }
@@ -19041,15 +19054,18 @@ function aclMlxExpiryPaint() {
   var box = document.getElementById('mlx-expiry-banner'), text = document.getElementById('mlx-expiry-text');
   if (!box || !text) return;
   var m = aclMlxExpiryModel(ACL_MLX_EXPIRY.slots, ACL_MLX_EXPIRY.warn, Date.now() / 1000);
-  if (!m) { box.hidden = true; box.classList.remove('mlx-expired'); return; }
+  var result = document.getElementById('mlx-expiry-result'), button = document.getElementById('mlx-expiry-signin');
+  if (result) result.textContent = ACL_MLX_EXPIRY.result;
+  if (button) button.hidden = !m;
+  if (!m) { text.textContent = ''; box.hidden = !ACL_MLX_EXPIRY.result; box.classList.remove('mlx-expired'); return; }
   var label = (window.ACL_MLX_LABELS && window.ACL_MLX_LABELS[m.instance]) || m.instance;
   var when = aclMlxWhen(m.epoch);
-  /* ACL-3526: в Web подключение меняет только админ, у остальных кнопки входа нет. */
-  var own = !!document.getElementById('mlx-expiry-signin') || !window.ACL_WEB;
-  box.classList.toggle('mlx-expired', m.state === 'expired');
+  box.classList.toggle('mlx-expired', m.state !== 'warning');
   text.textContent = m.state === 'expired'
-    ? 'Multilogin token expired at ' + when + ' (' + label + '). ' + (own ? 'Profiles cannot start until you sign in again.' : 'Profiles cannot start until an admin signs in again.')
-    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. ' + (own ? 'Sign in again to renew it.' : 'An admin signs in again to renew it.');
+    ? 'Multilogin token expired at ' + when + ' (' + label + '). Profiles cannot start until you sign in again.'
+    : m.state === 'refused'
+    ? 'Multilogin no longer accepts the saved sign-in (' + label + '). Profiles cannot start until you sign in again.'
+    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. Sign in again to renew it.';
   box.hidden = false;
 }
 function aclMlxExpiryRefresh() {
@@ -19064,7 +19080,11 @@ function aclMlxExpiryRefresh() {
     .catch(function () { aclMlxExpiryPaint(); });
 }
 function aclMlxExpiryBoot() {
-  aclMlxExpiryRefresh();
+  aclMlxExpiryRefresh().then(function () {
+    /* ACL-3600: in Web the sign-in is shared; ask once whether Multilogin still accepts it. */
+    if (!window.ACL_WEB) return;
+    ACL_MLX_EXPIRY.slots.forEach(function (s) { if (s.state === 'ok') amapMlRefresh(s.instance, false); });
+  });
   if (!ACL_MLX_EXPIRY.timer) ACL_MLX_EXPIRY.timer = setInterval(aclMlxExpiryRefresh, 60000);
 }
 /* «Sign in again» — то же подключение, что и «Connect Multilogin» на странице
@@ -19080,9 +19100,19 @@ function aclMlxSignInAgain() {
     sel.value = worst.instance;
     amapMlRefresh(worst.instance, false);
   }
+  /* ACL-3600: a Web non-admin has no Multilogin line on the page until they renew from here. */
+  if (!block.querySelector('.amap-ml')) {
+    var box = document.createElement('div'), line = document.createElement('span');
+    box.className = 'amap-ml';
+    line.className = 'amap-ml-line';
+    box.appendChild(line);
+    block.appendChild(box);
+  }
+  ACL_MLX_EXPIRY.result = '';
   block.dataset.mlRenew = '1';
   amapMlPaint(block);
   amapMlOpen(block.querySelector('.amap-ml-open') || block, true);
+  amapMlRefresh(amapMlInstance(block), false);
   block.scrollIntoView({block: 'center'});
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', aclMlxExpiryBoot);
@@ -30870,8 +30900,10 @@ window.aclTeamLibrary = (function () {
     <input type="email" class="amap-ml-email" placeholder="Multilogin email" autocomplete="username" size="18">
     <input type="password" class="amap-ml-pass" placeholder="password" autocomplete="current-password" size="14">
     <button type="button" class="amap-btn" onclick="amapMlSignin(this)">Connect</button>
+    {%- if wr_admin %}
     <input type="password" class="amap-ml-token" placeholder="or paste automation token" size="22" autocomplete="off">
     <button type="button" class="amap-btn" onclick="amapMlSaveToken(this)">Save token</button>
+    {%- endif %}
   </div>
 </template>
 {% if not wr %}<dialog id="amap-rpa-help">

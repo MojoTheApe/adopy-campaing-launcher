@@ -119,6 +119,8 @@ for line in sys.stdin:
 
 
 class Person:
+    script = PERSON
+
     def __init__(self, root: Path, email: str) -> None:
         self.config = root / "users" / hashlib.sha256(email.encode()).hexdigest()[:16]
         self.config.mkdir(parents=True, exist_ok=True)
@@ -137,7 +139,7 @@ class Person:
                     "ACL_WEB_CHILD_SECRET": SECRET, "T_SECRET": SECRET, "ACL_WEB_USER": self.email,
                     "ACL_SHARED_ENV": str(self.shared), "ACL_AUTO_REFRESH": "0", "PYTHONIOENCODING": "utf-8"})
         with open(self.log, "wb") as err:
-            self.proc = subprocess.Popen([sys.executable, "-c", PERSON], cwd=str(ROOT), env=env,  # noqa: S603
+            self.proc = subprocess.Popen([sys.executable, "-c", self.script], cwd=str(ROOT), env=env,  # noqa: S603
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                          text=True, encoding="utf-8")
         return self
@@ -273,12 +275,12 @@ def test_non_admin_cannot_change_the_shared_connection(web):
     buyer = web.person(BUYER).start()
     before = web.shared.read_bytes()
     answers = [
-        buyer.sign_in(NEW_A, WS_A),
         buyer.call("POST", "/multilogin-save-token", {"token": NEW_A, "instance": "A"}),
         buyer.call("POST", "/multilogin-logout", {"instance": "A"}),
         buyer.call("POST", "/multilogin-slots-repair"),
     ]
-    assert [status for status, _ in answers] == [403] * 4
+    assert [status for status, _ in answers] == [403] * 3
+    assert buyer.sign_in(NEW_A, WS_A)[1]["ok"] is False   # ACL-3600: a working connection is not replaced
     assert web.shared.read_bytes() == before and buyer.token() == _sha(LIVE_A)
 
 

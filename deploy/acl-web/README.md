@@ -72,8 +72,12 @@ Meta, Keitaro, Multilogin and library settings for the whole team, as one PC ins
 today. Each employee's process reads its own `users\<hash>\.env` first, then this file; the repo
 `.env` is never read in web mode. Without this file the gateway shows "server not configured".
 The Multilogin connection (token, workspace name and id of both slots) is the exception (ACL-3591):
-it is read and written in this file only, a personal copy does not count, and an admin's sign-in or
+it is read and written in this file only, a personal copy does not count, and a sign-in or
 disconnect on the site reaches running processes without a restart.
+ACL-3600: when the banner is shown (sign-in expired, expiring within an hour, or refused by Multilogin), any
+buyer, team lead or admin can use "Sign in again". For a buyer or team lead the server accepts it only for the
+workspace already saved for that connection. A first connection, a workspace switch, a pasted token,
+disconnect and repair stay admin-only.
 One team set of credentials is the default; per-person separation is the Hub assignments plus the
 per-employee folders.
 
