@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import time
 from typing import Iterable
 from pathlib import Path
 from contextlib import contextmanager
@@ -58,8 +60,23 @@ def load() -> set[str]:
 
 
 def _save(labels: Iterable[str]) -> None:
+    _keep_broken_copy()
     _atomic_write(get_hidden_accounts_path(),
                   json.dumps({"hidden": sorted(labels)}, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _keep_broken_copy() -> None:
+    """ACL-3581: испорченный файл перед записью копируется рядом. Не скопировался — не пишем."""
+    path = get_hidden_accounts_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return
+    except ValueError:
+        data = None
+    if not isinstance(data.get("hidden") if isinstance(data, dict) else data, list):
+        shutil.copyfile(path, f"{path}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
 
 
 def is_hidden(label: str, hidden: set[str] | None = None) -> bool:

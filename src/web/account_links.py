@@ -30,7 +30,9 @@ from __future__ import annotations
 import csv
 import functools
 import os
+import shutil
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -484,15 +486,18 @@ def hidden_key(account: str) -> str:
     return " ".join(str(account or "").split()).casefold()
 
 
-def _load_hidden_rows() -> list[dict[str, str]]:
+def _load_hidden_rows(*, for_write: bool = False) -> list[dict[str, str]]:
+    """``for_write`` (ACL-3581): файл, который не читается, — OSError; испорченный сначала копируется рядом.
+    Иначе запись по «пустому» списку стёрла бы всё убранное."""
     path = hidden_path()
-    if not path.is_file():
-        return []
     try:
         with path.open(encoding="utf-8-sig", newline="") as fh:
             rows: list[dict[str, str]] = []
             seen: set[str] = set()
-            for row in csv.DictReader(fh):
+            reader = csv.DictReader(fh)
+            if reader.fieldnames is not None and "account_name" not in reader.fieldnames:
+                raise csv.Error("no account_name column")
+            for row in reader:
                 account = " ".join(str(row.get("account_name") or "").split())
                 key = hidden_key(account)
                 if not key or key in seen:
@@ -500,7 +505,13 @@ def _load_hidden_rows() -> list[dict[str, str]]:
                 seen.add(key)
                 rows.append({"account_name": account, "hidden_at": _norm(row.get("hidden_at"))})
             return rows
-    except (OSError, csv.Error, UnicodeDecodeError):
+    except FileNotFoundError:
+        return []
+    except (OSError, csv.Error, UnicodeDecodeError) as exc:
+        if for_write:
+            if isinstance(exc, OSError):
+                raise
+            shutil.copyfile(path, f"{path}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
         # Испорченная настройка вида не должна гасить список: лучше показать
         # лишнее, чем молча спрятать всё.
         return []
@@ -519,7 +530,7 @@ def hide_accounts(accounts: list[str]) -> list[str]:
     """Убрать из Available accounts. Отдаёт тех, кого действительно добавили."""
     wanted = [" ".join(str(a or "").split()) for a in accounts]
     with _hidden_lock:
-        rows = _load_hidden_rows()
+        rows = _load_hidden_rows(for_write=True)
         have = {hidden_key(r["account_name"]) for r in rows}
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         added: list[str] = []
@@ -539,7 +550,7 @@ def restore_accounts(accounts: list[str]) -> list[str]:
     """Вернуть в список. Отдаёт тех, кто действительно был убран."""
     keys = {hidden_key(a) for a in accounts if hidden_key(a)}
     with _hidden_lock:
-        rows = _load_hidden_rows()
+        rows = _load_hidden_rows(for_write=True)
         kept = [r for r in rows if hidden_key(r["account_name"]) not in keys]
         restored = [r["account_name"] for r in rows if hidden_key(r["account_name"]) in keys]
         if restored:
