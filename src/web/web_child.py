@@ -30,6 +30,8 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from config.paths import refresh_shared_multilogin
+
 log = logging.getLogger(__name__)
 
 SECRET_ENV = "ACL_WEB_CHILD_SECRET"
@@ -79,6 +81,25 @@ UNAVAILABLE_WEB_MESSAGE = "This is not available in the web version."
 
 WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
 ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."
+
+
+#: ACL-3521: Google returns the person here with a one-time code in the address.
+SIGN_IN_RETURN = "/drive/callback?"
+
+
+class _HideSignInCode(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(str(a).split("?", 1)[0] if SIGN_IN_RETURN in str(a) else a for a in record.args)
+        return True
+
+
+def hide_sign_in_code() -> None:
+    """Request logs of the gateway and of the child keep the address without the code."""
+    for name in ("uvicorn.access", "httpx"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, _HideSignInCode) for f in logger.filters):
+            logger.addFilter(_HideSignInCode())
 
 
 def web_user() -> str:
@@ -193,6 +214,8 @@ class WebChildGuard:
         if refusal is not None:
             await self._refuse(scope, receive, send, *refusal)
             return
+        # ACL-3591: an admin may have renewed the shared Multilogin connection in another process.
+        refresh_shared_multilogin()
         await self.app(scope, receive, send)
 
     @staticmethod
@@ -216,6 +239,7 @@ def install(app: Any) -> bool:
     secret = os.environ.pop(SECRET_ENV, "")
     if not secret and not web_user():
         return False
+    hide_sign_in_code()
     # The Web child and its browser helpers must never inherit the legacy owner credential.
     os.environ.pop("ACL_HUB_OWNER_KEY", None)
     if not secret:

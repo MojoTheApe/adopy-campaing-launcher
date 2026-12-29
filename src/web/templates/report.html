@@ -519,7 +519,11 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     /* Почта — одной строкой; целиком она в title. */
     #work-identity { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .work-account:has(#work-identity:empty):has(#work-google[hidden]) { display: none; }
+    .work-account:has(#work-identity:empty):has(#work-google[hidden]):not(:has(#work-logout)) { display: none; }
+    .work-account:has(#work-logout) { flex-wrap: nowrap; }
+    .work-account:has(#work-logout) #work-identity { min-width: 0; }
+    #work-logout { margin: 0; flex: none; }
+    @media (pointer: coarse) { #work-logout button { min-height: 44px; } }
     .buyer-pick label { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
     .buyer-pick select {
       min-width: 0; max-width: 100%; flex: 0 1 auto;
@@ -3142,6 +3146,10 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-root[data-open="1"] { right: 0; }
     body:not([data-drive="upload"]) .drive-open, body:not([data-drive="offline"]) .drive-offline { display:none; }
     .drive-open { color:var(--accent); background:none; cursor:pointer; border:none; }
+    /* ACL-3521: личный Google Drive — рядом с полем файла, а не внизу его списка */
+    .my-drive-line { grid-column:-2 / -1; font-size:var(--adopy-text-sm); color:var(--muted); }
+    body:not([data-my-drive="connect"]) .my-drive-connect, body:not([data-my-drive="on"]) .my-drive-on { display:none; }
+    .my-drive-on button { color:var(--muted); background:none; border:none; padding:0 0 0 6px; cursor:pointer; text-decoration:underline; font:inherit; }
     .drive-dialog { width:min(390px,80vw); padding:22px; border:none; border-radius:14px; }
     .drive-dialog::backdrop { background:#10182770; }
     .drive-dialog label { display:block; margin-top:14px; }
@@ -4663,6 +4671,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     <div class="work-account">
       <span id="work-identity" role="status"></span>
       <button id="work-google" type="button" class="head-btn quiet" hidden>Google account</button>
+      {%- if web_storage_ns is defined and web_storage_ns() %}
+      <form id="work-logout" method="post" action="/web-logout"><button type="submit" class="head-btn">Log out</button></form>
+      {%- endif %}
     </div>
     <label for="buyer-select">Workspace buyer</label>
     <select id="buyer-select" title="Select the buyer for the working account view">
@@ -6745,6 +6756,13 @@ window.cbSrv = (function () {
       });
     },
     ready: function () { return ready; },
+    /* ACL-3431: Log out waits for the documents the server has not confirmed yet. */
+    settle: function () {
+      if (window.cbKeep) window.cbKeep.flushPendingSave();
+      var self = this;
+      return Promise.all(Object.keys(regs).filter(function (n) { return dirty[n] || inFlight[n] || timers[n]; })
+        .map(function (n) { return self.commit(n); }));
+    },
     commit: function (name) {
       if (!ready || !regs[name]) return Promise.reject(new Error('Wait for the draft server connection, then try again.'));
       if (committing[name]) return committing[name];
@@ -18187,12 +18205,18 @@ async function amapUnlink(account, kind, value, anchor, onOk) {
   }
 }
 
+/* ACL-3592: причина отказа из ответа: свои ответы несут `error`, отказ по правам — `detail`. */
+function aclRefusal(data, fallback) {
+  return (data && (data.error || (typeof data.detail === 'string' && data.detail))) || fallback;
+}
+
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL на этой машине. */
 async function amapRemoveFromAcl(account, anchor) {
   /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
   if (!await aclConfirm(typeof window !== 'undefined' && window.ACL_WEB ? 'Remove ' + account + ' from ACL?\n\n'
     + 'This takes it out of every country and disconnects it. It also leaves your countries and the Accounts list in Desktop ACL.\n\n'
     + 'It stays assigned and moves to Available accounts; Save on Accounts connects it again. '
+    + 'An account that is not assigned to you only leaves your countries and lists. '
     + 'Its history, its campaigns in Meta and its Multilogin profile stay as they are.'
     : 'Remove ' + account + ' from ACL on this computer?\n\n'
     + 'This deletes its row in this computer\'s account map (the Multilogin profile link and '
@@ -18208,7 +18232,7 @@ async function amapRemoveFromAcl(account, anchor) {
     body: JSON.stringify({ account_name: account, also_unlink: true })
     });
     var d = null; try { d = await r.json(); } catch (e) {}
-    if (!d || !d.ok) { aclInlineError(anchor, (d && d.error) || 'Could not remove the account'); return; }
+    if (!d || !d.ok) { aclInlineError(anchor, aclRefusal(d, 'Could not remove the account')); return; }
     location.reload();
   } catch (e) { aclInlineError(anchor, String(e && e.message || e)); }
   finally {
@@ -20196,9 +20220,10 @@ function driveCatalog(data, tag) {
         var files = d.files || [];
         if (d.main_unavailable) files = CREATIVES.filter(function(f){ return !f.selection; }).concat(files);
         _cbSharedLoading = !!d.shared_loading;
+        document.body.dataset.myDrive = d.my_drive || '';     // ACL-3521: '' not set up here, 'connect', 'on'
         if (_cbSharedLoading) {
           var listed = new Set(files.map(function(f){ return f.selection; }));
-          files = files.concat(CREATIVES.filter(function(f){ return /^shared:/.test(f.selection || '') && !listed.has(f.selection); }));
+          files = files.concat(CREATIVES.filter(function(f){ return /^(shared|gdrive):/.test(f.selection || '') && !listed.has(f.selection); }));
         }
         _cbCreativesUnavailable = d.unavailable || [];   // ACL-3517
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
@@ -20215,6 +20240,43 @@ function driveCatalog(data, tag) {
       .then(function(changed){ _cbCreativesInflight = null; return changed; });
     return _cbCreativesInflight;
   };
+  // ACL-3521: Google opens in its own tab, so the drafts on this page stay as they are.
+  document.addEventListener('click', function(e) {
+    var button = e.target instanceof Element && e.target.closest('.cb-my-drive');
+    if (button) cbMyDrive(!!button.closest('.my-drive-on'));
+  });
+  // Поле теряет фокус при нажатии, над кнопкой встаёт «File missing», и нажатие пришлось бы мимо.
+  document.addEventListener('mousedown', function(e) {
+    if (e.target instanceof Element && e.target.closest('.cb-my-drive')) e.preventDefault();
+  });
+
+  async function cbMyDrive(disconnect) {
+    var tab = null;
+    // A list requested before the change would bring the old state back.
+    var refresh = function() { return Promise.resolve(_cbCreativesInflight).then(function() { return window.cbRefreshCreatives(0); }); };
+    if (disconnect) {
+      if (!await window.aclConfirm('Creatives picked from your Google Drive cannot be published until you connect it again.',
+          {title: 'Disconnect Google Drive', okLabel: 'Disconnect'})) return;
+    } else {
+      tab = window.open('', '_blank');
+    }
+    var j = await fetch('/api/my-drive/' + (disconnect ? 'disconnect' : 'connect'), {method: 'POST'})
+      .then(function(r) { return r.json(); }).catch(function() { return {}; });
+    if (j.ok && tab) {
+      tab.opener = null;
+      tab.location.replace(j.url);
+      window.addEventListener('focus', refresh, {once: true});
+    } else if (j.ok && !disconnect) {
+      j = {error: 'The browser blocked the Google page. Allow pop-ups for this site and try again.'};
+    } else if (tab) {
+      tab.close();
+    }
+    if (!j.ok) window.aclAlert(j.error || 'Google Drive could not be reached. Try again.');
+    if (j.ok && disconnect && !j.revoked) {
+      window.aclAlert('Disconnected here, but Google did not confirm it. Remove this site in your Google Account, under third-party access.');
+    }
+    if (disconnect) refresh();
+  }
   // Хук для тестов: «состарить» последний запрос, не ожидая 10 секунд.
   window.cbCreativesAge = function(ms) { _cbCreativesLastAt = Date.now() - ms; };
   window.cbRefreshCreatives(0);
@@ -20254,7 +20316,7 @@ function driveCatalog(data, tag) {
     return f ? f.type : '';
   };
   function cbCreativeMissing(v) {
-    if (_cbSharedLoading && /^shared:/.test(v || '')) return false;   // the server checks the exact file before publishing
+    if (_cbSharedLoading && /^(shared|gdrive):/.test(v || '')) return false;   // the server checks the exact file before publishing
     return !!v && _cbCreativesLoaded && !CREATIVES.some(function(f) {
       return cbCreativeMatches(f, v);
     });
@@ -20269,7 +20331,7 @@ function driveCatalog(data, tag) {
       var visible = wrap.querySelector('.cb-creative-search');
       if (picked && picked.selection && visible && visible.value === picked.selection) visible.value = picked.rel_path;
       var story = row.querySelector('.cb-vertical-search');
-      var pair = story && /^shared:/.test(story.value) && CREATIVES.find(function(f) { return f.selection === story.value; });
+      var pair = story && /^(shared|gdrive):/.test(story.value) && CREATIVES.find(function(f) { return f.selection === story.value; });
       if (pair) story.value = pair.rel_path;
       var missing = cbCreativeMissing(chosen);
       row.classList.toggle('cb-file-missing', missing);
@@ -20293,7 +20355,7 @@ function driveCatalog(data, tag) {
     (scope || document).querySelectorAll('.cb-ad-row.cb-file-missing').forEach(function(row) {
       var slot = row.closest('.cb-slot');
       out.push({slot: slot, ad: Array.prototype.indexOf.call(row.parentNode.querySelectorAll('.cb-ad-row'), row) + 1,
-                file: cbCreativeChosen(row).replace(/^shared:[^\/]*\//, '')});
+                file: cbCreativeChosen(row).replace(/^(shared|gdrive):[^\/]*\//, '')});
     });
     return out;
   };
@@ -20386,7 +20448,7 @@ function driveCatalog(data, tag) {
      значение, положенное без ввода (Send-to-Builder, дубль объявления), не трогается. */
   window.cbSameCreativeFile = function(a, b) {
     function norm(value) { return String(value || '').trim().replace(/\\/g, '/').toLowerCase(); }
-    if (/^(drive|shared):/.test(a || '') || /^(drive|shared):/.test(b || '')) {
+    if (/^(g?drive|shared):/.test(a || '') || /^(g?drive|shared):/.test(b || '')) {
       return !!a && a === b && CREATIVES.some(function(f) { return f.selection === a; });
     }
     a = norm(a); b = norm(b);
@@ -22308,6 +22370,8 @@ function driveCatalog(data, tag) {
       '<div class="cb-sel-dropdown" hidden></div>' +
       '<input type="hidden" name="' + pfx + 'creative_file" value="">' +
       '</div>' +
+      '<div class="my-drive-line my-drive-connect"><button type="button" class="amap-btn cb-my-drive">Connect Google Drive</button></div>' +
+      '<div class="my-drive-line my-drive-on">Google Drive connected<button type="button" class="cb-my-drive">Disconnect</button></div>' +
       /* ACL-1769: прежний «Ad Title» — это выбор записи библиотеки, из которой
          в черновик идёт основной текст (body), заголовок (headline) и описание.
          Подписан по главному, что он даёт: «Primary text 1». Имя поля `copy`
@@ -28982,7 +29046,7 @@ function aclPickerSearchAll(text, insts) {
     if (hiddenCount) {
       html += '<p class="acc-hidden-bar">'
         + '<span>' + hiddenCount + (hiddenCount === 1 ? ' account hidden' : ' accounts hidden')
-        + ' on this machine</span> '
+        + (window.ACL_WEB ? '' : ' on this machine') + '</span> '
         + '<button type="button" class="acc-btn" id="ac-show-hidden">'
         + (showHidden ? 'hide them again' : 'show them') + '</button></p>';
     }
@@ -29005,6 +29069,7 @@ function aclPickerSearchAll(text, insts) {
            в списке. Что произойдёт под кнопкой, решается по строке. */
         + '<td class="col-pick">'
         + '<input type="checkbox" class="ac-check" data-removable="' + (removable ? '1' : '0')
+        + '" data-assigned="' + (a.assigned === false ? '0' : '1')
         + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
@@ -29037,8 +29102,8 @@ function aclPickerSearchAll(text, insts) {
             ? ' <button type="button" class="acc-btn ac-hide" data-back="1"'
               + ' title="Bring it back into the list">Unhide</button>'
             : ' <button type="button" class="acc-btn danger ac-drop" data-removable="'
-              + (removable ? '1' : '0') + '" title="'
-              + (window.ACL_WEB ? WEB_REMOVE : removable
+              + (removable ? '1' : '0') + '" data-assigned="' + (a.assigned === false ? '0' : '1') + '" title="'
+              + (window.ACL_WEB ? (a.assigned === false ? NOT_MINE_REMOVE : WEB_REMOVE) : removable
                   ? 'Removes the account from ACL on this machine. The shared sheet keeps it.'
                   : 'Comes from the shared sheet — it leaves the list on this machine. The shared sheet keeps it.')
               + '">Remove</button>')
@@ -29137,7 +29202,7 @@ function aclPickerSearchAll(text, insts) {
       .map(function (c) {
         var row = c.closest('tr');
         return { label: row && row.getAttribute('data-label'),
-                 removable: c.dataset.removable === '1' };
+                 removable: c.dataset.removable === '1', notMine: c.dataset.assigned === '0' };
       })
       .filter(function (x) { return x.label; });
   }
@@ -29156,16 +29221,20 @@ function aclPickerSearchAll(text, insts) {
   /* ACL-3526: что делает Remove в Web — строка остаётся, потому что аккаунт назначен человеку. */
   var WEB_REMOVE = 'ACL disconnects the account. It stays assigned and in this list; press Save to connect it again. '
     + 'It leaves the Accounts list in Desktop ACL.';
+  /* ACL-3592: чужой аккаунт уходит из своих стран и своего списка. */
+  var NOT_MINE_REMOVE = 'It is not assigned to you: it leaves your countries and your list. Its assignment does not change.';
   async function removeMany(picked) {
     if (!picked.length) return;
     var labels = picked.map(function (x) { return x.label; });
     var list = labels.slice(0, 8).join(', ') + (labels.length > 8 ? ' and ' + (labels.length - 8) + ' more' : '');
-    var mapped = picked.filter(function (x) { return x.removable; }).map(function (x) { return x.label; });
-    var sheet = picked.filter(function (x) { return !x.removable; }).map(function (x) { return x.label; });
+    var others = picked.filter(function (x) { return x.notMine; }).map(function (x) { return x.label; });
+    var mapped = picked.filter(function (x) { return !x.notMine && x.removable; }).map(function (x) { return x.label; });
+    var sheet = picked.filter(function (x) { return !x.notMine && !x.removable; }).map(function (x) { return x.label; });
     if (!await aclConfirm('Remove ' + labels.length + ' account(s) from ACL?'
         + String.fromCharCode(10, 10) + list + String.fromCharCode(10, 10)
         + (window.ACL_WEB ? 'ACL disconnects them. They stay assigned and in this list; press Save on an account to connect it again. '
-            + 'They leave the Accounts list in Desktop ACL.' :
+            + 'They leave the Accounts list in Desktop ACL.'
+            + (others.length ? ' ' + others.length + ' not assigned to you leave your countries and your list.' : '') :
           (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
         + (sheet.length ? sheet.length + ' came from the shared sheet with nothing stored here — '
             + 'they leave the list on this computer and can be brought back.' + String.fromCharCode(10) : '')
@@ -29174,9 +29243,16 @@ function aclPickerSearchAll(text, insts) {
 
     var btn = el('ac-bulk-drop');
     if (btn) btn.disabled = true;
+    aclInlineError(btn, '');
     say('Working through ' + labels.length + '…');
 
     var jobs = [];
+    if (others.length) {
+      jobs.push(fetch('/account-map-remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_names: others, also_unlink: true })
+      }).then(function (r) { return r.json(); }));
+    }
     if (mapped.length) {
       jobs.push(fetch('/account-map-remove', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -29193,9 +29269,15 @@ function aclPickerSearchAll(text, insts) {
     Promise.all(jobs).then(function (all) {
       if (btn) btn.disabled = false;
       var bad = all.filter(function (d) { return !d || !d.ok; });
-      if (bad.length) { say((bad[0] && bad[0].error) || 'failed', 'err'); load(true); return; }
+      if (bad.length) {
+        var why = aclRefusal(bad[0], 'failed');
+        /* Ничего не вышло — список и галочки не трогаем: причина стоит у кнопки. */
+        say(why, 'err');
+        if (bad.length === all.length) aclInlineError(btn, why); else load(true);
+        return;
+      }
       var parts = [];
-      if (mapped.length) parts.push('removed: ' + mapped.length);
+      if (mapped.length + others.length) parts.push('removed: ' + (mapped.length + others.length));
       if (sheet.length) parts.push('removed from the list: ' + sheet.length);
       say(parts.join(' · '), 'ok');
       load(true);
@@ -29217,7 +29299,7 @@ function aclPickerSearchAll(text, insts) {
     }).then(function (r) { return r.json(); })
       .then(function (d) {
         btn.disabled = false;
-        if (!d.ok) { say(d.error || 'failed', 'err'); return; }
+        if (!d.ok) { aclInlineError(btn, aclRefusal(d, 'failed')); return; }
         say(back ? ('Back in the list: ' + label) : ('Hidden here: ' + label), 'ok');
         load(true);
       })
@@ -29233,9 +29315,10 @@ function aclPickerSearchAll(text, insts) {
     var row = btn.closest('tr'); if (!row) return;
     var label = row.getAttribute('data-label');
     var hasRow = btn.dataset.removable === '1';
+    var notMine = !!window.ACL_WEB && btn.dataset.assigned === '0';
     if (!await aclConfirm('Remove "' + label + '" from ACL?'
         + String.fromCharCode(10, 10)
-        + (window.ACL_WEB ? WEB_REMOVE : hasRow
+        + (window.ACL_WEB ? (notMine ? NOT_MINE_REMOVE : WEB_REMOVE) : hasRow
             ? 'This computer drops its row for the account and the account leaves '
               + 'the Accounts list. It stays in the shared sheet with all its '
               + 'history; add it again any time.'
@@ -29245,26 +29328,27 @@ function aclPickerSearchAll(text, insts) {
         { okLabel: 'Remove', danger: true })) return;
     if (!btn.isConnected) return;
     btn.disabled = true;
+    aclInlineError(btn, '');
     var done = function (ok, err) {
       btn.disabled = false;
-      if (!ok) { say(err || 'failed', 'err'); return; }
+      if (!ok) { aclInlineError(btn, err || 'failed'); return; }
       say('Removed from ACL: ' + label, 'ok');
       load(true);
     };
-    if (!hasRow) {
+    if (!hasRow && !notMine) {
       fetch('/api/accounts-hidden', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: label, hidden: true })
       }).then(function (r) { return r.json(); })
-        .then(function (d) { done(d && d.ok, d && d.error); })
+        .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
         .catch(function (e) { done(false, String(e)); });
       return;
     }
     fetch('/account-map-remove', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_name: label })
+      body: JSON.stringify(notMine ? { account_name: label, also_unlink: true } : { account_name: label })
     }).then(function (r) { return r.json(); })
-      .then(function (d) { done(d && d.ok, d && d.error); })
+      .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
       .catch(function (e) { done(false, String(e)); });
   }
 
@@ -31467,6 +31551,7 @@ window.cwWorkbench = (function () {
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
 <script src="/static/work_identity.js" defer></script>
+{% if web_storage_ns is defined and web_storage_ns() %}<script src="/static/web_logout.js"></script>{% endif %}
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>

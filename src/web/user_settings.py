@@ -16,6 +16,11 @@
 Home, Close страны. Нет сети или хаб ответил не так, как ждём: ничего не меняется
 и снимок остаётся прежним, повтор при следующем событии.
 
+ACL-3592: удаление и Unhide в веб-версии не выводятся из сравнения имён. В момент нажатия, пока карта и охват на
+месте, из того же файла берутся строки хаба этого аккаунта в точном написании и кладутся в очередь (`pending`,
+`pending_hidden`). Сверка шлёт ровно их, пока хаб не примет. Если строку с тех пор переписали на хабе (другая
+метка `updated_at`), человек вернул её на другой машине: из очереди она выбрасывается.
+
 На хаб уходит только ручное. Скрытия самой синхронизации (аккаунт снят админом)
 выводятся из назначений на каждой машине сами и сюда не попадают. Поля `proxy_*` и
 `tracking_link` в этом обмене не участвуют.
@@ -24,6 +29,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -34,6 +41,8 @@ _STATE_FILE = "settings_sync.json"
 CHUNK = 500
 
 Http = Callable[[str, str, dict, "bytes | None"], tuple]
+Same = Callable[[str], bool]
+_lock = threading.RLock()
 
 
 # -- локальное состояние ------------------------------------------------------
@@ -64,24 +73,140 @@ def _state_path() -> Path:
     return Path(paths.person_dir()) / _STATE_FILE
 
 
-def load_snapshot(email: str) -> dict:
-    """Снимок прошлой сверки для этого юзера: {'hidden': set, 'links': set, 'etag': str}. Чужой юзер — пусто."""
+def _read_state() -> dict:
     try:
         data = json.loads(_state_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _rows_of(data: dict, field: str, size: int) -> list[list[str]]:
+    return [[str(x) for x in r] for r in data.get(field) or [] if isinstance(r, list) and len(r) == size]
+
+
+def load_snapshot(email: str) -> dict:
+    """Снимок прошлой сверки для этого юзера: {'hidden': set, 'links': set, 'etag': str, ...}. Чужой юзер — пусто.
+
+    ``hub`` — строки хаба в его написании: [имя, kind, value, updated_at]; ``hub_hidden`` — [имя, updated_at].
+    ``hub`` = None у файла прежней версии. ``seq`` растёт с каждым удалением и Unhide."""
+    data = _read_state()
+    if str(data.get("email") or "") != email:
         data = {}
-    if not isinstance(data, dict) or str(data.get("email") or "") != email:
-        return {"hidden": set(), "links": set(), "etag": ""}
-    hidden = {str(k) for k in data.get("hidden") or [] if isinstance(k, str)}
-    links = {tuple(x) for x in data.get("links") or [] if isinstance(x, list) and len(x) == 3}
-    return {"hidden": hidden, "links": links, "etag": str(data.get("etag") or "")}
+    return {"hidden": {str(k) for k in data.get("hidden") or [] if isinstance(k, str)},
+            "links": {tuple(x) for x in data.get("links") or [] if isinstance(x, list) and len(x) == 3},
+            "etag": str(data.get("etag") or ""),
+            "hub": _rows_of(data, "hub", 4) if isinstance(data.get("hub"), list) else None,
+            "hub_hidden": _rows_of(data, "hub_hidden", 2),
+            "pending": _rows_of(data, "pending", 4),
+            "pending_hidden": _rows_of(data, "pending_hidden", 2),
+            "seq": int(data.get("seq") or 0)}
 
 
-def _save_snapshot(email: str, hidden: Iterable[str], links: Iterable[tuple], etag: str) -> None:
+def _write_state(body: dict) -> None:
     from config.paths import _atomic_write
 
-    body = {"email": email, "etag": etag, "hidden": sorted(hidden), "links": sorted([list(x) for x in links])}
     _atomic_write(_state_path(), json.dumps(body, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _save_snapshot(email: str, hidden: Iterable[str], links: Iterable[tuple], etag: str, **rows) -> None:
+    _write_state({"email": email, "etag": etag, "hidden": sorted(hidden),
+                  "links": sorted([list(x) for x in links]), **rows})
+
+
+# -- очередь удалений (ACL-3592) ----------------------------------------------
+
+@contextmanager
+def _state_lock():
+    from config.paths import machine_file_lock
+
+    with _lock, machine_file_lock(_state_path().with_suffix(".lock")):
+        yield
+
+
+def _same_value(kind: str, one: str, other: str) -> bool:
+    from src.web import account_links
+
+    if kind == "country":
+        return account_links._same_country(one, other)
+    return one.strip().casefold() == other.strip().casefold()
+
+
+@contextmanager
+def removing(mine: "Same | None", kind: str = "", value: str = ""):
+    """Человек убирает аккаунт из страны (``kind``, ``value``) или отовсюду; местные файлы меняются внутри блока.
+
+    ``mine(name)`` — этот ли аккаунт под таким именем. None — хабу сообщать нечего (Desktop)."""
+    if mine is None:
+        yield
+        return
+
+    def goes(name: str, k: str, v: str) -> bool:
+        return (not kind or k == kind) and (not value or _same_value(k, v, value)) and mine(name)
+
+    with _state_lock():
+        state = _read_state()
+        if isinstance(state.get("hub"), list):
+            hub = _rows_of(state, "hub", 4)
+            state["pending"] = _rows_of(state, "pending", 4) + [r for r in hub if goes(*r[:3])]
+            state["hub"] = [r for r in hub if not goes(*r[:3])]
+            # Из снимка тоже: иначе сверка сама вывела бы «убрано» по ключу и задела соседнее имя.
+            state["links"] = [r for r in _rows_of(state, "links", 3) if not goes(*r)]
+            _write_state({**state, "etag": "", "seq": int(state.get("seq") or 0) + 1})
+        yield
+
+
+@contextmanager
+def unhiding(mine: "Same | None"):
+    """То же для Unhide: снимаем на хабе каждое написание этого аккаунта."""
+    if mine is None:
+        yield
+        return
+    with _state_lock():
+        state = _read_state()
+        if isinstance(state.get("hub"), list):
+            marks = _rows_of(state, "hub_hidden", 2)
+            state["pending_hidden"] = _rows_of(state, "pending_hidden", 2) + [r for r in marks if mine(r[0])]
+            state["hub_hidden"] = [r for r in marks if not mine(r[0])]
+            state["hidden"] = [k for k in state.get("hidden") or [] if not mine(k)]
+            _write_state({**state, "etag": "", "seq": int(state.get("seq") or 0) + 1})
+        yield
+
+
+def _without_pending(data: object, pending: list, pending_hidden: list):
+    """Ответ хаба таким, каким он станет после нашей очереди, и то, что из неё ещё надо отправить.
+
+    Строка, которую хаб уже снял или которую переписали после нашего удаления, из очереди выпадает."""
+    if not isinstance(data, dict) or not isinstance(data.get("hidden"), list) or not isinstance(data.get("links"), list):
+        return data, [], [], [], []
+    links, hidden, send, send_hidden, rows, marks = [], [], [], [], [], []
+    queued = {tuple(p[:3]): p[3] for p in pending}
+    queued_hidden = {p[0]: p[1] for p in pending_hidden}
+
+    def ours(stamp: str, now: str) -> bool:
+        return not stamp or not now or stamp == now
+
+    for r in data["links"]:
+        if isinstance(r, dict) and not r.get("removed_at") \
+                and all(isinstance(r.get(f), str) for f in ("account_name", "kind", "value")):
+            row = (r["account_name"].strip(), r["kind"].strip().lower(), r["value"].strip())
+            stamp = str(r.get("updated_at") or "")
+            if row in queued and ours(queued[row], stamp):
+                send.append(row)
+                r = {**r, "removed_at": "pending"}
+            else:
+                rows.append([*row, stamp])
+        links.append(r)
+    for r in data["hidden"]:
+        if isinstance(r, dict) and r.get("hidden") and isinstance(r.get("account_name"), str):
+            name, stamp = r["account_name"], str(r.get("updated_at") or "")
+            if name in queued_hidden and ours(queued_hidden[name], stamp):
+                send_hidden.append(name)
+                r = {**r, "hidden": False}
+            else:
+                marks.append([name, stamp])
+        hidden.append(r)
+    return {**data, "links": links, "hidden": hidden}, send, send_hidden, rows, marks
 
 
 # -- сверка -------------------------------------------------------------------
@@ -200,9 +325,12 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
 
     if not email:
         return out
-    snap = load_snapshot(email)
-    hidden, links = local_state(sync_hidden)
-    unchanged_here = set(hidden) == snap["hidden"] and set(links) == snap["links"]
+    with _state_lock():     # снимок и файлы машины — из одного момента
+        snap = load_snapshot(email)
+        hidden, links = local_state(sync_hidden)
+    pending, pending_hidden = snap.get("pending") or [], snap.get("pending_hidden") or []
+    unchanged_here = (set(hidden) == snap["hidden"] and set(links) == snap["links"]
+                      and not pending and not pending_hidden and snap.get("hub", []) is not None)
     status, hdrs, data = _get(http, key, snap["etag"] if unchanged_here else "")
     if status == 304 and unchanged_here:
         out["status"] = "not_modified"
@@ -210,6 +338,7 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
     if status != 200:
         out["status"] = "unavailable"  # 404 (хаб ещё без миграции), 401, 5xx, нет ответа: молча пропускаем
         return out
+    data, send, send_hidden, hub_rows, hub_marks = _without_pending(data, pending, pending_hidden)
     parsed = _parse_remote(data)
     if parsed is None:
         out["status"] = "unavailable"
@@ -219,57 +348,78 @@ def _sync(http: Http, key: str, email: str, sync_hidden: list[str], out: dict) -
 
     ph = plan(set(hidden), snap["hidden"], set(r_hidden))
     pl = plan(set(links), snap["links"], set(r_links))
-    push_hidden = ([{"account_name": hidden[k], "hidden": True} for k in sorted(ph["push_add"])]
+    # Очередь идёт первой: то, что человек с тех пор добавил обратно тем же написанием, ляжет поверх.
+    push_hidden = ([{"account_name": n, "hidden": False} for n in send_hidden]
+                   + [{"account_name": hidden[k], "hidden": True} for k in sorted(ph["push_add"])]
                    + [{"account_name": r_hidden[k], "hidden": False} for k in sorted(ph["push_remove"])])
-    push_links = ([{"account_name": links[k][0], "kind": links[k][1], "value": links[k][2]}
-                   for k in sorted(pl["push_add"])]
+    push_links = ([{"account_name": n, "kind": kind, "value": value, "removed": True} for n, kind, value in send]
+                  + [{"account_name": links[k][0], "kind": links[k][1], "value": links[k][2]}
+                     for k in sorted(pl["push_add"])]
                   + [{"account_name": r_links[k][0], "kind": r_links[k][1], "value": r_links[k][2], "removed": True}
                      for k in sorted(pl["push_remove"])])
     if (push_hidden or push_links) and not _post(http, key, push_hidden, push_links):
         out["status"] = "unavailable"  # не отправилось: снимок не трогаем, повтор в следующий раз
         return out
 
-    # Применяем чужие изменения. Возврат аккаунта, скрытого самой синхронизацией, не трогаем.
-    ours = {hidden_accounts._key(n) for n in sync_hidden}
-    new_hidden = set(hidden)
-    changed = False
-    failed = False
-    for k in ph["pull_add"]:
-        if k in ours:
-            continue  # уже скрыт самой синхронизацией; в снимок не кладём, иначе следующая сверка вернёт его на хабе
-        hidden_accounts.set_hidden(k, True)  # the key is the local row's name (ACL-3062)
-        new_hidden.add(k)
-        changed = True
-    for k in ph["pull_remove"]:
-        if k in ours:
-            continue
-        hidden_accounts.set_hidden(k, False)
-        new_hidden.discard(k)
-        changed = True
-    new_links = set(links)
-    buyer = _buyer()
-    for k in pl["pull_add"]:
-        name, kind, value = r_links[k]
-        try:
-            account_links.link(_local_name(name), kind, value, buyer=buyer)
-        except ValueError:
-            failed = True  # не применилось: ETag не сохраняем, повтор при следующей сверке
-            continue
-        new_links.add(k)
-        changed = True
-    for k in pl["pull_remove"]:
-        name, kind, value = links[k]
-        if kind == "country":
-            from src.web import builder_access
-
-            builder_access.left_home([name], value)
-        account_links.unlink(name, kind, value)
-        new_links.discard(k)
-        changed = True
-
+    gone_links = {(x["account_name"], x["kind"], x["value"]) for x in push_links if x.get("removed")}
+    gone_hidden = {x["account_name"] for x in push_hidden if not x["hidden"]}
+    hub_rows = ([r for r in hub_rows if tuple(r[:3]) not in gone_links]
+                + [[x["account_name"], x["kind"], x["value"], ""] for x in push_links if not x.get("removed")])
+    hub_marks = ([r for r in hub_marks if r[0] not in gone_hidden]
+                 + [[x["account_name"], ""] for x in push_hidden if x["hidden"]])
     pushed = bool(push_hidden or push_links)
-    # После своей отправки ETag устарел: следующая сверка возьмёт полный ответ.
-    _save_snapshot(email, new_hidden, new_links, "" if (pushed or failed) else str(hdrs.get("etag") or ""))
+
+    with _state_lock():
+        now = load_snapshot(email)
+        left = {"pending": [p for p in now.get("pending") or [] if p not in pending],
+                "pending_hidden": [p for p in now.get("pending_hidden") or [] if p not in pending_hidden]}
+        if now.get("seq", 0) != snap.get("seq", 0):
+            # Пока шёл запрос, человек что-то убрал: прочитанное устарело. Отправленное забываем, остальное —
+            # следующей сверкой.
+            _write_state({**_read_state(), **left, "etag": ""})
+            out["status"] = "updated" if pushed else "not_modified"
+            return out
+        # Применяем чужие изменения. Возврат аккаунта, скрытого самой синхронизацией, не трогаем.
+        ours = {hidden_accounts._key(n) for n in sync_hidden}
+        new_hidden = set(hidden)
+        changed = False
+        failed = False
+        for k in ph["pull_add"]:
+            if k in ours:
+                continue  # уже скрыт самой синхронизацией; в снимок не кладём, иначе следующая сверка вернёт его на хабе
+            hidden_accounts.set_hidden(k, True)  # the key is the local row's name (ACL-3062)
+            new_hidden.add(k)
+            changed = True
+        for k in ph["pull_remove"]:
+            if k in ours:
+                continue
+            hidden_accounts.set_hidden(k, False)
+            new_hidden.discard(k)
+            changed = True
+        new_links = set(links)
+        buyer = _buyer()
+        for k in pl["pull_add"]:
+            name, kind, value = r_links[k]
+            try:
+                account_links.link(_local_name(name), kind, value, buyer=buyer)
+            except ValueError:
+                failed = True  # не применилось: ETag не сохраняем, повтор при следующей сверке
+                continue
+            new_links.add(k)
+            changed = True
+        for k in pl["pull_remove"]:
+            name, kind, value = links[k]
+            if kind == "country":
+                from src.web import builder_access
+
+                builder_access.left_home([name], value)
+            account_links.unlink(name, kind, value)
+            new_links.discard(k)
+            changed = True
+
+        # После своей отправки ETag устарел: следующая сверка возьмёт полный ответ.
+        _save_snapshot(email, new_hidden, new_links, "" if (pushed or failed) else str(hdrs.get("etag") or ""),
+                       hub=hub_rows, hub_hidden=hub_marks, seq=now.get("seq", 0), **left)
     out["changed"] = changed
     out["status"] = "updated" if (changed or pushed) else "not_modified"
     return out

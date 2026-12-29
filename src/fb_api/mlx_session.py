@@ -37,6 +37,8 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
+from config.paths import refresh_shared_multilogin
+
 log = logging.getLogger(__name__)
 
 SESSION_LOST = "mlx_session_lost"
@@ -295,6 +297,7 @@ def refusal(batch_id: str, instance: str, account: str = "") -> dict | None:
     instance = (instance or "").strip().upper()
     if not batch_id or not instance:
         return None
+    refresh_shared_multilogin()  # ACL-3591: a queued batch must see a renewed shared token
     begin_batch(batch_id)
     with _LOCK:
         state = _BATCHES.get(batch_id)
