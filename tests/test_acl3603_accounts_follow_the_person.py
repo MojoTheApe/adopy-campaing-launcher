@@ -1433,6 +1433,210 @@ def test_the_accounts_of_a_first_person_the_hub_did_not_answer_do_not_go_to_the_
     assert hub.names(A) == ["Free 1", "Mine 3", "Taken 2"] and shown()["Free 1"]["proxy_pass"] == "secret"
 
 
+# -- a country the person removed on another computer --------------------------------
+
+def moved_to_peru(hub, email):
+    """On another computer the person moved Mine 3 from Chile to Peru."""
+    hub.give(email, "Mine 3", profile_id="p-3", country="Peru")
+    hub.links[email] = {("Mine 3", "country", "Peru"): None, ("Mine 3", "country", "Chile"): "2026-05-05"}
+
+
+@pytest.mark.parametrize("case", ["folder of A", "A first", "own folder", "first ever", "unknown person", "given later", "button"])
+def test_a_country_removed_on_another_computer_does_not_come_back(hub, computer, case):
+    folder = computer()
+    if case == "first ever":
+        never_signed_in(folder)
+    else:
+        older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    if case == "own folder":                               # its list came from the Hub, the settings never did
+        (folder / "settings_sync.json").unlink()
+        (folder / "server_accounts.json").write_text(json.dumps({"names": ["Mine 3"], "seeded_for": [B]}), "utf-8")
+    if case in ("unknown person", "given later", "button"):
+        signed_out_before_the_update(folder)
+    if case == "A first":
+        sign_in(A)
+    if case in ("given later", "button"):
+        sign_in(B)
+        assert "Mine 3" in offer()["accounts"]
+    if case == "button":
+        hub.links[B] = {("Mine 3", "country", "Chile"): "2026-05-05"}
+        assert add_offered(["Mine 3"])["added"] == ["Mine 3"]
+    else:
+        moved_to_peru(hub, B)
+    ua.sync() if case == "folder of A" else sign_in(B)
+    ua.sync()
+    mine = [c for c in countries() if c[0] == "Mine 3"]
+    assert mine == ([] if case == "button" else [("Mine 3", "Peru")])
+    assert hub.links[B][("Mine 3", "country", "Chile")] == "2026-05-05" and shown()["Mine 3"]["tracking_link"]
+
+
+def test_the_change_waits_until_the_hub_says_which_countries_were_removed(hub, computer, monkeypatch):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    moved_to_peru(hub, B)
+    monkeypatch.setattr(ua, "_urllib_http", lambda m, u, h, b: (503, {}, None) if u.endswith("/v1/my-settings") else hub(m, u, h, b))
+    ua.sync()
+    assert hub.names(B) == ["Mine 3"] and countries() == [("Mine 3", "Peru")]      # only what the Hub gave
+    monkeypatch.setattr(ua, "_urllib_http", hub)
+    ua.sync()
+    assert hub.names(B) == ["Free 1", "Mine 3", "Taken 2"] and ("Mine 3", "Peru") in countries()
+    assert ("Mine 3", "Chile") not in countries() and ("Free 1", "Peru") in countries()
+
+
+@pytest.mark.parametrize("before", ["signed_in", "signed_out"])
+def test_dismiss_holds_for_the_person_who_dismissed(hub, computer, before):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
+    if before == "signed_out":
+        signed_out_before_the_update(folder)
+    (folder / "hub_pending_adds.json").write_text(json.dumps(
+        {"by_email": {"": [{"account_name": "Free 1", "profile_id": "p-1"}]}, "attention": {}}), "utf-8")
+    sign_in(C)
+    listed = offer()["accounts"]
+    assert "Free 1" in listed and add_offered(listed, "dismiss")["ok"]
+    ua.sync()
+    assert offer() is None
+    sign_in(B)                                             # somebody else has not answered
+    assert "Free 1" in offer()["accounts"]
+    sign_in(C)
+    ua.sync()
+    assert offer() is None
+
+
+@pytest.mark.parametrize("error, says", [
+    (PermissionError(13, "Permission denied"), "account_links.csv is open in another program or locked. Close that program."),
+    (OSError(28, "No space left on device"), "the disk of this computer is full. Free some space."),
+    (OSError(5, "Input/output error"), "account_links.csv could not be copied (Input/output error). Restart the computer.")])
+def test_a_copy_that_keeps_failing_is_named_and_repeated(hub, computer, monkeypatch, error, says):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)
+    real = paths._atomic_copy
+
+    def locked(source, target):
+        if Path(source).name == "account_links.csv":
+            raise error
+        real(source, target)
+
+    monkeypatch.setattr(paths, "_atomic_copy", locked)
+    before = (folder / "ad_account_map.csv").read_bytes()
+    for _ in range(2):
+        got = app_post("/api/user-accounts/sync").json()
+        assert got["status"] == "not_kept" and got["message"] == (
+            f"Your accounts were not updated: {says} ACL tries again when you come back to this page.")
+        assert (folder / "ad_account_map.csv").read_bytes() == before and hub.names(B) == []
+    monkeypatch.setattr(paths, "_atomic_copy", real)
+    assert "message" not in app_post("/api/user-accounts/sync").json()
+    assert hub.names(B) == ["Free 1", "Mine 3", "Taken 2"]
+
+
+@pytest.mark.parametrize("cached, saved", [(C, []), (A, [])])
+def test_an_email_left_without_its_google_grant_is_a_trace(hub, computer, cached, saved):
+    from src.analysis_agent import connection_settings as cs
+
+    never_signed_in(computer())
+    cs.remember_account_email(cached)
+    sign_in(A)
+    assert hub.names(A) == saved and offer()["accounts"] == ["Free 1", "Taken 2", "Mine 3"]
+
+
+def test_the_page_shows_one_line_while_the_copy_fails(tmp_path):
+    import shutil
+    import subprocess
+
+    from src.web import app as app_mod
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    person = app_mod.templates.env.get_template("_page_person.html").render(page_person=lambda: "")
+    code = re.search(r"<script[^>]*>(.*)</script>", person, re.S).group(1)
+    sync = (Path(app_mod.__file__).parent / "static" / "user_accounts_sync.js").read_text("utf-8")
+    harness = tmp_path / "line.cjs"
+    harness.write_text("""
+const vm = require('vm'), assert = require('assert');
+const shown = [], on = {};
+let answer = { status: 'not_kept', message: 'Why <b>.' };
+const w = { URL, URLSearchParams, Headers, Promise, Object, Array, setTimeout, CustomEvent: class {}, location: { href: 'http://localhost/', origin: 'http://localhost', search: '', hash: '' } };
+w.window = w;
+w.document = { readyState: 'complete', visibilityState: 'visible', addEventListener: (n, f) => { on[n] = f; }, querySelectorAll: () => [],
+  getElementById: (id) => shown.find((x) => x.id === id) || null,
+  createElement: () => ({ style: {}, setAttribute() {}, remove() { shown.splice(shown.indexOf(this), 1); }, appendChild() {} }),
+  body: { appendChild: (el) => shown.push(el) } };
+w.fetch = async () => ({ headers: new Headers(), json: async () => answer });
+const pause = () => new Promise((r) => setTimeout(r, 20));
+(async () => {
+  vm.createContext(w); vm.runInContext(CODE, w); vm.runInContext(SYNC, w);
+  await pause();
+  assert.deepStrictEqual(shown.map((x) => x.textContent), ['Why <b>.']);
+  on.visibilitychange(); await pause();
+  assert.strictEqual(shown.length, 1);
+  answer = { status: 'updated' };
+  on.visibilitychange(); await pause();
+  assert.strictEqual(shown.length, 0);
+})().catch((e) => { console.error(e); process.exit(1); });
+""".replace("CODE", json.dumps(code)).replace("SYNC", json.dumps(sync)), encoding="utf-8")
+    done = subprocess.run([node, str(harness)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+# -- the support bundle ---------------------------------------------------------------
+
+def support_bundle(folder):
+    import importlib.util
+    import zipfile
+
+    source = Path(__file__).resolve().parents[1] / "packaging" / "windows" / "diagnostics.py"
+    spec = importlib.util.spec_from_file_location("diagnostics_3603", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with zipfile.ZipFile(module.export_diagnostics(folder, folder / "manifest.json")) as z:
+        return {n: z.read(n).decode("utf-8") for n in z.namelist()}
+
+
+def logs_with(folder, *values):
+    (folder / "logs").mkdir(exist_ok=True)
+    (folder / "logs" / "x.log").write_text("proxy " + " / ".join(values) + " end\n", "utf-8")
+
+
+def test_the_support_bundle_masks_the_accounts_of_everybody_on_the_computer(hub, computer):
+    folder = computer()
+    rows = [{**r, "proxy_pass": f"PrxPass{i}xyz"} for i, r in enumerate(ROWS)]
+    older_computer(folder, synced_by=A, key_of=B, rows=rows)
+    hub.give(C, "Third Person 7", profile_id="profile-of-c")
+    sign_in(A)
+    sign_in(C)
+    sign_in(B)
+    secret = ["PrxPass0xyz", "PrxPass1xyz", "PrxPass2xyz", "Free 1", "Taken 2", "Mine 3", "Third Person 7", "profile-of-c"]
+    logs_with(folder, *secret)
+    for only in ("everything", "people/before", account_move.LEFT_FILE):
+        if only != "everything":                           # each source counts on its own
+            for path in [folder / "ad_account_map.csv", *(folder / "people").glob("*/ad_account_map.csv")]:
+                if only != "people/before" or path.parent.name != "before":
+                    path.unlink(missing_ok=True)
+            secret = secret[:6]
+        text = support_bundle(folder)
+        assert not [v for v in secret if any(v in t for t in text.values())], only
+        assert " end" in text["logs/01.txt"]
+
+
+@pytest.mark.parametrize("broken", ["ad_account_map.csv", "people/before/ad_account_map.csv", "people/0123456789abcdef/ad_account_map.csv",
+                                    account_move.LEFT_FILE])
+def test_an_unreadable_account_file_leaves_the_logs_out_and_says_so(hub, computer, broken):
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=B, rows=ROWS)
+    ua.sync()
+    (folder / "updates").mkdir()
+    (folder / "updates" / "last_update.json").write_text('{"x": "Hidden Name 9"}', "utf-8")
+    logs_with(folder, "Hidden Name 9")
+    assert "logs/01.txt" in support_bundle(folder)
+    (folder / broken).parent.mkdir(parents=True, exist_ok=True)
+    (folder / broken).write_bytes(b"\xff\xfe\x00broken")
+    text = support_bundle(folder)
+    assert sorted(text) == ["README.txt", "source_vs_account.json", "summary.json"]
+    assert not any("Hidden Name 9" in t for t in text.values())
+    assert "Logs were left out" in text["README.txt"] and json.loads(text["summary.json"])["logs_left_out"]
+
+
 def test_the_copy_of_the_old_files_has_no_credentials(hub, computer):
     folder = computer()
     older_computer(folder, synced_by=A, key_of=B, rows=ROWS, links=LINKS)

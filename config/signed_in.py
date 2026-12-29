@@ -8,6 +8,7 @@ never split.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -224,12 +225,16 @@ def _readable(path: Path) -> "dict | None":
     return (_read(path) or None) if path.exists() else {}
 
 
-def _somebody_was_here(base: Path, token: Path) -> bool:
+def _somebody_was_here(base: Path, token: Path, google: str) -> bool:
     """Any trace of a person who was signed in before. Accounts queued without a sign-in name nobody: they are of whoever
     works on this computer."""
     if any((base / name).exists() for name in (KEY_FILE, FOLDER, "settings_sync.json", "account_snapshots_sent.json",
                                                "hub_pending_adds.bad")) \
             or token.with_name(token.stem + "_signed_out.flag").exists() or _older_cache_of(base):
+        return True
+    email = token.with_name(token.stem + "_email.json")      # saved with a grant: without that grant it is a trace
+    if email.exists() and not (token.exists() and google
+                               and str(_read(email).get("email") or "").strip().lower() == google.strip().lower()):
         return True
     synced, queue = _readable(base / "server_accounts.json"), _readable(base / "hub_pending_adds.json")
     if synced is None or queue is None or synced.get("etag"):
@@ -247,9 +252,22 @@ def _worker_before(base: Path, google: str) -> str:
     if before := _session_before(base):
         return person_id(before)
     token = Path(paths.get_google_oauth_token_path())
-    if _somebody_was_here(base, token) or (token.exists() and not google):
+    if _somebody_was_here(base, token, google) or (token.exists() and not google):
         return ANYBODY
     return NOBODY
+
+
+class NotKept(OSError):
+    """The copy of the older version's files could not be made. The text says why and what to do."""
+
+    def __init__(self, name: str, exc: OSError):
+        if isinstance(exc, PermissionError):
+            why = f"{name} is open in another program or locked. Close that program."
+        elif exc.errno == errno.ENOSPC:
+            why = "the disk of this computer is full. Free some space."
+        else:
+            why = f"{name} could not be copied ({exc.strerror or type(exc).__name__}). Restart the computer."
+        super().__init__(why)
 
 
 def settle(base: "str | os.PathLike", email: str = "", *, google: str = "") -> None:
@@ -285,10 +303,12 @@ def _keep_copy(base: Path) -> None:
     if not accounts.is_file():
         return
     copy = base / FOLDER / BEFORE
-    paths._atomic_copy(accounts, copy / "ad_account_map.csv")
-    for pattern in WORK_FILES:
-        for file in base.glob(pattern):
-            paths._atomic_copy(file, copy / file.name)
+    for file, name in [(accounts, "ad_account_map.csv"),
+                       *((f, f.name) for pattern in WORK_FILES for f in base.glob(pattern))]:
+        try:
+            paths._atomic_copy(file, copy / name)
+        except OSError as exc:
+            raise NotKept(file.name, exc) from exc
 
 
 def _session_before(base: Path) -> str:

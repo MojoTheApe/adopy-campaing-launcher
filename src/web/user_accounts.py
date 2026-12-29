@@ -601,7 +601,7 @@ def sync(http: Http | None = None, token_provider: Callable[[], str] | None = No
     """Одна синхронизация. Не бросает: всегда словарь со status.
     `retry` - the person asked to finish the sign-in the Hub did not answer.
 
-    status: 'updated' | 'not_modified' | 'signin_required' | 'not_signed_in' | 'offline' | 'no_session'
+    status: 'updated' | 'not_modified' | 'signin_required' | 'not_signed_in' | 'offline' | 'no_session' | 'not_kept'
     """
     http = http or _urllib_http
     token_provider = token_provider or _google_access_token
@@ -610,6 +610,10 @@ def sync(http: Http | None = None, token_provider: Callable[[], str] | None = No
     try:
         with signed_in.person_scope(None):       # ACL-3603: a sync is always about whoever is signed in now
             return {**_sync_locked(http, token_provider, retry), **page_person()}
+    except signed_in.NotKept as exc:             # ACL-3603: nothing is changed before the copy is made
+        log.warning("The state of this computer before the update could not be kept: %s", exc)
+        return {"ok": True, "status": "not_kept", "changed": False,
+                "message": f"Your accounts were not updated: {exc} ACL tries again when you come back to this page."}
     except Exception:  # noqa: BLE001 - в страницу ничего не пробрасываем
         log.info("User accounts sync failed.")
         return {"ok": True, "status": "offline", "changed": False}
@@ -714,10 +718,9 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         log.info("User accounts: hub answered %s.", status)
         return {"ok": True, "status": "offline" if status >= 500 or status == 0 else "no_session", "changed": False}
 
-    if not web:
-        account_move.complete_offered(_email_of(key), data["accounts"])
+    completed = web or account_move.complete_offered(http, key, data["accounts"])
     filled = True if web else hub_fill.run(http, key, data["accounts"], report=moved)
-    if not filled:
+    if not filled or not completed:
         hdrs = {}                                # read the whole list next time: some fields still have to be sent
     result = merge_into_map(_with_unsent(data["accounts"], key, web), state["names"],
                             sync_hidden=state["sync_hidden"], keep=flushed["queued"])
@@ -911,14 +914,18 @@ def added_signed_out() -> tuple[list[str], set[str]]:
     return new, {_name_key(n) for n in new} | {_name_key(r["account_name"]) for r in everything.get(_TOLD, [])}
 
 
-def settle_signed_out(*, gone: bool) -> None:
-    """The person was told about them; `gone` - they also left the list, so nothing has to be remembered."""
+def settle_signed_out(*, gone: bool, me: str = "") -> None:
+    """The person `me` was told about them; `gone` - they also left the list, so nothing has to be remembered."""
     with _pending_lock:
         data = _read_pending_file()
         by_email = _rows_by_owner(data, "by_email")
         rows = by_email.pop(_TOLD, []) + by_email.pop(UNSIGNED, [])
+        told: dict = {}                          # everybody is told once, whatever they answer
+        for r in rows:
+            told.setdefault(_name_key(r["account_name"]), {me}).update(r.get("told") or [])
         if not gone:
-            by_email[_TOLD] = list({_name_key(r["account_name"]): r for r in rows}.values())
+            by_email[_TOLD] = [{**r, "told": sorted(told[k])}
+                               for k, r in {_name_key(r["account_name"]): r for r in rows}.items()]
         _write_pending_file(by_email, _rows_by_owner(data, "attention"))
 
 

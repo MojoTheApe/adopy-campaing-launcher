@@ -41,6 +41,23 @@
       .then(function () { drawing = false; });
   }
 
+  // ACL-3603: the older version's files cannot be copied, so nothing was updated. One line with the reason; the next
+  // answer without it takes the line away.
+  function notKept(text) {
+    var line = document.getElementById('acl-not-kept');
+    if (!text) { if (line) line.remove(); return; }
+    if (!line) {
+      line = document.createElement('div');
+      line.id = 'acl-not-kept';
+      line.setAttribute('role', 'status');
+      line.style.cssText = 'position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);z-index:9000;'
+        + 'max-width:calc(100vw - 2rem);padding:.5rem .8rem;border:1px solid var(--border);border-radius:8px;'
+        + 'background:var(--bg-elev,#fff);color:var(--text);font-size:var(--adopy-text-sm)';
+      document.body.appendChild(line);
+    }
+    line.textContent = text;
+  }
+
   function sync() {
     if (busy || readOnlyView()) return;
     busy = true;
@@ -49,6 +66,7 @@
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (!j) return;
+        if (j.status !== 'busy') notKept(j.status === 'not_kept' ? j.message : '');
         if (j.status === 'signin_required' && j.prompt && window.aclConnections) window.aclConnections.open();
         // ACL-3603: в другой вкладке вошёл другой человек (или вышли): эта страница показывает не его аккаунты.
         if (typeof j.person === 'string' && window.ACL_BUILDER_BUYER

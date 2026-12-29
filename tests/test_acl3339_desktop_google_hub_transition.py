@@ -73,8 +73,10 @@ def desktop(tmp_path, monkeypatch):
             return 200, {}, {"users": [{"email": OLD, "role": "admin", "name": "Admin"}]}
         if path == "/v1/my-accounts":
             return 200, {}, {"accounts": []}
-        if path in {"/v1/library-access", "/v1/my-settings"}:
+        if path == "/v1/library-access":
             return 403, {}, {}
+        if path == "/v1/my-settings":            # an older Hub without this list
+            return 404, {}, {}
         if path == "/v1/my-accounts/seed":
             rows = json.loads(raw)["rows"]
             active["account_writes"].append(("seed", email, rows))

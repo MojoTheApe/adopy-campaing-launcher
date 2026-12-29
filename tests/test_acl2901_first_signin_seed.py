@@ -70,6 +70,8 @@ class Hub:
                     self.assigned.append(dict(r, removed_at=None))
                     results.append({"account_name": r["account_name"], "status": "added"})
             return 200, {}, {"results": results}
+        if url.endswith("/v1/my-settings"):      # an older Hub without this list
+            return 404, {}, None
         etag = '"e%d"' % len(self.assigned)
         if headers.get("If-None-Match") == etag:
             return 304, {"etag": etag}, None

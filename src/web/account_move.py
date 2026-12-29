@@ -60,8 +60,8 @@ def leave_signed_out(email: str, hub: "dict | None") -> set[str]:
         return set()                             # the first person's own accounts go with all the others
     by_owner = ua._rows_by_owner(ua._read_pending_file(), "by_email")
     queued = by_owner.get(ua.UNSIGNED, [])
-    # Somebody else was told already: this person has not answered yet.
-    also = [] if me in label["checked"] else [r["account_name"] for r in by_owner.get(ua._TOLD, [])]
+    # Somebody else was told already: this person has not been.
+    also = [r["account_name"] for r in by_owner.get(ua._TOLD, []) if me not in (r.get("told") or [])]
     listed = hub.get("accounts") if isinstance(hub, dict) else None
     if isinstance(listed, list):
         mine = [str(a.get("account_name") or "") for a in listed if isinstance(a, dict) and not a.get("removed_at")]
@@ -87,7 +87,7 @@ def leave_signed_out(email: str, hub: "dict | None") -> set[str]:
     own_folder = not signed_in.tag()
     if own_folder:
         _drop([r for r in rows if not ua.hub_name(mine, r["account_name"])], links)
-    ua.settle_signed_out(gone=own_folder)
+    ua.settle_signed_out(gone=own_folder, me=me)
     return {ua._name_key(n) for n in told}
 
 
@@ -122,13 +122,16 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         return False
     with signed_in.settings_folder() if own_folder else signed_in.before_update():
         _path, columns, rows = _read_map()
-        from src.web import hidden_accounts
+        from src.web import account_links, hidden_accounts, user_settings
 
         hidden = hidden_accounts.load()
     done = False
     if rows:
         status, _h, data = ua._get_my_accounts(http, key, "")
         if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+            return False
+        removed = user_settings.removed_links(http, key)
+        if removed is None:
             return False
         listed = [a for a in data["accounts"] if isinstance(a, dict) and str(a.get("account_name") or "").strip()]
         active = [str(a["account_name"]) for a in listed if not a.get("removed_at")]
@@ -157,12 +160,18 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
             taken += kept
         if own_folder:
             _leave_out(me, taken + [(r, "") for r in free])
+            if not user_settings.has_snapshot(email):        # otherwise the settings sync knows what is newer
+                links = account_links.load()
+                still = _still(links, removed)
+                for x in links:
+                    if x not in still:
+                        account_links.unlink(x["account_name"], x["kind"], x["value"])
         else:
             others = _listed_here()              # known to be somebody's: nothing to choose
             free = [r for r in free if ua._name_key(r["account_name"]) not in others]
             mine = [r for r in rows if ua.hub_name(active, r["account_name"])] + added + later + [
                 r for r, _why in refused]
-            _copy_here(columns, mine)
+            _copy_here(columns, mine, removed)
         ua.queue_pending(email, later)
         ua.add_notes(email, [{"account_name": r["account_name"], "reason": "claimed"} for r in added]
                      + [{"account_name": r["account_name"], "by_name": who, "reason": "not_moved"}
@@ -236,7 +245,16 @@ def _kept(names: "list[str]") -> tuple[list[str], list[dict]]:
     return columns, [found.get(ua._name_key(n)) or {"row": {"account_name": n}, "links": []} for n in names]
 
 
-def _bring(columns: list[str], kept: list[dict]) -> None:
+def _still(links: list[dict], removed: "list[tuple[str, str, str]]") -> list[dict]:
+    """Countries without those the person removed on another computer (`user_settings.removed_links`)."""
+    from src.web.user_settings import _same_value
+
+    return [x for x in links if not any(
+        x["kind"] == kind and _same_value(kind, x["value"], value) and ua.hub_name([name], x["account_name"])
+        for name, kind, value in removed)]
+
+
+def _bring(columns: list[str], kept: list[dict], removed: "list[tuple[str, str, str]]") -> None:
     """Put accounts left on this computer into the person's own list, with everything saved about them."""
     from src.web import account_links, hidden_accounts
 
@@ -247,23 +265,31 @@ def _bring(columns: list[str], kept: list[dict]) -> None:
             or not ua.hub_name(have, k["row"]["account_name"])]
     rows = [k["row"] for k in kept]
     if signed_in.tag():
-        _copy_here(columns, rows)
+        _copy_here(columns, rows, removed)
     else:                                        # the work itself has never left the settings folder
         _write_rows(columns, rows)
     for k in kept:
-        for x in k["links"]:
+        for x in _still(k["links"], removed):
             account_links.link(k["row"]["account_name"], x["kind"], x["value"], buyer="")
         if hidden_accounts.is_hidden(k["row"]["account_name"]):
             hidden_accounts.set_hidden(k["row"]["account_name"], False)
 
 
-def complete_offered(email: str, accounts: list) -> None:
-    """The Hub gives the person an account they were only told about: it gets what the computer kept."""
+def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:
+    """The Hub gives the person an account they were only told about: it gets what the computer kept.
+    False: the Hub did not say which countries were removed, and it has to be done again."""
+    from src.web import user_settings
+
+    email = ua._email_of(key)
     waiting = ua.offered(email)
     active = [str(a.get("account_name") or "") for a in accounts if isinstance(a, dict) and not a.get("removed_at")]
     if mine := [n for n in waiting if ua.hub_name(active, n)]:
-        _bring(*_kept(mine))
+        removed = user_settings.removed_links(http, key)
+        if removed is None:
+            return False
+        _bring(*_kept(mine), removed)
         ua.drop_offered(email, mine)
+    return True
 
 
 def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
@@ -271,6 +297,8 @@ def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
 
     {'status': 'ok', 'added': [names], 'taken': [{account_name, by_name}], 'refused': [{account_name, error}]};
     {'status': 'offline'} - the Hub did not answer and nothing changed here."""
+    from src.web import user_settings
+
     http = http or ua._urllib_http
     if not ua._lock.acquire(timeout=30):         # a sync or another press
         return {"status": "offline"}
@@ -283,9 +311,10 @@ def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
             return {"status": "ok" if email else "offline", "added": [], "taken": [], "refused": [], "later": []}
         try:
             status, _h, data = ua._get_my_accounts(http, key, "")
+            removed = user_settings.removed_links(http, key)
         except Exception:  # noqa: BLE001 - no network
             return {"status": "offline"}
-        if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+        if removed is None or status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
             return {"status": "offline"}
         active = [str(a.get("account_name") or "") for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
@@ -299,7 +328,7 @@ def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
         if added is None or later and not added and not have:
             return {"status": "offline"}
         mine = {ua._name_key(r["account_name"]) for r in added} | {ua._name_key(n) for n in have}
-        _bring(columns, [k for k in kept if ua._name_key(k["row"]["account_name"]) in mine])
+        _bring(columns, [k for k in kept if ua._name_key(k["row"]["account_name"]) in mine], removed)
         taken += gone
         ua.drop_offered(email, [n for n in listed if ua._name_key(n) in mine] + [r["account_name"] for r, _who in taken])
         return {"status": "ok", "added": [n for n in listed if ua._name_key(n) in mine],
@@ -383,7 +412,7 @@ def _write_rows(columns: list[str], rows: list[dict]) -> None:
                      + [r for name, r in old.items() if name not in known])
 
 
-def _copy_here(columns: list[str], rows: list[dict]) -> None:
+def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, str, str]]") -> None:
     """The person's accounts out of somebody else's folder: full rows, countries, and everything saved about these
     accounts. Work the person did here before this run (a sync that failed) stays and is completed."""
     from config.paths import _atomic_write, person_dir
@@ -393,7 +422,7 @@ def _copy_here(columns: list[str], rows: list[dict]) -> None:
     names = {ua._name_key(r["account_name"]) for r in rows}
     with signed_in.before_update():
         links = [x for x in account_links.load() if ua._name_key(x["account_name"]) in names]
-    for x in links:
+    for x in _still(links, removed):
         account_links.link(x["account_name"], x["kind"], x["value"], buyer="")
     here, base = Path(person_dir()), _base() / signed_in.FOLDER / signed_in.BEFORE
 
