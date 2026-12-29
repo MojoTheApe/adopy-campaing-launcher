@@ -174,6 +174,23 @@ def _past_the_limit(p):
     _until(lambda: "No answer" in msg.inner_text(), p, what="timeout message")
 
 
+def _start_building(p, account):
+    p.evaluate("""(a) => { const f = Array.from(document.querySelectorAll('form.open-account-form'))
+        .find(x => x.querySelector('[name="account_label"]').value === a);
+      const key = cbFormKey(f), real = window.cbAccountBusy; window.cbAccountBusy = k => k === key || real(k); }""",
+               account)
+
+
+def _refuse_unhide(p):
+    def refuse(route):
+        if route.request.method == "POST" and json.loads(route.request.post_data)["action"] == "unhide":
+            route.fulfill(status=500, json={"ok": False, "error": "lock busy"})
+        else:
+            route.fallback()
+
+    p.route("**/api/builder-hidden", refuse)
+
+
 def test_a_hide_refused_after_the_client_limit_is_reported(make):
     site, p = _pending_hide(make)
     _past_the_limit(p)
@@ -207,13 +224,7 @@ def test_a_failed_second_unhide_after_undo_is_reported(make):
     _until(lambda: "Restored" in toast.inner_text() and "Bringing" not in toast.inner_text(), p,
            what="undo finished")
 
-    def refuse_unhide(route):
-        if route.request.method == "POST" and json.loads(route.request.post_data)["action"] == "unhide":
-            route.fulfill(status=500, json={"ok": False, "error": "lock busy"})
-        else:
-            route.fallback()
-
-    p.route("**/api/builder-hidden", refuse_unhide)
+    _refuse_unhide(p)
     site.release_held()             # the hide lands after the first unhide; the second one fails
 
     msg = p.locator("#cbd-foot .cbd-remove-msg")
@@ -229,9 +240,7 @@ def test_an_account_that_starts_building_while_the_hide_is_pending_stays(make, l
     site, p = _pending_hide(make)
     if late:
         _past_the_limit(p)
-    p.evaluate("""(a) => { const f = Array.from(document.querySelectorAll('form.open-account-form'))
-        .find(x => x.querySelector('[name="account_label"]').value === a);
-      const key = cbFormKey(f), real = window.cbAccountBusy; window.cbAccountBusy = k => k === key || real(k); }""", A2)
+    _start_building(p, A2)
 
     site.release_held()
 
@@ -243,3 +252,23 @@ def test_an_account_that_starts_building_while_the_hide_is_pending_stays(make, l
     _counter(p)
     p.wait_for_timeout(300)
     assert not p.locator("#cbd-foot .cbd-hidden-note").is_visible()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_failed_unhide_of_a_building_account_is_reported(make, late):
+    site, p = _pending_hide(make)
+    if late:
+        _past_the_limit(p)
+    _start_building(p, A2)
+    _refuse_unhide(p)
+
+    site.release_held()
+
+    msg = p.locator("#cbd-foot .cbd-remove-msg")
+    _until(lambda: "Could not bring " + A2 + " back in the builder: lock busy — use «show» under the builder."
+           in msg.inner_text(), p, what="the failed unhide")
+    assert msg.is_visible() and A2 in _rows(p)
+    assert bh.labels_in(None, "Mexico") == [A2]
+    note = _counter(p)          # the «show» the message points to
+    _until(lambda: note.is_visible() and "Hidden in builder: 1" in note.inner_text(), p, what="counter")
+    assert note.locator("button").inner_text() == "show"
