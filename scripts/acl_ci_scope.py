@@ -16,6 +16,12 @@ except ImportError:  # запуск как python3 scripts/acl_ci_scope.py
 ROOT_DOCS = {"README.md", "AGENTS.md", "CLAUDE.md", "AGENT_CONTEXT.md", "CHANGELOG.md"}
 # ACL-3209: tracker/config.json and tracker/engine.json are NOT documentation: tests read them
 # (repository id, master adoption), so a change to them runs the test shards.
+# ACL-3227: tests read these Markdown files, so they are not documentation either; a test in
+# tests/test_acl_ci_scope.py fails when a test names a docs file that is not classified.
+TEST_READ_DOCS = {
+    "docs/ACL-103-bi-field-mapping.md", "docs/SETUP-MAC.md", "docs/runtime/DELIVERY.md",
+    "docs/runtime/REPO_MOVE.md", "docs/system/CHANGELOG.md", "docs/system/ROUTINE_SENTRY_PROMPT.md",
+}
 
 # ACL-1581: PR проверяется на одной версии Python, полный набор — push-прогоны
 # (stage/main/master) и ручной запуск, они же доказательство для ACL-1565 и релиза.
@@ -96,6 +102,8 @@ def python_versions(paths, event_name, base_ref=None, branch=None):
 
 
 def is_documentation(name):
+    if name in TEST_READ_DOCS:
+        return False
     return name in ROOT_DOCS or name.startswith("docs/") and name.endswith(".md")
 
 

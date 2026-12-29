@@ -1,8 +1,10 @@
 """CI selection must never hide runtime changes or broken diff discovery."""
+import ast
+from pathlib import Path
 import subprocess
 
 import pytest
-from scripts.acl_ci_scope import changed_paths, classify, select
+from scripts.acl_ci_scope import ROOT_DOCS, TEST_READ_DOCS, changed_paths, classify, select
 
 
 @pytest.mark.parametrize("paths", [
@@ -396,3 +398,83 @@ def test_select_sees_a_new_bundled_file_in_the_pr_diff(tmp_path):
     assert select(tmp_path, "pull_request", pr(edit_only), workflow="windows-installer.yml")["windows"] is False
     result = select(tmp_path, "pull_request", pr(added), workflow="windows-installer.yml")
     assert result["windows"] is True and result["reason"] == "bundled-file-added-or-deleted"
+
+
+# ACL-3227: Markdown that a test reads is not "documentation" - a change to it runs the shards.
+ROOT = Path(__file__).resolve().parents[1]
+#: Docs paths that these test modules only name (temporary fixtures, path lists), never read from the repository.
+NAMED_ONLY = {
+    "README.md": {"test_acl3098_placeholders.py", "test_acl_batch_fold.py", "test_acl_process_instructions.py",
+                  "test_fold_changelog_2037.py"},
+    "AGENTS.md": {"test_acl_process_instructions.py", "test_tracker_v2.py"},
+    "CLAUDE.md": {"test_acl_process_instructions.py"},
+    "docs/repository/TRACKER.md": {"test_acl_batch_fold.py"},
+    "docs/repository/WORKFLOW.md": {"test_acl_batch_fold.py"},
+    "docs/repository/DELIVERY.md": {"test_acl_batch_fold.py"},
+    "docs/repository/VERIFICATION.md": {"test_acl_batch_fold.py"},
+    "docs/system/PROJECT.md": {"test_acl_process_instructions.py"},
+    "docs/TRACKER_AGENT_WORKFLOW.md": {"test_tracker_v2.py"},
+}
+
+
+def _joined(node):
+    """The trailing constant part of a `root / "docs" / "x.md"` chain, or a plain string."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _joined(node.left) + _joined(node.right)
+    return [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, str) else [None]
+
+
+def _docs_named_by_tests():
+    found = {}
+    for module in sorted((ROOT / "tests").rglob("*.py")):
+        if module == Path(__file__).resolve():
+            continue
+        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.BinOp, ast.Constant)):
+                continue
+            tail = []
+            for part in reversed(_joined(node)):
+                if part is None:
+                    break
+                tail.insert(0, part)
+            name = "/".join(tail)
+            if name.endswith(".md") and (name in ROOT_DOCS or name.startswith("docs/")) and (ROOT / name).is_file():
+                found.setdefault(name, set()).add(module.name)
+    return found
+
+
+def test_every_markdown_file_that_tests_name_is_classified():
+    """A new test that reads a docs file must add it to TEST_READ_DOCS (or to NAMED_ONLY if it only names it)."""
+    unclassified = {name: sorted(modules - NAMED_ONLY.get(name, set()))
+                    for name, modules in _docs_named_by_tests().items()
+                    if name not in TEST_READ_DOCS and modules - NAMED_ONLY.get(name, set())}
+    assert unclassified == {}
+
+
+def test_every_listed_test_read_doc_exists_and_is_named_by_a_test():
+    named = _docs_named_by_tests()
+    assert [n for n in sorted(TEST_READ_DOCS) if n not in named] == []
+
+
+@pytest.mark.parametrize("name,read", [*((n, True) for n in sorted(TEST_READ_DOCS)),
+                                       ("docs/note.md", False), ("docs/runtime/STAGING.md", False),
+                                       ("README.md", False)])
+def test_a_real_markdown_only_diff_selects_shards_only_for_files_tests_read(tmp_path, name, read):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "CI scope fixture")
+    git("config", "user.email", "ci-scope@example.invalid")
+    target = tmp_path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("before\n")
+    git("add", "."); git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    target.write_text("after\n")
+    git("commit", "-qam", "markdown only")
+    head = git("rev-parse", "HEAD")
+    pr = {"pull_request": {"base": {"sha": base, "ref": "stage"}, "head": {"sha": head}}}
+    for result in (select(tmp_path, "pull_request", pr),
+                   select(tmp_path, "push", {"before": base, "after": head}, ref="refs/heads/stage")):
+        assert result["linux"] is read and result["windows"] is read, result
