@@ -121,6 +121,8 @@ class Hub:
 
 @pytest.fixture
 def hub(monkeypatch):
+    import src.web.app  # noqa: F401 - its first import protects the saved token, which the plain reader below cannot open
+
     double = Hub()
     monkeypatch.setattr(token_vault, "read_secret_text", lambda p: Path(p).read_text(encoding="utf-8"))
     monkeypatch.setattr(token_vault, "write_secret_text", lambda p, v: Path(p).write_text(v, encoding="utf-8"))
