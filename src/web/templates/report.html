@@ -10637,7 +10637,8 @@ window.cbTree = (function () {
   /* ACL-3255: только аккаунт с блоками в нескольких странах оценивается по ссылке своей страны;
      у аккаунта одной страны ключа нет — общее состояние, как было. */
   function linkCountry(a) {
-    var blocks = document.querySelectorAll('.view-panel[data-country] .cb-acc-row[data-acc-label="' + CSS.escape(a.account) + '"]');
+    var blocks = Array.prototype.filter.call(document.querySelectorAll('.cb-acc-row[data-acc-label]'),
+      function (row) { return row.dataset.accLabel === a.account; });
     return blocks.length > 1 && a.form ? a.form.dataset.countryKey : '';
   }
 
