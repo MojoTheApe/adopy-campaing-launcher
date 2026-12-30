@@ -589,6 +589,71 @@ def test_with_another_workspace_buyer_actions_are_for_own_accounts_and_remove_co
     assert page.served.ops == []
 
 
+def test_with_another_workspace_buyer_add_account_and_add_country_are_off_and_say_why(feed):
+    page = feed(adjust=other_buyer)
+    page.evaluate("() => { window.amapOpenAdd = () => { window.__added = true; }; }")
+    for name in ("Add account", "Add country"):
+        button = page.locator(".ct-tools").get_by_role("button", name=name)
+        expect(button).to_be_disabled()
+        expect(button).to_have_accessible_description("Choose your own name in Workspace to add accounts and countries.")
+        button.click(force=True)
+    expect(page.locator(".ct-otherb")).to_be_visible()
+    expect(page.locator("#ct-addc")).to_be_hidden()
+    assert page.evaluate("window.__added") is None and page.served.ops == []
+
+
+def test_with_the_own_name_in_workspace_adding_is_on(feed):
+    page = feed()
+    expect(page.locator(".ct-otherb")).to_be_hidden()
+    for name in ("Add account", "Add country"):
+        expect(page.locator(".ct-tools").get_by_role("button", name=name)).to_be_enabled()
+
+
+def test_the_profile_state_is_asked_once_and_not_on_redraws(feed):
+    page = feed()
+    acts(page, "Demo_AM02", "Colombia")
+    page.wait_for_load_state("networkidle")
+    asked = len(page.served.warm_asked)
+    assert asked
+    for name in ("GCC", "All", "Latam", "All"):
+        market(page, name)
+    page.locator("#ct-search").fill("AM0")
+    page.locator("#ct-search").fill("")
+    feed_reload(page)
+    page.evaluate("window.aclCompanyTraffic.takeAccounts(document)")
+    page.wait_for_timeout(500)
+    assert len(page.served.warm_asked) == asked, page.served.warm_asked[asked:]
+
+
+def test_opened_goes_away_when_the_profile_is_closed(feed):
+    page = feed()
+    row = acts(page, "Demo_AM02", "Colombia")
+    page.served.warm["Demo_AM02"] = "warm"
+    page.served.job = {"state": "done", "results": {"Demo_AM02": {"ok": True, "status_reason": "Demo reason"}}}
+    row.get_by_role("button", name="Open", exact=True).click()
+    expect(row.locator(".ct-opened")).to_be_visible(timeout=10000)
+    expect(row.locator(".aov-open-msg")).to_contain_text("Opened.")
+    page.served.warm["Demo_AM02"] = "closed"
+    menu(page, "Colombia").get_by_role("menuitem", name="Close profiles").click()
+    press(page, "Close profiles")
+    expect(row.get_by_role("button", name="Open", exact=True)).to_be_visible()
+    expect(row.locator(".aov-open-msg")).to_have_text("")
+
+
+def test_an_account_that_is_being_opened_cannot_be_opened_from_its_other_country(feed):
+    page = feed()
+    page.served.warm.pop("Demo_AM01", None)
+    page.evaluate("window.aclWarmHome.refresh()")
+    first, other = acts(page, "Demo_AM01", "Peru"), acts(page, "Demo_AM01", "Chile")
+    expect(first.locator(".ct-open")).to_be_enabled()
+    first.locator(".ct-open").click()
+    expect(first.locator(".ct-open")).to_have_text("Opening…")
+    expect(other.locator(".ct-open")).to_be_disabled()
+    expect(other.locator(".ct-open")).to_have_attribute("title", "This profile is being opened")
+    page.served.job = {"state": "done", "results": {"Demo_AM01": {"ok": False, "message": "Demo refusal"}}}
+    expect(other.locator(".ct-open")).to_be_enabled(timeout=10000)
+
+
 def test_open_on_my_laptop_takes_the_account_as_open_on_my_pc_does(feed):
     page = feed(web=True)
     row = acts(page, "Demo_AM02", "Colombia")
