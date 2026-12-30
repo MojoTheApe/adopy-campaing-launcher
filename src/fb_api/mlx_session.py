@@ -224,12 +224,35 @@ def _prune() -> None:
         _BATCHES.popitem(last=False)
 
 
-def _token_mark(instance: str) -> str:
+def _token_mark(instance: str, env: dict | None = None) -> str:
     """Отпечаток токена слота: сменился — значит, вошли заново. Сам токен не хранится."""
     import hashlib
 
-    token = (os.environ.get(f"MULTILOGIN_AUTOMATION_TOKEN_{instance}") or "").strip()
+    env = os.environ if env is None else env
+    token = (env.get(f"MULTILOGIN_AUTOMATION_TOKEN_{instance}") or "").strip()
     return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else ""
+
+
+#: ACL-3600: slot -> mark of the token Multilogin answered 401 to, though it has not expired.
+_REFUSED: dict[str, str] = {}
+
+
+def mark_refused(instance: str) -> None:
+    instance = (instance or "").strip().upper()
+    mark = _token_mark(instance)
+    if mark:
+        _REFUSED[instance] = mark
+
+
+def clear_refused(instance: str) -> None:
+    _REFUSED.pop((instance or "").strip().upper(), None)
+
+
+def is_refused(instance: str, env: dict | None = None) -> bool:
+    """Was this very token refused? A new sign-in clears it by itself."""
+    instance = (instance or "").strip().upper()
+    mark = _token_mark(instance, env)
+    return bool(mark) and _REFUSED.get(instance) == mark
 
 
 def _new_state(now: float) -> dict:
@@ -259,6 +282,8 @@ def note_failure(code: str, instance: str, account: str = "", *, detail: str = "
     """
     instance = (instance or "").strip().upper()
     record_event(code, instance, account, detail=detail)
+    if code == TOKEN_EXPIRED:
+        mark_refused(instance)
     if code not in BATCH_STOPS:
         return
     mark = _token_mark(instance)
@@ -279,6 +304,7 @@ def note_started(instance: str) -> None:
     instance = (instance or "").strip().upper()
     if not instance:
         return
+    clear_refused(instance)
     with _LOCK:
         for state in _BATCHES.values():
             for key in ("stopped", "suspect", "probing"):
@@ -368,6 +394,7 @@ def scope(*, account: str = "", batch: str = ""):
 def reset_for_tests() -> None:
     with _LOCK:
         _BATCHES.clear()
+    _REFUSED.clear()
 
 
 # ───────────────────────── предполётная проверка токена ─────────────────────────

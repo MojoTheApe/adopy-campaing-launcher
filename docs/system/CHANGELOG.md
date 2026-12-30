@@ -1,5 +1,46 @@
 # System history
 
+## ACL-3600 — Web: any buyer can renew an expired Multilogin sign-in into the same workspace — 2026-12-29
+
+On the Web every active person can now use "Sign in again" when the Multilogin sign-in is expired, about to
+expire or refused. For a buyer or team lead the server saves it only into the workspace already connected, and
+only the sign-in changes. A first connection, a workspace switch, a pasted token, disconnect and repair stay
+admin-only. The server log says who renewed which connection. The Web no longer shows the Multilogin login
+email in the connection status. Desktop is unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2600).
+
+## ACL-3592 — Web: a person can remove accounts that are not assigned to them — 2026-12-29
+
+Removing an account that is not assigned to you now takes it out of your countries, Available accounts and the
+Accounts list, one at a time or several; assignments and other people's lists do not change. The server also accepts
+such a removal for an account that stands only in your own countries. A removed account stays removed also when it
+was stored under another spelling of its name. A refusal is shown next to the button.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2592).
+
+## ACL-3591 — Web: an admin's Multilogin sign-in reaches everybody — 2026-12-29
+
+On the Web, sign-in, saving a token, disconnecting and slot repair now change the shared team settings
+(`shared/.env`), and a personal copy of a Multilogin connection value no longer counts. Running workspaces pick
+up the change without a restart. Desktop is unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2591).
+
+## ACL-3554 — Home shows the whole company's traffic — 2026-12-28
+
+Home starts with Company traffic: a tile for every buyer and, below, the launches of the selected statistics by country
+(List) or as three columns to raise, stop and duplicate (Board). Market, team and buyer filters, the tiles and the
+advice buttons work in the browser on one loaded answer. Edit goals opens the shared goals editor. "My campaigns" keeps
+your own accounts in one table lined up with it, with their launches under each account, and does not change with the
+filters above. "You vs Others", the other buyers' account blocks and the My Goals tiles left Home.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2554).
+
+## ACL-3511 — BI deposits push sends its own User-Agent — 2026-12-28
+
+`scripts/acl_hub_bi_push.py` sent the default Python User-Agent, which Cloudflare
+rejects with HTTP 403 (error 1010) before the request reaches the telemetry hub, so
+the reports bot showed no deposits (FTD). Every part of the push now carries
+`User-Agent: acl-hub-bi-push/1`. The BI query, payload and hub Worker are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2511).
+
 ## ACL-3593 — Team leads' buyer lists appear in the Teams filter — 2026-12-29
 
 The Teams filter of Company traffic was empty when no explicit team had been created. `GET /v1/company-teams` now

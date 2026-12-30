@@ -24,7 +24,7 @@
     {% set bare = amap.no_accounts and not amap.countries and web_role is defined and web_role(request) == 'buyer' %}
     {% if not bare %}
     <div class="amap-head">
-      <h3>Account map</h3>
+      <h3>My campaigns</h3>
       <span class="amap-note">{{ amap.countries | length }} countries · numbers from {{ (amap.source_info or {}).get("description", "the selected statistics") }}</span>
       {#- Выбор периода переехал в шапку: он меняет всю страницу, а не эту
           секцию. Здесь остаётся только то, за какие дни показаны числа. -#}
