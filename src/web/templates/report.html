@@ -4801,10 +4801,13 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     (с точным временем) и становится ошибкой после него. Данные — из
     /multilogin-token-expiry: срок читается из самого токена без сети, сам
     токен на страницу не попадает. «Sign in again» открывает обычное подключение
-    Multilogin на странице Accounts. -#}
+    Multilogin на странице Accounts.
+    ACL-3600: в Web кнопка есть у всех; не-админу сервер даёт только продлить вход
+    в то же пространство. Результат входа — рядом с кнопкой. -#}
 <div id="mlx-expiry-banner" class="mlx-expiry" role="status" aria-live="polite" hidden>
   <span id="mlx-expiry-text"></span>
-  {% if wr_admin %}<button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>{% endif %}
+  <button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>
+  <span id="mlx-expiry-result"></span>
 </div>
 {#- ACL-2645: what ACL repaired (or deferred) about the two Multilogin slots —
     page-wide, not only inside the account-connect blocks. Text only. -#}
@@ -18242,12 +18245,18 @@ async function amapUnlink(account, kind, value, anchor, onOk) {
   }
 }
 
+/* ACL-3592: причина отказа из ответа: свои ответы несут `error`, отказ по правам — `detail`. */
+function aclRefusal(data, fallback) {
+  return (data && (data.error || (typeof data.detail === 'string' && data.detail))) || fallback;
+}
+
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL на этой машине. */
 async function amapRemoveFromAcl(account, anchor) {
   /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
   if (!await aclConfirm(typeof window !== 'undefined' && window.ACL_WEB ? 'Remove ' + account + ' from ACL?\n\n'
     + 'This takes it out of every country and disconnects it. It also leaves your countries and the Accounts list in Desktop ACL.\n\n'
     + 'It stays assigned and moves to Available accounts; Save on Accounts connects it again. '
+    + 'An account that is not assigned to you only leaves your countries and lists. '
     + 'Its history, its campaigns in Meta and its Multilogin profile stay as they are.'
     : 'Remove ' + account + ' from ACL on this computer?\n\n'
     + 'This deletes its row in this computer\'s account map (the Multilogin profile link and '
@@ -18263,7 +18272,7 @@ async function amapRemoveFromAcl(account, anchor) {
     body: JSON.stringify({ account_name: account, also_unlink: true })
     });
     var d = null; try { d = await r.json(); } catch (e) {}
-    if (!d || !d.ok) { aclInlineError(anchor, (d && d.error) || 'Could not remove the account'); return; }
+    if (!d || !d.ok) { aclInlineError(anchor, aclRefusal(d, 'Could not remove the account')); return; }
     location.reload();
   } catch (e) { aclInlineError(anchor, String(e && e.message || e)); }
   finally {
@@ -18825,7 +18834,8 @@ function amapMlPaint(block) {
   if (alive && state.email) line.appendChild(document.createTextNode(' · ' + state.email));
   if (alive && state.workspace) line.appendChild(document.createTextNode(' · workspace ' + state.workspace));
   if (alive && state.expires_at) line.appendChild(document.createTextNode(' · until ' + state.expires_at));
-  ml.querySelector('.amap-ml-open').hidden = !state || alive;
+  var open = ml.querySelector('.amap-ml-open');  /* ACL-3600: a Web non-admin's block has no buttons */
+  if (open) open.hidden = !state || alive;
   /* Выйти можно из любого слота, где что-то сохранено, — и из просроченного. */
   var out = ml.querySelector('.amap-ml-logout');
   if (out) out.hidden = !(state && state.has_token);
@@ -18846,6 +18856,8 @@ function amapMlRefresh(inst, force) {
         AMAP_ML_STATE[inst] = j || {};
         delete AMAP_ML_PENDING[inst];
         amapMlPaintAll();
+        /* ACL-3600: Multilogin refused a token that has not expired — the server now says so to the banner. */
+        if (window.ACL_WEB && j && j.reason === 'expired' && typeof aclMlxExpiryRefresh === 'function') aclMlxExpiryRefresh();
       }
       return j;
     });
@@ -18886,7 +18898,12 @@ async function amapMlSubmit(btn, paste) {
   /* ACL-1441: выбор рабочего пространства из пикера — тем же запросом. */
   var picker = form.querySelector('.amap-ml-ws');
   if (!paste && picker) data.workspace_id = picker.querySelector('select').value;
-  var keepPass = false;
+  var keepPass = false, fromBanner = !!block.dataset.mlRenew;
+  /* ACL-3600: the result of a sign-in started from the banner is also shown next to its button. */
+  var tell = function (text, bad) {
+    amapMlSay(block, text, bad);
+    if (fromBanner) aclMlxResult(text);
+  };
   if (paste ? !data.token : !data.email || !data.password) {
     amapMlSay(block, paste ? 'Paste the token first' : 'Email and password, please', true); return;
   }
@@ -18929,7 +18946,7 @@ async function amapMlSubmit(btn, paste) {
       var hits = b.querySelector('.amap-hits');
       if (hits) { hits.replaceChildren(); hits.hidden = true; }
     });
-    token.value = '';
+    if (token) token.value = '';
     amapMlSay(block, 'Token saved; checking connection…');
     /* ACL-2185: токен обновлён — форма, открытая кнопкой «Sign in again»,
        больше не нужна (её уберёт перерисовка), плашка о сроке перечитывается. */
@@ -18937,9 +18954,9 @@ async function amapMlSubmit(btn, paste) {
     var state = await amapMlRefresh(inst, true);
     amapMlNoteClearIfConnected();
     aclMlxExpiryRefresh();
-    amapMlSay(block, state && state.alive ? 'Connected' + (j.workspace ? ' to workspace ' + j.workspace : '') + '. Reload to search profiles.' :
+    tell(state && state.alive ? 'Connected' + (j.workspace ? ' to workspace ' + j.workspace : '') + '. Reload to search profiles.' :
       'Token saved, but connection could not be verified. Check Multilogin and try again.', !(state && state.alive));
-  } catch (e) { amapMlSay(block, String(e.message || e), true); }
+  } catch (e) { tell(String(e.message || e), true); aclMlxExpiryRefresh(); }
   finally {
     if (!keepPass) pass.value = '';
     delete form.dataset.busy;
@@ -18980,7 +18997,8 @@ function amapMlSaveToken(btn) { return amapMlSubmit(btn, true); }
    /multilogin-token-expiry (офлайн-разбор exp, токена в ответе нет). Между
    запросами состояние пересчитывается по часам браузера, чтобы плашка
    включилась ровно за час до срока без лишних обращений к серверу. */
-var ACL_MLX_EXPIRY = {slots: [], warn: 3600, timer: 0};
+var ACL_MLX_EXPIRY = {slots: [], warn: 3600, timer: 0, result: ''};
+function aclMlxResult(text) { ACL_MLX_EXPIRY.result = text; aclMlxExpiryPaint(); }
 function aclMlxPad(n) { return ('0' + n).slice(-2); }
 function aclMlxWhen(epoch) {
   var d = new Date(epoch * 1000);
@@ -18991,11 +19009,12 @@ function aclMlxExpiryModel(slots, warn, nowEpoch) {
   /* Самый срочный слот: истёкший важнее скоро истекающего. */
   var worst = null;
   (slots || []).forEach(function (s) {
-    if (typeof s.expires_epoch !== 'number') return;
+    var refused = s.state === 'refused';
+    if (typeof s.expires_epoch !== 'number' && !refused) return;
     var left = s.expires_epoch - nowEpoch;
-    var state = left <= 0 ? 'expired' : left <= warn ? 'warning' : 'ok';
+    var state = typeof s.expires_epoch === 'number' && left <= 0 ? 'expired' : refused ? 'refused' : left <= warn ? 'warning' : 'ok';
     if (state === 'ok') return;
-    var rank = state === 'expired' ? 0 : 1;
+    var rank = state === 'warning' ? 1 : 0;
     if (!worst || rank < worst.rank || (rank === worst.rank && s.expires_epoch < worst.epoch)) {
       worst = {rank: rank, state: state, epoch: s.expires_epoch, instance: s.instance, left: left};
     }
@@ -19006,15 +19025,18 @@ function aclMlxExpiryPaint() {
   var box = document.getElementById('mlx-expiry-banner'), text = document.getElementById('mlx-expiry-text');
   if (!box || !text) return;
   var m = aclMlxExpiryModel(ACL_MLX_EXPIRY.slots, ACL_MLX_EXPIRY.warn, Date.now() / 1000);
-  if (!m) { box.hidden = true; box.classList.remove('mlx-expired'); return; }
+  var result = document.getElementById('mlx-expiry-result'), button = document.getElementById('mlx-expiry-signin');
+  if (result) result.textContent = ACL_MLX_EXPIRY.result;
+  if (button) button.hidden = !m;
+  if (!m) { text.textContent = ''; box.hidden = !ACL_MLX_EXPIRY.result; box.classList.remove('mlx-expired'); return; }
   var label = (window.ACL_MLX_LABELS && window.ACL_MLX_LABELS[m.instance]) || m.instance;
   var when = aclMlxWhen(m.epoch);
-  /* ACL-3526: в Web подключение меняет только админ, у остальных кнопки входа нет. */
-  var own = !!document.getElementById('mlx-expiry-signin') || !window.ACL_WEB;
-  box.classList.toggle('mlx-expired', m.state === 'expired');
+  box.classList.toggle('mlx-expired', m.state !== 'warning');
   text.textContent = m.state === 'expired'
-    ? 'Multilogin token expired at ' + when + ' (' + label + '). ' + (own ? 'Profiles cannot start until you sign in again.' : 'Profiles cannot start until an admin signs in again.')
-    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. ' + (own ? 'Sign in again to renew it.' : 'An admin signs in again to renew it.');
+    ? 'Multilogin token expired at ' + when + ' (' + label + '). Profiles cannot start until you sign in again.'
+    : m.state === 'refused'
+    ? 'Multilogin no longer accepts the saved sign-in (' + label + '). Profiles cannot start until you sign in again.'
+    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. Sign in again to renew it.';
   box.hidden = false;
 }
 function aclMlxExpiryRefresh() {
@@ -19029,7 +19051,11 @@ function aclMlxExpiryRefresh() {
     .catch(function () { aclMlxExpiryPaint(); });
 }
 function aclMlxExpiryBoot() {
-  aclMlxExpiryRefresh();
+  aclMlxExpiryRefresh().then(function () {
+    /* ACL-3600: in Web the sign-in is shared; ask once whether Multilogin still accepts it. */
+    if (!window.ACL_WEB) return;
+    ACL_MLX_EXPIRY.slots.forEach(function (s) { if (s.state === 'ok') amapMlRefresh(s.instance, false); });
+  });
   if (!ACL_MLX_EXPIRY.timer) ACL_MLX_EXPIRY.timer = setInterval(aclMlxExpiryRefresh, 60000);
 }
 /* «Sign in again» — то же подключение, что и «Connect Multilogin» на странице
@@ -19045,9 +19071,19 @@ function aclMlxSignInAgain() {
     sel.value = worst.instance;
     amapMlRefresh(worst.instance, false);
   }
+  /* ACL-3600: a Web non-admin has no Multilogin line on the page until they renew from here. */
+  if (!block.querySelector('.amap-ml')) {
+    var box = document.createElement('div'), line = document.createElement('span');
+    box.className = 'amap-ml';
+    line.className = 'amap-ml-line';
+    box.appendChild(line);
+    block.appendChild(box);
+  }
+  ACL_MLX_EXPIRY.result = '';
   block.dataset.mlRenew = '1';
   amapMlPaint(block);
   amapMlOpen(block.querySelector('.amap-ml-open') || block, true);
+  amapMlRefresh(amapMlInstance(block), false);
   block.scrollIntoView({block: 'center'});
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', aclMlxExpiryBoot);
@@ -29102,7 +29138,7 @@ function aclPickerSearchAll(text, insts) {
     if (hiddenCount) {
       html += '<p class="acc-hidden-bar">'
         + '<span>' + hiddenCount + (hiddenCount === 1 ? ' account hidden' : ' accounts hidden')
-        + ' on this machine</span> '
+        + (window.ACL_WEB ? '' : ' on this machine') + '</span> '
         + '<button type="button" class="acc-btn" id="ac-show-hidden">'
         + (showHidden ? 'hide them again' : 'show them') + '</button></p>';
     }
@@ -29125,6 +29161,7 @@ function aclPickerSearchAll(text, insts) {
            в списке. Что произойдёт под кнопкой, решается по строке. */
         + '<td class="col-pick">'
         + '<input type="checkbox" class="ac-check" data-removable="' + (removable ? '1' : '0')
+        + '" data-assigned="' + (a.assigned === false ? '0' : '1')
         + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
@@ -29156,8 +29193,8 @@ function aclPickerSearchAll(text, insts) {
             ? ' <button type="button" class="acc-btn ac-hide" data-back="1"'
               + ' title="Bring it back into the list">Unhide</button>'
             : ' <button type="button" class="acc-btn danger ac-drop" data-removable="'
-              + (removable ? '1' : '0') + '" title="'
-              + (window.ACL_WEB ? WEB_REMOVE : removable
+              + (removable ? '1' : '0') + '" data-assigned="' + (a.assigned === false ? '0' : '1') + '" title="'
+              + (window.ACL_WEB ? (a.assigned === false ? NOT_MINE_REMOVE : WEB_REMOVE) : removable
                   ? 'Removes the account from ACL on this machine. The shared sheet keeps it.'
                   : 'Comes from the shared sheet — it leaves the list on this machine. The shared sheet keeps it.')
               + '">Remove</button>')
@@ -29256,7 +29293,7 @@ function aclPickerSearchAll(text, insts) {
       .map(function (c) {
         var row = c.closest('tr');
         return { label: row && row.getAttribute('data-label'),
-                 removable: c.dataset.removable === '1' };
+                 removable: c.dataset.removable === '1', notMine: c.dataset.assigned === '0' };
       })
       .filter(function (x) { return x.label; });
   }
@@ -29275,16 +29312,20 @@ function aclPickerSearchAll(text, insts) {
   /* ACL-3526: что делает Remove в Web — строка остаётся, потому что аккаунт назначен человеку. */
   var WEB_REMOVE = 'ACL disconnects the account. It stays assigned and in this list; press Save to connect it again. '
     + 'It leaves the Accounts list in Desktop ACL.';
+  /* ACL-3592: чужой аккаунт уходит из своих стран и своего списка. */
+  var NOT_MINE_REMOVE = 'It is not assigned to you: it leaves your countries and your list. Its assignment does not change.';
   async function removeMany(picked) {
     if (!picked.length) return;
     var labels = picked.map(function (x) { return x.label; });
     var list = labels.slice(0, 8).join(', ') + (labels.length > 8 ? ' and ' + (labels.length - 8) + ' more' : '');
-    var mapped = picked.filter(function (x) { return x.removable; }).map(function (x) { return x.label; });
-    var sheet = picked.filter(function (x) { return !x.removable; }).map(function (x) { return x.label; });
+    var others = picked.filter(function (x) { return x.notMine; }).map(function (x) { return x.label; });
+    var mapped = picked.filter(function (x) { return !x.notMine && x.removable; }).map(function (x) { return x.label; });
+    var sheet = picked.filter(function (x) { return !x.notMine && !x.removable; }).map(function (x) { return x.label; });
     if (!await aclConfirm('Remove ' + labels.length + ' account(s) from ACL?'
         + String.fromCharCode(10, 10) + list + String.fromCharCode(10, 10)
         + (window.ACL_WEB ? 'ACL disconnects them. They stay assigned and in this list; press Save on an account to connect it again. '
-            + 'They leave the Accounts list in Desktop ACL.' :
+            + 'They leave the Accounts list in Desktop ACL.'
+            + (others.length ? ' ' + others.length + ' not assigned to you leave your countries and your list.' : '') :
           (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
         + (sheet.length ? sheet.length + ' came from the shared sheet with nothing stored here — '
             + 'they leave the list on this computer and can be brought back.' + String.fromCharCode(10) : '')
@@ -29293,9 +29334,16 @@ function aclPickerSearchAll(text, insts) {
 
     var btn = el('ac-bulk-drop');
     if (btn) btn.disabled = true;
+    aclInlineError(btn, '');
     say('Working through ' + labels.length + '…');
 
     var jobs = [];
+    if (others.length) {
+      jobs.push(fetch('/account-map-remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_names: others, also_unlink: true })
+      }).then(function (r) { return r.json(); }));
+    }
     if (mapped.length) {
       jobs.push(fetch('/account-map-remove', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -29312,9 +29360,15 @@ function aclPickerSearchAll(text, insts) {
     Promise.all(jobs).then(function (all) {
       if (btn) btn.disabled = false;
       var bad = all.filter(function (d) { return !d || !d.ok; });
-      if (bad.length) { say((bad[0] && bad[0].error) || 'failed', 'err'); load(true); return; }
+      if (bad.length) {
+        var why = aclRefusal(bad[0], 'failed');
+        /* Ничего не вышло — список и галочки не трогаем: причина стоит у кнопки. */
+        say(why, 'err');
+        if (bad.length === all.length) aclInlineError(btn, why); else load(true);
+        return;
+      }
       var parts = [];
-      if (mapped.length) parts.push('removed: ' + mapped.length);
+      if (mapped.length + others.length) parts.push('removed: ' + (mapped.length + others.length));
       if (sheet.length) parts.push('removed from the list: ' + sheet.length);
       say(parts.join(' · '), 'ok');
       load(true);
@@ -29336,7 +29390,7 @@ function aclPickerSearchAll(text, insts) {
     }).then(function (r) { return r.json(); })
       .then(function (d) {
         btn.disabled = false;
-        if (!d.ok) { say(d.error || 'failed', 'err'); return; }
+        if (!d.ok) { aclInlineError(btn, aclRefusal(d, 'failed')); return; }
         say(back ? ('Back in the list: ' + label) : ('Hidden here: ' + label), 'ok');
         load(true);
       })
@@ -29352,9 +29406,10 @@ function aclPickerSearchAll(text, insts) {
     var row = btn.closest('tr'); if (!row) return;
     var label = row.getAttribute('data-label');
     var hasRow = btn.dataset.removable === '1';
+    var notMine = !!window.ACL_WEB && btn.dataset.assigned === '0';
     if (!await aclConfirm('Remove "' + label + '" from ACL?'
         + String.fromCharCode(10, 10)
-        + (window.ACL_WEB ? WEB_REMOVE : hasRow
+        + (window.ACL_WEB ? (notMine ? NOT_MINE_REMOVE : WEB_REMOVE) : hasRow
             ? 'This computer drops its row for the account and the account leaves '
               + 'the Accounts list. It stays in the shared sheet with all its '
               + 'history; add it again any time.'
@@ -29364,26 +29419,27 @@ function aclPickerSearchAll(text, insts) {
         { okLabel: 'Remove', danger: true })) return;
     if (!btn.isConnected) return;
     btn.disabled = true;
+    aclInlineError(btn, '');
     var done = function (ok, err) {
       btn.disabled = false;
-      if (!ok) { say(err || 'failed', 'err'); return; }
+      if (!ok) { aclInlineError(btn, err || 'failed'); return; }
       say('Removed from ACL: ' + label, 'ok');
       load(true);
     };
-    if (!hasRow) {
+    if (!hasRow && !notMine) {
       fetch('/api/accounts-hidden', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: label, hidden: true })
       }).then(function (r) { return r.json(); })
-        .then(function (d) { done(d && d.ok, d && d.error); })
+        .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
         .catch(function (e) { done(false, String(e)); });
       return;
     }
     fetch('/account-map-remove', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_name: label })
+      body: JSON.stringify(notMine ? { account_name: label, also_unlink: true } : { account_name: label })
     }).then(function (r) { return r.json(); })
-      .then(function (d) { done(d && d.ok, d && d.error); })
+      .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
       .catch(function (e) { done(false, String(e)); });
   }
 
@@ -30719,8 +30775,10 @@ window.aclTeamLibrary = (function () {
     <input type="email" class="amap-ml-email" placeholder="Multilogin email" autocomplete="username" size="18">
     <input type="password" class="amap-ml-pass" placeholder="password" autocomplete="current-password" size="14">
     <button type="button" class="amap-btn" onclick="amapMlSignin(this)">Connect</button>
+    {%- if wr_admin %}
     <input type="password" class="amap-ml-token" placeholder="or paste automation token" size="22" autocomplete="off">
     <button type="button" class="amap-btn" onclick="amapMlSaveToken(this)">Save token</button>
+    {%- endif %}
   </div>
 </template>
 {% if not wr %}<dialog id="amap-rpa-help">
