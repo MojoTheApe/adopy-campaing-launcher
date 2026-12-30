@@ -165,6 +165,16 @@ def test_own_and_other_campaigns_open_a_panel_that_says_what_is_copied_and_what_
     assert not page.errors, page.errors
 
 
+@pytest.mark.parametrize("currency, asked", [("USD", False), ("EUR", True)])
+def test_the_budget_is_asked_only_for_an_account_of_another_currency(feed, currency, asked):
+    page = feed()
+    page.evaluate("""c => { const of = window.cbLifetime.facts;
+      window.cbLifetime.facts = account => ({...of(account), currency: c}); }""", currency)
+    open_peru(page)
+    expect(go(page)).to_be_enabled()
+    assert ("budget for Demo_AM01" in panel(page).locator(".dp-need").inner_text()) is asked
+
+
 def test_an_unknown_campaign_says_what_is_missing_and_shows_no_guess(feed):
     page = feed(card=unknown_card)
     open_peru(page)
