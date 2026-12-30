@@ -326,6 +326,28 @@ def test_a_name_read_beside_this_one_makes_nothing_unsure(world):  # noqa: F811
     assert by_name(ok("AccA MX", "Ann", also=["AccA PE"])["adsets"])["south"]["unsure"] is True
 
 
+def test_a_name_read_beside_that_fits_two_accounts_stays_unsure(world, monkeypatch):  # noqa: F811
+    """"AccA" can be "AccA PE" too, whose list is not read: its answer has the money under an unknown campaign."""
+    rows(world, _raw("2026-03-03", "1", "AccA SA", "set-1", "Mexico", 20.0, 1, 0),
+         _raw("2026-03-03", "1", "AccA", "south", "Mexico", 60.0, 1, 0), base=())
+    monkeypatch.setattr(ct, "_own_names", lambda: ["AccA SA", "AccA PE"])
+    own_list(world, adset(), adset("12", "2", "south"), campaigns=[campaign(), campaign("2", "Camp two")], account="AccA SA")
+    south = by_name(ok("AccA SA", "Ann", also=["AccA"])["adsets"])["south"]
+    assert (south["spend"], south["unsure"]) == (None, True)
+    beside = by_name(ok("AccA", "Ann", also=["AccA SA"])["adsets"])["south"]
+    assert beside["spend"] == 60.0 and beside["key"] != south["key"]
+
+
+def test_two_saved_ad_sets_of_the_name_read_beside_stay_unsure(world):  # noqa: F811
+    """The answer for the other name cannot say which of the two has the money, so neither gets a sure number here."""
+    rows(world, _raw("2026-03-03", "1", "AccA MX", "set-1", "Mexico", 20.0, 1, 0),
+         _raw("2026-03-03", "1", "AccA PE", "south", "Mexico", 77.0, 1, 0), base=())
+    own_list(world, adset(), adset("12", "2", "south"), adset("13", "3", "south"),
+             campaigns=[campaign(), campaign("2", "Camp two"), campaign("3", "Camp three")])
+    south = [a for a in ok("AccA MX", "Ann", also=["AccA PE"])["adsets"] if a["name"] == "south"]
+    assert [(a["spend"], a["unsure"]) for a in south] == [(None, True)] * 2
+
+
 def test_the_route_passes_the_names_read_beside(monkeypatch):
     from src.web import app as web
 
