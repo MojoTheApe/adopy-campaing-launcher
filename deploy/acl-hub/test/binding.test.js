@@ -340,3 +340,20 @@ test("a team lead works with the people of the My buyers list, as in the applica
   await removed(null);
   assert.notEqual((await scope(LEAD))[0].assignment_ref, row.assignment_ref);
 });
+
+test("ACL-3603: filling an own empty row completes it and never changes a colleague the person cannot see", async () => {
+  const { env, call, bind } = await setup();
+  const mine = async () => (await call(ME, "GET", "/v1/my-accounts")).body.accounts.find((a) => a.account_name === "Doc1");
+  await call(ME, "POST", "/v1/my-accounts/add", { rows: [{ account_name: "Doc1" }, { account_name: "Doc2" }] });
+  const fields = { profile_id: P1, folder_id: "f1", multilogin_instance: "B", ad_account_id: "act_101", country: "PE" };
+  assert.equal((await bind(ME, "Doc1", { ...fields, page_id: "" })).status, 200);
+  const row = await mine();
+  assert.deepEqual(Object.fromEntries(Object.keys(fields).map((f) => [f, row[f]])), fields);
+
+  await env.DB.prepare("INSERT INTO account_assignments (user_email, account_name, profile_id, folder_id, multilogin_instance, assigned_by, assigned_at) VALUES (?, 'Doc2', ?, 'f2', 'A', 'x', 'x')")
+    .bind(OTHER, P2).run();
+  const refused = await bind(ME, "Doc2", { profile_id: randomUUID(), folder_id: "f1", multilogin_instance: "B" });
+  assert.deepEqual([refused.status, refused.body.code], [409, "shared"]);
+  const theirs = await env.DB.prepare("SELECT profile_id FROM account_assignments WHERE user_email = ? AND account_name = 'Doc2'").bind(OTHER).first();
+  assert.equal(theirs.profile_id, P2);
+});

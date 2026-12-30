@@ -1,4 +1,4 @@
-"""ACL-2901: первый вход юзера переносит карту машины на хаб (один раз, без кликов)."""
+"""ACL-2901, ACL-3603: the first sign-in saves the accounts of this computer in the Hub, once and without a question."""
 import csv
 import json
 
@@ -43,29 +43,35 @@ def write_map(env, rows):
 
 
 class Hub:
-    """Хаб в памяти: my-accounts отдаёт назначения, seed принимается только при пустом списке."""
+    """The Hub in memory: my-accounts gives the assignments, add saves what nobody has."""
 
-    def __init__(self, assigned=None, seed_status=None):
+    def __init__(self, assigned=None, add_status=None, taken=()):
         self.assigned = list(assigned or [])
-        self.seed_status = seed_status
-        self.seeds = []
+        self.add_status, self.taken = add_status, set(taken)
+        self.adds = []
         self.calls = []
 
     def __call__(self, method, url, headers, body):
         self.calls.append((method, url))
         if url.endswith("/v1/session"):
             return 200, {}, {"key": KEY}
-        if url.endswith("/v1/my-accounts/seed"):
+        if url.endswith("/v1/my-accounts/add"):
             payload = json.loads(body.decode("utf-8"))
-            self.seeds.append(payload)
-            if self.seed_status == "down":
+            self.adds.append(payload)
+            if self.add_status == "down":
                 raise OSError("no network")
-            if self.seed_status:
-                return self.seed_status, {}, None
-            if self.assigned:
-                return 409, {}, {"error": "already has assignments"}
-            self.assigned = [dict(r, removed_at=None) for r in payload["rows"]]
-            return 200, {}, {"ok": True, "seeded": len(payload["rows"])}
+            if self.add_status:
+                return self.add_status, {}, None
+            results = []
+            for r in payload["rows"]:
+                if r["account_name"] in self.taken:
+                    results.append({"account_name": r["account_name"], "status": "taken", "by_name": "Buyer Two"})
+                else:
+                    self.assigned.append(dict(r, removed_at=None))
+                    results.append({"account_name": r["account_name"], "status": "added"})
+            return 200, {}, {"results": results}
+        if url.endswith("/v1/my-settings"):      # an older Hub without this list
+            return 404, {}, None
         etag = '"e%d"' % len(self.assigned)
         if headers.get("If-None-Match") == etag:
             return 304, {"etag": etag}, None
@@ -76,86 +82,71 @@ def run(hub):
     return ua.sync(http=hub, token_provider=lambda: GOOGLE)
 
 
-def seed_calls(hub):
-    return [c for c in hub.calls if c[1].endswith("/seed")]
+def sent(hub):
+    return [r["account_name"] for p in hub.adds for r in p["rows"]]
 
 
-def test_empty_user_gets_map_seeded_without_proxy_or_tracking(env):
+def test_first_sign_in_saves_the_map_without_proxy_or_tracking(env):
     write_map(env, [
         {"account_name": "UL921", "ad_account_id": "act_1", "page_id": "p1", "profile_id": "pr1",
          "proxy_host": "1.2.3.4", "proxy_password": "pw", "tracking_link": "https://t/x", "country": "US",
-         "buyer": "Dana"},
+         "buyer": "Selected"},
         {"account_name": "DQ204", "ad_account_id": "act_2"},
     ])
     hub = Hub()
-    r = run(hub)
-    assert r["status"] == "updated" and r["seeded"] == 2
-    rows = hub.seeds[0]["rows"]
+    assert run(hub)["status"] == "updated"
+    rows = hub.adds[0]["rows"]
     assert {row["account_name"] for row in rows} == {"UL921", "DQ204"}
     for row in rows:
-        assert set(row) <= set(ua.SEED_FIELDS)
-    raw = json.dumps(hub.seeds[0])
-    assert "proxy" not in raw and "tracking" not in raw and "1.2.3.4" not in raw and "pw" not in raw
-    assert "Dana" not in raw  # локальные колонки (buyer…) не уходят
-    # после сида аккаунты числятся серверными: снятие админом потом скроет их
-    assert sorted(ua.load_state()["names"]) == ["DQ204", "UL921"]
+        assert set(row) <= set(ua.ADD_FIELDS)
+    raw = json.dumps(hub.adds)
+    assert not any(x in raw for x in ("proxy", "tracking", "1.2.3.4", "pw", "Selected"))
+    assert sorted(ua.load_state()["names"]) == ["DQ204", "UL921"]   # an admin's removal hides them later
 
 
-def test_seed_happens_once_per_user(env):
+def test_the_map_is_saved_once(env):
     write_map(env, [{"account_name": "A1"}])
     hub = Hub()
     run(hub)
-    hub.assigned = []  # админ всё удалил бы — повторного сида всё равно нет
+    hub.assigned = []      # an admin removed them all: still no second time
     run(hub)
     run(hub)
-    assert len(seed_calls(hub)) == 1
-    assert ua.load_state()["seeded_for"] == ["buyer@adopy.test"]
+    assert sent(hub) == ["A1"]
 
 
-def test_user_with_assignments_is_not_seeded(env):
-    write_map(env, [{"account_name": "Mine"}])
+def test_accounts_the_person_already_has_do_not_stop_the_others(env):
+    write_map(env, [{"account_name": "Mine"}, {"account_name": "Server1"}])
     hub = Hub(assigned=[{"account_name": "Server1", "ad_account_id": "act_9", "removed_at": None}])
     run(hub)
-    assert seed_calls(hub) == []
+    assert sent(hub) == ["Mine"]
 
 
-def test_hub_refusal_409_is_final(env):
-    write_map(env, [{"account_name": "Mine"}])
-    hub = Hub(seed_status=409)
+@pytest.mark.parametrize("failure", ["down", 500, 401])
+def test_a_failed_save_is_repeated_on_the_next_sync_and_changes_nothing(env, failure):
+    write_map(env, [{"account_name": "A1"}, {"account_name": "B2"}])
+    before = (env / "map.csv").read_bytes()
+    hub = Hub(add_status=failure, taken=["B2"])
+    assert run(hub)["ok"]
+    assert (env / "map.csv").read_bytes() == before
+    hub.add_status = None
     run(hub)
-    run(hub)
-    assert len(seed_calls(hub)) == 1
-    assert "buyer@adopy.test" in ua.load_state()["seeded_for"]
+    assert sorted(r["account_name"] for r in hub.assigned) == ["A1"] and len(hub.adds) == 2
 
 
-@pytest.mark.parametrize("failure", ["down", 500])
-def test_failed_seed_is_retried_on_next_sync(env, failure):
-    write_map(env, [{"account_name": "A1"}])
-    hub = Hub(seed_status=failure)
-    r = run(hub)
-    assert r["ok"] and "seeded" not in r
-    assert ua.load_state()["seeded_for"] == []
-    hub.seed_status = None
-    r = run(hub)  # без ETag прошлого ответа: не 304, перенос повторяется
-    assert r["seeded"] == 1 and len(seed_calls(hub)) == 2
-
-
-def test_hidden_and_duplicate_rows_are_not_seeded(env):
+def test_hidden_and_duplicate_rows_are_not_sent(env):
     write_map(env, [{"account_name": "Keep"}, {"account_name": "Gone"}, {"account_name": "keep "}])
     hidden_accounts.set_hidden("Gone", True)
     hub = Hub()
     run(hub)
-    assert [r["account_name"] for r in hub.seeds[0]["rows"]] == ["Keep"]
+    assert sent(hub) == ["Keep"]
 
 
-def test_empty_map_sends_nothing_and_is_done(env):
+def test_empty_map_sends_nothing(env):
     hub = Hub()
-    r = run(hub)
-    assert r["status"] == "updated" and seed_calls(hub) == []
-    assert ua.load_state()["seeded_for"] == ["buyer@adopy.test"]
+    assert run(hub)["status"] == "updated" and hub.adds == []
 
 
-def test_seed_does_not_touch_local_map(env):
+def test_saving_does_not_touch_the_local_map(env):
     write_map(env, [{"account_name": "UL921", "ad_account_id": "act_1", "proxy_host": "h",
                      "tracking_link": "https://t"}])
     before = (env / "map.csv").read_bytes()
