@@ -461,6 +461,38 @@ def test_two_ad_sets_of_one_campaign_stay_opened_when_it_becomes_unknown(feed):
     expect(go(page)).to_have_text("Open 0 cards in Builder")     # both ad sets were in the opened card
 
 
+def test_an_ad_set_is_not_lost_when_two_unknown_rows_turn_out_to_be_one_campaign(feed):
+    page = feed(card=unknown_card)
+    page.evaluate(rows_js(["Demo_BO11", "PE_Demo_Offer_1"], ["Demo_BO11", "PE_Demo_Offer_2"]))
+    expect(go(page)).to_have_text("Open 2 cards in Builder")
+    answers = [unknown_card]                                     # the card of the first row opens, then the campaign is saved
+    page.served.card = lambda adset: (answers.pop() if answers else lambda a: known_card(a, "Demo one campaign"))(adset)
+    go(page).click()
+    expect(panel(page).get_by_role("alert")).to_contain_text("has changed")
+    assert cards(page) == ["Peru|Demo_AM01"]
+    # the first row is still shown as it was opened; the second is the saved campaign and is not in any card
+    expect(go(page)).to_have_text("Open 1 card in Builder")
+    go(page).click()
+    expect(panel(page)).to_have_count(0)
+    assert cards(page) == ["Peru|Demo_AM01", "Peru|Demo_AM01"]
+
+
+def test_a_part_of_a_campaign_in_a_card_is_said_and_the_whole_can_still_be_opened(feed):
+    page = feed(card=unknown_card)
+    page.evaluate(rows_js(["Demo_BO11", "PE_Demo_Offer_1"], ["Demo_BO11", "PE_Demo_Offer_2"]))
+    acc(page, "Demo_AM05").locator("input").check()
+    answers = [unknown_card]                                     # A -> AM01 opens; A -> AM05 and B are already the saved campaign
+    page.served.card = lambda adset: (answers.pop() if answers else lambda a: known_card(a, "Demo one campaign"))(adset)
+    go(page).click()
+    expect(panel(page).get_by_role("alert")).to_contain_text("has changed")
+    expect(panel(page)).to_contain_text("A card with a part of this campaign is already open in Demo_AM01. The next card has the whole campaign.")
+    expect(acc(page, "Demo_AM01")).not_to_contain_text("card opened")
+    expect(go(page)).to_have_text("Open 2 cards in Builder")
+    go(page).click()
+    expect(panel(page)).to_have_count(0)
+    assert cards(page) == ["Peru|Demo_AM01", "Peru|Demo_AM01", "Peru|Demo_AM05"]
+
+
 def test_with_another_buyer_in_workspace_the_panel_says_what_to_do(feed):
     page = feed()
     page.evaluate("""() => {                                 // the account map of the page, as the server marks it

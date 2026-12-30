@@ -130,8 +130,15 @@
   function markOf(item) { return (item.got && item.got.campaign) || item.key; }
   function doneKey(item, account) { return JSON.stringify([item.key, fold(account.name)]); }
   /* Opened cards are kept by row, not by campaign: what is known about a campaign can change between two presses. */
-  function opened(item, account) {
-    return P.items.some(function (i) { return markOf(i) === markOf(item) && P.done.has(doneKey(i, account)); });
+  function openedRows(item, account) {
+    var rows = P.items.filter(function (i) { return markOf(i) === markOf(item); });
+    return { all: rows.length, open: rows.filter(function (i) { return P.done.has(doneKey(i, account)); }).length };
+  }
+  /* Only when every ticked row of the campaign is in a card: an extra card is seen and deleted, a lost ad set is not. */
+  function opened(item, account) { var n = openedRows(item, account); return n.open === n.all; }
+  function partly(item) {
+    var names = accounts().filter(function (a) { var n = openedRows(item, a); return n.open && n.open < n.all; }).map(function (a) { return a.name; });
+    return names.length ? 'A card with a part of this campaign is already open in ' + names.join(', ') + '. The next card has the whole campaign.' : '';
   }
   /* Two ticked ad sets of one campaign copy the same composition: one card. */
   function campaigns() {
@@ -247,6 +254,7 @@
       var note = el('p', item.got.source, 'dp-muted');
       if (item.got.failed) note.append(' ', button('Try again', 'retry:' + item.key, function () { load(item); paint(); }));
       box.appendChild(note);
+      if (partly(item)) box.appendChild(el('p', partly(item), 'dp-need dp-pre'));
       if (leftOut(item)) box.appendChild(el('p', leftOut(item), 'dp-need dp-pre'));
       var need = el('div', null, 'dp-need'), fill = toFill(item.got, chosen());
       need.appendChild(el('p', 'You fill in: ' + (fill.join(', ') || 'nothing')));
