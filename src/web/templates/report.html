@@ -14713,6 +14713,8 @@ window.cbBuild = (function () {
       apply: function (doc) {
         var added = adopt(doc.data);
         try { localStorage.setItem(KEY, JSON.stringify(snapshot())); } catch (e) { /* не помним */ }
+        /* ACL-3638: ответ может обогнать разбор страницы (cbFormKey ещё нет) — тогда их возьмёт start(). */
+        if (document.readyState === 'loading') return;
         added.forEach(function (id) {
           repaint(jobs[id], true);
           if (!jobs[id].lost) poll(id);
