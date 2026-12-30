@@ -38,7 +38,7 @@ ROLES = {LEAD: "team_lead", BUYER: "buyer", MATE: "buyer", OTHER_LEAD: "team_lea
 KEYS = {email: f"key-{i}-secretvalue" for i, email in enumerate(ROLES)}
 PROFILE = "550e8400-e29b-41d4-a716-446655440000"
 ACT = "1234567890"
-SECRET_PATH = r"C:\secret\machine\folder"
+SECRET_PATH = r"C:\secret\machine\folder"  # linux-ok: invented text, never opened
 
 
 def ref(n: str) -> str:
