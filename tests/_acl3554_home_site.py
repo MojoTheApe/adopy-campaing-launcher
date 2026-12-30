@@ -108,6 +108,12 @@ def render(monkeypatch, tmp_path, view, role: str = "", email: str = "") -> str:
     return _render_html(_MOCK_REPORT, fb_backend="api")
 
 
+def open_accounts(page) -> None:
+    """ACL-3596: the campaigns of Company traffic stand under closed accounts; opens every one that is drawn."""
+    page.evaluate("""() => { let b;
+      while ((b = document.querySelector('#ct-body [data-ct-account][aria-expanded="false"]'))) b.click(); }""")
+
+
 class Site:
     """Serves one page. `traffic` is (status, JSON) for /api/company-traffic and may be changed."""
 
