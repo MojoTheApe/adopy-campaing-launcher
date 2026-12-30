@@ -1766,4 +1766,5 @@ def test_no_remembered_computer_owner_is_left_in_the_code():
     for folder in ("src", "config", "scripts"):
         for path in (root / folder).rglob("*.py"):
             text = path.read_text(encoding="utf-8", errors="replace")
-            assert not re.search("workspace_" + "email|other_" + "workspace|_uses_other_desktop", text), path
+            # Quoted: the old sync status. ACL-3600 has a field of the same name about a Multilogin workspace.
+            assert not re.search("workspace_" + "email|[\"']other_" + "workspace[\"']|_uses_other_desktop", text), path
