@@ -64,6 +64,8 @@ class Hub:
             return 200, {}, {"key": KEY, "email": "buyer@adopy.test", "role": "buyer"}
         if self.status != 200:
             return self.status, {}, None
+        if url.endswith("/v1/my-settings"):      # an older Hub without this list
+            return 404, {}, None
         if headers.get("If-None-Match") == self.etag:
             return 304, {"etag": self.etag}, None
         return 200, {"etag": self.etag}, {"accounts": self.accounts}

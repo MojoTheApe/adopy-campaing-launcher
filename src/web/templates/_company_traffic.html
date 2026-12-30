@@ -65,7 +65,8 @@
 #ct-root .ct-act.stop { background: var(--adopy-danger); border-color: var(--adopy-danger); color: var(--adopy-surface); }
 #ct-root .ct-act[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
 .ct-card { background: var(--adopy-surface); border: 1px solid var(--adopy-border); border-radius: 8px; overflow: hidden; }
-.ct-scroll { overflow-x: auto; }
+/* contain: a long table is not laid out and painted again when something else on the page moves (the Builder). */
+.ct-scroll { overflow-x: auto; contain: layout paint; }
 .ct-none { padding: 14px; color: var(--adopy-text-muted); }
 .ct-table { width: 100%; min-width: 1040px; table-layout: fixed; border-collapse: collapse; margin: 0; font-size: var(--adopy-text-table); }
 .ct-table th, .ct-table td { padding: 8px 10px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; border-top: 1px solid var(--adopy-border); }
@@ -77,7 +78,14 @@
 .ct-table .ct-mine td { background: var(--adopy-selected-bg); } .ct-table .ct-mine td:first-child { box-shadow: inset 4px 0 var(--adopy-primary); }
 #ct-root .ct-x, #aov .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
 .ct-flag { width: 19px; height: 14px; object-fit: cover; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
-.ct-acc { color: var(--adopy-text-muted); font-size: 13px; margin-left: 7px; }
+/* ACL-3596: country, account, campaign. A long account name is cut; its full text is the title and the button's name. */
+.ct-acct td { background: color-mix(in srgb, var(--adopy-surface-subtle) 55%, var(--adopy-surface)); }
+#ct-root .ct-acct .ct-x { display: flex; align-items: baseline; gap: 6px; max-width: 100%; text-align: left; outline-offset: -2px; }
+.ct-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* An account name stands further in than the country name (which follows its arrow and flag), campaigns further still. */
+.ct-table .ct-acct .ct-in { padding-left: 52px; }
+.ct-table .ct-row .ct-in, .ct-table .ct-deep .ct-in { padding-left: 74px; }
+.ct-table .ct-deep .ct-more { margin-left: 0; }
 .ct-res, .ct-mres { color: var(--k); font-weight: 600; }
 #aov .ct-actions:not(:empty) { justify-content: flex-end; }
 .ct-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
@@ -104,5 +112,13 @@
   .ct-nums { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 3px; font-weight: 400; font-size: 13px; }
 }
 @media (max-width: 900px) { .ct-board { grid-template-columns: minmax(0, 1fr); } .ct-tiles { grid-template-columns: 1fr 1fr; } .ct-filters { margin-left: 0; position: relative; width: 100%; } .ct-dd { position: static; } .ct-pop { right: auto; left: 0; } }
+/* The Builder covers this block, it never squeezes it: the width stays the one it has with the Builder closed. */
+@media (min-width: 1101px) {
+  body.cbd-open:not(.cbd-overlay) #ct-root { width: calc(100% + var(--cbd-w)); }
+  body.cbd-open.cbd-overlay #ct-root { width: calc(100% - var(--cbd-handle-w)); }
+}
+/* Narrower, the open Builder lies on top and only the room kept for its closed tab comes back. */
+@media (max-width: 1100px) { body.cbd-open #ct-root { width: calc(100% - var(--cbd-handle-w)); } }
 </style>
 <script src="/static/company_traffic.js" defer></script>
+<script src="/static/home_actions.js" defer></script>
