@@ -100,13 +100,13 @@
 .ct-scroll { overflow-x: auto; contain: layout paint; container-type: inline-size; }
 /* Every column has some room to spare. The three buttons of an own campaign stand in one line; in a narrow table they
    take two, so that names and numbers fit. */
-.ct-table col:nth-child(1) { width: 17.9%; } .ct-table col:nth-child(2) { width: 11.4%; } .ct-table col:nth-child(3) { width: 7.4%; } .ct-table col:nth-child(4) { width: 4.9%; }
-.ct-table col:nth-child(5) { width: 4.9%; } .ct-table col:nth-child(6) { width: 5%; } .ct-table col:nth-child(7) { width: 5%; } .ct-table col:nth-child(8) { width: 5.5%; }
+.ct-table col:nth-child(1) { width: 17.3%; } .ct-table col:nth-child(2) { width: 11.4%; } .ct-table col:nth-child(3) { width: 7.4%; } .ct-table col:nth-child(4) { width: 4.9%; }
+.ct-table col:nth-child(5) { width: 4.9%; } .ct-table col:nth-child(6) { width: 5.3%; } .ct-table col:nth-child(7) { width: 5.3%; } .ct-table col:nth-child(8) { width: 5.5%; }
 .ct-table col:nth-child(9) { width: 7.9%; } .ct-table col:nth-child(10) { width: 5.5%; } .ct-table col:nth-child(11) { width: 5.4%; } .ct-table col:nth-child(12) { width: 19.2%; }
 @container (max-width: 1100px) {
-  .ct-table col:nth-child(1) { width: 18.6%; } .ct-table col:nth-child(2) { width: 11.4%; } .ct-table col:nth-child(3) { width: 8%; } .ct-table col:nth-child(4) { width: 5.3%; }
-  .ct-table col:nth-child(5) { width: 5.3%; } .ct-table col:nth-child(6) { width: 5.4%; } .ct-table col:nth-child(7) { width: 5.4%; } .ct-table col:nth-child(8) { width: 5.9%; }
-  .ct-table col:nth-child(9) { width: 8.4%; } .ct-table col:nth-child(10) { width: 6%; } .ct-table col:nth-child(11) { width: 5.7%; } .ct-table col:nth-child(12) { width: 14.6%; }
+  .ct-table col:nth-child(1) { width: 17.6%; } .ct-table col:nth-child(2) { width: 11.4%; } .ct-table col:nth-child(3) { width: 8%; } .ct-table col:nth-child(4) { width: 5.3%; }
+  .ct-table col:nth-child(5) { width: 5.3%; } .ct-table col:nth-child(6) { width: 6.3%; } .ct-table col:nth-child(7) { width: 6.3%; } .ct-table col:nth-child(8) { width: 5.9%; }
+  .ct-table col:nth-child(9) { width: 8.4%; } .ct-table col:nth-child(10) { width: 5.6%; } .ct-table col:nth-child(11) { width: 5.3%; } .ct-table col:nth-child(12) { width: 14.6%; }
 }
 .ct-none { padding: 14px; color: var(--adopy-text-muted); }
 /* The columns are sized for Segoe UI. A wider font (Linux, Mac, one's own) is drawn smaller until its digits are as wide. */
@@ -117,6 +117,7 @@
 .ct-table .ct-l { text-align: left; }
 /* An amount is never cut: seven digits of dollars fit on one line, "EUR 1,400" and longer ones go on to a second line. */
 .ct-table td:nth-child(n+3):nth-child(-n+11) { white-space: normal; overflow-wrap: anywhere; }
+.ct-long { font-size: 11px; white-space: nowrap; margin: 0 -4px; }
 .ct-group td { font-weight: 600; background: var(--adopy-surface-subtle); }
 .ct-total td { font-weight: 600; background: var(--adopy-surface-subtle); }
 .ct-table .ct-in { padding-left: 28px; }
@@ -158,7 +159,7 @@
 .ct-table .ct-items col:nth-child(n) { width: 5.3%; } .ct-table .ct-items col:nth-child(1) { width: 29%; }
 .ct-table .ct-items col:nth-child(2) { width: 7.6%; } .ct-table .ct-items col:nth-child(8) { width: 8.1%; } .ct-table .ct-items col:nth-child(11) { width: 18.2%; }
 /* A narrow table: the name gives room, so the three buttons of an own item stand in one line. */
-@container (max-width: 1100px) { .ct-table .ct-items col:nth-child(1) { width: 23.5%; } .ct-table .ct-items col:nth-child(11) { width: 22%; } }
+@container (max-width: 1100px) { .ct-table .ct-items col:nth-child(1) { width: 21.5%; } .ct-table .ct-items col:is(:nth-child(5), :nth-child(6)) { width: 6.3%; } .ct-table .ct-items col:nth-child(11) { width: 22%; } }
 .ct-table .ct-items td { white-space: normal; overflow-wrap: anywhere; }
 .ct-table .ct-items td:first-child { padding-left: 10px; }
 .ct-under { display: block; color: var(--adopy-text-muted); font-size: 12.5px; }

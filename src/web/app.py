@@ -617,6 +617,27 @@ def _same_account(allowed):
     return lambda name: who[allowed._find(_opauth.account_key(name)) or name]
 
 
+def _own_accounts_view(allowed, *period) -> dict:
+    """ACL-3627: what tells the signed-in person's own accounts on the map, for «Me» in Company traffic.
+
+    Web: ``own_label``, whether an account is assigned to the person (a lead and an admin see more accounts).
+    Desktop: the map follows the Workspace buyer; with another one chosen the person's own countries are read here."""
+    if allowed is not None:
+        if _opauth.unavailable(allowed):
+            return {}
+        who = _same_account(allowed)
+        own = {who(key) for key in getattr(allowed, "own", set(allowed))}
+        return {"own_label": lambda label: who(label) in own}
+    from src.web.account_buyer import _key
+    from src.web.buyer import default_cm, get_selected_cm, rendering_cm
+
+    person = default_cm()
+    if _key(person) == _key(get_selected_cm()):
+        return {}
+    with rendering_cm(person):
+        return {"own_countries": _build_account_map_view({"countries": []}, *period, compare_only=True)["countries"]}
+
+
 def _build_account_map_view(
     report: dict,
     df=None,
@@ -1015,6 +1036,8 @@ def _build_account_map_view(
     # отдельный порядок `rows_aov`.
     from src.web import account_state as _astate
 
+    _own_view = {} if compare_only else _own_accounts_view(allowed, df, date_from, date_to, span)
+    _own_label = _own_view.pop("own_label", None)
     seen_accounts: dict[str, dict] = {}
     # ACL-2653: a profile held by a Facebook lock is shown from its hold (local file, no Meta call).
     _row_holds = _lock_holds(sorted({r["account"] for mc in countries for r in mc.get("rows") or []
@@ -1023,6 +1046,7 @@ def _build_account_map_view(
         for r in mc.get("rows") or []:
             r["hold"] = _row_holds.get(r.get("account"))
             r["state"] = _astate.account_state(r)
+            r["own"] = _own_label is None or _own_label(r["account"])
             seen_accounts.setdefault(r["account"], r["state"])
         mc["rows_aov"] = _astate.sort_rows(mc.get("rows") or [])
         mc["state_counts"] = _astate.state_counts(r["state"] for r in mc.get("rows") or [])
@@ -1092,6 +1116,7 @@ def _build_account_map_view(
 
     return {
         "countries": countries,
+        **_own_view,
         "accounts_revision": accounts_revision,
         # ACL-3526: Hub не ответил — это не «аккаунтов нет»; страница показывает разное.
         "accounts_unavailable": _opauth.unavailable(allowed),

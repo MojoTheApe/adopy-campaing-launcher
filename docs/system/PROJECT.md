@@ -732,6 +732,12 @@ the map does not have is listed too. Other buyers' accounts without spend come
 from `accounts_without_spend`. When one of the two could not be loaded, a line
 says so.
 
+"Me" is the signed-in person only. On Web the island leaves out the accounts of
+others that a lead or an admin has on the map; on Desktop, with another Workspace
+buyer chosen, it has the person's own accounts, not the chosen buyer's. Traffic
+whose name fits several own accounts of one number is one more line "could be …
+or …" and is not counted as an account.
+
 An account line shows the buyer, the state and the numbers. The state of an own
 account is Dead, Issue or New as the map says; an active one is Active with spend
 in the period and No spend without; Unknown stays Unknown. Another buyer's

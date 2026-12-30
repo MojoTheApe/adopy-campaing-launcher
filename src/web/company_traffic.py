@@ -293,8 +293,10 @@ def add_accounts_without_spend(answer: dict, hub: dict, viewer: str) -> None:
 
 
 def own_accounts(amap: Optional[dict]) -> dict:
-    """ACL-3627: the viewer's accounts of the account map view, one item per country and account.
+    """ACL-3627: the signed-in person's accounts of the account map view, one item per country and account.
 
+    The map can show more: a lead's team on Web (``own`` False), another Workspace buyer on Desktop (then the
+    person's own accounts are in ``own_countries``).
     The page carries them to the Company traffic feed; nothing is read here.
     ``available`` False = the accounts could not be loaded, which is not "no accounts".
     """
@@ -303,10 +305,12 @@ def own_accounts(amap: Optional[dict]) -> dict:
     if not amap or amap.get("accounts_unavailable"):
         return {"available": False, "items": []}
     items = []
-    for block in amap.get("countries") or []:
+    for block in amap.get("own_countries", amap.get("countries")) or []:
         country = block.get("country") or ""
         code, market = market_of(country)
         for row in block.get("rows") or []:
+            if row.get("own") is False:
+                continue
             account, alias = row.get("account") or "", row.get("workbook_alias") or ""
             state = row.get("state") or {}
             items.append({

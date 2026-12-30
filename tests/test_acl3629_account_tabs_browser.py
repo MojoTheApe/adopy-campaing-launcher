@@ -669,3 +669,17 @@ def test_the_opened_account_fits(feed, width, theme, font):
     if width == 390:
         expect(rows_of(inside(page, "Demo_BO11")).first.locator(".ct-nums")).to_be_visible()
     assert not page.errors, page.errors
+
+
+@pytest.mark.parametrize("font", FONTS)
+@pytest.mark.parametrize("width", [1600, 1366])
+def test_a_large_cpl_or_cpa_stays_one_number_in_the_tabs(feed, width, font):
+    rows = [*LAUNCHES, (1, "Peru", "Demo_BIG", 1, 1900000, 3, 1)]
+    page = feed(width=width, font=font, traffic=site.answer(site.frame(rows)))
+    box = opened(page, "Demo_BIG", "Peru")
+    assert "$633,334" in box.inner_text() and "$1,900,000" in box.inner_text()
+    broken = box.evaluate("""box => [...box.querySelectorAll('[role="tabpanel"]:not([hidden]) td:is(:nth-child(5), :nth-child(6))')].filter(td => {
+      const r = document.createRange(); r.selectNodeContents(td);
+      const a = r.getBoundingClientRect(), b = td.getBoundingClientRect();
+      return new Set([...r.getClientRects()].map(x => Math.round(x.top))).size > 1 || a.left < b.left || a.right > b.right; }).map(td => td.innerText)""")
+    assert broken == []
