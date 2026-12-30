@@ -70,6 +70,23 @@ test("the answer carries only account, country, match and name", async () => {
   }
 });
 
+test("countries set in ACM are returned, one entry per country", async () => {
+  const { env, keys } = await company();
+  for (const [id, account, kind, value, removed = null] of [
+    ["one", "ACC A", "country", "MX"], ["one", "acc a", "country", "PE"], ["one", "acc a", "asset", "Asset1"],
+    ["one", "Acc B", "country", "mexico"], ["one", "Acc B", "country", "CL", "t"],
+    ["lead", "acc a", "country", "BR"], ["lead", "Acc C", "country", "CO"], ["one", "Acc Removed", "country", "MX"],
+  ]) {
+    await env.DB.prepare("INSERT INTO user_links (user_email, account_name, kind, value, updated_at, removed_at) "
+      + "VALUES (?, ?, ?, ?, 't', ?)").bind(mail(id), account, kind, value, removed).run();
+  }
+  const { accounts } = await (await get(env, keys.one)).json();
+  assert.deepEqual(accounts.map((a) => [a.account, a.country]), [
+    ["acc a", "MX"], ["acc a", "PE"], ["Acc B", "Mexico"], ["Acc C", "Peru"], ["Acc C", "CO"],
+    ["Acc D", "Chile"], ["Acc E", "Chile"],
+  ]);
+});
+
 test("disabled people and requests without a valid session receive nothing", async () => {
   const { env, keys } = await company();
   const expired = (await makeUserKey(env, mail("one"), 0)).key;

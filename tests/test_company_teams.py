@@ -130,9 +130,9 @@ def accounts_hub(hub, monkeypatch):
 
 def test_accounts_carry_the_statistics_name_and_nothing_about_the_email(accounts_hub):
     assert company_teams.read_accounts() == {"available": True, "accounts": [
-        {"buyer": "Bo Stats", "account": "AccA", "country": "Mexico"},
-        {"buyer": "Cy Two", "account": "AccB", "country": ""},
-    ]}
+        {"buyer": "Bo Stats", "account": "AccA", "country": "Mexico", "mapped": True},
+        {"buyer": "Cy Two", "account": "AccB", "country": "", "mapped": False},
+    ], "mapped_names": ["bo stats"]}
 
 
 @pytest.mark.parametrize("status,data", [
@@ -140,7 +140,7 @@ def test_accounts_carry_the_statistics_name_and_nothing_about_the_email(accounts
 ])
 def test_old_or_broken_hub_gives_no_accounts(accounts_hub, status, data):
     accounts_hub.update(status=status, data=data)
-    assert company_teams.read_accounts() == {"available": False, "accounts": []}
+    assert company_teams.read_accounts() == {"available": False, "accounts": [], "mapped_names": []}
 
 
 def test_silent_hub_and_missing_session_give_no_accounts(accounts_hub):

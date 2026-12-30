@@ -392,6 +392,36 @@ def test_an_account_without_a_row_is_listed_and_one_with_spend_is_not():
     ]
 
 
+def _with_unknown(*entries, mapped_names=("ann", "bob"), stat_name="Dee Stats"):
+    """Elf191 has traffic under ``stat_name``; entries are (buyer, account, mapped)."""
+    rows = [_raw("2026-03-02", "3", "Elf191 SA", "s", "Mexico", 5.0, 0, 0)]
+    df = _stats(rows)
+    df["CM"] = stat_name
+    answer = ct.build(df, [], CODES.values(), "Ann")
+    ct.add_accounts_without_spend(answer, {"available": True, "mapped_names": list(mapped_names), "accounts": [
+        {"buyer": b, "account": a, "country": "Mexico", "mapped": m} for b, a, m in entries]}, "Ann")
+    return _listed(answer)
+
+
+def test_a_shared_account_is_listed_for_the_buyer_without_spend_only():
+    rows = [_raw("2026-03-02", "1", "Elf191", "s", "Mexico", 5.0, 0, 0)]
+    assert _listed(_without(("Ann", "Elf191", "Mexico"), ("Bob", "Elf191", "Mexico"), rows=rows)) == [("bob", "Elf191")]
+
+
+def test_an_account_is_not_repeated_when_the_statistics_name_its_buyer_differently():
+    # The mapping does not know Dee: the Hub writes "D. Smith", the statistics "Dee Stats".
+    assert _with_unknown(("D. Smith", "Elf191", False), ("D. Smith", "Elf192", False)) == [("d. smith", "Elf192")]
+    # A known buyer who shares the account has no spend of his own.
+    assert _with_unknown(("D. Smith", "Elf191", False), ("Bob", "Elf191", True)) == [("bob", "Elf191")]
+
+
+def test_traffic_of_a_known_buyer_is_never_given_to_an_unknown_one():
+    assert _with_unknown(("D. Smith", "Elf191", False), stat_name="Ann") == [("d. smith", "Elf191")]
+    # Two unknown buyers share the account: nothing tells whose traffic it is, so both stay visible.
+    assert _with_unknown(("D. Smith", "Elf191", False), ("E. Jones", "Elf191 SA", False)) == [
+        ("d. smith", "Elf191"), ("e. jones", "Elf191 SA")]
+
+
 def test_a_row_with_leads_and_no_spend_also_keeps_the_account_out():
     rows = [_raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 0.0, 3, 1)]
     assert _listed(_without(("Ann", "AccA", "Mexico"), rows=rows)) == []

@@ -226,8 +226,28 @@ def _has_row(account: str, seen: dict[str, set[str]]) -> bool:
     return bool(tails) and (not tail or tail in tails or "" in tails)
 
 
+def _other_names(entries: list[dict], mapped_names: Iterable[str], seen: dict) -> dict[str, list[dict]]:
+    """Traffic that belongs to a buyer the mapping does not know, under the name the statistics use.
+
+    Such a buyer has only a Hub name, and the statistics can write another one. The account itself tells:
+    its traffic under a name of nobody known is this buyer's, when no other unknown buyer has the account.
+    Names are never compared by likeness.
+    """
+    taken = set(mapped_names) | {e["buyer"].casefold() for e in entries}
+    nobody = [accounts for name, accounts in seen.items() if name not in taken]
+    unknown = [(e["buyer"].casefold(), e["account"]) for e in entries
+               if not e.get("mapped", True) and e["buyer"].casefold() not in seen]
+    holders: dict[str, set[str]] = {}
+    for buyer, account in unknown:
+        holders.setdefault(_name_parts(account)[0], set()).add(buyer)
+    return {account: nobody for account, buyers in holders.items() if len(buyers) == 1}
+
+
 def add_accounts_without_spend(answer: dict, hub: dict, viewer: str) -> None:
-    """Add ``accounts_without_spend``: the buyers' accounts that have no traffic in the period."""
+    """Add ``accounts_without_spend``: the buyers' accounts that have no traffic in the period.
+
+    Once per buyer: traffic of one buyer does not hide the account of another who has it too.
+    """
     me = (viewer or "").strip().casefold()
     seen: dict[str, dict[str, set[str]]] = {}
     for row in answer["rows"]:
@@ -238,9 +258,14 @@ def add_accounts_without_spend(answer: dict, hub: dict, viewer: str) -> None:
     spelled = {link_country_key(c["name"]): c["name"] for c in answer["countries"]}
     known = {b["key"] for b in answer["buyers"]}
     items: dict[tuple[str, str, str], dict] = {}
-    for entry in hub.get("accounts") or []:
+    entries = hub.get("accounts") or []
+    others = _other_names(entries, hub.get("mapped_names") or [], seen)
+    for entry in entries:
         buyer, account = entry["buyer"].casefold(), entry["account"]
-        if _has_row(account, seen.get(buyer, {})):
+        own = [seen.get(buyer, {})]
+        if not entry.get("mapped", True) and buyer not in seen:
+            own += others.get(_name_parts(account)[0], [])
+        if any(_has_row(account, names) for names in own):
             continue
         stored = entry["country"]
         key = link_country_key(stored)

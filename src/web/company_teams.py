@@ -9,8 +9,10 @@ label), and the hub name can differ or be empty, so the label is picked here; th
 hub name. ``available`` False (old or silent hub, signed out, unusable mapping)
 means "teams are not available", never "the company is empty".
 
-ACL-3633: ``read_accounts()`` -> ``{"available": bool, "accounts": [{buyer, account, country}]}``, the accounts
-assigned to the buyers in the hub, with buyers named by the same rules.
+ACL-3633: ``read_accounts()`` -> ``{"available": bool, "accounts": [{buyer, account, country, mapped}],
+"mapped_names": [name]}``, the accounts assigned to the buyers in the hub, with buyers named by the same rules.
+``mapped`` False = the mapping does not know this buyer, ``buyer`` is the hub name. ``mapped_names`` are the
+statistics names that belong to a known person.
 """
 from __future__ import annotations
 
@@ -103,8 +105,9 @@ def _accounts_result(data: dict, labels: dict[str, str]) -> dict:
         buyer = _buyer_name(row, labels, claimed)
         account = str(row.get("account") or "").strip()
         if buyer and account and "@" not in account:
-            accounts.append({"buyer": buyer, "account": account, "country": str(row.get("country") or "").strip()})
-    return {"available": True, "accounts": accounts}
+            accounts.append({"buyer": buyer, "account": account, "country": str(row.get("country") or "").strip(),
+                             "mapped": bool(labels.get(row.get("match")))})
+    return {"available": True, "accounts": accounts, "mapped_names": sorted(claimed)}
 
 
 def _read(http, path: str, lists: tuple, result, unavailable: dict, what: str) -> dict:
@@ -127,4 +130,4 @@ def read(http=None) -> dict:
 
 def read_accounts(http=None) -> dict:
     return _read(http, "/v1/company-accounts", ("accounts",), _accounts_result,
-                 {"available": False, "accounts": []}, "Company accounts")
+                 {"available": False, "accounts": [], "mapped_names": []}, "Company accounts")
