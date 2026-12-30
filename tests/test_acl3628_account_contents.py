@@ -1,8 +1,11 @@
 """ACL-3628: campaigns, ad sets and ads of one account (GET /api/company-traffic/account). Invented data only."""
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -40,7 +43,7 @@ def by_name(items):
 def assert_sums(data):
     for level in ("campaigns", "adsets", "ads"):
         for field in FIELDS:
-            assert sum(i[field] for i in data[level]) == pytest.approx(data["totals"][field], abs=0.001), (level, field)
+            assert sum(i[field] or 0 for i in data[level]) == pytest.approx(data["totals"][field], abs=0.001), (level, field)
     keys = {i["key"] for level in ("campaigns", "adsets", "ads") for i in data[level]}
     assert len(keys) == sum(len(data[level]) for level in ("campaigns", "adsets", "ads"))
     assert {i["parent"] for i in data["adsets"]} <= {c["key"] for c in data["campaigns"]}
@@ -100,13 +103,18 @@ def test_own_account_gets_campaigns_budgets_and_on_off_from_the_saved_list(world
 @pytest.mark.parametrize("two", [True, False])
 def test_an_own_ad_set_that_fits_no_one_saved_ad_set_has_no_campaign(world, two):  # noqa: F811
     sets = (adset(), adset("12", "2")) if two else (adset(name="something else"),)
-    own_list(world, *sets, campaigns=[campaign(), campaign("2", "Camp two")])
+    own_list(world, *sets, campaigns=[campaign(), campaign("2", "Camp two")], ads=[ad("101", "1_a")])
     data = ok()
     unknown = by_name(data["campaigns"])[None]
     assert unknown["spend"] == 157.0
     stat = next(a for a in data["adsets"] if a["name"] == "set-1" and a["spend"])
     assert stat["id"] is None and stat["parent"] == unknown["key"]
-    assert all(a["spend"] == 0 for a in data["adsets"] if a["id"])
+    real = [i for level in ("campaigns", "adsets", "ads") for i in data[level] if i["id"]]
+    # Two saved ad sets of the name: the traffic is of one of them, so theirs is not known. Another name: it has none.
+    unsure = {i["id"] for i in real if i["unsure"]}
+    assert unsure == ({"1", "2", "11", "12", "101"} if two else set())
+    assert {i["id"] for i in real if i["spend"] is None and i["leads"] is None and i["cpa"] is None} == unsure
+    assert all(i["spend"] == 0 for i in real if i["id"] not in unsure)
     assert_sums(data)
 
 
@@ -116,7 +124,9 @@ def test_an_ad_is_matched_only_by_one_exact_name_in_its_own_ad_set(world):  # no
     data = ok()
     traffic = [a for a in data["ads"] if a["parent"] == "s:11" and a["spend"]]
     assert [(a["id"], a["name"], a["spend"]) for a in traffic] == [(None, "1_a", 150.0)]
-    assert all(a["spend"] == 0 for a in data["ads"] if a["id"])
+    assert {a["id"]: (a["spend"], a["unsure"]) for a in data["ads"] if a["id"]} == {
+        "101": (None, True), "102": (None, True), "103": (0, False)}
+    assert by_name(data["adsets"])["set-1"]["spend"] == 150.0 and not by_name(data["adsets"])["set-1"]["unsure"]
     assert_sums(data)
 
 
@@ -126,6 +136,34 @@ def test_without_a_saved_list_everything_own_is_under_the_unknown_campaign(world
     assert set(by_name(data["adsets"])) == {"set-1", None}
     assert_sums(data)
     assert world["hub"] == []
+
+
+def test_a_campaign_with_known_and_unsure_traffic_keeps_its_number_and_says_so(world):  # noqa: F811
+    rows(world, _raw("2026-03-03", "1", "AccA", "clear", "Mexico", 20.0, 1, 0))
+    own_list(world, adset("10", name="clear"), adset(), adset("12"), campaigns=[campaign()])
+    data = ok()
+    one = by_name(data["campaigns"])["Camp one"]
+    assert (one["spend"], one["unsure"]) == (20.0, True)
+    clear = by_name(data["adsets"])["clear"]
+    assert (clear["spend"], clear["unsure"]) == (20.0, False)
+    assert_sums(data)
+
+
+def test_an_own_ad_set_with_another_buyers_traffic_is_not_shown_as_zero(world):  # noqa: F811
+    rows(world, _raw("2026-03-03", "2", "AccA", "bobs", "Mexico", 33.0, 1, 0))
+    own_list(world, adset(), adset("12", "2", "bobs"), campaigns=[campaign(), campaign("2", "Camp two")])
+    data = ok()
+    bobs = by_name(data["adsets"])["bobs"]
+    assert (bobs["spend"], bobs["unsure"]) == (None, True) and by_name(data["campaigns"])["Camp two"]["spend"] is None
+    assert data["totals"]["spend"] == pytest.approx(157.0)
+    assert_sums(data)
+
+
+@pytest.mark.parametrize("state", ["ok", "partial"])
+def test_a_partly_read_saved_list_says_so(world, state):  # noqa: F811
+    own_list(world, adset(), campaigns=[campaign()])
+    world["snaps"]["AccA"].state = state
+    assert ok()["saved_partial"] is (state == "partial")
 
 
 def test_two_own_accounts_of_the_name_with_one_list_unread_use_no_list(world, monkeypatch):  # noqa: F811
@@ -184,6 +222,96 @@ def test_the_history_is_kept_for_a_minute_per_session(world, monkeypatch):  # no
     assert len(world["hub"]) == 3
 
 
+def test_countries_do_not_push_out_or_wait_for_each_other(world, monkeypatch):  # noqa: F811
+    for _ in range(3):
+        ok("AccB", "Bob", "Kuwait")
+        ok("AccB", "Bob", "France")
+    assert len(world["hub"]) == 2
+    asked, both = [], threading.Barrier(2, timeout=20)
+
+    def slow(path, key):
+        asked.append(path)
+        both.wait()                     # passes only when both countries are being read at once
+        return {"path": path}
+
+    monkeypatch.setattr(ac.ha, "_hub", slow)
+    paths = ["/one", next(p for p in (f"/other{i}" for i in range(99)) if _slot(p) != _slot("/one"))]
+    with ThreadPoolExecutor(8) as pool:
+        got = list(pool.map(lambda p: ac._country_history(p, "k")["path"], paths * 4))
+    assert got == paths * 4 and sorted(asked) == sorted(paths)
+
+
+def _slot(path):
+    return int(hashlib.sha256(f"k\n{path}".encode()).hexdigest()[:8], 16) % len(ac._reading)
+
+
+def test_only_a_few_answers_are_kept(monkeypatch):
+    monkeypatch.setattr(ac.ha, "_hub", lambda path, key: {"path": path})
+    for i in range(ac.HISTORY_KEPT + 3):
+        ac._country_history(f"/{i}", "k")
+    assert len(ac._history) == ac.HISTORY_KEPT
+
+
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.parametrize("stats_id", ["", "900", "901"])
+def test_a_cut_history_gives_only_names_the_statistics_prove(world, monkeypatch, cut, stats_id):  # noqa: F811
+    """The Hub drops the oldest records when it cuts, and a record and its plan apart: a newer campaign can be missing."""
+    real = my_buyers._call
+
+    def call(http, method, path, key, body=None):
+        status, data = real(http, method, path, key, body)
+        return status, {**data, "truncated": cut} if path.startswith("/v1/build-history") else data
+
+    monkeypatch.setattr(my_buyers, "_call", call)
+    world["records"] = [("Bob", record(campaign="900"))]
+    if stats_id:
+        world["env"]["df"]["Campaign ID"] = stats_id
+    data = ok("AccB", "Bob", "Kuwait")
+    named = stats_id == "900" or not cut and not stats_id
+    assert [c["name"] for c in data["campaigns"]] == (["set-2"] if named else [None])
+    assert data["names"] == ("incomplete" if cut else "ok")
+    assert_sums(data)
+
+
+def test_two_campaigns_of_one_name_stay_two(world):  # noqa: F811
+    rows(world, _raw("2026-03-03", "2", "AccB", "set-9", "Kuwait", 5.0, 0, 0))
+    world["records"] = [("Bob", record(1, campaign="900")), ("Bob", record(2, name="set-9", campaign="901"))]
+    for _person, build in world["records"]:
+        build["campaign"]["name"] = "Same name"
+    data = ok("AccB", "Bob", "Kuwait")
+    assert [(c["name"], c["spend"]) for c in data["campaigns"]] == [("Same name", 40.0), ("Same name", 5.0)]
+    assert "900" not in json.dumps(data["campaigns"]) and "901" not in json.dumps(data["campaigns"])
+    assert_sums(data)
+
+    def key_of(adset, answer):
+        return next(a["parent"] for a in answer["adsets"] if a["name"] == adset)
+
+    keys = {name: key_of(name, data) for name in ("set-2", "set-9")}
+    assert len(set(keys.values())) == 2
+    rows(world, _raw("2026-03-05", "2", "AccB", "set-9", "Kuwait", 500.0, 0, 0))        # now the other one spends more
+    turned = ok("AccB", "Bob", "Kuwait")
+    assert [c["spend"] for c in turned["campaigns"]] == [500.0, 40.0]
+    assert {name: key_of(name, turned) for name in keys} == keys
+    only = ok("AccB", "Bob", "Kuwait", date_from="2026-03-05")
+    assert [c["key"] for c in only["campaigns"]] == [keys["set-9"]]
+
+
+@pytest.mark.parametrize("own_pe_list", [False, True])
+def test_traffic_under_another_name_of_the_account_is_not_shown_as_zero(world, own_pe_list):  # noqa: F811
+    """"AccA MX" and "AccA PE" with one saved list: the list can be of both."""
+    rows(world, _raw("2026-03-03", "1", "AccA MX", "set-1", "Mexico", 20.0, 1, 0),
+         _raw("2026-03-03", "1", "AccA PE", "south", "Mexico", 77.0, 1, 0), base=())
+    own_list(world, adset(), adset("12", "2", "south"), campaigns=[campaign(), campaign("2", "Camp two")],
+             account="AccA MX" if own_pe_list else "AccA")
+    if own_pe_list:
+        own_list(world, adset("55", "5", "south"), campaigns=[campaign("5", "Camp PE")], account="AccA PE")
+    data = ok("AccA MX", "Ann")
+    south = by_name(data["adsets"])["south"]
+    assert data["totals"]["spend"] == 20.0 and by_name(data["adsets"])["set-1"]["spend"] == 20.0
+    assert (south["spend"], south["unsure"]) == ((0, False) if own_pe_list else (None, True))
+    assert_sums(data)
+
+
 def test_two_campaigns_of_the_name_give_no_name(world):  # noqa: F811
     world["records"] = [("Bob", record(1, campaign="900")), ("Bob", record(2, campaign="901"))]
     data = ok("AccB", "Bob", "Kuwait")
@@ -205,7 +333,8 @@ def test_a_record_of_another_account_or_likeness_names_nothing(world):  # noqa: 
 def test_the_name_must_fit_in_every_country_of_the_ad_set(world):  # noqa: F811
     rows(world, _raw("2026-03-03", "2", "AccB", "set-2", "France", 5.0, 0, 0))
     world["records"] = [("Bob", record())]        # a Kuwait record only
-    assert [c["name"] for c in ok("AccB", "Bob")["campaigns"]] == [None]
+    data = ok("AccB", "Bob")
+    assert [c["name"] for c in data["campaigns"]] == [None] and data["names"] == "ok"
     assert "set-2" in [c["name"] for c in ok("AccB", "Bob", "Kuwait")["campaigns"]]
 
 

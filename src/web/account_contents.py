@@ -3,7 +3,10 @@
 The numbers are the statistics rows the feed sums for this buyer and account (``company_traffic._launches``), here
 also split by ad title, so every level adds up to the account. The viewer's own account is joined with the campaign
 list saved earlier; for another buyer only campaign names are taken from the Hub build history, chosen by the rules of
-Home's Duplicate. A name that is not certain is not given: the ad set goes to the campaign without a name.
+Home's Duplicate. A name that is not certain is not given: the ad set goes to the campaign without a name. ``names`` says
+"incomplete" when the Hub cut its list: only names the statistics prove by campaign id are given then.
+``unsure`` marks an own saved item that can have more traffic than it shows; with no traffic of its own its numbers are
+None, not 0. Traffic without an ad set or ad name stays in the unknown item and makes no other item ``unsure``.
 Only saved data is read: nothing goes to Meta, no profile is opened and nothing is written.
 """
 from __future__ import annotations
@@ -33,8 +36,10 @@ _GONE = ("DELETED", "ARCHIVED")
 
 HISTORY_S = 60.0            # accounts of a country are opened one after another; its history can be megabytes
 HISTORY_FAILED_S = 5.0
-_history_lock = threading.Lock()
-_history: tuple = ("", 0.0, None)       # (session and path, until, answer or None = not read); the last one only
+HISTORY_KEPT = 4
+_history_lock = threading.Lock()        # of the dictionary only
+_history: dict[str, tuple[float, Any]] = {}     # session and path -> (until, answer or None = not read), the oldest first
+_reading = [threading.Lock() for _ in range(16)]        # one answer is asked once; other countries do not wait for it
 
 
 def read(account: str, buyer: str, country: str = "", date_from: str = "", date_to: str = "",
@@ -64,19 +69,24 @@ def _known(name: str) -> bool:
     return name.casefold() not in ("", UNKNOWN.casefold())  # as ``matched`` of a feed row
 
 
-def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: str) -> list[dict]:
-    """The feed's sums of this buyer and account, split by ad title."""
+def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: str) -> tuple[list[dict], set[tuple[str, str]]]:
+    """(the feed's sums of this buyer and account, split by ad title; (account, ad set) of the traffic beside them: of other
+    buyers, or under another name that can be this account)."""
     from src.web.app import _filter_by_period
 
     if df is None or df.empty:
-        return []
+        return [], set()
     # The account first: the period and the sums then work on its rows only.
-    df = df[df["Account Alias"].fillna("").astype(str).str.strip() == account]
+    aliases, wanted = df["Account Alias"].fillna("").astype(str), account_names.account_key(account)
+    df = df[aliases.map({a: a.strip() == account or account_names.account_key(a) == wanted for a in aliases.unique()})]
     df = _filter_by_period(df, date_from, date_to)
     if df.empty:
-        return []
-    return [r for r in ct._launches(df, by_ad=True).to_dict("records")  # noqa: SLF001
-            if r["buyer"] == buyer and (not country or r["country"].strip() == country)]
+        return [], set()
+    rows = [r for r in ct._launches(df, by_ad=True).to_dict("records")  # noqa: SLF001
+            if not country or r["country"].strip() == country]
+    shown = [r for r in rows if r["buyer"] == buyer and r["account"] == account]
+    return shown, {(r["account"], r["adset"]) for r in rows if (r["buyer"] != buyer or r["account"] != account)
+                   and _known(r["adset"]) and any(r[k] for k in ct._SUMS.values())}  # noqa: SLF001
 
 
 def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str, span: str) -> dict:
@@ -87,12 +97,13 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     df = cache.loaded_statistics()
     date_from, date_to = resolve_period(df, date_from, date_to, span)
     available = df is not None and not df.empty
-    rows = _rows(df, account, buyer, country, date_from, date_to)
+    rows, others = _rows(df, account, buyer, country, date_from, date_to)
     viewer = default_cm()  # the person, not the buyer picked in the header
     mine = buyer == (viewer or "").strip().casefold()
     adsets = dict.fromkeys(r["adset"] for r in rows if _known(r["adset"]))
 
     saved, snapshots, names, state = [], {}, {}, "ok"
+    unsure: list[dict] = []             # saved ad sets that can have traffic not shown on them
     matched: dict[str, tuple[Any, dict]] = {}       # statistics ad set name -> (saved list, saved ad set)
     if mine:
         listed = list(ci.saved_accounts())
@@ -100,14 +111,19 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
         labels, missing, _found = ct.saved_for(account, "", listed, snapshots, own)
         if not missing:                             # an unread one of several accounts: not clear which list is this
             saved = [snapshots[label] for label in labels]
-        for name in adsets:
+        for name in adsets if saved else ():
             _labels, _missing, found = ct.saved_for(account, name, listed, snapshots, own)
-            if saved and len(found) == 1:
+            if len(found) == 1:
                 matched[name] = (found[0][1], found[0][2])
+            else:
+                unsure += [obj for _label, _snap, obj in found]
+        for alias, name in others if saved else ():
+            unsure += [obj for _label, _snap, obj in ct.saved_for(alias, name, listed, snapshots, own)[2]]
     elif adsets:
         places = {name: {r["country"] for r in rows if r["adset"] == name} for name in adsets}
         try:
-            names = _history_names(df, account, places)
+            names, whole = _history_names(df, account, places)
+            state = "ok" if whole else "incomplete"
         except Exception:  # noqa: BLE001 - the ad sets and ads are still worth showing
             log.warning("Account contents: the build history was not read", exc_info=True)
             state = "unavailable"
@@ -115,6 +131,8 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     tree = _Tree()
     for snap in saved:
         _add_saved(tree, snap)
+    for obj in unsure:
+        tree.doubt_adset(f"s:{obj.get('id')}")
     for r in rows:
         adset = r["adset"] if _known(r["adset"]) else None
         ad = r["ad"] if _known(r["ad"]) else None
@@ -125,8 +143,10 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
                 a for a in snap.ads if str(a.get("adset_id")) == str(obj.get("id")) and _live(a)
                 and ct.compared_name(a.get("name")) == ct.compared_name(ad)]
             child = _saved_ad(tree, parent, same[0]) if len(same) == 1 else tree.ad(parent, ad)
+            for one in same if len(same) > 1 else ():
+                tree.doubt(tree.ads, f"a:{one.get('id')}")
         else:
-            campaign = tree.campaign(names.get(r["adset"]))
+            campaign = tree.campaign(*names.get(r["adset"], (None,)))
             parent = tree.adset(campaign, "s:unknown" if adset is None else f"s:name:{adset}", adset)
             child = tree.ad(parent, ad)
         for item in (tree.campaigns[parent["parent"]], parent, child):
@@ -141,7 +161,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
         out = []
         for item in items.values():
             own_rows = item.pop("_rows")
-            numbers = _numbers(own_rows, available)
+            numbers = _numbers(own_rows, available and not (item["unsure"] and not own_rows))
             targets = {goal[r["country"]] for r in own_rows}
             target = targets.pop() if len(targets) == 1 else None
             judged = (item["name"] is not None and target is not None and numbers["cpa"] is not None
@@ -156,6 +176,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     return {"period": {"from": date_from, "to": date_to}, "account": account, "buyer": buyer, "mine": mine,
             "stats_available": available, "currency": currency, "totals": _numbers(rows, available),
             "names": state, "saved_at": min(read_at, default=None),
+            "saved_partial": any(getattr(s, "state", "") == "partial" for s in saved),
             "campaigns": finish(tree.campaigns), "adsets": finish(tree.adsets), "ads": finish(tree.ads)}
 
 
@@ -185,13 +206,29 @@ class _Tree:
     def _put(items: dict, key: str, parent: Optional[str], name: Optional[str], **more: Any) -> dict:
         if key not in items:
             items[key] = {"key": key, "parent": parent, "name": name, "id": None, "status": None,
-                          "effective_status": None, **more, "_rows": []}
+                          "effective_status": None, "unsure": False, **more, "_rows": []}
         return items[key]
 
-    def campaign(self, name: Optional[str]) -> dict:
-        """A campaign known by name only; None is the one for ad sets whose campaign is not known."""
-        return self._put(self.campaigns, f"c:name:{name}" if name else "c:unknown", None, name or None,
-                         unknown=not name, budget=None)
+    @staticmethod
+    def doubt(items: dict, key: Optional[str]) -> None:
+        if key in items:
+            items[key]["unsure"] = True
+
+    def doubt_adset(self, key: str) -> None:
+        """An ad set with possible traffic elsewhere, so its campaign and its ads as well."""
+        self.doubt(self.adsets, key)
+        self.doubt(self.campaigns, self.adsets.get(key, {}).get("parent"))
+        for ad in self.ads.values():
+            if ad["parent"] == key:
+                ad["unsure"] = True
+
+    def campaign(self, name: Optional[str], campaign_id: str = "") -> dict:
+        """A campaign known by name only; None is the one for ad sets whose campaign is not known. Campaigns of one name
+        stay apart by the id; the page gets only a short hash of it, the same for every period."""
+        if not name:
+            return self._put(self.campaigns, "c:unknown", None, None, unknown=True, budget=None)
+        mark = hashlib.sha256(f"campaign\n{campaign_id}".encode("utf-8")).hexdigest()[:12]
+        return self._put(self.campaigns, f"c:name:{mark}", None, name, unknown=False, budget=None)
 
     def adset(self, campaign: dict, key: str, name: Optional[str]) -> dict:
         return self._put(self.adsets, key, campaign["key"], name, budget=None)
@@ -255,30 +292,38 @@ def _add_saved(tree: _Tree, snap: Any) -> None:
 # -- campaign names of another buyer ------------------------------------------
 
 def forget() -> None:
-    global _history
     with _history_lock:
-        _history = ("", 0.0, None)
+        _history.clear()
 
 
 def _country_history(path: str, key: str) -> dict:
-    """The Hub answer, kept for a minute. Requests wait for each other, so opening all accounts asks once."""
-    global _history
+    """The Hub answer, kept for a minute. Requests of one country wait for each other, so opening all accounts asks once."""
     kept = hashlib.sha256(f"{key}\n{path}".encode("utf-8")).hexdigest()
-    with _history_lock:
-        if _history[0] != kept or time.monotonic() >= _history[1]:
+    with _reading[int(kept[:8], 16) % len(_reading)]:
+        with _history_lock:
+            until, data = _history.get(kept, (0.0, None))
+        if time.monotonic() >= until:
             try:
                 data = ha._hub(path, key)  # noqa: SLF001
             except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
                 log.warning("Account contents: the build history did not answer (%s)", type(exc).__name__)
                 data = None
-            _history = (kept, time.monotonic() + (HISTORY_S if data is not None else HISTORY_FAILED_S), data)
-        if _history[2] is None:
-            raise ha._Unread("/v1/build-history")  # noqa: SLF001
-        return _history[2]
+            now = time.monotonic()
+            with _history_lock:
+                for old in [k for k, (end, _data) in _history.items() if k == kept or end <= now]:
+                    del _history[old]
+                _history[kept] = (now + (HISTORY_S if data is not None else HISTORY_FAILED_S), data)
+                while len(_history) > HISTORY_KEPT:
+                    del _history[next(iter(_history))]
+    if data is None:
+        raise ha._Unread("/v1/build-history")  # noqa: SLF001
+    return data
 
-def _history_names(df, account: str, places: dict[str, set[str]]) -> dict[str, str]:
-    """{ad set of the statistics: campaign name} where exactly one campaign of the build history fits it.
-    ``places``: the countries each ad set has rows in. Raises when the history was not read."""
+
+def _history_names(df, account: str, places: dict[str, set[str]]) -> tuple[dict[str, tuple[str, str]], bool]:
+    """({ad set of the statistics: (name, id) of its campaign} where exactly one campaign of the build history fits it,
+    whether the Hub gave the whole history). ``places``: the countries each ad set has rows in.
+    Raises when the history was not read."""
     from src.web import user_accounts
 
     key = user_accounts.load_key()
@@ -289,7 +334,7 @@ def _history_names(df, account: str, places: dict[str, set[str]]) -> dict[str, s
     of_account = aliases.map({a: account_names.account_key(a) == wanted for a in aliases.unique()})
     ids = next((c for c in page._ID_COLUMNS if c in df.columns), None)  # noqa: SLF001
 
-    history: dict[str, tuple[list[bb.Launch], list[bb.Row]]] = {}
+    history: dict[str, tuple[list[bb.Launch], list[bb.Row], bool]] = {}
     for code, country in {link_country_key(c): c.strip() for found in places.values() for c in sorted(found)}.items():
         data = _country_history("/v1/build-history?" + urlencode(
             [("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
@@ -298,21 +343,25 @@ def _history_names(df, account: str, places: dict[str, set[str]]) -> dict[str, s
         # Only rows that can decide: of this account, or with the id of one of these campaigns.
         keep = of_account if ids is None else of_account | df[ids].astype(str).isin({x.campaign_id for x in launches})
         rows = page.rows_of(df[keep], code)
-        history[code] = bb.merge(launches, rows), rows
+        history[code] = bb.merge(launches, rows), rows, data.get("truncated") is True
 
-    out: dict[str, str] = {}
+    out: dict[str, tuple[str, str]] = {}
     for adset, countries in places.items():
         name = ci.norm_name(adset)
         fits: dict[str, Optional[bb.Launch]] = {}
         for code in {link_country_key(c) for c in countries}:
-            launches, rows = history[code]
+            launches, rows, cut = history[code]
             standing = [x for x in launches if account_names.account_key(x.account) == wanted
                         and any(ci.norm_name(s.name) == name for s in x.adsets)]
             certain = len(standing) == 1 and ha._the_only_campaign(standing[0], account, adset, False, rows)  # noqa: SLF001
+            if certain and cut:         # a newer campaign can be missing in the list: only the statistics can prove it
+                ids = {r.campaign_id for r in rows
+                       if ci.norm_name(r.adset) == name and account_names.account_key(r.account) == wanted}
+                certain = ids == {standing[0].campaign_id}
             fits[code] = standing[0] if certain else None
         # The same one campaign in every country the ad set ran in.
         if all(fits.values()) and len({x.campaign_id for x in fits.values()}) == 1:
             found = next(iter(fits.values()))
             if found.name.strip():
-                out[adset] = found.name.strip()
-    return out
+                out[adset] = found.name.strip(), found.campaign_id
+    return out, not any(cut for _launches, _rows, cut in history.values())
