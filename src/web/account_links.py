@@ -35,7 +35,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config.paths import _replace_when_free, get_ad_account_map_path, get_local_config_dir
+from config.paths import _replace_when_free, get_ad_account_map_path, get_local_config_dir, person_dir
 
 FIELDNAMES = ["account_name", "kind", "value"]
 KINDS = ("country", "asset")
@@ -63,7 +63,7 @@ def _locked(fn):
 
 
 def links_path() -> Path:
-    return Path(get_local_config_dir()) / "account_links.csv"
+    return Path(person_dir(get_local_config_dir())) / "account_links.csv"
 
 
 def _norm(value: str) -> str:
@@ -476,7 +476,7 @@ def available_accounts(known_accounts: list[str]) -> list[str]:
 # одно не должно молча гасить другое.
 
 def hidden_path() -> Path:
-    return Path(get_local_config_dir()) / "available_hidden.csv"
+    return Path(person_dir(get_local_config_dir())) / "available_hidden.csv"
 
 
 def hidden_key(account: str) -> str:
@@ -561,6 +561,10 @@ def seed_from_account_map(exclude=()) -> int:
     ACL-2950: ``exclude`` — ключи имён (`hidden_key`), которых посев не касается: аккаунты хаба
     расставляет синхронизация по своим правилам, а посев нужен остальным, ручным.
     """
+    from config import signed_in
+
+    if signed_in.tag():
+        return 0          # ACL-3603: a list that came from the Hub brings its countries with it
     marker = links_path().with_name(_SEEDED_MARK)
     if marker.exists() or links_path().exists():
         return 0
