@@ -7178,11 +7178,14 @@ async def web_operational_assignment(request: Request) -> JSONResponse:
 def _own_notes(allowed) -> dict[str, str]:
     """Заметки для строк Home: и записанные тимлидом под именем аккаунта в Hub (ACL-3634). Desktop — ровно по подписи."""
     notes = _account_notes.load()
-    own = getattr(allowed, "own", None)
-    if own is None:
-        return notes
-    mine = _opauth.Names({k: v for k, v in allowed.items() if k in own}, own)
-    return _account_notes.ByAccount(notes, _opauth.note_identity(mine))
+    own = getattr(allowed, "own_rows", None)
+    return notes if not own else _account_notes.ByAccount(notes, _note_identity(own, own[0]["user_email"]))
+
+
+def _note_identity(rows: list[dict], owner: str):
+    from src.analysis_agent import campaign_inventory
+
+    return _opauth.note_identity(rows, owner, campaign_inventory.saved_records())
 
 
 @app.get("/api/account-notes")
@@ -7226,7 +7229,7 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
     if kind == "account":
         scope = await _opauth.require_visible(label)
         if scope is not None:
-            same = _opauth.note_identity(_opauth.own_accounts(scope["accounts"], scope["actor"]["email"]))
+            same = _note_identity(scope["accounts"], scope["actor"]["email"])
     aside: dict = {}
     try:
         notes = _account_notes.set_note(label, text, kind, if_empty=body.get("if_empty") is True, report=aside,

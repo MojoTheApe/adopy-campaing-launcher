@@ -634,6 +634,12 @@ def get_snapshot(account: str) -> Snapshot | None:
     return _snapshot_from(snap) if isinstance(snap, dict) else None
 
 
+def saved_records() -> dict[str, dict]:
+    """ACL-3634: записи этой машины целиком — только чтение."""
+    with _LOCK:
+        return _load_all()
+
+
 def saved_accounts() -> list[str]:
     """Имена аккаунтов, по которым на этой машине что-то сохранено."""
     with _LOCK:

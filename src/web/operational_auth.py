@@ -253,21 +253,47 @@ class Identities(dict):
         return found
 
 
-def own_accounts(rows: Iterable[dict], owner: str) -> Names:
-    """One person's own assignments of a scope, for `note_identity`."""
-    own = [row for row in rows if isinstance(row, dict) and _text(row.get("user_email")).lower() == owner.strip().lower()]
-    return Names({account_key(row.get("account_name")): row for row in own}, _keys(own))
+def saved_binding(row: dict) -> str:
+    """The fingerprint a saved campaign list keeps of this assignment's ad account and profile, or ""."""
+    from src.analysis_agent.account_refresh_machine import binding_values
+    act = _canonical(row.get("ad_account_id")) or _canonical(row.get("canonical_id"))
+    try:
+        return binding_values(f"act_{act}", _text(row.get("profile_id")))
+    except (RuntimeError, ValueError):
+        return ""
 
 
-def note_identity(accounts: Names) -> Callable[[str], object]:
-    """ACL-3634: whose note it is, one rule for the owner's page and for the team lead. ``accounts`` are the owner's own.
-    Home may call the Hub's "Elf191" by "Elf191 CO": both are its ad account and profile, or, unfinished, its Hub name.
-    A name that is not certainly one of them stays itself."""
+def note_identity(rows: Iterable[dict], owner: str, records: dict) -> Callable[[str], object]:
+    """ACL-3634: whose note it is, one rule for the owner's page and for the team lead: the ad account and profile of the
+    owner's assignment. ``rows`` are of a Hub scope, ``records`` are the owner's saved campaign lists.
+
+    A label is an assignment only with proof: the Hub name, an explicit alias rule, or a list saved under the label from the
+    same ad account and profile. One number with another tail ("Elf191 SA", "Elf191 PE") proves nothing. In doubt a label
+    stays itself, because one note of two accounts would erase the other."""
+    def spelled(name) -> str:
+        return " ".join(_text(name).split()).casefold()
+
+    own: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        if isinstance(row, dict) and _text(row.get("user_email")).lower() == owner.strip().lower():
+            own.setdefault(account_key(row.get("account_name")), []).append((spelled(row.get("account_name")), saved_binding(row)))
+    bindings = {binding for named in own.values() for _name, binding in named if binding}
+    saved: dict[str, set] = {}
+    for label, rec in records.items():
+        if isinstance(rec, dict) and rec.get("machine_binding"):
+            saved.setdefault(spelled(label), set()).add(rec["machine_binding"])
+
     @functools.cache
     def key(label: str) -> object:
-        found = accounts._find(account_key(label))
-        binding = _binding(None if found is None else dict.__getitem__(accounts, found))
-        return binding if all(binding) else found or account_key(label)
+        name = spelled(label)
+        named = own.get(account_key(label), [])
+        exact = {binding for other, binding in named if other == name}
+        proof = saved.get(name, set())
+        found = exact or {binding for _other, binding in named}
+        one_name = len({other for other, _binding in named}) == 1
+        if len(found) == 1 and (exact or not proof or proof == found) and (one_name or exact or all(found)):
+            return next(iter(found)) or ("name", account_key(label) if one_name else name)
+        return next(iter(proof)) if not exact and len(proof) == 1 and proof <= bindings else ("name", name)
     return key
 
 
@@ -514,7 +540,8 @@ def visible_grants() -> dict[str, Grant] | None:
         _text(row.get("folder_id")), _instance(row.get("multilogin_instance")), prepare_only=row.get("ready") is not True)
         for row in _rows(data) if account_key(row.get("account_name"))})
     # ACL-3592: the accounts assigned to the person, also when a colleague's row of a shared account was picked above.
-    grants.own = {account_key(row.get("account_name")) for row in _all_rows(data) if row.get("user_email") == actor["email"]}
+    grants.own_rows = [row for row in _all_rows(data) if row.get("user_email") == actor["email"]]
+    grants.own = _keys(grants.own_rows)
     return grants
 
 

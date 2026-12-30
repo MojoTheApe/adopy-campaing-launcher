@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -380,6 +381,7 @@ def test_the_team_note_edits_the_existing_note_of_the_same_account(cfg, client):
 PAIRS = [("Elf191", "Elf191 CO"), ("Elf191 CO", "Elf191"), ("FacebookMKTOBFM034", "KLD_BFM_034"),
          ("KLD_BFM_034", "FacebookMKTOBFM034"), ("Demo One", "demo one")]
 OTHER_PROFILE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+BINDING, OTHER_BINDING = binding_values(f"act_{ACT}", PROFILE), binding_values("act_22233344", OTHER_PROFILE)
 
 
 @pytest.fixture
@@ -401,8 +403,10 @@ def buyer_page(cfg, hub, monkeypatch):
 @pytest.mark.parametrize("in_hub,at_home", PAIRS)
 def test_one_note_when_the_hub_and_home_write_the_name_differently(cfg, client, hub, buyer_page, in_hub, at_home):
     shown, save = buyer_page
-    hub.rows = [row(BUYER, in_hub), row(BUYER, "Elf192 CO", act="222", profile=OTHER_PROFILE)]
+    hub.rows = [row(BUYER, in_hub), row(BUYER, "Elf192 CO", act="22233344", profile=OTHER_PROFILE)]
     ours = {"assignment_ref": ref(BUYER + in_hub)}
+    if "Elf191" in in_hub:          # another tail needs proof: the list saved under it is of this ad account and profile
+        seed(cfg, BUYER, at_home, binding=BINDING)
 
     def lead_sees():
         return by_ref(call(client, "/team/accounts", LEAD)[1])[ours["assignment_ref"]]["note"]
@@ -421,7 +425,7 @@ def test_one_note_when_the_hub_and_home_write_the_name_differently(cfg, client, 
 def test_an_old_note_under_the_other_name_is_seen_and_two_become_one(cfg, client, hub, buyer_page):
     shown, save = buyer_page
     hub.rows = [row(BUYER, "Elf191")]
-    folder = seed(cfg, BUYER, "Elf191 CO", note="old")
+    folder = seed(cfg, BUYER, "Elf191 CO", note="old", binding=BINDING)
     ours = {"assignment_ref": ref(BUYER + "Elf191")}
     assert call(client, "/team/accounts", LEAD)[1]["accounts"][0]["note"] == "old"
     assert call(client, "/team/accounts", LEAD)[1]["accounts"][0]["counts"]["ads"] == 2, "its campaign list as well"
@@ -437,13 +441,71 @@ def test_an_old_note_under_the_other_name_is_seen_and_two_become_one(cfg, client
 
 def test_two_accounts_of_one_number_keep_their_own_notes(cfg, client, hub, buyer_page):
     shown, save = buyer_page
-    hub.rows = [row(BUYER, "Elf191 SA"), row(BUYER, "Elf191 PE", act="222", profile=OTHER_PROFILE)]
+    hub.rows = [row(BUYER, "Elf191 SA"), row(BUYER, "Elf191 PE", act="22233344", profile=OTHER_PROFILE)]
     seed(cfg, BUYER, "Elf191", note="whose is not known")
     assert call(client, "/team/note", LEAD, {"assignment_ref": ref(BUYER + "Elf191 SA"), "text": "SA", "was": ""})[0] == 200
     assert save("Elf191 PE", "PE", "")[0] == 200
     assert (shown("Elf191 SA"), shown("Elf191 PE"), shown("Elf191")) == ("SA", "PE", "whose is not known")
     got = by_ref(call(client, "/team/accounts", LEAD)[1])
     assert [got[ref(BUYER + n)]["note"] for n in ("Elf191 SA", "Elf191 PE")] == ["SA", "PE"]
+
+
+@pytest.mark.parametrize("record", [None, {"binding": None}, {"binding": OTHER_BINDING}], ids=["none", "old", "other"])
+def test_another_tail_without_proof_is_never_joined_or_erased(cfg, client, hub, buyer_page, record):
+    """"Elf191 PE" was taken from the buyer, or is a colleague's: it is not "Elf191 SA"."""
+    shown, save = buyer_page
+    sa, pe = row(BUYER, "Elf191 SA"), row(BUYER, "Elf191 PE", act="22233344", profile=OTHER_PROFILE)
+    path = seed(cfg, BUYER, "Elf191 PE", note="about PE", **record).joinpath("account_notes.json") if record else None
+    if path is None:
+        path = user_dir(cfg, BUYER) / "account_notes.json"
+        path.parent.mkdir(parents=True)
+        notes.set_note("Elf191 PE", "about PE", path=path)
+    for others in ([], [{**pe, "user_email": MATE, "assignment_ref": ref(MATE + "PE")}]):
+        hub.rows = [sa, *others]
+        got = by_ref(call(client, "/team/accounts", LEAD)[1])[sa["assignment_ref"]]
+        assert (got["note"], got["counts"]) == (shown("Elf191 SA"), None) and "PE" not in got["note"]
+        assert shown("Elf191 PE") == "about PE"
+        assert call(client, "/team/note", LEAD, {"assignment_ref": sa["assignment_ref"], "text": "SA lead",
+                                                 "was": got["note"]})[0] == 200
+        assert save("Elf191 SA", "SA buyer", "SA lead")[0] == 200
+        assert notes.load(path) == {"Elf191 PE": "about PE", "Elf191 SA": "SA buyer"}
+    hub.rows = [sa, pe]
+    assert by_ref(call(client, "/team/accounts", LEAD)[1])[pe["assignment_ref"]]["note"] == "about PE"
+
+
+def test_a_lead_keeps_apart_the_own_account_and_a_members_one(cfg, hub, monkeypatch):
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(user_dir(cfg, LEAD)))
+    monkeypatch.setattr(operational_auth.web_child, "is_web_child", lambda: True)
+    monkeypatch.setattr(operational_auth, "scope", lambda: hub("", KEYS[LEAD])[1])
+    hub.rows = [row(LEAD, "Elf191 SA"), row(MATE, "Elf191 PE", act="22233344", profile=OTHER_PROFILE)]
+    seed(cfg, LEAD, "Elf191 SA", note="about SA")
+    notes.set_note("Elf191 PE", "about PE")
+    shown = web._own_notes(operational_auth.visible_grants())
+    assert (shown.get("Elf191 SA"), shown.get("Elf191 PE")) == ("about SA", "about PE")
+    assert _own_post({"account": "Elf191 SA", "text": "new", "was": "about SA"})[0] == 200
+    assert notes.load() == {"Elf191 SA": "new", "Elf191 PE": "about PE"}
+
+
+@pytest.mark.parametrize("act", ["22233344", ""], ids=["another", "not filled in"])
+def test_two_accounts_under_one_alias_rule_keep_their_own_notes(cfg, client, hub, buyer_page, act):
+    shown, save = buyer_page
+    one, two = row(BUYER, "KLD_BFM_034"), row(BUYER, "FacebookMKTOBFM034", act=act, profile=OTHER_PROFILE)
+    hub.rows = [one, two]
+    assert call(client, "/team/note", LEAD, {"assignment_ref": one["assignment_ref"], "text": "one", "was": ""})[0] == 200
+    assert call(client, "/team/note", LEAD, {"assignment_ref": two["assignment_ref"], "text": "two", "was": ""})[0] == 200
+    assert (shown("KLD_BFM_034"), shown("FacebookMKTOBFM034")) == ("one", "two")
+    assert save("KLD_BFM_034", "", "one")[0] == 200
+    assert notes.load() == {"FacebookMKTOBFM034": "two"}
+    # The list saved under the other name is of another account: the rule alone does not join them.
+    seed(cfg, BUYER, "FacebookMKTOBFM034", binding=OTHER_BINDING)
+    hub.rows = [one]
+    assert (shown("KLD_BFM_034"), shown("FacebookMKTOBFM034")) == ("", "two")
+
+
+def test_rows_of_other_people_are_not_the_owners_accounts():
+    rows = [row(BUYER, "Elf191"), row(MATE, "Demo Two", act="22233344", profile=OTHER_PROFILE)]
+    same = operational_auth.note_identity(rows, BUYER, {"Demo Three": {"machine_binding": OTHER_BINDING}})
+    assert same("Demo Two") != same("Demo Three") and same("Demo Two") != same("Elf191")
 
 
 def test_a_save_that_waits_for_another_process_is_refused_and_never_written_later(cfg, client, monkeypatch):
@@ -456,7 +518,9 @@ def test_a_save_that_waits_for_another_process_is_refused_and_never_written_late
     body = {"assignment_ref": BUYER_ROW["assignment_ref"], "text": "new", "was": "old"}
     try:
         assert holder.stdout.readline().strip() == "held"
+        started = time.monotonic()
         assert call(client, "/team/note", LEAD, body) == (500, {"ok": False, "error": team_data.NOT_SAVED})
+        assert time.monotonic() - started < 30, "without its own limit it waits for two minutes"
     finally:
         holder.communicate("", timeout=30)
     assert notes.load(folder / "account_notes.json") == {"Demo One": "old"}

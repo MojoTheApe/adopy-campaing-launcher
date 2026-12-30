@@ -25,9 +25,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from src.analysis_agent import campaign_inventory as inventory
-from src.analysis_agent.account_refresh_machine import binding_values
 from src.web import account_notes
-from src.web.operational_auth import note_identity, own_accounts
+from src.web.operational_auth import note_identity, saved_binding
 from src.web.team_accounts import KEY_HEADER
 from src.web_gateway.children import multi_node, user_dir
 from src.web_gateway.config import GatewayConfig
@@ -133,7 +132,7 @@ class _Owners:
     def same(self, email: str) -> Callable:
         """Какой это аккаунт владельца: то же правило, что у его собственной страницы."""
         if email not in self._same:
-            self._same[email] = note_identity(own_accounts(self._rows, email))
+            self._same[email] = note_identity(self._rows, email, self.records(email))
         return self._same[email]
 
     def note(self, email: str, account: str) -> str:
@@ -143,19 +142,10 @@ class _Owners:
         return self._notes[email].get(account, "")
 
 
-def _binding(row: dict) -> str:
-    """Отпечаток нынешней привязки из Hub; пусто — по такой строке отпечаток не сходится ни с чем."""
-    act = _text(row.get("ad_account_id") or row.get("canonical_id")).lower().removeprefix("act_")
-    try:                                    # как карта аккаунтов владельца: `act_<цифры>`
-        return binding_values(f"act_{act}", str(row.get("profile_id") or ""))
-    except (RuntimeError, ValueError):
-        return ""
-
-
 def _saved(owners: _Owners, row: dict) -> tuple[inventory.Snapshot | None, dict | None]:
     """Снимок и последняя неудачная попытка этой привязки. Другая привязка — «не читали»."""
     name, records, same = _text(row["account_name"]), owners.records(row["user_email"]), owners.same(row["user_email"])
-    current = _binding(row)
+    current = saved_binding(row)
     for label in sorted(records, key=lambda k: (k != name, k)):
         rec = records[label]
         if not isinstance(rec, dict) or (label != name and same(label) != same(name)):
