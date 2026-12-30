@@ -71,6 +71,9 @@ gateway: verify Access JWT -> ACL Hub key and role -> employee's own ACL process
 Meta, Keitaro, Multilogin and library settings for the whole team, as one PC install holds them
 today. Each employee's process reads its own `users\<hash>\.env` first, then this file; the repo
 `.env` is never read in web mode. Without this file the gateway shows "server not configured".
+The Multilogin connection (token, workspace name and id of both slots) is the exception (ACL-3591):
+it is read and written in this file only, a personal copy does not count, and an admin's sign-in or
+disconnect on the site reaches running processes without a restart.
 One team set of credentials is the default; per-person separation is the Hub assignments plus the
 per-employee folders.
 
