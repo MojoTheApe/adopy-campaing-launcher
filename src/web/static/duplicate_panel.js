@@ -1,7 +1,8 @@
 /* ACL-3632: the Duplicate panel of Home. It says what is copied and what is left to fill in, the person ticks own
    accounts, and one Builder card opens per campaign and account. Nothing is published.
 
-   window.aclDuplicatePanel.open(rows, opener): rows of the company traffic feed. What the panel says is read from the
+   window.aclDuplicatePanel.open(rows, opener): rows of the company traffic feed; `ad_sets` of a row = how many ad sets
+   its campaign has, when the button stood on the campaign. What the panel says is read from the
    same /api/company-traffic/duplicate answer a card is made of. Names come from people: they are only set as text. */
 (function () {
   'use strict';
@@ -146,6 +147,19 @@
     });
     return out;
   }
+  /* A campaign without a saved composition is copied by one ad set: the others are left out, and that is said. */
+  function leftOut(item) {
+    var n = item.row.ad_sets;
+    return item.got && !item.got.campaign && n > 1 ? 'Only ad set ' + item.row.adset + ' of ' + n + ' is copied. Duplicate the others on the Ad sets tab.' : '';
+  }
+  function otherBuyer() {
+    var feed = window.aclCompanyTraffic, why = feed && feed.otherBuyer ? feed.otherBuyer() : '';
+    return why && why + ' to open cards in Builder.';
+  }
+  /* Everything a card is made of. */
+  function madeOf(got) {
+    return JSON.stringify([got.form, got.missing, got.check, got.source, got.currency, got.names, !!got.failed, got.campaign, got.name]);
+  }
   function nameOf(item) { return (item.got && item.got.name) || item.row.adset; }
 
   function load(item) {
@@ -163,7 +177,7 @@
     return ask(item.row, name).then(function (got) {
       if (P !== panel) return null;
       // The card must be what the panel said.
-      if (got.source !== item.got.source || !!got.failed !== !!item.got.failed || got.campaign !== item.got.campaign) {
+      if (madeOf(got) !== pair.said) {
         item.got = got;
         throw new Error('What is known about this campaign has changed. Check it above and press again.');
       }
@@ -175,7 +189,9 @@
 
   function go() {
     var panel = P, list = pairs();
-    if (panel.busy || !list.length) return;
+    if (panel.busy || !list.length || otherBuyer()) return;
+    // what the person saw when they pressed: a change found on the way stops the other cards of this campaign too
+    list.forEach(function (pair) { pair.said = madeOf(pair.item.got); });
     panel.busy = true;
     panel.failed = [];
     var run = list.reduce(function (before, pair, n) {
@@ -223,6 +239,7 @@
       var note = el('p', item.got.source, 'dp-muted');
       if (item.got.failed) note.append(' ', button('Try again', 'retry:' + item.key, function () { load(item); paint(); }));
       box.appendChild(note);
+      if (leftOut(item)) box.appendChild(el('p', leftOut(item), 'dp-need dp-pre'));
       var need = el('div', null, 'dp-need'), fill = toFill(item.got, chosen());
       need.appendChild(el('p', 'You fill in: ' + (fill.join(', ') || 'nothing')));
       var check = (item.got.check || []).length && window.aclMissingWords ? window.aclMissingWords(item.got.check) : '';
@@ -281,6 +298,7 @@
     shown.forEach(function (item) { body.appendChild(campaignBlock(item, many)); });
     body.appendChild(el('h3', 'To my accounts'));
     var own = accounts();
+    if (otherBuyer()) body.appendChild(el('p', otherBuyer(), 'dp-bad'));
     if (!own.length) body.appendChild(el('p', 'You have no accounts to copy into.', 'dp-muted'));
     var countries = unique(P.items.map(function (i) { return i.row.country; }));
     [[true, countries.join(', ')], [false, 'Other countries']].forEach(function (group) {
@@ -298,7 +316,7 @@
     bad.textContent = P.failed.length ? 'Not opened: ' + P.failed.join(' ') : '';
     var n = pairs().length, go_ = end.querySelector('.dp-go');
     go_.textContent = 'Open ' + plural(n, 'card') + ' in Builder';
-    go_.disabled = !n || P.busy || !window.aclAddBuild || campaigns().some(function (i) { return i.loading || !i.got; });
+    go_.disabled = !n || P.busy || !!otherBuyer() || !window.aclAddBuild || campaigns().some(function (i) { return i.loading || !i.got; });
     if (at) {
       var back = d.querySelector('[data-k="' + CSS.escape(at) + '"]');
       if (back && !back.disabled) back.focus({ preventScroll: true });
