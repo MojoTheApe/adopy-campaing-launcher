@@ -348,6 +348,8 @@ def read_object(client: Any, act: str, level: str, oid: str) -> dict:
         raise CommandRefused("Meta answered for a different object; refused.", status=409)
     if str(raw.get("account_id") or "") != act.removeprefix("act_"):
         raise CommandRefused("The object belongs to a different ad account; refused.", status=409)
+    from src.analysis_agent.account_spend import clean_object_name
+
     parents = []
     for key, plevel in (("adset", "adset"), ("campaign", "campaign")):   # ближний родитель первым
         p = raw.get(key)
@@ -359,7 +361,8 @@ def read_object(client: Any, act: str, level: str, oid: str) -> dict:
                             "daily_budget": _int(p.get("daily_budget")),
                             "lifetime_budget": _int(p.get("lifetime_budget")),
                             "bid_strategy": str(p.get("bid_strategy") or "")})
-    return {"id": oid, "level": level, "name": str(raw.get("name") or oid)[:160],
+    # ACL-3555: cleaned as the saved list cleans it, then cut: the two are compared before a change.
+    return {"id": oid, "level": level, "name": clean_object_name(raw.get("name") or oid)[:160].rstrip(),
             "status": str(raw.get("status") or ""),
             "effective_status": str(raw.get("effective_status") or ""),
             "daily_budget": _int(raw.get("daily_budget")) or None,

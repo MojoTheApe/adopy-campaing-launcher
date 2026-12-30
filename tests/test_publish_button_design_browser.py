@@ -43,7 +43,7 @@ def contrast(style):
 @pytest.mark.parametrize('width', [360, 480, 720])
 def test_publication_controls_are_legible_and_focusable(ui, theme, width):
     p, state = ui
-    p.evaluate("([t,w]) => {document.documentElement.dataset.theme=t; document.documentElement.style.setProperty('--cbd-w',w+'px');}", [theme, width])
+    p.evaluate("([t,w]) => {document.documentElement.dataset.theme=t; for (const e of document.querySelectorAll('html, #cbd-root, #cbd-panel')) e.style.setProperty('--cbd-w',w+'px');}", [theme, width])
     add(p)
     ready(p)
     open_card(p, 0)

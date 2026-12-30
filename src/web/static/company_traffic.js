@@ -11,6 +11,7 @@
   'use strict';
   var ADVICE = [['raise', 'Raise'], ['keep', 'Keep'], ['stop', 'Stop'], ['too_early', 'Too early']];
   var CARDS = 50;                       // cards a Board column shows before "Show more"
+  var ROWS = 25;          // campaigns of one country before «Show N more»: thousands of rows make every click and move slow
 
   var S = {
     data: null, error: '', seq: 0,
@@ -31,7 +32,7 @@
 
   function money(n, cur) {
     if (n == null || !isFinite(n)) return '—';
-    var s = Math.ceil(n - 1e-6).toLocaleString('en-US');
+    var s = (Math.ceil(n - 1e-6) || 0).toLocaleString('en-US');   // || 0: never "-0"
     return !cur || cur === 'USD' ? '$' + s : esc(cur) + ' ' + s;
   }
   /* Money of different currencies is never added up: spend null. */
@@ -103,7 +104,8 @@
     return (S.data.teams.members[key] || []).some(function (t) { return S.teams.has(t); });
   }
   function inMarket(row) { return S.market === 'All' || (S.countries[row.country] || {}).market === S.market; }
-  function scope() { return S.data.rows.filter(function (r) { return inMarket(r) && inTeams(r.buyer); }); }
+  /* A launch with neither spend nor FTDs in the period says nothing here; My campaigns still lists it. */
+  function scope() { return S.data.rows.filter(function (r) { return (r.spend > 0 || r.ftds > 0) && inMarket(r) && inTeams(r.buyer); }); }
   function base() { return scope().filter(function (r) { return !S.picked.size || S.picked.has(r.buyer); }); }
   function listed() { return base().filter(function (r) { return !S.advice || r.advice === S.advice; }); }
 
@@ -232,7 +234,8 @@
         '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' +
         phoneLine(plural(people, 'buyer'), own, counts(own)) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td class="ct-l">' + counts(own) + '<td>' + budget(own) + '<td></tr>';
       if (!open) return;                                     // closed countries are not drawn at all
-      own.slice().sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; }).forEach(function (r) {
+      var key = 'in:' + country, shown = S.more[key] ? own.length : ROWS;    // own ones and the biggest spend come first
+      own.slice().sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; }).slice(0, shown).forEach(function (r) {
         html += '<tr class="ct-row' + (r.mine ? ' ct-mine' : '') + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
           esc(launchName(r)) + '</b><span class="ct-acc">' + esc(r.account) + '</span>' + phoneLine(
           (r.mine ? '<span class="ct-me">Me</span>' : esc(buyerName(r.buyer))), [r],
@@ -240,6 +243,10 @@
           (r.mine ? '<span class="ct-me">Me</span>' : esc(buyerName(r.buyer))) + numbers([r]) + resultCell(r) +
           '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
       });
+      if (own.length > shown) {
+        html += '<tr class="ct-rest"><td class="ct-l" colspan="9"><button type="button" class="ct-more" data-ct-more="' + esc(key) + '" data-f="more:' + esc(key) +
+          '">Show ' + (own.length - shown) + ' more</button></td></tr>';
+      }
     });
     return acts + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
       columns('Country', 'Buyer') + html + '</tbody></table></div>';
@@ -402,6 +409,10 @@
       .then(function (data) {
         if (seq !== S.seq) return;
         data.teams = data.teams || { available: false, items: [], members: {} };
+        data.rows.forEach(function (r) {
+          var b = data.buyers.find(function (x) { return x.key === r.buyer; });
+          r.buyer_name = b ? b.name : r.buyer;
+        });
         S.data = data; S.error = '';
         S.countries = {};
         data.countries.forEach(function (c) { S.countries[c.name] = c; });
@@ -426,6 +437,16 @@
     button.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
   }
 
+  /* The pressed button is gone afterwards: from the keyboard the focus goes on to the first new row. */
+  function showMore(key, byKeyboard) {
+    var had = new Set(Array.from(document.querySelectorAll('#ct-body .ct-actions'), function (b) { return b.dataset.i; }));
+    S.more[key] = true;
+    draw();
+    var first = byKeyboard && Array.from(document.querySelectorAll('#ct-body .ct-actions')).find(function (b) { return !had.has(b.dataset.i); });
+    var next = first && first.querySelector('button');
+    if (next) next.focus({ preventScroll: true });
+  }
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest ? e.target.closest('button') : null;
     var closed = false;
@@ -443,7 +464,7 @@
       else if (d.ctMarket) S.market = d.ctMarket;
       else if (d.ctAdvice !== undefined) S.advice = d.ctAdvice;
       else if (d.ctCountry !== undefined) flip(S.open, d.ctCountry);
-      else if (d.ctMore) S.more[d.ctMore] = true;
+      else if (d.ctMore) { showMore(d.ctMore, e.detail === 0); return; }
       else if (!closed) return;
       if (t.id !== 'ct-edit-goals' || closed) draw();
       return;
@@ -487,6 +508,7 @@
     },
     reload: load
   };
+  document.dispatchEvent(new Event('acl:company-traffic-ready'));
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load); else load();
 })();

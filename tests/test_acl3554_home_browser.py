@@ -316,7 +316,7 @@ def test_a_failed_read_says_why_and_can_be_retried(home):
 
 def test_the_action_boxes_can_be_filled_and_stay_filled(home):
     page = home()
-    assert page.evaluate("[...document.querySelectorAll('.ct-actions')].every(e => !e.childElementCount && !e.offsetParent)")
+    expect(page.locator("#ct-body tr.ct-row .ct-actions button").first).to_be_visible()     # ACL-3555 fills them
     page.evaluate("""() => window.aclCompanyTraffic.setActions((box, row) => {
       const b = document.createElement('button'); b.textContent = 'Go ' + row.adset; box.append(b); })""")
     expect(page.locator("#ct-body tr.ct-row .ct-actions button").first).to_be_visible()
@@ -358,3 +358,91 @@ def test_launches_stay_when_the_account_map_is_redrawn_in_place(home):
     assert page.evaluate("window.aclRefreshHomeMap()")
     expect(page.locator("#aov[data-old]")).to_have_count(0)
     assert page.evaluate(state) == before
+
+
+BOXES = """() => [...document.querySelectorAll('#ct-root, #ct-root :is(.ct-tile, .ct-filters, [data-ct-pop], .ct-adv button, th, .ct-card, .ct-col, .ct-item)')].map(e => {
+  const r = e.getBoundingClientRect(); return [r.left, r.width, r.height].map(Math.round); })"""
+
+
+@pytest.mark.parametrize("view", ["list", "board"])
+@pytest.mark.parametrize("width", [390, 700, 1093, 1100, 1101, 1200, 1600, 1920])
+def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width, view):
+    page = home(width=width)
+    page.locator(f'[data-ct-view="{view}"]').click()
+    closed = page.evaluate(BOXES)
+    assert len(closed) > 10
+    page.evaluate("cbDrawer.toggle()")
+    expect(page.locator("body.cbd-open")).to_have_count(1)
+    seen = set()
+    for _ in range(12):                                     # the handle, 40 px a step, up to its limit
+        assert page.evaluate(BOXES) == closed
+        seen.add(page.evaluate("getComputedStyle(document.body).getPropertyValue('--cbd-w')"))
+        page.locator("#cbd-handle").press("ArrowLeft")
+    assert len(seen) > 1 or width <= 1200
+    if page.locator("#cbd-preset-wide").is_visible():
+        page.locator("#cbd-preset-wide").click()
+    assert page.evaluate(BOXES) == closed
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page must not scroll sideways"
+    assert not page.errors, page.errors
+
+
+def test_countries_and_campaigns_without_spend_and_ftds_are_left_out(home):
+    before = home()
+    mine_before, tiles_before = before.locator("#aov").inner_text(), before.evaluate(TILES)
+    traffic = site.answer()
+    for row in traffic["rows"]:
+        if row["country"] in ("Kuwait", "Chile"):
+            row.update(spend=0, ftds=0, advice="too_early")
+        if row["country"] == "Mexico":
+            row.update(spend=0, ftds=1, advice="too_early")
+    page = home(traffic=traffic)
+    top = page.locator("#ct-body").inner_text()
+    assert "Kuwait" not in top and "Chile" not in top
+    mexico = page.locator("#ct-body tr.ct-group", has_text="Mexico").locator("td").all_inner_texts()
+    assert mexico[2] == "$0" and mexico[3] == "3" and "-0" not in top       # FTDs without spend stay
+    left = sum(x[1] not in ("Kuwait", "Chile") for x in site.LAUNCHES)
+    expect(page.locator('[data-ct-advice=""]')).to_have_text(f"All campaigns {left}")
+    assert total_row(page)[1] == f"{left} campaigns"
+    assert sorted(t["who"] for t in page.evaluate(TILES)) == sorted(t["who"] for t in tiles_before)   # every buyer keeps a tile
+    assert "Chile" in page.locator("#aov").inner_text() and "Chile" in mine_before
+    assert not page.errors, page.errors
+
+
+def test_moving_the_builder_does_not_restyle_the_whole_page(home):
+    """A step of the handle used to restyle every element of a long Home: 3 to 5 frames a second."""
+    import json
+
+    launches = [(i % 13, site.LAUNCHES[i % 25][1], f"Demo_{i}", i % 9 + 1, 100 + i % 700, 20, i % 8) for i in range(600)]
+    page = home(traffic=site.answer(site.frame(launches)), width=1600)
+    page.evaluate("cbDrawer.toggle()")
+    expect(page.locator("body.cbd-open")).to_have_count(1)
+    page.locator("#cbd-handle").press("ArrowLeft")
+    page.wait_for_timeout(400)
+    everything = page.evaluate("document.querySelectorAll('*').length")
+    page.context.browser.start_tracing(page=page, categories=["devtools.timeline"])
+    for _ in range(3):
+        page.locator("#cbd-handle").press("ArrowLeft")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    events = json.loads(page.context.browser.stop_tracing())["traceEvents"]
+    restyled = [e["args"]["elementCount"] for e in events if e["name"] == "UpdateLayoutTree" and "elementCount" in e.get("args", {})]
+    assert restyled and max(restyled) < everything / 4, (restyled, everything)
+    widths = page.evaluate("""() => [document.getElementById('cbd-panel').getBoundingClientRect().width,
+      parseFloat(getComputedStyle(document.body).paddingRight) - 40]""")
+    assert abs(widths[0] - widths[1]) <= 1 and widths[0] > 480, widths
+    for name in (".ct-scroll", "#aov .aov-block"):
+        assert page.locator(name).first.evaluate("e => getComputedStyle(e).contain") in ("layout paint", "content"), name
+
+
+def test_a_long_country_shows_its_first_rows_and_the_rest_on_request(home):
+    launches = [(0 if i == 59 else 3, "Peru", f"Demo_{i}", 1, 1000 - i, 20, 3) for i in range(60)]
+    page = home(traffic=site.answer(site.frame(launches)))
+    rows = page.locator("#ct-body tr.ct-row")
+    expect(rows).to_have_count(25)
+    assert "ct-mine" in rows.first.get_attribute("class"), "the own campaign comes first, however small"
+    assert total_row(page)[1] == "60 campaigns", "totals count every campaign"
+    page.get_by_role("button", name="Show 35 more", exact=True).press("Enter")
+    expect(rows).to_have_count(60)
+    assert page.evaluate("[...document.querySelectorAll('#ct-body tr.ct-row')].indexOf(document.activeElement.closest('tr'))") == 25, \
+        "from the keyboard the focus goes on to the first new row"
+    expect(page.locator("#ct-body .ct-more")).to_have_count(0)
+    assert not page.errors, page.errors
