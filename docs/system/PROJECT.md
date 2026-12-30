@@ -794,6 +794,22 @@ USD, or for a campaign the saved list shows as stopped.
 Ticking the only team in Teams filters to its buyers; ticking all of several
 teams means no team filter.
 
+Own account actions and list tools (ACL-3630). A line of an own account has a
+note, "Open" or a green dot when its profile is open (the same local state as
+My campaigns), and "Open on my laptop" (Web, the buyer hold of "Open on my PC"),
+"Remove from <country>" and "Remove from ACM". Other buyers' lines and "could be"
+lines have none; an account the map does not have says "Not on your map". A note
+that was not saved stays in the line with the reason. "Remove from <country>"
+is offered when the map has the account in that country. Above the List stand
+search, Add account, Add country, Expand all and Collapse all. Search matches
+own accounts by account or statistics name and other accounts by name, opens
+their countries and reads no contents; when filters hide a match it says so and
+offers "Show all". A country with own accounts has a menu: Open profiles for
+today, Close profiles, Manage, Remove country, as far as each is available. With
+another Workspace buyer chosen, Manage is absent and Remove country is disabled,
+because the server would act on the chosen buyer. All of them call the same
+handlers and endpoints as My campaigns and Manage.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP

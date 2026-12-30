@@ -299,16 +299,24 @@ def own_accounts(amap: Optional[dict]) -> dict:
     person's own accounts are in ``own_countries``).
     The page carries them to the Company traffic feed; nothing is read here.
     ``available`` False = the accounts could not be loaded, which is not "no accounts".
+
+    ACL-3630: what the feed's actions need — the stored country ``key`` (the shown name is not it), the note,
+    whether there is a profile, and the countries of the map with what "Remove country" says about them.
+    No profile ids, proxies or tokens.
     """
     from src.analysis_agent import account_names
 
     if not amap or amap.get("accounts_unavailable"):
         return {"available": False, "items": []}
-    items = []
+    items, countries, notes = [], [], amap.get("notes") or {}
     for block in amap.get("own_countries", amap.get("countries")) or []:
         country = block.get("country") or ""
         code, market = market_of(country)
-        for row in block.get("rows") or []:
+        rows = block.get("rows") or []
+        if block.get("key"):                                   # "" = shown from the statistics, not on the map
+            countries.append({"country": country, "code": code, "key": block["key"], "count": len(rows),
+                              "elsewhere": block.get("elsewhere") or 0})
+        for row in rows:
             if row.get("own") is False:
                 continue
             account, alias = row.get("account") or "", row.get("workbook_alias") or ""
@@ -319,8 +327,18 @@ def own_accounts(amap: Optional[dict]) -> dict:
                 "keys": [account_names.account_key(account), account_names.account_key(alias or account)],
                 "state": state.get("key") or "unknown",
                 "status": state.get("status_line") or state.get("status_tip") or "",
+                "key": block.get("key") or "",
+                "note": notes.get(account.strip(), ""),
+                "has_profile": bool(row.get("has_profile")),
+                "act_id": row.get("act_id") or "",
+                # the read time as the list below writes it: "Open" tells whether a newer read arrived
+                "read_at": f"{state.get('read_at') or ''}|{state.get('tried_short') or ''}",
             })
-    return {"available": True, "items": items}
+    return {"available": True, "items": items, "countries": countries,
+            "choices": list(amap.get("all_accounts") or []),
+            "empty": bool(amap.get("no_accounts")) and not amap.get("countries"),
+            # Desktop with another Workspace buyer chosen: the server's "Remove country" acts for that buyer
+            "other_buyer": "own_countries" in amap}
 
 
 def add_own_budgets(rows: list[dict]) -> None:
