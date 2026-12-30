@@ -49,7 +49,7 @@ def adset(country: str, number: int) -> str:
 
 def frame(launches=LAUNCHES) -> pd.DataFrame:
     return pd.DataFrame([{"Country Final": c, "CM": BUYERS[b][0], "Account Alias": a, "Adset Name": adset(c, n),
-                          "$ Spend": float(s), "# Leads": lead, "# FTDs": f} for b, c, a, n, s, lead, f in launches])
+                          "$ Spend": float(s), "# Leads": lead, "# FTDs": f, "$ Net": f * 200.0 - 100} for b, c, a, n, s, lead, f in launches])
 
 
 def teams(available: bool = True) -> dict:

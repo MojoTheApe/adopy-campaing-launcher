@@ -91,7 +91,11 @@ def test_every_market_team_and_buyer_choice_gives_the_right_tiles_totals_and_row
                 if rows:
                     cells = total_row(page)
                     assert cells[1] == f"{len(rows)} campaign{'' if len(rows) == 1 else 's'}", where
-                    assert cells[2] == f"${sum(x[4] for x in rows):,}" and cells[3] == str(sum(x[6] for x in rows)), where
+                    assert cells[2] == f"${sum(x[4] for x in rows):,}" and cells[4] == str(sum(x[6] for x in rows)), where
+                    leads, ftds = sum(x[5] for x in rows), sum(x[6] for x in rows)
+                    net = ftds * 200 - 100 * len(rows)
+                    assert cells[3] == f"{leads:,}" and cells[7] == f"{ftds / leads * 100:.1f}%", where
+                    assert cells[8] == f"{'-' if net < 0 else ''}${abs(net):,}", where
                 else:
                     expect(page.locator("#ct-body .ct-none")).to_have_text("No campaigns for this choice.")
     assert not page.errors, page.errors
@@ -122,13 +126,13 @@ def test_colours_results_budgets_and_advice_buttons(home):
     expect(rows).to_have_count(sum(x[1] == "Peru" for x in site.LAUNCHES))       # only the biggest country is open
     expect(rows.first).to_have_class("ct-row ct-mine")
     am01 = of("Demo_AM01").first
-    assert am01.locator("td").all_inner_texts()[:8] == ["PE_Demo_Offer_1", "Me", "$410", "7", "$8", "$59",
-                                                         "35% below goal", "$40"]
-    expect(am01.locator(".ct-res")).to_have_attribute("data-tone", "g")
-    expect(of("Demo_NV21").locator(".ct-res")).to_have_text("No FTDs")
-    expect(of("Demo_NV21").locator(".ct-res")).to_have_attribute("data-tone", "r")
-    assert of("Demo_MS11").locator("td").nth(7).inner_text() == "", "another buyer's budget is unknown"
-    expect(of("Demo_AM01").nth(1).locator(".ct-res")).to_have_attribute("data-tone", "y")  # 17% above
+    assert am01.locator("td").all_inner_texts()[:11] == ["PE_Demo_Offer_1", "Me", "$410", "58", "7", "$8", "$59",
+                                                          "12.1%", "$1,300", "$186", "$40"]
+    assert page.locator("#ct-body thead th").all_inner_texts()[:11] == [
+        "Country", "Buyer", "Spend", "Leads", "FTDs", "CPL", "CPA", "CR", "Net Deposit", "PV", "Budget / day"]
+    expect(page.locator("#ct-body .ct-table .ct-res")).to_have_count(0)
+    assert of("Demo_NV21").locator("td").all_inner_texts()[7:10] == ["0.0%", "-$100", "—"], "no FTDs: no player value"
+    assert of("Demo_MS11").locator("td").nth(10).inner_text() == "", "another buyer's budget is unknown"
     for advice in ("raise", "keep", "stop", "too_early"):
         page.locator(f'[data-ct-advice="{advice}"]').click()
         shown = page.locator("#ct-body tr.ct-row .ct-actions")
@@ -182,7 +186,7 @@ def test_my_campaigns_never_changes_with_the_top_of_the_page(home):
     assert not page.errors, page.errors
 
 
-def test_my_campaigns_has_own_launches_under_each_account_and_lines_up_with_the_top(home):
+def test_my_campaigns_has_own_launches_under_each_account(home):
     page = home()
     row = page.locator('#aov tr.aov-row[data-search^="demo_am01"]')
     expect(row.locator(".ct-result")).to_have_text("1 raise")
@@ -204,10 +208,6 @@ def test_my_campaigns_has_own_launches_under_each_account_and_lines_up_with_the_
     expect(row.locator("[data-aov-takeout]")).to_be_visible()
     expect(page.locator("#amap-new-country")).to_be_visible()
     expect(page.locator("#aov-expanded .aov-rm").first).to_be_visible()
-    top = page.evaluate("[...document.querySelectorAll('.ct-table thead th')].map(e => Math.round(e.getBoundingClientRect().width))")
-    own = page.evaluate("[...document.querySelectorAll('.aov-colhead th')].map(e => Math.round(e.getBoundingClientRect().width))")
-    assert all(abs(a - b) <= 2 for a, b in zip(top[:8], own[:8])), (top, own)
-    assert abs(top[8] - own[8] - own[9]) <= 3, (top, own)
 
 
 @pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
@@ -248,6 +248,17 @@ def test_the_page_never_scrolls_sideways_and_the_tables_do(home, width):
     assert page.locator("#aov .aov-sheet").evaluate("e => e.scrollWidth >= 1040")
 
 
+@pytest.mark.parametrize("width", [1366, 1920])
+def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home, width):
+    page = home(width=width)
+    site.open_accounts(page)
+    expect(page.locator("#ct-body .ct-row .ct-actions button").first).to_be_visible()
+    assert page.locator("#ct-body .ct-scroll").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    cut = page.evaluate("""() => [...document.querySelectorAll('.ct-table th, .ct-table td')]
+      .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.innerText)""")
+    assert not cut, cut
+
+
 def test_a_phone_shows_the_numbers_under_the_name_without_scrolling(home):
     page = home(width=390)
     site.open_accounts(page)
@@ -255,8 +266,7 @@ def test_a_phone_shows_the_numbers_under_the_name_without_scrolling(home):
     assert card.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     line = page.locator("#ct-body tr.ct-row .ct-nums").first
     expect(line).to_be_visible()
-    expect(line).to_contain_text("FTDs · CPA $")
-    assert line.locator(".ct-mres").inner_text()
+    expect(line).to_contain_text("58 leads · 7 FTDs · CR 12.1% · CPA $59 · Spend $410 · Net Deposit $1,300 · PV $186")
     wide = home(width=1440)
     site.open_accounts(wide)
     expect(wide.locator("#ct-body tr.ct-row .ct-nums").first).to_be_hidden()
@@ -405,7 +415,7 @@ def test_countries_and_campaigns_without_spend_and_ftds_are_left_out(home):
     top = page.locator("#ct-body").inner_text()
     assert "Kuwait" not in top and "Chile" not in top
     mexico = page.locator("#ct-body tr.ct-group", has_text="Mexico").locator("td").all_inner_texts()
-    assert mexico[2] == "$0" and mexico[3] == "3" and "-0" not in top       # FTDs without spend stay
+    assert mexico[2] == "$0" and mexico[4] == "3" and "-0" not in top       # FTDs without spend stay
     left = sum(x[1] not in ("Kuwait", "Chile") for x in site.LAUNCHES)
     expect(page.locator('[data-ct-advice=""]')).to_have_text(f"All campaigns {left}")
     assert total_row(page)[1] == f"{left} campaigns"

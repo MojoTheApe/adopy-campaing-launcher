@@ -35,15 +35,15 @@ GROUPS = """() => {
   for (const tr of document.querySelectorAll('#ct-body table tbody tr')) {
     const text = i => tr.cells[i].innerText.trim();
     if (tr.classList.contains('ct-group')) out.push({country: tr.querySelector('[data-ct-country]').dataset.ctCountry,
-      sums: [text(2), text(3), text(4), text(5)], accounts: []});
+      sums: [text(2), text(4), text(5), text(6)], accounts: []});
     else if (tr.classList.contains('ct-acct')) {
       const b = tr.querySelector('[data-ct-account]');
       out.at(-1).accounts.push({name: tr.querySelector('.ct-acct-name').textContent, buyer: text(1),
-        sums: [text(2), text(3), text(4), text(5)], result: text(6), open: b.getAttribute('aria-expanded'), campaigns: []});
+        sums: [text(2), text(4), text(5), text(6)], more: [text(3), text(7), text(8), text(9)], open: b.getAttribute('aria-expanded'), campaigns: []});
     } else if (tr.classList.contains('ct-row')) {
       const box = tr.querySelector('.ct-actions');
       out.at(-1).accounts.at(-1).campaigns.push({account: box.dataset.account, adset: box.dataset.adset, buyer: text(1),
-        spend: Number(text(2).replace(/[$,]/g, '')), ftds: Number(text(3))});
+        spend: Number(text(2).replace(/[$,]/g, '')), ftds: Number(text(4))});
     }
   }
   return out;
@@ -79,8 +79,7 @@ def test_campaigns_stand_under_their_account_and_buyer_and_the_sums_add_up(home)
         assert sum(c["ftds"] for c in account["campaigns"]) == int(account["sums"][1])
     spend = sum(int(a["sums"][0].strip("$").replace(",", "")) for a in country["accounts"])
     assert country["sums"][:2] == [f"${spend:,}", str(sum(int(a["sums"][1]) for a in country["accounts"]))]
-    results = {(a["name"], a["buyer"]): " ".join(a["result"].split()) for a in country["accounts"]}
-    assert results[("Demo_Big", "Nora Vale")] == "1 raise1 stop"                   # offer 3 to raise, offer 4 to stop
+    assert country["accounts"][0]["more"] == ["30", "16.7%", "$900", "$180"]       # leads, CR, net deposit, player value
     assert page.locator("#ct-body tr.ct-row .ct-acc").count() == 0                 # the account is not repeated
     assert not page.errors, page.errors
 
@@ -92,6 +91,7 @@ def test_mixed_currencies_in_an_account_follow_the_rule_of_the_totals(home):
     page.locator('#ct-body [data-ct-country="Peru"]').click()       # no sum of spend: it is no longer the first country
     big = next(a for a in peru(page)["accounts"] if a["name"] == "Demo_Big")
     assert big["sums"] == ["—", "15", "—", "—"]
+    assert big["more"][2:] == ["—", "—"], "net deposits of different currencies are not added up"
 
 
 def test_own_accounts_come_first_and_the_rest_by_spend(home):
@@ -133,7 +133,7 @@ def test_accounts_open_and_close_by_click_and_keyboard_and_say_their_state(home)
 
 
 @pytest.mark.parametrize("advice", ["raise", "keep", "stop", "too_early"])
-def test_a_result_button_shows_only_matching_accounts_opened_with_their_counts(home, advice):
+def test_a_result_button_shows_only_matching_accounts_opened(home, advice):
     data = traffic()
     page = home(traffic=data)
     page.locator(f'[data-ct-advice="{advice}"]').click()
@@ -150,8 +150,6 @@ def test_a_result_button_shows_only_matching_accounts_opened_with_their_counts(h
             assert a["open"] == "true"
             buyer = "alex moor" if a["buyer"] == "Me" else a["buyer"].lower()
             got[(country["country"], a["name"], buyer)] = sorted(c["adset"] for c in a["campaigns"])
-            count = len(a["campaigns"])
-            assert " ".join(a["result"].split()) == {"raise": f"{count} raise", "stop": f"{count} stop"}.get(advice, "")
     assert got == {k: sorted(v) for k, v in want.items()}
     page.locator('[data-ct-advice=""]').click()
     expect(page.locator('#ct-body [data-ct-account][aria-expanded="true"]')).to_have_count(0)
@@ -369,7 +367,7 @@ def test_the_page_never_scrolls_sideways_and_a_long_account_name_is_shortened(ho
     assert page.evaluate(fits), (width, "builder open")
     if width == 390:
         expect(page.locator("#ct-body tr.ct-acct .ct-nums").first).to_be_visible()
-        expect(page.locator("#ct-body tr.ct-acct .ct-nums").first).to_contain_text("FTDs · CPA $")
+        expect(page.locator("#ct-body tr.ct-acct .ct-nums").first).to_contain_text(" FTDs · CR ")
 
 
 def test_account_names_are_text_and_never_markup(home):

@@ -34,24 +34,28 @@
 
   function money(n, cur) {
     if (n == null || !isFinite(n)) return '—';
-    var s = (Math.ceil(n - 1e-6) || 0).toLocaleString('en-US');   // || 0: never "-0"
-    return !cur || cur === 'USD' ? '$' + s : esc(cur) + ' ' + s;
+    n = Math.ceil(n - 1e-6) || 0;                                  // || 0: never "-0"
+    var s = Math.abs(n).toLocaleString('en-US'), sign = n < 0 ? '-' : '';
+    return sign + (!cur || cur === 'USD' ? '$' : esc(cur) + ' ') + s;
   }
-  /* Money of different currencies is never added up: spend null. */
+  /* Money of different currencies is never added up: spend and net null. */
   function sum(rows) {
-    var t = { spend: 0, leads: 0, ftds: 0, cur: '' };
+    var t = { spend: 0, leads: 0, ftds: 0, net: 0, cur: '' };
     rows.forEach(function (r) {
       if (!t.cur) t.cur = r.currency; else if (t.cur !== r.currency) t.mixed = true;
-      t.spend += r.spend; t.leads += r.leads; t.ftds += r.ftds;
+      t.spend += r.spend; t.leads += r.leads; t.ftds += r.ftds; t.net += r.net;
     });
-    if (t.mixed) t.spend = null;
+    if (t.mixed) t.spend = t.net = null;
     return t;
   }
   function per(t, n) { return t.spend > 0 && n > 0 ? money(t.spend / n, t.cur) : '—'; }
+  function cr(t) { return t.leads > 0 ? (t.ftds / t.leads * 100).toFixed(1) + '%' : '—'; }
+  /* Player value: net deposit per FTD. */
+  function playerValue(t) { return t.net != null && t.ftds > 0 ? money(t.net / t.ftds, t.cur) : '—'; }
   function numbers(rows) {
     var t = sum(rows);
-    return '<td>' + (rows.length ? money(t.spend, t.cur) : '—') + '<td>' + (rows.length ? t.ftds : '—') +
-      '<td>' + per(t, t.leads) + '<td>' + per(t, t.ftds);
+    return '<td>' + [money(t.spend, t.cur), t.leads.toLocaleString('en-US'), t.ftds, per(t, t.leads), per(t, t.ftds), cr(t),
+      money(t.net, t.cur), playerValue(t)].join('<td>');
   }
 
   function goalOf(row) {
@@ -197,16 +201,17 @@
   }
 
   /* The line under a name on a phone, where the number columns do not fit. */
-  function phoneLine(who, rows, tail) {
+  function phoneLine(who, rows) {
     var t = sum(rows);
-    return '<span class="ct-nums"><span class="ct-muted">' + who + '</span><span>' + t.ftds + ' FTDs · CPA ' + per(t, t.ftds) +
-      ' · Spend ' + money(t.spend, t.cur) + '</span>' + tail + '</span>';
+    return '<span class="ct-nums"><span class="ct-muted">' + who + '</span><span>' + t.leads.toLocaleString('en-US') + ' leads · ' + t.ftds + ' FTDs · CR ' + cr(t) +
+      ' · CPA ' + per(t, t.ftds) + ' · Spend ' + money(t.spend, t.cur) + ' · Net Deposit ' + money(t.net, t.cur) + ' · PV ' + playerValue(t) + '</span></span>';
   }
 
   function columns(first, second) {
-    return '<colgroup>' + [22, 10.5, 7, 5.5, 5.5, 6.5, 12.5, 9.5, 21].map(function (w) { return '<col style="width:' + w + '%">'; }).join('') +
+    return '<colgroup>' + [19, 10.5, 7, 5.5, 5, 5.5, 6.5, 6, 8, 6.5, 6.5, 14].map(function (w) { return '<col style="width:' + w + '%">'; }).join('') +
       '</colgroup><thead><tr><th scope="col" class="ct-l">' + first + '<th scope="col" class="ct-l">' + second +
-      '<th scope="col">Spend<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col" class="ct-l">Result' +
+      '<th scope="col">Spend<th scope="col">Leads<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col">CR' +
+      '<th scope="col">Net Deposit<th scope="col" title="Player value: net deposit per FTD">PV' +
       '<th scope="col">Budget / day<th scope="col"><span class="ct-sr">Actions</span></tr></thead>';
   }
   function byCountry(rows) {
@@ -234,21 +239,20 @@
   function who(mine, buyer) { return mine ? '<span class="ct-me">Me</span>' : esc(buyerName(buyer)); }
   function mineClass(mine) { return mine ? ' ct-mine' : ''; }
   function moreRow(key, left, cls) {
-    return '<tr class="ct-rest' + cls + '"><td class="ct-l' + (cls ? ' ct-in' : '') + '" colspan="9"><button type="button" class="ct-more" data-ct-more="' +
+    return '<tr class="ct-rest' + cls + '"><td class="ct-l' + (cls ? ' ct-in' : '') + '" colspan="12"><button type="button" class="ct-more" data-ct-more="' +
       esc(key) + '" data-f="more:' + esc(key) + '">Show ' + left + ' more</button></td></tr>';
   }
   function accountRow(g, open) {
     var name = g.account || 'No account name';
     return '<tr class="ct-acct' + mineClass(g.mine) + '"><td class="ct-l ct-in"><button type="button" class="ct-x" data-ct-account="' + esc(g.key) +
       '" data-f="account:' + esc(g.key) + '" aria-expanded="' + open + '" title="' + esc(name) + '"><span aria-hidden="true">' + (open ? '▾' : '▸') +
-      '</span><span class="ct-acct-name">' + esc(name) + '</span></button>' + phoneLine(who(g.mine, g.buyer), g.rows, counts(g.rows)) +
-      '<td class="ct-l ct-muted">' + who(g.mine, g.buyer) + numbers(g.rows) + '<td class="ct-l">' + counts(g.rows) + '<td><td></tr>';
+      '</span><span class="ct-acct-name">' + esc(name) + '</span></button>' + phoneLine(who(g.mine, g.buyer), g.rows) +
+      '<td class="ct-l ct-muted">' + who(g.mine, g.buyer) + numbers(g.rows) + '<td><td></tr>';
   }
   function campaignRow(r) {
     return '<tr class="ct-row' + mineClass(r.mine) + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
-      esc(launchName(r)) + '</b>' + phoneLine(who(r.mine, r.buyer), [r],
-      '<span class="ct-mres" data-tone="' + result(r).tone + '">' + result(r).text + '</span>') + '<td class="ct-l">' +
-      who(r.mine, r.buyer) + numbers([r]) + resultCell(r) +
+      esc(launchName(r)) + '</b>' + phoneLine(who(r.mine, r.buyer), [r]) + '<td class="ct-l">' +
+      who(r.mine, r.buyer) + numbers([r]) +
       '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
   }
 
@@ -282,9 +286,9 @@
     var groups = byCountry(rows);
     if (!S.openSet) { S.openSet = true; S.open.add(groups[0][0]); }
     var lines = [line('', function () {
-      return '<tr class="ct-total"><td class="ct-l">Total' + phoneLine(plural(rows.length, 'campaign'), rows, counts(rows)) +
+      return '<tr class="ct-total"><td class="ct-l">Total' + phoneLine(plural(rows.length, 'campaign'), rows) +
         '<td class="ct-l">' + plural(rows.length, 'campaign') + numbers(rows) +
-        '<td class="ct-l">' + counts(rows) + '<td>' + budget(rows) + '<td></tr>';
+        '<td>' + budget(rows) + '<td></tr>';
     })];
     groups.forEach(function (g) {
       var country = g[0], own = g[1], open = !!S.advice || S.open.has(country);
@@ -292,7 +296,7 @@
         var people = new Set(own.map(function (r) { return r.buyer; })).size;
         return '<tr class="ct-group"><td class="ct-l"><button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
           '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' +
-          phoneLine(plural(people, 'buyer'), own, counts(own)) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td class="ct-l">' + counts(own) + '<td>' + budget(own) + '<td></tr>';
+          phoneLine(plural(people, 'buyer'), own) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td>' + budget(own) + '<td></tr>';
       }));
       if (open) lines = lines.concat(countryRows(country, own));     // closed countries are not drawn at all
     });
