@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Query, Request, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
@@ -8743,10 +8743,10 @@ async def api_company_traffic(date_from: str = "", date_to: str = "", span: str 
 # ACL-3628: campaigns, ad sets and ads of one account of Home (src/web/account_contents.py).
 @app.get("/api/company-traffic/account")
 async def api_company_traffic_account(account: str = "", buyer: str = "", country: str = "", date_from: str = "",
-                                      date_to: str = "", span: str = "") -> JSONResponse:
+                                      date_to: str = "", span: str = "", also: list[str] = Query(default=[])) -> JSONResponse:
     from src.web import account_contents
 
-    status, data = await _in_report_pool(account_contents.read, account, buyer, country, date_from, date_to, span)
+    status, data = await _in_report_pool(account_contents.read, account, buyer, country, date_from, date_to, span, also)
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 

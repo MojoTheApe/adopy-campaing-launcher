@@ -16,7 +16,7 @@ import logging
 import threading
 import time
 from datetime import date
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import urlencode
 
 from src.analysis_agent import account_names, bi_compare, campaign_inventory as ci, metric_columns
@@ -43,8 +43,11 @@ _reading = [threading.Lock() for _ in range(16)]        # one answer is asked on
 
 
 def read(account: str, buyer: str, country: str = "", date_from: str = "", date_to: str = "",
-         span: str = "") -> tuple[int, dict]:
-    """(HTTP status, JSON). Blocking: call it outside the event loop."""
+         span: str = "", also: Iterable[str] = ()) -> tuple[int, dict]:
+    """(HTTP status, JSON). Blocking: call it outside the event loop.
+
+    ``also``: other names of the account the page reads beside this one and adds up; their traffic of this buyer
+    makes nothing ``unsure``."""
     try:
         refusal = ct._refusal()  # noqa: SLF001 - the same sign-in rule as the feed
         if refusal is not None:
@@ -59,7 +62,7 @@ def read(account: str, buyer: str, country: str = "", date_from: str = "", date_
                     date.fromisoformat(value)
         except ValueError:
             return 400, {"error": ct.BAD_PERIOD}
-        return 200, _answer(account, buyer, country, date_from, date_to, span)
+        return 200, _answer(account, buyer, country, date_from, date_to, span, {a.strip() for a in also})
     except Exception:  # noqa: BLE001 - a short line for the person, the reason goes to the log
         log.exception("Account contents were not read")
         return 500, {"error": FAILED}
@@ -69,9 +72,10 @@ def _known(name: str) -> bool:
     return name.casefold() not in ("", UNKNOWN.casefold())  # as ``matched`` of a feed row
 
 
-def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: str) -> tuple[list[dict], set[tuple[str, str]]]:
+def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: str,
+          also: set[str]) -> tuple[list[dict], set[tuple[str, str]]]:
     """(the feed's sums of this buyer and account, split by ad title; (account, ad set) of the traffic beside them: of other
-    buyers, or under another name that can be this account)."""
+    buyers, or under another name that can be this account and is not one of ``also``)."""
     from src.web.app import _filter_by_period
 
     if df is None or df.empty:
@@ -86,10 +90,10 @@ def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: s
             if not country or r["country"].strip() == country]
     shown = [r for r in rows if r["buyer"] == buyer and r["account"] == account]
     return shown, {(r["account"], r["adset"]) for r in rows if (r["buyer"] != buyer or r["account"] != account)
-                   and _known(r["adset"]) and any(r[k] for k in ct._SUMS.values())}  # noqa: SLF001
+                   and not (r["buyer"] == buyer and r["account"] in also) and _known(r["adset"]) and any(r[k] for k in ct._SUMS.values())}  # noqa: SLF001
 
 
-def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str, span: str) -> dict:
+def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str, span: str, also: set[str]) -> dict:
     from src.web import cache
     from src.web.app import resolve_period
     from src.web.buyer import default_cm
@@ -97,7 +101,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     df = cache.loaded_statistics()
     date_from, date_to = resolve_period(df, date_from, date_to, span)
     available = df is not None and not df.empty
-    rows, others = _rows(df, account, buyer, country, date_from, date_to)
+    rows, others = _rows(df, account, buyer, country, date_from, date_to, also)
     viewer = default_cm()  # the person, not the buyer picked in the header
     mine = buyer == (viewer or "").strip().casefold()
     adsets = dict.fromkeys(r["adset"] for r in rows if _known(r["adset"]))
