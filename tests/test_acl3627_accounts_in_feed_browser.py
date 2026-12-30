@@ -158,9 +158,15 @@ def test_traffic_of_a_name_that_fits_two_own_accounts_goes_to_neither(feed):
         (0, "Peru", "Demo_X2", 3, 40, 3, 0), (0, "Chile", "Demo_X2", 4, 30, 3, 0)], idle=[]))
     got = {(g["country"], a["name"]): (a["state"], a["spend"]) for g in listed(page) for a in g["accounts"]}
     assert got == {
-        ("Peru", "Demo_X1 SA"): ("Dead", ""), ("Peru", "Demo_X1 PE"): ("Issue", "$70"), ("Peru", "Demo_X1"): ("Active", "$100"),
+        ("Peru", "Demo_X1 SA"): ("Dead", ""), ("Peru", "Demo_X1 PE"): ("Issue", "$70"), ("Peru", "Demo_X1"): ("could be Demo_X1 PE or Demo_X1 SA", "$100"),
         # the only account of its number, also in a country where the map does not have it
         ("Peru", "Demo_X2 CO"): ("Dead", "$40"), ("Chile", "Demo_X2 CO"): ("Dead", "$30")}
+    peru = next(g for g in listed(page) if g["country"] == "Peru")
+    assert peru["count"] == "3 my / 3" and len(peru["states"]) == 3 and buttons(page)["All"] == 3, "not one more account"
+    page.locator('[data-ct-own="active"]').click()
+    expect(page.locator("#ct-body .ct-none")).to_be_visible()
+    page.locator('[data-ct-own="all"]').click()
+    expect(page.locator("#ct-body tr.ct-acct", has_text="could be Demo_X1 PE or Demo_X1 SA")).to_have_count(1)
     assert not page.errors, page.errors
 
 
@@ -261,6 +267,9 @@ CHIPS = """() => [...document.querySelectorAll('#ct-body .ct-cline')].flatMap(l 
 
 def test_compact_shows_the_accounts_of_the_list_and_a_chip_opens_it_there(feed):
     page = feed()
+    page.locator('[data-ct-view="compact"]').click()          # Kuwait was never opened: the chip opens it
+    page.locator("#ct-body .ct-chip", has_text="Demo_NV22").click()
+    expect(page.locator("#ct-body tr.ct-acct", has_text="Demo_NV22")).to_be_visible()
     in_list = pairs(listed(page))
     page.locator('[data-ct-view="compact"]').click()
     assert sorted(map(tuple, page.evaluate(CHIPS))) == sorted(in_list)
@@ -276,6 +285,7 @@ def test_compact_shows_the_accounts_of_the_list_and_a_chip_opens_it_there(feed):
         page.locator('[data-ct-view="compact"]').click()
         chip = page.locator(f'#ct-body .ct-cline[data-country="{country}"] .ct-chip', has_text=account)
         chip.press("Enter")
+        expect(page.locator(f'#ct-body [data-ct-country="{country}"]')).to_have_attribute("aria-expanded", "true")
         expect(page.locator('[data-ct-view="list"]')).to_have_attribute("aria-pressed", "true")
         row = page.locator("#ct-body tr.ct-acct", has_text=account)
         expect(row.locator(f'[data-f^="account:"]')).to_be_focused()
@@ -310,6 +320,13 @@ def test_what_could_not_be_loaded_is_said(feed):
       n.textContent = JSON.stringify({available: false, items: []}); window.aclCompanyTraffic.reload(); }""")
     expect(page.locator("#ct-body .ct-note", has_text="Your accounts could not be loaded.")).to_be_visible()
     expect(page.locator("#ct-body [data-ct-own]")).to_have_count(0)
+
+
+def test_a_server_without_the_list_is_said_too(feed):
+    data = traffic()
+    del data["accounts_without_spend"]
+    page = feed(traffic=data)
+    expect(page.locator("#ct-body .ct-note")).to_have_text(["Other buyers’ accounts without spend could not be loaded."])
 
 
 def test_without_statistics_accounts_are_listed_without_numbers(feed):
@@ -440,3 +457,19 @@ def test_an_open_reason_and_its_focus_survive_the_portioned_drawing(feed):
     expect(same).to_have_attribute("aria-expanded", "true")
     expect(page.locator("#ct-body .ct-why")).to_have_count(1)
     assert not page.errors, page.errors
+
+
+NUMBERS = """() => [...document.querySelectorAll('#ct-body .ct-table :is(tbody, tfoot) td:is(:nth-child(6), :nth-child(7))')].flatMap(td => {
+  if (!td.innerText.trim()) return [];
+  const r = document.createRange(); r.selectNodeContents(td);
+  const lines = new Set([...r.getClientRects()].map(x => Math.round(x.top))).size, a = r.getBoundingClientRect(), b = td.getBoundingClientRect();
+  return lines > 1 || a.left < b.left || a.right > b.right ? [td.innerText + ' ' + lines + ' ' + a.width + '/' + b.width] : []; })"""
+
+
+@pytest.mark.parametrize("font", FONTS)
+@pytest.mark.parametrize("width", [1600, 1440, 1366])
+def test_a_large_cpl_or_cpa_stays_one_number(feed, width, font):
+    page = feed(width=width, font=font, traffic=traffic([*site.LAUNCHES, *CHECKS]))
+    open_countries(page)
+    assert "$633,334" in page.locator("#ct-body table").inner_text()
+    assert page.evaluate(NUMBERS) == []

@@ -84,9 +84,11 @@
     if (!t.cur && late && late.length) t.cur = late[0].currency;
     return t;
   }
+  /* CPL and CPA have narrow columns: a long amount is drawn smaller, never broken inside the number. */
+  function whole(text) { return text.length > 7 ? '<span class="ct-long">' + text + '</span>' : text; }
   function numbers(rows, late) {
     var t = sumAll(rows, late);
-    return '<td>' + [money(t.spend, t.cur), t.leads.toLocaleString('en-US'), t.ftds.toLocaleString('en-US'), per(t, t.leads), per(t, t.ftds), cr(t),
+    return '<td>' + [money(t.spend, t.cur), t.leads.toLocaleString('en-US'), t.ftds.toLocaleString('en-US'), whole(per(t, t.leads)), whole(per(t, t.ftds)), cr(t),
       money(t.net, t.cur), playerValue(t)].join('<td>');
   }
 
@@ -189,7 +191,7 @@
     S.data.countries.forEach(function (c) { countries[c.name] = c; if (!(idOf(c.code, c.name) in ids)) ids[idOf(c.code, c.name)] = c.name; });
     function entry(country, buyer, account, mine) {
       var key = JSON.stringify([country, buyer, account]);
-      if (!map.has(key)) map.set(key, { key: key, country: country, account: account, buyer: buyer, mine: mine, rows: [], late: [], keys: [], map: [], tips: [], alias: '' });
+      if (!map.has(key)) map.set(key, { key: key, country: country, account: account, buyer: buyer, mine: mine, rows: [], late: [], keys: [], map: [], tips: [], alias: '', fits: [] });
       return map.get(key);
     }
     S.ownMap.items.forEach(function (a) {
@@ -199,20 +201,23 @@
       (own[id] = own[id] || []).push(e);
     });
     /* The own account a traffic row means: by its name or statistics name, else the only one of its key. "X SA" and
-       "X PE" share a key, so traffic of a plain "X" is of neither for certain and stays under its own name. */
+       "X PE" share a key, so traffic of a plain "X" is of neither for certain: it stays under its own name, says which
+       accounts it `fits` and is not counted as one more account. */
     function meant(list, r) {
-      if (!fold(r.account)) return null;
+      if (!fold(r.account)) return { one: null, fits: [] };
       var named = list.filter(function (x) { return fold(x.account) === fold(r.account) || fold(x.alias) === fold(r.account); });
       if (!named.length) named = list.filter(function (x) { return x.keys.indexOf(r.account_key) !== -1; });
-      return new Set(named.map(function (x) { return fold(x.account); })).size === 1 ? named[0] : null;
+      var names = Array.from(new Set(named.map(function (x) { return x.account; })));
+      return { one: names.length === 1 ? named[0] : null, fits: names.length > 1 ? names.sort() : [] };
     }
     S.data.rows.forEach(function (r) {
       if (!ran(r) && !r.net && !r.leads) return;
       var c = countries[r.country] || {}, e;
       if (r.mine) {
-        e = meant(own[idOf(c.code, r.country)] || [], r);
-        var known = !e && meant(S.ownMap.items, r);          // the map has it, in another country
-        if (known) { e = entry(r.country, r.buyer, known.account, true); e.alias = known.alias; }
+        var here = meant(own[idOf(c.code, r.country)] || [], r), known = here.one || here.fits.length ? here : meant(S.ownMap.items, r);
+        if (here.one) e = here.one;
+        else if (known.one) { e = entry(r.country, r.buyer, known.one.account, true); e.alias = known.one.alias; }   // on the map in another country
+        else if (known.fits.length) { e = entry(r.country, r.buyer, r.account, true); e.fits = known.fits; }
       }
       e = e || entry(r.country, r.buyer, r.account, r.mine);
       (ran(r) ? e.rows : e.late).push(r);
@@ -251,7 +256,7 @@
     var out = [];
     S.accounts.forEach(function (e) {
       if (!inMarket(e) || !inTeams(e.buyer) || !isPicked(e)) return;
-      if (S.own && !(e.mine && (S.own === 'all' || e.state === S.own))) return;
+      if (S.own && !(e.mine && (S.own === 'all' || e.state === S.own && !e.fits.length))) return;
       var rows = S.advice ? e.rows.filter(function (r) { return r.advice === S.advice; }) : e.rows;
       if (S.advice && !rows.length) return;
       out.push(Object.assign({}, e, { rows: rows, late: S.advice ? [] : e.late, spend: sum(rows).spend || 0,
@@ -259,23 +264,26 @@
     });
     return out;
   }
+  /* The words of an account's state; of traffic that fits several own accounts, which ones. */
+  function stateWords(e) { return e.fits.length ? 'could be ' + e.fits.join(' or ') : stateName(e.state); }
+  function counted(e) { return !e.fits.length; }
   function stateName(k) { return STATES.find(function (s) { return s[0] === k; })[1]; }
   function dot(k) { return '<span class="ct-dot" data-state="' + k + '" aria-hidden="true"></span>'; }
   /* One dot per own account, and how many of the accounts of the country are own. */
   function ownOf(accounts) {
-    var mine = accounts.filter(function (e) { return e.mine; }), words = [], dots = '';
+    var mine = accounts.filter(function (e) { return e.mine && counted(e); }), words = [], dots = '';
     STATES.forEach(function (s) {
       var n = mine.filter(function (e) { return e.state === s[0]; }).length;
       if (n) { words.push(n + ' ' + s[1]); dots += new Array(n + 1).join(dot(s[0])); }
     });
     var said = words.length ? 'Your accounts: ' + words.join(', ') : '';
     return (dots ? '<span class="ct-ownd" role="img" aria-label="' + said + '" title="' + said + '">' + dots + '</span> ' : '') +
-      '<span class="ct-ownn"><b>' + mine.length + '</b> <span class="ct-muted">my / ' + accounts.length + '</span></span>';
+      '<span class="ct-ownn"><b>' + mine.length + '</b> <span class="ct-muted">my / ' + accounts.filter(counted).length + '</span></span>';
   }
   function accountNotes() {
     var out = [], others = S.data.accounts_without_spend;
     if (!S.ownMap.available) out.push('Your accounts could not be loaded.');
-    if (others && !others.available) out.push('Other buyers’ accounts without spend could not be loaded.');
+    if (!others || !others.available) out.push('Other buyers’ accounts without spend could not be loaded.');
     return out;
   }
 
@@ -419,7 +427,8 @@
       '" title="' + title + '"><span aria-hidden="true">' + (open ? '▾' : '▸') + '</span><span class="ct-acct-name">' + name + '</span></button>'
       : '<span class="ct-still" tabindex="-1" data-ct-late="' + key + '" data-f="account:' + key + '" title="' + title + '"><span class="ct-acct-name">' + name + '</span>' +
         (g.late.length ? STOPPED : '') + '</span>';
-    var state = '<span class="ct-state"' + (g.tips.length ? ' title="' + esc(g.tips[0]) + '"' : '') + '>' + dot(g.state) + stateName(g.state) + '</span>';
+    var state = '<span class="ct-state"' + (g.fits.length ? ' title="The statistics name fits more than one of your accounts, so this traffic is not added to any of them"'
+      : g.tips.length ? ' title="' + esc(g.tips[0]) + '"' : '') + '>' + (g.fits.length ? '' : dot(g.state)) + esc(stateWords(g)) + '</span>';
     var owner = who(g.mine, g.buyer) + ' ' + state;
     return '<tr class="ct-acct' + mineClass(g.mine) + '"><td class="ct-l ct-in">' + head + phoneLine(owner, g.rows, g.late) +
       '<td class="ct-l ct-owner">' + owner + (g.rows.length || g.late.length ? numbers(g.rows, g.late) : NONE) + '<td><td></tr>';
@@ -478,7 +487,7 @@
     }).join('');
     var html = '<div class="ct-acts"><span class="ct-set" role="group" aria-label="Show campaigns by advice">' + acts + '</span>';
     if (S.ownMap.available) {
-      var mine = S.accounts.filter(function (e) { return e.mine && inMarket(e) && inTeams(e.buyer) && isPicked(e); });
+      var mine = S.accounts.filter(function (e) { return e.mine && counted(e) && inMarket(e) && inTeams(e.buyer) && isPicked(e); });
       var names = function (k) { return new Set(mine.filter(function (e) { return k === 'all' || e.state === k; }).map(function (e) { return fold(e.account); })).size; };
       html += '<span class="ct-set" role="group" aria-label="My accounts"><span class="ct-muted ct-setname" aria-hidden="true">My accounts</span>' +
         [['all', 'All']].concat(STATES).map(function (k) {
@@ -522,15 +531,15 @@
   function chip(e) {
     var t = sum(e.rows), name = e.account || 'No account name';
     return '<button type="button" class="ct-chip' + mineClass(e.mine) + '" data-state="' + e.state + '" data-ct-chip="' + esc(e.key) + '" data-f="chip:' + esc(e.key) +
-      '" title="' + esc(name) + ' · ' + stateName(e.state) + '">' + (e.mine ? '' : esc(buyerName(e.buyer).split(' ')[0]) + ' · ') + '<b>' + esc(name) + '</b> ' +
-      (e.spent ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTD<span class="ct-sr">, ' + stateName(e.state) + '</span>' : stateName(e.state)) + '</button>';
+      '" title="' + esc(name) + ' · ' + esc(stateWords(e)) + '">' + (e.mine ? '' : esc(buyerName(e.buyer).split(' ')[0]) + ' · ') + '<b>' + esc(name) + '</b> ' +
+      (e.spent ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTD<span class="ct-sr">, ' + esc(stateWords(e)) + '</span>' : esc(stateWords(e))) + '</button>';
   }
   function compact() {
     var accounts = accountsShown();
     if (!accounts.length) return buttons() + '<div class="ct-card ct-none">' + emptyWords() + '</div>';
     return buttons() + '<div class="ct-card ct-compact">' + byCountry(accounts).map(function (g) {
       var t = sumAll(g.rows, g.late);
-      return '<div class="ct-cline" data-country="' + esc(g.country) + '"><div class="ct-cwho"><b>' + flag(g.country) + esc(g.country) + ' <span class="ct-muted">' + g.accounts.length +
+      return '<div class="ct-cline" data-country="' + esc(g.country) + '"><div class="ct-cwho"><b>' + flag(g.country) + esc(g.country) + ' <span class="ct-muted">' + g.accounts.filter(counted).length +
         '</span></b><span class="ct-muted">' + (g.spend > 0 || t.mixed ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTDs · CPA ' + per(t, t.ftds) : 'No spend') +
         '</span></div><div class="ct-chips">' + sortAccounts(g.accounts).map(chip).join('') + '</div></div>';
     }).join('') + '</div>';
