@@ -10,6 +10,7 @@ const MAX_BYTES = 1048576;
 const PARALLEL = 4;
 const MIN_SECRET = 8;       // a shorter value could match ordinary text, so answers cannot be checked for it
 // Placeholder until JCloudFront states its quota: the largest search (400 list pages and 2500 cards) fits in one window.
+// Cards are kept for 30 minutes, about three windows: with a limit below 1000 a large search may never finish.
 const PERSON_CALLS = 3000;
 const PERSON_MS = 600_000;
 const PAUSE_S = [30, 300];  // bounds of the pause after HTTP 429
@@ -87,6 +88,7 @@ export class JCloudApi {
       ON CONFLICT (key) DO UPDATE SET used = CASE WHEN expires_at > ?3 THEN used + 1 ELSE 1 END,
       expires_at = CASE WHEN expires_at > ?3 THEN expires_at ELSE excluded.expires_at END
       WHERE expires_at <= ?3 OR used < ?4`).bind(this.person, now + PERSON_MS, now, PERSON_CALLS).run();
+    if (this.refusal) throw this.refusal;   // a parallel call was refused meanwhile
     if (meta.changes === 1) return;
     // The pause goes first: it stops everyone, whatever the person has used.
     const row = await this.db.prepare(`SELECT expires_at FROM jcloud_limits WHERE key IN ('pause', ?) AND expires_at > ?
@@ -98,9 +100,9 @@ export class JCloudApi {
   async #pause(retryAfter) {
     const seconds = Math.min(PAUSE_S[1], Math.max(PAUSE_S[0], Math.ceil(retryAfter)));
     const refusal = this.#refuse(seconds);
-    console.error(`jcloud: HTTP 429, all calls paused for ${seconds} s`);
     await this.db.prepare(`INSERT INTO jcloud_limits (key, expires_at) VALUES ('pause', ?)
       ON CONFLICT (key) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at)`).bind(Date.now() + seconds * 1000).run();
+    console.error(`jcloud: HTTP 429, all calls paused for ${seconds} s`);
     return refusal;
   }
 

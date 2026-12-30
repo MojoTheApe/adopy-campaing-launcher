@@ -284,6 +284,32 @@ test("a pause in the middle of a large search keeps what was read", async (t) =>
   assert.deepEqual(repeated.map((u) => /page=9&|funnels\/900$/.test(u)), [true, true]);   // only the refused reads
 });
 
+test("a shorter pause does not cut a longer one", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const env = hub(), pauses = ["300", "30"];
+  upstream(t, { hook: () => new Response("", { status: 429, headers: { "retry-after": pauses.shift() } }) });
+  await Promise.all([findStocks(api(env), "abc"), findStocks(api(env, "second@example.org"), "abc")]);
+  assert.equal(pauses.length, 0);
+  assert.ok((await findStocks(api(env), "abc")).error.retry_after_seconds > 290);
+});
+
+test("repeated pauses do not keep an old partial list", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let now = Date.now(), limited = true;
+  t.mock.method(Date, "now", () => now);
+  const env = hub();
+  const rows = Array.from({ length: 120 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`));
+  const state = upstream(t, { rows, hook: (url) =>
+    (limited && /page=[23]&/.test(url.search) ? new Response("", { status: 429 }) : null) });
+  for (let i = 0; i < 20; i++, now += 120_000) await finish(env, body.args);
+  limited = false;
+  state.rows = rows.map((_, i) => landing(i + 1, `p${i}_i_1_sa`, { title: "renamed" }));
+  now += 1_800_000;
+  const reads = state.urls.filter((u) => u.includes("page=1&")).length;
+  assert.equal(reads, 2);   // read again after 30 minutes of pauses
+  assert.equal((await finish(env, body.args)).items[0].representative.title, "renamed");
+});
+
 test("one employee over the limit waits, another continues the same search", async (t) => {
   const env = hub();
   const state = upstream(t, { rows: Array.from({ length: 30 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`)), stocks: "[]" });
@@ -472,6 +498,9 @@ test("the schedule removes expired results only", async (t) => {
   env.DB.raw.prepare("INSERT INTO jcloud_catalogs (scope, snapshot_id, expires_at, lease_until) VALUES ('s', '', 0, ?)").run(Date.now() + 30_000);
   await pruneJCloud(env, Date.now());
   assert.deepEqual(count(), [1, 0, 0]);   // a running read keeps its lease
+  env.DB.raw.exec("DROP TABLE jcloud_limits");
+  await assert.rejects(pruneJCloud(env, Date.now() + 60_000));
+  assert.deepEqual(count(), [0, 0, 0]);   // a missing migration does not stop the rest
 });
 
 test("only integer literals become JS numbers", () => {

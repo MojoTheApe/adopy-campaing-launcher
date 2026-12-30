@@ -9,6 +9,7 @@ const MAX_CATALOG = 20000;
 const MAX_CONFIGURATIONS = 2500;
 const CATALOG_MS = 600_000;
 const LOADING_MS = 300_000;   // a partial read without progress for this long is started again
+const PARTIAL_MS = 1_800_000; // a partial read is never older than this, so pauses cannot keep stale pages alive
 const CARD_MS = 1_800_000;
 const GONE_MS = 600_000;      // a removed card; shorter would keep a search with many of them pending
 const RETRY_S = 30;
@@ -208,7 +209,7 @@ class Search {
         throw new SearchError("upstream_incomplete", RETRY_S);
       }
       if (total > MAX_CATALOG) throw new SearchError("query_too_broad");
-      state = { snapshot_id: crypto.randomUUID().replaceAll("-", ""), as_of: new Date().toISOString(), total,
+      state = { snapshot_id: crypto.randomUUID().replaceAll("-", ""), as_of: new Date(Date.now()).toISOString(), total,
         pages: rows.length ? Math.ceil(total / rows.length) : 0, domain_id: domainId, expires_at: Date.now() + LOADING_MS };
     }
     const { results } = await this.db.prepare("SELECT page FROM jcloud_catalog_pages WHERE snapshot_id = ?")
@@ -223,8 +224,11 @@ class Search {
     const complete = missing.every((page) => have.has(page));
     // What was read must outlive a pause, so that the search continues after it.
     const pause = this.api.refusal ? this.api.refusal.retryAfter * 1000 : 0;
-    if (!complete && (read.length || pause)) state.expires_at = Date.now() + LOADING_MS + pause;
-    if (complete) { state.expires_at = Date.now() + CATALOG_MS; state.as_of = new Date().toISOString(); }
+    // Until the list is complete, as_of is the time its first page was read.
+    if (!complete && (read.length || pause)) {
+      state.expires_at = Math.min(Date.now() + LOADING_MS + pause, Date.parse(state.as_of) + PARTIAL_MS);
+    }
+    if (complete) { state.expires_at = Date.now() + CATALOG_MS; state.as_of = new Date(Date.now()).toISOString(); }
     const parts = Array.from({ length: Math.ceil(read.length / SAVE_PAGES) }, (_, i) => read.slice(i * SAVE_PAGES, (i + 1) * SAVE_PAGES));
     await this.db.batch([
       ...parts.map((part) => this.db.prepare(`INSERT OR REPLACE INTO jcloud_catalog_pages (snapshot_id, page, rows)
@@ -345,6 +349,6 @@ export async function pruneJCloud(env, now) {
     env.DB.prepare("DELETE FROM jcloud_catalogs WHERE expires_at < ? AND lease_until < ?").bind(now, now),
     env.DB.prepare("DELETE FROM jcloud_catalog_pages WHERE snapshot_id NOT IN (SELECT snapshot_id FROM jcloud_catalogs)"),
     env.DB.prepare("DELETE FROM jcloud_cards WHERE expires_at < ?").bind(now),
-    env.DB.prepare("DELETE FROM jcloud_limits WHERE expires_at < ?").bind(now),
   ]);
+  await env.DB.prepare("DELETE FROM jcloud_limits WHERE expires_at < ?").bind(now).run();
 }
